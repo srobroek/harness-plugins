@@ -357,11 +357,36 @@ function otherReason(state: ScanState): true {
   return true
 }
 
+/** Shell words that start a command without being it: `if gh pr create`, `while ! gh ...`, `time gh ...`. */
+const RESERVED_PREFIX = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "time", "{", "("])
+/** `gh` flags, global and repo-selecting, whose value is the next word. */
+const GH_VALUE_FLAGS = new Set(["-R", "--repo", "--hostname"])
+const GH_ATTACHED_FLAG = /^(?:--repo=|--hostname=|-R.)/
+
+/** Index of the command word: past assignments and the reserved words that only start a command. */
+function commandIndex(values: string[]): number {
+  return values.findIndex((value) => !ASSIGNMENT.test(value) && !RESERVED_PREFIX.has(value))
+}
+
+/** Index of the first word at or after `from` that is not one of gh's repo or host flags or their values. */
+function skipGhFlags(values: string[], from: number): number {
+  let i = from
+  while (values[i] !== undefined) {
+    const value = values[i] as string
+    if (GH_VALUE_FLAGS.has(value)) i += 2
+    else if (GH_ATTACHED_FLAG.test(value)) i += 1
+    else break
+  }
+  return i
+}
+
 /** The `gh api` calls among `values`, recorded in `state`; whether there was one that may create a PR. */
 function apiIn(values: string[], opaques: boolean[], state: ScanState): boolean {
-  const i = values.findIndex((value) => !ASSIGNMENT.test(value))
-  if (i < 0 || opaques[i] === true || basename(values[i] as string) !== "gh" || values[i + 1] !== "api" || opaques[i + 1] === true) return false
-  const targets = apiTargets(values.slice(i + 2), opaques.slice(i + 2), state.env)
+  const head = commandIndex(values)
+  if (head < 0 || opaques[head] === true || basename(values[head] as string) !== "gh") return false
+  const api = skipGhFlags(values, head + 1)
+  if (values[api] !== "api" || opaques[api] === true) return false
+  const targets = apiTargets(values.slice(api + 1), opaques.slice(api + 1), state.env)
   state.api.push(...targets)
   return targets.length > 0
 }
@@ -369,17 +394,20 @@ function apiIn(values: string[], opaques: boolean[], state: ScanState): boolean 
 /**
  * Whether one simple command may create a PR. The gate catches honest mistakes, not a deliberate
  * workaround, so only a `gh` in command position counts: `gh pr create` or `gh pr new` in words, or a
- * subcommand or `pr` verb it cannot read (`gh $SUB create`, `gh pr $VERB`, `$GH pr create`).
+ * subcommand or `pr` verb it cannot read (`gh $SUB create`, `gh pr $VERB`, `$GH pr create`). `-R`,
+ * `--repo` and `--hostname`, with their values, may stand before `pr` or before the verb.
  */
 function wordsMayCreate(values: string[], opaques: boolean[]): boolean {
-  const head = values.findIndex((value) => !ASSIGNMENT.test(value))
+  const head = commandIndex(values)
   if (head < 0) return false
   if (opaques[head] === true) return values.some((value, i) => i > head && opaques[i] !== true && value === "pr")
   if (basename(values[head] as string) !== "gh") return false
-  const [sub, verb] = [values[head + 1], values[head + 2]]
-  if (sub !== undefined && opaques[head + 1] === true) return true
-  if (sub !== "pr") return false
-  return verb !== undefined && (opaques[head + 2] === true || verb === "create" || verb === "new")
+  const sub = skipGhFlags(values, head + 1)
+  if (values[sub] === undefined) return false
+  if (opaques[sub] === true) return true
+  if (values[sub] !== "pr") return false
+  const verb = skipGhFlags(values, sub + 1)
+  return values[verb] !== undefined && (opaques[verb] === true || values[verb] === "create" || values[verb] === "new")
 }
 
 function textMayCreate(text: string, state: ScanState): boolean {

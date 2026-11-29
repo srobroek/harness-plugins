@@ -4771,28 +4771,53 @@ function otherReason(state) {
   state.other = true;
   return true;
 }
+var RESERVED_PREFIX = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "time", "{", "("]);
+var GH_VALUE_FLAGS = new Set(["-R", "--repo", "--hostname"]);
+var GH_ATTACHED_FLAG = /^(?:--repo=|--hostname=|-R.)/;
+function commandIndex(values) {
+  return values.findIndex((value) => !ASSIGNMENT4.test(value) && !RESERVED_PREFIX.has(value));
+}
+function skipGhFlags(values, from) {
+  let i = from;
+  while (values[i] !== undefined) {
+    const value = values[i];
+    if (GH_VALUE_FLAGS.has(value))
+      i += 2;
+    else if (GH_ATTACHED_FLAG.test(value))
+      i += 1;
+    else
+      break;
+  }
+  return i;
+}
 function apiIn(values, opaques, state) {
-  const i = values.findIndex((value) => !ASSIGNMENT4.test(value));
-  if (i < 0 || opaques[i] === true || basename5(values[i]) !== "gh" || values[i + 1] !== "api" || opaques[i + 1] === true)
+  const head = commandIndex(values);
+  if (head < 0 || opaques[head] === true || basename5(values[head]) !== "gh")
     return false;
-  const targets = apiTargets(values.slice(i + 2), opaques.slice(i + 2), state.env);
+  const api = skipGhFlags(values, head + 1);
+  if (values[api] !== "api" || opaques[api] === true)
+    return false;
+  const targets = apiTargets(values.slice(api + 1), opaques.slice(api + 1), state.env);
   state.api.push(...targets);
   return targets.length > 0;
 }
 function wordsMayCreate(values, opaques) {
-  const head = values.findIndex((value) => !ASSIGNMENT4.test(value));
+  const head = commandIndex(values);
   if (head < 0)
     return false;
   if (opaques[head] === true)
     return values.some((value, i) => i > head && opaques[i] !== true && value === "pr");
   if (basename5(values[head]) !== "gh")
     return false;
-  const [sub, verb] = [values[head + 1], values[head + 2]];
-  if (sub !== undefined && opaques[head + 1] === true)
-    return true;
-  if (sub !== "pr")
+  const sub = skipGhFlags(values, head + 1);
+  if (values[sub] === undefined)
     return false;
-  return verb !== undefined && (opaques[head + 2] === true || verb === "create" || verb === "new");
+  if (opaques[sub] === true)
+    return true;
+  if (values[sub] !== "pr")
+    return false;
+  const verb = skipGhFlags(values, sub + 1);
+  return values[verb] !== undefined && (opaques[verb] === true || values[verb] === "create" || values[verb] === "new");
 }
 function textMayCreate(text, state) {
   let may = false;
