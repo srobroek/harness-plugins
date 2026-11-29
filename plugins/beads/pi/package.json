@@ -16,6 +16,7 @@
     "LICENSE",
     "README.md",
     "extensions",
+    "formulas",
     "skills"
   ],
   "publishConfig": {

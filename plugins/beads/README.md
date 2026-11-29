@@ -194,6 +194,28 @@ name wins): `beads-ledger`, `beads-evidence`, `beads-setup`,
 not exported to the Claude Code marketplaces, because they describe this
 plugin's write lock and prime context.
 
+## Formulas
+
+The plugin ships one Beads formula, `beads-feature`. It models one feature of an epic as
+a molecule with six steps:
+
+1. `design`
+2. `tests`, only with `tdd=yes`, the default
+3. `implement`, which holds the feature's tasks
+4. `docs`, for the whole project's docs
+5. `review`, which holds one child bead per finding
+6. `deliver`
+
+Bond it under the epic with `bd mol bond beads-feature <epic> --type parallel --pour --ref <slug> --var title="<feature>"`,
+then title the root after the feature. The `beads-ledger` skill's `references/hierarchy.md`
+gives the full route, including user stories under a SpecKit run.
+
+The `beads_formulas` tool, on OpenCode and pi, copies the formula into `.beads/formulas/`.
+It installs into the session's pinned store unless `workspace` names another root.
+It keeps an identical copy and refuses a divergent one unless `force` is true. It also
+refuses symlinked paths. OpenCode asks its `beads_formulas` permission for the workspace
+first. In Claude Code, copy `formulas/beads-feature.formula.toml` from the plugin directory.
+
 ## Options
 
 Every gate is on by default. Switch one off in the plugin options:
@@ -335,7 +357,7 @@ exits 0, so Claude Code carries on without it.
 
 `pi/extensions/beads.js` (source `pi-src/beads.ts`) is a pi extension. It runs the shell gates
 above on every `bash` call with every gate on, and it adds three pi-only gates and the
-`beads_preflight` tool. It injects no context: install
+`beads_preflight` and `beads_formulas` tools. It injects no context: install
 [`npm:pi-beads-companion`](https://www.npmjs.com/package/pi-beads-companion) beside it for
 `bd prime` and the selected issue.
 

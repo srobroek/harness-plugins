@@ -28,6 +28,7 @@ import {
   withJson,
 } from "./claims.ts"
 import { forkNotice } from "./fork-notice.ts"
+import { registerFormulasTool } from "./formulas-tool.ts"
 import {
   type BdRun,
   bdStoreDir,
@@ -479,6 +480,7 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
         SKILL_NAMES.map((name) => join(deps.skillsDirectory ?? SKILLS_DIRECTORY, name, "SKILL.md")),
       )
     : undefined
+  const formulas = await registerFormulasTool(ctx, (cwd) => pinnedEnvironment(cwd, baseEnv(), cachedPinFor).BEADS_DIR)
 
   const abort = new AbortController()
   const iterator = ctx.event.subscribe({ signal: abort.signal } as never)[Symbol.asyncIterator]()
@@ -502,6 +504,7 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     heartbeats.dispose()
     lifecycle.dispose()
     await skills?.dispose()
+    await formulas.dispose()
     await idleHook.dispose()
     await forkHook?.dispose()
     await promptHook.dispose()

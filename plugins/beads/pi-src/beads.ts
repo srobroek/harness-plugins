@@ -18,8 +18,9 @@ import { sessionPinFor } from "@srobroek/opencode-lib/beads-store"
 import { readGitWrappers } from "@srobroek/opencode-lib/git-wrappers"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import { loadPiPluginSettings, PI_SETTINGS_FILE } from "@srobroek/opencode-lib/pi-settings"
-import { Type } from "typebox"
+import { type TSchema, Type } from "typebox"
 import { contentionAdvisory } from "../opencode/src/claims.ts"
+import { FORMULAS_DESCRIPTION, FORMULAS_INPUT, FORMULAS_TOOL, runFormulas } from "../opencode/src/formulas.ts"
 import { type BdRun, bdStoreDir, GateAdmitter, lifecycleBdEnvironment, runBdResult } from "../opencode/src/gate-admission.ts"
 import { actorEnvironment, decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "../opencode/src/shell-gates.ts"
 import { pinnedEnvironment, selectionExports, selectStore, withoutInheritedPin } from "../opencode/src/store-pin.ts"
@@ -313,6 +314,22 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
       const content = [{ type: "text" as const, text: JSON.stringify(report) }]
       if (params.apply === true) content.push({ type: "text", text: APPLY_NOTE })
       return { content, details: report }
+    },
+  })
+
+  pi.registerTool({
+    name: FORMULAS_TOOL,
+    label: "Beads: install formulas",
+    description: FORMULAS_DESCRIPTION,
+    promptSnippet: "Install the beads-feature formula into a Beads workspace",
+    // SAFETY: FORMULAS_INPUT is a plain JSON Schema object literal, the shape TSchema describes;
+    // pi reads it as JSON Schema and never calls TypeBox methods on it.
+    parameters: FORMULAS_INPUT as unknown as TSchema,
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const store = pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor).BEADS_DIR
+      const outcome = await runFormulas(params, ctx.cwd, store)
+      if (!outcome.metadata.ok) throw new Error(outcome.content)
+      return { content: [{ type: "text" as const, text: outcome.content }], details: outcome.metadata }
     },
   })
 }
