@@ -38,7 +38,21 @@ describe("output directories", () => {
     const victim = join(temp(), "victim.txt")
     writeFileSync(victim, "precious")
     symlinkSync(victim, join(raw, "ruff_lenses.stdout"))
-    await expect(runScan({ root, languages: ["python"], runId: "r1" }, { exec, which })).rejects.toThrow()
+    const report = await runScan({ root, languages: ["python"], runId: "r1" }, { exec, which })
+    expect(report.coverage.find((c) => c.recipe === "ruff:lenses")?.status).toBe("gap")
+    expect(readFileSync(victim, "utf8")).toBe("precious")
+  })
+
+  test("an output error on one recipe keeps the earlier recipes' results and names a gap", async () => {
+    const { root, gitDir, exec } = gitRepoFixture()
+    const raw = join(gitDir, "code-challenge", "r1", "scan")
+    mkdirSync(raw, { recursive: true })
+    const victim = join(temp(), "victim.txt")
+    writeFileSync(victim, "precious")
+    symlinkSync(victim, join(raw, "vulture_dead.stdout"))
+    const report = await runScan({ root, languages: ["python"], runId: "r1" }, { exec, which: withTools("ruff", "vulture", "git") })
+    expect(report.candidates.length).toBeGreaterThan(0)
+    expect(report.coverage.find((c) => c.recipe === "vulture:dead")).toMatchObject({ status: "gap" })
     expect(readFileSync(victim, "utf8")).toBe("precious")
   })
 

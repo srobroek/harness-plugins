@@ -3454,19 +3454,31 @@ async function runScan(input, deps = {}, signal) {
           continue;
         }
       }
-      const cfg = recipe.install === "tool-dir" ? ensureToolsDir(p) : ensureDir(base, "cfg", name);
-      const out = ensureDir(base, "out", name);
-      if (recipe.outputFile)
-        rmSync(join9(out, recipe.outputFile), { recursive: true, force: true });
-      for (const [file, content] of Object.entries(recipe.configFiles?.({ root, hasGitignore: p.hasGitignore, toolsDir: p.toolsDir, fromConfigDir }) ?? {})) {
-        writeFileNoFollow(join9(cfg, file), content);
+      let cfg;
+      let out;
+      try {
+        cfg = recipe.install === "tool-dir" ? ensureToolsDir(p) : ensureDir(base, "cfg", name);
+        out = ensureDir(base, "out", name);
+        if (recipe.outputFile)
+          rmSync(join9(out, recipe.outputFile), { recursive: true, force: true });
+        for (const [file, content] of Object.entries(recipe.configFiles?.({ root, hasGitignore: p.hasGitignore, toolsDir: p.toolsDir, fromConfigDir }) ?? {})) {
+          writeFileNoFollow(join9(cfg, file), content);
+        }
+      } catch (error) {
+        entry("gap", `could not prepare the recipe's directories: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
       }
       const argv = [...item.resolved.prefix, ...expandArgs(recipe, cfg, out, files, root)];
       const started = p.now();
       const run = await exec(argv, { cwd: fromConfigDir ? cfg : root, timeoutMs: p.timeoutMs, signal });
       timings.push({ recipe: recipe.id, tool: recipe.tool, ms: p.now() - started, exitCode: run.kind === "exited" ? run.exitCode : null });
-      writeFileNoFollow(join9(base, `${name}.stdout`), run.stdout);
-      writeFileNoFollow(join9(base, `${name}.stderr`), run.stderr);
+      try {
+        writeFileNoFollow(join9(base, `${name}.stdout`), run.stdout);
+        writeFileNoFollow(join9(base, `${name}.stderr`), run.stderr);
+      } catch (error) {
+        entry("gap", `output not recorded: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
       if (run.kind === "timeout") {
         entry("gap", `timed out after ${p.timeoutMs / 1000}s`);
         continue;
