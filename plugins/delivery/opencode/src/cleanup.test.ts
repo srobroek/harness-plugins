@@ -4358,29 +4358,6 @@ describe("pending cleanup: one remover per worktree", () => {
     const lock = (h: Harness) => chmodSync(join(h.common, "opencode"), 0o555) // check-test-executables: directory permission, not a script
     const unlock = (h: Harness) => chmodSync(join(h.common, "opencode"), 0o755) // check-test-executables: directory permission, not a script
 
-    // pg2: a report that can never be written (here: past the size limit) must hold only the worktrees its jobs could touch.
-    const oversized = "x".repeat(1024 * 1024 + 1)
-    test.each([
-      ["elsewhere", false],
-      ["in the worktree", true],
-    ] as const)("a report that cannot be written, for a job %s, %s", async (_place, held) => {
-      const h = await harness(`unwritable-report-${held}`)
-      await h.pending.record(h.f.receipt, "ses_lead")
-      await h.pending.start()
-      const cwd = held ? h.f.linked : tmpdir()
-      await h.fake.fire.session("experimental.idle", {
-        sessionID: "ses_lead",
-        background: [{ kind: "shell", sessionID: "ses_lead", shellID: "big", command: oversized, cwd }],
-      } as never)
-      await h.pending.settle()
-      for (let turn = 0; turn < 6; turn++) {
-        h.advance(60_000)
-        await h.idle()
-      }
-      expect(removed(h)).toBe(!held)
-      await h.finish()
-    })
-
     needsPermissions("an unwritable store and a running shell: the idle hook resolves and nothing is removed", async () => {
       const h = await harness("unwritable-shell")
       await h.pending.record(h.f.receipt, "ses_lead")

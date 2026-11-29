@@ -314,7 +314,7 @@ type StoreHold = { active: boolean; lease: { release: () => Promise<void> } | un
  * A report not yet on disk: its generation and stamp, why it is not (`failed` once a write was
  * refused), and the job list the session reported, so any later pass can write it again.
  */
-type UnsettledReport = { gen: number; at: number; reason: string; failed: boolean; jobs: ReportJob[]; deleting?: number; failures?: number }
+type UnsettledReport = { gen: number; at: number; reason: string; failed: boolean; jobs: ReportJob[]; deleting?: number }
 
 /** A job's identity across snapshots: where it runs is not part of it (the writer adds that). */
 const jobKey = (job: ReportJob): string => [job.kind, job.sessionID, job.childSessionID, job.shellID, job.command].join("\0")
@@ -378,8 +378,6 @@ export function createPendingCleanup(deps: PendingDeps) {
   /** One timer per session, for the earliest end of an ended job's grace window; cancelled when it is replaced and at disposal. */
   const graceTimers = new Map<string, () => void>()
   /** The wait before the n-th retry of an expiry that failed: 1 s, doubling, at most 30 s. */
-  /** Consecutive failed writes after which an unsettled report holds only the worktrees its jobs could touch. */
-  const UNWRITABLE_AFTER = 3
   const backoffMs = (failures: number): number => Math.min(30_000, 1_000 * 2 ** (failures - 1))
   const mono = deps.monotonic ?? (() => performance.now())
   /**
@@ -1004,7 +1002,7 @@ export function createPendingCleanup(deps: PendingDeps) {
         return undefined
       },
       // The check made synchronously right before the removal is dispatched, with nothing awaited between it and the call.
-      beforeRemoval: (): string | undefined => stuck(forms),
+      beforeRemoval: (): string | undefined => stuck(),
       afterRemoval: async (worktree: string): Promise<string[]> => {
         const lane = await laneSessionsIn(client, roots, forms.length === 0 ? [worktree] : forms)
         return moveLaneHome(client, lane, canonicalCheckout((await commonOf(repo)) ?? undefined, repo.cwd))
@@ -1357,17 +1355,9 @@ export function createPendingCleanup(deps: PendingDeps) {
   }
 
   /** Why a removal must wait for a session whose report is not on disk, or undefined. Synchronous. */
-  const stuck = (forms: readonly string[] = []): string | undefined => {
-    for (const [id, entry] of unsettled) {
-      // A write that keeps failing (a report past the size limit, say) holds only the worktrees its own jobs could touch.
-      if (entry.failed && (entry.failures ?? 0) >= UNWRITABLE_AFTER && forms.length > 0) {
-        const clock = reportClock()
-        const stored = { sessionID: id, jobs: entry.jobs, at: entry.at, pid: process.pid, host: clock.host, instance: clock.instance, gen: entry.gen, mtimeMs: clock.now }
-        if (reportBlock([stored], forms, () => ({ state: "unknown" }), clock, canonicalDirectory) === undefined) continue
-      }
-      return `the running work of ${id} could not be recorded (${entry.reason}); held until it reports again or is deleted`
-    }
-    return undefined
+  const stuck = (): string | undefined => {
+    const first = unsettled.entries().next().value
+    return first === undefined ? undefined : `the running work of ${first[0]} could not be recorded (${first[1].reason}); held until it reports again or is deleted`
   }
 
   const reportClock = (): ReportClock => ({ now: (deps.fileNow ?? Date.now)(), host: hostname(), instance: activation, alive: processAlive })
@@ -1387,10 +1377,10 @@ export function createPendingCleanup(deps: PendingDeps) {
     const root = receiptDirectory(env)
     // A report whose write was refused is written again first: storage may be back.
     if (hold?.lease === undefined && retryOn("check")) await retryUnsettled()
-    const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])]
-    const early = stuck(forms)
+    const early = stuck()
     if (early !== undefined) return early
     if (!reportsWritable(root)) return "the running-work store is not writable, so running work cannot be ruled out"
+    const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])]
     const first = readReports(root)
     if (first.unreadable) return unreadable
     const seenKey = (report: { sessionID: string; instance: string }) => `${report.sessionID}\0${report.instance}`
@@ -1420,7 +1410,7 @@ export function createPendingCleanup(deps: PendingDeps) {
         const peek = readReports(root)
         if (!peek.unreadable) await lookUp(neededLookups(peek.reports.filter((report) => seen.get(seenKey(report)) !== reportVersion(report)), forms, reportClock()))
       }
-      const again = stuck(forms)
+      const again = stuck()
       if (again !== undefined) return await refuse(again)
       const last = readReports(root)
       if (last.unreadable) return await refuse(unreadable)
@@ -1579,7 +1569,6 @@ export function createPendingCleanup(deps: PendingDeps) {
       if (mark !== undefined && mark.gen === gen) {
         mark.reason = why
         mark.failed = true
-        mark.failures = (mark.failures ?? 0) + 1
       }
       console.error(`delivery: could not record the running work of ${sessionID}: ${why}`)
       return
