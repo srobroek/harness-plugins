@@ -200,12 +200,15 @@ export function createLanes(
   /** The git common dir of `checkout`, asked of git again (never the cache): a recorded checkout may be gone or another repository now. */
   const freshCommonDir = (checkout: string) => (commonDirOverride ? commonDirOverride(checkout) : git.commonDir(checkout))
 
-  /** The identity of the repository `checkout` belongs to, recorded on a lane made from it (`Lane.repository`). */
-  const repositoryOf = async (checkout: string): Promise<Lane["repository"]> => {
+  /**
+   * The identity of the repository `checkout` belongs to, recorded on a lane made from it (`Lane.repository`). A lane is
+   * not made without its common dir: an identity of a root commit alone would also match a clone with the same history.
+   */
+  const repositoryOf = async (checkout: string): Promise<NonNullable<Lane["repository"]>> => {
     const common = await commonDirOf(checkout)
+    if (common === undefined) throw new Error(`cannot find the git common directory of ${checkout} to record the lane's repository`)
     const rootCommit = await git.rootCommit(checkout)
-    if (common === undefined && rootCommit === undefined) return undefined
-    return { ...(common === undefined ? {} : { commonDir: await normalize(common) }), ...(rootCommit === undefined ? {} : { rootCommit }) }
+    return { commonDir: await normalize(common), ...(rootCommit === undefined ? {} : { rootCommit }) }
   }
 
   /**
@@ -329,7 +332,7 @@ export function createLanes(
         if (!(await git.createBranch(directory, name))) throw new Error(`cannot create branch ${name} in ${directory}`)
         branch = name
       }
-      return { directory, branch, base, parentDir, ...(target ? { target } : {}), ...(repository ? { repository } : {}) }
+      return { directory, branch, base, parentDir, ...(target ? { target } : {}), repository }
     } catch (error) {
       await removeWorktree(parent.projectID, directory, true).catch(() => {})
       throw error
@@ -728,7 +731,6 @@ export function createLanes(
       const { fenced: _fenced, ...kept } = lane
       const next: Lane = { ...kept, ...worktree, state: "active" }
       if (!worktree.target) delete next.target
-      if (!worktree.repository) delete next.repository
       await save(next)
       event.input = { ...(event.input as object), prompt: rewritePrompt(prompt, next, false) }
     } catch (error) {
@@ -786,6 +788,17 @@ export function createLanes(
   const markResumed = async (child: string): Promise<number | undefined> => {
     const lane = await load(child)
     if (lane?.state !== "active" && lane?.state !== "removing") return undefined
+    // Every lock lives in the repository's git common dir, and taking one would create that directory again: a lane whose
+    // repository is gone is dealt with before any lock.
+    const recorded = lane.repository?.commonDir
+    if (recorded !== undefined && !(await exists(recorded))) {
+      if (lane.state === "removing" || (await exists(lane.directory))) {
+        const why = lane.state === "removing" ? "its unfinished removal cannot be completed" : `its worktree ${lane.directory} is still there`
+        throw new Error(`subagent-worktree: not resuming ${child}: its repository is gone (${recorded} no longer exists) and ${why}; nothing was retired. Start a new subagent instead.`)
+      }
+      // Retired in the registry alone; `revive` then gives the child a fresh worktree.
+      if ((await retireOrphan(lane)) !== undefined) return
+    }
     // Waits for a removal already under way, and fences any that collected its facts before this. The location
     // check and the bookkeeping run inside that same lock, on the lane as the last removal left it.
     return lifecycle.noteResume(lane.directory, lane.parentDir, async () => {
@@ -821,13 +834,17 @@ export function createLanes(
 
   /**
    * The lane's repository is gone, and every lock and claim with it (they live in its git common dir): retire the lane
-   * in the registry alone, when the stored record is still this active lane and its worktree is still missing. No lock
-   * is taken, since taking one would create the gone directory again. Undefined when nothing was written.
+   * in the registry alone, when the stored record is still this active lane, its worktree is still missing and its
+   * recorded common dir is still gone (checked last, before the write). No lock is taken, since taking one would create
+   * the gone directory again. Undefined when nothing was written.
    */
   const retireOrphan = async (lane: Lane): Promise<Lane | undefined> => {
     const stored = parseLane(await ctx.storage.get(laneStoreKey(lane)))
     if (stored?.state !== "active" || stored.child !== lane.child || stored.directory !== lane.directory) return undefined
     if (await exists(stored.directory)) return undefined
+    const recorded = stored.repository?.commonDir
+    // A common dir that is back (a transient miss) keeps the lane active.
+    if (recorded === undefined || (await exists(recorded))) return undefined
     const next: Lane = { ...stored, state: "removed" }
     await ctx.storage.set(laneStoreKey(stored), next)
     return next
@@ -864,6 +881,12 @@ export function createLanes(
     commonDirs.set(checkout, common)
     const retired = await lifecycle.updateLane({ ...lane, parentDir: checkout }, async (stored) => {
       if (stored.state !== "active" || (await exists(stored.directory))) return undefined
+      // The checkout was verified before the lock wait: it must still be a checkout of the stored lane's repository, with the common dir this lock is held in.
+      const current = await verifiedCommonDir(stored, checkout)
+      if (current === undefined || (await normalize(current)) !== (await normalize(common))) {
+        commonDirs.delete(checkout)
+        throw new Error(`${checkout} is no longer a checkout of the repository of ${stored.directory}; nothing was moved`)
+      }
       await ctx.session.move({ sessionID: stored.child, directory: checkout } as never)
       // The retired lane names the checkout its child now runs in.
       return { ...stored, parentDir: checkout, state: "removed" }

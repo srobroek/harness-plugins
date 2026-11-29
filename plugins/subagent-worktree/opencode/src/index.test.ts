@@ -1933,21 +1933,37 @@ describe(MERGE_TOOL, () => {
      * Spawns a lane, then takes its worktree and its recorded parent checkout away (`GONE_PARENT`, a checkout this
      * process never resolved, as after a restart) and puts the parent session in `parentNow`. `checkouts` names the
      * git common dir each checkout resolves to from then on: the lane's repository (`own`) or another one (`foreign`).
-     * `legacy` drops the lane's repository identity; `repositoryGone` deletes the lane's git common dir.
+     * `legacy` drops the lane's repository identity; `repositoryGone` deletes the lane's git common dir;
+     * `repositoryFlickers` makes the common dir look gone to the first existence check only; `keepParentDir` keeps the
+     * recorded parent checkout (resolved, so its common dir is cached); `worktreeStays` keeps the worktree on disk;
+     * `state` overrides the lane's state.
      */
     const vanish = async (
       parentNow: string,
       checkouts: Record<string, "own" | "foreign">,
-      options: { legacy?: boolean; repositoryGone?: boolean; lock?: Record<string, unknown> } = {},
+      options: {
+        legacy?: boolean
+        repositoryGone?: boolean
+        repositoryFlickers?: boolean
+        keepParentDir?: boolean
+        worktreeStays?: boolean
+        state?: Lane["state"]
+        lock?: Record<string, unknown>
+      } = {},
     ) => {
       let gone = false
       const goneDirs = new Set<string>()
+      const flickering = new Set<string>()
       const foreign = mkdtempSync(join(tmpdir(), "foreign-"))
       COMMONS.push(foreign)
       const own: { common?: string } = {}
       const setup = await start({
         ...(options.lock ? { lock: options.lock } : {}),
-        exists: async (path) => !(gone && (path.startsWith("/wt/") || goneDirs.has(path))),
+        exists: async (path) => {
+          if (!gone) return true
+          if (flickering.delete(path)) return false
+          return !((path.startsWith("/wt/") && !options.worktreeStays) || goneDirs.has(path))
+        },
         commonDir: async (directory) => {
           if (!gone) return own.common
           const kind = checkouts[directory]
@@ -1959,11 +1975,16 @@ describe(MERGE_TOOL, () => {
       await spawn(setup)
       const stored = lane(setup.fake) as Lane
       const { repository: _identity, ...legacy } = stored
-      setup.fake.storage.set(laneKey(stored.child), { ...(options.legacy ? legacy : stored), parentDir: GONE_PARENT })
+      setup.fake.storage.set(laneKey(stored.child), {
+        ...(options.legacy ? legacy : stored),
+        ...(options.keepParentDir ? {} : { parentDir: GONE_PARENT }),
+        ...(options.state ? { state: options.state } : {}),
+      })
       if (options.repositoryGone) {
         goneDirs.add(realpathSync(setup.common))
         rmSync(setup.common, { recursive: true, force: true })
       }
+      if (options.repositoryFlickers) flickering.add(realpathSync(setup.common))
       gone = true
       Object.assign(setup.fake.sessions.get(PARENT) ?? {}, { location: { directory: parentNow } })
       const before = { ...(setup.fake.sessions.get("ses_fake1")?.location ?? {}) }
@@ -2059,6 +2080,91 @@ describe(MERGE_TOOL, () => {
       // No lock or claim write recreated the deleted git common dir.
       expect(existsSync(setup.common)).toBe(false)
     })
+
+    test("a checkout that became another repository while the repair waited for the lane lock gets no child moved, and the lane is reported failed", async () => {
+      let queued!: () => void
+      const waiting = new Promise<void>((done) => (queued = done))
+      let armed = false
+      const sleep = async (ms: number) => {
+        if (armed) queued()
+        await new Promise((done) => setTimeout(done, Math.min(ms, 5)))
+      }
+      const checkouts: Record<string, "own" | "foreign"> = { "/survivor": "own" }
+      const { setup, directory, before } = await vanish("/survivor", checkouts, { lock: { sleep } })
+      let free!: () => void
+      let taken!: () => void
+      const acquired = new Promise<void>((done) => (taken = done))
+      const held = withDiskLock(setup.common, directory, { sessionID: "ses_other", waitMs: 5_000 }, async () => {
+        taken()
+        await new Promise<void>((done) => (free = done))
+      })
+      await acquired
+      armed = true
+      const listing = run(setup, { method: "list" })
+      await Promise.race([waiting, listing])
+      // While the repair waits, the checkout it verified now belongs to another repository.
+      checkouts["/survivor"] = "foreign"
+      free()
+      await held
+      const result = await listing
+      expect(result.metadata.repaired).toEqual([])
+      expect(result.metadata.failed).toEqual([expect.stringContaining("ses_fake1")])
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+      expect(lane(setup.fake)).toMatchObject({ state: "active", parentDir: GONE_PARENT })
+      expect(readClaim(setup.common, directory).kind).toBe("present")
+    })
+
+    test("a git common dir that is back before the registry write leaves the lane active", async () => {
+      const { setup, before } = await vanish("/survivor", { "/survivor": "own" }, { repositoryFlickers: true })
+      const result = await run(setup, { method: "list" })
+      expect(result.metadata.repositoryGone).toEqual([])
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+      expect(lane(setup.fake)?.state).toBe("active")
+    })
+
+    const resume = (setup: Setup) => setup.fake.fire.tool("execute.before", call({ sessionID: "ses_fake1", prompt: "again" }))
+
+    test("a resume of a lane whose repository and worktree are gone retires it in the registry alone, taking no lock", async () => {
+      // The recorded parent checkout was resolved, so its gone common dir is cached: a lock through it would create that directory again.
+      const { setup, before } = await vanish("/elsewhere", {}, { repositoryGone: true, keepParentDir: true })
+      await resume(setup).catch(() => {})
+      expect(lane(setup.fake)?.state).toBe("removed")
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+      expect(existsSync(setup.common)).toBe(false)
+    })
+
+    test("a resume of a lane whose repository is gone but whose worktree is still there is refused, taking no lock and retiring nothing", async () => {
+      const { setup, before } = await vanish("/elsewhere", {}, { repositoryGone: true, keepParentDir: true, worktreeStays: true })
+      await expect(resume(setup)).rejects.toThrow("its repository is gone")
+      expect(lane(setup.fake)?.state).toBe("active")
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+      expect(existsSync(setup.common)).toBe(false)
+    })
+
+    test("a resume of a removing lane whose repository is gone is refused, taking no lock and retiring nothing", async () => {
+      const { setup } = await vanish("/elsewhere", {}, { repositoryGone: true, keepParentDir: true, state: "removing" })
+      await expect(resume(setup)).rejects.toThrow("its repository is gone")
+      expect(lane(setup.fake)?.state).toBe("removing")
+      expect(existsSync(setup.common)).toBe(false)
+    })
+  })
+
+  test("a lane is not created when its repository's git common dir cannot be read", async () => {
+    let failNext = false
+    const own: { common?: string } = {}
+    const setup = await start({
+      commonDir: async () => {
+        if (!failNext) return own.common
+        failNext = false
+        return undefined
+      },
+    })
+    own.common = setup.common
+    // One lookup fails; the next would succeed, so a lane recorded without it would get a root-commit-only identity.
+    failNext = true
+    await expect(spawn(setup)).rejects.toThrow("git common directory")
+    expect(lane(setup.fake)).toBeUndefined()
+    expect(setup.worktree.calls.map((entry) => entry.method)).toEqual(["create", "remove"])
   })
 
   test("an aborted signal stops before the merge and leaves the lane active", async () => {
