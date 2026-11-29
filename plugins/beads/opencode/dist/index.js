@@ -6297,64 +6297,7 @@ function readPrCreate(source, readFile) {
     return { ...refuse(`--body-file ${named.path}: ${read.reason}`), ...read.cause === undefined ? {} : { cause: read.cause } };
   return { kind: "form", body: { text: read.text, source: `--body-file ${named.path}` }, repo };
 }
-var GH_BUILTINS = new Set([
-  "agent-task",
-  "alias",
-  "api",
-  "attestation",
-  "auth",
-  "browse",
-  "cache",
-  "codespace",
-  "completion",
-  "config",
-  "copilot",
-  "discussion",
-  "event",
-  "extension",
-  "gist",
-  "gpg-key",
-  "help",
-  "issue",
-  "label",
-  "licenses",
-  "org",
-  "pr",
-  "preview",
-  "project",
-  "release",
-  "repo",
-  "ruleset",
-  "run",
-  "search",
-  "secret",
-  "skill",
-  "ssh-key",
-  "status",
-  "variable",
-  "workflow",
-  "--help",
-  "--version"
-]);
-var WATCHED = new Set(["gh", "pr", "create", "new"]);
-var BROWSER_FLAG = /^(?:--web|--browser)(?:=|$)|^-[A-Za-z]*w[A-Za-z]*$/;
-var DISPATCH_ENV = /\b(?:GH_[A-Z0-9_]+|BROWSER|PAGER|EDITOR|VISUAL|GIT_PAGER)\b/;
-var GH_READ_FORMS = new Map([
-  ["release", new Set(["list", "view", "download"])],
-  ["search", new Set(["issues", "prs", "repos", "code", "commits"])],
-  ["run", new Set(["list", "view", "watch"])],
-  ["issue", new Set(["list", "view", "status"])],
-  ["pr", new Set(["view", "list", "checks", "status", "diff"])],
-  ["repo", new Set(["view"])],
-  ["workflow", new Set(["list", "view"])],
-  ["label", new Set(["list"])],
-  ["auth", new Set(["status"])]
-]);
-var LAUNCHERS2 = new Set(["env", "eval", "source", ".", "xargs", "sudo", "doas", "timeout", "nohup", "nice", "exec", "command", "time", "watch", "setsid", "stdbuf", "busybox"]);
-var SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
-var COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
 var ASSIGNMENT4 = /^[A-Za-z_][A-Za-z0-9_]*=/;
-var MAX_RESCAN_DEPTH = 4;
 var basename5 = (value) => value.slice(value.lastIndexOf("/") + 1);
 function opaque(word, text) {
   return word.expands || /\$['"]/.test(text.slice(word.start, word.end));
@@ -6484,125 +6427,34 @@ function otherReason(state) {
   return true;
 }
 function apiIn(values, opaques, state) {
-  let found = false;
-  for (const [i, value] of values.entries()) {
-    if (opaques[i] === true || basename5(value) !== "gh" || values[i + 1] !== "api" || opaques[i + 1] === true)
-      continue;
-    const targets = apiTargets(values.slice(i + 2), opaques.slice(i + 2), state.env);
-    state.api.push(...targets);
-    found ||= targets.length > 0;
-  }
-  return found;
-}
-function wordsMayCreate(values, opaques, context) {
-  const first = values.indexOf("pr");
-  if (first >= 0 && values.slice(first + 1).some((value) => value === "create" || value === "new"))
-    return true;
-  const anyOpaque = opaques.some(Boolean);
-  const commandIndex = values.findIndex((value) => !ASSIGNMENT4.test(value));
-  const cleared = new Set;
-  const gh = commandIndex;
-  if (gh >= 0 && opaques[gh] !== true && basename5(values[gh]) === "gh") {
-    const operand = values[gh + 1];
-    const verb = values[gh + 2];
-    const literal = operand !== undefined && opaques[gh + 1] !== true;
-    const listed = literal && verb !== undefined && opaques[gh + 2] !== true && GH_READ_FORMS.get(operand)?.has(verb) === true;
-    const dispatch = context.dispatchEnv || opaques.slice(0, gh).some(Boolean) || values.slice(gh + 1).some((word, j) => opaques[gh + 1 + j] !== true && BROWSER_FLAG.test(word));
-    if (listed && dispatch && (anyOpaque || context.opaque))
-      return true;
-    if (listed && !dispatch || literal && operand === "status")
-      cleared.add(gh).add(gh + 1);
-  }
-  const launcher = values[commandIndex] === undefined ? "" : basename5(values[commandIndex]);
-  if (anyOpaque && opaques[commandIndex] !== true) {
-    if (LAUNCHERS2.has(launcher))
-      return true;
-    if (SHELLS.has(launcher)) {
-      const flag = values.findIndex((word, j) => j > commandIndex && opaques[j] !== true && COMMAND_FLAG.test(word));
-      if (flag >= 0 && opaques.slice(flag + 1).some(Boolean))
-        return true;
-    }
-  }
-  for (const [i, value] of values.entries()) {
-    if (opaques[i] === true)
-      continue;
-    if (basename5(value) === "gh") {
-      const operand = values[i + 1];
-      if (operand !== undefined && !GH_BUILTINS.has(operand))
-        return true;
-    }
-    const api = basename5(value) === "gh" && values[i + 1] === "api" && opaques[i + 1] !== true;
-    if (anyOpaque && !api && !cleared.has(i) && WATCHED.has(basename5(value)))
-      return true;
-  }
-  if (opaques[commandIndex] === true)
-    return true;
-  return false;
-}
-function stdinTexts(item, text) {
-  return [
-    ...item.hereDocuments.map((document) => ({ text: document.body, opaque: false })),
-    ...item.redirects.filter((word) => word.hereString === true).map((word) => ({ text: word.value, opaque: opaque(word, text) }))
-  ];
-}
-function textNamesGh(text) {
-  if (/\bgh\b/.test(text) || /\bpr\b[\s\S]*\b(?:create|new)\b/.test(text))
-    return true;
-  const scan = scanShell(text);
-  if (!scan.complete)
-    return true;
-  return scan.items.some((item) => {
-    if (item.kind !== "command")
-      return false;
-    const opaques = item.words.map((word) => opaque(word, text));
-    const first = item.words.findIndex((word) => !ASSIGNMENT4.test(word.value));
-    return item.words.some((word, i) => opaques[i] !== true && basename5(word.value) === "gh" || i === first && opaques[i] === true);
-  });
-}
-function stdinMayCreate(item, text, depth, state) {
-  const documents = stdinTexts(item, text);
-  if (documents.length === 0)
+  const i = values.findIndex((value) => !ASSIGNMENT4.test(value));
+  if (i < 0 || opaques[i] === true || basename5(values[i]) !== "gh" || values[i + 1] !== "api" || opaques[i + 1] === true)
     return false;
-  if (depth >= MAX_RESCAN_DEPTH)
-    return otherReason(state);
-  let may = false;
-  for (const document of documents) {
-    if (textMayCreate(document.text, depth + 1, state))
-      may = true;
-    if (document.opaque || textNamesGh(document.text))
-      may = otherReason(state);
-  }
-  return may;
+  const targets = apiTargets(values.slice(i + 2), opaques.slice(i + 2), state.env);
+  state.api.push(...targets);
+  return targets.length > 0;
 }
-function shellTextIn(values, opaques) {
-  const found = [];
-  const literal = (from) => values.slice(from).filter((_, i) => opaques[from + i] !== true);
-  for (const [i, value] of values.entries()) {
-    if (opaques[i] === true)
-      continue;
-    const name = basename5(value);
-    if (name === "env")
-      found.push(...literal(i + 1));
-    else if (SHELLS.has(name)) {
-      const flag = values.findIndex((word, j) => j > i && opaques[j] !== true && COMMAND_FLAG.test(word));
-      const script = flag < 0 || opaques[flag + 1] === true ? undefined : values[flag + 1];
-      if (script !== undefined)
-        found.push(script);
-    } else if (value === "eval" || value === "source" || value === ".") {
-      const words = literal(i + 1);
-      if (words.length > 0)
-        found.push(words.join(" "));
-    }
-  }
-  return found;
+function wordsMayCreate(values, opaques) {
+  const head = values.findIndex((value) => !ASSIGNMENT4.test(value));
+  if (head < 0)
+    return false;
+  if (opaques[head] === true)
+    return values.some((value, i) => i > head && opaques[i] !== true && value === "pr");
+  if (basename5(values[head]) !== "gh")
+    return false;
+  const [sub, verb] = [values[head + 1], values[head + 2]];
+  if (sub !== undefined && opaques[head + 1] === true)
+    return true;
+  if (sub !== "pr")
+    return false;
+  return verb !== undefined && (opaques[head + 2] === true || verb === "create" || verb === "new");
 }
-function textMayCreate(text, depth, state) {
+function textMayCreate(text, state) {
   let may = false;
-  const context = { dispatchEnv: DISPATCH_ENV.test(text), opaque: false };
   const judge = (values, opaques) => {
     if (apiIn(values, opaques, state))
       may = true;
-    if (wordsMayCreate(values, opaques, context))
+    if (wordsMayCreate(values, opaques))
       may = otherReason(state);
   };
   const scan = scanShell(text);
@@ -6610,25 +6462,10 @@ function textMayCreate(text, depth, state) {
     judge(text.split(/[\s'"]+/), []);
     return may;
   }
-  context.opaque = scan.items.some((item) => item.kind === "command" && item.words.some((word) => opaque(word, text)));
   for (const item of scan.items) {
     if (item.kind !== "command")
       continue;
-    const values = item.words.map((word) => word.value);
-    const opaques = item.words.map((word) => opaque(word, text));
-    judge(values, opaques);
-    if (stdinMayCreate(item, text, depth, state))
-      may = true;
-    const scripts = shellTextIn(values, opaques);
-    if (scripts.length === 0)
-      continue;
-    if (depth >= MAX_RESCAN_DEPTH) {
-      may = otherReason(state);
-      continue;
-    }
-    for (const script of scripts)
-      if (textMayCreate(script, depth + 1, state))
-        may = true;
+    judge(item.words.map((word) => word.value), item.words.map((word) => opaque(word, text)));
   }
   return may;
 }
@@ -6639,7 +6476,7 @@ function scanCreate(parsed, env = {}) {
   const state = { env, api: [], other: false };
   let may = false;
   for (const level of levels(parsed))
-    if (textMayCreate(level.command, 0, state))
+    if (textMayCreate(level.command, state))
       may = true;
   return { may, api: state.api, other: state.other };
 }

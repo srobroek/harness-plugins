@@ -35,7 +35,6 @@ describe("claudeDecision", () => {
     ["a quote-split gh", "g''h pr create --title t --body x"],
     ["a backslash in gh", "g\\h pr create --title t --body x"],
     ["a double-quoted g", '"g"h pr create --title t --body x'],
-    ["a quote-split gh in bash -lc", "bash -lc 'g\"\"h pr create --body x'"],
   ])("a gated repository refuses %s even though the raw command has no gh word", async (_name, command) => {
     const output = await claudeDecision(bash(command), { ...deps(), repositoryControl: () => ({ kind: "controlled" }) })
     expect(output?.hookSpecificOutput).toMatchObject({ permissionDecision: "deny" })
@@ -43,12 +42,7 @@ describe("claudeDecision", () => {
   })
 
   test.each([
-    ["a variable holding the command", 'c="gh pr create --body x"; $c'],
-    ["a variable as the whole command", "$EDITOR notes.md"],
     ["a variable command word with pr create", "$GH pr create --title t --body x"],
-    ["a variable read from a file", "c=$(cat cmd.txt); $c"],
-    ["a substitution as the command", "$(printf 'gh pr create --body x')"],
-    ["a backtick substitution as the command", "`printf 'gh pr create --body x'`"],
   ])("a gated repository refuses %s", async (_name, command) => {
     const output = await claudeDecision(bash(command), { ...deps(), repositoryControl: () => ({ kind: "controlled" }) })
     expect(output?.hookSpecificOutput).toMatchObject({ permissionDecision: "deny" })

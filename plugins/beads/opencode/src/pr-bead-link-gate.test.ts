@@ -335,17 +335,27 @@ describe("decidePrBeadLink", () => {
     expect(decide("git push origin main", deps)).toBeNull()
   })
 
-  describe("a literal read-only gh subcommand is not a PR creation", () => {
-    const readOnly = [
+  describe("only a gh in command position that names, or may name, pr create counts", () => {
+    const passes = [
       'gh release list --repo o/r --json tagName --jq ".[0]" && echo "$(date)"',
       "gh search issues --repo o/r foo $(echo bar)",
       'gh issue view 12 --repo o/r --json title --jq .title; echo "$HOME"',
       "gh pr view $(git branch --show-current) --json state",
       "gh pr checks $NUM",
       "gh run list --limit $N",
+      "gh pr view 1 --web",
+      "GH_BROWSER=$X gh pr view 1 --web",
+      "gh pr list | head -n 3 && echo $(date)",
+      "gh extension list $X",
+      "env gh release list $X",
+      "timeout 5 gh release list $X",
+      "echo gh pr create",
+      "grep 'gh pr create' notes.md $X",
+      "git commit -m 'run gh pr create later' $X",
       "cat <<'EOF'\nuses $(date) and mentions nothing\nEOF",
+      "cat <<EOF\nrun at $(date) and write it up\nEOF",
     ]
-    for (const command of readOnly) {
+    for (const command of passes) {
       test(`passes ${JSON.stringify(command)}`, () => {
         expect(mayCreatePr(parse(command))).toBe(false)
       })
@@ -354,51 +364,24 @@ describe("decidePrBeadLink", () => {
       expect(mayCreatePr(parse('gh search issues --repo o/r "pr create" --json number $(echo x)'))).toBe(false)
     })
     for (const command of [
+      "gh pr create --title t",
+      "gh pr new --title t",
       "gh $SUB create --title t",
       "gh pr $VERB --title t",
       "gh $(echo pr) create",
+      "gh pr `echo create`",
       "$GH pr create",
-      "gh pr -R owner/repo $VERB",
-      "gh pr --repo owner/repo $VERB",
-      "gh -R x pr $VERB",
-      "gh --hostname h pr $VERB",
-      'bash -c "$S" gh release',
-      'sh -c "$S" gh release list',
-      'bash -c "$S"',
-      "xargs gh release $X",
-      "env gh release list $X",
-      'eval gh release list "$X"',
-      "sudo gh release list $X",
-      "timeout 5 gh release list $X",
-      'gh extension exec "$X"',
-      "gh alias set co $X",
-      "gh alias $X",
-      "gh repo $V o/r",
-      "gh repo fork $X",
-      "gh workflow run $X",
-      "gh release $V",
-      "gh codespace ssh $X",
+      "FOO=1 gh pr create --title t",
+      "git push && gh pr create --title t",
       "gh api repos/o/r/pulls -X POST $X",
-      "GH_BROWSER=$X gh pr view 1 --web",
-      "GH_PAGER=$X gh pr diff 1",
-      "export GH_PAGER=$X; gh pr diff 1",
-      "env GH_BROWSER=x gh pr view 1 --web $X",
-      "BROWSER=$X gh pr view 1 -w",
-      "gh pr view 1 --web $X",
-      "gh pr view 1 -w $X",
-      "gh pr view $X --browser b",
-      "export PAGER=less; gh pr diff $X",
-      "declare -x GH_EDITOR=e; gh run list $X",
-      "GH_HOST=h gh pr view $X",
-      "GH_CONFIG_DIR=/tmp/c gh pr view $X",
-      "GH_FOO=1 gh pr view $X",
-      "VISUAL=v GIT_PAGER=p gh pr diff $X",
-      "A=$X gh pr view 1",
     ]) {
       test(`still refuses ${JSON.stringify(command)}`, () => {
         expect(mayCreatePr(parse(command))).toBe(true)
       })
     }
+    test("a literal create without a Bead line is refused with the form it read", () => {
+      expect(decide("gh pr create --title t --body 'No bead here'")?.reason).toContain("This PR names no bead.")
+    })
   })
 
   test("passes an exact form that names a bead without a repository lookup or a note", () => {

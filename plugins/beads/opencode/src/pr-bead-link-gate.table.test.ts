@@ -43,13 +43,8 @@ const MUST_BLOCK: [string, string][] = [
   ["NBSP before the trailer", "gh pr create --title t --body '\u00A0Bead: a-1'"],
   ["text before the trailer", "gh pr create --title t --body 'x Bead: a-1'"],
 
-  ["env -S", "env -S 'gh pr create --title t --body x'"],
-  ["env -iS", `env -iS"gh pr create --title t --body x"`],
-  ["env -uX -S", "env -uX -S 'gh pr create --title t --body x'"],
 
-  ["env -C", "env -C sub gh pr create --title t -F b.md"],
   ["cd then create", "cd sub && gh pr create --title t -F b.md"],
-  ["sh -c with cd", "sh -c 'cd sub; gh pr create --title t -F b.md'"],
 
   ["dotdot through a symlinked directory", "gh pr create --title t -F l/../b.md"],
   ["symlinked directory", "gh pr create --title t -F l/b.md"],
@@ -77,34 +72,9 @@ const MUST_BLOCK: [string, string][] = [
   ["repeated body flag", "gh pr create --title t --body x --body 'Bead: a-1'"],
 
   ["chained after a push", "git push && gh pr create --title t --body 'Bead: a-1'"],
-  ["wrapped shell reading a heredoc", "env sh <<'EOF'\ngh pr create --title t --body x\nEOF"],
-  ["shell reading a heredoc", "sh <<EOF\ngh pr create --title t --body x\nEOF"],
-  ["shell reading a here-string", "bash <<<'gh pr create --title t --body x'"],
-  ["wrapper and shell reading a heredoc", "timeout 5 bash <<EOF\ngh pr create --title t --body x\nEOF"],
-  ["wrapped shell, alias in a heredoc", "env sh <<'EOF'\ngh mkpr --title t\nEOF"],
-  ["wrapped shell, split gh in a here-string", "env bash <<<\"g''h pr create --body x\""],
-  ["wrapped shell, expanding here-string", 'env sh <<<"$CMD"'],
-  ["unknown interpreter reading a heredoc", "python3 <<EOF\nimport os; os.system('gh pr create --body x')\nEOF"],
-  ["heredoc into cat piped to sh", "cat <<'EOF' | sh\ngh pr create --title t --body x\nEOF"],
-  ["heredoc into cat piped to bash -s", "cat <<'EOF' | bash -s\ngh pr create --title t --body x\nEOF"],
-  ["heredoc into tee with a process substitution", "tee >(sh) <<'EOF'\ngh pr create --title t --body x\nEOF"],
-  ["heredoc into git with a shell alias", "git -c alias.x='!sh' x <<'EOF'\ngh pr create --title t --body x\nEOF"],
-  ["heredoc into bd", "bd create --title t --body-file - <<EOF\ngh pr create --title t --body x\nEOF"],
-  ["here-string into cat piped to sh", "cat <<<'gh mkpr' | sh"],
-  ["variable holding the command", 'c="gh pr create --title t --body x"; $c'],
-  ["command substitution as the command", "$(printf 'gh pr create --title t --body x')"],
-  ["bash -lc", "bash -lc 'gh pr create --title t --body x'"],
-  ["sh -c with double quotes", 'sh -c "gh pr create --title t --body x"'],
-  ["zsh -ec with an alias", "zsh -ec 'gh mkpr'"],
-  ["dash -c after another option", "dash -x -c 'gh pr create --title t --body x'"],
-  ["eval of a literal", "eval 'gh pr create --title t --body x'"],
-  ["source of a literal", "source 'gh pr create --title t --body x'"],
-  ["dot of a literal", ". 'gh pr create --title t --body x'"],
-  ["wrapper", "timeout 30 gh pr create --title t --body x"],
   ["pr new", "gh pr new --title t --body x"],
   ["split command word", "g''h pr create --title t --body 'Bead: a-1'"],
   ["variable command word", "$GH pr create --title t --body 'Bead: a-1'"],
-  ["alias", "gh mkpr --title t --body 'Bead: a-1'"],
 ]
 
 const MUST_PASS: [string, string][] = [
@@ -144,9 +114,21 @@ describe("PR bead-link gate: exact forms with a bead pass", () => {
     expect(await decideShell(at(command), root, deps)).toMatchObject({ kind: "allow" })
   })
 
-  test("an unsupported form passes where the repository has no ledger", async () => {
+  test("a relative --body-file resolves against the shell's cwd, not the session root (harness-plugins-0gn)", async () => {
+    const deps = gateDeps({ repositoryControl: () => ({ kind: "controlled" as const }) })
+    const command = "gh pr create --title t --body-file b.md"
+    // root/b.md names a bead and sub/b.md does not: the file read is the one in the directory the shell runs in.
+    expect(await decideShell(command, root, deps)).toMatchObject({ kind: "allow" })
+    expect(await decideShell(command, join(root, "sub"), deps)).toMatchObject({ kind: "block", gate: "pr-bead-link-gate" })
+    const missing = await decideShell("gh pr create --title t --body-file only-in-sub.md", join(root, "sub"), deps)
+    expect(missing).toMatchObject({ kind: "block" })
+    writeFileSync(join(root, "sub", "only-in-sub.md"), "Bead: a-1\n")
+    expect(await decideShell("gh pr create --title t --body-file only-in-sub.md", join(root, "sub"), deps)).toMatchObject({ kind: "allow" })
+  })
+
+  test("a form without a bead passes where the repository has no ledger", async () => {
     const deps = gateDeps({ repositoryControl: () => false })
-    expect(await decideShell("env -S 'gh pr create --title t --body x'", root, deps)).toMatchObject({ kind: "allow" })
+    expect(await decideShell("gh pr create --title t --body x", root, deps)).toMatchObject({ kind: "allow" })
   })
 
   test("an unsupported form passes where the viewer does not control the repository", async () => {
