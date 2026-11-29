@@ -3661,6 +3661,23 @@ describe("pending cleanup: one remover per worktree", () => {
     await h.finish()
   })
 
+  test("a retry that is refused says why once, and again when the reason changes", async () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const h = await harness("pending-refused", { warn: (message, fields) => warnings.push({ message, fields }) })
+    await h.pending.record(h.f.receipt, "ses_lead")
+    writeFileSync(join(h.f.linked, "scratch.txt"), "not committed")
+    await h.pending.start()
+    await h.idle()
+    h.advance(60_000)
+    await h.idle()
+    expect(removed(h)).toBe(false)
+    const refusals = warnings.filter((entry) => entry.message.includes("refused"))
+    expect(refusals).toHaveLength(1)
+    expect(refusals[0]?.fields.receiptId).toBe(h.f.receipt.receiptId)
+    expect(typeof refusals[0]?.fields.reason).toBe("string")
+    await h.finish()
+  })
+
   test("a receipt landed with beads open is nudged once; after the beads close, the next idle removes the worktree", async () => {
     const h = await harness("pending-retry", { beadStatus: "open" })
     await h.pending.record(h.f.receipt, "ses_lead")

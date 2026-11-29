@@ -229,14 +229,17 @@ export async function authorizeExplicit(
   ask: (request: ExplicitRequest) => Promise<void>,
   sessionID: string,
   request: ExplicitRequest,
+  warn: (message: string, fields: Record<string, unknown>) => void = (message, fields) => console.warn(`delivery: ${message}`, fields),
 ): Promise<void> {
+  const failed = (what: string) => (error: unknown) =>
+    warn(`${what} could not be recorded; the cleanup goes on`, { worktree: request.worktree, error: error instanceof Error ? error.message : String(error) })
   try {
     await ask(request)
   } catch (error) {
-    await pending?.deny(request.worktree, sessionID).catch(() => {})
+    await pending?.deny(request.worktree, sessionID).catch(failed("a cleanup denial"))
     throw error
   }
-  await pending?.arm(request.worktree).catch(() => {})
+  await pending?.arm(request.worktree).catch(failed("the cleanup re-arm"))
   const deferred = pending === undefined ? undefined : explicitDeferral(await pending.ownership(request.worktree))
   if (deferred !== undefined) throw new CleanupDeferred(deferred)
 }
@@ -1045,13 +1048,13 @@ export function createPendingCleanup(deps: PendingDeps) {
         host: coordination.host(),
         ...(explicit === undefined
           ? {}
-          : { authorize: (request: ExplicitRequest) => authorizeExplicit(coordination, explicit.ask, explicit.sessionID, request) }),
+          : { authorize: (request: ExplicitRequest) => authorizeExplicit(coordination, explicit.ask, explicit.sessionID, request, emit) }),
       }
     }
 
   /** `authorize` and the removal dependencies for an explicit `delivery_cleanup` call, in whichever repository it names. */
   const explicit = (ask: (request: ExplicitRequest) => Promise<void>, sessionID: string) => ({
-    authorize: (request: ExplicitRequest) => authorizeExplicit(explicitIn(own), ask, sessionID, request),
+    authorize: (request: ExplicitRequest) => authorizeExplicit(explicitIn(own), ask, sessionID, request, emit),
     ...removalIn(own, sessionID),
     coordinate: coordinateWith([sessionID], { ask, sessionID }),
   })
@@ -1234,10 +1237,19 @@ export function createPendingCleanup(deps: PendingDeps) {
                 ...removalIn(own, sessionID, meta?.sessionID),
                 ...deps.cleanup,
               })
-        } catch {
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          warnOnce(`retry-threw:${idOf(receipt)}:${reason}`, "the cleanup retry of a landed receipt failed", { receiptId: receipt.receiptId, repo: key, error: reason })
           continue
         }
-        // A refusal is silent: the proofs say what is missing and a later turn end tries again.
+        // A refusal says what is missing, once per reason; a later turn end tries again.
+        if (!result.ok) {
+          warnOnce(`retry-refused:${idOf(receipt)}:${result.reason}`, "the cleanup retry of a landed receipt was refused", {
+            receiptId: receipt.receiptId,
+            repo: key,
+            reason: result.reason,
+          })
+        }
         if (result.ok && result.partlyRemoved) {
           // A removal that stopped part-way needs a person: it is not retried here (every rerun would
           // refuse the half-removed tree), its landing record stays, and the session is told.

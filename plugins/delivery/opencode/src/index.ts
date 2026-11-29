@@ -271,7 +271,12 @@ export async function setupDelivery(
         if (denied && cleanup !== undefined) cleanup.denied = true
         // Cleanup that did not finish stays pending: delivery retries it when a turn ends.
         if (cleanup?.ok !== true) {
-          await pending.record(outcome.receipt, context.sessionID, { denied }).catch(() => {})
+          await pending.record(outcome.receipt, context.sessionID, { denied }).catch((error: unknown) => {
+            console.warn("delivery: the unfinished cleanup could not be recorded for a later retry", {
+              receiptId: outcome.receipt.receiptId,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          })
         }
         const output = landOutput(outcome, cleanup)
         const content = cleanup === undefined ? outcome.text : textAfterCleanup(outcome.text, cleanup)

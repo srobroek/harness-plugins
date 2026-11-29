@@ -6791,14 +6791,15 @@ function receiptSettled(directory, receiptId) {
     return false;
   }
 }
-async function authorizeExplicit(pending, ask, sessionID, request) {
+async function authorizeExplicit(pending, ask, sessionID, request, warn = (message, fields) => console.warn(`delivery: ${message}`, fields)) {
+  const failed = (what) => (error) => warn(`${what} could not be recorded; the cleanup goes on`, { worktree: request.worktree, error: error instanceof Error ? error.message : String(error) });
   try {
     await ask(request);
   } catch (error) {
-    await pending?.deny(request.worktree, sessionID).catch(() => {});
+    await pending?.deny(request.worktree, sessionID).catch(failed("a cleanup denial"));
     throw error;
   }
-  await pending?.arm(request.worktree).catch(() => {});
+  await pending?.arm(request.worktree).catch(failed("the cleanup re-arm"));
   const deferred = pending === undefined ? undefined : explicitDeferral(await pending.ownership(request.worktree));
   if (deferred !== undefined)
     throw new CleanupDeferred(deferred);
@@ -7322,11 +7323,11 @@ function createPendingCleanup(deps) {
     return {
       ...coordination.removalFor(...sessionIDs),
       host: coordination.host(),
-      ...explicit === undefined ? {} : { authorize: (request) => authorizeExplicit(coordination, explicit.ask, explicit.sessionID, request) }
+      ...explicit === undefined ? {} : { authorize: (request) => authorizeExplicit(coordination, explicit.ask, explicit.sessionID, request, emit) }
     };
   };
   const explicit = (ask, sessionID) => ({
-    authorize: (request) => authorizeExplicit(explicitIn(own), ask, sessionID, request),
+    authorize: (request) => authorizeExplicit(explicitIn(own), ask, sessionID, request, emit),
     ...removalIn(own, sessionID),
     coordinate: coordinateWith([sessionID], { ask, sessionID })
   });
@@ -7487,8 +7488,17 @@ function createPendingCleanup(deps) {
             ...removalIn(own, sessionID, meta?.sessionID),
             ...deps.cleanup
           });
-        } catch {
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          warnOnce(`retry-threw:${idOf(receipt)}:${reason}`, "the cleanup retry of a landed receipt failed", { receiptId: receipt.receiptId, repo: key, error: reason });
           continue;
+        }
+        if (!result.ok) {
+          warnOnce(`retry-refused:${idOf(receipt)}:${result.reason}`, "the cleanup retry of a landed receipt was refused", {
+            receiptId: receipt.receiptId,
+            repo: key,
+            reason: result.reason
+          });
         }
         if (result.ok && result.partlyRemoved) {
           doneIds.add(idOf(receipt));
@@ -8151,7 +8161,12 @@ async function setupDelivery(ctx, overrides = {}) {
         if (denied && cleanup !== undefined)
           cleanup.denied = true;
         if (cleanup?.ok !== true) {
-          await pending.record(outcome.receipt, context.sessionID, { denied }).catch(() => {});
+          await pending.record(outcome.receipt, context.sessionID, { denied }).catch((error) => {
+            console.warn("delivery: the unfinished cleanup could not be recorded for a later retry", {
+              receiptId: outcome.receipt.receiptId,
+              error: error instanceof Error ? error.message : String(error)
+            });
+          });
         }
         const output = landOutput(outcome, cleanup);
         const content = cleanup === undefined ? outcome.text : textAfterCleanup(outcome.text, cleanup);
