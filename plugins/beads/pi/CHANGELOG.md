@@ -1,3 +1,9 @@
+## beads [1.5.2](https://github.com/srobroek/harness-plugins/compare/beads--v1.5.1...beads--v1.5.2) (2026-11-29)
+
+### Bug Fixes
+
+* **speckit-beads:** nest the SpecKit run under its feature epic ([3336691](https://github.com/srobroek/harness-plugins/commit/3336691aa105dc8fe37a1dfabf6c4a33007633dd))
+
 ## beads [1.5.1](https://github.com/srobroek/harness-plugins/compare/beads--v1.5.0...beads--v1.5.1) (2026-11-28)
 
 ### Bug Fixes
