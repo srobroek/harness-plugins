@@ -1,3 +1,9 @@
+## quality [0.21.0](https://github.com/srobroek/harness-plugins/compare/quality--v0.20.1...quality--v0.21.0) (2026-11-29)
+
+### Features
+
+* **beads:** beads-feature formula and epic-feature-task hierarchy ([d88484a](https://github.com/srobroek/harness-plugins/commit/d88484a3f9296b7faaa7cdb63e725a5c70ad1bf8)), closes [GH#852](https://github.com/srobroek/GH/issues/852) [gastownhall/beads#5754](https://github.com/gastownhall/beads/issues/5754)
+
 ## quality [0.20.1](https://github.com/srobroek/harness-plugins/compare/quality--v0.20.0...quality--v0.20.1) (2026-11-26)
 
 ### Bug Fixes
