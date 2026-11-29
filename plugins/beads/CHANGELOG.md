@@ -1,3 +1,9 @@
+## beads [1.6.2](https://github.com/srobroek/harness-plugins/compare/beads--v1.6.1...beads--v1.6.2) (2026-11-29)
+
+### Bug Fixes
+
+* **beads:** judge only a gh in command position in the PR bead-link gate ([337f18f](https://github.com/srobroek/harness-plugins/commit/337f18f0ef54264dfd2d2abe1083e97a6ccf3b42))
+
 ## beads [1.6.1](https://github.com/srobroek/harness-plugins/compare/beads--v1.6.0...beads--v1.6.1) (2026-11-29)
 
 ### Bug Fixes
