@@ -1,3 +1,9 @@
+## modes [1.5.0](https://github.com/srobroek/harness-plugins/compare/modes--v1.4.1...modes--v1.5.0) (2026-11-29)
+
+### Features
+
+* **beads:** beads-feature formula and epic-feature-task hierarchy ([d88484a](https://github.com/srobroek/harness-plugins/commit/d88484a3f9296b7faaa7cdb63e725a5c70ad1bf8)), closes [GH#852](https://github.com/srobroek/GH/issues/852) [gastownhall/beads#5754](https://github.com/gastownhall/beads/issues/5754)
+
 ## modes [1.4.1](https://github.com/srobroek/harness-plugins/compare/modes--v1.4.0...modes--v1.4.1) (2026-11-25)
 
 ### Bug Fixes
