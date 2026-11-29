@@ -177,6 +177,16 @@ export function installFormulas(repo: string, srcDir: string): string[] {
   return copies.map(({ name }) => `copied ${name}`)
 }
 
+/**
+ * A note when the beads plugin's `beads-feature` formula is missing: user stories can then not
+ * become features. The beads plugin ships and installs it; no plugin imports another.
+ */
+export function storyFormulaNote(repo: string): string | undefined {
+  if (lstatSync(join(repo, ".beads", "formulas", "beads-feature.formula.toml"), { throwIfNoEntry: false })?.isFile())
+    return undefined
+  return "beads-feature is not installed; run the beads plugin's beads_formulas tool to split user stories into features"
+}
+
 /** Extension ids `specify` records as installed in `.specify/extensions/.registry`. */
 export function installedExtensions(repo: string): Set<string> {
   const registry = join(repo, ".specify", "extensions", ".registry")
@@ -368,7 +378,9 @@ export async function runSetup(params: SetupParams, cwd: string, signal?: AbortS
     }
     current = "formulas"
     const copied = installFormulas(repo, join(pluginRoot(), "formulas"))
-    record(current, copied.length ? "done" : "skipped", copied.length ? copied.join(", ") : "every formula already present")
+    const story = storyFormulaNote(repo)
+    const formulas = copied.length ? copied.join(", ") : "every formula already present"
+    record(current, copied.length ? "done" : "skipped", story ? `${formulas}; ${story}` : formulas)
     current = "gitignore"
     const gitignore = ensureGitignore(repo)
     record(current, gitignore.startsWith("appended") ? "done" : "skipped", gitignore)

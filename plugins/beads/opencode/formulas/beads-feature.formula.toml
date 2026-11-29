@@ -1,0 +1,109 @@
+# beads-feature: one feature of an epic, from design to delivery.
+#
+#   epic                      (plain bd epic)
+#   └── <title>               (this molecule; bond it under the epic)
+#       ├── design
+#       ├── tests             (only with tdd=yes, the default)
+#       ├── implement         (the feature's tasks are its children)
+#       ├── docs              (project docs, not only the feature's)
+#       ├── review            (findings are its children; re-reviewed until clean)
+#       ├── signoff           (human gate; only with signoff=yes, the default)
+#       └── deliver           (lands the change; files flag follow-ups)
+#
+# Bond it under its epic, or under a SpecKit run's implement step for one user story:
+#   bd mol bond beads-feature <parent> --type parallel --pour --ref <slug> --var title="<title>"
+# bd titles the root from the title var (a formula without one gets the formula name).
+# bd refuses to close a step while it has an open child, so tasks hold implement open and
+# findings hold review open; no waits_for is needed.
+#
+# Each step carries a fixed `feature:<step>` label, so `bd ready --label feature:review`
+# lists every review waiting across features. bd before 1.4.0 does not fill variables into
+# labels, metadata or assignee (gastownhall/beads#5754, fixed in 1.4.0), so neither the
+# labels nor the metadata name the feature.
+#
+# The review loop lives in the review step's description, not in a bd `loop`: bd cooks a
+# conditional loop once and leaves its `until` to an external runtime it does not ship.
+formula = "beads-feature"
+description = "Feature {{title}}: design it, test it first, build its tasks, bring the project docs up to date, review it until clean, get it signed off and deliver it as one change."
+type = "workflow"
+version = 1
+
+[vars.title]
+description = "The feature's name, used in every step title"
+required = true
+
+[vars.tdd]
+description = "yes writes the failing acceptance tests before implement; no drops the tests step (spikes)"
+default = "yes"
+enum = ["yes", "no"]
+
+[vars.signoff]
+description = "yes gates deliver on a human sign-off after review; no drops the gate"
+default = "yes"
+enum = ["yes", "no"]
+
+[[steps]]
+id = "design"
+title = "design {{title}}"
+type = "task"
+labels = ["feature:design"]
+metadata = { execution_agent_type = "implementer-high" }
+description = "Decide the feature's technical design: components, interfaces, data and the risks to settle first. Record it on this bead or in the doc the project keeps designs in. When a plan already covers it (SpecKit plan.md, an ADR), close this step with a note naming that document."
+
+[[steps]]
+id = "tests"
+title = "tests {{title}}"
+type = "task"
+needs = ["design"]
+condition = "{{tdd}} == yes"
+labels = ["feature:tests"]
+metadata = { execution_agent_type = "implementer" }
+description = "Write the feature's acceptance tests from its acceptance criteria before any implementation. Close this step when they run and fail for the missing behaviour, not for setup errors. Test tasks go under this step. Red-green inside each implement task still applies."
+
+[[steps]]
+id = "implement"
+title = "implement {{title}}"
+type = "task"
+needs = ["design", "tests"]
+labels = ["feature:implement"]
+metadata = { execution_agent_type = "operator" }
+description = "The feature's tasks are children of this step, each routed by its own execution_agent_type: bd ready, bd update <id> --claim, bd close <id> --reason. This step does no work itself: close it after its last child closes."
+
+[[steps]]
+id = "docs"
+title = "docs {{title}}"
+type = "task"
+needs = ["implement"]
+labels = ["feature:docs"]
+metadata = { execution_agent_type = "implementer" }
+description = "Bring the project's docs up to date with this change, not only the feature's own notes: README, docs/, AGENTS.md, skills and command help. Generated files such as CHANGELOG.md are out of scope. Close with a note listing the files changed, or why none needed a change."
+
+[[steps]]
+id = "review"
+title = "review {{title}}"
+type = "task"
+needs = ["docs"]
+labels = ["feature:review"]
+metadata = { execution_agent_type = "code-reviewer" }
+description = "Review the feature's code, tests and docs together against its acceptance criteria, in passes. Each pass: file every finding as a child of this step (bd create --parent <this step>) with execution_agent_type set to the agent that fixes it, usually implementer, and record the pass number with bd update <this step> --set-metadata review_pass=<N>. The fixes go back to those agents. A fix that changes behaviour the docs describe updates those docs in the same change, as the docs step defined them, and names the files on its finding. When every finding has closed, review again, docs included. Close this step after a pass that files no finding. After pass 3 with findings still open, stop and hand the step to the person."
+
+[[steps]]
+id = "signoff"
+title = "signoff {{title}}"
+type = "task"
+needs = ["review"]
+condition = "{{signoff}} == yes"
+labels = ["feature:signoff"]
+description = "Human sign-off on the reviewed change before it lands. Show the person the change, the review verdict and the passes it took. Only bd gate resolve closes the gate, and only after the person approves."
+
+[steps.gate]
+type = "human"
+
+[[steps]]
+id = "deliver"
+title = "deliver {{title}}"
+type = "task"
+needs = ["review", "signoff"]
+labels = ["feature:deliver"]
+metadata = { execution_agent_type = "shepherd" }
+description = "Land the feature as one change, as its delivery requirement says, and record merge_sha. When the PR's Flag: line names a flag, file its enable and remove tasks as children of the feature's epic before closing. Then close the feature's root."

@@ -371,7 +371,12 @@ describe("runSetup specify phases", () => {
     expect(rerun.ok).toBe(true)
     expect(specifyCalls()).not.toContain("extension add agent-context")
     expect(specifyCalls()).toContain("extension add bugfix")
-    expect(rerun.phases.find((row) => row.phase === "formulas")?.detail).toBe("every formula already present")
+    expect(rerun.phases.find((row) => row.phase === "formulas")?.detail).toBe(
+      "every formula already present; beads-feature is not installed; run the beads plugin's beads_formulas tool to split user stories into features",
+    )
+    writeFileSync(join(dir, ".beads", "formulas", "beads-feature.formula.toml"), 'formula = "beads-feature"\n')
+    const installed = await runSetup({}, dir)
+    expect(installed.phases.find((row) => row.phase === "formulas")?.detail).toBe("every formula already present")
   })
 
   test("installs status-report by its catalog id like every other extension", async () => {

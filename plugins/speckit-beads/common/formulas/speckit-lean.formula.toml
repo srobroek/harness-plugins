@@ -31,6 +31,7 @@ pattern = "^(yes|no)$"
 
 [[steps]]
 id = "specify"
+labels = ["speckit:specify"]
 title = "specify {{feature}}"
 type = "task"
 description = "Run /speckit.specify to create specs/{{feature}}/spec.md. PRECONDITION: the /speckit.* skills come from spec-kit and its extensions, which this package does not ship -- run the speckit-setup skill first. For a no-community workflow, use the basic profile or perform unavailable extension steps directly with the same deliverables and checks; record each fallback on its bead and never skip review or verification."
@@ -40,6 +41,7 @@ skill_hints = "speckit.specify"
 
 [[steps]]
 id = "clarify"
+labels = ["speckit:clarify"]
 title = "clarify {{feature}}"
 type = "task"
 needs = ["specify"]
@@ -51,6 +53,7 @@ execution_mode = "interactive"
 
 [[steps]]
 id = "clarify-approval"
+labels = ["speckit:clarify-approval"]
 title = "clarify approval {{feature}}"
 type = "task"
 needs = ["clarify"]
@@ -62,6 +65,7 @@ type = "human"
 
 [[steps]]
 id = "plan"
+labels = ["speckit:plan"]
 title = "plan {{feature}}"
 type = "task"
 needs = ["clarify", "clarify-approval"]
@@ -72,6 +76,7 @@ skill_hints = "speckit.plan"
 
 [[steps]]
 id = "tasks"
+labels = ["speckit:tasks"]
 title = "tasks {{feature}}"
 type = "task"
 needs = ["plan"]
@@ -82,6 +87,7 @@ skill_hints = "speckit.tasks"
 
 [[steps]]
 id = "critique"
+labels = ["speckit:critique"]
 title = "critique {{feature}}"
 type = "task"
 needs = ["tasks"]
@@ -92,6 +98,7 @@ skill_hints = "speckit.critique.run"
 
 [[steps]]
 id = "analyze"
+labels = ["speckit:analyze"]
 title = "analyze {{feature}}"
 type = "task"
 needs = ["critique"]
@@ -103,6 +110,7 @@ execution_mode = "interactive"
 
 [[steps]]
 id = "analyze-approval"
+labels = ["speckit:analyze-approval"]
 title = "analyze approval {{feature}}"
 type = "task"
 needs = ["analyze"]
@@ -114,17 +122,18 @@ type = "human"
 
 [[steps]]
 id = "implement"
+labels = ["speckit:implement"]
 title = "implement {{feature}}"
 type = "task"
 needs = ["analyze", "analyze-approval"]
-description = "Work the implementation task beads directly. These beads are children of this step; work them via the beads CLI ready -> update <id> --claim -> close <id> --reason. Begin child work only after prerequisites are satisfied; keep this step open until every child is closed."
+description = "Work the implementation task beads directly. These beads are children of this step; work them via the beads CLI ready -> update <id> --claim -> close <id> --reason. Begin child work only after prerequisites are satisfied; keep this step open until every child is closed. When the spec's user stories ship as separate changes, the children are one beads-feature molecule per story instead, each holding that story's tasks (speckit-ledger: User stories as features)."
 
 [[steps]]
 id = "verify-tasks"
 title = "verify tasks {{feature}}"
 type = "task"
 needs = ["implement"]
-labels = ["agent:speckit-verify"]
+labels = ["speckit:verify-tasks", "agent:speckit-verify"]
 description = "Spawn the speckit-verify agent (mode: tasks) for phantom-completion detection; it returns findings as its final message, and the parent writes them to verify-tasks-report.md."
 
 [steps.metadata]
@@ -137,7 +146,7 @@ id = "verify"
 title = "verify {{feature}}"
 type = "task"
 needs = ["verify-tasks"]
-labels = ["agent:speckit-verify"]
+labels = ["speckit:verify", "agent:speckit-verify"]
 description = "Spawn the speckit-verify agent (mode: requirements) to validate code against spec.md; it returns findings as its final message, and the parent writes them to verify-report.md."
 
 [steps.metadata]
@@ -147,6 +156,7 @@ execution_mode = "subagent"
 
 [[steps]]
 id = "verify-signoff"
+labels = ["speckit:verify-signoff"]
 title = "verify sign-off {{feature}}"
 type = "task"
 needs = ["verify"]
@@ -161,7 +171,7 @@ id = "review"
 title = "review {{feature}}"
 type = "task"
 needs = ["verify", "verify-signoff"]
-labels = ["agent:speckit-verify"]
+labels = ["speckit:review", "agent:speckit-verify"]
 description = "Spawn the speckit-verify agent (mode: review) to review the branch diff against spec.md, plan.md and the spec's task beads; route its findings through the mol-speckit-fix-findings molecule. Multi-dimension or cross-model review: create one review-wisp shell per dimension plus a blocks edge from the downstream step to each, before spawning any reviewer."
 
 [steps.metadata]
@@ -171,6 +181,7 @@ execution_mode = "subagent"
 
 [[steps]]
 id = "qa"
+labels = ["speckit:qa"]
 title = "qa {{feature}}"
 type = "task"
 needs = ["review"]
@@ -181,6 +192,7 @@ skill_hints = "speckit.qa.run"
 
 [[steps]]
 id = "docs-update"
+labels = ["speckit:docs-update"]
 title = "documentation update {{feature}}"
 type = "task"
 needs = ["qa"]
@@ -188,6 +200,7 @@ description = "Update user-facing documentation for the shipped feature on the m
 
 [[steps]]
 id = "final-checkpoint"
+labels = ["speckit:final-checkpoint"]
 title = "final checkpoint {{feature}}"
 type = "task"
 needs = ["docs-update"]

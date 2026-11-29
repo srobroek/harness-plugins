@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
@@ -374,6 +374,26 @@ describe("beads_preflight tool", () => {
     const { tools } = setup({}, { preflight: preflight([]) })
     const tool = tools.find((candidate) => candidate.name === "beads_preflight")
     await expect(tool?.execute("t-2", { only: ["nope"] }, undefined, undefined, ctxFor(ROOT) as never)).rejects.toThrow("unknown check id(s): nope")
+  })
+})
+
+describe("beads_formulas tool", () => {
+  test("installs beads-feature into the workspace of the session's pinned store", async () => {
+    const ledger = join(root, "ledger")
+    mkdirSync(join(ledger, ".beads"), { recursive: true })
+    const { tools } = setup({}, { pinFor: () => join(ledger, ".beads") })
+    const tool = tools.find((candidate) => candidate.name === "beads_formulas")
+    const result = await tool?.execute("t-f1", {}, undefined, undefined, ctxFor(ROOT) as never)
+    expect(result?.details).toMatchObject({ ok: true, copied: ["beads-feature"] })
+    expect(existsSync(join(ledger, ".beads", "formulas", "beads-feature.formula.toml"))).toBe(true)
+  })
+
+  test("a workspace without .beads/ is a tool error", async () => {
+    const { tools } = setup({})
+    const tool = tools.find((candidate) => candidate.name === "beads_formulas")
+    await expect(
+      tool?.execute("t-f2", { workspace: join(root, "missing") }, undefined, undefined, ctxFor(ROOT) as never),
+    ).rejects.toThrow("not a beads workspace")
   })
 })
 

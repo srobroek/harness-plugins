@@ -95,6 +95,29 @@ first. Then add only the missing tasks, one at a time.
 The graph file is input to one create. Beads holds the state afterwards, so do not edit
 the file to record progress.
 
+## User stories as features
+
+A spec's user stories can ship as separate changes. In that case, each story becomes
+one `beads-feature` molecule under the run's implement step. The feature carries the
+story's own design, tests, docs, review and delivery. A spec that ships as one change
+keeps its tasks directly under the implement step.
+
+1. Check that `bd formula list` shows `beads-feature`. If it does not, install it
+   with the beads plugin's `beads_formulas` tool.
+2. For each story, bond a feature under the implement step:
+   `bd mol bond beads-feature <implement-step-id> --type parallel --pour --ref us<N> --var title="US<N> <story>"`.
+   When the spec does not ask for tests, add `--var tdd=no`.
+3. Claim the feature root and give it the spec id:
+   `bd update <root> --claim --spec-id <NNN-slug>`. bd titles the root from `title`.
+4. In `tasks.graph.json`, set each task's `parent_id` to its story feature's
+   `implement` step. Set it to the feature's `tests` step for the story's test tasks.
+5. Read the tasks back with `bd query 'spec_id="<NNN-slug>"' --json`. A query by
+   `spec_id` reaches every depth. `bd list --parent <implement-step-id>` lists the
+   story features only, not their tasks.
+
+The run's implement step closes after every story feature closes. When plan.md
+already covers a story's design, close its design step with a note naming plan.md.
+
 ## Work the tasks
 
 `bd ready` picks work, `bd update <id> --claim` claims it and `bd close <id> --reason "<evidence>"`

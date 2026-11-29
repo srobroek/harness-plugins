@@ -9,7 +9,7 @@ const root = join(import.meta.dir, "..")
 const formulas = join(root, "formulas")
 const agents = agentPaths(join(root, "agents")).map(readAgentFile)
 
-type Step = { id: string; description?: string; metadata?: Record<string, unknown> }
+type Step = { id: string; description?: string; labels?: string[]; metadata?: Record<string, unknown> }
 
 function steps(file: string): Step[] {
   const data = Bun.TOML.parse(readFileSync(join(formulas, file), "utf8")) as { steps?: Step[] }
@@ -25,6 +25,13 @@ test("ships exactly the formulas setup installs", () => {
   const shipped = readdirSync(formulas).map((file) => file.replace(/\.formula\.toml$/, ""))
   expect(shipped.sort()).toEqual([...FORMULAS].sort())
 })
+
+test.each(["speckit-basic", "speckit-lean", "speckit-feature"])(
+  "%s labels every step speckit:<id> first, so bd ready --label finds one phase across specs",
+  (profile) => {
+    for (const step of steps(`${profile}.formula.toml`)) expect(step.labels?.[0]).toBe(`speckit:${step.id}`)
+  },
+)
 
 test("community extension steps retain their work and checks when setup skips the extension", () => {
   const extensionCommand = /\/speckit\.(bugfix|refine|iterate|fix-findings|critique|security-review|qa|cleanup|retro)\b/
