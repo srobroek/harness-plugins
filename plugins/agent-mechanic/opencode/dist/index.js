@@ -68,6 +68,7 @@ var BUILT_IN_ACTIONS = [
 ];
 var RESERVED_TOOL_PREFIXES = [
   "autopilot_",
+  "beads_",
   "challenge_",
   "claude_",
   "dep_",
