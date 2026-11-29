@@ -1,3 +1,9 @@
+## subagent-worktree [0.9.6](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.5...subagent-worktree--v0.9.6) (2026-11-29)
+
+### Bug Fixes
+
+* **subagent-worktree:** exact ref probes and a resume fence for long calls ([0f99665](https://github.com/srobroek/harness-plugins/commit/0f996654c031683a2c81e0c7465566962b8eb045))
+
 ## subagent-worktree [0.9.5](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.4...subagent-worktree--v0.9.5) (2026-11-26)
 
 ### Bug Fixes
