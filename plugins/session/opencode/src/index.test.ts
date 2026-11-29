@@ -199,6 +199,12 @@ describe("api source", () => {
     expect(source.complete).toBe(true)
   })
 
+  test("an api runner that never answers cannot hang info or transcript", async () => {
+    const source = apiSource(() => new Promise<string>(() => {}), { deadlineMs: 30 })
+    expect(await source.info("ses_a")).toBeUndefined()
+    await expect(source.transcript("ses_a", {})).rejects.toThrow("did not answer")
+  })
+
   test("api and omp sources are opt-in or need a store", () => {
     const fake = createFakeContext()
     const deps = { session: fake.context.session, family: new Set<string>() }

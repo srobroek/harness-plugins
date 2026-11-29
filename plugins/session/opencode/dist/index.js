@@ -2706,12 +2706,30 @@ function ctxSource(session, pageSize = 50) {
     }
   };
 }
-function spawnApiRunner(command = ["opencode"], args = []) {
+var API_REQUEST_TIMEOUT_MS = 30000;
+var API_CALL_DEADLINE_MS = 120000;
+async function withDeadline(ms, work) {
+  const signal = AbortSignal.timeout(ms);
+  let onAbort;
+  const expired = new Promise((_, reject) => {
+    onAbort = () => reject(new Error(`the api source did not answer within ${ms} ms`));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work(signal), expired]);
+  } finally {
+    if (onAbort)
+      signal.removeEventListener("abort", onAbort);
+  }
+}
+function spawnApiRunner(command = ["opencode"], args = [], timeoutMs = API_REQUEST_TIMEOUT_MS) {
   return async (path, signal) => {
     signal?.throwIfAborted();
     const child = Bun.spawn([...command, "api", ...args, "get", path], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
-    const run = await supervise(child, signal ? { signal } : {});
+    const run = await supervise(child, { timeoutMs, ...signal ? { signal } : {} });
     signal?.throwIfAborted();
+    if (run.kind === "timeout")
+      throw new Error(`opencode api get ${path} did not answer within ${timeoutMs} ms`);
     if (run.kind !== "exited")
       throw new Error(`opencode api get ${path} ended without reporting an exit status`);
     const { exitCode: code, stdout, stderr } = run;
@@ -2735,6 +2753,7 @@ function unwrap(raw) {
 function apiSource(run, options = {}) {
   const pageSize = options.pageSize ?? 50;
   const maxMessages = options.maxMessages ?? 5000;
+  const deadlineMs = options.deadlineMs ?? API_CALL_DEADLINE_MS;
   const get = async (path, signal) => JSON.parse(await run(path, signal));
   return {
     kind: "api",
@@ -2757,16 +2776,19 @@ function apiSource(run, options = {}) {
     },
     async info(id) {
       try {
-        return toSummary(unwrap(await get(`/api/session/${encodeURIComponent(id)}`)));
+        return toSummary(unwrap(await withDeadline(deadlineMs, (signal) => get(`/api/session/${encodeURIComponent(id)}`, signal))));
       } catch {
         return;
       }
     },
-    async transcript(id, normalize) {
+    transcript: (id, normalize) => withDeadline(deadlineMs, (signal) => readTranscript(id, normalize, signal))
+  };
+  async function readTranscript(id, normalize, signal) {
+    {
       const newestFirst = [];
       let path = `/api/session/${encodeURIComponent(id)}/message?${queryString({ order: "desc", limit: pageSize })}`;
       while (newestFirst.length < maxMessages) {
-        const page = await get(path);
+        const page = await get(path, signal);
         const data = isRecord(page) && Array.isArray(page.data) ? page.data : Array.isArray(page) ? page : [];
         newestFirst.push(...data);
         const cursor = isRecord(page) && isRecord(page.cursor) ? page.cursor.next : undefined;
@@ -2776,7 +2798,7 @@ function apiSource(run, options = {}) {
       }
       return toTranscript(newestFirst.reverse(), normalize);
     }
-  };
+  }
 }
 
 // plugins/session/opencode/src/index.ts
@@ -2910,6 +2932,8 @@ var src_default = Plugin.define({
   }
 });
 export {
+  API_CALL_DEADLINE_MS,
+  API_REQUEST_TIMEOUT_MS,
   BranchTracker,
   DEFAULT_LIMIT,
   DEFAULT_MAX_CHARS,

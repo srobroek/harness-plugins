@@ -110,16 +110,37 @@ export function ctxSource(session: SessionClient, pageSize = 50): Source {
   }
 }
 
+/** Deadline for one `opencode api get` call. */
+export const API_REQUEST_TIMEOUT_MS = 30_000
+/** Deadline for a whole `info` or `transcript` call, which may page. */
+export const API_CALL_DEADLINE_MS = 120_000
+
+/** `ApiRunner` that gives up after `ms`, also when the runner ignores its signal. */
+async function withDeadline<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const signal = AbortSignal.timeout(ms)
+  let onAbort: (() => void) | undefined
+  const expired = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new Error(`the api source did not answer within ${ms} ms`))
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([work(signal), expired])
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort)
+  }
+}
+
 /** Runs `opencode api get <path>` and returns stdout. */
 export type ApiRunner = (path: string, signal?: AbortSignal) => Promise<string>
 
 /** `args` go after `api`, for example `["--server", "http://127.0.0.1:4096"]`. */
-export function spawnApiRunner(command: readonly string[] = ["opencode"], args: readonly string[] = []): ApiRunner {
+export function spawnApiRunner(command: readonly string[] = ["opencode"], args: readonly string[] = [], timeoutMs = API_REQUEST_TIMEOUT_MS): ApiRunner {
   return async (path, signal) => {
     signal?.throwIfAborted()
     const child = Bun.spawn([...command, "api", ...args, "get", path], { stdout: "pipe", stderr: "pipe", stdin: "ignore" })
-    const run = await supervise(child, signal ? { signal } : {})
+    const run = await supervise(child, { timeoutMs, ...(signal ? { signal } : {}) })
     signal?.throwIfAborted()
+    if (run.kind === "timeout") throw new Error(`opencode api get ${path} did not answer within ${timeoutMs} ms`)
     if (run.kind !== "exited") throw new Error(`opencode api get ${path} ended without reporting an exit status`)
     const { exitCode: code, stdout, stderr } = run
     if (code !== 0) throw new Error(`opencode api get ${path} exited ${code}: ${stderr.trim().slice(0, 300)}`)
@@ -144,9 +165,10 @@ function unwrap(raw: unknown): unknown {
  * The `api` source. Query strings go in the path: `opencode api get` ignores
  * `--param` for raw paths. The message cursor is not combined with `order`.
  */
-export function apiSource(run: ApiRunner, options: { pageSize?: number; maxMessages?: number } = {}): Source {
+export function apiSource(run: ApiRunner, options: { pageSize?: number; maxMessages?: number; deadlineMs?: number } = {}): Source {
   const pageSize = options.pageSize ?? 50
   const maxMessages = options.maxMessages ?? 5000
+  const deadlineMs = options.deadlineMs ?? API_CALL_DEADLINE_MS
   const get = async (path: string, signal?: AbortSignal): Promise<unknown> => JSON.parse(await run(path, signal))
   return {
     kind: "api",
@@ -167,16 +189,20 @@ export function apiSource(run: ApiRunner, options: { pageSize?: number; maxMessa
     },
     async info(id) {
       try {
-        return toSummary(unwrap(await get(`/api/session/${encodeURIComponent(id)}`)))
+        return toSummary(unwrap(await withDeadline(deadlineMs, (signal) => get(`/api/session/${encodeURIComponent(id)}`, signal))))
       } catch {
         return undefined
       }
     },
-    async transcript(id, normalize) {
+    transcript: (id, normalize) => withDeadline(deadlineMs, (signal) => readTranscript(id, normalize, signal)),
+  }
+
+  async function readTranscript(id: string, normalize: NormalizeOptions, signal: AbortSignal): Promise<Transcript> {
+    {
       const newestFirst: unknown[] = []
       let path = `/api/session/${encodeURIComponent(id)}/message?${queryString({ order: "desc", limit: pageSize })}`
       while (newestFirst.length < maxMessages) {
-        const page = await get(path)
+        const page = await get(path, signal)
         const data = isRecord(page) && Array.isArray(page.data) ? page.data : Array.isArray(page) ? page : []
         newestFirst.push(...data)
         const cursor = isRecord(page) && isRecord(page.cursor) ? page.cursor.next : undefined
@@ -184,6 +210,6 @@ export function apiSource(run: ApiRunner, options: { pageSize?: number; maxMessa
         path = `/api/session/${encodeURIComponent(id)}/message?${queryString({ cursor, limit: pageSize })}`
       }
       return toTranscript(newestFirst.reverse(), normalize)
-    },
+    }
   }
 }
