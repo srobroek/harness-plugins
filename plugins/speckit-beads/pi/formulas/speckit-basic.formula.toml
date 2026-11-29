@@ -35,6 +35,7 @@ pattern = "^(yes|no)$"
 
 [[steps]]
 id = "specify"
+labels = ["speckit:specify"]
 title = "specify {{feature}}"
 type = "task"
 description = "Run /speckit.specify to create specs/{{feature}}/spec.md. PRECONDITION: the /speckit.* skills come from spec-kit, which this package does not ship -- run the speckit-setup skill first. All five command steps here are spec-kit core; no community extension is needed."
@@ -44,6 +45,7 @@ skill_hints = "speckit.specify"
 
 [[steps]]
 id = "clarify"
+labels = ["speckit:clarify"]
 title = "clarify {{feature}}"
 type = "task"
 needs = ["specify"]
@@ -55,6 +57,7 @@ execution_mode = "interactive"
 
 [[steps]]
 id = "clarify-approval"
+labels = ["speckit:clarify-approval"]
 title = "clarify approval {{feature}}"
 type = "task"
 needs = ["clarify"]
@@ -66,6 +69,7 @@ type = "human"
 
 [[steps]]
 id = "plan"
+labels = ["speckit:plan"]
 title = "plan {{feature}}"
 type = "task"
 needs = ["clarify", "clarify-approval"]
@@ -76,6 +80,7 @@ skill_hints = "speckit.plan"
 
 [[steps]]
 id = "tasks"
+labels = ["speckit:tasks"]
 title = "tasks {{feature}}"
 type = "task"
 needs = ["plan"]
@@ -86,6 +91,7 @@ skill_hints = "speckit.tasks"
 
 [[steps]]
 id = "analyze"
+labels = ["speckit:analyze"]
 title = "analyze {{feature}}"
 type = "task"
 needs = ["tasks"]
@@ -97,6 +103,7 @@ execution_mode = "interactive"
 
 [[steps]]
 id = "analyze-approval"
+labels = ["speckit:analyze-approval"]
 title = "analyze approval {{feature}}"
 type = "task"
 needs = ["analyze"]
@@ -108,6 +115,7 @@ type = "human"
 
 [[steps]]
 id = "implement"
+labels = ["speckit:implement"]
 title = "implement {{feature}}"
 type = "task"
 needs = ["analyze", "analyze-approval"]
@@ -115,6 +123,7 @@ description = "Work the implementation task beads that are children of this step
 
 [[steps]]
 id = "verify"
+labels = ["speckit:verify"]
 title = "verify {{feature}}"
 type = "task"
 needs = ["implement"]
@@ -126,6 +135,7 @@ execution_agent_mode = "requirements"
 
 [[steps]]
 id = "verify-signoff"
+labels = ["speckit:verify-signoff"]
 title = "verify sign-off {{feature}}"
 type = "task"
 needs = ["verify"]
@@ -137,6 +147,7 @@ type = "human"
 
 [[steps]]
 id = "final-checkpoint"
+labels = ["speckit:final-checkpoint"]
 title = "final checkpoint {{feature}}"
 type = "task"
 needs = ["verify", "verify-signoff"]

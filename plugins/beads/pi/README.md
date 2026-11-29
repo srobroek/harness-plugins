@@ -197,14 +197,18 @@ plugin's write lock and prime context.
 ## Formulas
 
 The plugin ships one Beads formula, `beads-feature`. It models one feature of an epic as
-a molecule with six steps:
+a molecule with seven steps:
 
 1. `design`
 2. `tests`, only with `tdd=yes`, the default
 3. `implement`, which holds the feature's tasks
 4. `docs`, for the whole project's docs
-5. `review`, which holds one child bead per finding
-6. `deliver`
+5. `review`, which holds one child bead per finding and repeats until a pass finds nothing
+6. `signoff`, a human gate, only with `signoff=yes`, the default
+7. `deliver`
+
+Each step routes to a shipped agent through `metadata.execution_agent_type` and carries a
+`feature:<step>` label.
 
 Bond it under the epic with `bd mol bond beads-feature <epic> --type parallel --pour --ref <slug> --var title="<feature>"`.
 bd titles the root from `title`. The `beads-ledger` skill's `references/hierarchy.md`

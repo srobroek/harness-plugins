@@ -8,19 +8,21 @@ Split an epic that ships as more than one change into features. Each feature is 
 - implement, which holds the feature's tasks
 - docs, for the project's docs
 - review, which holds one child per finding
+- signoff, a human gate, only with `signoff=yes`, the default
 - deliver
 
 ```text
 epic                               bd epic
 └── <feature>                      beads-feature molecule, bonded under the epic
-    ├── design
-    ├── tests                      only with tdd=yes
-    ├── implement
-    │   └── <task> ...             the feature's tasks
-    ├── docs                       the project's docs, not only the feature's
-    ├── review
-    │   └── <finding> ...          one child per review finding
-    └── deliver                    lands the change; files flag follow-ups
+    ├── design                     implementer-high
+    ├── tests                      implementer; only with tdd=yes
+    ├── implement                  operator closes it after its tasks
+    │   └── <task> ...             the feature's tasks, each with its own route
+    ├── docs                       implementer; the project's docs
+    ├── review                     code-reviewer; passes until one finds nothing
+    │   └── <finding> ...          one child per finding, routed to its fixer
+    ├── signoff                    human gate; only with signoff=yes
+    └── deliver                    shepherd; lands the change
 ```
 
 ## Install the formula
@@ -35,15 +37,19 @@ epic                               bd epic
 1. Bond it under the epic:
    `bd mol bond beads-feature <epic> --type parallel --pour --ref <slug> --var title="<feature>"`.
 2. For a spike, add `--var tdd=no`. That drops the tests step.
-3. Read the root id from `id_mapping["beads-feature"]`. It reads `<epic>.<slug>`.
-4. Claim the root: `bd update <root> --claim`. bd titles it from the `title` var.
-5. File the feature's tasks with `parent_id` set to the feature's `implement` step.
-6. Under `tdd=yes`, file the acceptance-test tasks under the `tests` step.
+3. To land without a human sign-off, add `--var signoff=no`. That drops the gate.
+4. Read the root id from `id_mapping["beads-feature"]`. It reads `<epic>.<slug>`.
+5. Claim the root: `bd update <root> --claim`. bd titles it from the `title` var.
+6. File the feature's tasks with `parent_id` set to the feature's `implement` step.
+7. Under `tdd=yes`, file the acceptance-test tasks under the `tests` step.
 
 Give each feature its own `--ref`. A reused ref merges the second bond into the
 first feature, and bd gives no error.
 
 ## Work a feature
+
+Each step names its agent in `metadata.execution_agent_type`. The beads plugin's
+`bead-agent-routing` gate blocks a spawn to a different agent.
 
 - `design`: decide the approach. When a plan already covers it, close the step
   with a note that names the plan.
@@ -57,12 +63,42 @@ first feature, and bd gives no error.
   - help text
 
   Close the step with a note that lists the files, or says why none changed.
-- `review`: review code, tests and docs together. File each finding with
-  `bd create --parent <review-step>`. The review step closes only after its last
-  finding closes. Deliver stays out of `bd ready` until that point.
+- `review`: review code, tests and docs together, in passes. See the review loop.
+- `signoff`: show the person the change and the review verdict. Wait for the
+  person's approval. Then run `bd gate resolve <root>.gate-signoff`.
+  After that, close the step.
 - `deliver`: land the change. If the PR's `Flag:` line names a flag, file its
   enable task and its remove task under the epic.
 - After deliver, close the feature root. bd does not close it for you.
+
+## The review loop
+
+1. The reviewer files each finding as a child of the review step. It sets the
+   finding's `execution_agent_type` to the fixing agent, for code `implementer`.
+2. The reviewer records the pass: `bd update <review-step> --set-metadata review_pass=<N>`.
+3. The fixing agents work the findings. The review step stays open, because bd
+   refuses to close a step with an open child.
+4. After the fixing agents close every finding, the reviewer runs the next pass.
+5. A pass that files no finding closes the review step.
+6. After pass 3 with open findings, stop. Hand the step to the person.
+
+A bd `loop` cannot do this. bd expands a `count` or `range` loop at pour time.
+For an `until` loop, bd pours one pass with a `loop:` label, and nothing in bd
+runs the next pass.
+
+## Find steps across features
+
+Every step has the label `feature:<step>`. For example,
+`bd ready --label feature:review` lists every review that waits, in every feature.
+bd does not fill variables into labels, so a label cannot name the feature.
+
+## Routing and assignee
+
+Route with `metadata.execution_agent_type`, never with a step's `assignee`.
+
+- A preset assignee blocks `bd update --claim` for everyone else.
+- In bd 1.3.4, bd also leaves `{{var}}` unexpanded in `assignee`.
+- The assignee records who holds the claim. `--claim` sets it from `BD_ACTOR`.
 
 ## Order between features
 
@@ -79,3 +115,4 @@ A SpecKit run is a molecule under its feature epic. A spec's user stories can sh
 as separate changes. In that case, bond one `beads-feature` per story under the run's
 `implement` step, with `--ref us<N>`. File each story's tasks under its feature's
 steps. The `speckit-ledger` skill of the speckit-beads plugin gives the commands.
+SpecKit steps carry `speckit:<step>` labels, such as `speckit:review`.

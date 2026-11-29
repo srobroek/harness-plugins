@@ -7,7 +7,7 @@ import { FORMULAS, FORMULAS_DIR, FORMULAS_TOOL, formulaWorkspace, runFormulas } 
 const dir = mkdtempSync(join(tmpdir(), "beads-formulas-"))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-type Step = { id: string; title: string; needs?: string[]; condition?: string; description?: string; metadata?: Record<string, unknown> }
+type Step = { id: string; title: string; needs?: string[]; condition?: string; labels?: string[]; description?: string; metadata?: Record<string, unknown> }
 type Formula = { formula: string; vars: Record<string, { default?: string; required?: boolean; enum?: string[] }>; steps: Step[] }
 
 const shipped = readdirSync(FORMULAS_DIR).filter((file) => file.endsWith(".formula.toml"))
@@ -19,8 +19,8 @@ test("ships exactly the formulas beads_formulas installs, each named for its fil
 })
 
 describe("beads-feature", () => {
-  test("runs design, tests, implement, docs, review, deliver in that order", () => {
-    expect(feature.steps.map((step) => step.id)).toEqual(["design", "tests", "implement", "docs", "review", "deliver"])
+  test("runs design, tests, implement, docs, review, signoff, deliver in that order", () => {
+    expect(feature.steps.map((step) => step.id)).toEqual(["design", "tests", "implement", "docs", "review", "signoff", "deliver"])
     const needs = Object.fromEntries(feature.steps.map((step) => [step.id, step.needs ?? []]))
     expect(needs).toEqual({
       design: [],
@@ -28,29 +28,40 @@ describe("beads-feature", () => {
       implement: ["design", "tests"],
       docs: ["implement"],
       review: ["docs"],
-      deliver: ["review"],
+      signoff: ["review"],
+      deliver: ["review", "signoff"],
     })
   })
 
-  test("only the tests step is conditional, on tdd, which defaults to yes", () => {
+  test("tests and signoff are conditional, each on its own var, which defaults to yes", () => {
     expect(feature.steps.filter((step) => step.condition).map((step) => [step.id, step.condition])).toEqual([
       ["tests", "{{tdd}} == yes"],
+      ["signoff", "{{signoff}} == yes"],
     ])
     expect(feature.vars.tdd).toMatchObject({ default: "yes", enum: ["yes", "no"] })
+    expect(feature.vars.signoff).toMatchObject({ default: "yes", enum: ["yes", "no"] })
     expect(feature.vars.title?.required).toBe(true)
+    expect((feature.steps.find((step) => step.id === "signoff") as { gate?: { type: string } }).gate).toEqual({ type: "human" })
   })
 
-  test("routes every step to a shipped agent; review takes findings as children; deliver files flag follow-ups", () => {
+  test("labels every step feature:<id>", () => {
+    for (const step of feature.steps) expect(step.labels).toEqual([`feature:${step.id}`])
+  })
+
+  test("routes every agent step to a shipped agent; review loops on findings; deliver files flag follow-ups", () => {
     const step = (id: string) => feature.steps.find((candidate) => candidate.id === id)
-    const routes = Object.fromEntries(feature.steps.map((s) => [s.id, String(s.metadata?.execution_agent_type)]))
+    const routes = Object.fromEntries(
+      feature.steps.filter((s) => s.id !== "signoff").map((s) => [s.id, String(s.metadata?.execution_agent_type)]),
+    )
     expect(routes).toEqual({
       design: "implementer-high",
       tests: "implementer",
       implement: "operator",
       docs: "implementer",
       review: "code-reviewer",
-      deliver: "operator",
+      deliver: "shepherd",
     })
+    expect(step("signoff")?.metadata).toBeUndefined()
     const plugins = join(FORMULAS_DIR, "..", "..", "..")
     const agents = new Set(
       readdirSync(plugins, { withFileTypes: true })
@@ -65,6 +76,8 @@ describe("beads-feature", () => {
     )
     for (const agent of Object.values(routes)) expect(agents).toContain(agent)
     expect(step("review")?.description).toContain("child of this step")
+    expect(step("review")?.description).toContain("review_pass")
+    expect(step("review")?.description).toContain("After pass 3")
     expect(step("deliver")?.description).toContain("Flag:")
     expect(step("design")?.description).toContain("close this step with a note")
     expect(step("docs")?.description).toContain("README")
