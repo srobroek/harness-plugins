@@ -620,7 +620,7 @@ export function createLanes(
     try {
       child = await createChild(event, input, agent, parent)
       await ctx.session.move({ sessionID: child, directory: worktree.directory } as never)
-      const mainAtCreation = await git.commit(plan.from, "origin/main")
+      const mainAtCreation = await git.remoteTip(plan.from, "refs/remotes/origin/main")
       const lane: Lane = {
         child,
         parent: event.sessionID,

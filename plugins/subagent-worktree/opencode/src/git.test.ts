@@ -123,6 +123,34 @@ describe("automatic git calls", () => {
     expect(await Bun.file(output).exists()).toBe(false)
   })
 
+  test("changedFiles and remoteTip resolve exact refs, not a tag of the same short name", async () => {
+    const repo = join(root, "exact")
+    const q = async (...args: string[]) => {
+      const child = Bun.spawn(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdout: "pipe", stderr: "ignore" })
+      const out = await new Response(child.stdout).text()
+      expect(await child.exited).toBe(0)
+      return out.trim()
+    }
+    const init = Bun.spawn(["git", "init", "--quiet", "-b", "main", repo], { stdout: "ignore", stderr: "ignore" })
+    expect(await init.exited).toBe(0)
+    await q("commit", "--quiet", "--allow-empty", "-m", "base")
+    await q("switch", "--quiet", "-c", "lane")
+    await writeFile(join(repo, "lane.txt"), "x")
+    await q("add", ".")
+    await q("commit", "--quiet", "-m", "lane")
+    const tip = await q("rev-parse", "HEAD")
+    // A tag named like the branch, on the lane tip: a short-name diff would read the tag and report no change.
+    await q("tag", "main", tip)
+    const exact = createGit(spawnRunner)
+    expect(await exact.changedFiles(repo, "main")).toEqual(["lane.txt"])
+    expect(await exact.changedFiles(repo, "missing")).toBeUndefined()
+    await q("update-ref", "refs/remotes/origin/main", tip)
+    await q("tag", "origin/main", await q("rev-parse", "main^{commit}"))
+    expect(await exact.remoteTip(repo, "refs/remotes/origin/main")).toBe(tip)
+    expect(await exact.remoteTip(repo, "origin/main")).toBeUndefined()
+    expect(await exact.remoteTip(repo, "refs/remotes/origin/none")).toBeUndefined()
+  })
+
   test("unsupported reports git older than 2.45 with the exact message", async () => {
     const old = createGit(async () => ({ code: 0, stdout: "git version 2.44.0\n", stderr: "" }))
     expect(await old.unsupported()).toBe("subagent-worktree needs git 2.45+ for safe automatic merges")

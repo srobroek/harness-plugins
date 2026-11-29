@@ -1511,12 +1511,14 @@ function createGit(run) {
     return overrides === undefined ? undefined : git(directory, ...overrides, ...args);
   };
   const files = (output) => output?.split("\x00").filter((file) => file !== "");
-  const branchTip = async (directory, ref) => {
-    if (!ref.startsWith("refs/heads/"))
+  const exactTip = async (directory, prefix, ref) => {
+    if (!ref.startsWith(prefix))
       return;
     const oid = await git(directory, "show-ref", "--verify", "--hash", ref);
     return oid !== undefined && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid) ? oid : undefined;
   };
+  const branchTip = (directory, ref) => exactTip(directory, "refs/heads/", ref);
+  const remoteTip = (directory, ref) => exactTip(directory, "refs/remotes/", ref);
   const isAncestor = async (directory, tip, ref) => (await run(["git", "-C", directory, "merge-base", "--is-ancestor", tip, ref])).code === 0;
   return {
     run,
@@ -1543,7 +1545,12 @@ function createGit(run) {
       const count = await git(directory, "rev-list", "--count", "@{upstream}..HEAD");
       return count !== undefined && /^\d+$/.test(count) ? Number(count) : undefined;
     },
-    changedFiles: async (directory, target) => isSafeBranchName(target) ? files(await git(directory, "diff", "--no-ext-diff", "--name-only", "-z", `${target}...HEAD`)) : undefined,
+    changedFiles: async (directory, target) => {
+      if (!isSafeBranchName(target))
+        return;
+      const tip = await branchTip(directory, `refs/heads/${target}`);
+      return tip === undefined ? undefined : files(await git(directory, "diff", "--no-ext-diff", "--name-only", "-z", `${tip}...HEAD`));
+    },
     trackedDirty: async (directory) => {
       const changed = await unfiltered(directory, "status", "--porcelain", "--untracked-files=no", "--", ...TRACKED_DIRTY_PATHSPEC);
       if (changed === undefined)
@@ -1560,6 +1567,7 @@ function createGit(run) {
     porcelain: (directory) => unfiltered(directory, "status", "--porcelain"),
     isAncestor,
     branchTip,
+    remoteTip,
     branchContains: async (directory, tip, ref) => {
       const at = await branchTip(directory, ref);
       return at !== undefined && await isAncestor(directory, tip, at);
@@ -2036,7 +2044,8 @@ function createLifecycle(deps) {
   const reachedMain = async (lane, tip) => {
     if (lane.mainAtCreation === undefined)
       return false;
-    if (!await git.isAncestor(lane.directory, tip, "origin/main"))
+    const main = await git.remoteTip(lane.directory, "refs/remotes/origin/main");
+    if (main === undefined || !await git.isAncestor(lane.directory, tip, main))
       return false;
     return !await git.isAncestor(lane.directory, tip, lane.mainAtCreation);
   };
@@ -3474,7 +3483,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     try {
       child = await createChild(event, input, agent, parent);
       await ctx.session.move({ sessionID: child, directory: worktree.directory });
-      const mainAtCreation = await git2.commit(plan.from, "origin/main");
+      const mainAtCreation = await git2.remoteTip(plan.from, "refs/remotes/origin/main");
       const lane2 = {
         child,
         parent: event.sessionID,

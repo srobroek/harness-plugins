@@ -264,7 +264,8 @@ export function createLifecycle(deps: LifecycleDeps) {
    */
   const reachedMain = async (lane: Lane, tip: string): Promise<boolean> => {
     if (lane.mainAtCreation === undefined) return false
-    if (!(await git.isAncestor(lane.directory, tip, "origin/main"))) return false
+    const main = await git.remoteTip(lane.directory, "refs/remotes/origin/main")
+    if (main === undefined || !(await git.isAncestor(lane.directory, tip, main))) return false
     return !(await git.isAncestor(lane.directory, tip, lane.mainAtCreation))
   }
 
