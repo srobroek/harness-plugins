@@ -18,7 +18,7 @@
 | chezmoi | 0.7.2 | development | global | opencode, claude, pi |
 | claude-compat | 0.5.4 | development | project | opencode |
 | code-challenge | 2.3.0 | development | global | opencode, omp, pi |
-| debate | 1.1.0 | productivity | global | opencode, claude, omp, pi |
+| debate | 1.2.0 | productivity | global | opencode, claude, omp, pi |
 | delivery | 0.17.2 | development | global | opencode, pi |
 | dep-update | 0.8.0 | development | global | opencode, pi |
 | design | 0.11.1 | development | project | opencode, claude, pi |

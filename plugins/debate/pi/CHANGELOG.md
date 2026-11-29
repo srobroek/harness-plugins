@@ -1,3 +1,9 @@
+## debate [1.2.0](https://github.com/srobroek/harness-plugins/compare/debate--v1.1.0...debate--v1.2.0) (2026-11-29)
+
+### Features
+
+* **beads:** beads-feature formula and epic-feature-task hierarchy ([d88484a](https://github.com/srobroek/harness-plugins/commit/d88484a3f9296b7faaa7cdb63e725a5c70ad1bf8)), closes [GH#852](https://github.com/srobroek/GH/issues/852) [gastownhall/beads#5754](https://github.com/gastownhall/beads/issues/5754)
+
 ## debate [1.1.0](https://github.com/srobroek/harness-plugins/compare/debate--v1.0.2...debate--v1.1.0) (2026-11-25)
 
 ### Features
