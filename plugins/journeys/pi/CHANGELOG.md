@@ -1,3 +1,9 @@
+## journeys [0.6.4](https://github.com/srobroek/harness-plugins/compare/journeys--v0.6.3...journeys--v0.6.4) (2026-11-29)
+
+### Bug Fixes
+
+* ship trunk-dev and worktrunk to OMP, bound the provisioning hook, fail the Claude agent guard closed ([0411610](https://github.com/srobroek/harness-plugins/commit/041161067223ab93ba3ce802d60ef4c64e91b0e0)), closes [#170](https://github.com/srobroek/harness-plugins/issues/170)
+
 ## journeys [0.6.3](https://github.com/srobroek/harness-plugins/compare/journeys--v0.6.2...journeys--v0.6.3) (2026-11-25)
 
 ### Bug Fixes
