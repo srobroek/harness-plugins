@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import {
   type Check,
@@ -15,7 +15,9 @@ import {
   checkProvisioningInclude,
   checkWtAvailable,
   commandResult,
+  PROVISIONING_COPY_COMMAND,
   type PreflightContext,
+  provisioningCopyCommand,
   type RunOptions,
   runPreflight,
 } from "./preflight.ts"
@@ -242,6 +244,49 @@ describe("worktrunk preflight", () => {
     expect(found.detail).toContain("copy-ignored")
   })
 
+  test("the emitted copy hook is bounded by a timeout and still counts as the copy hook", async () => {
+    const found = await checkProvisioningHook(new FakeContext(scratch()))
+    expect(found.detail).toContain("setpgrp")
+    const root = scratch()
+    const config = join(root, "home", ".config", "worktrunk", "config.toml")
+    mkdirSync(join(config, ".."), { recursive: true })
+    writeFileSync(config, `[post-start]\ncopy-ignored = ${JSON.stringify(PROVISIONING_COPY_COMMAND)}\n`)
+    expect((await checkProvisioningHook(new FakeContext(root))).status).toBe("pass")
+  })
+
+  describe("the copy hook wrapper", () => {
+    const run = (seconds: number, bin: string, path: string) =>
+      Bun.spawnSync(["/bin/sh", "-c", provisioningCopyCommand(seconds)], { env: { PATH: path, HOME: bin }, stdout: "pipe", stderr: "pipe" })
+    const perlDir = dirname(Bun.which("perl") as string)
+    const fakeWt = (script: string) => {
+      const bin = scratch()
+      writeExecutable(join(bin, "wt"), `#!/bin/sh\n${script}\n`)
+      return bin
+    }
+
+    test("passes through the exit code of a command that finishes", () => {
+      const done = run(5, "/", `${fakeWt("exit 3")}:${perlDir}`)
+      expect(done.exitCode).toBe(3)
+    })
+
+    test("kills the whole process group on timeout and says so", async () => {
+      const marker = join(scratch(), "child.pid")
+      const bin = fakeWt(`sleep 30 &\necho $! > ${marker}\nwait`)
+      const done = run(1, "/", `${bin}:${perlDir}:/bin`)
+      expect(done.exitCode).toBe(124)
+      expect(done.stderr.toString()).toContain("timed out after 1s")
+      const pid = Number(readFileSync(marker, "utf8").trim())
+      await Bun.sleep(300)
+      expect(() => process.kill(pid, 0)).toThrow()
+    }, 20_000)
+
+    test("fails with an error when wt cannot be run", () => {
+      const done = run(5, "/", perlDir)
+      expect(done.exitCode).toBe(127)
+      expect(done.stderr.toString()).toContain("cannot run wt")
+    })
+  })
+
   test("a uv project requires uv sync", async () => {
     const root = scratch()
     writeFileSync(join(root, "pyproject.toml"), '[project]\nname = "example"\n')
@@ -273,7 +318,7 @@ describe("worktrunk preflight", () => {
     expect(report.ok).toBe(true)
     expect(found?.status).toBe("pass")
     expect(readFileSync(config, "utf8")).toBe(
-      `${original}\n[post-start]\ncopy-ignored = "wt step copy-ignored --require-include"\n`,
+      `${original}\n[post-start]\ncopy-ignored = ${JSON.stringify(PROVISIONING_COPY_COMMAND)}\n`,
     )
     expect(found?.detail).toContain("wt config approvals add")
   })

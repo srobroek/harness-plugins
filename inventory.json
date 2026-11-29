@@ -2716,6 +2716,23 @@
           "extensions": [],
           "mcp": []
         },
+        "omp": {
+          "skills": [
+            "trunk-dev-feature-flags",
+            "trunk-dev-guide",
+            "trunk-dev-release-setup",
+            "trunk-dev-workflow"
+          ],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "trunk-dev"
+          ],
+          "mcp": []
+        },
         "pi": {
           "skills": [
             "trunk-dev-feature-flags",
@@ -2817,6 +2834,21 @@
           "hooks": [],
           "tools": [],
           "extensions": [],
+          "mcp": []
+        },
+        "omp": {
+          "skills": [
+            "worktrunk-preflight",
+            "worktrunk-worktrees"
+          ],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "worktrunk"
+          ],
           "mcp": []
         },
         "pi": {

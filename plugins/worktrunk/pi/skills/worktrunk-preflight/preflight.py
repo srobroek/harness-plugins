@@ -22,7 +22,25 @@ APPROVALS_FIX = "wt config approvals add --yes"
 MERGE_FIX = "wt merge --no-squash --no-ff"
 WORKTREE_FIX = "wt switch -y --create --no-cd --base <base-commit> --format json <branch>"
 
-PROVISIONING_COPY_COMMAND = "wt step copy-ignored --require-include"
+# Seconds before the provisioning copy is killed, so a stuck walk cannot block lane setup.
+PROVISIONING_COPY_TIMEOUT_SECONDS = 600
+# Perl wrapper (perl is on macOS and Linux; stock macOS has no `timeout`). It runs the command in its own process
+# group, kills the whole group on timeout (so `git` children die too), says so on stderr and exits 124. A command it
+# cannot exec prints an error and exits 127. It holds no double quote or backslash: the hook sits in a TOML string.
+PROVISIONING_COPY_WRAPPER = (
+    "use POSIX (); $t=shift; $p=fork; defined $p or do{print STDERR q{copy-ignored: fork failed: },$!,$/; exit 125}; "
+    "if(!$p){setpgrp(0,0); exec @ARGV; print STDERR q{copy-ignored: cannot run }.$ARGV[0].q{: }.$!.$/; POSIX::_exit(127)} "
+    "$SIG{ALRM}=sub{kill q{TERM},-$p; select undef,undef,undef,2; kill q{KILL},-$p; "
+    "print STDERR q{copy-ignored: timed out after }.$t.q{s; killed its process group}.$/; exit 124}; "
+    "alarm $t; waitpid $p,0; exit($?&127 ? 128+($?&127) : $?>>8)"
+)
+
+
+def provisioning_copy_command(seconds: int) -> str:
+    return f"perl -e '{PROVISIONING_COPY_WRAPPER}' {seconds} wt step copy-ignored --require-include"
+
+
+PROVISIONING_COPY_COMMAND = provisioning_copy_command(PROVISIONING_COPY_TIMEOUT_SECONDS)
 PROVISIONING_UV_COMMAND = "uv sync"
 PROVISIONING_FIX = "rerun with --apply; project hooks require `wt config approvals add` before the next worktree"
 

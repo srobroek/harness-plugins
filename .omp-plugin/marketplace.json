@@ -147,6 +147,20 @@
       "source": "./plugins/toolchain/omp",
       "version": "0.12.0",
       "category": "development"
+    },
+    {
+      "name": "trunk-dev",
+      "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: Conventional Commit and main-push gates, skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
+      "source": "./plugins/trunk-dev/omp",
+      "version": "1.0.0",
+      "category": "development"
+    },
+    {
+      "name": "worktrunk",
+      "description": "Worktrunk (wt) skills: work in linked worktrees and run deterministic preflight checks before an agent run or merge.",
+      "source": "./plugins/worktrunk/omp",
+      "version": "0.7.3",
+      "category": "development"
     }
   ]
 }

@@ -7,9 +7,13 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -282,7 +286,61 @@ class PreflightRegressionTests(unittest.TestCase):
             self.assertIn("[post-start]", result.detail)
             self.assertIn("copy-ignored", result.detail)
 
-    def test_provisioning_hook_requires_uv_sync_for_uv_project(self) -> None:
+    def test_provisioning_copy_hook_is_bounded_and_still_recognised(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "home"
+            with patch.object(Path, "home", return_value=home):
+                absent = preflight.check_provisioning_hook(FakeContext(root))
+            self.assertIn("setpgrp", absent.detail)
+            config = home / ".config" / "worktrunk" / "config.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                f"[post-start]\ncopy-ignored = {json.dumps(preflight.PROVISIONING_COPY_COMMAND)}\n", encoding="utf-8"
+            )
+            with patch.object(Path, "home", return_value=home):
+                result = preflight.check_provisioning_hook(FakeContext(root))
+            self.assertEqual(result.status, "pass")
+
+    def _run_copy_hook(self, seconds: int, path: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/bin/sh", "-c", preflight.provisioning_copy_command(seconds)],
+            env={"PATH": path},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _fake_wt(self, directory: str, script: str) -> str:
+        wt = Path(directory) / "wt"
+        wt.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        wt.chmod(0o755)
+        return directory
+
+    def test_copy_hook_wrapper_passes_exit_code_through(self) -> None:
+        perl_dir = str(Path(shutil.which("perl") or "/usr/bin/perl").parent)
+        with tempfile.TemporaryDirectory() as directory:
+            done = self._run_copy_hook(5, f"{self._fake_wt(directory, 'exit 3')}:{perl_dir}")
+        self.assertEqual(done.returncode, 3)
+
+    def test_copy_hook_wrapper_kills_the_process_group_on_timeout(self) -> None:
+        perl_dir = str(Path(shutil.which("perl") or "/usr/bin/perl").parent)
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "child.pid"
+            bin_dir = self._fake_wt(directory, f"sleep 30 &\necho $! > {marker}\nwait")
+            done = self._run_copy_hook(1, f"{bin_dir}:{perl_dir}:/bin")
+            self.assertEqual(done.returncode, 124)
+            self.assertIn("timed out after 1s", done.stderr)
+            pid = int(marker.read_text(encoding="utf-8").strip())
+            time.sleep(0.3)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_copy_hook_wrapper_errors_when_wt_cannot_run(self) -> None:
+        perl_dir = str(Path(shutil.which("perl") or "/usr/bin/perl").parent)
+        done = self._run_copy_hook(5, perl_dir)
+        self.assertEqual(done.returncode, 127)
+        self.assertIn("cannot run wt", done.stderr)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "pyproject.toml").write_text("[project]\nname = \"example\"\n", encoding="utf-8")
@@ -326,7 +384,7 @@ class PreflightRegressionTests(unittest.TestCase):
             self.assertEqual(result["status"], "pass")
             self.assertEqual(
                 config.read_text(encoding="utf-8"),
-                original + '\n[post-start]\ncopy-ignored = "wt step copy-ignored --require-include"\n',
+                original + f"\n[post-start]\ncopy-ignored = {json.dumps(preflight.PROVISIONING_COPY_COMMAND)}\n",
             )
             self.assertIn("wt config approvals add", result["detail"])
 

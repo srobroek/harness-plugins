@@ -80,16 +80,26 @@ describe("claude-agent-guard executable", () => {
     expect(JSON.parse(out).hookSpecificOutput).toMatchObject({ hookEventName: "PreToolUse", permissionDecision: "ask" })
   }, SPAWN_MS)
 
-  test("prints nothing for an allowed read", async () => {
-    expect(await run(JSON.stringify(call("/r/a.ts")))).toEqual({ code: 0, out: "" })
+  test("prints an empty object for an allowed read", async () => {
+    expect(await run(JSON.stringify(call("/r/a.ts")))).toEqual({ code: 0, out: "{}" })
   }, SPAWN_MS)
 
   test.each([
     ["unparsable input", "not json", dir],
     ["a missing guard file", JSON.stringify(call("/r/a.ts")), path.join(dir, "missing")],
-  ])("fails closed with an ask on %s", async (_, stdin, guards) => {
+  ])("fails closed with a deny on %s", async (_, stdin, guards) => {
     const { code, out } = await run(stdin, guards)
     expect(code).toBe(0)
-    expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("ask")
+    expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("deny")
+  }, SPAWN_MS)
+
+  test("denies when the guard hangs past its own deadline", async () => {
+    const proc = Bun.spawn(["bun", path.join(import.meta.dir, "claude-agent-guard.ts")], {
+      stdin: "pipe",
+      stdout: "pipe",
+      env: { ...process.env, CLAUDE_AGENT_GUARDS: path.join(dir, "guards.json"), CLAUDE_AGENT_GUARD_DEADLINE_MS: "300" },
+    })
+    const out = await new Response(proc.stdout).text()
+    expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("deny")
   }, SPAWN_MS)
 })

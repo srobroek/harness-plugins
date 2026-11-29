@@ -7,8 +7,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "R=\"${CLAUDE_PLUGIN_ROOT}/hooks/agent-guard.mjs\"; if command -v node >/dev/null 2>&1; then node \"$R\"; elif command -v bun >/dev/null 2>&1; then bun \"$R\"; else printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"agent guard needs node or bun; asking instead\"}}'; fi; exit 0",
-            "timeout": 10
+            "command": "R=\"${CLAUDE_PLUGIN_ROOT}/hooks/agent-guard.mjs\"; X=; if command -v node >/dev/null 2>&1; then X=node; elif command -v bun >/dev/null 2>&1; then X=bun; fi; if [ -n \"$X\" ] && O=$(\"$X\" \"$R\") && [ -n \"$O\" ]; then printf '%s' \"$O\"; else printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"agent guard could not run; denying\"}}'; fi; exit 0",
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       }
