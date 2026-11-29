@@ -1,7 +1,7 @@
 {
   "name": "speckit-beads",
   "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "author": {
     "name": "Sjors Robroek",
     "url": "https://github.com/srobroek"

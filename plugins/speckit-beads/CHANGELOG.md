@@ -1,3 +1,9 @@
+## speckit-beads [2.1.2](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v2.1.1...speckit-beads--v2.1.2) (2026-11-29)
+
+### Bug Fixes
+
+* seven code-challenge findings in lib, session, safety, find-tools, model-roles and code-challenge ([b4a1cca](https://github.com/srobroek/harness-plugins/commit/b4a1cca67dec404fd48919ef92e62fb5cb63201a))
+
 ## speckit-beads [2.1.1](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v2.1.0...speckit-beads--v2.1.1) (2026-11-29)
 
 ### Bug Fixes
