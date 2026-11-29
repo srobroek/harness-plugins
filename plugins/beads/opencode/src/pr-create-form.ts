@@ -416,6 +416,16 @@ function wordsMayCreate(values: string[], opaques: boolean[]): boolean {
   const first = values.indexOf("pr")
   if (first >= 0 && values.slice(first + 1).some((value) => value === "create" || value === "new")) return true
   const anyOpaque = opaques.some(Boolean)
+  // A literal `gh <builtin>` names its subcommand, so an expanding word elsewhere cannot turn it into a PR creation.
+  // `gh pr` needs a literal third word too: `gh pr $VERB` may be `create`.
+  const cleared = new Set<number>()
+  for (const [i, value] of values.entries()) {
+    if (opaques[i] === true || basename(value) !== "gh") continue
+    const operand = values[i + 1]
+    if (operand === undefined || opaques[i + 1] === true || !GH_BUILTINS.has(operand)) continue
+    if (operand === "pr" && (values[i + 2] === undefined || opaques[i + 2] === true)) continue
+    cleared.add(i).add(i + 1)
+  }
   for (const [i, value] of values.entries()) {
     if (opaques[i] === true) continue
     if (basename(value) === "gh") {
@@ -424,7 +434,7 @@ function wordsMayCreate(values: string[], opaques: boolean[]): boolean {
     }
     // `gh api` is judged word by word in `apiIn`, so an expanding value in it names nothing else.
     const api = basename(value) === "gh" && values[i + 1] === "api" && opaques[i + 1] !== true
-    if (anyOpaque && !api && WATCHED.has(basename(value))) return true
+    if (anyOpaque && !api && !cleared.has(i) && WATCHED.has(basename(value))) return true
   }
   const commandIndex = values.findIndex((value) => !ASSIGNMENT.test(value))
   // A variable or substitution in command position can name any program, `gh` included.

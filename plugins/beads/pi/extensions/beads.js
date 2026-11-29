@@ -4700,6 +4700,17 @@ function wordsMayCreate(values, opaques) {
   if (first >= 0 && values.slice(first + 1).some((value) => value === "create" || value === "new"))
     return true;
   const anyOpaque = opaques.some(Boolean);
+  const cleared = new Set;
+  for (const [i, value] of values.entries()) {
+    if (opaques[i] === true || basename5(value) !== "gh")
+      continue;
+    const operand = values[i + 1];
+    if (operand === undefined || opaques[i + 1] === true || !GH_BUILTINS.has(operand))
+      continue;
+    if (operand === "pr" && (values[i + 2] === undefined || opaques[i + 2] === true))
+      continue;
+    cleared.add(i).add(i + 1);
+  }
   for (const [i, value] of values.entries()) {
     if (opaques[i] === true)
       continue;
@@ -4709,7 +4720,7 @@ function wordsMayCreate(values, opaques) {
         return true;
     }
     const api = basename5(value) === "gh" && values[i + 1] === "api" && opaques[i + 1] !== true;
-    if (anyOpaque && !api && WATCHED.has(basename5(value)))
+    if (anyOpaque && !api && !cleared.has(i) && WATCHED.has(basename5(value)))
       return true;
   }
   const commandIndex = values.findIndex((value) => !ASSIGNMENT4.test(value));

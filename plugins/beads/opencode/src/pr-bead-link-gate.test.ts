@@ -21,7 +21,7 @@ import {
   type TargetView,
   targetRepositoryControl,
 } from "./pr-bead-link-gate.ts"
-import { ACCEPTED_FORMS, MAX_BODY_BYTES, TRAILER_RULE, validRepository } from "./pr-create-form.ts"
+import { ACCEPTED_FORMS, MAX_BODY_BYTES, mayCreatePr, TRAILER_RULE, validRepository } from "./pr-create-form.ts"
 
 describe("repository subprocess contract", () => {
   test("uses gh repo view's viewerPermission output contract", () => {
@@ -333,6 +333,32 @@ describe("decidePrBeadLink", () => {
     }
     expect(decide("gh pr list --state open", deps)).toBeNull()
     expect(decide("git push origin main", deps)).toBeNull()
+  })
+
+  describe("a literal read-only gh subcommand is not a PR creation", () => {
+    const readOnly = [
+      'gh release list --repo o/r --json tagName --jq ".[0]" && echo "$(date)"',
+      "echo $(date) gh release list --json tagName",
+      "gh search issues --repo o/r foo $(echo bar)",
+      'gh issue view 12 --repo o/r --json title --jq .title; echo "$HOME"',
+      "gh pr view $(git branch --show-current) --json state",
+      "gh pr checks $NUM",
+      "gh run list --limit $N",
+      "cat <<'EOF'\nuses $(date) and mentions nothing\nEOF",
+    ]
+    for (const command of readOnly) {
+      test(`passes ${JSON.stringify(command)}`, () => {
+        expect(mayCreatePr(parse(command))).toBe(false)
+      })
+    }
+    test("a gh search that only mentions the words as text passes", () => {
+      expect(mayCreatePr(parse('gh search issues --repo o/r "pr create" --json number $(echo x)'))).toBe(false)
+    })
+    for (const command of ["gh $SUB create --title t", "gh pr $VERB --title t", "gh $(echo pr) create", "$GH pr create"]) {
+      test(`still refuses ${JSON.stringify(command)}`, () => {
+        expect(mayCreatePr(parse(command))).toBe(true)
+      })
+    }
   })
 
   test("passes an exact form that names a bead without a repository lookup or a note", () => {
