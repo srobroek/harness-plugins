@@ -1331,6 +1331,19 @@ async function withTimeout(work, ms) {
     clearTimeout(timer);
   }
 }
+async function raceWithin(work, ms, fallback, keepAlive = false) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+    if (!keepAlive)
+      timer.unref?.();
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 var isRecord3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var strings2 = (value) => Array.isArray(value) ? value.filter((v) => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : [];
 function agentLists(value) {
@@ -6920,13 +6933,7 @@ ${refs.size}`;
           switching.delete(sessionID);
       });
       switching.set(sessionID, tracked);
-      let timer;
-      const late = new Promise((resolve2) => {
-        timer = setTimeout(() => resolve2("late"), runtime.switchTimeoutMs);
-        timer.unref?.();
-      });
-      const outcome = await Promise.race([tracked.then((ok) => ok ? "switched" : "failed"), late]);
-      clearTimeout(timer);
+      const outcome = await raceWithin(tracked.then((ok) => ok ? "switched" : "failed"), runtime.switchTimeoutMs, "late");
       return outcome;
     };
     const keepOnModel = (event, kind, failed) => {
@@ -7152,15 +7159,8 @@ ${refs.size}`;
       }
     };
     const decide = async (settings, model, prompt) => {
-      let timer;
-      const late = new Promise((resolve2) => {
-        timer = setTimeout(() => resolve2({ failure: "timeout" }), settings.timeoutMs);
-        timer.unref?.();
-      });
       const call = ctx.generate.text({ prompt, model }).then((result) => ({ text: result.text }), () => ({ failure: "error" }));
-      const outcome = await Promise.race([call, late]);
-      clearTimeout(timer);
-      return outcome;
+      return raceWithin(call, settings.timeoutMs, { failure: "timeout" });
     };
     const classifyQueue = serial();
     const classifyOne = async (agent) => {
@@ -7470,13 +7470,7 @@ ${refs.size}`;
             return;
           });
         })();
-        let timer;
-        const expired = new Promise((resolve2) => {
-          timer = setTimeout(() => resolve2("late"), CHILD_LOOKUP_MS);
-          timer.unref?.();
-        });
-        const found = await Promise.race([lookup, expired]);
-        clearTimeout(timer);
+        const found = await raceWithin(lookup, CHILD_LOOKUP_MS, "late");
         if (found === "late")
           warn(`resume of ${childID}: the child's model lookup took longer than ${CHILD_LOOKUP_MS}ms; the guard is not applied`);
         const running = found === "late" ? undefined : found;
@@ -8202,18 +8196,13 @@ ${refs.size}`;
       pending.clear();
       childRoles.clear();
       const budgetLeft = Math.max(0, LEDGER_DISPOSE_TIMEOUT_MS - (Date.now() - disposeStart));
-      let budget;
-      const outOfTime = new Promise((resolve2) => {
-        budget = setTimeout(() => resolve2("late"), budgetLeft);
-      });
       const drainedSnapshots = (async () => {
         while (snapshotWork.size > 0)
           await Promise.all([...snapshotWork]);
         return "drained";
       })();
-      if (await Promise.race([drainedSnapshots, outOfTime]) === "late")
+      if (await raceWithin(drainedSnapshots, budgetLeft, "late", true) === "late")
         warn(`snapshot writes still running after the ${LEDGER_DISPOSE_TIMEOUT_MS}ms dispose budget; leaving them`);
-      clearTimeout(budget);
       snapshotsClosed = true;
       childModels.clear();
       expectedChildren.clear();
@@ -8435,6 +8424,7 @@ export {
   pushHistory,
   pushReceipt,
   quotaReset,
+  raceWithin,
   rankOf,
   readAgents,
   readClassification,

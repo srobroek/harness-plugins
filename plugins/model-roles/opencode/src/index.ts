@@ -74,6 +74,7 @@ import {
   LookupTimeout,
   parseGuard,
   pinnedModel,
+  raceWithin,
   UNVERIFIABLE_REASON,
   withTimeout,
 } from "./guard.ts"
@@ -1210,13 +1211,11 @@ export default Plugin.define({
           if (switching.get(sessionID) === tracked) switching.delete(sessionID)
         })
       switching.set(sessionID, tracked)
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const late = new Promise<"late">((resolve) => {
-        timer = setTimeout(() => resolve("late"), runtime.switchTimeoutMs)
-        ;(timer as { unref?: () => void }).unref?.()
-      })
-      const outcome = await Promise.race([tracked.then((ok): "switched" | "failed" => (ok ? "switched" : "failed")), late])
-      clearTimeout(timer)
+      const outcome = await raceWithin(
+        tracked.then((ok): "switched" | "failed" => (ok ? "switched" : "failed")),
+        runtime.switchTimeoutMs,
+        "late" as const,
+      )
       return outcome
     }
 
@@ -1470,18 +1469,11 @@ export default Plugin.define({
 
     /** Ask the decider, bounded by `timeoutMs`. The host ignores abort signals here, so a late reply is dropped. */
     const decide = async (settings: AutoOptions, model: ModelRef, prompt: string): Promise<{ text?: string; failure?: "timeout" | "error" }> => {
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const late = new Promise<{ failure: "timeout" }>((resolve) => {
-        timer = setTimeout(() => resolve({ failure: "timeout" }), settings.timeoutMs)
-        ;(timer as { unref?: () => void }).unref?.()
-      })
       const call = ctx.generate.text({ prompt, model }).then(
         (result) => ({ text: result.text }),
         () => ({ failure: "error" as const }),
       )
-      const outcome = await Promise.race([call, late])
-      clearTimeout(timer)
-      return outcome
+      return raceWithin<{ text?: string; failure?: "timeout" | "error" }, { failure: "timeout" }>(call, settings.timeoutMs, { failure: "timeout" })
     }
 
     const classifyQueue = serial()
@@ -1839,13 +1831,7 @@ export default Plugin.define({
           const session = (await ctx.session.get({ sessionID: childID }).catch(() => undefined)) as SessionLike
           return session === undefined ? undefined : await runningModel(session, await listAgents().catch(() => [] as Agents)).catch(() => undefined)
         })()
-        let timer: ReturnType<typeof setTimeout> | undefined
-        const expired = new Promise<"late">((resolve) => {
-          timer = setTimeout(() => resolve("late"), CHILD_LOOKUP_MS)
-          ;(timer as { unref?: () => void }).unref?.()
-        })
-        const found = await Promise.race([lookup, expired])
-        clearTimeout(timer)
+        const found = await raceWithin(lookup, CHILD_LOOKUP_MS, "late" as const)
         if (found === "late") warn(`resume of ${childID}: the child's model lookup took longer than ${CHILD_LOOKUP_MS}ms; the guard is not applied`)
         const running = found === "late" ? undefined : found
         if (running === undefined) {
@@ -2586,16 +2572,11 @@ export default Plugin.define({
       // Pending snapshot work finishes before the map goes, within what is left of the dispose budget;
       // after that no snapshot operation writes anything.
       const budgetLeft = Math.max(0, LEDGER_DISPOSE_TIMEOUT_MS - (Date.now() - disposeStart))
-      let budget: ReturnType<typeof setTimeout> | undefined
-      const outOfTime = new Promise<"late">((resolve) => {
-        budget = setTimeout(() => resolve("late"), budgetLeft)
-      })
       const drainedSnapshots = (async () => {
         while (snapshotWork.size > 0) await Promise.all([...snapshotWork])
         return "drained" as const
       })()
-      if ((await Promise.race([drainedSnapshots, outOfTime])) === "late") warn(`snapshot writes still running after the ${LEDGER_DISPOSE_TIMEOUT_MS}ms dispose budget; leaving them`)
-      clearTimeout(budget)
+      if ((await raceWithin(drainedSnapshots, budgetLeft, "late" as const, true)) === "late") warn(`snapshot writes still running after the ${LEDGER_DISPOSE_TIMEOUT_MS}ms dispose budget; leaving them`)
       snapshotsClosed = true
       childModels.clear()
       expectedChildren.clear()

@@ -66,6 +66,23 @@ export async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   }
 }
 
+/**
+ * Settle with `work`, or with `fallback` after `ms`. The timer is always cleared, also when `work`
+ * rejects, and unref'd unless `keepAlive` is set. A late `work` is left running and ignored.
+ */
+export async function raceWithin<T, F>(work: Promise<T>, ms: number, fallback: F, keepAlive = false): Promise<T | F> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<F>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms)
+    if (!keepAlive) (timer as { unref?: () => void }).unref?.()
+  })
+  try {
+    return await Promise.race([work, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export type GuardAgent = {
   id: string
   model?: ModelRef

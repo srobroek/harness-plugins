@@ -1116,6 +1116,19 @@ async function withTimeout(work, ms) {
     clearTimeout(timer);
   }
 }
+async function raceWithin(work, ms, fallback, keepAlive = false) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+    if (!keepAlive)
+      timer.unref?.();
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 var isRecord3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var strings2 = (value) => Array.isArray(value) ? value.filter((v) => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : [];
 function agentLists(value) {
