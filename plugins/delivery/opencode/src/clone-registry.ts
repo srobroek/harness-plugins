@@ -62,6 +62,11 @@ function entriesOf(text: string): CloneEntry[] | null {
   } catch {
     return null
   }
+  return entriesFromParsed(raw)
+}
+
+/** The entries of an already parsed registry value, or null when it is not a list. Malformed entries are dropped. Pure. */
+function entriesFromParsed(raw: unknown): CloneEntry[] | null {
   if (!Array.isArray(raw)) return null
   return raw.flatMap((entry): CloneEntry[] => {
     const { key, root, commonDir, repo, receiptIds, addedAt } = (entry ?? {}) as Record<string, unknown>
@@ -168,14 +173,15 @@ function loadForUpdate(file: string): CloneEntry[] {
  * `cause`, and JSON that is not a list throws too. `note` ends each message.
  */
 function entriesIn(file: string, text: string, note: string): CloneEntry[] {
+  let raw: unknown
   try {
-    JSON.parse(text)
+    raw = JSON.parse(text)
   } catch (error) {
     throw new Error(`the clone registry ${file} cannot be parsed (${error instanceof Error ? error.message : String(error)})${note}`, {
       cause: error,
     })
   }
-  const entries = entriesOf(text)
+  const entries = entriesFromParsed(raw)
   if (entries === null) throw new Error(`the clone registry ${file} cannot be parsed as a JSON list${note}`)
   return entries
 }
@@ -194,11 +200,16 @@ export async function addClone(
     const current = loadForUpdate(file)
     const merged = mergeClone(current[0]?.key === entry.key ? current[0] : undefined, entry)
     if (current[0]?.key === entry.key && JSON.stringify(current[0]) === JSON.stringify(merged)) return
-    const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
-    writeFileSync(temporary, `${JSON.stringify(withClone(current, entry, pending))}\n`, { mode: 0o600 })
-    renameSync(temporary, file)
+    writeAtomically(file, withClone(current, entry, pending))
   })
   if (result.kind === "failed") throw leaseFailure(file, result)
+}
+
+/** Replace `file` with `entries` as a JSON list, through a temporary file and a rename. */
+function writeAtomically(file: string, entries: readonly CloneEntry[]): void {
+  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
+  writeFileSync(temporary, `${JSON.stringify(entries)}\n`, { mode: 0o600 })
+  renameSync(temporary, file)
 }
 
 /** The error for a lease that could not be taken. */
@@ -222,9 +233,7 @@ export async function settleReceipts(
     const current = loadForUpdate(file)
     const next = current.flatMap((entry) => (entry.key === key ? (withoutReceipts(entry, ids) ?? []) : [entry]))
     if (JSON.stringify(next) === JSON.stringify(current)) return
-    const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
-    writeFileSync(temporary, `${JSON.stringify(next)}\n`, { mode: 0o600 })
-    renameSync(temporary, file)
+    writeAtomically(file, next)
   })
   if (result.kind === "failed") throw leaseFailure(file, result)
 }
