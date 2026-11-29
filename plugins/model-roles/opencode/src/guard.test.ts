@@ -12,6 +12,7 @@ import {
   judgeSpawn,
   LookupTimeout,
   parseGuard,
+  raceWithin,
   summarize,
   withTimeout,
 } from "./guard.ts"
@@ -334,6 +335,26 @@ async function withTimerLedger(run: () => Promise<void>): Promise<number> {
   for (const handle of live) realClear(handle as Parameters<typeof clearTimeout>[0])
   return live.size
 }
+
+describe("raceWithin", () => {
+  test("returns the work's value, or the fallback when it outlasts the bound", async () => {
+    expect(await raceWithin(Promise.resolve(7), 1000, "late" as const)).toBe(7)
+    expect(await raceWithin(new Promise<number>(() => {}), 5, "late" as const)).toBe("late")
+  })
+
+  test("clears its timer when the work resolves, rejects or times out", async () => {
+    const leaked = await withTimerLedger(async () => {
+      await raceWithin(Promise.resolve(1), 60_000, "late" as const)
+      await raceWithin(Promise.reject(new Error("boom")), 60_000, "late" as const).catch(() => {})
+      await raceWithin(new Promise(() => {}), 5, "late" as const)
+    })
+    expect(leaked).toBe(0)
+  }, 15_000)
+
+  test("propagates the work's rejection", async () => {
+    await expect(raceWithin(Promise.reject(new Error("boom")), 1000, "late" as const)).rejects.toThrow("boom")
+  })
+})
 
 describe("withTimeout", () => {
   test("leaves no deadline scheduled after a successful, a rejected or a timed-out lookup", async () => {

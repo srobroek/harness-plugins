@@ -1331,6 +1331,19 @@ async function withTimeout(work, ms) {
     clearTimeout(timer);
   }
 }
+async function raceWithin(work, ms, fallback, keepAlive = false) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+    if (!keepAlive)
+      timer.unref?.();
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 var isRecord3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var strings2 = (value) => Array.isArray(value) ? value.filter((v) => typeof v === "string" && v.trim() !== "").map((v) => v.trim()) : [];
 function agentLists(value) {
@@ -3217,6 +3230,26 @@ function readClassification(value) {
 import { closeSync, copyFileSync, fchmodSync, fchownSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "fs";
 import path from "path";
 
+// lib/src/write-all.ts
+class WriteStalledError extends Error {
+  offset;
+  total;
+  constructor(offset, total) {
+    super(`write made no progress at byte ${offset} of ${total}`);
+    this.offset = offset;
+    this.total = total;
+    this.name = "WriteStalledError";
+  }
+}
+function writeAll(write, bytes) {
+  for (let done = 0;done < bytes.length; ) {
+    const n = write(bytes, done, bytes.length - done);
+    if (!(n > 0))
+      throw new WriteStalledError(done, bytes.length);
+    done += n;
+  }
+}
+
 // node_modules/jsonc-parser/lib/esm/impl/scanner.js
 function createScanner(text, ignoreTrivia = false) {
   const len = text.length;
@@ -4592,12 +4625,13 @@ function readConfigFiles(dir) {
 var BACKUP_SUFFIX = ".model-roles.bak";
 var NO_DIRECTORY_SYNC = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EISDIR", "EPERM", "EACCES"]);
 var REAL_IO = { writeSync, renameSync, fchownSync, openSync, fsyncSync, closeSync };
-function writeAll(io, fd, bytes) {
-  for (let done = 0;done < bytes.length; ) {
-    const n = io.writeSync(fd, bytes, done, bytes.length - done);
-    if (n <= 0)
+function writeAll2(io, fd, bytes) {
+  try {
+    writeAll((buffer, offset, length) => io.writeSync(fd, buffer, offset, length), bytes);
+  } catch (error) {
+    if (error instanceof WriteStalledError)
       throw new Error("Short write: the file system accepted no more bytes.");
-    done += n;
+    throw error;
   }
 }
 function writeFileAtomic(file, text, io = REAL_IO) {
@@ -4616,7 +4650,7 @@ function writeFileAtomic(file, text, io = REAL_IO) {
         throw new Error(`${target} belongs to another user (uid ${uid}, gid ${gid}); model-roles will not change its ownership, so the save is refused. Edit it by hand or fix its ownership.`);
       throw error;
     }
-    writeAll(io, fd, new TextEncoder().encode(text));
+    writeAll2(io, fd, new TextEncoder().encode(text));
     io.fsyncSync(fd);
     io.closeSync(fd);
     fd = undefined;
@@ -6899,13 +6933,7 @@ ${refs.size}`;
           switching.delete(sessionID);
       });
       switching.set(sessionID, tracked);
-      let timer;
-      const late = new Promise((resolve2) => {
-        timer = setTimeout(() => resolve2("late"), runtime.switchTimeoutMs);
-        timer.unref?.();
-      });
-      const outcome = await Promise.race([tracked.then((ok) => ok ? "switched" : "failed"), late]);
-      clearTimeout(timer);
+      const outcome = await raceWithin(tracked.then((ok) => ok ? "switched" : "failed"), runtime.switchTimeoutMs, "late");
       return outcome;
     };
     const keepOnModel = (event, kind, failed) => {
@@ -7131,15 +7159,8 @@ ${refs.size}`;
       }
     };
     const decide = async (settings, model, prompt) => {
-      let timer;
-      const late = new Promise((resolve2) => {
-        timer = setTimeout(() => resolve2({ failure: "timeout" }), settings.timeoutMs);
-        timer.unref?.();
-      });
       const call = ctx.generate.text({ prompt, model }).then((result) => ({ text: result.text }), () => ({ failure: "error" }));
-      const outcome = await Promise.race([call, late]);
-      clearTimeout(timer);
-      return outcome;
+      return raceWithin(call, settings.timeoutMs, { failure: "timeout" });
     };
     const classifyQueue = serial();
     const classifyOne = async (agent) => {
@@ -7449,13 +7470,7 @@ ${refs.size}`;
             return;
           });
         })();
-        let timer;
-        const expired = new Promise((resolve2) => {
-          timer = setTimeout(() => resolve2("late"), CHILD_LOOKUP_MS);
-          timer.unref?.();
-        });
-        const found = await Promise.race([lookup, expired]);
-        clearTimeout(timer);
+        const found = await raceWithin(lookup, CHILD_LOOKUP_MS, "late");
         if (found === "late")
           warn(`resume of ${childID}: the child's model lookup took longer than ${CHILD_LOOKUP_MS}ms; the guard is not applied`);
         const running = found === "late" ? undefined : found;
@@ -8181,18 +8196,13 @@ ${refs.size}`;
       pending.clear();
       childRoles.clear();
       const budgetLeft = Math.max(0, LEDGER_DISPOSE_TIMEOUT_MS - (Date.now() - disposeStart));
-      let budget;
-      const outOfTime = new Promise((resolve2) => {
-        budget = setTimeout(() => resolve2("late"), budgetLeft);
-      });
       const drainedSnapshots = (async () => {
         while (snapshotWork.size > 0)
           await Promise.all([...snapshotWork]);
         return "drained";
       })();
-      if (await Promise.race([drainedSnapshots, outOfTime]) === "late")
+      if (await raceWithin(drainedSnapshots, budgetLeft, "late", true) === "late")
         warn(`snapshot writes still running after the ${LEDGER_DISPOSE_TIMEOUT_MS}ms dispose budget; leaving them`);
-      clearTimeout(budget);
       snapshotsClosed = true;
       childModels.clear();
       expectedChildren.clear();
@@ -8414,6 +8424,7 @@ export {
   pushHistory,
   pushReceipt,
   quotaReset,
+  raceWithin,
   rankOf,
   readAgents,
   readClassification,

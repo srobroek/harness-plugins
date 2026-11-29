@@ -214,6 +214,14 @@ import {
 import { hostname } from "os";
 import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute2, join, resolve as resolve2 } from "path";
 
+// lib/src/backoff.ts
+var POLL_MS = 20;
+var POLL_MAX_MS = 400;
+function backoffDelayMs(attempt, random = Math.random) {
+  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
+  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
+}
+
 // lib/src/shell-tokenizer.ts
 var SEPARATORS = new Set([";", "&", "|", "(", ")", `
 `]);
@@ -640,12 +648,6 @@ var STEAL_NAME = "omp-embedded-write-steal.lock";
 var LEASE_MS = 120000;
 var RENEW_MS = 20000;
 var WAIT_MS = 120000;
-var POLL_MS = 20;
-var POLL_MAX_MS = 400;
-function backoffDelayMs(attempt, random = Math.random) {
-  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
-  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
-}
 var PREFLIGHT_WAIT_KEY = Symbol.for("com.srobroek.beads.embedded-write-lock.preflight-wait-ms.v1");
 var leaseMs = LEASE_MS;
 var renewMs = RENEW_MS;
@@ -1126,8 +1128,6 @@ function processAlive(pid) {
 var LEASE_MS2 = 120000;
 var RENEW_MS2 = 20000;
 var WAIT_MS2 = 120000;
-var POLL_MS2 = 20;
-var POLL_MAX_MS2 = 400;
 function parseLeaseRecord(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     return;
@@ -1147,10 +1147,6 @@ function leaseAbandoned(record, facts) {
 }
 var insideLock = new AsyncLocalStorage;
 var stealPathFor = (lock) => `${lock}.steal`;
-function backoffDelayMs2(attempt, random = Math.random) {
-  const ceiling = Math.min(POLL_MAX_MS2, POLL_MS2 * 2 ** Math.min(attempt, 16));
-  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
-}
 var ageOf2 = (path, now) => {
   try {
     return now - statSync3(path).mtimeMs;
@@ -1283,7 +1279,7 @@ async function withLease(lockPath, options, work) {
       if (Date.now() >= deadline) {
         return { kind: "failed", busy: true, reason: `the lock at ${lockPath} stayed held for ${Math.round((options.waitMs ?? WAIT_MS2) / 1000 * 10) / 10}s` };
       }
-      await sleep(Math.min(backoffDelayMs2(attempt++, random), Math.max(1, deadline - Date.now())));
+      await sleep(Math.min(backoffDelayMs(attempt++, random), Math.max(1, deadline - Date.now())));
     }
   }
   const owned = fd;
@@ -1312,7 +1308,7 @@ async function withLease(lockPath, options, work) {
       }
       if (Date.now() >= releaseBy)
         break;
-      await sleep(POLL_MS2);
+      await sleep(POLL_MS);
     }
   }
 }
@@ -2390,17 +2386,39 @@ class Activity {
 import { randomUUID as randomUUID2 } from "crypto";
 import { closeSync as closeSync4, linkSync, mkdirSync, openSync as openSync4, rmSync, writeSync as writeSync3 } from "fs";
 import { join as join3 } from "path";
+
+// lib/src/write-all.ts
+class WriteStalledError extends Error {
+  offset;
+  total;
+  constructor(offset, total) {
+    super(`write made no progress at byte ${offset} of ${total}`);
+    this.offset = offset;
+    this.total = total;
+    this.name = "WriteStalledError";
+  }
+}
+function writeAll(write, bytes) {
+  for (let done = 0;done < bytes.length; ) {
+    const n = write(bytes, done, bytes.length - done);
+    if (!(n > 0))
+      throw new WriteStalledError(done, bytes.length);
+    done += n;
+  }
+}
+
+// plugins/autopilot/shared/review-claim.ts
 var CLAIM_DIR = "review-claims";
 var claimNames = (pr, sha) => [`pr-${pr}@${sha}`, `head-${sha}`];
 var realFs = { closeSync: closeSync4, linkSync, mkdirSync, openSync: openSync4, rmSync, writeSync: (fd, buffer, offset, length) => writeSync3(fd, buffer, offset, length) };
-function writeAll(fs, fd, data) {
+function writeAll2(fs, fd, data) {
   const bytes = Buffer.from(data);
-  let offset = 0;
-  while (offset < bytes.length) {
-    const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
-    if (!(written > 0))
-      throw new Error(`claim write made no progress at byte ${offset} of ${bytes.length}`);
-    offset += written;
+  try {
+    writeAll((buffer, offset, length) => fs.writeSync(fd, buffer, offset, length), bytes);
+  } catch (error) {
+    if (error instanceof WriteStalledError)
+      throw new Error(`claim write made no progress at byte ${error.offset} of ${error.total}`);
+    throw error;
   }
 }
 var messageOf = (error) => error instanceof Error ? error.message : String(error);
@@ -2431,7 +2449,7 @@ function takeClaims(root, names, owner, fs = realFs) {
       const fd = fs.openSync(temporary, "wx");
       created = true;
       try {
-        writeAll(fs, fd, JSON.stringify({ owner, at: Date.now() }));
+        writeAll2(fs, fd, JSON.stringify({ owner, at: Date.now() }));
       } catch (error) {
         failure = { error };
       }

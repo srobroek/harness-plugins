@@ -2078,6 +2078,14 @@ import {
 import { hostname } from "os";
 import { basename as basename3, dirname as dirname2, isAbsolute as isAbsolute3, join, resolve as resolve3 } from "path";
 
+// lib/src/backoff.ts
+var POLL_MS = 20;
+var POLL_MAX_MS = 400;
+function backoffDelayMs(attempt, random = Math.random) {
+  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
+  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
+}
+
 // lib/src/bounded-read.ts
 import { closeSync, constants, fstatSync, lstatSync as lstatSync2, openSync, readSync } from "fs";
 var MAX_LEDGER_FILE_BYTES = 64 * 1024;
@@ -2130,12 +2138,6 @@ var RENEW_MS = 20000;
 var WAIT_MS = 120000;
 var PREFLIGHT_WAIT_MS = 500;
 var DEFAULT_WRITE_WAIT_MS = 30000;
-var POLL_MS = 20;
-var POLL_MAX_MS = 400;
-function backoffDelayMs(attempt, random = Math.random) {
-  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
-  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
-}
 function writeWaitFromOptions(options) {
   const value = options?.embeddedWriteWaitMs;
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : DEFAULT_WRITE_WAIT_MS;

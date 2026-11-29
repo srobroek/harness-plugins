@@ -99,6 +99,25 @@ describe("source isolation", () => {
     expect(result(report, "npm")?.status).toBe("ok")
   })
 
+  test("a remote body past the byte cap fails that source and cancels the stream", async () => {
+    let cancelled = false
+    let pulled = 0
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1
+        controller.enqueue(new Uint8Array(1024 * 1024))
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const report = await scanSources({ query: "x", sources: ["npm"] }, deps({ fetchFn: fetcher(() => new Response(endless, { status: 200 })) }))
+    expect(result(report, "npm")?.status).toBe("failed")
+    expect(result(report, "npm")?.reason).toContain("too large")
+    expect(cancelled).toBe(true)
+    expect(pulled).toBeLessThan(64)
+  })
+
   test("cancellation returns partial coverage instead of throwing", async () => {
     const ac = new AbortController()
     const promise = scanSources(

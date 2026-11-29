@@ -38,8 +38,32 @@ describe("output directories", () => {
     const victim = join(temp(), "victim.txt")
     writeFileSync(victim, "precious")
     symlinkSync(victim, join(raw, "ruff_lenses.stdout"))
-    await expect(runScan({ root, languages: ["python"], runId: "r1" }, { exec, which })).rejects.toThrow()
+    const report = await runScan({ root, languages: ["python"], runId: "r1" }, { exec, which })
+    expect(report.coverage.find((c) => c.recipe === "ruff:lenses")?.status).toBe("gap")
     expect(readFileSync(victim, "utf8")).toBe("precious")
+  })
+
+  test("an output error on one recipe keeps the earlier recipes' results and names a gap", async () => {
+    const { root, gitDir, exec } = gitRepoFixture()
+    const raw = join(gitDir, "code-challenge", "r1", "scan")
+    mkdirSync(raw, { recursive: true })
+    const victim = join(temp(), "victim.txt")
+    writeFileSync(victim, "precious")
+    symlinkSync(victim, join(raw, "vulture_dead.stdout"))
+    const report = await runScan({ root, languages: ["python"], runId: "r1" }, { exec, which: withTools("ruff", "vulture", "git") })
+    expect(report.candidates.length).toBeGreaterThan(0)
+    expect(report.coverage.find((c) => c.recipe === "vulture:dead")).toMatchObject({ status: "gap" })
+    expect(readFileSync(victim, "utf8")).toBe("precious")
+  })
+
+  test("a recipe whose output could not be read is a gap and earlier recipes keep their results", async () => {
+    const { root, exec: base } = gitRepoFixture()
+    const exec: typeof base = async (argv, options) =>
+      argv.some((a) => a.includes("vulture")) ? { kind: "read-error", stream: "stdout", reason: "stream broke", stdout: "", stderr: "" } : base(argv, options)
+    const report = await runScan({ root, languages: ["python"] }, { exec, which: withTools("ruff", "vulture", "git") })
+    expect(report.candidates.length).toBeGreaterThan(0)
+    expect(report.coverage.find((c) => c.recipe === "vulture:dead")).toMatchObject({ status: "gap" })
+    expect(report.coverage.find((c) => c.recipe === "vulture:dead")?.reason).toContain("stream broke")
   })
 
   test("a second run with the same id overwrites its own outputs", async () => {

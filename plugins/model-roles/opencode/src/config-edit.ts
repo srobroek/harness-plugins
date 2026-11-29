@@ -7,6 +7,7 @@
 
 import { closeSync, copyFileSync, fchmodSync, fchownSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs"
 import path from "node:path"
+import { writeAll as sharedWriteAll, WriteStalledError } from "@srobroek/opencode-lib/write-all"
 import { applyEdits, findNodeAtLocation, getNodeValue, modify, type Node, parseTree } from "jsonc-parser"
 
 /** Config file names, lowest precedence first (OpenCode 2.1.4 `config/discovery.ts`). */
@@ -149,10 +150,11 @@ const REAL_IO: AtomicIo = { writeSync, renameSync, fchownSync, openSync, fsyncSy
 
 /** Write every byte of `bytes`: `writeSync` may take fewer than asked, and a 0-byte write would loop forever. */
 function writeAll(io: AtomicIo, fd: number, bytes: Uint8Array): void {
-  for (let done = 0; done < bytes.length; ) {
-    const n = io.writeSync(fd, bytes, done, bytes.length - done)
-    if (n <= 0) throw new Error("Short write: the file system accepted no more bytes.")
-    done += n
+  try {
+    sharedWriteAll((buffer, offset, length) => io.writeSync(fd, buffer, offset, length), bytes)
+  } catch (error) {
+    if (error instanceof WriteStalledError) throw new Error("Short write: the file system accepted no more bytes.")
+    throw error
   }
 }
 

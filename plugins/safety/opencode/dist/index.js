@@ -7246,21 +7246,35 @@ function createPlugin(overrides = {}) {
         })
       ] : [];
       return async () => {
-        for (const registration of redacting.reverse())
-          await registration.dispose();
-        await unanswerable?.dispose();
-        await subagentReads?.dispose();
         watching.abort();
         watch?.stop();
-        await after.dispose();
-        await repoWorktrees?.dispose();
-        await steering?.dispose();
-        await skillReads?.dispose();
-        await scratch?.dispose();
-        await gate.dispose();
-        await migrations.dispose();
-        await before.dispose();
+        const failures = [];
+        const run = async (dispose) => {
+          if (dispose === undefined)
+            return;
+          try {
+            await dispose();
+          } catch (error) {
+            failures.push(error);
+          }
+        };
+        for (const registration of redacting.reverse())
+          await run(() => registration.dispose());
+        await run(() => unanswerable?.dispose());
+        await run(() => subagentReads?.dispose());
+        await run(() => after.dispose());
+        await run(() => repoWorktrees?.dispose());
+        await run(() => steering?.dispose());
+        await run(() => skillReads?.dispose());
+        await run(() => scratch?.dispose());
+        await run(() => gate.dispose());
+        await run(() => migrations.dispose());
+        await run(() => before.dispose());
         pending.clear();
+        if (failures.length === 1)
+          throw failures[0];
+        if (failures.length > 1)
+          throw new AggregateError(failures, "safety: several disposers failed");
       };
     }
   });

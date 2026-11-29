@@ -310,21 +310,34 @@ export async function runScan(input: ScanInput, deps: ScanDeps = {}, signal?: Ab
         }
       }
       // eslint resolves its plugin from the config's own location, so that config sits in the tools directory.
-      const cfg = recipe.install === "tool-dir" ? ensureToolsDir(p) : ensureDir(base, "cfg", name)
-      const out = ensureDir(base, "out", name)
-      // A reused runId keeps the previous run's report; a tool that exits cleanly without writing one must not be read as current.
-      if (recipe.outputFile) rmSync(join(out, recipe.outputFile), { recursive: true, force: true })
-      for (const [file, content] of Object.entries(
-        recipe.configFiles?.({ root, hasGitignore: p.hasGitignore, toolsDir: p.toolsDir, fromConfigDir }) ?? {},
-      )) {
-        writeFileNoFollow(join(cfg, file), content)
+      let cfg: string
+      let out: string
+      try {
+        cfg = recipe.install === "tool-dir" ? ensureToolsDir(p) : ensureDir(base, "cfg", name)
+        out = ensureDir(base, "out", name)
+        // A reused runId keeps the previous run's report; a tool that exits cleanly without writing one must not be read as current.
+        if (recipe.outputFile) rmSync(join(out, recipe.outputFile), { recursive: true, force: true })
+        for (const [file, content] of Object.entries(
+          recipe.configFiles?.({ root, hasGitignore: p.hasGitignore, toolsDir: p.toolsDir, fromConfigDir }) ?? {},
+        )) {
+          writeFileNoFollow(join(cfg, file), content)
+        }
+      } catch (error) {
+        // One recipe's directory or file problem must not discard the recipes that already ran.
+        entry("gap", `could not prepare the recipe's directories: ${error instanceof Error ? error.message : String(error)}`)
+        continue
       }
       const argv = [...item.resolved.prefix, ...expandArgs(recipe, cfg, out, files, root)]
       const started = p.now()
       const run = await exec(argv, { cwd: fromConfigDir ? cfg : root, timeoutMs: p.timeoutMs, signal })
       timings.push({ recipe: recipe.id, tool: recipe.tool, ms: p.now() - started, exitCode: run.kind === "exited" ? run.exitCode : null })
-      writeFileNoFollow(join(base, `${name}.stdout`), run.stdout)
-      writeFileNoFollow(join(base, `${name}.stderr`), run.stderr)
+      try {
+        writeFileNoFollow(join(base, `${name}.stdout`), run.stdout)
+        writeFileNoFollow(join(base, `${name}.stderr`), run.stderr)
+      } catch (error) {
+        entry("gap", `output not recorded: ${error instanceof Error ? error.message : String(error)}`)
+        continue
+      }
 
       if (run.kind === "timeout") {
         entry("gap", `timed out after ${p.timeoutMs / 1000}s`)
@@ -337,6 +350,10 @@ export async function runScan(input: ScanInput, deps: ScanDeps = {}, signal?: Ab
       if (run.kind === "overflow") {
         const cap = run.stream === "stdout" ? MAX_STDOUT_BYTES : MAX_STDERR_BYTES
         entry("gap", `${run.stream} exceeded ${cap / MiB} MiB; the tool was ended`)
+        continue
+      }
+      if (run.kind === "read-error") {
+        entry("gap", `reading ${run.stream} failed: ${run.reason}`)
         continue
       }
       if (run.kind === "lost") {

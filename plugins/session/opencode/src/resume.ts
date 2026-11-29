@@ -113,7 +113,7 @@ export type Enriched = {
 
 export async function enrich(env: ResumeEnv, summary: Summary): Promise<Enriched> {
   try {
-    const transcript = await env.source.transcript(summary.id, {})
+    const transcript = await env.source.transcript(summary.id, {}, env.signal)
     const compaction = transcript.compactions[transcript.compactions.length - 1]
     return {
       summary,
@@ -210,7 +210,7 @@ export async function listSessions(env: ResumeEnv, input: ResumeInput): Promise<
   const candidates = new Map<string, Summary>()
 
   if (query && looksLikeId(query)) {
-    const direct = await env.source.info(query)
+    const direct = await env.source.info(query, env.signal)
     if (direct && !direct.parentID) candidates.set(direct.id, direct)
     else await collect(env, base, RESOLVE_SCAN, candidates)
     const resolved = resolvePrefix(query, [...candidates.keys()])
@@ -288,7 +288,7 @@ export async function listSessions(env: ResumeEnv, input: ResumeInput): Promise<
 
 /** Resolve `session` to one summary: an exact id, or a unique prefix among top-level sessions. */
 export async function resolveSession(env: ResumeEnv, wanted: string): Promise<Summary | { error: string }> {
-  const exact = await env.source.info(wanted)
+  const exact = await env.source.info(wanted, env.signal)
   if (exact) return exact
   const candidates = new Map<string, Summary>()
   await collect(env, { archived: false }, RESOLVE_SCAN, candidates)
@@ -351,7 +351,7 @@ export async function readSession(env: ResumeEnv, input: ResumeInput): Promise<R
   }
 
   const maxChars = input.max_chars && input.max_chars >= 500 ? Math.floor(input.max_chars) : DEFAULT_MAX_CHARS
-  const transcript = await env.source.transcript(summary.id, { includeReasoning: input.include_reasoning === true })
+  const transcript = await env.source.transcript(summary.id, { includeReasoning: input.include_reasoning === true }, env.signal)
   const compaction = transcript.compactions[transcript.compactions.length - 1]
   const branch = branchEvidence(transcript.turns)
   const worktree = worktreeFor(env.worktrees, summary.directory)

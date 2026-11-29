@@ -50,7 +50,7 @@ import {
 } from "node:fs"
 import { hostname } from "node:os"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
-
+import { backoffDelayMs, POLL_MS } from "./backoff.ts"
 import {
   type BdInvocation,
   flagEnabled,
@@ -113,25 +113,8 @@ const PREFLIGHT_WAIT_MS = 500
  */
 export const DEFAULT_WRITE_WAIT_MS = 30_000
 
-/** First poll delay while another process holds the lock; doubles per attempt up to {@link POLL_MAX_MS}. */
-const POLL_MS = 20
-
-/**
- * Ceiling on the poll delay. Each poll reads the lock file and, on macOS, may spawn `ps`
- * synchronously, so ~15 contenders polling every 20 ms starved the holder. A release in this
- * process still wakes the head waiter at once; only cross-process waits pay the delay.
- */
-const POLL_MAX_MS = 400
-
-/**
- * Delay before poll `attempt` (0-based): exponential from {@link POLL_MS}, capped, with
- * jitter in [delay/2, delay] so contenders that started together drift apart.
- * `random` is injectable for tests and returns a value in [0, 1).
- */
-export function backoffDelayMs(attempt: number, random: () => number = Math.random): number {
-  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16))
-  return Math.max(1, Math.round(ceiling / 2 + (ceiling / 2) * random()))
-}
+/** Re-exported from the shared module so existing importers keep working. */
+export { backoffDelayMs }
 
 /** Read the `embeddedWriteWaitMs` option; anything but a non-negative finite number is the default. */
 export function writeWaitFromOptions(options: Readonly<Record<string, unknown>> | undefined): number {

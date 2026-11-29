@@ -166,10 +166,39 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 type Fetched = { ok: boolean; status: number; text: string }
 
+/** Cap on one remote response body; every source answers well inside it. */
+export const MAX_BODY_BYTES = 5 * 1024 * 1024
+
+/** Read `res` as text, stopping at `max` bytes; undefined when the body is larger. */
+async function readCapped(res: Response, max: number): Promise<string | undefined> {
+  const declared = Number(res.headers.get("content-length"))
+  if (Number.isFinite(declared) && declared > max) {
+    await res.body?.cancel().catch(() => {})
+    return undefined
+  }
+  if (res.body === null) return ""
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let total = 0
+  let text = ""
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return text + decoder.decode()
+    total += value.byteLength
+    if (total > max) {
+      await reader.cancel().catch(() => {})
+      return undefined
+    }
+    text += decoder.decode(value, { stream: true })
+  }
+}
+
 async function getText(fetchFn: typeof fetch, url: string, signal: AbortSignal, init?: RequestInit): Promise<Fetched> {
   try {
     const res = await fetchFn(url, { ...init, signal })
-    return { ok: res.ok, status: res.status, text: await res.text() }
+    const text = await readCapped(res, MAX_BODY_BYTES)
+    if (text === undefined) return { ok: false, status: 0, text: `response too large (over ${MAX_BODY_BYTES} bytes)` }
+    return { ok: res.ok, status: res.status, text }
   } catch (error) {
     return { ok: false, status: 0, text: message(error) }
   }

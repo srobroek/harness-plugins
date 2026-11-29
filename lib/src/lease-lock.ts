@@ -37,14 +37,13 @@ import { randomUUID } from "node:crypto"
 import { closeSync, openSync, statSync, unlinkSync, writeSync } from "node:fs"
 import { hostname } from "node:os"
 
+import { backoffDelayMs, POLL_MS } from "./backoff.ts"
 import { readBounded } from "./bounded-read.ts"
 import { processAlive } from "./subprocess.ts"
 
 const LEASE_MS = 120_000
 const RENEW_MS = 20_000
 const WAIT_MS = 120_000
-const POLL_MS = 20
-const POLL_MAX_MS = 400
 
 /** What a hold records. */
 export type LeaseRecord = { host: string; pid: number; owner: string; token: string; taken: number; expires: number }
@@ -106,11 +105,7 @@ export const outsideLocks = <T>(fn: () => T): T => insideLock.exit(fn)
 
 const stealPathFor = (lock: string) => `${lock}.steal`
 
-/** Delay before poll `attempt`: exponential, capped, jittered (beads' `backoffDelayMs`). */
-export function backoffDelayMs(attempt: number, random: () => number = Math.random): number {
-  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16))
-  return Math.max(1, Math.round(ceiling / 2 + (ceiling / 2) * random()))
-}
+export { backoffDelayMs }
 
 type Context = {
   lock: string

@@ -531,21 +531,33 @@ export function createPlugin(overrides: Overrides = {}) {
         : []
 
       return async () => {
-        for (const registration of redacting.reverse()) await registration.dispose()
-        await unanswerable?.dispose()
-        await subagentReads?.dispose()
+        // Stop the prompt watch first: a disposer that fails below must not leave it running.
         watching.abort()
         // Ending the iterator ends the loop above; it is not awaited, since a pending read may never settle.
         watch?.stop()
-        await after.dispose()
-        await repoWorktrees?.dispose()
-        await steering?.dispose()
-        await skillReads?.dispose()
-        await scratch?.dispose()
-        await gate.dispose()
-        await migrations.dispose()
-        await before.dispose()
+        const failures: unknown[] = []
+        const run = async (dispose: (() => unknown) | undefined) => {
+          if (dispose === undefined) return
+          try {
+            await dispose()
+          } catch (error) {
+            failures.push(error)
+          }
+        }
+        for (const registration of redacting.reverse()) await run(() => registration.dispose())
+        await run(() => unanswerable?.dispose())
+        await run(() => subagentReads?.dispose())
+        await run(() => after.dispose())
+        await run(() => repoWorktrees?.dispose())
+        await run(() => steering?.dispose())
+        await run(() => skillReads?.dispose())
+        await run(() => scratch?.dispose())
+        await run(() => gate.dispose())
+        await run(() => migrations.dispose())
+        await run(() => before.dispose())
         pending.clear()
+        if (failures.length === 1) throw failures[0]
+        if (failures.length > 1) throw new AggregateError(failures, "safety: several disposers failed")
       }
     },
   })

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
-import { spawnTool } from "./exec.ts"
+import { bounded, spawnTool } from "./exec.ts"
 
 // Real /bin/sh fixtures; the overflow cases end an endless `yes`. Measured 0.3 s alone; 30 s leaves headroom (AGENTS.md, Commands).
 setDefaultTimeout(30_000)
@@ -45,5 +45,22 @@ describe("spawnTool", () => {
     writeExecutable(join(dir, "small"), "echo out; echo err >&2; exit 3\n")
     const run = await spawnTool([join(dir, "small")], { cwd: dir, timeoutMs: 10_000, maxStdoutBytes: 100, maxStderrBytes: 100 })
     expect(run).toMatchObject({ kind: "exited", exitCode: 3, stdout: "out\n", stderr: "err\n" })
+  })
+})
+
+describe("bounded", () => {
+  test("a read error is reported, not folded into a clean end of stream", async () => {
+    let sent = false
+    const source = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent) return controller.error(new Error("stream broke"))
+        sent = true
+        controller.enqueue(new TextEncoder().encode("partial"))
+      },
+    })
+    const reasons: string[] = []
+    const out = bounded(source, 1000, () => {}, (reason) => reasons.push(reason)) as ReadableStream<Uint8Array>
+    await new Response(out).text()
+    expect(reasons).toEqual(["stream broke"])
   })
 })
