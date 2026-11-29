@@ -65,13 +65,21 @@ export const START_INPUT = {
       type: "boolean",
       description: "Only after MIGRATION_REQUIRED: true for the user's yes to migrating, with approvals=no and root",
     },
+    epic: {
+      type: "string",
+      description: "Feature epic to nest the run under; default the one open epic with this spec_id",
+    },
+    reparent: {
+      type: "boolean",
+      description: "Only after REPARENT_REQUIRED: the user's answer to moving the run under its epic, with root",
+    },
   },
   additionalProperties: false,
 } as const
 
 export const START_DESCRIPTION =
   "Start or resume a spec workflow, with an explicit routine approval choice from the user before pouring.\n" +
-  "Persists and reads back the answer, reuses it on resume, and requires separate consent to migrate an existing gated run. Holds the Beads store's write lock for the whole start. Returns CHOICE_REQUIRED or MIGRATION_REQUIRED with a question to ask the user, READY when the run can advance, or INCOMPLETE (store-lock wait ran out, a bd command passed its bound, or cancellation) with the step reached and whether a pour was issued; inspect the run before retrying. Reviews, tests and safety confirmations remain required."
+  "Persists and reads back the answer, reuses it on resume, and requires separate consent to migrate an existing gated run. Nests a new run under the spec's feature epic and titles it <spec> (<profile>); moving an existing unparented run needs the user's yes to REPARENT_REQUIRED. Refuses an epic that blocks on a step of the run, and warns when the epic's open blocks edges would hide the run from bd ready. Holds the Beads store's write lock for the whole start. Returns CHOICE_REQUIRED, MIGRATION_REQUIRED or REPARENT_REQUIRED with a question to ask the user, READY when the run can advance, or INCOMPLETE (store-lock wait ran out, a bd command passed its bound, or cancellation) with the step reached and whether a pour was issued; inspect the run before retrying. Reviews, tests and safety confirmations remain required."
 
 const within = (base: string, path: string | undefined) =>
   path === undefined ? base : isAbsolute(path) ? path : resolve(base, path)
@@ -162,7 +170,7 @@ export function readStartParams(input: unknown, directory: string): RuntimeOptio
     if (value.approvals !== "yes" && value.approvals !== "no") return "approvals must be exactly yes or no"
     options.approvals = value.approvals as Approval
   }
-  for (const key of ["root", "decision"] as const) {
+  for (const key of ["root", "decision", "epic"] as const) {
     const field = value[key]
     if (field === undefined) continue
     if (typeof field !== "string") return `${key} must be a string`
@@ -171,6 +179,10 @@ export function readStartParams(input: unknown, directory: string): RuntimeOptio
   if (value.migrate !== undefined) {
     if (typeof value.migrate !== "boolean") return "migrate must be a boolean"
     options.migrate = value.migrate
+  }
+  if (value.reparent !== undefined) {
+    if (typeof value.reparent !== "boolean") return "reparent must be a boolean"
+    options.reparent = value.reparent
   }
   return options
 }

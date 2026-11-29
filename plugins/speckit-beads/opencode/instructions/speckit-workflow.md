@@ -52,10 +52,35 @@ MUST Pour one molecule per spec dir. Profiles: `speckit-basic`,
   --set-metadata spec_dir=specs/<NNN-slug>`.
 DEFAULT Track position with `bd mol current <root-id>`.
 
+SPEC EPIC (spec-producing commands)
+MUST Nest the molecule root under the spec's feature epic: the open epic with the
+  spec's `spec_id`.
+DEFAULT `speckit_start` bonds the root there and titles it `<NNN-slug> (<profile>)`.
+MUST File the spec's tasks under the molecule's implement step, never directly
+  under the epic.
+
+EPIC EDGES (spec-producing commands)
+NEVER Link an epic to a step of its own molecule with `blocks`. The parent link
+  already carries that relation, and the edge turns the nesting into a cycle.
+MUST Order specced epics (epics with a live molecule) with `related` edges and a
+  note on both epics. A `blocks` edge on such an epic marks every step of its
+  molecule blocked, specify included.
+
+TASK ORDER (spec-producing commands)
+MUST Put the real cross-spec order on task edges. The consuming task blocks on the
+  producing task or its contract bead.
+DEFAULT Use epic-to-epic `blocks` only onto an epic that has no live molecule.
+
+SPEC START TOOL (new or resumed spec lifecycle)
 MUST Use the `speckit_start` tool for workflow start and resume.
-MUST On `CHOICE_REQUIRED` or `MIGRATION_REQUIRED`, ask the returned question
-  and supply only the explicit user answer and decision when invoking it again.
-  A migration answer is `migrate`, sent with the pending `approvals=no` and root.
+MUST On `CHOICE_REQUIRED`, `MIGRATION_REQUIRED` or `REPARENT_REQUIRED`, ask the
+  returned question. Then call the tool again with only the user's explicit answer
+  and decision.
+MUST Send a migration answer as `migrate`, with the pending `approvals=no` and root.
+MUST Send a reparent answer as `reparent`, with the root.
+MUST Pass `epic` when more than one open epic carries the spec's `spec_id`.
+MUST Relay every warning a READY result carries to the user.
+
 SPEC START (new or resumed spec lifecycle)
 MUST Before pouring, bonding, or advancing, find the spec's existing molecule root;
   read its metadata if one exists.

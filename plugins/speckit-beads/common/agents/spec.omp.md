@@ -38,7 +38,11 @@ When the user points at a decision record (from the `concept` agent, `docs/adr/`
 2. **Start.** Call `speckit_start` with the identity the entry path settled. Ask the question each status returns, then:
    - `CHOICE_REQUIRED`: call again with the answer as `approvals` (`yes` or `no`) and the user's words as `decision`.
    - `MIGRATION_REQUIRED`: the answer is consent to migrate, not an approvals answer. On yes, call again with the pending `approvals=no`, `migrate=true`, the returned `root` and the user's words as `decision`. On no, stop and report that the run keeps its approval gates.
-   - Continue only on `READY`; on `INCOMPLETE`, inspect the run (`bd mol current <root>`) before retrying.
+   - `REPARENT_REQUIRED`: the answer is consent to move an older run under the spec's feature epic and title it after the spec. Call again with the returned `root` and `reparent=true` or `reparent=false`. The tool records a no and does not ask again.
+   - A refusal that names more than one open epic: ask the user which epic the spec belongs to and pass it as `epic`.
+   - On `READY`, relay each of its warnings to the user. Then continue with the phases.
+   - On `INCOMPLETE`, inspect the run with `bd mol current <root>`. Then retry.
+   - Stop on any other status.
 3. **Phases.** Follow the poured molecule (`bd mol current <root>`); its order wins over this list. Load each phase's upstream skill and do what it says, with the workflow block's redirects:
    - `speckit-specify` (query parked work first: `bd list --status deferred --json`)
    - `speckit-clarify`: one question round, answers encoded into spec.md

@@ -95,7 +95,9 @@ ready when T and B both close.
 
 File the four beads and five edges in one `bd create --graph` plan, under the
 BATCHED CREATION and GRAPH PLAN SCHEMA rules in `SKILL.md`. Replace the parent
-ids with your epics and add the acceptance and metadata that `SKILL.md` requires:
+ids with your epics and add the acceptance and metadata that `SKILL.md` requires.
+For an epic with a live molecule, such as a SpecKit run, use the id of that
+molecule's `implement` step as the parent:
 
 ```json
 {

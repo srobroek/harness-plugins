@@ -13,8 +13,24 @@ speckit-beads plugin refuses the write. Once per session, run `bd prime` for the
 ## Find the implement step
 
 1. `bd query 'spec_id="<NNN-slug>"' --json` lists the spec's beads. The run root is the
-   epic or molecule titled `speckit-basic`, `speckit-lean` or `speckit-feature`.
+   molecule titled `<NNN-slug> (<profile>)`, or for an older run, the epic or molecule
+   titled `speckit-basic`, `speckit-lean` or `speckit-feature`. The spec's feature epic
+   is its parent.
 2. `bd mol current <root-id>` shows the steps. Note the id of the `implement` step.
+
+## Where the spec's beads go
+
+- The molecule root is a child of the spec's feature epic. `speckit_start` puts it
+  there. For an older run that has no parent, it asks first.
+- Tasks go under the molecule's `implement` step, never directly under the epic.
+- Never link the epic to a step of its own molecule with `blocks`. The parent link
+  already relates them, and that edge turns the nesting into a cycle.
+- bd marks every child of a blocked epic blocked. Thus a `blocks` edge on an epic
+  with a live molecule hides every step of that molecule from `bd ready`.
+  Order specced epics with a `related` edge and a note on both epics instead.
+- Put the real order between specs on task edges. The consuming task blocks on the
+  producing task, or on its contract bead.
+- When the waiting epic has no live molecule, an epic-to-epic `blocks` edge is safe.
 
 ## Write the task graph
 

@@ -29,11 +29,15 @@ export type RuntimeTimers = Pick<typeof globalThis, "setTimeout" | "clearTimeout
 /**
  * Each bounded `bd` command gets its own bound, sized for a cold embedded store, where one
  * read alone can take 30-50 s; it matches the Beads runner's bound for one-bead writes.
- * `mol pour` and `gate resolve` get no timer, because killing them partway leaves a
+ * `mol pour`, `mol bond` and `gate resolve` get no timer, because killing them partway leaves a
  * half-built run; only the caller's abort signal stops them.
  */
 export const COMMAND_MS = 120_000
-const UNBOUNDED = new Set(["mol pour", "gate resolve"])
+const UNBOUNDED = new Set(["mol pour", "mol bond", "gate resolve"])
+/** The commands that create a run. */
+const CREATES = new Set(["mol pour", "mol bond"])
+/** The commands whose JSON output the start reads. */
+const READS = new Set(["query", "show", "list", "mol"])
 /** How long a stopped `bd` gets after SIGTERM before SIGKILL, as the Beads runner allows. */
 const TERMINATION_GRACE_MS = 5_000
 export interface IncompleteDetails {
@@ -53,6 +57,20 @@ export class IncompleteStart extends Error {
     this.name = "IncompleteStart"
   }
 }
+/**
+ * The root a pour or bond created: a pour names it `new_epic_id`; a bond maps the formula
+ * name, its root step, to the new id.
+ */
+export function createdRootOf(created: unknown, formula: string | undefined): string | undefined {
+  if (created === null || typeof created !== "object") return undefined
+  const result = created as { new_epic_id?: unknown; id_mapping?: unknown }
+  if (typeof result.new_epic_id === "string") return result.new_epic_id
+  const mapping = result.id_mapping
+  if (formula === undefined || mapping === null || typeof mapping !== "object") return undefined
+  const id = (mapping as Record<string, unknown>)[formula]
+  return typeof id === "string" ? id : undefined
+}
+
 export async function runSpecStart(
   options: RuntimeOptions,
   signal?: AbortSignal,
@@ -88,9 +106,9 @@ export async function runSpecStart(
     }
     if (!completedSteps.length && why === "cancelled before")
       return new IncompleteStart(`Workflow start cancelled before \`${step}\`. No workflow-start command ran.`, details)
-    const pour = completedSteps.includes("mol pour")
+    const pour = completedSteps.some((done) => CREATES.has(done))
       ? `the pour completed${root === undefined ? "" : ` (root ${root})`}`
-      : step === "mol pour"
+      : CREATES.has(step)
         ? "a pour was issued and may be partial"
         : "no pour was issued"
     const ran = completedSteps.length ? `Completed: ${completedSteps.join(", ")}` : "No earlier command completed"
@@ -156,7 +174,7 @@ export async function runSpecStart(
         return
       }
       completedSteps.push(step)
-      if (args[0] !== "query" && args[0] !== "show" && args[0] !== "mol") {
+      if (!READS.has(String(args[0]))) {
         resolveResult(undefined)
         return
       }
@@ -167,9 +185,9 @@ export async function runSpecStart(
         reject(new Error("Beads returned invalid JSON; inspect the run before retrying"))
         return
       }
-      const poured = step === "mol pour" ? payload(value) : undefined
-      if (poured && typeof poured === "object" && "new_epic_id" in poured && typeof poured.new_epic_id === "string")
-        root = poured.new_epic_id
+      const created = CREATES.has(step) ? payload(value) : undefined
+      const createdRoot = createdRootOf(created, args[2])
+      if (createdRoot !== undefined) root = createdRoot
       resolveResult(value)
     })
     return promise

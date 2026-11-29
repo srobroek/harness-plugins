@@ -2149,7 +2149,15 @@ function issueList(value) {
       issue_type: typeof row.issue_type === "string" ? row.issue_type : undefined,
       spec_id: typeof row.spec_id === "string" ? row.spec_id : undefined,
       await_type: typeof row.await_type === "string" ? row.await_type : undefined,
-      metadata: row.metadata === undefined || row.metadata === null ? undefined : object(row.metadata)
+      parent: typeof row.parent === "string" && row.parent ? row.parent : undefined,
+      metadata: row.metadata === undefined || row.metadata === null ? undefined : object(row.metadata),
+      dependencies: Array.isArray(row.dependencies) ? row.dependencies.map(object).flatMap((link) => typeof link.id === "string" ? [
+        {
+          id: link.id,
+          status: typeof link.status === "string" ? link.status : undefined,
+          dependency_type: typeof link.dependency_type === "string" ? link.dependency_type : undefined
+        }
+      ] : []) : undefined
     };
   });
 }
@@ -2166,8 +2174,15 @@ var ROUTINE = [
   ["analyze-approval", "analyze approval"],
   ["verify-signoff", "verify sign-off"]
 ];
+var runTitle = (spec, profile) => `${spec} (${profile})`;
+function profileOf(row) {
+  const named = PROFILES.find((profile) => profile === row.title);
+  if (named)
+    return named;
+  return PROFILES.find((profile) => row.spec_id !== undefined && row.title === runTitle(row.spec_id, profile));
+}
 function isRunRoot(row) {
-  return (row.issue_type === "molecule" || row.issue_type === "epic") && PROFILES.some((profile) => profile === row.title);
+  return (row.issue_type === "molecule" || row.issue_type === "epic") && profileOf(row) !== undefined;
 }
 function recordedChoice(root, spec) {
   const metadata = root?.metadata ?? {};
@@ -2278,6 +2293,89 @@ async function migrateRoutine(root, options, command) {
   if (resolutions.some((row) => after.find((issue) => issue.id === row.gate)?.status !== "closed" || after.find((issue) => issue.id === row.step)?.status !== "closed"))
     throw new Error("Routine migration readback failed; do not record approvals as declined");
 }
+async function specEpic(spec, named, rows, command) {
+  const id = named ?? (() => {
+    const open = rows.filter((row) => row.issue_type === "epic" && !isRunRoot(row) && row.status !== "closed");
+    if (open.length > 1)
+      throw new Error(`Several open epics carry spec_id ${spec} (${open.map((row) => row.id).join(", ")}); pass epic to choose one`);
+    return open[0]?.id;
+  })();
+  if (id === undefined)
+    return;
+  const epic = issueList(await command(["show", id]))[0];
+  if (epic?.issue_type !== "epic" || isRunRoot(epic))
+    throw new Error(`${id} is not a feature epic`);
+  if (epic.status === "closed")
+    throw new Error(`Epic ${id} is closed; reopen it or pass another epic`);
+  if (epic.spec_id !== undefined && epic.spec_id !== spec)
+    throw new Error(`Epic ${id} belongs to spec ${epic.spec_id}, not ${spec}`);
+  return epic;
+}
+var blocksOf = (epic) => (epic.dependencies ?? []).filter((link) => link.dependency_type === "blocks");
+function refuseBlocksOnRun(epic, run, root) {
+  const steps = new Set([root, ...run.children.map((row) => row.id)]);
+  const onRun = blocksOf(epic).filter((link) => steps.has(link.id));
+  if (onRun.length)
+    throw new Error(`Epic ${epic.id} blocks on ${onRun.map((link) => link.id).join(", ")} of run ${root}, so nesting the run under it would be a cycle. Remove that edge first (bd dep remove ${epic.id} ${onRun[0]?.id}); the run's tasks under its implement step carry the order.`);
+}
+function blockedEpicWarning(epic) {
+  const open = blocksOf(epic).filter((link) => link.status !== "closed");
+  if (!open.length)
+    return;
+  return `Epic ${epic.id} waits on open ${open.map((link) => link.id).join(", ")} (blocks). bd marks every child of a blocked epic blocked, so no step of this run reaches bd ready until those close. Order specced epics with related edges and put the real order on task edges.`;
+}
+async function runRef(epic, command) {
+  const taken = new Set(issueList(await command(["list", "--parent", epic, "--all", "--limit", "0"])).map((row) => row.id));
+  let ref = "speckit";
+  for (let n = 2;taken.has(`${epic}.${ref}`); n++)
+    ref = `speckit-${n}`;
+  return ref;
+}
+async function placeExisting(root, epic, options, command) {
+  const current = issueList(await command(["show", root.id]))[0] ?? root;
+  if (current.parent === epic.id || current.metadata?.reparent === "declined")
+    return { kind: "place" };
+  if (current.parent !== undefined)
+    throw new Error(`Run ${root.id} is under ${current.parent}, not epic ${epic.id}; move it by hand or pass that epic`);
+  refuseBlocksOnRun(epic, await moleculeGraph(root, command), root.id);
+  const title = runTitle(options.spec, profileOf(current) ?? options.profile);
+  if (options.reparent === undefined) {
+    const question = `Move existing run ${root.id} under epic ${epic.id} and retitle it "${title}", so the spec's work shows under its epic? Yes or no.`;
+    return { kind: "ask", result: { status: "REPARENT_REQUIRED", root: root.id, epic: epic.id, question, text: question } };
+  }
+  if (options.reparent)
+    return { kind: "place", move: { title, parent: epic.id } };
+  await command([
+    "update",
+    root.id,
+    "--set-metadata",
+    "reparent=declined",
+    "--append-notes",
+    `Declined moving this run under epic ${epic.id}.`
+  ]);
+  return { kind: "place" };
+}
+async function createRun(spec, profile, mode, epic, command) {
+  const vars = ["--var", `feature=${spec}`, "--var", `autonomous=${mode}`, "--var", `title=${runTitle(spec, profile)}`];
+  if (epic) {
+    const ref = await runRef(epic.id, command);
+    const bonded = object(payload(await command(["mol", "bond", profile, epic.id, "--type", "parallel", "--pour", "--ref", ref, ...vars])));
+    const id = bonded.id_mapping === undefined ? undefined : object(bonded.id_mapping)[profile];
+    if (typeof id !== "string")
+      throw new Error("Bond returned no root id; inspect the epic's children before retrying");
+    return { id };
+  }
+  const poured = object(payload(await command(["mol", "pour", profile, ...vars])));
+  if (typeof poured.new_epic_id !== "string")
+    throw new Error("Pour returned no new_epic_id; inspect the created run before retrying");
+  return { id: poured.new_epic_id };
+}
+function readBackPlacement(confirmed, title, parent) {
+  if (title !== undefined && confirmed.title !== title)
+    throw new Error(`Title readback failed for ${confirmed.id}; do not advance`);
+  if (parent !== undefined && confirmed.parent !== parent)
+    throw new Error(`Parent readback failed for ${confirmed.id}: expected epic ${parent}; do not advance`);
+}
 async function startSpec(input, command) {
   const options = { ...input, spec: input.spec ?? await specOfRoot(input.root, command) };
   if (!/^[0-9]{3}-[a-z0-9-]+$/.test(options.spec))
@@ -2288,7 +2386,8 @@ async function startSpec(input, command) {
   const requested = approval(options.approvals);
   if (options.migrate !== undefined && requested !== "no")
     throw new Error("migrate answers MIGRATION_REQUIRED only: send it with approvals=no (the pending choice) and the returned root, never the migration answer as approvals");
-  const roots = issueList(await command(["query", `spec_id="${options.spec}"`, "--limit", "0"])).filter(isRunRoot);
+  const rows = issueList(await command(["query", `spec_id="${options.spec}"`, "--limit", "0"]));
+  const roots = rows.filter(isRunRoot);
   if (roots.length > 1 && !options.root)
     throw new Error("Multiple runs exist; select an explicit root");
   let root = options.root ? issueList(await command(["show", options.root]))[0] : roots[0];
@@ -2309,17 +2408,31 @@ async function startSpec(input, command) {
     const question = `Explicitly migrate existing run ${root.id} to omit routine approvals, resolving only its routine formula approval gates while preserving history? Yes or no.`;
     return { status: "MIGRATION_REQUIRED", root: root.id, question, text: question };
   }
+  const epic = await specEpic(options.spec, options.epic, rows, command);
+  const warnings = [epic && blockedEpicWarning(epic)].filter((warning) => !!warning);
+  const placed = root && epic ? await placeExisting(root, epic, { ...options, profile }, command) : undefined;
+  if (placed?.kind === "ask")
+    return placed.result;
+  const move = placed?.move;
   if ((saved === undefined || migration) && !options.decision?.trim())
     throw new Error("Record the explicit user decision before creating or migrating a workflow");
   if (root && migration)
     await migrateRoutine(root, options, command);
   const mode = selected === "yes" ? "no" : "yes";
-  if (!root) {
-    const poured = object(payload(await command(["mol", "pour", profile, "--var", `feature=${options.spec}`, "--var", `autonomous=${mode}`])));
-    if (typeof poured.new_epic_id !== "string")
-      throw new Error("Pour returned no new_epic_id; inspect the created run before retrying");
-    root = { id: poured.new_epic_id };
-  }
+  const fresh = !root;
+  root ??= await createRun(options.spec, profile, mode, epic, command);
+  const title = fresh ? runTitle(options.spec, profile) : move?.title;
+  if (move)
+    await command([
+      "update",
+      root.id,
+      "--parent",
+      move.parent,
+      "--title",
+      move.title,
+      "--append-notes",
+      `Moved under epic ${move.parent} and retitled with the user's consent.`
+    ]);
   if (saved === undefined || migration)
     await command([
       "update",
@@ -2338,12 +2451,17 @@ async function startSpec(input, command) {
   const confirmed = issueList(await command(["show", root.id]))[0];
   if (confirmed?.metadata?.human_approvals !== selected || confirmed.metadata.autonomous !== mode)
     throw new Error(`Approval choice readback failed for ${root.id}; do not advance`);
+  readBackPlacement(confirmed, title, fresh ? epic?.id : move?.parent);
+  const nested = epic && confirmed.parent === epic.id ? ` under epic ${epic.id}` : "";
+  const notes = warnings.map((warning) => ` Warning: ${warning}`).join("");
   return {
     status: "READY",
     root: root.id,
+    ...epic ? { epic: epic.id } : {},
     humanApprovals: selected,
     autonomous: mode,
-    text: `${options.spec} / ${root.id}: human approvals=${selected}; autonomous=${mode}. Routine clarify, analyze, and verification sign-offs ${selected === "yes" ? "enabled" : "omitted"}. Reviews, verification, tests, and consequential safety/provider confirmations remain required. Only actual dependency consumers wait.`
+    ...warnings.length ? { warnings } : {},
+    text: `${options.spec} / ${root.id}${nested}: human approvals=${selected}; autonomous=${mode}. Routine clarify, analyze, and verification sign-offs ${selected === "yes" ? "enabled" : "omitted"}. Reviews, verification, tests, and consequential safety/provider confirmations remain required. Only actual dependency consumers wait.${notes}`
   };
 }
 
@@ -3017,7 +3135,9 @@ async function withEmbeddedWriteLock(cwd, owner, write, env = process.env, deadl
 // plugins/speckit-beads/opencode/src/spec-start-runtime.ts
 var BEADS_LOCK = { embeddedStoreFor, withEmbeddedWriteLock };
 var COMMAND_MS = 120000;
-var UNBOUNDED = new Set(["mol pour", "gate resolve"]);
+var UNBOUNDED = new Set(["mol pour", "mol bond", "gate resolve"]);
+var CREATES = new Set(["mol pour", "mol bond"]);
+var READS = new Set(["query", "show", "list", "mol"]);
 var TERMINATION_GRACE_MS = 5000;
 
 class IncompleteStart extends Error {
@@ -3027,6 +3147,18 @@ class IncompleteStart extends Error {
     this.details = details;
     this.name = "IncompleteStart";
   }
+}
+function createdRootOf(created, formula) {
+  if (created === null || typeof created !== "object")
+    return;
+  const result = created;
+  if (typeof result.new_epic_id === "string")
+    return result.new_epic_id;
+  const mapping = result.id_mapping;
+  if (formula === undefined || mapping === null || typeof mapping !== "object")
+    return;
+  const id = mapping[formula];
+  return typeof id === "string" ? id : undefined;
 }
 async function runSpecStart(options, signal, commandMs = COMMAND_MS, module = BEADS_LOCK, timers = globalThis) {
   const started = Date.now();
@@ -3057,7 +3189,7 @@ async function runSpecStart(options, signal, commandMs = COMMAND_MS, module = BE
     };
     if (!completedSteps.length && why === "cancelled before")
       return new IncompleteStart(`Workflow start cancelled before \`${step}\`. No workflow-start command ran.`, details);
-    const pour = completedSteps.includes("mol pour") ? `the pour completed${root === undefined ? "" : ` (root ${root})`}` : step === "mol pour" ? "a pour was issued and may be partial" : "no pour was issued";
+    const pour = completedSteps.some((done) => CREATES.has(done)) ? `the pour completed${root === undefined ? "" : ` (root ${root})`}` : CREATES.has(step) ? "a pour was issued and may be partial" : "no pour was issued";
     const ran = completedSteps.length ? `Completed: ${completedSteps.join(", ")}` : "No earlier command completed";
     return new IncompleteStart(`Workflow start incomplete: ${why} \`${step}\`. ${ran}; ${pour}. Inspect the run before retrying.`, details);
   };
@@ -3112,7 +3244,7 @@ async function runSpecStart(options, signal, commandMs = COMMAND_MS, module = BE
         return;
       }
       completedSteps.push(step);
-      if (args[0] !== "query" && args[0] !== "show" && args[0] !== "mol") {
+      if (!READS.has(String(args[0]))) {
         resolveResult(undefined);
         return;
       }
@@ -3123,9 +3255,10 @@ async function runSpecStart(options, signal, commandMs = COMMAND_MS, module = BE
         reject(new Error("Beads returned invalid JSON; inspect the run before retrying"));
         return;
       }
-      const poured = step === "mol pour" ? payload(value) : undefined;
-      if (poured && typeof poured === "object" && "new_epic_id" in poured && typeof poured.new_epic_id === "string")
-        root = poured.new_epic_id;
+      const created = CREATES.has(step) ? payload(value) : undefined;
+      const createdRoot = createdRootOf(created, args[2]);
+      if (createdRoot !== undefined)
+        root = createdRoot;
       resolveResult(value);
     });
     return promise;
@@ -3187,12 +3320,20 @@ var START_INPUT = {
     migrate: {
       type: "boolean",
       description: "Only after MIGRATION_REQUIRED: true for the user's yes to migrating, with approvals=no and root"
+    },
+    epic: {
+      type: "string",
+      description: "Feature epic to nest the run under; default the one open epic with this spec_id"
+    },
+    reparent: {
+      type: "boolean",
+      description: "Only after REPARENT_REQUIRED: the user's answer to moving the run under its epic, with root"
     }
   },
   additionalProperties: false
 };
 var START_DESCRIPTION = `Start or resume a spec workflow, with an explicit routine approval choice from the user before pouring.
-` + "Persists and reads back the answer, reuses it on resume, and requires separate consent to migrate an existing gated run. Holds the Beads store's write lock for the whole start. Returns CHOICE_REQUIRED or MIGRATION_REQUIRED with a question to ask the user, READY when the run can advance, or INCOMPLETE (store-lock wait ran out, a bd command passed its bound, or cancellation) with the step reached and whether a pour was issued; inspect the run before retrying. Reviews, tests and safety confirmations remain required.";
+` + "Persists and reads back the answer, reuses it on resume, and requires separate consent to migrate an existing gated run. Nests a new run under the spec's feature epic and titles it <spec> (<profile>); moving an existing unparented run needs the user's yes to REPARENT_REQUIRED. Refuses an epic that blocks on a step of the run, and warns when the epic's open blocks edges would hide the run from bd ready. Holds the Beads store's write lock for the whole start. Returns CHOICE_REQUIRED, MIGRATION_REQUIRED or REPARENT_REQUIRED with a question to ask the user, READY when the run can advance, or INCOMPLETE (store-lock wait ran out, a bd command passed its bound, or cancellation) with the step reached and whether a pour was issued; inspect the run before retrying. Reviews, tests and safety confirmations remain required.";
 var within = (base, path) => path === undefined ? base : isAbsolute7(path) ? path : resolve7(base, path);
 var record = (input) => input !== null && typeof input === "object" && !Array.isArray(input) ? input : {};
 function toolDirectory(input, session, speckitWorkspace) {
@@ -3266,7 +3407,7 @@ function readStartParams(input, directory) {
       return "approvals must be exactly yes or no";
     options.approvals = value.approvals;
   }
-  for (const key of ["root", "decision"]) {
+  for (const key of ["root", "decision", "epic"]) {
     const field = value[key];
     if (field === undefined)
       continue;
@@ -3278,6 +3419,11 @@ function readStartParams(input, directory) {
     if (typeof value.migrate !== "boolean")
       return "migrate must be a boolean";
     options.migrate = value.migrate;
+  }
+  if (value.reparent !== undefined) {
+    if (typeof value.reparent !== "boolean")
+      return "reparent must be a boolean";
+    options.reparent = value.reparent;
   }
   return options;
 }
