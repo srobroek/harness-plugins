@@ -1400,6 +1400,21 @@ describe("execute.after", () => {
     expect(lane(setup.fake)?.state).not.toBe("active")
   })
 
+  // A second resume stamped while a first long call still runs is not that call's own: the first call's end must not remove the lane under it.
+  test("a resume stamped during a long call keeps the lane when that call ends", async () => {
+    let clock = 1_000_000
+    const setup = await start({ now: () => clock })
+    await spawn(setup)
+    await setup.fake.fire.tool("execute.before", { ...call({ sessionID: "ses_fake1", prompt: "long job" }), id: "call_a" })
+    clock += 10
+    await setup.fake.fire.tool("execute.before", { ...call({ sessionID: "ses_fake1", prompt: "second" }), id: "call_b" })
+    clock += 10
+    const event = await setup.fake.fire.tool("execute.after", { ...completed("ses_fake1"), id: "call_a" })
+    expect((event.result as { content: string }).content).not.toContain('state="removed"')
+    expect(setup.worktree.calls.filter((entry) => entry.method === "remove")).toEqual([])
+    expect(lane(setup.fake)?.state).toBe("active")
+  })
+
   // The fence compares with `>=`: a resume stamped in the very millisecond the removal was decided cannot be ordered, so it keeps the lane.
   test("a resume stamped in the same millisecond as the removal's fence keeps the lane", async () => {
     const setup = await start({ now: () => 1_000_000 })
