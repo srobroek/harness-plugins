@@ -115,10 +115,10 @@ describe("claudeOutputs", () => {
   test.each([
     ["crashes", "process.exit(3)"],
     ["prints nothing", ""],
-  ])("the hook command asks when the guard %s", async (_, guardSource) => {
+  ])("the hook command denies when the guard %s", async (_, guardSource) => {
     const { out, code } = await runHook(guardSource, readCall)
     expect(code).toBe(0)
-    expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("ask")
+    expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("deny")
   }, SPAWN_MS)
 
   test("the hook command passes the guard's own decision through", async () => {

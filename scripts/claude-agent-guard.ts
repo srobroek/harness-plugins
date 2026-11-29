@@ -4,7 +4,7 @@
 // ships this file with each plugin that exports a guarded agent, transpiled to JavaScript and
 // with no imports beyond node:* and an unconditional entry point, next to `agent-guards.json` (agent id -> guards from
 // scripts/claude-agents.ts). It runs for every matched tool call and answers only for a call
-// made by a guarded subagent. It fails closed: input or config it cannot read gets an `ask`.
+// made by a guarded subagent. It fails closed: input or config it cannot read gets a `deny`.
 
 import { readFileSync } from "node:fs"
 import path from "node:path"
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url"
 type GuardRule = { resource: string; effect: "allow" | "ask" }
 type GuardEntry = { tools: string[]; rules: GuardRule[] }
 type Input = { agent_type?: string; tool_name?: string; tool_input?: Record<string, unknown> }
-type Output = { hookSpecificOutput: { hookEventName: "PreToolUse"; permissionDecision: "ask"; permissionDecisionReason: string } }
+type Output = { hookSpecificOutput: { hookEventName: "PreToolUse"; permissionDecision: "ask" | "deny"; permissionDecisionReason: string } }
 
 /** The tool input field that names what a rule's resource pattern matches. */
 const RESOURCE_FIELD: Record<string, string> = {
@@ -36,6 +36,11 @@ const ask = (reason: string): Output => ({
   hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason },
 })
 
+/** The answer when the guard itself fails: it cannot tell what the call touches, so the call is refused. */
+const deny = (reason: string): Output => ({
+  hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
+})
+
 /** The answer for one tool call, or `undefined` to leave it to Claude Code. */
 export function guardDecision(input: Input, config: Record<string, GuardEntry[]>): Output | undefined {
   const agent = input.agent_type
@@ -54,16 +59,29 @@ export function guardDecision(input: Input, config: Record<string, GuardEntry[]>
 }
 
 function main(): void {
-  let output: Output | undefined
-  try {
-    const guards = process.env.CLAUDE_AGENT_GUARDS ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "agent-guards.json")
-    output = guardDecision(JSON.parse(readFileSync(0, "utf8")) as Input, JSON.parse(readFileSync(guards, "utf8")))
-  } catch (error) {
-    output = ask(`agent guard failed (${error instanceof Error ? error.message : String(error)}); asking instead`)
+  // The hook is killed at its own timeout and Claude Code then proceeds with normal permissions, so the guard
+  // answers with a deny before that: a stalled stdin read must not let the call through.
+  const deadline = Number(process.env.CLAUDE_AGENT_GUARD_DEADLINE_MS ?? 5000)
+  let done = false
+  const finish = (output: Output | undefined): void => {
+    if (done) return
+    done = true
+    // `{}` leaves the call to Claude Code. Printing it every time lets the hook command tell a guard that answered
+    // from one that died first.
+    process.stdout.write(JSON.stringify(output ?? {}), () => process.exit(0))
   }
-  // `{}` leaves the call to Claude Code. Printing it every time lets the hook command tell a guard that answered
-  // from one that died first.
-  process.stdout.write(JSON.stringify(output ?? {}))
+  setTimeout(() => finish(deny(`agent guard timed out after ${deadline} ms; denying`)), deadline)
+  const chunks: Buffer[] = []
+  process.stdin.on("data", (chunk: Buffer) => chunks.push(chunk))
+  process.stdin.on("error", (error) => finish(deny(`agent guard failed (${error.message}); denying`)))
+  process.stdin.on("end", () => {
+    try {
+      const guards = process.env.CLAUDE_AGENT_GUARDS ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "agent-guards.json")
+      finish(guardDecision(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Input, JSON.parse(readFileSync(guards, "utf8"))))
+    } catch (error) {
+      finish(deny(`agent guard failed (${error instanceof Error ? error.message : String(error)}); denying`))
+    }
+  })
 }
 
 // Bun runs this source directly. The generated hook script, which is only ever executed, has this

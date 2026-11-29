@@ -32,10 +32,11 @@ const GUARD_ENTRY = "if (import.meta.main) main()"
 
 /**
  * The command of the guard hook. Node or Bun runs the guard, which always prints a decision object. When neither runtime
- * exists, or the runtime fails or prints nothing, the guard did not run and every guarded call asks.
+ * exists, or the runtime fails or prints nothing, the guard did not run and the call is denied. Claude Code has no
+ * hook key that blocks on a hook timeout, so the guard bounds its own runtime (5 s) below the hook timeout (10 s).
  */
 const GUARD_FALLBACK =
-  '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"agent guard could not run; asking instead"}}'
+  '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"agent guard could not run; denying"}}'
 const GUARD_COMMAND =
   `R="\${CLAUDE_PLUGIN_ROOT}/hooks/${GUARD_SCRIPT}"; I=$(cat); X=; ` +
   `if command -v node >/dev/null 2>&1; then X=node; elif command -v bun >/dev/null 2>&1; then X=bun; fi; ` +

@@ -18,6 +18,9 @@ const glob = (pattern) => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "
 const ask = (reason) => ({
   hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason }
 });
+const deny = (reason) => ({
+  hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason }
+});
 export function guardDecision(input, config) {
   const agent = input.agent_type;
   if (!agent || !input.tool_name)
@@ -39,13 +42,25 @@ export function guardDecision(input, config) {
   return;
 }
 function main() {
-  let output;
-  try {
-    const guards = process.env.CLAUDE_AGENT_GUARDS ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "agent-guards.json");
-    output = guardDecision(JSON.parse(readFileSync(0, "utf8")), JSON.parse(readFileSync(guards, "utf8")));
-  } catch (error) {
-    output = ask(`agent guard failed (${error instanceof Error ? error.message : String(error)}); asking instead`);
-  }
-  process.stdout.write(JSON.stringify(output ?? {}));
+  const deadline = Number(process.env.CLAUDE_AGENT_GUARD_DEADLINE_MS ?? 5000);
+  let done = false;
+  const finish = (output) => {
+    if (done)
+      return;
+    done = true;
+    process.stdout.write(JSON.stringify(output ?? {}), () => process.exit(0));
+  };
+  setTimeout(() => finish(deny(`agent guard timed out after ${deadline} ms; denying`)), deadline);
+  const chunks = [];
+  process.stdin.on("data", (chunk) => chunks.push(chunk));
+  process.stdin.on("error", (error) => finish(deny(`agent guard failed (${error.message}); denying`)));
+  process.stdin.on("end", () => {
+    try {
+      const guards = process.env.CLAUDE_AGENT_GUARDS ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "agent-guards.json");
+      finish(guardDecision(JSON.parse(Buffer.concat(chunks).toString("utf8")), JSON.parse(readFileSync(guards, "utf8"))));
+    } catch (error) {
+      finish(deny(`agent guard failed (${error instanceof Error ? error.message : String(error)}); denying`));
+    }
+  });
 }
 main();
