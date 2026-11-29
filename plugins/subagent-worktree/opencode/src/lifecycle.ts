@@ -382,13 +382,8 @@ export function createLifecycle(deps: LifecycleDeps) {
    * to write, or undefined to write nothing; a lane that is gone or now has another worktree is left alone. The caller
    * must not hold the lane's lock.
    */
-  const updateLane = (
-    lane: Lane,
-    change: (stored: Lane) => Lane | undefined,
-    /** A surviving checkout of the same repository to resolve the lock through, when the lane's recorded parent checkout is gone. */
-    lockDir: string = lane.parentDir,
-  ): Promise<Lane | undefined> =>
-    withLock(lane.directory, lockDir, async () => {
+  const updateLane = (lane: Lane, change: (stored: Lane) => Lane | undefined): Promise<Lane | undefined> =>
+    withLock(lane.directory, lane.parentDir, async () => {
       const stored = await load(lane.child)
       // A handover rewrites the same record for another child: a lane whose record names another writer now is not ours to write (as `save`'s `superseded` fence).
       if (stored === undefined || stored.child !== lane.child || laneStoreKey(stored) !== laneStoreKey(lane)) return undefined
@@ -1385,7 +1380,7 @@ export function createLifecycle(deps: LifecycleDeps) {
     }
   }
 
-  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
+  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
 }
 
 export type Lifecycle = ReturnType<typeof createLifecycle>

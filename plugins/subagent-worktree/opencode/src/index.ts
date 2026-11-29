@@ -718,7 +718,7 @@ export function createLanes(
    */
   const confirmLocation = async (stored: Lane): Promise<boolean> => {
     const child = stored.child
-    const lane = await repair(stored, true)
+    const lane = await repair(stored)
     if (lane.state !== "active") return false
     const refuse: (why: string) => never = (why) => {
       throw new Error(`subagent-worktree: not resuming ${child}: ${why}. Its worktree is ${lane.directory}; start a new subagent instead.`)
@@ -759,36 +759,16 @@ export function createLanes(
     })
   }
 
-  /**
-   * Retire an active lane. Unless the caller already holds the lane's lock (`locked`), the write is a re-read under
-   * that lock, so a snapshot cannot overwrite a field another writer set meanwhile (`mergedInto`, a handover).
-   */
-  const retire = async (lane: Lane, state: "removed" | "merged" | "landed", locked = false, lockDir?: string) => {
-    if (locked) {
-      const next: Lane = { ...lane, state }
-      await save(next)
-      return next
-    }
-    return (await lifecycle.updateLane(lane, (stored) => (stored.state === "active" ? { ...stored, state } : undefined), lockDir)) ?? (await load(lane.child)) ?? lane
+  const retire = async (lane: Lane, state: "removed" | "merged" | "landed") => {
+    const next: Lane = { ...lane, state }
+    await save(next)
+    return next
   }
 
-  const repair = async (lane: Lane, locked = false) => {
+  const repair = async (lane: Lane) => {
     if (lane.state !== "active" || await exists(lane.directory)) return lane
-    // Resolve the lock before moving the child: the recorded parent checkout may be gone too, so go through the one the parent session now sits in.
-    let lockDir: string | undefined
-    if (!locked) {
-      lockDir = await lockCheckout(lane)
-      if (lockDir === undefined) throw new Error(`no checkout of the repository of ${lane.directory} can be found to lock the lane of ${lane.child}; nothing was moved`)
-    }
     await moveHome(lane)
-    return retire(lane, "removed", locked, lockDir)
-  }
-
-  /** A checkout that resolves the lane's repository: its recorded parent checkout, else the one its parent session now sits in. */
-  const lockCheckout = async (lane: Lane): Promise<string | undefined> => {
-    if ((await commonDirOf(lane.parentDir)) !== undefined) return lane.parentDir
-    const directory = (await getSession(lane.parent))?.location.directory
-    return directory !== undefined && (await commonDirOf(directory)) !== undefined ? directory : undefined
+    return retire(lane, "removed")
   }
 
   const after = async (
@@ -889,14 +869,9 @@ export function createLanes(
       .filter((lane) => (session ? lane.projectID === session.projectID : lane.parent === caller))
       .sort((a, b) => a.branch.localeCompare(b.branch))
     const repaired: string[] = []
-    const failed: string[] = []
     const checked = await Promise.all(
       lanes.map(async (lane) => {
-        const fixed = await repair(lane).catch((error: unknown) => {
-          failed.push(`${lane.child}: ${errorMessage(error)}`)
-          return undefined
-        })
-        if (fixed === undefined) return undefined
+        const fixed = await repair(lane)
         if (fixed.state === "removed") {
           repaired.push(lane.child)
           return undefined
@@ -911,12 +886,10 @@ export function createLanes(
     )
     const reports = checked.filter((report): report is LaneReport => report !== undefined)
     return {
-      content: formatLaneList(reports, caller) + (repaired.length ? `\nMissing worktrees: moved child sessions back to their parent directory: ${repaired.join(", ")}.` : "") +
-        (failed.length ? `\nNot repaired: ${failed.join("; ")}.` : ""),
+      content: formatLaneList(reports, caller) + (repaired.length ? `\nMissing worktrees: moved child sessions back to their parent directory: ${repaired.join(", ")}.` : ""),
       metadata: {
         ok: true,
         repaired,
-        failed,
         lanes: reports.map(({ lane, status, child, parent }) => ({
           sessionID: lane.child,
           parent: lane.parent,
