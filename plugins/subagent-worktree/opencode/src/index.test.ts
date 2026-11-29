@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Error as ToolError } from "@opencode/plugin/promise/tool"
@@ -17,6 +17,9 @@ const PARENT = "ses_parent"
 const REPO = "/repo"
 const OTHER = "/wt/other"
 const OTHER_HEAD = "fedcba9876543210fedcba9876543210fedcba98"
+/** The root commit of the repository, and of another one (a `foreign` checkout). */
+const ROOT = "1111111111111111111111111111111111111111"
+const FOREIGN_ROOT = "2222222222222222222222222222222222222222"
 
 type Repo = {
   git: boolean
@@ -37,6 +40,8 @@ type Repo = {
   /** HEAD commit by directory; BASE elsewhere. */
   heads: Record<string, string>
   porcelain: string
+  /** Checkouts of another repository: their root commit is FOREIGN_ROOT and they lack the lane base. */
+  foreign?: string[]
   /** Called with every git command before it is answered. */
   onCommand?: (cmd: string) => Promise<void> | void
   /** Called while `wt merge` runs, before it answers. */
@@ -79,6 +84,10 @@ function fakeRun(repo: Repo, log: string[][]) {
       return ok()
     }
     if (cmd === "rev-list --count @{upstream}..HEAD") return repo.upstream === false ? fail : ok(`${repo.unpushed ?? 0}\n`)
+    if (cmd.startsWith("rev-list --max-parents=0 ")) {
+      if (!repo.foreign?.includes(dir)) return ok(`${ROOT}\n`)
+      return args.at(-1) === "HEAD" ? ok(`${FOREIGN_ROOT}\n`) : fail
+    }
     if (cmd.startsWith("rev-list --count")) return ok(`${repo.ahead}\n`)
     if (cmd === "status --porcelain") return ok(repo.dirty ? " M a.txt\n" : "")
     if (cmd === "status --porcelain --untracked-files=no -- :(top) :(top,exclude).beads") return ok(repo.local[dir]?.changed.length ? " M a.txt\n" : "")
@@ -348,6 +357,7 @@ describe("execute.before", () => {
       mainAtCreation: BASE,
       target: "main",
       parentDir: REPO,
+      repository: { commonDir: realpathSync(setup.common), rootCommit: ROOT },
       title: "Write hello",
       state: "active",
     })
@@ -1899,7 +1909,8 @@ describe(MERGE_TOOL, () => {
 
   test("list repairs externally deleted lanes and reports the moved session", async () => {
     let present = true
-    const setup = await start({ exists: async () => present })
+    // Only the worktree is gone: the repository's git common dir stays.
+    const setup = await start({ exists: async (path) => present || !path.startsWith("/wt/") })
     await spawn(setup)
     present = false
     const result = await run(setup, { method: "list" })
@@ -1908,6 +1919,146 @@ describe(MERGE_TOOL, () => {
     expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual({ directory: REPO })
     expect(lane(setup.fake)?.state).toBe("removed")
     expect(setup.worktree.calls.map((call) => call.method)).toEqual(["create"])
+  })
+
+  test("a new lane records the identity of its repository", async () => {
+    const setup = await start()
+    await spawn(setup)
+    expect(lane(setup.fake)?.repository).toEqual({ commonDir: realpathSync(setup.common), rootCommit: ROOT })
+  })
+
+  describe("a lane whose worktree and recorded parent checkout are gone is repaired only through its own repository", () => {
+    const GONE_PARENT = "/gone-parent"
+    /**
+     * Spawns a lane, then takes its worktree and its recorded parent checkout away (`GONE_PARENT`, a checkout this
+     * process never resolved, as after a restart) and puts the parent session in `parentNow`. `checkouts` names the
+     * git common dir each checkout resolves to from then on: the lane's repository (`own`) or another one (`foreign`).
+     * `legacy` drops the lane's repository identity; `repositoryGone` deletes the lane's git common dir.
+     */
+    const vanish = async (
+      parentNow: string,
+      checkouts: Record<string, "own" | "foreign">,
+      options: { legacy?: boolean; repositoryGone?: boolean; lock?: Record<string, unknown> } = {},
+    ) => {
+      let gone = false
+      const goneDirs = new Set<string>()
+      const foreign = mkdtempSync(join(tmpdir(), "foreign-"))
+      COMMONS.push(foreign)
+      const own: { common?: string } = {}
+      const setup = await start({
+        ...(options.lock ? { lock: options.lock } : {}),
+        exists: async (path) => !(gone && (path.startsWith("/wt/") || goneDirs.has(path))),
+        commonDir: async (directory) => {
+          if (!gone) return own.common
+          const kind = checkouts[directory]
+          return kind === "own" ? own.common : kind === "foreign" ? foreign : undefined
+        },
+      })
+      own.common = setup.common
+      setup.repo.foreign = Object.keys(checkouts).filter((directory) => checkouts[directory] === "foreign")
+      await spawn(setup)
+      const stored = lane(setup.fake) as Lane
+      const { repository: _identity, ...legacy } = stored
+      setup.fake.storage.set(laneKey(stored.child), { ...(options.legacy ? legacy : stored), parentDir: GONE_PARENT })
+      if (options.repositoryGone) {
+        goneDirs.add(realpathSync(setup.common))
+        rmSync(setup.common, { recursive: true, force: true })
+      }
+      gone = true
+      Object.assign(setup.fake.sessions.get(PARENT) ?? {}, { location: { directory: parentNow } })
+      const before = { ...(setup.fake.sessions.get("ses_fake1")?.location ?? {}) }
+      return { setup, foreign, directory: stored.directory, before }
+    }
+
+    test("the parent session's surviving checkout of the same repository takes the child home and the lane is retired", async () => {
+      const { setup } = await vanish("/survivor", { "/survivor": "own" })
+      const result = await run(setup, { method: "list" })
+      expect(result.metadata.ok).toBe(true)
+      expect(result.metadata.repaired).toEqual(["ses_fake1"])
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual({ directory: "/survivor" })
+      // The retired lane names the checkout its child now runs in.
+      expect(lane(setup.fake)).toMatchObject({ state: "removed", parentDir: "/survivor" })
+    })
+
+    test("the claim is removed through the verified git common dir", async () => {
+      const { setup, directory } = await vanish("/survivor", { "/survivor": "own" })
+      expect(readClaim(setup.common, directory).kind).toBe("present")
+      await run(setup, { method: "list" })
+      expect(lane(setup.fake)?.state).toBe("removed")
+      expect(readClaim(setup.common, directory)).toEqual({ kind: "missing" })
+    })
+
+    test("a parent session now in another repository gets no child moved, and the lane is reported failed", async () => {
+      const { setup, foreign, directory, before } = await vanish("/elsewhere", { "/elsewhere": "foreign" })
+      const result = await run(setup, { method: "list" })
+      expect(result.metadata.ok).toBe(true)
+      expect(result.metadata.repaired).toEqual([])
+      expect(result.metadata.failed).toEqual([expect.stringContaining("ses_fake1")])
+      expect(result.content).toContain("Not repaired")
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+      expect(lane(setup.fake)?.state).toBe("active")
+      expect(readClaim(setup.common, directory).kind).toBe("present")
+      expect(readClaim(foreign, directory)).toEqual({ kind: "missing" })
+    })
+
+    test("nothing is moved before the lane lock another caller holds is taken", async () => {
+      // The disk lock calls `sleep` each time it has to wait for another holder: that is the signal that the repair is queued.
+      let queued!: () => void
+      const waiting = new Promise<void>((done) => (queued = done))
+      let armed = false
+      const sleep = async (ms: number) => {
+        if (armed) queued()
+        await new Promise((done) => setTimeout(done, Math.min(ms, 5)))
+      }
+      const { setup, directory, before } = await vanish("/survivor", { "/survivor": "own" }, { lock: { sleep } })
+      let free!: () => void
+      let taken!: () => void
+      const acquired = new Promise<void>((done) => (taken = done))
+      const held = withDiskLock(setup.common, directory, { sessionID: "ses_other", waitMs: 5_000 }, async () => {
+        taken()
+        await new Promise<void>((done) => (free = done))
+      })
+      await acquired
+      armed = true
+      const listing = run(setup, { method: "list" })
+      await Promise.race([waiting, listing])
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+      expect(lane(setup.fake)?.state).toBe("active")
+      free()
+      await held
+      const result = await listing
+      expect(result.metadata.repaired).toEqual(["ses_fake1"])
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual({ directory: "/survivor" })
+    })
+
+    test("a legacy lane without an identity is repaired through a checkout whose root commit holds the lane base", async () => {
+      const { setup, directory } = await vanish("/survivor", { "/survivor": "own" }, { legacy: true })
+      const result = await run(setup, { method: "list" })
+      expect(result.metadata.repaired).toEqual(["ses_fake1"])
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual({ directory: "/survivor" })
+      expect(readClaim(setup.common, directory)).toEqual({ kind: "missing" })
+    })
+
+    test("a legacy lane without an identity is not repaired through a checkout of another repository", async () => {
+      const { setup, before } = await vanish("/elsewhere", { "/elsewhere": "foreign" }, { legacy: true })
+      const result = await run(setup, { method: "list" })
+      expect(result.metadata.ok).toBe(true)
+      expect(result.metadata.failed).toEqual([expect.stringContaining("ses_fake1")])
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+      expect(lane(setup.fake)?.state).toBe("active")
+    })
+
+    test("a lane whose whole repository is gone is retired in the registry alone, and reported", async () => {
+      const { setup, before } = await vanish("/survivor", {}, { repositoryGone: true })
+      const result = await run(setup, { method: "list" })
+      expect(result.metadata.ok).toBe(true)
+      expect(result.metadata.repositoryGone).toEqual(["ses_fake1"])
+      expect(result.content).toContain("repository is gone")
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+      expect(lane(setup.fake)?.state).toBe("removed")
+      // No lock or claim write recreated the deleted git common dir.
+      expect(existsSync(setup.common)).toBe(false)
+    })
   })
 
   test("an aborted signal stops before the merge and leaves the lane active", async () => {

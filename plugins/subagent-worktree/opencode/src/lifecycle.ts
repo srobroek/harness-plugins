@@ -379,16 +379,16 @@ export function createLifecycle(deps: LifecycleDeps) {
   /**
    * Read-modify-write of one lane under its lock, so a write built from an older snapshot cannot drop a field another
    * writer set meanwhile (a merge's `mergedInto`, say). `change` gets the stored lane, read fresh, and returns the lane
-   * to write, or undefined to write nothing; a lane that is gone or now has another worktree is left alone. The caller
-   * must not hold the lane's lock.
+   * to write, or undefined to write nothing; a lane that is gone or now has another worktree is left alone. `change` runs
+   * under the lock, so it may act (move a session) before the write. The caller must not hold the lane's lock.
    */
-  const updateLane = (lane: Lane, change: (stored: Lane) => Lane | undefined): Promise<Lane | undefined> =>
+  const updateLane = (lane: Lane, change: (stored: Lane) => Lane | undefined | Promise<Lane | undefined>): Promise<Lane | undefined> =>
     withLock(lane.directory, lane.parentDir, async () => {
       const stored = await load(lane.child)
       // A handover rewrites the same record for another child: a lane whose record names another writer now is not ours to write (as `save`'s `superseded` fence).
       if (stored === undefined || stored.child !== lane.child || laneStoreKey(stored) !== laneStoreKey(lane)) return undefined
       if (canonical(stored.directory) !== canonical(lane.directory)) return undefined
-      const next = change(stored)
+      const next = await change(stored)
       if (next === undefined) return undefined
       return (await save(next)) ? next : undefined
     })
@@ -1380,7 +1380,7 @@ export function createLifecycle(deps: LifecycleDeps) {
     }
   }
 
-  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
+  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
 }
 
 export type Lifecycle = ReturnType<typeof createLifecycle>

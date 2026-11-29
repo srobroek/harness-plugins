@@ -161,6 +161,9 @@ export function createGit(run: Runner) {
     },
     /** The repository's git common directory (absolute), shared by every worktree; undefined when git fails. */
     commonDir: (directory: string) => git(directory, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+    /** The first root commit `ref` descends from; undefined when git fails or `ref` is not in this repository. */
+    rootCommit: async (directory: string, ref = "HEAD") =>
+      (await git(directory, "rev-list", "--max-parents=0", "--end-of-options", ref))?.split("\n")[0] || undefined,
     /** HEAD's commit id, or undefined when it does not resolve. */
     head: (directory: string) => git(directory, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"),
     /** The `git status --porcelain` text; undefined when git fails. */
