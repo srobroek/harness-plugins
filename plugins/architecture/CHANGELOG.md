@@ -1,3 +1,9 @@
+## architecture [0.14.0](https://github.com/srobroek/harness-plugins/compare/architecture--v0.13.1...architecture--v0.14.0) (2026-11-29)
+
+### Features
+
+* **beads:** beads-feature formula and epic-feature-task hierarchy ([d88484a](https://github.com/srobroek/harness-plugins/commit/d88484a3f9296b7faaa7cdb63e725a5c70ad1bf8)), closes [GH#852](https://github.com/srobroek/GH/issues/852) [gastownhall/beads#5754](https://github.com/gastownhall/beads/issues/5754)
+
 ## architecture [0.13.1](https://github.com/srobroek/harness-plugins/compare/architecture--v0.13.0...architecture--v0.13.1) (2026-11-25)
 
 ### Bug Fixes
