@@ -1,3 +1,9 @@
+## parley [0.5.2](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.1...parley--v0.5.2) (2026-11-29)
+
+### Bug Fixes
+
+* **parley:** show every question of a round at once in the pi panel ([c9b0c9d](https://github.com/srobroek/harness-plugins/commit/c9b0c9dd4d71415c927a942aa51ae11e108ade6a))
+
 ## parley [0.5.1](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.0...parley--v0.5.1) (2026-11-24)
 
 ## parley [0.5.0](https://github.com/srobroek/harness-plugins/compare/parley--v0.4.2...parley--v0.5.0) (2026-11-23)
