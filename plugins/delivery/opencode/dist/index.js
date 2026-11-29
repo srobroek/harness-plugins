@@ -6811,21 +6811,38 @@ var jobKey = (job) => [job.kind, job.sessionID, job.childSessionID, job.shellID,
 var SESSION_LOOKUP_MS = 5000;
 var IDLE_PASS_MS = 60000;
 var DISPOSE_WAIT_MS = 1e4;
+var WARN_COOLDOWN_MS = 60 * 60000;
+function createWarnOnce(options) {
+  const given = new Map;
+  let emitted = 0;
+  return {
+    startPass: () => {
+      emitted = 0;
+    },
+    once: (key, message, fields) => {
+      const at = options.now();
+      const last = given.get(key);
+      if (last !== undefined && at - last < options.cooldownMs)
+        return;
+      if (emitted >= options.maxPerPass)
+        return;
+      emitted++;
+      given.delete(key);
+      given.set(key, at);
+      if (given.size > options.maxKeys)
+        given.delete(given.keys().next().value);
+      options.emit(message, fields);
+    }
+  };
+}
 function createPendingCleanup(deps) {
   const { ctx, cwd, env } = deps;
   const now = deps.now ?? Date.now;
   const debounceMs = deps.debounceMs ?? DEBOUNCE_MS;
   const limit = deps.maxPerPass ?? MAX_PER_PASS;
   const emit = deps.warn ?? ((message, fields) => console.warn(`delivery: ${message}`, fields));
-  const warned = new Set;
-  const warnOnce = (key, message, fields) => {
-    if (warned.has(key))
-      return;
-    if (warned.size >= 256)
-      warned.clear();
-    warned.add(key);
-    emit(message, fields);
-  };
+  const warn = createWarnOnce({ emit, now, cooldownMs: WARN_COOLDOWN_MS, maxKeys: 256, maxPerPass: 8 });
+  const warnOnce = warn.once;
   const observationMs = deps.cleanup?.bounds?.refReadMs ?? CLEANUP_BOUNDS.refReadMs;
   const sessionLookupMs = deps.sessionLookupMs ?? SESSION_LOOKUP_MS;
   const unsettled = new Map;
@@ -7409,6 +7426,7 @@ function createPendingCleanup(deps) {
   };
   const runIn = async (repo, sessionID, idle) => {
     const finished = new Set;
+    warn.startPass();
     const key = await repo.key();
     if (key === null)
       return finished;
@@ -7439,8 +7457,15 @@ function createPendingCleanup(deps) {
     for (const receipt of present) {
       if (recorded.byReceipt.get(receipt.receiptId)?.denied !== undefined || deniedInMemory.has(idOf(receipt)))
         continue;
-      if (receipt.worktree.path !== null && (await ownership(receipt.worktree.path, repo)).owner !== "none")
-        laneOwned.add(receipt.receiptId);
+      if (receipt.worktree.path === null)
+        continue;
+      const owned = await ownership(receipt.worktree.path, repo);
+      if (owned.owner === "none")
+        continue;
+      laneOwned.add(receipt.receiptId);
+      if (owned.owner === "unknown") {
+        warnOnce(`owner:${idOf(receipt)}:${owned.reason}`, "cleanup of a landed receipt is skipped: its worktree's owner is unknown", { receiptId: receipt.receiptId, repo: key, reason: owned.reason });
+      }
     }
     const window = selectWindow(present, {
       skip: (receipt) => recorded.byReceipt.get(receipt.receiptId)?.denied !== undefined || deniedInMemory.has(idOf(receipt)) || laneOwned.has(receipt.receiptId),
@@ -7456,6 +7481,9 @@ function createPendingCleanup(deps) {
       const recentlyTried = now() - (retriedAt.get(idOf(receipt)) ?? Number.NEGATIVE_INFINITY) < RETRY_WINDOW_MS;
       const worktree = receipt.worktree.path;
       const hold = await holdAt(repo, await commonOf(repo), worktree);
+      if (hold !== undefined && /could not|span more/.test(hold)) {
+        warnOnce(`hold:${idOf(receipt)}:${hold}`, "cleanup of a landed receipt is held: the worktree's state could not be established", { receiptId: receipt.receiptId, repo: key, reason: hold });
+      }
       const beads = hold !== undefined || recentlyTried ? "unknown" : await ledgerState(receipt, repo.cwd, path, deps.cleanup?.run, undefined, observationMs, deps.observe);
       const decision = pendingCleanupAction(receipt, {
         worktreeGone: false,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { LandingReceipt } from "./landing-receipt.ts"
-import { nudgeText, type PendingFacts, pendingCleanupAction, pendingReceipts, selectWindow } from "./pending-cleanup.ts"
+import { createWarnOnce, nudgeText, type PendingFacts, pendingCleanupAction, pendingReceipts, selectWindow } from "./pending-cleanup.ts"
 
 const receipt = (over: Record<string, unknown> = {}) =>
   ({
@@ -92,5 +92,41 @@ describe("selectWindow", () => {
     for (const entry of second) seen.set(entry.receiptId, 2)
     const third = selectWindow(all, { skip: () => false, lastAttempt: (entry) => seen.get(entry.receiptId), limit: 2 })
     expect(third.map((entry) => entry.receiptId)).toEqual(["r5", "r1"])
+  })
+})
+
+describe("createWarnOnce", () => {
+  const make = (over: Partial<Parameters<typeof createWarnOnce>[0]> = {}) => {
+    const seen: string[] = []
+    let clock = 0
+    const warn = createWarnOnce({ emit: (message: string) => seen.push(message), now: () => clock, cooldownMs: 1000, maxKeys: 4, maxPerPass: 2, ...over })
+    return { seen, warn, advance: (ms: number) => (clock += ms) }
+  }
+
+  test("a key warns once within its cooldown and again after it", () => {
+    const { seen, warn, advance } = make()
+    warn.once("a", "a", {})
+    warn.once("a", "a", {})
+    expect(seen).toEqual(["a"])
+    advance(1001)
+    warn.once("a", "a", {})
+    expect(seen).toEqual(["a", "a"])
+  })
+
+  test("more distinct keys than the bound never flood: a pass emits at most its cap", () => {
+    const { seen, warn } = make({ maxKeys: 4, maxPerPass: 3 })
+    for (let round = 0; round < 3; round++) {
+      warn.startPass()
+      for (let index = 0; index < 10; index++) warn.once(`k${index}`, `k${index}`, {})
+    }
+    // 10 failing keys over a 4-key table: history is never dropped wholesale, so a repeat pass is bounded, not a flood.
+    expect(seen.length).toBeLessThanOrEqual(9)
+    const capped = make({ maxKeys: 100, maxPerPass: 2 })
+    capped.warn.startPass()
+    for (let index = 0; index < 10; index++) capped.warn.once(`k${index}`, `k${index}`, {})
+    expect(capped.seen).toHaveLength(2)
+    capped.warn.startPass()
+    for (let index = 0; index < 10; index++) capped.warn.once(`k${index}`, `k${index}`, {})
+    expect(capped.seen).toHaveLength(4)
   })
 })

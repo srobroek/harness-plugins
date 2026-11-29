@@ -335,20 +335,49 @@ export const IDLE_PASS_MS = 60_000
  */
 export const DISPOSE_WAIT_MS = 10_000
 
+/** How long a warning stays quiet after it was given. */
+const WARN_COOLDOWN_MS = 60 * 60_000
+
+/**
+ * Warnings that a pass repeats every turn end, given once per key and cooldown. The table is bounded
+ * (the oldest key goes first, never all of them), and a pass emits at most `maxPerPass`: a key skipped
+ * for the cap is not recorded, so it is reported by a later pass.
+ */
+export function createWarnOnce(options: {
+  emit: (message: string, fields: Record<string, unknown>) => void
+  now: () => number
+  cooldownMs: number
+  maxKeys: number
+  maxPerPass: number
+}) {
+  const given = new Map<string, number>()
+  let emitted = 0
+  return {
+    startPass: () => {
+      emitted = 0
+    },
+    once: (key: string, message: string, fields: Record<string, unknown>) => {
+      const at = options.now()
+      const last = given.get(key)
+      if (last !== undefined && at - last < options.cooldownMs) return
+      if (emitted >= options.maxPerPass) return
+      emitted++
+      given.delete(key)
+      given.set(key, at)
+      if (given.size > options.maxKeys) given.delete(given.keys().next().value as string)
+      options.emit(message, fields)
+    },
+  }
+}
+
 export function createPendingCleanup(deps: PendingDeps) {
   const { ctx, cwd, env } = deps
   const now = deps.now ?? Date.now
   const debounceMs = deps.debounceMs ?? DEBOUNCE_MS
   const limit = deps.maxPerPass ?? MAX_PER_PASS
   const emit = deps.warn ?? ((message, fields) => console.warn(`delivery: ${message}`, fields))
-  /** Warnings already given, by key, so a failure that repeats every turn end is reported once. Bounded. */
-  const warned = new Set<string>()
-  const warnOnce = (key: string, message: string, fields: Record<string, unknown>) => {
-    if (warned.has(key)) return
-    if (warned.size >= 256) warned.clear()
-    warned.add(key)
-    emit(message, fields)
-  }
+  const warn = createWarnOnce({ emit, now, cooldownMs: WARN_COOLDOWN_MS, maxKeys: 256, maxPerPass: 8 })
+  const warnOnce = warn.once
   // The same ref-read bound `delivery_cleanup` uses (injectable through `cleanup.bounds`), not a fixed 5 s.
   const observationMs = deps.cleanup?.bounds?.refReadMs ?? CLEANUP_BOUNDS.refReadMs
   const sessionLookupMs = deps.sessionLookupMs ?? SESSION_LOOKUP_MS
@@ -1149,6 +1178,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   const runIn = async (repo: Repository, sessionID: string, idle: boolean): Promise<Set<string>> => {
     /** The receipts this pass found done: their worktree is gone, or the cleanup just succeeded. */
     const finished = new Set<string>()
+    warn.startPass()
     const key = await repo.key()
     if (key === null) return finished
     const directory = resolve(receiptDirectory(env, key))
@@ -1180,7 +1210,13 @@ export function createPendingCleanup(deps: PendingDeps) {
     const laneOwned = new Set<string>()
     for (const receipt of present) {
       if (recorded.byReceipt.get(receipt.receiptId)?.denied !== undefined || deniedInMemory.has(idOf(receipt))) continue
-      if (receipt.worktree.path !== null && (await ownership(receipt.worktree.path, repo)).owner !== "none") laneOwned.add(receipt.receiptId)
+      if (receipt.worktree.path === null) continue
+      const owned = await ownership(receipt.worktree.path, repo)
+      if (owned.owner === "none") continue
+      laneOwned.add(receipt.receiptId)
+      if (owned.owner === "unknown") {
+        warnOnce(`owner:${idOf(receipt)}:${owned.reason}`, "cleanup of a landed receipt is skipped: its worktree's owner is unknown", { receiptId: receipt.receiptId, repo: key, reason: owned.reason })
+      }
     }
     const window = selectWindow(present, {
       // Denied and lane-owned receipts need no attempt; they must not take a slot.
@@ -1199,6 +1235,9 @@ export function createPendingCleanup(deps: PendingDeps) {
       const recentlyTried = now() - (retriedAt.get(idOf(receipt)) ?? Number.NEGATIVE_INFINITY) < RETRY_WINDOW_MS
       const worktree = receipt.worktree.path as string
       const hold = await holdAt(repo, await commonOf(repo), worktree)
+      if (hold !== undefined && /could not|span more/.test(hold)) {
+        warnOnce(`hold:${idOf(receipt)}:${hold}`, "cleanup of a landed receipt is held: the worktree's state could not be established", { receiptId: receipt.receiptId, repo: key, reason: hold })
+      }
       const beads = hold !== undefined || recentlyTried ? "unknown" : await ledgerState(receipt, repo.cwd, path, deps.cleanup?.run, undefined, observationMs, deps.observe)
       const decision = pendingCleanupAction(receipt, {
         worktreeGone: false,

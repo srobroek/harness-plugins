@@ -3661,6 +3661,26 @@ describe("pending cleanup: one remover per worktree", () => {
     await h.finish()
   })
 
+  test("a session listing that fails holds the worktree and says so once", async () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const h = await harness("pending-list-fails", {
+      list: async () => {
+        throw new Error("down")
+      },
+      warn: (message, fields) => warnings.push({ message, fields }),
+    })
+    await h.pending.record(h.f.receipt, "ses_lead")
+    await h.pending.start()
+    await h.idle()
+    h.advance(60_000)
+    await h.idle()
+    expect(removed(h)).toBe(false)
+    const held = warnings.filter((entry) => entry.message.includes("held"))
+    expect(held).toHaveLength(1)
+    expect(String(held[0]?.fields.reason)).toContain("could not be listed")
+    await h.finish()
+  })
+
   test("a retry that is refused says why once, and again when the reason changes", async () => {
     const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
     const h = await harness("pending-refused", { warn: (message, fields) => warnings.push({ message, fields }) })
