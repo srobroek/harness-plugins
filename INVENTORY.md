@@ -5,7 +5,7 @@
 | --- | --- | --- | --- | --- |
 | agent-coder | 0.15.0 | development | global | opencode, pi |
 | agent-efficiency | 0.15.0 | development | global | opencode |
-| agent-mechanic | 0.9.1 | development | global | opencode, omp, pi |
+| agent-mechanic | 0.10.0 | development | global | opencode, omp, pi |
 | agent-researcher | 0.12.2 | development | global | opencode, omp, pi |
 | agent-reviewer | 0.16.0 | development | global | opencode, claude, omp, pi |
 | agent-seance | 0.8.2 | development | global | opencode |
