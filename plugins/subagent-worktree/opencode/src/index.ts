@@ -714,7 +714,7 @@ export function createLanes(
    */
   const confirmLocation = async (stored: Lane): Promise<boolean> => {
     const child = stored.child
-    const lane = await repair(stored)
+    const lane = await repair(stored, true)
     if (lane.state !== "active") return false
     const refuse: (why: string) => never = (why) => {
       throw new Error(`subagent-worktree: not resuming ${child}: ${why}. Its worktree is ${lane.directory}; start a new subagent instead.`)
@@ -755,16 +755,23 @@ export function createLanes(
     })
   }
 
-  const retire = async (lane: Lane, state: "removed" | "merged" | "landed") => {
-    const next: Lane = { ...lane, state }
-    await save(next)
-    return next
+  /**
+   * Retire an active lane. Unless the caller already holds the lane's lock (`locked`), the write is a re-read under
+   * that lock, so a snapshot cannot overwrite a field another writer set meanwhile (`mergedInto`, a handover).
+   */
+  const retire = async (lane: Lane, state: "removed" | "merged" | "landed", locked = false) => {
+    if (locked) {
+      const next: Lane = { ...lane, state }
+      await save(next)
+      return next
+    }
+    return (await lifecycle.updateLane(lane, (stored) => (stored.state === "active" ? { ...stored, state } : undefined))) ?? (await load(lane.child)) ?? lane
   }
 
-  const repair = async (lane: Lane) => {
+  const repair = async (lane: Lane, locked = false) => {
     if (lane.state !== "active" || await exists(lane.directory)) return lane
     await moveHome(lane)
-    return retire(lane, "removed")
+    return retire(lane, "removed", locked)
   }
 
   const after = async (

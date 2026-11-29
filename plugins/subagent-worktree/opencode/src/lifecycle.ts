@@ -1371,7 +1371,7 @@ export function createLifecycle(deps: LifecycleDeps) {
     }
   }
 
-  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
+  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
 }
 
 export type Lifecycle = ReturnType<typeof createLifecycle>

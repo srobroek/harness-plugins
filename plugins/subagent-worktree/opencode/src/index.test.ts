@@ -1895,6 +1895,24 @@ describe(MERGE_TOOL, () => {
     expect(setup.worktree.calls.map((call) => call.method)).toEqual(["create"])
   })
 
+  test("repair does not overwrite a field another writer set after the lane was read", async () => {
+    let present = true
+    const setup = await start({ exists: async () => present })
+    await spawn(setup)
+    present = false
+    const session = setup.fake.context.session as unknown as { move: (input: unknown) => Promise<unknown> }
+    const move = session.move.bind(session)
+    session.move = async (input) => {
+      // A merge records where the lane landed while the child is being moved home.
+      const entry = [...setup.fake.storage.entries()].find(([key, value]) => key.startsWith(LANE_PREFIX) && (value as Lane).child === "ses_fake1")
+      if (entry) setup.fake.storage.set(entry[0], { ...(entry[1] as Lane), mergedInto: { target: "main", head: "a".repeat(40) } })
+      return move(input)
+    }
+    await run(setup, { method: "list" })
+    expect(lane(setup.fake)?.state).toBe("removed")
+    expect(lane(setup.fake)?.mergedInto).toEqual({ target: "main", head: "a".repeat(40) })
+  })
+
   test("an aborted signal stops before the merge and leaves the lane active", async () => {
     const setup = await start()
     await spawn(setup)

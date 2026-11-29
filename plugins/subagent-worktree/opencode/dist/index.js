@@ -2995,7 +2995,7 @@ function createLifecycle(deps) {
         return;
     }
   };
-  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle };
+  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle };
 }
 
 // plugins/subagent-worktree/opencode/src/release.ts
@@ -3560,7 +3560,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
   };
   const confirmLocation = async (stored) => {
     const child = stored.child;
-    const lane2 = await repair(stored);
+    const lane2 = await repair(stored, true);
     if (lane2.state !== "active")
       return false;
     const refuse = (why) => {
@@ -3599,16 +3599,19 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       return true;
     });
   };
-  const retire = async (lane2, state) => {
-    const next = { ...lane2, state };
-    await save(next);
-    return next;
+  const retire = async (lane2, state, locked = false) => {
+    if (locked) {
+      const next = { ...lane2, state };
+      await save(next);
+      return next;
+    }
+    return await lifecycle.updateLane(lane2, (stored) => stored.state === "active" ? { ...stored, state } : undefined) ?? await load(lane2.child) ?? lane2;
   };
-  const repair = async (lane2) => {
+  const repair = async (lane2, locked = false) => {
     if (lane2.state !== "active" || await exists(lane2.directory))
       return lane2;
     await moveHome(lane2);
-    return retire(lane2, "removed");
+    return retire(lane2, "removed", locked);
   };
   const after = async (event) => {
     if (event.tool !== SUBAGENT_TOOL)
