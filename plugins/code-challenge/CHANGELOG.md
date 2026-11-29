@@ -1,3 +1,9 @@
+## code-challenge [2.3.0](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.2.1...code-challenge--v2.3.0) (2026-11-29)
+
+### Features
+
+* **beads:** beads-feature formula and epic-feature-task hierarchy ([d88484a](https://github.com/srobroek/harness-plugins/commit/d88484a3f9296b7faaa7cdb63e725a5c70ad1bf8)), closes [GH#852](https://github.com/srobroek/GH/issues/852) [gastownhall/beads#5754](https://github.com/gastownhall/beads/issues/5754)
+
 ## code-challenge [2.2.1](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.2.0...code-challenge--v2.2.1) (2026-11-26)
 
 ### Bug Fixes
