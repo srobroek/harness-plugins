@@ -2784,6 +2784,7 @@ function apiSource(run, options = {}) {
         if (seen.has(cursor))
           throw new Error(`the api source returned a repeated cursor (${cursor}); listing stopped`);
         seen.add(cursor);
+        await new Promise((resolve) => setTimeout(resolve, 0));
         page = unwrap(await fetchPage(`/api/session?${queryString({ cursor })}`));
       }
     },

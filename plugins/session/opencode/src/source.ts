@@ -195,6 +195,8 @@ export function apiSource(run: ApiRunner, options: { pageSize?: number; maxMessa
         if (typeof cursor !== "string" || !cursor) return
         if (seen.has(cursor)) throw new Error(`the api source returned a repeated cursor (${cursor}); listing stopped`)
         seen.add(cursor)
+        // Let timers run: a runner that answers from memory would otherwise starve the deadline.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
         page = unwrap(await fetchPage(`/api/session?${queryString({ cursor })}`))
       }
     },
