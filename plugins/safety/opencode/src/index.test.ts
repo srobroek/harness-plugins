@@ -88,6 +88,35 @@ describe("setup", () => {
     expect(fake.tools.size).toBe(0)
   })
 
+  test("a disposer that rejects does not leave the prompt watch or later hooks registered", async () => {
+    let signal: AbortSignal | undefined
+    let failedOnce = false
+    const { fake, cleanup } = await load({}, {
+      patch: (context) => {
+        const hook = context.permission.hook.bind(context.permission)
+        context.permission.hook = async (...args: unknown[]) => {
+          const registration = await hook(...args)
+          const dispose = registration.dispose.bind(registration)
+          registration.dispose = async () => {
+            await dispose()
+            if (failedOnce) return
+            failedOnce = true
+            throw new Error("dispose failed")
+          }
+          return registration
+        }
+        context.event.subscribe = (input: { signal?: AbortSignal }) => {
+          signal = input.signal
+          return { [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => {}), return: async () => ({ done: true, value: undefined }) }) }
+        }
+      },
+    })
+    expect(fake.active()).toBeGreaterThan(1)
+    await expect(cleanup?.()).rejects.toThrow("dispose failed")
+    expect(signal?.aborted).toBe(true)
+    expect(fake.active()).toBe(0)
+  })
+
   test("the default export is the plugin", () => {
     expect(plugin.id).toBe("srobroek.safety")
   })
