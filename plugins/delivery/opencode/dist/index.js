@@ -6833,6 +6833,7 @@ function createPendingCleanup(deps) {
   const pendingDeletes = new Map;
   const reported = new Map;
   const graceTimers = new Map;
+  const UNWRITABLE_AFTER = 3;
   const backoffMs = (failures) => Math.min(30000, 1000 * 2 ** (failures - 1));
   const mono = deps.monotonic ?? (() => performance.now());
   const endedMono = new Map;
@@ -7294,7 +7295,7 @@ function createPendingCleanup(deps) {
         forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])];
         return;
       },
-      beforeRemoval: () => stuck(),
+      beforeRemoval: () => stuck(forms),
       afterRemoval: async (worktree) => {
         const lane = await laneSessionsIn(client, roots, forms.length === 0 ? [worktree] : forms);
         return moveLaneHome(client, lane, canonicalCheckout(await commonOf(repo) ?? undefined, repo.cwd));
@@ -7584,9 +7585,17 @@ function createPendingCleanup(deps) {
     const lookup = Promise.resolve().then(() => ctx.session.get({ sessionID: id })).then((session) => ({ state: "at", directory: session?.location?.directory }), (error) => isSessionNotFound(error, id) ? { state: "missing" } : { state: "unknown" });
     return Promise.race([lookup, bound]).finally(() => clearTimeout(timer));
   };
-  const stuck = () => {
-    const first = unsettled.entries().next().value;
-    return first === undefined ? undefined : `the running work of ${first[0]} could not be recorded (${first[1].reason}); held until it reports again or is deleted`;
+  const stuck = (forms = []) => {
+    for (const [id, entry] of unsettled) {
+      if (entry.failed && (entry.failures ?? 0) >= UNWRITABLE_AFTER && forms.length > 0) {
+        const clock = reportClock();
+        const stored = { sessionID: id, jobs: entry.jobs, at: entry.at, pid: process.pid, host: clock.host, instance: clock.instance, gen: entry.gen, mtimeMs: clock.now };
+        if (reportBlock([stored], forms, () => ({ state: "unknown" }), clock, canonicalDirectory) === undefined)
+          continue;
+      }
+      return `the running work of ${id} could not be recorded (${entry.reason}); held until it reports again or is deleted`;
+    }
+    return;
   };
   const reportClock = () => ({ now: (deps.fileNow ?? Date.now)(), host: hostname2(), instance: activation, alive: processAlive });
   const runningBlock = async (worktree, hold, spellings = []) => {
@@ -7594,12 +7603,12 @@ function createPendingCleanup(deps) {
     const root = receiptDirectory(env);
     if (hold?.lease === undefined && retryOn("check"))
       await retryUnsettled();
-    const early = stuck();
+    const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])];
+    const early = stuck(forms);
     if (early !== undefined)
       return early;
     if (!reportsWritable(root))
       return "the running-work store is not writable, so running work cannot be ruled out";
-    const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])];
     const first = readReports(root);
     if (first.unreadable)
       return unreadable;
@@ -7630,7 +7639,7 @@ function createPendingCleanup(deps) {
         if (!peek.unreadable)
           await lookUp(neededLookups(peek.reports.filter((report) => seen.get(seenKey(report)) !== reportVersion(report)), forms, reportClock()));
       }
-      const again = stuck();
+      const again = stuck(forms);
       if (again !== undefined)
         return await refuse(again);
       const last = readReports(root);
@@ -7775,6 +7784,7 @@ function createPendingCleanup(deps) {
       if (mark !== undefined && mark.gen === gen) {
         mark.reason = why;
         mark.failed = true;
+        mark.failures = (mark.failures ?? 0) + 1;
       }
       console.error(`delivery: could not record the running work of ${sessionID}: ${why}`);
       return;
