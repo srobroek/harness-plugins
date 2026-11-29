@@ -2,7 +2,7 @@
 #
 # Install: copy this file into <repo>/.beads/formulas/ (or ~/.beads/formulas/).
 # Pour one molecule per feature:
-#   bd mol pour speckit-feature --var feature=<NNN-slug> --var autonomous=<yes|no>
+#   bd mol pour speckit-feature --var feature=<NNN-slug> --var autonomous=<yes|no> --var title="<NNN-slug> (speckit-feature)"
 #
 # Authoring gotchas (verified against the bd 1.3.0 floor):
 #   - [steps.gate] must be a TOML table, not a string.
@@ -24,6 +24,10 @@ pattern = "^[0-9]{3}-[a-z0-9-]+$"
 # Pass "no" for approvals enabled, or "yes" for approvals declined.
 # Persist the explicit choice on the root; reuse it on resume.
 # Reviews, verification, tests, and safety/provider confirmations remain required.
+[vars.title]
+description = "The run root's title, <NNN-slug> (speckit-feature); speckit_start passes it. bd titles the root from it."
+required = true
+
 [vars.autonomous]
 required = true
 pattern = "^(yes|no)$"

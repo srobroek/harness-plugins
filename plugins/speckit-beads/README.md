@@ -104,7 +104,8 @@ one open epic with the spec's `spec_id`.
   The root is the epic's child in the same write, with no `blocks` edge.
 - The root id reads `<epic>.speckit`. A second run under the same epic takes `speckit-2`.
 - A spec without an epic gets a poured run with no parent, as before.
-- In both cases the root title is `<NNN-slug> (<profile>)`, not the bare profile name.
+- In both cases the root title is `<NNN-slug> (<profile>)`, not the bare profile name. Each
+  profile declares a required `title` var, and bd titles the root from it.
 
 | Human approvals | Formula selection | Routine sign-offs |
 | --- | --- | --- |

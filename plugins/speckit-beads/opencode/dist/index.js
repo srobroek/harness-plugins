@@ -2356,7 +2356,7 @@ async function placeExisting(root, epic, options, command) {
   return { kind: "place" };
 }
 async function createRun(spec, profile, mode, epic, command) {
-  const vars = ["--var", `feature=${spec}`, "--var", `autonomous=${mode}`];
+  const vars = ["--var", `feature=${spec}`, "--var", `autonomous=${mode}`, "--var", `title=${runTitle(spec, profile)}`];
   if (epic) {
     const ref = await runRef(epic.id, command);
     const bonded = object(payload(await command(["mol", "bond", profile, epic.id, "--type", "parallel", "--pour", "--ref", ref, ...vars])));
@@ -2437,7 +2437,6 @@ async function startSpec(input, command) {
     await command([
       "update",
       root.id,
-      ...fresh && title ? ["--title", title] : [],
       "--spec-id",
       options.spec,
       "--set-metadata",

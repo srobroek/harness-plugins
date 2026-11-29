@@ -81,16 +81,16 @@ Where the tool is absent, do what it does, with `--json` on every `bd` call:
 3. Set `autonomous` to the opposite of `human_approvals`.
 4. With no root, create one. The profile defaults to `speckit-feature`.
    - With a feature epic, bond the run under it:
-     `bd mol bond <profile> <epic> --type parallel --pour --ref speckit --var feature=<NNN-slug> --var autonomous=<yes|no>`.
+     `bd mol bond <profile> <epic> --type parallel --pour --ref speckit --var feature=<NNN-slug> --var autonomous=<yes|no> --var title="<NNN-slug> (<profile>)"`.
      The root is the profile's entry in `id_mapping`, `<epic>.speckit`.
    - When the epic already has a child `<epic>.speckit`, use `--ref speckit-2`.
      If `speckit-2` exists too, use `speckit-3`, and so on. bd accepts a used ref
      without an error and merges the two runs.
    - Without one, pour it:
-     `bd mol pour <profile> --var feature=<NNN-slug> --var autonomous=<yes|no>`.
-     The root is `new_epic_id`.
-5. Record the choice and the title:
-   `bd update <root> --title "<NNN-slug> (<profile>)" --spec-id <NNN-slug> --set-metadata spec_dir=specs/<NNN-slug> --set-metadata human_approvals=<answer> --set-metadata autonomous=<yes|no> --append-notes "Routine approvals: <answer>. Explicit user decision: <decision>"`.
+     `bd mol pour <profile> --var feature=<NNN-slug> --var autonomous=<yes|no> --var title="<NNN-slug> (<profile>)"`.
+     The root is `new_epic_id`. bd titles it from `title`.
+5. Record the choice:
+   `bd update <root> --spec-id <NNN-slug> --set-metadata spec_dir=specs/<NNN-slug> --set-metadata human_approvals=<answer> --set-metadata autonomous=<yes|no> --append-notes "Routine approvals: <answer>. Explicit user decision: <decision>"`.
 6. Read it back with `bd show <root>`. If the metadata, the title or the parent differs, stop.
 
 An existing run with no parent moves under its epic only with the user's yes:

@@ -68,7 +68,8 @@ if (args[0] === "query") out(ledger.filter(row => row.spec_id === "${spec}"));
 else if (args[0] === "show") out(ledger.filter(row => row.id === args[1]));
 else if (args[0] === "mol" && args[1] === "pour") {
 	const id = "run-" + (ledger.length + 1);
-	ledger.push({ id, title: args[2], issue_type: "molecule", status: "open", metadata: {} });
+	const titled = args.find(arg => arg.startsWith("title="));
+	ledger.push({ id, title: titled ? titled.slice(6) : args[2], issue_type: "molecule", status: "open", metadata: {} });
 	writeFileSync(path, JSON.stringify(ledger));
 	out({ new_epic_id: id });
 } else if (args[0] === "update") {

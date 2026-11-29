@@ -57,7 +57,8 @@ function store(rows: Row[], steps: Row[] = []) {
       const profile = args[2] ?? ""
       const ref = args[args.indexOf("--ref") + 1]
       const id = sub === "bond" ? `${args[3]}.${ref}` : "poured"
-      rows.push({ id, title: profile, issue_type: "molecule", status: "open", parent: sub === "bond" ? args[3] : undefined, metadata: {} })
+      const titled = args.find((arg) => arg.startsWith("title="))?.slice("title=".length)
+      rows.push({ id, title: titled ?? profile, issue_type: "molecule", status: "open", parent: sub === "bond" ? args[3] : undefined, metadata: {} })
       return sub === "bond" ? { id_mapping: { [profile]: id, [`${profile}.specify`]: `${id}.specify` } } : { new_epic_id: id }
     }
     if (verb === "update") {
@@ -95,6 +96,8 @@ describe("a new run nests under the spec's feature epic", () => {
     ])
     const bond = ledger.writes()[0] ?? []
     expect(bond).toEqual(expect.arrayContaining(["speckit-feature", "epic", "--type", "parallel", "--pour", "--ref", "speckit"]))
+    expect(bond).toContain(`title=${spec} (speckit-feature)`)
+    expect(ledger.writes()[1]).not.toContain("--title")
     expect(ledger.find("epic.speckit")).toMatchObject({ parent: "epic", title: `${spec} (speckit-feature)`, spec_id: spec })
     expect(ledger.writes().some(([verb]) => verb === "dep")).toBe(false)
   })

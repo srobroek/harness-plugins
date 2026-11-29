@@ -376,7 +376,7 @@ async function placeExisting(
  * write and no blocks edge joins them, or poured on its own when the spec has no epic.
  */
 async function createRun(spec: string, profile: Profile, mode: Approval, epic: Issue | undefined, command: Command) {
-  const vars = ["--var", `feature=${spec}`, "--var", `autonomous=${mode}`]
+  const vars = ["--var", `feature=${spec}`, "--var", `autonomous=${mode}`, "--var", `title=${runTitle(spec, profile)}`]
   if (epic) {
     const ref = await runRef(epic.id, command)
     const bonded = object(
@@ -467,7 +467,6 @@ export async function startSpec(input: StartOptions, command: Command): Promise<
     await command([
       "update",
       root.id,
-      ...(fresh && title ? ["--title", title] : []),
       "--spec-id",
       options.spec,
       "--set-metadata",
