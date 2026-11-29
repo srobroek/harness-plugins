@@ -78,6 +78,8 @@ export type FinalizeOptions = {
   seq?: number
   /** When the accepted end event was seen: a resume recorded at or after it keeps the lane. */
   since?: number
+  /** The claim generation this call's own resume was stamped at: a later generation is another resume, which keeps the lane however early it was stamped. */
+  afterGeneration?: number
   /** The worktree was removed by someone else (delivery): skip the checks and the host removal, still move the sessions and retire. */
   gone?: boolean
   /** How the lane is retired; by default `removed` for an empty lane, `merged` for a `target` proof and `landed` otherwise. */
@@ -264,7 +266,8 @@ export function createLifecycle(deps: LifecycleDeps) {
    */
   const reachedMain = async (lane: Lane, tip: string): Promise<boolean> => {
     if (lane.mainAtCreation === undefined) return false
-    if (!(await git.isAncestor(lane.directory, tip, "origin/main"))) return false
+    const main = await git.remoteTip(lane.directory, "refs/remotes/origin/main")
+    if (main === undefined || !(await git.isAncestor(lane.directory, tip, main))) return false
     return !(await git.isAncestor(lane.directory, tip, lane.mainAtCreation))
   }
 
@@ -330,11 +333,12 @@ export function createLifecycle(deps: LifecycleDeps) {
    * because it did not admit the resume for an active lane, nothing is bumped. A stamp for a resume
    * that was not admitted would fence the very recovery that has to finish first.
    */
-  const noteResume = (directory: string, parentDir: string, inside?: () => Promise<boolean>) =>
+  const noteResume = (directory: string, parentDir: string, inside?: () => Promise<boolean>): Promise<number | undefined> =>
     withLock(directory, parentDir, async () => {
-      if (inside !== undefined && !(await inside())) return
+      if (inside !== undefined && !(await inside())) return undefined
       const common = await deps.commonDir(parentDir)
-      if (common !== undefined) bumpClaim(common, directory, now())
+      const generation = common === undefined ? -1 : bumpClaim(common, directory, now())
+      return generation < 0 ? undefined : generation
     })
 
   /**
@@ -575,6 +579,11 @@ export function createLifecycle(deps: LifecycleDeps) {
     if ("removed" in stamp) return stamp
     // `>=`: a resume stamped in the same millisecond as the fence cannot be ordered against it, so it keeps the lane; a later pass retries.
     if (stamp.at !== undefined && options.since !== undefined && stamp.at >= options.since) return keptBecause("running", "the child was resumed")
+    if (options.afterGeneration !== undefined) {
+      const common = await deps.commonDir(lane.parentDir)
+      const claim = common === undefined ? undefined : readClaim(common, lane.directory)
+      if (claim?.kind === "present" && claim.value.generation > options.afterGeneration) return keptBecause("running", "the child was resumed")
+    }
     return undefined
   }
 
@@ -890,7 +899,8 @@ export function createLifecycle(deps: LifecycleDeps) {
   }
 
   /** A successful foreground `subagent` call just returned: its empty lane goes. */
-  const removeForeground = async (lane: Lane, since: number): Promise<boolean> => (await finalize(lane, { since })).removed
+  const removeForeground = async (lane: Lane, since: number, afterGeneration?: number): Promise<boolean> =>
+    (await finalize(lane, { since, ...(afterGeneration === undefined ? {} : { afterGeneration }) })).removed
 
   /**
    * `wt merge` just merged the lane's branch into `target` and kept the checkout (`--no-remove`). The merge is recorded on

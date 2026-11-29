@@ -1511,12 +1511,14 @@ function createGit(run) {
     return overrides === undefined ? undefined : git(directory, ...overrides, ...args);
   };
   const files = (output) => output?.split("\x00").filter((file) => file !== "");
-  const branchTip = async (directory, ref) => {
-    if (!ref.startsWith("refs/heads/"))
+  const exactTip = async (directory, prefix, ref) => {
+    if (!ref.startsWith(prefix))
       return;
     const oid = await git(directory, "show-ref", "--verify", "--hash", ref);
     return oid !== undefined && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid) ? oid : undefined;
   };
+  const branchTip = (directory, ref) => exactTip(directory, "refs/heads/", ref);
+  const remoteTip = (directory, ref) => exactTip(directory, "refs/remotes/", ref);
   const isAncestor = async (directory, tip, ref) => (await run(["git", "-C", directory, "merge-base", "--is-ancestor", tip, ref])).code === 0;
   return {
     run,
@@ -1543,7 +1545,12 @@ function createGit(run) {
       const count = await git(directory, "rev-list", "--count", "@{upstream}..HEAD");
       return count !== undefined && /^\d+$/.test(count) ? Number(count) : undefined;
     },
-    changedFiles: async (directory, target) => isSafeBranchName(target) ? files(await git(directory, "diff", "--no-ext-diff", "--name-only", "-z", `${target}...HEAD`)) : undefined,
+    changedFiles: async (directory, target) => {
+      if (!isSafeBranchName(target))
+        return;
+      const tip = await branchTip(directory, `refs/heads/${target}`);
+      return tip === undefined ? undefined : files(await git(directory, "diff", "--no-ext-diff", "--name-only", "-z", `${tip}...HEAD`));
+    },
     trackedDirty: async (directory) => {
       const changed = await unfiltered(directory, "status", "--porcelain", "--untracked-files=no", "--", ...TRACKED_DIRTY_PATHSPEC);
       if (changed === undefined)
@@ -1560,6 +1567,7 @@ function createGit(run) {
     porcelain: (directory) => unfiltered(directory, "status", "--porcelain"),
     isAncestor,
     branchTip,
+    remoteTip,
     branchContains: async (directory, tip, ref) => {
       const at = await branchTip(directory, ref);
       return at !== undefined && await isAncestor(directory, tip, at);
@@ -2036,7 +2044,8 @@ function createLifecycle(deps) {
   const reachedMain = async (lane, tip) => {
     if (lane.mainAtCreation === undefined)
       return false;
-    if (!await git.isAncestor(lane.directory, tip, "origin/main"))
+    const main = await git.remoteTip(lane.directory, "refs/remotes/origin/main");
+    if (main === undefined || !await git.isAncestor(lane.directory, tip, main))
       return false;
     return !await git.isAncestor(lane.directory, tip, lane.mainAtCreation);
   };
@@ -2085,8 +2094,8 @@ function createLifecycle(deps) {
     if (inside !== undefined && !await inside())
       return;
     const common = await deps.commonDir(parentDir);
-    if (common !== undefined)
-      bumpClaim(common, directory, now());
+    const generation = common === undefined ? -1 : bumpClaim(common, directory, now());
+    return generation < 0 ? undefined : generation;
   });
   const spawnInto = (directory, parentDir, work) => withLock(directory, parentDir, async () => {
     if (!await deps.exists(directory))
@@ -2283,6 +2292,12 @@ function createLifecycle(deps) {
       return stamp;
     if (stamp.at !== undefined && options.since !== undefined && stamp.at >= options.since)
       return keptBecause("running", "the child was resumed");
+    if (options.afterGeneration !== undefined) {
+      const common = await deps.commonDir(lane.parentDir);
+      const claim = common === undefined ? undefined : readClaim(common, lane.directory);
+      if (claim?.kind === "present" && claim.value.generation > options.afterGeneration)
+        return keptBecause("running", "the child was resumed");
+    }
     return;
   };
   const liveRefusal = async (lane, options, seq) => {
@@ -2557,7 +2572,7 @@ function createLifecycle(deps) {
       console.error(`subagent-worktree: moving ${sessionID} out of a removed worktree failed:`, error instanceof Error ? error.message : error);
     }
   };
-  const removeForeground = async (lane, since) => (await finalize(lane, { since })).removed;
+  const removeForeground = async (lane, since, afterGeneration) => (await finalize(lane, { since, ...afterGeneration === undefined ? {} : { afterGeneration } })).removed;
   const removeAfterMerge = async (lane, target, since) => {
     try {
       await withLock(lane.directory, lane.parentDir, async () => {
@@ -3260,6 +3275,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     }
   };
   const notes = new Map;
+  const resumeGenerations = new Map;
   const treeSince = async (directory, head) => {
     const porcelain = await git2.porcelain(directory);
     if (porcelain === undefined)
@@ -3360,7 +3376,9 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       if (released) {
         throw new Error(`subagent-worktree: not resuming ${child}: ${child} was released from ${released.directory}${released.to ? ` and the worktree handed to ${released.to}` : ""}, so it may not write again. Start a new subagent instead.`);
       }
-      await markResumed(input.sessionID);
+      const generation = await markResumed(input.sessionID);
+      if (generation !== undefined)
+        resumeGenerations.set(event.id, generation);
       const note = resumeWorktreeNote(input);
       if (note)
         notes.set(event.id, note);
@@ -3474,7 +3492,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     try {
       child = await createChild(event, input, agent, parent);
       await ctx.session.move({ sessionID: child, directory: worktree.directory });
-      const mainAtCreation = await git2.commit(plan.from, "origin/main");
+      const mainAtCreation = await git2.remoteTip(plan.from, "refs/remotes/origin/main");
       const lane2 = {
         child,
         parent: event.sessionID,
@@ -3498,6 +3516,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       await begin(event);
     } catch (error) {
       release2(event.id);
+      resumeGenerations.delete(event.id);
       throw error;
     }
   };
@@ -3581,7 +3600,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     const lane2 = await load(child);
     if (lane2?.state !== "active" && lane2?.state !== "removing")
       return;
-    await lifecycle.noteResume(lane2.directory, lane2.parentDir, async () => {
+    return lifecycle.noteResume(lane2.directory, lane2.parentDir, async () => {
       const fresh = await load(child);
       if (fresh?.state !== "active" || !await confirmLocation(fresh))
         return false;
@@ -3617,8 +3636,11 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
         release2(event.id);
     }
     const skipped = event.id === undefined ? undefined : notes.get(event.id);
-    if (event.id !== undefined)
+    const ownGeneration = event.id === undefined ? undefined : resumeGenerations.get(event.id);
+    if (event.id !== undefined) {
       notes.delete(event.id);
+      resumeGenerations.delete(event.id);
+    }
     if (skipped) {
       if (event.status === "completed")
         event.result = { ...event.result, content: appendContent(event.result.content, skipped) };
@@ -3647,7 +3669,7 @@ ${skipped}`,
     let removed = false;
     if (shouldRemove(status, resultStatus, childNow)) {
       try {
-        if (await lifecycle.removeForeground(lane2, since)) {
+        if (await lifecycle.removeForeground(lane2, since, ownGeneration)) {
           removed = true;
           lane2 = { ...lane2, state: "removed" };
         }

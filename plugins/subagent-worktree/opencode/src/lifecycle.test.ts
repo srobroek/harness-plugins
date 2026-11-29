@@ -99,7 +99,8 @@ function runner(world: World, log: string[][]) {
     if (cmd === "symbolic-ref --quiet --short HEAD") return world.onBranch ? ok("lane-a\n") : { code: 1, stdout: "", stderr: "" }
     if (cmd.startsWith("update-ref -d")) return { code: world.updateRefFails ? 1 : 0, stdout: "", stderr: "" }
     // An exact branch ref exists while `contains` lists it; it resolves to a commit of its own, which `merge-base` maps back.
-    const exact = /^show-ref --verify --hash (refs\/heads\/\S+)$/.exec(cmd)?.[1]
+    const exact = /^show-ref --verify --hash (refs\/(?:heads|remotes)\/\S+)$/.exec(cmd)?.[1]
+    if (exact === "refs/remotes/origin/main") return ok(`${branchTipOf(exact)}\n`)
     if (exact !== undefined) return world.contains?.[exact] === undefined ? { code: 1, stdout: "", stderr: "" } : ok(`${branchTipOf(exact)}\n`)
     if (cmd.startsWith("merge-base --is-ancestor")) {
       // Only the commit the proof was about is an ancestor; a different tip is not.

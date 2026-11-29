@@ -68,6 +68,7 @@ function fakeRun(repo: Repo, log: string[][]) {
       const branch = repo.branch[dir]
       return branch ? ok(`${branch}\n`) : fail
     }
+    if (cmd === "show-ref --verify --hash refs/remotes/origin/main") return ok(`${BASE}\n`)
     if (cmd.startsWith("show-ref --verify --hash refs/heads/")) return ok(`${"c".repeat(40)}\n`)
     if (cmd.startsWith("show-ref")) return fail
     if (cmd.startsWith("check-ref-format --branch ")) return args[2]?.startsWith("-") ? fail : ok(args[2] ?? "")
@@ -1397,6 +1398,21 @@ describe("execute.after", () => {
     expect((event.result as { content: string }).content).toContain('state="removed"')
     expect(setup.worktree.calls.filter((entry) => entry.method === "remove")).toHaveLength(1)
     expect(lane(setup.fake)?.state).not.toBe("active")
+  })
+
+  // A second resume stamped while a first long call still runs is not that call's own: the first call's end must not remove the lane under it.
+  test("a resume stamped during a long call keeps the lane when that call ends", async () => {
+    let clock = 1_000_000
+    const setup = await start({ now: () => clock })
+    await spawn(setup)
+    await setup.fake.fire.tool("execute.before", { ...call({ sessionID: "ses_fake1", prompt: "long job" }), id: "call_a" })
+    clock += 10
+    await setup.fake.fire.tool("execute.before", { ...call({ sessionID: "ses_fake1", prompt: "second" }), id: "call_b" })
+    clock += 10
+    const event = await setup.fake.fire.tool("execute.after", { ...completed("ses_fake1"), id: "call_a" })
+    expect((event.result as { content: string }).content).not.toContain('state="removed"')
+    expect(setup.worktree.calls.filter((entry) => entry.method === "remove")).toEqual([])
+    expect(lane(setup.fake)?.state).toBe("active")
   })
 
   // The fence compares with `>=`: a resume stamped in the very millisecond the removal was decided cannot be ordered, so it keeps the lane.

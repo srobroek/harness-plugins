@@ -93,11 +93,14 @@ export function createGit(run: Runner) {
   }
   const files = (output: string | undefined) => output?.split("\0").filter((file) => file !== "")
   /** The commit an exact `refs/heads/<name>` ref points at; undefined when that ref does not exist (no other ref is tried). */
-  const branchTip = async (directory: string, ref: string) => {
-    if (!ref.startsWith("refs/heads/")) return undefined
+  const exactTip = async (directory: string, prefix: string, ref: string) => {
+    if (!ref.startsWith(prefix)) return undefined
     const oid = await git(directory, "show-ref", "--verify", "--hash", ref)
     return oid !== undefined && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid) ? oid : undefined
   }
+  const branchTip = (directory: string, ref: string) => exactTip(directory, "refs/heads/", ref)
+  /** The commit an exact `refs/remotes/<remote>/<name>` ref points at; undefined when that ref does not exist (no tag or branch of the same short name is tried). */
+  const remoteTip = (directory: string, ref: string) => exactTip(directory, "refs/remotes/", ref)
   const isAncestor = async (directory: string, tip: string, ref: string) =>
     (await run(["git", "-C", directory, "merge-base", "--is-ancestor", tip, ref])).code === 0
   return {
@@ -134,8 +137,12 @@ export function createGit(run: Runner) {
       return count !== undefined && /^\d+$/.test(count) ? Number(count) : undefined
     },
     /** Files HEAD changes since its merge base with `target`. */
-    changedFiles: async (directory: string, target: string) =>
-      isSafeBranchName(target) ? files(await git(directory, "diff", "--no-ext-diff", "--name-only", "-z", `${target}...HEAD`)) : undefined,
+    changedFiles: async (directory: string, target: string) => {
+      if (!isSafeBranchName(target)) return undefined
+      // The exact local branch, as an oid: a tag or remote branch that shares the short name cannot stand in for it.
+      const tip = await branchTip(directory, `refs/heads/${target}`)
+      return tip === undefined ? undefined : files(await git(directory, "diff", "--no-ext-diff", "--name-only", "-z", `${tip}...HEAD`))
+    },
     /**
      * Staged or unstaged tracked changes; untracked files do not affect automatic isolation.
      * The Beads ledger directory is ignored: bd rewrites its tracked export (`.beads/issues.jsonl`)
@@ -161,6 +168,7 @@ export function createGit(run: Runner) {
     /** Whether `tip` is an ancestor of `ref` (exit 0). */
     isAncestor,
     branchTip,
+    remoteTip,
     /** Whether the exact branch ref `ref` exists and its commit contains `tip`; a missing branch contains nothing. */
     branchContains: async (directory: string, tip: string, ref: string) => {
       const at = await branchTip(directory, ref)
