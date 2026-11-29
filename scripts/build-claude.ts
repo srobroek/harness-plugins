@@ -32,15 +32,16 @@ const GUARD_ENTRY = "if (import.meta.main) main()"
 
 /**
  * The command of the guard hook. Node or Bun runs the guard, which always prints a decision object. When neither runtime
- * exists, or the runtime fails or prints nothing, the guard did not run and the call is denied. Claude Code has no
- * hook key that blocks on a hook timeout, so the guard bounds its own runtime (5 s) below the hook timeout (10 s).
+ * exists, or the runtime fails or prints nothing, the guard did not run and the call is denied. The hook entry sets
+ * `onFailure: "block"` (Claude Code >= 2.1.295) so a hook that times out blocks the call; the guard also bounds its own
+ * runtime (5 s, stdin included, which this command passes straight through) below the hook timeout (10 s) for older clients.
  */
 const GUARD_FALLBACK =
   '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"agent guard could not run; denying"}}'
 const GUARD_COMMAND =
-  `R="\${CLAUDE_PLUGIN_ROOT}/hooks/${GUARD_SCRIPT}"; I=$(cat); X=; ` +
+  `R="\${CLAUDE_PLUGIN_ROOT}/hooks/${GUARD_SCRIPT}"; X=; ` +
   `if command -v node >/dev/null 2>&1; then X=node; elif command -v bun >/dev/null 2>&1; then X=bun; fi; ` +
-  `if [ -n "$X" ] && O=$(printf '%s' "$I" | "$X" "$R") && [ -n "$O" ]; then printf '%s' "$O"; else printf '%s' '${GUARD_FALLBACK}'; fi; exit 0`
+  `if [ -n "$X" ] && O=$("$X" "$R") && [ -n "$O" ]; then printf '%s' "$O"; else printf '%s' '${GUARD_FALLBACK}'; fi; exit 0`
 
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
 
@@ -81,7 +82,7 @@ function guardOutputs(claudeDir: string, guards: Record<string, Guard[]>) {
     ],
     hooks: {
       description: "Asks before a subagent touches a resource its OpenCode rules ask about; Claude Code ignores subagent hooks of plugins.",
-      hooks: { PreToolUse: [{ matcher: tools.join("|"), hooks: [{ type: "command", command: GUARD_COMMAND, timeout: 10 }] }] },
+      hooks: { PreToolUse: [{ matcher: tools.join("|"), hooks: [{ type: "command", command: GUARD_COMMAND, timeout: 10, onFailure: "block" }] }] },
     },
   }
 }

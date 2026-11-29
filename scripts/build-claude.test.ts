@@ -121,6 +121,28 @@ describe("claudeOutputs", () => {
     expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("deny")
   }, SPAWN_MS)
 
+  test("the hook command denies within the guard deadline when stdin is never closed", async () => {
+    const outputs = claudeOutputs({ dir, agents: agentMap({ reader: guardedAgent }) })
+    write(outputs)
+    const hooks = JSON.parse(at(outputs, "claude/hooks/hooks.json") as string) as { hooks: { PreToolUse: { hooks: { command: string }[] }[] } }
+    const command = hooks.hooks.PreToolUse[0]?.hooks[0]?.command as string
+    const proc = Bun.spawn(["sh", "-c", command], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: path.join(dir, "claude"), CLAUDE_AGENT_GUARD_DEADLINE_MS: "300" },
+    })
+    const out = await new Response(proc.stdout).text()
+    proc.kill()
+    expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("deny")
+  }, SPAWN_MS)
+
+  test("the guard hook blocks the action when the hook itself fails", () => {
+    const outputs = claudeOutputs({ dir, agents: agentMap({ reader: guardedAgent }) })
+    const hooks = JSON.parse(at(outputs, "claude/hooks/hooks.json") as string) as { hooks: { PreToolUse: { hooks: { onFailure?: string }[] }[] } }
+    expect(hooks.hooks.PreToolUse[0]?.hooks[0]?.onFailure).toBe("block")
+  })
+
   test("the hook command passes the guard's own decision through", async () => {
     const { out } = await runHook('process.stdout.write("{}")', readCall)
     expect(out).toBe("{}")
