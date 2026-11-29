@@ -109,7 +109,7 @@ command. Never check a rule lazily, at its first evaluation.
 
 - A rule lives in one place: in its rule file or in a named guard, never in both. Code that needs a CEL rule's
   answer calls the adapter, also when it wants speed, a fallback or a preview.
-- The restricted profile has no `variables`, so a sub-expression that several conditions share is repeated in each
+- The restricted profile has no `variables`, so a sub-expression that two or more conditions share is repeated in each
   one. Keep that repetition inside the rule file. Do not move it to a host-code copy.
 - Values that code and rules both use, such as enum values, come from the schema. Do not copy them as literals.
   The enum lint (G1) compares a rule's string literals with the schema's enum.

@@ -286,7 +286,7 @@ So:
 **P2. Ship checked rules as CheckedExpr bundles.**
 
 - A rule crosses a process or language boundary as a `cel.expr.CheckedExpr` in a `google.protobuf.Any`.
-- The bundle's identity is three things:
+- The bundle's identity is:
   - the profile digest;
   - the checker (engine and version);
   - the SHA-256 of each entry's exact payload bytes.

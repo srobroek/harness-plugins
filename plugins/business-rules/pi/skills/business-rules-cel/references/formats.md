@@ -63,8 +63,8 @@ scalar. A plain scalar breaks in these cases:
 | `x > 1 # note` | ` #` starts a comment, so YAML drops `# note`. CEL comments are `//`. |
 | `output: "unknown"` | YAML removes the quotes, so CEL reads an undeclared identifier `unknown`. Write `'"unknown"'`. |
 
-- Prefer `|-` over `>-` for an expression on several lines. A folded scalar joins the lines, so an issue's line
-  number no longer points at the line in the file.
+- Prefer `|-` over `>-` for an expression on more than one line. A folded scalar joins the lines, so an issue's line
+  number does not point at the line in the file.
 - Refuse duplicate keys. PyYAML's `safe_load` keeps the last value without an error. ruamel.yaml, `yaml.v3` and
   the `yaml` package report duplicates by default. Check the parser you use with a fixture.
 - A YAML 1.1 parser, such as PyYAML, reads unquoted `yes`, `no`, `on` and `off` as booleans. Validation against

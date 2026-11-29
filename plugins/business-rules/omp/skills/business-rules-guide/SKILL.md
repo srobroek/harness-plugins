@@ -30,11 +30,11 @@ change without a release.
 | Place | What it is | Use it when |
 | --- | --- | --- |
 | Inline host code | A condition at its one call site | The rule has one call site, and a name would add nothing. |
-| Named guard | A pure function with a domain name, such as `can_close_order(order)`, that returns the decision and its reason | Your own team writes and changes the rule. It ships with the code and reads in-process types. Several call sites use it, or an audit needs its name. |
+| Named guard | A pure function with a domain name, such as `can_close_order(order)`, that returns the decision and its reason | Your own team writes and changes the rule. It ships with the code and reads in-process types. Two or more call sites use it, or an audit needs its name. |
 | Data-driven rule | The rule's values or conditions are data: a parameter table that code reads, or an expression in a config file that an engine checks and then evaluates | One of the signs below holds. |
 | Policy engine | A separate engine, often a service, that answers a request with a decision, such as OPA with Rego, or Cedar | Authorization or admission across many services, where that engine's language already fits the question (see Choose an engine). |
 
-Two kinds of rule belong in none of these places:
+These kinds of rule belong in none of these places:
 
 - **A rule that only constrains a record's shape**, such as required fields, ranges, patterns or a closed set of
   values. Put it in the contract's JSON Schema, authored in TypeSpec (the `quality-code-design` skill's
@@ -42,7 +42,7 @@ Two kinds of rule belong in none of these places:
 - **A rule that needs I/O, state, side effects, or a loop over data without a size limit.** It is a program, so
   write it as host code.
 
-A rule becomes data in two steps. Take the second only when the first is not enough:
+A rule becomes data in steps. Take the second only when the first is not enough:
 
 1. **Values as data.** Move the thresholds, rates, lists and mappings into a file that is validated against a JSON
    Schema. The logic stays in a named guard that reads the file. This needs no expression language.
@@ -82,7 +82,7 @@ them. The CEL row rests on an engine spike and a review of how Kubernetes uses C
 | Option | Use it when | Not the default for business rules, because | Source |
 | --- | --- | --- | --- |
 | Plain code: a named guard | Your own team writes the rules (first table) | It is the default when no sign above holds. | |
-| CEL | Conditions are data, checked against the published types before they run, possibly in several languages | It is the default for conditions as data. | <https://cel.dev/>, <https://github.com/google/cel-spec> |
+| CEL | Conditions are data, checked against the published types before they run, possibly in more than one language | It is the default for conditions as data. | <https://cel.dev/>, <https://github.com/google/cel-spec> |
 | Rego (Open Policy Agent) | The organization already runs OPA for policy across services, over JSON input | Its schema type checking supports only part of JSON Schema. The docs list these as not supported: additional properties, pattern properties, additional items, `contains`, `oneOf`, `not`, `enum` and `if`/`then`/`else`. A schema given by reference is ignored unless the command passes `--schema`. | <https://www.openpolicyagent.org/docs/policy-language> (Schema annotations, Limitations) |
 | Cedar | Authorization: may this principal take this action on this resource, in this context | Each policy permits or forbids a request, and the answer is Allow or Deny. A business rule that returns a value, such as a route or a list of checks, does not fit. | <https://docs.cedarpolicy.com/>, <https://docs.cedarpolicy.com/policies/syntax-policy.html> |
 | JSONata | Querying or transforming JSON documents | It has no static type check against a schema. A path to a field that does not exist returns nothing, and the docs say no error occurs. | <https://docs.jsonata.org/overview>, <https://docs.jsonata.org/simple> |
@@ -97,7 +97,7 @@ and admission policies.
 
 ## The worked example
 
-The examples in these skills, such as `decision.status` and `part.mass_target`, come from benchhand's ADR-0020,
+The examples in these skills, such as `decision.status` and `part.mass_target`, come from benchhand's design record 0020,
 "The CEL rule pipeline". It applies the full standard as follows:
 
 - the host is Python, so cel-expr-python checks the standalone expressions at load and evaluates every rule;
