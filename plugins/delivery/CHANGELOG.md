@@ -1,3 +1,9 @@
+## delivery [0.18.0](https://github.com/srobroek/harness-plugins/compare/delivery--v0.17.2...delivery--v0.18.0) (2026-11-29)
+
+### Features
+
+* **beads:** beads-feature formula and epic-feature-task hierarchy ([d88484a](https://github.com/srobroek/harness-plugins/commit/d88484a3f9296b7faaa7cdb63e725a5c70ad1bf8)), closes [GH#852](https://github.com/srobroek/GH/issues/852) [gastownhall/beads#5754](https://github.com/gastownhall/beads/issues/5754)
+
 ## delivery [0.17.2](https://github.com/srobroek/harness-plugins/compare/delivery--v0.17.1...delivery--v0.17.2) (2026-11-27)
 
 ### Bug Fixes
