@@ -10,6 +10,7 @@
 import { randomUUID } from "node:crypto"
 import { closeSync, linkSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs"
 import { join } from "node:path"
+import { writeAll as sharedWriteAll, WriteStalledError } from "@srobroek/opencode-lib/write-all"
 
 export const CLAIM_DIR = "review-claims"
 
@@ -39,11 +40,11 @@ const realFs: ClaimFs = { closeSync, linkSync, mkdirSync, openSync, rmSync, writ
 /** Write all of `data`, looping over short writes; a write that makes no progress is an error. */
 function writeAll(fs: ClaimFs, fd: number, data: string): void {
   const bytes = Buffer.from(data)
-  let offset = 0
-  while (offset < bytes.length) {
-    const written = fs.writeSync(fd, bytes, offset, bytes.length - offset)
-    if (!(written > 0)) throw new Error(`claim write made no progress at byte ${offset} of ${bytes.length}`)
-    offset += written
+  try {
+    sharedWriteAll((buffer, offset, length) => fs.writeSync(fd, buffer, offset, length), bytes)
+  } catch (error) {
+    if (error instanceof WriteStalledError) throw new Error(`claim write made no progress at byte ${error.offset} of ${error.total}`)
+    throw error
   }
 }
 

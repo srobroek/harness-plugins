@@ -2386,17 +2386,39 @@ class Activity {
 import { randomUUID as randomUUID2 } from "crypto";
 import { closeSync as closeSync4, linkSync, mkdirSync, openSync as openSync4, rmSync, writeSync as writeSync3 } from "fs";
 import { join as join3 } from "path";
+
+// lib/src/write-all.ts
+class WriteStalledError extends Error {
+  offset;
+  total;
+  constructor(offset, total) {
+    super(`write made no progress at byte ${offset} of ${total}`);
+    this.offset = offset;
+    this.total = total;
+    this.name = "WriteStalledError";
+  }
+}
+function writeAll(write, bytes) {
+  for (let done = 0;done < bytes.length; ) {
+    const n = write(bytes, done, bytes.length - done);
+    if (!(n > 0))
+      throw new WriteStalledError(done, bytes.length);
+    done += n;
+  }
+}
+
+// plugins/autopilot/shared/review-claim.ts
 var CLAIM_DIR = "review-claims";
 var claimNames = (pr, sha) => [`pr-${pr}@${sha}`, `head-${sha}`];
 var realFs = { closeSync: closeSync4, linkSync, mkdirSync, openSync: openSync4, rmSync, writeSync: (fd, buffer, offset, length) => writeSync3(fd, buffer, offset, length) };
-function writeAll(fs, fd, data) {
+function writeAll2(fs, fd, data) {
   const bytes = Buffer.from(data);
-  let offset = 0;
-  while (offset < bytes.length) {
-    const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
-    if (!(written > 0))
-      throw new Error(`claim write made no progress at byte ${offset} of ${bytes.length}`);
-    offset += written;
+  try {
+    writeAll((buffer, offset, length) => fs.writeSync(fd, buffer, offset, length), bytes);
+  } catch (error) {
+    if (error instanceof WriteStalledError)
+      throw new Error(`claim write made no progress at byte ${error.offset} of ${error.total}`);
+    throw error;
   }
 }
 var messageOf = (error) => error instanceof Error ? error.message : String(error);
@@ -2427,7 +2449,7 @@ function takeClaims(root, names, owner, fs = realFs) {
       const fd = fs.openSync(temporary, "wx");
       created = true;
       try {
-        writeAll(fs, fd, JSON.stringify({ owner, at: Date.now() }));
+        writeAll2(fs, fd, JSON.stringify({ owner, at: Date.now() }));
       } catch (error) {
         failure = { error };
       }

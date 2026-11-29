@@ -3217,6 +3217,26 @@ function readClassification(value) {
 import { closeSync, copyFileSync, fchmodSync, fchownSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "fs";
 import path from "path";
 
+// lib/src/write-all.ts
+class WriteStalledError extends Error {
+  offset;
+  total;
+  constructor(offset, total) {
+    super(`write made no progress at byte ${offset} of ${total}`);
+    this.offset = offset;
+    this.total = total;
+    this.name = "WriteStalledError";
+  }
+}
+function writeAll(write, bytes) {
+  for (let done = 0;done < bytes.length; ) {
+    const n = write(bytes, done, bytes.length - done);
+    if (!(n > 0))
+      throw new WriteStalledError(done, bytes.length);
+    done += n;
+  }
+}
+
 // node_modules/jsonc-parser/lib/esm/impl/scanner.js
 function createScanner(text, ignoreTrivia = false) {
   const len = text.length;
@@ -4592,12 +4612,13 @@ function readConfigFiles(dir) {
 var BACKUP_SUFFIX = ".model-roles.bak";
 var NO_DIRECTORY_SYNC = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EISDIR", "EPERM", "EACCES"]);
 var REAL_IO = { writeSync, renameSync, fchownSync, openSync, fsyncSync, closeSync };
-function writeAll(io, fd, bytes) {
-  for (let done = 0;done < bytes.length; ) {
-    const n = io.writeSync(fd, bytes, done, bytes.length - done);
-    if (n <= 0)
+function writeAll2(io, fd, bytes) {
+  try {
+    writeAll((buffer, offset, length) => io.writeSync(fd, buffer, offset, length), bytes);
+  } catch (error) {
+    if (error instanceof WriteStalledError)
       throw new Error("Short write: the file system accepted no more bytes.");
-    done += n;
+    throw error;
   }
 }
 function writeFileAtomic(file, text, io = REAL_IO) {
@@ -4616,7 +4637,7 @@ function writeFileAtomic(file, text, io = REAL_IO) {
         throw new Error(`${target} belongs to another user (uid ${uid}, gid ${gid}); model-roles will not change its ownership, so the save is refused. Edit it by hand or fix its ownership.`);
       throw error;
     }
-    writeAll(io, fd, new TextEncoder().encode(text));
+    writeAll2(io, fd, new TextEncoder().encode(text));
     io.fsyncSync(fd);
     io.closeSync(fd);
     fd = undefined;
