@@ -1,3 +1,9 @@
+## subagent-worktree [0.9.7](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.6...subagent-worktree--v0.9.7) (2026-11-29)
+
+### Bug Fixes
+
+* seven code-challenge findings in lib, session, safety, find-tools, model-roles and code-challenge ([b4a1cca](https://github.com/srobroek/harness-plugins/commit/b4a1cca67dec404fd48919ef92e62fb5cb63201a))
+
 ## subagent-worktree [0.9.6](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.5...subagent-worktree--v0.9.6) (2026-11-29)
 
 ### Bug Fixes

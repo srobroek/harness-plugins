@@ -44,7 +44,7 @@
 | session | 0.4.3 | development | global | opencode |
 | speckit-beads | 2.1.2 | development | project | opencode, claude, pi |
 | statusline | 0.4.0 | development | global | opencode |
-| subagent-worktree | 0.9.6 | development | global | opencode |
+| subagent-worktree | 0.9.7 | development | global | opencode |
 | toolchain | 0.12.0 | development | global | opencode, claude, omp, pi |
 | trunk-dev | 1.0.1 | development | global | opencode, claude, omp, pi |
 | whats-new | 0.5.4 | development | global | opencode, pi |
