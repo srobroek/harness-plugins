@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { LandingReceipt } from "./landing-receipt.ts"
-import { createWarnOnce, nudgeText, type PendingFacts, pendingCleanupAction, pendingReceipts, selectWindow } from "./pending-cleanup.ts"
+import { createWarnBatch, nudgeText, type PendingFacts, pendingCleanupAction, pendingReceipts, selectWindow } from "./pending-cleanup.ts"
 
 const receipt = (over: Record<string, unknown> = {}) =>
   ({
@@ -95,38 +95,58 @@ describe("selectWindow", () => {
   })
 })
 
-describe("createWarnOnce", () => {
-  const make = (over: Partial<Parameters<typeof createWarnOnce>[0]> = {}) => {
+describe("createWarnBatch", () => {
+  const make = (cap = 8) => {
     const seen: string[] = []
     let clock = 0
-    const warn = createWarnOnce({ emit: (message: string) => seen.push(message), now: () => clock, cooldownMs: 1000, maxKeys: 4, maxPerPass: 2, ...over })
-    return { seen, warn, advance: (ms: number) => (clock += ms) }
+    const batch = createWarnBatch({ emit: (message: string) => seen.push(message), now: () => clock, cooldownMs: 1000, cap })
+    return { seen, batch, advance: (ms: number) => (clock += ms) }
+  }
+  const keys = (count: number) => Array.from({ length: count }, (_, index) => `k${index}`)
+  const pass = (m: ReturnType<typeof make>, names: string[]) => {
+    for (const name of names) m.batch.note(name, name, {})
+    m.batch.flush()
   }
 
-  test("a key warns once within its cooldown and again after it", () => {
-    const { seen, warn, advance } = make()
-    warn.once("a", "a", {})
-    warn.once("a", "a", {})
-    expect(seen).toEqual(["a"])
-    advance(1001)
-    warn.once("a", "a", {})
-    expect(seen).toEqual(["a", "a"])
+  test("265 stable keys: each warns within ceil(265/8) passes and none twice within its cooldown", () => {
+    const m = make()
+    const names = keys(265)
+    const passes = Math.ceil(265 / 8)
+    for (let index = 0; index < passes; index++) pass(m, names)
+    const warned = m.seen.filter((line) => !line.includes("suppressed"))
+    expect(new Set(warned).size).toBe(265)
+    for (let index = 0; index < 50; index++) pass(m, names)
+    expect(m.seen.filter((line) => !line.includes("suppressed"))).toHaveLength(265)
   })
 
-  test("more distinct keys than the bound never flood: a pass emits at most its cap", () => {
-    const { seen, warn } = make({ maxKeys: 4, maxPerPass: 3 })
-    for (let round = 0; round < 3; round++) {
-      warn.startPass()
-      for (let index = 0; index < 10; index++) warn.once(`k${index}`, `k${index}`, {})
-    }
-    // 10 failing keys over a 4-key table: history is never dropped wholesale, so a repeat pass is bounded, not a flood.
-    expect(seen.length).toBeLessThanOrEqual(9)
-    const capped = make({ maxKeys: 100, maxPerPass: 2 })
-    capped.warn.startPass()
-    for (let index = 0; index < 10; index++) capped.warn.once(`k${index}`, `k${index}`, {})
-    expect(capped.seen).toHaveLength(2)
-    capped.warn.startPass()
-    for (let index = 0; index < 10; index++) capped.warn.once(`k${index}`, `k${index}`, {})
-    expect(capped.seen).toHaveLength(4)
+  test("the cap is for the whole pass, however many repositories note into it", () => {
+    const m = make(8)
+    for (const name of keys(5)) m.batch.note(`a:${name}`, name, {})
+    for (const name of keys(5)) m.batch.note(`b:${name}`, name, {})
+    m.batch.flush()
+    expect(m.seen.filter((line) => !line.includes("suppressed"))).toHaveLength(8)
+  })
+
+  test("a summary line counts what the pass suppressed", () => {
+    const m = make(8)
+    pass(m, keys(11))
+    expect(m.seen).toHaveLength(9)
+    expect(m.seen[8]).toBe("3 more cleanup warnings suppressed")
+  })
+
+  test("a key that stops failing is pruned, so it warns again when it returns", () => {
+    const m = make()
+    pass(m, ["a"])
+    pass(m, [])
+    pass(m, ["a"])
+    expect(m.seen).toEqual(["a", "a"])
+  })
+
+  test("a key warns again once its cooldown is over", () => {
+    const m = make()
+    pass(m, ["a"])
+    m.advance(1001)
+    pass(m, ["a"])
+    expect(m.seen).toEqual(["a", "a"])
   })
 })

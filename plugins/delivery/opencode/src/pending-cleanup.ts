@@ -339,33 +339,40 @@ export const DISPOSE_WAIT_MS = 10_000
 const WARN_COOLDOWN_MS = 60 * 60_000
 
 /**
- * Warnings that a pass repeats every turn end, given once per key and cooldown. The table is bounded
- * (the oldest key goes first, never all of them), and a pass emits at most `maxPerPass`: a key skipped
- * for the cap is not recorded, so it is reported by a later pass.
+ * The warnings of one turn-end pass, over every repository it visits. `note` collects a candidate by key;
+ * `flush` (once, at the end of the pass) emits at most `cap` of the eligible ones, the longest-quiet first
+ * (never-warned keys before any other), then one summary line for the rest. A key is eligible when it never
+ * warned or warned over `cooldownMs` ago. Keys the pass did not note are forgotten, so the table is bounded
+ * by the current failures and nothing is evicted by size.
  */
-export function createWarnOnce(options: {
+export function createWarnBatch(options: {
   emit: (message: string, fields: Record<string, unknown>) => void
   now: () => number
   cooldownMs: number
-  maxKeys: number
-  maxPerPass: number
+  cap: number
 }) {
-  const given = new Map<string, number>()
-  let emitted = 0
+  const lastWarned = new Map<string, number>()
+  let candidates = new Map<string, { message: string; fields: Record<string, unknown> }>()
   return {
-    startPass: () => {
-      emitted = 0
+    note: (key: string, message: string, fields: Record<string, unknown>) => {
+      if (!candidates.has(key)) candidates.set(key, { message, fields })
     },
-    once: (key: string, message: string, fields: Record<string, unknown>) => {
+    flush: () => {
       const at = options.now()
-      const last = given.get(key)
-      if (last !== undefined && at - last < options.cooldownMs) return
-      if (emitted >= options.maxPerPass) return
-      emitted++
-      given.delete(key)
-      given.set(key, at)
-      if (given.size > options.maxKeys) given.delete(given.keys().next().value as string)
-      options.emit(message, fields)
+      const seen = candidates
+      candidates = new Map()
+      for (const key of [...lastWarned.keys()]) if (!seen.has(key)) lastWarned.delete(key)
+      const eligible = [...seen].filter(([key]) => {
+        const last = lastWarned.get(key)
+        return last === undefined || at - last > options.cooldownMs
+      })
+      eligible.sort(([a], [b]) => (lastWarned.get(a) ?? Number.NEGATIVE_INFINITY) - (lastWarned.get(b) ?? Number.NEGATIVE_INFINITY))
+      for (const [key, { message, fields }] of eligible.slice(0, options.cap)) {
+        lastWarned.set(key, at)
+        options.emit(message, fields)
+      }
+      const left = eligible.length - options.cap
+      if (left > 0) options.emit(`${left} more cleanup warnings suppressed`, {})
     },
   }
 }
@@ -376,8 +383,8 @@ export function createPendingCleanup(deps: PendingDeps) {
   const debounceMs = deps.debounceMs ?? DEBOUNCE_MS
   const limit = deps.maxPerPass ?? MAX_PER_PASS
   const emit = deps.warn ?? ((message, fields) => console.warn(`delivery: ${message}`, fields))
-  const warn = createWarnOnce({ emit, now, cooldownMs: WARN_COOLDOWN_MS, maxKeys: 256, maxPerPass: 8 })
-  const warnOnce = warn.once
+  const warnBatch = createWarnBatch({ emit, now, cooldownMs: WARN_COOLDOWN_MS, cap: 8 })
+  const warnOnce = warnBatch.note
   // The same ref-read bound `delivery_cleanup` uses (injectable through `cleanup.bounds`), not a fixed 5 s.
   const observationMs = deps.cleanup?.bounds?.refReadMs ?? CLEANUP_BOUNDS.refReadMs
   const sessionLookupMs = deps.sessionLookupMs ?? SESSION_LOOKUP_MS
@@ -1178,7 +1185,6 @@ export function createPendingCleanup(deps: PendingDeps) {
   const runIn = async (repo: Repository, sessionID: string, idle: boolean): Promise<Set<string>> => {
     /** The receipts this pass found done: their worktree is gone, or the cleanup just succeeded. */
     const finished = new Set<string>()
-    warn.startPass()
     const key = await repo.key()
     if (key === null) return finished
     const directory = resolve(receiptDirectory(env, key))
@@ -1308,6 +1314,14 @@ export function createPendingCleanup(deps: PendingDeps) {
 
   /** One pass over the session's repository, then over each clone it landed into that has pending receipts. */
   const run = async (sessionID: string, idle: boolean) => {
+    try {
+      await runAll(sessionID, idle)
+    } finally {
+      warnBatch.flush()
+    }
+  }
+
+  const runAll = async (sessionID: string, idle: boolean) => {
     await runIn(own, sessionID, idle)
     const mine = own.veto() ?? (await own.observe())
     if (mine !== null) {

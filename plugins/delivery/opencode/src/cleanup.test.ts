@@ -3731,13 +3731,15 @@ describe("pending cleanup: one remover per worktree", () => {
   })
 
   test("an unreadable claim is not 'no claim': delivery keeps the worktree", async () => {
-    const h = await harness("pending-claim-corrupt")
+    const warnings: string[] = []
+    const h = await harness("pending-claim-corrupt", { warn: (message) => warnings.push(message) })
     await h.pending.record(h.f.receipt, "ses_lead")
     mkdirSync(dirname(claimFile(h.common, h.f.linked)), { recursive: true })
     writeFileSync(claimFile(h.common, h.f.linked), "{not json")
     await h.pending.start()
     await h.idle()
     expect(removed(h)).toBe(false)
+    expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(1)
     await h.finish()
   })
 

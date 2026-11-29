@@ -6812,26 +6812,33 @@ var SESSION_LOOKUP_MS = 5000;
 var IDLE_PASS_MS = 60000;
 var DISPOSE_WAIT_MS = 1e4;
 var WARN_COOLDOWN_MS = 60 * 60000;
-function createWarnOnce(options) {
-  const given = new Map;
-  let emitted = 0;
+function createWarnBatch(options) {
+  const lastWarned = new Map;
+  let candidates = new Map;
   return {
-    startPass: () => {
-      emitted = 0;
+    note: (key, message, fields) => {
+      if (!candidates.has(key))
+        candidates.set(key, { message, fields });
     },
-    once: (key, message, fields) => {
+    flush: () => {
       const at = options.now();
-      const last = given.get(key);
-      if (last !== undefined && at - last < options.cooldownMs)
-        return;
-      if (emitted >= options.maxPerPass)
-        return;
-      emitted++;
-      given.delete(key);
-      given.set(key, at);
-      if (given.size > options.maxKeys)
-        given.delete(given.keys().next().value);
-      options.emit(message, fields);
+      const seen = candidates;
+      candidates = new Map;
+      for (const key of [...lastWarned.keys()])
+        if (!seen.has(key))
+          lastWarned.delete(key);
+      const eligible = [...seen].filter(([key]) => {
+        const last = lastWarned.get(key);
+        return last === undefined || at - last > options.cooldownMs;
+      });
+      eligible.sort(([a], [b]) => (lastWarned.get(a) ?? Number.NEGATIVE_INFINITY) - (lastWarned.get(b) ?? Number.NEGATIVE_INFINITY));
+      for (const [key, { message, fields }] of eligible.slice(0, options.cap)) {
+        lastWarned.set(key, at);
+        options.emit(message, fields);
+      }
+      const left = eligible.length - options.cap;
+      if (left > 0)
+        options.emit(`${left} more cleanup warnings suppressed`, {});
     }
   };
 }
@@ -6841,8 +6848,8 @@ function createPendingCleanup(deps) {
   const debounceMs = deps.debounceMs ?? DEBOUNCE_MS;
   const limit = deps.maxPerPass ?? MAX_PER_PASS;
   const emit = deps.warn ?? ((message, fields) => console.warn(`delivery: ${message}`, fields));
-  const warn = createWarnOnce({ emit, now, cooldownMs: WARN_COOLDOWN_MS, maxKeys: 256, maxPerPass: 8 });
-  const warnOnce = warn.once;
+  const warnBatch = createWarnBatch({ emit, now, cooldownMs: WARN_COOLDOWN_MS, cap: 8 });
+  const warnOnce = warnBatch.note;
   const observationMs = deps.cleanup?.bounds?.refReadMs ?? CLEANUP_BOUNDS.refReadMs;
   const sessionLookupMs = deps.sessionLookupMs ?? SESSION_LOOKUP_MS;
   const unsettled = new Map;
@@ -7426,7 +7433,6 @@ function createPendingCleanup(deps) {
   };
   const runIn = async (repo, sessionID, idle) => {
     const finished = new Set;
-    warn.startPass();
     const key = await repo.key();
     if (key === null)
       return finished;
@@ -7543,6 +7549,13 @@ function createPendingCleanup(deps) {
     return finished;
   };
   const run = async (sessionID, idle) => {
+    try {
+      await runAll(sessionID, idle);
+    } finally {
+      warnBatch.flush();
+    }
+  };
+  const runAll = async (sessionID, idle) => {
     await runIn(own, sessionID, idle);
     const mine = own.veto() ?? await own.observe();
     if (mine !== null) {
