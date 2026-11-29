@@ -1,3 +1,9 @@
+## trunk-dev [1.0.1](https://github.com/srobroek/harness-plugins/compare/trunk-dev--v1.0.0...trunk-dev--v1.0.1) (2026-11-29)
+
+### Bug Fixes
+
+* ship trunk-dev and worktrunk to OMP, bound the provisioning hook, fail the Claude agent guard closed ([0411610](https://github.com/srobroek/harness-plugins/commit/041161067223ab93ba3ce802d60ef4c64e91b0e0)), closes [#170](https://github.com/srobroek/harness-plugins/issues/170)
+
 ## trunk-dev [1.0.0](https://github.com/srobroek/harness-plugins/compare/trunk-dev--v0.12.3...trunk-dev--v1.0.0) (2026-11-25)
 
 ### ⚠ BREAKING CHANGES
