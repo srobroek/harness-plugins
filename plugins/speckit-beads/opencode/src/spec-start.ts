@@ -11,9 +11,18 @@ export interface StartOptions {
   approvals?: Approval
   decision?: string
   migrate?: boolean
+  /** The feature epic to nest the run under; otherwise the one open epic with this spec_id. */
+  epic?: string
+  /** Only after REPARENT_REQUIRED: the user's answer to moving the existing run under its epic. */
+  reparent?: boolean
 }
 type ResolvedOptions = StartOptions & { spec: string }
 export type Command = (args: string[]) => Promise<unknown>
+interface Link {
+  id: string
+  status?: string
+  dependency_type?: string
+}
 interface Issue {
   id: string
   title?: string
@@ -22,14 +31,18 @@ interface Issue {
   issue_type?: string
   spec_id?: string
   await_type?: string
+  parent?: string
   metadata?: Record<string, unknown>
+  dependencies?: Link[]
 }
 export interface StartResult {
-  status: "READY" | "CHOICE_REQUIRED" | "MIGRATION_REQUIRED"
+  status: "READY" | "CHOICE_REQUIRED" | "MIGRATION_REQUIRED" | "REPARENT_REQUIRED"
   question?: string
   root?: string
+  epic?: string
   humanApprovals?: Approval
   autonomous?: Approval
+  warnings?: string[]
   text: string
 }
 
@@ -56,7 +69,21 @@ function issueList(value: unknown): Issue[] {
       issue_type: typeof row.issue_type === "string" ? row.issue_type : undefined,
       spec_id: typeof row.spec_id === "string" ? row.spec_id : undefined,
       await_type: typeof row.await_type === "string" ? row.await_type : undefined,
+      parent: typeof row.parent === "string" && row.parent ? row.parent : undefined,
       metadata: row.metadata === undefined || row.metadata === null ? undefined : object(row.metadata),
+      dependencies: Array.isArray(row.dependencies)
+        ? row.dependencies.map(object).flatMap((link) =>
+            typeof link.id === "string"
+              ? [
+                  {
+                    id: link.id,
+                    status: typeof link.status === "string" ? link.status : undefined,
+                    dependency_type: typeof link.dependency_type === "string" ? link.dependency_type : undefined,
+                  },
+                ]
+              : [],
+          )
+        : undefined,
     }
   })
 }
@@ -72,11 +99,22 @@ const ROUTINE = [
   ["verify-signoff", "verify sign-off"],
 ] as const
 
-/** A run root: the profile-named root a pour creates, typed molecule (epic is accepted for legacy runs). */
+/** The title a run root carries: the spec it runs and the profile it was poured from. */
+export const runTitle = (spec: string, profile: Profile) => `${spec} (${profile})`
+
+/**
+ * The profile of a run root, from its title: `<spec> (<profile>)`, or the bare profile name
+ * a pour gave roots before they were titled after their spec.
+ */
+function profileOf(row: Issue): Profile | undefined {
+  const named = PROFILES.find((profile) => profile === row.title)
+  if (named) return named
+  return PROFILES.find((profile) => row.spec_id !== undefined && row.title === runTitle(row.spec_id, profile))
+}
+
+/** A run root: a profile-titled root a pour or bond creates, typed molecule (epic is accepted for legacy runs). */
 function isRunRoot(row: Issue): boolean {
-  return (
-    (row.issue_type === "molecule" || row.issue_type === "epic") && PROFILES.some((profile) => profile === row.title)
-  )
+  return (row.issue_type === "molecule" || row.issue_type === "epic") && profileOf(row) !== undefined
 }
 
 /**
@@ -243,6 +281,125 @@ async function migrateRoutine(root: Issue, options: ResolvedOptions, command: Co
     throw new Error("Routine migration readback failed; do not record approvals as declined")
 }
 
+/**
+ * The feature epic a run nests under: the named `epic`, or else the one open epic that carries
+ * this spec_id among `rows`. Several candidates need an explicit choice; none leaves the run
+ * without a parent, as before.
+ */
+async function specEpic(spec: string, named: string | undefined, rows: Issue[], command: Command) {
+  const id =
+    named ??
+    (() => {
+      const open = rows.filter((row) => row.issue_type === "epic" && !isRunRoot(row) && row.status !== "closed")
+      if (open.length > 1)
+        throw new Error(
+          `Several open epics carry spec_id ${spec} (${open.map((row) => row.id).join(", ")}); pass epic to choose one`,
+        )
+      return open[0]?.id
+    })()
+  if (id === undefined) return undefined
+  const epic = issueList(await command(["show", id]))[0]
+  if (epic?.issue_type !== "epic" || isRunRoot(epic)) throw new Error(`${id} is not a feature epic`)
+  if (epic.status === "closed") throw new Error(`Epic ${id} is closed; reopen it or pass another epic`)
+  if (epic.spec_id !== undefined && epic.spec_id !== spec)
+    throw new Error(`Epic ${id} belongs to spec ${epic.spec_id}, not ${spec}`)
+  return epic
+}
+
+const blocksOf = (epic: Issue) => (epic.dependencies ?? []).filter((link) => link.dependency_type === "blocks")
+
+/**
+ * Refuses an epic that already waits on a step of the run it would parent: that edge makes the
+ * reparent a cycle, and nesting the run is what replaces it.
+ */
+function refuseBlocksOnRun(epic: Issue, run: Graph, root: string) {
+  const steps = new Set([root, ...run.children.map((row) => row.id)])
+  const onRun = blocksOf(epic).filter((link) => steps.has(link.id))
+  if (onRun.length)
+    throw new Error(
+      `Epic ${epic.id} blocks on ${onRun.map((link) => link.id).join(", ")} of run ${root}, so nesting the run under it would be a cycle. Remove that edge first (bd dep remove ${epic.id} ${onRun[0]?.id}); the run's tasks under its implement step carry the order.`,
+    )
+}
+
+/** Why an epic's open `blocks` edges would hide the run's steps, or nothing when it has none. */
+function blockedEpicWarning(epic: Issue): string | undefined {
+  const open = blocksOf(epic).filter((link) => link.status !== "closed")
+  if (!open.length) return undefined
+  return `Epic ${epic.id} waits on open ${open.map((link) => link.id).join(", ")} (blocks). bd marks every child of a blocked epic blocked, so no step of this run reaches bd ready until those close. Order specced epics with related edges and put the real order on task edges.`
+}
+
+/** The first free `--ref` for a run bonded under `epic`: `speckit`, then `speckit-2`, and so on. */
+async function runRef(epic: string, command: Command): Promise<string> {
+  const taken = new Set(issueList(await command(["list", "--parent", epic, "--all", "--limit", "0"])).map((row) => row.id))
+  let ref = "speckit"
+  for (let n = 2; taken.has(`${epic}.${ref}`); n++) ref = `speckit-${n}`
+  return ref
+}
+
+type Placement = { kind: "ask"; result: StartResult } | { kind: "place"; move?: { title: string; parent: string } }
+
+/**
+ * Where an existing run goes once its epic is known. A run already under it stays; one under
+ * another parent is refused; an unparented one moves, with its spec title, only after the
+ * user's yes to REPARENT_REQUIRED. A no is recorded so the question is not asked again.
+ */
+async function placeExisting(
+  root: Issue,
+  epic: Issue,
+  options: ResolvedOptions & { profile: Profile },
+  command: Command,
+): Promise<Placement> {
+  const current = issueList(await command(["show", root.id]))[0] ?? root
+  if (current.parent === epic.id || current.metadata?.reparent === "declined") return { kind: "place" }
+  if (current.parent !== undefined)
+    throw new Error(`Run ${root.id} is under ${current.parent}, not epic ${epic.id}; move it by hand or pass that epic`)
+  refuseBlocksOnRun(epic, await moleculeGraph(root, command), root.id)
+  const title = runTitle(options.spec, profileOf(current) ?? options.profile)
+  if (options.reparent === undefined) {
+    const question = `Move existing run ${root.id} under epic ${epic.id} and retitle it "${title}", so the spec's work shows under its epic? Yes or no.`
+    return { kind: "ask", result: { status: "REPARENT_REQUIRED", root: root.id, epic: epic.id, question, text: question } }
+  }
+  if (options.reparent) return { kind: "place", move: { title, parent: epic.id } }
+  await command([
+    "update",
+    root.id,
+    "--set-metadata",
+    "reparent=declined",
+    "--append-notes",
+    `Declined moving this run under epic ${epic.id}.`,
+  ])
+  return { kind: "place" }
+}
+
+/**
+ * A new run: bonded as a parallel child of `epic`, so the root is the epic's child in the same
+ * write and no blocks edge joins them, or poured on its own when the spec has no epic.
+ */
+async function createRun(spec: string, profile: Profile, mode: Approval, epic: Issue | undefined, command: Command) {
+  const vars = ["--var", `feature=${spec}`, "--var", `autonomous=${mode}`]
+  if (epic) {
+    const ref = await runRef(epic.id, command)
+    const bonded = object(
+      payload(await command(["mol", "bond", profile, epic.id, "--type", "parallel", "--pour", "--ref", ref, ...vars])),
+    )
+    const id = bonded.id_mapping === undefined ? undefined : object(bonded.id_mapping)[profile]
+    if (typeof id !== "string") throw new Error("Bond returned no root id; inspect the epic's children before retrying")
+    return { id }
+  }
+  const poured = object(payload(await command(["mol", "pour", profile, ...vars])))
+  if (typeof poured.new_epic_id !== "string")
+    throw new Error("Pour returned no new_epic_id; inspect the created run before retrying")
+  return { id: poured.new_epic_id }
+}
+
+/** Confirms the title and parent this start wrote, when it wrote them. */
+function readBackPlacement(confirmed: Issue, title: string | undefined, parent: string | undefined) {
+  if (title !== undefined && confirmed.title !== title)
+    throw new Error(`Title readback failed for ${confirmed.id}; do not advance`)
+  if (parent !== undefined && confirmed.parent !== parent)
+    throw new Error(`Parent readback failed for ${confirmed.id}: expected epic ${parent}; do not advance`)
+}
+
 export async function startSpec(input: StartOptions, command: Command): Promise<StartResult> {
   const options = { ...input, spec: input.spec ?? (await specOfRoot(input.root, command)) }
   if (!/^[0-9]{3}-[a-z0-9-]+$/.test(options.spec)) throw new Error("Spec must be NNN-slug")
@@ -256,7 +413,8 @@ export async function startSpec(input: StartOptions, command: Command): Promise<
     )
   // Candidates by spec identity alone, so a legacy root without spec_dir is still found;
   // its metadata is validated only after one root is selected.
-  const roots = issueList(await command(["query", `spec_id="${options.spec}"`, "--limit", "0"])).filter(isRunRoot)
+  const rows = issueList(await command(["query", `spec_id="${options.spec}"`, "--limit", "0"]))
+  const roots = rows.filter(isRunRoot)
   if (roots.length > 1 && !options.root) throw new Error("Multiple runs exist; select an explicit root")
   let root = options.root ? issueList(await command(["show", options.root]))[0] : roots[0]
   if (options.root && (!root || root.spec_id !== options.spec || !isRunRoot(root)))
@@ -282,24 +440,34 @@ export async function startSpec(input: StartOptions, command: Command): Promise<
     const question = `Explicitly migrate existing run ${root.id} to omit routine approvals, resolving only its routine formula approval gates while preserving history? Yes or no.`
     return { status: "MIGRATION_REQUIRED", root: root.id, question, text: question }
   }
+  const epic = await specEpic(options.spec, options.epic, rows, command)
+  const warnings = [epic && blockedEpicWarning(epic)].filter((warning): warning is string => !!warning)
+  const placed = root && epic ? await placeExisting(root, epic, { ...options, profile }, command) : undefined
+  if (placed?.kind === "ask") return placed.result
+  const move = placed?.move
   if ((saved === undefined || migration) && !options.decision?.trim())
     throw new Error("Record the explicit user decision before creating or migrating a workflow")
   if (root && migration) await migrateRoutine(root, options, command)
   const mode = selected === "yes" ? "no" : "yes"
-  if (!root) {
-    const poured = object(
-      payload(
-        await command(["mol", "pour", profile, "--var", `feature=${options.spec}`, "--var", `autonomous=${mode}`]),
-      ),
-    )
-    if (typeof poured.new_epic_id !== "string")
-      throw new Error("Pour returned no new_epic_id; inspect the created run before retrying")
-    root = { id: poured.new_epic_id }
-  }
+  const fresh = !root
+  root ??= await createRun(options.spec, profile, mode, epic, command)
+  const title = fresh ? runTitle(options.spec, profile) : move?.title
+  if (move)
+    await command([
+      "update",
+      root.id,
+      "--parent",
+      move.parent,
+      "--title",
+      move.title,
+      "--append-notes",
+      `Moved under epic ${move.parent} and retitled with the user's consent.`,
+    ])
   if (saved === undefined || migration)
     await command([
       "update",
       root.id,
+      ...(fresh && title ? ["--title", title] : []),
       "--spec-id",
       options.spec,
       "--set-metadata",
@@ -314,11 +482,16 @@ export async function startSpec(input: StartOptions, command: Command): Promise<
   const confirmed = issueList(await command(["show", root.id]))[0]
   if (confirmed?.metadata?.human_approvals !== selected || confirmed.metadata.autonomous !== mode)
     throw new Error(`Approval choice readback failed for ${root.id}; do not advance`)
+  readBackPlacement(confirmed, title, fresh ? epic?.id : move?.parent)
+  const nested = epic && confirmed.parent === epic.id ? ` under epic ${epic.id}` : ""
+  const notes = warnings.map((warning) => ` Warning: ${warning}`).join("")
   return {
     status: "READY",
     root: root.id,
+    ...(epic ? { epic: epic.id } : {}),
     humanApprovals: selected,
     autonomous: mode,
-    text: `${options.spec} / ${root.id}: human approvals=${selected}; autonomous=${mode}. Routine clarify, analyze, and verification sign-offs ${selected === "yes" ? "enabled" : "omitted"}. Reviews, verification, tests, and consequential safety/provider confirmations remain required. Only actual dependency consumers wait.`,
+    ...(warnings.length ? { warnings } : {}),
+    text: `${options.spec} / ${root.id}${nested}: human approvals=${selected}; autonomous=${mode}. Routine clarify, analyze, and verification sign-offs ${selected === "yes" ? "enabled" : "omitted"}. Reviews, verification, tests, and consequential safety/provider confirmations remain required. Only actual dependency consumers wait.${notes}`,
   }
 }

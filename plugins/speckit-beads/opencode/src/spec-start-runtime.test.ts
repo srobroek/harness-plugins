@@ -75,6 +75,8 @@ else if (args[0] === "mol" && args[1] === "pour") {
 	const row = ledger.find(issue => issue.id === args[1]);
 	for (let i = 2; i < args.length; i++) {
 		if (args[i] === "--spec-id") row.spec_id = args[++i];
+		else if (args[i] === "--title") row.title = args[++i];
+		else if (args[i] === "--parent") row.parent = args[++i];
 		else if (args[i] === "--set-metadata") { const [key, value] = args[++i].split("="); row.metadata[key] = value; }
 		else if (args[i] === "--append-notes") i++;
 	}

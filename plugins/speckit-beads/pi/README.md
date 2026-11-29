@@ -97,14 +97,27 @@ checks. Never skip a review or verification because its extension is not install
 an explicit routine-approval choice before pouring, records it on the run root, reads
 it back, and reuses it on resume.
 
+A new run goes under the spec's feature epic. That is the `epic` argument, or else the
+one open epic with the spec's `spec_id`.
+
+- The tool bonds the run with `bd mol bond <profile> <epic> --type parallel --pour --ref speckit`.
+  The root is the epic's child in the same write, with no `blocks` edge.
+- The root id reads `<epic>.speckit`. A second run under the same epic takes `speckit-2`.
+- A spec without an epic gets a poured run with no parent, as before.
+- In both cases the root title is `<NNN-slug> (<profile>)`, not the bare profile name.
+
 | Human approvals | Formula selection | Routine sign-offs |
 | --- | --- | --- |
 | Required | `autonomous=no` | Retained |
 | Declined | `autonomous=yes` | Omitted |
 
-- `CHOICE_REQUIRED` and `MIGRATION_REQUIRED` return a question. Ask the user, then call again: after `CHOICE_REQUIRED` with `approvals` and `decision`; after `MIGRATION_REQUIRED`, on consent, with the pending `approvals=no`, `migrate=true`, the returned `root` and `decision`. `migrate` with any other `approvals` is refused, so a yes to migrating cannot become `approvals=yes`.
-- `READY` names the run root and both selections.
-- `INCOMPLETE` means the store-lock wait ran out, a bounded `bd` command passed its 120 s bound, or the call was cancelled. It names the step reached and whether a pour was issued; inspect the run before retrying. `mol pour` and `gate resolve` are never cut off.
+- `CHOICE_REQUIRED`, `MIGRATION_REQUIRED` and `REPARENT_REQUIRED` return a question. Ask the user. Then call again with the answer:
+  - After `CHOICE_REQUIRED`, send `approvals` and `decision`.
+  - After `MIGRATION_REQUIRED`, on consent, send the pending `approvals=no` and `migrate=true`. Also send the returned `root` and `decision`. `migrate` with any other `approvals` is refused, so a yes to migrating cannot become `approvals=yes`.
+  - An older run with no parent gets `REPARENT_REQUIRED` once its spec has an epic. Send the returned `root` with `reparent=true` or `reparent=false`. A yes moves the run under the epic and retitles it. A no is recorded, and the question does not come back.
+- An epic that already blocks on a step of the run gets an error, because the move would make a cycle. The tool adds no `blocks` edge between an epic and its run.
+- `READY` names the run root, its epic and both selections. It carries a warning when the epic has open `blocks` edges. bd marks every child of a blocked epic blocked, so no step of the run reaches `bd ready` until those edges close.
+- `INCOMPLETE` means the store-lock wait ran out, a bounded `bd` command passed its 120 s bound, or the call was canceled. It names the step reached and whether a pour was issued; inspect the run before retrying. `mol pour`, `mol bond` and `gate resolve` run without a time bound.
 
 The whole start holds the beads store's embedded-write lock, so concurrent starts for
 a spec cannot pour duplicate runs. The lock module comes from this repository's shared

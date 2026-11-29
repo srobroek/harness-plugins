@@ -47,3 +47,15 @@
 - **Symptom:** `bd count --label stub --status open,in_progress` prints `0`, but `bd list` with the same filters lists stub beads.
 - **Cause:** In bd 1.3.1, `bd count` returns 0 for a comma-separated status list. `bd count --status open` alone counts correctly. Upstream: [gastownhall/beads#8502](https://github.com/gastownhall/beads/issues/8502).
 - **Fix:** Count with `bd list --label stub --status open,in_progress,blocked,deferred --limit 0 --json | jq length`. The `--limit 0` lifts the default cap of 50 results.
+
+## Nest a molecule under an epic that blocks on one of its steps
+
+- **Symptom:** `bd update <root> --parent <epic>` fails with "adding dependency would create a cycle". The epic shows no children in a viewer, and its molecule root has no parent.
+- **Cause:** The epic blocks on a step of its own child molecule, often added with `bd dep add <epic> <implement-step>` to tie the two together. The parent-child link would close a loop through that edge, so the epic stays empty and the hierarchy stays flat.
+- **Fix:** Run `bd dep remove <epic> <step>`, then `bd update <root> --parent <epic>`. The parent link is the relation; never add a `blocks` edge from an epic to a step of its own molecule.
+
+## Every child of an epic left `bd ready`
+
+- **Symptom:** `bd ready` omits steps or tasks that have no open blocker of their own. `bd blocked --json` lists each child as blocked by its parent epic.
+- **Cause:** bd marks every child of a blocked parent blocked. One open `blocks` edge on the epic freezes all its children, for example an edge to another epic. That includes work that could start now, such as a molecule's specify step.
+- **Fix:** Keep `blocks` edges off an epic whose children are in progress or must start. Replace the edge with `bd dep remove <epic> <other>` and `bd dep add <epic> <other> --type related`, note the order on both epics, and put the real order on task edges: the consuming task blocks on the producing task or its contract bead.

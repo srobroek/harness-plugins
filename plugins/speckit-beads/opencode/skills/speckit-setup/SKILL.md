@@ -69,19 +69,36 @@ Workflow order is the poured molecule; `bd mol current <root>` is the current po
 Where the tool is absent, do what it does, with `--json` on every `bd` call:
 
 1. Find the run root: `bd query 'spec_id="<NNN-slug>"' --limit 0`, keeping the
-   epics and molecules titled `speckit-basic`, `speckit-lean` or `speckit-feature`.
-   With several, ask the user which one.
+   molecules titled `<NNN-slug> (<profile>)` and, for older runs, the epics and
+   molecules titled `speckit-basic`, `speckit-lean` or `speckit-feature`.
+   With more than one, ask the user which one. The same query finds the spec's
+   feature epic: the open epic among the results. With more than one, ask the user
+   which one.
 2. Reuse a `human_approvals` value of exactly `yes` or `no` recorded in the root's
    metadata. Otherwise ask the user "Require routine human approval checkpoints for
    this spec/run? Yes or no." (the `question` tool in OpenCode, `AskUserQuestion` in
    Claude Code), and wait for an explicit answer.
 3. Set `autonomous` to the opposite of `human_approvals`.
-4. With no root, pour one:
-   `bd mol pour <profile> --var feature=<NNN-slug> --var autonomous=<yes|no>`.
-   The profile defaults to `speckit-feature`; the root is `new_epic_id`.
-5. Record the choice:
-   `bd update <root> --spec-id <NNN-slug> --set-metadata spec_dir=specs/<NNN-slug> --set-metadata human_approvals=<answer> --set-metadata autonomous=<yes|no> --append-notes "Routine approvals: <answer>. Explicit user decision: <decision>"`.
-6. Read it back with `bd show <root>`. Stop when the metadata differs.
+4. With no root, create one. The profile defaults to `speckit-feature`.
+   - With a feature epic, bond the run under it:
+     `bd mol bond <profile> <epic> --type parallel --pour --ref speckit --var feature=<NNN-slug> --var autonomous=<yes|no>`.
+     The root is the profile's entry in `id_mapping`, `<epic>.speckit`.
+   - When the epic already has a child `<epic>.speckit`, use `--ref speckit-2`.
+     If `speckit-2` exists too, use `speckit-3`, and so on. bd accepts a used ref
+     without an error and merges the two runs.
+   - Without one, pour it:
+     `bd mol pour <profile> --var feature=<NNN-slug> --var autonomous=<yes|no>`.
+     The root is `new_epic_id`.
+5. Record the choice and the title:
+   `bd update <root> --title "<NNN-slug> (<profile>)" --spec-id <NNN-slug> --set-metadata spec_dir=specs/<NNN-slug> --set-metadata human_approvals=<answer> --set-metadata autonomous=<yes|no> --append-notes "Routine approvals: <answer>. Explicit user decision: <decision>"`.
+6. Read it back with `bd show <root>`. If the metadata, the title or the parent differs, stop.
+
+An existing run with no parent moves under its epic only with the user's yes:
+
+1. Run `bd show <epic>`. If the epic blocks on a step of that run, stop and report it.
+2. Run `bd update <root> --parent <epic> --title "<NNN-slug> (<profile>)"`.
+
+Never add a `blocks` edge from an epic to a step of its own molecule.
 
 Never add approval gates to an existing ungated run; start a new run instead. Changing
 a gated run to ungated needs `speckit_start` with the user's separate consent; without
