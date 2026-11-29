@@ -95,6 +95,37 @@ describe("claudeOutputs", () => {
     expect(JSON.parse(await new Response(proc.stdout).text()).hookSpecificOutput.permissionDecision).toBe("ask")
   }, SPAWN_MS)
 
+  // The hook command is what Claude Code runs: a guard that dies or prints nothing must not let the call through.
+  const runHook = async (guardSource: string, stdin: string) => {
+    const outputs = claudeOutputs({ dir, agents: agentMap({ reader: guardedAgent }) })
+    write(outputs)
+    const hooks = JSON.parse(at(outputs, "claude/hooks/hooks.json") as string) as { hooks: { PreToolUse: { hooks: { command: string }[] }[] } }
+    const command = hooks.hooks.PreToolUse[0]?.hooks[0]?.command as string
+    writeFileSync(path.join(dir, "claude/hooks/agent-guard.mjs"), guardSource)
+    const proc = Bun.spawn(["sh", "-c", command], {
+      stdin: new TextEncoder().encode(stdin),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: path.join(dir, "claude") },
+    })
+    return { out: await new Response(proc.stdout).text(), code: await proc.exited }
+  }
+  const readCall = JSON.stringify({ tool_name: "Read", agent_type: "alpha:reader", tool_input: { file_path: "/r/.env" } })
+
+  test.each([
+    ["crashes", "process.exit(3)"],
+    ["prints nothing", ""],
+  ])("the hook command asks when the guard %s", async (_, guardSource) => {
+    const { out, code } = await runHook(guardSource, readCall)
+    expect(code).toBe(0)
+    expect(JSON.parse(out).hookSpecificOutput.permissionDecision).toBe("ask")
+  }, SPAWN_MS)
+
+  test("the hook command passes the guard's own decision through", async () => {
+    const { out } = await runHook('process.stdout.write("{}")', readCall)
+    expect(out).toBe("{}")
+  }, SPAWN_MS)
+
   // A load hook that hides `import.meta.main` from .mjs files, as on Node before 22.18 and 24.2.
   const WITHOUT_IMPORT_META_MAIN = `data:text/javascript,import { register } from "node:module"; register(${JSON.stringify(
     'data:text/javascript,export async function load(url, context, next) { const out = await next(url, context); if (url.endsWith(".mjs")) out.source = String(out.source).replaceAll("import.meta.main", "undefined"); return out }',

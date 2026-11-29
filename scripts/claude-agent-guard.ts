@@ -61,7 +61,9 @@ function main(): void {
   } catch (error) {
     output = ask(`agent guard failed (${error instanceof Error ? error.message : String(error)}); asking instead`)
   }
-  if (output !== undefined) process.stdout.write(JSON.stringify(output))
+  // `{}` leaves the call to Claude Code. Printing it every time lets the hook command tell a guard that answered
+  // from one that died first.
+  process.stdout.write(JSON.stringify(output ?? {}))
 }
 
 // Bun runs this source directly. The generated hook script, which is only ever executed, has this

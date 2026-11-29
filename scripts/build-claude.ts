@@ -30,13 +30,16 @@ const GUARD_SOURCE = path.join(import.meta.dir, "claude-agent-guard.ts")
 /** The source's Bun-only entry check; the shipped script calls `main()` unconditionally instead. */
 const GUARD_ENTRY = "if (import.meta.main) main()"
 
-/** The command of the guard hook: node or bun runs it, and with neither every guarded call asks. */
+/**
+ * The command of the guard hook. Node or Bun runs the guard, which always prints a decision object. When neither runtime
+ * exists, or the runtime fails or prints nothing, the guard did not run and every guarded call asks.
+ */
 const GUARD_FALLBACK =
-  '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"agent guard needs node or bun; asking instead"}}'
+  '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"agent guard could not run; asking instead"}}'
 const GUARD_COMMAND =
-  `R="\${CLAUDE_PLUGIN_ROOT}/hooks/${GUARD_SCRIPT}"; ` +
-  `if command -v node >/dev/null 2>&1; then node "$R"; elif command -v bun >/dev/null 2>&1; then bun "$R"; ` +
-  `else printf '%s' '${GUARD_FALLBACK}'; fi; exit 0`
+  `R="\${CLAUDE_PLUGIN_ROOT}/hooks/${GUARD_SCRIPT}"; I=$(cat); X=; ` +
+  `if command -v node >/dev/null 2>&1; then X=node; elif command -v bun >/dev/null 2>&1; then X=bun; fi; ` +
+  `if [ -n "$X" ] && O=$(printf '%s' "$I" | "$X" "$R") && [ -n "$O" ]; then printf '%s' "$O"; else printf '%s' '${GUARD_FALLBACK}'; fi; exit 0`
 
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
 
