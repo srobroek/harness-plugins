@@ -31,7 +31,7 @@
 | lang-rust | 0.11.0 | development | global | opencode, claude, omp, pi |
 | lang-typescript | 0.12.0 | development | global | opencode, claude, omp, pi |
 | lsp | 0.5.0 | development | project | opencode |
-| model-roles | 0.12.0 | development | global | opencode |
+| model-roles | 0.12.1 | development | global | opencode |
 | modes | 1.5.0 | development | global | opencode, omp, pi |
 | parley | 0.5.2 | development | global | opencode, pi |
 | plugin-audit | 0.2.0 | development | project | opencode |
