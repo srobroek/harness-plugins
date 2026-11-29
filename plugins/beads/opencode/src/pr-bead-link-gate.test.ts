@@ -370,6 +370,15 @@ describe("decidePrBeadLink", () => {
       'eval gh release list "$X"',
       "sudo gh release list $X",
       "timeout 5 gh release list $X",
+      'gh extension exec "$X"',
+      "gh alias set co $X",
+      "gh alias $X",
+      "gh repo $V o/r",
+      "gh repo fork $X",
+      "gh workflow run $X",
+      "gh release $V",
+      "gh codespace ssh $X",
+      "gh api repos/o/r/pulls -X POST $X",
     ]) {
       test(`still refuses ${JSON.stringify(command)}`, () => {
         expect(mayCreatePr(parse(command))).toBe(true)

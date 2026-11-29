@@ -247,8 +247,21 @@ const GH_BUILTINS = new Set([
 ])
 
 const WATCHED = new Set(["gh", "pr", "create", "new"])
-/** `gh pr` verbs that only read. */
-const PR_READ_VERBS = new Set(["view", "list", "checks", "status", "diff"])
+/**
+ * `gh` commands that only read, as subcommand → verbs. Only a literal listed subcommand with a literal
+ * listed verb right after it is exempt; `extension`, `alias`, `api`, `browse` and the rest are not.
+ */
+const GH_READ_FORMS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["release", new Set(["list", "view", "download"])],
+  ["search", new Set(["issues", "prs", "repos", "code", "commits"])],
+  ["run", new Set(["list", "view", "watch"])],
+  ["issue", new Set(["list", "view", "status"])],
+  ["pr", new Set(["view", "list", "checks", "status", "diff"])],
+  ["repo", new Set(["view"])],
+  ["workflow", new Set(["list", "view"])],
+  ["label", new Set(["list"])],
+  ["auth", new Set(["status"])],
+])
 /** Programs that run one of their arguments as a command. */
 const LAUNCHERS = new Set(["env", "eval", "source", ".", "xargs", "sudo", "doas", "timeout", "nohup", "nice", "exec", "command", "time", "watch", "setsid", "stdbuf", "busybox"])
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"])
@@ -424,18 +437,16 @@ function wordsMayCreate(values: string[], opaques: boolean[]): boolean {
   if (first >= 0 && values.slice(first + 1).some((value) => value === "create" || value === "new")) return true
   const anyOpaque = opaques.some(Boolean)
   const commandIndex = values.findIndex((value) => !ASSIGNMENT.test(value))
-  // A literal `gh <builtin>` in command position names its subcommand, so an expanding word elsewhere cannot
-  // turn it into a PR creation. `gh pr` is cleared only for a read-only verb right after it: a flag there
-  // (`gh pr -R o/r $VERB`) may hide the verb. Anywhere else `gh` is an argument of another program.
+  // A literal listed read-only `gh <subcommand> <verb>` in command position cannot become a PR creation
+  // through an expanding word elsewhere. A flag before the verb (`gh pr -R o/r $VERB`) may hide it.
   const cleared = new Set<number>()
   const gh = commandIndex
   if (gh >= 0 && opaques[gh] !== true && basename(values[gh] as string) === "gh") {
     const operand = values[gh + 1]
     const verb = values[gh + 2]
     const literal = operand !== undefined && opaques[gh + 1] !== true
-    if (literal && operand !== "pr" && GH_BUILTINS.has(operand)) cleared.add(gh).add(gh + 1)
-    else if (literal && operand === "pr" && verb !== undefined && opaques[gh + 2] !== true && PR_READ_VERBS.has(verb))
-      cleared.add(gh).add(gh + 1)
+    const listed = literal && verb !== undefined && opaques[gh + 2] !== true && GH_READ_FORMS.get(operand)?.has(verb) === true
+    if (listed || (literal && operand === "status")) cleared.add(gh).add(gh + 1)
   }
   // A launcher or interpreter that is handed an expanding word can run anything, `gh pr create` included.
   const launcher = values[commandIndex] === undefined ? "" : basename(values[commandIndex] as string)

@@ -4554,7 +4554,17 @@ var GH_BUILTINS = new Set([
   "--version"
 ]);
 var WATCHED = new Set(["gh", "pr", "create", "new"]);
-var PR_READ_VERBS = new Set(["view", "list", "checks", "status", "diff"]);
+var GH_READ_FORMS = new Map([
+  ["release", new Set(["list", "view", "download"])],
+  ["search", new Set(["issues", "prs", "repos", "code", "commits"])],
+  ["run", new Set(["list", "view", "watch"])],
+  ["issue", new Set(["list", "view", "status"])],
+  ["pr", new Set(["view", "list", "checks", "status", "diff"])],
+  ["repo", new Set(["view"])],
+  ["workflow", new Set(["list", "view"])],
+  ["label", new Set(["list"])],
+  ["auth", new Set(["status"])]
+]);
 var LAUNCHERS2 = new Set(["env", "eval", "source", ".", "xargs", "sudo", "doas", "timeout", "nohup", "nice", "exec", "command", "time", "watch", "setsid", "stdbuf", "busybox"]);
 var SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
 var COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
@@ -4711,9 +4721,8 @@ function wordsMayCreate(values, opaques) {
     const operand = values[gh + 1];
     const verb = values[gh + 2];
     const literal = operand !== undefined && opaques[gh + 1] !== true;
-    if (literal && operand !== "pr" && GH_BUILTINS.has(operand))
-      cleared.add(gh).add(gh + 1);
-    else if (literal && operand === "pr" && verb !== undefined && opaques[gh + 2] !== true && PR_READ_VERBS.has(verb))
+    const listed = literal && verb !== undefined && opaques[gh + 2] !== true && GH_READ_FORMS.get(operand)?.has(verb) === true;
+    if (listed || literal && operand === "status")
       cleared.add(gh).add(gh + 1);
   }
   const launcher = values[commandIndex] === undefined ? "" : basename5(values[commandIndex]);
