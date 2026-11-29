@@ -1,11 +1,12 @@
-import { type ParsedCommand, type ShellWord, type SimpleCommand, scanShell } from "@srobroek/opencode-lib/beads-shell"
+import { type ParsedCommand, type ShellWord, scanShell } from "@srobroek/opencode-lib/beads-shell"
 
 /**
  * What the PR bead-link gate accepts, and what it treats as a possible `gh pr create`.
  *
- * The gate does not decode shell. It reads one exact form of `gh pr create` and refuses every
- * other command that may reach it, because a decoder has to agree with bash on every quoting,
- * expansion, wrapper and working-directory rule, and the gate loses each time they differ.
+ * The gate reads one exact form of `gh pr create` and refuses a `gh` in command position that names
+ * `pr create` or may name it (`gh $SUB create`, `gh pr $VERB`, `$GH pr create`). It catches an honest
+ * mistake, not a deliberate workaround: `gh` inside `echo`, a quoted string, a heredoc or a launcher's
+ * arguments is not looked at, and a read such as `gh release list $(date)` passes.
  */
 
 /** Largest body file the gate reads, matching the cap on a whole command. */
@@ -205,51 +206,7 @@ export function readPrCreate(source: string, readFile: ReadFile): PrCreateRead {
   return { kind: "form", body: { text: read.text, source: `--body-file ${named.path}` }, repo }
 }
 
-/** The values of `gh` subcommands that cannot be an alias or an extension. */
-const GH_BUILTINS = new Set([
-  "agent-task",
-  "alias",
-  "api",
-  "attestation",
-  "auth",
-  "browse",
-  "cache",
-  "codespace",
-  "completion",
-  "config",
-  "copilot",
-  "discussion",
-  "event",
-  "extension",
-  "gist",
-  "gpg-key",
-  "help",
-  "issue",
-  "label",
-  "licenses",
-  "org",
-  "pr",
-  "preview",
-  "project",
-  "release",
-  "repo",
-  "ruleset",
-  "run",
-  "search",
-  "secret",
-  "skill",
-  "ssh-key",
-  "status",
-  "variable",
-  "workflow",
-  "--help",
-  "--version",
-])
-
-const WATCHED = new Set(["gh", "pr", "create", "new"])
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
-/** `env -S 'text'` and its kin hand a later word to a new shell; beyond this depth the answer is yes. */
-const MAX_RESCAN_DEPTH = 4
 
 const basename = (value: string): string => value.slice(value.lastIndexOf("/") + 1)
 
@@ -400,109 +357,60 @@ function otherReason(state: ScanState): true {
   return true
 }
 
+/** Shell words that start a command without being it: `if gh pr create`, `while ! gh ...`, `time gh ...`. */
+const RESERVED_PREFIX = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "time", "{", "("])
+/** `gh` flags, global and repo-selecting, whose value is the next word. */
+const GH_VALUE_FLAGS = new Set(["-R", "--repo", "--hostname"])
+const GH_ATTACHED_FLAG = /^(?:--repo=|--hostname=|-R.)/
+
+/** Index of the command word: past assignments and the reserved words that only start a command. */
+function commandIndex(values: string[]): number {
+  return values.findIndex((value) => !ASSIGNMENT.test(value) && !RESERVED_PREFIX.has(value))
+}
+
+/** Index of the first word at or after `from` that is not one of gh's repo or host flags or their values. */
+function skipGhFlags(values: string[], from: number): number {
+  let i = from
+  while (values[i] !== undefined) {
+    const value = values[i] as string
+    if (GH_VALUE_FLAGS.has(value)) i += 2
+    else if (GH_ATTACHED_FLAG.test(value)) i += 1
+    else break
+  }
+  return i
+}
+
 /** The `gh api` calls among `values`, recorded in `state`; whether there was one that may create a PR. */
 function apiIn(values: string[], opaques: boolean[], state: ScanState): boolean {
-  let found = false
-  for (const [i, value] of values.entries()) {
-    if (opaques[i] === true || basename(value) !== "gh" || values[i + 1] !== "api" || opaques[i + 1] === true) continue
-    const targets = apiTargets(values.slice(i + 2), opaques.slice(i + 2), state.env)
-    state.api.push(...targets)
-    found ||= targets.length > 0
-  }
-  return found
+  const head = commandIndex(values)
+  if (head < 0 || opaques[head] === true || basename(values[head] as string) !== "gh") return false
+  const api = skipGhFlags(values, head + 1)
+  if (values[api] !== "api" || opaques[api] === true) return false
+  const targets = apiTargets(values.slice(api + 1), opaques.slice(api + 1), state.env)
+  state.api.push(...targets)
+  return targets.length > 0
 }
 
+/**
+ * Whether one simple command may create a PR. The gate catches honest mistakes, not a deliberate
+ * workaround, so only a `gh` in command position counts: `gh pr create` or `gh pr new` in words, or a
+ * subcommand or `pr` verb it cannot read (`gh $SUB create`, `gh pr $VERB`, `$GH pr create`). `-R`,
+ * `--repo` and `--hostname`, with their values, may stand before `pr` or before the verb.
+ */
 function wordsMayCreate(values: string[], opaques: boolean[]): boolean {
-  const first = values.indexOf("pr")
-  if (first >= 0 && values.slice(first + 1).some((value) => value === "create" || value === "new")) return true
-  const anyOpaque = opaques.some(Boolean)
-  for (const [i, value] of values.entries()) {
-    if (opaques[i] === true) continue
-    if (basename(value) === "gh") {
-      const operand = values[i + 1]
-      if (operand !== undefined && !GH_BUILTINS.has(operand)) return true
-    }
-    // `gh api` is judged word by word in `apiIn`, so an expanding value in it names nothing else.
-    const api = basename(value) === "gh" && values[i + 1] === "api" && opaques[i + 1] !== true
-    if (anyOpaque && !api && WATCHED.has(basename(value))) return true
-  }
-  const commandIndex = values.findIndex((value) => !ASSIGNMENT.test(value))
-  // A variable or substitution in command position can name any program, `gh` included.
-  if (opaques[commandIndex] === true) return true
-  return false
+  const head = commandIndex(values)
+  if (head < 0) return false
+  if (opaques[head] === true) return values.some((value, i) => i > head && opaques[i] !== true && value === "pr")
+  if (basename(values[head] as string) !== "gh") return false
+  const sub = skipGhFlags(values, head + 1)
+  if (values[sub] === undefined) return false
+  if (opaques[sub] === true) return true
+  if (values[sub] !== "pr") return false
+  const verb = skipGhFlags(values, sub + 1)
+  return values[verb] !== undefined && (opaques[verb] === true || values[verb] === "create" || values[verb] === "new")
 }
 
-/** Text the command's standard input carries: each here-document body and each here-string word. */
-function stdinTexts(item: SimpleCommand, text: string): { text: string; opaque: boolean }[] {
-  return [
-    ...item.hereDocuments.map((document) => ({ text: document.body, opaque: false })),
-    ...item.redirects.filter((word) => word.hereString === true).map((word) => ({ text: word.value, opaque: opaque(word, text) })),
-  ]
-}
-
-/** Whether the text mentions `gh`, however it is spelled, or runs a command it cannot name. */
-function textNamesGh(text: string): boolean {
-  // An interpreter that is not a shell (`python3 <<EOF … os.system('gh pr create')`) hides the words in a string.
-  if (/\bgh\b/.test(text) || /\bpr\b[\s\S]*\b(?:create|new)\b/.test(text)) return true
-  const scan = scanShell(text)
-  if (!scan.complete) return true
-  return scan.items.some((item) => {
-    if (item.kind !== "command") return false
-    const opaques = item.words.map((word) => opaque(word, text))
-    const first = item.words.findIndex((word) => !ASSIGNMENT.test(word.value))
-    return item.words.some((word, i) => (opaques[i] !== true && basename(word.value) === "gh") || (i === first && opaques[i] === true))
-  })
-}
-
-/**
- * A heredoc or here-string may reach `gh pr create` whichever command receives it: `cat <<EOF | sh`,
- * `tee >(sh) <<EOF` and a git shell alias all run it. So the text decides, never the command. It
- * counts when it may create a PR as shell, names `gh` in any spelling, has `pr` before `create` or
- * `new`, holds a command word the gate cannot read, or is an expanding here-string.
- */
-function stdinMayCreate(item: SimpleCommand, text: string, depth: number, state: ScanState): boolean {
-  const documents = stdinTexts(item, text)
-  if (documents.length === 0) return false
-  if (depth >= MAX_RESCAN_DEPTH) return otherReason(state)
-  let may = false
-  // Every document is read, so each `gh api` target in them is recorded.
-  for (const document of documents) {
-    if (textMayCreate(document.text, depth + 1, state)) may = true
-    if (document.opaque || textNamesGh(document.text)) may = otherReason(state)
-  }
-  return may
-}
-
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"])
-/** `-c` alone or inside a flag cluster such as `-lc` and `-ec`. */
-const COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/
-
-/**
- * The strings in one command that the shell runs again as text, so each is read as a command line:
- * every literal word after `env` (`env -S 'gh pr create'`), the script of a shell's `-c`, and the
- * literal words after `eval`, `source` and `.`, joined as `eval` joins them. A word the gate cannot
- * read is not a string it can rescan; it stays opaque.
- */
-function shellTextIn(values: string[], opaques: boolean[]): string[] {
-  const found: string[] = []
-  const literal = (from: number): string[] => values.slice(from).filter((_, i) => opaques[from + i] !== true)
-  for (const [i, value] of values.entries()) {
-    if (opaques[i] === true) continue
-    const name = basename(value)
-    if (name === "env") found.push(...literal(i + 1))
-    else if (SHELLS.has(name)) {
-      const flag = values.findIndex((word, j) => j > i && opaques[j] !== true && COMMAND_FLAG.test(word))
-      const script = flag < 0 || opaques[flag + 1] === true ? undefined : values[flag + 1]
-      if (script !== undefined) found.push(script)
-    } else if (value === "eval" || value === "source" || value === ".") {
-      const words = literal(i + 1)
-      if (words.length > 0) found.push(words.join(" "))
-    }
-  }
-  return found
-}
-
-function textMayCreate(text: string, depth: number, state: ScanState): boolean {
+function textMayCreate(text: string, state: ScanState): boolean {
   let may = false
   const judge = (values: string[], opaques: boolean[]): void => {
     if (apiIn(values, opaques, state)) may = true
@@ -515,17 +423,10 @@ function textMayCreate(text: string, depth: number, state: ScanState): boolean {
   }
   for (const item of scan.items) {
     if (item.kind !== "command") continue
-    const values = item.words.map((word) => word.value)
-    const opaques = item.words.map((word) => opaque(word, text))
-    judge(values, opaques)
-    if (stdinMayCreate(item, text, depth, state)) may = true
-    const scripts = shellTextIn(values, opaques)
-    if (scripts.length === 0) continue
-    if (depth >= MAX_RESCAN_DEPTH) {
-      may = otherReason(state)
-      continue
-    }
-    for (const script of scripts) if (textMayCreate(script, depth + 1, state)) may = true
+    judge(
+      item.words.map((word) => word.value),
+      item.words.map((word) => opaque(word, text)),
+    )
   }
   return may
 }
@@ -538,17 +439,14 @@ function levels(parsed: ParsedCommand): ParsedCommand[] {
 export function scanCreate(parsed: ParsedCommand, env: NodeJS.ProcessEnv = {}): CreateScan {
   const state: ScanState = { env, api: [], other: false }
   let may = false
-  for (const level of levels(parsed)) if (textMayCreate(level.command, 0, state)) may = true
+  for (const level of levels(parsed)) if (textMayCreate(level.command, state)) may = true
   return { may, api: state.api, other: state.other }
 }
 
 /**
- * Whether any simple command at any nesting level may run `gh pr create`: the words `pr` and
- * later `create` or `new` behind any wrapper, a `gh` operand that could be an alias or extension,
- * a word the gate cannot read next to a literal `gh`, `pr`, `create` or `new`, a command word the
- * gate cannot read, a string that `env`, `sh -c`, `eval` or `source` runs again as text, or a heredoc or
- * here-string whose text trips any of those rules, whichever command receives it. A `gh api` that
- * POSTs to the pull collection counts too.
+ * Whether any simple command at any nesting level may run `gh pr create`, by the rule of
+ * `wordsMayCreate`, or is a `gh api` that POSTs to the pull collection. `gh` inside `echo`, a quoted
+ * string, a heredoc or a launcher's arguments does not count.
  */
 export function mayCreatePr(parsed: ParsedCommand): boolean {
   return scanCreate(parsed).may

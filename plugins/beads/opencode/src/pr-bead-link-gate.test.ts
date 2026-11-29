@@ -21,7 +21,7 @@ import {
   type TargetView,
   targetRepositoryControl,
 } from "./pr-bead-link-gate.ts"
-import { ACCEPTED_FORMS, MAX_BODY_BYTES, TRAILER_RULE, validRepository } from "./pr-create-form.ts"
+import { ACCEPTED_FORMS, MAX_BODY_BYTES, mayCreatePr, TRAILER_RULE, validRepository } from "./pr-create-form.ts"
 
 describe("repository subprocess contract", () => {
   test("uses gh repo view's viewerPermission output contract", () => {
@@ -333,6 +333,76 @@ describe("decidePrBeadLink", () => {
     }
     expect(decide("gh pr list --state open", deps)).toBeNull()
     expect(decide("git push origin main", deps)).toBeNull()
+  })
+
+  describe("only a gh in command position that names, or may name, pr create counts", () => {
+    const passes = [
+      'gh release list --repo o/r --json tagName --jq ".[0]" && echo "$(date)"',
+      "gh search issues --repo o/r foo $(echo bar)",
+      'gh issue view 12 --repo o/r --json title --jq .title; echo "$HOME"',
+      "gh pr view $(git branch --show-current) --json state",
+      "gh pr checks $NUM",
+      "gh run list --limit $N",
+      "gh pr view 1 --web",
+      "GH_BROWSER=$X gh pr view 1 --web",
+      "gh pr list | head -n 3 && echo $(date)",
+      "gh extension list $X",
+      "env gh release list $X",
+      "timeout 5 gh release list $X",
+      "echo gh pr create",
+      "grep 'gh pr create' notes.md $X",
+      "git commit -m 'run gh pr create later' $X",
+      "cat <<'EOF'\nuses $(date) and mentions nothing\nEOF",
+      "cat <<EOF\nrun at $(date) and write it up\nEOF",
+      "bun -e \"$(cat probe.ts)\" <<'EOF'\nconst pr = new Map(); create(pr)\nEOF",
+      "cat > probe.ts <<EOF\nthe pr create step is new at $(date)\nEOF",
+      "if gh pr view 1; then :; fi",
+      "gh -R o/r release list $(date)",
+      "gh --repo o/r pr view $(date)",
+    ]
+    for (const command of passes) {
+      test(`passes ${JSON.stringify(command)}`, () => {
+        expect(mayCreatePr(parse(command))).toBe(false)
+      })
+    }
+    test("a gh search that only mentions the words as text passes", () => {
+      expect(mayCreatePr(parse('gh search issues --repo o/r "pr create" --json number $(echo x)'))).toBe(false)
+    })
+    for (const command of [
+      "gh pr create --title t",
+      "gh pr new --title t",
+      "gh $SUB create --title t",
+      "gh pr $VERB --title t",
+      "gh $(echo pr) create",
+      "gh pr `echo create`",
+      "$GH pr create",
+      "FOO=1 gh pr create --title t",
+      "gh -R o/r pr create --title t",
+      "gh --repo o/r pr create --title t",
+      "gh --repo=o/r pr new --title t",
+      "gh --hostname h pr create --title t",
+      "gh pr -R o/r create --title t",
+      "gh pr --repo=o/r new --title t",
+      "gh pr --hostname h create --title t",
+      "gh -R o/r pr $VERB",
+      "gh -R $R pr create",
+      "if gh pr create --title t; then echo ok; fi",
+      "while ! gh pr create --title t; do sleep 1; done",
+      "time gh pr create --title t",
+      "! gh pr create --title t",
+      "{ gh pr create --title t; }",
+      "( gh pr create --title t )",
+      "true; if x; then gh pr create --title t; else :; fi",
+      "git push && gh pr create --title t",
+      "gh api repos/o/r/pulls -X POST $X",
+    ]) {
+      test(`still refuses ${JSON.stringify(command)}`, () => {
+        expect(mayCreatePr(parse(command))).toBe(true)
+      })
+    }
+    test("a literal create without a Bead line is refused with the form it read", () => {
+      expect(decide("gh pr create --title t --body 'No bead here'")?.reason).toContain("This PR names no bead.")
+    })
   })
 
   test("passes an exact form that names a bead without a repository lookup or a note", () => {

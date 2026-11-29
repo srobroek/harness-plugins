@@ -4514,48 +4514,7 @@ function readPrCreate(source, readFile) {
     return { ...refuse(`--body-file ${named.path}: ${read.reason}`), ...read.cause === undefined ? {} : { cause: read.cause } };
   return { kind: "form", body: { text: read.text, source: `--body-file ${named.path}` }, repo };
 }
-var GH_BUILTINS = new Set([
-  "agent-task",
-  "alias",
-  "api",
-  "attestation",
-  "auth",
-  "browse",
-  "cache",
-  "codespace",
-  "completion",
-  "config",
-  "copilot",
-  "discussion",
-  "event",
-  "extension",
-  "gist",
-  "gpg-key",
-  "help",
-  "issue",
-  "label",
-  "licenses",
-  "org",
-  "pr",
-  "preview",
-  "project",
-  "release",
-  "repo",
-  "ruleset",
-  "run",
-  "search",
-  "secret",
-  "skill",
-  "ssh-key",
-  "status",
-  "variable",
-  "workflow",
-  "--help",
-  "--version"
-]);
-var WATCHED = new Set(["gh", "pr", "create", "new"]);
 var ASSIGNMENT4 = /^[A-Za-z_][A-Za-z0-9_]*=/;
-var MAX_RESCAN_DEPTH = 4;
 var basename5 = (value) => value.slice(value.lastIndexOf("/") + 1);
 function opaque(word, text) {
   return word.expands || /\$['"]/.test(text.slice(word.start, word.end));
@@ -4684,99 +4643,55 @@ function otherReason(state) {
   state.other = true;
   return true;
 }
-function apiIn(values, opaques, state) {
-  let found = false;
-  for (const [i, value] of values.entries()) {
-    if (opaques[i] === true || basename5(value) !== "gh" || values[i + 1] !== "api" || opaques[i + 1] === true)
-      continue;
-    const targets = apiTargets(values.slice(i + 2), opaques.slice(i + 2), state.env);
-    state.api.push(...targets);
-    found ||= targets.length > 0;
+var RESERVED_PREFIX = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "time", "{", "("]);
+var GH_VALUE_FLAGS = new Set(["-R", "--repo", "--hostname"]);
+var GH_ATTACHED_FLAG = /^(?:--repo=|--hostname=|-R.)/;
+function commandIndex(values) {
+  return values.findIndex((value) => !ASSIGNMENT4.test(value) && !RESERVED_PREFIX.has(value));
+}
+function skipGhFlags(values, from) {
+  let i = from;
+  while (values[i] !== undefined) {
+    const value = values[i];
+    if (GH_VALUE_FLAGS.has(value))
+      i += 2;
+    else if (GH_ATTACHED_FLAG.test(value))
+      i += 1;
+    else
+      break;
   }
-  return found;
+  return i;
+}
+function apiIn(values, opaques, state) {
+  const head = commandIndex(values);
+  if (head < 0 || opaques[head] === true || basename5(values[head]) !== "gh")
+    return false;
+  const api = skipGhFlags(values, head + 1);
+  if (values[api] !== "api" || opaques[api] === true)
+    return false;
+  const targets = apiTargets(values.slice(api + 1), opaques.slice(api + 1), state.env);
+  state.api.push(...targets);
+  return targets.length > 0;
 }
 function wordsMayCreate(values, opaques) {
-  const first = values.indexOf("pr");
-  if (first >= 0 && values.slice(first + 1).some((value) => value === "create" || value === "new"))
-    return true;
-  const anyOpaque = opaques.some(Boolean);
-  for (const [i, value] of values.entries()) {
-    if (opaques[i] === true)
-      continue;
-    if (basename5(value) === "gh") {
-      const operand = values[i + 1];
-      if (operand !== undefined && !GH_BUILTINS.has(operand))
-        return true;
-    }
-    const api = basename5(value) === "gh" && values[i + 1] === "api" && opaques[i + 1] !== true;
-    if (anyOpaque && !api && WATCHED.has(basename5(value)))
-      return true;
-  }
-  const commandIndex = values.findIndex((value) => !ASSIGNMENT4.test(value));
-  if (opaques[commandIndex] === true)
-    return true;
-  return false;
-}
-function stdinTexts(item, text) {
-  return [
-    ...item.hereDocuments.map((document) => ({ text: document.body, opaque: false })),
-    ...item.redirects.filter((word) => word.hereString === true).map((word) => ({ text: word.value, opaque: opaque(word, text) }))
-  ];
-}
-function textNamesGh(text) {
-  if (/\bgh\b/.test(text) || /\bpr\b[\s\S]*\b(?:create|new)\b/.test(text))
-    return true;
-  const scan = scanShell(text);
-  if (!scan.complete)
-    return true;
-  return scan.items.some((item) => {
-    if (item.kind !== "command")
-      return false;
-    const opaques = item.words.map((word) => opaque(word, text));
-    const first = item.words.findIndex((word) => !ASSIGNMENT4.test(word.value));
-    return item.words.some((word, i) => opaques[i] !== true && basename5(word.value) === "gh" || i === first && opaques[i] === true);
-  });
-}
-function stdinMayCreate(item, text, depth, state) {
-  const documents = stdinTexts(item, text);
-  if (documents.length === 0)
+  const head = commandIndex(values);
+  if (head < 0)
     return false;
-  if (depth >= MAX_RESCAN_DEPTH)
-    return otherReason(state);
-  let may = false;
-  for (const document of documents) {
-    if (textMayCreate(document.text, depth + 1, state))
-      may = true;
-    if (document.opaque || textNamesGh(document.text))
-      may = otherReason(state);
-  }
-  return may;
+  if (opaques[head] === true)
+    return values.some((value, i) => i > head && opaques[i] !== true && value === "pr");
+  if (basename5(values[head]) !== "gh")
+    return false;
+  const sub = skipGhFlags(values, head + 1);
+  if (values[sub] === undefined)
+    return false;
+  if (opaques[sub] === true)
+    return true;
+  if (values[sub] !== "pr")
+    return false;
+  const verb = skipGhFlags(values, sub + 1);
+  return values[verb] !== undefined && (opaques[verb] === true || values[verb] === "create" || values[verb] === "new");
 }
-var SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
-var COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
-function shellTextIn(values, opaques) {
-  const found = [];
-  const literal = (from) => values.slice(from).filter((_, i) => opaques[from + i] !== true);
-  for (const [i, value] of values.entries()) {
-    if (opaques[i] === true)
-      continue;
-    const name = basename5(value);
-    if (name === "env")
-      found.push(...literal(i + 1));
-    else if (SHELLS.has(name)) {
-      const flag = values.findIndex((word, j) => j > i && opaques[j] !== true && COMMAND_FLAG.test(word));
-      const script = flag < 0 || opaques[flag + 1] === true ? undefined : values[flag + 1];
-      if (script !== undefined)
-        found.push(script);
-    } else if (value === "eval" || value === "source" || value === ".") {
-      const words = literal(i + 1);
-      if (words.length > 0)
-        found.push(words.join(" "));
-    }
-  }
-  return found;
-}
-function textMayCreate(text, depth, state) {
+function textMayCreate(text, state) {
   let may = false;
   const judge = (values, opaques) => {
     if (apiIn(values, opaques, state))
@@ -4792,21 +4707,7 @@ function textMayCreate(text, depth, state) {
   for (const item of scan.items) {
     if (item.kind !== "command")
       continue;
-    const values = item.words.map((word) => word.value);
-    const opaques = item.words.map((word) => opaque(word, text));
-    judge(values, opaques);
-    if (stdinMayCreate(item, text, depth, state))
-      may = true;
-    const scripts = shellTextIn(values, opaques);
-    if (scripts.length === 0)
-      continue;
-    if (depth >= MAX_RESCAN_DEPTH) {
-      may = otherReason(state);
-      continue;
-    }
-    for (const script of scripts)
-      if (textMayCreate(script, depth + 1, state))
-        may = true;
+    judge(item.words.map((word) => word.value), item.words.map((word) => opaque(word, text)));
   }
   return may;
 }
@@ -4817,7 +4718,7 @@ function scanCreate(parsed, env = {}) {
   const state = { env, api: [], other: false };
   let may = false;
   for (const level of levels(parsed))
-    if (textMayCreate(level.command, 0, state))
+    if (textMayCreate(level.command, state))
       may = true;
   return { may, api: state.api, other: state.other };
 }
