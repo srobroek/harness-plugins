@@ -1,3 +1,9 @@
+## eli5 [0.8.0](https://github.com/srobroek/harness-plugins/compare/eli5--v0.7.4...eli5--v0.8.0) (2026-11-29)
+
+### Features
+
+* **beads:** beads-feature formula and epic-feature-task hierarchy ([d88484a](https://github.com/srobroek/harness-plugins/commit/d88484a3f9296b7faaa7cdb63e725a5c70ad1bf8)), closes [GH#852](https://github.com/srobroek/GH/issues/852) [gastownhall/beads#5754](https://github.com/gastownhall/beads/issues/5754)
+
 ## eli5 [0.7.4](https://github.com/srobroek/harness-plugins/compare/eli5--v0.7.3...eli5--v0.7.4) (2026-11-24)
 
 ## eli5 [0.7.3](https://github.com/srobroek/harness-plugins/compare/eli5--v0.7.2...eli5--v0.7.3) (2026-11-24)

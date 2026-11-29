@@ -1339,7 +1339,7 @@
     },
     {
       "name": "eli5",
-      "version": "0.7.4",
+      "version": "0.8.0",
       "description": "Explain a topic at five depth levels, from metaphor to frontier.",
       "category": "productivity",
       "harnesses": {
