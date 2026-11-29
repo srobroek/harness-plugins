@@ -6552,13 +6552,7 @@ function registryFile(env, sessionKey) {
     throw new Error(`repo.key: observed ${JSON.stringify(sessionKey)}, expected 16 hex characters`);
   return join9(receiptDirectory(env), ".clones", `${sessionKey}.json`);
 }
-function entriesOf(text) {
-  let raw;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return null;
-  }
+function entriesFromParsed(raw) {
   if (!Array.isArray(raw))
     return null;
   return raw.flatMap((entry) => {
@@ -6637,14 +6631,15 @@ function loadForUpdate(file) {
   return entriesIn(file, text, "; it was left unchanged");
 }
 function entriesIn(file, text, note) {
+  let raw;
   try {
-    JSON.parse(text);
+    raw = JSON.parse(text);
   } catch (error) {
     throw new Error(`the clone registry ${file} cannot be parsed (${error instanceof Error ? error.message : String(error)})${note}`, {
       cause: error
     });
   }
-  const entries = entriesOf(text);
+  const entries = entriesFromParsed(raw);
   if (entries === null)
     throw new Error(`the clone registry ${file} cannot be parsed as a JSON list${note}`);
   return entries;
@@ -6657,13 +6652,16 @@ async function addClone(env, sessionKey, entry, pending, options = {}) {
     const merged = mergeClone(current[0]?.key === entry.key ? current[0] : undefined, entry);
     if (current[0]?.key === entry.key && JSON.stringify(current[0]) === JSON.stringify(merged))
       return;
-    const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync7(temporary, `${JSON.stringify(withClone(current, entry, pending))}
-`, { mode: 384 });
-    renameSync4(temporary, file);
+    writeAtomically(file, withClone(current, entry, pending));
   });
   if (result.kind === "failed")
     throw leaseFailure(file, result);
+}
+function writeAtomically(file, entries) {
+  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync7(temporary, `${JSON.stringify(entries)}
+`, { mode: 384 });
+  renameSync4(temporary, file);
 }
 function leaseFailure(file, result) {
   return new Error(`the clone registry ${file} could not be updated: ${result.reason}`, { cause: result.cause });
@@ -6675,10 +6673,7 @@ async function settleReceipts(env, sessionKey, key, ids, options = {}) {
     const next = current.flatMap((entry) => entry.key === key ? withoutReceipts(entry, ids) ?? [] : [entry]);
     if (JSON.stringify(next) === JSON.stringify(current))
       return;
-    const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync7(temporary, `${JSON.stringify(next)}
-`, { mode: 384 });
-    renameSync4(temporary, file);
+    writeAtomically(file, next);
   });
   if (result.kind === "failed")
     throw leaseFailure(file, result);
@@ -6820,6 +6815,16 @@ function createPendingCleanup(deps) {
   const now = deps.now ?? Date.now;
   const debounceMs = deps.debounceMs ?? DEBOUNCE_MS;
   const limit = deps.maxPerPass ?? MAX_PER_PASS;
+  const emit = deps.warn ?? ((message, fields) => console.warn(`delivery: ${message}`, fields));
+  const warned = new Set;
+  const warnOnce = (key, message, fields) => {
+    if (warned.has(key))
+      return;
+    if (warned.size >= 256)
+      warned.clear();
+    warned.add(key);
+    emit(message, fields);
+  };
   const observationMs = deps.cleanup?.bounds?.refReadMs ?? CLEANUP_BOUNDS.refReadMs;
   const sessionLookupMs = deps.sessionLookupMs ?? SESSION_LOOKUP_MS;
   const unsettled = new Map;
@@ -7410,7 +7415,9 @@ function createPendingCleanup(deps) {
     let pending;
     try {
       pending = pendingReceipts(listReceipts(directory));
-    } catch {
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      warnOnce(`list:${key}:${reason}`, "the pending receipts could not be listed; no receipt of this repository is cleaned", { repo: key, error: reason });
       return finished;
     }
     const idOf = (receipt) => `${key}/${receipt.receiptId}`;

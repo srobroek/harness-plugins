@@ -78,6 +78,7 @@ import {
   REPOSITORY_OBSERVATION_ARGS,
   readReceipt,
   receiptDirectory,
+  receiptId,
   repoKey,
   repositoryContext,
   spawnGit,
@@ -3567,6 +3568,8 @@ describe("pending cleanup: one remover per worktree", () => {
       host?: HostWorktrees
       /** Prime the repository cache as `setupDelivery` does (default); false leaves it cold. */
       prime?: boolean
+      /** Receives the pending cleanup's warnings (default: dropped). */
+      warn?: (message: string, fields: Record<string, unknown>) => void
     } = {},
   ) {
     const f = await fixture(name)
@@ -3591,6 +3594,7 @@ describe("pending cleanup: one remover per worktree", () => {
       host: () => over.host,
       debounceMs: 1,
       watch: { sleep: async () => {} },
+      warn: over.warn ?? (() => {}),
       ...(over.maxPerPass === undefined ? {} : { maxPerPass: over.maxPerPass }),
       cleanup: { run: stripped(scripted.run), now: () => NOW + 10, bounds: over.bounds ?? HEAVY_FIXTURE_BOUNDS },
       now: () => clock,
@@ -3637,6 +3641,25 @@ describe("pending cleanup: one remover per worktree", () => {
   }
   const removed = (h: Harness) => !existsSync(h.f.linked)
   const synthetic = (h: Harness) => h.fake.calls.filter((entry) => entry.method === "session.synthetic")
+
+  test("a pass over more receipt files than the listing cap warns once per repository and removes nothing", async () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const h = await harness("pending-cap", { warn: (message, fields) => warnings.push({ message, fields }) })
+    await h.pending.record(h.f.receipt, "ses_lead")
+    const directory = dirname(h.f.receiptPath)
+    for (let index = 1; index <= 1001; index++) {
+      const id = receiptId(NOW + index, h.f.receipt.pr.mergeCommitOid)
+      writeFileSync(join(directory, `${id}.json`), JSON.stringify({ ...h.f.receipt, receiptId: id, emittedAt: new Date(NOW + index).toISOString() }))
+    }
+    await h.pending.start()
+    await h.idle()
+    await h.idle()
+    expect(removed(h)).toBe(false)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]?.message).toContain("receipts")
+    expect(JSON.stringify(warnings[0]?.fields)).toContain("exceeds cap")
+    await h.finish()
+  })
 
   test("a receipt landed with beads open is nudged once; after the beads close, the next idle removes the worktree", async () => {
     const h = await harness("pending-retry", { beadStatus: "open" })

@@ -294,6 +294,8 @@ export type PendingDeps = {
   fileNow?: () => number
   /** Test seam: the backoff clock of the event watch. */
   watch?: Pick<EventWatchDeps, "delaysMs" | "sleep">
+  /** Where a failure that a pass would otherwise swallow is reported (default: `console.warn`). */
+  warn?: (message: string, fields: Record<string, unknown>) => void
 }
 
 /**
@@ -335,6 +337,15 @@ export function createPendingCleanup(deps: PendingDeps) {
   const now = deps.now ?? Date.now
   const debounceMs = deps.debounceMs ?? DEBOUNCE_MS
   const limit = deps.maxPerPass ?? MAX_PER_PASS
+  const emit = deps.warn ?? ((message, fields) => console.warn(`delivery: ${message}`, fields))
+  /** Warnings already given, by key, so a failure that repeats every turn end is reported once. Bounded. */
+  const warned = new Set<string>()
+  const warnOnce = (key: string, message: string, fields: Record<string, unknown>) => {
+    if (warned.has(key)) return
+    if (warned.size >= 256) warned.clear()
+    warned.add(key)
+    emit(message, fields)
+  }
   // The same ref-read bound `delivery_cleanup` uses (injectable through `cleanup.bounds`), not a fixed 5 s.
   const observationMs = deps.cleanup?.bounds?.refReadMs ?? CLEANUP_BOUNDS.refReadMs
   const sessionLookupMs = deps.sessionLookupMs ?? SESSION_LOOKUP_MS
@@ -1141,7 +1152,10 @@ export function createPendingCleanup(deps: PendingDeps) {
     let pending: LandingReceipt[]
     try {
       pending = pendingReceipts(listReceipts(directory))
-    } catch {
+    } catch (error) {
+      // Nothing is cleaned in this repository until the directory can be listed again (for example, past the listing cap).
+      const reason = error instanceof Error ? error.message : String(error)
+      warnOnce(`list:${key}:${reason}`, "the pending receipts could not be listed; no receipt of this repository is cleaned", { repo: key, error: reason })
       return finished
     }
     const idOf = (receipt: Pick<LandingReceipt, "receiptId">) => `${key}/${receipt.receiptId}`
