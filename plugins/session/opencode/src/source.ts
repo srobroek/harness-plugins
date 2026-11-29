@@ -40,8 +40,8 @@ export interface Source {
   readonly complete: boolean
   /** Top-level sessions, newest first. */
   roots(query: RootQuery, signal?: AbortSignal): AsyncIterable<Summary>
-  info(id: string): Promise<Summary | undefined>
-  transcript(id: string, options: NormalizeOptions): Promise<Transcript>
+  info(id: string, signal?: AbortSignal): Promise<Summary | undefined>
+  transcript(id: string, options: NormalizeOptions, signal?: AbortSignal): Promise<Transcript>
 }
 
 type Loose = Record<string, unknown>
@@ -115,13 +115,15 @@ export const API_REQUEST_TIMEOUT_MS = 30_000
 /** Deadline for a whole `info` or `transcript` call, which may page. */
 export const API_CALL_DEADLINE_MS = 120_000
 
-/** `ApiRunner` that gives up after `ms`, also when the runner ignores its signal. */
-async function withDeadline<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const signal = AbortSignal.timeout(ms)
+/** Run `work` under a deadline of `ms` combined with the caller's `signal`; also stops when the runner ignores its signal. */
+async function withDeadline<T>(ms: number, caller: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const timeout = AbortSignal.timeout(ms)
+  const signal = caller ? AbortSignal.any([timeout, caller]) : timeout
   let onAbort: (() => void) | undefined
   const expired = new Promise<never>((_, reject) => {
-    onAbort = () => reject(new Error(`the api source did not answer within ${ms} ms`))
-    signal.addEventListener("abort", onAbort, { once: true })
+    onAbort = () => reject(caller?.aborted ? (caller.reason ?? new Error("aborted")) : new Error(`the api source did not answer within ${ms} ms`))
+    if (signal.aborted) onAbort()
+    else signal.addEventListener("abort", onAbort, { once: true })
   })
   try {
     return await Promise.race([work(signal), expired])
@@ -173,10 +175,17 @@ export function apiSource(run: ApiRunner, options: { pageSize?: number; maxMessa
   return {
     kind: "api",
     complete: true,
-    async *roots(query, signal) {
-      let page = unwrap(await get(`/api/session?${queryString(listQuery(query, pageSize))}`, signal))
+    async *roots(query, caller) {
+      const seen = new Set<string>()
+      const deadline = AbortSignal.timeout(deadlineMs)
+      const signal = caller ? AbortSignal.any([deadline, caller]) : deadline
+      const fetchPage = (path: string) =>
+        withDeadline(deadlineMs, signal, (s) => get(path, s)).catch((error) => {
+          throw deadline.aborted && !caller?.aborted ? new Error(`the api source did not finish listing sessions within ${deadlineMs} ms`) : error
+        })
+      let page = unwrap(await fetchPage(`/api/session?${queryString(listQuery(query, pageSize))}`))
       for (;;) {
-        signal?.throwIfAborted()
+        signal.throwIfAborted()
         const data = isRecord(page) && Array.isArray(page.data) ? page.data : []
         for (const raw of data) {
           const summary = toSummary(raw)
@@ -184,17 +193,20 @@ export function apiSource(run: ApiRunner, options: { pageSize?: number; maxMessa
         }
         const cursor = isRecord(page) && isRecord(page.cursor) ? page.cursor.next : undefined
         if (typeof cursor !== "string" || !cursor) return
-        page = unwrap(await get(`/api/session?${queryString({ cursor })}`, signal))
+        if (seen.has(cursor)) throw new Error(`the api source returned a repeated cursor (${cursor}); listing stopped`)
+        seen.add(cursor)
+        page = unwrap(await fetchPage(`/api/session?${queryString({ cursor })}`))
       }
     },
-    async info(id) {
+    async info(id, caller) {
       try {
-        return toSummary(unwrap(await withDeadline(deadlineMs, (signal) => get(`/api/session/${encodeURIComponent(id)}`, signal))))
-      } catch {
+        return toSummary(unwrap(await withDeadline(deadlineMs, caller, (signal) => get(`/api/session/${encodeURIComponent(id)}`, signal))))
+      } catch (error) {
+        if (caller?.aborted) throw error
         return undefined
       }
     },
-    transcript: (id, normalize) => withDeadline(deadlineMs, (signal) => readTranscript(id, normalize, signal)),
+    transcript: (id, normalize, caller) => withDeadline(deadlineMs, caller, (signal) => readTranscript(id, normalize, signal)),
   }
 
   async function readTranscript(id: string, normalize: NormalizeOptions, signal: AbortSignal): Promise<Transcript> {

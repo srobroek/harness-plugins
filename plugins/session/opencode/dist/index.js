@@ -2168,7 +2168,7 @@ async function collect(env, query, cap, into) {
 }
 async function enrich(env, summary) {
   try {
-    const transcript = await env.source.transcript(summary.id, {});
+    const transcript = await env.source.transcript(summary.id, {}, env.signal);
     const compaction = transcript.compactions[transcript.compactions.length - 1];
     return {
       summary,
@@ -2256,7 +2256,7 @@ async function listSessions(env, input) {
   const base = rootQuery(env, input);
   const candidates = new Map;
   if (query && looksLikeId(query)) {
-    const direct = await env.source.info(query);
+    const direct = await env.source.info(query, env.signal);
     if (direct && !direct.parentID)
       candidates.set(direct.id, direct);
     else
@@ -2325,7 +2325,7 @@ async function listSessions(env, input) {
 `)), metadata: { mode: "list", sessions: shown.length, ids, recommended: recommend ? ids[0] : undefined } };
 }
 async function resolveSession(env, wanted) {
-  const exact = await env.source.info(wanted);
+  const exact = await env.source.info(wanted, env.signal);
   if (exact)
     return exact;
   const candidates = new Map;
@@ -2393,7 +2393,7 @@ async function readSession(env, input) {
     return { text: finish(text), metadata: { mode: "read", session: summary.id, gated: true } };
   }
   const maxChars = input.max_chars && input.max_chars >= 500 ? Math.floor(input.max_chars) : DEFAULT_MAX_CHARS;
-  const transcript = await env.source.transcript(summary.id, { includeReasoning: input.include_reasoning === true });
+  const transcript = await env.source.transcript(summary.id, { includeReasoning: input.include_reasoning === true }, env.signal);
   const compaction = transcript.compactions[transcript.compactions.length - 1];
   const branch = branchEvidence(transcript.turns);
   const worktree = worktreeFor(env.worktrees, summary.directory);
@@ -2708,12 +2708,16 @@ function ctxSource(session, pageSize = 50) {
 }
 var API_REQUEST_TIMEOUT_MS = 30000;
 var API_CALL_DEADLINE_MS = 120000;
-async function withDeadline(ms, work) {
-  const signal = AbortSignal.timeout(ms);
+async function withDeadline(ms, caller, work) {
+  const timeout = AbortSignal.timeout(ms);
+  const signal = caller ? AbortSignal.any([timeout, caller]) : timeout;
   let onAbort;
   const expired = new Promise((_, reject) => {
-    onAbort = () => reject(new Error(`the api source did not answer within ${ms} ms`));
-    signal.addEventListener("abort", onAbort, { once: true });
+    onAbort = () => reject(caller?.aborted ? caller.reason ?? new Error("aborted") : new Error(`the api source did not answer within ${ms} ms`));
+    if (signal.aborted)
+      onAbort();
+    else
+      signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
     return await Promise.race([work(signal), expired]);
@@ -2758,10 +2762,16 @@ function apiSource(run, options = {}) {
   return {
     kind: "api",
     complete: true,
-    async* roots(query, signal) {
-      let page = unwrap(await get(`/api/session?${queryString(listQuery(query, pageSize))}`, signal));
+    async* roots(query, caller) {
+      const seen = new Set;
+      const deadline = AbortSignal.timeout(deadlineMs);
+      const signal = caller ? AbortSignal.any([deadline, caller]) : deadline;
+      const fetchPage = (path) => withDeadline(deadlineMs, signal, (s) => get(path, s)).catch((error) => {
+        throw deadline.aborted && !caller?.aborted ? new Error(`the api source did not finish listing sessions within ${deadlineMs} ms`) : error;
+      });
+      let page = unwrap(await fetchPage(`/api/session?${queryString(listQuery(query, pageSize))}`));
       for (;; ) {
-        signal?.throwIfAborted();
+        signal.throwIfAborted();
         const data = isRecord(page) && Array.isArray(page.data) ? page.data : [];
         for (const raw of data) {
           const summary = toSummary(raw);
@@ -2771,17 +2781,22 @@ function apiSource(run, options = {}) {
         const cursor = isRecord(page) && isRecord(page.cursor) ? page.cursor.next : undefined;
         if (typeof cursor !== "string" || !cursor)
           return;
-        page = unwrap(await get(`/api/session?${queryString({ cursor })}`, signal));
+        if (seen.has(cursor))
+          throw new Error(`the api source returned a repeated cursor (${cursor}); listing stopped`);
+        seen.add(cursor);
+        page = unwrap(await fetchPage(`/api/session?${queryString({ cursor })}`));
       }
     },
-    async info(id) {
+    async info(id, caller) {
       try {
-        return toSummary(unwrap(await withDeadline(deadlineMs, (signal) => get(`/api/session/${encodeURIComponent(id)}`, signal))));
-      } catch {
+        return toSummary(unwrap(await withDeadline(deadlineMs, caller, (signal) => get(`/api/session/${encodeURIComponent(id)}`, signal))));
+      } catch (error) {
+        if (caller?.aborted)
+          throw error;
         return;
       }
     },
-    transcript: (id, normalize) => withDeadline(deadlineMs, (signal) => readTranscript(id, normalize, signal))
+    transcript: (id, normalize, caller) => withDeadline(deadlineMs, caller, (signal) => readTranscript(id, normalize, signal))
   };
   async function readTranscript(id, normalize, signal) {
     {

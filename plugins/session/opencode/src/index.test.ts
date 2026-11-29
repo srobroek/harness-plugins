@@ -205,6 +205,43 @@ describe("api source", () => {
     await expect(source.transcript("ses_a", {})).rejects.toThrow("did not answer")
   })
 
+  test("the caller's signal aborts an in-flight api request before the deadline", async () => {
+    const seen: Array<AbortSignal | undefined> = []
+    const source = apiSource((_path, signal) => {
+      seen.push(signal)
+      return new Promise<string>(() => {})
+    })
+    const controller = new AbortController()
+    const pending = source.transcript("ses_a", {}, controller.signal)
+    controller.abort(new Error("caller stopped"))
+    await expect(pending).rejects.toThrow("caller stopped")
+    expect(seen[0]?.aborted).toBe(true)
+    const info = source.info("ses_a", controller.signal)
+    await expect(info).rejects.toThrow("caller stopped")
+  })
+
+  test("roots stops at the overall deadline on endless empty pages", async () => {
+    let n = 0
+    const source = apiSource(async () => JSON.stringify({ data: [], cursor: { next: `c${n++}` } }), { deadlineMs: 50 })
+    const drain = async () => {
+      for await (const _ of source.roots({})) void _
+    }
+    await expect(drain()).rejects.toThrow()
+  })
+
+  test("roots rejects a repeated cursor at once", async () => {
+    let calls = 0
+    const source = apiSource(async () => {
+      calls += 1
+      return JSON.stringify({ data: [], cursor: { next: "same" } })
+    })
+    const drain = async () => {
+      for await (const _ of source.roots({})) void _
+    }
+    await expect(drain()).rejects.toThrow("repeated cursor")
+    expect(calls).toBeLessThanOrEqual(3)
+  })
+
   test("api and omp sources are opt-in or need a store", () => {
     const fake = createFakeContext()
     const deps = { session: fake.context.session, family: new Set<string>() }
