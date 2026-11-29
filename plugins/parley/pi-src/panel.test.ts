@@ -39,7 +39,7 @@ const name: Question = { id: "name", title: "Service name", kind: "ask_text" }
 const replicas: Question = { id: "replicas", title: "Replicas", kind: "slider", min: 1, max: 5, recommended: 2 }
 
 /** A round opened through `PiParley`, its panel, and a key driver: no pi, no model. */
-async function open(questions: Question[], state: PanelState = newPanelState()) {
+async function open(questions: Question[], state: PanelState = newPanelState(), rows = 40) {
   const rounds: Round[] = []
   const events: string[] = []
   const parley = new PiParley({
@@ -56,7 +56,7 @@ async function open(questions: Question[], state: PanelState = newPanelState()) 
   let renders = 0
   const panel = new ParleyPanel(
     kit,
-    { requestRender: () => renders++, terminal: { rows: 40 } },
+    { requestRender: () => renders++, terminal: { rows } },
     plain,
     {
       round: () => {
@@ -174,6 +174,29 @@ describe("ParleyPanel keyboard", () => {
     expect(screen()).not.toContain("Cache TTL")
     press(KEY.space)
     expect(screen()).toContain("Q2 Cache TTL")
+  })
+
+  test("shows every card of the round at once, the focused one marked", async () => {
+    const { press, screen } = await open([db, checks, name, replicas])
+    for (const title of ["▶ Q1 Database", "  Q2 CI checks", "  Q3 Service name", "  Q4 Replicas"]) expect(screen()).toContain(title)
+    // The cursor shows only on the focused card.
+    expect(screen()).not.toContain("› [ ] 1. Lint")
+    press(KEY.tab)
+    expect(screen()).toContain("▶ Q2 CI checks")
+    expect(screen()).toContain("› [ ] 1. Lint")
+    expect(screen()).not.toContain("› (•) 1. SQLite")
+  })
+
+  test("a round taller than the panel keeps the focused card in view", async () => {
+    const many = Array.from({ length: 6 }, (_, i): Question => ({ ...db, id: `q${i}`, title: `Pick ${i}` }))
+    const { press, screen } = await open(many, newPanelState(), 20)
+    expect(screen()).toContain("▶ Q1 Pick 0")
+    expect(screen()).toMatch(/↓ \d+ more lines below/)
+    press(KEY.tab, KEY.tab, KEY.tab, KEY.tab, KEY.tab)
+    expect(screen()).toContain("▶ Q6 Pick 5")
+    expect(screen()).toMatch(/↑ \d+ more lines above/)
+    expect(screen()).not.toContain("Q1 Pick 0")
+    expect(screen().split("\n").length).toBeLessThanOrEqual(20)
   })
 
   test("every rendered line fits the width", async () => {

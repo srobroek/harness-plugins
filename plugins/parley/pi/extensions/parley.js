@@ -2510,6 +2510,7 @@ class ParleyPanel {
   #suggestions = [];
   #selected = 0;
   #scroll = 0;
+  #top = 0;
   #cache;
   #timer;
   constructor(kit, tui, theme, host, state = newPanelState()) {
@@ -2813,6 +2814,30 @@ class ParleyPanel {
   #bodyRows() {
     return Math.max(6, Math.floor(this.tui.terminal.rows * 0.4));
   }
+  #viewRows() {
+    return Math.max(8, this.tui.terminal.rows - 8);
+  }
+  #window(lines, start, end) {
+    const room = this.#viewRows();
+    if (lines.length <= room) {
+      this.#top = 0;
+      return lines;
+    }
+    const inner = room - 2;
+    if (start < this.#top || end - start > inner)
+      this.#top = start;
+    else if (end > this.#top + inner)
+      this.#top = end - inner;
+    this.#top = Math.max(0, Math.min(this.#top, lines.length - inner));
+    const shown = lines.slice(this.#top, this.#top + inner);
+    const below = lines.length - this.#top - shown.length;
+    const dim = (text) => this.theme.fg("dim", text);
+    return [
+      this.#top > 0 ? dim(`\u2191 ${plural(this.#top, "more line")} above`) : "",
+      ...shown,
+      below > 0 ? dim(`\u2193 ${plural(below, "more line")} below`) : ""
+    ];
+  }
   render(width) {
     if (this.#cache?.width === width)
       return this.#cache.lines;
@@ -2838,17 +2863,25 @@ class ParleyPanel {
     const status = [countdown(this.#remaining()), `${ready}/${plural(questions.length, "question")} ready`].filter(Boolean).join(" \xB7 ");
     out.push(t.fg("border", "\u2500".repeat(w)));
     push(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`);
-    if (!single) {
-      const tabs = questions.map((q, index) => {
-        const label = ` ${badge(this.#draft(q), q).split(" ")[0]} Q${index + 1} ${q.title.length > 24 ? `${q.title.slice(0, 23)}\u2026` : q.title} `;
-        return index === this.state.focus ? t.fg("accent", t.bold(`[${label.trim()}]`)) : t.fg("muted", label);
-      });
-      push(tabs.join(" "));
-    }
     out.push("");
-    const question = questions[this.state.focus];
-    if (question)
-      this.#card(question, this.state.focus, push, out, w);
+    const body = [];
+    const bodyPush = (text, indent = "") => {
+      for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length)))
+        body.push(`${indent}${line}`);
+    };
+    let start = 0;
+    let end = 0;
+    questions.forEach((question, index) => {
+      if (index > 0)
+        body.push("");
+      const focused = index === this.state.focus;
+      if (focused)
+        start = body.length;
+      this.#card(question, index, focused, bodyPush, body, w);
+      if (focused)
+        end = body.length;
+    });
+    out.push(...this.#window(body, start, end));
     for (const error of this.#errors)
       push(t.fg("error", `! ${error}`));
     out.push("");
@@ -2893,24 +2926,28 @@ class ParleyPanel {
         add(line, line.startsWith("+") && !line.startsWith("+++") ? "toolDiffAdded" : line.startsWith("-") && !line.startsWith("---") ? "toolDiffRemoved" : "muted");
     return lines;
   }
-  #card(q, index, push, out, width) {
+  #card(q, index, focused, push, out, width) {
     const t = this.theme;
     const draft = this.#draft(q);
-    push(`${t.bold(`Q${index + 1} ${q.title}`)}  ${t.fg(draft.status === "deferred" ? "warning" : "muted", badge(draft, q))}`);
+    const heading = `Q${index + 1} ${q.title}`;
+    push(`${focused ? t.fg("accent", t.bold(`\u25B6 ${heading}`)) : t.fg("muted", `  ${heading}`)}  ${t.fg(draft.status === "deferred" ? "warning" : "muted", badge(draft, q))}`);
     if ((q.depends_on?.length ?? 0) > 0)
       push(t.fg("dim", `after: ${q.depends_on?.join(", ")}`));
     const material = this.#material(q, width);
-    const room = this.#bodyRows();
+    const room = focused ? this.#bodyRows() : 3;
     if (material.length > room) {
-      this.#scroll = Math.min(this.#scroll, material.length - room);
-      if (this.#scroll > 0)
-        push(t.fg("dim", `\u2191 ${plural(this.#scroll, "more line")} (pgup)`));
-      out.push(...material.slice(this.#scroll, this.#scroll + room));
-      const below = material.length - this.#scroll - room;
+      const scroll = focused ? Math.min(this.#scroll, material.length - room) : 0;
+      if (focused)
+        this.#scroll = scroll;
+      if (scroll > 0)
+        push(t.fg("dim", `\u2191 ${plural(scroll, "more line")} (pgup)`));
+      out.push(...material.slice(scroll, scroll + room));
+      const below = material.length - scroll - room;
       if (below > 0)
-        push(t.fg("dim", `\u2193 ${plural(below, "more line")} (pgdn)`));
+        push(t.fg("dim", focused ? `\u2193 ${plural(below, "more line")} (pgdn)` : `\u2026 ${plural(below, "more line")} (tab to read)`));
     } else {
-      this.#scroll = 0;
+      if (focused)
+        this.#scroll = 0;
       out.push(...material);
     }
     const recommended = this.#recommended(q);
@@ -2924,7 +2961,7 @@ class ParleyPanel {
     if (q.rationale)
       push(t.fg("muted", `Why: ${q.rationale}`));
     out.push("");
-    this.#body(q, draft, push, out, width);
+    this.#body(q, draft, focused, push, out, width);
     if (this.#editing?.id === q.id && this.#editing.field === "note") {
       push(t.fg("muted", "Note:"));
       this.#editorLines(out, width);
@@ -2975,10 +3012,10 @@ class ParleyPanel {
     } else
       push(`${t.fg("dim", `${label}:`)} ${q.kind === "slider" ? `other: ${shown}` : shown}`);
   }
-  #body(q, draft, push, out, width) {
+  #body(q, draft, focused, push, out, width) {
     const t = this.theme;
     const value = draft.value;
-    const cursorAt = (index) => draft.cursor === index;
+    const cursorAt = (index) => focused && draft.cursor === index;
     const isRec = (id) => Array.isArray(q.recommended) ? q.recommended.includes(id) : q.recommended === id;
     if (isStructured(q)) {
       if (q.kind === "date" || q.kind === "datetime")

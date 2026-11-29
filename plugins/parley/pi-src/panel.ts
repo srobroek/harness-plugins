@@ -125,6 +125,8 @@ export class ParleyPanel implements Component, Focusable {
   #suggestions: string[] = []
   #selected = 0
   #scroll = 0
+  /** The first body line shown when the stacked cards are taller than the panel. */
+  #top = 0
   #cache: { width: number; lines: string[] } | undefined
   readonly #timer: ReturnType<typeof setInterval>
 
@@ -438,6 +440,33 @@ export class ParleyPanel implements Component, Focusable {
     return Math.max(6, Math.floor(this.tui.terminal.rows * 0.4))
   }
 
+  /** How many lines of stacked cards the panel shows at once; the rest scroll with the focused card. */
+  #viewRows() {
+    return Math.max(8, this.tui.terminal.rows - 8)
+  }
+
+  /** The window of `lines` to show so the focused card's range [start, end) stays in view. */
+  #window(lines: string[], start: number, end: number): string[] {
+    const room = this.#viewRows()
+    if (lines.length <= room) {
+      this.#top = 0
+      return lines
+    }
+    // Leave a row for each scroll marker.
+    const inner = room - 2
+    if (start < this.#top || end - start > inner) this.#top = start
+    else if (end > this.#top + inner) this.#top = end - inner
+    this.#top = Math.max(0, Math.min(this.#top, lines.length - inner))
+    const shown = lines.slice(this.#top, this.#top + inner)
+    const below = lines.length - this.#top - shown.length
+    const dim = (text: string) => this.theme.fg("dim", text)
+    return [
+      this.#top > 0 ? dim(`↑ ${plural(this.#top, "more line")} above`) : "",
+      ...shown,
+      below > 0 ? dim(`↓ ${plural(below, "more line")} below`) : "",
+    ]
+  }
+
   render(width: number): string[] {
     if (this.#cache?.width === width) return this.#cache.lines
     const w = Math.max(1, width)
@@ -461,16 +490,22 @@ export class ParleyPanel implements Component, Focusable {
     const status = [countdown(this.#remaining()), `${ready}/${plural(questions.length, "question")} ready`].filter(Boolean).join(" · ")
     out.push(t.fg("border", "─".repeat(w)))
     push(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`)
-    if (!single) {
-      const tabs = questions.map((q, index) => {
-        const label = ` ${badge(this.#draft(q), q).split(" ")[0]} Q${index + 1} ${q.title.length > 24 ? `${q.title.slice(0, 23)}…` : q.title} `
-        return index === this.state.focus ? t.fg("accent", t.bold(`[${label.trim()}]`)) : t.fg("muted", label)
-      })
-      push(tabs.join(" "))
-    }
     out.push("")
-    const question = questions[this.state.focus]
-    if (question) this.#card(question, this.state.focus, push, out, w)
+    // Every visible card, stacked like the OpenCode panel, so the user sees the whole round before submitting.
+    const body: string[] = []
+    const bodyPush = (text: string, indent = "") => {
+      for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length))) body.push(`${indent}${line}`)
+    }
+    let start = 0
+    let end = 0
+    questions.forEach((question, index) => {
+      if (index > 0) body.push("")
+      const focused = index === this.state.focus
+      if (focused) start = body.length
+      this.#card(question, index, focused, bodyPush, body, w)
+      if (focused) end = body.length
+    })
+    out.push(...this.#window(body, start, end))
     for (const error of this.#errors) push(t.fg("error", `! ${error}`))
     out.push("")
     if (this.#confirming) push(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss · any other key keeps it"))
@@ -517,21 +552,26 @@ export class ParleyPanel implements Component, Focusable {
     return lines
   }
 
-  #card(q: Question, index: number, push: (text: string, indent?: string) => void, out: string[], width: number) {
+  #card(q: Question, index: number, focused: boolean, push: (text: string, indent?: string) => void, out: string[], width: number) {
     const t = this.theme
     const draft = this.#draft(q)
-    push(`${t.bold(`Q${index + 1} ${q.title}`)}  ${t.fg(draft.status === "deferred" ? "warning" : "muted", badge(draft, q))}`)
+    const heading = `Q${index + 1} ${q.title}`
+    push(
+      `${focused ? t.fg("accent", t.bold(`▶ ${heading}`)) : t.fg("muted", `  ${heading}`)}  ${t.fg(draft.status === "deferred" ? "warning" : "muted", badge(draft, q))}`,
+    )
     if ((q.depends_on?.length ?? 0) > 0) push(t.fg("dim", `after: ${q.depends_on?.join(", ")}`))
     const material = this.#material(q, width)
-    const room = this.#bodyRows()
+    // Only the focused card scrolls its material; the others show its start.
+    const room = focused ? this.#bodyRows() : 3
     if (material.length > room) {
-      this.#scroll = Math.min(this.#scroll, material.length - room)
-      if (this.#scroll > 0) push(t.fg("dim", `↑ ${plural(this.#scroll, "more line")} (pgup)`))
-      out.push(...material.slice(this.#scroll, this.#scroll + room))
-      const below = material.length - this.#scroll - room
-      if (below > 0) push(t.fg("dim", `↓ ${plural(below, "more line")} (pgdn)`))
+      const scroll = focused ? Math.min(this.#scroll, material.length - room) : 0
+      if (focused) this.#scroll = scroll
+      if (scroll > 0) push(t.fg("dim", `↑ ${plural(scroll, "more line")} (pgup)`))
+      out.push(...material.slice(scroll, scroll + room))
+      const below = material.length - scroll - room
+      if (below > 0) push(t.fg("dim", focused ? `↓ ${plural(below, "more line")} (pgdn)` : `… ${plural(below, "more line")} (tab to read)`))
     } else {
-      this.#scroll = 0
+      if (focused) this.#scroll = 0
       out.push(...material)
     }
     const recommended = this.#recommended(q)
@@ -542,7 +582,7 @@ export class ParleyPanel implements Component, Focusable {
     }
     if (q.rationale) push(t.fg("muted", `Why: ${q.rationale}`))
     out.push("")
-    this.#body(q, draft, push, out, width)
+    this.#body(q, draft, focused, push, out, width)
     if (this.#editing?.id === q.id && this.#editing.field === "note") {
       push(t.fg("muted", "Note:"))
       this.#editorLines(out, width)
@@ -589,10 +629,10 @@ export class ParleyPanel implements Component, Focusable {
     } else push(`${t.fg("dim", `${label}:`)} ${q.kind === "slider" ? `other: ${shown}` : shown}`)
   }
 
-  #body(q: Question, draft: Draft, push: (text: string, indent?: string) => void, out: string[], width: number) {
+  #body(q: Question, draft: Draft, focused: boolean, push: (text: string, indent?: string) => void, out: string[], width: number) {
     const t = this.theme
     const value = draft.value as Record<string, unknown> | undefined
-    const cursorAt = (index: number) => draft.cursor === index
+    const cursorAt = (index: number) => focused && draft.cursor === index
     const isRec = (id: string) => (Array.isArray(q.recommended) ? q.recommended.includes(id) : q.recommended === id)
     if (isStructured(q)) {
       if (q.kind === "date" || q.kind === "datetime") for (const line of calendarText(String(value?.value ?? "")).split("\n")) push(t.fg("muted", line), " ")
