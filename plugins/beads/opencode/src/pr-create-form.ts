@@ -247,6 +247,12 @@ const GH_BUILTINS = new Set([
 ])
 
 const WATCHED = new Set(["gh", "pr", "create", "new"])
+/** `--web`, `--browser` and any short cluster holding `w`: gh then runs the browser the environment names. */
+const BROWSER_FLAG = /^(?:--web|--browser)(?:=|$)|^-[A-Za-z]*w[A-Za-z]*$/
+/** Variables that choose the program gh runs for a browser, pager or editor, or where it reads its config. */
+const DISPATCH_ENV = /\b(?:GH_[A-Z0-9_]+|BROWSER|PAGER|EDITOR|VISUAL|GIT_PAGER)\b/
+/** What the whole command text says about the simple commands in it. */
+type TextContext = { dispatchEnv: boolean; opaque: boolean }
 /**
  * `gh` commands that only read, as subcommand → verbs. Only a literal listed subcommand with a literal
  * listed verb right after it is exempt; `extension`, `alias`, `api`, `browse` and the rest are not.
@@ -432,7 +438,7 @@ function apiIn(values: string[], opaques: boolean[], state: ScanState): boolean 
   return found
 }
 
-function wordsMayCreate(values: string[], opaques: boolean[]): boolean {
+function wordsMayCreate(values: string[], opaques: boolean[], context: TextContext): boolean {
   const first = values.indexOf("pr")
   if (first >= 0 && values.slice(first + 1).some((value) => value === "create" || value === "new")) return true
   const anyOpaque = opaques.some(Boolean)
@@ -446,7 +452,14 @@ function wordsMayCreate(values: string[], opaques: boolean[]): boolean {
     const verb = values[gh + 2]
     const literal = operand !== undefined && opaques[gh + 1] !== true
     const listed = literal && verb !== undefined && opaques[gh + 2] !== true && GH_READ_FORMS.get(operand)?.has(verb) === true
-    if (listed || (literal && operand === "status")) cleared.add(gh).add(gh + 1)
+    // gh starts a browser for --web and a pager on a TTY, each chosen by the environment: with either possibly
+    // in play, and anything in the text that gh cannot read, the listed form is no longer known to only read.
+    const dispatch =
+      context.dispatchEnv ||
+      opaques.slice(0, gh).some(Boolean) ||
+      values.slice(gh + 1).some((word, j) => opaques[gh + 1 + j] !== true && BROWSER_FLAG.test(word))
+    if (listed && dispatch && (anyOpaque || context.opaque)) return true
+    if ((listed && !dispatch) || (literal && operand === "status")) cleared.add(gh).add(gh + 1)
   }
   // A launcher or interpreter that is handed an expanding word can run anything, `gh pr create` included.
   const launcher = values[commandIndex] === undefined ? "" : basename(values[commandIndex] as string)
@@ -541,15 +554,17 @@ function shellTextIn(values: string[], opaques: boolean[]): string[] {
 
 function textMayCreate(text: string, depth: number, state: ScanState): boolean {
   let may = false
+  const context: TextContext = { dispatchEnv: DISPATCH_ENV.test(text), opaque: false }
   const judge = (values: string[], opaques: boolean[]): void => {
     if (apiIn(values, opaques, state)) may = true
-    if (wordsMayCreate(values, opaques)) may = otherReason(state)
+    if (wordsMayCreate(values, opaques, context)) may = otherReason(state)
   }
   const scan = scanShell(text)
   if (!scan.complete) {
     judge(text.split(/[\s'"]+/), [])
     return may
   }
+  context.opaque = scan.items.some((item) => item.kind === "command" && item.words.some((word) => opaque(word, text)))
   for (const item of scan.items) {
     if (item.kind !== "command") continue
     const values = item.words.map((word) => word.value)

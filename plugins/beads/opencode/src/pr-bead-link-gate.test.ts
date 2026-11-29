@@ -379,6 +379,21 @@ describe("decidePrBeadLink", () => {
       "gh release $V",
       "gh codespace ssh $X",
       "gh api repos/o/r/pulls -X POST $X",
+      "GH_BROWSER=$X gh pr view 1 --web",
+      "GH_PAGER=$X gh pr diff 1",
+      "export GH_PAGER=$X; gh pr diff 1",
+      "env GH_BROWSER=x gh pr view 1 --web $X",
+      "BROWSER=$X gh pr view 1 -w",
+      "gh pr view 1 --web $X",
+      "gh pr view 1 -w $X",
+      "gh pr view $X --browser b",
+      "export PAGER=less; gh pr diff $X",
+      "declare -x GH_EDITOR=e; gh run list $X",
+      "GH_HOST=h gh pr view $X",
+      "GH_CONFIG_DIR=/tmp/c gh pr view $X",
+      "GH_FOO=1 gh pr view $X",
+      "VISUAL=v GIT_PAGER=p gh pr diff $X",
+      "A=$X gh pr view 1",
     ]) {
       test(`still refuses ${JSON.stringify(command)}`, () => {
         expect(mayCreatePr(parse(command))).toBe(true)

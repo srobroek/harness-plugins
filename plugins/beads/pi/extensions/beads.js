@@ -4554,6 +4554,8 @@ var GH_BUILTINS = new Set([
   "--version"
 ]);
 var WATCHED = new Set(["gh", "pr", "create", "new"]);
+var BROWSER_FLAG = /^(?:--web|--browser)(?:=|$)|^-[A-Za-z]*w[A-Za-z]*$/;
+var DISPATCH_ENV = /\b(?:GH_[A-Z0-9_]+|BROWSER|PAGER|EDITOR|VISUAL|GIT_PAGER)\b/;
 var GH_READ_FORMS = new Map([
   ["release", new Set(["list", "view", "download"])],
   ["search", new Set(["issues", "prs", "repos", "code", "commits"])],
@@ -4709,7 +4711,7 @@ function apiIn(values, opaques, state) {
   }
   return found;
 }
-function wordsMayCreate(values, opaques) {
+function wordsMayCreate(values, opaques, context) {
   const first = values.indexOf("pr");
   if (first >= 0 && values.slice(first + 1).some((value) => value === "create" || value === "new"))
     return true;
@@ -4722,7 +4724,10 @@ function wordsMayCreate(values, opaques) {
     const verb = values[gh + 2];
     const literal = operand !== undefined && opaques[gh + 1] !== true;
     const listed = literal && verb !== undefined && opaques[gh + 2] !== true && GH_READ_FORMS.get(operand)?.has(verb) === true;
-    if (listed || literal && operand === "status")
+    const dispatch = context.dispatchEnv || opaques.slice(0, gh).some(Boolean) || values.slice(gh + 1).some((word, j) => opaques[gh + 1 + j] !== true && BROWSER_FLAG.test(word));
+    if (listed && dispatch && (anyOpaque || context.opaque))
+      return true;
+    if (listed && !dispatch || literal && operand === "status")
       cleared.add(gh).add(gh + 1);
   }
   const launcher = values[commandIndex] === undefined ? "" : basename5(values[commandIndex]);
@@ -4810,10 +4815,11 @@ function shellTextIn(values, opaques) {
 }
 function textMayCreate(text, depth, state) {
   let may = false;
+  const context = { dispatchEnv: DISPATCH_ENV.test(text), opaque: false };
   const judge = (values, opaques) => {
     if (apiIn(values, opaques, state))
       may = true;
-    if (wordsMayCreate(values, opaques))
+    if (wordsMayCreate(values, opaques, context))
       may = otherReason(state);
   };
   const scan = scanShell(text);
@@ -4821,6 +4827,7 @@ function textMayCreate(text, depth, state) {
     judge(text.split(/[\s'"]+/), []);
     return may;
   }
+  context.opaque = scan.items.some((item) => item.kind === "command" && item.words.some((word) => opaque(word, text)));
   for (const item of scan.items) {
     if (item.kind !== "command")
       continue;
