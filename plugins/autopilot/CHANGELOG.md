@@ -1,3 +1,9 @@
+## autopilot [1.4.4](https://github.com/srobroek/harness-plugins/compare/autopilot--v1.4.3...autopilot--v1.4.4) (2026-11-29)
+
+### Bug Fixes
+
+* seven code-challenge findings in lib, session, safety, find-tools, model-roles and code-challenge ([b4a1cca](https://github.com/srobroek/harness-plugins/commit/b4a1cca67dec404fd48919ef92e62fb5cb63201a))
+
 ## autopilot [1.4.3](https://github.com/srobroek/harness-plugins/compare/autopilot--v1.4.2...autopilot--v1.4.3) (2026-11-26)
 
 ### Bug Fixes
