@@ -32,6 +32,7 @@ enum = ["yes", "no"]
 id = "design"
 title = "design {{title}}"
 type = "task"
+metadata = { execution_agent_type = "implementer-high" }
 description = "Decide the feature's technical design: components, interfaces, data and the risks to settle first. Record it on this bead or in the doc the project keeps designs in. When a plan already covers it (SpecKit plan.md, an ADR), close this step with a note naming that document."
 
 [[steps]]
@@ -40,6 +41,7 @@ title = "tests {{title}}"
 type = "task"
 needs = ["design"]
 condition = "{{tdd}} == yes"
+metadata = { execution_agent_type = "implementer" }
 description = "Write the feature's acceptance tests from its acceptance criteria before any implementation. Close this step when they run and fail for the missing behaviour, not for setup errors. Test tasks go under this step. Red-green inside each implement task still applies."
 
 [[steps]]
@@ -47,6 +49,7 @@ id = "implement"
 title = "implement {{title}}"
 type = "task"
 needs = ["design", "tests"]
+metadata = { execution_agent_type = "operator" }
 description = "The feature's tasks are children of this step: bd ready, bd update <id> --claim, bd close <id> --reason. Close this step after its last child closes."
 
 [[steps]]
@@ -54,6 +57,7 @@ id = "docs"
 title = "docs {{title}}"
 type = "task"
 needs = ["implement"]
+metadata = { execution_agent_type = "implementer" }
 description = "Bring the project's docs up to date with this change, not only the feature's own notes: README, docs/, AGENTS.md, skills and command help. Generated files such as CHANGELOG.md are out of scope. Close with a note listing the files changed, or why none needed a change."
 
 [[steps]]
@@ -61,7 +65,7 @@ id = "review"
 title = "review {{title}}"
 type = "task"
 needs = ["docs"]
-metadata = { execution_agent_type = "reviewer" }
+metadata = { execution_agent_type = "code-reviewer" }
 description = "Review the feature's code, tests and docs together against its acceptance criteria. File each finding as a child of this step (bd create --parent <this step>). This step closes only after every finding closes."
 
 [[steps]]
@@ -69,4 +73,5 @@ id = "deliver"
 title = "deliver {{title}}"
 type = "task"
 needs = ["review"]
+metadata = { execution_agent_type = "operator" }
 description = "Land the feature as one change, as its delivery requirement says, and record merge_sha. When the PR's Flag: line names a flag, file its enable and remove tasks as children of the feature's epic before closing. Then close the feature's root."

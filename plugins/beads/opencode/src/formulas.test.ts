@@ -40,9 +40,30 @@ describe("beads-feature", () => {
     expect(feature.vars.title?.required).toBe(true)
   })
 
-  test("review routes to a reviewer and takes findings as children; deliver files flag follow-ups", () => {
+  test("routes every step to a shipped agent; review takes findings as children; deliver files flag follow-ups", () => {
     const step = (id: string) => feature.steps.find((candidate) => candidate.id === id)
-    expect(step("review")?.metadata).toEqual({ execution_agent_type: "reviewer" })
+    const routes = Object.fromEntries(feature.steps.map((s) => [s.id, String(s.metadata?.execution_agent_type)]))
+    expect(routes).toEqual({
+      design: "implementer-high",
+      tests: "implementer",
+      implement: "operator",
+      docs: "implementer",
+      review: "code-reviewer",
+      deliver: "operator",
+    })
+    const plugins = join(FORMULAS_DIR, "..", "..", "..")
+    const agents = new Set(
+      readdirSync(plugins, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .flatMap((plugin) => {
+          try {
+            return readdirSync(join(plugins, plugin.name, "agents.src")).map((file) => file.replace(/\.md$/, ""))
+          } catch {
+            return []
+          }
+        }),
+    )
+    for (const agent of Object.values(routes)) expect(agents).toContain(agent)
     expect(step("review")?.description).toContain("child of this step")
     expect(step("deliver")?.description).toContain("Flag:")
     expect(step("design")?.description).toContain("close this step with a note")
