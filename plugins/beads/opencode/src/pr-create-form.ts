@@ -247,6 +247,13 @@ const GH_BUILTINS = new Set([
 ])
 
 const WATCHED = new Set(["gh", "pr", "create", "new"])
+/** `gh pr` verbs that only read. */
+const PR_READ_VERBS = new Set(["view", "list", "checks", "status", "diff"])
+/** Programs that run one of their arguments as a command. */
+const LAUNCHERS = new Set(["env", "eval", "source", ".", "xargs", "sudo", "doas", "timeout", "nohup", "nice", "exec", "command", "time", "watch", "setsid", "stdbuf", "busybox"])
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"])
+/** `-c` alone or inside a flag cluster such as `-lc` and `-ec`. */
+const COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 /** `env -S 'text'` and its kin hand a later word to a new shell; beyond this depth the answer is yes. */
 const MAX_RESCAN_DEPTH = 4
@@ -416,15 +423,28 @@ function wordsMayCreate(values: string[], opaques: boolean[]): boolean {
   const first = values.indexOf("pr")
   if (first >= 0 && values.slice(first + 1).some((value) => value === "create" || value === "new")) return true
   const anyOpaque = opaques.some(Boolean)
-  // A literal `gh <builtin>` names its subcommand, so an expanding word elsewhere cannot turn it into a PR creation.
-  // `gh pr` needs a literal third word too: `gh pr $VERB` may be `create`.
+  const commandIndex = values.findIndex((value) => !ASSIGNMENT.test(value))
+  // A literal `gh <builtin>` in command position names its subcommand, so an expanding word elsewhere cannot
+  // turn it into a PR creation. `gh pr` is cleared only for a read-only verb right after it: a flag there
+  // (`gh pr -R o/r $VERB`) may hide the verb. Anywhere else `gh` is an argument of another program.
   const cleared = new Set<number>()
-  for (const [i, value] of values.entries()) {
-    if (opaques[i] === true || basename(value) !== "gh") continue
-    const operand = values[i + 1]
-    if (operand === undefined || opaques[i + 1] === true || !GH_BUILTINS.has(operand)) continue
-    if (operand === "pr" && (values[i + 2] === undefined || opaques[i + 2] === true)) continue
-    cleared.add(i).add(i + 1)
+  const gh = commandIndex
+  if (gh >= 0 && opaques[gh] !== true && basename(values[gh] as string) === "gh") {
+    const operand = values[gh + 1]
+    const verb = values[gh + 2]
+    const literal = operand !== undefined && opaques[gh + 1] !== true
+    if (literal && operand !== "pr" && GH_BUILTINS.has(operand)) cleared.add(gh).add(gh + 1)
+    else if (literal && operand === "pr" && verb !== undefined && opaques[gh + 2] !== true && PR_READ_VERBS.has(verb))
+      cleared.add(gh).add(gh + 1)
+  }
+  // A launcher or interpreter that is handed an expanding word can run anything, `gh pr create` included.
+  const launcher = values[commandIndex] === undefined ? "" : basename(values[commandIndex] as string)
+  if (anyOpaque && opaques[commandIndex] !== true) {
+    if (LAUNCHERS.has(launcher)) return true
+    if (SHELLS.has(launcher)) {
+      const flag = values.findIndex((word, j) => j > commandIndex && opaques[j] !== true && COMMAND_FLAG.test(word))
+      if (flag >= 0 && opaques.slice(flag + 1).some(Boolean)) return true
+    }
   }
   for (const [i, value] of values.entries()) {
     if (opaques[i] === true) continue
@@ -436,7 +456,6 @@ function wordsMayCreate(values: string[], opaques: boolean[]): boolean {
     const api = basename(value) === "gh" && values[i + 1] === "api" && opaques[i + 1] !== true
     if (anyOpaque && !api && !cleared.has(i) && WATCHED.has(basename(value))) return true
   }
-  const commandIndex = values.findIndex((value) => !ASSIGNMENT.test(value))
   // A variable or substitution in command position can name any program, `gh` included.
   if (opaques[commandIndex] === true) return true
   return false
@@ -483,9 +502,6 @@ function stdinMayCreate(item: SimpleCommand, text: string, depth: number, state:
   return may
 }
 
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"])
-/** `-c` alone or inside a flag cluster such as `-lc` and `-ec`. */
-const COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/
 
 /**
  * The strings in one command that the shell runs again as text, so each is read as a command line:

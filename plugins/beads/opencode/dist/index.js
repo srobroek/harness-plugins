@@ -6337,6 +6337,10 @@ var GH_BUILTINS = new Set([
   "--version"
 ]);
 var WATCHED = new Set(["gh", "pr", "create", "new"]);
+var PR_READ_VERBS = new Set(["view", "list", "checks", "status", "diff"]);
+var LAUNCHERS2 = new Set(["env", "eval", "source", ".", "xargs", "sudo", "doas", "timeout", "nohup", "nice", "exec", "command", "time", "watch", "setsid", "stdbuf", "busybox"]);
+var SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
+var COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
 var ASSIGNMENT4 = /^[A-Za-z_][A-Za-z0-9_]*=/;
 var MAX_RESCAN_DEPTH = 4;
 var basename5 = (value) => value.slice(value.lastIndexOf("/") + 1);
@@ -6483,16 +6487,27 @@ function wordsMayCreate(values, opaques) {
   if (first >= 0 && values.slice(first + 1).some((value) => value === "create" || value === "new"))
     return true;
   const anyOpaque = opaques.some(Boolean);
+  const commandIndex = values.findIndex((value) => !ASSIGNMENT4.test(value));
   const cleared = new Set;
-  for (const [i, value] of values.entries()) {
-    if (opaques[i] === true || basename5(value) !== "gh")
-      continue;
-    const operand = values[i + 1];
-    if (operand === undefined || opaques[i + 1] === true || !GH_BUILTINS.has(operand))
-      continue;
-    if (operand === "pr" && (values[i + 2] === undefined || opaques[i + 2] === true))
-      continue;
-    cleared.add(i).add(i + 1);
+  const gh = commandIndex;
+  if (gh >= 0 && opaques[gh] !== true && basename5(values[gh]) === "gh") {
+    const operand = values[gh + 1];
+    const verb = values[gh + 2];
+    const literal = operand !== undefined && opaques[gh + 1] !== true;
+    if (literal && operand !== "pr" && GH_BUILTINS.has(operand))
+      cleared.add(gh).add(gh + 1);
+    else if (literal && operand === "pr" && verb !== undefined && opaques[gh + 2] !== true && PR_READ_VERBS.has(verb))
+      cleared.add(gh).add(gh + 1);
+  }
+  const launcher = values[commandIndex] === undefined ? "" : basename5(values[commandIndex]);
+  if (anyOpaque && opaques[commandIndex] !== true) {
+    if (LAUNCHERS2.has(launcher))
+      return true;
+    if (SHELLS.has(launcher)) {
+      const flag = values.findIndex((word, j) => j > commandIndex && opaques[j] !== true && COMMAND_FLAG.test(word));
+      if (flag >= 0 && opaques.slice(flag + 1).some(Boolean))
+        return true;
+    }
   }
   for (const [i, value] of values.entries()) {
     if (opaques[i] === true)
@@ -6506,7 +6521,6 @@ function wordsMayCreate(values, opaques) {
     if (anyOpaque && !api && !cleared.has(i) && WATCHED.has(basename5(value)))
       return true;
   }
-  const commandIndex = values.findIndex((value) => !ASSIGNMENT4.test(value));
   if (opaques[commandIndex] === true)
     return true;
   return false;
@@ -6546,8 +6560,6 @@ function stdinMayCreate(item, text, depth, state) {
   }
   return may;
 }
-var SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash"]);
-var COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
 function shellTextIn(values, opaques) {
   const found = [];
   const literal = (from) => values.slice(from).filter((_, i) => opaques[from + i] !== true);

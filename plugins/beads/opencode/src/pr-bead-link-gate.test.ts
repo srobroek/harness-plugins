@@ -338,7 +338,6 @@ describe("decidePrBeadLink", () => {
   describe("a literal read-only gh subcommand is not a PR creation", () => {
     const readOnly = [
       'gh release list --repo o/r --json tagName --jq ".[0]" && echo "$(date)"',
-      "echo $(date) gh release list --json tagName",
       "gh search issues --repo o/r foo $(echo bar)",
       'gh issue view 12 --repo o/r --json title --jq .title; echo "$HOME"',
       "gh pr view $(git branch --show-current) --json state",
@@ -354,7 +353,24 @@ describe("decidePrBeadLink", () => {
     test("a gh search that only mentions the words as text passes", () => {
       expect(mayCreatePr(parse('gh search issues --repo o/r "pr create" --json number $(echo x)'))).toBe(false)
     })
-    for (const command of ["gh $SUB create --title t", "gh pr $VERB --title t", "gh $(echo pr) create", "$GH pr create"]) {
+    for (const command of [
+      "gh $SUB create --title t",
+      "gh pr $VERB --title t",
+      "gh $(echo pr) create",
+      "$GH pr create",
+      "gh pr -R owner/repo $VERB",
+      "gh pr --repo owner/repo $VERB",
+      "gh -R x pr $VERB",
+      "gh --hostname h pr $VERB",
+      'bash -c "$S" gh release',
+      'sh -c "$S" gh release list',
+      'bash -c "$S"',
+      "xargs gh release $X",
+      "env gh release list $X",
+      'eval gh release list "$X"',
+      "sudo gh release list $X",
+      "timeout 5 gh release list $X",
+    ]) {
       test(`still refuses ${JSON.stringify(command)}`, () => {
         expect(mayCreatePr(parse(command))).toBe(true)
       })
