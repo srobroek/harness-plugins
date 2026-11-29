@@ -145,7 +145,11 @@ describe("automatic git calls", () => {
     expect(await exact.changedFiles(repo, "main")).toEqual(["lane.txt"])
     expect(await exact.changedFiles(repo, "missing")).toBeUndefined()
     await q("update-ref", "refs/remotes/origin/main", tip)
-    await q("tag", "origin/main", await q("rev-parse", "main^{commit}"))
+    const base = await q("rev-parse", "refs/heads/main")
+    await q("tag", "origin/main", base)
+    expect(base).not.toBe(tip)
+    // The short name resolves to the tag, a different commit than the remote-tracking ref: only the exact ref may be read.
+    expect(await q("rev-parse", "origin/main^{commit}")).toBe(base)
     expect(await exact.remoteTip(repo, "refs/remotes/origin/main")).toBe(tip)
     expect(await exact.remoteTip(repo, "origin/main")).toBeUndefined()
     expect(await exact.remoteTip(repo, "refs/remotes/origin/none")).toBeUndefined()
