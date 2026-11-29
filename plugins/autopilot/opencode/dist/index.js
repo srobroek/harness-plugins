@@ -214,6 +214,14 @@ import {
 import { hostname } from "os";
 import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute2, join, resolve as resolve2 } from "path";
 
+// lib/src/backoff.ts
+var POLL_MS = 20;
+var POLL_MAX_MS = 400;
+function backoffDelayMs(attempt, random = Math.random) {
+  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
+  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
+}
+
 // lib/src/shell-tokenizer.ts
 var SEPARATORS = new Set([";", "&", "|", "(", ")", `
 `]);
@@ -640,12 +648,6 @@ var STEAL_NAME = "omp-embedded-write-steal.lock";
 var LEASE_MS = 120000;
 var RENEW_MS = 20000;
 var WAIT_MS = 120000;
-var POLL_MS = 20;
-var POLL_MAX_MS = 400;
-function backoffDelayMs(attempt, random = Math.random) {
-  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
-  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
-}
 var PREFLIGHT_WAIT_KEY = Symbol.for("com.srobroek.beads.embedded-write-lock.preflight-wait-ms.v1");
 var leaseMs = LEASE_MS;
 var renewMs = RENEW_MS;
@@ -1126,8 +1128,6 @@ function processAlive(pid) {
 var LEASE_MS2 = 120000;
 var RENEW_MS2 = 20000;
 var WAIT_MS2 = 120000;
-var POLL_MS2 = 20;
-var POLL_MAX_MS2 = 400;
 function parseLeaseRecord(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     return;
@@ -1147,10 +1147,6 @@ function leaseAbandoned(record, facts) {
 }
 var insideLock = new AsyncLocalStorage;
 var stealPathFor = (lock) => `${lock}.steal`;
-function backoffDelayMs2(attempt, random = Math.random) {
-  const ceiling = Math.min(POLL_MAX_MS2, POLL_MS2 * 2 ** Math.min(attempt, 16));
-  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
-}
 var ageOf2 = (path, now) => {
   try {
     return now - statSync3(path).mtimeMs;
@@ -1283,7 +1279,7 @@ async function withLease(lockPath, options, work) {
       if (Date.now() >= deadline) {
         return { kind: "failed", busy: true, reason: `the lock at ${lockPath} stayed held for ${Math.round((options.waitMs ?? WAIT_MS2) / 1000 * 10) / 10}s` };
       }
-      await sleep(Math.min(backoffDelayMs2(attempt++, random), Math.max(1, deadline - Date.now())));
+      await sleep(Math.min(backoffDelayMs(attempt++, random), Math.max(1, deadline - Date.now())));
     }
   }
   const owned = fd;
@@ -1312,7 +1308,7 @@ async function withLease(lockPath, options, work) {
       }
       if (Date.now() >= releaseBy)
         break;
-      await sleep(POLL_MS2);
+      await sleep(POLL_MS);
     }
   }
 }

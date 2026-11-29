@@ -5722,11 +5722,19 @@ import { AsyncLocalStorage } from "async_hooks";
 import { randomUUID } from "crypto";
 import { closeSync as closeSync3, openSync as openSync3, statSync, unlinkSync as unlinkSync2, writeSync } from "fs";
 import { hostname } from "os";
+
+// lib/src/backoff.ts
+var POLL_MS = 20;
+var POLL_MAX_MS = 400;
+function backoffDelayMs(attempt, random = Math.random) {
+  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
+  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
+}
+
+// lib/src/lease-lock.ts
 var LEASE_MS = 120000;
 var RENEW_MS = 20000;
 var WAIT_MS = 120000;
-var POLL_MS = 20;
-var POLL_MAX_MS = 400;
 function parseLeaseRecord(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     return;
@@ -5746,10 +5754,6 @@ function leaseAbandoned(record, facts) {
 }
 var insideLock = new AsyncLocalStorage;
 var stealPathFor = (lock) => `${lock}.steal`;
-function backoffDelayMs(attempt, random = Math.random) {
-  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
-  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
-}
 var ageOf = (path, now) => {
   try {
     return now - statSync(path).mtimeMs;
