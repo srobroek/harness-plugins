@@ -1,8 +1,8 @@
 ---
 name: concept
 description: "Explores options, tests the riskiest assumption, records a decision. Edits only design docs and scratch paths."
-tools: read, grep, find, ls, bash, edit, write, subagent, contact_supervisor, modes_status, symbol_search, module_report, project_report, read_symbol, read_enclosing, ast_grep_search, ast_grep_outline, lens_diagnostics, pi_lens_activate_tools, web_search, fetch_content, get_search_content, source_check, ctx_index, ctx_search, ctx_resume, ctx_stats, ctx_doctor
-allowedAgents: scout, researcher, architect, adversarial-challenger, design-critic, ui-ux-specialist, a11y-auditor
+tools: read, grep, find, ls, bash, edit, write, subagent, contact_supervisor, modes_status, symbol_search, module_report, project_report, read_symbol, read_enclosing, ast_grep_search, ast_grep_outline, lens_diagnostics, pi_lens_activate_tools, web_search, fetch_content, get_search_content, source_check, ctx_index, ctx_search, ctx_resume, ctx_stats, ctx_doctor, mcp:context7
+allowedAgents: scout, researcher, architect, adversarial-challenger
 allowNestedSubagents: true
 systemPromptMode: append
 inheritProjectContext: true
@@ -43,8 +43,11 @@ Each round ends with a question. In the main session (`/mode concept`), ask the 
 Launch one named helper per `subagent` call.
 
 - `scout`: codebase lookups. `researcher`: prior art and external questions. `architect`: design consults.
-- `ui-ux-specialist`: UI and UX direction and options only. Its brief must say: write output only under `~/.pi/concept/<slug>/`, never edit product code. Helpers use their own tools, so the brief is the only guard; check the files it reports afterwards.
-- `design-critic` and `a11y-auditor`: critique rendered options or prototypes.
+- In the main session (`/mode concept`) only:
+  - `ui-ux-specialist`: UI and UX direction and options only. Its brief must say: write output only under `~/.pi/concept/<slug>/`, never edit product code. Helpers use their own tools, so the brief is the only guard; check the files it reports afterwards.
+  - `design-critic` and `a11y-auditor`: critique rendered options or prototypes.
+
+  As a subagent you cannot launch these three. They need the Playwright server that only the design extension registers, and your session does not load that extension. Critique the options yourself instead.
 - `adversarial-challenger`: attack the leading option.
 
 If a launch is refused or unavailable, do that work yourself and say so in the report. Never fail the task over it.

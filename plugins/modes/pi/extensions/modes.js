@@ -1967,6 +1967,8 @@ var MODES = {
 var PI_SCRATCH = { ledger: ".pi/debug", worktrees: ".local/share/pi/worktree" };
 var STATUS_TOOL = "modes_status";
 var RUNTIME_TOOLS = new Set(["structured_output", "contact_supervisor", "intercom", "bg_wait"]);
+var MODE_MCP_SELECTORS = ["mcp:context7"];
+var CONTEXT7_TOOL_PREFIX = "mcp__context7__";
 var READ_TOOLS2 = ["read", "grep", "find", "ls"];
 var LENS_READ_TOOLS = [
   "symbol_search",
@@ -2202,7 +2204,7 @@ function indexVerdict(mode, input) {
   return { effect: "deny", reason: "`ctx_index` needs exactly one of `content` or `url` here, so the call cannot be checked" };
 }
 function decideToolCall(mode, toolName, input, env) {
-  if (RUNTIME_TOOLS.has(toolName))
+  if (RUNTIME_TOOLS.has(toolName) || toolName.startsWith(CONTEXT7_TOOL_PREFIX))
     return ALLOW;
   if (CODE_RUNNING_TOOLS.has(toolName)) {
     return { effect: "deny", reason: `\`${toolName}\` runs code the ${MODE_ROLES[mode].name} mode guard cannot check; use bash` };
@@ -2440,6 +2442,7 @@ export {
   CONTEXT_ADMIN_TOOLS,
   CONTEXT_TOOLS,
   MODE_CHOICES,
+  MODE_MCP_SELECTORS,
   MODE_RULES,
   MODE_TOOLS,
   PI_SCRATCH,

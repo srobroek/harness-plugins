@@ -15,6 +15,7 @@ import {
   decideToolCall,
   enterReminder,
   leaveReminder,
+  MODE_MCP_SELECTORS,
   MODE_RULES,
   MODE_TOOLS,
   PI_SCRATCH,
@@ -65,15 +66,20 @@ describe("pi rules and tools stay in step with the agents", () => {
     expect(MODE_RULES[id]).toEqual(rules)
   })
 
-  test.each(AGENT_IDS.map((id) => [id]))("%s.pi.md lists exactly the mode's tools", (id) => {
+  test.each(AGENT_IDS.map((id) => [id]))("%s.pi.md lists exactly the mode's tools, then its MCP selectors", (id) => {
     const tools = String(frontmatter(join(PLUGIN, "common", "agents", `${id}.pi.md`)).tools)
       .split(",")
       .map((tool) => tool.trim())
-    expect(tools).toEqual([...MODE_TOOLS[id]])
+    expect(tools).toEqual([...MODE_TOOLS[id], ...MODE_MCP_SELECTORS])
   })
 })
 
 describe("the tool allowlist", () => {
+  test.each(AGENT_IDS.map((id) => [id]))("%s allows context7's docs tools and refuses another MCP server's tools", (id) => {
+    expect(effect(id, "mcp__context7__query_docs", { libraryId: "/x/y", query: "q" })).toBe("allow")
+    expect(effect(id, "mcp__context7__resolve_library_id", { libraryName: "x", query: "q" })).toBe("allow")
+    expect(effect(id, "mcp__playwright__browser_navigate", { url: "https://example.com" })).toBe("deny")
+  })
   test("a tool outside the mode is refused, pi-subagents runtime tools pass", () => {
     expect(decide("refactor", "ast_grep_replace", {})).toEqual({ effect: "deny", reason: "`ast_grep_replace` is not available in Refactor mode" })
     expect(effect("debug", "lsp_navigation", {})).toBe("deny")
