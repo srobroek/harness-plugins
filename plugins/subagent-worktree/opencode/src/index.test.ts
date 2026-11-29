@@ -1928,6 +1928,44 @@ describe(MERGE_TOOL, () => {
     expect(lane(setup.fake)?.mergedInto).toEqual({ target: "main", head: "a".repeat(40) })
   })
 
+  test("list repairs a lane whose worktree and recorded parent checkout are both gone, through the parent session's surviving checkout", async () => {
+    let gone = false
+    const setup = await start({
+      exists: async (path) => !(gone && path !== "/survivor"),
+      commonDir: async (directory) => (gone && directory === "/gone-parent" ? undefined : setup.common),
+    })
+    await spawn(setup)
+    // A recorded parent checkout this process never resolved (as after a restart): its git common dir is not cached.
+    const recorded = [...setup.fake.storage.entries()].find(([key]) => key.startsWith(LANE_PREFIX))
+    if (recorded) setup.fake.storage.set(recorded[0], { ...(recorded[1] as Lane), parentDir: "/gone-parent" })
+    gone = true
+    Object.assign(setup.fake.sessions.get(PARENT) ?? {}, { location: { directory: "/survivor" } })
+    const result = await run(setup, { method: "list" })
+    expect(result.metadata.ok).toBe(true)
+    expect(result.metadata.repaired).toEqual(["ses_fake1"])
+    expect(lane(setup.fake)?.state).toBe("removed")
+  })
+
+  test("list reports a lane it cannot lock, moves nothing and still lists", async () => {
+    let gone = false
+    const setup = await start({
+      exists: async (path) => !gone || path === "/survivor",
+      commonDir: async (directory) => (gone && directory !== setup.common && directory !== "/survivor" ? undefined : setup.common),
+    })
+    await spawn(setup)
+    // A recorded parent checkout this process never resolved (as after a restart): its git common dir is not cached.
+    const recorded = [...setup.fake.storage.entries()].find(([key]) => key.startsWith(LANE_PREFIX))
+    if (recorded) setup.fake.storage.set(recorded[0], { ...(recorded[1] as Lane), parentDir: "/gone-parent" })
+    const before = setup.fake.sessions.get("ses_fake1")?.location
+    gone = true
+    Object.assign(setup.fake.sessions.get(PARENT) ?? {}, { location: { directory: "/also-gone" } })
+    const result = await run(setup, { method: "list" })
+    expect(result.metadata.ok).toBe(true)
+    expect(result.metadata.failed).toHaveLength(1)
+    expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+    expect(lane(setup.fake)?.state).toBe("active")
+  })
+
   test("an aborted signal stops before the merge and leaves the lane active", async () => {
     const setup = await start()
     await spawn(setup)

@@ -2121,7 +2121,7 @@ function createLifecycle(deps) {
       return;
     return await git.branchContains(lane.directory, oid, ref) ? ref : undefined;
   };
-  const updateLane = (lane, change) => withLock(lane.directory, lane.parentDir, async () => {
+  const updateLane = (lane, change, lockDir = lane.parentDir) => withLock(lane.directory, lockDir, async () => {
     const stored = await load(lane.child);
     if (stored === undefined || stored.child !== lane.child || laneStoreKey(stored) !== laneStoreKey(lane))
       return;
@@ -3609,19 +3609,31 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       return true;
     });
   };
-  const retire = async (lane2, state, locked = false) => {
+  const retire = async (lane2, state, locked = false, lockDir) => {
     if (locked) {
       const next = { ...lane2, state };
       await save(next);
       return next;
     }
-    return await lifecycle.updateLane(lane2, (stored) => stored.state === "active" ? { ...stored, state } : undefined) ?? await load(lane2.child) ?? lane2;
+    return await lifecycle.updateLane(lane2, (stored) => stored.state === "active" ? { ...stored, state } : undefined, lockDir) ?? await load(lane2.child) ?? lane2;
   };
   const repair = async (lane2, locked = false) => {
     if (lane2.state !== "active" || await exists(lane2.directory))
       return lane2;
+    let lockDir;
+    if (!locked) {
+      lockDir = await lockCheckout(lane2);
+      if (lockDir === undefined)
+        throw new Error(`no checkout of the repository of ${lane2.directory} can be found to lock the lane of ${lane2.child}; nothing was moved`);
+    }
     await moveHome(lane2);
-    return retire(lane2, "removed", locked);
+    return retire(lane2, "removed", locked, lockDir);
+  };
+  const lockCheckout = async (lane2) => {
+    if (await commonDirOf(lane2.parentDir) !== undefined)
+      return lane2.parentDir;
+    const directory = (await getSession(lane2.parent))?.location.directory;
+    return directory !== undefined && await commonDirOf(directory) !== undefined ? directory : undefined;
   };
   const after = async (event) => {
     if (event.tool !== SUBAGENT_TOOL)
@@ -3716,8 +3728,14 @@ ${note}`,
     const session = await getSession(caller);
     const lanes = (await scan()).filter((lane2) => lane2.state === "active").filter((lane2) => session ? lane2.projectID === session.projectID : lane2.parent === caller).sort((a, b) => a.branch.localeCompare(b.branch));
     const repaired = [];
+    const failed = [];
     const checked = await Promise.all(lanes.map(async (lane2) => {
-      const fixed = await repair(lane2);
+      const fixed = await repair(lane2).catch((error) => {
+        failed.push(`${lane2.child}: ${errorMessage(error)}`);
+        return;
+      });
+      if (fixed === undefined)
+        return;
       if (fixed.state === "removed") {
         repaired.push(lane2.child);
         return;
@@ -3732,10 +3750,12 @@ ${note}`,
     const reports = checked.filter((report) => report !== undefined);
     return {
       content: formatLaneList(reports, caller) + (repaired.length ? `
-Missing worktrees: moved child sessions back to their parent directory: ${repaired.join(", ")}.` : ""),
+Missing worktrees: moved child sessions back to their parent directory: ${repaired.join(", ")}.` : "") + (failed.length ? `
+Not repaired: ${failed.join("; ")}.` : ""),
       metadata: {
         ok: true,
         repaired,
+        failed,
         lanes: reports.map(({ lane: lane2, status, child, parent }) => ({
           sessionID: lane2.child,
           parent: lane2.parent,
