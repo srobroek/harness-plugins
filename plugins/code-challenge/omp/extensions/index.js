@@ -2193,14 +2193,22 @@ function childEnv(source = Bun.env, extra = { NO_COLOR: "1", FORCE_COLOR: "0" })
 // plugins/code-challenge/opencode/src/scan/exec.ts
 var MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 var MAX_STDERR_BYTES = 1024 * 1024;
-function bounded(source, max, onOverflow) {
+function bounded(source, max, onOverflow, onReadError = () => {}) {
   if (!(source instanceof ReadableStream))
     return source;
   const reader = source.getReader();
   let total = 0;
   return new ReadableStream({
     async pull(controller) {
-      const chunk = await reader.read().catch(() => ({ done: true, value: undefined }));
+      let failure;
+      const chunk = await reader.read().catch((error) => {
+        failure = error instanceof Error ? error.message : String(error);
+        return { done: true, value: undefined };
+      });
+      if (failure !== undefined) {
+        onReadError(failure);
+        return controller.close();
+      }
       if (chunk.done)
         return controller.close();
       total += chunk.value.byteLength;
@@ -2222,7 +2230,14 @@ var spawnTool = async (argv, options) => {
   const { cwd, timeoutMs, signal } = options;
   try {
     const child = Bun.spawn(argv, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: childEnv(), detached: true });
-    const state = { overflow: null };
+    const state = {
+      overflow: null,
+      readError: null
+    };
+    const failed = (stream) => (reason) => {
+      state.readError ??= { stream, reason };
+      killChild(child, true);
+    };
     const over = (stream) => () => {
       state.overflow ??= stream;
       killChild(child, true);
@@ -2234,11 +2249,15 @@ var spawnTool = async (argv, options) => {
         return child.signalCode;
       },
       kill: (s) => child.kill(s),
-      stdout: bounded(child.stdout, options.maxStdoutBytes ?? MAX_STDOUT_BYTES, over("stdout")),
-      stderr: bounded(child.stderr, options.maxStderrBytes ?? MAX_STDERR_BYTES, over("stderr"))
+      stdout: bounded(child.stdout, options.maxStdoutBytes ?? MAX_STDOUT_BYTES, over("stdout"), failed("stdout")),
+      stderr: bounded(child.stderr, options.maxStderrBytes ?? MAX_STDERR_BYTES, over("stderr"), failed("stderr"))
     };
     const run = await supervise(guarded, { timeoutMs, signal, group: true });
-    return state.overflow === null ? run : { kind: "overflow", stream: state.overflow, stdout: "", stderr: "" };
+    if (state.overflow !== null)
+      return { kind: "overflow", stream: state.overflow, stdout: "", stderr: "" };
+    if (state.readError !== null)
+      return { kind: "read-error", ...state.readError, stdout: "", stderr: "" };
+    return run;
   } catch (error) {
     return { kind: "exited", exitCode: 127, signalCode: null, stdout: "", stderr: String(error) };
   }
@@ -3490,6 +3509,10 @@ async function runScan(input, deps = {}, signal) {
       if (run.kind === "overflow") {
         const cap = run.stream === "stdout" ? MAX_STDOUT_BYTES : MAX_STDERR_BYTES;
         entry("gap", `${run.stream} exceeded ${cap / MiB} MiB; the tool was ended`);
+        continue;
+      }
+      if (run.kind === "read-error") {
+        entry("gap", `reading ${run.stream} failed: ${run.reason}`);
         continue;
       }
       if (run.kind === "lost") {

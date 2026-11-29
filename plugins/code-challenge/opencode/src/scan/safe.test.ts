@@ -56,6 +56,16 @@ describe("output directories", () => {
     expect(readFileSync(victim, "utf8")).toBe("precious")
   })
 
+  test("a recipe whose output could not be read is a gap and earlier recipes keep their results", async () => {
+    const { root, exec: base } = gitRepoFixture()
+    const exec: typeof base = async (argv, options) =>
+      argv.some((a) => a.includes("vulture")) ? { kind: "read-error", stream: "stdout", reason: "stream broke", stdout: "", stderr: "" } : base(argv, options)
+    const report = await runScan({ root, languages: ["python"] }, { exec, which: withTools("ruff", "vulture", "git") })
+    expect(report.candidates.length).toBeGreaterThan(0)
+    expect(report.coverage.find((c) => c.recipe === "vulture:dead")).toMatchObject({ status: "gap" })
+    expect(report.coverage.find((c) => c.recipe === "vulture:dead")?.reason).toContain("stream broke")
+  })
+
   test("a second run with the same id overwrites its own outputs", async () => {
     const { root, exec, which } = gitRepoFixture()
     await runScan({ root, languages: ["python"], runId: "r1" }, { exec, which })

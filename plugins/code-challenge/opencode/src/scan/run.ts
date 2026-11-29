@@ -352,6 +352,10 @@ export async function runScan(input: ScanInput, deps: ScanDeps = {}, signal?: Ab
         entry("gap", `${run.stream} exceeded ${cap / MiB} MiB; the tool was ended`)
         continue
       }
+      if (run.kind === "read-error") {
+        entry("gap", `reading ${run.stream} failed: ${run.reason}`)
+        continue
+      }
       if (run.kind === "lost") {
         entry("gap", "the process vanished without an exit status")
         continue
