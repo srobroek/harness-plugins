@@ -115,20 +115,45 @@ export const API_REQUEST_TIMEOUT_MS = 30_000
 /** Deadline for a whole `info` or `transcript` call, which may page. */
 export const API_CALL_DEADLINE_MS = 120_000
 
-/** Run `work` under a deadline of `ms` combined with the caller's `signal`; also stops when the runner ignores its signal. */
-async function withDeadline<T>(ms: number, caller: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const timeout = AbortSignal.timeout(ms)
-  const signal = caller ? AbortSignal.any([timeout, caller]) : timeout
+/** One clearable deadline: aborts after `ms` or when `caller` aborts. Call `clear` when the work it bounds is done. */
+function deadlineScope(ms: number, caller: AbortSignal | undefined): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new Error(`the api source did not answer within ${ms} ms`)), ms)
+  ;(timer as { unref?: () => void }).unref?.()
+  const onCaller = () => controller.abort(caller?.reason ?? new Error("aborted"))
+  if (caller?.aborted) onCaller()
+  else caller?.addEventListener("abort", onCaller, { once: true })
+  return {
+    signal: controller.signal,
+    clear: () => {
+      clearTimeout(timer)
+      caller?.removeEventListener("abort", onCaller)
+    },
+  }
+}
+
+/** Settle with `work`, or reject when `signal` aborts, also when the runner ignores its signal. */
+async function raceAbort<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
   let onAbort: (() => void) | undefined
   const expired = new Promise<never>((_, reject) => {
-    onAbort = () => reject(caller?.aborted ? (caller.reason ?? new Error("aborted")) : new Error(`the api source did not answer within ${ms} ms`))
+    onAbort = () => reject(signal.reason ?? new Error("aborted"))
     if (signal.aborted) onAbort()
     else signal.addEventListener("abort", onAbort, { once: true })
   })
   try {
-    return await Promise.race([work(signal), expired])
+    return await Promise.race([work, expired])
   } finally {
     if (onAbort) signal.removeEventListener("abort", onAbort)
+  }
+}
+
+/** Run `work` under a deadline of `ms` combined with the caller's `signal`; the deadline is cleared when the call settles. */
+async function withDeadline<T>(ms: number, caller: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const scope = deadlineScope(ms, caller)
+  try {
+    return await raceAbort(scope.signal, work(scope.signal))
+  } finally {
+    scope.clear()
   }
 }
 
@@ -177,27 +202,27 @@ export function apiSource(run: ApiRunner, options: { pageSize?: number; maxMessa
     complete: true,
     async *roots(query, caller) {
       const seen = new Set<string>()
-      const deadline = AbortSignal.timeout(deadlineMs)
-      const signal = caller ? AbortSignal.any([deadline, caller]) : deadline
-      const fetchPage = (path: string) =>
-        withDeadline(deadlineMs, signal, (s) => get(path, s)).catch((error) => {
-          throw deadline.aborted && !caller?.aborted ? new Error(`the api source did not finish listing sessions within ${deadlineMs} ms`) : error
-        })
-      let page = unwrap(await fetchPage(`/api/session?${queryString(listQuery(query, pageSize))}`))
-      for (;;) {
-        signal.throwIfAborted()
-        const data = isRecord(page) && Array.isArray(page.data) ? page.data : []
-        for (const raw of data) {
-          const summary = toSummary(raw)
-          if (summary) yield summary
+      const scope = deadlineScope(deadlineMs, caller)
+      try {
+        const fetchPage = (path: string) => raceAbort(scope.signal, get(path, scope.signal))
+        let page = unwrap(await fetchPage(`/api/session?${queryString(listQuery(query, pageSize))}`))
+        for (;;) {
+          scope.signal.throwIfAborted()
+          const data = isRecord(page) && Array.isArray(page.data) ? page.data : []
+          for (const raw of data) {
+            const summary = toSummary(raw)
+            if (summary) yield summary
+          }
+          const cursor = isRecord(page) && isRecord(page.cursor) ? page.cursor.next : undefined
+          if (typeof cursor !== "string" || !cursor) return
+          if (seen.has(cursor)) throw new Error(`the api source returned a repeated cursor (${cursor}); listing stopped`)
+          seen.add(cursor)
+          // Let timers run: a runner that answers from memory would otherwise starve the deadline.
+          await new Promise<void>((resolve) => setTimeout(resolve, 0))
+          page = unwrap(await fetchPage(`/api/session?${queryString({ cursor })}`))
         }
-        const cursor = isRecord(page) && isRecord(page.cursor) ? page.cursor.next : undefined
-        if (typeof cursor !== "string" || !cursor) return
-        if (seen.has(cursor)) throw new Error(`the api source returned a repeated cursor (${cursor}); listing stopped`)
-        seen.add(cursor)
-        // Let timers run: a runner that answers from memory would otherwise starve the deadline.
-        await new Promise<void>((resolve) => setTimeout(resolve, 0))
-        page = unwrap(await fetchPage(`/api/session?${queryString({ cursor })}`))
+      } finally {
+        scope.clear()
       }
     },
     async info(id, caller) {

@@ -2708,22 +2708,45 @@ function ctxSource(session, pageSize = 50) {
 }
 var API_REQUEST_TIMEOUT_MS = 30000;
 var API_CALL_DEADLINE_MS = 120000;
-async function withDeadline(ms, caller, work) {
-  const timeout = AbortSignal.timeout(ms);
-  const signal = caller ? AbortSignal.any([timeout, caller]) : timeout;
+function deadlineScope(ms, caller) {
+  const controller = new AbortController;
+  const timer = setTimeout(() => controller.abort(new Error(`the api source did not answer within ${ms} ms`)), ms);
+  timer.unref?.();
+  const onCaller = () => controller.abort(caller?.reason ?? new Error("aborted"));
+  if (caller?.aborted)
+    onCaller();
+  else
+    caller?.addEventListener("abort", onCaller, { once: true });
+  return {
+    signal: controller.signal,
+    clear: () => {
+      clearTimeout(timer);
+      caller?.removeEventListener("abort", onCaller);
+    }
+  };
+}
+async function raceAbort(signal, work) {
   let onAbort;
   const expired = new Promise((_, reject) => {
-    onAbort = () => reject(caller?.aborted ? caller.reason ?? new Error("aborted") : new Error(`the api source did not answer within ${ms} ms`));
+    onAbort = () => reject(signal.reason ?? new Error("aborted"));
     if (signal.aborted)
       onAbort();
     else
       signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
-    return await Promise.race([work(signal), expired]);
+    return await Promise.race([work, expired]);
   } finally {
     if (onAbort)
       signal.removeEventListener("abort", onAbort);
+  }
+}
+async function withDeadline(ms, caller, work) {
+  const scope = deadlineScope(ms, caller);
+  try {
+    return await raceAbort(scope.signal, work(scope.signal));
+  } finally {
+    scope.clear();
   }
 }
 function spawnApiRunner(command = ["opencode"], args = [], timeoutMs = API_REQUEST_TIMEOUT_MS) {
@@ -2764,28 +2787,29 @@ function apiSource(run, options = {}) {
     complete: true,
     async* roots(query, caller) {
       const seen = new Set;
-      const deadline = AbortSignal.timeout(deadlineMs);
-      const signal = caller ? AbortSignal.any([deadline, caller]) : deadline;
-      const fetchPage = (path) => withDeadline(deadlineMs, signal, (s) => get(path, s)).catch((error) => {
-        throw deadline.aborted && !caller?.aborted ? new Error(`the api source did not finish listing sessions within ${deadlineMs} ms`) : error;
-      });
-      let page = unwrap(await fetchPage(`/api/session?${queryString(listQuery(query, pageSize))}`));
-      for (;; ) {
-        signal.throwIfAborted();
-        const data = isRecord(page) && Array.isArray(page.data) ? page.data : [];
-        for (const raw of data) {
-          const summary = toSummary(raw);
-          if (summary)
-            yield summary;
+      const scope = deadlineScope(deadlineMs, caller);
+      try {
+        const fetchPage = (path) => raceAbort(scope.signal, get(path, scope.signal));
+        let page = unwrap(await fetchPage(`/api/session?${queryString(listQuery(query, pageSize))}`));
+        for (;; ) {
+          scope.signal.throwIfAborted();
+          const data = isRecord(page) && Array.isArray(page.data) ? page.data : [];
+          for (const raw of data) {
+            const summary = toSummary(raw);
+            if (summary)
+              yield summary;
+          }
+          const cursor = isRecord(page) && isRecord(page.cursor) ? page.cursor.next : undefined;
+          if (typeof cursor !== "string" || !cursor)
+            return;
+          if (seen.has(cursor))
+            throw new Error(`the api source returned a repeated cursor (${cursor}); listing stopped`);
+          seen.add(cursor);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          page = unwrap(await fetchPage(`/api/session?${queryString({ cursor })}`));
         }
-        const cursor = isRecord(page) && isRecord(page.cursor) ? page.cursor.next : undefined;
-        if (typeof cursor !== "string" || !cursor)
-          return;
-        if (seen.has(cursor))
-          throw new Error(`the api source returned a repeated cursor (${cursor}); listing stopped`);
-        seen.add(cursor);
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        page = unwrap(await fetchPage(`/api/session?${queryString({ cursor })}`));
+      } finally {
+        scope.clear();
       }
     },
     async info(id, caller) {

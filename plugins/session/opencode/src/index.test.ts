@@ -205,6 +205,41 @@ describe("api source", () => {
     await expect(source.transcript("ses_a", {})).rejects.toThrow("did not answer")
   })
 
+  test("a finished listing and a settled info call leave no pending deadline timer", async () => {
+    const realSet = globalThis.setTimeout
+    const realClear = globalThis.clearTimeout
+    const live = new Set<unknown>()
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      const handle: unknown = realSet(() => {
+        live.delete(handle)
+        fn()
+      }, ms)
+      live.add(handle)
+      return handle
+    }) as unknown as typeof setTimeout
+    globalThis.clearTimeout = ((handle: Parameters<typeof clearTimeout>[0]) => {
+      live.delete(handle)
+      realClear(handle)
+    }) as typeof clearTimeout
+    try {
+      let n = 0
+      const source = apiSource(async (path) => {
+        if (path.startsWith("/api/session?")) return JSON.stringify({ data: [], cursor: n++ < 3 ? { next: `c${n}` } : {} })
+        return JSON.stringify({ data: { id: "ses_a", projectID: "p", time: { created: 1, updated: 2 }, location: { directory: "/r" } } })
+      })
+      for await (const _ of source.roots({})) void _
+      await source.info("ses_a")
+      // An abandoned listing clears its deadline too.
+      const early = apiSource(async () => JSON.stringify({ data: [{ id: "ses_a", projectID: "p", time: { created: 1, updated: 2 }, location: { directory: "/r" } }], cursor: { next: "x" } }))
+      for await (const _ of early.roots({})) break
+      expect(live.size).toBe(0)
+    } finally {
+      globalThis.setTimeout = realSet
+      globalThis.clearTimeout = realClear
+      for (const handle of live) realClear(handle as Parameters<typeof clearTimeout>[0])
+    }
+  })
+
   test("the caller's signal aborts an in-flight api request before the deadline", async () => {
     const seen: Array<AbortSignal | undefined> = []
     const source = apiSource((_path, signal) => {
