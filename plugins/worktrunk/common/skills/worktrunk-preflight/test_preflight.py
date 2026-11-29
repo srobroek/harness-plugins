@@ -282,6 +282,22 @@ class PreflightRegressionTests(unittest.TestCase):
             self.assertIn("[post-start]", result.detail)
             self.assertIn("copy-ignored", result.detail)
 
+    def test_provisioning_copy_hook_is_bounded_and_still_recognised(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "home"
+            with patch.object(Path, "home", return_value=home):
+                absent = preflight.check_provisioning_hook(FakeContext(root))
+            self.assertIn("alarm 600", absent.detail)
+            config = home / ".config" / "worktrunk" / "config.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text(
+                f"[post-start]\ncopy-ignored = {json.dumps(preflight.PROVISIONING_COPY_COMMAND)}\n", encoding="utf-8"
+            )
+            with patch.object(Path, "home", return_value=home):
+                result = preflight.check_provisioning_hook(FakeContext(root))
+            self.assertEqual(result.status, "pass")
+
     def test_provisioning_hook_requires_uv_sync_for_uv_project(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -326,7 +342,7 @@ class PreflightRegressionTests(unittest.TestCase):
             self.assertEqual(result["status"], "pass")
             self.assertEqual(
                 config.read_text(encoding="utf-8"),
-                original + '\n[post-start]\ncopy-ignored = "wt step copy-ignored --require-include"\n',
+                original + f"\n[post-start]\ncopy-ignored = {json.dumps(preflight.PROVISIONING_COPY_COMMAND)}\n",
             )
             self.assertIn("wt config approvals add", result["detail"])
 

@@ -22,7 +22,12 @@ APPROVALS_FIX = "wt config approvals add --yes"
 MERGE_FIX = "wt merge --no-squash --no-ff"
 WORKTREE_FIX = "wt switch -y --create --no-cd --base <base-commit> --format json <branch>"
 
-PROVISIONING_COPY_COMMAND = "wt step copy-ignored --require-include"
+# Seconds before the provisioning copy is killed, so a stuck walk cannot block lane setup.
+PROVISIONING_COPY_TIMEOUT_SECONDS = 600
+# perl is on macOS and Linux; stock macOS has no `timeout`. alarm survives exec.
+PROVISIONING_COPY_COMMAND = (
+    f"perl -e 'alarm {PROVISIONING_COPY_TIMEOUT_SECONDS}; exec @ARGV' wt step copy-ignored --require-include"
+)
 PROVISIONING_UV_COMMAND = "uv sync"
 PROVISIONING_FIX = "rerun with --apply; project hooks require `wt config approvals add` before the next worktree"
 

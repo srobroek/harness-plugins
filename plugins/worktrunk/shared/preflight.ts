@@ -15,7 +15,10 @@ import { parse as parseToml } from "smol-toml"
 export const APPROVALS_FIX = "wt config approvals add --yes"
 export const MERGE_FIX = "wt merge --no-squash --no-ff"
 export const WORKTREE_FIX = "wt switch -y --create --no-cd --base <base-commit> --format json <branch>"
-export const PROVISIONING_COPY_COMMAND = "wt step copy-ignored --require-include"
+/** Seconds before the provisioning copy is killed so a stuck walk cannot block lane creation. */
+export const PROVISIONING_COPY_TIMEOUT_SECONDS = 600
+// perl is on macOS and Linux; `timeout` is missing from stock macOS. alarm survives exec.
+export const PROVISIONING_COPY_COMMAND = `perl -e 'alarm ${PROVISIONING_COPY_TIMEOUT_SECONDS}; exec @ARGV' wt step copy-ignored --require-include`
 export const PROVISIONING_UV_COMMAND = "uv sync"
 export const PROVISIONING_FIX =
   "rerun with --apply; project hooks require `wt config approvals add` before the next worktree"

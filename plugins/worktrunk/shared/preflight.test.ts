@@ -15,6 +15,7 @@ import {
   checkProvisioningInclude,
   checkWtAvailable,
   commandResult,
+  PROVISIONING_COPY_COMMAND,
   type PreflightContext,
   type RunOptions,
   runPreflight,
@@ -242,6 +243,16 @@ describe("worktrunk preflight", () => {
     expect(found.detail).toContain("copy-ignored")
   })
 
+  test("the emitted copy hook is bounded by a timeout and still counts as the copy hook", async () => {
+    const found = await checkProvisioningHook(new FakeContext(scratch()))
+    expect(found.detail).toContain("alarm 600")
+    const root = scratch()
+    const config = join(root, "home", ".config", "worktrunk", "config.toml")
+    mkdirSync(join(config, ".."), { recursive: true })
+    writeFileSync(config, `[post-start]\ncopy-ignored = ${JSON.stringify(PROVISIONING_COPY_COMMAND)}\n`)
+    expect((await checkProvisioningHook(new FakeContext(root))).status).toBe("pass")
+  })
+
   test("a uv project requires uv sync", async () => {
     const root = scratch()
     writeFileSync(join(root, "pyproject.toml"), '[project]\nname = "example"\n')
@@ -273,7 +284,7 @@ describe("worktrunk preflight", () => {
     expect(report.ok).toBe(true)
     expect(found?.status).toBe("pass")
     expect(readFileSync(config, "utf8")).toBe(
-      `${original}\n[post-start]\ncopy-ignored = "wt step copy-ignored --require-include"\n`,
+      `${original}\n[post-start]\ncopy-ignored = ${JSON.stringify(PROVISIONING_COPY_COMMAND)}\n`,
     )
     expect(found?.detail).toContain("wt config approvals add")
   })
