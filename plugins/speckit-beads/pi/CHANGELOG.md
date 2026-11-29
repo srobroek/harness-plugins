@@ -1,3 +1,9 @@
+## speckit-beads [2.1.1](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v2.1.0...speckit-beads--v2.1.1) (2026-11-29)
+
+### Bug Fixes
+
+* ship trunk-dev and worktrunk to OMP, bound the provisioning hook, fail the Claude agent guard closed ([0411610](https://github.com/srobroek/harness-plugins/commit/041161067223ab93ba3ce802d60ef4c64e91b0e0)), closes [#170](https://github.com/srobroek/harness-plugins/issues/170)
+
 ## speckit-beads [2.1.0](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v2.0.1...speckit-beads--v2.1.0) (2026-11-29)
 
 ### Features
