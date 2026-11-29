@@ -11,7 +11,7 @@
 #
 # Bond it under its epic, or under a SpecKit run's implement step for one user story:
 #   bd mol bond beads-feature <parent> --type parallel --pour --ref <slug> --var title="<title>"
-# Then title the root after the feature: bd update <root> --title "<title>".
+# bd titles the root from the title var (a formula without one gets the formula name).
 # bd refuses to close a step while it has an open child, so tasks hold implement open and
 # findings hold review open; no waits_for is needed.
 formula = "beads-feature"

@@ -78,8 +78,8 @@ When a stub, swap bead or contract misbehaves, or a bead is missing from
 MUST split an epic that ships as more than one change into features. Under the
 epic, put one `beads-feature` molecule per feature, and the tasks under each
 feature's `implement` step. A task-sized epic keeps its tasks directly.
-MUST bond each feature under its epic, never pour and reparent. Title its root
-after the feature. Install the formula with `beads_formulas` first.
+MUST bond each feature under its epic, never pour and reparent. Pass the feature's
+name as `--var title`. Install the formula with `beads_formulas` first.
 NEVER link an epic to its own features or their steps with `blocks`.
 MUST put cross-feature order on task edges.
 MUST read [references/hierarchy.md](references/hierarchy.md) before planning

@@ -3795,7 +3795,7 @@ var FORMULAS = ["beads-feature"];
 var FORMULAS_DIR = join4(dirname4(fileURLToPath(import.meta.url)), "..", "formulas");
 var USAGE = [
   "Bond a feature under its epic: bd mol bond beads-feature <epic> --type parallel --pour --ref <slug> --var title=<title>",
-  "Then title its root: bd update <root> --title <title>. Pass --var tdd=no to drop the tests step."
+  "bd titles the root from the title var. Pass --var tdd=no to drop the tests step."
 ];
 function formulaWorkspace(explicit, cwd, store) {
   if (explicit !== undefined)

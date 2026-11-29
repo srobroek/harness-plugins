@@ -36,8 +36,7 @@ epic                               bd epic
    `bd mol bond beads-feature <epic> --type parallel --pour --ref <slug> --var title="<feature>"`.
 2. For a spike, add `--var tdd=no`. That drops the tests step.
 3. Read the root id from `id_mapping["beads-feature"]`. It reads `<epic>.<slug>`.
-4. Run `bd update <root> --claim --title "<feature>"`. A bond names the root after
-   the formula, and `bd mol bond` has no title flag.
+4. Claim the root: `bd update <root> --claim`. bd titles it from the `title` var.
 5. File the feature's tasks with `parent_id` set to the feature's `implement` step.
 6. Under `tdd=yes`, file the acceptance-test tasks under the `tests` step.
 

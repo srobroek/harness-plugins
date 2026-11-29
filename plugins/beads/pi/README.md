@@ -206,8 +206,8 @@ a molecule with six steps:
 5. `review`, which holds one child bead per finding
 6. `deliver`
 
-Bond it under the epic with `bd mol bond beads-feature <epic> --type parallel --pour --ref <slug> --var title="<feature>"`,
-then title the root after the feature. The `beads-ledger` skill's `references/hierarchy.md`
+Bond it under the epic with `bd mol bond beads-feature <epic> --type parallel --pour --ref <slug> --var title="<feature>"`.
+bd titles the root from `title`. The `beads-ledger` skill's `references/hierarchy.md`
 gives the full route, including user stories under a SpecKit run.
 
 The `beads_formulas` tool, on OpenCode and pi, copies the formula into `.beads/formulas/`.

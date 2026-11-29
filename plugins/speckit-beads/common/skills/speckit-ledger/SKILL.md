@@ -107,8 +107,8 @@ keeps its tasks directly under the implement step.
 2. For each story, bond a feature under the implement step:
    `bd mol bond beads-feature <implement-step-id> --type parallel --pour --ref us<N> --var title="US<N> <story>"`.
    When the spec does not ask for tests, add `--var tdd=no`.
-3. Title the feature root and give it the spec id:
-   `bd update <root> --claim --title "US<N> <story>" --spec-id <NNN-slug>`.
+3. Claim the feature root and give it the spec id:
+   `bd update <root> --claim --spec-id <NNN-slug>`. bd titles the root from `title`.
 4. In `tasks.graph.json`, set each task's `parent_id` to its story feature's
    `implement` step. Set it to the feature's `tests` step for the story's test tasks.
 5. Read the tasks back with `bd query 'spec_id="<NNN-slug>"' --json`. A query by
