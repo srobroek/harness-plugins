@@ -806,10 +806,38 @@ var failed = (source, reason, extra = {}) => ({
   ...extra
 });
 var message = (error) => error instanceof Error ? error.message : String(error);
+var MAX_BODY_BYTES = 5 * 1024 * 1024;
+async function readCapped(res, max) {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > max) {
+    await res.body?.cancel().catch(() => {});
+    return;
+  }
+  if (res.body === null)
+    return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder;
+  let total = 0;
+  let text = "";
+  for (;; ) {
+    const { done, value } = await reader.read();
+    if (done)
+      return text + decoder.decode();
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
 async function getText(fetchFn, url, signal, init) {
   try {
     const res = await fetchFn(url, { ...init, signal });
-    return { ok: res.ok, status: res.status, text: await res.text() };
+    const text = await readCapped(res, MAX_BODY_BYTES);
+    if (text === undefined)
+      return { ok: false, status: 0, text: `response too large (over ${MAX_BODY_BYTES} bytes)` };
+    return { ok: res.ok, status: res.status, text };
   } catch (error) {
     return { ok: false, status: 0, text: message(error) };
   }
