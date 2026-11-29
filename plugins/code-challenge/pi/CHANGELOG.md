@@ -1,3 +1,9 @@
+## code-challenge [2.3.1](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.3.0...code-challenge--v2.3.1) (2026-11-29)
+
+### Bug Fixes
+
+* seven code-challenge findings in lib, session, safety, find-tools, model-roles and code-challenge ([b4a1cca](https://github.com/srobroek/harness-plugins/commit/b4a1cca67dec404fd48919ef92e62fb5cb63201a))
+
 ## code-challenge [2.3.0](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.2.1...code-challenge--v2.3.0) (2026-11-29)
 
 ### Features
