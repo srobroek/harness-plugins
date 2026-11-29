@@ -78,9 +78,12 @@ Each step names its agent in `metadata.execution_agent_type`. The beads plugin's
 2. The reviewer records the pass: `bd update <review-step> --set-metadata review_pass=<N>`.
 3. The fixing agents work the findings. The review step stays open, because bd
    refuses to close a step with an open child.
-4. After the fixing agents close every finding, the reviewer runs the next pass.
-5. A pass that files no finding closes the review step.
-6. After pass 3 with open findings, stop. Hand the step to the person.
+4. A fix can change behavior that the docs describe. That fix also updates those
+   docs, by the docs step's scope, and names the changed files on its finding.
+5. After the fixing agents close every finding, the reviewer runs the next pass.
+   That pass covers the docs again.
+6. A pass that files no finding closes the review step.
+7. After pass 3 with open findings, stop. Hand the step to the person.
 
 A bd `loop` cannot do this. bd expands a `count` or `range` loop at pour time.
 For an `until` loop, bd pours one pass with a `loop:` label, and nothing in bd
@@ -90,14 +93,15 @@ runs the next pass.
 
 Every step has the label `feature:<step>`. For example,
 `bd ready --label feature:review` lists every review that waits, in every feature.
-bd does not fill variables into labels, so a label cannot name the feature.
+Before 1.4.0, bd does not fill variables into labels, so a label cannot name the
+feature (gastownhall/beads#5754).
 
 ## Routing and assignee
 
 Route with `metadata.execution_agent_type`, never with a step's `assignee`.
 
 - A preset assignee blocks `bd update --claim` for everyone else.
-- In bd 1.3.4, bd also leaves `{{var}}` unexpanded in `assignee`.
+- Before 1.4.0, bd also leaves `{{var}}` unexpanded in `assignee`.
 - The assignee records who holds the claim. `--claim` sets it from `BD_ACTOR`.
 
 ## Order between features

@@ -17,8 +17,9 @@
 # findings hold review open; no waits_for is needed.
 #
 # Each step carries a fixed `feature:<step>` label, so `bd ready --label feature:review`
-# lists every review waiting across features. bd does not substitute vars in labels or
-# metadata, so neither can carry the feature's name.
+# lists every review waiting across features. bd before 1.4.0 does not fill variables into
+# labels, metadata or assignee (gastownhall/beads#5754, fixed in 1.4.0), so neither the
+# labels nor the metadata name the feature.
 #
 # The review loop lives in the review step's description, not in a bd `loop`: bd cooks a
 # conditional loop once and leaves its `until` to an external runtime it does not ship.
@@ -84,7 +85,7 @@ type = "task"
 needs = ["docs"]
 labels = ["feature:review"]
 metadata = { execution_agent_type = "code-reviewer" }
-description = "Review the feature's code, tests and docs together against its acceptance criteria, in passes. Each pass: file every finding as a child of this step (bd create --parent <this step>) with execution_agent_type set to the agent that fixes it, usually implementer, and record the pass number with bd update <this step> --set-metadata review_pass=<N>. The fixes go back to those agents; when every finding has closed, review again. Close this step after a pass that files no finding. After pass 3 with findings still open, stop and hand the step to the person."
+description = "Review the feature's code, tests and docs together against its acceptance criteria, in passes. Each pass: file every finding as a child of this step (bd create --parent <this step>) with execution_agent_type set to the agent that fixes it, usually implementer, and record the pass number with bd update <this step> --set-metadata review_pass=<N>. The fixes go back to those agents. A fix that changes behaviour the docs describe updates those docs in the same change, as the docs step defined them, and names the files on its finding. When every finding has closed, review again, docs included. Close this step after a pass that files no finding. After pass 3 with findings still open, stop and hand the step to the person."
 
 [[steps]]
 id = "signoff"

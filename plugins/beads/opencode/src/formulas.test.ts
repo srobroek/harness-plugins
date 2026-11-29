@@ -78,6 +78,7 @@ describe("beads-feature", () => {
     expect(step("review")?.description).toContain("child of this step")
     expect(step("review")?.description).toContain("review_pass")
     expect(step("review")?.description).toContain("After pass 3")
+    expect(step("review")?.description).toContain("updates those docs in the same change")
     expect(step("deliver")?.description).toContain("Flag:")
     expect(step("design")?.description).toContain("close this step with a note")
     expect(step("docs")?.description).toContain("README")
