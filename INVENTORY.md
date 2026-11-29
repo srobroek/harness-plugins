@@ -19,7 +19,7 @@
 | claude-compat | 0.5.4 | development | project | opencode |
 | code-challenge | 2.3.1 | development | global | opencode, omp, pi |
 | debate | 1.2.0 | productivity | global | opencode, claude, omp, pi |
-| delivery | 0.18.0 | development | global | opencode, pi |
+| delivery | 0.18.1 | development | global | opencode, pi |
 | dep-update | 0.8.0 | development | global | opencode, pi |
 | design | 0.12.1 | development | project | opencode, claude, pi |
 | docs | 0.5.1 | development | global | opencode, omp, pi |
