@@ -1,3 +1,9 @@
+## find-tools [0.6.2](https://github.com/srobroek/harness-plugins/compare/find-tools--v0.6.1...find-tools--v0.6.2) (2026-11-29)
+
+### Bug Fixes
+
+* seven code-challenge findings in lib, session, safety, find-tools, model-roles and code-challenge ([b4a1cca](https://github.com/srobroek/harness-plugins/commit/b4a1cca67dec404fd48919ef92e62fb5cb63201a))
+
 ## find-tools [0.6.1](https://github.com/srobroek/harness-plugins/compare/find-tools--v0.6.0...find-tools--v0.6.1) (2026-11-24)
 
 ## find-tools [0.6.0](https://github.com/srobroek/harness-plugins/compare/find-tools--v0.5.0...find-tools--v0.6.0) (2026-11-24)
