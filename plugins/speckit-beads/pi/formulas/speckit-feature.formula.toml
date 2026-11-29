@@ -142,7 +142,7 @@ id = "implement"
 title = "implement {{feature}}"
 type = "task"
 needs = ["analyze", "analyze-approval"]
-description = "Work the implementation task beads directly. These beads are children of this step; work them via the beads CLI ready -> update <id> --claim -> close <id> --reason. Begin child work only after prerequisites are satisfied; keep this step open until every child is closed."
+description = "Work the implementation task beads directly. These beads are children of this step; work them via the beads CLI ready -> update <id> --claim -> close <id> --reason. Begin child work only after prerequisites are satisfied; keep this step open until every child is closed. When the spec's user stories ship as separate changes, the children are one beads-feature molecule per story instead, each holding that story's tasks (speckit-ledger: User stories as features)."
 
 [[steps]]
 id = "verify-tasks"

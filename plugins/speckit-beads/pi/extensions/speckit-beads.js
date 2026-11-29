@@ -1343,6 +1343,11 @@ function installFormulas(repo, srcDir) {
     copyFileSync(src, dest);
   return copies.map(({ name }) => `copied ${name}`);
 }
+function storyFormulaNote(repo) {
+  if (lstatSync2(join4(repo, ".beads", "formulas", "beads-feature.formula.toml"), { throwIfNoEntry: false })?.isFile())
+    return;
+  return "beads-feature is not installed; run the beads plugin's beads_formulas tool to split user stories into features";
+}
 function installedExtensions(repo) {
   const registry = join4(repo, ".specify", "extensions", ".registry");
   safePath(registry, repo);
@@ -1490,7 +1495,9 @@ ${ver.stderr}`))
     }
     current = "formulas";
     const copied = installFormulas(repo, join4(pluginRoot(), "formulas"));
-    record(current, copied.length ? "done" : "skipped", copied.length ? copied.join(", ") : "every formula already present");
+    const story = storyFormulaNote(repo);
+    const formulas = copied.length ? copied.join(", ") : "every formula already present";
+    record(current, copied.length ? "done" : "skipped", story ? `${formulas}; ${story}` : formulas);
     current = "gitignore";
     const gitignore = ensureGitignore(repo);
     record(current, gitignore.startsWith("appended") ? "done" : "skipped", gitignore);

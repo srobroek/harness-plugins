@@ -111,7 +111,7 @@ id = "implement"
 title = "implement {{feature}}"
 type = "task"
 needs = ["analyze", "analyze-approval"]
-description = "Work the implementation task beads that are children of this step: bd ready -> bd update <id> --claim -> bd close <id> --reason. There is no assign/validate chain in this profile. Per-file progress and retries ride a [wisp:worklog] wisp linked relates-to this step; the step thread keeps the outcome only. Keep this step open until every child is closed -- bd close on a parent with open children succeeds silently."
+description = "Work the implementation task beads that are children of this step: bd ready -> bd update <id> --claim -> bd close <id> --reason. There is no assign/validate chain in this profile. Per-file progress and retries ride a [wisp:worklog] wisp linked relates-to this step; the step thread keeps the outcome only. Keep this step open until every child is closed -- bd close on a parent with open children succeeds silently. When the spec's user stories ship as separate changes, the children are one beads-feature molecule per story instead, each holding that story's tasks (speckit-ledger: User stories as features)."
 
 [[steps]]
 id = "verify"
