@@ -197,6 +197,36 @@ export function createLanes(
 
   const claims = (lane: Lane) => lane.state === "active" || lane.state === "removing"
 
+  /** The git common dir of `checkout`, asked of git again (never the cache): a recorded checkout may be gone or another repository now. */
+  const freshCommonDir = (checkout: string) => (commonDirOverride ? commonDirOverride(checkout) : git.commonDir(checkout))
+
+  /**
+   * The identity of the repository `checkout` belongs to, recorded on a lane made from it (`Lane.repository`). A lane is
+   * not made without its common dir: an identity of a root commit alone would also match a clone with the same history.
+   */
+  const repositoryOf = async (checkout: string): Promise<NonNullable<Lane["repository"]>> => {
+    const common = await commonDirOf(checkout)
+    if (common === undefined) throw new Error(`cannot find the git common directory of ${checkout} to record the lane's repository`)
+    const rootCommit = await git.rootCommit(checkout)
+    return { commonDir: await normalize(common), ...(rootCommit === undefined ? {} : { rootCommit }) }
+  }
+
+  /**
+   * The git common dir of `checkout` when it is a checkout of `lane`'s repository, else undefined. A recorded common dir
+   * must match by real path; an identity without one matches by root commit; a lane without an identity (made before
+   * identities were recorded) matches a checkout whose root commit is the one its base descends from, there.
+   */
+  const verifiedCommonDir = async (lane: Lane, checkout: string): Promise<string | undefined> => {
+    const common = await freshCommonDir(checkout)
+    if (common === undefined) return undefined
+    const identity = lane.repository
+    if (identity?.commonDir !== undefined) return (await normalize(common)) === identity.commonDir ? common : undefined
+    const root = await git.rootCommit(checkout)
+    if (root === undefined) return undefined
+    const expected = identity?.rootCommit ?? (await git.rootCommit(checkout, lane.base))
+    return root === expected ? common : undefined
+  }
+
   /**
    * The lane's claim is what keeps every other remover (delivery) away from its worktree: written
    * while the lane is active or being removed, deleted when it is retired. A claim that cannot be written is an
@@ -295,13 +325,14 @@ export function createLanes(
     const created = await ctx.worktree.create({ projectID: parent.projectID, name, branch: base } as never)
     const directory = (created as { directory: string }).directory
     try {
+      const repository = await repositoryOf(parentDir)
       let branch = await git.branch(directory)
       // OpenCode's git strategy checks out a detached HEAD; give the lane a branch to merge.
       if (!branch) {
         if (!(await git.createBranch(directory, name))) throw new Error(`cannot create branch ${name} in ${directory}`)
         branch = name
       }
-      return { directory, branch, base, parentDir, ...(target ? { target } : {}) }
+      return { directory, branch, base, parentDir, ...(target ? { target } : {}), repository }
     } catch (error) {
       await removeWorktree(parent.projectID, directory, true).catch(() => {})
       throw error
@@ -674,7 +705,13 @@ export function createLanes(
         )
       }
     }
-    if (lane) lane = await repair(lane)
+    if (lane) {
+      lane = (
+        await repair(lane).catch((error: unknown) => {
+          throw new Error(`subagent-worktree: not resuming ${child}: its worktree is gone and its lane was not repaired: ${errorMessage(error)}`)
+        })
+      ).lane
+    }
     if (!lane || lane.state === "active") return
     const refuse: (why: string) => never = (why) => {
       throw new Error(`subagent-worktree: not resuming ${child}: its worktree was removed and ${why}. Start a new subagent instead.`)
@@ -713,12 +750,16 @@ export function createLanes(
    * A resume of a child whose lane is active: the child must be in the lane's worktree. If it is elsewhere
    * (a failed move-back after a refused removal leaves it in the parent's checkout) it is restored, and when
    * that fails the call is refused, so the child never runs in the parent's checkout. Runs under the removal
-   * lock, on the lane as freshly loaded there. Returns false when the lane is no longer active (its directory
-   * is gone and `repair` retired it): the resume then gets a fresh worktree.
+   * lock, held in the git common dir `held`, on the lane as freshly loaded there. Returns false when the lane is no
+   * longer active (its directory is gone and `repair` retired it): the resume then gets a fresh worktree.
    */
-  const confirmLocation = async (stored: Lane): Promise<boolean> => {
+  const confirmLocation = async (stored: Lane, held: string): Promise<boolean> => {
     const child = stored.child
-    const lane = await repair(stored)
+    const lane = (
+      await repair(stored, held).catch((error: unknown) => {
+        throw new Error(`subagent-worktree: not resuming ${child}: its worktree is gone and its lane was not repaired: ${errorMessage(error)}`)
+      })
+    ).lane
     if (lane.state !== "active") return false
     const refuse: (why: string) => never = (why) => {
       throw new Error(`subagent-worktree: not resuming ${child}: ${why}. Its worktree is ${lane.directory}; start a new subagent instead.`)
@@ -745,14 +786,31 @@ export function createLanes(
 
   /** A `subagent` call targeted this child: record it, so its lane is not removed from under a follow-up. */
   const markResumed = async (child: string): Promise<number | undefined> => {
-    const lane = await load(child)
-    if (lane?.state !== "active" && lane?.state !== "removing") return undefined
+    let lane = await load(child)
+    // Every lock lives in the repository's git common dir, and taking one would create that directory again: a lane whose
+    // repository is gone is dealt with before any lock, and the resume lock is never taken while it is gone.
+    for (let attempt = 0; ; attempt++) {
+      if (lane?.state !== "active" && lane?.state !== "removing") return
+      const recorded = lane.repository?.commonDir
+      if (recorded === undefined || (await exists(recorded))) break
+      const refuse = (why: string): never => {
+        throw new Error(`subagent-worktree: not resuming ${child}: its repository is gone (${recorded} no longer exists) and ${why}; nothing was retired. Start a new subagent instead.`)
+      }
+      if (lane.state === "removing") refuse("its unfinished removal cannot be completed")
+      if (await exists(lane.directory)) refuse(`its worktree ${lane.directory} is still there`)
+      // Retired in the registry alone; `revive` then gives the child a fresh worktree.
+      if ((await retireOrphan(lane)) !== undefined) return
+      // Declined: the record, its worktree or the repository changed since it was read. Look again, once.
+      if (attempt > 0) refuse("its lane kept changing while it was being retired")
+      lane = await load(child)
+    }
+    const active = lane
     // Waits for a removal already under way, and fences any that collected its facts before this. The location
     // check and the bookkeeping run inside that same lock, on the lane as the last removal left it.
-    return lifecycle.noteResume(lane.directory, lane.parentDir, async () => {
+    return lifecycle.noteResume(active.directory, active.parentDir, async (held) => {
       const fresh = await load(child)
       // Retired or still `removing` while this call waited: `revive` finishes the removal and gives a fresh worktree; nothing is admitted here.
-      if (fresh?.state !== "active" || !(await confirmLocation(fresh))) return false
+      if (fresh?.state !== "active" || !(await confirmLocation(fresh, held))) return false
       const confirmed = (await load(child)) ?? fresh
       await save({ ...confirmed, resumedAt: now(), quietSince: undefined })
       return true
@@ -765,10 +823,92 @@ export function createLanes(
     return next
   }
 
-  const repair = async (lane: Lane) => {
-    if (lane.state !== "active" || await exists(lane.directory)) return lane
-    await moveHome(lane)
-    return retire(lane, "removed")
+  /**
+   * A checkout of `lane`'s repository and its git common dir: the recorded parent checkout, else the one the parent
+   * session now sits in, whichever matches the lane's repository first (`verifiedCommonDir`). With `held`, a checkout
+   * also needs that git common dir: the one the lane lock is held in.
+   */
+  const verifiedCheckout = async (lane: Lane, held?: string): Promise<{ checkout: string; common: string } | { tried: string[] }> => {
+    const tried = [lane.parentDir]
+    const current = (await getSession(lane.parent))?.location.directory
+    if (current !== undefined && current !== lane.parentDir) tried.push(current)
+    const lock = held === undefined ? undefined : await normalize(held)
+    for (const checkout of tried) {
+      const common = await verifiedCommonDir(lane, checkout)
+      if (common !== undefined && (lock === undefined || (await normalize(common)) === lock)) return { checkout, common }
+    }
+    return { tried }
+  }
+
+  /**
+   * The lane's repository is gone, and every lock and claim with it (they live in its git common dir): retire the lane
+   * in the registry alone, when the stored record is still this active lane, its worktree is still missing and its
+   * recorded common dir is still gone (checked last, before the write). No lock is taken, since taking one would create
+   * the gone directory again. Undefined when nothing was written.
+   */
+  const retireOrphan = async (lane: Lane): Promise<Lane | undefined> => {
+    const stored = parseLane(await ctx.storage.get(laneStoreKey(lane)))
+    if (stored?.state !== "active" || stored.child !== lane.child || stored.directory !== lane.directory) return undefined
+    if (await exists(stored.directory)) return undefined
+    const recorded = stored.repository?.commonDir
+    // A common dir that is back (a transient miss) keeps the lane active.
+    if (recorded === undefined || (await exists(recorded))) return undefined
+    const next: Lane = { ...stored, state: "removed" }
+    await ctx.storage.set(laneStoreKey(stored), next)
+    return next
+  }
+
+  /**
+   * Retire an active lane whose worktree is gone, moving its child to a checkout of the lane's own repository. Throws,
+   * moving nothing, when no such checkout is found. Outside the lane lock (`locked` false) it takes that lock through
+   * the verified checkout, reads the lane again and checks the worktree is still gone before it moves the child, and
+   * the retirement and claim removal go through the verified common dir. Inside the resume lock (`held`, the git common
+   * dir that lock is held in), a checkout is accepted only when its verified common dir is `held`, and the lane is saved
+   * directly (the lock is not re-entered). `repositoryGone` is set when the repository itself was gone and the lane
+   * retired in the registry alone.
+   */
+  const repair = async (lane: Lane, held?: string): Promise<{ lane: Lane; repositoryGone?: true }> => {
+    if (lane.state !== "active" || (await exists(lane.directory))) return { lane }
+    const recorded = lane.repository?.commonDir
+    if (recorded !== undefined && !(await exists(recorded))) {
+      const retired = await retireOrphan(lane)
+      return retired === undefined ? { lane: (await load(lane.child)) ?? lane } : { lane: retired, repositoryGone: true }
+    }
+    if (held !== undefined) {
+      const found = await verifiedCheckout(lane, held)
+      if (!("checkout" in found)) {
+        throw new Error(`no checkout of the repository of ${lane.directory} in ${held} was found (tried ${found.tried.join(", ")}); nothing was moved`)
+      }
+      const { checkout, common } = found
+      commonDirs.set(checkout, common)
+      // A worktree restored while the checkout was verified keeps its child and its lane.
+      if (await exists(lane.directory)) return { lane }
+      await ctx.session.move({ sessionID: lane.child, directory: checkout } as never)
+      // The retired lane names the checkout its child now runs in; its claim is removed through that checkout.
+      return { lane: await retire({ ...lane, parentDir: checkout }, "removed") }
+    }
+    const found = await verifiedCheckout(lane)
+    if (!("checkout" in found)) {
+      throw new Error(`no checkout of the repository of ${lane.directory} was found (tried ${found.tried.join(", ")}); nothing was moved`)
+    }
+    const { checkout, common } = found
+    // The lock, the record and the claim all resolve the repository through the verified checkout.
+    commonDirs.set(checkout, common)
+    const retired = await lifecycle.updateLane({ ...lane, parentDir: checkout }, async (stored) => {
+      if (stored.state !== "active" || (await exists(stored.directory))) return undefined
+      // The checkout was verified before the lock wait: it must still be a checkout of the stored lane's repository, with the common dir this lock is held in.
+      const current = await verifiedCommonDir(stored, checkout)
+      if (current === undefined || (await normalize(current)) !== (await normalize(common))) {
+        commonDirs.delete(checkout)
+        throw new Error(`${checkout} is no longer a checkout of the repository of ${stored.directory}; nothing was moved`)
+      }
+      // A worktree restored while the checkout was verified keeps its child and its live lane: checked last, right before the move.
+      if (await exists(stored.directory)) return undefined
+      await ctx.session.move({ sessionID: stored.child, directory: checkout } as never)
+      // The retired lane names the checkout its child now runs in.
+      return { ...stored, parentDir: checkout, state: "removed" }
+    })
+    return { lane: retired ?? (await load(lane.child)) ?? lane }
   }
 
   const after = async (
@@ -825,7 +965,9 @@ export function createLanes(
           removed = true
           lane = { ...lane, state: "removed" }
         }
-      } catch {}
+      } catch (error) {
+        console.error(`subagent-worktree: could not remove the lane of ${child}:`, errorMessage(error))
+      }
     }
     const note = annotation(lane, status, removed)
     const worktree = { branch: lane.branch, base: lane.base, directory: lane.directory, state: lane.state }
@@ -869,10 +1011,21 @@ export function createLanes(
       .filter((lane) => (session ? lane.projectID === session.projectID : lane.parent === caller))
       .sort((a, b) => a.branch.localeCompare(b.branch))
     const repaired: string[] = []
+    const repositoryGone: string[] = []
+    const failed: string[] = []
     const checked = await Promise.all(
       lanes.map(async (lane) => {
-        const fixed = await repair(lane)
-        if (fixed.state === "removed") {
+        // One lane that cannot be repaired is reported; the listing goes on.
+        const fixed = await repair(lane).catch((error: unknown) => {
+          failed.push(`${lane.child}: ${errorMessage(error)}`)
+          return undefined
+        })
+        if (fixed === undefined) return undefined
+        if (fixed.repositoryGone) {
+          repositoryGone.push(lane.child)
+          return undefined
+        }
+        if (fixed.lane.state === "removed") {
           repaired.push(lane.child)
           return undefined
         }
@@ -886,10 +1039,16 @@ export function createLanes(
     )
     const reports = checked.filter((report): report is LaneReport => report !== undefined)
     return {
-      content: formatLaneList(reports, caller) + (repaired.length ? `\nMissing worktrees: moved child sessions back to their parent directory: ${repaired.join(", ")}.` : ""),
+      content:
+        formatLaneList(reports, caller) +
+        (repaired.length ? `\nMissing worktrees: moved child sessions back to their parent directory: ${repaired.join(", ")}.` : "") +
+        (repositoryGone.length ? `\nThe repository is gone: retired the lanes of ${repositoryGone.join(", ")}; their child sessions were not moved.` : "") +
+        (failed.length ? `\nNot repaired (nothing was moved): ${failed.join("; ")}.` : ""),
       metadata: {
         ok: true,
         repaired,
+        repositoryGone,
+        failed,
         lanes: reports.map(({ lane, status, child, parent }) => ({
           sessionID: lane.child,
           parent: lane.parent,
@@ -1045,7 +1204,14 @@ export function createLanes(
     } as never)
     // The fence of a removal after the merge: taken before the first repair or status read, so a resume during any of them keeps the lane.
     const since = now()
-    if (lane) lane = await repair(lane)
+    if (lane) {
+      const repaired = await repair(lane).catch((error: unknown) => errorMessage(error))
+      if (typeof repaired === "string") {
+        const reason = `its worktree is gone and its lane was not repaired: ${repaired}`
+        return { content: `${MERGE_TOOL}: ${reason}`, metadata: { ok: false, reason } }
+      }
+      lane = repaired.lane
+    }
     const status = lane && lane.state === "active" ? await git.status(lane.directory, lane.base) : undefined
     if (input.method === "none") {
       if (!lane) return { content: `${MERGE_TOOL}: no worktree lane for session ${input.sessionID}`, metadata: { ok: false } }

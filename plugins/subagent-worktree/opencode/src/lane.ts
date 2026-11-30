@@ -55,6 +55,12 @@ export type Lane = {
   /** Branch `subagent_worktree_merge` merges into, when the caller was on one. */
   target?: string
   parentDir: string
+  /**
+   * The repository the lane was made in: the real path of its git common dir, and its root commit (the first line of
+   * `git rev-list --max-parents=0 HEAD`), which counts only for an identity without a common dir. A lane whose worktree
+   * vanished is repaired only through a checkout that matches. Old lanes lack it.
+   */
+  repository?: { commonDir?: string; rootCommit?: string }
   /** `origin/main` when the lane was created: a tip already reachable from it has no work of its own. Old lanes lack it. */
   mainAtCreation?: string
   /** The task description, reused to name a revived worktree. */
@@ -108,6 +114,12 @@ export function parseLane(value: unknown): Lane | undefined {
   if (lane.target !== undefined && typeof lane.target !== "string") return undefined
   if (lane.title !== undefined && typeof lane.title !== "string") return undefined
   if (lane.id !== undefined && (typeof lane.id !== "string" || lane.id === "")) return undefined
+  if (lane.repository !== undefined) {
+    const repository = lane.repository as Record<string, unknown> | null
+    if (repository === null || typeof repository !== "object" || Array.isArray(repository)) return undefined
+    if (repository.commonDir !== undefined && typeof repository.commonDir !== "string") return undefined
+    if (repository.rootCommit !== undefined && typeof repository.rootCommit !== "string") return undefined
+  }
   return value as Lane
 }
 

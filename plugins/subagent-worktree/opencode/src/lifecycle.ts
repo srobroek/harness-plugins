@@ -309,13 +309,14 @@ export function createLifecycle(deps: LifecycleDeps) {
 
   /**
    * One at a time per directory, across every plugin instance of the repository: an in-process queue
-   * first (cheap, fair), then the on-disk lock. A lock that cannot be taken rejects.
+   * first (cheap, fair), then the on-disk lock. A lock that cannot be taken rejects. `work` gets the git common dir
+   * the lock is held in.
    */
-  const withLock = async <T>(directory: string, parentDir: string, work: () => Promise<T>): Promise<T> => {
+  const withLock = async <T>(directory: string, parentDir: string, work: (common: string) => Promise<T>): Promise<T> => {
     const key = canonical(directory)
     const common = await deps.commonDir(parentDir)
     if (common === undefined) throw new Error(`subagent-worktree: no git common directory to lock ${directory}`)
-    return queueLocally(key, () => withDiskLock(common, directory, { sessionID: "subagent-worktree", now, ...deps.lock }, work))
+    return queueLocally(key, () => withDiskLock(common, directory, { sessionID: "subagent-worktree", now, ...deps.lock }, () => work(common)))
   }
 
   /** In-process queue per directory, in front of the disk lock. */
@@ -331,11 +332,12 @@ export function createLifecycle(deps: LifecycleDeps) {
    * removals abort. `inside` runs under the same lock as every removal, so it sees the lane as the
    * last removal left it (fenced, retired, or still `removing`); if it throws, or returns false
    * because it did not admit the resume for an active lane, nothing is bumped. A stamp for a resume
-   * that was not admitted would fence the very recovery that has to finish first.
+   * that was not admitted would fence the very recovery that has to finish first. `inside` gets the
+   * git common dir the lock is held in.
    */
-  const noteResume = (directory: string, parentDir: string, inside?: () => Promise<boolean>): Promise<number | undefined> =>
-    withLock(directory, parentDir, async () => {
-      if (inside !== undefined && !(await inside())) return undefined
+  const noteResume = (directory: string, parentDir: string, inside?: (common: string) => Promise<boolean>): Promise<number | undefined> =>
+    withLock(directory, parentDir, async (held) => {
+      if (inside !== undefined && !(await inside(held))) return undefined
       const common = await deps.commonDir(parentDir)
       const generation = common === undefined ? -1 : bumpClaim(common, directory, now())
       return generation < 0 ? undefined : generation
@@ -379,16 +381,16 @@ export function createLifecycle(deps: LifecycleDeps) {
   /**
    * Read-modify-write of one lane under its lock, so a write built from an older snapshot cannot drop a field another
    * writer set meanwhile (a merge's `mergedInto`, say). `change` gets the stored lane, read fresh, and returns the lane
-   * to write, or undefined to write nothing; a lane that is gone or now has another worktree is left alone. The caller
-   * must not hold the lane's lock.
+   * to write, or undefined to write nothing; a lane that is gone or now has another worktree is left alone. `change` runs
+   * under the lock, so it may act (move a session) before the write. The caller must not hold the lane's lock.
    */
-  const updateLane = (lane: Lane, change: (stored: Lane) => Lane | undefined): Promise<Lane | undefined> =>
+  const updateLane = (lane: Lane, change: (stored: Lane) => Lane | undefined | Promise<Lane | undefined>): Promise<Lane | undefined> =>
     withLock(lane.directory, lane.parentDir, async () => {
       const stored = await load(lane.child)
       // A handover rewrites the same record for another child: a lane whose record names another writer now is not ours to write (as `save`'s `superseded` fence).
       if (stored === undefined || stored.child !== lane.child || laneStoreKey(stored) !== laneStoreKey(lane)) return undefined
       if (canonical(stored.directory) !== canonical(lane.directory)) return undefined
-      const next = change(stored)
+      const next = await change(stored)
       if (next === undefined) return undefined
       return (await save(next)) ? next : undefined
     })
@@ -1380,7 +1382,7 @@ export function createLifecycle(deps: LifecycleDeps) {
     }
   }
 
-  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
+  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
 }
 
 export type Lifecycle = ReturnType<typeof createLifecycle>
