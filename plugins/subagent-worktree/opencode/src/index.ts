@@ -786,22 +786,28 @@ export function createLanes(
 
   /** A `subagent` call targeted this child: record it, so its lane is not removed from under a follow-up. */
   const markResumed = async (child: string): Promise<number | undefined> => {
-    const lane = await load(child)
-    if (lane?.state !== "active" && lane?.state !== "removing") return undefined
+    let lane = await load(child)
     // Every lock lives in the repository's git common dir, and taking one would create that directory again: a lane whose
-    // repository is gone is dealt with before any lock.
-    const recorded = lane.repository?.commonDir
-    if (recorded !== undefined && !(await exists(recorded))) {
-      if (lane.state === "removing" || (await exists(lane.directory))) {
-        const why = lane.state === "removing" ? "its unfinished removal cannot be completed" : `its worktree ${lane.directory} is still there`
+    // repository is gone is dealt with before any lock, and the resume lock is never taken while it is gone.
+    for (let attempt = 0; ; attempt++) {
+      if (lane?.state !== "active" && lane?.state !== "removing") return
+      const recorded = lane.repository?.commonDir
+      if (recorded === undefined || (await exists(recorded))) break
+      const refuse = (why: string): never => {
         throw new Error(`subagent-worktree: not resuming ${child}: its repository is gone (${recorded} no longer exists) and ${why}; nothing was retired. Start a new subagent instead.`)
       }
+      if (lane.state === "removing") refuse("its unfinished removal cannot be completed")
+      if (await exists(lane.directory)) refuse(`its worktree ${lane.directory} is still there`)
       // Retired in the registry alone; `revive` then gives the child a fresh worktree.
       if ((await retireOrphan(lane)) !== undefined) return
+      // Declined: the record, its worktree or the repository changed since it was read. Look again, once.
+      if (attempt > 0) refuse("its lane kept changing while it was being retired")
+      lane = await load(child)
     }
+    const active = lane
     // Waits for a removal already under way, and fences any that collected its facts before this. The location
     // check and the bookkeeping run inside that same lock, on the lane as the last removal left it.
-    return lifecycle.noteResume(lane.directory, lane.parentDir, async () => {
+    return lifecycle.noteResume(active.directory, active.parentDir, async () => {
       const fresh = await load(child)
       // Retired or still `removing` while this call waited: `revive` finishes the removal and gives a fresh worktree; nothing is admitted here.
       if (fresh?.state !== "active" || !(await confirmLocation(fresh))) return false
@@ -869,6 +875,8 @@ export function createLanes(
       const common = await verifiedCommonDir(lane, lane.parentDir)
       if (common === undefined) throw new Error(`${lane.parentDir} is not a checkout of the repository of ${lane.directory}; nothing was moved`)
       commonDirs.set(lane.parentDir, common)
+      // A worktree restored while the checkout was verified keeps its child and its lane.
+      if (await exists(lane.directory)) return { lane }
       await ctx.session.move({ sessionID: lane.child, directory: lane.parentDir } as never)
       return { lane: await retire(lane, "removed") }
     }
@@ -887,6 +895,8 @@ export function createLanes(
         commonDirs.delete(checkout)
         throw new Error(`${checkout} is no longer a checkout of the repository of ${stored.directory}; nothing was moved`)
       }
+      // A worktree restored while the checkout was verified keeps its child and its live lane: checked last, right before the move.
+      if (await exists(stored.directory)) return undefined
       await ctx.session.move({ sessionID: stored.child, directory: checkout } as never)
       // The retired lane names the checkout its child now runs in.
       return { ...stored, parentDir: checkout, state: "removed" }
@@ -948,7 +958,9 @@ export function createLanes(
           removed = true
           lane = { ...lane, state: "removed" }
         }
-      } catch {}
+      } catch (error) {
+        console.error(`subagent-worktree: could not remove the lane of ${child}:`, errorMessage(error))
+      }
     }
     const note = annotation(lane, status, removed)
     const worktree = { branch: lane.branch, base: lane.base, directory: lane.directory, state: lane.state }

@@ -1936,8 +1936,10 @@ describe(MERGE_TOOL, () => {
      * `legacy` drops the lane's repository identity; `repositoryGone` deletes the lane's git common dir;
      * `repositoryFlickers` makes the common dir look gone to the first existence check only; `keepParentDir` keeps the
      * recorded parent checkout (resolved, so its common dir is cached); `worktreeStays` keeps the worktree on disk;
-     * `state` overrides the lane's state.
+     * `state` overrides the lane's state. `probe` lets a test bring the worktree back (`worktreeBack`) at a chosen step:
+     * `onWorktreeCheck` runs before each existence check of a worktree, `onCommonDir` before each common dir lookup.
      */
+    type Probe = { worktreeBack?: boolean; onWorktreeCheck?: () => void; onCommonDir?: (directory: string) => void }
     const vanish = async (
       parentNow: string,
       checkouts: Record<string, "own" | "foreign">,
@@ -1949,11 +1951,13 @@ describe(MERGE_TOOL, () => {
         worktreeStays?: boolean
         state?: Lane["state"]
         lock?: Record<string, unknown>
+        probe?: Probe
       } = {},
     ) => {
       let gone = false
       const goneDirs = new Set<string>()
       const flickering = new Set<string>()
+      const probe = options.probe ?? {}
       const foreign = mkdtempSync(join(tmpdir(), "foreign-"))
       COMMONS.push(foreign)
       const own: { common?: string } = {}
@@ -1962,10 +1966,15 @@ describe(MERGE_TOOL, () => {
         exists: async (path) => {
           if (!gone) return true
           if (flickering.delete(path)) return false
-          return !((path.startsWith("/wt/") && !options.worktreeStays) || goneDirs.has(path))
+          if (path.startsWith("/wt/")) {
+            probe.onWorktreeCheck?.()
+            return Boolean(options.worktreeStays || probe.worktreeBack)
+          }
+          return !goneDirs.has(path)
         },
         commonDir: async (directory) => {
           if (!gone) return own.common
+          probe.onCommonDir?.(directory)
           const kind = checkouts[directory]
           return kind === "own" ? own.common : kind === "foreign" ? foreign : undefined
         },
@@ -2146,6 +2155,46 @@ describe(MERGE_TOOL, () => {
       await expect(resume(setup)).rejects.toThrow("its repository is gone")
       expect(lane(setup.fake)?.state).toBe("removing")
       expect(existsSync(setup.common)).toBe(false)
+    })
+
+    test("a resume whose registry-only retirement declines because the worktree came back is refused while the repository is gone, taking no lock", async () => {
+      const probe: Probe = {}
+      let checks = 0
+      // The first check finds the worktree gone; it is back by the retirement's own check.
+      probe.onWorktreeCheck = () => {
+        if (++checks === 2) probe.worktreeBack = true
+      }
+      const { setup, before } = await vanish("/elsewhere", {}, { repositoryGone: true, keepParentDir: true, probe })
+      await expect(resume(setup)).rejects.toThrow("its repository is gone")
+      expect(lane(setup.fake)?.state).toBe("active")
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+      expect(existsSync(setup.common)).toBe(false)
+    })
+
+    test("a worktree restored while the repair verifies its checkout under the lane lock keeps its child and its lane", async () => {
+      const probe: Probe = {}
+      let lookups = 0
+      // The first lookup of the checkout is before the lock; the second is the verification under it.
+      probe.onCommonDir = (directory) => {
+        if (directory === "/survivor" && ++lookups === 2) probe.worktreeBack = true
+      }
+      const { setup, before } = await vanish("/survivor", { "/survivor": "own" }, { probe })
+      const result = await run(setup, { method: "list" })
+      expect(result.metadata.repaired).toEqual([])
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+      expect(lane(setup.fake)?.state).toBe("active")
+    })
+
+    test("a worktree restored while the resume lock verifies the recorded checkout keeps its child and its lane", async () => {
+      const probe: Probe = {}
+      // Under the resume lock, the recorded parent checkout is verified; the worktree is back by then.
+      probe.onCommonDir = (directory) => {
+        if (directory === REPO) probe.worktreeBack = true
+      }
+      const { setup, before } = await vanish("/elsewhere", { [REPO]: "own" }, { keepParentDir: true, probe })
+      await resume(setup)
+      expect(lane(setup.fake)?.state).toBe("active")
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
     })
   })
 

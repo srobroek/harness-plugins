@@ -3137,10 +3137,10 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
   const freshCommonDir = (checkout) => commonDirOverride ? commonDirOverride(checkout) : git2.commonDir(checkout);
   const repositoryOf = async (checkout) => {
     const common = await commonDirOf(checkout);
+    if (common === undefined)
+      throw new Error(`cannot find the git common directory of ${checkout} to record the lane's repository`);
     const rootCommit = await git2.rootCommit(checkout);
-    if (common === undefined && rootCommit === undefined)
-      return;
-    return { ...common === undefined ? {} : { commonDir: await normalize(common) }, ...rootCommit === undefined ? {} : { rootCommit } };
+    return { commonDir: await normalize(common), ...rootCommit === undefined ? {} : { rootCommit } };
   };
   const verifiedCommonDir = async (lane2, checkout) => {
     const common = await freshCommonDir(checkout);
@@ -3239,7 +3239,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
           throw new Error(`cannot create branch ${name} in ${directory}`);
         branch = name;
       }
-      return { directory, branch, base, parentDir, ...target ? { target } : {}, ...repository ? { repository } : {} };
+      return { directory, branch, base, parentDir, ...target ? { target } : {}, repository };
     } catch (error) {
       await removeWorktree(parent.projectID, directory, true).catch(() => {});
       throw error;
@@ -3593,8 +3593,6 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       const next = { ...kept, ...worktree, state: "active" };
       if (!worktree.target)
         delete next.target;
-      if (!worktree.repository)
-        delete next.repository;
       await save(next);
       event.input = { ...event.input, prompt: rewritePrompt(prompt, next, false) };
     } catch (error) {
@@ -3639,10 +3637,28 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     return true;
   };
   const markResumed = async (child) => {
-    const lane2 = await load(child);
-    if (lane2?.state !== "active" && lane2?.state !== "removing")
-      return;
-    return lifecycle.noteResume(lane2.directory, lane2.parentDir, async () => {
+    let lane2 = await load(child);
+    for (let attempt = 0;; attempt++) {
+      if (lane2?.state !== "active" && lane2?.state !== "removing")
+        return;
+      const recorded = lane2.repository?.commonDir;
+      if (recorded === undefined || await exists(recorded))
+        break;
+      const refuse = (why) => {
+        throw new Error(`subagent-worktree: not resuming ${child}: its repository is gone (${recorded} no longer exists) and ${why}; nothing was retired. Start a new subagent instead.`);
+      };
+      if (lane2.state === "removing")
+        refuse("its unfinished removal cannot be completed");
+      if (await exists(lane2.directory))
+        refuse(`its worktree ${lane2.directory} is still there`);
+      if (await retireOrphan(lane2) !== undefined)
+        return;
+      if (attempt > 0)
+        refuse("its lane kept changing while it was being retired");
+      lane2 = await load(child);
+    }
+    const active = lane2;
+    return lifecycle.noteResume(active.directory, active.parentDir, async () => {
       const fresh = await load(child);
       if (fresh?.state !== "active" || !await confirmLocation(fresh))
         return false;
@@ -3674,6 +3690,9 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       return;
     if (await exists(stored.directory))
       return;
+    const recorded = stored.repository?.commonDir;
+    if (recorded === undefined || await exists(recorded))
+      return;
     const next = { ...stored, state: "removed" };
     await ctx.storage.set(laneStoreKey(stored), next);
     return next;
@@ -3691,6 +3710,8 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       if (common === undefined)
         throw new Error(`${lane2.parentDir} is not a checkout of the repository of ${lane2.directory}; nothing was moved`);
       commonDirs.set(lane2.parentDir, common);
+      if (await exists(lane2.directory))
+        return { lane: lane2 };
       await ctx.session.move({ sessionID: lane2.child, directory: lane2.parentDir });
       return { lane: await retire(lane2, "removed") };
     }
@@ -3702,6 +3723,13 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     commonDirs.set(checkout, common);
     const retired = await lifecycle.updateLane({ ...lane2, parentDir: checkout }, async (stored) => {
       if (stored.state !== "active" || await exists(stored.directory))
+        return;
+      const current = await verifiedCommonDir(stored, checkout);
+      if (current === undefined || await normalize(current) !== await normalize(common)) {
+        commonDirs.delete(checkout);
+        throw new Error(`${checkout} is no longer a checkout of the repository of ${stored.directory}; nothing was moved`);
+      }
+      if (await exists(stored.directory))
         return;
       await ctx.session.move({ sessionID: stored.child, directory: checkout });
       return { ...stored, parentDir: checkout, state: "removed" };
@@ -3761,7 +3789,9 @@ ${skipped}`,
           removed = true;
           lane2 = { ...lane2, state: "removed" };
         }
-      } catch {}
+      } catch (error) {
+        console.error(`subagent-worktree: could not remove the lane of ${child}:`, errorMessage(error));
+      }
     }
     const note = annotation(lane2, status, removed);
     const worktree = { branch: lane2.branch, base: lane2.base, directory: lane2.directory, state: lane2.state };
