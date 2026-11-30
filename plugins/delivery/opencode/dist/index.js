@@ -5614,7 +5614,7 @@ function landOutput(outcome, cleanup) {
 import { randomUUID as randomUUID4 } from "crypto";
 import { existsSync as existsSync3, mkdirSync as mkdirSync8, readdirSync as readdirSync5 } from "fs";
 import { hostname as hostname2 } from "os";
-import { isAbsolute as isAbsolute4, join as join10, resolve as resolve7 } from "path";
+import { isAbsolute as isAbsolute4, join as join10, resolve as resolve8 } from "path";
 
 // lib/src/event-watch.ts
 function abortableSleep2(ms, signal, timers = globalThis) {
@@ -5948,7 +5948,7 @@ async function holdLease(lockPath, options) {
 // lib/src/running-reports.ts
 import { createHash as createHash4, randomUUID as randomUUID3 } from "crypto";
 import { mkdirSync as mkdirSync6, readdirSync as readdirSync4, renameSync as renameSync3, rmSync as rmSync5, statSync as statSync3, writeFileSync as writeFileSync6 } from "fs";
-import { join as join8, sep as sep3 } from "path";
+import { join as join8, resolve as resolve7, sep as sep3 } from "path";
 
 // lib/src/worktree-locks.ts
 import { createHash as createHash3, randomUUID as randomUUID2 } from "crypto";
@@ -6256,12 +6256,12 @@ function parseReport(text) {
   for (const job of raw.jobs) {
     if (!isObject3(job) || typeof job.kind !== "string")
       return;
-    const fields = [job.sessionID, job.childSessionID, job.shellID, job.command, job.cwd];
+    const fields = [job.sessionID, job.childSessionID, job.shellID, job.command, job.cwd, job.placedFor];
     if (fields.some((field) => field !== undefined && typeof field !== "string"))
       return;
     if (job.endedAt !== undefined && (typeof job.endedAt !== "number" || !Number.isFinite(job.endedAt)))
       return;
-    const [sessionID, childSessionID, shellID, command, cwd] = fields.map(optionalString);
+    const [sessionID, childSessionID, shellID, command, cwd, placedFor] = fields.map(optionalString);
     jobs.push({
       kind: job.kind,
       ...sessionID === undefined ? {} : { sessionID },
@@ -6269,6 +6269,8 @@ function parseReport(text) {
       ...shellID === undefined ? {} : { shellID },
       ...command === undefined ? {} : { command },
       ...cwd === undefined ? {} : { cwd },
+      ...job.placeUnknown === true ? { placeUnknown: true } : {},
+      ...placedFor === undefined ? {} : { placedFor },
       ...typeof job.endedAt === "number" ? { endedAt: job.endedAt } : {}
     });
   }
@@ -6289,8 +6291,14 @@ function readStored(path) {
     return { kind: "unreadable" };
   }
 }
+function wireJob(job) {
+  if (job.placeUnknown !== true || job.cwd !== undefined)
+    return job;
+  const { sessionID, childSessionID: _child, ...rest } = job;
+  return { ...rest, ...sessionID === undefined ? {} : { placedFor: sessionID } };
+}
 function writeReport(receiptsRoot, report) {
-  const full = { ...report, gen: report.gen ?? 0 };
+  const full = { ...report, jobs: report.jobs.map(wireJob), gen: report.gen ?? 0 };
   const text = JSON.stringify(full);
   if (Buffer.byteLength(text) > MAX_REPORT_BYTES)
     throw new Error(`the report of ${report.sessionID} is larger than ${MAX_REPORT_BYTES} bytes`);
@@ -6354,6 +6362,17 @@ var sameServer = (report, clock) => report.instance === clock.instance;
 var namesWorktree = (command, forms) => command !== undefined && forms.some((form) => command.includes(form));
 var jobSessions = (job) => [job.sessionID, job.childSessionID].filter((id) => typeof id === "string");
 var within2 = (directory, forms) => forms.some((form) => directory === form || directory.startsWith(form.endsWith(sep3) ? form : `${form}${sep3}`));
+var above = (directory, forms) => forms.some((form) => form.startsWith(directory.endsWith(sep3) ? directory : `${directory}${sep3}`));
+var UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.)(?=[\s;&|(){}]|$)|[$`~*?[\\{"']/;
+function mayReach(command, cwd, forms, canonical) {
+  if (above(cwd, forms))
+    return true;
+  if (command === undefined || command.trim() === "")
+    return true;
+  if (UNCERTAIN_REACH.test(command))
+    return true;
+  return command.split(/[\s;&|(){}<>=:,]+/).some((word) => word !== "" && !word.startsWith("-") && within2(canonical(resolve7(cwd, word)), forms));
+}
 function neededLookups(reports, forms, clock) {
   const ids = new Set;
   for (const report of reports) {
@@ -6362,7 +6381,7 @@ function neededLookups(reports, forms, clock) {
     if (sameServer(report, clock))
       ids.add(report.sessionID);
     for (const job of report.jobs) {
-      if (namesWorktree(job.command, forms) || job.cwd !== undefined)
+      if (namesWorktree(job.command, forms) || job.cwd !== undefined || job.placeUnknown === true)
         continue;
       for (const id of jobSessions(job))
         ids.add(id);
@@ -6381,9 +6400,13 @@ function reportBlock(reports, forms, lookup, clock, canonical) {
         continue;
       if (namesWorktree(job.command, forms))
         return `session ${report.sessionID} has a ${job.kind} running that names the worktree`;
+      if (job.cwd === undefined && job.placeUnknown === true)
+        return `session ${report.sessionID} has a ${job.kind} whose start directory is not known yet`;
       if (job.cwd !== undefined) {
         if (within2(canonical(job.cwd), forms))
           return `session ${report.sessionID} has a ${job.kind} running in the worktree`;
+        if (mayReach(job.command, canonical(job.cwd), forms, canonical))
+          return `session ${report.sessionID} has a ${job.kind} that may reach the worktree from its directory`;
         continue;
       }
       const owners = jobSessions(job);
@@ -6847,7 +6870,7 @@ function selectWindow(candidates, options) {
 }
 function receiptSettled(directory, receiptId, onListError) {
   try {
-    const own = readReceipt(resolve7(directory, `${receiptId}.json`));
+    const own = readReceipt(resolve8(directory, `${receiptId}.json`));
     if (!own.ok)
       return false;
     if (own.receipt.outcome === "cleaned" || own.receipt.worktree.removed)
@@ -6901,18 +6924,6 @@ async function authorizeExplicit(pending, ask, sessionID, request, warn = (messa
 }
 var STOP_GRACE_MS = 3000;
 var GRACE_MS = Math.max(1e4, STOP_GRACE_MS + 7000);
-function shellStartDirectory(call, location) {
-  if (!isShellTool(call.tool) || location.workspaceID !== undefined)
-    return;
-  if (call.input === null || typeof call.input !== "object")
-    return;
-  const workdir = call.input.workdir;
-  if (workdir === undefined || workdir === "")
-    return resolve7(location.directory);
-  if (typeof workdir !== "string" || workdir === "~" || workdir.startsWith("~/"))
-    return;
-  return isAbsolute4(workdir) ? resolve7(workdir) : resolve7(location.directory, workdir);
-}
 function startedShellID(result) {
   if (result === null || typeof result !== "object")
     return;
@@ -7055,31 +7066,53 @@ function createPendingCleanup(deps) {
         endedMono.delete(key);
   };
   const lastGen = new Map;
-  const shellCalls = new Map;
+  const createdDirectories = new Map;
+  const CREATED_LIMIT = 256;
+  const awaitingCreated = new Map;
   const shellDirectories = new Map;
   const shellKey = (sessionID, id) => `${sessionID}\x00${id}`;
-  const noteShellStart = (event) => {
-    if (isShellTool(event.tool))
-      shellCalls.set(shellKey(event.sessionID, event.id), shellStartDirectory(event, ctx.location));
+  const placeShell = (key, directory) => {
+    shellDirectories.set(key, canonicalDirectory(directory));
+  };
+  const noteShellCreated = (event) => {
+    const info = event.data?.info;
+    if (typeof info?.id !== "string" || info.id === "" || event.location?.workspaceID !== undefined || ctx.location.workspaceID !== undefined)
+      return;
+    if (typeof info.cwd !== "string" || !isAbsolute4(info.cwd))
+      return;
+    const waiting = awaitingCreated.get(info.id);
+    if (waiting !== undefined) {
+      awaitingCreated.delete(info.id);
+      placeShell(waiting, info.cwd);
+      return;
+    }
+    createdDirectories.set(info.id, resolve8(info.cwd));
+    if (createdDirectories.size > CREATED_LIMIT)
+      createdDirectories.delete(createdDirectories.keys().next().value);
   };
   const bindShell = (event) => {
-    const key = shellKey(event.sessionID, event.id);
-    if (!shellCalls.has(key))
+    if (!isShellTool(event.tool) || event.status !== "completed")
       return;
-    const started = shellCalls.get(key);
-    shellCalls.delete(key);
-    const shellID = event.status === "completed" ? startedShellID(event.result) : undefined;
-    if (shellID === undefined || started === undefined || shellStartDirectory(event, ctx.location) !== started)
+    const shellID = startedShellID(event.result);
+    if (shellID === undefined)
       return;
-    shellDirectories.set(shellKey(event.sessionID, shellID), canonicalDirectory(started));
+    const key = shellKey(event.sessionID, shellID);
+    const created = createdDirectories.get(shellID);
+    if (created === undefined) {
+      awaitingCreated.set(shellID, key);
+      return;
+    }
+    createdDirectories.delete(shellID);
+    placeShell(key, created);
   };
   const forgetShells = (sessionID, background) => {
     const running = new Set((background ?? []).flatMap((job) => job.sessionID === sessionID && job.shellID !== undefined ? [shellKey(sessionID, job.shellID)] : []));
-    for (const map of [shellCalls, shellDirectories]) {
-      for (const key of [...map.keys()])
-        if (key.startsWith(`${sessionID}\x00`) && !running.has(key))
-          map.delete(key);
-    }
+    for (const key of [...shellDirectories.keys()])
+      if (key.startsWith(`${sessionID}\x00`) && !running.has(key))
+        shellDirectories.delete(key);
+    for (const [shellID, key] of [...awaitingCreated])
+      if (key.startsWith(`${sessionID}\x00`) && !running.has(key))
+        awaitingCreated.delete(shellID);
   };
   const retrying = new Set;
   const retryOn = (trigger) => (deps.retryAt ?? ["pass", "check", "idle"]).includes(trigger);
@@ -7193,7 +7226,7 @@ function createPendingCleanup(deps) {
     return context !== null && context.key === receipt.repo.key ? repositoryAt({ common: context.commonDir, root }) : null;
   };
   const mayHavePending = (key) => {
-    const directory = resolve7(receiptDirectory(env, key));
+    const directory = resolve8(receiptDirectory(env, key));
     let names;
     try {
       names = readdirSync5(directory);
@@ -7346,7 +7379,7 @@ function createPendingCleanup(deps) {
     const key = await repo.key();
     if (key === null)
       return false;
-    return receiptSettled(resolve7(receiptDirectory(env, key)), receiptId, (error) => warnListFailed(key, error));
+    return receiptSettled(resolve8(receiptDirectory(env, key)), receiptId, (error) => warnListFailed(key, error));
   };
   const dropLanding = async (repo, common, record, needsEvidence = true) => locked(repo, record.worktree, async () => {
     const current = readLanding(common, record.receiptId);
@@ -7396,7 +7429,7 @@ function createPendingCleanup(deps) {
     if (key === null)
       return [];
     const want = canonicalDirectory(path);
-    return pendingReceipts(listReceipts(resolve7(receiptDirectory(env, key)))).filter((receipt) => receipt.worktree.path !== null && canonicalDirectory(receipt.worktree.path) === want);
+    return pendingReceipts(listReceipts(resolve8(receiptDirectory(env, key)))).filter((receipt) => receipt.worktree.path !== null && canonicalDirectory(receipt.worktree.path) === want);
   };
   const denyIn = (repo) => async (worktree, sessionID) => {
     deniedWorktrees.add(canonicalDirectory(worktree));
@@ -7579,7 +7612,7 @@ function createPendingCleanup(deps) {
   const settleClone = async (sessionKey, entry, finished = new Set, scan) => {
     if (entry.receiptIds === undefined)
       return;
-    const directory = resolve7(receiptDirectory(env, entry.key));
+    const directory = resolve8(receiptDirectory(env, entry.key));
     const settled = new Set(entry.receiptIds.filter((id) => finished.has(id) || receiptSettled(directory, id, (error) => warnListFailed(entry.key, error))));
     if (settled.size === 0)
       return;
@@ -7656,7 +7689,7 @@ function createPendingCleanup(deps) {
     const key = await repo.key();
     if (key === null)
       return finished;
-    const directory = resolve7(receiptDirectory(env, key));
+    const directory = resolve8(receiptDirectory(env, key));
     let pending;
     try {
       pending = pendingReceipts(scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory, true));
@@ -7701,7 +7734,7 @@ function createPendingCleanup(deps) {
       if (disposed)
         return finished;
       attemptedAt.set(idOf(receipt), now());
-      const path = resolve7(directory, `${receipt.receiptId}.json`);
+      const path = resolve8(directory, `${receipt.receiptId}.json`);
       const meta = recorded.byReceipt.get(receipt.receiptId);
       const recentlyTried = now() - (retriedAt.get(idOf(receipt)) ?? Number.NEGATIVE_INFINITY) < RETRY_WINDOW_MS;
       const worktree = receipt.worktree.path;
@@ -7831,6 +7864,10 @@ function createPendingCleanup(deps) {
   };
   const handleEvent = (raw) => {
     const event = raw;
+    if (event.type === "shell.created") {
+      noteShellCreated(raw);
+      return;
+    }
     const sessionID = event.data?.sessionID;
     if (typeof sessionID !== "string")
       return;
@@ -7924,8 +7961,11 @@ function createPendingCleanup(deps) {
   const startedIn = (job) => {
     if (job.kind !== "shell" || job.sessionID === undefined || job.shellID === undefined)
       return {};
-    const cwd = shellDirectories.get(shellKey(job.sessionID, job.shellID));
-    return cwd === undefined ? {} : { cwd };
+    const key = shellKey(job.sessionID, job.shellID);
+    const cwd = shellDirectories.get(key);
+    if (cwd !== undefined)
+      return { cwd };
+    return awaitingCreated.get(job.shellID) === key ? { placeUnknown: true } : {};
   };
   const beginReport = (sessionID, background, placement = "place") => {
     const gen = ++generation;
@@ -7993,6 +8033,11 @@ function createPendingCleanup(deps) {
     graceTimers.delete(sessionID);
     if (disposed)
       return;
+    const stale = pendingDeletes.get(sessionID);
+    if (stale !== undefined && (lastGen.get(sessionID) ?? 0) > stale) {
+      pendingDeletes.delete(sessionID);
+      settleDelete(sessionID, stale);
+    }
     const token = pendingDeletes.get(sessionID);
     if (token !== undefined) {
       try {
@@ -8160,7 +8205,7 @@ function createPendingCleanup(deps) {
   let watching;
   const start = async () => {
     watching = watchEvents({
-      subscribe: (signal) => ctx.event.subscribe({ types: ["session.execution.succeeded", "session.execution.failed", "session.idle", "session.deleted"], signal })[Symbol.asyncIterator](),
+      subscribe: (signal) => ctx.event.subscribe({ types: ["session.execution.succeeded", "session.execution.failed", "session.idle", "session.deleted", "shell.created"], signal })[Symbol.asyncIterator](),
       handle: handleEvent,
       warn: (message, fields) => console.warn(`delivery: ${message}`, fields),
       label: "pending cleanup",
@@ -8176,7 +8221,6 @@ function createPendingCleanup(deps) {
         await boundedBy(retryNow(input.sessionID, true), deps.idlePassMs ?? IDLE_PASS_MS);
       }));
     } catch {}
-    registrations.push(await ctx.tool.hook("execute.before", noteShellStart));
     registrations.push(await ctx.tool.hook("execute.after", (event) => bindShell({ ...event, result: "result" in event ? event.result : undefined })));
   };
   let disposal;
