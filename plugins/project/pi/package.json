@@ -1,6 +1,6 @@
 {
   "name": "@srobroek/pi-project",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license.",
   "keywords": [
     "pi-package"

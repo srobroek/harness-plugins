@@ -1,3 +1,9 @@
+## project [1.2.0](https://github.com/srobroek/harness-plugins/compare/project--v1.1.0...project--v1.2.0) (2026-11-30)
+
+### Features
+
+* **business-rules:** add the business-rules plugin ([e88e8ac](https://github.com/srobroek/harness-plugins/commit/e88e8aced560ebb0f6cf781d8f7083c20dee7142))
+
 ## project [1.1.0](https://github.com/srobroek/harness-plugins/compare/project--v1.0.3...project--v1.1.0) (2026-11-29)
 
 ### Features
