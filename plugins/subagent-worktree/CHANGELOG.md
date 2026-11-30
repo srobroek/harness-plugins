@@ -1,3 +1,9 @@
+## subagent-worktree [0.9.8](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.7...subagent-worktree--v0.9.8) (2026-11-30)
+
+### Bug Fixes
+
+* **subagent-worktree:** repair vanished lanes through their own repository ([be239d6](https://github.com/srobroek/harness-plugins/commit/be239d64f7b5ee9da8562217ee6e06d59eae79d7))
+
 ## subagent-worktree [0.9.7](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.6...subagent-worktree--v0.9.7) (2026-11-29)
 
 ### Bug Fixes
