@@ -596,7 +596,24 @@ test("an unreadable clone registry does not stop an explicit cleanup in the targ
 
 // I2: only the session that reported clears its report.
 test("another session's report of nothing running does not lift a session's hold; its own report of nothing does", async () => {
-  const s = await session()
+  // This test is about report ownership and the grace window, not git: a git read that fails once (null) on
+  // the final idle skips the cleanup and the test then fails with zero calls. The observer answers every
+  // read from the first real result, so clone identity and state stay coherent across the idle passes.
+  const answers = new Map<string, string | null>()
+  const observe: GitRunner = (argv, cwd, timeoutMs) => {
+    const id = `${cwd}\0${argv.join("\0")}`
+    const known = answers.get(id)
+    if (known !== undefined) return known
+    let out: string | null
+    try {
+      out = execFileSync("git", [...argv], { cwd, timeout: timeoutMs, encoding: "utf8" })
+    } catch {
+      return null
+    }
+    answers.set(id, out)
+    return out
+  }
+  const s = await session("s", undefined, observe)
   await s.land()
   cleanupResult = REMOVED
   await s.fake.fire.session("experimental.idle", { sessionID: "a", background: SHELL() })
@@ -608,6 +625,7 @@ test("another session's report of nothing running does not lift a session's hold
   expect(cleanupCalls).toEqual([])
   await afterGrace(() => s.fake.fire.session("experimental.idle", { sessionID: "a", background: [] }))
   expect(cleanupCalls).toHaveLength(1)
+  expect(readReports(receiptsRoot).reports).toEqual([]) // its own empty report cleared the hold
 })
 
 test("a report that cannot be written while the final check lists sessions refuses the removal", async () => {
