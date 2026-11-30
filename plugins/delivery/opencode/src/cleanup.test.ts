@@ -5847,7 +5847,6 @@ describe("pending cleanup: one remover per worktree", () => {
     }
     const IDLE_BOUND = 1_111
     const DISPOSE_BOUND = 2_222
-    const WARN_BOUND = 3_333
     /** A host registry whose removal of the worktree never answers until `release` is called. */
     const hungHost = () => {
       const removing = Promise.withResolvers<void>()
@@ -5903,47 +5902,144 @@ describe("pending cleanup: one remover per worktree", () => {
       }
     })
 
+    /** A receipt of a worktree whose claim cannot be read: it notes an "owner is unknown" warning when the pass looks at it. */
+    const unownedReceipt = (h: Harness, index: number, claim = true) => {
+      const id = receiptId(NOW + index, h.f.receipt.pr.mergeCommitOid)
+      const other = join(h.f.root, `unowned ${index}`)
+      mkdirSync(other)
+      writeFileSync(join(dirname(h.f.receiptPath), `${id}.json`), JSON.stringify({ ...h.f.receipt, receiptId: id, emittedAt: new Date(NOW + index).toISOString(), worktree: { ...h.f.receipt.worktree, path: other } }))
+      if (!claim) return
+      mkdirSync(dirname(claimFile(h.common, other)), { recursive: true })
+      writeFileSync(claimFile(h.common, other), "{not json")
+    }
+    const until = async (done: () => boolean) => {
+      while (!done()) await Bun.sleep(2)
+    }
+    const WARN_MS = 30
+
+    // The warnings' flush timer is a real one (`warnFlushMs`), so these tests wait for what it does, not for a promise they inject.
     test("a hung host removal does not hold back the pass's warnings, which share the pass's eight details", async () => {
       const hung = hungHost()
       const bounds = handBounds()
       const warnings: string[] = []
-      const h = await harness("running-hung-warn", {
+      const h = await harness("running-hung-warn", { lock: { waitMs: 0 }, host: hung.host, idlePassMs: IDLE_BOUND, warnFlushMs: WARN_MS, bound: bounds.bound, warn: (message) => warnings.push(message) })
+      try {
+        hung.state.directory = h.f.linked
+        await h.pending.record(h.f.receipt, "ses_lead")
+        for (let index = 1; index <= 10; index++) unownedReceipt(h, index)
+        await h.pending.start()
+        const hook = outsideLocks(() => h.fake.fire.session("experimental.idle", { sessionID: "ses_lead", background: [] } as never))
+        await hung.removing
+        await until(() => warnings.filter((message) => message.includes("owner is unknown")).length >= 8)
+        // The removal is still hung and holds its lease; eight details came out, and the summary waits for the pass's end.
+        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(8)
+        await bounds.end(IDLE_BOUND)
+        await hook
+        // The pass ends once the removal is released: nothing is emitted twice, and the summary counts the rest once.
+        hung.release()
+        await h.pending.settle()
+        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(8)
+        expect(warnings.filter((message) => message.includes("suppressed"))).toEqual(["2 more cleanup warnings suppressed"])
+      } finally {
+        hung.release()
+        await h.finish()
+      }
+    })
+
+    test("a warning noted after the first timed flush and before a later hung removal is flushed too", async () => {
+      const hung = hungHost()
+      const bounds = handBounds()
+      const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+      const gate = Promise.withResolvers<void>()
+      const h = await harness("running-hung-warn-later", {
         lock: { waitMs: 0 },
         host: hung.host,
         idlePassMs: IDLE_BOUND,
-        warnFlushMs: WARN_BOUND,
+        warnFlushMs: WARN_MS,
         bound: bounds.bound,
-        warn: (message) => warnings.push(message),
+        warn: (message, fields) => warnings.push({ message, fields }),
+        // The first session listing of the pass, for the first receipt's hold check, waits for the test.
+        list: async (query) => {
+          if (String(query.directory).endsWith("unowned 1")) {
+            await gate.promise
+            throw new Error("down")
+          }
+          return { data: [] }
+        },
       })
       try {
         hung.state.directory = h.f.linked
         await h.pending.record(h.f.receipt, "ses_lead")
-        // Ten more receipts, each of a worktree whose claim cannot be read: each is a warning noted before the removal starts.
-        const directory = dirname(h.f.receiptPath)
-        for (let index = 1; index <= 10; index++) {
-          const id = receiptId(NOW + index, h.f.receipt.pr.mergeCommitOid)
-          const other = join(h.f.root, `unowned ${index}`)
-          mkdirSync(other)
-          writeFileSync(join(directory, `${id}.json`), JSON.stringify({ ...h.f.receipt, receiptId: id, emittedAt: new Date(NOW + index).toISOString(), worktree: { ...h.f.receipt.worktree, path: other } }))
-          mkdirSync(dirname(claimFile(h.common, other)), { recursive: true })
-          writeFileSync(claimFile(h.common, other), "{not json")
-        }
+        // One receipt whose owner is unknown (noted before the gate), then one with no claim, whose pass step warns after it.
+        unownedReceipt(h, 2)
+        unownedReceipt(h, 1, false)
         await h.pending.start()
         const hook = outsideLocks(() => h.fake.fire.session("experimental.idle", { sessionID: "ses_lead", background: [] } as never))
+        // The first timer flushes the warning noted before the gate; the pass is still running.
+        await until(() => warnings.some((entry) => entry.message.includes("owner is unknown")))
+        const before = warnings.length
+        gate.resolve()
+        // The later receipt's removal hangs; the warnings noted after the first flush must still come out.
         await hung.removing
-        expect(warnings).toEqual([])
-        await bounds.end(WARN_BOUND)
-        while (warnings.length < 9) await Bun.sleep(2)
-        // The removal is still hung and holds its lease; eight details and one summary came out.
-        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(8)
-        expect(warnings.filter((message) => message.includes("suppressed"))).toEqual(["2 more cleanup warnings suppressed"])
+        await until(() => warnings.length > before)
+        expect(warnings.slice(before).every((entry) => !entry.message.includes("owner is unknown") && !entry.message.includes("suppressed"))).toBe(true)
+        const keys = warnings.map((entry) => JSON.stringify(entry))
+        expect(new Set(keys).size).toBe(keys.length)
         await bounds.end(IDLE_BOUND)
         await hook
-        // The pass ends once the removal is released: nothing is emitted twice.
+        const emitted = warnings.length
         hung.release()
         await h.pending.settle()
-        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(8)
+        expect(warnings).toHaveLength(emitted)
       } finally {
+        gate.resolve()
+        hung.release()
+        await h.finish()
+      }
+    })
+
+    test("disposal flushes the pending warnings and cancels the flush timer, which is not armed again", async () => {
+      const hung = hungHost()
+      const bounds = handBounds()
+      const warnings: string[] = []
+      const FLUSH = 987_654
+      const armed = new Set<unknown>()
+      const cleared = new Set<unknown>()
+      const realSet = globalThis.setTimeout
+      const realClear = globalThis.clearTimeout
+      globalThis.setTimeout = ((handler: () => void, ms?: number, ...rest: unknown[]) => {
+        const timer = realSet(handler, ms, ...rest)
+        if (ms === FLUSH) armed.add(timer)
+        return timer
+      }) as unknown as typeof setTimeout
+      globalThis.clearTimeout = ((timer?: Parameters<typeof clearTimeout>[0]) => {
+        cleared.add(timer)
+        realClear(timer)
+      }) as typeof clearTimeout
+      const h = await harness("running-hung-warn-dispose", { lock: { waitMs: 0 }, host: hung.host, idlePassMs: IDLE_BOUND, disposeWaitMs: DISPOSE_BOUND, warnFlushMs: FLUSH, bound: bounds.bound, warn: (message) => warnings.push(message) })
+      try {
+        hung.state.directory = h.f.linked
+        await h.pending.record(h.f.receipt, "ses_lead")
+        for (let index = 1; index <= 3; index++) unownedReceipt(h, index)
+        await h.pending.start()
+        void outsideLocks(() => h.fake.fire.session("experimental.idle", { sessionID: "ses_lead", background: [] } as never))
+        await hung.removing
+        // The long timer is armed and has not fired: nothing was emitted.
+        expect(armed.size).toBe(1)
+        expect(warnings).toEqual([])
+        const disposal = h.pending.dispose()
+        await bounds.end(DISPOSE_BOUND)
+        await disposal
+        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(3)
+        expect([...armed].every((timer) => cleared.has(timer))).toBe(true)
+        // The removal is still hung (its lease is kept); once it ends, the finished pass arms nothing and emits nothing twice.
+        hung.release()
+        await Bun.sleep(20)
+        expect(armed.size).toBe(1)
+        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(3)
+      } finally {
+        globalThis.setTimeout = realSet
+        globalThis.clearTimeout = realClear
         hung.release()
         await h.finish()
       }

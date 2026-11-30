@@ -353,8 +353,9 @@ export const WARN_FLUSH_MS = 15_000
  * warned or warned over `cooldownMs` ago. An entry outlives its cooldown (a pass sees only a window of the failing
  * receipts, so an unseen key is not a fixed one, and passes may be further apart than the cooldown, where the
  * history is what ranks a never-served key ahead of the rest); past `MAX_WARNED` entries the oldest go.
- * `flush(false)` is a partial flush of a pass still running: it spends from the pass's `cap`, and the final
- * `flush()` spends what is left, so one pass never emits more than `cap` details.
+ * `flush(false)` is a partial flush of a pass still running: it spends from the pass's `cap` and keeps what it
+ * could not afford; the final `flush()` spends what is left and says how many went unsaid, so one pass never
+ * emits more than `cap` details.
  * A throwing sink is ignored: a warning never changes what the pass does.
  */
 export function createWarnBatch(options: {
@@ -393,6 +394,11 @@ export function createWarnBatch(options: {
       }
       while (lastWarned.size > MAX_WARNED) lastWarned.delete(lastWarned.keys().next().value as string)
       const left = eligible.length - taken.length
+      // A partial flush keeps what it could not afford for the next one; only the final flush says how many went unsaid.
+      if (!final) {
+        for (const [key, entry] of eligible.slice(taken.length)) candidates.set(key, entry)
+        return
+      }
       if (left > 0) {
         try {
           options.emit(`${left} more cleanup warnings suppressed`, {})
@@ -411,7 +417,26 @@ export function createPendingCleanup(deps: PendingDeps) {
   const limit = deps.maxPerPass ?? MAX_PER_PASS
   const emit = deps.warn ?? ((message, fields) => console.warn(`delivery: ${message}`, fields))
   const warnBatch = createWarnBatch({ emit, now, cooldownMs: WARN_COOLDOWN_MS, cap: 8 })
-  const warnOnce = warnBatch.note
+  /**
+   * The timer that flushes a running pass's warnings early, in case a removal in it never answers. Armed by a
+   * warning noted while a pass runs and none is armed; cleared when it fires, when the pass ends and on disposal.
+   * Every flush it makes spends from the pass's one cap.
+   */
+  let warnTimer: ReturnType<typeof setTimeout> | undefined
+  let passRunning = false
+  const clearWarnTimer = () => {
+    if (warnTimer !== undefined) clearTimeout(warnTimer)
+    warnTimer = undefined
+  }
+  const warnOnce = (key: string, message: string, fields: Record<string, unknown>) => {
+    warnBatch.note(key, message, fields)
+    if (!passRunning || disposed || warnTimer !== undefined) return
+    warnTimer = setTimeout(() => {
+      warnTimer = undefined
+      warnBatch.flush(false)
+    }, deps.warnFlushMs ?? WARN_FLUSH_MS)
+    warnTimer.unref?.()
+  }
   // The same ref-read bound `delivery_cleanup` uses (injectable through `cleanup.bounds`), not a fixed 5 s.
   const observationMs = deps.cleanup?.bounds?.refReadMs ?? CLEANUP_BOUNDS.refReadMs
   const sessionLookupMs = deps.sessionLookupMs ?? SESSION_LOOKUP_MS
@@ -1048,6 +1073,7 @@ export function createPendingCleanup(deps: PendingDeps) {
    */
   const removalIn = (repo: Repository, ...sessionIDs: ReadonlyArray<string | undefined>) => {
     if (!repo.foreign) warm()
+    // SAFETY: the host's session client has the lane methods `LaneClient` names; a missing one fails the lane read, which holds.
     const client = ctx.session as unknown as LaneClient
     let roots: string[] = []
     let forms: string[] = []
@@ -1341,13 +1367,13 @@ export function createPendingCleanup(deps: PendingDeps) {
 
   /** One pass over the session's repository, then over each clone it landed into that has pending receipts. */
   const run = async (sessionID: string, idle: boolean) => {
-    const pass = runAll(sessionID, idle)
+    passRunning = true
     try {
-      // A hung removal keeps the pass (and its lease) going; the warnings so far must not wait for it.
-      await boundedBy(pass, deps.warnFlushMs ?? WARN_FLUSH_MS)
-      warnBatch.flush(false)
-      await pass
+      // A hung removal keeps the pass (and its lease) going; `warnOnce` arms a timer that flushes what is noted meanwhile.
+      await runAll(sessionID, idle)
     } finally {
+      passRunning = false
+      clearWarnTimer()
       warnBatch.flush()
     }
   }
@@ -1808,6 +1834,8 @@ export function createPendingCleanup(deps: PendingDeps) {
   const dispose = (): Promise<void> =>
     (disposal ??= (async () => {
       disposed = true
+      clearWarnTimer()
+      warnBatch.flush(false)
       watching?.stop()
       for (const timer of timers.values()) clearTimeout(timer)
       timers.clear()

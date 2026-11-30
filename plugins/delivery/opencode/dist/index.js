@@ -6845,6 +6845,11 @@ function createWarnBatch(options) {
       while (lastWarned.size > MAX_WARNED)
         lastWarned.delete(lastWarned.keys().next().value);
       const left = eligible.length - taken.length;
+      if (!final) {
+        for (const [key, entry] of eligible.slice(taken.length))
+          candidates.set(key, entry);
+        return;
+      }
       if (left > 0) {
         try {
           options.emit(`${left} more cleanup warnings suppressed`, {});
@@ -6860,7 +6865,23 @@ function createPendingCleanup(deps) {
   const limit = deps.maxPerPass ?? MAX_PER_PASS;
   const emit = deps.warn ?? ((message, fields) => console.warn(`delivery: ${message}`, fields));
   const warnBatch = createWarnBatch({ emit, now, cooldownMs: WARN_COOLDOWN_MS, cap: 8 });
-  const warnOnce = warnBatch.note;
+  let warnTimer;
+  let passRunning = false;
+  const clearWarnTimer = () => {
+    if (warnTimer !== undefined)
+      clearTimeout(warnTimer);
+    warnTimer = undefined;
+  };
+  const warnOnce = (key, message, fields) => {
+    warnBatch.note(key, message, fields);
+    if (!passRunning || disposed || warnTimer !== undefined)
+      return;
+    warnTimer = setTimeout(() => {
+      warnTimer = undefined;
+      warnBatch.flush(false);
+    }, deps.warnFlushMs ?? WARN_FLUSH_MS);
+    warnTimer.unref?.();
+  };
   const observationMs = deps.cleanup?.bounds?.refReadMs ?? CLEANUP_BOUNDS.refReadMs;
   const sessionLookupMs = deps.sessionLookupMs ?? SESSION_LOOKUP_MS;
   const unsettled = new Map;
@@ -7560,12 +7581,12 @@ function createPendingCleanup(deps) {
     return finished;
   };
   const run = async (sessionID, idle) => {
-    const pass = runAll(sessionID, idle);
+    passRunning = true;
     try {
-      await boundedBy(pass, deps.warnFlushMs ?? WARN_FLUSH_MS);
-      warnBatch.flush(false);
-      await pass;
+      await runAll(sessionID, idle);
     } finally {
+      passRunning = false;
+      clearWarnTimer();
       warnBatch.flush();
     }
   };
@@ -7952,6 +7973,8 @@ function createPendingCleanup(deps) {
   let disposal;
   const dispose = () => disposal ??= (async () => {
     disposed = true;
+    clearWarnTimer();
+    warnBatch.flush(false);
     watching?.stop();
     for (const timer of timers.values())
       clearTimeout(timer);
