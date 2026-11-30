@@ -1,3 +1,9 @@
+## speckit-beads [2.1.3](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v2.1.2...speckit-beads--v2.1.3) (2026-11-30)
+
+### Bug Fixes
+
+* let nested pi subagents launch helpers that select context7 ([8a13764](https://github.com/srobroek/harness-plugins/commit/8a1376461423e24a8f7e10f7e8d470406d0b5cf0))
+
 ## speckit-beads [2.1.2](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v2.1.1...speckit-beads--v2.1.2) (2026-11-29)
 
 ### Bug Fixes

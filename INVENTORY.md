@@ -42,7 +42,7 @@
 | safety | 3.0.4 | development | global | opencode, pi |
 | secret-store | 1.0.2 | development | global | opencode, pi |
 | session | 0.4.3 | development | global | opencode |
-| speckit-beads | 2.1.2 | development | project | opencode, claude, pi |
+| speckit-beads | 2.1.3 | development | project | opencode, claude, pi |
 | statusline | 0.4.0 | development | global | opencode |
 | subagent-worktree | 0.9.8 | development | global | opencode |
 | toolchain | 0.12.0 | development | global | opencode, claude, omp, pi |
