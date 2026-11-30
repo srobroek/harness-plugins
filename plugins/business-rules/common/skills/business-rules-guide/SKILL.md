@@ -51,7 +51,7 @@ without a release.
 
 ### Data-driven rule
 
-- **What it is:** the rule's values or conditions are data. A parameter table that code reads is one form. Another form is an expression in a config file. An engine checks it, and then it evaluates it.
+- **What it is:** the rule's values or conditions are data. A parameter table that code reads is one form. Another form is an expression in a config file. An engine checks it. Then the engine evaluates it.
 - **Fit:** one of the signs below holds.
 
 ### Policy engine
