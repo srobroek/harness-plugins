@@ -1,3 +1,9 @@
+## agent-coder [0.16.0](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.15.0...agent-coder--v0.16.0) (2026-11-30)
+
+### Features
+
+* **business-rules:** add the business-rules plugin ([e88e8ac](https://github.com/srobroek/harness-plugins/commit/e88e8aced560ebb0f6cf781d8f7083c20dee7142))
+
 ## agent-coder [0.15.0](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.14.2...agent-coder--v0.15.0) (2026-11-29)
 
 ### Features
