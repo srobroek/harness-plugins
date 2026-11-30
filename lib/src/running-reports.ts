@@ -29,7 +29,8 @@ export const MAX_REPORT_BYTES = 1024 * 1024
 
 /**
  * One entry of the idle hook's `background` list. The host's list gives a shell its `command` and the
- * session that owns it, and nothing about where it runs; `cwd` is kept when a job carries one. `endedAt` is set by the
+ * session that owns it, and nothing about where it runs; `cwd` is the shell's start directory, which delivery records from
+ * the `shell` call that started it, when it saw that call. `endedAt` is set by the
  * writer on a job that has left the session's job list but may still be running: the host marks a job cancelled before its
  * shell exits, so the job stays in the report, ended, for a grace window.
  */

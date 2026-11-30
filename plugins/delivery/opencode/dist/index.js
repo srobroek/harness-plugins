@@ -5614,7 +5614,7 @@ function landOutput(outcome, cleanup) {
 import { randomUUID as randomUUID4 } from "crypto";
 import { existsSync as existsSync3, mkdirSync as mkdirSync8, readdirSync as readdirSync5 } from "fs";
 import { hostname as hostname2 } from "os";
-import { join as join10, resolve as resolve7 } from "path";
+import { isAbsolute as isAbsolute4, join as join10, resolve as resolve7 } from "path";
 
 // lib/src/event-watch.ts
 function abortableSleep2(ms, signal, timers = globalThis) {
@@ -6541,6 +6541,72 @@ async function moveSessionsHome(client, ids, destination) {
   return results;
 }
 
+// lib/src/shell-tokenizer.ts
+var SEPARATORS = new Set([";", "&", "|", "(", ")", `
+`]);
+
+// lib/src/command-words.ts
+var NONE = new Set;
+var WRAPPERS = new Map([
+  [
+    "sudo",
+    {
+      valued: new Set([
+        "-C",
+        "-D",
+        "-g",
+        "-h",
+        "-p",
+        "-R",
+        "-r",
+        "-T",
+        "-t",
+        "-U",
+        "-u",
+        "--chdir",
+        "--chroot",
+        "--close-from",
+        "--command-timeout",
+        "--group",
+        "--host",
+        "--other-user",
+        "--prompt",
+        "--role",
+        "--type",
+        "--user"
+      ]),
+      chdir: new Set(["-D", "--chdir"])
+    }
+  ],
+  ["doas", { valued: new Set(["-C", "-u"]) }],
+  [
+    "env",
+    {
+      valued: new Set(["-C", "-L", "-P", "-S", "-U", "-u", "--chdir", "--split-string", "--unset"]),
+      chdir: new Set(["-C", "--chdir"]),
+      split: new Set(["-S", "--split-string"]),
+      assignments: true
+    }
+  ],
+  ["nice", { valued: new Set(["-n", "--adjustment"]) }],
+  ["timeout", { valued: new Set(["-k", "-s", "--kill-after", "--signal"]), operands: 1 }],
+  ["stdbuf", { valued: new Set(["-e", "-i", "-o", "--error", "--input", "--output"]) }],
+  ["exec", { valued: new Set(["-a"]) }],
+  ["command", { valued: NONE, lookup: new Set(["-V", "-v"]) }],
+  ["time", { valued: new Set(["-f", "-o", "--format", "--output"]) }],
+  ["nohup", { valued: NONE }]
+]);
+
+// lib/src/tool-targets.ts
+var WRITE_TOOLS = new Set(["edit", "write", "patch"]);
+var READ_TOOLS = new Set(["read"]);
+var SHELL_TOOL = "shell";
+var SHELL_ALIASES = new Set(["bash", "Bash"]);
+function isShellTool(tool) {
+  return tool === SHELL_TOOL || SHELL_ALIASES.has(tool);
+}
+var SHELL_EXECUTABLES = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+
 // plugins/delivery/opencode/src/clone-registry.ts
 import { mkdirSync as mkdirSync7, readFileSync as readFileSync7, renameSync as renameSync4, writeFileSync as writeFileSync7 } from "fs";
 import { isAbsolute as isAbsolute3, join as join9 } from "path";
@@ -6835,6 +6901,26 @@ async function authorizeExplicit(pending, ask, sessionID, request, warn = (messa
 }
 var STOP_GRACE_MS = 3000;
 var GRACE_MS = Math.max(1e4, STOP_GRACE_MS + 7000);
+function shellStartDirectory(call, location) {
+  if (!isShellTool(call.tool) || location.workspaceID !== undefined)
+    return;
+  if (call.input === null || typeof call.input !== "object")
+    return;
+  const workdir = call.input.workdir;
+  if (workdir === undefined || workdir === "")
+    return resolve7(location.directory);
+  if (typeof workdir !== "string" || workdir === "~" || workdir.startsWith("~/"))
+    return;
+  return isAbsolute4(workdir) ? resolve7(workdir) : resolve7(location.directory, workdir);
+}
+function startedShellID(result) {
+  if (result === null || typeof result !== "object")
+    return;
+  const { output, metadata } = result;
+  const id = (typeof output === "object" && output !== null ? output.shellID : undefined) ?? metadata?.shellID;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+var UNWRITABLE_AFTER = 3;
 var SERVER_INSTANCE = `${hostname2()}:${process.pid}:${Date.now().toString(36)}`;
 var jobKey = (job) => [job.kind, job.sessionID, job.childSessionID, job.shellID, job.command].join("\x00");
 var SESSION_LOOKUP_MS = 5000;
@@ -6969,6 +7055,32 @@ function createPendingCleanup(deps) {
         endedMono.delete(key);
   };
   const lastGen = new Map;
+  const shellCalls = new Map;
+  const shellDirectories = new Map;
+  const shellKey = (sessionID, id) => `${sessionID}\x00${id}`;
+  const noteShellStart = (event) => {
+    if (isShellTool(event.tool))
+      shellCalls.set(shellKey(event.sessionID, event.id), shellStartDirectory(event, ctx.location));
+  };
+  const bindShell = (event) => {
+    const key = shellKey(event.sessionID, event.id);
+    if (!shellCalls.has(key))
+      return;
+    const started = shellCalls.get(key);
+    shellCalls.delete(key);
+    const shellID = event.status === "completed" ? startedShellID(event.result) : undefined;
+    if (shellID === undefined || started === undefined || shellStartDirectory(event, ctx.location) !== started)
+      return;
+    shellDirectories.set(shellKey(event.sessionID, shellID), canonicalDirectory(started));
+  };
+  const forgetShells = (sessionID, background) => {
+    const running = new Set((background ?? []).flatMap((job) => job.sessionID === sessionID && job.shellID !== undefined ? [shellKey(sessionID, job.shellID)] : []));
+    for (const map of [shellCalls, shellDirectories]) {
+      for (const key of [...map.keys()])
+        if (key.startsWith(`${sessionID}\x00`) && !running.has(key))
+          map.delete(key);
+    }
+  };
   const retrying = new Set;
   const retryOn = (trigger) => (deps.retryAt ?? ["pass", "check", "idle"]).includes(trigger);
   let generation = 0;
@@ -7416,7 +7528,7 @@ function createPendingCleanup(deps) {
         forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])];
         return;
       },
-      beforeRemoval: () => stuck(),
+      beforeRemoval: () => stuck(forms),
       afterRemoval: async (worktree) => {
         const lane = await laneSessionsIn(client, roots, forms.length === 0 ? [worktree] : forms);
         return moveLaneHome(client, lane, canonicalCheckout(await commonOf(repo) ?? undefined, repo.cwd));
@@ -7738,9 +7850,17 @@ function createPendingCleanup(deps) {
     const lookup = Promise.resolve().then(() => ctx.session.get({ sessionID: id })).then((session) => ({ state: "at", directory: session?.location?.directory }), (error) => isSessionNotFound(error, id) ? { state: "missing" } : { state: "unknown" });
     return Promise.race([lookup, bound]).finally(() => clearTimeout(timer));
   };
-  const stuck = () => {
-    const first = unsettled.entries().next().value;
-    return first === undefined ? undefined : `the running work of ${first[0]} could not be recorded (${first[1].reason}); held until it reports again or is deleted`;
+  const stuck = (forms = []) => {
+    for (const [id, mark] of unsettled) {
+      if (forms.length > 0 && mark.deleting === undefined && mark.failed && mark.failures >= UNWRITABLE_AFTER) {
+        const clock = reportClock();
+        const report = { sessionID: id, jobs: mark.jobs, at: mark.at, pid: process.pid, host: clock.host, instance: clock.instance, gen: mark.gen, mtimeMs: clock.now };
+        if (reportBlock([report], forms, () => ({ state: "unknown" }), clock, canonicalDirectory) === undefined)
+          continue;
+      }
+      return `the running work of ${id} could not be recorded (${mark.reason}); held until it reports again or is deleted`;
+    }
+    return;
   };
   const reportClock = () => ({ now: (deps.fileNow ?? Date.now)(), host: hostname2(), instance: activation, alive: processAlive });
   const runningBlock = async (worktree, hold, spellings = []) => {
@@ -7748,12 +7868,12 @@ function createPendingCleanup(deps) {
     const root = receiptDirectory(env);
     if (hold?.lease === undefined && retryOn("check"))
       await retryUnsettled();
-    const early = stuck();
+    const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])];
+    const early = stuck(forms);
     if (early !== undefined)
       return early;
     if (!reportsWritable(root))
       return "the running-work store is not writable, so running work cannot be ruled out";
-    const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])];
     const first = readReports(root);
     if (first.unreadable)
       return unreadable;
@@ -7784,7 +7904,7 @@ function createPendingCleanup(deps) {
         if (!peek.unreadable)
           await lookUp(neededLookups(peek.reports.filter((report) => seen.get(seenKey(report)) !== reportVersion(report)), forms, reportClock()));
       }
-      const again = stuck();
+      const again = stuck(forms);
       if (again !== undefined)
         return await refuse(again);
       const last = readReports(root);
@@ -7801,6 +7921,12 @@ function createPendingCleanup(deps) {
       throw error;
     }
   };
+  const startedIn = (job) => {
+    if (job.kind !== "shell" || job.sessionID === undefined || job.shellID === undefined)
+      return {};
+    const cwd = shellDirectories.get(shellKey(job.sessionID, job.shellID));
+    return cwd === undefined ? {} : { cwd };
+  };
   const beginReport = (sessionID, background) => {
     const gen = ++generation;
     const at = now();
@@ -7810,7 +7936,7 @@ function createPendingCleanup(deps) {
       ...job.childSessionID === undefined ? {} : { childSessionID: job.childSessionID },
       ...job.shellID === undefined ? {} : { shellID: job.shellID },
       ...job.command === undefined ? {} : { command: job.command },
-      ...typeof job.cwd === "string" ? { cwd: canonicalDirectory(job.cwd) } : {}
+      ...startedIn(job)
     }));
     const present = new Set(current.map(jobKey));
     const kept = [];
@@ -7833,7 +7959,7 @@ function createPendingCleanup(deps) {
     else
       reported.set(sessionID, jobs);
     lastGen.set(sessionID, gen);
-    unsettled.set(sessionID, { gen, at: stamp(), reason: "its report is still waiting to be written", failed: false, jobs });
+    unsettled.set(sessionID, { gen, at: stamp(), reason: "its report is still waiting to be written", failed: false, failures: 0, jobs });
     return gen;
   };
   const startTimer = (run, ms) => {
@@ -7929,6 +8055,7 @@ function createPendingCleanup(deps) {
       if (mark !== undefined && mark.gen === gen) {
         mark.reason = why;
         mark.failed = true;
+        mark.failures += 1;
       }
       console.error(`delivery: could not record the running work of ${sessionID}: ${why}`);
       return;
@@ -8015,7 +8142,8 @@ function createPendingCleanup(deps) {
   };
   const forgetSession = async (sessionID) => {
     const token = lastGen.get(sessionID) ?? 0;
-    unsettled.set(sessionID, { gen: ++generation, at: stamp(), reason: "its deletion is still being recorded", failed: false, jobs: [], deleting: token });
+    forgetShells(sessionID, []);
+    unsettled.set(sessionID, { gen: ++generation, at: stamp(), reason: "its deletion is still being recorded", failed: false, failures: 0, jobs: [], deleting: token });
     pendingDeletes.set(sessionID, token);
     try {
       const done = await underStore(() => removeDeleted(sessionID, token));
@@ -8041,12 +8169,15 @@ function createPendingCleanup(deps) {
     try {
       registrations.push(await ctx.session.hook("experimental.idle", async (input) => {
         const gen = beginReport(input.sessionID, input.background ?? []);
+        forgetShells(input.sessionID, input.background);
         await recordHolds(input.sessionID, gen);
         if (retryOn("idle"))
           await retryUnsettled(input.sessionID);
         await boundedBy(retryNow(input.sessionID, true), deps.idlePassMs ?? IDLE_PASS_MS);
       }));
     } catch {}
+    registrations.push(await ctx.tool.hook("execute.before", noteShellStart));
+    registrations.push(await ctx.tool.hook("execute.after", (event) => bindShell({ ...event, result: "result" in event ? event.result : undefined })));
   };
   let disposal;
   const dispose = () => disposal ??= (async () => {

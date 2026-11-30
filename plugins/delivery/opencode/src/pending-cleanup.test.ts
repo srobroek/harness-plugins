@@ -1,6 +1,17 @@
 import { describe, expect, test } from "bun:test"
+import { resolve } from "node:path"
 import type { LandingReceipt } from "./landing-receipt.ts"
-import { createPassListing, createWarnBatch, nudgeText, type PendingFacts, pendingCleanupAction, pendingReceipts, selectWindow } from "./pending-cleanup.ts"
+import {
+  createPassListing,
+  createWarnBatch,
+  nudgeText,
+  type PendingFacts,
+  pendingCleanupAction,
+  pendingReceipts,
+  selectWindow,
+  shellStartDirectory,
+  startedShellID,
+} from "./pending-cleanup.ts"
 
 const receipt = (over: Record<string, unknown> = {}) =>
   ({
@@ -291,5 +302,63 @@ describe("createPassListing", () => {
     pass.forget("/d")
     expect(() => pass.read("/d")).toThrow("exceeds cap")
     expect(calls).toBe(2)
+  })
+})
+
+/**
+ * The `shell` tool's `execute.before` payload as OpenCode v2.3.2 sends it (packages/core/src/tool.ts `beforeExecute`),
+ * with the tool's input (packages/core/src/tool/plugin/shell.ts `Input`: `command`, `workdir?`, `timeout?`, `background?`).
+ */
+const before = (input: unknown, tool = "shell") => ({ tool, sessionID: "ses_a", agent: "build", messageID: "msg_1", id: "call_1", input })
+
+describe("shellStartDirectory", () => {
+  const location = { directory: "/repo/main" }
+  test.each([
+    ["an absolute workdir", { command: "make", workdir: "/repo/lane", background: true }, "/repo/lane"],
+    ["a relative workdir, resolved against the Location's directory", { command: "make", workdir: "../lane/sub" }, "/repo/lane/sub"],
+    ["no workdir: the Location's directory", { command: "make", timeout: 1_000 }, "/repo/main"],
+    ["an empty workdir: the Location's directory", { command: "make", workdir: "" }, "/repo/main"],
+  ] as const)("%s", (_name, input, expected) => {
+    expect(shellStartDirectory(before(input), location)).toBe(resolve(expected))
+  })
+
+  test("a call by a shell alias the host routes to `shell` is read the same way", () => {
+    expect(shellStartDirectory(before({ command: "make", workdir: "/repo/lane" }, "bash"), location)).toBe("/repo/lane")
+  })
+
+  test.each([
+    ["a workdir under the home directory (the host expands `~`)", before({ command: "make", workdir: "~/lane" })],
+    ["the home directory itself", before({ command: "make", workdir: "~" })],
+    ["another tool", before({ path: "/repo/lane/a.txt" }, "read")],
+    ["an input that is not an object", before("make")],
+    ["a workdir that is not text", before({ command: "make", workdir: 7 })],
+  ])("%s: unknown", (_name, call) => {
+    expect(shellStartDirectory(call, location)).toBeUndefined()
+  })
+
+  test("a remote workspace: the host does not resolve the directory locally, so it is unknown", () => {
+    expect(shellStartDirectory(before({ command: "make", workdir: "/repo/lane" }), { ...location, workspaceID: "wrk_1" })).toBeUndefined()
+  })
+})
+
+describe("startedShellID", () => {
+  /** The shell tool's result (packages/core/src/tool/plugin/shell.ts `toolResult`), as `execute.after` carries it. */
+  const result = (status: "running" | "completed", shellID?: string) => ({
+    output: { output: "notice", wallTimeSeconds: 0, exitCode: status === "running" ? null : 0, ...(shellID === undefined ? {} : { shellID }) },
+    content: [{ type: "text", text: "notice" }],
+    metadata: { status, ...(shellID === undefined ? {} : { shellID }) },
+  })
+
+  test("a command in the background names its shell", () => {
+    expect(startedShellID(result("running", "shl_1"))).toBe("shl_1")
+  })
+
+  test("a command that finished names none", () => {
+    expect(startedShellID(result("completed"))).toBeUndefined()
+  })
+
+  test("a result that is not one names none", () => {
+    expect(startedShellID(undefined)).toBeUndefined()
+    expect(startedShellID({ output: "text", content: [] })).toBeUndefined()
   })
 })

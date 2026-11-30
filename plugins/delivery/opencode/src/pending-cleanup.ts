@@ -29,7 +29,7 @@
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync } from "node:fs"
 import { hostname } from "node:os"
-import { join, resolve } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { type EventWatchDeps, watchEvents } from "@srobroek/opencode-lib/event-watch"
 import { holdLease, type LeaseOptions, withLease } from "@srobroek/opencode-lib/lease-lock"
@@ -47,11 +47,13 @@ import {
   reportsWritable,
   reportVersion,
   runningLeaseFile,
+  type StoredReport,
   writeReport,
 } from "@srobroek/opencode-lib/running-reports"
 import { canonicalCheckout } from "@srobroek/opencode-lib/session-eviction"
 import { isSessionNotFound } from "@srobroek/opencode-lib/session-lanes"
 import { processAlive } from "@srobroek/opencode-lib/subprocess"
+import { isShellTool } from "@srobroek/opencode-lib/tool-targets"
 import {
   canonicalDirectory,
   type LandingRecord,
@@ -295,6 +297,37 @@ export const GRACE_MS = Math.max(10_000, STOP_GRACE_MS + 7_000)
 /** One entry of the idle hook's `background` list. */
 export type BackgroundJob = ReportJob
 
+/**
+ * Where a `shell` call runs, from its `execute.before` or `execute.after` payload: the input's `workdir` resolved
+ * against the Location's directory, or that directory when there is none, as OpenCode v2.3.2 resolves it
+ * (packages/core/src/shell.ts `create`, packages/core/src/file-access.ts `resolvePath`). Undefined when that cannot be
+ * told here: not a shell call, a `workdir` the host expands from the home directory (`~`), or a remote workspace,
+ * whose commands run elsewhere. Pure.
+ */
+export function shellStartDirectory(call: { tool: string; input: unknown }, location: { directory: string; workspaceID?: string }): string | undefined {
+  if (!isShellTool(call.tool) || location.workspaceID !== undefined) return undefined
+  if (call.input === null || typeof call.input !== "object") return undefined
+  const workdir = (call.input as { workdir?: unknown }).workdir
+  if (workdir === undefined || workdir === "") return resolve(location.directory)
+  if (typeof workdir !== "string" || workdir === "~" || workdir.startsWith("~/")) return undefined
+  return isAbsolute(workdir) ? resolve(workdir) : resolve(location.directory, workdir)
+}
+
+/** The shell a `shell` call's result names: present only while its command runs in the background. Pure. */
+export function startedShellID(result: unknown): string | undefined {
+  if (result === null || typeof result !== "object") return undefined
+  const { output, metadata } = result as { output?: { shellID?: unknown }; metadata?: { shellID?: unknown } }
+  const id = (typeof output === "object" && output !== null ? output.shellID : undefined) ?? metadata?.shellID
+  return typeof id === "string" && id !== "" ? id : undefined
+}
+
+/**
+ * Failed writes in a row after which a session's unsettled report holds only the worktrees its own jobs could touch,
+ * not every one: a write that keeps failing (a report past the size limit) would otherwise hold all cleanup until the
+ * process exits.
+ */
+export const UNWRITABLE_AFTER = 3
+
 export type PendingDeps = {
   /** The receipt listing a pass scans with (default: `listReceipts`); a seam for counting scans. */
   listReceipts?: (directory: string) => LandingReceipt[]
@@ -355,9 +388,10 @@ type StoreHold = { active: boolean; lease: { release: () => Promise<void> } | un
 
 /**
  * A report not yet on disk: its generation and stamp, why it is not (`failed` once a write was
- * refused), and the job list the session reported, so any later pass can write it again.
+ * refused, `failures` counting the refusals in a row), and the job list the session reported, so any later pass can
+ * write it again.
  */
-type UnsettledReport = { gen: number; at: number; reason: string; failed: boolean; jobs: ReportJob[]; deleting?: number }
+type UnsettledReport = { gen: number; at: number; reason: string; failed: boolean; failures: number; jobs: ReportJob[]; deleting?: number }
 
 /** A job's identity across snapshots: where it runs is not part of it (the writer adds that). */
 const jobKey = (job: ReportJob): string => [job.kind, job.sessionID, job.childSessionID, job.shellID, job.command].join("\0")
@@ -574,6 +608,35 @@ export function createPendingCleanup(deps: PendingDeps) {
   }
   /** The latest generation each live session's report has had here: a deletion's token is compared with it. */
   const lastGen = new Map<string, number>()
+  /**
+   * Where each `shell` call of this Location starts, from its `execute.before`, by `<session id>\0<call id>`, until its
+   * `execute.after`: the idle hook's `background` list says nothing about where a job runs, so its start is the only
+   * place that does. Undefined when it cannot be told.
+   */
+  const shellCalls = new Map<string, string | undefined>()
+  /** The canonical start directory of each shell still in the background, by `<session id>\0<shell id>`, bound once the call's result names the shell. */
+  const shellDirectories = new Map<string, string>()
+  const shellKey = (sessionID: string, id: string): string => `${sessionID}\0${id}`
+  const noteShellStart = (event: { tool: string; sessionID: string; id: string; input: unknown }): void => {
+    if (isShellTool(event.tool)) shellCalls.set(shellKey(event.sessionID, event.id), shellStartDirectory(event, ctx.location))
+  }
+  const bindShell = (event: { tool: string; sessionID: string; id: string; input: unknown; status: string; result?: unknown }): void => {
+    const key = shellKey(event.sessionID, event.id)
+    if (!shellCalls.has(key)) return
+    const started = shellCalls.get(key)
+    shellCalls.delete(key)
+    const shellID = event.status === "completed" ? startedShellID(event.result) : undefined
+    // The input as it ran must say the same place: a hook after this one may have changed it, and then the place is unknown.
+    if (shellID === undefined || started === undefined || shellStartDirectory(event, ctx.location) !== started) return
+    shellDirectories.set(shellKey(event.sessionID, shellID), canonicalDirectory(started))
+  }
+  /** At the session's idle nothing of it is in flight: a recorded start of its own that is not in `background` is over. */
+  const forgetShells = (sessionID: string, background: ReadonlyArray<BackgroundJob> | undefined): void => {
+    const running = new Set((background ?? []).flatMap((job) => (job.sessionID === sessionID && job.shellID !== undefined ? [shellKey(sessionID, job.shellID)] : [])))
+    for (const map of [shellCalls, shellDirectories]) {
+      for (const key of [...map.keys()]) if (key.startsWith(`${sessionID}\0`) && !running.has(key)) map.delete(key)
+    }
+  }
   /** Sessions whose stored snapshot is being written again; one retry at a time per session. */
   const retrying = new Set<string>()
   const retryOn = (trigger: RetryTrigger): boolean => (deps.retryAt ?? ["pass", "check", "idle"]).includes(trigger)
@@ -1181,7 +1244,7 @@ export function createPendingCleanup(deps: PendingDeps) {
         return undefined
       },
       // The check made synchronously right before the removal is dispatched, with nothing awaited between it and the call.
-      beforeRemoval: (): string | undefined => stuck(),
+      beforeRemoval: (): string | undefined => stuck(forms),
       afterRemoval: async (worktree: string): Promise<string[]> => {
         const lane = await laneSessionsIn(client, roots, forms.length === 0 ? [worktree] : forms)
         return moveLaneHome(client, lane, canonicalCheckout((await commonOf(repo)) ?? undefined, repo.cwd))
@@ -1569,10 +1632,23 @@ export function createPendingCleanup(deps: PendingDeps) {
     return Promise.race([lookup, bound]).finally(() => clearTimeout(timer))
   }
 
-  /** Why a removal must wait for a session whose report is not on disk, or undefined. Synchronous. */
-  const stuck = (): string | undefined => {
-    const first = unsettled.entries().next().value
-    return first === undefined ? undefined : `the running work of ${first[0]} could not be recorded (${first[1].reason}); held until it reports again or is deleted`
+  /**
+   * Why a removal of the worktree whose path is `forms` must wait for a session whose report is not on disk, or undefined.
+   * A mark holds every worktree, except one whose write has failed {@link UNWRITABLE_AFTER} times in a row: that one is
+   * judged by its own jobs, as a report of this server with no session lookup, so a job whose command names the worktree,
+   * whose recorded start directory is in it, or whose location is unknown holds. A deletion being recorded, or no
+   * worktree in hand, holds every one. Synchronous.
+   */
+  const stuck = (forms: readonly string[] = []): string | undefined => {
+    for (const [id, mark] of unsettled) {
+      if (forms.length > 0 && mark.deleting === undefined && mark.failed && mark.failures >= UNWRITABLE_AFTER) {
+        const clock = reportClock()
+        const report: StoredReport = { sessionID: id, jobs: mark.jobs, at: mark.at, pid: process.pid, host: clock.host, instance: clock.instance, gen: mark.gen, mtimeMs: clock.now }
+        if (reportBlock([report], forms, () => ({ state: "unknown" }), clock, canonicalDirectory) === undefined) continue
+      }
+      return `the running work of ${id} could not be recorded (${mark.reason}); held until it reports again or is deleted`
+    }
+    return undefined
   }
 
   const reportClock = (): ReportClock => ({ now: (deps.fileNow ?? Date.now)(), host: hostname(), instance: activation, alive: processAlive })
@@ -1592,10 +1668,10 @@ export function createPendingCleanup(deps: PendingDeps) {
     const root = receiptDirectory(env)
     // A report whose write was refused is written again first: storage may be back.
     if (hold?.lease === undefined && retryOn("check")) await retryUnsettled()
-    const early = stuck()
+    const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])]
+    const early = stuck(forms)
     if (early !== undefined) return early
     if (!reportsWritable(root)) return "the running-work store is not writable, so running work cannot be ruled out"
-    const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])]
     const first = readReports(root)
     if (first.unreadable) return unreadable
     const seenKey = (report: { sessionID: string; instance: string }) => `${report.sessionID}\0${report.instance}`
@@ -1625,7 +1701,7 @@ export function createPendingCleanup(deps: PendingDeps) {
         const peek = readReports(root)
         if (!peek.unreadable) await lookUp(neededLookups(peek.reports.filter((report) => seen.get(seenKey(report)) !== reportVersion(report)), forms, reportClock()))
       }
-      const again = stuck()
+      const again = stuck(forms)
       if (again !== undefined) return await refuse(again)
       const last = readReports(root)
       if (last.unreadable) return await refuse(unreadable)
@@ -1637,6 +1713,16 @@ export function createPendingCleanup(deps: PendingDeps) {
       if (leased) await releaseStore(hold)
       throw error
     }
+  }
+
+  /**
+   * A shell job's start directory, when this Location saw the call that started it; the host's list carries none.
+   * Kept in the report and in the session's unsettled mark.
+   */
+  const startedIn = (job: BackgroundJob): { cwd?: string } => {
+    if (job.kind !== "shell" || job.sessionID === undefined || job.shellID === undefined) return {}
+    const cwd = shellDirectories.get(shellKey(job.sessionID, job.shellID))
+    return cwd === undefined ? {} : { cwd }
   }
 
   /**
@@ -1653,7 +1739,7 @@ export function createPendingCleanup(deps: PendingDeps) {
       ...(job.childSessionID === undefined ? {} : { childSessionID: job.childSessionID }),
       ...(job.shellID === undefined ? {} : { shellID: job.shellID }),
       ...(job.command === undefined ? {} : { command: job.command }),
-      ...(typeof job.cwd === "string" ? { cwd: canonicalDirectory(job.cwd) } : {}),
+      ...startedIn(job),
     }))
     const present = new Set(current.map(jobKey))
     const kept: ReportJob[] = []
@@ -1671,7 +1757,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     if (jobs.length === 0) reported.delete(sessionID)
     else reported.set(sessionID, jobs)
     lastGen.set(sessionID, gen)
-    unsettled.set(sessionID, { gen, at: stamp(), reason: "its report is still waiting to be written", failed: false, jobs })
+    unsettled.set(sessionID, { gen, at: stamp(), reason: "its report is still waiting to be written", failed: false, failures: 0, jobs })
     return gen
   }
 
@@ -1784,6 +1870,7 @@ export function createPendingCleanup(deps: PendingDeps) {
       if (mark !== undefined && mark.gen === gen) {
         mark.reason = why
         mark.failed = true
+        mark.failures += 1
       }
       console.error(`delivery: could not record the running work of ${sessionID}: ${why}`)
       return
@@ -1887,7 +1974,8 @@ export function createPendingCleanup(deps: PendingDeps) {
     // Until the end of the session's jobs is on disk its work is unknown (the host may already say the session is gone, and a
     // report of a session it does not have is skipped): the mark is set at once, synchronously, and a removal holds on it.
     const token = lastGen.get(sessionID) ?? 0
-    unsettled.set(sessionID, { gen: ++generation, at: stamp(), reason: "its deletion is still being recorded", failed: false, jobs: [], deleting: token })
+    forgetShells(sessionID, [])
+    unsettled.set(sessionID, { gen: ++generation, at: stamp(), reason: "its deletion is still being recorded", failed: false, failures: 0, jobs: [], deleting: token })
     pendingDeletes.set(sessionID, token)
     try {
       const done = await underStore(() => removeDeleted(sessionID, token))
@@ -1920,6 +2008,7 @@ export function createPendingCleanup(deps: PendingDeps) {
           (async (input: { sessionID: string; background?: ReadonlyArray<BackgroundJob> }) => {
             // Marked before anything is awaited, written first, before any git, registry or receipt work; never throws: an unsettled report is a hold, never a removal.
             const gen = beginReport(input.sessionID, input.background ?? [])
+            forgetShells(input.sessionID, input.background)
             await recordHolds(input.sessionID, gen)
             if (retryOn("idle")) await retryUnsettled(input.sessionID)
             await boundedBy(retryNow(input.sessionID, true), deps.idlePassMs ?? IDLE_PASS_MS)
@@ -1929,6 +2018,9 @@ export function createPendingCleanup(deps: PendingDeps) {
     } catch {
       // The hook is experimental; events cover its absence.
     }
+    // Where each shell starts; without these hooks every shell's location is unknown, which holds every worktree.
+    registrations.push(await ctx.tool.hook("execute.before", noteShellStart))
+    registrations.push(await ctx.tool.hook("execute.after", (event) => bindShell({ ...event, result: "result" in event ? event.result : undefined })))
   }
 
   let disposal: Promise<void> | undefined

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { holdLease, outsideLocks, withLease } from "@srobroek/opencode-lib/lease-lock"
-import { blockWithoutSessionLookup, readReports, runningDirectory, runningLeaseFile, writeReport } from "@srobroek/opencode-lib/running-reports"
+import { blockWithoutSessionLookup, MAX_REPORT_BYTES, readReports, runningDirectory, runningLeaseFile, writeReport } from "@srobroek/opencode-lib/running-reports"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
 import {
   claimFile,
@@ -24,7 +24,7 @@ import {
 } from "@srobroek/opencode-lib/worktree-locks"
 import { CleanupDeferred, cleanupText } from "./cleanup-tool.ts"
 import { addClone, MAX_CLONES, readClones, registryFile } from "./clone-registry.ts"
-import { authorizeExplicit, createPendingCleanup, GRACE_MS, partlyRemovedText } from "./pending-cleanup.ts"
+import { authorizeExplicit, createPendingCleanup, GRACE_MS, partlyRemovedText, UNWRITABLE_AFTER } from "./pending-cleanup.ts"
 
 // Fixture setup creates several real Git repositories and measured about 20s under full-suite load;
 // keep three times that headroom instead of letting Bun's 5s default kill a child process mid-fixture.
@@ -4468,6 +4468,173 @@ describe("pending cleanup: one remover per worktree", () => {
       await h.fake.fire.session("experimental.idle", { sessionID: "ses_lead", background: [] } as never)
       await h.pending.settle()
       expect(removed(h)).toBe(true)
+      await h.finish()
+    })
+  })
+
+  describe("a report that can never be written holds only the worktrees its shells run in", () => {
+    // The command is past the report size limit, so every write of the session's report fails.
+    const oversized = `: ${"x".repeat(MAX_REPORT_BYTES)}`
+    const HELD = "could not be recorded"
+    /**
+     * A background shell as OpenCode v2.3.2 runs it: the `shell` tool's `execute.before` and `execute.after` payloads
+     * (packages/core/src/tool.ts), the after one with the result the tool returns once the command is in the background
+     * (packages/core/src/tool/plugin/shell.ts `toolResult`). `ran` is the input as it ran, when a later hook changed it.
+     */
+    const startShell = async (h: Harness, shellID: string, input: { workdir?: string }, ran = input) => {
+      const call = { tool: "shell", sessionID: "ses_lead", agent: "build", messageID: "msg_1", id: `call_${shellID}` }
+      await h.fake.fire.tool("execute.before", { ...call, input: { command: oversized, background: true, ...input } })
+      const notice = `Command moved to the background (shell ID: ${shellID}).\nOutput is streaming to: /tmp/${shellID}.out`
+      await h.fake.fire.tool("execute.after", {
+        ...call,
+        input: { command: oversized, background: true, ...ran },
+        status: "completed",
+        result: {
+          output: { output: notice, wallTimeSeconds: 0, outputPath: `/tmp/${shellID}.out`, shellID, exitCode: null },
+          content: [{ type: "text", text: notice }],
+          metadata: { status: "running", shellID },
+        },
+      })
+    }
+    /** The idle hook's `background` entry for that shell (SessionIdleBackground): it carries no directory. */
+    const shellJob = (shellID: string) => ({ kind: "shell", sessionID: "ses_lead", shellID, command: oversized })
+    const idleWith = async (h: Harness, background: unknown[]) => {
+      await h.fake.fire.session("experimental.idle", { sessionID: "ses_lead", background } as never)
+      await h.pending.settle()
+    }
+    const check = (h: Harness, path: string) => h.pending.removalFor("ses_lead").finalCheck(path)
+    /** Each final check writes the failed report again first; this makes the failures in a row reach the limit. */
+    const failWrites = async (h: Harness) => {
+      for (let attempt = 0; attempt < UNWRITABLE_AFTER; attempt++) await check(h, h.f.linked)
+    }
+    /** A harness whose failed report is written again only by the final checks, so the failures in a row are counted exactly. */
+    const withShell = async (name: string) => {
+      const h = await harness(name, { retryAt: ["check"] })
+      await h.pending.start()
+      return h
+    }
+
+    test("below the limit of failed writes the mark holds every worktree, wherever the shell runs", async () => {
+      // No trigger writes the report again: only the idle hook's own write has failed.
+      const h = await harness("unwritable-below-limit", { retryAt: [] })
+      await h.pending.start()
+      await startShell(h, "shl_1", { workdir: h.f.main })
+      await idleWith(h, [shellJob("shl_1")])
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, h.f.main)).toContain(HELD)
+      await h.finish()
+    })
+
+    test("a workdir in another worktree holds only that worktree once the writes keep failing", async () => {
+      const h = await withShell("unwritable-elsewhere")
+      await startShell(h, "shl_1", { workdir: h.f.main })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toBeUndefined()
+      expect(await check(h, h.f.main)).toContain(HELD)
+      await h.finish()
+    })
+
+    test("no workdir: the shell runs in the Location's directory, and holds only that worktree", async () => {
+      const h = await withShell("unwritable-default")
+      await startShell(h, "shl_1", {})
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toBeUndefined()
+      expect(await check(h, h.f.main)).toContain(HELD)
+      await h.finish()
+    })
+
+    test("a relative workdir is resolved against the Location's directory", async () => {
+      const h = await withShell("unwritable-relative")
+      await startShell(h, "shl_1", { workdir: `../${basename(h.f.linked)}` })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, h.f.main)).toBeUndefined()
+      await h.finish()
+    })
+
+    test.each([
+      ["the worktree", true],
+      ["another worktree", false],
+    ] as const)("a symlinked workdir is judged by where it resolves: a link to %s", async (_target, intoLinked) => {
+      const h = await withShell(`unwritable-symlink-${intoLinked}`)
+      const alias = join(h.f.root, "alias")
+      symlinkSync(intoLinked ? h.f.linked : h.f.main, alias)
+      await startShell(h, "shl_1", { workdir: alias })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toEqual(intoLinked ? expect.stringContaining(HELD) : undefined)
+      expect(await check(h, h.f.main)).toEqual(intoLinked ? undefined : expect.stringContaining(HELD))
+      await h.finish()
+    })
+
+    test("a workdir below a worktree's root holds that worktree", async () => {
+      const h = await withShell("unwritable-subdir")
+      const below = join(h.f.linked, "build", "out")
+      mkdirSync(below, { recursive: true })
+      await startShell(h, "shl_1", { workdir: below })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, h.f.main)).toBeUndefined()
+      await h.finish()
+    })
+
+    test.each([
+      ["the inner worktree holds the outer one too, which contains it", "inner", true],
+      ["the outer worktree, outside the inner one, holds only the outer", "outer", false],
+    ] as const)("nested worktrees: a shell in %s", async (_name, place, holdsInner) => {
+      const h = await withShell(`unwritable-nested-${place}`)
+      const inner = join(h.f.linked, "inner")
+      git(h.f.main, ["worktree", "add", "-q", "-b", `inner-${place}`, inner])
+      await startShell(h, "shl_1", { workdir: place === "inner" ? inner : h.f.linked })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, inner)).toEqual(holdsInner ? expect.stringContaining(HELD) : undefined)
+      expect(await check(h, h.f.main)).toBeUndefined()
+      await h.finish()
+    })
+
+    test.each([
+      ["a shell whose start this Location did not see", async (_h: Harness) => {}, [] as unknown[]],
+      ["a workdir under the home directory", (h: Harness) => startShell(h, "shl_1", { workdir: "~/elsewhere" }), [] as unknown[]],
+      [
+        "a workdir another hook changed after the start was recorded",
+        (h: Harness) => startShell(h, "shl_1", { workdir: h.f.main }, { workdir: h.f.linked }),
+        [] as unknown[],
+      ],
+      [
+        "a subagent next to a placed shell",
+        (h: Harness) => startShell(h, "shl_1", { workdir: h.f.main }),
+        [{ kind: "subagent", sessionID: "ses_lead", childSessionID: "ses_child", agent: "worker", description: "build" }],
+      ],
+    ] as const)("an unknown location holds every worktree: %s", async (name, start, more) => {
+      const h = await withShell(`unwritable-unknown-${name.split(" ").slice(1, 3).join("-")}`)
+      await start(h)
+      await idleWith(h, [shellJob("shl_1"), ...more])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, h.f.main)).toContain(HELD)
+      await h.finish()
+    })
+
+    test.each([
+      ["another worktree", false],
+      ["the worktree", true],
+    ] as const)("the background retry removes the landed worktree unless the shell runs in it: a shell in %s", async (_place, held) => {
+      const h = await harness(`unwritable-retry-${held}`)
+      await h.pending.record(h.f.receipt, "ses_lead")
+      await h.pending.start()
+      await startShell(h, "shl_1", { workdir: held ? h.f.linked : h.f.main })
+      await idleWith(h, [shellJob("shl_1")])
+      for (let turn = 0; turn < 6; turn++) {
+        h.advance(60_000)
+        await h.idle()
+      }
+      expect(removed(h)).toBe(!held)
       await h.finish()
     })
   })
