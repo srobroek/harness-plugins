@@ -1,3 +1,9 @@
+## modes [1.5.1](https://github.com/srobroek/harness-plugins/compare/modes--v1.5.0...modes--v1.5.1) (2026-11-30)
+
+### Bug Fixes
+
+* let nested pi subagents launch helpers that select context7 ([8a13764](https://github.com/srobroek/harness-plugins/commit/8a1376461423e24a8f7e10f7e8d470406d0b5cf0))
+
 ## modes [1.5.0](https://github.com/srobroek/harness-plugins/compare/modes--v1.4.1...modes--v1.5.0) (2026-11-29)
 
 ### Features
