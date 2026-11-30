@@ -327,17 +327,54 @@ const secondLanding = (path: string, now: number) =>
     worktree: { path, removed: false, localRefDeleted: false, absenceVerifiedAt: null },
   })
 
-test("a pass lists a clone's receipt directory once: the settle scan reuses the pass's listing", async () => {
-  const scanned: string[] = []
-  const s = await session("s", undefined, undefined, (directory) => {
-    scanned.push(resolve(directory))
-    return listReceipts(directory)
-  })
-  const { directory } = await landAndSettle(s)
-  scanned.length = 0
-  await s.idle()
-  expect(await registryOf()).toBeUndefined()
-  expect(scanned.filter((entry) => entry === resolve(directory))).toHaveLength(1)
+test("a pass lists a clone's receipt directory once while another receipt stays pending: the settle scan reuses the pass's listing", async () => {
+  const other = mkdtempSync(join(tmpdir(), "clones-worktree2-"))
+  try {
+    const scanned: string[] = []
+    const s = await session("s", undefined, undefined, (directory) => {
+      scanned.push(resolve(directory))
+      return listReceipts(directory)
+    })
+    const { directory } = await landAndSettle(s)
+    // A second receipt that stays pending without a cleanup: a lane owns its worktree.
+    writeReceipt(await secondLanding(other, Date.now() + 100), directory)
+    writeClaim(commonB, { directory: other, branch: "lane-b", sessionID: "c", parentID: "p", createdAt: 1 })
+    scanned.length = 0
+    cleanupCalls = []
+    await s.idle()
+    expect(cleanupCalls).toEqual([])
+    expect((await registryOf())?.clones).toHaveLength(1)
+    expect(scanned.filter((entry) => entry === resolve(directory))).toHaveLength(1)
+  } finally {
+    removeClaim(commonB, other)
+    rmSync(other, { recursive: true, force: true })
+  }
+})
+
+test("a pending receipt another process adds after the pass's scan keeps the clone registered: absence needs a fresh listing", async () => {
+  const other = mkdtempSync(join(tmpdir(), "clones-worktree2-"))
+  try {
+    let directory = ""
+    let added = false
+    let second: LandingReceipt | undefined
+    const s = await session("s", undefined, undefined, (listed) => {
+      const receipts = listReceipts(listed)
+      if (!added && second !== undefined && resolve(listed) === resolve(directory)) {
+        added = true
+        writeReceipt(second, listed) // another process lands here right after this scan; no cleanup runs here
+      }
+      return receipts
+    })
+    ;({ directory } = await landAndSettle(s))
+    second = await secondLanding(other, Date.now() + 100)
+    cleanupCalls = []
+    await s.idle()
+    expect(added).toBe(true)
+    expect(cleanupCalls).toEqual([])
+    expect((await registryOf())?.clones).toHaveLength(1)
+  } finally {
+    rmSync(other, { recursive: true, force: true })
+  }
 })
 
 test("a receipt a cleanup adds during the pass keeps the clone registered: the settle scan reads again", async () => {

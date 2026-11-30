@@ -1284,9 +1284,11 @@ export function createPendingCleanup(deps: PendingDeps) {
       }
       if (!pendingLeft) {
         try {
-          // A scan: the pass's listing is enough. A stale one can only hold a receipt that is settled since, which keeps the registration.
-          const listing = scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory)
-          pendingLeft = pendingReceipts(listing).some((receipt) => !settled.has(receipt.receiptId))
+          // The pass's listing may only retain: a pending receipt in it keeps the registration. Absence is never taken
+          // from it (another process may have landed since), so unregistering needs a listing read just now.
+          const stillPending = (listing: LandingReceipt[]) => pendingReceipts(listing).some((receipt) => !settled.has(receipt.receiptId))
+          pendingLeft = scan !== undefined && stillPending(scan.read(directory))
+          if (!pendingLeft) pendingLeft = stillPending(scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory, true))
         } catch (error) {
           warnListFailed(entry.key, error)
           pendingLeft = true

@@ -7485,8 +7485,10 @@ function createPendingCleanup(deps) {
       }
       if (!pendingLeft) {
         try {
-          const listing = scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory);
-          pendingLeft = pendingReceipts(listing).some((receipt) => !settled.has(receipt.receiptId));
+          const stillPending = (listing) => pendingReceipts(listing).some((receipt) => !settled.has(receipt.receiptId));
+          pendingLeft = scan !== undefined && stillPending(scan.read(directory));
+          if (!pendingLeft)
+            pendingLeft = stillPending(scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory, true));
         } catch (error) {
           warnListFailed(entry.key, error);
           pendingLeft = true;
