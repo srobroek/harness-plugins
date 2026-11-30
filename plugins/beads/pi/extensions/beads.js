@@ -5888,20 +5888,29 @@ function isGuardedOwnerUnblock(site, actor, rows) {
 function isGuardedUnownedReopen(site, rows) {
   return isGuardedReopen(site, rows, "in_progress", "");
 }
-function ledgerPrefix2(site) {
-  return site.beadsDir === undefined ? "" : `BEADS_DIR=${shellQuote2(site.beadsDir)} `;
+function ledgerPrefix2(site, lookup, cwd) {
+  if (site.dbArgs.includes("--global"))
+    return "";
+  if (site.beadsDir === undefined && lookup.cwd === cwd)
+    return "";
+  const dir = lookup.env.BEADS_DIR;
+  return dir === undefined || dir === "" ? "" : `BEADS_DIR=${shellQuote2(resolve11(lookup.cwd, dir))} `;
 }
 function bdWithSelectors(site) {
   return ["bd", ...site.dbArgs.map(shellQuote2)].join(" ");
 }
-function claimResolution(site, actor, rows) {
-  const prefix = ledgerPrefix2(site);
+function claimResolution(site, actor, rows, lookup, cwd) {
+  const prefix = ledgerPrefix2(site, lookup, cwd);
+  const global = site.dbArgs.includes("--global");
   const reopenable = site.dbArgs.length === 0;
+  const moved = site.dbArgs.length > 0 && lookup.cwd !== cwd;
   const claim = `${prefix}${bdWithSelectors(site)} update`;
   if (reopenable && site.verb === "update" && rows.some((row) => row.status === "blocked" && row.assignee === actor))
     return `to unblock your bead, run ${prefix}bd update FULL_ID --status open --if-status blocked --if-assignee ${shellQuote2(actor)}; claim it before other updates`;
   if (rows.some((row) => row.status === "in_progress" && row.assignee === ""))
-    return reopenable ? `nobody holds an in_progress bead without an assignee: reopen it with ${prefix}bd update FULL_ID --status open --if-status in_progress --if-assignee '', then claim it with \`${claim} FULL_ID --claim\`` : `nobody holds an in_progress bead without an assignee: its reopen cannot name this ledger through --db/-C; select it with BEADS_DIR=<ledger> instead, or run from its checkout`;
+    return reopenable ? `nobody holds an in_progress bead without an assignee: reopen it with ${prefix}bd update FULL_ID --status open --if-status in_progress --if-assignee '', then claim it with \`${claim} FULL_ID --claim\`` : global ? "nobody holds an in_progress bead without an assignee: the guarded reopen cannot target the global store (--global is a different store from a project ledger), so no command is given" : `nobody holds an in_progress bead without an assignee: its reopen cannot name this ledger through --db/-C; select it with BEADS_DIR=<ledger> instead, or run from its checkout`;
+  if (moved)
+    return `claim the bead first with --claim, from the directory the refused command ran in (${lookup.cwd}); a bead another session holds is worked and closed by that session or a session above it`;
   return `claim the bead first with \`${claim} ID --claim\`; a bead another session holds is worked and closed by that session or a session above it`;
 }
 async function decideBeadWork(command, cwd, deps) {
@@ -5959,7 +5968,7 @@ async function decideBeadWork(command, cwd, deps) {
       return {
         gate: CLAIM_GATE,
         cause: `${named} works on ${refused.join(", ")}, which this session (${deps.actor}) has not claimed`,
-        resolution: claimResolution(site, deps.actor, rows)
+        resolution: claimResolution(site, deps.actor, rows, lookup, cwd)
       };
   }
   return;

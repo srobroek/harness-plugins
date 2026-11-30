@@ -376,10 +376,19 @@ function isGuardedUnownedReopen(site: WorkSite, rows: readonly IssueRow[]): bool
   return isGuardedReopen(site, rows, "in_progress", "")
 }
 
-/** The words that put a bd command on the ledger the refused one selected: a `BEADS_DIR=` prefix, quoted. */
-function ledgerPrefix(site: WorkSite): string {
-  return site.beadsDir === undefined ? "" : `BEADS_DIR=${shellQuote(site.beadsDir)} `
+/**
+ * The words that put a bd command on the ledger the lookup read: its resolved `BEADS_DIR`, absolute and
+ * quoted. A hint runs from the session's directory, so a command that ran elsewhere (`cd sub && ...`)
+ * must not carry a relative spelling. `--global` selects another store, so it gets no prefix.
+ */
+function ledgerPrefix(site: WorkSite, lookup: Lookup, cwd: string): string {
+  if (site.dbArgs.includes("--global")) return ""
+  if (site.beadsDir === undefined && lookup.cwd === cwd) return ""
+  const dir = lookup.env.BEADS_DIR
+  return dir === undefined || dir === "" ? "" : `BEADS_DIR=${shellQuote(resolve(lookup.cwd, dir))} `
 }
+
+type Lookup = { cwd: string; env: NodeJS.ProcessEnv }
 
 /** `bd` with the `--db`/`-C`/`--global` selectors the refused command gave, quoted. */
 function bdWithSelectors(site: WorkSite): string {
@@ -387,17 +396,24 @@ function bdWithSelectors(site: WorkSite): string {
 }
 
 /** What a refused claim check tells the session to run instead, on the ledger the command selected. */
-function claimResolution(site: WorkSite, actor: string, rows: readonly IssueRow[]): string {
-  const prefix = ledgerPrefix(site)
+function claimResolution(site: WorkSite, actor: string, rows: readonly IssueRow[], lookup: Lookup, cwd: string): string {
+  const prefix = ledgerPrefix(site, lookup, cwd)
+  const global = site.dbArgs.includes("--global")
   // The guarded reopen must match its exact grammar, so it cannot carry --db/-C/--global; omit it then.
   const reopenable = site.dbArgs.length === 0
+  // A selector given from another directory cannot be repeated from here without a proven mapping.
+  const moved = site.dbArgs.length > 0 && lookup.cwd !== cwd
   const claim = `${prefix}${bdWithSelectors(site)} update`
   if (reopenable && site.verb === "update" && rows.some((row) => row.status === "blocked" && row.assignee === actor))
     return `to unblock your bead, run ${prefix}bd update FULL_ID --status open --if-status blocked --if-assignee ${shellQuote(actor)}; claim it before other updates`
   if (rows.some((row) => row.status === "in_progress" && row.assignee === ""))
     return reopenable
       ? `nobody holds an in_progress bead without an assignee: reopen it with ${prefix}bd update FULL_ID --status open --if-status in_progress --if-assignee '', then claim it with \`${claim} FULL_ID --claim\``
-      : `nobody holds an in_progress bead without an assignee: its reopen cannot name this ledger through --db/-C; select it with BEADS_DIR=<ledger> instead, or run from its checkout`
+      : global
+        ? "nobody holds an in_progress bead without an assignee: the guarded reopen cannot target the global store (--global is a different store from a project ledger), so no command is given"
+        : `nobody holds an in_progress bead without an assignee: its reopen cannot name this ledger through --db/-C; select it with BEADS_DIR=<ledger> instead, or run from its checkout`
+  if (moved)
+    return `claim the bead first with --claim, from the directory the refused command ran in (${lookup.cwd}); a bead another session holds is worked and closed by that session or a session above it`
   return `claim the bead first with \`${claim} ID --claim\`; a bead another session holds is worked and closed by that session or a session above it`
 }
 
@@ -459,7 +475,7 @@ export async function decideBeadWork(command: string, cwd: string, deps: WorkGat
       return {
         gate: CLAIM_GATE,
         cause: `${named} works on ${refused.join(", ")}, which this session (${deps.actor}) has not claimed`,
-        resolution: claimResolution(site, deps.actor, rows),
+        resolution: claimResolution(site, deps.actor, rows, lookup, cwd),
       }
   }
   return undefined

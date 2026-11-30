@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { resolveBdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import type { BdRun } from "../opencode/src/gate-admission.ts"
 import {
@@ -365,6 +365,63 @@ describe("decideBeadWork", () => {
     expect(refusal?.resolution).toContain("BEADS_DIR=<ledger>")
     const held = await decide("bd --db /other/x update p-1 --assignee pi/root", { "p-1": { status: "in_progress", assignee: "pi/other" } })
     expect(held?.resolution).toContain("bd --db /other/x update ID --claim")
+  })
+
+  test("the hint after `cd sub && BEADS_DIR=../.beads` selects the ledger the lookup read, for reopen and claim", async () => {
+    const repo = join(root, "repo")
+    mkdirSync(join(repo, ".beads"), { recursive: true })
+    mkdirSync(join(repo, "sub"), { recursive: true })
+    const real = (p: string) => realpathSync(p)
+    const seen: { cwd: string; dir: string | undefined }[] = []
+    const run =
+      (table: Record<string, Bead>): BdRun =>
+      async (cwd, args, _deadline, env) => {
+        seen.push({ cwd, dir: env.BEADS_DIR === undefined ? undefined : real(resolve(cwd, env.BEADS_DIR)) })
+        return fakeShow(table)(cwd, args, 0, env)
+      }
+    const at = (command: string, table: Record<string, Bead>) => {
+      const env = {}
+      return decideBeadWork(command, repo, {
+        actor: ACTOR,
+        env,
+        deadline: Date.now() + 5_000,
+        run: run(table),
+        targets: resolveBdTargets(command, repo, env),
+      })
+    }
+    const unowned = { "p-1": { status: "in_progress", assignee: "" } }
+    const refusal = await at("cd sub && BEADS_DIR=../.beads bd update p-1 --assignee pi/root --force", unowned)
+    const refusedLookup = seen[0]
+    expect(refusedLookup?.dir).toBe(real(join(repo, ".beads")))
+    const match = /reopen it with (BEADS_DIR=\S+) bd update FULL_ID (.*?), then claim it with `(BEADS_DIR=\S+) bd update FULL_ID --claim`/.exec(
+      refusal?.resolution ?? "",
+    )
+    expect(match).not.toBeNull()
+    expect(match?.[1]).not.toContain("..")
+    expect(match?.[3]).toBe(match?.[1])
+    for (const cmd of [`${match?.[1]} bd update p-1 ${match?.[2]}`, `${match?.[3]} bd update p-1 --assignee pi/root --force`]) {
+      seen.length = 0
+      await at(cmd, unowned)
+      expect(seen[0]?.dir).toBe(refusedLookup?.dir)
+    }
+    const held = await at("cd sub && BEADS_DIR=../.beads bd close p-1 --reason 'bun test x.test.ts: 3 pass'", {
+      "p-1": { status: "in_progress", assignee: "pi/other" },
+    })
+    const claimDir = /BEADS_DIR=(\S+) bd update ID --claim/.exec(held?.resolution ?? "")?.[1]
+    expect(claimDir && real(claimDir)).toBe(refusedLookup?.dir)
+  })
+
+  test("a --global reopen names no BEADS_DIR, checkout or command", async () => {
+    const refusal = await decide("BEADS_DIR=/x/.beads bd --global update p-1 --assignee pi/root --force", {
+      "p-1": { status: "in_progress", assignee: "" },
+    })
+    expect(refusal?.resolution).toContain("global store")
+    expect(refusal?.resolution).not.toContain("BEADS_DIR")
+    expect(refusal?.resolution).not.toContain("checkout")
+    expect(refusal?.resolution).not.toContain("--if-assignee")
+    const held = await decide(`BEADS_DIR=/x/.beads bd --global close p-1 ${EVIDENCE}`, { "p-1": { status: "open" } })
+    expect(held?.resolution).toContain("bd --global update ID --claim")
+    expect(held?.resolution).not.toContain("BEADS_DIR")
   })
 
   test("a close without evidence is refused before any lookup", async () => {
