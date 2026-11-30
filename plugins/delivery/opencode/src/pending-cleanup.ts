@@ -297,22 +297,6 @@ export const GRACE_MS = Math.max(10_000, STOP_GRACE_MS + 7_000)
 /** One entry of the idle hook's `background` list. */
 export type BackgroundJob = ReportJob
 
-/**
- * Where a `shell` call runs, from its `execute.before` or `execute.after` payload: the input's `workdir` resolved
- * against the Location's directory, or that directory when there is none, as OpenCode v2.3.2 resolves it
- * (packages/core/src/shell.ts `create`, packages/core/src/file-access.ts `resolvePath`). Undefined when that cannot be
- * told here: not a shell call, a `workdir` the host expands from the home directory (`~`), or a remote workspace,
- * whose commands run elsewhere. Pure.
- */
-export function shellStartDirectory(call: { tool: string; input: unknown }, location: { directory: string; workspaceID?: string }): string | undefined {
-  if (!isShellTool(call.tool) || location.workspaceID !== undefined) return undefined
-  if (call.input === null || typeof call.input !== "object") return undefined
-  const workdir = (call.input as { workdir?: unknown }).workdir
-  if (workdir === undefined || workdir === "") return resolve(location.directory)
-  if (typeof workdir !== "string" || workdir === "~" || workdir.startsWith("~/")) return undefined
-  return isAbsolute(workdir) ? resolve(workdir) : resolve(location.directory, workdir)
-}
-
 /** The shell a `shell` call's result names: present only while its command runs in the background. Pure. */
 export function startedShellID(result: unknown): string | undefined {
   if (result === null || typeof result !== "object") return undefined
@@ -609,33 +593,52 @@ export function createPendingCleanup(deps: PendingDeps) {
   /** The latest generation each live session's report has had here: a deletion's token is compared with it. */
   const lastGen = new Map<string, number>()
   /**
-   * Where each `shell` call of this Location starts, from its `execute.before`, by `<session id>\0<call id>`, until its
-   * `execute.after`: the idle hook's `background` list says nothing about where a job runs, so its start is the only
-   * place that does. Undefined when it cannot be told.
+   * Where each shell the host created ran, by shell id, from its `shell.created` event: `info.cwd` is the directory the host
+   * created the shell in, after any `shell.create.before` hook, so it is the only authoritative place. The event names no
+   * session, so a shell is placed for a session only once that session's own `execute.after` result names its shell id.
+   * Bounded: a shell whose entry is evicted is unknown, which holds every worktree.
    */
-  const shellCalls = new Map<string, string | undefined>()
-  /** The canonical start directory of each shell still in the background, by `<session id>\0<shell id>`, bound once the call's result names the shell. */
+  const createdDirectories = new Map<string, string>()
+  const CREATED_LIMIT = 256
+  /** The shells whose result named them before their event came, by shell id: the `<session id>\0<shell id>` key to bind. */
+  const awaitingCreated = new Map<string, string>()
+  /** The canonical directory each shell still in the background was created in, by `<session id>\0<shell id>`. */
   const shellDirectories = new Map<string, string>()
   const shellKey = (sessionID: string, id: string): string => `${sessionID}\0${id}`
-  const noteShellStart = (event: { tool: string; sessionID: string; id: string; input: unknown }): void => {
-    if (isShellTool(event.tool)) shellCalls.set(shellKey(event.sessionID, event.id), shellStartDirectory(event, ctx.location))
+  const placeShell = (key: string, directory: string): void => {
+    shellDirectories.set(key, canonicalDirectory(directory))
   }
-  const bindShell = (event: { tool: string; sessionID: string; id: string; input: unknown; status: string; result?: unknown }): void => {
-    const key = shellKey(event.sessionID, event.id)
-    if (!shellCalls.has(key)) return
-    const started = shellCalls.get(key)
-    shellCalls.delete(key)
-    const shellID = event.status === "completed" ? startedShellID(event.result) : undefined
-    // The input as it ran must say the same place: a hook after this one may have changed it, and then the place is unknown.
-    if (shellID === undefined || started === undefined || shellStartDirectory(event, ctx.location) !== started) return
-    shellDirectories.set(shellKey(event.sessionID, shellID), canonicalDirectory(started))
+  const noteShellCreated = (event: { location?: { workspaceID?: unknown }; data?: { info?: { id?: unknown; cwd?: unknown } } }): void => {
+    const info = event.data?.info
+    if (typeof info?.id !== "string" || info.id === "" || event.location?.workspaceID !== undefined || ctx.location.workspaceID !== undefined) return
+    if (typeof info.cwd !== "string" || !isAbsolute(info.cwd)) return
+    const waiting = awaitingCreated.get(info.id)
+    if (waiting !== undefined) {
+      awaitingCreated.delete(info.id)
+      placeShell(waiting, info.cwd)
+      return
+    }
+    createdDirectories.set(info.id, resolve(info.cwd))
+    if (createdDirectories.size > CREATED_LIMIT) createdDirectories.delete(createdDirectories.keys().next().value as string)
+  }
+  const bindShell = (event: { tool: string; sessionID: string; status: string; result?: unknown }): void => {
+    if (!isShellTool(event.tool) || event.status !== "completed") return
+    const shellID = startedShellID(event.result)
+    if (shellID === undefined) return
+    const key = shellKey(event.sessionID, shellID)
+    const created = createdDirectories.get(shellID)
+    if (created === undefined) {
+      awaitingCreated.set(shellID, key)
+      return
+    }
+    createdDirectories.delete(shellID)
+    placeShell(key, created)
   }
   /** At the session's idle nothing of it is in flight: a recorded start of its own that is not in `background` is over. */
   const forgetShells = (sessionID: string, background: ReadonlyArray<BackgroundJob> | undefined): void => {
     const running = new Set((background ?? []).flatMap((job) => (job.sessionID === sessionID && job.shellID !== undefined ? [shellKey(sessionID, job.shellID)] : [])))
-    for (const map of [shellCalls, shellDirectories]) {
-      for (const key of [...map.keys()]) if (key.startsWith(`${sessionID}\0`) && !running.has(key)) map.delete(key)
-    }
+    for (const key of [...shellDirectories.keys()]) if (key.startsWith(`${sessionID}\0`) && !running.has(key)) shellDirectories.delete(key)
+    for (const [shellID, key] of [...awaitingCreated]) if (key.startsWith(`${sessionID}\0`) && !running.has(key)) awaitingCreated.delete(shellID)
   }
   /** Sessions whose stored snapshot is being written again; one retry at a time per session. */
   const retrying = new Set<string>()
@@ -1605,6 +1608,10 @@ export function createPendingCleanup(deps: PendingDeps) {
 
   const handleEvent = (raw: unknown): Promise<void> | undefined => {
     const event = raw as { type?: string; data?: { sessionID?: unknown } }
+    if (event.type === "shell.created") {
+      noteShellCreated(raw as Parameters<typeof noteShellCreated>[0])
+      return undefined
+    }
     const sessionID = event.data?.sessionID
     if (typeof sessionID !== "string") return undefined
     if (event.type === "session.idle") schedule(sessionID, true)
@@ -1803,6 +1810,12 @@ export function createPendingCleanup(deps: PendingDeps) {
   const expireGrace = async (sessionID: string, attempt = 0): Promise<void> => {
     graceTimers.delete(sessionID)
     if (disposed) return
+    // A newer report makes an older deletion's token obsolete: it is dropped before the timer picks its branch, so the newer report is retried.
+    const stale = pendingDeletes.get(sessionID)
+    if (stale !== undefined && (lastGen.get(sessionID) ?? 0) > stale) {
+      pendingDeletes.delete(sessionID)
+      settleDelete(sessionID, stale)
+    }
     const token = pendingDeletes.get(sessionID)
     if (token !== undefined) {
       try {
@@ -1994,7 +2007,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     watching = watchEvents<unknown>({
       subscribe: (signal) =>
         ctx.event
-          .subscribe({ types: ["session.execution.succeeded", "session.execution.failed", "session.idle", "session.deleted"], signal } as never)
+          .subscribe({ types: ["session.execution.succeeded", "session.execution.failed", "session.idle", "session.deleted", "shell.created"], signal } as never)
           [Symbol.asyncIterator](),
       handle: handleEvent,
       warn: (message, fields) => console.warn(`delivery: ${message}`, fields),
@@ -2019,7 +2032,6 @@ export function createPendingCleanup(deps: PendingDeps) {
       // The hook is experimental; events cover its absence.
     }
     // Where each shell starts; without these hooks every shell's location is unknown, which holds every worktree.
-    registrations.push(await ctx.tool.hook("execute.before", noteShellStart))
     registrations.push(await ctx.tool.hook("execute.after", (event) => bindShell({ ...event, result: "result" in event ? event.result : undefined })))
   }
 

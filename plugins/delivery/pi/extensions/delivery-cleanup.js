@@ -417,7 +417,7 @@ async function holdLease(lockPath, options) {
 // lib/src/running-reports.ts
 import { createHash as createHash3, randomUUID as randomUUID3 } from "crypto";
 import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
-import { join as join3, sep } from "path";
+import { join as join3, resolve as resolve2, sep } from "path";
 
 // lib/src/worktree-locks.ts
 import { createHash as createHash2, randomUUID as randomUUID2 } from "crypto";
@@ -721,6 +721,17 @@ var sameServer = (report, clock) => report.instance === clock.instance;
 var namesWorktree = (command, forms) => command !== undefined && forms.some((form) => command.includes(form));
 var jobSessions = (job) => [job.sessionID, job.childSessionID].filter((id) => typeof id === "string");
 var within = (directory, forms) => forms.some((form) => directory === form || directory.startsWith(form.endsWith(sep) ? form : `${form}${sep}`));
+var above = (directory, forms) => forms.some((form) => form.startsWith(directory.endsWith(sep) ? directory : `${directory}${sep}`));
+var UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.)(?=[\s;&|(){}]|$)|[$`~]/;
+function mayReach(command, cwd, forms, canonical) {
+  if (above(cwd, forms))
+    return true;
+  if (command === undefined)
+    return false;
+  if (UNCERTAIN_REACH.test(command))
+    return true;
+  return command.split(/[\s;&|(){}<>=:,"']+/).some((word) => word !== "" && !word.startsWith("-") && within(canonical(resolve2(cwd, word)), forms));
+}
 function reportBlock(reports, forms, lookup, clock, canonical) {
   for (const report of reports) {
     if (!reportLive(report, clock) || report.jobs.length === 0)
@@ -735,6 +746,8 @@ function reportBlock(reports, forms, lookup, clock, canonical) {
       if (job.cwd !== undefined) {
         if (within(canonical(job.cwd), forms))
           return `session ${report.sessionID} has a ${job.kind} running in the worktree`;
+        if (mayReach(job.command, canonical(job.cwd), forms, canonical))
+          return `session ${report.sessionID} has a ${job.kind} that may reach the worktree from its directory`;
         continue;
       }
       const owners = jobSessions(job);
@@ -783,7 +796,7 @@ function ownershipDeferral(ownership) {
 
 // plugins/delivery/opencode/src/cleanup.ts
 import { existsSync, lstatSync as lstatSync4, realpathSync as realpathSync4 } from "fs";
-import { basename as basename3, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve5, sep as sep3 } from "path";
+import { basename as basename3, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep3 } from "path";
 import { isDeepStrictEqual } from "util";
 
 // lib/src/checkout-marker.ts
@@ -966,7 +979,7 @@ var package_default = {
 // plugins/delivery/opencode/src/forge-adapter.ts
 import { mkdirSync as mkdirSync4, mkdtempSync, realpathSync as realpathSync2, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "fs";
 import { devNull as devNull2, tmpdir } from "os";
-import { basename, dirname as dirname2, join as join5, resolve as resolve2, sep as sep2 } from "path";
+import { basename, dirname as dirname2, join as join5, resolve as resolve3, sep as sep2 } from "path";
 
 // lib/src/safe-git.ts
 import { devNull } from "os";
@@ -1500,7 +1513,7 @@ import {
   writeFileSync as writeFileSync5
 } from "fs";
 import { homedir } from "os";
-import { basename as basename2, dirname as dirname3, isAbsolute, join as join6, resolve as resolve3 } from "path";
+import { basename as basename2, dirname as dirname3, isAbsolute, join as join6, resolve as resolve4 } from "path";
 var RECEIPT_SCHEMA = "omp.receipt.landing";
 var RECEIPT_SCHEMAS = [RECEIPT_SCHEMA, "delivery.receipt.landing"];
 var RECEIPT_VERSION = 1;
@@ -1554,7 +1567,7 @@ function checkoutGitDirectory(checkout) {
     const target = match[1];
     if (target === undefined || target === "" || target.includes("\x00"))
       return null;
-    return physicalDirectory(isAbsolute(target) ? target : resolve3(checkout, target));
+    return physicalDirectory(isAbsolute(target) ? target : resolve4(checkout, target));
   } catch {
     return null;
   }
@@ -1617,11 +1630,11 @@ async function repoKey(cwd, run = spawnGit, timeoutMs = GIT_TIMEOUT_MS) {
   if (common === "" || common.includes(`
 `) || common.includes("\r") || common.includes("\x00"))
     return null;
-  const real = physicalDirectory(isAbsolute(common) ? common : resolve3(cwd, common));
+  const real = physicalDirectory(isAbsolute(common) ? common : resolve4(cwd, common));
   return real === null ? null : repoKeyOf(real);
 }
 function ledgerActive(dir) {
-  const beads = join6(resolve3(dir), ".beads");
+  const beads = join6(resolve4(dir), ".beads");
   let beadsStat;
   try {
     beadsStat = lstatSync3(beads);
@@ -1642,7 +1655,7 @@ async function canonicalLedger(cwd, run = spawnGit, timeoutMs = GIT_TIMEOUT_MS) 
 function receiptDirectory(env = process.env, key) {
   const configured = env.DELIVERY_RECEIPTS_DIR?.trim() ?? "";
   const home = env.HOME?.trim() ?? "";
-  const receipts = configured === "" ? join6(home === "" ? homedir() : home, ".omp", "receipts") : resolve3(configured);
+  const receipts = configured === "" ? join6(home === "" ? homedir() : home, ".omp", "receipts") : resolve4(configured);
   if (key === undefined)
     return receipts;
   if (!REPO_KEY.test(key))
@@ -1650,7 +1663,7 @@ function receiptDirectory(env = process.env, key) {
   return join6(receipts, key);
 }
 function provenReceiptDirectory(env, key) {
-  const composed = resolve3(receiptDirectory(env, key));
+  const composed = resolve4(receiptDirectory(env, key));
   const receiptsName = basename2(dirname3(composed));
   const parent = dirname3(dirname3(composed));
   const missing = (error) => {
@@ -2044,7 +2057,7 @@ function writeReceipt(receipt, directory, options) {
   const validation = validateReceipt(receipt);
   if (!validation.ok)
     throw new Error(`refusing to persist an invalid receipt: ${validation.reason}`);
-  const into = resolve3(directory ?? receiptDirectory(process.env, receipt.repo.key));
+  const into = resolve4(directory ?? receiptDirectory(process.env, receipt.repo.key));
   mkdirSync5(into, { recursive: true, mode: 448 });
   let directoryFd;
   try {
@@ -2111,7 +2124,7 @@ function writeReceipt(receipt, directory, options) {
   return target;
 }
 function readReceipt(path) {
-  const canonicalPath = resolve3(path);
+  const canonicalPath = resolve4(path);
   if (path !== canonicalPath) {
     return refuse("path", path, `the canonical receipt path ${canonicalPath}`);
   }
@@ -2199,7 +2212,7 @@ function listReceipts(directory, filter) {
 }
 
 // plugins/delivery/opencode/src/target-repo.ts
-import { resolve as resolve4 } from "path";
+import { resolve as resolve5 } from "path";
 async function remotePaths(read, cwd, gitlabHosts) {
   const listed = await read(cwd, ["remote"]);
   if (listed === null)
@@ -2248,7 +2261,7 @@ async function retargetRepository(input, sessionCwd, read, gitlabHosts) {
     const names = session.flatMap((remote) => remote.path === null ? [] : [remote.path]);
     return { reason: missingCloneReason(repo, names) };
   }
-  const dir = resolve4(sessionCwd, clone.value);
+  const dir = resolve5(sessionCwd, clone.value);
   const printed = await read(dir, REPOSITORY_OBSERVATION_ARGS);
   const context = printed === null ? null : await repositoryContext(dir, (argv) => argv.length === REPOSITORY_OBSERVATION_ARGS.length && argv.every((part, index) => part === REPOSITORY_OBSERVATION_ARGS[index]) ? printed : null);
   if (context === null)
@@ -2342,8 +2355,8 @@ function selectReceipt(candidates, selector, scope = "this repository") {
   if (selector.branch !== undefined)
     pool = pool.filter((c) => c.receipt.branch.name === selector.branch);
   if (selector.worktree !== undefined) {
-    const want = resolve5(selector.worktree);
-    pool = pool.filter((c) => c.receipt.worktree.path !== null && resolve5(c.receipt.worktree.path) === want);
+    const want = resolve6(selector.worktree);
+    pool = pool.filter((c) => c.receipt.worktree.path !== null && resolve6(c.receipt.worktree.path) === want);
   }
   const head = selector.head;
   if (head !== undefined && (pool.length > 1 || !explicit)) {
@@ -2573,7 +2586,7 @@ function untrustedDirectory(proof) {
   return refuse2("receipt.directory", `${proof.at} (${proof.reason})`, "an existing non-symlink directory at and below the receipt root");
 }
 function canonicalReceiptPath(raw, cwd, directory) {
-  const supplied = resolve5(cwd, raw);
+  const supplied = resolve6(cwd, raw);
   let parent;
   try {
     parent = realpathSync4(dirname4(supplied));
@@ -2611,7 +2624,7 @@ async function resolveReceipt(params, cwd, env, refReadMs, git, head) {
   let receipt = null;
   let receiptPath = null;
   if (params.receipt !== undefined) {
-    const named = basename3(dirname4(resolve5(cwd, params.receipt)));
+    const named = basename3(dirname4(resolve6(cwd, params.receipt)));
     if (/^[0-9a-f]{16}$/.test(named) && named !== key)
       return { tag: "refused", failure: foreignRepository() };
     if (!proof.ok)
@@ -2722,7 +2735,7 @@ async function verifyCleanTarget(path, run, timeoutMs, pin, branches = []) {
   const gitDir = pin?.GIT_DIR;
   if (gitDir === undefined)
     return refuse2("worktree.operation", path, "a verified git directory to read operation markers from");
-  const operations = operationsInProgress(OPERATION_MARKERS.map((marker) => marker.name).filter((name) => existsSync(resolve5(gitDir, name))));
+  const operations = operationsInProgress(OPERATION_MARKERS.map((marker) => marker.name).filter((name) => existsSync(resolve6(gitDir, name))));
   if (operations.length > 0)
     return refuse2("worktree.operation", operations, "no merge, rebase, cherry-pick, revert or bisect in progress");
   if (branches.length > 0) {
@@ -2916,16 +2929,16 @@ function recordForTarget(records, expected) {
   return null;
 }
 function storedRecordForTarget(records, target) {
-  const expected = resolve5(target);
+  const expected = resolve6(target);
   for (const item of records) {
-    if (resolve5(item.path) === expected)
+    if (resolve6(item.path) === expected)
       return item;
   }
   return null;
 }
 function registeredRecord(records, target) {
   const canonical = (path) => {
-    const full = resolve5(path);
+    const full = resolve6(path);
     const real = physicalPath(full);
     if (real !== null)
       return real;
@@ -3106,7 +3119,7 @@ async function cleanupInRepository(params, cwd, deps) {
     const listed = await readWorktrees(cwd, run, bounds.refReadMs);
     if (!Array.isArray(listed))
       return;
-    const record = storedRecordForTarget(listed, resolve5(cwd, params.worktree.trim()));
+    const record = storedRecordForTarget(listed, resolve6(cwd, params.worktree.trim()));
     if (record === null)
       return;
     const branch = record.detached || record.branch === null ? null : record.branch.slice(LOCAL_REF_PREFIX.length);
@@ -3116,7 +3129,7 @@ async function cleanupInRepository(params, cwd, deps) {
     if (params.worktree === undefined || params.worktree.trim() === "")
       return false;
     const listed = await readWorktrees(cwd, run, bounds.refReadMs);
-    return Array.isArray(listed) && await isForeignCheckout(resolve5(cwd, params.worktree.trim()), cwd, listed, run, bounds.refReadMs);
+    return Array.isArray(listed) && await isForeignCheckout(resolve6(cwd, params.worktree.trim()), cwd, listed, run, bounds.refReadMs);
   };
   const alreadyCleaned = async (receipt, receiptPath) => {
     const target = receipt.worktree.path;

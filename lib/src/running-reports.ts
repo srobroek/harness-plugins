@@ -20,7 +20,7 @@
 
 import { createHash, randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { join, sep } from "node:path"
+import { join, resolve, sep } from "node:path"
 import { readBoundedBytes } from "@srobroek/opencode-lib/bounded-read"
 import { HOLD_EXPIRY_MS } from "@srobroek/opencode-lib/worktree-locks"
 
@@ -219,6 +219,28 @@ const jobSessions = (job: ReportJob): string[] => [job.sessionID, job.childSessi
 const within = (directory: string, forms: readonly string[]): boolean =>
   forms.some((form) => directory === form || directory.startsWith(form.endsWith(sep) ? form : `${form}${sep}`))
 
+/** Whether `directory` holds the worktree, so a walk or a relative path from it may reach in. */
+const above = (directory: string, forms: readonly string[]): boolean => forms.some((form) => form.startsWith(directory.endsWith(sep) ? directory : `${directory}${sep}`))
+
+/** Words that change what a later relative path means, or hide a path from the text: a command with one reaches somewhere unknown. */
+const UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.)(?=[\s;&|(){}]|$)|[$`~]/
+
+/**
+ * Whether a job started in `cwd`, which is outside the worktree, may still reach it: its cwd holds the worktree, its command
+ * changes directory, expands a variable, a substitution or `~`, or has a word that, taken as a path from `cwd`, lands in the
+ * worktree once symlinks are resolved. A command that is not known cannot be shown to stay out, so it is no evidence.
+ * Words are split on blanks and shell punctuation, with `=` and `:` too, so `--directory=../linked` is read. Conservative:
+ * it is a text check, and a command it cannot read as paths holds.
+ */
+function mayReach(command: string | undefined, cwd: string, forms: readonly string[], canonical: (path: string) => string): boolean {
+  if (above(cwd, forms)) return true
+  if (command === undefined) return false
+  if (UNCERTAIN_REACH.test(command)) return true
+  return command
+    .split(/[\s;&|(){}<>=:,"']+/)
+    .some((word) => word !== "" && !word.startsWith("-") && within(canonical(resolve(cwd, word)), forms))
+}
+
 /**
  * The session ids whose location a removal has to look up before {@link reportBlock} can decide: each
  * live report's own session (only this server's reports: another server's sessions say nothing about
@@ -266,6 +288,7 @@ export function reportBlock(
       if (namesWorktree(job.command, forms)) return `session ${report.sessionID} has a ${job.kind} running that names the worktree`
       if (job.cwd !== undefined) {
         if (within(canonical(job.cwd), forms)) return `session ${report.sessionID} has a ${job.kind} running in the worktree`
+        if (mayReach(job.command, canonical(job.cwd), forms, canonical)) return `session ${report.sessionID} has a ${job.kind} that may reach the worktree from its directory`
         continue
       }
       const owners = jobSessions(job)

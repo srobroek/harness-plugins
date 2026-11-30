@@ -284,6 +284,37 @@ describe("what a removal needs, and what a report blocks", () => {
     expect(reportBlock(outside, forms, () => undefined, clock(), identity)).toBeUndefined()
   })
 
+  describe("a job whose cwd is outside the worktree still holds when its command may reach the worktree", () => {
+    const cwd = "/w/main"
+    const hold = (command: string, at = cwd, canonical = identity) =>
+      reportBlock([stored("ses_a", [{ kind: "shell", sessionID: "ses_x", command, cwd: at }])], ["/w/linked", "/real/w/linked"], () => undefined, clock(), canonical)
+    test.each([
+      ["a cd to a relative sibling", "cd ../linked && bun run build"],
+      ["a relative path argument", "make -C ../linked"],
+      ["a relative path in an option's value", "make --directory=../linked all"],
+      ["a cd chain, whose later words are relative to the new directory", "cd .. && cd linked && make"],
+      ["a pushd", "pushd ../linked; make"],
+      ["a variable that may name the worktree", "make -C $LANE"],
+      ["a home directory path", "make -C ~/lane"],
+      ["a command substitution", "make -C $(cat lane)"],
+      ["a backtick substitution", "make -C `cat lane`"],
+      ["a shell that sources a script", ". ./env.sh && make"],
+    ])("%s", (_name, command) => {
+      expect(hold(command)).toContain("may reach the worktree")
+    })
+    test("a relative path that resolves through a symlink into the worktree", () => {
+      const canonical = (path: string) => (path === "/w/main/alias" ? "/real/w/linked" : path)
+      expect(hold("make -C alias", cwd, canonical)).toContain("may reach the worktree")
+    })
+    test("a cwd above the worktree reaches it by a relative path or a walk", () => {
+      expect(hold("make -C linked", "/w")).toContain("may reach the worktree")
+      expect(hold("find .", "/w")).toContain("may reach the worktree")
+    })
+    test.each(["sleep 60", "bun run dev", "tail -f logs/out.txt", "node server.js --port 8080"])("a command that uses no path outside its cwd does not hold: %s", (command) => {
+      expect(hold(command)).toBeUndefined()
+    })
+  })
+
   test("a job with no recorded cwd runs where its owning session works, inside the worktree or below it", () => {
     const reports = [stored("ses_a", [{ kind: "subagent", sessionID: "ses_x", childSessionID: "ses_y" }])]
     const found = lookups({ ses_a: at("/e"), ses_x: at("/elsewhere"), ses_y: at("/real/w/linked/deep/er") })

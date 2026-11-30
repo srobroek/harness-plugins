@@ -66,7 +66,7 @@ describe("setup", () => {
     expect([...fake.tools.keys()]).toEqual([LAND_ACTION, CLEANUP_ACTION])
     expect(fake.hooks("permission")).toEqual([])
     // The pending cleanup's shell start and binding hooks, then the verdict hook.
-    expect(fake.hooks("tool")).toEqual(["execute.before", "execute.after", "execute.after"])
+    expect(fake.hooks("tool")).toEqual(["execute.after", "execute.after"])
     expect(fake.hooks("session")).toEqual(["experimental.idle", "context", "compaction", "generate"])
     expect([...fake.agents.keys()].sort()).toEqual([...AGENT_IDS].sort())
     expect(fake.skills.get("delivery-git-workflow")).toMatchObject({ path: SKILL_PATH })

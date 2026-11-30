@@ -4477,24 +4477,46 @@ describe("pending cleanup: one remover per worktree", () => {
     const oversized = `: ${"x".repeat(MAX_REPORT_BYTES)}`
     const HELD = "could not be recorded"
     /**
-     * A background shell as OpenCode v2.3.2 runs it: the `shell` tool's `execute.before` and `execute.after` payloads
-     * (packages/core/src/tool.ts), the after one with the result the tool returns once the command is in the background
-     * (packages/core/src/tool/plugin/shell.ts `toolResult`). `ran` is the input as it ran, when a later hook changed it.
+     * A background shell as OpenCode v2.3.2 runs it: the `shell` tool's `execute.after` payload with the result the tool
+     * returns once the command is in the background (packages/core/src/tool/plugin/shell.ts `toolResult`), and the host's
+     * `shell.created` event, whose `info.cwd` is where the shell was created, after any `shell.create.before` hook. `input.workdir`
+     * is that created cwd (the Location's directory when absent); `requested` is the `workdir` the tool call asked for, which a
+     * `shell.create.before` hook may have overridden. `order` says which of the two the plugin hears first.
      */
-    const startShell = async (h: Harness, shellID: string, input: { workdir?: string }, ran = input) => {
+    const startShell = async (
+      h: Harness,
+      shellID: string,
+      input: { workdir?: string },
+      opts: { requested?: string; order?: "created-first" | "after-first"; created?: unknown } = {},
+    ) => {
       const call = { tool: "shell", sessionID: "ses_lead", agent: "build", messageID: "msg_1", id: `call_${shellID}` }
-      await h.fake.fire.tool("execute.before", { ...call, input: { command: oversized, background: true, ...input } })
       const notice = `Command moved to the background (shell ID: ${shellID}).\nOutput is streaming to: /tmp/${shellID}.out`
-      await h.fake.fire.tool("execute.after", {
-        ...call,
-        input: { command: oversized, background: true, ...ran },
-        status: "completed",
-        result: {
-          output: { output: notice, wallTimeSeconds: 0, outputPath: `/tmp/${shellID}.out`, shellID, exitCode: null },
-          content: [{ type: "text", text: notice }],
-          metadata: { status: "running", shellID },
-        },
-      })
+      const after = () =>
+        h.fake.fire.tool("execute.after", {
+          ...call,
+          input: { command: oversized, background: true, ...(opts.requested === undefined ? {} : { workdir: opts.requested }) },
+          status: "completed",
+          result: {
+            output: { output: notice, wallTimeSeconds: 0, outputPath: `/tmp/${shellID}.out`, shellID, exitCode: null },
+            content: [{ type: "text", text: notice }],
+            metadata: { status: "running", shellID },
+          },
+        })
+      const created = () =>
+        h.fake.emit(
+          opts.created ?? {
+            type: "shell.created",
+            location: { directory: h.f.main },
+            data: { info: { id: shellID, status: "running", command: oversized, cwd: input.workdir ?? h.f.main, shell: "/bin/sh", file: `/tmp/${shellID}.out`, metadata: {}, time: { started: 1 } } },
+          },
+        )
+      if (opts.order === "after-first") {
+        await after()
+        await created()
+      } else {
+        await created()
+        await after()
+      }
     }
     /** The idle hook's `background` entry for that shell (SessionIdleBackground): it carries no directory. */
     const shellJob = (shellID: string) => ({ kind: "shell", sessionID: "ses_lead", shellID, command: oversized })
@@ -4545,13 +4567,27 @@ describe("pending cleanup: one remover per worktree", () => {
       await h.finish()
     })
 
-    test("a relative workdir is resolved against the Location's directory", async () => {
+    test.each([
+      ["the event comes first", "created-first"],
+      ["the tool result comes first", "after-first"],
+    ] as const)("the created cwd overrides the requested workdir, whichever the plugin hears first: %s", async (_name, order) => {
+      // The call asked for the main worktree, and a shell.create.before hook moved the shell into the linked one.
+      const h = await withShell(`unwritable-override-${order}`)
+      await startShell(h, "shl_1", { workdir: h.f.linked }, { requested: h.f.main, order })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, h.f.main)).toBeUndefined()
+      await h.finish()
+    })
+
+    test("a relative cwd in the event is not trusted, so every worktree is held", async () => {
       const h = await withShell("unwritable-relative")
       await startShell(h, "shl_1", { workdir: `../${basename(h.f.linked)}` })
       await idleWith(h, [shellJob("shl_1")])
       await failWrites(h)
       expect(await check(h, h.f.linked)).toContain(HELD)
-      expect(await check(h, h.f.main)).toBeUndefined()
+      expect(await check(h, h.f.main)).toContain(HELD)
       await h.finish()
     })
 
@@ -4600,10 +4636,15 @@ describe("pending cleanup: one remover per worktree", () => {
 
     test.each([
       ["a shell whose start this Location did not see", async (_h: Harness) => {}, [] as unknown[]],
-      ["a workdir under the home directory", (h: Harness) => startShell(h, "shl_1", { workdir: "~/elsewhere" }), [] as unknown[]],
       [
-        "a workdir another hook changed after the start was recorded",
-        (h: Harness) => startShell(h, "shl_1", { workdir: h.f.main }, { workdir: h.f.linked }),
+        "a shell the host created in a remote workspace",
+        (h: Harness) =>
+          startShell(h, "shl_1", { workdir: h.f.main }, { created: { type: "shell.created", location: { directory: h.f.main, workspaceID: "wrk_1" }, data: { info: { id: "shl_1", cwd: h.f.main } } } }),
+        [] as unknown[],
+      ],
+      [
+        "a shell whose created event names another shell",
+        (h: Harness) => startShell(h, "shl_1", { workdir: h.f.main }, { created: { type: "shell.created", data: { info: { id: "shl_9", cwd: h.f.main } } } }),
         [] as unknown[],
       ],
       [
@@ -5653,6 +5694,31 @@ describe("pending cleanup: one remover per worktree", () => {
         live: (fired = 0) => timers.slice(fired).filter((timer) => !timer.cancelled),
       }
     }
+
+    // With a reused session id and a busy lease, an obsolete deletion retry and a newer report retry share one timer.
+    test("an obsolete deletion's token is dropped when the shared timer fires, and the newer report is written without another event", async () => {
+      const t = graceTimers()
+      const h = await harness("running-obsolete-delete-timer", { retryAt: ["check"], lock: { waitMs: 1 }, graceTimer: t.graceTimer })
+      await h.pending.start()
+      await reportFrom(h, "ses_a", [shellIn(h)])
+      const holder = await takeLease(h)
+      await h.fake.emit({ type: "session.deleted", data: { sessionID: "ses_a" } }) // cannot take the lease: the token stays
+      await Bun.sleep(50)
+      expect(h.pending.pendingDeleteCount()).toBe(1)
+      await check(h) // the retry of the deletion fails on the busy lease and sets the timer
+      await reportFrom(h, "ses_a", [elsewhere()]) // the session id is reused: a newer report, whose write fails on the busy lease too
+      expect(h.pending.unsettledCount()).toBe(1)
+      holder.release()
+      await holder.done
+      const [timer] = t.live()
+      expect(timer).toBeDefined()
+      await timer?.run() // no other event
+      expect(h.pending.pendingDeleteCount()).toBe(0)
+      expect(h.pending.unsettledCount()).toBe(0)
+      const stored = readReports(receiptDirectory(h.f.env)).reports.find((report) => report.sessionID === "ses_a")
+      expect(stored?.jobs.filter((job) => job.endedAt === undefined).map((job) => job.command)).toEqual(["sleep 60"]) // the newer report, not the deletion's
+      await h.finish()
+    })
 
     // A write that was superseded commits nothing, so it must not move the grace timer of what did commit.
     test.each(["the newer snapshot commits first", "the older snapshot comes first"] as const)("the grace timer follows the committed state, whichever snapshot finishes first: %s", async (order) => {
