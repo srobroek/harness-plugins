@@ -1,5 +1,44 @@
-import { expect, test } from "bun:test"
-import { createReadyWatch, readyIds } from "./ready-watch.ts"
+import { afterAll, expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { createReadyWatch, readyIds, unmetPrerequisite, watchEnv, watchLedger } from "./ready-watch.ts"
+
+const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "ready-watch-")))
+afterAll(() => rmSync(sandbox, { recursive: true, force: true }))
+const checkout = join(sandbox, "checkout")
+const foreign = join(sandbox, "foreign", ".beads")
+for (const dir of [join(checkout, ".beads"), foreign]) mkdirSync(dir, { recursive: true })
+execFileSync("git", ["init", "-q", checkout])
+
+test("the ledger is the checkout's own: an inherited foreign pin or BEADS_DB never wins", async () => {
+  const own = join(checkout, ".beads")
+  const inherited = { BEADS_DIR: foreign, HARNESS_BEADS_PIN: foreign, BEADS_DB: join(foreign, "x.db") }
+  expect(await watchLedger(checkout, inherited)).toBe(own)
+  expect(await watchLedger(checkout, { BEADS_DB: join(foreign, "x.db") })).toBe(own)
+  // A BEADS_DIR the user set, with no pin marker, is honoured as the Pi Beads gate honours it.
+  expect(await watchLedger(checkout, { BEADS_DIR: foreign })).toBe(foreign)
+  await expect(watchLedger(join(sandbox, "none"), {})).rejects.toThrow()
+})
+
+test("every watch read is pinned to the one ledger and strips ambient store variables", () => {
+  const env = watchEnv(join(checkout, ".beads"), { BEADS_DIR: foreign, HARNESS_BEADS_PIN: foreign, BEADS_DB: "/x/.beads/y.db", KEEP: "1" })
+  expect(env).toMatchObject({ BEADS_DIR: join(checkout, ".beads"), BD_NON_INTERACTIVE: "1", KEEP: "1" })
+  expect(env.BEADS_DB).toBeUndefined()
+})
+
+test("an implement step watches only when it is open and every prerequisite and gate is closed", () => {
+  const parentLink = { id: "run", status: "open", dependency_type: "parent-child" }
+  const step = { id: "run.implement", status: "open", dependencies: [parentLink, { id: "g", status: "closed", issue_type: "gate", dependency_type: "blocks" }] }
+  const openGate = { id: "gate-2", status: "open", issue_type: "gate", dependency_type: "blocks" }
+  expect(unmetPrerequisite([step], "run.implement")).toBeUndefined()
+  expect(unmetPrerequisite([{ ...step, dependencies: [...step.dependencies, openGate] }], "run.implement")).toContain("gate-2")
+  expect(unmetPrerequisite([{ ...step, id: "other" }], "run.implement")).toContain("not an implement step")
+  expect(unmetPrerequisite([{ ...step, status: "closed" }], "run.implement")).toContain("closed")
+  expect(unmetPrerequisite([{ ...step, dependencies: "x" }], "run.implement")).toContain("unreadable")
+  expect(unmetPrerequisite([], "run.implement")).toContain("not an implement step")
+})
 
 const scope = { cwd: "/repo", ledger: "/ledger/.beads", parent: "run.implement", only: [] }
 

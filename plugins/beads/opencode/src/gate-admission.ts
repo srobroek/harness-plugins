@@ -9,7 +9,7 @@
 
 import { randomUUID } from "node:crypto"
 import { existsSync, realpathSync, statSync } from "node:fs"
-import { dirname, isAbsolute, join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { type BdInvocation, bdInvocations, flagEnabled, globalValue, invocationFromArgv } from "@srobroek/opencode-lib/bd-actor-gate"
 import {
   type BdTargets,
@@ -18,6 +18,7 @@ import {
   withEmbeddedWriteLock,
   writesStore,
 } from "@srobroek/opencode-lib/bd-embedded-write-lock"
+import { EMBEDDED_PIN_ENV } from "@srobroek/opencode-lib/beads-pin"
 import { scanShell } from "@srobroek/opencode-lib/beads-shell"
 import { ambientStore, sessionPinFor } from "@srobroek/opencode-lib/beads-store"
 import { supervise } from "@srobroek/opencode-lib/subprocess"
@@ -34,8 +35,7 @@ const MAX_LISTED = 8
 /** Gate types bd resolves on its own; a human gate never resolves from a check. */
 export const AUTO_GATE_TYPES: Record<string, true> = { timer: true, "gh:run": true, "gh:pr": true, bead: true }
 
-/** Variables the plugin wins on whenever it shapes an environment for bd. */
-export const EMBEDDED_PIN_ENV: Readonly<Record<string, string>> = { BEADS_DOLT_SHARED_SERVER: "" }
+export { EMBEDDED_PIN_ENV }
 
 /** The environment for a plugin-internal `bd` read from `cwd`. */
 export function lifecycleBdEnvironment(cwd: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {

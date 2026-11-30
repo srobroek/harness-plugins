@@ -41,7 +41,20 @@ function load(options: Record<string, unknown> = {}, deps: Partial<SpeckitPiDeps
     ...deps,
   })
   const notices: string[] = []
-  const ctxFor = (cwd: string) => ({ cwd, hasUI: true, ui: { notify: (message: string) => notices.push(message) } })
+  const confirms: string[] = []
+  const ui = { idle: true, approve: true }
+  const ctxFor = (cwd: string) => ({
+    cwd,
+    hasUI: true,
+    isIdle: () => ui.idle,
+    ui: {
+      notify: (message: string) => notices.push(message),
+      confirm: async (_title: string, message: string) => {
+        confirms.push(message)
+        return ui.approve
+      },
+    },
+  })
   const emit = async (name: string, event: unknown, cwd = speckit) => {
     let last: unknown
     for (const handler of handlers.get(name) ?? []) last = (await handler(event, ctxFor(cwd))) ?? last
@@ -52,54 +65,167 @@ function load(options: Record<string, unknown> = {}, deps: Partial<SpeckitPiDeps
       content: { text: string }[]
       details: Record<string, unknown>
     }>
-  return { handlers, tools, probes, notices, messages, emit, execute, settingsPath }
+  return { handlers, tools, probes, notices, messages, emit, execute, settingsPath, ui, confirms }
 }
 
 const agentStart = () => ({ type: "before_agent_start", messageType: "user", prompt: "x", systemPromptOptions: { sections: {} as Record<string, string> } })
 
-test("an interactive watch stays quiet until work appears and stops with the session", async () => {
-  let tick: (() => Promise<void>) | undefined
-  let ready: string[] = []
-  const { execute, emit, messages } = load({}, {
-    watchLedger: async () => join(root, ".beads"),
-    readyWatch: {
-      scan: async (scope) => {
-        expect(scope).toEqual({ cwd: speckit, ledger: join(root, ".beads"), parent: "run.implement", only: [] })
-        return ready
-      },
-      defer: (callback) => {
-        tick = callback
-        return () => { tick = undefined }
-      },
+const typed = { type: "input", text: "/speckit.implement", source: "interactive" }
+const start = { action: "start", parent: "run.implement" }
+const ledgerDeps = { watchLedger: async () => join(root, ".beads"), verifyStep: async () => undefined }
+
+function timer() {
+  const state: { tick?: () => Promise<void> } = {}
+  return {
+    state,
+    defer: (callback: () => Promise<void>) => {
+      state.tick = callback
+      return () => {
+        state.tick = undefined
+      }
     },
+  }
+}
+
+describe("readiness watch", () => {
+  test("starts only for a typed implement request, a verified step and a confirmed scope, then stays quiet until work appears", async () => {
+    const { state, defer } = timer()
+    let ready: string[] = []
+    const { execute, emit, messages, confirms } = load({}, {
+      ...ledgerDeps,
+      readyWatch: {
+        scan: async (scope) => {
+          expect(scope).toEqual({ cwd: speckit, ledger: join(root, ".beads"), parent: "run.implement", only: [] })
+          return ready
+        },
+        defer,
+      },
+    })
+    expect((await execute("speckit_watch", start)).details.error).toContain("/speckit.implement")
+    await emit("input", typed)
+    const first = await execute("speckit_watch", start)
+    expect(confirms).toHaveLength(1)
+    expect(confirms[0]).toContain("run.implement")
+    expect(first.details).toMatchObject({ active: true, available: true, ready: [] })
+    expect((await execute("speckit_watch", start)).details.watchId).toBe(first.details.watchId)
+    await state.tick?.()
+    expect(messages).toEqual([])
+    ready = ["work-1"]
+    await state.tick?.()
+    await state.tick?.()
+    expect(messages).toEqual([{
+      message: { customType: "speckit-ready", content: expect.stringContaining("work-1"), display: true },
+      options: { triggerTurn: true },
+    }])
+    const late = state.tick
+    await emit("session_shutdown", {})
+    ready = ["work-2"]
+    await late?.()
+    expect(messages).toHaveLength(1)
+    expect((await execute("speckit_watch", { action: "status", watchId: first.details.watchId })).details).toEqual({ active: false })
   })
-  const start = { action: "start", parent: "run.implement" }
-  const first = await execute("speckit_watch", start)
-  const watchId = first.details.watchId
-  expect(first.details).toMatchObject({ active: true, available: true, ready: [] })
-  expect((await execute("speckit_watch", start)).details.watchId).toBe(watchId)
-  await tick?.()
-  expect(messages).toEqual([])
-  ready = ["work-1"]
-  await tick?.()
-  await tick?.()
-  expect(messages).toEqual([{
-    message: { customType: "speckit-ready", content: expect.stringContaining("work-1"), display: true },
-    options: { deliverAs: "followUp", triggerTurn: true },
-  }])
-  const lateTick = tick
-  await emit("session_shutdown", {})
-  ready = ["work-2"]
-  await lateTick?.()
-  expect(messages).toHaveLength(1)
-  expect((await execute("speckit_watch", { action: "status", watchId })).details).toEqual({ active: false })
+
+  test("a model-only start, an extension-sent command, a declined scope or an unmet prerequisite arms nothing", async () => {
+    const scans: string[] = []
+    let unmet: string | undefined
+    const { execute, emit, ui, confirms } = load({}, {
+      ...ledgerDeps,
+      verifyStep: async () => unmet,
+      readyWatch: { scan: async (scope) => (scans.push(scope.parent), []), defer: timer().defer },
+    })
+    await emit("input", { ...typed, source: "extension" })
+    await emit("input", { ...typed, source: "rpc" })
+    expect((await execute("speckit_watch", start)).details.error).toContain("/speckit.implement")
+    await emit("input", typed)
+    unmet = "Prerequisite gate-1 (gate) is not closed"
+    expect((await execute("speckit_watch", start)).details.error).toBe(unmet)
+    expect(confirms).toEqual([])
+    unmet = undefined
+    ui.approve = false
+    expect((await execute("speckit_watch", start)).details.error).toContain("did not authorize")
+    expect(scans).toEqual([])
+    expect((await execute("speckit_watch", { action: "status" })).details).toEqual({ active: false })
+    ui.approve = true
+    expect((await execute("speckit_watch", { action: "start", parent: "run.implement", only: ["bad id"] })).details.error).toBe("Invalid selected bead ID")
+    expect((await execute("speckit_watch", start)).details.active).toBe(true)
+  })
+
+  test("the authorization is spent by one start and is lost on stop", async () => {
+    const { execute, emit } = load({}, { ...ledgerDeps, readyWatch: { scan: async () => [], defer: timer().defer } })
+    await emit("input", typed)
+    expect((await execute("speckit_watch", start)).details.active).toBe(true)
+    await execute("speckit_watch", { action: "stop" })
+    expect((await execute("speckit_watch", start)).details.error).toContain("/speckit.implement")
+  })
+
+  test("a different scope needs its own stop and a fresh typed request", async () => {
+    const { execute, emit } = load({}, { ...ledgerDeps, readyWatch: { scan: async () => [], defer: timer().defer } })
+    await emit("input", typed)
+    await execute("speckit_watch", start)
+    await emit("input", typed)
+    expect((await execute("speckit_watch", { action: "start", parent: "other.implement" })).details.error).toContain("Stop the existing watch")
+  })
+
+  test("alerts wait for an idle session, arrive once, and a stopped watch sends nothing", async () => {
+    const { state, defer } = timer()
+    let ready: string[] = []
+    const { execute, emit, messages, ui, handlers } = load({}, { ...ledgerDeps, readyWatch: { scan: async () => ready, defer } })
+    await emit("input", typed)
+    await execute("speckit_watch", start)
+    const settle = async (aborted = false) => {
+      for (const handler of handlers.get("agent_settled") ?? []) await handler({ type: "agent_settled", aborted }, { cwd: speckit, isIdle: () => ui.idle, hasUI: true })
+    }
+    ui.idle = false
+    ready = ["a"]
+    await state.tick?.()
+    await settle()
+    expect(messages).toEqual([])
+    ui.idle = true
+    await settle(true)
+    expect(messages).toEqual([])
+    await settle()
+    expect(messages).toHaveLength(1)
+    expect(JSON.stringify(messages[0])).toContain("a")
+    await settle()
+    expect(messages).toHaveLength(1)
+    ready = []
+    await state.tick?.()
+    await state.tick?.()
+    expect(messages).toHaveLength(1)
+    ui.idle = false
+    ready = ["a", "b"]
+    await state.tick?.()
+    await execute("speckit_watch", { action: "stop" })
+    ui.idle = true
+    await settle()
+    expect(messages).toHaveLength(1)
+  })
+
+  test("a delta found while busy is delivered with only IDs still ready", async () => {
+    const { state, defer } = timer()
+    let ready: string[] = []
+    const { execute, emit, messages, ui, handlers } = load({}, { ...ledgerDeps, readyWatch: { scan: async () => ready, defer } })
+    await emit("input", typed)
+    await execute("speckit_watch", start)
+    ui.idle = false
+    ready = ["a", "b"]
+    await state.tick?.()
+    ready = ["b"]
+    await state.tick?.()
+    ui.idle = true
+    for (const handler of handlers.get("agent_settled") ?? []) await handler({ type: "agent_settled", aborted: false }, { cwd: speckit, isIdle: () => true, hasUI: true })
+    expect(messages).toHaveLength(1)
+    const content = (messages[0] as { message: { content: string } }).message.content
+    expect(content).toContain("b.")
+    expect(content).not.toContain("a,")
+  })
 })
 
 describe("registration", () => {
   test("registers tools and lifecycle handlers", () => {
     const { tools, handlers } = load()
     expect([...tools.keys()].sort()).toEqual(["speckit_commit", "speckit_setup", "speckit_start", "speckit_watch"])
-    expect([...handlers.keys()].sort()).toEqual(["before_agent_start", "input", "session_shutdown", "session_start", "tool_call", "tool_result"])
+    expect([...handlers.keys()].sort()).toEqual(["agent_settled", "before_agent_start", "input", "session_shutdown", "session_start", "tool_call", "tool_result"])
     expect(tools.get("speckit_setup")?.promptSnippet).toStartWith("Resumable SpecKit bootstrap")
   })
 

@@ -3198,6 +3198,50 @@ async function executeStart(input, directory, signal, lock = BEADS_LOCK) {
 import { execFile } from "child_process";
 import { isAbsolute as isAbsolute8 } from "path";
 import { promisify } from "util";
+
+// lib/src/beads-pin.ts
+var EMBEDDED_PIN_ENV = { BEADS_DOLT_SHARED_SERVER: "" };
+var PIN_MARKER_ENV = "HARNESS_BEADS_PIN";
+function pinVariables(store) {
+  return { ...EMBEDDED_PIN_ENV, BEADS_DIR: store, [PIN_MARKER_ENV]: store };
+}
+function inheritsPin(env) {
+  const marker = env[PIN_MARKER_ENV];
+  return marker !== undefined && marker !== "" && env.BEADS_DIR === marker;
+}
+function withoutInheritedPin(env) {
+  if (env[PIN_MARKER_ENV] === undefined)
+    return env;
+  const { [PIN_MARKER_ENV]: _marker, ...rest } = env;
+  if (inheritsPin(env))
+    delete rest.BEADS_DIR;
+  return rest;
+}
+function shellPin(cwd, env, pinFor = sessionPinFor) {
+  const own = withoutInheritedPin(env);
+  if (own.BEADS_DIR !== undefined && own.BEADS_DIR !== "")
+    return;
+  return ambientStore(cwd, { ...own, BEADS_DIR: undefined }, pinFor);
+}
+function selectStore(cwd, base, pinFor = sessionPinFor) {
+  const own = withoutInheritedPin(base);
+  const pin = shellPin(cwd, own, pinFor);
+  const set = pin === undefined ? {} : pinVariables(pin);
+  const unset = [];
+  if (pin === undefined) {
+    if (base.BEADS_DIR !== undefined && own.BEADS_DIR === undefined)
+      unset.push("BEADS_DIR");
+    if (base[PIN_MARKER_ENV] !== undefined)
+      unset.push(PIN_MARKER_ENV);
+  }
+  const env = { ...own, ...set };
+  return { env, set, unset };
+}
+function pinnedEnvironment(cwd, base, pinFor = sessionPinFor) {
+  return selectStore(cwd, base, pinFor).env;
+}
+
+// plugins/speckit-beads/pi-src/ready-watch.ts
 var exec = promisify(execFile);
 var POLL_MS2 = 3000;
 var LIMITS = { timeout: 8000, maxBuffer: 4 * 1024 * 1024, windowsHide: true };
@@ -3225,22 +3269,55 @@ function readyIds(value, only) {
   }
   return [...ids].sort();
 }
-var bdEnv = () => ({ ...process.env, BD_NON_INTERACTIVE: "1", BD_NO_PAGER: "1", PAGER: "cat" });
-async function watchLedger(cwd, signal) {
-  const { stdout } = await exec("bd", ["where", "--json"], { ...LIMITS, cwd, signal, env: bdEnv() });
-  const path = object2(JSON.parse(stdout))?.path;
-  if (typeof path !== "string" || !isAbsolute8(path))
-    throw new Error("Beads did not report an absolute ledger path");
-  return path;
+async function watchLedger(cwd, env = process.env) {
+  const store = pinnedEnvironment(cwd, env).BEADS_DIR;
+  if (store === undefined || store === "" || !isAbsolute8(store))
+    throw new Error("No Beads ledger resolves for this checkout");
+  return store;
+}
+function watchEnv(ledger, base = process.env) {
+  const env = {
+    ...withoutInheritedPin(base),
+    ...pinVariables(ledger),
+    BD_NON_INTERACTIVE: "1",
+    BD_NO_PAGER: "1",
+    PAGER: "cat"
+  };
+  delete env.BEADS_DB;
+  return env;
 }
 async function scanReady(scope, signal) {
   const { stdout } = await exec("bd", ["ready", "--parent", scope.parent, "--limit", "0", "--json"], {
     ...LIMITS,
     cwd: scope.cwd,
-    env: { ...bdEnv(), BEADS_DIR: scope.ledger },
+    env: watchEnv(scope.ledger),
     signal
   });
   return readyIds(JSON.parse(stdout), scope.only);
+}
+function unmetPrerequisite(value, parent) {
+  const issue = Array.isArray(value) ? object2(value[0]) : object2(value);
+  if (issue === undefined || issue.id !== parent)
+    return `${parent} is not an implement step in this ledger`;
+  if (issue.status === "closed")
+    return `${parent} is already closed`;
+  const dependencies = issue.dependencies;
+  if (dependencies !== undefined && !Array.isArray(dependencies))
+    return "Beads reported unreadable prerequisites";
+  for (const item of dependencies ?? []) {
+    const dependency = object2(item);
+    if (dependency === undefined || !validBeadId(dependency.id))
+      return "Beads reported unreadable prerequisites";
+    if (dependency.dependency_type === "parent-child")
+      continue;
+    if (dependency.status !== "closed")
+      return `Prerequisite ${dependency.id} (${String(dependency.issue_type)}) is not closed`;
+  }
+  return;
+}
+async function verifyImplementStep(scope, signal) {
+  const { stdout } = await exec("bd", ["show", scope.parent, "--json"], { ...LIMITS, cwd: scope.cwd, env: watchEnv(scope.ledger), signal });
+  return unmetPrerequisite(JSON.parse(stdout), scope.parent);
 }
 var defer = (callback) => {
   const timer = setTimeout(callback, POLL_MS2);
@@ -3388,13 +3465,36 @@ function setupSpeckitPi(pi, deps = {}) {
   });
   let watch;
   let starting;
+  let implementRequest;
+  const held = new Set;
   const stopWatch = () => {
+    implementRequest = undefined;
+    held.clear();
     starting?.abort();
     starting = undefined;
     watch?.runner.stop();
     watch = undefined;
   };
   pi.on("session_shutdown", stopWatch);
+  const flush = (ctx) => {
+    if (watch === undefined || held.size === 0 || !ctx.isIdle())
+      return;
+    const { id, parent } = watch;
+    const ready = watch.runner.snapshot().ready;
+    const ids = [...held].filter((candidate) => ready.includes(candidate)).sort();
+    held.clear();
+    if (ids.length === 0)
+      return;
+    pi.sendMessage({
+      customType: "speckit-ready",
+      content: `Newly ready under ${parent}: ${ids.join(", ")}. Check speckit_watch status for watchId ${id} before acting. If active, recheck approval and fresh readiness and fill free lanes from all eligible beads in scope.`,
+      display: true
+    }, { triggerTurn: true });
+  };
+  pi.on("agent_settled", (event, ctx) => {
+    if (!event.aborted)
+      flush(ctx);
+  });
   pi.registerCommand("speckit-watch-stop", {
     description: "Stop the current SpecKit readiness watch",
     handler: async (_args, ctx) => {
@@ -3436,23 +3536,34 @@ function setupSpeckitPi(pi, deps = {}) {
       }
       if (starting !== undefined)
         return output({ error: "A watch is already starting" });
+      const request = implementRequest;
+      if (request === undefined)
+        return output({ error: "A watch starts only after the user runs /speckit.implement in this session" });
       const init = new AbortController;
       starting = init;
       try {
         const parent = params.parent;
         const initSignal = signal === undefined ? init.signal : AbortSignal.any([signal, init.signal]);
-        const ledger = await (deps.watchLedger ?? watchLedger)(ctx.cwd, initSignal);
-        if (initSignal.aborted || init !== starting)
+        const ledger = await (deps.watchLedger ?? watchLedger)(ctx.cwd);
+        const unmet = await (deps.verifyStep ?? verifyImplementStep)({ cwd: ctx.cwd, ledger, parent, only }, initSignal);
+        if (unmet !== undefined)
+          return output({ error: unmet });
+        const scope = only.length === 0 ? "all eligible work beads under it" : `only ${only.join(", ")}`;
+        const approved = await ctx.ui.confirm("Start SpecKit readiness watch?", `Implement step ${parent} in ${ledger}: ${scope}.${request === "" ? "" : `
+Your request: ${request}`}
+The watch only reads readiness and alerts when idle; it launches nothing.`, { signal: initSignal });
+        if (initSignal.aborted || init !== starting || implementRequest !== request)
           return output({ active: false });
+        if (!approved)
+          return output({ error: "The user did not authorize this watch scope" });
+        implementRequest = undefined;
         const id = randomUUID2();
         const runner = createReadyWatch({ cwd: ctx.cwd, ledger, parent, only }, {
           ...deps.readyWatch,
           onReady(ids) {
-            pi.sendMessage({
-              customType: "speckit-ready",
-              content: `Newly ready under ${parent}: ${ids.join(", ")}. Check speckit_watch status for watchId ${id} before acting. If active, recheck approval and fresh readiness and fill free lanes from all eligible beads in scope.`,
-              display: true
-            }, { deliverAs: "followUp", triggerTurn: true });
+            for (const ready of ids)
+              held.add(ready);
+            flush(ctx);
           },
           onUnavailable() {
             notify(ctx, "SpecKit could not read readiness; the watch will retry");
@@ -3462,7 +3573,7 @@ function setupSpeckitPi(pi, deps = {}) {
         await runner.start();
         return watch?.id === id ? status() : output({ active: false });
       } catch {
-        return output({ error: "Could not resolve the Beads ledger for the watch" });
+        return output({ error: "Could not verify the Beads ledger and implement step for the watch" });
       } finally {
         if (starting === init)
           starting = undefined;
@@ -3485,6 +3596,8 @@ function setupSpeckitPi(pi, deps = {}) {
       notify(ctx, route.reason);
       return { action: "handled" };
     }
+    if (event.source === "interactive")
+      implementRequest = command.args;
     return { action: "transform", text: route.text };
   });
   pi.on("before_agent_start", (event, ctx) => {

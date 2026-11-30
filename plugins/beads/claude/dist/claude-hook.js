@@ -3137,6 +3137,53 @@ async function decideEmbeddedWrite(parsed, cwd, env, callID, deadline = Date.now
   }
 }
 
+// lib/src/beads-pin.ts
+var EMBEDDED_PIN_ENV = { BEADS_DOLT_SHARED_SERVER: "" };
+var PIN_MARKER_ENV = "HARNESS_BEADS_PIN";
+function pinVariables(store) {
+  return { ...EMBEDDED_PIN_ENV, BEADS_DIR: store, [PIN_MARKER_ENV]: store };
+}
+function inheritsPin(env) {
+  const marker = env[PIN_MARKER_ENV];
+  return marker !== undefined && marker !== "" && env.BEADS_DIR === marker;
+}
+function withoutInheritedPin(env) {
+  if (env[PIN_MARKER_ENV] === undefined)
+    return env;
+  const { [PIN_MARKER_ENV]: _marker, ...rest } = env;
+  if (inheritsPin(env))
+    delete rest.BEADS_DIR;
+  return rest;
+}
+function shellPin(cwd, env, pinFor = sessionPinFor) {
+  const own = withoutInheritedPin(env);
+  if (own.BEADS_DIR !== undefined && own.BEADS_DIR !== "")
+    return;
+  return ambientStore(cwd, { ...own, BEADS_DIR: undefined }, pinFor);
+}
+function selectStore(cwd, base, pinFor = sessionPinFor) {
+  const own = withoutInheritedPin(base);
+  const pin = shellPin(cwd, own, pinFor);
+  const set = pin === undefined ? {} : pinVariables(pin);
+  const unset = [];
+  if (pin === undefined) {
+    if (base.BEADS_DIR !== undefined && own.BEADS_DIR === undefined)
+      unset.push("BEADS_DIR");
+    if (base[PIN_MARKER_ENV] !== undefined)
+      unset.push(PIN_MARKER_ENV);
+  }
+  const env = { ...own, ...set };
+  return { env, set, unset };
+}
+function pinnedEnvironment(cwd, base, pinFor = sessionPinFor) {
+  return selectStore(cwd, base, pinFor).env;
+}
+var shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+function selectionExports(selection) {
+  const unset = selection.unset.length === 0 ? [] : [`unset ${selection.unset.join(" ")}`];
+  return [...unset, ...Object.entries(selection.set).map(([name, value]) => `export ${name}=${shellQuote(value)}`)];
+}
+
 // lib/src/subprocess.ts
 import { constants as constants2 } from "os";
 var EXIT_GRACE_MS = 2000;
@@ -3284,7 +3331,6 @@ var GATE_ADMISSION_MS = 20000;
 var BD_COMMAND_CEILING_MS = 120000;
 var MAX_LISTED = 8;
 var AUTO_GATE_TYPES = { timer: true, "gh:run": true, "gh:pr": true, bead: true };
-var EMBEDDED_PIN_ENV = { BEADS_DOLT_SHARED_SERVER: "" };
 function lifecycleBdEnvironment(cwd, base = process.env) {
   const env = { ...base };
   if (env.BEADS_DIR === undefined || env.BEADS_DIR === "") {
@@ -3839,7 +3885,7 @@ import { dirname as dirname4, join as join5, resolve as resolve5 } from "path";
 // plugins/beads/opencode/src/binary-hooks.ts
 import { spawnSync as spawnSync3 } from "child_process";
 import { closeSync as closeSync3, existsSync as existsSync3, openSync as openSync3, readdirSync, readFileSync as readFileSync3, readSync as readSync2, realpathSync as realpathSync4, statSync as statSync4 } from "fs";
-import { isAbsolute as isAbsolute4, join as join4, resolve as resolve4, sep } from "path";
+import { isAbsolute as isAbsolute3, join as join4, resolve as resolve4, sep } from "path";
 var BINARY_MAGICS = [
   [254, 237, 250, 206],
   [206, 250, 237, 254],
@@ -3871,10 +3917,10 @@ function runGit(cwd, args) {
 function hooksDirectory(cwd, git) {
   const result = git(cwd, ["rev-parse", "--git-path", "hooks"]);
   if (result.status === 0 && result.stdout !== "")
-    return isAbsolute4(result.stdout) ? result.stdout : resolve4(cwd, result.stdout);
+    return isAbsolute3(result.stdout) ? result.stdout : resolve4(cwd, result.stdout);
   const configured = git(cwd, ["config", "--path", "--get", "core.hooksPath"]);
   if (configured.status === 0 && configured.stdout !== "") {
-    return isAbsolute4(configured.stdout) ? configured.stdout : resolve4(cwd, configured.stdout);
+    return isAbsolute3(configured.stdout) ? configured.stdout : resolve4(cwd, configured.stdout);
   }
   const conventional = join4(cwd, ".git", "hooks");
   return existsSync3(conventional) ? conventional : undefined;
@@ -3998,7 +4044,7 @@ function localHookDirectory(cwd, git) {
   const root = git(cwd, ["rev-parse", "--show-toplevel"]);
   if (root.status !== 0 || root.stdout === "")
     return;
-  return isAbsolute4(configured.stdout) ? configured.stdout : resolve4(root.stdout, configured.stdout);
+  return isAbsolute3(configured.stdout) ? configured.stdout : resolve4(root.stdout, configured.stdout);
 }
 function realPath(path) {
   try {
@@ -5178,53 +5224,6 @@ ${command}`;
   }
   return { kind: "allow", command, advisories };
 }
-
-// plugins/beads/opencode/src/store-pin.ts
-var PIN_MARKER_ENV = "HARNESS_BEADS_PIN";
-function pinVariables(store) {
-  return { ...EMBEDDED_PIN_ENV, BEADS_DIR: store, [PIN_MARKER_ENV]: store };
-}
-function inheritsPin(env) {
-  const marker = env[PIN_MARKER_ENV];
-  return marker !== undefined && marker !== "" && env.BEADS_DIR === marker;
-}
-function withoutInheritedPin(env) {
-  if (env[PIN_MARKER_ENV] === undefined)
-    return env;
-  const { [PIN_MARKER_ENV]: _marker, ...rest } = env;
-  if (inheritsPin(env))
-    delete rest.BEADS_DIR;
-  return rest;
-}
-function shellPin(cwd, env, pinFor = sessionPinFor) {
-  const own = withoutInheritedPin(env);
-  if (own.BEADS_DIR !== undefined && own.BEADS_DIR !== "")
-    return;
-  return ambientStore(cwd, { ...own, BEADS_DIR: undefined }, pinFor);
-}
-function selectStore(cwd, base, pinFor = sessionPinFor) {
-  const own = withoutInheritedPin(base);
-  const pin = shellPin(cwd, own, pinFor);
-  const set = pin === undefined ? {} : pinVariables(pin);
-  const unset = [];
-  if (pin === undefined) {
-    if (base.BEADS_DIR !== undefined && own.BEADS_DIR === undefined)
-      unset.push("BEADS_DIR");
-    if (base[PIN_MARKER_ENV] !== undefined)
-      unset.push(PIN_MARKER_ENV);
-  }
-  const env = { ...own, ...set };
-  return { env, set, unset };
-}
-function pinnedEnvironment(cwd, base, pinFor = sessionPinFor) {
-  return selectStore(cwd, base, pinFor).env;
-}
-var shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
-function selectionExports(selection) {
-  const unset = selection.unset.length === 0 ? [] : [`unset ${selection.unset.join(" ")}`];
-  return [...unset, ...Object.entries(selection.set).map(([name, value]) => `export ${name}=${shellQuote(value)}`)];
-}
-
 // plugins/beads/opencode/src/claude-hook.ts
 var CONTEXT_CAP = 1e4;
 var TRUNCATED = "\n\n[beads context truncated; run `bd prime` for the rest]";

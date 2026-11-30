@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process"
 import { isAbsolute } from "node:path"
 import { promisify } from "node:util"
+import { pinnedEnvironment, pinVariables, withoutInheritedPin } from "@srobroek/opencode-lib/beads-pin"
 
 const exec = promisify(execFile)
 const POLL_MS = 3_000
@@ -32,23 +33,61 @@ export function readyIds(value: unknown, only: readonly string[]): string[] {
   return [...ids].sort()
 }
 
-const bdEnv = () => ({ ...process.env, BD_NON_INTERACTIVE: "1", BD_NO_PAGER: "1", PAGER: "cat" })
+/**
+ * The store a watch reads: the checkout's own, by the same rule as the Pi Beads tool gate
+ * (`pinnedEnvironment`): an inherited pin from another store is dropped first, then
+ * `BEADS_DIR` the user set, else the checkout's `.beads` (the primary checkout's from a linked
+ * worktree), else `BEADS_DB`. Never asks `bd where`, which follows ambient state.
+ */
+export async function watchLedger(cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const store = pinnedEnvironment(cwd, env).BEADS_DIR
+  if (store === undefined || store === "" || !isAbsolute(store)) throw new Error("No Beads ledger resolves for this checkout")
+  return store
+}
 
-export async function watchLedger(cwd: string, signal: AbortSignal | undefined): Promise<string> {
-  const { stdout } = await exec("bd", ["where", "--json"], { ...LIMITS, cwd, signal, env: bdEnv() })
-  const path = object(JSON.parse(stdout))?.path
-  if (typeof path !== "string" || !isAbsolute(path)) throw new Error("Beads did not report an absolute ledger path")
-  return path
+/** The environment of every watch read: pinned to `ledger`, with no inherited pin or `BEADS_DB` to move it. */
+export function watchEnv(ledger: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...withoutInheritedPin(base),
+    ...pinVariables(ledger),
+    BD_NON_INTERACTIVE: "1",
+    BD_NO_PAGER: "1",
+    PAGER: "cat",
+  }
+  delete env.BEADS_DB
+  return env
 }
 
 export async function scanReady(scope: WatchScope, signal: AbortSignal): Promise<string[]> {
   const { stdout } = await exec("bd", ["ready", "--parent", scope.parent, "--limit", "0", "--json"], {
     ...LIMITS,
     cwd: scope.cwd,
-    env: { ...bdEnv(), BEADS_DIR: scope.ledger },
+    env: watchEnv(scope.ledger),
     signal,
   })
   return readyIds(JSON.parse(stdout), scope.only)
+}
+
+/** Why the implement step is not ready to be watched, or `undefined` when its prerequisites and gates are closed. */
+export function unmetPrerequisite(value: unknown, parent: string): string | undefined {
+  const issue = Array.isArray(value) ? object(value[0]) : object(value)
+  if (issue === undefined || issue.id !== parent) return `${parent} is not an implement step in this ledger`
+  if (issue.status === "closed") return `${parent} is already closed`
+  const dependencies = issue.dependencies
+  if (dependencies !== undefined && !Array.isArray(dependencies)) return "Beads reported unreadable prerequisites"
+  for (const item of dependencies ?? []) {
+    const dependency = object(item)
+    if (dependency === undefined || !validBeadId(dependency.id)) return "Beads reported unreadable prerequisites"
+    if (dependency.dependency_type === "parent-child") continue
+    if (dependency.status !== "closed") return `Prerequisite ${dependency.id} (${String(dependency.issue_type)}) is not closed`
+  }
+  return undefined
+}
+
+/** Read the implement step once, in the watch's ledger, and report an unmet prerequisite or gate. */
+export async function verifyImplementStep(scope: WatchScope, signal: AbortSignal): Promise<string | undefined> {
+  const { stdout } = await exec("bd", ["show", scope.parent, "--json"], { ...LIMITS, cwd: scope.cwd, env: watchEnv(scope.ledger), signal })
+  return unmetPrerequisite(JSON.parse(stdout), scope.parent)
 }
 
 type Defer = (callback: () => Promise<void>) => () => void
