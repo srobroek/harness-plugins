@@ -1,3 +1,9 @@
+## lang-rust [0.12.0](https://github.com/srobroek/harness-plugins/compare/lang-rust--v0.11.0...lang-rust--v0.12.0) (2026-11-30)
+
+### Features
+
+* **business-rules:** add the business-rules plugin ([e88e8ac](https://github.com/srobroek/harness-plugins/commit/e88e8aced560ebb0f6cf781d8f7083c20dee7142))
+
 ## lang-rust [0.11.0](https://github.com/srobroek/harness-plugins/compare/lang-rust--v0.10.1...lang-rust--v0.11.0) (2026-11-29)
 
 ### Features
