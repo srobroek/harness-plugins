@@ -363,6 +363,10 @@ const MAX_OWED = 256
  * summary only for keys no earlier summary counted. A suppressed key stays `owed` across passes until served: with
  * the reserve, a key noted late in every pass still gets a slot within a few passes, and the cost is that a pass
  * that hangs shows at most `cap - reserve` details until it ends or is disposed.
+ * One of the reserved slots is also kept for a key first noted after the pass's first timed flush (`late`), whatever
+ * the history holds: when the last flush has such an eligible key, early keys cannot take every slot. This is a
+ * per-pass rule, so a recurring late key is served each pass even when the history has evicted it or the early keys
+ * are always fresh; only one late key per pass is guaranteed, the others compete as any key does.
  * An entry outlives its cooldown (a pass sees only a window of the failing receipts, so an unseen key is not a
  * fixed one, and passes may be further apart than the cooldown); past `MAX_WARNED` entries the oldest go.
  * A throwing sink is ignored: a warning never changes what the pass does.
@@ -380,6 +384,10 @@ export function createWarnBatch(options: {
   const lastWarned = new Map<string, number>()
   const owed = new Set<string>()
   const counted = new Set<string>()
+  /** This pass's keys noted so far, and those first noted after its first timed flush. Both end with the pass. */
+  const noted = new Set<string>()
+  const late = new Set<string>()
+  let timedDone = false
   let candidates = new Map<string, { message: string; fields: Record<string, unknown> }>()
   let spent = 0
   const reserve = Math.max(0, Math.min(options.reserve ?? 2, options.cap - 1))
@@ -392,6 +400,10 @@ export function createWarnBatch(options: {
   }
   return {
     note: (key: string, message: string, fields: Record<string, unknown>) => {
+      if (!noted.has(key)) {
+        noted.add(key)
+        if (timedDone) late.add(key)
+      }
       if (!candidates.has(key)) candidates.set(key, { message, fields })
     },
     flush: (kind: WarnFlush = "final") => {
@@ -405,7 +417,12 @@ export function createWarnBatch(options: {
       const quiet = (key: string) => lastWarned.get(key) ?? Number.NEGATIVE_INFINITY
       eligible.sort(([a], [b]) => Number(owed.has(b)) - Number(owed.has(a)) || quiet(a) - quiet(b))
       const budget = kind === "timed" ? options.cap - reserve : options.cap
-      const taken = eligible.slice(0, Math.max(0, budget - spent))
+      const room = Math.max(0, budget - spent)
+      // One slot goes to the best late key when it would otherwise be left out (never in a timed flush: it spends no reserve).
+      const lateAt = kind === "timed" ? -1 : eligible.findIndex(([key]) => late.has(key))
+      const taken = lateAt >= room && room > 0 ? [...eligible.slice(0, room - 1), eligible[lateAt] as (typeof eligible)[number]] : eligible.slice(0, room)
+      const takenKeys = new Set(taken.map(([key]) => key))
+      if (kind === "timed") timedDone = true
       spent = kind === "final" ? 0 : spent + taken.length
       for (const [key, { message, fields }] of taken) {
         lastWarned.delete(key)
@@ -416,7 +433,7 @@ export function createWarnBatch(options: {
       }
       while (lastWarned.size > MAX_WARNED) lastWarned.delete(lastWarned.keys().next().value as string)
       let fresh = 0
-      for (const [key, entry] of eligible.slice(taken.length)) {
+      for (const [key, entry] of eligible.filter(([key]) => !takenKeys.has(key))) {
         owed.delete(key)
         owed.add(key)
         if (!counted.has(key)) {
@@ -427,7 +444,12 @@ export function createWarnBatch(options: {
       }
       while (owed.size > MAX_OWED) owed.delete(owed.values().next().value as string)
       if (fresh > 0) emitSafely(`${fresh} more cleanup warnings suppressed`, {})
-      if (kind === "final") counted.clear()
+      if (kind === "final") {
+        counted.clear()
+        noted.clear()
+        late.clear()
+        timedDone = false
+      }
     },
   }
 }

@@ -6819,6 +6819,9 @@ function createWarnBatch(options) {
   const lastWarned = new Map;
   const owed = new Set;
   const counted = new Set;
+  const noted = new Set;
+  const late = new Set;
+  let timedDone = false;
   let candidates = new Map;
   let spent = 0;
   const reserve = Math.max(0, Math.min(options.reserve ?? 2, options.cap - 1));
@@ -6829,6 +6832,11 @@ function createWarnBatch(options) {
   };
   return {
     note: (key, message, fields) => {
+      if (!noted.has(key)) {
+        noted.add(key);
+        if (timedDone)
+          late.add(key);
+      }
       if (!candidates.has(key))
         candidates.set(key, { message, fields });
     },
@@ -6843,7 +6851,12 @@ function createWarnBatch(options) {
       const quiet = (key) => lastWarned.get(key) ?? Number.NEGATIVE_INFINITY;
       eligible.sort(([a], [b]) => Number(owed.has(b)) - Number(owed.has(a)) || quiet(a) - quiet(b));
       const budget = kind === "timed" ? options.cap - reserve : options.cap;
-      const taken = eligible.slice(0, Math.max(0, budget - spent));
+      const room = Math.max(0, budget - spent);
+      const lateAt = kind === "timed" ? -1 : eligible.findIndex(([key]) => late.has(key));
+      const taken = lateAt >= room && room > 0 ? [...eligible.slice(0, room - 1), eligible[lateAt]] : eligible.slice(0, room);
+      const takenKeys = new Set(taken.map(([key]) => key));
+      if (kind === "timed")
+        timedDone = true;
       spent = kind === "final" ? 0 : spent + taken.length;
       for (const [key, { message, fields }] of taken) {
         lastWarned.delete(key);
@@ -6855,7 +6868,7 @@ function createWarnBatch(options) {
       while (lastWarned.size > MAX_WARNED)
         lastWarned.delete(lastWarned.keys().next().value);
       let fresh = 0;
-      for (const [key, entry] of eligible.slice(taken.length)) {
+      for (const [key, entry] of eligible.filter(([key]) => !takenKeys.has(key))) {
         owed.delete(key);
         owed.add(key);
         if (!counted.has(key)) {
@@ -6869,8 +6882,12 @@ function createWarnBatch(options) {
         owed.delete(owed.values().next().value);
       if (fresh > 0)
         emitSafely(`${fresh} more cleanup warnings suppressed`, {});
-      if (kind === "final")
+      if (kind === "final") {
         counted.clear();
+        noted.clear();
+        late.clear();
+        timedDone = false;
+      }
     }
   };
 }

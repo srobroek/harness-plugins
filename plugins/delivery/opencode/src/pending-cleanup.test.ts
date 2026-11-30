@@ -181,6 +181,27 @@ describe("createWarnBatch", () => {
     expect(warned[8]).toBe("k8")
   })
 
+  test("a late key is served every pass, whether the early keys are always fresh or too many for the owed history", () => {
+    const cases: Array<{ name: string; early: (pass: number) => string[] }> = [
+      { name: "eight fresh early keys each pass", early: (pass) => keys(8).map((key) => `${key}:${pass}`) },
+      { name: "262 stable early keys", early: () => keys(262) },
+    ]
+    for (const { name, early } of cases) {
+      const m = make(8)
+      for (let pass = 0; pass < 20; pass++) {
+        m.advance(5000)
+        const before = m.seen.length
+        for (const key of early(pass)) m.batch.note(key, key, {})
+        m.batch.flush("timed")
+        m.batch.note("late", "late", {})
+        m.batch.flush()
+        const details = m.seen.slice(before).filter((line) => !line.includes("suppressed"))
+        expect(details.length, `${name}, pass ${pass}`).toBeLessThanOrEqual(8)
+        expect(details, `${name}, pass ${pass}`).toContain("late")
+      }
+    }
+  })
+
   test("a timed flush and the final one share one cap, count a suppressed key once, and repeat no detail", () => {
     const m = make(8)
     for (const name of keys(6)) m.batch.note(name, name, {})
