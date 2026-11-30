@@ -24,6 +24,7 @@ import { DEFAULT_GIT_WRAPPERS, gitWrapperPattern } from "@srobroek/opencode-lib/
 import { lookupSite } from "../opencode/src/bd-close-gate.ts"
 import { type BdRun, envelopeData, lifecycleBdEnvironment, parseTrailingJson } from "../opencode/src/gate-admission.ts"
 import { actorCovers } from "./pi-session.ts"
+import { shellQuote } from "./preflight.ts"
 
 /** A refusal in the shell gates' shape: the gate, what is wrong and what to do. */
 export type WorkRefusal = { gate: string; cause: string; resolution: string }
@@ -375,15 +376,29 @@ function isGuardedUnownedReopen(site: WorkSite, rows: readonly IssueRow[]): bool
   return isGuardedReopen(site, rows, "in_progress", "")
 }
 
-const UNOWNED_REOPEN = "bd update FULL_ID --status open --if-status in_progress --if-assignee ''"
+/** The words that put a bd command on the ledger the refused one selected: a `BEADS_DIR=` prefix, quoted. */
+function ledgerPrefix(site: WorkSite): string {
+  return site.beadsDir === undefined ? "" : `BEADS_DIR=${shellQuote(site.beadsDir)} `
+}
 
-/** What a refused claim check tells the session to run instead. */
+/** `bd` with the `--db`/`-C`/`--global` selectors the refused command gave, quoted. */
+function bdWithSelectors(site: WorkSite): string {
+  return ["bd", ...site.dbArgs.map(shellQuote)].join(" ")
+}
+
+/** What a refused claim check tells the session to run instead, on the ledger the command selected. */
 function claimResolution(site: WorkSite, actor: string, rows: readonly IssueRow[]): string {
-  if (site.verb === "update" && rows.some((row) => row.status === "blocked" && row.assignee === actor))
-    return `to unblock your bead, run bd update FULL_ID --status open --if-status blocked --if-assignee ${actor}; claim it before other updates`
+  const prefix = ledgerPrefix(site)
+  // The guarded reopen must match its exact grammar, so it cannot carry --db/-C/--global; omit it then.
+  const reopenable = site.dbArgs.length === 0
+  const claim = `${prefix}${bdWithSelectors(site)} update`
+  if (reopenable && site.verb === "update" && rows.some((row) => row.status === "blocked" && row.assignee === actor))
+    return `to unblock your bead, run ${prefix}bd update FULL_ID --status open --if-status blocked --if-assignee ${shellQuote(actor)}; claim it before other updates`
   if (rows.some((row) => row.status === "in_progress" && row.assignee === ""))
-    return `nobody holds an in_progress bead without an assignee: reopen it with ${UNOWNED_REOPEN}, then claim it with \`bd update FULL_ID --claim\``
-  return "claim the bead first with `bd update ID --claim`; a bead another session holds is worked and closed by that session or a session above it"
+    return reopenable
+      ? `nobody holds an in_progress bead without an assignee: reopen it with ${prefix}bd update FULL_ID --status open --if-status in_progress --if-assignee '', then claim it with \`${claim} FULL_ID --claim\``
+      : `nobody holds an in_progress bead without an assignee: its reopen cannot name this ledger through --db/-C; select it with BEADS_DIR=<ledger> instead, or run from its checkout`
+  return `claim the bead first with \`${claim} ID --claim\`; a bead another session holds is worked and closed by that session or a session above it`
 }
 
 /** Decide the claim and evidence gates for one bash command; `undefined` lets it through. */

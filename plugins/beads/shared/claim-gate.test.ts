@@ -342,6 +342,31 @@ describe("decideBeadWork", () => {
     expect(close?.resolution).toContain("--if-assignee ''")
   })
 
+  test("the recovery hint carries an explicit BEADS_DIR into reopen and claim, quoted, and the reopen passes the gate", async () => {
+    const dir = "/tmp/my ledger/.beads"
+    const prefix = "BEADS_DIR='/tmp/my ledger/.beads' "
+    const unowned = { "p-1": { status: "in_progress", assignee: "" } }
+    const refusal = await decide(`BEADS_DIR='${dir}' bd update p-1 --assignee pi/root --force`, unowned)
+    const reopen = `${prefix}bd update FULL_ID --status open --if-status in_progress --if-assignee ''`
+    expect(refusal?.resolution).toContain(`reopen it with ${reopen},`)
+    expect(refusal?.resolution).toContain(`claim it with \`${prefix}bd update FULL_ID --claim\``)
+    expect(await decide(reopen.replace("FULL_ID", "p-1"), unowned)).toBeUndefined()
+    const blocked = await decide(`BEADS_DIR='${dir}' bd update p-1 --title x --status in_progress`, {
+      "p-1": { status: "blocked", assignee: ACTOR },
+    })
+    expect(blocked?.resolution).toContain(`run ${prefix}bd update FULL_ID --status open --if-status blocked --if-assignee ${ACTOR};`)
+    const other = await decide(`BEADS_DIR='${dir}' bd close p-1 ${EVIDENCE}`, { "p-1": { status: "in_progress", assignee: "pi/other" } })
+    expect(other?.resolution).toContain(`${prefix}bd update ID --claim`)
+  })
+
+  test("a --db or -C selector gets no reopen the guard would refuse", async () => {
+    const refusal = await decide("bd --db /other/x update p-1 --assignee pi/root --force", { "p-1": { status: "in_progress", assignee: "" } })
+    expect(refusal?.resolution).not.toContain("--if-assignee")
+    expect(refusal?.resolution).toContain("BEADS_DIR=<ledger>")
+    const held = await decide("bd --db /other/x update p-1 --assignee pi/root", { "p-1": { status: "in_progress", assignee: "pi/other" } })
+    expect(held?.resolution).toContain("bd --db /other/x update ID --claim")
+  })
+
   test("a close without evidence is refused before any lookup", async () => {
     const calls: string[][] = []
     const refusal = await decide('bd close p-ab-1 --reason "done"', { "p-ab-1": { status: "in_progress", assignee: ACTOR } }, calls)
