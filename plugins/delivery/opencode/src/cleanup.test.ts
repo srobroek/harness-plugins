@@ -3561,6 +3561,7 @@ describe("pending cleanup: one remover per worktree", () => {
       sessionLookupMs?: number
       idlePassMs?: number
       disposeWaitMs?: number
+      warnFlushMs?: number
       bound?: (ms: number) => Promise<void>
       retryAt?: ReadonlyArray<"pass" | "check" | "idle">
       graceTimer?: (run: () => void | Promise<void>, ms: number) => () => void
@@ -3606,6 +3607,7 @@ describe("pending cleanup: one remover per worktree", () => {
       ...(over.sessionLookupMs === undefined ? {} : { sessionLookupMs: over.sessionLookupMs }),
       ...(over.idlePassMs === undefined ? {} : { idlePassMs: over.idlePassMs }),
       ...((again.disposeWaitMs ?? over.disposeWaitMs) === undefined ? {} : { disposeWaitMs: again.disposeWaitMs ?? over.disposeWaitMs }),
+      ...(over.warnFlushMs === undefined ? {} : { warnFlushMs: over.warnFlushMs }),
       ...(over.bound === undefined ? {} : { bound: over.bound }),
       ...(over.retryAt === undefined ? {} : { retryAt: over.retryAt }),
       ...(over.graceTimer === undefined ? {} : { graceTimer: over.graceTimer }),
@@ -5845,6 +5847,7 @@ describe("pending cleanup: one remover per worktree", () => {
     }
     const IDLE_BOUND = 1_111
     const DISPOSE_BOUND = 2_222
+    const WARN_BOUND = 3_333
     /** A host registry whose removal of the worktree never answers until `release` is called. */
     const hungHost = () => {
       const removing = Promise.withResolvers<void>()
@@ -5894,6 +5897,52 @@ describe("pending cleanup: one remover per worktree", () => {
         await second
         expect(h.pending.unsettledCount()).toBe(1)
         expect(reportIds(h)).toEqual([])
+      } finally {
+        hung.release()
+        await h.finish()
+      }
+    })
+
+    test("a hung host removal does not hold back the pass's warnings, which share the pass's eight details", async () => {
+      const hung = hungHost()
+      const bounds = handBounds()
+      const warnings: string[] = []
+      const h = await harness("running-hung-warn", {
+        lock: { waitMs: 0 },
+        host: hung.host,
+        idlePassMs: IDLE_BOUND,
+        warnFlushMs: WARN_BOUND,
+        bound: bounds.bound,
+        warn: (message) => warnings.push(message),
+      })
+      try {
+        hung.state.directory = h.f.linked
+        await h.pending.record(h.f.receipt, "ses_lead")
+        // Ten more receipts, each of a worktree whose claim cannot be read: each is a warning noted before the removal starts.
+        const directory = dirname(h.f.receiptPath)
+        for (let index = 1; index <= 10; index++) {
+          const id = receiptId(NOW + index, h.f.receipt.pr.mergeCommitOid)
+          const other = join(h.f.root, `unowned ${index}`)
+          mkdirSync(other)
+          writeFileSync(join(directory, `${id}.json`), JSON.stringify({ ...h.f.receipt, receiptId: id, emittedAt: new Date(NOW + index).toISOString(), worktree: { ...h.f.receipt.worktree, path: other } }))
+          mkdirSync(dirname(claimFile(h.common, other)), { recursive: true })
+          writeFileSync(claimFile(h.common, other), "{not json")
+        }
+        await h.pending.start()
+        const hook = outsideLocks(() => h.fake.fire.session("experimental.idle", { sessionID: "ses_lead", background: [] } as never))
+        await hung.removing
+        expect(warnings).toEqual([])
+        await bounds.end(WARN_BOUND)
+        while (warnings.length < 9) await Bun.sleep(2)
+        // The removal is still hung and holds its lease; eight details and one summary came out.
+        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(8)
+        expect(warnings.filter((message) => message.includes("suppressed"))).toEqual(["2 more cleanup warnings suppressed"])
+        await bounds.end(IDLE_BOUND)
+        await hook
+        // The pass ends once the removal is released: nothing is emitted twice.
+        hung.release()
+        await h.pending.settle()
+        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(8)
       } finally {
         hung.release()
         await h.finish()

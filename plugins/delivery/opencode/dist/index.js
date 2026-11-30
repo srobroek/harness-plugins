@@ -6813,27 +6813,29 @@ var IDLE_PASS_MS = 60000;
 var DISPOSE_WAIT_MS = 1e4;
 var MAX_WARNED = 4096;
 var WARN_COOLDOWN_MS = 60 * 60000;
+var WARN_FLUSH_MS = 15000;
 function createWarnBatch(options) {
   const lastWarned = new Map;
   let candidates = new Map;
+  let spent = 0;
   return {
     note: (key, message, fields) => {
       if (!candidates.has(key))
         candidates.set(key, { message, fields });
     },
-    flush: () => {
+    flush: (final = true) => {
       const at = options.now();
       const seen = candidates;
       candidates = new Map;
-      for (const [key, last] of lastWarned)
-        if (at - last > options.cooldownMs)
-          lastWarned.delete(key);
       const eligible = [...seen].filter(([key]) => {
         const last = lastWarned.get(key);
         return last === undefined || at - last > options.cooldownMs;
       });
       eligible.sort(([a], [b]) => (lastWarned.get(a) ?? Number.NEGATIVE_INFINITY) - (lastWarned.get(b) ?? Number.NEGATIVE_INFINITY));
-      for (const [key, { message, fields }] of eligible.slice(0, options.cap)) {
+      const room = Math.max(0, options.cap - spent);
+      const taken = eligible.slice(0, room);
+      spent = final ? 0 : spent + taken.length;
+      for (const [key, { message, fields }] of taken) {
         lastWarned.delete(key);
         lastWarned.set(key, at);
         try {
@@ -6842,7 +6844,7 @@ function createWarnBatch(options) {
       }
       while (lastWarned.size > MAX_WARNED)
         lastWarned.delete(lastWarned.keys().next().value);
-      const left = eligible.length - options.cap;
+      const left = eligible.length - taken.length;
       if (left > 0) {
         try {
           options.emit(`${left} more cleanup warnings suppressed`, {});
@@ -7558,8 +7560,11 @@ function createPendingCleanup(deps) {
     return finished;
   };
   const run = async (sessionID, idle) => {
+    const pass = runAll(sessionID, idle);
     try {
-      await runAll(sessionID, idle);
+      await boundedBy(pass, deps.warnFlushMs ?? WARN_FLUSH_MS);
+      warnBatch.flush(false);
+      await pass;
     } finally {
       warnBatch.flush();
     }

@@ -291,6 +291,8 @@ export type PendingDeps = {
   disposeWaitMs?: number
   /** Test seam: a bound that ends when the test says, in place of a timer of `ms` (default: a real timer). */
   bound?: (ms: number) => Promise<void>
+  /** How long a pass runs before its warnings so far are flushed (default `WARN_FLUSH_MS`). */
+  warnFlushMs?: number
   /** Test seam: which triggers write failed reports and deletions again (default all three). */
   retryAt?: ReadonlyArray<RetryTrigger>
   /** Test seam: the clock reports expire on, against the files' mtime (default: the real clock). */
@@ -335,18 +337,24 @@ export const IDLE_PASS_MS = 60_000
  */
 export const DISPOSE_WAIT_MS = 10_000
 
-/** The most entries the warning table keeps; past it the oldest go (expired ones are already gone). */
+/** The most entries the warning table keeps; past it the oldest go. Expired ones stay until then: they rank a key by how long it has been quiet. */
 const MAX_WARNED = 4096
 
 /** How long a warning stays quiet after it was given. */
 const WARN_COOLDOWN_MS = 60 * 60_000
 
+/** How long a pass may run before its warnings so far are flushed, in case a removal in it never answers. */
+export const WARN_FLUSH_MS = 15_000
+
 /**
  * The warnings of one turn-end pass, over every repository it visits. `note` collects a candidate by key;
  * `flush` (once, at the end of the pass) emits at most `cap` of the eligible ones, the longest-quiet first
  * (never-warned keys before any other), then one summary line for the rest. A key is eligible when it never
- * warned or warned over `cooldownMs` ago. An entry stays until its cooldown is over (a pass sees only a window of
- * the failing receipts, so an unseen key is not a fixed one), then goes; past `MAX_WARNED` entries the oldest go.
+ * warned or warned over `cooldownMs` ago. An entry outlives its cooldown (a pass sees only a window of the failing
+ * receipts, so an unseen key is not a fixed one, and passes may be further apart than the cooldown, where the
+ * history is what ranks a never-served key ahead of the rest); past `MAX_WARNED` entries the oldest go.
+ * `flush(false)` is a partial flush of a pass still running: it spends from the pass's `cap`, and the final
+ * `flush()` spends what is left, so one pass never emits more than `cap` details.
  * A throwing sink is ignored: a warning never changes what the pass does.
  */
 export function createWarnBatch(options: {
@@ -357,21 +365,24 @@ export function createWarnBatch(options: {
 }) {
   const lastWarned = new Map<string, number>()
   let candidates = new Map<string, { message: string; fields: Record<string, unknown> }>()
+  let spent = 0
   return {
     note: (key: string, message: string, fields: Record<string, unknown>) => {
       if (!candidates.has(key)) candidates.set(key, { message, fields })
     },
-    flush: () => {
+    flush: (final = true) => {
       const at = options.now()
       const seen = candidates
       candidates = new Map()
-      for (const [key, last] of lastWarned) if (at - last > options.cooldownMs) lastWarned.delete(key)
       const eligible = [...seen].filter(([key]) => {
         const last = lastWarned.get(key)
         return last === undefined || at - last > options.cooldownMs
       })
       eligible.sort(([a], [b]) => (lastWarned.get(a) ?? Number.NEGATIVE_INFINITY) - (lastWarned.get(b) ?? Number.NEGATIVE_INFINITY))
-      for (const [key, { message, fields }] of eligible.slice(0, options.cap)) {
+      const room = Math.max(0, options.cap - spent)
+      const taken = eligible.slice(0, room)
+      spent = final ? 0 : spent + taken.length
+      for (const [key, { message, fields }] of taken) {
         lastWarned.delete(key)
         lastWarned.set(key, at)
         try {
@@ -381,7 +392,7 @@ export function createWarnBatch(options: {
         }
       }
       while (lastWarned.size > MAX_WARNED) lastWarned.delete(lastWarned.keys().next().value as string)
-      const left = eligible.length - options.cap
+      const left = eligible.length - taken.length
       if (left > 0) {
         try {
           options.emit(`${left} more cleanup warnings suppressed`, {})
@@ -1330,8 +1341,12 @@ export function createPendingCleanup(deps: PendingDeps) {
 
   /** One pass over the session's repository, then over each clone it landed into that has pending receipts. */
   const run = async (sessionID: string, idle: boolean) => {
+    const pass = runAll(sessionID, idle)
     try {
-      await runAll(sessionID, idle)
+      // A hung removal keeps the pass (and its lease) going; the warnings so far must not wait for it.
+      await boundedBy(pass, deps.warnFlushMs ?? WARN_FLUSH_MS)
+      warnBatch.flush(false)
+      await pass
     } finally {
       warnBatch.flush()
     }

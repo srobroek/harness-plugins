@@ -169,6 +169,34 @@ describe("createWarnBatch", () => {
     expect(seen).toEqual(["b"])
   })
 
+  test("nine persistent failures, passes further apart than the cooldown: the ninth is not starved", () => {
+    const m = make()
+    const names = keys(9)
+    pass(m, names)
+    m.advance(5000)
+    pass(m, names)
+    const warned = m.seen.filter((line) => !line.includes("suppressed"))
+    expect(new Set(warned).size).toBe(9)
+    // The ninth is served first by the second pass, ahead of keys that warned before.
+    expect(warned[8]).toBe("k8")
+  })
+
+  test("a partial flush and the final one share one cap, without repeating a detail", () => {
+    const m = make(8)
+    for (const name of keys(6)) m.batch.note(name, name, {})
+    m.batch.flush(false)
+    for (const name of keys(12)) m.batch.note(name, name, {})
+    m.batch.flush()
+    const details = m.seen.filter((line) => !line.includes("suppressed"))
+    expect(details).toHaveLength(8)
+    expect(new Set(details).size).toBe(8)
+    expect(m.seen.filter((line) => line.includes("suppressed"))).toEqual(["4 more cleanup warnings suppressed"])
+    // The next pass has a whole budget again.
+    m.advance(5000)
+    pass(m, keys(12))
+    expect(m.seen.filter((line) => !line.includes("suppressed"))).toHaveLength(16)
+  })
+
   test("a key warns again once its cooldown is over", () => {
     const m = make()
     pass(m, ["a"])
