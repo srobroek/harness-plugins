@@ -309,13 +309,14 @@ export function createLifecycle(deps: LifecycleDeps) {
 
   /**
    * One at a time per directory, across every plugin instance of the repository: an in-process queue
-   * first (cheap, fair), then the on-disk lock. A lock that cannot be taken rejects.
+   * first (cheap, fair), then the on-disk lock. A lock that cannot be taken rejects. `work` gets the git common dir
+   * the lock is held in.
    */
-  const withLock = async <T>(directory: string, parentDir: string, work: () => Promise<T>): Promise<T> => {
+  const withLock = async <T>(directory: string, parentDir: string, work: (common: string) => Promise<T>): Promise<T> => {
     const key = canonical(directory)
     const common = await deps.commonDir(parentDir)
     if (common === undefined) throw new Error(`subagent-worktree: no git common directory to lock ${directory}`)
-    return queueLocally(key, () => withDiskLock(common, directory, { sessionID: "subagent-worktree", now, ...deps.lock }, work))
+    return queueLocally(key, () => withDiskLock(common, directory, { sessionID: "subagent-worktree", now, ...deps.lock }, () => work(common)))
   }
 
   /** In-process queue per directory, in front of the disk lock. */
@@ -331,11 +332,12 @@ export function createLifecycle(deps: LifecycleDeps) {
    * removals abort. `inside` runs under the same lock as every removal, so it sees the lane as the
    * last removal left it (fenced, retired, or still `removing`); if it throws, or returns false
    * because it did not admit the resume for an active lane, nothing is bumped. A stamp for a resume
-   * that was not admitted would fence the very recovery that has to finish first.
+   * that was not admitted would fence the very recovery that has to finish first. `inside` gets the
+   * git common dir the lock is held in.
    */
-  const noteResume = (directory: string, parentDir: string, inside?: () => Promise<boolean>): Promise<number | undefined> =>
-    withLock(directory, parentDir, async () => {
-      if (inside !== undefined && !(await inside())) return undefined
+  const noteResume = (directory: string, parentDir: string, inside?: (common: string) => Promise<boolean>): Promise<number | undefined> =>
+    withLock(directory, parentDir, async (held) => {
+      if (inside !== undefined && !(await inside(held))) return undefined
       const common = await deps.commonDir(parentDir)
       const generation = common === undefined ? -1 : bumpClaim(common, directory, now())
       return generation < 0 ? undefined : generation

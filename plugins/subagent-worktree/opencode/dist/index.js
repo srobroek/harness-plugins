@@ -2096,15 +2096,15 @@ function createLifecycle(deps) {
     const common = await deps.commonDir(parentDir);
     if (common === undefined)
       throw new Error(`subagent-worktree: no git common directory to lock ${directory}`);
-    return queueLocally(key, () => withDiskLock(common, directory, { sessionID: "subagent-worktree", now, ...deps.lock }, work));
+    return queueLocally(key, () => withDiskLock(common, directory, { sessionID: "subagent-worktree", now, ...deps.lock }, () => work(common)));
   };
   const queueLocally = (key, run) => {
     const next = (localLocks.get(key) ?? Promise.resolve()).then(run, run);
     localLocks.set(key, next.catch(() => {}));
     return next;
   };
-  const noteResume = (directory, parentDir, inside) => withLock(directory, parentDir, async () => {
-    if (inside !== undefined && !await inside())
+  const noteResume = (directory, parentDir, inside) => withLock(directory, parentDir, async (held) => {
+    if (inside !== undefined && !await inside(held))
       return;
     const common = await deps.commonDir(parentDir);
     const generation = common === undefined ? -1 : bumpClaim(common, directory, now());
@@ -3606,9 +3606,9 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     const directory = parent?.location.directory ?? lane2.parentDir;
     await ctx.session.move({ sessionID: lane2.child, directory });
   };
-  const confirmLocation = async (stored) => {
+  const confirmLocation = async (stored, held) => {
     const child = stored.child;
-    const lane2 = (await repair(stored, true).catch((error) => {
+    const lane2 = (await repair(stored, held).catch((error) => {
       throw new Error(`subagent-worktree: not resuming ${child}: its worktree is gone and its lane was not repaired: ${errorMessage(error)}`);
     })).lane;
     if (lane2.state !== "active")
@@ -3658,9 +3658,9 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       lane2 = await load(child);
     }
     const active = lane2;
-    return lifecycle.noteResume(active.directory, active.parentDir, async () => {
+    return lifecycle.noteResume(active.directory, active.parentDir, async (held) => {
       const fresh = await load(child);
-      if (fresh?.state !== "active" || !await confirmLocation(fresh))
+      if (fresh?.state !== "active" || !await confirmLocation(fresh, held))
         return false;
       const confirmed = await load(child) ?? fresh;
       await save({ ...confirmed, resumedAt: now(), quietSince: undefined });
@@ -3672,14 +3672,15 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     await save(next);
     return next;
   };
-  const verifiedCheckout = async (lane2) => {
+  const verifiedCheckout = async (lane2, held) => {
     const tried = [lane2.parentDir];
     const current = (await getSession(lane2.parent))?.location.directory;
     if (current !== undefined && current !== lane2.parentDir)
       tried.push(current);
+    const lock = held === undefined ? undefined : await normalize(held);
     for (const checkout of tried) {
       const common = await verifiedCommonDir(lane2, checkout);
-      if (common !== undefined)
+      if (common !== undefined && (lock === undefined || await normalize(common) === lock))
         return { checkout, common };
     }
     return { tried };
@@ -3697,7 +3698,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     await ctx.storage.set(laneStoreKey(stored), next);
     return next;
   };
-  const repair = async (lane2, locked = false) => {
+  const repair = async (lane2, held) => {
     if (lane2.state !== "active" || await exists(lane2.directory))
       return { lane: lane2 };
     const recorded = lane2.repository?.commonDir;
@@ -3705,15 +3706,17 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       const retired = await retireOrphan(lane2);
       return retired === undefined ? { lane: await load(lane2.child) ?? lane2 } : { lane: retired, repositoryGone: true };
     }
-    if (locked) {
-      const common = await verifiedCommonDir(lane2, lane2.parentDir);
-      if (common === undefined)
-        throw new Error(`${lane2.parentDir} is not a checkout of the repository of ${lane2.directory}; nothing was moved`);
-      commonDirs.set(lane2.parentDir, common);
+    if (held !== undefined) {
+      const found = await verifiedCheckout(lane2, held);
+      if (!("checkout" in found)) {
+        throw new Error(`no checkout of the repository of ${lane2.directory} in ${held} was found (tried ${found.tried.join(", ")}); nothing was moved`);
+      }
+      const { checkout, common } = found;
+      commonDirs.set(checkout, common);
       if (await exists(lane2.directory))
         return { lane: lane2 };
-      await ctx.session.move({ sessionID: lane2.child, directory: lane2.parentDir });
-      return { lane: await retire(lane2, "removed") };
+      await ctx.session.move({ sessionID: lane2.child, directory: checkout });
+      return { lane: await retire({ ...lane2, parentDir: checkout }, "removed") };
     }
     const found = await verifiedCheckout(lane2);
     if (!("checkout" in found)) {

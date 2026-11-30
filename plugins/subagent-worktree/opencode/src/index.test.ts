@@ -2196,6 +2196,31 @@ describe(MERGE_TOOL, () => {
       expect(lane(setup.fake)?.state).toBe("active")
       expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
     })
+
+    test("a resume whose recorded parent checkout is gone retires the lane through the parent session's surviving checkout of the same repository, then revives the child there", async () => {
+      // The recorded parent checkout was resolved, so the resume lock is taken in its cached common dir, the lane's own.
+      const { setup, directory } = await vanish("/survivor", { "/survivor": "own" }, { keepParentDir: true })
+      const movesBefore = setup.fake.calls.filter((entry) => entry.method === "session.move").length
+      await resume(setup)
+      const revived = lane(setup.fake) as Lane
+      expect(revived).toMatchObject({ state: "active", parentDir: "/survivor", directory })
+      // Moved home to the surviving checkout under the resume lock, then into a fresh worktree (the fake reuses the same name).
+      expect(setup.fake.calls.filter((entry) => entry.method === "session.move").slice(movesBefore).map((entry) => entry.input)).toEqual([
+        { sessionID: "ses_fake1", directory: "/survivor" },
+        { sessionID: "ses_fake1", directory },
+      ])
+      expect(setup.worktree.calls.filter((entry) => entry.method === "create")).toHaveLength(2)
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual({ directory: revived.directory })
+    })
+
+    test("a resume whose recorded parent checkout is gone, with the parent session in another repository, is refused and moves nothing", async () => {
+      const { setup, foreign, directory, before } = await vanish("/elsewhere", { "/elsewhere": "foreign" }, { keepParentDir: true })
+      await expect(resume(setup)).rejects.toThrow("its lane was not repaired")
+      expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual(before)
+      expect(lane(setup.fake)).toMatchObject({ state: "active", directory, parentDir: REPO })
+      expect(readClaim(setup.common, directory).kind).toBe("present")
+      expect(readClaim(foreign, directory)).toEqual({ kind: "missing" })
+    })
   })
 
   test("a lane is not created when its repository's git common dir cannot be read", async () => {
