@@ -14,11 +14,11 @@ supported-profile suite on every bump (`business-rules-ci`).
 `@bufbuild/cel` (Apache-2.0, beta) evaluates a `CheckedExpr` with `plan(env, checkedExpr)`. It evaluated all 24
 `CheckedExpr` messages from four writers in the spike.
 
-- Environment: first hash the FileDescriptorSet's bytes and refuse them when the SHA-256 differs from the
-  manifest's. Then call `createFileRegistry(fromBinary(FileDescriptorSetSchema, bytes))`, then
+- Environment: hash the FileDescriptorSet's bytes first. If the SHA-256 differs from the manifest's, refuse them.
+  Then call `createFileRegistry(fromBinary(FileDescriptorSetSchema, bytes))`. After that, call
   `celEnv({ registry, variables, funcs })`, with `objectType(desc)` for each message-typed variable. Build the
   variables from the profile manifest.
-- Activation: `fromJson(schema, record, { ignoreUnknownFields: true })`, after schema validation.
+- Activation: `fromJson(schema, record, { ignoreUnknownFields: true })`. Validate the record against the schema first.
 - **No public checker.** A checker ships in `dist/` but is not exported (pull requests #237 and #344 would export
   it). The internal one throws "Unsupported expression kind" on any call or macro. Never use it for checking.
 - **It ignores the type and reference maps** of a `CheckedExpr` and resolves names again by itself. So it is only
@@ -39,4 +39,5 @@ supported-profile suite on every bump (`business-rules-ci`).
 - Its defaults differ from cel-spec: homogeneous list and map literals are on, and optional types are off.
 - Shared suite: 1037 of 1640.
 
-Do not use it as a checker of record or for rules that cross a boundary. `cel-js` (0.8.2) was archived in 2026-04.
+Do not use it as a checker of record or for rules that cross a boundary. The maintainers archived `cel-js` (0.8.2)
+in 2026-04.
