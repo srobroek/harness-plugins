@@ -2,7 +2,7 @@
 name: ui-ux-specialist
 description: "Leads multi-component UI and UX work through six design phases, delegating critique; not for architecture or routine builds."
 acceptanceRole: writer
-tools: read, grep, find, ls, edit, write, bash, subagent, contact_supervisor, design_impeccable_scan, web_search, fetch_content, get_search_content, source_check, mcp:playwright
+tools: read, grep, find, ls, edit, write, bash, subagent, contact_supervisor, design_impeccable_scan, web_search, fetch_content, get_search_content, source_check, mcp:playwright, mcp:context7
 subagentOnlyExtensions: ../extensions/design.js, npm:pi-web-access
 allowedAgents: design-critic, a11y-auditor, scout, worker
 allowNestedSubagents: true

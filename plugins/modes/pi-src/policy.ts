@@ -33,6 +33,21 @@ export const STATUS_TOOL = "modes_status"
 /** Tools pi-subagents adds to a child session for its own contracts; none of them touches files. */
 export const RUNTIME_TOOLS: ReadonlySet<string> = new Set(["structured_output", "contact_supervisor", "intercom", "bg_wait"])
 
+/**
+ * The `mcp:` selectors each `common/agents/<id>.pi.md` lists after the mode's tools. A nested child can
+ * select only the MCP servers its parent's session exposes, so the mode agents select context7 for the
+ * helpers that do (`researcher`, `architect`, `code-reviewer`, `refactor-challenger`). `MODE_TOOLS` stays
+ * free of them because it is also the main session's active tool list, where a selector names no tool.
+ */
+export const MODE_MCP_SELECTORS: readonly string[] = ["mcp:context7"]
+
+/**
+ * context7's docs tools, which only look up library docs. Pi's built-in MCP names a tool
+ * `mcp__<server>__<tool>` with every character outside `[A-Za-z0-9_]` turned into `_`, so context7's
+ * `resolve-library-id` and `query-docs` become these. A prefix match would also pass a server named `context7__x`.
+ */
+const CONTEXT7_TOOLS: ReadonlySet<string> = new Set(["mcp__context7__resolve_library_id", "mcp__context7__query_docs"])
+
 const READ_TOOLS = ["read", "grep", "find", "ls"]
 /** pi-lens's read-only tools. Its rename and replace tools write files past the path checks, so no mode gets them. */
 const LENS_READ_TOOLS = [
@@ -331,7 +346,7 @@ function indexVerdict(mode: AgentId, input: unknown): Verdict {
 
 /** The verdict on `toolName` called with `input` in `mode`. */
 export function decideToolCall(mode: AgentId, toolName: string, input: unknown, env: CallEnv): Verdict {
-  if (RUNTIME_TOOLS.has(toolName)) return ALLOW
+  if (RUNTIME_TOOLS.has(toolName) || CONTEXT7_TOOLS.has(toolName)) return ALLOW
   if (CODE_RUNNING_TOOLS.has(toolName)) {
     return { effect: "deny", reason: `\`${toolName}\` runs code the ${MODE_ROLES[mode].name} mode guard cannot check; use bash` }
   }

@@ -89,6 +89,57 @@ describe("each tool a Pi agent names is a built-in or comes from an extension it
   })
 })
 
+/**
+ * The `mcp:` selectors that `subagents.agentOverrides` in `~/.pi/agent/settings.json` (chezmoi-managed)
+ * add to pi-subagents' built-in agents, which this repository does not ship.
+ */
+const OVERRIDE_MCP_SELECTORS: Readonly<Record<string, readonly string[]>> = {
+  scout: ["mcp:context7"],
+  worker: ["mcp:context7"],
+  reviewer: ["mcp:context7"],
+}
+
+/** Whether `selectors` grant `selector`: the same selector, or its whole server (`mcp:<server>`). */
+const grants = (selectors: readonly string[], selector: string) =>
+  selectors.includes(selector) || selectors.includes(selector.split("/", 1)[0] as string)
+
+/**
+ * The `<helper>: <selector>` pairs `launcher` cannot grant. An omitted `allowedAgents` lets pi-subagents
+ * launch any agent, so it stands for every helper in `helperSelectors`.
+ */
+function ungrantedSelectors(
+  launcher: Pick<PiAgent, "tools" | "allowedAgents">,
+  helperSelectors: ReadonlyMap<string, readonly string[]>,
+): string[] {
+  const own = launcher.tools.filter((tool) => tool.startsWith("mcp:"))
+  return (launcher.allowedAgents ?? [...helperSelectors.keys()]).flatMap((helper) =>
+    (helperSelectors.get(helper) ?? []).filter((selector) => !grants(own, selector)).map((selector) => `${helper}: ${selector}`),
+  )
+}
+
+test("a launcher that omits allowedAgents must grant every helper's MCP servers", () => {
+  const helperSelectors = new Map([["scout", ["mcp:context7"]]])
+  expect(ungrantedSelectors({ tools: ["subagent"], allowedAgents: undefined }, helperSelectors)).toEqual(["scout: mcp:context7"])
+  expect(ungrantedSelectors({ tools: ["subagent"], allowedAgents: [] }, helperSelectors)).toEqual([])
+})
+
+describe("a Pi agent that launches helpers selects every MCP server they select", () => {
+  // pi-subagents exposes in a child session only the MCP tools that child selects and hides the rest. A
+  // helper the child launches resolves its `mcp:` selectors against the child's session, so a hidden
+  // server fails the launch: "Agent 'scout' selects MCP tools that Pi's built-in MCP does not offer".
+  const helperSelectors = new Map<string, string[]>(Object.entries(OVERRIDE_MCP_SELECTORS).map(([id, selectors]) => [id, [...selectors]]))
+  for (const agent of agents) helperSelectors.set(agent.id, agent.tools.filter((tool) => tool.startsWith("mcp:")))
+  const launchers = agents.filter((agent) => agent.allowNestedSubagents || agent.tools.includes("subagent"))
+
+  test("the design lead launches helpers", () => {
+    expect(launchers.map(label)).toContain("design/ui-ux-specialist")
+  })
+
+  test.each(launchers.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
+    expect(ungrantedSelectors(agent, helperSelectors)).toEqual([])
+  })
+})
+
 describe("a Pi agent without write or edit hands files back through output", () => {
   const readOnly = agents.filter((agent) => !agent.tools.includes("write") && !agent.tools.includes("edit"))
 
