@@ -402,6 +402,11 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
    To reopen a blocked bead you still own, use this exact form with the full ID and your literal actor:
    `bd update FULL_ID --status open --if-status blocked --if-assignee ACTOR`.
    Both guards must still match when `bd` writes. Claim the open bead before doing more work.
+
+   An `in_progress` bead with no assignee belongs to nobody, and bd refuses to `--claim` it.
+   Any session may reopen it with this exact form:
+   `bd update FULL_ID --status open --if-status in_progress --if-assignee ''`.
+   The `''` guard makes `bd` write only while nobody holds the bead. Then run `bd update FULL_ID --claim`.
 2. `bd-close-evidence-gate`: a close needs `--reason` (or `-r`, or a readable `--reason-file`)
    that names checkable evidence, as `rule://beads-evidence` asks. The gate accepts any of
    these:

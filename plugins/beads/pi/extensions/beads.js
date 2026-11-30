@@ -5138,360 +5138,6 @@ function isSubagentChild(input) {
   return path !== "" && !path.startsWith("..") && !isAbsolute6(path);
 }
 
-// plugins/beads/shared/claim-gate.ts
-var CLAIM_GATE = "bd-claim-gate";
-var EVIDENCE_GATE = "bd-close-evidence-gate";
-var WRITE_CLAIM_GATE = "write-claim-gate";
-var GLOBAL_VALUE_FLAGS3 = {
-  "--actor": true,
-  "--database": true,
-  "--db": true,
-  "-C": true,
-  "--directory": true,
-  "--dolt-auto-commit": true,
-  "--mem-profile": true
-};
-var VERB_VALUE_FLAGS = {
-  close: { "--reason": true, "-r": true, "--reason-file": true, "--session": true },
-  update: {
-    "--acceptance": true,
-    "--add-label": true,
-    "--append-notes": true,
-    "--assignee": true,
-    "-a": true,
-    "--await-id": true,
-    "--body-file": true,
-    "--defer": true,
-    "--description": true,
-    "-d": true,
-    "--design": true,
-    "--design-file": true,
-    "--due": true,
-    "--estimate": true,
-    "-e": true,
-    "--external-ref": true,
-    "--if-assignee": true,
-    "--if-status": true,
-    "--metadata": true,
-    "--notes": true,
-    "--parent": true,
-    "--priority": true,
-    "-p": true,
-    "--remove-label": true,
-    "--session": true,
-    "--set-labels": true,
-    "--set-metadata": true,
-    "--spec-id": true,
-    "--status": true,
-    "-s": true,
-    "--title": true,
-    "--type": true,
-    "-t": true,
-    "--unset-metadata": true
-  }
-};
-var LIFECYCLE_FLAGS = {
-  "--status": true,
-  "-s": true,
-  "--assignee": true,
-  "-a": true,
-  "--defer": true
-};
-function changesLifecycle(words) {
-  for (let i = 0;i < words.length; i++) {
-    const token = words[i] ?? "";
-    if (!token.startsWith("-") || token === "-")
-      continue;
-    const flag = token.split("=", 1)[0] ?? token;
-    if (LIFECYCLE_FLAGS[flag] === true)
-      return true;
-    if (!token.includes("=") && (VERB_VALUE_FLAGS.update[flag] === true || GLOBAL_VALUE_FLAGS3[flag] === true))
-      i++;
-  }
-  return false;
-}
-var REDIRECTION = /^(?:\d+|&)?(?:>>?|<<?<?|>\||>&|<&)/;
-function withoutRedirections(args, words) {
-  const offset = words.length - args.length;
-  const kept = [];
-  for (let i = 0;i < args.length; i++) {
-    const word = args[i] ?? "";
-    const match = words[offset + i]?.quoted === true ? null : REDIRECTION.exec(word);
-    if (match === null) {
-      kept.push(word);
-      continue;
-    }
-    if (match[0].length === word.length)
-      i++;
-  }
-  return kept;
-}
-var DB_FLAGS = { "--db": true, "-C": true, "--directory": true };
-var DYNAMIC = /[$`]/;
-var ASSIGNMENT5 = /^[A-Za-z_][A-Za-z0-9_]*=/;
-function workVerb(verb, args, verbAt) {
-  switch (verb) {
-    case "close":
-    case "done":
-      return { verb: "close", skip: 0 };
-    case "update": {
-      const words = args.slice(verbAt + 1);
-      return flagEnabled(words, ["--claim"]) || !changesLifecycle(words) ? undefined : { verb: "update", skip: 0 };
-    }
-    default:
-      return;
-  }
-}
-function workSites(command) {
-  const parsed = parse(command);
-  if (parsed.unknown)
-    return [];
-  const sites = [];
-  for (const invocation of parsedInvocations2(parsed)) {
-    if (invocation.verb === undefined)
-      continue;
-    const { globals } = invocation;
-    const args = withoutRedirections(invocation.args, invocation.position.words);
-    if (flagEnabled(globals, ["--help", "-h"]) || flagEnabled(args, ["--help", "-h"]))
-      continue;
-    const verbAt = globals.length;
-    const kind = workVerb(invocation.verb, args, verbAt);
-    if (kind === undefined)
-      continue;
-    const valueFlags = VERB_VALUE_FLAGS[kind.verb];
-    const dbArgs = [];
-    for (let i = 0;i < verbAt; i++) {
-      const token = args[i] ?? "";
-      const flag = token.split("=", 1)[0] ?? "";
-      if (DB_FLAGS[flag] === true) {
-        dbArgs.push(token);
-        if (!token.includes("=") && args[i + 1] !== undefined)
-          dbArgs.push(args[++i]);
-      } else if (token === "--global")
-        dbArgs.push(token);
-      else if (GLOBAL_VALUE_FLAGS3[flag] === true && !token.includes("="))
-        i++;
-    }
-    const positionals = [];
-    const reasons = [];
-    for (let i = verbAt + 1;i < args.length; i++) {
-      const token = args[i] ?? "";
-      if (!token.startsWith("-") || token === "-") {
-        positionals.push(token);
-        continue;
-      }
-      const flag = token.split("=", 1)[0] ?? token;
-      const inline = token.includes("=");
-      const value = inline ? token.slice(flag.length + 1) : args[i + 1];
-      if (DB_FLAGS[flag] === true) {
-        dbArgs.push(token);
-        if (!inline && value !== undefined)
-          dbArgs.push(value);
-      } else if (token === "--global")
-        dbArgs.push(token);
-      if (kind.verb === "close" && (flag === "--reason" || flag === "-r"))
-        reasons.push({ kind: "text", text: value ?? "" });
-      if (kind.verb === "close" && flag === "--reason-file")
-        reasons.push({ kind: "file", path: value ?? "" });
-      if (!inline && (valueFlags[flag] === true || GLOBAL_VALUE_FLAGS3[flag] === true))
-        i++;
-    }
-    const named = positionals.slice(kind.skip);
-    const idWords = named;
-    const beadsDir = leadingAssignment(invocation.position.argv, "BEADS_DIR");
-    sites.push({
-      verb: kind.verb,
-      ids: idWords.filter((word) => !DYNAMIC.test(word)),
-      dynamic: idWords.filter((word) => DYNAMIC.test(word)),
-      dbArgs,
-      ...beadsDir === undefined ? {} : { beadsDir },
-      reasons,
-      words: args.slice(verbAt + 1),
-      shape: { verb: invocation.verb, args: invocation.args.slice(verbAt + 1), globals }
-    });
-  }
-  return sites;
-}
-function leadingAssignment(argv, name) {
-  const end = argv.findIndex((word) => !ASSIGNMENT5.test(word));
-  return argv.slice(0, end < 0 ? argv.length : end).findLast((word) => word.startsWith(`${name}=`))?.slice(name.length + 1);
-}
-var EVIDENCE = [
-  /`[^`\n]+`/,
-  /(?:^|[\s("'=:])(?:\.{1,2}|~)?\/[\w@.+-]+/,
-  /\b[\w@.+-]+\/[\w@.+-]+\/[\w@.+/-]*/,
-  /\b[\w.-]+\.(?:[cm]?[jt]sx?|py|go|rs|md|json|jsonl|ya?ml|toml|sh|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|css|scss|html|sql|txt|lock|xml|gradle|tf)\b/i,
-  /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i,
-  /\bhttps?:\/\/\S+/i,
-  /(?:^|[\s(])(?:#|!)\d+\b|\b(?:PR|MR|pull request|merge request)\s*[#!]?\d+\b/i,
-  /\b\d+\s+(?:pass(?:ed|es|ing)?|fail(?:ed|s|ures?|ing)?|tests?|specs?|checks?|errors?)\b/i,
-  /\bexit(?:ed)?\s+(?:code\s+|status\s+)?\d+\b/i,
-  /\bgo\s+(?:test|build|vet|run)\b/
-];
-var commandEvidence = (gitWrappers) => new RegExp(`\\b(?:bun|bunx|npm|npx|pnpm|yarn|cargo|pytest|python3?|uv|just|make|tsc|biome|eslint|gh|${gitWrapperPattern(gitWrappers)}|bd|wt|pi)\\s+[\\w-]+`);
-function hasCheckableEvidence(text, gitWrappers = DEFAULT_GIT_WRAPPERS) {
-  return text.trim() !== "" && (EVIDENCE.some((pattern) => pattern.test(text)) || commandEvidence(gitWrappers).test(text));
-}
-var EVIDENCE_RESOLUTION = 'give the close a factual --reason naming the evidence, for example `bd close ID --reason "bun test x.test.ts: 12 pass; changed src/x.ts"`, or --reason-file with that text';
-function closeEvidenceRefusal(reasons, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS) {
-  if (reasons.length === 0)
-    return "bd close has no --reason, so the close records no evidence";
-  for (const reason of reasons) {
-    if (reason.kind === "file") {
-      if (reason.path === "" || reason.path === "-" || DYNAMIC.test(reason.path))
-        return "bd close reads its --reason-file from stdin or a path the shell computes, so its evidence cannot be checked first";
-      const read = readBounded(resolve11(cwd, reason.path));
-      if (read.kind !== "text")
-        return `bd close --reason-file ${JSON.stringify(reason.path)} is not a small readable file`;
-      if (!hasCheckableEvidence(read.text, gitWrappers))
-        return `the reason in ${JSON.stringify(reason.path)} carries no checkable evidence`;
-      continue;
-    }
-    if (!hasCheckableEvidence(reason.text, gitWrappers))
-      return `the close reason ${JSON.stringify(reason.text.slice(0, 120))} carries no checkable evidence (a command run, a changed path, a commit or PR, or a test result)`;
-  }
-  return;
-}
-function issueRows(output) {
-  const data = envelopeData(parseTrailingJson(output));
-  if (data === null)
-    return [];
-  const list = Array.isArray(data) ? data : data !== undefined && typeof data === "object" ? [data] : undefined;
-  if (list === undefined)
-    return;
-  const rows = [];
-  for (const item of list) {
-    const row = item;
-    if (row === null || typeof row !== "object" || typeof row.id !== "string" || typeof row.status !== "string")
-      return;
-    rows.push({ id: row.id, status: row.status, assignee: typeof row.assignee === "string" ? row.assignee.trim() : "" });
-  }
-  return rows;
-}
-function rowFor(rows, id) {
-  return rows.find((row) => row.id === id) ?? rows.find((row) => row.id.endsWith(`-${id}`));
-}
-function unclaimedBeads(actor, ids, rows) {
-  const refused = [];
-  for (const id of ids) {
-    const row = rowFor(rows, id);
-    if (row === undefined)
-      refused.push(`${id} (not found)`);
-    else if (row.status !== "in_progress")
-      refused.push(`${row.id} (${row.status}${row.assignee === "" ? "" : `, ${row.assignee}`})`);
-    else if (row.assignee === "")
-      refused.push(`${row.id} (in_progress, unassigned)`);
-    else if (!actorCovers(actor, row.assignee))
-      refused.push(`${row.id} (held by ${row.assignee})`);
-  }
-  return refused;
-}
-function isGuardedOwnerUnblock(site, actor, rows) {
-  const [id] = site.ids;
-  if (!actor || !id || site.ids.length !== 1 || site.verb !== "update" || site.shape.globals.length !== 0)
-    return false;
-  const expected = [id, "--status", "open", "--if-status", "blocked", "--if-assignee", actor];
-  return site.words.length === expected.length && expected.every((word, index) => site.words[index] === word) && rows.some((row) => row.id === id && row.status === "blocked" && row.assignee === actor);
-}
-async function decideBeadWork(command, cwd, deps) {
-  const sites = workSites(command);
-  for (const site of sites) {
-    const named = `bd ${site.shape.verb}`;
-    if (site.dynamic.length > 0)
-      return {
-        gate: CLAIM_GATE,
-        cause: `${named} names its bead through ${site.dynamic.join(", ")}, which the shell computes, so its claim cannot be checked first`,
-        resolution: "name the bead id literally"
-      };
-    if (site.ids.length === 0)
-      return { gate: CLAIM_GATE, cause: `${named} names no bead id, so its claim cannot be checked`, resolution: "name the bead id literally" };
-  }
-  for (const site of sites) {
-    if (site.verb !== "close")
-      continue;
-    const target = deps.targets.get(site.shape);
-    const where = target !== undefined && !("unresolved" in target) ? target.cwd : cwd;
-    const refusal = closeEvidenceRefusal(site.reasons, where, deps.gitWrappers);
-    if (refusal !== undefined)
-      return { gate: EVIDENCE_GATE, cause: refusal, resolution: EVIDENCE_RESOLUTION };
-  }
-  for (const site of sites) {
-    const named = `bd ${site.shape.verb}`;
-    let lookup;
-    try {
-      lookup = lookupSite(site, cwd, deps.env, deps.targets.get(site.shape));
-    } catch {
-      return {
-        gate: CLAIM_GATE,
-        cause: `${named} selects its store only at run time, so its claim cannot be checked first`,
-        resolution: "run the bd command from the checkout it belongs to, without a shell-computed BEADS_DIR"
-      };
-    }
-    const result = await deps.run(lookup.cwd, [...site.dbArgs, "show", ...site.ids, "--json"], deps.deadline, lifecycleBdEnvironment(lookup.cwd, lookup.env));
-    if ("failure" in result)
-      return {
-        gate: CLAIM_GATE,
-        cause: `the claim on ${site.ids.join(", ")} could not be read (${result.failure})`,
-        resolution: "retry once bd answers; the command was refused without proof of the claim"
-      };
-    const rows = issueRows(result.output);
-    if (rows === undefined)
-      return {
-        gate: CLAIM_GATE,
-        cause: `bd show printed no issue list for ${site.ids.join(", ")}, so the claim cannot be checked`,
-        resolution: "retry once bd answers; the command was refused without proof of the claim"
-      };
-    if (isGuardedOwnerUnblock(site, deps.actor, rows))
-      continue;
-    const refused = unclaimedBeads(deps.actor, site.ids, rows);
-    if (refused.length > 0)
-      return {
-        gate: CLAIM_GATE,
-        cause: `${named} works on ${refused.join(", ")}, which this session (${deps.actor}) has not claimed`,
-        resolution: site.verb === "update" && rows.some((row) => row.status === "blocked" && row.assignee === deps.actor) ? `to unblock your bead, run bd update FULL_ID --status open --if-status blocked --if-assignee ${deps.actor}; claim it before other updates` : "claim the bead first with `bd update ID --claim`; a bead another session holds is worked and closed by that session or a session above it"
-      };
-  }
-  return;
-}
-function existingDirectory(path) {
-  let dir = dirname8(path);
-  for (;; ) {
-    try {
-      if (existsSync6(dir) && statSync5(dir).isDirectory())
-        return dir;
-    } catch {}
-    const parent = dirname8(dir);
-    if (parent === dir)
-      return dir;
-    dir = parent;
-  }
-}
-var heldClaimArgs = (actor) => [
-  "list",
-  "--assignee",
-  actor,
-  "--status",
-  "in_progress",
-  "--limit",
-  "1",
-  "--json"
-];
-function holdsClaim(output) {
-  const rows = issueRows(output);
-  return rows === undefined ? undefined : rows.length > 0;
-}
-function writeClaimRefusal(path, store, actor, failure) {
-  return failure === undefined ? {
-    gate: WRITE_CLAIM_GATE,
-    cause: `this subagent (${actor}) holds no claim in ${store}, so it may not change ${path} yet`,
-    resolution: "claim your bead with `bd update ID --claim` before editing files in this checkout"
-  } : {
-    gate: WRITE_CLAIM_GATE,
-    cause: `whether this subagent (${actor}) holds a claim in ${store} could not be read (${failure})`,
-    resolution: "retry once bd answers; the write was refused without proof of a claim"
-  };
-}
-
 // plugins/beads/shared/preflight.ts
 var CHECK_IDS = [
   "bd-available",
@@ -5978,6 +5624,391 @@ function systemDeps(env, cwd, signal) {
     env,
     run: (command, timeoutSeconds, runEnv) => runCommand(command, timeoutSeconds, runEnv, { cwd, signal }),
     which: (name) => Bun.which(name, { PATH: env.PATH ?? "" })
+  };
+}
+
+// plugins/beads/shared/claim-gate.ts
+var CLAIM_GATE = "bd-claim-gate";
+var EVIDENCE_GATE = "bd-close-evidence-gate";
+var WRITE_CLAIM_GATE = "write-claim-gate";
+var GLOBAL_VALUE_FLAGS3 = {
+  "--actor": true,
+  "--database": true,
+  "--db": true,
+  "-C": true,
+  "--directory": true,
+  "--dolt-auto-commit": true,
+  "--mem-profile": true
+};
+var VERB_VALUE_FLAGS = {
+  close: { "--reason": true, "-r": true, "--reason-file": true, "--session": true },
+  update: {
+    "--acceptance": true,
+    "--add-label": true,
+    "--append-notes": true,
+    "--assignee": true,
+    "-a": true,
+    "--await-id": true,
+    "--body-file": true,
+    "--defer": true,
+    "--description": true,
+    "-d": true,
+    "--design": true,
+    "--design-file": true,
+    "--due": true,
+    "--estimate": true,
+    "-e": true,
+    "--external-ref": true,
+    "--if-assignee": true,
+    "--if-status": true,
+    "--metadata": true,
+    "--notes": true,
+    "--parent": true,
+    "--priority": true,
+    "-p": true,
+    "--remove-label": true,
+    "--session": true,
+    "--set-labels": true,
+    "--set-metadata": true,
+    "--spec-id": true,
+    "--status": true,
+    "-s": true,
+    "--title": true,
+    "--type": true,
+    "-t": true,
+    "--unset-metadata": true
+  }
+};
+var LIFECYCLE_FLAGS = {
+  "--status": true,
+  "-s": true,
+  "--assignee": true,
+  "-a": true,
+  "--defer": true
+};
+function changesLifecycle(words) {
+  for (let i = 0;i < words.length; i++) {
+    const token = words[i] ?? "";
+    if (!token.startsWith("-") || token === "-")
+      continue;
+    const flag = token.split("=", 1)[0] ?? token;
+    if (LIFECYCLE_FLAGS[flag] === true)
+      return true;
+    if (!token.includes("=") && (VERB_VALUE_FLAGS.update[flag] === true || GLOBAL_VALUE_FLAGS3[flag] === true))
+      i++;
+  }
+  return false;
+}
+var REDIRECTION = /^(?:\d+|&)?(?:>>?|<<?<?|>\||>&|<&)/;
+function withoutRedirections(args, words) {
+  const offset = words.length - args.length;
+  const kept = [];
+  for (let i = 0;i < args.length; i++) {
+    const word = args[i] ?? "";
+    const match = words[offset + i]?.quoted === true ? null : REDIRECTION.exec(word);
+    if (match === null) {
+      kept.push(word);
+      continue;
+    }
+    if (match[0].length === word.length)
+      i++;
+  }
+  return kept;
+}
+var DB_FLAGS = { "--db": true, "-C": true, "--directory": true };
+var DYNAMIC = /[$`]/;
+var ASSIGNMENT5 = /^[A-Za-z_][A-Za-z0-9_]*=/;
+function workVerb(verb, args, verbAt) {
+  switch (verb) {
+    case "close":
+    case "done":
+      return { verb: "close", skip: 0 };
+    case "update": {
+      const words = args.slice(verbAt + 1);
+      return flagEnabled(words, ["--claim"]) || !changesLifecycle(words) ? undefined : { verb: "update", skip: 0 };
+    }
+    default:
+      return;
+  }
+}
+function workSites(command) {
+  const parsed = parse(command);
+  if (parsed.unknown)
+    return [];
+  const sites = [];
+  for (const invocation of parsedInvocations2(parsed)) {
+    if (invocation.verb === undefined)
+      continue;
+    const { globals } = invocation;
+    const args = withoutRedirections(invocation.args, invocation.position.words);
+    if (flagEnabled(globals, ["--help", "-h"]) || flagEnabled(args, ["--help", "-h"]))
+      continue;
+    const verbAt = globals.length;
+    const kind = workVerb(invocation.verb, args, verbAt);
+    if (kind === undefined)
+      continue;
+    const valueFlags = VERB_VALUE_FLAGS[kind.verb];
+    const dbArgs = [];
+    for (let i = 0;i < verbAt; i++) {
+      const token = args[i] ?? "";
+      const flag = token.split("=", 1)[0] ?? "";
+      if (DB_FLAGS[flag] === true) {
+        dbArgs.push(token);
+        if (!token.includes("=") && args[i + 1] !== undefined)
+          dbArgs.push(args[++i]);
+      } else if (token === "--global")
+        dbArgs.push(token);
+      else if (GLOBAL_VALUE_FLAGS3[flag] === true && !token.includes("="))
+        i++;
+    }
+    const positionals = [];
+    const reasons = [];
+    for (let i = verbAt + 1;i < args.length; i++) {
+      const token = args[i] ?? "";
+      if (!token.startsWith("-") || token === "-") {
+        positionals.push(token);
+        continue;
+      }
+      const flag = token.split("=", 1)[0] ?? token;
+      const inline = token.includes("=");
+      const value = inline ? token.slice(flag.length + 1) : args[i + 1];
+      if (DB_FLAGS[flag] === true) {
+        dbArgs.push(token);
+        if (!inline && value !== undefined)
+          dbArgs.push(value);
+      } else if (token === "--global")
+        dbArgs.push(token);
+      if (kind.verb === "close" && (flag === "--reason" || flag === "-r"))
+        reasons.push({ kind: "text", text: value ?? "" });
+      if (kind.verb === "close" && flag === "--reason-file")
+        reasons.push({ kind: "file", path: value ?? "" });
+      if (!inline && (valueFlags[flag] === true || GLOBAL_VALUE_FLAGS3[flag] === true))
+        i++;
+    }
+    const named = positionals.slice(kind.skip);
+    const idWords = named;
+    const beadsDir = leadingAssignment(invocation.position.argv, "BEADS_DIR");
+    sites.push({
+      verb: kind.verb,
+      ids: idWords.filter((word) => !DYNAMIC.test(word)),
+      dynamic: idWords.filter((word) => DYNAMIC.test(word)),
+      dbArgs,
+      ...beadsDir === undefined ? {} : { beadsDir },
+      reasons,
+      words: args.slice(verbAt + 1),
+      shape: { verb: invocation.verb, args: invocation.args.slice(verbAt + 1), globals }
+    });
+  }
+  return sites;
+}
+function leadingAssignment(argv, name) {
+  const end = argv.findIndex((word) => !ASSIGNMENT5.test(word));
+  return argv.slice(0, end < 0 ? argv.length : end).findLast((word) => word.startsWith(`${name}=`))?.slice(name.length + 1);
+}
+var EVIDENCE = [
+  /`[^`\n]+`/,
+  /(?:^|[\s("'=:])(?:\.{1,2}|~)?\/[\w@.+-]+/,
+  /\b[\w@.+-]+\/[\w@.+-]+\/[\w@.+/-]*/,
+  /\b[\w.-]+\.(?:[cm]?[jt]sx?|py|go|rs|md|json|jsonl|ya?ml|toml|sh|rb|java|kt|swift|c|h|cc|cpp|hpp|cs|css|scss|html|sql|txt|lock|xml|gradle|tf)\b/i,
+  /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i,
+  /\bhttps?:\/\/\S+/i,
+  /(?:^|[\s(])(?:#|!)\d+\b|\b(?:PR|MR|pull request|merge request)\s*[#!]?\d+\b/i,
+  /\b\d+\s+(?:pass(?:ed|es|ing)?|fail(?:ed|s|ures?|ing)?|tests?|specs?|checks?|errors?)\b/i,
+  /\bexit(?:ed)?\s+(?:code\s+|status\s+)?\d+\b/i,
+  /\bgo\s+(?:test|build|vet|run)\b/
+];
+var commandEvidence = (gitWrappers) => new RegExp(`\\b(?:bun|bunx|npm|npx|pnpm|yarn|cargo|pytest|python3?|uv|just|make|tsc|biome|eslint|gh|${gitWrapperPattern(gitWrappers)}|bd|wt|pi)\\s+[\\w-]+`);
+function hasCheckableEvidence(text, gitWrappers = DEFAULT_GIT_WRAPPERS) {
+  return text.trim() !== "" && (EVIDENCE.some((pattern) => pattern.test(text)) || commandEvidence(gitWrappers).test(text));
+}
+var EVIDENCE_RESOLUTION = 'give the close a factual --reason naming the evidence, for example `bd close ID --reason "bun test x.test.ts: 12 pass; changed src/x.ts"`, or --reason-file with that text';
+function closeEvidenceRefusal(reasons, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS) {
+  if (reasons.length === 0)
+    return "bd close has no --reason, so the close records no evidence";
+  for (const reason of reasons) {
+    if (reason.kind === "file") {
+      if (reason.path === "" || reason.path === "-" || DYNAMIC.test(reason.path))
+        return "bd close reads its --reason-file from stdin or a path the shell computes, so its evidence cannot be checked first";
+      const read = readBounded(resolve11(cwd, reason.path));
+      if (read.kind !== "text")
+        return `bd close --reason-file ${JSON.stringify(reason.path)} is not a small readable file`;
+      if (!hasCheckableEvidence(read.text, gitWrappers))
+        return `the reason in ${JSON.stringify(reason.path)} carries no checkable evidence`;
+      continue;
+    }
+    if (!hasCheckableEvidence(reason.text, gitWrappers))
+      return `the close reason ${JSON.stringify(reason.text.slice(0, 120))} carries no checkable evidence (a command run, a changed path, a commit or PR, or a test result)`;
+  }
+  return;
+}
+function issueRows(output) {
+  const data = envelopeData(parseTrailingJson(output));
+  if (data === null)
+    return [];
+  const list = Array.isArray(data) ? data : data !== undefined && typeof data === "object" ? [data] : undefined;
+  if (list === undefined)
+    return;
+  const rows = [];
+  for (const item of list) {
+    const row = item;
+    if (row === null || typeof row !== "object" || typeof row.id !== "string" || typeof row.status !== "string")
+      return;
+    rows.push({ id: row.id, status: row.status, assignee: typeof row.assignee === "string" ? row.assignee.trim() : "" });
+  }
+  return rows;
+}
+function rowFor(rows, id) {
+  return rows.find((row) => row.id === id) ?? rows.find((row) => row.id.endsWith(`-${id}`));
+}
+function unclaimedBeads(actor, ids, rows) {
+  const refused = [];
+  for (const id of ids) {
+    const row = rowFor(rows, id);
+    if (row === undefined)
+      refused.push(`${id} (not found)`);
+    else if (row.status !== "in_progress")
+      refused.push(`${row.id} (${row.status}${row.assignee === "" ? "" : `, ${row.assignee}`})`);
+    else if (row.assignee === "")
+      refused.push(`${row.id} (in_progress, unassigned)`);
+    else if (!actorCovers(actor, row.assignee))
+      refused.push(`${row.id} (held by ${row.assignee})`);
+  }
+  return refused;
+}
+function isGuardedReopen(site, rows, from, holder) {
+  const [id] = site.ids;
+  if (!id || site.ids.length !== 1 || site.verb !== "update" || site.shape.globals.length !== 0)
+    return false;
+  const expected = [id, "--status", "open", "--if-status", from, "--if-assignee", holder];
+  return site.words.length === expected.length && expected.every((word, index) => site.words[index] === word) && rows.some((row) => row.id === id && row.status === from && row.assignee === holder);
+}
+function isGuardedOwnerUnblock(site, actor, rows) {
+  return actor !== "" && isGuardedReopen(site, rows, "blocked", actor);
+}
+function isGuardedUnownedReopen(site, rows) {
+  return isGuardedReopen(site, rows, "in_progress", "");
+}
+function ledgerPrefix2(site, lookup, cwd) {
+  if (site.dbArgs.includes("--global"))
+    return "";
+  if (site.beadsDir === undefined && lookup.cwd === cwd)
+    return "";
+  const dir = lookup.env.BEADS_DIR;
+  return dir === undefined || dir === "" ? "" : `BEADS_DIR=${shellQuote2(resolve11(lookup.cwd, dir))} `;
+}
+function bdWithSelectors(site) {
+  return ["bd", ...site.dbArgs.map(shellQuote2)].join(" ");
+}
+function claimResolution(site, actor, rows, lookup, cwd) {
+  const prefix = ledgerPrefix2(site, lookup, cwd);
+  const global = site.dbArgs.includes("--global");
+  const reopenable = site.dbArgs.length === 0;
+  const moved = site.dbArgs.length > 0 && lookup.cwd !== cwd;
+  const claim = `${prefix}${bdWithSelectors(site)} update`;
+  if (reopenable && site.verb === "update" && rows.some((row) => row.status === "blocked" && row.assignee === actor))
+    return `to unblock your bead, run ${prefix}bd update FULL_ID --status open --if-status blocked --if-assignee ${shellQuote2(actor)}; claim it before other updates`;
+  if (rows.some((row) => row.status === "in_progress" && row.assignee === ""))
+    return reopenable ? `nobody holds an in_progress bead without an assignee: reopen it with ${prefix}bd update FULL_ID --status open --if-status in_progress --if-assignee '', then claim it with \`${claim} FULL_ID --claim\`` : global ? "nobody holds an in_progress bead without an assignee: the guarded reopen cannot target the global store (--global is a different store from a project ledger), so no command is given" : `nobody holds an in_progress bead without an assignee: its reopen cannot name this ledger through --db/-C; select it with BEADS_DIR=<ledger> instead, or run from its checkout`;
+  if (moved)
+    return `claim the bead first with --claim, from the directory the refused command ran in (${lookup.cwd}); a bead another session holds is worked and closed by that session or a session above it`;
+  return `claim the bead first with \`${claim} ID --claim\`; a bead another session holds is worked and closed by that session or a session above it`;
+}
+async function decideBeadWork(command, cwd, deps) {
+  const sites = workSites(command);
+  for (const site of sites) {
+    const named = `bd ${site.shape.verb}`;
+    if (site.dynamic.length > 0)
+      return {
+        gate: CLAIM_GATE,
+        cause: `${named} names its bead through ${site.dynamic.join(", ")}, which the shell computes, so its claim cannot be checked first`,
+        resolution: "name the bead id literally"
+      };
+    if (site.ids.length === 0)
+      return { gate: CLAIM_GATE, cause: `${named} names no bead id, so its claim cannot be checked`, resolution: "name the bead id literally" };
+  }
+  for (const site of sites) {
+    if (site.verb !== "close")
+      continue;
+    const target = deps.targets.get(site.shape);
+    const where = target !== undefined && !("unresolved" in target) ? target.cwd : cwd;
+    const refusal = closeEvidenceRefusal(site.reasons, where, deps.gitWrappers);
+    if (refusal !== undefined)
+      return { gate: EVIDENCE_GATE, cause: refusal, resolution: EVIDENCE_RESOLUTION };
+  }
+  for (const site of sites) {
+    const named = `bd ${site.shape.verb}`;
+    let lookup;
+    try {
+      lookup = lookupSite(site, cwd, deps.env, deps.targets.get(site.shape));
+    } catch {
+      return {
+        gate: CLAIM_GATE,
+        cause: `${named} selects its store only at run time, so its claim cannot be checked first`,
+        resolution: "run the bd command from the checkout it belongs to, without a shell-computed BEADS_DIR"
+      };
+    }
+    const result = await deps.run(lookup.cwd, [...site.dbArgs, "show", ...site.ids, "--json"], deps.deadline, lifecycleBdEnvironment(lookup.cwd, lookup.env));
+    if ("failure" in result)
+      return {
+        gate: CLAIM_GATE,
+        cause: `the claim on ${site.ids.join(", ")} could not be read (${result.failure})`,
+        resolution: "retry once bd answers; the command was refused without proof of the claim"
+      };
+    const rows = issueRows(result.output);
+    if (rows === undefined)
+      return {
+        gate: CLAIM_GATE,
+        cause: `bd show printed no issue list for ${site.ids.join(", ")}, so the claim cannot be checked`,
+        resolution: "retry once bd answers; the command was refused without proof of the claim"
+      };
+    if (isGuardedOwnerUnblock(site, deps.actor, rows) || isGuardedUnownedReopen(site, rows))
+      continue;
+    const refused = unclaimedBeads(deps.actor, site.ids, rows);
+    if (refused.length > 0)
+      return {
+        gate: CLAIM_GATE,
+        cause: `${named} works on ${refused.join(", ")}, which this session (${deps.actor}) has not claimed`,
+        resolution: claimResolution(site, deps.actor, rows, lookup, cwd)
+      };
+  }
+  return;
+}
+function existingDirectory(path) {
+  let dir = dirname8(path);
+  for (;; ) {
+    try {
+      if (existsSync6(dir) && statSync5(dir).isDirectory())
+        return dir;
+    } catch {}
+    const parent = dirname8(dir);
+    if (parent === dir)
+      return dir;
+    dir = parent;
+  }
+}
+var heldClaimArgs = (actor) => [
+  "list",
+  "--assignee",
+  actor,
+  "--status",
+  "in_progress",
+  "--limit",
+  "1",
+  "--json"
+];
+function holdsClaim(output) {
+  const rows = issueRows(output);
+  return rows === undefined ? undefined : rows.length > 0;
+}
+function writeClaimRefusal(path, store, actor, failure) {
+  return failure === undefined ? {
+    gate: WRITE_CLAIM_GATE,
+    cause: `this subagent (${actor}) holds no claim in ${store}, so it may not change ${path} yet`,
+    resolution: "claim your bead with `bd update ID --claim` before editing files in this checkout"
+  } : {
+    gate: WRITE_CLAIM_GATE,
+    cause: `whether this subagent (${actor}) holds a claim in ${store} could not be read (${failure})`,
+    resolution: "retry once bd answers; the write was refused without proof of a claim"
   };
 }
 
