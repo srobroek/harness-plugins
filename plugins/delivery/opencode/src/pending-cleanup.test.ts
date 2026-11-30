@@ -181,10 +181,10 @@ describe("createWarnBatch", () => {
     expect(warned[8]).toBe("k8")
   })
 
-  test("a partial flush and the final one share one cap, without repeating a detail", () => {
+  test("a timed flush and the final one share one cap, count a suppressed key once, and repeat no detail", () => {
     const m = make(8)
     for (const name of keys(6)) m.batch.note(name, name, {})
-    m.batch.flush(false)
+    m.batch.flush("timed")
     for (const name of keys(12)) m.batch.note(name, name, {})
     m.batch.flush()
     const details = m.seen.filter((line) => !line.includes("suppressed"))
@@ -195,6 +195,37 @@ describe("createWarnBatch", () => {
     m.advance(5000)
     pass(m, keys(12))
     expect(m.seen.filter((line) => !line.includes("suppressed"))).toHaveLength(16)
+  })
+
+  test("more than the cap while the pass hangs: the timed flush summarises once, disposal spends the reserve, the end adds nothing", () => {
+    const m = make(8)
+    for (const name of keys(12)) m.batch.note(name, name, {})
+    m.batch.flush("timed")
+    expect(m.seen.filter((line) => !line.includes("suppressed"))).toHaveLength(6)
+    expect(m.seen.filter((line) => line.includes("suppressed"))).toEqual(["6 more cleanup warnings suppressed"])
+    m.batch.flush("dispose")
+    expect(m.seen.filter((line) => !line.includes("suppressed"))).toHaveLength(8)
+    m.batch.flush()
+    expect(m.seen.filter((line) => !line.includes("suppressed"))).toHaveLength(8)
+    expect(m.seen.filter((line) => line.includes("suppressed"))).toHaveLength(1)
+  })
+
+  test("eight early recurring keys and a ninth noted after the timed flush: the ninth is served within a few passes, past the cooldown", () => {
+    const m = make(8)
+    const early = keys(8)
+    const ninth = "late"
+    const run = () => {
+      m.advance(5000)
+      for (const name of early) m.batch.note(name, name, {})
+      m.batch.flush("timed")
+      m.batch.note(ninth, ninth, {})
+      m.batch.flush()
+    }
+    for (let index = 0; index < 3; index++) run()
+    const details = m.seen.filter((line) => !line.includes("suppressed"))
+    expect(details).toContain(ninth)
+    // Never more than the cap in one pass, and the first pass served only what it could.
+    expect(details.length).toBeLessThanOrEqual(24)
   })
 
   test("a key warns again once its cooldown is over", () => {

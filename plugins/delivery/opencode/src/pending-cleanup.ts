@@ -346,32 +346,55 @@ const WARN_COOLDOWN_MS = 60 * 60_000
 /** How long a pass may run before its warnings so far are flushed, in case a removal in it never answers. */
 export const WARN_FLUSH_MS = 15_000
 
+/** How many suppressed keys the batch remembers to serve first in a later flush; past it the oldest are forgotten. */
+const MAX_OWED = 256
+
 /**
- * The warnings of one turn-end pass, over every repository it visits. `note` collects a candidate by key;
- * `flush` (once, at the end of the pass) emits at most `cap` of the eligible ones, the longest-quiet first
- * (never-warned keys before any other), then one summary line for the rest. A key is eligible when it never
- * warned or warned over `cooldownMs` ago. An entry outlives its cooldown (a pass sees only a window of the failing
- * receipts, so an unseen key is not a fixed one, and passes may be further apart than the cooldown, where the
- * history is what ranks a never-served key ahead of the rest); past `MAX_WARNED` entries the oldest go.
- * `flush(false)` is a partial flush of a pass still running: it spends from the pass's `cap` and keeps what it
- * could not afford; the final `flush()` spends what is left and says how many went unsaid, so one pass never
- * emits more than `cap` details.
+ * The warnings of one turn-end pass, over every repository it visits. `note` collects a candidate by key. A key
+ * is eligible when it never warned or warned over `cooldownMs` ago. An eligible key is served in this order: keys
+ * suppressed by an earlier flush (`owed`, bounded by `MAX_OWED`), then the longest-quiet (never-warned first).
+ * Three kinds of flush share one budget of `cap` details per pass:
+ * - `"timed"` (a running pass, in case a removal never answers) spends at most `cap - reserve` details in all, so
+ *   keys noted after it (the pass sees receipts one at a time) can still be served by the final flush;
+ * - `"dispose"` spends what is left of `cap`, reserve included, as the pass may never finish;
+ * - `"final"` (default, end of pass) spends what is left, then resets the budget.
+ * Every flush keeps the eligible keys it could not afford for the next one. The first flush to leave a key
+ * unserved counts it in one "suppressed" summary (a key is counted once per pass), so the final flush adds a
+ * summary only for keys no earlier summary counted. A suppressed key stays `owed` across passes until served: with
+ * the reserve, a key noted late in every pass still gets a slot within a few passes, and the cost is that a pass
+ * that hangs shows at most `cap - reserve` details until it ends or is disposed.
+ * An entry outlives its cooldown (a pass sees only a window of the failing receipts, so an unseen key is not a
+ * fixed one, and passes may be further apart than the cooldown); past `MAX_WARNED` entries the oldest go.
  * A throwing sink is ignored: a warning never changes what the pass does.
  */
+export type WarnFlush = "timed" | "dispose" | "final"
+
 export function createWarnBatch(options: {
   emit: (message: string, fields: Record<string, unknown>) => void
   now: () => number
   cooldownMs: number
   cap: number
+  /** Details a timed flush leaves for the final flush (default 2, at most `cap - 1`). */
+  reserve?: number
 }) {
   const lastWarned = new Map<string, number>()
+  const owed = new Set<string>()
+  const counted = new Set<string>()
   let candidates = new Map<string, { message: string; fields: Record<string, unknown> }>()
   let spent = 0
+  const reserve = Math.max(0, Math.min(options.reserve ?? 2, options.cap - 1))
+  const emitSafely = (message: string, fields: Record<string, unknown>) => {
+    try {
+      options.emit(message, fields)
+    } catch {
+      // A warning sink that throws must not change what the pass does.
+    }
+  }
   return {
     note: (key: string, message: string, fields: Record<string, unknown>) => {
       if (!candidates.has(key)) candidates.set(key, { message, fields })
     },
-    flush: (final = true) => {
+    flush: (kind: WarnFlush = "final") => {
       const at = options.now()
       const seen = candidates
       candidates = new Map()
@@ -379,33 +402,32 @@ export function createWarnBatch(options: {
         const last = lastWarned.get(key)
         return last === undefined || at - last > options.cooldownMs
       })
-      eligible.sort(([a], [b]) => (lastWarned.get(a) ?? Number.NEGATIVE_INFINITY) - (lastWarned.get(b) ?? Number.NEGATIVE_INFINITY))
-      const room = Math.max(0, options.cap - spent)
-      const taken = eligible.slice(0, room)
-      spent = final ? 0 : spent + taken.length
+      const quiet = (key: string) => lastWarned.get(key) ?? Number.NEGATIVE_INFINITY
+      eligible.sort(([a], [b]) => Number(owed.has(b)) - Number(owed.has(a)) || quiet(a) - quiet(b))
+      const budget = kind === "timed" ? options.cap - reserve : options.cap
+      const taken = eligible.slice(0, Math.max(0, budget - spent))
+      spent = kind === "final" ? 0 : spent + taken.length
       for (const [key, { message, fields }] of taken) {
         lastWarned.delete(key)
         lastWarned.set(key, at)
-        try {
-          options.emit(message, fields)
-        } catch {
-          // A warning sink that throws must not change what the pass does.
-        }
+        owed.delete(key)
+        counted.delete(key)
+        emitSafely(message, fields)
       }
       while (lastWarned.size > MAX_WARNED) lastWarned.delete(lastWarned.keys().next().value as string)
-      const left = eligible.length - taken.length
-      // A partial flush keeps what it could not afford for the next one; only the final flush says how many went unsaid.
-      if (!final) {
-        for (const [key, entry] of eligible.slice(taken.length)) candidates.set(key, entry)
-        return
-      }
-      if (left > 0) {
-        try {
-          options.emit(`${left} more cleanup warnings suppressed`, {})
-        } catch {
-          // A warning sink that throws must not change what the pass does.
+      let fresh = 0
+      for (const [key, entry] of eligible.slice(taken.length)) {
+        owed.delete(key)
+        owed.add(key)
+        if (!counted.has(key)) {
+          counted.add(key)
+          fresh++
         }
+        if (kind !== "final") candidates.set(key, entry)
       }
+      while (owed.size > MAX_OWED) owed.delete(owed.values().next().value as string)
+      if (fresh > 0) emitSafely(`${fresh} more cleanup warnings suppressed`, {})
+      if (kind === "final") counted.clear()
     },
   }
 }
@@ -433,7 +455,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     if (!passRunning || disposed || warnTimer !== undefined) return
     warnTimer = setTimeout(() => {
       warnTimer = undefined
-      warnBatch.flush(false)
+      warnBatch.flush("timed")
     }, deps.warnFlushMs ?? WARN_FLUSH_MS)
     warnTimer.unref?.()
   }
@@ -1835,7 +1857,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     (disposal ??= (async () => {
       disposed = true
       clearWarnTimer()
-      warnBatch.flush(false)
+      warnBatch.flush("dispose")
       watching?.stop()
       for (const timer of timers.values()) clearTimeout(timer)
       timers.clear()

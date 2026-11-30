@@ -5922,7 +5922,7 @@ describe("pending cleanup: one remover per worktree", () => {
       const hung = hungHost()
       const bounds = handBounds()
       const warnings: string[] = []
-      const h = await harness("running-hung-warn", { lock: { waitMs: 0 }, host: hung.host, idlePassMs: IDLE_BOUND, warnFlushMs: WARN_MS, bound: bounds.bound, warn: (message) => warnings.push(message) })
+      const h = await harness("running-hung-warn", { lock: { waitMs: 0 }, host: hung.host, idlePassMs: IDLE_BOUND, warnFlushMs: 150, bound: bounds.bound, warn: (message) => warnings.push(message) })
       try {
         hung.state.directory = h.f.linked
         await h.pending.record(h.f.receipt, "ses_lead")
@@ -5930,16 +5930,21 @@ describe("pending cleanup: one remover per worktree", () => {
         await h.pending.start()
         const hook = outsideLocks(() => h.fake.fire.session("experimental.idle", { sessionID: "ses_lead", background: [] } as never))
         await hung.removing
-        await until(() => warnings.filter((message) => message.includes("owner is unknown")).length >= 8)
-        // The removal is still hung and holds its lease; eight details came out, and the summary waits for the pass's end.
-        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(8)
+        const counted = (lines: string[]) => lines.filter((message) => message.includes("suppressed")).reduce((sum, message) => sum + Number.parseInt(message, 10), 0)
+        // The flushes may split the ten notes between them; every one of them is counted, once.
+        await until(() => counted(warnings) >= 4)
+        // The removal is still hung and holds its lease: the timed flushes gave six details (the cap less the reserve).
+        const early = [...warnings]
+        expect(early.filter((message) => message.includes("owner is unknown"))).toHaveLength(6)
+        expect(counted(early)).toBe(4)
         await bounds.end(IDLE_BOUND)
         await hook
-        // The pass ends once the removal is released: nothing is emitted twice, and the summary counts the rest once.
+        // The pass ends once the removal is released: the reserve is spent on two more details, and nothing is counted twice.
         hung.release()
         await h.pending.settle()
         expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(8)
-        expect(warnings.filter((message) => message.includes("suppressed"))).toEqual(["2 more cleanup warnings suppressed"])
+        expect(counted(warnings)).toBe(4)
+        expect(warnings.slice(0, early.length)).toEqual(early)
       } finally {
         hung.release()
         await h.finish()

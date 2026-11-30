@@ -6814,16 +6814,25 @@ var DISPOSE_WAIT_MS = 1e4;
 var MAX_WARNED = 4096;
 var WARN_COOLDOWN_MS = 60 * 60000;
 var WARN_FLUSH_MS = 15000;
+var MAX_OWED = 256;
 function createWarnBatch(options) {
   const lastWarned = new Map;
+  const owed = new Set;
+  const counted = new Set;
   let candidates = new Map;
   let spent = 0;
+  const reserve = Math.max(0, Math.min(options.reserve ?? 2, options.cap - 1));
+  const emitSafely = (message, fields) => {
+    try {
+      options.emit(message, fields);
+    } catch {}
+  };
   return {
     note: (key, message, fields) => {
       if (!candidates.has(key))
         candidates.set(key, { message, fields });
     },
-    flush: (final = true) => {
+    flush: (kind = "final") => {
       const at = options.now();
       const seen = candidates;
       candidates = new Map;
@@ -6831,30 +6840,37 @@ function createWarnBatch(options) {
         const last = lastWarned.get(key);
         return last === undefined || at - last > options.cooldownMs;
       });
-      eligible.sort(([a], [b]) => (lastWarned.get(a) ?? Number.NEGATIVE_INFINITY) - (lastWarned.get(b) ?? Number.NEGATIVE_INFINITY));
-      const room = Math.max(0, options.cap - spent);
-      const taken = eligible.slice(0, room);
-      spent = final ? 0 : spent + taken.length;
+      const quiet = (key) => lastWarned.get(key) ?? Number.NEGATIVE_INFINITY;
+      eligible.sort(([a], [b]) => Number(owed.has(b)) - Number(owed.has(a)) || quiet(a) - quiet(b));
+      const budget = kind === "timed" ? options.cap - reserve : options.cap;
+      const taken = eligible.slice(0, Math.max(0, budget - spent));
+      spent = kind === "final" ? 0 : spent + taken.length;
       for (const [key, { message, fields }] of taken) {
         lastWarned.delete(key);
         lastWarned.set(key, at);
-        try {
-          options.emit(message, fields);
-        } catch {}
+        owed.delete(key);
+        counted.delete(key);
+        emitSafely(message, fields);
       }
       while (lastWarned.size > MAX_WARNED)
         lastWarned.delete(lastWarned.keys().next().value);
-      const left = eligible.length - taken.length;
-      if (!final) {
-        for (const [key, entry] of eligible.slice(taken.length))
+      let fresh = 0;
+      for (const [key, entry] of eligible.slice(taken.length)) {
+        owed.delete(key);
+        owed.add(key);
+        if (!counted.has(key)) {
+          counted.add(key);
+          fresh++;
+        }
+        if (kind !== "final")
           candidates.set(key, entry);
-        return;
       }
-      if (left > 0) {
-        try {
-          options.emit(`${left} more cleanup warnings suppressed`, {});
-        } catch {}
-      }
+      while (owed.size > MAX_OWED)
+        owed.delete(owed.values().next().value);
+      if (fresh > 0)
+        emitSafely(`${fresh} more cleanup warnings suppressed`, {});
+      if (kind === "final")
+        counted.clear();
     }
   };
 }
@@ -6878,7 +6894,7 @@ function createPendingCleanup(deps) {
       return;
     warnTimer = setTimeout(() => {
       warnTimer = undefined;
-      warnBatch.flush(false);
+      warnBatch.flush("timed");
     }, deps.warnFlushMs ?? WARN_FLUSH_MS);
     warnTimer.unref?.();
   };
@@ -7974,7 +7990,7 @@ function createPendingCleanup(deps) {
   const dispose = () => disposal ??= (async () => {
     disposed = true;
     clearWarnTimer();
-    warnBatch.flush(false);
+    warnBatch.flush("dispose");
     watching?.stop();
     for (const timer of timers.values())
       clearTimeout(timer);
