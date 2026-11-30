@@ -1,3 +1,9 @@
+## delivery [0.18.2](https://github.com/srobroek/harness-plugins/compare/delivery--v0.18.1...delivery--v0.18.2) (2026-11-30)
+
+### Bug Fixes
+
+* **delivery:** report cleanup failures and reuse pending receipt scans ([70256d5](https://github.com/srobroek/harness-plugins/commit/70256d5569dfefb7a5d367327ba7911818f03bae))
+
 ## delivery [0.18.1](https://github.com/srobroek/harness-plugins/compare/delivery--v0.18.0...delivery--v0.18.1) (2026-11-29)
 
 ### Bug Fixes
