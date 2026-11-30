@@ -1,3 +1,9 @@
+## agent-reviewer [0.18.0](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.17.1...agent-reviewer--v0.18.0) (2026-11-30)
+
+### Features
+
+* **business-rules:** add the business-rules plugin ([e88e8ac](https://github.com/srobroek/harness-plugins/commit/e88e8aced560ebb0f6cf781d8f7083c20dee7142))
+
 ## agent-reviewer [0.17.1](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.17.0...agent-reviewer--v0.17.1) (2026-11-29)
 
 ### Bug Fixes
