@@ -1,3 +1,9 @@
+## beads [1.6.3](https://github.com/srobroek/harness-plugins/compare/beads--v1.6.2...beads--v1.6.3) (2026-11-30)
+
+### Bug Fixes
+
+* **beads:** allow a guarded reopen of unassigned beads ([cbba0bf](https://github.com/srobroek/harness-plugins/commit/cbba0bf9a7ea4557513dcb123c9c5a2fe8ab4b39))
+
 ## beads [1.6.2](https://github.com/srobroek/harness-plugins/compare/beads--v1.6.1...beads--v1.6.2) (2026-11-29)
 
 ### Bug Fixes
