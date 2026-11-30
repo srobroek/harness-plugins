@@ -5714,7 +5714,9 @@ describe("pending cleanup: one remover per worktree", () => {
       const job = { kind: "shell", shellID: "shl_1", command: "sleep 60" }
       const storedJobs = (h: Harness) => readReports(receiptDirectory(h.f.env)).reports.find((report) => report.sessionID === "ses_a")?.jobs
 
-      test("holds every worktree until the cwd joins, then the report records it and holds only that worktree", async () => {
+      // A late cwd updates only what this process knows: the report on disk stays unplaced, which holds every worktree, until
+      // the session's next idle snapshot, which is authoritative and records the cwd.
+      test("the unplaced report stays until the next idle, which then narrows it to the shell's worktree", async () => {
         const h = await harness("running-lagging-created")
         await h.pending.start()
         await shellResult(h, "shl_1")
@@ -5723,46 +5725,62 @@ describe("pending cleanup: one remover per worktree", () => {
         expect(await check(h)).toContain("not known yet")
         await created(h, "shl_1", h.f.main)
         await h.pending.settle()
+        expect(storedJobs(h)?.[0]).toMatchObject({ shellID: "shl_1", placeUnknown: true }) // no out-of-band rewrite
+        expect(await check(h)).toContain("not known yet")
+        await reportFrom(h, "ses_a", [job]) // the next idle snapshot
         expect(storedJobs(h)?.[0]).toMatchObject({ shellID: "shl_1", cwd: realpathSync(h.f.main) })
         expect(storedJobs(h)?.[0]).not.toHaveProperty("placeUnknown")
         expect(await check(h)).toBeUndefined()
         await h.finish()
       })
 
-      test("a late event that places the shell in the worktree holds it", async () => {
+      test("two late joins, in the other order, are both placed by the next idle", async () => {
+        const h = await harness("running-lagging-created-two")
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        await shellResult(h, "shl_2")
+        const two = { ...job, shellID: "shl_2" }
+        await reportFrom(h, "ses_a", [job, two])
+        await created(h, "shl_2", h.f.main)
+        await created(h, "shl_1", h.f.linked)
+        await h.pending.settle()
+        expect(storedJobs(h)?.every((stored) => stored.placeUnknown === true)).toBe(true)
+        await reportFrom(h, "ses_a", [job, two])
+        expect(storedJobs(h)?.map((stored) => [stored.shellID, stored.cwd])).toEqual([
+          ["shl_1", realpathSync(h.f.linked)],
+          ["shl_2", realpathSync(h.f.main)],
+        ])
+        expect(await check(h)).toContain("running in the worktree")
+        await h.finish()
+      })
+
+      test("a late event that places the shell in the worktree holds it from the next idle on", async () => {
         const h = await harness("running-lagging-created-inside")
         await h.pending.start()
         await shellResult(h, "shl_1")
         await reportFrom(h, "ses_a", [job])
         await created(h, "shl_1", h.f.linked)
-        await h.pending.settle()
+        await reportFrom(h, "ses_a", [job])
         expect(await check(h)).toContain("running in the worktree")
         await h.finish()
       })
 
-      // Disposal removes no report, but a write that would narrow a hold must not follow it: the unplaced report stays.
-      test.each([
-        ["the unplaced report is already on disk", false],
-        ["the unplaced report's own write is still queued, and the narrowing one supersedes it", true],
-      ] as const)("a narrowing write queued on the lease does nothing after disposal, and the hold stays: %s", async (_name, initialPending) => {
+      // A retry of the unsettled snapshot writes it as it was taken: unplaced, whatever joined meanwhile.
+      test("a retry of the unplaced snapshot, and a write after disposal, stay unplaced", async () => {
         const gate = Promise.withResolvers<void>()
         let slept = 0
-        const h = await harness(`running-disposed-narrow-${initialPending}`, { idlePassMs: 50, disposeWaitMs: 100, lock: { waitMs: 60_000, sleep: (): Promise<void> => (++slept === 1 ? gate.promise : Bun.sleep(5)) } })
+        const h = await harness("running-lagging-created-retry", { idlePassMs: 50, disposeWaitMs: 100, lock: { waitMs: 60_000, sleep: (): Promise<void> => (++slept === 1 ? gate.promise : Bun.sleep(5)) } })
         await h.pending.start()
         await shellResult(h, "shl_1")
-        let idle: Promise<unknown> = Promise.resolve()
-        if (!initialPending) await reportFrom(h, "ses_a", [job])
         const lease = await holdLease(runningLeaseFile(receiptDirectory(h.f.env)), { owner: "test" })
         if (lease.kind !== "held") throw new Error("test could not take the lease")
-        if (initialPending) idle = reportFrom(h, "ses_a", [job]) // the conservative write waits on the lease
-        else void idle
-        const joining = created(h, "shl_1", h.f.main) // the narrowing write queues behind it
+        const idle = reportFrom(h, "ses_a", [job]) // the conservative write waits on the lease
         while (slept < 1) await Bun.sleep(2)
+        await created(h, "shl_1", h.f.main)
         await h.pending.dispose()
         await lease.release()
         gate.resolve()
-        await Promise.all([idle, joining])
-        await Bun.sleep(100)
+        await idle
         expect(storedJobs(h)?.[0]).toMatchObject({ shellID: "shl_1", placeUnknown: true })
         expect(storedJobs(h)?.[0]).not.toHaveProperty("cwd")
         await h.finish()
@@ -5796,8 +5814,10 @@ describe("pending cleanup: one remover per worktree", () => {
         await shellResult(h, "shl_2")
         await reportFrom(h, "ses_a", [{ ...job, shellID: "shl_2" }])
         await reportFrom(h, "ses_a", [elsewhere("sh0")])
+        const before = JSON.stringify(storedJobs(h))
         await created(h, "shl_2", h.f.linked)
         await h.pending.settle()
+        expect(JSON.stringify(storedJobs(h))).toBe(before)
         expect(storedJobs(h)?.some((stored) => stored.shellID === "shl_2" && stored.endedAt === undefined)).toBe(false)
         await h.finish()
       })

@@ -616,14 +616,11 @@ export function createPendingCleanup(deps: PendingDeps) {
     if (waiting !== undefined) {
       awaitingCreated.delete(info.id)
       placeShell(waiting, info.cwd)
-      reconcile(waiting)
       return
     }
     createdDirectories.set(info.id, resolve(info.cwd))
     if (createdDirectories.size > CREATED_LIMIT) createdDirectories.delete(createdDirectories.keys().next().value as string)
   }
-  /** Set below, once reports can be written: records a cwd that joined after its shell was reported unplaced. */
-  let reconcile: (key: string) => void = () => {}
   const bindShell = (event: { tool: string; sessionID: string; status: string; result?: unknown }): void => {
     if (!isShellTool(event.tool) || event.status !== "completed") return
     const shellID = startedShellID(event.result)
@@ -1774,21 +1771,6 @@ export function createPendingCleanup(deps: PendingDeps) {
     return gen
   }
 
-  /**
-   * A shell was reported unplaced and its cwd has joined: write the session's report again with it. Only a report that still
-   * holds that shell as a running, unplaced job is rewritten, and under the usual generation rules (a newer report, a
-   * deletion or a clear leaves nothing to revive); anything else stays as it is.
-   */
-  reconcile = (key: string): void => {
-    const [sessionID, shellID] = key.split("\0")
-    if (disposed || sessionID === undefined || shellID === undefined) return
-    if (unsettled.get(sessionID)?.deleting !== undefined || pendingDeletes.has(sessionID)) return
-    const jobs = reported.get(sessionID)
-    if (!jobs?.some((job) => job.shellID === shellID && job.sessionID === sessionID && job.endedAt === undefined && job.cwd === undefined && job.placeUnknown === true)) return
-    const gen = beginReport(sessionID, jobs.filter((job) => job.endedAt === undefined))
-    void recordHolds(sessionID, gen, jobs).then(() => rearmIfFailed(sessionID, gen))
-  }
-
   const startTimer = (run: () => void | Promise<void>, ms: number): (() => void) => {
     if (deps.graceTimer !== undefined) return deps.graceTimer(run, ms)
     const timer = setTimeout(() => void run(), ms)
@@ -1878,7 +1860,7 @@ export function createPendingCleanup(deps: PendingDeps) {
    * `unsettled` entry, set by {@link beginReport}, goes only when this generation's write or clear
    * succeeds; a failure (a lease that cannot be taken included) sets its reason and keeps it.
    */
-  const recordHolds = async (sessionID: string, gen: number, unnarrowed?: ReadonlyArray<ReportJob>): Promise<void> => {
+  const recordHolds = async (sessionID: string, gen: number): Promise<void> => {
     const entry = unsettled.get(sessionID)
     if (entry === undefined || entry.gen !== gen || entry.deleting !== undefined) return
     const root = receiptDirectory(env)
@@ -1894,10 +1876,7 @@ export function createPendingCleanup(deps: PendingDeps) {
         if (jobs.length === 0) {
           if (disposed) return false
           clearReport(root, sessionID, activation)
-        } else {
-          // A write that places a shell the report held as unplaced narrows the hold: after disposal it writes the hold as it was.
-          writeReport(root, { sessionID, jobs: disposed && unnarrowed !== undefined ? [...unnarrowed] : jobs, at, pid: process.pid, host: hostname(), instance: activation, gen })
-        }
+        } else writeReport(root, { sessionID, jobs, at, pid: process.pid, host: hostname(), instance: activation, gen })
         return true
       })
       if (unsettled.get(sessionID)?.gen === gen) unsettled.delete(sessionID)
