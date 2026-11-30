@@ -170,9 +170,10 @@ test("scanArgv and runScan start the detector through the chosen runner", async 
   expect(seen[0]?.[0]).toBe("/bin/impeccable")
 })
 
-test("the OpenCode description keeps its summary line and names npx", () => {
+test("the OpenCode description keeps its summary line and says npx asks first", () => {
   expect(SCAN_DESCRIPTION.split("\n")[0]).toBe(
     "Run impeccable's deterministic design detector over files, directories or a URL; returns JSON findings.",
   )
-  expect(SCAN_DESCRIPTION).toContain("npx --yes impeccable detect --json")
+  expect(SCAN_DESCRIPTION).toContain("impeccable on PATH")
+  expect(SCAN_DESCRIPTION).toContain("asks first every time")
 })

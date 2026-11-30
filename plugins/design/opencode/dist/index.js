@@ -842,6 +842,7 @@ function signalName(code) {
 
 // plugins/design/shared/impeccable.ts
 var SCAN_TOOL = "design_impeccable_scan";
+var IMPECCABLE_INSTALL = "mise use -g npm:impeccable";
 var DEFAULT_TIMEOUT_SECONDS = 180;
 var MAX_TIMEOUT_SECONDS = 900;
 var MAX_OUTPUT_CHARS = 60000;
@@ -904,6 +905,10 @@ function resolveTargets(targets, cwd) {
   return targets.map((target) => URL_TARGET.test(target) || isAbsolute2(target) ? target : resolve2(cwd, target));
 }
 var NPX_RUNNER = { kind: "npx", argv: ["npx", "--yes", "impeccable"] };
+function chooseScanRunner(which) {
+  const found = which("impeccable");
+  return found ? { kind: "path", argv: [found] } : NPX_RUNNER;
+}
 function downloadQuestion(resources) {
   return `Run npx --yes impeccable detect on ${resources.join(", ")}? npx may download impeccable and its engine from the network before scanning.`;
 }
@@ -986,13 +991,23 @@ async function runScan(params, cwd, signal, exec = spawnScan, runner = NPX_RUNNE
 }
 
 // plugins/design/opencode/src/impeccable.ts
+var DOWNLOAD_ACTION = "design_impeccable_download";
 var SCAN_DESCRIPTION = `${SCAN_SUMMARY}
-` + "Runs npx --yes impeccable detect --json. Your permission config controls the run; the boolean option confirmScan: true adds a prompt, because npx " + `may download impeccable and its engine. ${SCAN_CAVEAT}`;
+` + "Runs the impeccable on PATH (the design plugin's prerequisite) under your permission config. Without it, npx may " + "download impeccable and its engine, so the tool asks first every time and refuses when nobody approves. " + `The boolean option confirmScan: true adds a prompt to every run. ${SCAN_CAVEAT}`;
 function confirmScan(evaluation) {
   if (evaluation.effect !== "allow" || evaluation.action !== SCAN_TOOL)
     return;
   evaluation.effect = "ask";
+  evaluation.message = `Run impeccable detect on ${evaluation.resources.join(", ")}?`;
+}
+function askDownload(evaluation) {
+  if (evaluation.action !== DOWNLOAD_ACTION || evaluation.effect === "deny")
+    return;
+  evaluation.effect = "ask";
   evaluation.message = downloadQuestion(evaluation.resources);
+}
+function downloadRefusal(reason) {
+  return `${SCAN_TOOL}: impeccable is not on PATH, and running it through npx was not approved (${reason}). ` + `Install it with \`${IMPECCABLE_INSTALL}\` and start a new session.`;
 }
 
 // plugins/design/opencode/src/index.ts
@@ -1012,6 +1027,7 @@ function parseOptions(options) {
 }
 async function setupDesign(ctx, moduleUrl, overrides = {}) {
   const options = parseOptions(ctx.options);
+  const which = overrides.which ?? ((bin) => Bun.which(bin));
   const location = ctx.location.directory;
   const { skills, agents } = contentPaths(moduleUrl);
   const registrations = [];
@@ -1058,15 +1074,35 @@ async function setupDesign(ctx, moduleUrl, overrides = {}) {
           if (typeof params === "string")
             return { content: `${SCAN_TOOL}: ${params}`, metadata: { ok: false } };
           const cwd = await directory(context.sessionID);
-          await assert(context, SCAN_TOOL, resolveTargets(params.targets, cwd), { ...params });
-          const result = await runScan(params, cwd, context.signal, overrides.exec);
+          const targets = resolveTargets(params.targets, cwd);
+          await assert(context, SCAN_TOOL, targets, { ...params });
+          const runner = chooseScanRunner(which);
+          if (runner.kind === "npx") {
+            try {
+              await ctx.permission.assert({
+                sessionID: context.sessionID,
+                agent: context.agent,
+                source: { type: "tool", messageID: context.messageID, id: context.id },
+                action: DOWNLOAD_ACTION,
+                resources: targets,
+                metadata: { runner: runner.argv.join(" ") }
+              });
+            } catch (error) {
+              return {
+                content: downloadRefusal(error instanceof Error ? error.message : String(error)),
+                metadata: { ok: false, status: "refused", runner: runner.kind }
+              };
+            }
+          }
+          const result = await runScan(params, cwd, context.signal, overrides.exec, runner);
           return {
             content: result.text,
-            metadata: { ok: result.ok, status: result.status, exitCode: result.exitCode, findings: result.findings }
+            metadata: { ok: result.ok, status: result.status, exitCode: result.exitCode, findings: result.findings, runner: runner.kind }
           };
         }
       });
     }));
+    registrations.push(await ctx.permission.hook("evaluate", askDownload));
     if (options.confirmScan)
       registrations.push(await ctx.permission.hook("evaluate", confirmScan));
     if (skills.length > 0)
@@ -1094,12 +1130,14 @@ function createPlugin(overrides = {}) {
 }
 var src_default = createPlugin();
 export {
+  DOWNLOAD_ACTION,
   FORMULAS,
   FRONTEND_MARKERS,
   SCAN_TOOL,
   SETUP_DESCRIPTION,
   SETUP_TOOL,
   STORYBOOK_MCP,
+  askDownload,
   confirmScan,
   countFindings,
   createPlugin,

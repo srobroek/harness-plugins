@@ -5,16 +5,18 @@ path = "**"
 SPDX-FileCopyrightText = "2025 Paul Bakaus"
 SPDX-License-Identifier = "Apache-2.0"
 
+# platform-design-skills's MIT licence names no copyright holder (upstream credits ehmo as the
+# author, not as the holder), so its share is NOASSERTION, not NONE.
 [[annotations]]
 path = ["reference/ios.md", "reference/ios.*.md", "reference/android.md", "reference/android.*.md"]
 precedence = "override"
-SPDX-FileCopyrightText = ["2025 Paul Bakaus", "2026 ehmo"]
+SPDX-FileCopyrightText = ["2025 Paul Bakaus", "NOASSERTION"]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
 
 [[annotations]]
 path = "LICENSE-platform-design-skills"
 precedence = "override"
-SPDX-FileCopyrightText = "2026 ehmo"
+SPDX-FileCopyrightText = "NOASSERTION"
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]

@@ -210,13 +210,17 @@ export const PLUGIN_HOOKS_REFERENCE = `# /impeccable hooks
 
 The design plugin does not install impeccable's automatic detector hook on this harness. The
 hook would run this skill's launcher after every UI file edit; the plugin runs the detector on
-request instead, so nothing runs or downloads unasked.
+request instead.
 
 ## Scan route
 
 Once the changed UI is finished, run the \`design_impeccable_scan\` tool on the changed files
 or the served URL, or \`<skill-base-dir>/scripts/impeccable detect --json <targets>\`. Treat
 its findings as a corroborating signal and confirm each one on the rendered surface.
+
+Neither route downloads unasked. The tool runs the impeccable on \`PATH\`; without it, it asks
+before npx fetches impeccable, and refuses when nobody can approve. The launcher uses the
+engine on \`PATH\` or in \`~/.impeccable\` and downloads one only with \`${ALLOW_DOWNLOAD_ENV}=1\`.
 
 ## Routing
 
@@ -321,16 +325,18 @@ path = "**"
 SPDX-FileCopyrightText = "2025 Paul Bakaus"
 SPDX-License-Identifier = "Apache-2.0"
 
+# platform-design-skills's MIT licence names no copyright holder (upstream credits ehmo as the
+# author, not as the holder), so its share is NOASSERTION, not NONE.
 [[annotations]]
 path = ["reference/ios.md", "reference/ios.*.md", "reference/android.md", "reference/android.*.md"]
 precedence = "override"
-SPDX-FileCopyrightText = ["2025 Paul Bakaus", "2026 ehmo"]
+SPDX-FileCopyrightText = ["2025 Paul Bakaus", "NOASSERTION"]
 SPDX-License-Identifier = "Apache-2.0 AND MIT"
 
 [[annotations]]
 path = "${PLATFORM_LICENSE_FILE}"
 precedence = "override"
-SPDX-FileCopyrightText = "2026 ehmo"
+SPDX-FileCopyrightText = "NOASSERTION"
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]

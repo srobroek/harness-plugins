@@ -153,6 +153,7 @@ function signalName(code) {
 
 // plugins/design/shared/impeccable.ts
 var SCAN_TOOL = "design_impeccable_scan";
+var IMPECCABLE_INSTALL = "mise use -g npm:impeccable";
 var DEFAULT_TIMEOUT_SECONDS = 180;
 var MAX_TIMEOUT_SECONDS = 900;
 var MAX_OUTPUT_CHARS = 60000;
@@ -364,7 +365,6 @@ function hostBrowserMode(env, platform, exists) {
 }
 
 // plugins/design/pi-src/design.ts
-var IMPECCABLE_INSTALL = "mise use -g npm:impeccable";
 var PI_SCAN_DESCRIPTION = `${SCAN_SUMMARY}
 ` + "Runs the impeccable on PATH (the design package's prerequisite) without a prompt. Without it, npx may download " + "impeccable and its engine, so the tool asks first, and refuses in a session that cannot ask. " + SCAN_CAVEAT;
 function scanConsent(runner, hasUI) {

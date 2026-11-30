@@ -4,13 +4,17 @@
 
 The design plugin does not install impeccable's automatic detector hook on this harness. The
 hook would run this skill's launcher after every UI file edit; the plugin runs the detector on
-request instead, so nothing runs or downloads unasked.
+request instead.
 
 ## Scan route
 
 Once the changed UI is finished, run the `design_impeccable_scan` tool on the changed files
 or the served URL, or `<skill-base-dir>/scripts/impeccable detect --json <targets>`. Treat
 its findings as a corroborating signal and confirm each one on the rendered surface.
+
+Neither route downloads unasked. The tool runs the impeccable on `PATH`; without it, it asks
+before npx fetches impeccable, and refuses when nobody can approve. The launcher uses the
+engine on `PATH` or in `~/.impeccable` and downloads one only with `IMPECCABLE_ALLOW_DOWNLOAD=1`.
 
 ## Routing
 

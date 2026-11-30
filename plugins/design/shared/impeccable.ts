@@ -4,6 +4,9 @@ import { type SupervisedRun, supervise } from "@srobroek/opencode-lib/subprocess
 
 export const SCAN_TOOL = "design_impeccable_scan"
 
+/** How to install the prerequisite; the same route as `prerequisites` in plugins/design/package.json. */
+export const IMPECCABLE_INSTALL = "mise use -g npm:impeccable"
+
 export const DEFAULT_TIMEOUT_SECONDS = 180
 export const MAX_TIMEOUT_SECONDS = 900
 /** Detector JSON past this many characters is cut, so a large tree cannot flood the context. */

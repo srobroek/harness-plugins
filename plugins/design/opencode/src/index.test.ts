@@ -5,7 +5,7 @@ import { dirname, join } from "node:path"
 import { type AgentPermission, permissionEffect, readAgentFile } from "@srobroek/opencode-lib/agent-files"
 import type { SupervisedRun } from "@srobroek/opencode-lib/subprocess"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
-import plugin, { createPlugin, SCAN_TOOL, SETUP_TOOL } from "./index.ts"
+import plugin, { createPlugin, DOWNLOAD_ACTION, SCAN_TOOL, SETUP_TOOL } from "./index.ts"
 
 const SKILLS = [
   "accessibility-audit",
@@ -29,7 +29,7 @@ type Execute = (input: unknown, context: unknown) => Promise<{ content: string; 
 
 const context = { sessionID: "ses_1", agent: "build", messageID: "msg_1", id: "call_1", signal: new AbortController().signal }
 
-test("registers the design skills, the four design agents, both tools and no scan prompt", async () => {
+test("registers the design skills, the four design agents, both tools and only the download prompt", async () => {
   const fake = createFakeContext()
   const cleanup = await plugin.setup(fake.context)
   expect([...fake.skills.keys()]).toEqual(SKILLS)
@@ -41,7 +41,7 @@ test("registers the design skills, the four design agents, both tools and no sca
     effect: "allow",
   })
   expect([...fake.tools.keys()]).toEqual([SETUP_TOOL, SCAN_TOOL])
-  expect(fake.hooks("permission")).toEqual([])
+  expect(fake.hooks("permission")).toEqual(["evaluate"])
   await cleanup?.()
   expect(fake.active()).toBe(0)
   expect(fake.tools.size).toBe(0)
@@ -50,7 +50,7 @@ test("registers the design skills, the four design agents, both tools and no sca
 test("confirmScan=true registers the prompt; an allowed scan asks and a deny stays a deny", async () => {
   const fake = createFakeContext({ options: { confirmScan: true } })
   await plugin.setup(fake.context)
-  expect(fake.hooks("permission")).toEqual(["evaluate"])
+  expect(fake.hooks("permission")).toEqual(["evaluate", "evaluate"])
   const scan = { action: SCAN_TOOL, resources: ["src"] }
   expect((await fake.fire.permission("evaluate", { ...scan, effect: "allow" })).effect).toBe("ask")
   expect((await fake.fire.permission("evaluate", { ...scan, effect: "deny" })).effect).toBe("deny")
@@ -59,7 +59,7 @@ test("confirmScan=true registers the prompt; an allowed scan asks and a deny sta
 test.each(["false", "true", 1, "yes"])("a non-boolean confirmScan %p registers no prompt and keeps an allow", async (value) => {
   const fake = createFakeContext({ options: { confirmScan: value } })
   await plugin.setup(fake.context)
-  expect(fake.hooks("permission")).toEqual([])
+  expect(fake.hooks("permission")).toEqual(["evaluate"])
   const evaluation = await fake.fire.permission("evaluate", { action: SCAN_TOOL, resources: ["src"], effect: "allow" })
   expect(evaluation.effect).toBe("allow")
 })
@@ -69,6 +69,16 @@ test("without options an allowed scan stays allowed", async () => {
   await plugin.setup(fake.context)
   const evaluation = await fake.fire.permission("evaluate", { action: SCAN_TOOL, resources: ["src"], effect: "allow" })
   expect(evaluation.effect).toBe("allow")
+})
+
+test("an allowed npx download always asks, and a deny stays a deny", async () => {
+  const fake = createFakeContext()
+  await plugin.setup(fake.context)
+  const download = { action: DOWNLOAD_ACTION, resources: ["/project/src"] }
+  const asked = await fake.fire.permission("evaluate", { ...download, effect: "allow", message: undefined as string | undefined })
+  expect(asked.effect).toBe("ask")
+  expect(asked.message).toContain("npx may download impeccable")
+  expect((await fake.fire.permission("evaluate", { ...download, effect: "deny" })).effect).toBe("deny")
 })
 
 test("every own references/ path in a design skill resolves; other skills' references exist too", async () => {
@@ -100,29 +110,68 @@ test("design_setup asks for the resolved workspace and copies the formulas", asy
   }
 })
 
-test("design_impeccable_scan asks before npx runs, and a rejection stops it", async () => {
+test("design_impeccable_scan runs the impeccable on PATH and never calls npx", async () => {
   const seen: string[][] = []
   const exec = async (argv: string[]): Promise<SupervisedRun> => {
     seen.push(argv)
     return { kind: "exited", exitCode: 0, signalCode: null, stdout: "[]", stderr: "" }
   }
   const fake = createFakeContext({ directory: "/project" })
-  await createPlugin({ exec }).setup(fake.context)
+  await createPlugin({ exec, which: (bin) => (bin === "impeccable" ? "/usr/local/bin/impeccable" : null) }).setup(fake.context)
+  const scan = fake.tools.get(SCAN_TOOL)?.execute as Execute
+  const result = await scan({ targets: ["src"] }, context)
+  expect(result.metadata).toMatchObject({ ok: true, status: "clean", runner: "path" })
+  expect(fake.asserts.map((input) => input.action)).toEqual([SCAN_TOOL])
+  expect(seen).toEqual([["/usr/local/bin/impeccable", "detect", "--json", "/project/src"]])
+  expect(seen.flat()).not.toContain("npx")
+})
+
+test("without impeccable on PATH the scan asks before npx, and refuses when nobody approves", async () => {
+  const seen: string[][] = []
+  const exec = async (argv: string[]): Promise<SupervisedRun> => {
+    seen.push(argv)
+    return { kind: "exited", exitCode: 0, signalCode: null, stdout: "[]", stderr: "" }
+  }
+  const which = () => null
+  const fake = createFakeContext({ directory: "/project" })
+  await createPlugin({ exec, which }).setup(fake.context)
   const scan = fake.tools.get(SCAN_TOOL)?.execute as Execute
   const result = await scan({ targets: ["src", "https://example.test/"] }, context)
-  expect(result.metadata).toMatchObject({ ok: true, status: "clean", findings: 0 })
+  expect(result.metadata).toMatchObject({ ok: true, status: "clean", findings: 0, runner: "npx" })
   expect(fake.asserts[0]).toMatchObject({ action: SCAN_TOOL, resources: ["/project/src", "https://example.test/"] })
+  expect(fake.asserts[1]).toMatchObject({ action: DOWNLOAD_ACTION, resources: ["/project/src", "https://example.test/"] })
   expect(seen[0]).toEqual(["npx", "--yes", "impeccable", "detect", "--json", "/project/src", "https://example.test/"])
 
+  // A session with no UI cannot answer the prompt, so the host rejects the download ask.
+  const headless = createFakeContext({
+    directory: "/project",
+    assert: (input) => {
+      if (input.action === DOWNLOAD_ACTION) throw new Error("no one can answer the prompt")
+    },
+  })
+  await createPlugin({ exec, which }).setup(headless.context)
+  const refusedScan = headless.tools.get(SCAN_TOOL)?.execute as Execute
+  const refusal = await refusedScan({ targets: ["src"] }, context)
+  expect(refusal.metadata).toMatchObject({ ok: false, status: "refused", runner: "npx" })
+  expect(refusal.content).toContain("mise use -g npm:impeccable")
+  expect(seen).toHaveLength(1)
+})
+
+test("a rejected scan permission stops design_impeccable_scan before any runner", async () => {
+  const seen: string[][] = []
+  const exec = async (argv: string[]): Promise<SupervisedRun> => {
+    seen.push(argv)
+    return { kind: "exited", exitCode: 0, signalCode: null, stdout: "[]", stderr: "" }
+  }
   const refused = createFakeContext({
     assert: () => {
       throw new Error("rejected")
     },
   })
-  await createPlugin({ exec }).setup(refused.context)
+  await createPlugin({ exec, which: () => null }).setup(refused.context)
   const blocked = refused.tools.get(SCAN_TOOL)?.execute as Execute
   await expect(blocked({ targets: ["src"] }, context)).rejects.toThrow("rejected")
-  expect(seen).toHaveLength(1)
+  expect(seen).toHaveLength(0)
   expect((await blocked({ targets: [] }, context)).metadata.ok).toBe(false)
 })
 
