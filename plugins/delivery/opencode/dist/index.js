@@ -6779,17 +6779,46 @@ function pendingReceipts(receipts) {
 function selectWindow(candidates, options) {
   return candidates.filter((candidate) => !options.skip(candidate)).map((candidate, index) => ({ candidate, index, at: options.lastAttempt(candidate) ?? Number.NEGATIVE_INFINITY })).sort((a, b) => a.at === b.at ? a.index - b.index : a.at < b.at ? -1 : 1).slice(0, options.limit).map((entry) => entry.candidate);
 }
-function receiptSettled(directory, receiptId) {
+function receiptSettled(directory, receiptId, onListError) {
   try {
     const own = readReceipt(resolve7(directory, `${receiptId}.json`));
     if (!own.ok)
       return false;
     if (own.receipt.outcome === "cleaned" || own.receipt.worktree.removed)
       return true;
-    return listReceipts(directory).some((receipt) => receipt.supersedes === receiptId);
+    try {
+      return listReceipts(directory).some((receipt) => receipt.supersedes === receiptId);
+    } catch (error) {
+      onListError?.(error);
+      return false;
+    }
   } catch {
     return false;
   }
+}
+function createPassListing(list = listReceipts) {
+  const seen = new Map;
+  return {
+    read: (directory, fresh = false) => {
+      const known = fresh ? undefined : seen.get(directory);
+      if (known !== undefined) {
+        if ("error" in known)
+          throw known.error;
+        return known.listing;
+      }
+      try {
+        const listing = list(directory);
+        seen.set(directory, { listing });
+        return listing;
+      } catch (error) {
+        seen.set(directory, { error });
+        throw error;
+      }
+    },
+    forget: (directory) => {
+      seen.delete(directory);
+    }
+  };
 }
 async function authorizeExplicit(pending, ask, sessionID, request, warn = (message, fields) => console.warn(`delivery: ${message}`, fields)) {
   const failed = (what) => (error) => warn(`${what} could not be recorded; the cleanup goes on`, { worktree: request.worktree, error: error instanceof Error ? error.message : String(error) });
@@ -6914,6 +6943,10 @@ function createPendingCleanup(deps) {
       warnBatch.flush("timed");
     }, deps.warnFlushMs ?? WARN_FLUSH_MS);
     warnTimer.unref?.();
+  };
+  const warnListFailed = (key, error) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    warnOnce(`list:${key}:${reason}`, "the pending receipts could not be listed; no receipt of this repository is cleaned", { repo: key, error: reason });
   };
   const observationMs = deps.cleanup?.bounds?.refReadMs ?? CLEANUP_BOUNDS.refReadMs;
   const sessionLookupMs = deps.sessionLookupMs ?? SESSION_LOOKUP_MS;
@@ -7201,7 +7234,7 @@ function createPendingCleanup(deps) {
     const key = await repo.key();
     if (key === null)
       return false;
-    return receiptSettled(resolve7(receiptDirectory(env, key)), receiptId);
+    return receiptSettled(resolve7(receiptDirectory(env, key)), receiptId, (error) => warnListFailed(key, error));
   };
   const dropLanding = async (repo, common, record, needsEvidence = true) => locked(repo, record.worktree, async () => {
     const current = readLanding(common, record.receiptId);
@@ -7431,11 +7464,11 @@ function createPendingCleanup(deps) {
     }
     return true;
   };
-  const settleClone = async (sessionKey, entry, finished = new Set) => {
+  const settleClone = async (sessionKey, entry, finished = new Set, scan) => {
     if (entry.receiptIds === undefined)
       return;
     const directory = resolve7(receiptDirectory(env, entry.key));
-    const settled = new Set(entry.receiptIds.filter((id) => finished.has(id) || receiptSettled(directory, id)));
+    const settled = new Set(entry.receiptIds.filter((id) => finished.has(id) || receiptSettled(directory, id, (error) => warnListFailed(entry.key, error))));
     if (settled.size === 0)
       return;
     try {
@@ -7444,12 +7477,20 @@ function createPendingCleanup(deps) {
         console.error(`delivery: landing records of ${entry.repo ?? entry.root} could not all be read; keeping its clone registration`);
         return;
       }
-      let pendingLeft;
+      let pendingLeft = false;
       try {
         readdirSync5(directory);
-        pendingLeft = pendingReceipts(listReceipts(directory)).some((receipt) => !settled.has(receipt.receiptId));
       } catch {
         pendingLeft = true;
+      }
+      if (!pendingLeft) {
+        try {
+          const listing = scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory);
+          pendingLeft = pendingReceipts(listing).some((receipt) => !settled.has(receipt.receiptId));
+        } catch (error) {
+          warnListFailed(entry.key, error);
+          pendingLeft = true;
+        }
       }
       if (pendingLeft)
         return;
@@ -7464,7 +7505,7 @@ function createPendingCleanup(deps) {
       console.error(`delivery: clone registry gc failed for ${entry.repo ?? entry.root}`, error);
     }
   };
-  const gcClones = async () => {
+  const gcClones = async (scan) => {
     const mine = own.veto() ?? await own.observe();
     if (mine === null)
       return;
@@ -7480,7 +7521,7 @@ function createPendingCleanup(deps) {
       entries.set(key, mergeClone(entries.get(key), entry));
     for (const entry of entries.values())
       if (entry.key !== mine.key)
-        await settleClone(mine.key, entry);
+        await settleClone(mine.key, entry, undefined, scan);
   };
   const gc = async (receipt) => {
     const repos = [own];
@@ -7496,7 +7537,7 @@ function createPendingCleanup(deps) {
       await gcIn(repo);
     await gcClones();
   };
-  const runIn = async (repo, sessionID, idle) => {
+  const runIn = async (repo, sessionID, idle, scan) => {
     const finished = new Set;
     const key = await repo.key();
     if (key === null)
@@ -7504,10 +7545,9 @@ function createPendingCleanup(deps) {
     const directory = resolve7(receiptDirectory(env, key));
     let pending;
     try {
-      pending = pendingReceipts(listReceipts(directory));
+      pending = pendingReceipts(scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory, true));
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      warnOnce(`list:${key}:${reason}`, "the pending receipts could not be listed; no receipt of this repository is cleaned", { repo: key, error: reason });
+      warnListFailed(key, error);
       return finished;
     }
     const idOf = (receipt) => `${key}/${receipt.receiptId}`;
@@ -7574,6 +7614,7 @@ function createPendingCleanup(deps) {
       } else if (decision.action === "retry") {
         retriedAt.set(idOf(receipt), now());
         let result;
+        scan?.forget(directory);
         try {
           result = repo.foreign ? await cleanupDelivery({ receipt: path, repo: receipt.repo.nameWithOwner, repoPath: repo.cwd }, cwd, {
             env,
@@ -7589,9 +7630,11 @@ function createPendingCleanup(deps) {
           });
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
+          scan?.forget(directory);
           warnOnce(`retry-threw:${idOf(receipt)}:${reason}`, "the cleanup retry of a landed receipt failed", { receiptId: receipt.receiptId, repo: key, error: reason });
           continue;
         }
+        scan?.forget(directory);
         if (!result.ok) {
           warnOnce(`retry-refused:${idOf(receipt)}:${result.reason}`, "the cleanup retry of a landed receipt was refused", {
             receiptId: receipt.receiptId,
@@ -7616,15 +7659,15 @@ function createPendingCleanup(deps) {
   const run = async (sessionID, idle) => {
     passRunning = true;
     try {
-      await runAll(sessionID, idle);
+      await runAll(sessionID, idle, createPassListing(deps.listReceipts));
     } finally {
       passRunning = false;
       clearWarnTimer();
       warnBatch.flush();
     }
   };
-  const runAll = async (sessionID, idle) => {
-    await runIn(own, sessionID, idle);
+  const runAll = async (sessionID, idle, scan) => {
+    await runIn(own, sessionID, idle, scan);
     const mine = own.veto() ?? await own.observe();
     if (mine !== null) {
       let entries = [];
@@ -7639,10 +7682,10 @@ function createPendingCleanup(deps) {
         const repo = await cloneAt(entry);
         if (repo === null)
           continue;
-        await settleClone(mine.key, entry, await runIn(repo, sessionID, idle));
+        await settleClone(mine.key, entry, await runIn(repo, sessionID, idle, scan), scan);
       }
     }
-    await gcClones();
+    await gcClones(scan);
   };
   const boundedBy = async (work, ms) => {
     let timer;

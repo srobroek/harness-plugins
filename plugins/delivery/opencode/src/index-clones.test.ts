@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, setDefaultTim
 import { execFileSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { readReports, runningDirectory } from "@srobroek/opencode-lib/running-reports"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
 import { landingFile, readLanding, removeClaim, writeClaim } from "@srobroek/opencode-lib/worktree-claims"
@@ -11,7 +11,7 @@ import * as realCleanup from "./cleanup.ts"
 import { registryFile } from "./clone-registry.ts"
 import { type CliRunner, runCli } from "./forge-adapter.ts"
 import * as realLand from "./land.ts"
-import { buildReceipt, type GitRunner, type LandingReceipt, listReceipts, receiptDirectory, repositoryContext, writeReceipt } from "./landing-receipt.ts"
+import { buildReceipt, type GitRunner, type LandingReceipt, listReceipts, receiptDirectory, receiptId, repositoryContext, writeReceipt } from "./landing-receipt.ts"
 import { GRACE_MS } from "./pending-cleanup.ts"
 
 // Landing needs a forge and cleanup needs a real remote; both are replaced so the test sees only how
@@ -152,6 +152,7 @@ async function session(
   sessionID = "s",
   cleanup?: NonNullable<Parameters<typeof import("./index.ts").setupDelivery>[1]>["cleanup"],
   observe?: GitRunner,
+  listing?: (directory: string) => LandingReceipt[],
 ): Promise<Session> {
   const fake = createFakeContext({ directory: repoA })
   hostHasReporters(fake, repoA)
@@ -164,6 +165,7 @@ async function session(
     debounceMs: 0,
     ...(cleanup === undefined ? {} : { cleanup }),
     ...(observe === undefined ? {} : { observe }),
+    ...(listing === undefined ? {} : { listReceipts: listing }),
   })
   disposers.push(dispose)
   const call = { sessionID, agent: "a", messageID: "m", id: "c", signal: new AbortController().signal }
@@ -305,6 +307,90 @@ test("a clone stays registered while another receipt of its repository is still 
     expect(cleanupCalls.map((call) => call.params.receipt)).toContain(join(directory, `${second.receiptId}.json`))
   } finally {
     rmSync(other, { recursive: true, force: true })
+  }
+})
+
+/** Another landing in the same repository (PR 8), for `path`, that this session never registered. */
+const secondLanding = (path: string, now: number) =>
+  receiptIn(repoB, now, {
+    pr: {
+      number: 8,
+      url: "https://github.com/o/b/pull/8",
+      state: "MERGED",
+      baseRefName: "main",
+      headRefName: "feat-two",
+      headRefOid: "c".repeat(40),
+      mergeCommitOid: "d".repeat(40),
+      mergedAt: "2027-01-15T08:00:00.000Z",
+    },
+    branch: { name: "feat-two", deletedRemote: true, remoteAbsenceVerifiedAt: "2027-01-15T08:00:01.000Z", autoDeleteSetting: "on" },
+    worktree: { path, removed: false, localRefDeleted: false, absenceVerifiedAt: null },
+  })
+
+test("a pass lists a clone's receipt directory once: the settle scan reuses the pass's listing", async () => {
+  const scanned: string[] = []
+  const s = await session("s", undefined, undefined, (directory) => {
+    scanned.push(resolve(directory))
+    return listReceipts(directory)
+  })
+  const { directory } = await landAndSettle(s)
+  scanned.length = 0
+  await s.idle()
+  expect(await registryOf()).toBeUndefined()
+  expect(scanned.filter((entry) => entry === resolve(directory))).toHaveLength(1)
+})
+
+test("a receipt a cleanup adds during the pass keeps the clone registered: the settle scan reads again", async () => {
+  const other = mkdtempSync(join(tmpdir(), "clones-worktree2-"))
+  try {
+    const s = await session()
+    await s.land()
+    const registry = await registryOf()
+    const directory = receiptDirectory(env(), registry?.clones[0]?.key as string)
+    const second = await secondLanding(other, Date.now() + 100)
+    // The first receipt's cleanup succeeds, and another pending receipt appears while the pass runs.
+    onCleanup = () => {
+      writeReceipt(second, directory)
+      return REMOVED
+    }
+    cleanupResult = FAILED
+    cleanupCalls = []
+    await s.idle()
+    expect(cleanupCalls).toHaveLength(1)
+    expect((await registryOf())?.clones).toHaveLength(1)
+  } finally {
+    rmSync(other, { recursive: true, force: true })
+  }
+})
+
+test("a receipt directory past the listing cap keeps the clone registered and is reported once with its repository", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  try {
+    const s = await session()
+    await s.land()
+    const registry = await registryOf()
+    const key = registry?.clones[0]?.key as string
+    const directory = receiptDirectory(env(), key)
+    const base = await receiptIn(repoB, Date.now() + 10_000)
+    const padding = Array.from({ length: 1001 }, (_, index) => {
+      const at = Date.now() + 10_000 + index
+      return { ...base, receiptId: receiptId(at, base.pr.mergeCommitOid), emittedAt: new Date(at).toISOString() }
+    })
+    // The cleanup succeeds, and the directory is past the cap by the time the pass looks at it again.
+    onCleanup = () => {
+      for (const entry of padding) writeFileSync(join(directory, `${entry.receiptId}.json`), JSON.stringify(entry))
+      return REMOVED
+    }
+    cleanupCalls = []
+    await s.idle()
+    expect(cleanupCalls).toHaveLength(1)
+    expect((await registryOf())?.clones).toHaveLength(1)
+    const listed = warn.mock.calls.filter((call) => String(call[0]).includes("could not be listed"))
+    expect(listed).toHaveLength(1)
+    expect(listed[0]?.[1]).toMatchObject({ repo: key })
+    expect(JSON.stringify(listed[0]?.[1])).toContain("exceeds cap")
+  } finally {
+    warn.mockRestore()
   }
 })
 

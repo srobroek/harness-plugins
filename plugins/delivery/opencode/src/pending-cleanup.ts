@@ -199,16 +199,55 @@ export function selectWindow<T extends { receiptId: string }>(
  * Positive evidence that a receipt needs no more cleanup: it is readable and cleaned, or a readable
  * later receipt supersedes it. A missing directory or an unreadable receipt is never evidence.
  */
-export function receiptSettled(directory: string, receiptId: string): boolean {
+export function receiptSettled(directory: string, receiptId: string, onListError?: (error: unknown) => void): boolean {
   try {
     const own = readReceipt(resolve(directory, `${receiptId}.json`))
     if (!own.ok) return false
     if (own.receipt.outcome === "cleaned" || own.receipt.worktree.removed) return true
-    return listReceipts(directory).some((receipt) => receipt.supersedes === receiptId)
+    try {
+      return listReceipts(directory).some((receipt) => receipt.supersedes === receiptId)
+    } catch (error) {
+      // Still no evidence (fail closed), but a listing that cannot be read is said, not swallowed.
+      onListError?.(error)
+      return false
+    }
   } catch {
     return false
   }
 }
+
+/**
+ * One pass's listings, for scans only (which receipts are pending, so which repository to visit or keep
+ * registered). Never an authority to delete: {@link receiptSettled} reads fresh and is what a removal or a
+ * landing-record drop relies on. A listing that failed is remembered too, so the pass reports it once.
+ * `forget` drops a directory's entry once the pass may have written there (a cleanup adds a continuation
+ * receipt), so the next scan of it reads again.
+ */
+export function createPassListing(list: (directory: string) => LandingReceipt[] = listReceipts) {
+  const seen = new Map<string, { listing: LandingReceipt[] } | { error: unknown }>()
+  return {
+    /** The listing of `directory`; `fresh` reads it again and replaces the remembered one. A failure is thrown. */
+    read: (directory: string, fresh = false): LandingReceipt[] => {
+      const known = fresh ? undefined : seen.get(directory)
+      if (known !== undefined) {
+        if ("error" in known) throw known.error
+        return known.listing
+      }
+      try {
+        const listing = list(directory)
+        seen.set(directory, { listing })
+        return listing
+      } catch (error) {
+        seen.set(directory, { error })
+        throw error
+      }
+    },
+    forget: (directory: string) => {
+      seen.delete(directory)
+    },
+  }
+}
+export type PassListing = ReturnType<typeof createPassListing>
 
 /**
  * `authorize` for an explicit `delivery_cleanup` call. A refused call is a new denial, whatever
@@ -257,6 +296,8 @@ export const GRACE_MS = Math.max(10_000, STOP_GRACE_MS + 7_000)
 export type BackgroundJob = ReportJob
 
 export type PendingDeps = {
+  /** The receipt listing a pass scans with (default: `listReceipts`); a seam for counting scans. */
+  listReceipts?: (directory: string) => LandingReceipt[]
   ctx: Context
   cwd: string
   env: NodeJS.ProcessEnv
@@ -480,6 +521,11 @@ export function createPendingCleanup(deps: PendingDeps) {
       warnBatch.flush("timed")
     }, deps.warnFlushMs ?? WARN_FLUSH_MS)
     warnTimer.unref?.()
+  }
+  /** A receipt directory that could not be listed (for example, past the listing cap), once per repository and reason. */
+  const warnListFailed = (key: string, error: unknown) => {
+    const reason = error instanceof Error ? error.message : String(error)
+    warnOnce(`list:${key}:${reason}`, "the pending receipts could not be listed; no receipt of this repository is cleaned", { repo: key, error: reason })
   }
   // The same ref-read bound `delivery_cleanup` uses (injectable through `cleanup.bounds`), not a fixed 5 s.
   const observationMs = deps.cleanup?.bounds?.refReadMs ?? CLEANUP_BOUNDS.refReadMs
@@ -898,7 +944,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   const dropEvidence = async (repo: Repository, receiptId: string): Promise<boolean> => {
     const key = await repo.key()
     if (key === null) return false
-    return receiptSettled(resolve(receiptDirectory(env, key)), receiptId)
+    return receiptSettled(resolve(receiptDirectory(env, key)), receiptId, (error) => warnListFailed(key, error))
   }
 
   /** Delete a landing record under its worktree's lock, only if it is still not denied and the evidence still holds. */
@@ -1216,10 +1262,10 @@ export function createPendingCleanup(deps: PendingDeps) {
    * later pass. A failure is reported and keeps it too. An entry with no receipt list (older) is left to
    * the count rule.
    */
-  const settleClone = async (sessionKey: string, entry: CloneEntry, finished: ReadonlySet<string> = new Set()) => {
+  const settleClone = async (sessionKey: string, entry: CloneEntry, finished: ReadonlySet<string> = new Set(), scan?: PassListing) => {
     if (entry.receiptIds === undefined) return
     const directory = resolve(receiptDirectory(env, entry.key))
-    const settled = new Set(entry.receiptIds.filter((id) => finished.has(id) || receiptSettled(directory, id)))
+    const settled = new Set(entry.receiptIds.filter((id) => finished.has(id) || receiptSettled(directory, id, (error) => warnListFailed(entry.key, error))))
     if (settled.size === 0) return
     try {
       const repo = await cloneAt(entry)
@@ -1230,12 +1276,21 @@ export function createPendingCleanup(deps: PendingDeps) {
       // Another receipt of that repository (one this session never registered) may still need the
       // clone to be found: keep the registration while any receipt is pending, or cannot be listed.
       // `listReceipts` reads a directory it cannot open as an empty one, so the directory is read first.
-      let pendingLeft: boolean
+      let pendingLeft = false
       try {
         readdirSync(directory)
-        pendingLeft = pendingReceipts(listReceipts(directory)).some((receipt) => !settled.has(receipt.receiptId))
       } catch {
         pendingLeft = true
+      }
+      if (!pendingLeft) {
+        try {
+          // A scan: the pass's listing is enough. A stale one can only hold a receipt that is settled since, which keeps the registration.
+          const listing = scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory)
+          pendingLeft = pendingReceipts(listing).some((receipt) => !settled.has(receipt.receiptId))
+        } catch (error) {
+          warnListFailed(entry.key, error)
+          pendingLeft = true
+        }
       }
       if (pendingLeft) return
       const known = registered.get(entry.key)
@@ -1249,7 +1304,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   }
 
   /** {@link settleClone} for every registration of the session's repository. */
-  const gcClones = async () => {
+  const gcClones = async (scan?: PassListing) => {
     const mine = own.veto() ?? (await own.observe())
     if (mine === null) return
     let listed: CloneEntry[]
@@ -1261,7 +1316,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     }
     const entries = new Map(listed.map((entry) => [entry.key, entry]))
     for (const [key, entry] of registered) entries.set(key, mergeClone(entries.get(key), entry))
-    for (const entry of entries.values()) if (entry.key !== mine.key) await settleClone(mine.key, entry)
+    for (const entry of entries.values()) if (entry.key !== mine.key) await settleClone(mine.key, entry, undefined, scan)
   }
 
   /** {@link gcIn} for the session's repository, the clones with pending receipts, and `receipt`'s repository; then the registry. */
@@ -1279,7 +1334,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   }
 
   /** One pass over `repo`'s pending receipts for a finished turn of `sessionID`. */
-  const runIn = async (repo: Repository, sessionID: string, idle: boolean): Promise<Set<string>> => {
+  const runIn = async (repo: Repository, sessionID: string, idle: boolean, scan?: PassListing): Promise<Set<string>> => {
     /** The receipts this pass found done: their worktree is gone, or the cleanup just succeeded. */
     const finished = new Set<string>()
     const key = await repo.key()
@@ -1287,11 +1342,11 @@ export function createPendingCleanup(deps: PendingDeps) {
     const directory = resolve(receiptDirectory(env, key))
     let pending: LandingReceipt[]
     try {
-      pending = pendingReceipts(listReceipts(directory))
+      // Read fresh when the pass starts on this repository; the pass's later scans of it reuse this read.
+      pending = pendingReceipts(scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory, true))
     } catch (error) {
       // Nothing is cleaned in this repository until the directory can be listed again (for example, past the listing cap).
-      const reason = error instanceof Error ? error.message : String(error)
-      warnOnce(`list:${key}:${reason}`, "the pending receipts could not be listed; no receipt of this repository is cleaned", { repo: key, error: reason })
+      warnListFailed(key, error)
       return finished
     }
     const idOf = (receipt: Pick<LandingReceipt, "receiptId">) => `${key}/${receipt.receiptId}`
@@ -1362,6 +1417,8 @@ export function createPendingCleanup(deps: PendingDeps) {
       } else if (decision.action === "retry") {
         retriedAt.set(idOf(receipt), now())
         let result: CleanupResult
+        // A cleanup may add a continuation receipt: whatever happens, the pass's listing of this directory is stale.
+        scan?.forget(directory)
         try {
           // `finalCheck` re-checks ownership after the proofs and before the removal. Another repository's
           // receipt is cleaned in its own clone, under that repository's coordination.
@@ -1381,9 +1438,11 @@ export function createPendingCleanup(deps: PendingDeps) {
               })
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)
+          scan?.forget(directory)
           warnOnce(`retry-threw:${idOf(receipt)}:${reason}`, "the cleanup retry of a landed receipt failed", { receiptId: receipt.receiptId, repo: key, error: reason })
           continue
         }
+        scan?.forget(directory)
         // A refusal says what is missing, once per reason; a later turn end tries again.
         if (!result.ok) {
           warnOnce(`retry-refused:${idOf(receipt)}:${result.reason}`, "the cleanup retry of a landed receipt was refused", {
@@ -1414,7 +1473,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     passRunning = true
     try {
       // A hung removal keeps the pass (and its lease) going; `warnOnce` arms a timer that flushes what is noted meanwhile.
-      await runAll(sessionID, idle)
+      await runAll(sessionID, idle, createPassListing(deps.listReceipts))
     } finally {
       passRunning = false
       clearWarnTimer()
@@ -1422,8 +1481,8 @@ export function createPendingCleanup(deps: PendingDeps) {
     }
   }
 
-  const runAll = async (sessionID: string, idle: boolean) => {
-    await runIn(own, sessionID, idle)
+  const runAll = async (sessionID: string, idle: boolean, scan: PassListing) => {
+    await runIn(own, sessionID, idle, scan)
     const mine = own.veto() ?? (await own.observe())
     if (mine !== null) {
       let entries: CloneEntry[] = []
@@ -1436,10 +1495,10 @@ export function createPendingCleanup(deps: PendingDeps) {
         if (disposed) return
         const repo = await cloneAt(entry)
         if (repo === null) continue
-        await settleClone(mine.key, entry, await runIn(repo, sessionID, idle))
+        await settleClone(mine.key, entry, await runIn(repo, sessionID, idle, scan), scan)
       }
     }
-    await gcClones()
+    await gcClones(scan)
   }
 
   /** `work`, or undefined once `ms` have passed: the hook returns, and the pass goes on in the chain. */

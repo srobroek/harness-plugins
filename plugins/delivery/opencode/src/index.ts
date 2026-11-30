@@ -194,7 +194,7 @@ async function isPrimary(ctx: Context, sessionID: string): Promise<boolean> {
 
 export async function setupDelivery(
   ctx: Context,
-  overrides: Pick<PendingDeps, "debounceMs" | "now" | "cleanup"> = {},
+  overrides: Pick<PendingDeps, "debounceMs" | "now" | "cleanup" | "listReceipts"> = {},
 ): Promise<() => Promise<void>> {
   const options = parseOptions(ctx.options as Record<string, unknown>)
   const directory = ctx.location.directory

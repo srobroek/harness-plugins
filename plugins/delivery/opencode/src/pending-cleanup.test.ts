@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { LandingReceipt } from "./landing-receipt.ts"
-import { createWarnBatch, nudgeText, type PendingFacts, pendingCleanupAction, pendingReceipts, selectWindow } from "./pending-cleanup.ts"
+import { createPassListing, createWarnBatch, nudgeText, type PendingFacts, pendingCleanupAction, pendingReceipts, selectWindow } from "./pending-cleanup.ts"
 
 const receipt = (over: Record<string, unknown> = {}) =>
   ({
@@ -255,5 +255,41 @@ describe("createWarnBatch", () => {
     m.advance(1001)
     pass(m, ["a"])
     expect(m.seen).toEqual(["a", "a"])
+  })
+})
+
+describe("createPassListing", () => {
+  const listed = [receipt({ receiptId: "r1" })]
+  test("lists a directory once for the pass and serves later scans from that read", () => {
+    const calls: string[] = []
+    const pass = createPassListing((directory) => (calls.push(directory), listed))
+    expect(pass.read("/d")).toBe(listed)
+    expect(pass.read("/d")).toBe(listed)
+    pass.read("/e")
+    expect(calls).toEqual(["/d", "/e"])
+  })
+
+  test("a fresh read replaces the remembered listing, and forget makes the next scan read again", () => {
+    let version = 0
+    const pass = createPassListing(() => [receipt({ receiptId: `r${++version}` })])
+    expect(pass.read("/d")[0]?.receiptId).toBe("r1")
+    expect(pass.read("/d", true)[0]?.receiptId).toBe("r2")
+    expect(pass.read("/d")[0]?.receiptId).toBe("r2")
+    pass.forget("/d")
+    expect(pass.read("/d")[0]?.receiptId).toBe("r3")
+  })
+
+  test("a failed listing is remembered and thrown again, not retried within the pass", () => {
+    let calls = 0
+    const pass = createPassListing(() => {
+      calls++
+      throw new Error("receipt directory scan exceeds cap of 1000 valid receipts: /d")
+    })
+    expect(() => pass.read("/d")).toThrow("exceeds cap")
+    expect(() => pass.read("/d")).toThrow("exceeds cap")
+    expect(calls).toBe(1)
+    pass.forget("/d")
+    expect(() => pass.read("/d")).toThrow("exceeds cap")
+    expect(calls).toBe(2)
   })
 })
