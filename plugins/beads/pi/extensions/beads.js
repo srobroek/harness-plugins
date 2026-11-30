@@ -5386,12 +5386,26 @@ function unclaimedBeads(actor, ids, rows) {
   }
   return refused;
 }
-function isGuardedOwnerUnblock(site, actor, rows) {
+function isGuardedReopen(site, rows, from, holder) {
   const [id] = site.ids;
-  if (!actor || !id || site.ids.length !== 1 || site.verb !== "update" || site.shape.globals.length !== 0)
+  if (!id || site.ids.length !== 1 || site.verb !== "update" || site.shape.globals.length !== 0)
     return false;
-  const expected = [id, "--status", "open", "--if-status", "blocked", "--if-assignee", actor];
-  return site.words.length === expected.length && expected.every((word, index) => site.words[index] === word) && rows.some((row) => row.id === id && row.status === "blocked" && row.assignee === actor);
+  const expected = [id, "--status", "open", "--if-status", from, "--if-assignee", holder];
+  return site.words.length === expected.length && expected.every((word, index) => site.words[index] === word) && rows.some((row) => row.id === id && row.status === from && row.assignee === holder);
+}
+function isGuardedOwnerUnblock(site, actor, rows) {
+  return actor !== "" && isGuardedReopen(site, rows, "blocked", actor);
+}
+function isGuardedUnownedReopen(site, rows) {
+  return isGuardedReopen(site, rows, "in_progress", "");
+}
+var UNOWNED_REOPEN = "bd update FULL_ID --status open --if-status in_progress --if-assignee ''";
+function claimResolution(site, actor, rows) {
+  if (site.verb === "update" && rows.some((row) => row.status === "blocked" && row.assignee === actor))
+    return `to unblock your bead, run bd update FULL_ID --status open --if-status blocked --if-assignee ${actor}; claim it before other updates`;
+  if (rows.some((row) => row.status === "in_progress" && row.assignee === ""))
+    return `nobody holds an in_progress bead without an assignee: reopen it with ${UNOWNED_REOPEN}, then claim it with \`bd update FULL_ID --claim\``;
+  return "claim the bead first with `bd update ID --claim`; a bead another session holds is worked and closed by that session or a session above it";
 }
 async function decideBeadWork(command, cwd, deps) {
   const sites = workSites(command);
@@ -5441,14 +5455,14 @@ async function decideBeadWork(command, cwd, deps) {
         cause: `bd show printed no issue list for ${site.ids.join(", ")}, so the claim cannot be checked`,
         resolution: "retry once bd answers; the command was refused without proof of the claim"
       };
-    if (isGuardedOwnerUnblock(site, deps.actor, rows))
+    if (isGuardedOwnerUnblock(site, deps.actor, rows) || isGuardedUnownedReopen(site, rows))
       continue;
     const refused = unclaimedBeads(deps.actor, site.ids, rows);
     if (refused.length > 0)
       return {
         gate: CLAIM_GATE,
         cause: `${named} works on ${refused.join(", ")}, which this session (${deps.actor}) has not claimed`,
-        resolution: site.verb === "update" && rows.some((row) => row.status === "blocked" && row.assignee === deps.actor) ? `to unblock your bead, run bd update FULL_ID --status open --if-status blocked --if-assignee ${deps.actor}; claim it before other updates` : "claim the bead first with `bd update ID --claim`; a bead another session holds is worked and closed by that session or a session above it"
+        resolution: claimResolution(site, deps.actor, rows)
       };
   }
   return;

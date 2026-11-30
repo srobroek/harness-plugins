@@ -309,6 +309,39 @@ describe("decideBeadWork", () => {
     expect(await decide(`bd update p-1 --status open --if-status blocked --if-assignee ${ACTOR} 2>&1`, table)).toBeUndefined()
   })
 
+  test("any session may reopen an in_progress bead nobody holds, guarded on bd's compare-and-set", async () => {
+    const table = { "p-1": { status: "in_progress", assignee: "" } }
+    const command = "bd update p-1 --status open --if-status in_progress --if-assignee ''"
+    expect(await decide(command, table)).toBeUndefined()
+    expect(await decide(command.replace("''", '""'), table)).toBeUndefined()
+    expect(await decide(`${command} 2>&1`, table, [], `${ACTOR}/child`)).toBeUndefined()
+    for (const changed of [
+      command.replace("--if-status in_progress ", ""),
+      command.replace(" --if-assignee ''", ""),
+      command.replace("--if-assignee ''", "--if-assignee pi/other"),
+      command.replace("--status open", "--status closed"),
+      command.replace("--status open", "--assignee pi/root"),
+      `${command} --title changed`,
+      `${command} --force`,
+      command.replace("bd update", "bd --db /other update"),
+      command.replace("p-1", "p-1 p-2"),
+    ]) expect((await decide(changed, table))?.gate).toBe(CLAIM_GATE)
+    for (const row of [
+      { status: "in_progress", assignee: "pi/other" },
+      { status: "blocked", assignee: "" },
+      { status: "open", assignee: "" },
+    ]) expect((await decide(command, { "p-1": row }))?.gate).toBe(CLAIM_GATE)
+  })
+
+  test("a refused update on an unowned in_progress bead names the guarded reopen", async () => {
+    const refusal = await decide("bd update p-1 --assignee pi/root --force", { "p-1": { status: "in_progress", assignee: "" } })
+    expect(refusal?.cause).toContain("p-1 (in_progress, unassigned)")
+    expect(refusal?.resolution).toContain("bd update FULL_ID --status open --if-status in_progress --if-assignee ''")
+    const close = await decide(`bd close p-1 ${EVIDENCE}`, { "p-1": { status: "in_progress", assignee: "" } })
+    expect(close?.gate).toBe(CLAIM_GATE)
+    expect(close?.resolution).toContain("--if-assignee ''")
+  })
+
   test("a close without evidence is refused before any lookup", async () => {
     const calls: string[][] = []
     const refusal = await decide('bd close p-ab-1 --reason "done"', { "p-ab-1": { status: "in_progress", assignee: ACTOR } }, calls)

@@ -232,6 +232,17 @@ describe("bash gate", () => {
     expect((await bash(`bd close ab-2 ${EVIDENCE}`, CHILD)).result?.reason).toContain("held by pi/root")
   })
 
+  test("an in_progress bead nobody holds is reopened through bd's guard, then claimed", async () => {
+    const { bash } = setup({ "ab-1": { status: "in_progress", assignee: "" } })
+    const forced = await bash("bd update ab-1 --assignee pi/root --force")
+    expect(forced.result?.reason).toContain("--if-status in_progress --if-assignee ''")
+    const reopen = "bd update ab-1 --status open --if-status in_progress --if-assignee ''"
+    const passed = await bash(reopen, CHILD)
+    expect(passed.result).toBeUndefined()
+    expect(passed.command.endsWith(reopen)).toBe(true)
+    expect((await bash("bd update ab-1 --claim", CHILD)).result).toBeUndefined()
+  })
+
   test("a close without evidence is blocked", async () => {
     const { bash, calls } = setup({ "ab-2": { status: "in_progress", assignee: "pi/root" } })
     expect((await bash('bd close ab-2 --reason "done"')).result?.reason).toContain("(beads gate bd-close-evidence-gate)")

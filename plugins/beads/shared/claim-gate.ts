@@ -4,7 +4,9 @@
  * - claim before work: `bd close`/`done` and a lifecycle `bd update` (a `--status`, `--assignee` or
  *   `--defer` change, other than a claim) on a bead need that bead `in_progress` under this
  *   session's actor or one of its descendants', so a parent may still close the bead its child
- *   worked. Notes, labels, fields and comments are not work: any session may record them;
+ *   worked. Notes, labels, fields and comments are not work: any session may record them. Two
+ *   reopens guarded by bd's `--if-status`/`--if-assignee` compare-and-set pass without a claim: the
+ *   owner of a blocked bead, and any session on an in_progress bead with no assignee;
  * - close with evidence: a close needs a `--reason` (or `--reason-file`) that carries checkable
  *   evidence (a command, a changed path, a commit or PR, or a test result);
  * - a pi-subagents child edits files in a Beads checkout only while it holds a claim there.
@@ -345,15 +347,43 @@ export type WorkGateDeps = {
   gitWrappers?: readonly string[]
 }
 
-function isGuardedOwnerUnblock(site: WorkSite, actor: string, rows: readonly IssueRow[]): boolean {
+/**
+ * Whether `site` is exactly `bd update ID --status open --if-status <from> --if-assignee <holder>` on
+ * one bead whose row bd just returned matches both guards. bd checks the guards again when it writes.
+ */
+function isGuardedReopen(site: WorkSite, rows: readonly IssueRow[], from: string, holder: string): boolean {
   const [id] = site.ids
-  if (!actor || !id || site.ids.length !== 1 || site.verb !== "update" || site.shape.globals.length !== 0) return false
-  const expected = [id, "--status", "open", "--if-status", "blocked", "--if-assignee", actor]
+  if (!id || site.ids.length !== 1 || site.verb !== "update" || site.shape.globals.length !== 0) return false
+  const expected = [id, "--status", "open", "--if-status", from, "--if-assignee", holder]
   return (
     site.words.length === expected.length &&
     expected.every((word, index) => site.words[index] === word) &&
-    rows.some((row) => row.id === id && row.status === "blocked" && row.assignee === actor)
+    rows.some((row) => row.id === id && row.status === from && row.assignee === holder)
   )
+}
+
+/** The owner of a blocked bead reopens it. */
+function isGuardedOwnerUnblock(site: WorkSite, actor: string, rows: readonly IssueRow[]): boolean {
+  return actor !== "" && isGuardedReopen(site, rows, "blocked", actor)
+}
+
+/**
+ * Any session reopens an in_progress bead nobody holds, so that a session can then claim it: bd
+ * refuses `--claim` on an in_progress bead, and no session owns one without an assignee.
+ */
+function isGuardedUnownedReopen(site: WorkSite, rows: readonly IssueRow[]): boolean {
+  return isGuardedReopen(site, rows, "in_progress", "")
+}
+
+const UNOWNED_REOPEN = "bd update FULL_ID --status open --if-status in_progress --if-assignee ''"
+
+/** What a refused claim check tells the session to run instead. */
+function claimResolution(site: WorkSite, actor: string, rows: readonly IssueRow[]): string {
+  if (site.verb === "update" && rows.some((row) => row.status === "blocked" && row.assignee === actor))
+    return `to unblock your bead, run bd update FULL_ID --status open --if-status blocked --if-assignee ${actor}; claim it before other updates`
+  if (rows.some((row) => row.status === "in_progress" && row.assignee === ""))
+    return `nobody holds an in_progress bead without an assignee: reopen it with ${UNOWNED_REOPEN}, then claim it with \`bd update FULL_ID --claim\``
+  return "claim the bead first with `bd update ID --claim`; a bead another session holds is worked and closed by that session or a session above it"
 }
 
 /** Decide the claim and evidence gates for one bash command; `undefined` lets it through. */
@@ -408,16 +438,13 @@ export async function decideBeadWork(command: string, cwd: string, deps: WorkGat
         cause: `bd show printed no issue list for ${site.ids.join(", ")}, so the claim cannot be checked`,
         resolution: "retry once bd answers; the command was refused without proof of the claim",
       }
-    if (isGuardedOwnerUnblock(site, deps.actor, rows)) continue
+    if (isGuardedOwnerUnblock(site, deps.actor, rows) || isGuardedUnownedReopen(site, rows)) continue
     const refused = unclaimedBeads(deps.actor, site.ids, rows)
     if (refused.length > 0)
       return {
         gate: CLAIM_GATE,
         cause: `${named} works on ${refused.join(", ")}, which this session (${deps.actor}) has not claimed`,
-        resolution:
-          site.verb === "update" && rows.some((row) => row.status === "blocked" && row.assignee === deps.actor)
-            ? `to unblock your bead, run bd update FULL_ID --status open --if-status blocked --if-assignee ${deps.actor}; claim it before other updates`
-            : "claim the bead first with `bd update ID --claim`; a bead another session holds is worked and closed by that session or a session above it",
+        resolution: claimResolution(site, deps.actor, rows),
       }
   }
   return undefined
