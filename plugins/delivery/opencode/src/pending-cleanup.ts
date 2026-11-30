@@ -1740,17 +1740,21 @@ export function createPendingCleanup(deps: PendingDeps) {
    * is the snapshot's jobs plus the jobs of the last one that are gone from it: those stay, marked ended, for
    * {@link GRACE_MS}, because the host marks a job cancelled before its shell has exited.
    */
-  const beginReport = (sessionID: string, background: ReadonlyArray<BackgroundJob>): number => {
+  const beginReport = (sessionID: string, background: ReadonlyArray<BackgroundJob>, placement: "place" | "keep" = "place"): number => {
     const gen = ++generation
     const at = now()
-    const current: ReportJob[] = background.map((job) => ({
-      kind: job.kind,
-      ...(job.sessionID === undefined ? {} : { sessionID: job.sessionID }),
-      ...(job.childSessionID === undefined ? {} : { childSessionID: job.childSessionID }),
-      ...(job.shellID === undefined ? {} : { shellID: job.shellID }),
-      ...(job.command === undefined ? {} : { command: job.command }),
-      ...startedIn(job),
-    }))
+    // Only an idle snapshot places shells. Any other writer ("keep") carries the jobs as the last report held them, cwd or unplaced mark and all.
+    const current: ReportJob[] =
+      placement === "keep"
+        ? background.map((job) => ({ ...job }))
+        : background.map((job) => ({
+            kind: job.kind,
+            ...(job.sessionID === undefined ? {} : { sessionID: job.sessionID }),
+            ...(job.childSessionID === undefined ? {} : { childSessionID: job.childSessionID }),
+            ...(job.shellID === undefined ? {} : { shellID: job.shellID }),
+            ...(job.command === undefined ? {} : { command: job.command }),
+            ...startedIn(job),
+          }))
     const present = new Set(current.map(jobKey))
     const kept: ReportJob[] = []
     for (const job of reported.get(sessionID) ?? []) {
@@ -1840,7 +1844,7 @@ export function createPendingCleanup(deps: PendingDeps) {
       let gen: number
       if (entry === undefined) {
         // The jobs still running stay as they are; the ended ones whose window is over go, and the rest keep their marks.
-        gen = beginReport(sessionID, (reported.get(sessionID) ?? []).filter((job) => job.endedAt === undefined))
+        gen = beginReport(sessionID, (reported.get(sessionID) ?? []).filter((job) => job.endedAt === undefined), "keep")
       } else {
         gen = entry.gen
         entry.failed = false
@@ -1924,7 +1928,7 @@ export function createPendingCleanup(deps: PendingDeps) {
       ...lapsed.map(async (id) => {
         retrying.add(id)
         try {
-          const gen = beginReport(id, [])
+          const gen = beginReport(id, [], "keep")
           await recordHolds(id, gen)
           rearmIfFailed(id, gen)
         } finally {

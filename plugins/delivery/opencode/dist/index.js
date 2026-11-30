@@ -7927,10 +7927,10 @@ function createPendingCleanup(deps) {
     const cwd = shellDirectories.get(shellKey(job.sessionID, job.shellID));
     return cwd === undefined ? {} : { cwd };
   };
-  const beginReport = (sessionID, background) => {
+  const beginReport = (sessionID, background, placement = "place") => {
     const gen = ++generation;
     const at = now();
-    const current = background.map((job) => ({
+    const current = placement === "keep" ? background.map((job) => ({ ...job })) : background.map((job) => ({
       kind: job.kind,
       ...job.sessionID === undefined ? {} : { sessionID: job.sessionID },
       ...job.childSessionID === undefined ? {} : { childSessionID: job.childSessionID },
@@ -8016,7 +8016,7 @@ function createPendingCleanup(deps) {
     try {
       let gen;
       if (entry === undefined) {
-        gen = beginReport(sessionID, (reported.get(sessionID) ?? []).filter((job) => job.endedAt === undefined));
+        gen = beginReport(sessionID, (reported.get(sessionID) ?? []).filter((job) => job.endedAt === undefined), "keep");
       } else {
         gen = entry.gen;
         entry.failed = false;
@@ -8087,7 +8087,7 @@ function createPendingCleanup(deps) {
       ...lapsed.map(async (id) => {
         retrying.add(id);
         try {
-          const gen = beginReport(id, []);
+          const gen = beginReport(id, [], "keep");
           await recordHolds(id, gen);
           rearmIfFailed(id, gen);
         } finally {

@@ -5734,6 +5734,30 @@ describe("pending cleanup: one remover per worktree", () => {
         await h.finish()
       })
 
+      test("the grace timer prunes an ended job without placing a running unplaced shell; only the next idle places it", async () => {
+        const t = graceTimers()
+        const h = await harness("running-lagging-created-grace", { graceTimer: t.graceTimer })
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        const other = { kind: "shell", shellID: "shl_2", command: "sleep 61" }
+        await reportFrom(h, "ses_a", [job, other])
+        await reportFrom(h, "ses_a", [job]) // the other job has ended: a grace window, and a timer for it
+        await created(h, "shl_1", h.f.main) // joins after the idle snapshot
+        h.advance(GRACE_MS)
+        const [timer] = t.live()
+        expect(timer).toBeDefined()
+        await timer?.run()
+        await h.pending.settle()
+        expect(storedJobs(h)?.map((stored) => stored.shellID)).toEqual(["shl_1"]) // the ended job is pruned
+        expect(storedJobs(h)?.[0]).toMatchObject({ placeUnknown: true })
+        expect(storedJobs(h)?.[0]).not.toHaveProperty("cwd")
+        expect(await check(h)).toContain("not known yet")
+        await reportFrom(h, "ses_a", [job]) // the next idle places it
+        expect(storedJobs(h)?.[0]).toMatchObject({ cwd: realpathSync(h.f.main) })
+        expect(await check(h)).toBeUndefined()
+        await h.finish()
+      })
+
       test("two late joins, in the other order, are both placed by the next idle", async () => {
         const h = await harness("running-lagging-created-two")
         await h.pending.start()
