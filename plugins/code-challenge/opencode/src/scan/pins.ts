@@ -12,7 +12,7 @@ export const PINS: Record<string, string> = {
   // renovate: datasource=npm depName=jscpd
   jscpd: "5.4.3",
   // renovate: datasource=npm depName=eslint
-  eslint: "10.15.0",
+  eslint: "10.16.0",
   // renovate: datasource=npm depName=@e18e/eslint-plugin
   "@e18e/eslint-plugin": "0.8.1",
   // renovate: datasource=pypi depName=ruff
