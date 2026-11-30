@@ -1,3 +1,9 @@
+## delivery [0.18.3](https://github.com/srobroek/harness-plugins/compare/delivery--v0.18.2...delivery--v0.18.3) (2026-11-30)
+
+### Bug Fixes
+
+* **delivery:** scope failed running-report holds to affected worktrees ([f31436c](https://github.com/srobroek/harness-plugins/commit/f31436c18f66d0a8e0f8d0bc1ba6ef369438921c))
+
 ## delivery [0.18.2](https://github.com/srobroek/harness-plugins/compare/delivery--v0.18.1...delivery--v0.18.2) (2026-11-30)
 
 ### Bug Fixes
