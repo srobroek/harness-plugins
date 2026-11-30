@@ -14,14 +14,14 @@ supported-profile suite on every bump (`business-rules-ci`).
 
 cel-core is the only pure-Rust engine with a checker and with `CheckedExpr` input and output (MIT OR Apache-2.0).
 
-- Environment: first hash the FileDescriptorSet's bytes and refuse them when the SHA-256 differs from the
-  manifest's. Then build `Env::with_standard_library().with_proto_registry(Arc::new(registry))`, where the
-  registry is a `ProstProtoRegistry` over the FileDescriptorSet. Add each listed extension from the manifest, for example
+- Environment: hash the FileDescriptorSet's bytes first. If the SHA-256 differs from the manifest's, refuse them.
+  Then build `Env::with_standard_library().with_proto_registry(Arc::new(registry))`. The registry is a
+  `ProstProtoRegistry` over the FileDescriptorSet. Add each extension that the manifest lists, for example
   `with_extension(cel_core::ext::string_extension())`. The adapter maps the names by hand (about 40 lines), so
   keep its inventory explicit (G4).
 - Read a bundle entry: decode the `google.protobuf.Any`, then `CheckedExpr::decode(any.value.as_slice())`, then
   `Ast::new_checked(from_parsed_expr(&parsed)?, "", check_result_from_proto(&checked)?)`.
-- Activation: `DynamicMessage::deserialize` from the record's protobuf JSON, after schema validation.
+- Activation: `DynamicMessage::deserialize` on the record's protobuf JSON. Validate the record against the schema first.
 - Shared cel-spec suite: 1639 of 1640. That score measures the evaluation of good expressions only. The reject
   cases below measure its checker.
 
@@ -29,13 +29,13 @@ Why it is an evaluator and not a checker of record:
 
 - Its checker accepts `decision.status == 1` (string against int), which cel-go and cel-cpp reject.
 - Its parser always expands `cel.bind`, even when the profile excludes bindings. The adapter cannot turn that off.
-- So a rule that only cel-core checked is unchecked for this standard. A Rust tool that writes or checks rules
+- So the standard treats a rule that only cel-core checked as unchecked. A Rust tool that writes or checks rules
   validates each one with the reference checker before the rule ships or counts.
 - It has no runtime `cel.@block`, so it cannot run a compiled policy that uses `variables`.
 
-It needs an owner before it becomes a required engine: one maintainer, and no push between 2026-02-16 and the
-spike in 2026-11. The licence allows a fork, but a pinned version and a licence do not supply anyone to do the
-upgrades, the upstream fixes or the fork. Name that owner in the project's engineering doc.
+It needs an owner before it becomes a required engine. One maintainer owns it, and no push landed between
+2026-02-16 and the spike in 2026-11. The license allows a fork. A pinned version and a license do not supply anyone
+to do the upgrades, the upstream fixes or the fork. Name that owner in the project's engineering doc.
 
 A Python host can reach cel-core through a pyo3 binding of its own. In the spike it took 87 lines of Rust and
 built an abi3 wheel. Its checks still need the reference checker.

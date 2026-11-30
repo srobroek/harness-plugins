@@ -16,18 +16,18 @@ This skill lays out the CI jobs that enforce the `business-rules-cel` standard. 
 | Job | What it runs | Fails when | Rule |
 | --- | --- | --- | --- |
 | `environment` | Regenerate the descriptor set, the profile manifests and the environment files from the published JSON Schemas | `git status --porcelain -- <generated dirs>` is not empty, or the generator refuses a scope | G6, G7 |
-| `check` | The reference checker over every rule file, then build the bundle and verify its digests | A descriptor set that does not match its manifest, any issue (printed as `file:line:col: message`), a wrong output type for a slot, a refused policy feature, or a digest that does not match | G1, P2, C1 |
-| `engines` | The supported-profile suite on each selected engine, one matrix cell per engine, against the bundle from `check`, including the JCS vector | A case of the engine's role fails, the adapter does not reproduce the JCS vector, or the two checkers of record disagree on a standalone expression | G3 |
+| `check` | Reference checker over every rule file, bundle build, digest verification | Any issue (printed as `file:line:col: message`), a descriptor set that does not match its manifest, or a wrong slot type | G1, P2, C1 |
+| `engines` | The supported-profile suite and the JCS vector on each selected engine, one matrix cell each, with the bundle from `check` | A case of the engine's role fails, the JCS vector differs, or the checkers of record disagree on a standalone expression | G3 |
 | `conformance` | cel-spec's simple tests on every engine, compared with the committed failure baseline | An engine has no results, or its failure set changed | G3, G4 |
-| `authoring-tests` | `cel-expr eval -tests` over the typed test cases, with a verified `cel-expr` release | A case fails. Coverage is report-only: the recipe fails only on the CLI's exit status, which a failing case sets, and no step compares coverage with a threshold | G8 (the CLI reads the generated environment) |
+| `authoring-tests` | `cel-expr eval -tests` over the typed test cases, with a verified `cel-expr` release | A case fails. Coverage is report-only. Only the CLI's exit status fails the recipe, and a failing case sets it. No step compares coverage with a threshold | G8 (the CLI reads the generated environment) |
 | `ci-gate` | The one required check, over every job above | Any job failed | |
 
 Notes on each job:
 
-- **environment.** The generator writes everything from the schemas: the `.proto` files, the FileDescriptorSet
-  (`buf build --exclude-source-info`), one `<scope>.profile.json` per scope, and the JSON environment for
-  `cel-expr`. The drift check covers new untracked files too, which `git diff --exit-code` misses.
-- **check.** The reference checker prints every issue in every file, then exits non-zero if there was any. Each
+- **environment.** The generator writes everything from the schemas. The output has the `.proto` files and the
+  FileDescriptorSet (`buf build --exclude-source-info`). It includes a `<scope>.profile.json` for each scope, and the JSON
+  environment for `cel-expr`. The drift check covers new untracked files too, which `git diff --exit-code` misses.
+- **check.** The reference checker prints every issue in every file. Its exit code is non-zero if it found any. Each
   issue carries the file, line and column, and the host adds the rule's path in its file (for example
   `flow.yaml#/gates/review/requires/0`).
 - **bundle digests.** The checker's bytes are not reproducible: a re-check writes new bytes for the same rule.
@@ -42,12 +42,12 @@ Notes on each job:
   command that rebuilds it. When CI builds the bundle, upload it as an artifact for the `engines` job.
 - **engines.** Each engine reads the same case files and the same bundle. The suite runs on every engine the
   project selected, each in its own cell, so a missing engine shows as a failed job. Only the standalone
-  expressions go through both checkers of record. A policy file is compiled once, by the reference checker in
+  expressions go through both checkers of record. The reference checker compiles a policy file once, in
   `check`, and the engines evaluate its `CheckedExpr` from the bundle.
 - **conformance.** The scores are diagnostic. The job fails only on a missing engine or a changed failure set.
   Update the baseline on purpose, in its own commit, with the reason.
-- **cost.** When the project reports cel-go's static cost estimate, print it in the `check` job and label it an
-  estimate unless G5's two conditions hold.
+- **cost.** If the project reports cel-go's static cost estimate, print it in the `check` job. Unless G5's two conditions hold, label it an
+  estimate.
 
 ## Locally and in CI
 
@@ -58,9 +58,9 @@ all of them on every pull request.
 | --- | --- | --- |
 | Regenerate the environment | `just rules-gen` after a schema change, and commit the output with it | `rules-drift` fails on any difference |
 | Check the rules | `just rules-check` before each commit that touches a rule | The `check` job |
-| Build and verify the bundle | `just rules-bundle` when the project commits the bundle | The `check` job, which uploads it |
+| Bundle build and verification | `just rules-bundle`, if the project commits the bundle | The `check` job, which uploads it |
 | The supported-profile suite | The host engine's runner, such as `just rules-suite python` | Every selected engine, one matrix cell each |
-| Conformance | On an engine bump, to see the new failure set before the pull request | Every pull request |
+| Conformance | The new failure set after an engine bump, before the pull request | Every pull request |
 | Authoring tests | `cel-expr eval` and the MCP server while writing a rule (`business-rules-cel-authoring`) | The `authoring-tests` job |
 | Install `cel-expr` | The `install-cel-expr` recipe, one time | The same recipe, on every run |
 
@@ -71,7 +71,7 @@ reference checker, at the same pinned version.
 
 - Pin every engine exactly: `go.mod` (cel-go and its policy module), `uv.lock` (`cel-expr-python`), `Cargo.lock`
   with `=` requirements (cel-core), and the JS lockfile (`@bufbuild/cel`). Pin the tools in `mise.toml`.
-- The manifest's `checkers_of_record` names the checker versions. A bump of a checker of record changes the
+- The `checkers_of_record` field of the manifest names the checker versions. A bump of a checker of record changes the
   manifest, so the profile digest changes and every bundle entry becomes stale. The bump's pull request
   regenerates the environment and rebuilds the bundle.
 - A bump of any engine reruns `engines` and `conformance` in its own pull request, because they run on every
@@ -167,8 +167,8 @@ rules-cli-tests:
 
 `tools/rules_gen.py` and `tools/celcheck` stand for the project's own generator and reference checker
 (`business-rules-cel`, and its `go.md` reference). The `install-cel-expr` commands follow the signing steps of the
-`v0.4.0` release workflow. The checksum line format and the archive layout (`./cel-expr` at the top level) were
-checked on the Linux x86-64 archive in 2026-11. The signature and provenance commands were not run, so run the
+`v0.4.0` release workflow. A check on the Linux x86-64 archive in 2026-11 confirmed the checksum line format and the archive layout
+(`./cel-expr` at the top level). The signature and provenance commands were not run, so run the
 recipe once by hand before CI depends on it. The recipe fetches the Linux x86-64 archive for CI runners; on macOS,
 pick the `darwin` asset and use `shasum -a 256 -c` in place of `sha256sum -c`.
 
@@ -255,7 +255,7 @@ jobs:
           jobs: ${{ toJSON(needs) }}
 ```
 
-- The SHAs are the versions current in 2026-11. Let the project's updater move them, and run `pinact run --check`,
+- The SHAs are the versions current in 2026-11. Let the project's updater move them. Run `pinact run --check`,
   `actionlint` and `zizmor` on the workflow.
 - The trigger has no `paths:` filter, because `ci-gate` is a required check. To skip rule jobs on unrelated
   changes, use a `dorny/paths-filter` job and list the skipped jobs in `allowed-skips`.
