@@ -51,6 +51,8 @@ import {
   WORKFLOW_SECTION,
 } from "./routes.ts"
 
+const SETTLE_MS = 250
+
 /** Seams for tests; production passes none. */
 export type SpeckitPiDeps = {
   probe?: BeadsProbe
@@ -58,6 +60,8 @@ export type SpeckitPiDeps = {
   settingsPath?: string
   watchLedger?: typeof watchLedger
   verifyStep?: typeof verifyImplementStep
+  /** Runs a check once after the session settles; returns its cancel. Default: a short unref'd timer. */
+  settle?: (callback: () => void) => () => void
   readyWatch?: Pick<ReadyWatchOptions, "scan" | "defer">
 }
 
@@ -109,21 +113,26 @@ export function setupSpeckitPi(pi: ExtensionAPI, deps: SpeckitPiDeps = {}): void
   let implementRequest: string | undefined
   // Ready IDs found while the agent was busy; delivered once, when it is idle.
   const held = new Set<string>()
+  let cancelSettle: (() => void) | undefined
   const stopWatch = () => {
     implementRequest = undefined
     held.clear()
+    cancelSettle?.()
+    cancelSettle = undefined
     starting?.abort()
     starting = undefined
     watch?.runner.stop()
     watch = undefined
   }
   pi.on("session_shutdown", stopWatch)
-  // Never queue behind a streaming run: deliver held IDs only when idle, as one new turn.
-  const flush = (ctx: ExtensionContext) => {
-    if (watch === undefined || held.size === 0 || !ctx.isIdle()) return
+  // Never queue behind a streaming run: deliver held IDs only when idle, as one new turn. Held IDs
+  // stay while readiness is unknown (a failed scan) and drop only when a successful scan no longer lists them.
+  const flush = (ctx: ExtensionContext, expected: string) => {
+    if (watch?.id !== expected || held.size === 0 || !ctx.isIdle()) return
+    const snapshot = watch.runner.snapshot()
+    if (!snapshot.available) return
     const { id, parent } = watch
-    const ready = watch.runner.snapshot().ready
-    const ids = [...held].filter((candidate) => ready.includes(candidate)).sort()
+    const ids = [...held].filter((candidate) => snapshot.ready.includes(candidate)).sort()
     held.clear()
     if (ids.length === 0) return
     pi.sendMessage({
@@ -132,8 +141,20 @@ export function setupSpeckitPi(pi: ExtensionAPI, deps: SpeckitPiDeps = {}): void
       display: true,
     }, { triggerTurn: true })
   }
+  // Pi defers a turn started inside `agent_settled`, and a queued user stop runs after it: check later, outside the event.
+  const later = deps.settle ?? ((callback: () => void) => {
+    const timer = setTimeout(callback, SETTLE_MS)
+    timer.unref()
+    return () => clearTimeout(timer)
+  })
   pi.on("agent_settled", (event, ctx) => {
-    if (!event.aborted) flush(ctx)
+    if (event.aborted || watch === undefined || held.size === 0) return
+    const expected = watch.id
+    cancelSettle?.()
+    cancelSettle = later(() => {
+      cancelSettle = undefined
+      flush(ctx, expected)
+    })
   })
   pi.registerCommand("speckit-watch-stop", {
     description: "Stop the current SpecKit readiness watch",
@@ -199,7 +220,10 @@ export function setupSpeckitPi(pi: ExtensionAPI, deps: SpeckitPiDeps = {}): void
           ...deps.readyWatch,
           onReady(ids) {
             for (const ready of ids) held.add(ready)
-            flush(ctx)
+          },
+          onScan(ready) {
+            for (const candidate of held) if (!ready.includes(candidate)) held.delete(candidate)
+            flush(ctx, id)
           },
           onUnavailable() {
             notify(ctx, "SpecKit could not read readiness; the watch will retry")

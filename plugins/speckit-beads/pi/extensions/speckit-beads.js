@@ -1597,13 +1597,14 @@ molecule's unconditional \`implement\` step instead:
 
 - On Pi, call \`speckit_watch\` with \`action: "start"\` and \`parent\` set to the selected
   implement-step bead ID. Pass \`only\` for an explicit list of selected bead IDs.
-  Keep the watch ID. Do not use model turns or scheduled prompts to poll readiness.
+  The watch starts only after the user typed \`/speckit.implement\`, the step's
+  prerequisites and gates are closed, and the user confirms that exact scope in a Pi
+  dialog; a declined or unavailable dialog means no watch. Keep the watch ID. Do not use model turns or scheduled prompts to poll readiness.
 - On a watch alert, check \`speckit_watch\` status with the alert's \`watchId\`. Ignore
   alerts from stopped or replaced watches. On start, on a valid alert and when a
   worker finishes, run \`bd ready --parent <implement-step-id> --limit 0 --json\` in the
   same ledger. Recheck the run, approval gates and user filter. Only dispatch open,
-  unclaimed work beads in scope. Skip containers and human gates. A failed scan
-  means readiness is unknown, not that the run is done.
+  unclaimed work beads in scope. Skip containers and human gates. After a failed scan, leave the run open and retry readiness.
 - The watch displays newly ready beads, including work a closed dependency unblocks.
   Fill free lanes from **all** eligible beads, not just the IDs in the alert. Route by
   \`metadata.execution_agent_type\`; use the host's implementer for untyped work.
@@ -3196,7 +3197,7 @@ async function executeStart(input, directory, signal, lock = BEADS_LOCK) {
 
 // plugins/speckit-beads/pi-src/ready-watch.ts
 import { execFile } from "child_process";
-import { isAbsolute as isAbsolute8 } from "path";
+import { resolve as resolve8 } from "path";
 import { promisify } from "util";
 
 // lib/src/beads-pin.ts
@@ -3271,9 +3272,9 @@ function readyIds(value, only) {
 }
 async function watchLedger(cwd, env = process.env) {
   const store = pinnedEnvironment(cwd, env).BEADS_DIR;
-  if (store === undefined || store === "" || !isAbsolute8(store))
+  if (store === undefined || store === "")
     throw new Error("No Beads ledger resolves for this checkout");
-  return store;
+  return resolve8(cwd, store);
 }
 function watchEnv(ledger, base = process.env) {
   const env = {
@@ -3350,6 +3351,7 @@ function createReadyWatch(scope, options) {
         warned = false;
         if (announce && added.length > 0)
           options.onReady(added);
+        options.onScan?.(ids);
       } catch {
         if (abort.signal.aborted)
           return;
@@ -3377,7 +3379,7 @@ function createReadyWatch(scope, options) {
 
 // plugins/speckit-beads/pi-src/routes.ts
 import { homedir as homedir2 } from "os";
-import { isAbsolute as isAbsolute9, resolve as resolve8 } from "path";
+import { isAbsolute as isAbsolute8, resolve as resolve9 } from "path";
 var WORKFLOW_SECTION = "speckit_workflow";
 var MESSAGE_TYPE = "speckit-beads";
 function guardReason(settingsPath) {
@@ -3409,7 +3411,7 @@ User input: ${command.args}` };
 function toolPath(path, cwd) {
   const plain = path.startsWith("@") ? path.slice(1) : path;
   const expanded = plain === "~" ? homedir2() : plain.startsWith("~/") ? `${homedir2()}${plain.slice(1)}` : plain;
-  return isAbsolute9(expanded) ? expanded : resolve8(cwd, expanded);
+  return isAbsolute8(expanded) ? expanded : resolve9(cwd, expanded);
 }
 function readCommand(path) {
   const normal = path.replaceAll("\\", "/");
@@ -3427,6 +3429,7 @@ function guardInput(input, cwd) {
 }
 
 // plugins/speckit-beads/pi-src/speckit-beads.ts
+var SETTLE_MS = 250;
 var schema = (value) => value;
 var firstLine = (text) => text.split(`
 `, 1)[0] ?? text;
@@ -3467,21 +3470,26 @@ function setupSpeckitPi(pi, deps = {}) {
   let starting;
   let implementRequest;
   const held = new Set;
+  let cancelSettle;
   const stopWatch = () => {
     implementRequest = undefined;
     held.clear();
+    cancelSettle?.();
+    cancelSettle = undefined;
     starting?.abort();
     starting = undefined;
     watch?.runner.stop();
     watch = undefined;
   };
   pi.on("session_shutdown", stopWatch);
-  const flush = (ctx) => {
-    if (watch === undefined || held.size === 0 || !ctx.isIdle())
+  const flush = (ctx, expected) => {
+    if (watch?.id !== expected || held.size === 0 || !ctx.isIdle())
+      return;
+    const snapshot = watch.runner.snapshot();
+    if (!snapshot.available)
       return;
     const { id, parent } = watch;
-    const ready = watch.runner.snapshot().ready;
-    const ids = [...held].filter((candidate) => ready.includes(candidate)).sort();
+    const ids = [...held].filter((candidate) => snapshot.ready.includes(candidate)).sort();
     held.clear();
     if (ids.length === 0)
       return;
@@ -3491,9 +3499,20 @@ function setupSpeckitPi(pi, deps = {}) {
       display: true
     }, { triggerTurn: true });
   };
+  const later = deps.settle ?? ((callback) => {
+    const timer = setTimeout(callback, SETTLE_MS);
+    timer.unref();
+    return () => clearTimeout(timer);
+  });
   pi.on("agent_settled", (event, ctx) => {
-    if (!event.aborted)
-      flush(ctx);
+    if (event.aborted || watch === undefined || held.size === 0)
+      return;
+    const expected = watch.id;
+    cancelSettle?.();
+    cancelSettle = later(() => {
+      cancelSettle = undefined;
+      flush(ctx, expected);
+    });
   });
   pi.registerCommand("speckit-watch-stop", {
     description: "Stop the current SpecKit readiness watch",
@@ -3563,7 +3582,12 @@ The watch only reads readiness and alerts when idle; it launches nothing.`, { si
           onReady(ids) {
             for (const ready of ids)
               held.add(ready);
-            flush(ctx);
+          },
+          onScan(ready) {
+            for (const candidate of held)
+              if (!ready.includes(candidate))
+                held.delete(candidate);
+            flush(ctx, id);
           },
           onUnavailable() {
             notify(ctx, "SpecKit could not read readiness; the watch will retry");

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { isAbsolute } from "node:path"
+import { resolve } from "node:path"
 import { promisify } from "node:util"
 import { pinnedEnvironment, pinVariables, withoutInheritedPin } from "@srobroek/opencode-lib/beads-pin"
 
@@ -41,8 +41,9 @@ export function readyIds(value: unknown, only: readonly string[]): string[] {
  */
 export async function watchLedger(cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   const store = pinnedEnvironment(cwd, env).BEADS_DIR
-  if (store === undefined || store === "" || !isAbsolute(store)) throw new Error("No Beads ledger resolves for this checkout")
-  return store
+  if (store === undefined || store === "") throw new Error("No Beads ledger resolves for this checkout")
+  // A relative `BEADS_DIR` means relative to `cwd`, as the resolver reads it.
+  return resolve(cwd, store)
 }
 
 /** The environment of every watch read: pinned to `ledger`, with no inherited pin or `BEADS_DB` to move it. */
@@ -101,6 +102,8 @@ export type ReadyWatchOptions = {
   scan?: typeof scanReady
   defer?: Defer
   onReady(ids: string[]): void
+  /** After every successful scan, with all ready IDs: the only time readiness is known. */
+  onScan?(ids: string[]): void
   onUnavailable(): void
 }
 
@@ -127,6 +130,7 @@ export function createReadyWatch(scope: WatchScope, options: ReadyWatchOptions) 
         available = true
         warned = false
         if (announce && added.length > 0) options.onReady(added)
+        options.onScan?.(ids)
       } catch {
         if (abort.signal.aborted) return
         available = false

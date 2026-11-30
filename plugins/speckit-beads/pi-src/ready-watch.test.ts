@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 import { createReadyWatch, readyIds, unmetPrerequisite, watchEnv, watchLedger } from "./ready-watch.ts"
 
 const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "ready-watch-")))
@@ -19,6 +19,8 @@ test("the ledger is the checkout's own: an inherited foreign pin or BEADS_DB nev
   expect(await watchLedger(checkout, { BEADS_DB: join(foreign, "x.db") })).toBe(own)
   // A BEADS_DIR the user set, with no pin marker, is honoured as the Pi Beads gate honours it.
   expect(await watchLedger(checkout, { BEADS_DIR: foreign })).toBe(foreign)
+  // A relative BEADS_DIR is read against cwd, as the resolver does.
+  expect(await watchLedger(checkout, { BEADS_DIR: relative(checkout, foreign) })).toBe(foreign)
   await expect(watchLedger(join(sandbox, "none"), {})).rejects.toThrow()
 })
 

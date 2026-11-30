@@ -40,13 +40,14 @@ molecule's unconditional \`implement\` step instead:
 
 - On Pi, call \`speckit_watch\` with \`action: "start"\` and \`parent\` set to the selected
   implement-step bead ID. Pass \`only\` for an explicit list of selected bead IDs.
-  Keep the watch ID. Do not use model turns or scheduled prompts to poll readiness.
+  The watch starts only after the user typed \`/speckit.implement\`, the step's
+  prerequisites and gates are closed, and the user confirms that exact scope in a Pi
+  dialog; a declined or unavailable dialog means no watch. Keep the watch ID. Do not use model turns or scheduled prompts to poll readiness.
 - On a watch alert, check \`speckit_watch\` status with the alert's \`watchId\`. Ignore
   alerts from stopped or replaced watches. On start, on a valid alert and when a
   worker finishes, run \`bd ready --parent <implement-step-id> --limit 0 --json\` in the
   same ledger. Recheck the run, approval gates and user filter. Only dispatch open,
-  unclaimed work beads in scope. Skip containers and human gates. A failed scan
-  means readiness is unknown, not that the run is done.
+  unclaimed work beads in scope. Skip containers and human gates. After a failed scan, leave the run open and retry readiness.
 - The watch displays newly ready beads, including work a closed dependency unblocks.
   Fill free lanes from **all** eligible beads, not just the IDs in the alert. Route by
   \`metadata.execution_agent_type\`; use the host's implementer for untyped work.

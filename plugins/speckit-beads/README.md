@@ -168,8 +168,10 @@ it cannot run.
 | `speckit-taskstoissues`, `speckit-github-taskstoissues` | Refused. OpenCode: the `skill` tool does not load them, and their content becomes the refusal. pi: a typed command stops and shows the refusal. A `read` of the file returns it. |
 
 On interactive Pi, the main agent starts `speckit_watch` for the selected implement
-step. The extension checks readiness every few seconds without starting a model
-turn. It wakes the agent only when beads become ready. The agent also checks when
+step, but only after you typed `/speckit.implement`, the step's prerequisites and
+gates are closed, and you confirm the exact parent, filter and ledger in a dialog.
+The watch only reads readiness and launches nothing itself. The extension checks readiness every few seconds without starting a model
+turn. It wakes the agent only when beads become ready and the session is idle; alerts found while it is busy wait, and survive a failed scan. The agent also checks when
 workers finish and fills free lanes from all eligible beads. Empty or blocked
 queues keep the watch alive. It stops when the selected work is complete, the
 session ends, or you run `/speckit-watch-stop`.
