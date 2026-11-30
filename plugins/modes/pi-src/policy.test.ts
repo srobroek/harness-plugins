@@ -80,6 +80,10 @@ describe("the tool allowlist", () => {
     expect(effect(id, "mcp__context7__resolve_library_id", { libraryName: "x", query: "q" })).toBe("allow")
     expect(effect(id, "mcp__playwright__browser_navigate", { url: "https://example.com" })).toBe("deny")
   })
+  test.each(AGENT_IDS.map((id) => [id]))("%s refuses an unknown context7 tool and a server whose name starts with context7__", (id) => {
+    expect(effect(id, "mcp__context7__evil", {})).toBe("deny")
+    expect(effect(id, "mcp__context7__x__query_docs", { libraryId: "/x/y", query: "q" })).toBe("deny")
+  })
   test("a tool outside the mode is refused, pi-subagents runtime tools pass", () => {
     expect(decide("refactor", "ast_grep_replace", {})).toEqual({ effect: "deny", reason: "`ast_grep_replace` is not available in Refactor mode" })
     expect(effect("debug", "lsp_navigation", {})).toBe("deny")

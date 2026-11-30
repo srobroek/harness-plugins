@@ -41,8 +41,12 @@ export const RUNTIME_TOOLS: ReadonlySet<string> = new Set(["structured_output", 
  */
 export const MODE_MCP_SELECTORS: readonly string[] = ["mcp:context7"]
 
-/** Pi's built-in MCP names context7's tools `mcp__context7__<tool>`; they only look up library docs. */
-const CONTEXT7_TOOL_PREFIX = "mcp__context7__"
+/**
+ * context7's docs tools, which only look up library docs. Pi's built-in MCP names a tool
+ * `mcp__<server>__<tool>` with every character outside `[A-Za-z0-9_]` turned into `_`, so context7's
+ * `resolve-library-id` and `query-docs` become these. A prefix match would also pass a server named `context7__x`.
+ */
+const CONTEXT7_TOOLS: ReadonlySet<string> = new Set(["mcp__context7__resolve_library_id", "mcp__context7__query_docs"])
 
 const READ_TOOLS = ["read", "grep", "find", "ls"]
 /** pi-lens's read-only tools. Its rename and replace tools write files past the path checks, so no mode gets them. */
@@ -342,7 +346,7 @@ function indexVerdict(mode: AgentId, input: unknown): Verdict {
 
 /** The verdict on `toolName` called with `input` in `mode`. */
 export function decideToolCall(mode: AgentId, toolName: string, input: unknown, env: CallEnv): Verdict {
-  if (RUNTIME_TOOLS.has(toolName) || toolName.startsWith(CONTEXT7_TOOL_PREFIX)) return ALLOW
+  if (RUNTIME_TOOLS.has(toolName) || CONTEXT7_TOOLS.has(toolName)) return ALLOW
   if (CODE_RUNNING_TOOLS.has(toolName)) {
     return { effect: "deny", reason: `\`${toolName}\` runs code the ${MODE_ROLES[mode].name} mode guard cannot check; use bash` }
   }
