@@ -1786,7 +1786,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     const jobs = reported.get(sessionID)
     if (!jobs?.some((job) => job.shellID === shellID && job.sessionID === sessionID && job.endedAt === undefined && job.cwd === undefined && job.placeUnknown === true)) return
     const gen = beginReport(sessionID, jobs.filter((job) => job.endedAt === undefined))
-    void recordHolds(sessionID, gen).then(() => rearmIfFailed(sessionID, gen))
+    void recordHolds(sessionID, gen, jobs).then(() => rearmIfFailed(sessionID, gen))
   }
 
   const startTimer = (run: () => void | Promise<void>, ms: number): (() => void) => {
@@ -1878,7 +1878,7 @@ export function createPendingCleanup(deps: PendingDeps) {
    * `unsettled` entry, set by {@link beginReport}, goes only when this generation's write or clear
    * succeeds; a failure (a lease that cannot be taken included) sets its reason and keeps it.
    */
-  const recordHolds = async (sessionID: string, gen: number): Promise<void> => {
+  const recordHolds = async (sessionID: string, gen: number, unnarrowed?: ReadonlyArray<ReportJob>): Promise<void> => {
     const entry = unsettled.get(sessionID)
     if (entry === undefined || entry.gen !== gen || entry.deleting !== undefined) return
     const root = receiptDirectory(env)
@@ -1894,7 +1894,10 @@ export function createPendingCleanup(deps: PendingDeps) {
         if (jobs.length === 0) {
           if (disposed) return false
           clearReport(root, sessionID, activation)
-        } else writeReport(root, { sessionID, jobs, at, pid: process.pid, host: hostname(), instance: activation, gen })
+        } else {
+          // A write that places a shell the report held as unplaced narrows the hold: after disposal it writes the hold as it was.
+          writeReport(root, { sessionID, jobs: disposed && unnarrowed !== undefined ? [...unnarrowed] : jobs, at, pid: process.pid, host: hostname(), instance: activation, gen })
+        }
         return true
       })
       if (unsettled.get(sessionID)?.gen === gen) unsettled.delete(sessionID)

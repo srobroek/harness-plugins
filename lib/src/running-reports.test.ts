@@ -333,7 +333,20 @@ describe("what a removal needs, and what a report blocks", () => {
     expect(neededLookups(reports, forms, clock())).toEqual(["ses_a"])
     expect(reportBlock(reports, forms, lookups({ ses_a: at("/e"), ses_x: at("/elsewhere") }), clock(), identity)).toContain("not known yet")
     writeReport(root, report("ses_a", 1, jobs))
-    expect(readReports(root).reports[0]?.jobs).toEqual(jobs)
+    expect(readReports(root).reports[0]?.jobs).toEqual([{ kind: "shell", command: "sleep 60", placeUnknown: true, placedFor: "ses_x" }])
+  })
+
+  // Released readers know no `placeUnknown`: they hold a job that names no owning session, wherever the owners work.
+  test("an unplaced shell is written with no owner ids, so the frozen reader holds it too, and the join metadata is kept apart", () => {
+    const job: ReportJob = { kind: "shell", sessionID: "ses_x", childSessionID: "ses_c", shellID: "sh1", command: "sleep 60", placeUnknown: true }
+    writeReport(root, by(INSTANCE_A, "ses_a", 1, [job, { kind: "shell", sessionID: "ses_x", shellID: "sh2", command: "sleep 9", cwd: "/elsewhere" }]))
+    const wire = JSON.parse(readFileSync(reportFile(root, "ses_a", INSTANCE_A), "utf8")) as { jobs: Array<Record<string, unknown>> }
+    expect(wire.jobs[0]).toEqual({ kind: "shell", shellID: "sh1", command: "sleep 60", placeUnknown: true, placedFor: "ses_x" })
+    expect(wire.jobs[1]).toMatchObject({ sessionID: "ses_x", cwd: "/elsewhere" }) // a placed job is written as it is
+    const legacy = v1ReadReports(root)
+    const outside = () => ({ state: "at", directory: "/elsewhere" }) as const
+    expect(v1ReportBlock(legacy.reports, ["/w/linked"], outside, clock(), identity)).toContain("working directory is unknown")
+    expect(reportBlock(readReports(root).reports, ["/w/linked"], outside, clock(), identity)).toContain("not known yet")
   })
 
   test("a job with no recorded cwd runs where its owning session works, inside the worktree or below it", () => {

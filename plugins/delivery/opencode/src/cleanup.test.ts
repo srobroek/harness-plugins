@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { holdLease, outsideLocks, withLease } from "@srobroek/opencode-lib/lease-lock"
 import { blockWithoutSessionLookup, MAX_REPORT_BYTES, readReports, runningDirectory, runningLeaseFile, writeReport } from "@srobroek/opencode-lib/running-reports"
+import { readReports as v1ReadReports, reportBlock as v1ReportBlock } from "@srobroek/opencode-lib/testdata/running-reports-v1"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
 import {
   claimFile,
@@ -5736,6 +5737,44 @@ describe("pending cleanup: one remover per worktree", () => {
         await created(h, "shl_1", h.f.linked)
         await h.pending.settle()
         expect(await check(h)).toContain("running in the worktree")
+        await h.finish()
+      })
+
+      // Disposal removes no report, but a write that would narrow a hold must not follow it: the unplaced report stays.
+      test.each([
+        ["the unplaced report is already on disk", false],
+        ["the unplaced report's own write is still queued, and the narrowing one supersedes it", true],
+      ] as const)("a narrowing write queued on the lease does nothing after disposal, and the hold stays: %s", async (_name, initialPending) => {
+        const gate = Promise.withResolvers<void>()
+        let slept = 0
+        const h = await harness(`running-disposed-narrow-${initialPending}`, { idlePassMs: 50, disposeWaitMs: 100, lock: { waitMs: 60_000, sleep: (): Promise<void> => (++slept === 1 ? gate.promise : Bun.sleep(5)) } })
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        let idle: Promise<unknown> = Promise.resolve()
+        if (!initialPending) await reportFrom(h, "ses_a", [job])
+        const lease = await holdLease(runningLeaseFile(receiptDirectory(h.f.env)), { owner: "test" })
+        if (lease.kind !== "held") throw new Error("test could not take the lease")
+        if (initialPending) idle = reportFrom(h, "ses_a", [job]) // the conservative write waits on the lease
+        else void idle
+        const joining = created(h, "shl_1", h.f.main) // the narrowing write queues behind it
+        while (slept < 1) await Bun.sleep(2)
+        await h.pending.dispose()
+        await lease.release()
+        gate.resolve()
+        await Promise.all([idle, joining])
+        await Bun.sleep(100)
+        expect(storedJobs(h)?.[0]).toMatchObject({ shellID: "shl_1", placeUnknown: true })
+        expect(storedJobs(h)?.[0]).not.toHaveProperty("cwd")
+        await h.finish()
+      })
+
+      test("a report written for an unplaced shell is held by a reader that predates placeUnknown", async () => {
+        const h = await harness("running-unplaced-legacy")
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        await reportFrom(h, "ses_a", [job])
+        const legacy = v1ReadReports(receiptDirectory(h.f.env))
+        expect(v1ReportBlock(legacy.reports, [h.f.linked], () => ({ state: "at", directory: h.f.main }), { now: Date.now(), host: hostname(), instance: "other", alive: () => true }, (path) => path)).toContain("working directory is unknown")
         await h.finish()
       })
 

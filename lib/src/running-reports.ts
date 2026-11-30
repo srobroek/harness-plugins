@@ -33,9 +33,11 @@ export const MAX_REPORT_BYTES = 1024 * 1024
  * the `shell` call that started it, when it saw that call. `endedAt` is set by the
  * writer on a job that has left the session's job list but may still be running: the host marks a job cancelled before its
  * shell exits, so the job stays in the report, ended, for a grace window. `placeUnknown` marks a shell whose start was seen but whose
- * directory is not joined yet: it holds every worktree until a later report records its `cwd`.
+ * directory is not joined yet: it holds every worktree until a later report records its `cwd`. It is written without
+ * `sessionID` and `childSessionID` (see {@link wireJob}), so a released reader, which holds a job that names no owning
+ * session, holds it too; `placedFor` keeps the owner's id apart for the join.
  */
-export type ReportJob = { kind: string; sessionID?: string; childSessionID?: string; shellID?: string; command?: string; cwd?: string; placeUnknown?: true; endedAt?: number }
+export type ReportJob = { kind: string; sessionID?: string; childSessionID?: string; shellID?: string; command?: string; cwd?: string; placeUnknown?: true; placedFor?: string; endedAt?: number }
 
 /**
  * A session's last report from one server instance: its jobs, when it was written (`at`, for display and
@@ -87,10 +89,10 @@ export function parseReport(text: string): RunningReport | undefined {
   for (const job of raw.jobs) {
     if (!isObject(job) || typeof job.kind !== "string") return undefined
     // A field that is present must be text: a report that says something else is not one.
-    const fields = [job.sessionID, job.childSessionID, job.shellID, job.command, job.cwd]
+    const fields = [job.sessionID, job.childSessionID, job.shellID, job.command, job.cwd, job.placedFor]
     if (fields.some((field) => field !== undefined && typeof field !== "string")) return undefined
     if (job.endedAt !== undefined && (typeof job.endedAt !== "number" || !Number.isFinite(job.endedAt))) return undefined
-    const [sessionID, childSessionID, shellID, command, cwd] = fields.map(optionalString)
+    const [sessionID, childSessionID, shellID, command, cwd, placedFor] = fields.map(optionalString)
     jobs.push({
       kind: job.kind,
       ...(sessionID === undefined ? {} : { sessionID }),
@@ -99,6 +101,7 @@ export function parseReport(text: string): RunningReport | undefined {
       ...(command === undefined ? {} : { command }),
       ...(cwd === undefined ? {} : { cwd }),
       ...(job.placeUnknown === true ? { placeUnknown: true as const } : {}),
+      ...(placedFor === undefined ? {} : { placedFor }),
       ...(typeof job.endedAt === "number" ? { endedAt: job.endedAt } : {}),
     })
   }
@@ -122,12 +125,23 @@ export function readStored(path: string): Stored {
 }
 
 /**
+ * A job as it is written. A job whose start directory is not known (`placeUnknown`, no `cwd`) loses its owning session ids:
+ * a reader that predates `placeUnknown` judges a job with no owner as one whose working directory is unknown, and holds it,
+ * where it would otherwise place it where its owner works. The owner is kept as `placedFor`.
+ */
+export function wireJob(job: ReportJob): ReportJob {
+  if (job.placeUnknown !== true || job.cwd !== undefined) return job
+  const { sessionID, childSessionID: _child, ...rest } = job
+  return { ...rest, ...(sessionID === undefined ? {} : { placedFor: sessionID }) }
+}
+
+/**
  * Record `report` as its instance's one report of the session: a temp file and a rename. The caller holds
  * the store's lease and decides, by its own generation, that this write is the session's current one.
  * Throws when it cannot write.
  */
 export function writeReport(receiptsRoot: string, report: NewReport): void {
-  const full: RunningReport = { ...report, gen: report.gen ?? 0 }
+  const full: RunningReport = { ...report, jobs: report.jobs.map(wireJob), gen: report.gen ?? 0 }
   const text = JSON.stringify(full)
   if (Buffer.byteLength(text) > MAX_REPORT_BYTES) throw new Error(`the report of ${report.sessionID} is larger than ${MAX_REPORT_BYTES} bytes`)
   mkdirSync(runningDirectory(receiptsRoot), { recursive: true })

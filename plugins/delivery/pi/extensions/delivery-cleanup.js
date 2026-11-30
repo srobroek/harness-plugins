@@ -646,12 +646,12 @@ function parseReport(text) {
   for (const job of raw.jobs) {
     if (!isObject3(job) || typeof job.kind !== "string")
       return;
-    const fields = [job.sessionID, job.childSessionID, job.shellID, job.command, job.cwd];
+    const fields = [job.sessionID, job.childSessionID, job.shellID, job.command, job.cwd, job.placedFor];
     if (fields.some((field) => field !== undefined && typeof field !== "string"))
       return;
     if (job.endedAt !== undefined && (typeof job.endedAt !== "number" || !Number.isFinite(job.endedAt)))
       return;
-    const [sessionID, childSessionID, shellID, command, cwd] = fields.map(optionalString);
+    const [sessionID, childSessionID, shellID, command, cwd, placedFor] = fields.map(optionalString);
     jobs.push({
       kind: job.kind,
       ...sessionID === undefined ? {} : { sessionID },
@@ -660,6 +660,7 @@ function parseReport(text) {
       ...command === undefined ? {} : { command },
       ...cwd === undefined ? {} : { cwd },
       ...job.placeUnknown === true ? { placeUnknown: true } : {},
+      ...placedFor === undefined ? {} : { placedFor },
       ...typeof job.endedAt === "number" ? { endedAt: job.endedAt } : {}
     });
   }
