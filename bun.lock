@@ -24,7 +24,7 @@
         "@visulima/yaml": "2.0.0",
         "bun": "1.4.5",
         "conventional-changelog-conventionalcommits": "9.3.1",
-        "effect": "4.1.6",
+        "effect": "4.1.7",
         "fast-xml-parser": "5.12.1",
         "jsonc-parser": "3.3.1",
         "semantic-release": "25.0.9",
@@ -45,23 +45,23 @@
     },
     "plugins/agent-coder": {
       "name": "agent-coder",
-      "version": "0.14.2",
+      "version": "0.15.0",
     },
     "plugins/agent-efficiency": {
       "name": "agent-efficiency",
-      "version": "0.14.7",
+      "version": "0.15.0",
     },
     "plugins/agent-mechanic": {
       "name": "agent-mechanic",
-      "version": "0.9.1",
+      "version": "0.10.0",
     },
     "plugins/agent-researcher": {
       "name": "agent-researcher",
-      "version": "0.12.2",
+      "version": "0.13.0",
     },
     "plugins/agent-reviewer": {
       "name": "agent-reviewer",
-      "version": "0.16.0",
+      "version": "0.17.1",
     },
     "plugins/agent-seance": {
       "name": "agent-seance",
@@ -69,7 +69,7 @@
     },
     "plugins/architecture": {
       "name": "architecture",
-      "version": "0.13.1",
+      "version": "0.14.1",
     },
     "plugins/ast-grep": {
       "name": "ast-grep",
@@ -77,7 +77,7 @@
     },
     "plugins/autopilot": {
       "name": "autopilot",
-      "version": "1.4.3",
+      "version": "1.4.4",
     },
     "plugins/aws": {
       "name": "aws",
@@ -85,11 +85,11 @@
     },
     "plugins/beads": {
       "name": "beads",
-      "version": "1.5.1",
+      "version": "1.6.3",
     },
     "plugins/build": {
       "name": "build",
-      "version": "0.11.1",
+      "version": "0.12.0",
     },
     "plugins/chezmoi": {
       "name": "chezmoi",
@@ -101,15 +101,15 @@
     },
     "plugins/code-challenge": {
       "name": "code-challenge",
-      "version": "2.2.1",
+      "version": "2.3.1",
     },
     "plugins/debate": {
       "name": "debate",
-      "version": "1.1.0",
+      "version": "1.2.0",
     },
     "plugins/delivery": {
       "name": "delivery",
-      "version": "0.17.2",
+      "version": "0.18.1",
     },
     "plugins/dep-update": {
       "name": "dep-update",
@@ -117,7 +117,7 @@
     },
     "plugins/design": {
       "name": "design",
-      "version": "0.11.1",
+      "version": "0.12.2",
     },
     "plugins/docs": {
       "name": "docs",
@@ -125,31 +125,31 @@
     },
     "plugins/eli5": {
       "name": "eli5",
-      "version": "0.7.4",
+      "version": "0.8.0",
     },
     "plugins/find-tools": {
       "name": "find-tools",
-      "version": "0.6.1",
+      "version": "0.6.2",
     },
     "plugins/journeys": {
       "name": "journeys",
-      "version": "0.6.3",
+      "version": "0.6.4",
     },
     "plugins/lang-go": {
       "name": "lang-go",
-      "version": "0.10.1",
+      "version": "0.11.0",
     },
     "plugins/lang-python": {
       "name": "lang-python",
-      "version": "0.10.1",
+      "version": "0.11.0",
     },
     "plugins/lang-rust": {
       "name": "lang-rust",
-      "version": "0.10.1",
+      "version": "0.11.0",
     },
     "plugins/lang-typescript": {
       "name": "lang-typescript",
-      "version": "0.11.1",
+      "version": "0.12.0",
     },
     "plugins/lsp": {
       "name": "lsp",
@@ -157,15 +157,15 @@
     },
     "plugins/model-roles": {
       "name": "model-roles",
-      "version": "0.12.0",
+      "version": "0.12.1",
     },
     "plugins/modes": {
       "name": "modes",
-      "version": "1.4.1",
+      "version": "1.5.1",
     },
     "plugins/parley": {
       "name": "parley",
-      "version": "0.5.1",
+      "version": "0.5.2",
     },
     "plugins/plugin-audit": {
       "name": "plugin-audit",
@@ -173,15 +173,15 @@
     },
     "plugins/project": {
       "name": "project",
-      "version": "1.0.3",
+      "version": "1.1.0",
     },
     "plugins/project-secrets": {
       "name": "project-secrets",
-      "version": "1.0.3",
+      "version": "1.1.0",
     },
     "plugins/quality": {
       "name": "quality",
-      "version": "0.20.1",
+      "version": "0.21.0",
     },
     "plugins/repomix": {
       "name": "repomix",
@@ -189,7 +189,7 @@
     },
     "plugins/safety": {
       "name": "safety",
-      "version": "3.0.3",
+      "version": "3.0.4",
     },
     "plugins/secret-store": {
       "name": "secret-store",
@@ -197,11 +197,11 @@
     },
     "plugins/session": {
       "name": "session",
-      "version": "0.4.2",
+      "version": "0.4.3",
     },
     "plugins/speckit-beads": {
       "name": "speckit-beads",
-      "version": "2.0.0",
+      "version": "2.1.3",
     },
     "plugins/statusline": {
       "name": "statusline",
@@ -209,15 +209,15 @@
     },
     "plugins/subagent-worktree": {
       "name": "subagent-worktree",
-      "version": "0.9.5",
+      "version": "0.9.8",
     },
     "plugins/toolchain": {
       "name": "toolchain",
-      "version": "0.11.1",
+      "version": "0.12.0",
     },
     "plugins/trunk-dev": {
       "name": "trunk-dev",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
     "plugins/whats-new": {
       "name": "whats-new",
@@ -225,11 +225,11 @@
     },
     "plugins/worktrunk": {
       "name": "worktrunk",
-      "version": "0.7.3",
+      "version": "0.7.4",
     },
   },
   "overrides": {
-    "effect": "4.1.6",
+    "effect": "4.1.7",
   },
   "packages": {
     "@actions/core": ["@actions/core@3.0.1", "", { "dependencies": { "@actions/exec": "^3.0.0", "@actions/http-client": "^4.0.0" } }, "sha512-a6d/Nwahm9fliVGRhdhofo40HjHQasUPusmc7vBfyky+7Z+P2A1J68zyFVaNcEclc/Se+eO595oAr5nwEIoIUA=="],
@@ -946,7 +946,7 @@
 
     "ecdsa-sig-formatter": ["ecdsa-sig-formatter@1.0.11", "", { "dependencies": { "safe-buffer": "^5.0.1" } }, "sha512-nagl3RYrbNv6kQkeJIpt6NJZy8twLB/2vtz6yN9Z4vRKHN4/QZJIEbqohALSgwKdnksuY3k5Addp5lg8sVoVcQ=="],
 
-    "effect": ["effect@4.1.6", "", {}, "sha512-P3CxMsdcSCle/7/FnPILd9GJkNqGtduKam2LX9Xsb8LoOjmeQ9Kmsuh16JwtIthaxLyiTCOzUUt+PZsXIohl+A=="],
+    "effect": ["effect@4.1.7", "", {}, "sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing=="],
 
     "electron-to-chromium": ["electron-to-chromium@1.5.492", "", {}, "sha512-4uMs7omhajKiud0GqALLTazS/zyvHLTLmDWVTR+e6BnyJo5bSNrph/JoRWEFJJmY75ct9hCiSGsbFF9fLe5gDw=="],
 
