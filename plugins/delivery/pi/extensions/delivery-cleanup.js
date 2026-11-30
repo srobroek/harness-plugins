@@ -728,8 +728,8 @@ var UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.)(
 function mayReach(command, cwd, forms, canonical) {
   if (above(cwd, forms))
     return true;
-  if (command === undefined)
-    return false;
+  if (command === undefined || command.trim() === "")
+    return true;
   if (UNCERTAIN_REACH.test(command))
     return true;
   return command.split(/[\s;&|(){}<>=:,]+/).some((word) => word !== "" && !word.startsWith("-") && within(canonical(resolve2(cwd, word)), forms));

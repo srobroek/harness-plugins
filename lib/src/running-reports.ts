@@ -244,13 +244,14 @@ const UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.
 /**
  * Whether a job started in `cwd`, which is outside the worktree, may still reach it: its cwd holds the worktree, its command
  * changes directory, expands a variable, a substitution or `~`, or has a word that, taken as a path from `cwd`, lands in the
- * worktree once symlinks are resolved. A command that is not known cannot be shown to stay out, so it is no evidence.
+ * worktree once symlinks are resolved. A command that is not known (missing, empty or blank) cannot be shown to stay out,
+ * so it holds: the host lists a shell with its command, so an absent one is a payload this reader does not understand.
  * Words are split on blanks and shell punctuation, with `=` and `:` too, so `--directory=../linked` is read. Conservative:
  * it is a text check, and a command it cannot read as paths holds.
  */
 function mayReach(command: string | undefined, cwd: string, forms: readonly string[], canonical: (path: string) => string): boolean {
   if (above(cwd, forms)) return true
-  if (command === undefined) return false
+  if (command === undefined || command.trim() === "") return true
   if (UNCERTAIN_REACH.test(command)) return true
   return command
     .split(/[\s;&|(){}<>=:,]+/)

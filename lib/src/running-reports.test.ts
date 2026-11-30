@@ -279,7 +279,7 @@ describe("what a removal needs, and what a report blocks", () => {
 
   test("a job that records its cwd is judged by it alone: no lookup, and it holds only inside the worktree", () => {
     const inside = [stored("ses_a", [{ kind: "shell", sessionID: "ses_x", cwd: "/real/w/linked/sub" }])]
-    const outside = [stored("ses_a", [{ kind: "shell", sessionID: "ses_x", cwd: "/elsewhere" }])]
+    const outside = [stored("ses_a", [{ kind: "shell", sessionID: "ses_x", command: "sleep 60", cwd: "/elsewhere" }])]
     expect(neededLookups(inside, forms, clock())).toEqual(["ses_a"])
     expect(reportBlock(inside, forms, () => undefined, clock(), identity)).toContain("running in the worktree")
     expect(reportBlock(outside, forms, () => undefined, clock(), identity)).toBeUndefined()
@@ -320,6 +320,16 @@ describe("what a removal needs, and what a report blocks", () => {
     ])("shell syntax that hides the path holds, for both consumers: %s", (_name, command) => {
       expect(hold(command)).toContain("may reach the worktree")
       writeReport(root, { ...report("ses_a", 1, [{ kind: "shell", sessionID: "ses_x", command, cwd }]), host: "far", instance: "far:1:c" })
+      expect(blockWithoutSessionLookup(root, ["/w/linked"], { now: Date.now(), host: "box", alive }, identity)).toContain("may reach the worktree")
+    })
+    test.each([
+      ["no command", undefined],
+      ["an empty command", ""],
+      ["a blank command", "  \t "],
+    ])("a shell with a known outside cwd but %s holds: its reach cannot be ruled out, for both consumers", (_name, command) => {
+      const job: ReportJob = { kind: "shell", sessionID: "ses_x", cwd, ...(command === undefined ? {} : { command }) }
+      expect(reportBlock([stored("ses_a", [job])], ["/w/linked"], () => undefined, clock(), identity)).toContain("may reach the worktree")
+      writeReport(root, { ...report("ses_a", 1, [job]), host: "far", instance: "far:1:c" })
       expect(blockWithoutSessionLookup(root, ["/w/linked"], { now: Date.now(), host: "box", alive }, identity)).toContain("may reach the worktree")
     })
     test.each(["sleep 60", "bun run dev", "tail -f logs/out.txt", "node server.js --port 8080"])("a command that uses no path outside its cwd does not hold: %s", (command) => {
