@@ -616,11 +616,14 @@ export function createPendingCleanup(deps: PendingDeps) {
     if (waiting !== undefined) {
       awaitingCreated.delete(info.id)
       placeShell(waiting, info.cwd)
+      reconcile(waiting)
       return
     }
     createdDirectories.set(info.id, resolve(info.cwd))
     if (createdDirectories.size > CREATED_LIMIT) createdDirectories.delete(createdDirectories.keys().next().value as string)
   }
+  /** Set below, once reports can be written: records a cwd that joined after its shell was reported unplaced. */
+  let reconcile: (key: string) => void = () => {}
   const bindShell = (event: { tool: string; sessionID: string; status: string; result?: unknown }): void => {
     if (!isShellTool(event.tool) || event.status !== "completed") return
     const shellID = startedShellID(event.result)
@@ -1726,10 +1729,13 @@ export function createPendingCleanup(deps: PendingDeps) {
    * A shell job's start directory, when this Location saw the call that started it; the host's list carries none.
    * Kept in the report and in the session's unsettled mark.
    */
-  const startedIn = (job: BackgroundJob): { cwd?: string } => {
+  const startedIn = (job: BackgroundJob): { cwd?: string; placeUnknown?: true } => {
     if (job.kind !== "shell" || job.sessionID === undefined || job.shellID === undefined) return {}
-    const cwd = shellDirectories.get(shellKey(job.sessionID, job.shellID))
-    return cwd === undefined ? {} : { cwd }
+    const key = shellKey(job.sessionID, job.shellID)
+    const cwd = shellDirectories.get(key)
+    if (cwd !== undefined) return { cwd }
+    // Its result named the shell and its created event has not joined: the owner's directory says nothing about where it runs.
+    return awaitingCreated.get(job.shellID) === key ? { placeUnknown: true } : {}
   }
 
   /**
@@ -1766,6 +1772,21 @@ export function createPendingCleanup(deps: PendingDeps) {
     lastGen.set(sessionID, gen)
     unsettled.set(sessionID, { gen, at: stamp(), reason: "its report is still waiting to be written", failed: false, failures: 0, jobs })
     return gen
+  }
+
+  /**
+   * A shell was reported unplaced and its cwd has joined: write the session's report again with it. Only a report that still
+   * holds that shell as a running, unplaced job is rewritten, and under the usual generation rules (a newer report, a
+   * deletion or a clear leaves nothing to revive); anything else stays as it is.
+   */
+  reconcile = (key: string): void => {
+    const [sessionID, shellID] = key.split("\0")
+    if (disposed || sessionID === undefined || shellID === undefined) return
+    if (unsettled.get(sessionID)?.deleting !== undefined || pendingDeletes.has(sessionID)) return
+    const jobs = reported.get(sessionID)
+    if (!jobs?.some((job) => job.shellID === shellID && job.sessionID === sessionID && job.endedAt === undefined && job.cwd === undefined && job.placeUnknown === true)) return
+    const gen = beginReport(sessionID, jobs.filter((job) => job.endedAt === undefined))
+    void recordHolds(sessionID, gen).then(() => rearmIfFailed(sessionID, gen))
   }
 
   const startTimer = (run: () => void | Promise<void>, ms: number): (() => void) => {

@@ -32,9 +32,10 @@ export const MAX_REPORT_BYTES = 1024 * 1024
  * session that owns it, and nothing about where it runs; `cwd` is the shell's start directory, which delivery records from
  * the `shell` call that started it, when it saw that call. `endedAt` is set by the
  * writer on a job that has left the session's job list but may still be running: the host marks a job cancelled before its
- * shell exits, so the job stays in the report, ended, for a grace window.
+ * shell exits, so the job stays in the report, ended, for a grace window. `placeUnknown` marks a shell whose start was seen but whose
+ * directory is not joined yet: it holds every worktree until a later report records its `cwd`.
  */
-export type ReportJob = { kind: string; sessionID?: string; childSessionID?: string; shellID?: string; command?: string; cwd?: string; endedAt?: number }
+export type ReportJob = { kind: string; sessionID?: string; childSessionID?: string; shellID?: string; command?: string; cwd?: string; placeUnknown?: true; endedAt?: number }
 
 /**
  * A session's last report from one server instance: its jobs, when it was written (`at`, for display and
@@ -97,6 +98,7 @@ export function parseReport(text: string): RunningReport | undefined {
       ...(shellID === undefined ? {} : { shellID }),
       ...(command === undefined ? {} : { command }),
       ...(cwd === undefined ? {} : { cwd }),
+      ...(job.placeUnknown === true ? { placeUnknown: true as const } : {}),
       ...(typeof job.endedAt === "number" ? { endedAt: job.endedAt } : {}),
     })
   }
@@ -223,7 +225,7 @@ const within = (directory: string, forms: readonly string[]): boolean =>
 const above = (directory: string, forms: readonly string[]): boolean => forms.some((form) => form.startsWith(directory.endsWith(sep) ? directory : `${directory}${sep}`))
 
 /** Words that change what a later relative path means, or hide a path from the text: a command with one reaches somewhere unknown. */
-const UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.)(?=[\s;&|(){}]|$)|[$`~]/
+const UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.)(?=[\s;&|(){}]|$)|[$`~*?[\\{"']/
 
 /**
  * Whether a job started in `cwd`, which is outside the worktree, may still reach it: its cwd holds the worktree, its command
@@ -237,7 +239,7 @@ function mayReach(command: string | undefined, cwd: string, forms: readonly stri
   if (command === undefined) return false
   if (UNCERTAIN_REACH.test(command)) return true
   return command
-    .split(/[\s;&|(){}<>=:,"']+/)
+    .split(/[\s;&|(){}<>=:,]+/)
     .some((word) => word !== "" && !word.startsWith("-") && within(canonical(resolve(cwd, word)), forms))
 }
 
@@ -252,7 +254,7 @@ export function neededLookups(reports: readonly StoredReport[], forms: readonly 
     if (!reportLive(report, clock) || report.jobs.length === 0) continue
     if (sameServer(report, clock)) ids.add(report.sessionID)
     for (const job of report.jobs) {
-      if (namesWorktree(job.command, forms) || job.cwd !== undefined) continue
+      if (namesWorktree(job.command, forms) || job.cwd !== undefined || job.placeUnknown === true) continue
       for (const id of jobSessions(job)) ids.add(id)
     }
   }
@@ -286,6 +288,7 @@ export function reportBlock(
     for (const job of report.jobs) {
       if (sessionGone && job.endedAt === undefined) continue
       if (namesWorktree(job.command, forms)) return `session ${report.sessionID} has a ${job.kind} running that names the worktree`
+      if (job.cwd === undefined && job.placeUnknown === true) return `session ${report.sessionID} has a ${job.kind} whose start directory is not known yet`
       if (job.cwd !== undefined) {
         if (within(canonical(job.cwd), forms)) return `session ${report.sessionID} has a ${job.kind} running in the worktree`
         if (mayReach(job.command, canonical(job.cwd), forms, canonical)) return `session ${report.sessionID} has a ${job.kind} that may reach the worktree from its directory`

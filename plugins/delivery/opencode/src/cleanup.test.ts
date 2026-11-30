@@ -4620,7 +4620,7 @@ describe("pending cleanup: one remover per worktree", () => {
 
     test.each([
       ["the inner worktree holds the outer one too, which contains it", "inner", true],
-      ["the outer worktree, outside the inner one, holds only the outer", "outer", false],
+      ["the outer worktree, outside the inner one, holds the inner one too: a relative path from it may reach in", "outer", true],
     ] as const)("nested worktrees: a shell in %s", async (_name, place, holdsInner) => {
       const h = await withShell(`unwritable-nested-${place}`)
       const inner = join(h.f.linked, "inner")
@@ -5694,6 +5694,75 @@ describe("pending cleanup: one remover per worktree", () => {
         live: (fired = 0) => timers.slice(fired).filter((timer) => !timer.cancelled),
       }
     }
+
+    // The host publishes shell.created before the tool result, but the typed delivery of it can lag the idle hook.
+    describe("a shell whose result is heard before its created event", () => {
+      const shellResult = (h: Harness, shellID: string) =>
+        h.fake.fire.tool("execute.after", {
+          tool: "shell",
+          sessionID: "ses_a",
+          agent: "build",
+          messageID: "msg_1",
+          id: `call_${shellID}`,
+          input: { command: "sleep 60", background: true },
+          status: "completed",
+          result: { output: { output: "moved", shellID }, content: [], metadata: { status: "running", shellID } },
+        } as never)
+      const created = (h: Harness, shellID: string, cwd: string) =>
+        h.fake.emit({ type: "shell.created", location: { directory: h.f.main }, data: { info: { id: shellID, cwd } } })
+      const job = { kind: "shell", shellID: "shl_1", command: "sleep 60" }
+      const storedJobs = (h: Harness) => readReports(receiptDirectory(h.f.env)).reports.find((report) => report.sessionID === "ses_a")?.jobs
+
+      test("holds every worktree until the cwd joins, then the report records it and holds only that worktree", async () => {
+        const h = await harness("running-lagging-created")
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        await reportFrom(h, "ses_a", [job]) // idle before the cwd event
+        expect(storedJobs(h)?.[0]).toMatchObject({ shellID: "shl_1", placeUnknown: true })
+        expect(await check(h)).toContain("not known yet")
+        await created(h, "shl_1", h.f.main)
+        await h.pending.settle()
+        expect(storedJobs(h)?.[0]).toMatchObject({ shellID: "shl_1", cwd: realpathSync(h.f.main) })
+        expect(storedJobs(h)?.[0]).not.toHaveProperty("placeUnknown")
+        expect(await check(h)).toBeUndefined()
+        await h.finish()
+      })
+
+      test("a late event that places the shell in the worktree holds it", async () => {
+        const h = await harness("running-lagging-created-inside")
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        await reportFrom(h, "ses_a", [job])
+        await created(h, "shl_1", h.f.linked)
+        await h.pending.settle()
+        expect(await check(h)).toContain("running in the worktree")
+        await h.finish()
+      })
+
+      test("a late event for a report that was cleared or replaced revives nothing", async () => {
+        const h = await harness("running-lagging-created-cleared")
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        await reportFrom(h, "ses_a", [job])
+        await reportFrom(h, "ses_a", []) // the job is gone: ended, held for the grace window
+        h.advance(GRACE_MS)
+        await reportFrom(h, "ses_a", []) // and now the report is cleared
+        await h.pending.settle()
+        expect(reportIds(h)).toEqual([])
+        await created(h, "shl_1", h.f.linked)
+        await h.pending.settle()
+        expect(reportIds(h)).toEqual([])
+        expect(await check(h)).toBeUndefined()
+        // Replaced: a later report without the shell, then the event.
+        await shellResult(h, "shl_2")
+        await reportFrom(h, "ses_a", [{ ...job, shellID: "shl_2" }])
+        await reportFrom(h, "ses_a", [elsewhere("sh0")])
+        await created(h, "shl_2", h.f.linked)
+        await h.pending.settle()
+        expect(storedJobs(h)?.some((stored) => stored.shellID === "shl_2" && stored.endedAt === undefined)).toBe(false)
+        await h.finish()
+      })
+    })
 
     // With a reused session id and a busy lease, an obsolete deletion retry and a newer report retry share one timer.
     test("an obsolete deletion's token is dropped when the shared timer fires, and the newer report is written without another event", async () => {

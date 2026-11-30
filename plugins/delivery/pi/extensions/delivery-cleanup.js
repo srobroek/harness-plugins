@@ -659,6 +659,7 @@ function parseReport(text) {
       ...shellID === undefined ? {} : { shellID },
       ...command === undefined ? {} : { command },
       ...cwd === undefined ? {} : { cwd },
+      ...job.placeUnknown === true ? { placeUnknown: true } : {},
       ...typeof job.endedAt === "number" ? { endedAt: job.endedAt } : {}
     });
   }
@@ -722,7 +723,7 @@ var namesWorktree = (command, forms) => command !== undefined && forms.some((for
 var jobSessions = (job) => [job.sessionID, job.childSessionID].filter((id) => typeof id === "string");
 var within = (directory, forms) => forms.some((form) => directory === form || directory.startsWith(form.endsWith(sep) ? form : `${form}${sep}`));
 var above = (directory, forms) => forms.some((form) => form.startsWith(directory.endsWith(sep) ? directory : `${directory}${sep}`));
-var UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.)(?=[\s;&|(){}]|$)|[$`~]/;
+var UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.)(?=[\s;&|(){}]|$)|[$`~*?[\\{"']/;
 function mayReach(command, cwd, forms, canonical) {
   if (above(cwd, forms))
     return true;
@@ -730,7 +731,7 @@ function mayReach(command, cwd, forms, canonical) {
     return false;
   if (UNCERTAIN_REACH.test(command))
     return true;
-  return command.split(/[\s;&|(){}<>=:,"']+/).some((word) => word !== "" && !word.startsWith("-") && within(canonical(resolve2(cwd, word)), forms));
+  return command.split(/[\s;&|(){}<>=:,]+/).some((word) => word !== "" && !word.startsWith("-") && within(canonical(resolve2(cwd, word)), forms));
 }
 function reportBlock(reports, forms, lookup, clock, canonical) {
   for (const report of reports) {
@@ -743,6 +744,8 @@ function reportBlock(reports, forms, lookup, clock, canonical) {
         continue;
       if (namesWorktree(job.command, forms))
         return `session ${report.sessionID} has a ${job.kind} running that names the worktree`;
+      if (job.cwd === undefined && job.placeUnknown === true)
+        return `session ${report.sessionID} has a ${job.kind} whose start directory is not known yet`;
       if (job.cwd !== undefined) {
         if (within(canonical(job.cwd), forms))
           return `session ${report.sessionID} has a ${job.kind} running in the worktree`;

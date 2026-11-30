@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  blockWithoutSessionLookup,
   clearReport,
   type JobLookup,
   MAX_REPORT_BYTES,
@@ -310,9 +311,29 @@ describe("what a removal needs, and what a report blocks", () => {
       expect(hold("make -C linked", "/w")).toContain("may reach the worktree")
       expect(hold("find .", "/w")).toContain("may reach the worktree")
     })
+    test.each([
+      ["a quoted sibling path with a space", 'make -C "../linked worktree"'],
+      ["a single-quoted path", "make -C '../linked'"],
+      ["an escaped space", "make -C ../linked\\ worktree"],
+      ["a glob", "make -C ../link*"],
+      ["a brace expansion", "make -C ../{linked,other}"],
+    ])("shell syntax that hides the path holds, for both consumers: %s", (_name, command) => {
+      expect(hold(command)).toContain("may reach the worktree")
+      writeReport(root, { ...report("ses_a", 1, [{ kind: "shell", sessionID: "ses_x", command, cwd }]), host: "far", instance: "far:1:c" })
+      expect(blockWithoutSessionLookup(root, ["/w/linked"], { now: Date.now(), host: "box", alive }, identity)).toContain("may reach the worktree")
+    })
     test.each(["sleep 60", "bun run dev", "tail -f logs/out.txt", "node server.js --port 8080"])("a command that uses no path outside its cwd does not hold: %s", (command) => {
       expect(hold(command)).toBeUndefined()
     })
+  })
+
+  test("a shell whose start directory is not joined yet holds every worktree, whatever its owner's directory is", () => {
+    const jobs: ReportJob[] = [{ kind: "shell", sessionID: "ses_x", command: "sleep 60", placeUnknown: true }]
+    const reports = [stored("ses_a", jobs)]
+    expect(neededLookups(reports, forms, clock())).toEqual(["ses_a"])
+    expect(reportBlock(reports, forms, lookups({ ses_a: at("/e"), ses_x: at("/elsewhere") }), clock(), identity)).toContain("not known yet")
+    writeReport(root, report("ses_a", 1, jobs))
+    expect(readReports(root).reports[0]?.jobs).toEqual(jobs)
   })
 
   test("a job with no recorded cwd runs where its owning session works, inside the worktree or below it", () => {
