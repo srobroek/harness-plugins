@@ -66,8 +66,11 @@ expression reads, in the record's JSON form. `expected` matches the `outputSchem
 
 - When the input schema has an `additionalProperties` or `items` key, write cases where the map or list is
   populated, and cases where it is empty.
-- For each field the expression reads, write the presence states from the presence table in `business-rules-cel`:
-  missing, explicit `null` and zero, for its field kind.
+- For each field the expression reads, write the presence states from the presence table in `business-rules-cel`
+  that the CLI can evaluate: a field that is set, and zero. `cel-expr eval` does not run the project's schema
+  validation. Do not test an omitted required field or a `null` that the schema forbids here. Write those as
+  project `reject` cases (`business-rules-testing`). Mark any CLI case for a missing field or an explicit `null` as
+  parser-only: it shows what the parser and `has()` do, not what the project accepts.
 
 ### 3. Run the tests
 
@@ -88,6 +91,7 @@ cel-expr eval -env <env.json> -fds <types.binpb> -expr "<expression>" \
 Read the result of each case and the node and branch coverage. Add cases until both reach 100%, and drop cases
 that do not raise it. Then:
 
-1. Save the suite next to the rule, where the project's `rules-cli-tests` recipe finds it (`business-rules-ci`).
+1. Save the suite as `rules/tests/cli/<scope>/<rule>.tests.json`, for the rule `rules/<scope>/<rule>.cel`. The
+   project's `rules-cli-tests` recipe scans that path (`business-rules-ci`).
 2. Add the cases that cover a distinct behavior to the project's case file (`business-rules-testing`), so every
    engine runs them.
