@@ -91,6 +91,7 @@ go = "1.27.4"
 uv = "0.13.10"
 rust = "1.100.0"
 node = "26.13.1"
+pnpm = "12.23.0"
 buf = "1.75.0"
 cosign = "3.1.6"
 slsa-verifier = "2.7.1"
@@ -127,7 +128,7 @@ rules-suite engine:
       go) go test ./rules/... ;; \
       python) uv run pytest tests/rules ;; \
       rust) cargo test -p rules-cel ;; \
-      typescript) pnpm vitest run rules ;; \
+      typescript) pnpm install --frozen-lockfile && pnpm vitest run rules ;; \
       *) echo "unknown engine {{engine}}"; exit 2 ;; \
     esac
 
@@ -160,8 +161,9 @@ rules-cli-tests:
     set -euo pipefail
     for t in rules/tests/cli/*/*.tests.json; do
       scope="$(basename "$(dirname "$t")")"; rule="$(basename "$t" .tests.json)"
+      # -expr takes CEL source, not a file name (v0.4.0), so pass the file contents.
       cel-expr eval -env "{{generated}}/env/${scope}.env.json" -fds {{generated}}/types.binpb \
-        -expr "rules/${scope}/${rule}.cel" -tests "$t"
+        -expr "$(cat "rules/${scope}/${rule}.cel")" -tests "$t"
     done
 ```
 

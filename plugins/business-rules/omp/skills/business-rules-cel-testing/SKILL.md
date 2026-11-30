@@ -23,7 +23,7 @@ Never write an environment for a test.
 
 ## Workflow
 
-1. **Compile the expression.** Run `cel-expr compile` (or `cel-expr eval` with no cases) against the generated
+1. **Compile the expression.** Run `cel-expr compile` against the generated
    environment, and read the `inputSchema` and `outputSchema` it prints.
 2. **Generate test cases.** Write cases from the input and output schemas, and from the field kinds in the
    descriptor set.
@@ -34,7 +34,7 @@ Never write an environment for a test.
 ### 1. Compile the expression
 
 ```sh
-cel-expr eval -env <generated>/env/<scope>.env.json -fds <generated>/types.binpb -expr "<expression>"
+cel-expr compile -env <generated>/env/<scope>.env.json -fds <generated>/types.binpb -expr "<expression>"
 ```
 
 On success, the output contains the `inputSchema` and the `outputSchema` of the expression. When the compile

@@ -108,8 +108,13 @@ One case per field kind and per state, for both forms:
 | --- | --- | --- |
 | Nullable scalar (wrapper) | Missing, `null`, zero, set | The read value, `has()`, and that arithmetic on a missing value is an evaluation error |
 | Optional scalar | Missing, `null`, zero, set | The read value and `has()` |
-| Required scalar | Missing, `null`, zero, set | `has()` is false at zero |
+| Required scalar | Zero, set | `has()` is false at zero |
 | Message | Missing, `null`, `{}`, set | `has()` and a read through it |
+
+Test an omitted required field and a `null` that the schema forbids as `reject` cases at the schema validation or
+activation step: the record is refused before evaluation. Do not assert `has()` for them. The parser-only results
+(a required scalar reads its zero, and `null` loads as missing) are a separate `presence_record` case. Label it as
+parser-only, and run it with schema validation off.
 
 Also add the presence lint's cases (G2). The lint flags a bare read of an optional or nullable field outside a
 `has()` guard. It also flags a `has()` on a required scalar.

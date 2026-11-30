@@ -24,3 +24,6 @@ Changes made to SKILL.md in srobroek/harness-plugins, 2026-11:
   project's suite.
 - Noted that the v0.4.0 release has no -format=policy, and removed skippedTestCases, which it does not have.
 - Left out the upstream examples, which hand-write an environment.
+- Corrected step 1 to use cel-expr compile for schema discovery: with no cases, cel-expr eval fails (checked against v0.4.0).
+
+The full Apache License text ships beside this file as LICENSE.

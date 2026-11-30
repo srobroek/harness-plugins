@@ -49,7 +49,8 @@ TypeSpec (*.tsp)
    (G7). It writes three artifacts:
    - `.proto` files, compiled to a FileDescriptorSet with `buf build --exclude-source-info`.
    - One profile manifest per scope, `<scope>.profile.json`.
-   - Optionally, the cel-go environment YAML for tools that read it, such as the `cel-expr` CLI.
+   - Optionally, one environment file per scope for tooling. The `cel-expr` CLI reads JSON (`<scope>.env.json`),
+     not YAML. A cel-go tool reads cel-go environment YAML. Generate each format on its own, and test each one.
 4. **The profile manifest.** It holds these fields:
    - `descriptor_set`: the file name and the SHA-256 of its exact bytes.
    - `variables`: each declaration, as a CEL type name (a primitive or a message).
@@ -166,7 +167,7 @@ four engines (cel-go, cel-expr-python, cel-core and @bufbuild/cel), through the 
 | --- | --- | --- | --- |
 | Nullable scalar (wrapper) | Reads `null`. `has()` is false. Arithmetic on it is an evaluation error. | The same as missing: `has()` is false, and `== null` is true. | `has()` is true; reads the zero. |
 | Optional scalar | Reads the zero value. `has()` is false. | The parser loads it as missing: `has()` is false. | `has()` is true. |
-| Required scalar | Reads the zero value. `has()` is false. | The parser loads it as missing: `has()` is false. | `has()` is **false**: proto3 cannot tell zero from missing. |
+| Required scalar | Schema validation rejects the record before evaluation. A parser alone reads the zero value, and `has()` is false. | Schema validation rejects it when the schema forbids `null`. A parser alone loads it as missing: `has()` is false. | `has()` is **false**: proto3 cannot tell zero from missing. |
 | Message | `has()` is false; selecting through it reads defaults. | The same as missing. | `{}` is present: `has()` is true. |
 
 What `has()` can tell apart:
@@ -174,8 +175,9 @@ What `has()` can tell apart:
 - **Missing from zero:** a nullable scalar, an optional scalar and a message can tell them apart. For a message,
   `{}` is present and missing is not. A required scalar cannot: at its zero value it looks missing.
 - **Missing from explicit `null`:** no kind can. For a nullable scalar and a message, the two collapse by design,
-  and both mean absent. For an optional or a required scalar, the parser loads a `null` as missing, even if the
-  schema forbids that `null`.
+  and both mean absent. For an optional or a required scalar, the protobuf JSON parser alone loads a `null` as
+  missing, even when the schema forbids that `null`. The activation path must run schema validation first. It
+  rejects an omitted required field and a forbidden `null`.
 - **What a missing value reads as:** a nullable scalar reads `null`. An optional or a required scalar reads its
   zero, and selecting through a missing message reads defaults.
 
