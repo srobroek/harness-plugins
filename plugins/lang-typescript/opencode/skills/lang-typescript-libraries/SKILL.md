@@ -62,6 +62,7 @@ Checked 2026-11-16.
 | Properties | `fast-check` `>= 4` | Seed failures and retain shrunk regression cases. Fuzz targets run on Node. |
 | Password hashing | `@node-rs/argon2` `>= 2` | Bun native password APIs when intentionally Bun-only. |
 | Feature flags | `@openfeature/server-sdk` `>= 1` | Inject a provider and define outage defaults. |
+| Rules or expressions | `@bufbuild/cel` `0.6.2` | Runs bundles that the reference checker approved. No optional or bindings extension. No public checker. See `business-rules-guide`. |
 | Build and quality | `typescript` `>= 7`; `@biomejs/biome` `>= 2` for lint and format | ESLint only for named gaps; `tsdown` `>= 0.23` for new libraries; no bundled type-check assumption. Tables: [quality.md](references/quality.md). |
 
 ## References
