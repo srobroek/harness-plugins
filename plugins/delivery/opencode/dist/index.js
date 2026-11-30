@@ -6811,6 +6811,7 @@ var jobKey = (job) => [job.kind, job.sessionID, job.childSessionID, job.shellID,
 var SESSION_LOOKUP_MS = 5000;
 var IDLE_PASS_MS = 60000;
 var DISPOSE_WAIT_MS = 1e4;
+var MAX_WARNED = 4096;
 var WARN_COOLDOWN_MS = 60 * 60000;
 function createWarnBatch(options) {
   const lastWarned = new Map;
@@ -6824,8 +6825,8 @@ function createWarnBatch(options) {
       const at = options.now();
       const seen = candidates;
       candidates = new Map;
-      for (const key of [...lastWarned.keys()])
-        if (!seen.has(key))
+      for (const [key, last] of lastWarned)
+        if (at - last > options.cooldownMs)
           lastWarned.delete(key);
       const eligible = [...seen].filter(([key]) => {
         const last = lastWarned.get(key);
@@ -6833,12 +6834,20 @@ function createWarnBatch(options) {
       });
       eligible.sort(([a], [b]) => (lastWarned.get(a) ?? Number.NEGATIVE_INFINITY) - (lastWarned.get(b) ?? Number.NEGATIVE_INFINITY));
       for (const [key, { message, fields }] of eligible.slice(0, options.cap)) {
+        lastWarned.delete(key);
         lastWarned.set(key, at);
-        options.emit(message, fields);
+        try {
+          options.emit(message, fields);
+        } catch {}
       }
+      while (lastWarned.size > MAX_WARNED)
+        lastWarned.delete(lastWarned.keys().next().value);
       const left = eligible.length - options.cap;
-      if (left > 0)
-        options.emit(`${left} more cleanup warnings suppressed`, {});
+      if (left > 0) {
+        try {
+          options.emit(`${left} more cleanup warnings suppressed`, {});
+        } catch {}
+      }
     }
   };
 }

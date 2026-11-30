@@ -3681,6 +3681,22 @@ describe("pending cleanup: one remover per worktree", () => {
     await h.finish()
   })
 
+  test("a warning sink that throws does not break the pass", async () => {
+    const h = await harness("pending-sink-throws", {
+      list: async () => {
+        throw new Error("down")
+      },
+      warn: () => {
+        throw new Error("sink")
+      },
+    })
+    await h.pending.record(h.f.receipt, "ses_lead")
+    await h.pending.start()
+    await h.idle()
+    expect(removed(h)).toBe(false)
+    await h.finish()
+  })
+
   test("a retry that is refused says why once, and again when the reason changes", async () => {
     const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
     const h = await harness("pending-refused", { warn: (message, fields) => warnings.push({ message, fields }) })

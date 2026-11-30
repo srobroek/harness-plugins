@@ -335,6 +335,9 @@ export const IDLE_PASS_MS = 60_000
  */
 export const DISPOSE_WAIT_MS = 10_000
 
+/** The most entries the warning table keeps; past it the oldest go (expired ones are already gone). */
+const MAX_WARNED = 4096
+
 /** How long a warning stays quiet after it was given. */
 const WARN_COOLDOWN_MS = 60 * 60_000
 
@@ -342,8 +345,9 @@ const WARN_COOLDOWN_MS = 60 * 60_000
  * The warnings of one turn-end pass, over every repository it visits. `note` collects a candidate by key;
  * `flush` (once, at the end of the pass) emits at most `cap` of the eligible ones, the longest-quiet first
  * (never-warned keys before any other), then one summary line for the rest. A key is eligible when it never
- * warned or warned over `cooldownMs` ago. Keys the pass did not note are forgotten, so the table is bounded
- * by the current failures and nothing is evicted by size.
+ * warned or warned over `cooldownMs` ago. An entry stays until its cooldown is over (a pass sees only a window of
+ * the failing receipts, so an unseen key is not a fixed one), then goes; past `MAX_WARNED` entries the oldest go.
+ * A throwing sink is ignored: a warning never changes what the pass does.
  */
 export function createWarnBatch(options: {
   emit: (message: string, fields: Record<string, unknown>) => void
@@ -361,18 +365,30 @@ export function createWarnBatch(options: {
       const at = options.now()
       const seen = candidates
       candidates = new Map()
-      for (const key of [...lastWarned.keys()]) if (!seen.has(key)) lastWarned.delete(key)
+      for (const [key, last] of lastWarned) if (at - last > options.cooldownMs) lastWarned.delete(key)
       const eligible = [...seen].filter(([key]) => {
         const last = lastWarned.get(key)
         return last === undefined || at - last > options.cooldownMs
       })
       eligible.sort(([a], [b]) => (lastWarned.get(a) ?? Number.NEGATIVE_INFINITY) - (lastWarned.get(b) ?? Number.NEGATIVE_INFINITY))
       for (const [key, { message, fields }] of eligible.slice(0, options.cap)) {
+        lastWarned.delete(key)
         lastWarned.set(key, at)
-        options.emit(message, fields)
+        try {
+          options.emit(message, fields)
+        } catch {
+          // A warning sink that throws must not change what the pass does.
+        }
       }
+      while (lastWarned.size > MAX_WARNED) lastWarned.delete(lastWarned.keys().next().value as string)
       const left = eligible.length - options.cap
-      if (left > 0) options.emit(`${left} more cleanup warnings suppressed`, {})
+      if (left > 0) {
+        try {
+          options.emit(`${left} more cleanup warnings suppressed`, {})
+        } catch {
+          // A warning sink that throws must not change what the pass does.
+        }
+      }
     },
   }
 }

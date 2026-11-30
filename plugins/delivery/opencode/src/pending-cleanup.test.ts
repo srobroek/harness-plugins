@@ -134,12 +134,39 @@ describe("createWarnBatch", () => {
     expect(m.seen[8]).toBe("3 more cleanup warnings suppressed")
   })
 
-  test("a key that stops failing is pruned, so it warns again when it returns", () => {
+  test("a key a pass does not visit keeps its cooldown", () => {
     const m = make()
     pass(m, ["a"])
     pass(m, [])
     pass(m, ["a"])
-    expect(m.seen).toEqual(["a", "a"])
+    expect(m.seen).toEqual(["a"])
+  })
+
+  test("rotating windows: every persistent key warns soon, and at most once per cooldown", () => {
+    const m = make()
+    const names = keys(40)
+    // Each pass sees one 20-key window, alternating, as selectWindow does.
+    for (let index = 0; index < 200; index++) pass(m, index % 2 === 0 ? names.slice(0, 20) : names.slice(20))
+    const warned = m.seen.filter((line) => !line.includes("suppressed"))
+    expect(new Set(warned).size).toBe(40)
+    expect(warned).toHaveLength(40)
+  })
+
+  test("a sink that throws does not stop the rest of the flush or throw out of it", () => {
+    const seen: string[] = []
+    const batch = createWarnBatch({
+      emit: (message: string) => {
+        if (message === "a") throw new Error("sink")
+        seen.push(message)
+      },
+      now: () => 0,
+      cooldownMs: 1000,
+      cap: 8,
+    })
+    batch.note("a", "a", {})
+    batch.note("b", "b", {})
+    expect(() => batch.flush()).not.toThrow()
+    expect(seen).toEqual(["b"])
   })
 
   test("a key warns again once its cooldown is over", () => {
