@@ -18,6 +18,7 @@ const SKILLS = [
   "design-system-audit",
   "design-token-discipline",
   "design-upstream-preflight",
+  "impeccable",
   "motion-design",
   "ui-microcopy",
   "ui-review",

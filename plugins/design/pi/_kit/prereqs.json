@@ -3,13 +3,13 @@
   "prerequisites": [
     {
       "bin": "impeccable",
-      "for": "design_impeccable_scan and the upstream impeccable skill pack",
+      "for": "design_impeccable_scan and the engine of the vendored impeccable skill",
       "required": true,
       "install": {
         "mise": "npm:impeccable",
         "url": "https://github.com/pbakaus/impeccable#readme"
       },
-      "version": ">=4.10.0"
+      "version": ">=4.12.0"
     },
     {
       "bin": "npx",

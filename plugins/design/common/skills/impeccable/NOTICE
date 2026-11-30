@@ -1,0 +1,77 @@
+impeccable
+==========
+
+This skill is vendored, in modified form, from:
+
+  Project:     Impeccable
+  Repository:  https://github.com/pbakaus/impeccable
+  Release:     skill-v4.12.0 (commit fa1bee0)
+  Tarball:     https://api.github.com/repos/pbakaus/impeccable/tarball/refs/tags/skill-v4.12.0
+               sha256 cceb8edf2bb7ffe1349463999048c58668484d9474ff89c1faa3b6d6c7b132be
+  Source path: plugin/skills/impeccable (Claude Code), .opencode/skills/impeccable (OpenCode),
+               .pi/skills/impeccable (pi)
+  Licence:     Apache License 2.0, Copyright 2025 Paul Bakaus
+
+The full licence text is in the LICENSE file beside this one, copied from the same release.
+REUSE.toml records the copyright and licence of every file here.
+
+Every file in this directory is written by scripts/vendor-impeccable.ts in the
+harness-plugins repository. To move to another release, run
+
+  bun scripts/vendor-impeccable.ts <version>
+
+A file the three forms share ships under its plain name; a file that differs ships as
+harness-kit variants (SKILL.claude.md, SKILL.pi.md, ...), each harness receiving its own.
+
+Modifications (Apache-2.0 section 4(b)); each modified Markdown file carries a note below
+its frontmatter, and each launcher a comment at the change:
+
+- OpenCode and pi forms: the project install path (.opencode/skills/impeccable/ and
+  .pi/skills/impeccable/) became <skill-base-dir>/, upstream's own name for the directory
+  that holds SKILL.md, because a plugin installs the skill elsewhere.
+- SKILL.md, every form: the description is cut to 160 characters, the listing limit of this
+  repository, and metadata opencode/autoinvoke: false is added so OpenCode lists it through
+  the design-guide router.
+- scripts/impeccable and scripts/impeccable.cmd: the last-resort engine download runs only
+  with IMPECCABLE_ALLOW_DOWNLOAD=1. Without it the launcher prints the install command
+  (mise use -g npm:impeccable) and exits 127, so the engine is never fetched unasked.
+
+Not vendored: upstream's Claude Code agents (impeccable-*) and its hooks. The skill falls back
+to reference/degraded/ when those agents are absent, and the design plugin runs the detector
+through its design_impeccable_scan tool instead of the hook.
+
+Upstream NOTICE.md, verbatim:
+
+# Third-Party Notices
+
+This project includes content derived from third-party work, used under the terms of its original license.
+
+## Platform Design Skills
+
+The `skill/reference/ios.md` and `skill/reference/android.md` platform reference files are distilled from ehmo's `platform-design-skills` (Apple Human Interface Guidelines and Material Design 3 rules), rewritten in Impeccable's voice.
+
+**Original work:** https://github.com/ehmo/platform-design-skills
+**Original license:** MIT
+**Author:** ehmo
+
+## Fonts in the browser extension
+
+The browser extension ships two fonts under `extension/fonts/`, each with its licence text beside it.
+
+**Albert Sans** (`albertsans.ttf`)
+**Original work:** https://github.com/usted/Albert-Sans
+**Original license:** SIL Open Font License 1.1 (`albertsans-OFL.txt`)
+**Copyright:** 2021 The Albert Sans Project Authors
+
+**Alumni Sans** (`alumnisans.ttf`)
+**Original work:** https://github.com/googlefonts/alumni
+**Original license:** SIL Open Font License 1.1 (`alumnisans-OFL.txt`)
+**Copyright:** 2015 The Alumni Sans Project Authors
+
+## Consent rules in the browser extension
+
+The browser extension's journeys answer cookie and consent banners with DuckDuckGo's autoconsent: its engine and rule set, unmodified, ship in `extension/walks/consent-rules.js` behind a small bridge of our own.
+
+**Original work:** https://github.com/duckduckgo/autoconsent (its `dist/autoconsent.playwright.js` and `rules/compact-rules.json`, at the version named on the first line of `consent-rules.js`)
+**Original license:** Mozilla Public License 2.0, https://mozilla.org/MPL/2.0/ (the whole of `consent-rules.js`, our bridge included; the rest of this repository is Apache-2.0)
+**Copyright:** DuckDuckGo, Inc.

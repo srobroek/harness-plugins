@@ -120,7 +120,8 @@ test("pi agent variants are excluded from OpenCode agent discovery", () => {
 })
 
 test("the upstream table and the routers parse", () => {
-  expect(upstream.has("impeccable")).toBe(true)
+  expect(upstream.has("html-wireframe")).toBe(true)
+  expect(upstream.has("impeccable")).toBe(false)
   expect(upstream.has("accessibility")).toBe(true)
   expect(routerOf.get("lang-rust-quality")).toBe("lang-rust")
 })

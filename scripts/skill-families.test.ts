@@ -25,6 +25,7 @@ const EXCEPTIONS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
     "ui-microcopy": "design-guide routes to it by id",
     "ui-review": "design-guide and the design agents load it by id",
     wireloom: "named after the upstream Wireloom tool; design-guide routes to it",
+    impeccable: "vendored upstream skill under its upstream name; design-guide and the design agents load it by id",
   },
   project: { "license-picker": "users invoke it by name; docs/adoption.md lists it" },
   quality: { "prototype-logic": "quality-code-design and design-prototype route to it by id" },

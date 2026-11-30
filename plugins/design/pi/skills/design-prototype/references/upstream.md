@@ -21,6 +21,9 @@ The other three install one skill each, which is unusually clean.
 - the `wireloom` skill is vendored into this package, so it is always available. Its renderer
   is the unversioned `npm install wireloom`, and its grammar is read from the upstream
   `main` URL rather than vendored, so both follow the current release.
+- the `impeccable` skill is vendored into this package at a pinned release, so it is always
+  available. Its script steps need the impeccable CLI on `PATH` (`mise use -g npm:impeccable`);
+  its launcher downloads the engine only with `IMPECCABLE_ALLOW_DOWNLOAD=1`, after the user agrees.
 - Image generation, when the harness has a tool for it, is raster only, so no SVG and no
   PDF. Pass reference images as its input; never let it overwrite them.
 - Reading two images side by side with a vision-capable model yields a judgement, never

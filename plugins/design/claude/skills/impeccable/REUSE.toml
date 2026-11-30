@@ -1,0 +1,12 @@
+version = 1
+
+[[annotations]]
+path = "**"
+SPDX-FileCopyrightText = "2025 Paul Bakaus"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "NOTICE"
+precedence = "override"
+SPDX-FileCopyrightText = ["2025 Paul Bakaus", "2026 Sjors Robroek"]
+SPDX-License-Identifier = "Apache-2.0"

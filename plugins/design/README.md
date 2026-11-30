@@ -1,6 +1,6 @@
 # design
 
-UI and UX design for OpenCode: eight workflow skills, five design rules as skills,
+UI and UX design for OpenCode: the vendored impeccable skill, eight workflow skills, five design rules as skills,
 four design subagents, nine beads formulas with a `design_setup` tool that installs
 them, a `design_impeccable_scan` tool that runs impeccable's detector, and optional
 accessibility, wireframing and Storybook MCP integrations.
@@ -17,6 +17,7 @@ entry instead of one per skill keeps the per-request skills listing short. Claud
 
 | Skill | Phase | When |
 | --- | --- | --- |
+| `impeccable` | ALL | Design steering for any new or redesigned UI: shape, critique, audit, polish, animate (vendored, see [impeccable](#impeccable)) |
 | `design-system-audit` | GROUND | Inventory existing tokens, scales and primitives before UI work |
 | `design-md` | SPECIFY | Write or update `DESIGN.md` from the audit, then lint it |
 | `design-prototype` | SPECIFY | Route a wireframe, mockup, prototype or deck request to the right producer |
@@ -36,6 +37,37 @@ load by name:
 | `design-component-truth` | Passing component props or writing stories: verify every prop against its docs |
 | `design-evidence` | Any claim about a rendered surface: ARIA, computed style or screenshot, plus the width |
 | `design-upstream-preflight` | Before routing to an upstream skill or CLI: install and probe only what the route needs |
+
+## impeccable
+
+The plugin ships [impeccable](https://github.com/pbakaus/impeccable)'s skill pack, its
+`SKILL.md`, `reference/` and `scripts/`, as the `impeccable` skill on OpenCode, Claude Code
+and pi. Installing the plugin installs it; `impeccable install` is not needed. `design-guide`
+loads it first for any new or redesigned UI, and `ui-ux-specialist` and `ui-implementer` load
+it before they start.
+
+- Pin: release `skill-v4.12.0`, recorded in `common/skills/impeccable/NOTICE` with the commit
+  and the tarball's sha256. Each harness gets upstream's own compiled form for that harness:
+  the Claude Code plugin form, and the OpenCode and pi forms with their project install path
+  made relative to the skill directory.
+- Engine: the skill's `scripts/impeccable` launcher runs the impeccable CLI on `PATH`, or an
+  engine already in `~/.impeccable`. With neither, it prints the install command and exits
+  127. It downloads the engine only with `IMPECCABLE_ALLOW_DOWNLOAD=1`, which an agent sets
+  only after you agree, so nothing is fetched unasked.
+- Not shipped: upstream's Claude Code agents (`impeccable-*`) and its hooks. The skill falls
+  back to its `reference/degraded/` paths without those agents.
+- Licence: Apache-2.0, Copyright 2025 Paul Bakaus. The skill directory has the `LICENSE`,
+  the `NOTICE` that lists every modification, and a `REUSE.toml`.
+
+To move to another release, run one command, then commit the result:
+
+```sh
+bun scripts/vendor-impeccable.ts <version>
+```
+
+It fetches that `skill-v<version>` tag, rewrites `common/skills/impeccable/`, moves the pin
+in the script, `package.json` and this README, and runs `bun run build`. It fails when an
+upstream launcher no longer has the line its download guard is anchored to.
 
 ## Agents
 
@@ -194,15 +226,11 @@ At session start, the package looks for these tools on `PATH` and names each mis
 
 | Tool | Used for | Install |
 | --- | --- | --- |
-| `impeccable` 4.10.0 or later | `design_impeccable_scan` and the upstream impeccable skill pack | `mise use -g npm:impeccable` |
+| `impeccable` 4.12.0 or later | `design_impeccable_scan` and the engine of the `impeccable` skill | `mise use -g npm:impeccable` |
 | `npx` | the Playwright, `accessibility-scanner` and `wire-dsl` MCP servers | `mise use -g node` |
 
-The impeccable skill pack is a separate install. This command writes it to
-`.pi/skills/impeccable/`:
-
-```sh
-impeccable install -y --providers=pi --scope=project --no-hooks
-```
+The `impeccable` skill ships with the package. Remove an earlier project copy in
+`.pi/skills/impeccable/` so it does not shadow the package's skill.
 
 The Playwright server drives Google Chrome where it is installed. On a host without it, such
 as a Linux ARM server, it drives Playwright's Chromium. Install that Chromium once for the
@@ -406,7 +434,7 @@ All four advisors only read files.
 
 ## Attribution
 
-`design-md`, `ui-microcopy` and `wireloom` carry vendored upstream material; each
+`design-md`, `impeccable`, `ui-microcopy` and `wireloom` carry vendored upstream material; each
 skill directory has its LICENSE and NOTICE. The other upstream skills the workflow
 routes to are installed from their authors, never bundled; see
 `design-upstream-preflight`.

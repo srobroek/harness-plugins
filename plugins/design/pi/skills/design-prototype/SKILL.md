@@ -21,6 +21,10 @@ TRIGGER
 ## Workflow
 1. Pick the route from the fidelity table below, then resolve it by KIND, because the rows
    are not all skills.
+   - A PLUGIN SKILL row (`wireloom`, `impeccable`): load it by name; it ships with the design
+     plugin and needs no install. For `impeccable`, probe `impeccable --version` first; with no
+     answer, report the missing CLI (`mise use -g npm:impeccable`) and skip its script steps,
+     and run its launcher with `IMPECCABLE_ALLOW_DOWNLOAD=1` only after the user agrees.
    - An UPSTREAM SKILL row: apply the `design-upstream-preflight` skill for that row BEFORE
      loading it. -> installed, and loaded by name or, when installed this session and not
      yet listed, from its install path. Install refused or failed: STOP and report the gap. Do NOT
@@ -52,6 +56,7 @@ TRIGGER
 |---|---|
 | low-fidelity layout, one self-contained file | upstream `html-wireframe` |
 | wireframe inside a Markdown doc, git-diffable | the `wireloom` skill, vendored here, always available |
+| shape a new screen or flow before code, or variants of an element in the live browser | the `impeccable` skill (`shape`, `live`, `generate`), vendored here, always available |
 | clickable multi-screen flow with keyboard support | upstream `html-prototype` |
 | vector wireframe as SVG, PNG, or PDF | the `wire-dsl` MCP server, configured as the design plugin's README shows |
 | raster visual concept | the harness's image-generation tool, when it has one; pass reference images as its input |

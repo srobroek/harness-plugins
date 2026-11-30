@@ -1,7 +1,7 @@
 {
   "name": "design",
   "version": "0.12.2",
-  "description": "UI and UX design skills (system audit, DESIGN.md, browser verification, accessibility, motion, microcopy, prototypes, wireframes), four design subagents, nine beads formulas with a design_setup installer, an impeccable detector scan tool, and optional accessibility-scanner and wire-dsl MCP integrations.",
+  "description": "UI and UX design skills (the vendored impeccable steering, system audit, DESIGN.md, browser verification, accessibility, motion, microcopy, prototypes, wireframes), four design subagents, nine beads formulas with a design_setup installer, an impeccable detector scan tool, and optional accessibility-scanner and wire-dsl MCP integrations.",
   "private": true,
   "type": "module",
   "agent-plugins": {
@@ -20,13 +20,13 @@
     "prerequisites": [
       {
         "bin": "impeccable",
-        "for": "design_impeccable_scan and the upstream impeccable skill pack",
+        "for": "design_impeccable_scan and the engine of the vendored impeccable skill",
         "required": true,
         "install": {
           "mise": "npm:impeccable",
           "url": "https://github.com/pbakaus/impeccable#readme"
         },
-        "version": ">=4.10.0"
+        "version": ">=4.12.0"
       },
       {
         "bin": "npx",
