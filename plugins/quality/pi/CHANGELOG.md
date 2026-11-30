@@ -1,3 +1,9 @@
+## quality [0.22.0](https://github.com/srobroek/harness-plugins/compare/quality--v0.21.0...quality--v0.22.0) (2026-11-30)
+
+### Features
+
+* **business-rules:** add the business-rules plugin ([e88e8ac](https://github.com/srobroek/harness-plugins/commit/e88e8aced560ebb0f6cf781d8f7083c20dee7142))
+
 ## quality [0.21.0](https://github.com/srobroek/harness-plugins/compare/quality--v0.20.1...quality--v0.21.0) (2026-11-29)
 
 ### Features
