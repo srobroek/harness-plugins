@@ -28,7 +28,7 @@
 | find-tools | 0.6.2 | development | global | opencode, omp, pi |
 | journeys | 0.6.4 | development | project | opencode, claude, pi |
 | lang-go | 0.12.0 | development | global | opencode, claude, omp, pi |
-| lang-python | 0.11.0 | development | global | opencode, claude, omp, pi |
+| lang-python | 0.12.0 | development | global | opencode, claude, omp, pi |
 | lang-rust | 0.11.0 | development | global | opencode, claude, omp, pi |
 | lang-typescript | 0.12.0 | development | global | opencode, claude, omp, pi |
 | lsp | 0.5.0 | development | project | opencode |
