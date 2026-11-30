@@ -103,6 +103,26 @@ const OVERRIDE_MCP_SELECTORS: Readonly<Record<string, readonly string[]>> = {
 const grants = (selectors: readonly string[], selector: string) =>
   selectors.includes(selector) || selectors.includes(selector.split("/", 1)[0] as string)
 
+/**
+ * The `<helper>: <selector>` pairs `launcher` cannot grant. An omitted `allowedAgents` lets pi-subagents
+ * launch any agent, so it stands for every helper in `helperSelectors`.
+ */
+function ungrantedSelectors(
+  launcher: Pick<PiAgent, "tools" | "allowedAgents">,
+  helperSelectors: ReadonlyMap<string, readonly string[]>,
+): string[] {
+  const own = launcher.tools.filter((tool) => tool.startsWith("mcp:"))
+  return (launcher.allowedAgents ?? [...helperSelectors.keys()]).flatMap((helper) =>
+    (helperSelectors.get(helper) ?? []).filter((selector) => !grants(own, selector)).map((selector) => `${helper}: ${selector}`),
+  )
+}
+
+test("a launcher that omits allowedAgents must grant every helper's MCP servers", () => {
+  const helperSelectors = new Map([["scout", ["mcp:context7"]]])
+  expect(ungrantedSelectors({ tools: ["subagent"], allowedAgents: undefined }, helperSelectors)).toEqual(["scout: mcp:context7"])
+  expect(ungrantedSelectors({ tools: ["subagent"], allowedAgents: [] }, helperSelectors)).toEqual([])
+})
+
 describe("a Pi agent that launches helpers selects every MCP server they select", () => {
   // pi-subagents exposes in a child session only the MCP tools that child selects and hides the rest. A
   // helper the child launches resolves its `mcp:` selectors against the child's session, so a hidden
@@ -116,11 +136,7 @@ describe("a Pi agent that launches helpers selects every MCP server they select"
   })
 
   test.each(launchers.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
-    const own = agent.tools.filter((tool) => tool.startsWith("mcp:"))
-    const ungranted = agent.allowedAgents.flatMap((helper) =>
-      (helperSelectors.get(helper) ?? []).filter((selector) => !grants(own, selector)).map((selector) => `${helper}: ${selector}`),
-    )
-    expect(ungranted).toEqual([])
+    expect(ungrantedSelectors(agent, helperSelectors)).toEqual([])
   })
 })
 

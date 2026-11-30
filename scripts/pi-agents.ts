@@ -22,8 +22,8 @@ export type PiAgent = {
   acceptanceRole: string | undefined
   /** `allowNestedSubagents: true` lets the agent launch helpers through `subagent`. */
   allowNestedSubagents: boolean
-  /** `allowedAgents`: the helpers the agent may launch. */
-  allowedAgents: string[]
+  /** `allowedAgents`: the helpers the agent may launch; undefined when omitted, which lets it launch any agent. */
+  allowedAgents: string[] | undefined
 }
 
 /** pi-web-access 0.48's tools; on Pi they stand in for OpenCode's webfetch and websearch. */
@@ -76,7 +76,7 @@ export function piAgents(plugins: string): PiAgent[] {
         body: text.slice(match?.[0].length ?? 0),
         acceptanceRole: typeof data.acceptanceRole === "string" ? data.acceptanceRole : undefined,
         allowNestedSubagents: data.allowNestedSubagents === true,
-        allowedAgents: list(data.allowedAgents),
+        allowedAgents: data.allowedAgents === undefined ? undefined : list(data.allowedAgents),
       }
     })
 }
