@@ -106,6 +106,9 @@ permissions:
     resource: "wireloom"
     effect: allow
   - action: skill
+    resource: "impeccable"
+    effect: allow
+  - action: skill
     resource: "design-md"
     effect: allow
   - action: skill
