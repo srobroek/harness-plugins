@@ -52,7 +52,7 @@ A standalone expression is one CEL string in a config field. The field is a guar
   - Go: `gopkg.in/yaml.v3` `yaml.Node` (`Line`, `Column`);
   - TypeScript: the `yaml` package's `parseDocument`, with a `LineCounter` for the node ranges.
 
-  In a block scalar, the expression's first line is the line after the key. In a quoted scalar, add one column
+  A block scalar starts the expression on the line after the key. A quoted scalar adds one column
   for the opening quote.
 
 ## YAML hygiene
@@ -72,8 +72,11 @@ scalar. A plain scalar breaks in these cases:
   number does not point at the line in the file.
 - Refuse duplicate keys. PyYAML's `safe_load` keeps the last value without an error. ruamel.yaml, `yaml.v3` and
   the `yaml` package report duplicates by default. Check the parser you use with a fixture.
-- A YAML 1.1 parser, such as PyYAML, reads unquoted `yes` and `no` as booleans. It reads `on` and `off` the same way. Validation against
-  the schema catches it in an expression field. Quote enum values in config anyway.
+- A YAML 1.1 parser, such as PyYAML, reads these unquoted words as booleans:
+  - `yes` and `no`.
+  - `on` and `off`.
+
+  Validation against the schema catches it in an expression field. Quote enum values in config anyway.
 - Do not use anchors, aliases or merge keys (`<<`) in rule files. They make the rule that runs differ from the
   text that a reviewer reads, and `<<` exists only in YAML 1.1.
 - Load with a safe loader. It builds no objects from tags. Use `yaml.safe_load` or ruamel.yaml's `typ="safe"` or
