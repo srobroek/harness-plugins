@@ -281,10 +281,12 @@ function interpretScan(run, timeoutSeconds) {
 ${clip(body)}` : head
   };
 }
-var spawnScan = async (argv, { cwd, timeoutMs, signal }) => {
+var spawnScan = async (argv, { cwd, timeoutMs, signal, unsetEnv }) => {
   try {
+    const env = unsetEnv ? Object.fromEntries(Object.entries(process.env).filter(([key]) => !unsetEnv.includes(key))) : undefined;
     const child = Bun.spawn(argv, {
       cwd,
+      ...env ? { env } : {},
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -297,7 +299,12 @@ var spawnScan = async (argv, { cwd, timeoutMs, signal }) => {
 };
 async function runScan(params, cwd, signal, exec = spawnScan, runner = NPX_RUNNER) {
   const argv = scanArgv(params, resolveTargets(params.targets, cwd), runner);
-  const run = await exec(argv, { cwd, timeoutMs: params.timeoutSeconds * 1000, signal });
+  const run = await exec(argv, {
+    cwd,
+    timeoutMs: params.timeoutSeconds * 1000,
+    signal,
+    ...runner.unsetEnv ? { unsetEnv: runner.unsetEnv } : {}
+  });
   return interpretScan(run, params.timeoutSeconds);
 }
 

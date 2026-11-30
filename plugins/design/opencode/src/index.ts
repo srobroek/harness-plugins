@@ -1,4 +1,5 @@
-import { resolve } from "node:path"
+import { existsSync, readFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
@@ -10,12 +11,10 @@ import { registerSkills } from "@srobroek/opencode-lib/skill-files"
 import { isFrontendProject } from "./detect.ts"
 import { installFormulas, SETUP_TOOL } from "./formulas.ts"
 import {
-  askDownload,
-  chooseScanRunner,
   confirmScan,
-  DOWNLOAD_ACTION,
-  downloadRefusal,
   type Exec,
+  NO_ENGINE_REFUSAL,
+  openCodeScanRunner,
   readScanParams,
   resolveTargets,
   runScan,
@@ -27,11 +26,12 @@ import {
 export { FRONTEND_MARKERS, isFrontendProject } from "./detect.ts"
 export { FORMULAS, installFormulas, SETUP_TOOL } from "./formulas.ts"
 export {
-  askDownload,
+  cachedEngines,
   confirmScan,
   countFindings,
-  DOWNLOAD_ACTION,
   interpretScan,
+  NO_ENGINE_REFUSAL,
+  openCodeScanRunner,
   readScanParams,
   resolveTargets,
   runScan,
@@ -67,13 +67,23 @@ export function parseOptions(options: Record<string, unknown> | undefined): Desi
 }
 
 /** Test seams; the host never passes them. */
-export type Overrides = { exec?: Exec; which?: (bin: string) => string | null }
+export type Overrides = {
+  exec?: Exec
+  which?: (bin: string) => string | null
+  exists?: (path: string) => boolean
+  env?: Readonly<Record<string, string | undefined>>
+}
 
 export async function setupDesign(ctx: Context, moduleUrl: string, overrides: Overrides = {}) {
   const options = parseOptions(ctx.options as Record<string, unknown>)
   const which = overrides.which ?? ((bin: string) => Bun.which(bin))
   const location = ctx.location.directory as string
   const { skills, agents } = contentPaths(moduleUrl)
+  // The vendored impeccable skill's launcher and the engine version it pins; see openCodeScanRunner.
+  const skillDir = skills.map(dirname).find((dir) => dir.endsWith("/impeccable"))
+  const launcher = skillDir === undefined ? undefined : join(skillDir, "scripts", "impeccable")
+  const versionFile = skillDir === undefined ? undefined : join(skillDir, "scripts", "VERSION")
+  const engineVersion = versionFile !== undefined && existsSync(versionFile) ? readFileSync(versionFile, "utf8").trim() : ""
   const registrations: { dispose: () => Promise<void> }[] = []
   const cleanup = async () => {
     for (const registration of registrations.reverse()) await registration.dispose()
@@ -123,28 +133,17 @@ export async function setupDesign(ctx: Context, moduleUrl: string, overrides: Ov
             const params = readScanParams(input)
             if (typeof params === "string") return { content: `${SCAN_TOOL}: ${params}`, metadata: { ok: false } }
             const cwd = await directory(context.sessionID)
-            const targets = resolveTargets(params.targets, cwd)
-            await assert(context, SCAN_TOOL, targets, { ...params })
-            const runner = chooseScanRunner(which)
-            if (runner.kind === "npx") {
-              // askDownload turns any allow of this action into a prompt; a deny, a declined prompt or a
-              // session nobody answers rejects, and the scan is refused instead of fetched.
-              try {
-                await ctx.permission.assert({
-                  sessionID: context.sessionID,
-                  agent: context.agent,
-                  source: { type: "tool", messageID: context.messageID, id: context.id },
-                  action: DOWNLOAD_ACTION,
-                  resources: targets,
-                  metadata: { runner: runner.argv.join(" ") },
-                } as never)
-              } catch (error) {
-                return {
-                  content: downloadRefusal(error instanceof Error ? error.message : String(error)),
-                  metadata: { ok: false, status: "refused", runner: runner.kind },
-                }
-              }
-            }
+            // No npx fallback: with no installed or cached engine the scan refuses before any prompt.
+            const runner = openCodeScanRunner({
+              which,
+              exists: overrides.exists ?? existsSync,
+              env: overrides.env ?? process.env,
+              platform: process.platform,
+              launcher,
+              engineVersion,
+            })
+            if (runner === null) return { content: NO_ENGINE_REFUSAL, metadata: { ok: false, status: "refused" } }
+            await assert(context, SCAN_TOOL, resolveTargets(params.targets, cwd), { ...params })
             const result = await runScan(params, cwd, context.signal, overrides.exec, runner)
             return {
               content: result.text,
@@ -154,7 +153,6 @@ export async function setupDesign(ctx: Context, moduleUrl: string, overrides: Ov
         })
       }),
     )
-    registrations.push(await ctx.permission.hook("evaluate", askDownload as never))
     if (options.confirmScan) registrations.push(await ctx.permission.hook("evaluate", confirmScan as never))
     if (skills.length > 0) registrations.push(await registerSkills(ctx.skill, skills))
     if (agents.length > 0)

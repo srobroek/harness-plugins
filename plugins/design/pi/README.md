@@ -125,15 +125,14 @@ tools, a browser MCP server, or Playwright through the shell. The `ui-review` sk
 | Tool | What it does |
 | --- | --- |
 | `design_setup` | Copies the nine formulas into a beads workspace's `.beads/formulas/`. Identical copies stay; a divergent copy is refused unless `force=true`; a symlinked `.beads` or formulas path is refused. The workspace needs `.beads/` already (`bd init`). |
-| `design_impeccable_scan` | Runs `impeccable detect --json`, with the impeccable on `PATH`, over files, directories or a URL (optional `viewport`, `noConfig`, `timeoutSeconds`) and returns the JSON. Exit 0 is clean, 2 is findings, 1 is a target it could not scan. |
+| `design_impeccable_scan` | Runs `impeccable detect --json`, with the impeccable on `PATH` or a cached engine, over files, directories or a URL (optional `viewport`, `noConfig`, `timeoutSeconds`) and returns the JSON. Exit 0 is clean, 2 is findings, 1 is a target it could not scan. |
 
 Both tools run under your permission rules: an allowed call runs without a prompt, and a
-deny or ask rule always wins. When impeccable is not on `PATH`, `design_impeccable_scan` falls
-back to `npx --yes impeccable`, which may download impeccable and its engine. Before that it asks
-for the `design_impeccable_download` permission, which always prompts, even when a rule allows
-it. A deny rule, a declined prompt or a session that cannot ask refuses the scan and names
-`mise use -g npm:impeccable`. To prompt before every run, set the plugin option `confirmScan` to
-`true` (default `false`):
+deny or ask rule always wins. `design_impeccable_scan` runs the impeccable on `PATH`, or, on
+macOS and Linux, the vendored skill's launcher over an engine already cached in `~/.impeccable`,
+with `IMPECCABLE_ALLOW_DOWNLOAD` removed from its environment. With neither it refuses at once
+and names `mise use -g npm:impeccable`. It has no npx fallback and never downloads anything.
+To prompt before every run, set the plugin option `confirmScan` to `true` (default `false`):
 
 ```jsonc
 {

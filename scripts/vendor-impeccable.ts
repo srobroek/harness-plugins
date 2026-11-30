@@ -218,9 +218,11 @@ Once the changed UI is finished, run the \`design_impeccable_scan\` tool on the 
 or the served URL, or \`<skill-base-dir>/scripts/impeccable detect --json <targets>\`. Treat
 its findings as a corroborating signal and confirm each one on the rendered surface.
 
-Neither route downloads unasked. The tool runs the impeccable on \`PATH\`; without it, it asks
-before npx fetches impeccable, and refuses when nobody can approve. The launcher uses the
-engine on \`PATH\` or in \`~/.impeccable\` and downloads one only with \`${ALLOW_DOWNLOAD_ENV}=1\`.
+Neither route downloads unasked. The tool runs the impeccable on \`PATH\`. Without it, on
+OpenCode it uses an engine cached in \`~/.impeccable\`, or refuses at once and never downloads;
+on pi it asks before npx fetches impeccable, and refuses when the session cannot ask. The
+launcher uses the engine on \`PATH\` or in \`~/.impeccable\` and downloads one only with
+\`${ALLOW_DOWNLOAD_ENV}=1\`.
 
 ## Routing
 

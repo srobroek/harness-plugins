@@ -28,9 +28,11 @@ holds its SKILL.md (`scripts/impeccable.cmd` on Windows). The launcher finds the
 3. Download the engine only when the user agrees in this session: then run the launcher with
    `IMPECCABLE_ALLOW_DOWNLOAD=1`. -> it fetches the checksummed engine into `~/.impeccable`.
 4. For the `design_impeccable_scan` tool, probe `impeccable --version` separately. -> it
-   answers: on pi and OpenCode the tool runs that CLI, with no download. No answer: the tool
-   falls back to npx, which may download impeccable, so it asks the user first on both, and
-   refuses, naming `mise use -g npm:impeccable`, when nobody can approve.
+   answers: on pi and OpenCode the tool runs that CLI, with no download. No answer:
+   - OpenCode: the tool uses an engine cached in `~/.impeccable` (macOS, Linux); with none it
+     refuses at once, naming `mise use -g npm:impeccable`. It never downloads.
+   - pi: the tool falls back to npx, which may download impeccable, so it asks the user first
+     and refuses, naming the same install, in a session that cannot ask.
 
 ## Upstream rows
 

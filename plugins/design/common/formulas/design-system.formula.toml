@@ -375,8 +375,8 @@ last. Widths 1440, 768, 375. Walk the compositions, then the page itself. Every
 claim carries a named citation; an unwitnessed state is not verified. A reflow or
 target-size problem bonds mol-design-responsive onto this step.
 
-Then run the design_impeccable_scan tool on "{{surface}}" (it asks before it runs
-npx --yes impeccable detect --json) and record its JSON on this bead. CRITIQUE
+Then run the design_impeccable_scan tool on "{{surface}}" (it runs impeccable detect --json
+and never downloads unasked) and record its JSON on this bead. CRITIQUE
 needs it, and design-critic has no shell to run it.
 """
 

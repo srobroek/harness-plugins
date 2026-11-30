@@ -84,7 +84,11 @@ export function resolveTargets(targets: readonly string[], cwd: string): string[
  * How a scan starts. `path` is the installed impeccable, the package's prerequisite; `npx`
  * resolves the package through npx, which may download impeccable and its engine first.
  */
-export type ScanRunner = { kind: "path" | "npx"; argv: string[] }
+/**
+ * `launcher` is the vendored skill launcher over an engine already cached in `~/.impeccable`;
+ * `unsetEnv` names variables removed from the child environment, so it cannot opt into a download.
+ */
+export type ScanRunner = { kind: "path" | "launcher" | "npx"; argv: string[]; unsetEnv?: readonly string[] }
 
 export const NPX_RUNNER: ScanRunner = { kind: "npx", argv: ["npx", "--yes", "impeccable"] }
 
@@ -186,13 +190,15 @@ export function interpretScan(run: SupervisedRun, timeoutSeconds: number): ScanR
 
 export type Exec = (
   argv: string[],
-  options: { cwd: string; timeoutMs: number; signal?: AbortSignal },
+  options: { cwd: string; timeoutMs: number; signal?: AbortSignal; unsetEnv?: readonly string[] },
 ) => Promise<SupervisedRun>
 
-export const spawnScan: Exec = async (argv, { cwd, timeoutMs, signal }) => {
+export const spawnScan: Exec = async (argv, { cwd, timeoutMs, signal, unsetEnv }) => {
   try {
+    const env = unsetEnv ? Object.fromEntries(Object.entries(process.env).filter(([key]) => !unsetEnv.includes(key))) : undefined
     const child = Bun.spawn(argv, {
       cwd,
+      ...(env ? { env } : {}),
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -213,6 +219,11 @@ export async function runScan(
   runner: ScanRunner = NPX_RUNNER,
 ): Promise<ScanResult> {
   const argv = scanArgv(params, resolveTargets(params.targets, cwd), runner)
-  const run = await exec(argv, { cwd, timeoutMs: params.timeoutSeconds * 1000, signal })
+  const run = await exec(argv, {
+    cwd,
+    timeoutMs: params.timeoutSeconds * 1000,
+    signal,
+    ...(runner.unsetEnv ? { unsetEnv: runner.unsetEnv } : {}),
+  })
   return interpretScan(run, params.timeoutSeconds)
 }
