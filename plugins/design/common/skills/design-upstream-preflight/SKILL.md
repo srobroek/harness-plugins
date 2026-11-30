@@ -14,16 +14,21 @@ skill itself (vendored, see its NOTICE); every other row comes from its upstream
 ## Impeccable: plugin-provided
 
 The `impeccable` skill is installed with this plugin on every harness: load it by name and
-never install it. Its commands run `<skill-base-dir>/scripts/impeccable`, a launcher that
-needs the impeccable engine.
+never install it. Its commands run its launcher, `scripts/impeccable` in the directory that
+holds its SKILL.md (`scripts/impeccable.cmd` on Windows). The launcher finds the engine on
+`PATH` or in the `~/.impeccable` cache.
 
-1. Probe `impeccable --version` first. -> it answers: the launcher and
-   `design_impeccable_scan` use that engine, with no download.
-2. No answer: report the missing CLI and its install, `mise use -g npm:impeccable`. Until it
-   is installed, use the skill's guidance and `reference/` files and skip its script steps.
-   -> the launcher refuses with exit 127 rather than fetch the engine.
+1. Probe the launcher with downloads off:
+   `IMPECCABLE_ALLOW_DOWNLOAD= "<skill-base-dir>/scripts/impeccable" engine-probe`.
+   -> it prints `impeccable-engine <version>`: the skill's script steps work, with no
+   download. A cached engine counts, even with no CLI on `PATH`.
+2. Exit 127: report the missing engine and its install, `mise use -g npm:impeccable`. Until
+   it is installed, use the skill's guidance and `reference/` files and skip its script steps.
 3. Download the engine only when the user agrees in this session: then run the launcher with
    `IMPECCABLE_ALLOW_DOWNLOAD=1`. -> it fetches the checksummed engine into `~/.impeccable`.
+4. For the `design_impeccable_scan` tool, probe `impeccable --version` separately. -> it
+   answers: the tool runs that CLI. No answer: the tool falls back to npx, which may download
+   impeccable; pi asks before that run, and OpenCode applies your permission rules.
 
 ## Upstream rows
 

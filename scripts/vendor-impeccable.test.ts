@@ -7,13 +7,18 @@ import { parseSkillFile } from "../lib/src/skill-files.ts"
 import { SKILL_DESCRIPTION } from "./check-descriptions.ts"
 import {
   ALLOW_DOWNLOAD_ENV,
+  approvedDigest,
   HARNESSES,
   IMPECCABLE_DESCRIPTION,
   IMPECCABLE_VERSION,
   mergeForms,
   type PackFile,
+  PINS_FILE,
+  PLATFORM_LICENSE_FILE,
+  parseArgs,
   patchCmdLauncher,
   patchShLauncher,
+  rewritePluginReference,
   rewriteProjectPaths,
   rewriteSkillFrontmatter,
   VENDOR_DIR,
@@ -79,11 +84,76 @@ test("the launcher patches fail loudly when the upstream anchor moves", () => {
   expect(() => patchCmdLauncher("@echo off\r\n")).toThrow(":download label moved")
 })
 
+const SH_PROBE = 'if [ -n "$probing" ]; then\n  # Inside another launcher\'s probe: no download, fail fast and quiet.\n  exit 127\nfi\n'
+const SH_BODY = 'if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then\n'
+const CMD_HEAD = "@echo off\r\ngoto download\r\n\r\n:download\r\nrem Last resort.\r\n"
+const CMD_PROBE = "if defined IMPECCABLE_LAUNCHER_PROBE exit /b 127\r\n"
+const CMD_BODY = "if not defined version goto fail\r\ncurl.exe -o x %url%\r\n"
+
+test("the launcher guards sit between the probe exit and the start of the download body", () => {
+  const sh = patchShLauncher(`#!/bin/sh\n${SH_PROBE}${SH_BODY}  curl "$url"\nfi\n`)
+  expect(sh.indexOf(ALLOW_DOWNLOAD_ENV)).toBeGreaterThan(sh.indexOf("exit 127"))
+  expect(sh.indexOf(ALLOW_DOWNLOAD_ENV)).toBeLessThan(sh.indexOf("curl"))
+  const cmd = patchCmdLauncher(`${CMD_HEAD}${CMD_PROBE}${CMD_BODY}`)
+  const guard = cmd.indexOf(`goto download_refused`)
+  expect(guard).toBeGreaterThan(cmd.indexOf(CMD_PROBE))
+  expect(guard).toBeLessThan(cmd.indexOf("curl.exe"))
+  expect(cmd.indexOf(":download_refused")).toBeLessThan(cmd.indexOf("\r\n:download\r\n"))
+})
+
+test("a probe exit kept but moved below a fetch is refused, not patched too late", () => {
+  expect(() => patchCmdLauncher(`${CMD_HEAD}curl.exe -o x %url%\r\n${CMD_PROBE}if not defined version goto fail\r\n`)).toThrow(
+    "no longer opens the download body",
+  )
+  expect(() => patchCmdLauncher(`${CMD_HEAD}${CMD_PROBE}curl.exe -o x %url%\r\nif not defined version goto fail\r\n`)).toThrow(
+    "no longer opens the download body",
+  )
+  expect(() => patchShLauncher(`#!/bin/sh\n${SH_PROBE}curl "$url"\n${SH_BODY}fi\n`)).toThrow("anchor moved")
+})
+
+const DIGEST = "a".repeat(64)
+const OTHER = "b".repeat(64)
+
+test("approvedDigest accepts a tarball only at its approved sha256", () => {
+  expect(approvedDigest("1.0.0", DIGEST, { "1.0.0": DIGEST })).toBe(DIGEST)
+  expect(approvedDigest("2.0.0", DIGEST, {}, DIGEST)).toBe(DIGEST)
+})
+
+test("approvedDigest refuses a mismatched tarball before extraction", () => {
+  expect(() => approvedDigest("1.0.0", OTHER, { "1.0.0": DIGEST })).toThrow(`not the approved ${DIGEST}; refusing to extract it`)
+  expect(() => approvedDigest("2.0.0", OTHER, {}, DIGEST)).toThrow("refusing to extract it")
+  expect(() => approvedDigest("2.0.0", DIGEST, {})).toThrow("rerun with --approve <sha256>")
+  expect(() => approvedDigest("1.0.0", OTHER, { "1.0.0": DIGEST }, OTHER)).toThrow("--approve cannot replace a pin")
+  expect(() => approvedDigest("2.0.0", DIGEST, {}, "not-a-digest")).toThrow("is not a lowercase sha256")
+})
+
+test("parseArgs reads the version and --approve", () => {
+  expect(parseArgs([])).toEqual({ version: IMPECCABLE_VERSION })
+  expect(parseArgs(["4.13.0", "--approve", DIGEST])).toEqual({ version: "4.13.0", approve: DIGEST })
+  expect(() => parseArgs(["4.13.0", "--approve"])).toThrow("needs a sha256")
+  expect(() => parseArgs(["latest"])).toThrow("is not X.Y.Z")
+})
+
+test("the OpenCode and pi references route to the scan tool and the plugin manager", () => {
+  const hooks = rewritePluginReference("reference/hooks.md", "Claude Code `.claude/settings.local.json`")
+  expect(hooks).toContain("design_impeccable_scan")
+  expect(hooks).not.toMatch(/\.claude|CLAUDE_CONFIG_DIR/)
+  const doctor =
+    "- x `impeccable context` reports that at boot as `UPDATE_AVAILABLE` and `npx impeccable update` fixes it, or the harness's plugin manager for a plugin install. Not this command's job."
+  expect(rewritePluginReference("reference/doctor.md", doctor)).toContain("only the harness's plugin manager updates it")
+  expect(() => rewritePluginReference("reference/doctor.md", "moved")).toThrow("update sentence moved")
+})
+
 test("the vendored pack records its pin, licence and both launcher guards", () => {
   const notice = readFileSync(path.join(VENDOR_DIR, "NOTICE"), "utf8")
   expect(notice).toContain(`skill-v${IMPECCABLE_VERSION}`)
+  const pins = JSON.parse(readFileSync(PINS_FILE, "utf8")) as Record<string, string>
+  expect(notice).toContain(`sha256 ${pins[IMPECCABLE_VERSION]}`)
   expect(readFileSync(path.join(VENDOR_DIR, "LICENSE"), "utf8")).toContain("Apache License")
-  expect(readFileSync(path.join(VENDOR_DIR, "REUSE.toml"), "utf8")).toContain('SPDX-License-Identifier = "Apache-2.0"')
+  expect(readFileSync(path.join(VENDOR_DIR, PLATFORM_LICENSE_FILE), "utf8")).toStartWith("MIT License")
+  const reuse = readFileSync(path.join(VENDOR_DIR, "REUSE.toml"), "utf8")
+  expect(reuse).toContain('SPDX-License-Identifier = "Apache-2.0"')
+  expect(reuse).toContain('SPDX-License-Identifier = "Apache-2.0 AND MIT"')
   expect(readFileSync(path.join(VENDOR_DIR, "SKILL.md"), "utf8")).toContain(`\nversion: ${IMPECCABLE_VERSION}\n`)
   expect(readFileSync(path.join(VENDOR_DIR, "scripts", "impeccable"), "utf8")).toContain(`"$` + `{${ALLOW_DOWNLOAD_ENV}:-}" != 1`)
   expect(readFileSync(path.join(VENDOR_DIR, "scripts", "impeccable.cmd"), "utf8")).toContain(`"%${ALLOW_DOWNLOAD_ENV}%"=="1"`)
@@ -112,6 +182,10 @@ for (const harness of HARNESSES) {
     expect(files.filter((name) => /\.(?:claude|opencode|pi|omp)\.[^./]+$/.test(name))).toEqual([])
     for (const name of files.filter((entry) => entry.endsWith(".md")))
       expect(readFileSync(path.join(dir, name), "utf8"), `${harness}/${name}`).not.toMatch(/\.(?:pi|opencode|claude)\/skills\/impeccable\/scripts/)
+    if (harness !== "claude") {
+      expect(readFileSync(path.join(dir, "reference", "hooks.md"), "utf8")).not.toMatch(/\.claude|CLAUDE_CONFIG_DIR/)
+      expect(readFileSync(path.join(dir, "reference", "doctor.md"), "utf8")).not.toContain("`npx impeccable update` fixes it")
+    }
   })
 }
 

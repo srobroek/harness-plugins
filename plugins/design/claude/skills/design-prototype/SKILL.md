@@ -22,9 +22,11 @@ TRIGGER
 1. Pick the route from the fidelity table below, then resolve it by KIND, because the rows
    are not all skills.
    - A PLUGIN SKILL row (`wireloom`, `impeccable`): load it by name; it ships with the design
-     plugin and needs no install. For `impeccable`, probe `impeccable --version` first; with no
-     answer, report the missing CLI (`mise use -g npm:impeccable`) and skip its script steps,
-     and run its launcher with `IMPECCABLE_ALLOW_DOWNLOAD=1` only after the user agrees.
+     plugin and needs no install. For `impeccable`, probe its launcher with downloads off,
+     `IMPECCABLE_ALLOW_DOWNLOAD= "<skill-base-dir>/scripts/impeccable" engine-probe`, as the
+     `design-upstream-preflight` skill describes; an engine on `PATH` or in the cache counts.
+     On exit 127, report the missing engine (`mise use -g npm:impeccable`) and skip its script
+     steps, and run the launcher with `IMPECCABLE_ALLOW_DOWNLOAD=1` only after the user agrees.
    - An UPSTREAM SKILL row: apply the `design-upstream-preflight` skill for that row BEFORE
      loading it. -> installed, and loaded by name or, when installed this session and not
      yet listed, from its install path. Install refused or failed: STOP and report the gap. Do NOT

@@ -8,6 +8,7 @@ This skill is vendored, in modified form, from:
   Release:     skill-v4.12.0 (commit fa1bee0)
   Tarball:     https://api.github.com/repos/pbakaus/impeccable/tarball/refs/tags/skill-v4.12.0
                sha256 cceb8edf2bb7ffe1349463999048c58668484d9474ff89c1faa3b6d6c7b132be
+               (approved in scripts/impeccable-pins.json, checked before extraction)
   Source path: plugin/skills/impeccable (Claude Code), .opencode/skills/impeccable (OpenCode),
                .pi/skills/impeccable (pi)
   Licence:     Apache License 2.0, Copyright 2025 Paul Bakaus
@@ -15,10 +16,16 @@ This skill is vendored, in modified form, from:
 The full licence text is in the LICENSE file beside this one, copied from the same release.
 REUSE.toml records the copyright and licence of every file here.
 
-Every file in this directory is written by scripts/vendor-impeccable.ts in the
-harness-plugins repository. To move to another release, run
+reference/ios.md and reference/android.md are, per upstream's NOTICE.md below, distilled from
+ehmo's platform-design-skills (https://github.com/ehmo/platform-design-skills), MIT. They are
+licensed Apache-2.0 AND MIT. That project's MIT licence, whose copyright line names no holder,
+is in LICENSE-platform-design-skills, copied from commit 38dad6e1e3c7f0c430a87903b3237f52922e0f4c.
 
-  bun scripts/vendor-impeccable.ts <version>
+Every file in this directory is written by scripts/vendor-impeccable.ts in the
+harness-plugins repository. To move to another release, check the new tarball's sha256
+yourself, then run
+
+  bun scripts/vendor-impeccable.ts <version> --approve <sha256>
 
 A file the three forms share ships under its plain name; a file that differs ships as
 harness-kit variants (SKILL.claude.md, SKILL.pi.md, ...), each harness receiving its own.
@@ -35,6 +42,9 @@ its frontmatter, and each launcher a comment at the change:
 - scripts/impeccable and scripts/impeccable.cmd: the last-resort engine download runs only
   with IMPECCABLE_ALLOW_DOWNLOAD=1. Without it the launcher prints the install command
   (mise use -g npm:impeccable) and exits 127, so the engine is never fetched unasked.
+- OpenCode and pi forms: reference/hooks.md is replaced by a page that routes to the
+  design_impeccable_scan tool, because the plugin installs no hook there; reference/doctor.md
+  says the plugin manager, not npx impeccable update, updates this copy.
 
 Not vendored: upstream's Claude Code agents (impeccable-*) and its hooks. The skill falls back
 to reference/degraded/ when those agents are absent, and the design plugin runs the detector

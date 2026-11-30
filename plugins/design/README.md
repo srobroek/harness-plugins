@@ -46,8 +46,9 @@ and pi. Installing the plugin installs it; `impeccable install` is not needed. `
 loads it first for any new or redesigned UI, and `ui-ux-specialist` and `ui-implementer` load
 it before they start.
 
-- Pin: release `skill-v4.12.0`, recorded in `common/skills/impeccable/NOTICE` with the commit
-  and the tarball's sha256. Each harness gets upstream's own compiled form for that harness:
+- Pin: release `skill-v4.12.0`. `scripts/impeccable-pins.json` approves the tarball's sha256,
+  and the vendor script refuses to extract a tarball that does not match it.
+  `common/skills/impeccable/NOTICE` records the commit and the approved digest. Each harness gets upstream's own compiled form for that harness:
   the Claude Code plugin form, and the OpenCode and pi forms with their project install path
   made relative to the skill directory.
 - Engine: the skill's `scripts/impeccable` launcher runs the impeccable CLI on `PATH`, or an
@@ -56,16 +57,22 @@ it before they start.
   only after you agree, so nothing is fetched unasked.
 - Not shipped: upstream's Claude Code agents (`impeccable-*`) and its hooks. The skill falls
   back to its `reference/degraded/` paths without those agents.
-- Licence: Apache-2.0, Copyright 2025 Paul Bakaus. The skill directory has the `LICENSE`,
-  the `NOTICE` that lists every modification, and a `REUSE.toml`.
+- Licence: Apache-2.0, Copyright 2025 Paul Bakaus. `reference/ios.md` and
+  `reference/android.md` derive from ehmo's MIT `platform-design-skills`, so they are
+  Apache-2.0 AND MIT, with that licence in `LICENSE-platform-design-skills`. The skill
+  directory also has the `LICENSE`, the `NOTICE` that lists every modification, and a
+  `REUSE.toml`.
 
-To move to another release, run one command, then commit the result:
+To move to another release, download its tarball and check the digest yourself, then run one
+command and commit the result:
 
 ```sh
-bun scripts/vendor-impeccable.ts <version>
+curl -fsSL https://api.github.com/repos/pbakaus/impeccable/tarball/refs/tags/skill-v<version> | shasum -a 256
+bun scripts/vendor-impeccable.ts <version> --approve <sha256>
 ```
 
-It fetches that `skill-v<version>` tag, rewrites `common/skills/impeccable/`, moves the pin
+It fetches that `skill-v<version>` tag, refuses it unless its sha256 is the approved one, adds
+the pin to `scripts/impeccable-pins.json`, rewrites `common/skills/impeccable/`, moves the pin
 in the script, `package.json` and this README, and runs `bun run build`. It fails when an
 upstream launcher no longer has the line its download guard is anchored to.
 

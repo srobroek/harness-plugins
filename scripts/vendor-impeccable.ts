@@ -14,7 +14,12 @@
  *
  * The whole of plugins/design/common/skills/impeccable/ is written by this script; do not edit it.
  *
- *   bun scripts/vendor-impeccable.ts [version]   fetch the tag, rewrite the pack, then bun run build
+ * Every release tarball is checked against the sha256 that scripts/impeccable-pins.json approves
+ * for it before anything is extracted. A version with no pin needs `--approve <sha256>`: take the
+ * digest from your own download of the tarball, never from this script's error message.
+ *
+ *   bun scripts/vendor-impeccable.ts [version]                      rewrite the pack from a pinned release
+ *   bun scripts/vendor-impeccable.ts <version> --approve <sha256>   pin a new release, then rewrite
  */
 
 import { createHash } from "node:crypto"
@@ -89,6 +94,9 @@ const SH_ANCHOR = `if [ -n "$probing" ]; then
   exit 127
 fi
 `
+/** The first line of the download body; the guard goes between the probe exit and it. */
+const SH_DOWNLOAD_START = `if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then
+`
 const SH_GUARD = `# Modified by the harness-plugins design plugin (see ../NOTICE): the engine is
 # downloaded only after the user agreed to it, signalled by ${ALLOW_DOWNLOAD_ENV}=1.
 if [ "\${${ALLOW_DOWNLOAD_ENV}:-}" != 1 ]; then
@@ -100,12 +108,17 @@ fi
 
 /** The POSIX launcher with its last-resort engine download behind `IMPECCABLE_ALLOW_DOWNLOAD=1`. */
 export function patchShLauncher(text: string): string {
-  if (text.split(SH_ANCHOR).length !== 2) throw new Error("scripts/impeccable: the download anchor moved; update SH_ANCHOR in scripts/vendor-impeccable.ts")
-  return text.replace(SH_ANCHOR, `${SH_ANCHOR}${SH_GUARD}`)
+  const block = `${SH_ANCHOR}${SH_DOWNLOAD_START}`
+  if (text.split(block).length !== 2) throw new Error("scripts/impeccable: the download anchor moved; update SH_ANCHOR in scripts/vendor-impeccable.ts")
+  return text.replace(block, `${SH_ANCHOR}${SH_GUARD}${SH_DOWNLOAD_START}`)
 }
 
 const CMD_LABEL = ":download\r\n"
-const CMD_PROBE_EXIT = "if defined IMPECCABLE_LAUNCHER_PROBE exit /b 127\r\n"
+/**
+ * The `:download` label, only `rem` lines, the probe exit, then the first line of the download
+ * body: the guard must sit between the probe exit and any fetch.
+ */
+const CMD_BLOCK = /\r\n(:download\r\n(?:rem [^\r\n]*\r\n)*if defined IMPECCABLE_LAUNCHER_PROBE exit \/b 127\r\n)(if not defined version goto fail\r\n)/g
 const CMD_REFUSED = [
   ":download_refused",
   "rem Modified by the harness-plugins design plugin (see ..\\NOTICE): the engine is",
@@ -120,13 +133,13 @@ const CMD_GUARD = `if not "%${ALLOW_DOWNLOAD_ENV}%"=="1" goto download_refused\r
 
 /** The Windows launcher with the same guard: a refusal label before `:download`, a goto inside it. */
 export function patchCmdLauncher(text: string): string {
-  const label = text.indexOf(CMD_LABEL)
-  if (label < 0 || text.indexOf(CMD_LABEL, label + 1) >= 0 || !text.startsWith(":download", label) || text[label - 1] !== "\n")
+  if (text.split(`\n${CMD_LABEL}`).length !== 2)
     throw new Error("scripts/impeccable.cmd: the :download label moved; update CMD_LABEL in scripts/vendor-impeccable.ts")
-  const probe = text.indexOf(CMD_PROBE_EXIT, label)
-  if (probe < 0) throw new Error("scripts/impeccable.cmd: the probe exit after :download moved; update CMD_PROBE_EXIT in scripts/vendor-impeccable.ts")
-  const afterProbe = probe + CMD_PROBE_EXIT.length
-  return `${text.slice(0, label)}${CMD_REFUSED}${text.slice(label, afterProbe)}${CMD_GUARD}${text.slice(afterProbe)}`
+  const blocks = [...text.matchAll(CMD_BLOCK)]
+  if (blocks.length !== 1)
+    throw new Error("scripts/impeccable.cmd: the probe exit no longer opens the download body; update CMD_BLOCK in scripts/vendor-impeccable.ts")
+  const [whole, head, body] = blocks[0] as RegExpMatchArray
+  return text.replace(whole, `\r\n${CMD_REFUSED}${head}${CMD_GUARD}${body}`)
 }
 
 /** harness-kit's variant name: `x.md` gives `x.<harness>.md`. */
@@ -182,6 +195,7 @@ export function harnessForm(root: string, harness: Harness, version: string): Ma
     else if (name.endsWith(".md")) {
       const text = raw.toString("utf8")
       let next = rewriteProjectPaths(text, harness)
+      if (harness !== "claude") next = rewritePluginReference(name, next)
       if (name === "SKILL.md") next = rewriteSkillFrontmatter(next)
       if (next !== text) next = withModificationNote(next, version)
       contents = Buffer.from(next)
@@ -191,6 +205,48 @@ export function harnessForm(root: string, harness: Harness, version: string): Ma
   return form
 }
 
+/** `reference/hooks.md` for OpenCode and pi: upstream's describes the Claude Code and other harness hooks. */
+export const PLUGIN_HOOKS_REFERENCE = `# /impeccable hooks
+
+The design plugin does not install impeccable's automatic detector hook on this harness. The
+hook would run this skill's launcher after every UI file edit; the plugin runs the detector on
+request instead, so nothing runs or downloads unasked.
+
+## Scan route
+
+Once the changed UI is finished, run the \`design_impeccable_scan\` tool on the changed files
+or the served URL, or \`<skill-base-dir>/scripts/impeccable detect --json <targets>\`. Treat
+its findings as a corroborating signal and confirm each one on the rendered surface.
+
+## Routing
+
+The first argument is the action. Defaults to \`status\`.
+
+| Action | What to do |
+|---|---|
+| \`status\` | Say the design plugin wires no hook here, then run \`<skill-base-dir>/scripts/impeccable hooks status\` and print its output for the detector ignores. |
+| \`on\` | Do not run \`hooks on\` and do not edit harness settings. Say the plugin has no per-edit hook here and name the scan route above. |
+| \`off\`, \`reset\` | Run \`<skill-base-dir>/scripts/impeccable hooks <action>\` and print its output. |
+| \`ignore-rule\`, \`ignore-file\`, \`ignore-value\` | Run \`<skill-base-dir>/scripts/impeccable hooks <action> [args...]\` and print its output. These edit the detector ignores in \`.impeccable/config.json\`, which \`design_impeccable_scan\` and manual \`detect\` runs read too; add \`--local\` only when the user asks for a private exception. |
+
+When the launcher exits 127, the engine is missing: report it and its install,
+\`${ENGINE_INSTALL}\`, and do not rerun it with \`${ALLOW_DOWNLOAD_ENV}=1\` unless the user agrees.
+`
+
+const DOCTOR_UPDATE = "`impeccable context` reports that at boot as `UPDATE_AVAILABLE` and `npx impeccable update` fixes it, or the harness's plugin manager for a plugin install."
+const DOCTOR_UPDATE_PLUGIN =
+  "`impeccable context` reports that at boot as `UPDATE_AVAILABLE`. This copy ships with the design plugin, so only the harness's plugin manager updates it, with the plugin: never run `npx impeccable update` or `impeccable install` for it."
+
+/** The OpenCode and pi references that describe an install the design plugin does not make. */
+export function rewritePluginReference(name: string, text: string): string {
+  if (name === "reference/hooks.md") return PLUGIN_HOOKS_REFERENCE
+  if (name === "reference/doctor.md") {
+    if (text.split(DOCTOR_UPDATE).length !== 2) throw new Error("reference/doctor.md: the update sentence moved; update DOCTOR_UPDATE in scripts/vendor-impeccable.ts")
+    return text.replace(DOCTOR_UPDATE, DOCTOR_UPDATE_PLUGIN)
+  }
+  return text
+}
+
 function listFiles(dir: string, prefix = ""): string[] {
   return readdirSync(path.join(dir, prefix), { withFileTypes: true }).flatMap((entry) => {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name
@@ -198,7 +254,7 @@ function listFiles(dir: string, prefix = ""): string[] {
   })
 }
 
-export function noticeText(version: string, commit: string, tarballSha256: string, upstreamNotice: string): string {
+export function noticeText(version: string, commit: string, approvedSha256: string, upstreamNotice: string): string {
   return `impeccable
 ==========
 
@@ -208,7 +264,8 @@ This skill is vendored, in modified form, from:
   Repository:  https://github.com/pbakaus/impeccable
   Release:     skill-v${version} (commit ${commit})
   Tarball:     https://api.github.com/repos/pbakaus/impeccable/tarball/refs/tags/skill-v${version}
-               sha256 ${tarballSha256}
+               sha256 ${approvedSha256}
+               (approved in scripts/impeccable-pins.json, checked before extraction)
   Source path: plugin/skills/impeccable (Claude Code), .opencode/skills/impeccable (OpenCode),
                .pi/skills/impeccable (pi)
   Licence:     Apache License 2.0, Copyright 2025 Paul Bakaus
@@ -216,10 +273,16 @@ This skill is vendored, in modified form, from:
 The full licence text is in the LICENSE file beside this one, copied from the same release.
 REUSE.toml records the copyright and licence of every file here.
 
-Every file in this directory is written by scripts/vendor-impeccable.ts in the
-harness-plugins repository. To move to another release, run
+reference/ios.md and reference/android.md are, per upstream's NOTICE.md below, distilled from
+ehmo's platform-design-skills (https://github.com/ehmo/platform-design-skills), MIT. They are
+licensed Apache-2.0 AND MIT. That project's MIT licence, whose copyright line names no holder,
+is in ${PLATFORM_LICENSE_FILE}, copied from commit ${PLATFORM_LICENSE.commit}.
 
-  bun scripts/vendor-impeccable.ts <version>
+Every file in this directory is written by scripts/vendor-impeccable.ts in the
+harness-plugins repository. To move to another release, check the new tarball's sha256
+yourself, then run
+
+  bun scripts/vendor-impeccable.ts <version> --approve <sha256>
 
 A file the three forms share ships under its plain name; a file that differs ships as
 harness-kit variants (SKILL.claude.md, SKILL.pi.md, ...), each harness receiving its own.
@@ -236,6 +299,9 @@ its frontmatter, and each launcher a comment at the change:
 - scripts/impeccable and scripts/impeccable.cmd: the last-resort engine download runs only
   with ${ALLOW_DOWNLOAD_ENV}=1. Without it the launcher prints the install command
   (${ENGINE_INSTALL}) and exits 127, so the engine is never fetched unasked.
+- OpenCode and pi forms: reference/hooks.md is replaced by a page that routes to the
+  design_impeccable_scan tool, because the plugin installs no hook there; reference/doctor.md
+  says the plugin manager, not npx impeccable update, updates this copy.
 
 Not vendored: upstream's Claude Code agents (impeccable-*) and its hooks. The skill falls back
 to reference/degraded/ when those agents are absent, and the design plugin runs the detector
@@ -256,11 +322,78 @@ SPDX-FileCopyrightText = "2025 Paul Bakaus"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
+path = ["reference/ios.md", "reference/ios.*.md", "reference/android.md", "reference/android.*.md"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2025 Paul Bakaus", "2026 ehmo"]
+SPDX-License-Identifier = "Apache-2.0 AND MIT"
+
+[[annotations]]
+path = "${PLATFORM_LICENSE_FILE}"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ehmo"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
 path = "NOTICE"
 precedence = "override"
 SPDX-FileCopyrightText = ["2025 Paul Bakaus", "2026 Sjors Robroek"]
 SPDX-License-Identifier = "Apache-2.0"
 `
+}
+
+/** The MIT licence of ehmo's platform-design-skills, which reference/ios.md and android.md derive from. */
+export const PLATFORM_LICENSE = {
+  commit: "38dad6e1e3c7f0c430a87903b3237f52922e0f4c",
+  sha256: "1126322e2cc8d165adc4c792eeb195717de2bcc7b39be1ce77959d78e87ef685",
+} as const
+export const PLATFORM_LICENSE_FILE = "LICENSE-platform-design-skills"
+
+export type Pins = Record<string, string>
+export const PINS_FILE = path.join(import.meta.dir, "impeccable-pins.json")
+const SHA256 = /^[0-9a-f]{64}$/
+
+export function sha256(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex")
+}
+
+/**
+ * The approved sha256 of the `version` tarball, once `observed` matches it. The approval is the
+ * pin in `pins`, or `approve` for a version with no pin; anything else throws before extraction.
+ */
+export function approvedDigest(version: string, observed: string, pins: Pins, approve?: string): string {
+  if (approve !== undefined && !SHA256.test(approve)) throw new Error(`--approve ${approve} is not a lowercase sha256`)
+  const pinned = pins[version]
+  if (pinned !== undefined && approve !== undefined && approve !== pinned)
+    throw new Error(`skill-v${version} is pinned to ${pinned} in scripts/impeccable-pins.json; --approve cannot replace a pin`)
+  const expected = pinned ?? approve
+  if (expected === undefined)
+    throw new Error(`skill-v${version} has no approved sha256; download the tarball yourself, check it, and rerun with --approve <sha256>`)
+  if (observed !== expected) throw new Error(`skill-v${version} tarball is sha256 ${observed}, not the approved ${expected}; refusing to extract it`)
+  return expected
+}
+
+/** `[version] [--approve <sha256>]`. */
+export function parseArgs(args: readonly string[]): { version: string; approve?: string } {
+  let version: string | undefined
+  let approve: string | undefined
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at] as string
+    if (arg === "--approve") {
+      approve = args[++at]
+      if (approve === undefined) throw new Error("--approve needs a sha256")
+    } else if (arg.startsWith("-")) throw new Error(`unknown option ${arg}`)
+    else if (version === undefined) version = arg
+    else throw new Error(`unexpected argument ${arg}`)
+  }
+  version ??= IMPECCABLE_VERSION
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`version ${version} is not X.Y.Z`)
+  return approve === undefined ? { version } : { version, approve }
+}
+
+async function download(url: string): Promise<Buffer> {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
+  return Buffer.from(await response.arrayBuffer())
 }
 
 const REPO = path.join(import.meta.dir, "..")
@@ -291,15 +424,16 @@ async function run(argv: string[], cwd: string): Promise<void> {
 }
 
 async function main(args: string[]): Promise<void> {
-  const version = args[0] ?? IMPECCABLE_VERSION
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`version ${version} is not X.Y.Z`)
+  const { version, approve } = parseArgs(args)
+  const pins = JSON.parse(readFileSync(PINS_FILE, "utf8")) as Pins
   const scratch = mkdtempSync(path.join(tmpdir(), "vendor-impeccable-"))
   try {
-    const url = `https://api.github.com/repos/pbakaus/impeccable/tarball/refs/tags/skill-v${version}`
-    const response = await fetch(url)
-    if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
-    const tarball = Buffer.from(await response.arrayBuffer())
-    const sha256 = createHash("sha256").update(tarball).digest("hex")
+    const tarball = await download(`https://api.github.com/repos/pbakaus/impeccable/tarball/refs/tags/skill-v${version}`)
+    // Checked before the bytes touch the disk, so a changed archive is never extracted.
+    const approved = approvedDigest(version, sha256(tarball), pins, approve)
+    const platformLicense = await download(`https://raw.githubusercontent.com/ehmo/platform-design-skills/${PLATFORM_LICENSE.commit}/LICENSE`)
+    if (sha256(platformLicense) !== PLATFORM_LICENSE.sha256)
+      throw new Error(`the platform-design-skills LICENSE at ${PLATFORM_LICENSE.commit} is not sha256 ${PLATFORM_LICENSE.sha256}`)
     writeFileSync(path.join(scratch, "pack.tgz"), tarball)
     await run(["tar", "-xzf", "pack.tgz"], scratch)
     const top = readdirSync(scratch).find((name) => name.startsWith("pbakaus-impeccable-"))
@@ -320,9 +454,14 @@ async function main(args: string[]): Promise<void> {
       chmodSync(target, file.executable ? 0o755 : 0o644)
     }
     writeFileSync(path.join(VENDOR_DIR, "LICENSE"), readFileSync(path.join(root, "LICENSE")))
+    writeFileSync(path.join(VENDOR_DIR, PLATFORM_LICENSE_FILE), platformLicense)
     const upstreamNotice = existsSync(path.join(root, "NOTICE.md")) ? readFileSync(path.join(root, "NOTICE.md"), "utf8") : "(none)"
-    writeFileSync(path.join(VENDOR_DIR, "NOTICE"), noticeText(version, commit, sha256, upstreamNotice))
+    writeFileSync(path.join(VENDOR_DIR, "NOTICE"), noticeText(version, commit, approved, upstreamNotice))
     writeFileSync(path.join(VENDOR_DIR, "REUSE.toml"), reuseToml())
+    if (pins[version] === undefined) {
+      const next = Object.fromEntries(Object.entries({ ...pins, [version]: approved }).sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true })))
+      writeFileSync(PINS_FILE, `${JSON.stringify(next, null, 2)}\n`)
+    }
     if (version !== IMPECCABLE_VERSION) bumpPin(IMPECCABLE_VERSION, version)
     console.log(`vendor-impeccable: wrote skill-v${version} (${commit}) to ${path.relative(REPO, VENDOR_DIR)}; ${merged.size} files`)
   } finally {

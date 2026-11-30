@@ -1,6 +1,6 @@
 ---
 name: design-guide
-description: "Use for UI/design work: build or redesign a UI, DESIGN.md, wireframes, tokens, WCAG, motion, UX copy, UI review."
+description: "Use for UI: build or redesign, DESIGN.md, wireframes, prototypes, tokens, WCAG, motion, UX copy, UI review, UI claims."
 ---
 
 # Design guide

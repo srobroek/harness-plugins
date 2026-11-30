@@ -6,6 +6,18 @@ SPDX-FileCopyrightText = "2025 Paul Bakaus"
 SPDX-License-Identifier = "Apache-2.0"
 
 [[annotations]]
+path = ["reference/ios.md", "reference/ios.*.md", "reference/android.md", "reference/android.*.md"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2025 Paul Bakaus", "2026 ehmo"]
+SPDX-License-Identifier = "Apache-2.0 AND MIT"
+
+[[annotations]]
+path = "LICENSE-platform-design-skills"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 ehmo"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
 path = "NOTICE"
 precedence = "override"
 SPDX-FileCopyrightText = ["2025 Paul Bakaus", "2026 Sjors Robroek"]
