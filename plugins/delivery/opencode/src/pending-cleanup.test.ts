@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import type { LandingReceipt } from "./landing-receipt.ts"
-import { createPassListing, createWarnBatch, nudgeText, type PendingFacts, pendingCleanupAction, pendingReceipts, selectWindow } from "./pending-cleanup.ts"
+import {
+  createPassListing,
+  createWarnBatch,
+  nudgeText,
+  type PendingFacts,
+  pendingCleanupAction,
+  pendingReceipts,
+  selectWindow,
+  startedShellID,
+} from "./pending-cleanup.ts"
 
 const receipt = (over: Record<string, unknown> = {}) =>
   ({
@@ -291,5 +300,27 @@ describe("createPassListing", () => {
     pass.forget("/d")
     expect(() => pass.read("/d")).toThrow("exceeds cap")
     expect(calls).toBe(2)
+  })
+})
+
+describe("startedShellID", () => {
+  /** The shell tool's result (packages/core/src/tool/plugin/shell.ts `toolResult`), as `execute.after` carries it. */
+  const result = (status: "running" | "completed", shellID?: string) => ({
+    output: { output: "notice", wallTimeSeconds: 0, exitCode: status === "running" ? null : 0, ...(shellID === undefined ? {} : { shellID }) },
+    content: [{ type: "text", text: "notice" }],
+    metadata: { status, ...(shellID === undefined ? {} : { shellID }) },
+  })
+
+  test("a command in the background names its shell", () => {
+    expect(startedShellID(result("running", "shl_1"))).toBe("shl_1")
+  })
+
+  test("a command that finished names none", () => {
+    expect(startedShellID(result("completed"))).toBeUndefined()
+  })
+
+  test("a result that is not one names none", () => {
+    expect(startedShellID(undefined)).toBeUndefined()
+    expect(startedShellID({ output: "text", content: [] })).toBeUndefined()
   })
 })

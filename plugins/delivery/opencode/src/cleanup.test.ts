@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { holdLease, outsideLocks, withLease } from "@srobroek/opencode-lib/lease-lock"
-import { blockWithoutSessionLookup, readReports, runningDirectory, runningLeaseFile, writeReport } from "@srobroek/opencode-lib/running-reports"
+import { blockWithoutSessionLookup, MAX_REPORT_BYTES, readReports, runningDirectory, runningLeaseFile, writeReport } from "@srobroek/opencode-lib/running-reports"
+import { readReports as v1ReadReports, reportBlock as v1ReportBlock } from "@srobroek/opencode-lib/testdata/running-reports-v1"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
 import {
   claimFile,
@@ -24,7 +25,7 @@ import {
 } from "@srobroek/opencode-lib/worktree-locks"
 import { CleanupDeferred, cleanupText } from "./cleanup-tool.ts"
 import { addClone, MAX_CLONES, readClones, registryFile } from "./clone-registry.ts"
-import { authorizeExplicit, createPendingCleanup, GRACE_MS, partlyRemovedText } from "./pending-cleanup.ts"
+import { authorizeExplicit, createPendingCleanup, GRACE_MS, partlyRemovedText, UNWRITABLE_AFTER } from "./pending-cleanup.ts"
 
 // Fixture setup creates several real Git repositories and measured about 20s under full-suite load;
 // keep three times that headroom instead of letting Bun's 5s default kill a child process mid-fixture.
@@ -4472,6 +4473,214 @@ describe("pending cleanup: one remover per worktree", () => {
     })
   })
 
+  describe("a report that can never be written holds only the worktrees its shells run in", () => {
+    // The command is past the report size limit, so every write of the session's report fails.
+    const oversized = `: ${"x".repeat(MAX_REPORT_BYTES)}`
+    const HELD = "could not be recorded"
+    /**
+     * A background shell as OpenCode v2.3.2 runs it: the `shell` tool's `execute.after` payload with the result the tool
+     * returns once the command is in the background (packages/core/src/tool/plugin/shell.ts `toolResult`), and the host's
+     * `shell.created` event, whose `info.cwd` is where the shell was created, after any `shell.create.before` hook. `input.workdir`
+     * is that created cwd (the Location's directory when absent); `requested` is the `workdir` the tool call asked for, which a
+     * `shell.create.before` hook may have overridden. `order` says which of the two the plugin hears first.
+     */
+    const startShell = async (
+      h: Harness,
+      shellID: string,
+      input: { workdir?: string },
+      opts: { requested?: string; order?: "created-first" | "after-first"; created?: unknown } = {},
+    ) => {
+      const call = { tool: "shell", sessionID: "ses_lead", agent: "build", messageID: "msg_1", id: `call_${shellID}` }
+      const notice = `Command moved to the background (shell ID: ${shellID}).\nOutput is streaming to: /tmp/${shellID}.out`
+      const after = () =>
+        h.fake.fire.tool("execute.after", {
+          ...call,
+          input: { command: oversized, background: true, ...(opts.requested === undefined ? {} : { workdir: opts.requested }) },
+          status: "completed",
+          result: {
+            output: { output: notice, wallTimeSeconds: 0, outputPath: `/tmp/${shellID}.out`, shellID, exitCode: null },
+            content: [{ type: "text", text: notice }],
+            metadata: { status: "running", shellID },
+          },
+        })
+      const created = () =>
+        h.fake.emit(
+          opts.created ?? {
+            type: "shell.created",
+            location: { directory: h.f.main },
+            data: { info: { id: shellID, status: "running", command: oversized, cwd: input.workdir ?? h.f.main, shell: "/bin/sh", file: `/tmp/${shellID}.out`, metadata: {}, time: { started: 1 } } },
+          },
+        )
+      if (opts.order === "after-first") {
+        await after()
+        await created()
+      } else {
+        await created()
+        await after()
+      }
+    }
+    /** The idle hook's `background` entry for that shell (SessionIdleBackground): it carries no directory. */
+    const shellJob = (shellID: string) => ({ kind: "shell", sessionID: "ses_lead", shellID, command: oversized })
+    const idleWith = async (h: Harness, background: unknown[]) => {
+      await h.fake.fire.session("experimental.idle", { sessionID: "ses_lead", background } as never)
+      await h.pending.settle()
+    }
+    const check = (h: Harness, path: string) => h.pending.removalFor("ses_lead").finalCheck(path)
+    /** Each final check writes the failed report again first; this makes the failures in a row reach the limit. */
+    const failWrites = async (h: Harness) => {
+      for (let attempt = 0; attempt < UNWRITABLE_AFTER; attempt++) await check(h, h.f.linked)
+    }
+    /** A harness whose failed report is written again only by the final checks, so the failures in a row are counted exactly. */
+    const withShell = async (name: string) => {
+      const h = await harness(name, { retryAt: ["check"] })
+      await h.pending.start()
+      return h
+    }
+
+    test("below the limit of failed writes the mark holds every worktree, wherever the shell runs", async () => {
+      // No trigger writes the report again: only the idle hook's own write has failed.
+      const h = await harness("unwritable-below-limit", { retryAt: [] })
+      await h.pending.start()
+      await startShell(h, "shl_1", { workdir: h.f.main })
+      await idleWith(h, [shellJob("shl_1")])
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, h.f.main)).toContain(HELD)
+      await h.finish()
+    })
+
+    test("a workdir in another worktree holds only that worktree once the writes keep failing", async () => {
+      const h = await withShell("unwritable-elsewhere")
+      await startShell(h, "shl_1", { workdir: h.f.main })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toBeUndefined()
+      expect(await check(h, h.f.main)).toContain(HELD)
+      await h.finish()
+    })
+
+    test("no workdir: the shell runs in the Location's directory, and holds only that worktree", async () => {
+      const h = await withShell("unwritable-default")
+      await startShell(h, "shl_1", {})
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toBeUndefined()
+      expect(await check(h, h.f.main)).toContain(HELD)
+      await h.finish()
+    })
+
+    test.each([
+      ["the event comes first", "created-first"],
+      ["the tool result comes first", "after-first"],
+    ] as const)("the created cwd overrides the requested workdir, whichever the plugin hears first: %s", async (_name, order) => {
+      // The call asked for the main worktree, and a shell.create.before hook moved the shell into the linked one.
+      const h = await withShell(`unwritable-override-${order}`)
+      await startShell(h, "shl_1", { workdir: h.f.linked }, { requested: h.f.main, order })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, h.f.main)).toBeUndefined()
+      await h.finish()
+    })
+
+    test("a relative cwd in the event is not trusted, so every worktree is held", async () => {
+      const h = await withShell("unwritable-relative")
+      await startShell(h, "shl_1", { workdir: `../${basename(h.f.linked)}` })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, h.f.main)).toContain(HELD)
+      await h.finish()
+    })
+
+    test.each([
+      ["the worktree", true],
+      ["another worktree", false],
+    ] as const)("a symlinked workdir is judged by where it resolves: a link to %s", async (_target, intoLinked) => {
+      const h = await withShell(`unwritable-symlink-${intoLinked}`)
+      const alias = join(h.f.root, "alias")
+      symlinkSync(intoLinked ? h.f.linked : h.f.main, alias)
+      await startShell(h, "shl_1", { workdir: alias })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toEqual(intoLinked ? expect.stringContaining(HELD) : undefined)
+      expect(await check(h, h.f.main)).toEqual(intoLinked ? undefined : expect.stringContaining(HELD))
+      await h.finish()
+    })
+
+    test("a workdir below a worktree's root holds that worktree", async () => {
+      const h = await withShell("unwritable-subdir")
+      const below = join(h.f.linked, "build", "out")
+      mkdirSync(below, { recursive: true })
+      await startShell(h, "shl_1", { workdir: below })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, h.f.main)).toBeUndefined()
+      await h.finish()
+    })
+
+    test.each([
+      ["the inner worktree holds the outer one too, which contains it", "inner", true],
+      ["the outer worktree, outside the inner one, holds the inner one too: a relative path from it may reach in", "outer", true],
+    ] as const)("nested worktrees: a shell in %s", async (_name, place, holdsInner) => {
+      const h = await withShell(`unwritable-nested-${place}`)
+      const inner = join(h.f.linked, "inner")
+      git(h.f.main, ["worktree", "add", "-q", "-b", `inner-${place}`, inner])
+      await startShell(h, "shl_1", { workdir: place === "inner" ? inner : h.f.linked })
+      await idleWith(h, [shellJob("shl_1")])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, inner)).toEqual(holdsInner ? expect.stringContaining(HELD) : undefined)
+      expect(await check(h, h.f.main)).toBeUndefined()
+      await h.finish()
+    })
+
+    test.each([
+      ["a shell whose start this Location did not see", async (_h: Harness) => {}, [] as unknown[]],
+      [
+        "a shell the host created in a remote workspace",
+        (h: Harness) =>
+          startShell(h, "shl_1", { workdir: h.f.main }, { created: { type: "shell.created", location: { directory: h.f.main, workspaceID: "wrk_1" }, data: { info: { id: "shl_1", cwd: h.f.main } } } }),
+        [] as unknown[],
+      ],
+      [
+        "a shell whose created event names another shell",
+        (h: Harness) => startShell(h, "shl_1", { workdir: h.f.main }, { created: { type: "shell.created", data: { info: { id: "shl_9", cwd: h.f.main } } } }),
+        [] as unknown[],
+      ],
+      [
+        "a subagent next to a placed shell",
+        (h: Harness) => startShell(h, "shl_1", { workdir: h.f.main }),
+        [{ kind: "subagent", sessionID: "ses_lead", childSessionID: "ses_child", agent: "worker", description: "build" }],
+      ],
+    ] as const)("an unknown location holds every worktree: %s", async (name, start, more) => {
+      const h = await withShell(`unwritable-unknown-${name.split(" ").slice(1, 3).join("-")}`)
+      await start(h)
+      await idleWith(h, [shellJob("shl_1"), ...more])
+      await failWrites(h)
+      expect(await check(h, h.f.linked)).toContain(HELD)
+      expect(await check(h, h.f.main)).toContain(HELD)
+      await h.finish()
+    })
+
+    test.each([
+      ["another worktree", false],
+      ["the worktree", true],
+    ] as const)("the background retry removes the landed worktree unless the shell runs in it: a shell in %s", async (_place, held) => {
+      const h = await harness(`unwritable-retry-${held}`)
+      await h.pending.record(h.f.receipt, "ses_lead")
+      await h.pending.start()
+      await startShell(h, "shl_1", { workdir: held ? h.f.linked : h.f.main })
+      await idleWith(h, [shellJob("shl_1")])
+      for (let turn = 0; turn < 6; turn++) {
+        h.advance(60_000)
+        await h.idle()
+      }
+      expect(removed(h)).toBe(!held)
+      await h.finish()
+    })
+  })
+
   test.each([
     ["a denial is recorded", "cleanup was denied"],
     ["a session in the worktree starts running", "a session is running"],
@@ -5486,6 +5695,182 @@ describe("pending cleanup: one remover per worktree", () => {
         live: (fired = 0) => timers.slice(fired).filter((timer) => !timer.cancelled),
       }
     }
+
+    // The host publishes shell.created before the tool result, but the typed delivery of it can lag the idle hook.
+    describe("a shell whose result is heard before its created event", () => {
+      const shellResult = (h: Harness, shellID: string) =>
+        h.fake.fire.tool("execute.after", {
+          tool: "shell",
+          sessionID: "ses_a",
+          agent: "build",
+          messageID: "msg_1",
+          id: `call_${shellID}`,
+          input: { command: "sleep 60", background: true },
+          status: "completed",
+          result: { output: { output: "moved", shellID }, content: [], metadata: { status: "running", shellID } },
+        } as never)
+      const created = (h: Harness, shellID: string, cwd: string) =>
+        h.fake.emit({ type: "shell.created", location: { directory: h.f.main }, data: { info: { id: shellID, cwd } } })
+      const job = { kind: "shell", shellID: "shl_1", command: "sleep 60" }
+      const storedJobs = (h: Harness) => readReports(receiptDirectory(h.f.env)).reports.find((report) => report.sessionID === "ses_a")?.jobs
+
+      // A late cwd updates only what this process knows: the report on disk stays unplaced, which holds every worktree, until
+      // the session's next idle snapshot, which is authoritative and records the cwd.
+      test("the unplaced report stays until the next idle, which then narrows it to the shell's worktree", async () => {
+        const h = await harness("running-lagging-created")
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        await reportFrom(h, "ses_a", [job]) // idle before the cwd event
+        expect(storedJobs(h)?.[0]).toMatchObject({ shellID: "shl_1", placeUnknown: true })
+        expect(await check(h)).toContain("not known yet")
+        await created(h, "shl_1", h.f.main)
+        await h.pending.settle()
+        expect(storedJobs(h)?.[0]).toMatchObject({ shellID: "shl_1", placeUnknown: true }) // no out-of-band rewrite
+        expect(await check(h)).toContain("not known yet")
+        await reportFrom(h, "ses_a", [job]) // the next idle snapshot
+        expect(storedJobs(h)?.[0]).toMatchObject({ shellID: "shl_1", cwd: realpathSync(h.f.main) })
+        expect(storedJobs(h)?.[0]).not.toHaveProperty("placeUnknown")
+        expect(await check(h)).toBeUndefined()
+        await h.finish()
+      })
+
+      test("the grace timer prunes an ended job without placing a running unplaced shell; only the next idle places it", async () => {
+        const t = graceTimers()
+        const h = await harness("running-lagging-created-grace", { graceTimer: t.graceTimer })
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        const other = { kind: "shell", shellID: "shl_2", command: "sleep 61" }
+        await reportFrom(h, "ses_a", [job, other])
+        await reportFrom(h, "ses_a", [job]) // the other job has ended: a grace window, and a timer for it
+        await created(h, "shl_1", h.f.main) // joins after the idle snapshot
+        h.advance(GRACE_MS)
+        const [timer] = t.live()
+        expect(timer).toBeDefined()
+        await timer?.run()
+        await h.pending.settle()
+        expect(storedJobs(h)?.map((stored) => stored.shellID)).toEqual(["shl_1"]) // the ended job is pruned
+        expect(storedJobs(h)?.[0]).toMatchObject({ placeUnknown: true })
+        expect(storedJobs(h)?.[0]).not.toHaveProperty("cwd")
+        expect(await check(h)).toContain("not known yet")
+        await reportFrom(h, "ses_a", [job]) // the next idle places it
+        expect(storedJobs(h)?.[0]).toMatchObject({ cwd: realpathSync(h.f.main) })
+        expect(await check(h)).toBeUndefined()
+        await h.finish()
+      })
+
+      test("two late joins, in the other order, are both placed by the next idle", async () => {
+        const h = await harness("running-lagging-created-two")
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        await shellResult(h, "shl_2")
+        const two = { ...job, shellID: "shl_2" }
+        await reportFrom(h, "ses_a", [job, two])
+        await created(h, "shl_2", h.f.main)
+        await created(h, "shl_1", h.f.linked)
+        await h.pending.settle()
+        expect(storedJobs(h)?.every((stored) => stored.placeUnknown === true)).toBe(true)
+        await reportFrom(h, "ses_a", [job, two])
+        expect(storedJobs(h)?.map((stored) => [stored.shellID, stored.cwd])).toEqual([
+          ["shl_1", realpathSync(h.f.linked)],
+          ["shl_2", realpathSync(h.f.main)],
+        ])
+        expect(await check(h)).toContain("running in the worktree")
+        await h.finish()
+      })
+
+      test("a late event that places the shell in the worktree holds it from the next idle on", async () => {
+        const h = await harness("running-lagging-created-inside")
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        await reportFrom(h, "ses_a", [job])
+        await created(h, "shl_1", h.f.linked)
+        await reportFrom(h, "ses_a", [job])
+        expect(await check(h)).toContain("running in the worktree")
+        await h.finish()
+      })
+
+      // A retry of the unsettled snapshot writes it as it was taken: unplaced, whatever joined meanwhile.
+      test("a retry of the unplaced snapshot, and a write after disposal, stay unplaced", async () => {
+        const gate = Promise.withResolvers<void>()
+        let slept = 0
+        const h = await harness("running-lagging-created-retry", { idlePassMs: 50, disposeWaitMs: 100, lock: { waitMs: 60_000, sleep: (): Promise<void> => (++slept === 1 ? gate.promise : Bun.sleep(5)) } })
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        const lease = await holdLease(runningLeaseFile(receiptDirectory(h.f.env)), { owner: "test" })
+        if (lease.kind !== "held") throw new Error("test could not take the lease")
+        const idle = reportFrom(h, "ses_a", [job]) // the conservative write waits on the lease
+        while (slept < 1) await Bun.sleep(2)
+        await created(h, "shl_1", h.f.main)
+        await h.pending.dispose()
+        await lease.release()
+        gate.resolve()
+        await idle
+        expect(storedJobs(h)?.[0]).toMatchObject({ shellID: "shl_1", placeUnknown: true })
+        expect(storedJobs(h)?.[0]).not.toHaveProperty("cwd")
+        await h.finish()
+      })
+
+      test("a report written for an unplaced shell is held by a reader that predates placeUnknown", async () => {
+        const h = await harness("running-unplaced-legacy")
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        await reportFrom(h, "ses_a", [job])
+        const legacy = v1ReadReports(receiptDirectory(h.f.env))
+        expect(v1ReportBlock(legacy.reports, [h.f.linked], () => ({ state: "at", directory: h.f.main }), { now: Date.now(), host: hostname(), instance: "other", alive: () => true }, (path) => path)).toContain("working directory is unknown")
+        await h.finish()
+      })
+
+      test("a late event for a report that was cleared or replaced revives nothing", async () => {
+        const h = await harness("running-lagging-created-cleared")
+        await h.pending.start()
+        await shellResult(h, "shl_1")
+        await reportFrom(h, "ses_a", [job])
+        await reportFrom(h, "ses_a", []) // the job is gone: ended, held for the grace window
+        h.advance(GRACE_MS)
+        await reportFrom(h, "ses_a", []) // and now the report is cleared
+        await h.pending.settle()
+        expect(reportIds(h)).toEqual([])
+        await created(h, "shl_1", h.f.linked)
+        await h.pending.settle()
+        expect(reportIds(h)).toEqual([])
+        expect(await check(h)).toBeUndefined()
+        // Replaced: a later report without the shell, then the event.
+        await shellResult(h, "shl_2")
+        await reportFrom(h, "ses_a", [{ ...job, shellID: "shl_2" }])
+        await reportFrom(h, "ses_a", [elsewhere("sh0")])
+        const before = JSON.stringify(storedJobs(h))
+        await created(h, "shl_2", h.f.linked)
+        await h.pending.settle()
+        expect(JSON.stringify(storedJobs(h))).toBe(before)
+        expect(storedJobs(h)?.some((stored) => stored.shellID === "shl_2" && stored.endedAt === undefined)).toBe(false)
+        await h.finish()
+      })
+    })
+
+    // With a reused session id and a busy lease, an obsolete deletion retry and a newer report retry share one timer.
+    test("an obsolete deletion's token is dropped when the shared timer fires, and the newer report is written without another event", async () => {
+      const t = graceTimers()
+      const h = await harness("running-obsolete-delete-timer", { retryAt: ["check"], lock: { waitMs: 1 }, graceTimer: t.graceTimer })
+      await h.pending.start()
+      await reportFrom(h, "ses_a", [shellIn(h)])
+      const holder = await takeLease(h)
+      await h.fake.emit({ type: "session.deleted", data: { sessionID: "ses_a" } }) // cannot take the lease: the token stays
+      await Bun.sleep(50)
+      expect(h.pending.pendingDeleteCount()).toBe(1)
+      await check(h) // the retry of the deletion fails on the busy lease and sets the timer
+      await reportFrom(h, "ses_a", [elsewhere()]) // the session id is reused: a newer report, whose write fails on the busy lease too
+      expect(h.pending.unsettledCount()).toBe(1)
+      holder.release()
+      await holder.done
+      const [timer] = t.live()
+      expect(timer).toBeDefined()
+      await timer?.run() // no other event
+      expect(h.pending.pendingDeleteCount()).toBe(0)
+      expect(h.pending.unsettledCount()).toBe(0)
+      const stored = readReports(receiptDirectory(h.f.env)).reports.find((report) => report.sessionID === "ses_a")
+      expect(stored?.jobs.filter((job) => job.endedAt === undefined).map((job) => job.command)).toEqual(["sleep 60"]) // the newer report, not the deletion's
+      await h.finish()
+    })
 
     // A write that was superseded commits nothing, so it must not move the grace timer of what did commit.
     test.each(["the newer snapshot commits first", "the older snapshot comes first"] as const)("the grace timer follows the committed state, whichever snapshot finishes first: %s", async (order) => {

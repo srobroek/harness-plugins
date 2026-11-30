@@ -20,7 +20,7 @@
 
 import { createHash, randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { join, sep } from "node:path"
+import { join, resolve, sep } from "node:path"
 import { readBoundedBytes } from "@srobroek/opencode-lib/bounded-read"
 import { HOLD_EXPIRY_MS } from "@srobroek/opencode-lib/worktree-locks"
 
@@ -29,11 +29,15 @@ export const MAX_REPORT_BYTES = 1024 * 1024
 
 /**
  * One entry of the idle hook's `background` list. The host's list gives a shell its `command` and the
- * session that owns it, and nothing about where it runs; `cwd` is kept when a job carries one. `endedAt` is set by the
+ * session that owns it, and nothing about where it runs; `cwd` is the shell's start directory, which delivery records from
+ * the `shell` call that started it, when it saw that call. `endedAt` is set by the
  * writer on a job that has left the session's job list but may still be running: the host marks a job cancelled before its
- * shell exits, so the job stays in the report, ended, for a grace window.
+ * shell exits, so the job stays in the report, ended, for a grace window. `placeUnknown` marks a shell whose start was seen but whose
+ * directory is not joined yet: it holds every worktree until a later report records its `cwd`. It is written without
+ * `sessionID` and `childSessionID` (see {@link wireJob}), so a released reader, which holds a job that names no owning
+ * session, holds it too; `placedFor` keeps the owner's id apart for the join.
  */
-export type ReportJob = { kind: string; sessionID?: string; childSessionID?: string; shellID?: string; command?: string; cwd?: string; endedAt?: number }
+export type ReportJob = { kind: string; sessionID?: string; childSessionID?: string; shellID?: string; command?: string; cwd?: string; placeUnknown?: true; placedFor?: string; endedAt?: number }
 
 /**
  * A session's last report from one server instance: its jobs, when it was written (`at`, for display and
@@ -85,10 +89,10 @@ export function parseReport(text: string): RunningReport | undefined {
   for (const job of raw.jobs) {
     if (!isObject(job) || typeof job.kind !== "string") return undefined
     // A field that is present must be text: a report that says something else is not one.
-    const fields = [job.sessionID, job.childSessionID, job.shellID, job.command, job.cwd]
+    const fields = [job.sessionID, job.childSessionID, job.shellID, job.command, job.cwd, job.placedFor]
     if (fields.some((field) => field !== undefined && typeof field !== "string")) return undefined
     if (job.endedAt !== undefined && (typeof job.endedAt !== "number" || !Number.isFinite(job.endedAt))) return undefined
-    const [sessionID, childSessionID, shellID, command, cwd] = fields.map(optionalString)
+    const [sessionID, childSessionID, shellID, command, cwd, placedFor] = fields.map(optionalString)
     jobs.push({
       kind: job.kind,
       ...(sessionID === undefined ? {} : { sessionID }),
@@ -96,6 +100,8 @@ export function parseReport(text: string): RunningReport | undefined {
       ...(shellID === undefined ? {} : { shellID }),
       ...(command === undefined ? {} : { command }),
       ...(cwd === undefined ? {} : { cwd }),
+      ...(job.placeUnknown === true ? { placeUnknown: true as const } : {}),
+      ...(placedFor === undefined ? {} : { placedFor }),
       ...(typeof job.endedAt === "number" ? { endedAt: job.endedAt } : {}),
     })
   }
@@ -119,12 +125,23 @@ export function readStored(path: string): Stored {
 }
 
 /**
+ * A job as it is written. A job whose start directory is not known (`placeUnknown`, no `cwd`) loses its owning session ids:
+ * a reader that predates `placeUnknown` judges a job with no owner as one whose working directory is unknown, and holds it,
+ * where it would otherwise place it where its owner works. The owner is kept as `placedFor`.
+ */
+export function wireJob(job: ReportJob): ReportJob {
+  if (job.placeUnknown !== true || job.cwd !== undefined) return job
+  const { sessionID, childSessionID: _child, ...rest } = job
+  return { ...rest, ...(sessionID === undefined ? {} : { placedFor: sessionID }) }
+}
+
+/**
  * Record `report` as its instance's one report of the session: a temp file and a rename. The caller holds
  * the store's lease and decides, by its own generation, that this write is the session's current one.
  * Throws when it cannot write.
  */
 export function writeReport(receiptsRoot: string, report: NewReport): void {
-  const full: RunningReport = { ...report, gen: report.gen ?? 0 }
+  const full: RunningReport = { ...report, jobs: report.jobs.map(wireJob), gen: report.gen ?? 0 }
   const text = JSON.stringify(full)
   if (Buffer.byteLength(text) > MAX_REPORT_BYTES) throw new Error(`the report of ${report.sessionID} is larger than ${MAX_REPORT_BYTES} bytes`)
   mkdirSync(runningDirectory(receiptsRoot), { recursive: true })
@@ -218,6 +235,29 @@ const jobSessions = (job: ReportJob): string[] => [job.sessionID, job.childSessi
 const within = (directory: string, forms: readonly string[]): boolean =>
   forms.some((form) => directory === form || directory.startsWith(form.endsWith(sep) ? form : `${form}${sep}`))
 
+/** Whether `directory` holds the worktree, so a walk or a relative path from it may reach in. */
+const above = (directory: string, forms: readonly string[]): boolean => forms.some((form) => form.startsWith(directory.endsWith(sep) ? directory : `${directory}${sep}`))
+
+/** Words that change what a later relative path means, or hide a path from the text: a command with one reaches somewhere unknown. */
+const UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.)(?=[\s;&|(){}]|$)|[$`~*?[\\{"']/
+
+/**
+ * Whether a job started in `cwd`, which is outside the worktree, may still reach it: its cwd holds the worktree, its command
+ * changes directory, expands a variable, a substitution or `~`, or has a word that, taken as a path from `cwd`, lands in the
+ * worktree once symlinks are resolved. A command that is not known (missing, empty or blank) cannot be shown to stay out,
+ * so it holds: the host lists a shell with its command, so an absent one is a payload this reader does not understand.
+ * Words are split on blanks and shell punctuation, with `=` and `:` too, so `--directory=../linked` is read. Conservative:
+ * it is a text check, and a command it cannot read as paths holds.
+ */
+function mayReach(command: string | undefined, cwd: string, forms: readonly string[], canonical: (path: string) => string): boolean {
+  if (above(cwd, forms)) return true
+  if (command === undefined || command.trim() === "") return true
+  if (UNCERTAIN_REACH.test(command)) return true
+  return command
+    .split(/[\s;&|(){}<>=:,]+/)
+    .some((word) => word !== "" && !word.startsWith("-") && within(canonical(resolve(cwd, word)), forms))
+}
+
 /**
  * The session ids whose location a removal has to look up before {@link reportBlock} can decide: each
  * live report's own session (only this server's reports: another server's sessions say nothing about
@@ -229,7 +269,7 @@ export function neededLookups(reports: readonly StoredReport[], forms: readonly 
     if (!reportLive(report, clock) || report.jobs.length === 0) continue
     if (sameServer(report, clock)) ids.add(report.sessionID)
     for (const job of report.jobs) {
-      if (namesWorktree(job.command, forms) || job.cwd !== undefined) continue
+      if (namesWorktree(job.command, forms) || job.cwd !== undefined || job.placeUnknown === true) continue
       for (const id of jobSessions(job)) ids.add(id)
     }
   }
@@ -263,8 +303,10 @@ export function reportBlock(
     for (const job of report.jobs) {
       if (sessionGone && job.endedAt === undefined) continue
       if (namesWorktree(job.command, forms)) return `session ${report.sessionID} has a ${job.kind} running that names the worktree`
+      if (job.cwd === undefined && job.placeUnknown === true) return `session ${report.sessionID} has a ${job.kind} whose start directory is not known yet`
       if (job.cwd !== undefined) {
         if (within(canonical(job.cwd), forms)) return `session ${report.sessionID} has a ${job.kind} running in the worktree`
+        if (mayReach(job.command, canonical(job.cwd), forms, canonical)) return `session ${report.sessionID} has a ${job.kind} that may reach the worktree from its directory`
         continue
       }
       const owners = jobSessions(job)

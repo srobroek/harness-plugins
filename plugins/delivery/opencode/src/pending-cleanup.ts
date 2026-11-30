@@ -29,7 +29,7 @@
 import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync } from "node:fs"
 import { hostname } from "node:os"
-import { join, resolve } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { type EventWatchDeps, watchEvents } from "@srobroek/opencode-lib/event-watch"
 import { holdLease, type LeaseOptions, withLease } from "@srobroek/opencode-lib/lease-lock"
@@ -47,11 +47,13 @@ import {
   reportsWritable,
   reportVersion,
   runningLeaseFile,
+  type StoredReport,
   writeReport,
 } from "@srobroek/opencode-lib/running-reports"
 import { canonicalCheckout } from "@srobroek/opencode-lib/session-eviction"
 import { isSessionNotFound } from "@srobroek/opencode-lib/session-lanes"
 import { processAlive } from "@srobroek/opencode-lib/subprocess"
+import { isShellTool } from "@srobroek/opencode-lib/tool-targets"
 import {
   canonicalDirectory,
   type LandingRecord,
@@ -295,6 +297,21 @@ export const GRACE_MS = Math.max(10_000, STOP_GRACE_MS + 7_000)
 /** One entry of the idle hook's `background` list. */
 export type BackgroundJob = ReportJob
 
+/** The shell a `shell` call's result names: present only while its command runs in the background. Pure. */
+export function startedShellID(result: unknown): string | undefined {
+  if (result === null || typeof result !== "object") return undefined
+  const { output, metadata } = result as { output?: { shellID?: unknown }; metadata?: { shellID?: unknown } }
+  const id = (typeof output === "object" && output !== null ? output.shellID : undefined) ?? metadata?.shellID
+  return typeof id === "string" && id !== "" ? id : undefined
+}
+
+/**
+ * Failed writes in a row after which a session's unsettled report holds only the worktrees its own jobs could touch,
+ * not every one: a write that keeps failing (a report past the size limit) would otherwise hold all cleanup until the
+ * process exits.
+ */
+export const UNWRITABLE_AFTER = 3
+
 export type PendingDeps = {
   /** The receipt listing a pass scans with (default: `listReceipts`); a seam for counting scans. */
   listReceipts?: (directory: string) => LandingReceipt[]
@@ -355,9 +372,10 @@ type StoreHold = { active: boolean; lease: { release: () => Promise<void> } | un
 
 /**
  * A report not yet on disk: its generation and stamp, why it is not (`failed` once a write was
- * refused), and the job list the session reported, so any later pass can write it again.
+ * refused, `failures` counting the refusals in a row), and the job list the session reported, so any later pass can
+ * write it again.
  */
-type UnsettledReport = { gen: number; at: number; reason: string; failed: boolean; jobs: ReportJob[]; deleting?: number }
+type UnsettledReport = { gen: number; at: number; reason: string; failed: boolean; failures: number; jobs: ReportJob[]; deleting?: number }
 
 /** A job's identity across snapshots: where it runs is not part of it (the writer adds that). */
 const jobKey = (job: ReportJob): string => [job.kind, job.sessionID, job.childSessionID, job.shellID, job.command].join("\0")
@@ -574,6 +592,54 @@ export function createPendingCleanup(deps: PendingDeps) {
   }
   /** The latest generation each live session's report has had here: a deletion's token is compared with it. */
   const lastGen = new Map<string, number>()
+  /**
+   * Where each shell the host created ran, by shell id, from its `shell.created` event: `info.cwd` is the directory the host
+   * created the shell in, after any `shell.create.before` hook, so it is the only authoritative place. The event names no
+   * session, so a shell is placed for a session only once that session's own `execute.after` result names its shell id.
+   * Bounded: a shell whose entry is evicted is unknown, which holds every worktree.
+   */
+  const createdDirectories = new Map<string, string>()
+  const CREATED_LIMIT = 256
+  /** The shells whose result named them before their event came, by shell id: the `<session id>\0<shell id>` key to bind. */
+  const awaitingCreated = new Map<string, string>()
+  /** The canonical directory each shell still in the background was created in, by `<session id>\0<shell id>`. */
+  const shellDirectories = new Map<string, string>()
+  const shellKey = (sessionID: string, id: string): string => `${sessionID}\0${id}`
+  const placeShell = (key: string, directory: string): void => {
+    shellDirectories.set(key, canonicalDirectory(directory))
+  }
+  const noteShellCreated = (event: { location?: { workspaceID?: unknown }; data?: { info?: { id?: unknown; cwd?: unknown } } }): void => {
+    const info = event.data?.info
+    if (typeof info?.id !== "string" || info.id === "" || event.location?.workspaceID !== undefined || ctx.location.workspaceID !== undefined) return
+    if (typeof info.cwd !== "string" || !isAbsolute(info.cwd)) return
+    const waiting = awaitingCreated.get(info.id)
+    if (waiting !== undefined) {
+      awaitingCreated.delete(info.id)
+      placeShell(waiting, info.cwd)
+      return
+    }
+    createdDirectories.set(info.id, resolve(info.cwd))
+    if (createdDirectories.size > CREATED_LIMIT) createdDirectories.delete(createdDirectories.keys().next().value as string)
+  }
+  const bindShell = (event: { tool: string; sessionID: string; status: string; result?: unknown }): void => {
+    if (!isShellTool(event.tool) || event.status !== "completed") return
+    const shellID = startedShellID(event.result)
+    if (shellID === undefined) return
+    const key = shellKey(event.sessionID, shellID)
+    const created = createdDirectories.get(shellID)
+    if (created === undefined) {
+      awaitingCreated.set(shellID, key)
+      return
+    }
+    createdDirectories.delete(shellID)
+    placeShell(key, created)
+  }
+  /** At the session's idle nothing of it is in flight: a recorded start of its own that is not in `background` is over. */
+  const forgetShells = (sessionID: string, background: ReadonlyArray<BackgroundJob> | undefined): void => {
+    const running = new Set((background ?? []).flatMap((job) => (job.sessionID === sessionID && job.shellID !== undefined ? [shellKey(sessionID, job.shellID)] : [])))
+    for (const key of [...shellDirectories.keys()]) if (key.startsWith(`${sessionID}\0`) && !running.has(key)) shellDirectories.delete(key)
+    for (const [shellID, key] of [...awaitingCreated]) if (key.startsWith(`${sessionID}\0`) && !running.has(key)) awaitingCreated.delete(shellID)
+  }
   /** Sessions whose stored snapshot is being written again; one retry at a time per session. */
   const retrying = new Set<string>()
   const retryOn = (trigger: RetryTrigger): boolean => (deps.retryAt ?? ["pass", "check", "idle"]).includes(trigger)
@@ -1181,7 +1247,7 @@ export function createPendingCleanup(deps: PendingDeps) {
         return undefined
       },
       // The check made synchronously right before the removal is dispatched, with nothing awaited between it and the call.
-      beforeRemoval: (): string | undefined => stuck(),
+      beforeRemoval: (): string | undefined => stuck(forms),
       afterRemoval: async (worktree: string): Promise<string[]> => {
         const lane = await laneSessionsIn(client, roots, forms.length === 0 ? [worktree] : forms)
         return moveLaneHome(client, lane, canonicalCheckout((await commonOf(repo)) ?? undefined, repo.cwd))
@@ -1542,6 +1608,10 @@ export function createPendingCleanup(deps: PendingDeps) {
 
   const handleEvent = (raw: unknown): Promise<void> | undefined => {
     const event = raw as { type?: string; data?: { sessionID?: unknown } }
+    if (event.type === "shell.created") {
+      noteShellCreated(raw as Parameters<typeof noteShellCreated>[0])
+      return undefined
+    }
     const sessionID = event.data?.sessionID
     if (typeof sessionID !== "string") return undefined
     if (event.type === "session.idle") schedule(sessionID, true)
@@ -1569,10 +1639,23 @@ export function createPendingCleanup(deps: PendingDeps) {
     return Promise.race([lookup, bound]).finally(() => clearTimeout(timer))
   }
 
-  /** Why a removal must wait for a session whose report is not on disk, or undefined. Synchronous. */
-  const stuck = (): string | undefined => {
-    const first = unsettled.entries().next().value
-    return first === undefined ? undefined : `the running work of ${first[0]} could not be recorded (${first[1].reason}); held until it reports again or is deleted`
+  /**
+   * Why a removal of the worktree whose path is `forms` must wait for a session whose report is not on disk, or undefined.
+   * A mark holds every worktree, except one whose write has failed {@link UNWRITABLE_AFTER} times in a row: that one is
+   * judged by its own jobs, as a report of this server with no session lookup, so a job whose command names the worktree,
+   * whose recorded start directory is in it, or whose location is unknown holds. A deletion being recorded, or no
+   * worktree in hand, holds every one. Synchronous.
+   */
+  const stuck = (forms: readonly string[] = []): string | undefined => {
+    for (const [id, mark] of unsettled) {
+      if (forms.length > 0 && mark.deleting === undefined && mark.failed && mark.failures >= UNWRITABLE_AFTER) {
+        const clock = reportClock()
+        const report: StoredReport = { sessionID: id, jobs: mark.jobs, at: mark.at, pid: process.pid, host: clock.host, instance: clock.instance, gen: mark.gen, mtimeMs: clock.now }
+        if (reportBlock([report], forms, () => ({ state: "unknown" }), clock, canonicalDirectory) === undefined) continue
+      }
+      return `the running work of ${id} could not be recorded (${mark.reason}); held until it reports again or is deleted`
+    }
+    return undefined
   }
 
   const reportClock = (): ReportClock => ({ now: (deps.fileNow ?? Date.now)(), host: hostname(), instance: activation, alive: processAlive })
@@ -1592,10 +1675,10 @@ export function createPendingCleanup(deps: PendingDeps) {
     const root = receiptDirectory(env)
     // A report whose write was refused is written again first: storage may be back.
     if (hold?.lease === undefined && retryOn("check")) await retryUnsettled()
-    const early = stuck()
+    const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])]
+    const early = stuck(forms)
     if (early !== undefined) return early
     if (!reportsWritable(root)) return "the running-work store is not writable, so running work cannot be ruled out"
-    const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])]
     const first = readReports(root)
     if (first.unreadable) return unreadable
     const seenKey = (report: { sessionID: string; instance: string }) => `${report.sessionID}\0${report.instance}`
@@ -1625,7 +1708,7 @@ export function createPendingCleanup(deps: PendingDeps) {
         const peek = readReports(root)
         if (!peek.unreadable) await lookUp(neededLookups(peek.reports.filter((report) => seen.get(seenKey(report)) !== reportVersion(report)), forms, reportClock()))
       }
-      const again = stuck()
+      const again = stuck(forms)
       if (again !== undefined) return await refuse(again)
       const last = readReports(root)
       if (last.unreadable) return await refuse(unreadable)
@@ -1640,21 +1723,38 @@ export function createPendingCleanup(deps: PendingDeps) {
   }
 
   /**
+   * A shell job's start directory, when this Location saw the call that started it; the host's list carries none.
+   * Kept in the report and in the session's unsettled mark.
+   */
+  const startedIn = (job: BackgroundJob): { cwd?: string; placeUnknown?: true } => {
+    if (job.kind !== "shell" || job.sessionID === undefined || job.shellID === undefined) return {}
+    const key = shellKey(job.sessionID, job.shellID)
+    const cwd = shellDirectories.get(key)
+    if (cwd !== undefined) return { cwd }
+    // Its result named the shell and its created event has not joined: the owner's directory says nothing about where it runs.
+    return awaitingCreated.get(job.shellID) === key ? { placeUnknown: true } : {}
+  }
+
+  /**
    * Mark the session's report as not recorded, before anything is awaited; returns the mark's generation. The report
    * is the snapshot's jobs plus the jobs of the last one that are gone from it: those stay, marked ended, for
    * {@link GRACE_MS}, because the host marks a job cancelled before its shell has exited.
    */
-  const beginReport = (sessionID: string, background: ReadonlyArray<BackgroundJob>): number => {
+  const beginReport = (sessionID: string, background: ReadonlyArray<BackgroundJob>, placement: "place" | "keep" = "place"): number => {
     const gen = ++generation
     const at = now()
-    const current: ReportJob[] = background.map((job) => ({
-      kind: job.kind,
-      ...(job.sessionID === undefined ? {} : { sessionID: job.sessionID }),
-      ...(job.childSessionID === undefined ? {} : { childSessionID: job.childSessionID }),
-      ...(job.shellID === undefined ? {} : { shellID: job.shellID }),
-      ...(job.command === undefined ? {} : { command: job.command }),
-      ...(typeof job.cwd === "string" ? { cwd: canonicalDirectory(job.cwd) } : {}),
-    }))
+    // Only an idle snapshot places shells. Any other writer ("keep") carries the jobs as the last report held them, cwd or unplaced mark and all.
+    const current: ReportJob[] =
+      placement === "keep"
+        ? background.map((job) => ({ ...job }))
+        : background.map((job) => ({
+            kind: job.kind,
+            ...(job.sessionID === undefined ? {} : { sessionID: job.sessionID }),
+            ...(job.childSessionID === undefined ? {} : { childSessionID: job.childSessionID }),
+            ...(job.shellID === undefined ? {} : { shellID: job.shellID }),
+            ...(job.command === undefined ? {} : { command: job.command }),
+            ...startedIn(job),
+          }))
     const present = new Set(current.map(jobKey))
     const kept: ReportJob[] = []
     for (const job of reported.get(sessionID) ?? []) {
@@ -1671,7 +1771,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     if (jobs.length === 0) reported.delete(sessionID)
     else reported.set(sessionID, jobs)
     lastGen.set(sessionID, gen)
-    unsettled.set(sessionID, { gen, at: stamp(), reason: "its report is still waiting to be written", failed: false, jobs })
+    unsettled.set(sessionID, { gen, at: stamp(), reason: "its report is still waiting to be written", failed: false, failures: 0, jobs })
     return gen
   }
 
@@ -1717,6 +1817,12 @@ export function createPendingCleanup(deps: PendingDeps) {
   const expireGrace = async (sessionID: string, attempt = 0): Promise<void> => {
     graceTimers.delete(sessionID)
     if (disposed) return
+    // A newer report makes an older deletion's token obsolete: it is dropped before the timer picks its branch, so the newer report is retried.
+    const stale = pendingDeletes.get(sessionID)
+    if (stale !== undefined && (lastGen.get(sessionID) ?? 0) > stale) {
+      pendingDeletes.delete(sessionID)
+      settleDelete(sessionID, stale)
+    }
     const token = pendingDeletes.get(sessionID)
     if (token !== undefined) {
       try {
@@ -1738,7 +1844,7 @@ export function createPendingCleanup(deps: PendingDeps) {
       let gen: number
       if (entry === undefined) {
         // The jobs still running stay as they are; the ended ones whose window is over go, and the rest keep their marks.
-        gen = beginReport(sessionID, (reported.get(sessionID) ?? []).filter((job) => job.endedAt === undefined))
+        gen = beginReport(sessionID, (reported.get(sessionID) ?? []).filter((job) => job.endedAt === undefined), "keep")
       } else {
         gen = entry.gen
         entry.failed = false
@@ -1784,6 +1890,7 @@ export function createPendingCleanup(deps: PendingDeps) {
       if (mark !== undefined && mark.gen === gen) {
         mark.reason = why
         mark.failed = true
+        mark.failures += 1
       }
       console.error(`delivery: could not record the running work of ${sessionID}: ${why}`)
       return
@@ -1821,7 +1928,7 @@ export function createPendingCleanup(deps: PendingDeps) {
       ...lapsed.map(async (id) => {
         retrying.add(id)
         try {
-          const gen = beginReport(id, [])
+          const gen = beginReport(id, [], "keep")
           await recordHolds(id, gen)
           rearmIfFailed(id, gen)
         } finally {
@@ -1887,7 +1994,8 @@ export function createPendingCleanup(deps: PendingDeps) {
     // Until the end of the session's jobs is on disk its work is unknown (the host may already say the session is gone, and a
     // report of a session it does not have is skipped): the mark is set at once, synchronously, and a removal holds on it.
     const token = lastGen.get(sessionID) ?? 0
-    unsettled.set(sessionID, { gen: ++generation, at: stamp(), reason: "its deletion is still being recorded", failed: false, jobs: [], deleting: token })
+    forgetShells(sessionID, [])
+    unsettled.set(sessionID, { gen: ++generation, at: stamp(), reason: "its deletion is still being recorded", failed: false, failures: 0, jobs: [], deleting: token })
     pendingDeletes.set(sessionID, token)
     try {
       const done = await underStore(() => removeDeleted(sessionID, token))
@@ -1906,7 +2014,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     watching = watchEvents<unknown>({
       subscribe: (signal) =>
         ctx.event
-          .subscribe({ types: ["session.execution.succeeded", "session.execution.failed", "session.idle", "session.deleted"], signal } as never)
+          .subscribe({ types: ["session.execution.succeeded", "session.execution.failed", "session.idle", "session.deleted", "shell.created"], signal } as never)
           [Symbol.asyncIterator](),
       handle: handleEvent,
       warn: (message, fields) => console.warn(`delivery: ${message}`, fields),
@@ -1920,6 +2028,7 @@ export function createPendingCleanup(deps: PendingDeps) {
           (async (input: { sessionID: string; background?: ReadonlyArray<BackgroundJob> }) => {
             // Marked before anything is awaited, written first, before any git, registry or receipt work; never throws: an unsettled report is a hold, never a removal.
             const gen = beginReport(input.sessionID, input.background ?? [])
+            forgetShells(input.sessionID, input.background)
             await recordHolds(input.sessionID, gen)
             if (retryOn("idle")) await retryUnsettled(input.sessionID)
             await boundedBy(retryNow(input.sessionID, true), deps.idlePassMs ?? IDLE_PASS_MS)
@@ -1929,6 +2038,8 @@ export function createPendingCleanup(deps: PendingDeps) {
     } catch {
       // The hook is experimental; events cover its absence.
     }
+    // Where each shell starts; without these hooks every shell's location is unknown, which holds every worktree.
+    registrations.push(await ctx.tool.hook("execute.after", (event) => bindShell({ ...event, result: "result" in event ? event.result : undefined })))
   }
 
   let disposal: Promise<void> | undefined

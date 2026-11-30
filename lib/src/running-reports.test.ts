@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  blockWithoutSessionLookup,
   clearReport,
   type JobLookup,
   MAX_REPORT_BYTES,
@@ -278,10 +279,84 @@ describe("what a removal needs, and what a report blocks", () => {
 
   test("a job that records its cwd is judged by it alone: no lookup, and it holds only inside the worktree", () => {
     const inside = [stored("ses_a", [{ kind: "shell", sessionID: "ses_x", cwd: "/real/w/linked/sub" }])]
-    const outside = [stored("ses_a", [{ kind: "shell", sessionID: "ses_x", cwd: "/elsewhere" }])]
+    const outside = [stored("ses_a", [{ kind: "shell", sessionID: "ses_x", command: "sleep 60", cwd: "/elsewhere" }])]
     expect(neededLookups(inside, forms, clock())).toEqual(["ses_a"])
     expect(reportBlock(inside, forms, () => undefined, clock(), identity)).toContain("running in the worktree")
     expect(reportBlock(outside, forms, () => undefined, clock(), identity)).toBeUndefined()
+  })
+
+  describe("a job whose cwd is outside the worktree still holds when its command may reach the worktree", () => {
+    const cwd = "/w/main"
+    const hold = (command: string, at = cwd, canonical = identity) =>
+      reportBlock([stored("ses_a", [{ kind: "shell", sessionID: "ses_x", command, cwd: at }])], ["/w/linked", "/real/w/linked"], () => undefined, clock(), canonical)
+    test.each([
+      ["a cd to a relative sibling", "cd ../linked && bun run build"],
+      ["a relative path argument", "make -C ../linked"],
+      ["a relative path in an option's value", "make --directory=../linked all"],
+      ["a cd chain, whose later words are relative to the new directory", "cd .. && cd linked && make"],
+      ["a pushd", "pushd ../linked; make"],
+      ["a variable that may name the worktree", "make -C $LANE"],
+      ["a home directory path", "make -C ~/lane"],
+      ["a command substitution", "make -C $(cat lane)"],
+      ["a backtick substitution", "make -C `cat lane`"],
+      ["a shell that sources a script", ". ./env.sh && make"],
+    ])("%s", (_name, command) => {
+      expect(hold(command)).toContain("may reach the worktree")
+    })
+    test("a relative path that resolves through a symlink into the worktree", () => {
+      const canonical = (path: string) => (path === "/w/main/alias" ? "/real/w/linked" : path)
+      expect(hold("make -C alias", cwd, canonical)).toContain("may reach the worktree")
+    })
+    test("a cwd above the worktree reaches it by a relative path or a walk", () => {
+      expect(hold("make -C linked", "/w")).toContain("may reach the worktree")
+      expect(hold("find .", "/w")).toContain("may reach the worktree")
+    })
+    test.each([
+      ["a quoted sibling path with a space", 'make -C "../linked worktree"'],
+      ["a single-quoted path", "make -C '../linked'"],
+      ["an escaped space", "make -C ../linked\\ worktree"],
+      ["a glob", "make -C ../link*"],
+      ["a brace expansion", "make -C ../{linked,other}"],
+    ])("shell syntax that hides the path holds, for both consumers: %s", (_name, command) => {
+      expect(hold(command)).toContain("may reach the worktree")
+      writeReport(root, { ...report("ses_a", 1, [{ kind: "shell", sessionID: "ses_x", command, cwd }]), host: "far", instance: "far:1:c" })
+      expect(blockWithoutSessionLookup(root, ["/w/linked"], { now: Date.now(), host: "box", alive }, identity)).toContain("may reach the worktree")
+    })
+    test.each([
+      ["no command", undefined],
+      ["an empty command", ""],
+      ["a blank command", "  \t "],
+    ])("a shell with a known outside cwd but %s holds: its reach cannot be ruled out, for both consumers", (_name, command) => {
+      const job: ReportJob = { kind: "shell", sessionID: "ses_x", cwd, ...(command === undefined ? {} : { command }) }
+      expect(reportBlock([stored("ses_a", [job])], ["/w/linked"], () => undefined, clock(), identity)).toContain("may reach the worktree")
+      writeReport(root, { ...report("ses_a", 1, [job]), host: "far", instance: "far:1:c" })
+      expect(blockWithoutSessionLookup(root, ["/w/linked"], { now: Date.now(), host: "box", alive }, identity)).toContain("may reach the worktree")
+    })
+    test.each(["sleep 60", "bun run dev", "tail -f logs/out.txt", "node server.js --port 8080"])("a command that uses no path outside its cwd does not hold: %s", (command) => {
+      expect(hold(command)).toBeUndefined()
+    })
+  })
+
+  test("a shell whose start directory is not joined yet holds every worktree, whatever its owner's directory is", () => {
+    const jobs: ReportJob[] = [{ kind: "shell", sessionID: "ses_x", command: "sleep 60", placeUnknown: true }]
+    const reports = [stored("ses_a", jobs)]
+    expect(neededLookups(reports, forms, clock())).toEqual(["ses_a"])
+    expect(reportBlock(reports, forms, lookups({ ses_a: at("/e"), ses_x: at("/elsewhere") }), clock(), identity)).toContain("not known yet")
+    writeReport(root, report("ses_a", 1, jobs))
+    expect(readReports(root).reports[0]?.jobs).toEqual([{ kind: "shell", command: "sleep 60", placeUnknown: true, placedFor: "ses_x" }])
+  })
+
+  // Released readers know no `placeUnknown`: they hold a job that names no owning session, wherever the owners work.
+  test("an unplaced shell is written with no owner ids, so the frozen reader holds it too, and the join metadata is kept apart", () => {
+    const job: ReportJob = { kind: "shell", sessionID: "ses_x", childSessionID: "ses_c", shellID: "sh1", command: "sleep 60", placeUnknown: true }
+    writeReport(root, by(INSTANCE_A, "ses_a", 1, [job, { kind: "shell", sessionID: "ses_x", shellID: "sh2", command: "sleep 9", cwd: "/elsewhere" }]))
+    const wire = JSON.parse(readFileSync(reportFile(root, "ses_a", INSTANCE_A), "utf8")) as { jobs: Array<Record<string, unknown>> }
+    expect(wire.jobs[0]).toEqual({ kind: "shell", shellID: "sh1", command: "sleep 60", placeUnknown: true, placedFor: "ses_x" })
+    expect(wire.jobs[1]).toMatchObject({ sessionID: "ses_x", cwd: "/elsewhere" }) // a placed job is written as it is
+    const legacy = v1ReadReports(root)
+    const outside = () => ({ state: "at", directory: "/elsewhere" }) as const
+    expect(v1ReportBlock(legacy.reports, ["/w/linked"], outside, clock(), identity)).toContain("working directory is unknown")
+    expect(reportBlock(readReports(root).reports, ["/w/linked"], outside, clock(), identity)).toContain("not known yet")
   })
 
   test("a job with no recorded cwd runs where its owning session works, inside the worktree or below it", () => {
