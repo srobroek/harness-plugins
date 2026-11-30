@@ -10,11 +10,12 @@
  * switch the guards off.
  */
 
+import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent"
 import { repositoryRoot } from "@srobroek/opencode-lib/external-directories"
 import { loadPiPluginSettings, PI_SETTINGS_FILE } from "@srobroek/opencode-lib/pi-settings"
-import type { TSchema } from "typebox"
+import { Type, type TSchema } from "typebox"
 import WORKFLOW from "../opencode/instructions/speckit-workflow.md" with { type: "text" }
 import { beadsActive } from "../opencode/src/beads.ts"
 import { COMMIT_DESCRIPTION, COMMIT_INPUT, COMMIT_TOOL, executeCommit } from "../opencode/src/commit.ts"
@@ -36,6 +37,7 @@ import {
   toolDirectory,
 } from "../opencode/src/tools.ts"
 import { speckitWorkspace, usesSpeckit } from "../opencode/src/workflow.ts"
+import { createReadyWatch, type ReadyWatchOptions, validBeadId, watchLedger } from "./ready-watch.ts"
 import {
   guardInput,
   guardReason,
@@ -54,6 +56,8 @@ export type SpeckitPiDeps = {
   probe?: BeadsProbe
   /** Replaces `<agentDir>/settings.json`. */
   settingsPath?: string
+  watchLedger?: typeof watchLedger
+  readyWatch?: Pick<ReadyWatchOptions, "scan" | "defer">
 }
 
 /** The tools share their JSON schemas with OpenCode; pi takes them as they are. */
@@ -96,6 +100,87 @@ export function setupSpeckitPi(pi: ExtensionAPI, deps: SpeckitPiDeps = {}): void
 
   pi.on("session_start", (_event, ctx) => {
     if (loaded.warning !== undefined) notify(ctx, loaded.warning)
+  })
+
+  let watch: { id: string; parent: string; only: string[]; runner: ReturnType<typeof createReadyWatch> } | undefined
+  let starting: AbortController | undefined
+  const stopWatch = () => {
+    starting?.abort()
+    starting = undefined
+    watch?.runner.stop()
+    watch = undefined
+  }
+  pi.on("session_shutdown", stopWatch)
+  pi.registerCommand("speckit-watch-stop", {
+    description: "Stop the current SpecKit readiness watch",
+    handler: async (_args, ctx) => {
+      stopWatch()
+      if (ctx.hasUI) ctx.ui.notify("SpecKit readiness watch stopped", "info")
+    },
+  })
+
+  pi.registerTool({
+    name: "speckit_watch",
+    label: "SpecKit readiness watch",
+    description: "Start, inspect, or stop the main session's SpecKit readiness watch.",
+    parameters: Type.Object({
+      action: Type.Union([Type.Literal("start"), Type.Literal("status"), Type.Literal("stop")]),
+      parent: Type.Optional(Type.String({ description: "Implement-step bead ID; required to start." })),
+      only: Type.Optional(Type.Array(Type.String(), { description: "Limit alerts to these bead IDs, if requested." })),
+      watchId: Type.Optional(Type.String({ description: "Check this watch ID before acting on an alert." })),
+    }),
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const output = (data: Record<string, unknown>) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }], details: data })
+      if (params.watchId !== undefined && params.watchId !== watch?.id) return output({ active: false })
+      if (params.action === "stop") {
+        stopWatch()
+        return output({ active: false })
+      }
+      const status = () =>
+        watch === undefined
+          ? output({ active: false })
+          : output({ active: true, watchId: watch.id, parent: watch.parent, only: watch.only, ...watch.runner.snapshot() })
+      if (params.action === "status") return status()
+      if (params.action !== "start" || !validBeadId(params.parent)) return output({ error: "An implement-step bead ID is required" })
+      if (!ctx.hasUI || workspaceOf(ctx.cwd) === undefined) return output({ error: "A live Pi UI in a SpecKit workspace is required" })
+      const only = Array.isArray(params.only) ? [...new Set(params.only)].sort() : []
+      if (!only.every(validBeadId)) return output({ error: "Invalid selected bead ID" })
+      if (watch !== undefined) {
+        return watch.parent === params.parent && JSON.stringify(watch.only) === JSON.stringify(only)
+          ? status()
+          : output({ error: "Stop the existing watch before starting one for a different scope" })
+      }
+      if (starting !== undefined) return output({ error: "A watch is already starting" })
+      const init = new AbortController()
+      starting = init
+      try {
+        const parent = params.parent
+        const initSignal = signal === undefined ? init.signal : AbortSignal.any([signal, init.signal])
+        const ledger = await (deps.watchLedger ?? watchLedger)(ctx.cwd, initSignal)
+        if (initSignal.aborted || init !== starting) return output({ active: false })
+        const id = randomUUID()
+        const runner = createReadyWatch({ cwd: ctx.cwd, ledger, parent, only }, {
+          ...deps.readyWatch,
+          onReady(ids) {
+            pi.sendMessage({
+              customType: "speckit-ready",
+              content: `Newly ready under ${parent}: ${ids.join(", ")}. Check speckit_watch status for watchId ${id} before acting. If active, recheck approval and fresh readiness and fill free lanes from all eligible beads in scope.`,
+              display: true,
+            }, { deliverAs: "followUp", triggerTurn: true })
+          },
+          onUnavailable() {
+            notify(ctx, "SpecKit could not read readiness; the watch will retry")
+          },
+        })
+        watch = { id, parent, only, runner }
+        await runner.start()
+        return watch?.id === id ? status() : output({ active: false })
+      } catch {
+        return output({ error: "Could not resolve the Beads ledger for the watch" })
+      } finally {
+        if (starting === init) starting = undefined
+      }
+    },
   })
 
   pi.on("input", async (event, ctx) => {

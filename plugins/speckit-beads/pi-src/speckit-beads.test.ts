@@ -25,9 +25,12 @@ function load(options: Record<string, unknown> = {}, deps: Partial<SpeckitPiDeps
   const handlers = new Map<string, Handler[]>()
   const tools = new Map<string, ToolDefinition>()
   const probes: string[] = []
+  const messages: unknown[] = []
   const pi = {
     on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
     registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool),
+    registerCommand: () => undefined,
+    sendMessage: (message: unknown, options: unknown) => messages.push({ message, options }),
   } as unknown as ExtensionAPI
   setupSpeckitPi(pi, {
     settingsPath,
@@ -49,16 +52,54 @@ function load(options: Record<string, unknown> = {}, deps: Partial<SpeckitPiDeps
       content: { text: string }[]
       details: Record<string, unknown>
     }>
-  return { handlers, tools, probes, notices, emit, execute, settingsPath }
+  return { handlers, tools, probes, notices, messages, emit, execute, settingsPath }
 }
 
 const agentStart = () => ({ type: "before_agent_start", messageType: "user", prompt: "x", systemPromptOptions: { sections: {} as Record<string, string> } })
 
+test("an interactive watch stays quiet until work appears and stops with the session", async () => {
+  let tick: (() => Promise<void>) | undefined
+  let ready: string[] = []
+  const { execute, emit, messages } = load({}, {
+    watchLedger: async () => join(root, ".beads"),
+    readyWatch: {
+      scan: async (scope) => {
+        expect(scope).toEqual({ cwd: speckit, ledger: join(root, ".beads"), parent: "run.implement", only: [] })
+        return ready
+      },
+      defer: (callback) => {
+        tick = callback
+        return () => { tick = undefined }
+      },
+    },
+  })
+  const start = { action: "start", parent: "run.implement" }
+  const first = await execute("speckit_watch", start)
+  const watchId = first.details.watchId
+  expect(first.details).toMatchObject({ active: true, available: true, ready: [] })
+  expect((await execute("speckit_watch", start)).details.watchId).toBe(watchId)
+  await tick?.()
+  expect(messages).toEqual([])
+  ready = ["work-1"]
+  await tick?.()
+  await tick?.()
+  expect(messages).toEqual([{
+    message: { customType: "speckit-ready", content: expect.stringContaining("work-1"), display: true },
+    options: { deliverAs: "followUp", triggerTurn: true },
+  }])
+  const lateTick = tick
+  await emit("session_shutdown", {})
+  ready = ["work-2"]
+  await lateTick?.()
+  expect(messages).toHaveLength(1)
+  expect((await execute("speckit_watch", { action: "status", watchId })).details).toEqual({ active: false })
+})
+
 describe("registration", () => {
-  test("registers the three tools and every handler", () => {
+  test("registers tools and lifecycle handlers", () => {
     const { tools, handlers } = load()
-    expect([...tools.keys()].sort()).toEqual(["speckit_commit", "speckit_setup", "speckit_start"])
-    expect([...handlers.keys()].sort()).toEqual(["before_agent_start", "input", "session_start", "tool_call", "tool_result"])
+    expect([...tools.keys()].sort()).toEqual(["speckit_commit", "speckit_setup", "speckit_start", "speckit_watch"])
+    expect([...handlers.keys()].sort()).toEqual(["before_agent_start", "input", "session_shutdown", "session_start", "tool_call", "tool_result"])
     expect(tools.get("speckit_setup")?.promptSnippet).toStartWith("Resumable SpecKit bootstrap")
   })
 
