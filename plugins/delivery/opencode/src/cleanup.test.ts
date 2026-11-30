@@ -78,6 +78,7 @@ import {
   REPOSITORY_OBSERVATION_ARGS,
   readReceipt,
   receiptDirectory,
+  receiptId,
   repoKey,
   repositoryContext,
   spawnGit,
@@ -3560,6 +3561,7 @@ describe("pending cleanup: one remover per worktree", () => {
       sessionLookupMs?: number
       idlePassMs?: number
       disposeWaitMs?: number
+      warnFlushMs?: number
       bound?: (ms: number) => Promise<void>
       retryAt?: ReadonlyArray<"pass" | "check" | "idle">
       graceTimer?: (run: () => void | Promise<void>, ms: number) => () => void
@@ -3567,6 +3569,8 @@ describe("pending cleanup: one remover per worktree", () => {
       host?: HostWorktrees
       /** Prime the repository cache as `setupDelivery` does (default); false leaves it cold. */
       prime?: boolean
+      /** Receives the pending cleanup's warnings (default: dropped). */
+      warn?: (message: string, fields: Record<string, unknown>) => void
     } = {},
   ) {
     const f = await fixture(name)
@@ -3591,6 +3595,7 @@ describe("pending cleanup: one remover per worktree", () => {
       host: () => over.host,
       debounceMs: 1,
       watch: { sleep: async () => {} },
+      warn: over.warn ?? (() => {}),
       ...(over.maxPerPass === undefined ? {} : { maxPerPass: over.maxPerPass }),
       cleanup: { run: stripped(scripted.run), now: () => NOW + 10, bounds: over.bounds ?? HEAVY_FIXTURE_BOUNDS },
       now: () => clock,
@@ -3602,6 +3607,7 @@ describe("pending cleanup: one remover per worktree", () => {
       ...(over.sessionLookupMs === undefined ? {} : { sessionLookupMs: over.sessionLookupMs }),
       ...(over.idlePassMs === undefined ? {} : { idlePassMs: over.idlePassMs }),
       ...((again.disposeWaitMs ?? over.disposeWaitMs) === undefined ? {} : { disposeWaitMs: again.disposeWaitMs ?? over.disposeWaitMs }),
+      ...(over.warnFlushMs === undefined ? {} : { warnFlushMs: over.warnFlushMs }),
       ...(over.bound === undefined ? {} : { bound: over.bound }),
       ...(over.retryAt === undefined ? {} : { retryAt: over.retryAt }),
       ...(over.graceTimer === undefined ? {} : { graceTimer: over.graceTimer }),
@@ -3638,6 +3644,78 @@ describe("pending cleanup: one remover per worktree", () => {
   const removed = (h: Harness) => !existsSync(h.f.linked)
   const synthetic = (h: Harness) => h.fake.calls.filter((entry) => entry.method === "session.synthetic")
 
+  test("a pass over more receipt files than the listing cap warns once per repository and removes nothing", async () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const h = await harness("pending-cap", { warn: (message, fields) => warnings.push({ message, fields }) })
+    await h.pending.record(h.f.receipt, "ses_lead")
+    const directory = dirname(h.f.receiptPath)
+    for (let index = 1; index <= 1001; index++) {
+      const id = receiptId(NOW + index, h.f.receipt.pr.mergeCommitOid)
+      writeFileSync(join(directory, `${id}.json`), JSON.stringify({ ...h.f.receipt, receiptId: id, emittedAt: new Date(NOW + index).toISOString() }))
+    }
+    await h.pending.start()
+    await h.idle()
+    await h.idle()
+    expect(removed(h)).toBe(false)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]?.message).toContain("receipts")
+    expect(JSON.stringify(warnings[0]?.fields)).toContain("exceeds cap")
+    await h.finish()
+  })
+
+  test("a session listing that fails holds the worktree and says so once", async () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const h = await harness("pending-list-fails", {
+      list: async () => {
+        throw new Error("down")
+      },
+      warn: (message, fields) => warnings.push({ message, fields }),
+    })
+    await h.pending.record(h.f.receipt, "ses_lead")
+    await h.pending.start()
+    await h.idle()
+    h.advance(60_000)
+    await h.idle()
+    expect(removed(h)).toBe(false)
+    const held = warnings.filter((entry) => entry.message.includes("held"))
+    expect(held).toHaveLength(1)
+    expect(String(held[0]?.fields.reason)).toContain("could not be listed")
+    await h.finish()
+  })
+
+  test("a warning sink that throws does not break the pass", async () => {
+    const h = await harness("pending-sink-throws", {
+      list: async () => {
+        throw new Error("down")
+      },
+      warn: () => {
+        throw new Error("sink")
+      },
+    })
+    await h.pending.record(h.f.receipt, "ses_lead")
+    await h.pending.start()
+    await h.idle()
+    expect(removed(h)).toBe(false)
+    await h.finish()
+  })
+
+  test("a retry that is refused says why once, and again when the reason changes", async () => {
+    const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+    const h = await harness("pending-refused", { warn: (message, fields) => warnings.push({ message, fields }) })
+    await h.pending.record(h.f.receipt, "ses_lead")
+    writeFileSync(join(h.f.linked, "scratch.txt"), "not committed")
+    await h.pending.start()
+    await h.idle()
+    h.advance(60_000)
+    await h.idle()
+    expect(removed(h)).toBe(false)
+    const refusals = warnings.filter((entry) => entry.message.includes("refused"))
+    expect(refusals).toHaveLength(1)
+    expect(refusals[0]?.fields.receiptId).toBe(h.f.receipt.receiptId)
+    expect(typeof refusals[0]?.fields.reason).toBe("string")
+    await h.finish()
+  })
+
   test("a receipt landed with beads open is nudged once; after the beads close, the next idle removes the worktree", async () => {
     const h = await harness("pending-retry", { beadStatus: "open" })
     await h.pending.record(h.f.receipt, "ses_lead")
@@ -3671,13 +3749,15 @@ describe("pending cleanup: one remover per worktree", () => {
   })
 
   test("an unreadable claim is not 'no claim': delivery keeps the worktree", async () => {
-    const h = await harness("pending-claim-corrupt")
+    const warnings: string[] = []
+    const h = await harness("pending-claim-corrupt", { warn: (message) => warnings.push(message) })
     await h.pending.record(h.f.receipt, "ses_lead")
     mkdirSync(dirname(claimFile(h.common, h.f.linked)), { recursive: true })
     writeFileSync(claimFile(h.common, h.f.linked), "{not json")
     await h.pending.start()
     await h.idle()
     expect(removed(h)).toBe(false)
+    expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(1)
     await h.finish()
   })
 
@@ -5817,6 +5897,154 @@ describe("pending cleanup: one remover per worktree", () => {
         expect(h.pending.unsettledCount()).toBe(1)
         expect(reportIds(h)).toEqual([])
       } finally {
+        hung.release()
+        await h.finish()
+      }
+    })
+
+    /** A receipt of a worktree whose claim cannot be read: it notes an "owner is unknown" warning when the pass looks at it. */
+    const unownedReceipt = (h: Harness, index: number, claim = true) => {
+      const id = receiptId(NOW + index, h.f.receipt.pr.mergeCommitOid)
+      const other = join(h.f.root, `unowned ${index}`)
+      mkdirSync(other)
+      writeFileSync(join(dirname(h.f.receiptPath), `${id}.json`), JSON.stringify({ ...h.f.receipt, receiptId: id, emittedAt: new Date(NOW + index).toISOString(), worktree: { ...h.f.receipt.worktree, path: other } }))
+      if (!claim) return
+      mkdirSync(dirname(claimFile(h.common, other)), { recursive: true })
+      writeFileSync(claimFile(h.common, other), "{not json")
+    }
+    const until = async (done: () => boolean) => {
+      while (!done()) await Bun.sleep(2)
+    }
+    const WARN_MS = 30
+
+    // The warnings' flush timer is a real one (`warnFlushMs`), so these tests wait for what it does, not for a promise they inject.
+    test("a hung host removal does not hold back the pass's warnings, which share the pass's eight details", async () => {
+      const hung = hungHost()
+      const bounds = handBounds()
+      const warnings: string[] = []
+      const h = await harness("running-hung-warn", { lock: { waitMs: 0 }, host: hung.host, idlePassMs: IDLE_BOUND, warnFlushMs: 150, bound: bounds.bound, warn: (message) => warnings.push(message) })
+      try {
+        hung.state.directory = h.f.linked
+        await h.pending.record(h.f.receipt, "ses_lead")
+        for (let index = 1; index <= 10; index++) unownedReceipt(h, index)
+        await h.pending.start()
+        const hook = outsideLocks(() => h.fake.fire.session("experimental.idle", { sessionID: "ses_lead", background: [] } as never))
+        await hung.removing
+        const counted = (lines: string[]) => lines.filter((message) => message.includes("suppressed")).reduce((sum, message) => sum + Number.parseInt(message, 10), 0)
+        // The flushes may split the ten notes between them; every one of them is counted, once.
+        await until(() => counted(warnings) >= 4)
+        // The removal is still hung and holds its lease: the timed flushes gave six details (the cap less the reserve).
+        const early = [...warnings]
+        expect(early.filter((message) => message.includes("owner is unknown"))).toHaveLength(6)
+        expect(counted(early)).toBe(4)
+        await bounds.end(IDLE_BOUND)
+        await hook
+        // The pass ends once the removal is released: the reserve is spent on two more details, and nothing is counted twice.
+        hung.release()
+        await h.pending.settle()
+        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(8)
+        expect(counted(warnings)).toBe(4)
+        expect(warnings.slice(0, early.length)).toEqual(early)
+      } finally {
+        hung.release()
+        await h.finish()
+      }
+    })
+
+    test("a warning noted after the first timed flush and before a later hung removal is flushed too", async () => {
+      const hung = hungHost()
+      const bounds = handBounds()
+      const warnings: Array<{ message: string; fields: Record<string, unknown> }> = []
+      const gate = Promise.withResolvers<void>()
+      const h = await harness("running-hung-warn-later", {
+        lock: { waitMs: 0 },
+        host: hung.host,
+        idlePassMs: IDLE_BOUND,
+        warnFlushMs: WARN_MS,
+        bound: bounds.bound,
+        warn: (message, fields) => warnings.push({ message, fields }),
+        // The first session listing of the pass, for the first receipt's hold check, waits for the test.
+        list: async (query) => {
+          if (String(query.directory).endsWith("unowned 1")) {
+            await gate.promise
+            throw new Error("down")
+          }
+          return { data: [] }
+        },
+      })
+      try {
+        hung.state.directory = h.f.linked
+        await h.pending.record(h.f.receipt, "ses_lead")
+        // One receipt whose owner is unknown (noted before the gate), then one with no claim, whose pass step warns after it.
+        unownedReceipt(h, 2)
+        unownedReceipt(h, 1, false)
+        await h.pending.start()
+        const hook = outsideLocks(() => h.fake.fire.session("experimental.idle", { sessionID: "ses_lead", background: [] } as never))
+        // The first timer flushes the warning noted before the gate; the pass is still running.
+        await until(() => warnings.some((entry) => entry.message.includes("owner is unknown")))
+        const before = warnings.length
+        gate.resolve()
+        // The later receipt's removal hangs; the warnings noted after the first flush must still come out.
+        await hung.removing
+        await until(() => warnings.length > before)
+        expect(warnings.slice(before).every((entry) => !entry.message.includes("owner is unknown") && !entry.message.includes("suppressed"))).toBe(true)
+        const keys = warnings.map((entry) => JSON.stringify(entry))
+        expect(new Set(keys).size).toBe(keys.length)
+        await bounds.end(IDLE_BOUND)
+        await hook
+        const emitted = warnings.length
+        hung.release()
+        await h.pending.settle()
+        expect(warnings).toHaveLength(emitted)
+      } finally {
+        gate.resolve()
+        hung.release()
+        await h.finish()
+      }
+    })
+
+    test("disposal flushes the pending warnings and cancels the flush timer, which is not armed again", async () => {
+      const hung = hungHost()
+      const bounds = handBounds()
+      const warnings: string[] = []
+      const FLUSH = 987_654
+      const armed = new Set<unknown>()
+      const cleared = new Set<unknown>()
+      const realSet = globalThis.setTimeout
+      const realClear = globalThis.clearTimeout
+      globalThis.setTimeout = ((handler: () => void, ms?: number, ...rest: unknown[]) => {
+        const timer = realSet(handler, ms, ...rest)
+        if (ms === FLUSH) armed.add(timer)
+        return timer
+      }) as unknown as typeof setTimeout
+      globalThis.clearTimeout = ((timer?: Parameters<typeof clearTimeout>[0]) => {
+        cleared.add(timer)
+        realClear(timer)
+      }) as typeof clearTimeout
+      const h = await harness("running-hung-warn-dispose", { lock: { waitMs: 0 }, host: hung.host, idlePassMs: IDLE_BOUND, disposeWaitMs: DISPOSE_BOUND, warnFlushMs: FLUSH, bound: bounds.bound, warn: (message) => warnings.push(message) })
+      try {
+        hung.state.directory = h.f.linked
+        await h.pending.record(h.f.receipt, "ses_lead")
+        for (let index = 1; index <= 3; index++) unownedReceipt(h, index)
+        await h.pending.start()
+        void outsideLocks(() => h.fake.fire.session("experimental.idle", { sessionID: "ses_lead", background: [] } as never))
+        await hung.removing
+        // The long timer is armed and has not fired: nothing was emitted.
+        expect(armed.size).toBe(1)
+        expect(warnings).toEqual([])
+        const disposal = h.pending.dispose()
+        await bounds.end(DISPOSE_BOUND)
+        await disposal
+        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(3)
+        expect([...armed].every((timer) => cleared.has(timer))).toBe(true)
+        // The removal is still hung (its lease is kept); once it ends, the finished pass arms nothing and emits nothing twice.
+        hung.release()
+        await Bun.sleep(20)
+        expect(armed.size).toBe(1)
+        expect(warnings.filter((message) => message.includes("owner is unknown"))).toHaveLength(3)
+      } finally {
+        globalThis.setTimeout = realSet
+        globalThis.clearTimeout = realClear
         hung.release()
         await h.finish()
       }

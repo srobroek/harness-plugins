@@ -199,16 +199,55 @@ export function selectWindow<T extends { receiptId: string }>(
  * Positive evidence that a receipt needs no more cleanup: it is readable and cleaned, or a readable
  * later receipt supersedes it. A missing directory or an unreadable receipt is never evidence.
  */
-export function receiptSettled(directory: string, receiptId: string): boolean {
+export function receiptSettled(directory: string, receiptId: string, onListError?: (error: unknown) => void): boolean {
   try {
     const own = readReceipt(resolve(directory, `${receiptId}.json`))
     if (!own.ok) return false
     if (own.receipt.outcome === "cleaned" || own.receipt.worktree.removed) return true
-    return listReceipts(directory).some((receipt) => receipt.supersedes === receiptId)
+    try {
+      return listReceipts(directory).some((receipt) => receipt.supersedes === receiptId)
+    } catch (error) {
+      // Still no evidence (fail closed), but a listing that cannot be read is said, not swallowed.
+      onListError?.(error)
+      return false
+    }
   } catch {
     return false
   }
 }
+
+/**
+ * One pass's listings, for scans only (which receipts are pending, so which repository to visit or keep
+ * registered). Never an authority to delete: {@link receiptSettled} reads fresh and is what a removal or a
+ * landing-record drop relies on. A listing that failed is remembered too, so the pass reports it once.
+ * `forget` drops a directory's entry once the pass may have written there (a cleanup adds a continuation
+ * receipt), so the next scan of it reads again.
+ */
+export function createPassListing(list: (directory: string) => LandingReceipt[] = listReceipts) {
+  const seen = new Map<string, { listing: LandingReceipt[] } | { error: unknown }>()
+  return {
+    /** The listing of `directory`; `fresh` reads it again and replaces the remembered one. A failure is thrown. */
+    read: (directory: string, fresh = false): LandingReceipt[] => {
+      const known = fresh ? undefined : seen.get(directory)
+      if (known !== undefined) {
+        if ("error" in known) throw known.error
+        return known.listing
+      }
+      try {
+        const listing = list(directory)
+        seen.set(directory, { listing })
+        return listing
+      } catch (error) {
+        seen.set(directory, { error })
+        throw error
+      }
+    },
+    forget: (directory: string) => {
+      seen.delete(directory)
+    },
+  }
+}
+export type PassListing = ReturnType<typeof createPassListing>
 
 /**
  * `authorize` for an explicit `delivery_cleanup` call. A refused call is a new denial, whatever
@@ -229,14 +268,17 @@ export async function authorizeExplicit(
   ask: (request: ExplicitRequest) => Promise<void>,
   sessionID: string,
   request: ExplicitRequest,
+  warn: (message: string, fields: Record<string, unknown>) => void = (message, fields) => console.warn(`delivery: ${message}`, fields),
 ): Promise<void> {
+  const failed = (what: string) => (error: unknown) =>
+    warn(`${what} could not be recorded; the cleanup goes on`, { worktree: request.worktree, error: error instanceof Error ? error.message : String(error) })
   try {
     await ask(request)
   } catch (error) {
-    await pending?.deny(request.worktree, sessionID).catch(() => {})
+    await pending?.deny(request.worktree, sessionID).catch(failed("a cleanup denial"))
     throw error
   }
-  await pending?.arm(request.worktree).catch(() => {})
+  await pending?.arm(request.worktree).catch(failed("the cleanup re-arm"))
   const deferred = pending === undefined ? undefined : explicitDeferral(await pending.ownership(request.worktree))
   if (deferred !== undefined) throw new CleanupDeferred(deferred)
 }
@@ -254,6 +296,8 @@ export const GRACE_MS = Math.max(10_000, STOP_GRACE_MS + 7_000)
 export type BackgroundJob = ReportJob
 
 export type PendingDeps = {
+  /** The receipt listing a pass scans with (default: `listReceipts`); a seam for counting scans. */
+  listReceipts?: (directory: string) => LandingReceipt[]
   ctx: Context
   cwd: string
   env: NodeJS.ProcessEnv
@@ -288,12 +332,16 @@ export type PendingDeps = {
   disposeWaitMs?: number
   /** Test seam: a bound that ends when the test says, in place of a timer of `ms` (default: a real timer). */
   bound?: (ms: number) => Promise<void>
+  /** How long a pass runs before its warnings so far are flushed (default `WARN_FLUSH_MS`). */
+  warnFlushMs?: number
   /** Test seam: which triggers write failed reports and deletions again (default all three). */
   retryAt?: ReadonlyArray<RetryTrigger>
   /** Test seam: the clock reports expire on, against the files' mtime (default: the real clock). */
   fileNow?: () => number
   /** Test seam: the backoff clock of the event watch. */
   watch?: Pick<EventWatchDeps, "delaysMs" | "sleep">
+  /** Where a failure that a pass would otherwise swallow is reported (default: `console.warn`). */
+  warn?: (message: string, fields: Record<string, unknown>) => void
 }
 
 /**
@@ -330,11 +378,155 @@ export const IDLE_PASS_MS = 60_000
  */
 export const DISPOSE_WAIT_MS = 10_000
 
+/** The most entries the warning table keeps; past it the oldest go. Expired ones stay until then: they rank a key by how long it has been quiet. */
+const MAX_WARNED = 4096
+
+/** How long a warning stays quiet after it was given. */
+const WARN_COOLDOWN_MS = 60 * 60_000
+
+/** How long a pass may run before its warnings so far are flushed, in case a removal in it never answers. */
+export const WARN_FLUSH_MS = 15_000
+
+/** How many suppressed keys the batch remembers to serve first in a later flush; past it the oldest are forgotten. */
+const MAX_OWED = 256
+
+/**
+ * The warnings of one turn-end pass, over every repository it visits. `note` collects a candidate by key. A key
+ * is eligible when it never warned or warned over `cooldownMs` ago. An eligible key is served in this order: keys
+ * suppressed by an earlier flush (`owed`, bounded by `MAX_OWED`), then the longest-quiet (never-warned first).
+ * Three kinds of flush share one budget of `cap` details per pass:
+ * - `"timed"` (a running pass, in case a removal never answers) spends at most `cap - reserve` details in all, so
+ *   keys noted after it (the pass sees receipts one at a time) can still be served by the final flush;
+ * - `"dispose"` spends what is left of `cap`, reserve included, as the pass may never finish;
+ * - `"final"` (default, end of pass) spends what is left, then resets the budget.
+ * Every flush keeps the eligible keys it could not afford for the next one. The first flush to leave a key
+ * unserved counts it in one "suppressed" summary (a key is counted once per pass), so the final flush adds a
+ * summary only for keys no earlier summary counted. A suppressed key stays `owed` across passes until served: with
+ * the reserve, a key noted late in every pass still gets a slot within a few passes, and the cost is that a pass
+ * that hangs shows at most `cap - reserve` details until it ends or is disposed.
+ * One of the reserved slots is also kept for a key first noted after the pass's first timed flush (`late`), whatever
+ * the history holds: when the last flush has such an eligible key, early keys cannot take every slot. This is a
+ * per-pass rule, so a recurring late key is served each pass even when the history has evicted it or the early keys
+ * are always fresh; only one late key per pass is guaranteed, the others compete as any key does.
+ * An entry outlives its cooldown (a pass sees only a window of the failing receipts, so an unseen key is not a
+ * fixed one, and passes may be further apart than the cooldown); past `MAX_WARNED` entries the oldest go.
+ * A throwing sink is ignored: a warning never changes what the pass does.
+ */
+export type WarnFlush = "timed" | "dispose" | "final"
+
+export function createWarnBatch(options: {
+  emit: (message: string, fields: Record<string, unknown>) => void
+  now: () => number
+  cooldownMs: number
+  cap: number
+  /** Details a timed flush leaves for the final flush (default 2, at most `cap - 1`). */
+  reserve?: number
+}) {
+  const lastWarned = new Map<string, number>()
+  const owed = new Set<string>()
+  const counted = new Set<string>()
+  /** This pass's keys noted so far, and those first noted after its first timed flush. Both end with the pass. */
+  const noted = new Set<string>()
+  const late = new Set<string>()
+  let timedDone = false
+  let candidates = new Map<string, { message: string; fields: Record<string, unknown> }>()
+  let spent = 0
+  const reserve = Math.max(0, Math.min(options.reserve ?? 2, options.cap - 1))
+  const emitSafely = (message: string, fields: Record<string, unknown>) => {
+    try {
+      options.emit(message, fields)
+    } catch {
+      // A warning sink that throws must not change what the pass does.
+    }
+  }
+  return {
+    note: (key: string, message: string, fields: Record<string, unknown>) => {
+      if (!noted.has(key)) {
+        noted.add(key)
+        if (timedDone) late.add(key)
+      }
+      if (!candidates.has(key)) candidates.set(key, { message, fields })
+    },
+    flush: (kind: WarnFlush = "final") => {
+      const at = options.now()
+      const seen = candidates
+      candidates = new Map()
+      const eligible = [...seen].filter(([key]) => {
+        const last = lastWarned.get(key)
+        return last === undefined || at - last > options.cooldownMs
+      })
+      const quiet = (key: string) => lastWarned.get(key) ?? Number.NEGATIVE_INFINITY
+      eligible.sort(([a], [b]) => Number(owed.has(b)) - Number(owed.has(a)) || quiet(a) - quiet(b))
+      const budget = kind === "timed" ? options.cap - reserve : options.cap
+      const room = Math.max(0, budget - spent)
+      // One slot goes to the best late key when it would otherwise be left out (never in a timed flush: it spends no reserve).
+      const lateAt = kind === "timed" ? -1 : eligible.findIndex(([key]) => late.has(key))
+      const taken = lateAt >= room && room > 0 ? [...eligible.slice(0, room - 1), eligible[lateAt] as (typeof eligible)[number]] : eligible.slice(0, room)
+      const takenKeys = new Set(taken.map(([key]) => key))
+      if (kind === "timed") timedDone = true
+      spent = kind === "final" ? 0 : spent + taken.length
+      for (const [key, { message, fields }] of taken) {
+        lastWarned.delete(key)
+        lastWarned.set(key, at)
+        owed.delete(key)
+        counted.delete(key)
+        emitSafely(message, fields)
+      }
+      while (lastWarned.size > MAX_WARNED) lastWarned.delete(lastWarned.keys().next().value as string)
+      let fresh = 0
+      for (const [key, entry] of eligible.filter(([key]) => !takenKeys.has(key))) {
+        owed.delete(key)
+        owed.add(key)
+        if (!counted.has(key)) {
+          counted.add(key)
+          fresh++
+        }
+        if (kind !== "final") candidates.set(key, entry)
+      }
+      while (owed.size > MAX_OWED) owed.delete(owed.values().next().value as string)
+      if (fresh > 0) emitSafely(`${fresh} more cleanup warnings suppressed`, {})
+      if (kind === "final") {
+        counted.clear()
+        noted.clear()
+        late.clear()
+        timedDone = false
+      }
+    },
+  }
+}
+
 export function createPendingCleanup(deps: PendingDeps) {
   const { ctx, cwd, env } = deps
   const now = deps.now ?? Date.now
   const debounceMs = deps.debounceMs ?? DEBOUNCE_MS
   const limit = deps.maxPerPass ?? MAX_PER_PASS
+  const emit = deps.warn ?? ((message, fields) => console.warn(`delivery: ${message}`, fields))
+  const warnBatch = createWarnBatch({ emit, now, cooldownMs: WARN_COOLDOWN_MS, cap: 8 })
+  /**
+   * The timer that flushes a running pass's warnings early, in case a removal in it never answers. Armed by a
+   * warning noted while a pass runs and none is armed; cleared when it fires, when the pass ends and on disposal.
+   * Every flush it makes spends from the pass's one cap.
+   */
+  let warnTimer: ReturnType<typeof setTimeout> | undefined
+  let passRunning = false
+  const clearWarnTimer = () => {
+    if (warnTimer !== undefined) clearTimeout(warnTimer)
+    warnTimer = undefined
+  }
+  const warnOnce = (key: string, message: string, fields: Record<string, unknown>) => {
+    warnBatch.note(key, message, fields)
+    if (!passRunning || disposed || warnTimer !== undefined) return
+    warnTimer = setTimeout(() => {
+      warnTimer = undefined
+      warnBatch.flush("timed")
+    }, deps.warnFlushMs ?? WARN_FLUSH_MS)
+    warnTimer.unref?.()
+  }
+  /** A receipt directory that could not be listed (for example, past the listing cap), once per repository and reason. */
+  const warnListFailed = (key: string, error: unknown) => {
+    const reason = error instanceof Error ? error.message : String(error)
+    warnOnce(`list:${key}:${reason}`, "the pending receipts could not be listed; no receipt of this repository is cleaned", { repo: key, error: reason })
+  }
   // The same ref-read bound `delivery_cleanup` uses (injectable through `cleanup.bounds`), not a fixed 5 s.
   const observationMs = deps.cleanup?.bounds?.refReadMs ?? CLEANUP_BOUNDS.refReadMs
   const sessionLookupMs = deps.sessionLookupMs ?? SESSION_LOOKUP_MS
@@ -752,7 +944,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   const dropEvidence = async (repo: Repository, receiptId: string): Promise<boolean> => {
     const key = await repo.key()
     if (key === null) return false
-    return receiptSettled(resolve(receiptDirectory(env, key)), receiptId)
+    return receiptSettled(resolve(receiptDirectory(env, key)), receiptId, (error) => warnListFailed(key, error))
   }
 
   /** Delete a landing record under its worktree's lock, only if it is still not denied and the evidence still holds. */
@@ -971,6 +1163,7 @@ export function createPendingCleanup(deps: PendingDeps) {
    */
   const removalIn = (repo: Repository, ...sessionIDs: ReadonlyArray<string | undefined>) => {
     if (!repo.foreign) warm()
+    // SAFETY: the host's session client has the lane methods `LaneClient` names; a missing one fails the lane read, which holds.
     const client = ctx.session as unknown as LaneClient
     let roots: string[] = []
     let forms: string[] = []
@@ -1034,13 +1227,13 @@ export function createPendingCleanup(deps: PendingDeps) {
         host: coordination.host(),
         ...(explicit === undefined
           ? {}
-          : { authorize: (request: ExplicitRequest) => authorizeExplicit(coordination, explicit.ask, explicit.sessionID, request) }),
+          : { authorize: (request: ExplicitRequest) => authorizeExplicit(coordination, explicit.ask, explicit.sessionID, request, emit) }),
       }
     }
 
   /** `authorize` and the removal dependencies for an explicit `delivery_cleanup` call, in whichever repository it names. */
   const explicit = (ask: (request: ExplicitRequest) => Promise<void>, sessionID: string) => ({
-    authorize: (request: ExplicitRequest) => authorizeExplicit(explicitIn(own), ask, sessionID, request),
+    authorize: (request: ExplicitRequest) => authorizeExplicit(explicitIn(own), ask, sessionID, request, emit),
     ...removalIn(own, sessionID),
     coordinate: coordinateWith([sessionID], { ask, sessionID }),
   })
@@ -1069,10 +1262,10 @@ export function createPendingCleanup(deps: PendingDeps) {
    * later pass. A failure is reported and keeps it too. An entry with no receipt list (older) is left to
    * the count rule.
    */
-  const settleClone = async (sessionKey: string, entry: CloneEntry, finished: ReadonlySet<string> = new Set()) => {
+  const settleClone = async (sessionKey: string, entry: CloneEntry, finished: ReadonlySet<string> = new Set(), scan?: PassListing) => {
     if (entry.receiptIds === undefined) return
     const directory = resolve(receiptDirectory(env, entry.key))
-    const settled = new Set(entry.receiptIds.filter((id) => finished.has(id) || receiptSettled(directory, id)))
+    const settled = new Set(entry.receiptIds.filter((id) => finished.has(id) || receiptSettled(directory, id, (error) => warnListFailed(entry.key, error))))
     if (settled.size === 0) return
     try {
       const repo = await cloneAt(entry)
@@ -1083,12 +1276,23 @@ export function createPendingCleanup(deps: PendingDeps) {
       // Another receipt of that repository (one this session never registered) may still need the
       // clone to be found: keep the registration while any receipt is pending, or cannot be listed.
       // `listReceipts` reads a directory it cannot open as an empty one, so the directory is read first.
-      let pendingLeft: boolean
+      let pendingLeft = false
       try {
         readdirSync(directory)
-        pendingLeft = pendingReceipts(listReceipts(directory)).some((receipt) => !settled.has(receipt.receiptId))
       } catch {
         pendingLeft = true
+      }
+      if (!pendingLeft) {
+        try {
+          // The pass's listing may only retain: a pending receipt in it keeps the registration. Absence is never taken
+          // from it (another process may have landed since), so unregistering needs a listing read just now.
+          const stillPending = (listing: LandingReceipt[]) => pendingReceipts(listing).some((receipt) => !settled.has(receipt.receiptId))
+          pendingLeft = scan !== undefined && stillPending(scan.read(directory))
+          if (!pendingLeft) pendingLeft = stillPending(scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory, true))
+        } catch (error) {
+          warnListFailed(entry.key, error)
+          pendingLeft = true
+        }
       }
       if (pendingLeft) return
       const known = registered.get(entry.key)
@@ -1102,7 +1306,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   }
 
   /** {@link settleClone} for every registration of the session's repository. */
-  const gcClones = async () => {
+  const gcClones = async (scan?: PassListing) => {
     const mine = own.veto() ?? (await own.observe())
     if (mine === null) return
     let listed: CloneEntry[]
@@ -1114,7 +1318,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     }
     const entries = new Map(listed.map((entry) => [entry.key, entry]))
     for (const [key, entry] of registered) entries.set(key, mergeClone(entries.get(key), entry))
-    for (const entry of entries.values()) if (entry.key !== mine.key) await settleClone(mine.key, entry)
+    for (const entry of entries.values()) if (entry.key !== mine.key) await settleClone(mine.key, entry, undefined, scan)
   }
 
   /** {@link gcIn} for the session's repository, the clones with pending receipts, and `receipt`'s repository; then the registry. */
@@ -1132,7 +1336,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   }
 
   /** One pass over `repo`'s pending receipts for a finished turn of `sessionID`. */
-  const runIn = async (repo: Repository, sessionID: string, idle: boolean): Promise<Set<string>> => {
+  const runIn = async (repo: Repository, sessionID: string, idle: boolean, scan?: PassListing): Promise<Set<string>> => {
     /** The receipts this pass found done: their worktree is gone, or the cleanup just succeeded. */
     const finished = new Set<string>()
     const key = await repo.key()
@@ -1140,8 +1344,11 @@ export function createPendingCleanup(deps: PendingDeps) {
     const directory = resolve(receiptDirectory(env, key))
     let pending: LandingReceipt[]
     try {
-      pending = pendingReceipts(listReceipts(directory))
-    } catch {
+      // Read fresh when the pass starts on this repository; the pass's later scans of it reuse this read.
+      pending = pendingReceipts(scan === undefined ? (deps.listReceipts ?? listReceipts)(directory) : scan.read(directory, true))
+    } catch (error) {
+      // Nothing is cleaned in this repository until the directory can be listed again (for example, past the listing cap).
+      warnListFailed(key, error)
       return finished
     }
     const idOf = (receipt: Pick<LandingReceipt, "receiptId">) => `${key}/${receipt.receiptId}`
@@ -1163,7 +1370,13 @@ export function createPendingCleanup(deps: PendingDeps) {
     const laneOwned = new Set<string>()
     for (const receipt of present) {
       if (recorded.byReceipt.get(receipt.receiptId)?.denied !== undefined || deniedInMemory.has(idOf(receipt))) continue
-      if (receipt.worktree.path !== null && (await ownership(receipt.worktree.path, repo)).owner !== "none") laneOwned.add(receipt.receiptId)
+      if (receipt.worktree.path === null) continue
+      const owned = await ownership(receipt.worktree.path, repo)
+      if (owned.owner === "none") continue
+      laneOwned.add(receipt.receiptId)
+      if (owned.owner === "unknown") {
+        warnOnce(`owner:${idOf(receipt)}:${owned.reason}`, "cleanup of a landed receipt is skipped: its worktree's owner is unknown", { receiptId: receipt.receiptId, repo: key, reason: owned.reason })
+      }
     }
     const window = selectWindow(present, {
       // Denied and lane-owned receipts need no attempt; they must not take a slot.
@@ -1182,6 +1395,9 @@ export function createPendingCleanup(deps: PendingDeps) {
       const recentlyTried = now() - (retriedAt.get(idOf(receipt)) ?? Number.NEGATIVE_INFINITY) < RETRY_WINDOW_MS
       const worktree = receipt.worktree.path as string
       const hold = await holdAt(repo, await commonOf(repo), worktree)
+      if (hold !== undefined && /could not|span more/.test(hold)) {
+        warnOnce(`hold:${idOf(receipt)}:${hold}`, "cleanup of a landed receipt is held: the worktree's state could not be established", { receiptId: receipt.receiptId, repo: key, reason: hold })
+      }
       const beads = hold !== undefined || recentlyTried ? "unknown" : await ledgerState(receipt, repo.cwd, path, deps.cleanup?.run, undefined, observationMs, deps.observe)
       const decision = pendingCleanupAction(receipt, {
         worktreeGone: false,
@@ -1203,6 +1419,8 @@ export function createPendingCleanup(deps: PendingDeps) {
       } else if (decision.action === "retry") {
         retriedAt.set(idOf(receipt), now())
         let result: CleanupResult
+        // A cleanup may add a continuation receipt: whatever happens, the pass's listing of this directory is stale.
+        scan?.forget(directory)
         try {
           // `finalCheck` re-checks ownership after the proofs and before the removal. Another repository's
           // receipt is cleaned in its own clone, under that repository's coordination.
@@ -1220,10 +1438,21 @@ export function createPendingCleanup(deps: PendingDeps) {
                 ...removalIn(own, sessionID, meta?.sessionID),
                 ...deps.cleanup,
               })
-        } catch {
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          scan?.forget(directory)
+          warnOnce(`retry-threw:${idOf(receipt)}:${reason}`, "the cleanup retry of a landed receipt failed", { receiptId: receipt.receiptId, repo: key, error: reason })
           continue
         }
-        // A refusal is silent: the proofs say what is missing and a later turn end tries again.
+        scan?.forget(directory)
+        // A refusal says what is missing, once per reason; a later turn end tries again.
+        if (!result.ok) {
+          warnOnce(`retry-refused:${idOf(receipt)}:${result.reason}`, "the cleanup retry of a landed receipt was refused", {
+            receiptId: receipt.receiptId,
+            repo: key,
+            reason: result.reason,
+          })
+        }
         if (result.ok && result.partlyRemoved) {
           // A removal that stopped part-way needs a person: it is not retried here (every rerun would
           // refuse the half-removed tree), its landing record stays, and the session is told.
@@ -1243,7 +1472,19 @@ export function createPendingCleanup(deps: PendingDeps) {
 
   /** One pass over the session's repository, then over each clone it landed into that has pending receipts. */
   const run = async (sessionID: string, idle: boolean) => {
-    await runIn(own, sessionID, idle)
+    passRunning = true
+    try {
+      // A hung removal keeps the pass (and its lease) going; `warnOnce` arms a timer that flushes what is noted meanwhile.
+      await runAll(sessionID, idle, createPassListing(deps.listReceipts))
+    } finally {
+      passRunning = false
+      clearWarnTimer()
+      warnBatch.flush()
+    }
+  }
+
+  const runAll = async (sessionID: string, idle: boolean, scan: PassListing) => {
+    await runIn(own, sessionID, idle, scan)
     const mine = own.veto() ?? (await own.observe())
     if (mine !== null) {
       let entries: CloneEntry[] = []
@@ -1256,10 +1497,10 @@ export function createPendingCleanup(deps: PendingDeps) {
         if (disposed) return
         const repo = await cloneAt(entry)
         if (repo === null) continue
-        await settleClone(mine.key, entry, await runIn(repo, sessionID, idle))
+        await settleClone(mine.key, entry, await runIn(repo, sessionID, idle, scan), scan)
       }
     }
-    await gcClones()
+    await gcClones(scan)
   }
 
   /** `work`, or undefined once `ms` have passed: the hook returns, and the pass goes on in the chain. */
@@ -1698,6 +1939,8 @@ export function createPendingCleanup(deps: PendingDeps) {
   const dispose = (): Promise<void> =>
     (disposal ??= (async () => {
       disposed = true
+      clearWarnTimer()
+      warnBatch.flush("dispose")
       watching?.stop()
       for (const timer of timers.values()) clearTimeout(timer)
       timers.clear()
