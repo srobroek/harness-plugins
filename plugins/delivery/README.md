@@ -425,7 +425,7 @@ Limits, stated plainly:
 - A Delivery that predates the registry writes reports to its override unregistered, so the lane owner cannot see them.
   Drain or restart those servers after the upgrade before relying on lane removal.
 - The pi and OMP remover reads only the anchor, as before; it does not see reports under a registered override root.
-- Removal is guarded by a final pinned read of HEAD and the branch and by synchronous path, marker, denial and report checks right before dispatch. That narrows the window between proof and removal. It is not an atomic snapshot of Git and the filesystem: a process that does not take Delivery's locks can still change the tree in that window.
+- Removal is guarded by a final pinned read of HEAD and the branch and by synchronous path, marker, denial and report checks right before dispatch (the denial and unsettled-report checks are OpenCode-only; the pi and OMP remover checks the reports earlier, under the anchor lease). That narrows the window between proof and removal. It is not an atomic snapshot of Git and the filesystem: a process that does not take Delivery's locks can still change the tree in that window.
 
 ## pi and OMP
 

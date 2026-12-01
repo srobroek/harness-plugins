@@ -5489,6 +5489,10 @@ describe("pending cleanup: one remover per worktree", () => {
         // Verified removal: the continuation receipt is written, superseding the landing receipt.
         const cleaned = listReceipts(receiptDirectory(h.f.env, h.f.receipt.repo.key)).filter((receipt) => receipt.outcome === "cleaned")
         expect(cleaned.map((receipt) => receipt.supersedes)).toEqual([h.f.receipt.receiptId])
+        // The continuation carries the verified absence: its timestamp and both worktree verdicts (registration and directory).
+        expect(cleaned[0]?.worktree.removed).toBe(true)
+        expect(typeof cleaned[0]?.worktree.absenceVerifiedAt).toBe("string")
+        expect(cleaned[0]?.proof.evidence).toMatchObject({ worktreeRegistration: "absent", worktreePath: "absent" })
         expect(run.result.ok && run.result.partlyRemoved).toBe(false)
         expect(during).toEqual([true, true, true])
         expect(await leaseBusy(rootsLeaseFile(physicalRoot(rootOf(h, "anchor"))))).toBe(false)
