@@ -32,6 +32,9 @@ var MCP_EXCLUDED_AGENTS = new Set([
   "design-critic",
   "journey-scribe",
   "journey-validator",
+  "ledger-auditor",
+  "ledger-auditor-fast",
+  "ledger-auditor-high",
   "mechanic",
   "operator",
   "orchestrator",
@@ -1781,7 +1784,10 @@ var DEFAULT_LEAN_AGENTS = [
   "researcher",
   "architect",
   "speckit-sync",
-  "whats-new"
+  "whats-new",
+  "ledger-auditor-fast",
+  "ledger-auditor",
+  "ledger-auditor-high"
 ];
 var IDENTITY = `# Your Model
 - Name: `;

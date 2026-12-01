@@ -39,7 +39,9 @@ export const DEFAULT_LEAN_AGENTS: ReadonlyArray<string> = [
   "architect",
   "speckit-sync",
   "whats-new",
-
+  "ledger-auditor-fast",
+  "ledger-auditor",
+  "ledger-auditor-high",
 ]
 
 const IDENTITY = "# Your Model\n- Name: "
