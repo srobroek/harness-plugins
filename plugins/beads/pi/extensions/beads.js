@@ -6359,32 +6359,8 @@ function followDangling(path) {
   }
   return current;
 }
-function flipCase(name) {
-  const flipped = [...name].map((c) => c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()).join("");
-  return flipped === name ? undefined : flipped;
-}
-function caseInsensitive(dir) {
-  let current = dir;
-  for (;; ) {
-    const parent = dirname10(current);
-    if (parent === current)
-      return true;
-    const flipped = flipCase(basename8(current));
-    if (flipped !== undefined) {
-      try {
-        const a = statSync6(current);
-        const b = statSync6(join10(parent, flipped));
-        return a.dev === b.dev && a.ino === b.ino;
-      } catch (error) {
-        return error.code !== "ENOENT";
-      }
-    }
-    current = parent;
-  }
-}
-function nameKey(name, folded) {
-  const normalized = process.platform === "darwin" ? name.normalize("NFD") : name;
-  return folded ? normalized.toLowerCase() : normalized;
+function nameKey(name) {
+  return name.normalize("NFD").toLowerCase();
 }
 function targetsSettings(target, settings) {
   const settingsStat = attempt(() => statSync6(settings));
@@ -6408,11 +6384,58 @@ function targetsSettings(target, settings) {
   const ancestorB = attempt(() => statSync6(b.ancestor));
   if (ancestorA === undefined || ancestorB === undefined || ancestorA.dev !== ancestorB.dev || ancestorA.ino !== ancestorB.ino)
     return false;
-  const folded = caseInsensitive(a.ancestor);
-  return a.rest.every((name, index) => nameKey(name, folded) === nameKey(b.rest[index], folded));
+  return a.rest.every((name, index) => nameKey(name) === nameKey(b.rest[index]));
 }
-function realDirectory(dir) {
-  return attempt(() => realpathSync7(dir));
+function writeDestination(target) {
+  let current = resolve12(target);
+  for (let hop = 0;; hop += 1) {
+    if (hop >= 40)
+      return;
+    let stat;
+    try {
+      stat = lstatSync7(current);
+    } catch (error) {
+      const code = error.code;
+      if (code === "ENOENT")
+        break;
+      return;
+    }
+    if (!stat.isSymbolicLink())
+      return attempt(() => realpathSync7(current));
+    const link = attempt(() => readlinkSync(current));
+    if (link === undefined)
+      return;
+    current = resolve12(dirname10(current), link);
+  }
+  const rest = [basename8(current)];
+  let ancestor = dirname10(current);
+  for (;; ) {
+    let stat;
+    try {
+      stat = lstatSync7(ancestor);
+    } catch (error) {
+      if (error.code !== "ENOENT")
+        return;
+    }
+    if (stat !== undefined) {
+      const real = attempt(() => realpathSync7(ancestor));
+      if (real === undefined || attempt(() => statSync6(real).isDirectory()) !== true)
+        return;
+      return join10(real, ...rest);
+    }
+    const parent = dirname10(ancestor);
+    if (parent === ancestor)
+      return;
+    rest.unshift(basename8(ancestor));
+    ancestor = parent;
+  }
+}
+function unresolvedDestinationRefusal(path) {
+  return {
+    gate: WRITE_CLAIM_GATE,
+    cause: `where a write to ${path} lands could not be resolved (a link loop, a dangling link or an unreadable directory on the way)`,
+    resolution: "write to the file's real path"
+  };
 }
 function unplacedPathRefusal(path) {
   return {
@@ -6605,7 +6628,10 @@ function setupBeadsPi(pi, deps = {}) {
     }
     if (targetsSettings(target, settingsPath))
       return { block: true, reason: refusalText(settingsWriteRefusal(target, settingsPath)) };
-    const dir = existingDirectory(target);
+    const destination = writeDestination(target);
+    if (destination === undefined)
+      return { block: true, reason: refusalText(unresolvedDestinationRefusal(target)) };
+    const dir = existingDirectory(destination);
     const store = cachedPinFor(dir);
     if (store === undefined)
       return;
@@ -6613,10 +6639,12 @@ function setupBeadsPi(pi, deps = {}) {
     const verified = held.get(key);
     if (verified !== undefined && now() - verified < HELD_CACHE_MS)
       return;
-    const realDir = realDirectory(dir);
-    const write = { target, store, realDir, realStore: realDir === undefined ? undefined : cachedPinFor(realDir) };
-    if (retiredEntry(retired.stores, write, baseEnv(), cachedBindingFor) !== undefined)
-      return;
+    const literalStore = cachedPinFor(existingDirectory(target));
+    if (literalStore !== undefined) {
+      const write = { target, store: literalStore, realDir: dir, realStore: store };
+      if (retiredEntry(retired.stores, write, baseEnv(), cachedBindingFor) !== undefined)
+        return;
+    }
     const env = lifecycleBdEnvironment(dir, { ...pinnedEnvironment(dir, baseEnv(), cachedPinFor), BEADS_DIR: store });
     const answer = await run(dir, heldClaimArgs(actor), now() + TOOL_CALL_BUDGET_MS, env);
     const holds = "failure" in answer ? undefined : holdsClaim(answer.output);

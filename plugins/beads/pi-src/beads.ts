@@ -37,11 +37,12 @@ import { type Assignment, bindHandoff, handoffVerified, type VerifyProgress, ver
 import {
   gitBinding,
   readRetiredStores,
-  realDirectory,
   retiredEntry,
   settingsWriteRefusal,
   targetsSettings,
   unplacedPathRefusal,
+  unresolvedDestinationRefusal,
+  writeDestination,
 } from "./retired-stores.ts"
 import { piToolPath } from "./tool-path.ts"
 
@@ -233,16 +234,21 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     }
     // The user settings file holds the retired-store opt-out; a child's file tools may not grant it to later sessions.
     if (targetsSettings(target, settingsPath)) return { block: true, reason: refusalText(settingsWriteRefusal(target, settingsPath)) }
-    const dir = existingDirectory(target)
+    // The claim is asked of the store the written file really sits in, through file and directory links.
+    const destination = writeDestination(target)
+    if (destination === undefined) return { block: true, reason: refusalText(unresolvedDestinationRefusal(target)) }
+    const dir = existingDirectory(destination)
     const store = cachedPinFor(dir)
     if (store === undefined) return undefined
     const key = `${store}\0${actor}`
     const verified = held.get(key)
     if (verified !== undefined && now() - verified < HELD_CACHE_MS) return undefined
-    // A store the operator listed as retired, which the file pi opens really sits in, takes no claims to ask bd about.
-    const realDir = realDirectory(dir)
-    const write = { target, store, realDir, realStore: realDir === undefined ? undefined : cachedPinFor(realDir) }
-    if (retiredEntry(retired.stores, write, baseEnv(), cachedBindingFor) !== undefined) return undefined
+    // A store the operator listed as retired takes no claims, when the path as written and the file pi opens are both in it.
+    const literalStore = cachedPinFor(existingDirectory(target))
+    if (literalStore !== undefined) {
+      const write = { target, store: literalStore, realDir: dir, realStore: store }
+      if (retiredEntry(retired.stores, write, baseEnv(), cachedBindingFor) !== undefined) return undefined
+    }
     const env = lifecycleBdEnvironment(dir, { ...pinnedEnvironment(dir, baseEnv(), cachedPinFor), BEADS_DIR: store })
     const answer = await run(dir, heldClaimArgs(actor), now() + TOOL_CALL_BUDGET_MS, env)
     const holds = "failure" in answer ? undefined : holdsClaim(answer.output)

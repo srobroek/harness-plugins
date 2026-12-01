@@ -445,6 +445,11 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
 
    A child's write to a path pi cannot resolve, such as a URL with a remote host, is refused.
 
+   The claim is asked of the store where the written file really sits. The gate follows
+   symbolic links on the file and its directories first. The lookup, its working directory and
+   the 30-second cache all use that store. A write through a link loop, a dangling directory
+   link or an unreadable directory is refused.
+
    A retired store takes no claims. To let a child write beside one without a bd lookup, list
    the store in the `beads` key of pi's user settings, next to `gitWrappers`:
 
@@ -479,8 +484,8 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
 
    - When the file exists, the check compares file identity. A symbolic or hard link, or any
      spelling the file system maps to the file, is refused. A distinct file is allowed.
-   - When the file does not exist yet, a path that would create it is refused. Names are
-     compared without case only where the directory's file system ignores case.
+   - When the file does not exist yet, a path that would create it is refused. The check
+     compares the missing names without case on every file system.
    - A target that cannot be looked up is refused.
 
    So a child cannot grant itself the opt-out through pi's file tools. The root session can

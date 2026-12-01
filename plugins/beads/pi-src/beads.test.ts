@@ -10,10 +10,11 @@ import { setBdShowRunForTests } from "../opencode/src/bd-close-gate.ts"
 import type { BdRun } from "../opencode/src/gate-admission.ts"
 import { commandResult, type PreflightDeps } from "../shared/preflight.ts"
 import { type BeadsPiDeps, keptAlive, refusalText, setupBeadsPi, toolPath } from "./beads.ts"
-import { ownsBinding } from "./retired-stores.ts"
+import { ownsBinding, writeDestination } from "./retired-stores.ts"
 import { piToolPath } from "./tool-path.ts"
 
-const root = mkdtempSync(join(tmpdir(), "beads-pi-"))
+// The real path: the write gate asks the store of the file a write really lands in, and macOS puts tmpdir behind /var -> /private/var.
+const root = realpathSync(mkdtempSync(join(tmpdir(), "beads-pi-")))
 // The retired-store tests build real Git repositories and worktrees: the longest (ten linked worktrees)
 // took 8.8 s at a load average of 52, against the 5 s default.
 setDefaultTimeout(30_000)
@@ -539,17 +540,62 @@ describe("child write gate on a retired store", () => {
     symlinkSync(join(live, "missing.ts"), join(retired, "dangling.ts"))
     linkSync(join(live, "target.ts"), join(retired, "hard.ts"))
     symlinkSync(live, join(retired, "dirlink"))
-    const { write, calls } = setup({}, { pinFor: undefined, settingsPath: settings })
-    for (const path of ["sym.ts", "dangling.ts", "hard.ts", "dirlink/a.ts"]) {
-      const before = calls.length
-      const result = await write(join(retired, path), { ...CHILD, cwd: retired })
-      expect({ path, block: result?.block }).toEqual({ path, block: true })
-      expect(calls.length).toBeGreaterThan(before)
-    }
-    // From the live side, a link into the listed checkout is still a write in the live checkout.
-    symlinkSync(join(retired, "src"), join(live, "into-retired"))
     mkdirSync(join(retired, "src"))
-    expect((await write(join(live, "into-retired", "a.ts"), { ...CHILD, cwd: live }))?.block).toBe(true)
+    symlinkSync(join(retired, "src"), join(live, "into-retired"))
+    const liveStore = join(live, ".beads")
+    const retiredStore = join(retired, ".beads")
+    /** A bd that records the store and directory each claim lookup runs in, and holds a claim only in `holding`. */
+    const recording = (holding: string | undefined) => {
+      const asked: Array<{ store: string | undefined; cwd: string }> = []
+      const run: BdRun = async (cwd, _args, _deadline, env) => {
+        asked.push({ store: env?.BEADS_DIR, cwd })
+        const rows = env?.BEADS_DIR === holding ? [{ id: "ab-1", status: "in_progress", assignee: "pi/root/child" }] : []
+        return { output: JSON.stringify({ schema_version: 1, data: rows }) }
+      }
+      return { asked, gate: setup({}, { pinFor: undefined, settingsPath: settings, run }) }
+    }
+    // Without a live claim: each redirected write is refused after asking the store its file really sits in.
+    const cases: Array<[string, string, string, string]> = [
+      [join(retired, "sym.ts"), retired, liveStore, live],
+      [join(retired, "dangling.ts"), retired, liveStore, live],
+      [join(retired, "dirlink", "a.ts"), retired, liveStore, live],
+      // A hard link cannot be traced to its other name, so the claim is asked where it sits, with no retirement.
+      [join(retired, "hard.ts"), retired, retiredStore, retired],
+      [join(live, "into-retired", "a.ts"), live, retiredStore, join(retired, "src")],
+    ]
+    for (const [path, cwd, store, dir] of cases) {
+      const { asked, gate } = recording(undefined)
+      const result = await gate.write(path, { ...CHILD, cwd })
+      expect({ path, block: result?.block, asked }).toEqual({ path, block: true, asked: [{ store, cwd: dir }] })
+    }
+    // With a live claim, a write through a link into the live checkout passes on that claim.
+    const holder = recording(liveStore)
+    expect(await holder.gate.write(join(retired, "sym.ts"), { ...CHILD, cwd: retired })).toBeUndefined()
+    expect(await holder.gate.write(join(retired, "dirlink", "b.ts"), { ...CHILD, cwd: retired })).toBeUndefined()
+    expect(holder.asked).toEqual([{ store: liveStore, cwd: live }])
+    // A claim cached for one store does not let a link carry a write into another.
+    const other = repoWith("link-other", undefined)
+    symlinkSync(join(live, "target.ts"), join(other, "into-live.ts"))
+    const cached = recording(join(other, ".beads"))
+    expect(await cached.gate.write(join(other, "a.ts"), { ...CHILD, cwd: other })).toBeUndefined()
+    expect((await cached.gate.write(join(other, "into-live.ts"), { ...CHILD, cwd: other }))?.block).toBe(true)
+    expect(cached.asked.map((entry) => entry.store)).toEqual([join(other, ".beads"), liveStore])
+  })
+
+  test("a write whose destination cannot be resolved is refused", async () => {
+    const dir = repoWith("loop")
+    symlinkSync(join(dir, "loop-b"), join(dir, "loop-a"))
+    symlinkSync(join(dir, "loop-a"), join(dir, "loop-b"))
+    symlinkSync(join(dir, "nowhere"), join(dir, "dangling-dir"))
+    const { write, calls } = setup({}, { pinFor: undefined, settingsPath: settingsWith("loop", [entryFor(dir)]) })
+    for (const path of ["loop-a", "dangling-dir/a.ts"]) {
+      // The loop already fails the settings guard's lookup, which also refuses; either refusal stops the write.
+      const result = await write(join(dir, path), { ...CHILD, cwd: dir })
+      expect({ path, block: result?.block }).toEqual({ path, block: true })
+    }
+    expect(writeDestination(join(dir, "loop-a"))).toBeUndefined()
+    expect(writeDestination(join(dir, "dangling-dir", "a.ts"))).toBeUndefined()
+    expect(calls).toEqual([])
   })
 
   const readText = (path: string) => readFileSync(path, "utf8")
@@ -611,11 +657,11 @@ describe("child writes to the user settings file", () => {
     }
   })
 
-  test("symbolic, hard and case aliases of the settings file are refused", async () => {
+  test("symbolic and hard links to the settings file are refused", async () => {
     symlinkSync(settings, join(base, "alias.json"))
     linkSync(settings, join(base, "hard.json"))
     symlinkSync(agent, join(base, "agent-link"))
-    for (const path of [join(base, "alias.json"), join(base, "hard.json"), join(base, "agent-link", "settings.json"), join(agent, "Settings.JSON")]) {
+    for (const path of [join(base, "alias.json"), join(base, "hard.json"), join(base, "agent-link", "settings.json")]) {
       expect({ path, block: (await tool("write", path, CHILD)).result?.block }).toEqual({ path, block: true })
     }
   })
@@ -669,7 +715,7 @@ describe("child writes to the user settings file", () => {
     expect((await tool("write", remote, ROOT)).result).toBeUndefined()
   })
 
-  test("a differently cased name is the settings file only where the file system says so", async () => {
+  test("another spelling of an existing settings file counts only if it is the same file; a missing one counts in any case", async () => {
     const dir = join(base, "case")
     mkdirSync(dir)
     const lower = join(dir, "settings.json")
@@ -679,9 +725,9 @@ describe("child writes to the user settings file", () => {
     // On a case-sensitive file system a distinct file with the other spelling is not the settings file.
     if (!insensitive) writeFileSync(upper, "{}\n")
     expect((await tool("write", upper, CHILD, lower)).result?.block === true).toBe(insensitive)
-    // A settings file that does not exist yet: the spelling a write would create counts the same way.
+    // A settings file that does not exist yet is guarded without probing the file system: any case counts.
     const missing = join(dir, "fresh", "settings.json")
-    expect((await tool("write", join(dir, "fresh", "Settings.JSON"), CHILD, missing)).result?.block === true).toBe(insensitive)
+    expect((await tool("write", join(dir, "fresh", "Settings.JSON"), CHILD, missing)).result?.block).toBe(true)
     expect((await tool("write", join(dir, "fresh", "other.json"), CHILD, missing)).result).toBeUndefined()
   })
 })

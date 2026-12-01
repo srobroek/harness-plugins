@@ -277,49 +277,21 @@ function followDangling(path: string): string {
   return current
 }
 
-/** The same name with every letter's case flipped, or undefined when it has no cased letter. */
-function flipCase(name: string): string | undefined {
-  const flipped = [...name].map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join("")
-  return flipped === name ? undefined : flipped
-}
-
 /**
- * Whether names in the existing directory `dir` match without case: probed by looking up `dir` (or the
- * nearest ancestor with a cased letter) under its case-flipped name and comparing device and inode. When
- * no ancestor can be probed, or the probe errors other than not found, the answer is yes, which errs
- * toward refusing a write.
+ * A missing name as the guard compares it: Unicode-normalized and case-folded on every platform. The
+ * file system that will hold the name is not probed, so the guard treats it as one that ignores case
+ * and normalization, which refuses more spellings rather than fewer.
  */
-function caseInsensitive(dir: string): boolean {
-  let current = dir
-  for (;;) {
-    const parent = dirname(current)
-    if (parent === current) return true
-    const flipped = flipCase(basename(current))
-    if (flipped !== undefined) {
-      try {
-        const a = statSync(current)
-        const b = statSync(join(parent, flipped))
-        return a.dev === b.dev && a.ino === b.ino
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code !== "ENOENT"
-      }
-    }
-    current = parent
-  }
-}
-
-/** A missing name as the file system in `dir` compares it: Unicode-normalized on macOS, case-folded where names ignore case. */
-function nameKey(name: string, folded: boolean): string {
-  const normalized = process.platform === "darwin" ? name.normalize("NFD") : name
-  return folded ? normalized.toLowerCase() : normalized
+function nameKey(name: string): string {
+  return name.normalize("NFD").toLowerCase()
 }
 
 /**
  * Whether a file-tool write to `target` would change the settings file at `settings`. When both exist, they
  * are the same file by device and inode (a symbolic or hard link, or another spelling the file system maps
- * to it). When the settings file is missing, the target would create it: after a dangling final link is
- * followed, both split at the same existing directory and their missing names match as that directory's
- * file system compares names.
+ * to it), so a distinct file with another spelling is allowed. When the settings file is missing, the
+ * target would create it: after a dangling final link is followed, both split at the same existing
+ * directory and their missing names match without case or Unicode normalization (see {@link nameKey}).
  */
 export function targetsSettings(target: string, settings: string): boolean {
   const settingsStat = attempt(() => statSync(settings))
@@ -339,13 +311,61 @@ export function targetsSettings(target: string, settings: string): boolean {
   const ancestorA = attempt(() => statSync(a.ancestor))
   const ancestorB = attempt(() => statSync(b.ancestor))
   if (ancestorA === undefined || ancestorB === undefined || ancestorA.dev !== ancestorB.dev || ancestorA.ino !== ancestorB.ino) return false
-  const folded = caseInsensitive(a.ancestor)
-  return a.rest.every((name, index) => nameKey(name, folded) === nameKey(b.rest[index] as string, folded))
+  return a.rest.every((name, index) => nameKey(name) === nameKey(b.rest[index] as string))
 }
 
-/** The real path of the existing directory `dir`, or undefined when it cannot be resolved. */
-export function realDirectory(dir: string): string | undefined {
-  return attempt(() => realpathSync(dir))
+/**
+ * The file a write to `target` really changes, or undefined when that is uncertain. Symbolic links on the
+ * final name are followed (up to 40), an existing file is named by its real path, and a missing one by
+ * its deepest existing ancestor's real path plus the missing names. A lookup error other than not found,
+ * a link loop, a dangling link among the ancestors, or an ancestor that is not a directory gives undefined.
+ */
+export function writeDestination(target: string): string | undefined {
+  let current = resolve(target)
+  for (let hop = 0; ; hop += 1) {
+    if (hop >= 40) return undefined
+    let stat: ReturnType<typeof lstatSync>
+    try {
+      stat = lstatSync(current)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === "ENOENT") break
+      return undefined
+    }
+    if (!stat.isSymbolicLink()) return attempt(() => realpathSync(current))
+    const link = attempt(() => readlinkSync(current))
+    if (link === undefined) return undefined
+    current = resolve(dirname(current), link)
+  }
+  const rest = [basename(current)]
+  let ancestor = dirname(current)
+  for (;;) {
+    let stat: ReturnType<typeof lstatSync> | undefined
+    try {
+      stat = lstatSync(ancestor)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined
+    }
+    if (stat !== undefined) {
+      // An ancestor that exists must be a directory, through a link that resolves; a dangling one is uncertain.
+      const real = attempt(() => realpathSync(ancestor))
+      if (real === undefined || attempt(() => statSync(real).isDirectory()) !== true) return undefined
+      return join(real, ...rest)
+    }
+    const parent = dirname(ancestor)
+    if (parent === ancestor) return undefined
+    rest.unshift(basename(ancestor))
+    ancestor = parent
+  }
+}
+
+/** The refusal for a child's file write whose destination cannot be told for certain. */
+export function unresolvedDestinationRefusal(path: string): WorkRefusal {
+  return {
+    gate: WRITE_CLAIM_GATE,
+    cause: `where a write to ${path} lands could not be resolved (a link loop, a dangling link or an unreadable directory on the way)`,
+    resolution: "write to the file's real path",
+  }
 }
 
 /** The refusal for a child's file write whose path pi's resolver cannot place. */
