@@ -20,8 +20,11 @@
 
 import { createHash, randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { homedir, hostname } from "node:os"
 import { join, resolve, sep } from "node:path"
 import { readBoundedBytes } from "@srobroek/opencode-lib/bounded-read"
+import { type HeldLease, holdLease, type LeaseOptions } from "@srobroek/opencode-lib/lease-lock"
+import { processAlive } from "@srobroek/opencode-lib/subprocess"
 import { HOLD_EXPIRY_MS } from "@srobroek/opencode-lib/worktree-locks"
 
 /** A report is a few hundred bytes per job; anything bigger than this is not read, and not written. */
@@ -55,6 +58,13 @@ export type StoredReport = RunningReport & { mtimeMs: number }
 
 /** What a job's session lookup found: where it works, that the host does not have it, or that nothing could be learned. */
 export type JobLookup = { state: "at"; directory: string | undefined } | { state: "missing" } | { state: "unknown" }
+
+/** The receipts root, where every plugin of a machine keeps `.running/` and its lease: `DELIVERY_RECEIPTS_DIR`, else `~/.omp/receipts`. */
+export function receiptsRoot(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.DELIVERY_RECEIPTS_DIR?.trim() ?? ""
+  const home = env.HOME?.trim() ?? ""
+  return configured === "" ? join(home === "" ? homedir() : home, ".omp", "receipts") : resolve(configured)
+}
 
 export const runningDirectory = (receiptsRoot: string) => join(receiptsRoot, ".running")
 
@@ -348,4 +358,68 @@ export function blockWithoutSessionLookup(
   if (read.unreadable) return "the running-work reports cannot be read, so running work cannot be ruled out"
   // No instance of a server matches this one, so no report is judged dead by what a session lookup says.
   return reportBlock(read.reports, forms, () => ({ state: "unknown" }), { ...clock, instance: "" }, canonical)
+}
+
+/** What {@link reportsBlockRemoval} needs. `lookup` is the caller's session lookup; it must answer `unknown` when it cannot tell. */
+export type RemovalCheck = {
+  root: string
+  forms: readonly string[]
+  lookup: (sessionID: string) => Promise<JobLookup>
+  canonical: (path: string) => string
+  now: () => number
+  /** Take the store's lease and return it held: the check's last read and the caller's removal are then one step against report writers. */
+  holdLease?: boolean
+  lease?: Omit<LeaseOptions, "owner">
+  host?: string
+  alive?: (pid: number) => boolean
+}
+
+/**
+ * Whether the running reports keep a worktree, for a remover that is not delivery. No report of this
+ * caller exists, so every live report is another server's: it is judged by its pid on this host and by
+ * expiry on another, and a session the host does not have cannot be placed, so its job holds. Reports are
+ * read, the sessions they name looked up, and (with `holdLease`) the store's lease taken before the last
+ * read, with the lookups made again for reports that changed since, so nothing awaited sits between the
+ * last read and the decision. A `held` result carries the lease: the caller releases it when its removal
+ * ends. Any store that cannot be read, written or leased holds.
+ */
+export async function reportsBlockRemoval(check: RemovalCheck): Promise<{ kind: "free"; lease?: HeldLease } | { kind: "blocked"; reason: string }> {
+  const blocked = (reason: string) => ({ kind: "blocked" as const, reason })
+  const unreadable = "the running-work reports cannot be read, so running work cannot be ruled out"
+  const clock = (): ReportClock => ({ now: check.now(), host: check.host ?? hostname(), instance: "", alive: check.alive ?? processAlive })
+  if (!reportsWritable(check.root)) return blocked("the running-work store is not writable, so running work cannot be ruled out")
+  const first = readReports(check.root)
+  if (first.unreadable) return blocked(unreadable)
+  const seenKey = (report: RunningReport) => `${report.sessionID}\0${report.instance}`
+  const seen = new Map(first.reports.map((report) => [seenKey(report), reportVersion(report)]))
+  const cache = new Map<string, JobLookup>()
+  const lookUp = async (ids: readonly string[]) => {
+    await Promise.all(ids.map(async (id) => void cache.set(id, await check.lookup(id))))
+  }
+  await lookUp(neededLookups(first.reports, check.forms, clock()))
+  let lease: HeldLease | undefined
+  if (check.holdLease === true) {
+    try {
+      mkdirSync(check.root, { recursive: true })
+      const taken = await holdLease(runningLeaseFile(check.root), { owner: "running-report check", ...check.lease })
+      if (taken.kind !== "held") return blocked(`the running-work store lease could not be taken (${taken.reason}), so running work cannot be ruled out`)
+      lease = taken
+    } catch (error) {
+      return blocked(`the running-work store lease could not be taken (${error instanceof Error ? error.message : String(error)}), so running work cannot be ruled out`)
+    }
+  }
+  try {
+    if (lease !== undefined) {
+      const peek = readReports(check.root)
+      if (!peek.unreadable) await lookUp(neededLookups(peek.reports.filter((report) => seen.get(seenKey(report)) !== reportVersion(report)), check.forms, clock()))
+    }
+    const last = readReports(check.root)
+    const reason = last.unreadable ? unreadable : reportBlock(last.reports, check.forms, (id) => cache.get(id), clock(), check.canonical)
+    if (reason === undefined) return lease === undefined ? { kind: "free" } : { kind: "free", lease }
+    await lease?.release()
+    return blocked(reason)
+  } catch (error) {
+    await lease?.release()
+    throw error
+  }
 }

@@ -13,6 +13,8 @@
 import { existsSync, realpathSync } from "node:fs"
 import { join, resolve } from "node:path"
 import type { Context } from "@opencode/plugin/promise/plugin"
+import type { HeldLease } from "@srobroek/opencode-lib/lease-lock"
+import { type JobLookup, receiptsRoot, reportsBlockRemoval } from "@srobroek/opencode-lib/running-reports"
 import { canonicalCheckout } from "@srobroek/opencode-lib/session-eviction"
 import { isSessionNotFound, type LaneSessionClient, laneSessions, MAX_LANE_DEPTH, moveSessionsHome } from "@srobroek/opencode-lib/session-lanes"
 import { bumpClaim, forgetNotice, landingsFor, listLandings, readClaim, readNotices, recordNotice } from "@srobroek/opencode-lib/worktree-claims"
@@ -254,7 +256,38 @@ export function createLifecycle(deps: LifecycleDeps) {
     if (failed !== undefined) return failed
     const common = await deps.commonDir(parentDir)
     if (common === undefined) return "the background-work records cannot be located"
-    return holdsState(common, directory, now())
+    return (holdsState(common, directory, now()) ?? (await reportHold(directory)).reason)
+  }
+
+  /** What the host says about a session, in the form the running reports are judged by. */
+  const reportLookup = async (sessionID: string): Promise<JobLookup> => {
+    const found = await lookupSession(sessionID)
+    if (found === "missing" || found === "unknown") return { state: found }
+    return { state: "at", directory: found.location?.directory }
+  }
+
+  /**
+   * Whether the sessions' running reports (delivery's `.running/`) keep `directory`. A job reported by any session
+   * counts, not only a lane's own: the per-worktree holds that once covered it are gone. With `lease` the store's
+   * lease is taken before the last read and returned held, so no report is written until the removal that follows
+   * ends (the order is always the worktree's lock, then the lease). The caller releases it.
+   */
+  const reportHold = async (directory: string, lease = false): Promise<{ reason?: string; lease?: HeldLease }> => {
+    const forms = [...new Set([directory, canonical(directory)])]
+    try {
+      const checked = await reportsBlockRemoval({
+        root: receiptsRoot(),
+        forms,
+        lookup: reportLookup,
+        canonical,
+        now,
+        holdLease: lease,
+        ...(deps.lock?.waitMs === undefined ? {} : { lease: { waitMs: deps.lock.waitMs } }),
+      })
+      return checked.kind === "blocked" ? { reason: checked.reason } : checked.lease === undefined ? {} : { lease: checked.lease }
+    } catch (error) {
+      return { reason: `the running-work reports could not be checked (${error instanceof Error ? error.message : String(error)}), so running work cannot be ruled out` }
+    }
   }
 
   const dirtyToken = (porcelain: string): string => (porcelain === "" ? "clean" : String(Bun.hash(porcelain)))
@@ -810,17 +843,27 @@ export function createLifecycle(deps: LifecycleDeps) {
             await save(stored)
             return drift
           }
-          // The last look, synchronous and immediately before the host call: an event delivered during the awaits above is seen here.
-          const late = startedSince([stored.child, ...descendants.ids], seq)
-          if (late !== undefined) {
+          // The running reports, last of the async looks: the store's lease is taken here and kept through the host removal.
+          const reports = await reportHold(stored.directory, true)
+          if (reports.reason !== undefined) {
             await save(stored)
-            return late
+            return keptBecause("running", reports.reason)
           }
           try {
-            await deps.removeWorktree(stored.projectID, stored.directory, false)
-          } catch (error) {
-            await save(stored)
-            return keptBecause("error", `the host did not remove the worktree: ${error instanceof Error ? error.message : String(error)}`)
+            // The last look, synchronous and immediately before the host call: an event delivered during the awaits above is seen here.
+            const late = startedSince([stored.child, ...descendants.ids], seq)
+            if (late !== undefined) {
+              await save(stored)
+              return late
+            }
+            try {
+              await deps.removeWorktree(stored.projectID, stored.directory, false)
+            } catch (error) {
+              await save(stored)
+              return keptBecause("error", `the host did not remove the worktree: ${error instanceof Error ? error.message : String(error)}`)
+            }
+          } finally {
+            await reports.lease?.release()
           }
         }
         await ctx.worktree.refresh({ projectID: stored.projectID } as never).catch(() => {})

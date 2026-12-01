@@ -433,8 +433,8 @@ function textAfterCleanup(text, report) {
 }
 
 // plugins/delivery/opencode/src/cleanup.ts
-import { existsSync as existsSync2, lstatSync as lstatSync4, realpathSync as realpathSync3 } from "fs";
-import { basename as basename3, dirname as dirname4, isAbsolute as isAbsolute2, join as join4, resolve as resolve4, sep as sep2 } from "path";
+import { existsSync as existsSync2, lstatSync as lstatSync4, realpathSync as realpathSync4 } from "fs";
+import { basename as basename3, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep3 } from "path";
 import { isDeepStrictEqual } from "util";
 
 // lib/src/checkout-marker.ts
@@ -1696,25 +1696,751 @@ async function remoteBranchAbsent(remoteOrUrl, branch, cwd, run = runCli, enviro
 }
 
 // plugins/delivery/opencode/src/landing-receipt.ts
-import { createHash, randomBytes } from "crypto";
+import { createHash as createHash4, randomBytes } from "crypto";
 import {
-  closeSync as closeSync2,
+  closeSync as closeSync3,
   constants as constants3,
   fchmodSync,
   fstatSync as fstatSync2,
   linkSync,
   lstatSync as lstatSync3,
-  mkdirSync as mkdirSync2,
+  mkdirSync as mkdirSync5,
   opendirSync,
-  openSync as openSync2,
-  readFileSync as readFileSync3,
+  openSync as openSync3,
+  readFileSync as readFileSync5,
   readSync as readSync2,
-  realpathSync as realpathSync2,
-  unlinkSync,
-  writeFileSync as writeFileSync2
+  realpathSync as realpathSync3,
+  unlinkSync as unlinkSync2,
+  writeFileSync as writeFileSync5
 } from "fs";
-import { homedir } from "os";
-import { basename as basename2, dirname as dirname3, isAbsolute, join as join3, resolve as resolve2 } from "path";
+import { basename as basename2, dirname as dirname3, isAbsolute, join as join6, resolve as resolve4 } from "path";
+
+// lib/src/running-reports.ts
+import { createHash as createHash3, randomUUID as randomUUID3 } from "crypto";
+import { mkdirSync as mkdirSync4, readdirSync as readdirSync4, renameSync as renameSync3, rmSync as rmSync4, statSync as statSync3, writeFileSync as writeFileSync4 } from "fs";
+import { homedir, hostname as hostname2 } from "os";
+import { join as join5, resolve as resolve3, sep as sep2 } from "path";
+
+// lib/src/lease-lock.ts
+import { AsyncLocalStorage } from "async_hooks";
+import { randomUUID } from "crypto";
+import { closeSync as closeSync2, openSync as openSync2, statSync, unlinkSync, writeSync } from "fs";
+import { hostname } from "os";
+
+// lib/src/backoff.ts
+var POLL_MS = 20;
+var POLL_MAX_MS = 400;
+function backoffDelayMs(attempt, random = Math.random) {
+  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
+  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
+}
+
+// lib/src/lease-lock.ts
+var LEASE_MS = 120000;
+var RENEW_MS = 20000;
+var WAIT_MS = 120000;
+function parseLeaseRecord(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    return;
+  const { host, pid, owner, token, taken, expires } = value;
+  if (typeof host !== "string" || typeof owner !== "string" || typeof token !== "string")
+    return;
+  if (typeof pid !== "number" || !Number.isInteger(pid) || typeof taken !== "number" || typeof expires !== "number")
+    return;
+  return { host, pid, owner, token, taken, expires };
+}
+function leaseAbandoned(record, facts) {
+  if (record === undefined)
+    return facts.ageMs > facts.leaseMs;
+  if (record.host === facts.host && !facts.alive(record.pid))
+    return true;
+  return facts.now > record.expires;
+}
+var insideLock = new AsyncLocalStorage;
+var stealPathFor = (lock) => `${lock}.steal`;
+var ageOf = (path, now) => {
+  try {
+    return now - statSync(path).mtimeMs;
+  } catch {
+    return 0;
+  }
+};
+function abandoned(path, c) {
+  const record = readBounded(path);
+  if (record.kind !== "text")
+    return false;
+  let parsed;
+  try {
+    parsed = parseLeaseRecord(JSON.parse(record.text));
+  } catch {
+    parsed = undefined;
+  }
+  return leaseAbandoned(parsed, { now: c.now(), host: c.host, alive: c.alive, leaseMs: c.leaseMs, ageMs: ageOf(path, c.now()) });
+}
+var recordFor = (c, token) => {
+  const taken = c.now();
+  return { host: c.host, pid: process.pid, owner: c.owner.slice(0, 256), token, taken, expires: taken + c.leaseMs };
+};
+function stillOurs(lock, token, host) {
+  try {
+    const record = readBounded(lock);
+    if (record.kind !== "text")
+      return false;
+    const parsed = parseLeaseRecord(JSON.parse(record.text));
+    return parsed?.token === token && parsed.pid === process.pid && parsed.host === host;
+  } catch {
+    return false;
+  }
+}
+function takeOverIfAbandoned(c) {
+  if (!abandoned(c.lock, c))
+    return;
+  c.afterJudged?.();
+  let fd;
+  try {
+    fd = openSync2(c.steal, "wx");
+  } catch (error) {
+    if (error.code !== "EEXIST")
+      return;
+    if (abandoned(c.steal, c)) {
+      try {
+        unlinkSync(c.steal);
+      } catch {}
+    }
+    return;
+  }
+  try {
+    writeSync(fd, JSON.stringify(recordFor(c, `steal-${randomUUID()}`)));
+    if (abandoned(c.lock, c))
+      unlinkSync(c.lock);
+  } catch {} finally {
+    closeSync2(fd);
+    try {
+      unlinkSync(c.steal);
+    } catch {}
+  }
+}
+function withOwnership(c, token, change) {
+  let fd;
+  try {
+    fd = openSync2(c.steal, "wx");
+  } catch (error) {
+    if (error.code === "EEXIST")
+      return "busy";
+    throw error;
+  }
+  try {
+    if (!stillOurs(c.lock, token, c.host))
+      return "lost";
+    change();
+    return "done";
+  } finally {
+    closeSync2(fd);
+    try {
+      unlinkSync(c.steal);
+    } catch {}
+  }
+}
+function rewrite(c, token) {
+  return withOwnership(c, token, () => {
+    const fd = openSync2(c.lock, "w");
+    try {
+      writeSync(fd, JSON.stringify(recordFor(c, token)));
+    } finally {
+      closeSync2(fd);
+    }
+  });
+}
+async function withLease(lockPath, options, work) {
+  const held = insideLock.getStore();
+  if (held?.has(lockPath))
+    return { kind: "done", value: await work() };
+  const c = {
+    lock: lockPath,
+    steal: stealPathFor(lockPath),
+    now: options.now ?? Date.now,
+    host: options.host ?? hostname().split(".")[0] ?? "localhost",
+    alive: options.alive ?? processAlive,
+    leaseMs: options.leaseMs ?? LEASE_MS,
+    owner: options.owner,
+    afterJudged: options.seams?.afterJudged
+  };
+  const sleep = options.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+  const random = options.random ?? Math.random;
+  const deadline = Date.now() + (options.waitMs ?? WAIT_MS);
+  const token = `${process.pid}-${Date.now()}-${randomUUID()}`;
+  let attempt = 0;
+  let fd;
+  while (fd === undefined) {
+    try {
+      fd = openSync2(lockPath, "wx");
+      writeSync(fd, JSON.stringify(recordFor(c, token)));
+    } catch (error) {
+      if (fd !== undefined) {
+        closeSync2(fd);
+        fd = undefined;
+      }
+      const code = error.code;
+      if (code !== "EEXIST")
+        return { kind: "failed", reason: `the lock at ${lockPath} could not be taken (${code ?? "unknown error"})`, cause: error };
+      if (readBounded(lockPath).kind === "unreadable" || readBounded(c.steal).kind === "unreadable") {
+        return { kind: "failed", reason: `the lock path ${lockPath} (or its steal lock) is not a small regular file, so its holder cannot be read safely` };
+      }
+      takeOverIfAbandoned(c);
+      if (Date.now() >= deadline) {
+        return { kind: "failed", busy: true, reason: `the lock at ${lockPath} stayed held for ${Math.round((options.waitMs ?? WAIT_MS) / 1000 * 10) / 10}s` };
+      }
+      await sleep(Math.min(backoffDelayMs(attempt++, random), Math.max(1, deadline - Date.now())));
+    }
+  }
+  const owned = fd;
+  const heartbeat = setInterval(() => {
+    try {
+      if (rewrite(c, token) === "lost")
+        clearInterval(heartbeat);
+    } catch {}
+  }, options.renewMs ?? RENEW_MS);
+  heartbeat.unref?.();
+  try {
+    const value = await insideLock.run(new Set([...held ?? [], lockPath]), async () => work());
+    return { kind: "done", value };
+  } finally {
+    clearInterval(heartbeat);
+    try {
+      closeSync2(owned);
+    } catch {}
+    const releaseBy = Date.now() + 2000;
+    for (;; ) {
+      try {
+        if (withOwnership(c, token, () => unlinkSync(lockPath)) !== "busy")
+          break;
+      } catch {
+        break;
+      }
+      if (Date.now() >= releaseBy)
+        break;
+      await sleep(POLL_MS);
+    }
+  }
+}
+async function holdLease(lockPath, options) {
+  let release = () => {};
+  const held = new Promise((done) => {
+    release = done;
+  });
+  let entered = () => {};
+  const inside = new Promise((done) => {
+    entered = done;
+  });
+  const running = withLease(lockPath, options, () => {
+    entered("held");
+    return held;
+  });
+  const first = await Promise.race([inside, running]);
+  if (first === "held") {
+    return {
+      kind: "held",
+      release: async () => {
+        release();
+        await running;
+      }
+    };
+  }
+  return first.kind === "failed" ? first : { kind: "failed", reason: "the lease was not entered" };
+}
+
+// lib/src/worktree-locks.ts
+import { createHash as createHash2, randomUUID as randomUUID2 } from "crypto";
+import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, readFileSync as readFileSync4, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "fs";
+import { join as join4 } from "path";
+
+// lib/src/worktree-claims.ts
+import { createHash } from "crypto";
+import { mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync3, realpathSync as realpathSync2, renameSync, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "fs";
+import { join as join3, resolve as resolve2 } from "path";
+var MAX_FILE_BYTES = 64 * 1024;
+var MAX_LANDINGS = 500;
+var text = (value) => typeof value === "string" && value !== "" ? value : undefined;
+var finite = (value) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
+var isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+function parseClaim(value) {
+  if (!isObject(value))
+    return;
+  const directory = text(value.directory);
+  const branch = text(value.branch);
+  const sessionID = text(value.sessionID);
+  const parentID = text(value.parentID);
+  const createdAt = finite(value.createdAt);
+  if (!directory || !branch || !sessionID || !parentID || createdAt === undefined)
+    return;
+  const resumedAt = finite(value.resumedAt);
+  return { directory, branch, sessionID, parentID, createdAt, generation: finite(value.generation) ?? 0, ...resumedAt === undefined ? {} : { resumedAt } };
+}
+function parseLanding(value) {
+  if (!isObject(value))
+    return;
+  const receiptId = text(value.receiptId);
+  const worktree = text(value.worktree);
+  const headRefOid = text(value.headRefOid);
+  const sessionID = text(value.sessionID);
+  const landedAt = finite(value.landedAt);
+  if (!receiptId || !worktree || !headRefOid || !sessionID || landedAt === undefined)
+    return;
+  const denied = isObject(value.denied) ? value.denied : undefined;
+  const deniedAt = finite(denied?.at);
+  const deniedBy = text(denied?.sessionID);
+  return {
+    receiptId,
+    worktree,
+    headRefOid,
+    sessionID,
+    landedAt,
+    ...deniedAt !== undefined && deniedBy ? { denied: { at: deniedAt, sessionID: deniedBy } } : {},
+    ...value.nudged === true ? { nudged: true } : {}
+  };
+}
+function canonicalDirectory(path) {
+  try {
+    return realpathSync2(path);
+  } catch {
+    return resolve2(path);
+  }
+}
+function claimKey(directory) {
+  return createHash("sha1").update(canonicalDirectory(directory)).digest("hex");
+}
+var claimFile = (commonDir, directory) => join3(commonDir, "opencode", "lane-claims", `${claimKey(directory)}.json`);
+var SAFE_ID = /^[A-Za-z0-9._-]+$/;
+var landingFile = (commonDir, receiptId) => {
+  if (!SAFE_ID.test(receiptId))
+    throw new Error(`unsafe receipt id ${JSON.stringify(receiptId)}`);
+  return join3(commonDir, "opencode", "landings", `${receiptId}.json`);
+};
+function readJson(path, parse) {
+  let raw;
+  try {
+    raw = readFileSync3(path, "utf8");
+  } catch (error) {
+    return error.code === "ENOENT" ? { kind: "missing" } : { kind: "unreadable", reason: error.message };
+  }
+  if (raw.length > MAX_FILE_BYTES)
+    return { kind: "unreadable", reason: "file too large" };
+  try {
+    const value = parse(JSON.parse(raw));
+    return value === undefined ? { kind: "unreadable", reason: "unrecognised content" } : { kind: "present", value };
+  } catch (error) {
+    return { kind: "unreadable", reason: error.message };
+  }
+}
+function writeAtomic(path, value) {
+  mkdirSync2(join3(path, ".."), { recursive: true });
+  const temp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  writeFileSync2(temp, `${JSON.stringify(value)}
+`);
+  renameSync(temp, path);
+}
+var readClaim = (commonDir, directory) => readJson(claimFile(commonDir, directory), parseClaim);
+var readLanding = (commonDir, receiptId) => readJson(landingFile(commonDir, receiptId), parseLanding);
+function writeLanding(commonDir, record) {
+  writeAtomic(landingFile(commonDir, record.receiptId), record);
+}
+function removeLanding(commonDir, receiptId) {
+  rmSync2(landingFile(commonDir, receiptId), { force: true });
+}
+function listLandings(commonDir) {
+  const directory = join3(commonDir, "opencode", "landings");
+  try {
+    statSync2(directory);
+  } catch (error) {
+    return { records: [], unreadable: error.code !== "ENOENT" };
+  }
+  let names;
+  try {
+    names = readdirSync2(directory).filter((name) => name.endsWith(".json"));
+  } catch {
+    return { records: [], unreadable: true };
+  }
+  if (names.length > MAX_LANDINGS)
+    return { records: [], unreadable: true };
+  const records = [];
+  let unreadable = false;
+  for (const name of names) {
+    const read = readJson(join3(directory, name), parseLanding);
+    if (read.kind === "present")
+      records.push(read.value);
+    else if (read.kind === "unreadable")
+      unreadable = true;
+  }
+  return { records, unreadable };
+}
+function landingsFor(records, directory) {
+  const want = canonicalDirectory(directory);
+  return records.filter((record) => canonicalDirectory(record.worktree) === want);
+}
+function ownershipOf(read) {
+  if (read.kind === "present")
+    return { owner: "lane", claim: read.value };
+  if (read.kind === "unreadable")
+    return { owner: "unknown", reason: read.reason };
+  return { owner: "none" };
+}
+
+// lib/src/worktree-locks.ts
+var HOLD_EXPIRY_MS = 24 * 3600000;
+var sha1 = (text) => createHash2("sha1").update(text).digest("hex");
+var isObject2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var LOCK_TTL_MS = 120000;
+var lockFile = (commonDir, directory) => join4(commonDir, "opencode", "locks", `${sha1(canonicalDirectory(directory))}.lock`);
+
+class LockTimeout extends Error {
+  directory;
+  constructor(directory, detail = "") {
+    super(`could not lock ${directory}${detail === "" ? "" : ` (${detail})`}`);
+    this.directory = directory;
+    this.name = "LockTimeout";
+  }
+}
+async function withDiskLock(commonDir, directory, options, work) {
+  const path = lockFile(commonDir, directory);
+  mkdirSync3(join4(path, ".."), { recursive: true });
+  const result = await withLease(path, {
+    owner: options.sessionID,
+    leaseMs: options.ttlMs ?? LOCK_TTL_MS,
+    waitMs: options.waitMs ?? 30000,
+    ...options.renewMs === undefined ? {} : { renewMs: options.renewMs },
+    ...options.now === undefined ? {} : { now: options.now },
+    ...options.host === undefined ? {} : { host: options.host },
+    ...options.alive === undefined ? {} : { alive: options.alive },
+    ...options.sleep === undefined ? {} : { sleep: options.sleep },
+    ...options.seams === undefined ? {} : { seams: options.seams }
+  }, work);
+  if (result.kind === "done")
+    return result.value;
+  throw new LockTimeout(directory, result.reason);
+}
+function parseHold(value) {
+  if (!isObject2(value))
+    return;
+  const { sessionID, directory, jobs, updatedAt } = value;
+  if (typeof sessionID !== "string" || typeof directory !== "string" || typeof updatedAt !== "number" || !Array.isArray(jobs))
+    return;
+  const parsed = [];
+  for (const job of jobs) {
+    if (!isObject2(job) || typeof job.kind !== "string" || typeof job.id !== "string")
+      return;
+    parsed.push({ kind: job.kind, id: job.id });
+  }
+  return { sessionID, directory, jobs: parsed, updatedAt };
+}
+var holdsDir = (commonDir, directory) => join4(commonDir, "opencode", "holds", sha1(canonicalDirectory(directory)));
+var PENDING_SUFFIX = ".pending.json";
+function readHolds(commonDir, directory) {
+  const dir = holdsDir(commonDir, directory);
+  let names;
+  try {
+    names = readdirSync3(dir).filter((name) => name.endsWith(".json"));
+  } catch (error) {
+    const absent = error.code === "ENOENT";
+    return { holds: [], unreadable: !absent, ...absent ? { missing: true } : {} };
+  }
+  const holds = [];
+  let unreadable = false;
+  for (const name of names) {
+    try {
+      const hold = parseHold(JSON.parse(readFileSync4(join4(dir, name), "utf8")));
+      if (hold === undefined)
+        unreadable = true;
+      else
+        holds.push(name.endsWith(PENDING_SUFFIX) ? { ...hold, pendingFile: join4(dir, name) } : hold);
+    } catch {
+      unreadable = true;
+    }
+  }
+  return { holds, unreadable };
+}
+function elapsed(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60)
+    return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+function holdBlock(read, now, expiryMs = HOLD_EXPIRY_MS) {
+  if (read.unreadable)
+    return "the background-work records cannot be read";
+  const live = read.holds.find((hold) => hold.jobs.length > 0 && now - hold.updatedAt < expiryMs);
+  if (live === undefined)
+    return;
+  const first = live.jobs[0];
+  const running = `session ${live.sessionID} has ${live.jobs.length} background job(s) running (${first?.kind} ${first?.id})`;
+  if (live.pendingFile === undefined)
+    return running;
+  const ignoredAfter = new Date(live.updatedAt + expiryMs).toISOString();
+  const jobs = live.jobs.map((job) => `${job.kind} ${job.id}`).join(", ");
+  return `${running}; recorded before its lock was taken, ${elapsed(now - live.updatedAt)} ago; ignored after ${ignoredAfter}; ${live.pendingFile}; ` + `delete it only after session ${live.sessionID}'s ${live.jobs.length} job(s) (${jobs}) have finished and that session has ended`;
+}
+function holdsWritable(commonDir, directory) {
+  const dir = holdsDir(commonDir, directory);
+  try {
+    mkdirSync3(dir, { recursive: true });
+    const probe = join4(dir, `.probe.${randomUUID2()}`);
+    writeFileSync3(probe, "");
+    rmSync3(probe, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function holdsState(commonDir, directory, now, expiryMs = HOLD_EXPIRY_MS) {
+  const read = readHolds(commonDir, directory);
+  const blocked = holdBlock(read, now, expiryMs);
+  if (blocked !== undefined)
+    return blocked;
+  if (!holdsWritable(commonDir, directory))
+    return "the coordination store is not writable, so running work cannot be ruled out";
+  return;
+}
+async function lockedWorktreeRead(commonDir, directory, lock, read) {
+  let entered = false;
+  try {
+    return await withDiskLock(commonDir, directory, lock, async () => {
+      entered = true;
+      return { locked: true, value: await read() };
+    });
+  } catch (error) {
+    if (entered)
+      throw error;
+    const message = error instanceof LockTimeout ? `the worktree is locked by another remover (${error.message})` : `the lock could not be taken (${error instanceof Error ? error.message : String(error)})`;
+    return { locked: false, reason: message };
+  }
+}
+async function lockedWorktreeRemoval(commonDir, directory, lock, steps) {
+  const outcome = await lockedWorktreeRead(commonDir, directory, lock, async () => {
+    const reason = await steps.recheck();
+    if (reason !== undefined)
+      return { removed: false, reason };
+    return { removed: true, value: await steps.remove() };
+  });
+  return outcome.locked ? outcome.value : { removed: false, reason: outcome.reason };
+}
+function lockedWrite(commonDir, directory, options, write) {
+  return withDiskLock(commonDir, directory, { waitMs: 1e4, ...options }, async () => write());
+}
+
+// lib/src/running-reports.ts
+var MAX_REPORT_BYTES = 1024 * 1024;
+function receiptsRoot(env = process.env) {
+  const configured = env.DELIVERY_RECEIPTS_DIR?.trim() ?? "";
+  const home = env.HOME?.trim() ?? "";
+  return configured === "" ? join5(home === "" ? homedir() : home, ".omp", "receipts") : resolve3(configured);
+}
+var runningDirectory = (receiptsRoot) => join5(receiptsRoot, ".running");
+var sessionKey = (sessionID) => createHash3("sha1").update(sessionID).digest("hex");
+var reportFile = (receiptsRoot, sessionID, instance) => join5(runningDirectory(receiptsRoot), `${sessionKey(sessionID)}.${createHash3("sha1").update(instance).digest("hex").slice(0, 16)}.json`);
+var isObject3 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var optionalString = (value) => typeof value === "string" ? value : undefined;
+function parseReport(text) {
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (!isObject3(raw) || typeof raw.sessionID !== "string" || raw.sessionID === "")
+    return;
+  if (typeof raw.at !== "number" || !Number.isFinite(raw.at))
+    return;
+  if (typeof raw.pid !== "number" || !Number.isInteger(raw.pid) || raw.pid < 1)
+    return;
+  if (typeof raw.host !== "string" || raw.host === "" || typeof raw.instance !== "string" || !Array.isArray(raw.jobs))
+    return;
+  if (raw.gen !== undefined && (typeof raw.gen !== "number" || !Number.isInteger(raw.gen) || raw.gen < 0))
+    return;
+  const jobs = [];
+  for (const job of raw.jobs) {
+    if (!isObject3(job) || typeof job.kind !== "string")
+      return;
+    const fields = [job.sessionID, job.childSessionID, job.shellID, job.command, job.cwd, job.placedFor];
+    if (fields.some((field) => field !== undefined && typeof field !== "string"))
+      return;
+    if (job.endedAt !== undefined && (typeof job.endedAt !== "number" || !Number.isFinite(job.endedAt)))
+      return;
+    const [sessionID, childSessionID, shellID, command, cwd, placedFor] = fields.map(optionalString);
+    jobs.push({
+      kind: job.kind,
+      ...sessionID === undefined ? {} : { sessionID },
+      ...childSessionID === undefined ? {} : { childSessionID },
+      ...shellID === undefined ? {} : { shellID },
+      ...command === undefined ? {} : { command },
+      ...cwd === undefined ? {} : { cwd },
+      ...job.placeUnknown === true ? { placeUnknown: true } : {},
+      ...placedFor === undefined ? {} : { placedFor },
+      ...typeof job.endedAt === "number" ? { endedAt: job.endedAt } : {}
+    });
+  }
+  return { sessionID: raw.sessionID, jobs, at: raw.at, pid: raw.pid, host: raw.host, instance: raw.instance, gen: raw.gen ?? 0 };
+}
+function readStored(path) {
+  const read = readBoundedBytes(path, MAX_REPORT_BYTES);
+  if (read.kind === "absent")
+    return { kind: "absent" };
+  if (read.kind === "unreadable")
+    return { kind: "unreadable" };
+  const parsed = parseReport(read.bytes.toString("utf8"));
+  if (parsed === undefined)
+    return { kind: "unreadable" };
+  try {
+    return { kind: "report", report: { ...parsed, mtimeMs: statSync3(path).mtimeMs } };
+  } catch {
+    return { kind: "unreadable" };
+  }
+}
+function wireJob(job) {
+  if (job.placeUnknown !== true || job.cwd !== undefined)
+    return job;
+  const { sessionID, childSessionID: _child, ...rest } = job;
+  return { ...rest, ...sessionID === undefined ? {} : { placedFor: sessionID } };
+}
+function writeReport(receiptsRoot, report) {
+  const full = { ...report, jobs: report.jobs.map(wireJob), gen: report.gen ?? 0 };
+  const text = JSON.stringify(full);
+  if (Buffer.byteLength(text) > MAX_REPORT_BYTES)
+    throw new Error(`the report of ${report.sessionID} is larger than ${MAX_REPORT_BYTES} bytes`);
+  mkdirSync4(runningDirectory(receiptsRoot), { recursive: true });
+  const file = reportFile(receiptsRoot, report.sessionID, report.instance);
+  const temp = `${file}.${randomUUID3()}.tmp`;
+  writeFileSync4(temp, text);
+  renameSync3(temp, file);
+}
+function clearReport(receiptsRoot, sessionID, instance) {
+  rmSync4(reportFile(receiptsRoot, sessionID, instance), { force: true });
+}
+function removeReport(receiptsRoot, sessionID, instance, maxGen = Number.POSITIVE_INFINITY) {
+  const file = reportFile(receiptsRoot, sessionID, instance);
+  const stored = readStored(file);
+  if (stored.kind === "report" && stored.report.gen > maxGen)
+    return "kept";
+  rmSync4(file, { force: true });
+  return "removed";
+}
+function readReports(receiptsRoot) {
+  const directory = runningDirectory(receiptsRoot);
+  let names;
+  try {
+    names = readdirSync4(directory).filter((name) => name.endsWith(".json"));
+  } catch (error) {
+    return { reports: [], unreadable: error.code !== "ENOENT" };
+  }
+  const reports = [];
+  let unreadable = false;
+  for (const name of names) {
+    const stored = readStored(join5(directory, name));
+    if (stored.kind === "report")
+      reports.push(stored.report);
+    else if (stored.kind === "unreadable")
+      unreadable = true;
+  }
+  return { reports, unreadable };
+}
+function reportsWritable(receiptsRoot) {
+  const directory = runningDirectory(receiptsRoot);
+  try {
+    mkdirSync4(directory, { recursive: true });
+    const probe = join5(directory, `.probe.${randomUUID3()}`);
+    writeFileSync4(probe, "");
+    rmSync4(probe, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+var reportVersion = (report) => `${report.sessionID}:${report.at}:${report.instance}:${report.gen}:${JSON.stringify(report.jobs)}`;
+function reportLive(report, clock) {
+  if (report.instance === clock.instance)
+    return true;
+  if (report.host === clock.host)
+    return clock.alive(report.pid);
+  return clock.now - report.mtimeMs < (clock.expiryMs ?? HOLD_EXPIRY_MS);
+}
+var sameServer = (report, clock) => report.instance === clock.instance;
+var namesWorktree = (command, forms) => command !== undefined && forms.some((form) => command.includes(form));
+var jobSessions = (job) => [job.sessionID, job.childSessionID].filter((id) => typeof id === "string");
+var within2 = (directory, forms) => forms.some((form) => directory === form || directory.startsWith(form.endsWith(sep2) ? form : `${form}${sep2}`));
+var above = (directory, forms) => forms.some((form) => form.startsWith(directory.endsWith(sep2) ? directory : `${directory}${sep2}`));
+var UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.)(?=[\s;&|(){}]|$)|[$`~*?[\\{"']/;
+function mayReach(command, cwd, forms, canonical) {
+  if (above(cwd, forms))
+    return true;
+  if (command === undefined || command.trim() === "")
+    return true;
+  if (UNCERTAIN_REACH.test(command))
+    return true;
+  return command.split(/[\s;&|(){}<>=:,]+/).some((word) => word !== "" && !word.startsWith("-") && within2(canonical(resolve3(cwd, word)), forms));
+}
+function neededLookups(reports, forms, clock) {
+  const ids = new Set;
+  for (const report of reports) {
+    if (!reportLive(report, clock) || report.jobs.length === 0)
+      continue;
+    if (sameServer(report, clock))
+      ids.add(report.sessionID);
+    for (const job of report.jobs) {
+      if (namesWorktree(job.command, forms) || job.cwd !== undefined || job.placeUnknown === true)
+        continue;
+      for (const id of jobSessions(job))
+        ids.add(id);
+    }
+  }
+  return [...ids];
+}
+function reportBlock(reports, forms, lookup, clock, canonical) {
+  for (const report of reports) {
+    if (!reportLive(report, clock) || report.jobs.length === 0)
+      continue;
+    const ours = sameServer(report, clock);
+    const sessionGone = ours && lookup(report.sessionID)?.state === "missing";
+    for (const job of report.jobs) {
+      if (sessionGone && job.endedAt === undefined)
+        continue;
+      if (namesWorktree(job.command, forms))
+        return `session ${report.sessionID} has a ${job.kind} running that names the worktree`;
+      if (job.cwd === undefined && job.placeUnknown === true)
+        return `session ${report.sessionID} has a ${job.kind} whose start directory is not known yet`;
+      if (job.cwd !== undefined) {
+        if (within2(canonical(job.cwd), forms))
+          return `session ${report.sessionID} has a ${job.kind} running in the worktree`;
+        if (mayReach(job.command, canonical(job.cwd), forms, canonical))
+          return `session ${report.sessionID} has a ${job.kind} that may reach the worktree from its directory`;
+        continue;
+      }
+      const owners = jobSessions(job);
+      if (owners.length === 0)
+        return `session ${report.sessionID} has a ${job.kind} whose working directory is unknown`;
+      for (const id of owners) {
+        const found = lookup(id);
+        if (found === undefined)
+          return `session ${report.sessionID} reported work in session ${id}, which has not been looked up`;
+        if (found.state === "unknown")
+          return `session ${report.sessionID} reported work in session ${id}, whose location could not be read`;
+        if (found.state === "missing") {
+          if (ours && job.endedAt !== undefined)
+            return `session ${report.sessionID} has a ${job.kind} that ended and may still be stopping, in session ${id}, which the host no longer has`;
+          if (ours)
+            continue;
+          return `session ${report.sessionID} (another server) reported work in session ${id}, which this server cannot place`;
+        }
+        if (found.directory === undefined)
+          return `session ${report.sessionID} reported work in session ${id}, which has no working directory`;
+        if (within2(canonical(found.directory), forms))
+          return `session ${report.sessionID} has work in session ${id}, which runs in the worktree`;
+      }
+    }
+  }
+  return;
+}
+var runningLeaseFile = (receiptsRoot) => join5(receiptsRoot, ".running.lock");
+
+// plugins/delivery/opencode/src/landing-receipt.ts
 var RECEIPT_SCHEMA = "omp.receipt.landing";
 var RECEIPT_SCHEMAS = [RECEIPT_SCHEMA, "delivery.receipt.landing"];
 var RECEIPT_VERSION = 1;
@@ -1748,33 +2474,33 @@ var REPOSITORY_OBSERVATION_ARGS = [
 ];
 function physicalDirectory(path) {
   try {
-    const real = realpathSync2(path);
+    const real = realpathSync3(path);
     return lstatSync3(real).isDirectory() ? real : null;
   } catch {
     return null;
   }
 }
 function checkoutGitDirectory(checkout) {
-  const marker = join3(checkout, ".git");
+  const marker = join6(checkout, ".git");
   try {
     const stat = lstatSync3(marker);
     if (stat.isDirectory())
       return physicalDirectory(marker);
     if (!stat.isFile() || stat.size > 4096)
       return null;
-    const match = /^gitdir: (.+)\r?\n?$/.exec(readFileSync3(marker, "utf8"));
+    const match = /^gitdir: (.+)\r?\n?$/.exec(readFileSync5(marker, "utf8"));
     if (match === null)
       return null;
     const target = match[1];
     if (target === undefined || target === "" || target.includes("\x00"))
       return null;
-    return physicalDirectory(isAbsolute(target) ? target : resolve2(checkout, target));
+    return physicalDirectory(isAbsolute(target) ? target : resolve4(checkout, target));
   } catch {
     return null;
   }
 }
 function repoKeyOf(commonDir) {
-  return createHash("sha256").update(commonDir).digest("hex").slice(0, 16);
+  return createHash4("sha256").update(commonDir).digest("hex").slice(0, 16);
 }
 function markedRepository(cwd) {
   const commonDir = markedCommonDir(cwd);
@@ -1835,11 +2561,11 @@ async function repoKey(cwd, run = spawnGit, timeoutMs = GIT_TIMEOUT_MS) {
   if (common === "" || common.includes(`
 `) || common.includes("\r") || common.includes("\x00"))
     return null;
-  const real = physicalDirectory(isAbsolute(common) ? common : resolve2(cwd, common));
+  const real = physicalDirectory(isAbsolute(common) ? common : resolve4(cwd, common));
   return real === null ? null : repoKeyOf(real);
 }
 function ledgerActive(dir) {
-  const beads = join3(resolve2(dir), ".beads");
+  const beads = join6(resolve4(dir), ".beads");
   let beadsStat;
   try {
     beadsStat = lstatSync3(beads);
@@ -1849,7 +2575,7 @@ function ledgerActive(dir) {
   if (!beadsStat.isDirectory())
     return true;
   try {
-    return !lstatSync3(join3(beads, "RETIRED")).isFile();
+    return !lstatSync3(join6(beads, "RETIRED")).isFile();
   } catch {
     return true;
   }
@@ -1858,17 +2584,15 @@ async function canonicalLedger(cwd, run = spawnGit, timeoutMs = GIT_TIMEOUT_MS) 
   return (await repositoryContext(cwd, run, timeoutMs))?.ledger ?? null;
 }
 function receiptDirectory(env = process.env, key) {
-  const configured = env.DELIVERY_RECEIPTS_DIR?.trim() ?? "";
-  const home = env.HOME?.trim() ?? "";
-  const receipts = configured === "" ? join3(home === "" ? homedir() : home, ".omp", "receipts") : resolve2(configured);
+  const receipts = receiptsRoot(env);
   if (key === undefined)
     return receipts;
   if (!REPO_KEY.test(key))
     throw new Error(`repo.key: observed ${show(key)}, expected ${REPO_KEY_TEXT}`);
-  return join3(receipts, key);
+  return join6(receipts, key);
 }
 function provenReceiptDirectory(env, key) {
-  const composed = resolve2(receiptDirectory(env, key));
+  const composed = resolve4(receiptDirectory(env, key));
   const receiptsName = basename2(dirname3(composed));
   const parent = dirname3(dirname3(composed));
   const missing = (error) => {
@@ -1877,11 +2601,11 @@ function provenReceiptDirectory(env, key) {
   };
   let root;
   try {
-    root = realpathSync2(parent);
+    root = realpathSync3(parent);
   } catch (error) {
     return { ok: false, reason: missing(error), at: parent, directory: composed };
   }
-  const directory = join3(root, receiptsName, key);
+  const directory = join6(root, receiptsName, key);
   for (const at of [root, dirname3(directory), directory]) {
     let stat;
     try {
@@ -2213,7 +2937,7 @@ function validateReceipt(value) {
 function readBounded2(path) {
   let fd;
   try {
-    fd = openSync2(path, constants3.O_RDONLY | constants3.O_NONBLOCK | constants3.O_NOFOLLOW);
+    fd = openSync3(path, constants3.O_RDONLY | constants3.O_NONBLOCK | constants3.O_NOFOLLOW);
   } catch {
     return refuse("path", path, "a readable receipt file");
   }
@@ -2235,7 +2959,7 @@ function readBounded2(path) {
     return { ok: true, text: buffer.toString("utf8", 0, filled) };
   } finally {
     try {
-      closeSync2(fd);
+      closeSync3(fd);
     } catch {}
   }
 }
@@ -2262,11 +2986,11 @@ function writeReceipt(receipt, directory, options) {
   const validation = validateReceipt(receipt);
   if (!validation.ok)
     throw new Error(`refusing to persist an invalid receipt: ${validation.reason}`);
-  const into = resolve2(directory ?? receiptDirectory(process.env, receipt.repo.key));
-  mkdirSync2(into, { recursive: true, mode: 448 });
+  const into = resolve4(directory ?? receiptDirectory(process.env, receipt.repo.key));
+  mkdirSync5(into, { recursive: true, mode: 448 });
   let directoryFd;
   try {
-    directoryFd = openSync2(into, constants3.O_RDONLY | constants3.O_DIRECTORY | constants3.O_NOFOLLOW);
+    directoryFd = openSync3(into, constants3.O_RDONLY | constants3.O_DIRECTORY | constants3.O_NOFOLLOW);
   } catch {
     throw new Error(`${into}: observed an unsafe receipt directory, expected a non-symlink directory`);
   }
@@ -2277,10 +3001,10 @@ function writeReceipt(receipt, directory, options) {
     }
     fchmodSync(directoryFd, 448);
   } finally {
-    closeSync2(directoryFd);
+    closeSync3(directoryFd);
   }
   const targetName = `${receipt.receiptId}.json`;
-  const target = join3(into, targetName);
+  const target = join6(into, targetName);
   const payload = `${JSON.stringify(receipt, null, 2)}
 `;
   const payloadBytes = Buffer.byteLength(payload, "utf8");
@@ -2295,9 +3019,9 @@ function writeReceipt(receipt, directory, options) {
     if (typeof temporaryName !== "string" || temporaryName === "" || temporaryName === "." || temporaryName === ".." || temporaryName === targetName || temporaryName.includes("/") || temporaryName.includes("\\") || temporaryName.includes("\x00")) {
       throw new Error(`temporary file: observed ${show(temporaryName)}, expected a safe basename distinct from ${JSON.stringify(targetName)}`);
     }
-    temporary = join3(into, temporaryName);
+    temporary = join6(into, temporaryName);
     try {
-      fd = openSync2(temporary, "wx", 384);
+      fd = openSync3(temporary, "wx", 384);
     } catch (error) {
       if (error.code !== "EEXIST")
         throw error;
@@ -2308,28 +3032,28 @@ function writeReceipt(receipt, directory, options) {
   }
   try {
     fchmodSync(fd, 384);
-    writeFileSync2(fd, payload);
-    closeSync2(fd);
+    writeFileSync5(fd, payload);
+    closeSync3(fd);
     fd = undefined;
     publish(temporary, target, payload);
   } catch (error) {
     if (fd !== undefined) {
       try {
-        closeSync2(fd);
+        closeSync3(fd);
       } catch {}
     }
     try {
-      unlinkSync(temporary);
+      unlinkSync2(temporary);
     } catch {}
     throw error;
   }
   try {
-    unlinkSync(temporary);
+    unlinkSync2(temporary);
   } catch {}
   return target;
 }
 function readReceipt(path) {
-  const canonicalPath = resolve2(path);
+  const canonicalPath = resolve4(path);
   if (path !== canonicalPath) {
     return refuse("path", path, `the canonical receipt path ${canonicalPath}`);
   }
@@ -2385,7 +3109,7 @@ function newestReceipts(directory) {
     for (let entry = dir.readSync();entry !== null; entry = dir.readSync()) {
       if (!entry.isFile() || !RECEIPT_FILE.test(entry.name))
         continue;
-      const result = readReceipt(join3(directory, entry.name));
+      const result = readReceipt(join6(directory, entry.name));
       if (!result.ok)
         continue;
       if (kept.length >= MAX_LISTED_RECEIPTS) {
@@ -2417,7 +3141,7 @@ function listReceipts(directory, filter) {
 }
 
 // plugins/delivery/opencode/src/target-repo.ts
-import { resolve as resolve3 } from "path";
+import { resolve as resolve5 } from "path";
 function selectRemoteForRepo(remotes, repo) {
   const matching = remotes.filter((remote) => remote.path !== null && remote.path === repo);
   return matching.find((remote) => remote.name === "origin")?.name ?? matching[0]?.name ?? null;
@@ -2470,7 +3194,7 @@ async function retargetRepository(input, sessionCwd, read, gitlabHosts) {
     const names = session.flatMap((remote) => remote.path === null ? [] : [remote.path]);
     return { reason: missingCloneReason(repo, names) };
   }
-  const dir = resolve3(sessionCwd, clone.value);
+  const dir = resolve5(sessionCwd, clone.value);
   const printed = await read(dir, REPOSITORY_OBSERVATION_ARGS);
   const context = printed === null ? null : await repositoryContext(dir, (argv) => argv.length === REPOSITORY_OBSERVATION_ARGS.length && argv.every((part, index) => part === REPOSITORY_OBSERVATION_ARGS[index]) ? printed : null);
   if (context === null)
@@ -2564,8 +3288,8 @@ function selectReceipt(candidates, selector, scope = "this repository") {
   if (selector.branch !== undefined)
     pool = pool.filter((c) => c.receipt.branch.name === selector.branch);
   if (selector.worktree !== undefined) {
-    const want = resolve4(selector.worktree);
-    pool = pool.filter((c) => c.receipt.worktree.path !== null && resolve4(c.receipt.worktree.path) === want);
+    const want = resolve6(selector.worktree);
+    pool = pool.filter((c) => c.receipt.worktree.path !== null && resolve6(c.receipt.worktree.path) === want);
   }
   const head = selector.head;
   if (head !== undefined && (pool.length > 1 || !explicit)) {
@@ -2652,7 +3376,7 @@ function own(holder, key) {
 function record2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : null;
 }
-function text(holder, key) {
+function text2(holder, key) {
   const value = own(holder, key);
   return typeof value === "string" && value !== "" ? value : null;
 }
@@ -2725,13 +3449,13 @@ async function githubObservation(receipt, identity, run) {
   const mergeCommit = record2(own(root, "mergeCommit"));
   return {
     number: integer(root, "number") ?? -1,
-    url: text(root, "url") ?? "",
-    state: text(root, "state") ?? "",
-    baseRefName: text(root, "baseRefName") ?? "",
-    headRefName: text(root, "headRefName") ?? "",
-    headRefOid: text(root, "headRefOid") ?? "",
+    url: text2(root, "url") ?? "",
+    state: text2(root, "state") ?? "",
+    baseRefName: text2(root, "baseRefName") ?? "",
+    headRefName: text2(root, "headRefName") ?? "",
+    headRefOid: text2(root, "headRefOid") ?? "",
     mergeCommitOid: mergeCommit === null ? null : normalizedOid(own(mergeCommit, "oid")),
-    mergedAt: text(root, "mergedAt"),
+    mergedAt: text2(root, "mergedAt"),
     method
   };
 }
@@ -2747,13 +3471,13 @@ async function gitlabObservation(receipt, identity, run) {
   const mergeCommit = normalizedOid(own(root, "merge_commit_sha"));
   return {
     number: integer(root, "iid") ?? -1,
-    url: text(root, "web_url") ?? "",
-    state: text(root, "state") ?? "",
-    baseRefName: text(root, "target_branch") ?? "",
-    headRefName: text(root, "source_branch") ?? "",
-    headRefOid: text(root, "sha") ?? "",
+    url: text2(root, "web_url") ?? "",
+    state: text2(root, "state") ?? "",
+    baseRefName: text2(root, "target_branch") ?? "",
+    headRefName: text2(root, "source_branch") ?? "",
+    headRefOid: text2(root, "sha") ?? "",
     mergeCommitOid: mergeCommit ?? normalizedOid(own(root, "squash_commit_sha")),
-    mergedAt: text(root, "merged_at"),
+    mergedAt: text2(root, "merged_at"),
     method
   };
 }
@@ -2795,16 +3519,16 @@ function untrustedDirectory(proof) {
   return refuse2("receipt.directory", `${proof.at} (${proof.reason})`, "an existing non-symlink directory at and below the receipt root");
 }
 function canonicalReceiptPath(raw, cwd, directory) {
-  const supplied = resolve4(cwd, raw);
+  const supplied = resolve6(cwd, raw);
   let parent;
   try {
-    parent = realpathSync3(dirname4(supplied));
+    parent = realpathSync4(dirname4(supplied));
   } catch {
     parent = null;
   }
   if (parent !== directory)
     return refuse2("receipt.path", supplied, `a direct entry under ${show2(directory)}`);
-  const target = join4(directory, basename3(supplied));
+  const target = join7(directory, basename3(supplied));
   let stat;
   try {
     stat = lstatSync4(target);
@@ -2833,7 +3557,7 @@ async function resolveReceipt(params, cwd, env, refReadMs, git, head) {
   let receipt = null;
   let receiptPath = null;
   if (params.receipt !== undefined) {
-    const named = basename3(dirname4(resolve4(cwd, params.receipt)));
+    const named = basename3(dirname4(resolve6(cwd, params.receipt)));
     if (/^[0-9a-f]{16}$/.test(named) && named !== key)
       return { tag: "refused", failure: foreignRepository() };
     if (!proof.ok)
@@ -2850,7 +3574,7 @@ async function resolveReceipt(params, cwd, env, refReadMs, git, head) {
     if (!proof.ok && proof.reason !== "absent")
       return { tag: "refused", failure: untrustedDirectory(proof) };
     const listed = proof.ok ? listReceipts(directory) : [];
-    const candidates = listed.map((item) => ({ receipt: item, path: join4(directory, `${item.receiptId}.json`) }));
+    const candidates = listed.map((item) => ({ receipt: item, path: join7(directory, `${item.receiptId}.json`) }));
     const selection = selectReceipt(candidates, { pr: params.pr, branch: params.branch, worktree: params.worktree, repo: params.repo, head }, `repo.key ${key}`);
     if (!selection.ok) {
       const hint = params.worktree === undefined ? "" : `; ${FOREIGN_HINT}`;
@@ -2909,7 +3633,7 @@ function worktreePathState(path) {
   if (stat.isSymbolicLink() || !stat.isDirectory())
     return "unsafe";
   try {
-    realpathSync3(path);
+    realpathSync4(path);
     return "directory";
   } catch {
     return "unsafe";
@@ -2944,7 +3668,7 @@ async function verifyCleanTarget(path, run, timeoutMs, pin, branches = []) {
   const gitDir = pin?.GIT_DIR;
   if (gitDir === undefined)
     return refuse2("worktree.operation", path, "a verified git directory to read operation markers from");
-  const operations = operationsInProgress(OPERATION_MARKERS.map((marker) => marker.name).filter((name) => existsSync2(resolve4(gitDir, name))));
+  const operations = operationsInProgress(OPERATION_MARKERS.map((marker) => marker.name).filter((name) => existsSync2(resolve6(gitDir, name))));
   if (operations.length > 0)
     return refuse2("worktree.operation", operations, "no merge, rebase, cherry-pick, revert or bisect in progress");
   if (branches.length > 0) {
@@ -3046,7 +3770,7 @@ async function verifyLedger(receipt, cwd, receiptPath, run, timeoutMs, refReadMs
   const rows = new Map;
   for (const item of parsed) {
     const issue = record2(item);
-    const id = issue === null ? null : text(issue, "id");
+    const id = issue === null ? null : text2(issue, "id");
     if (issue === null || id === null)
       return refuse2("beads", item, "issues with string ids");
     const prior = rows.get(id);
@@ -3061,7 +3785,7 @@ async function verifyLedger(receipt, cwd, receiptPath, run, timeoutMs, refReadMs
     const { update, close } = closeoutCommands(id, receipt.pr.number, landedSha, receiptPath);
     if (issue === undefined)
       return refuse2(`beads.${id}`, null, `a bead returned by bd show before ${update} then ${close}`);
-    const status = text(issue, "status");
+    const status = text2(issue, "status");
     if (status !== "closed")
       return refuse2(`beads.${id}.status`, status, `"closed" after ${update} then ${close}`);
     const metadata = record2(own(issue, "metadata"));
@@ -3134,7 +3858,7 @@ function invocationInsideTarget(cwd, target) {
   const resolved = physicalPath(target);
   if (invocation === null || resolved === null)
     return false;
-  return invocation === resolved || invocation.startsWith(`${resolved}${sep2}`);
+  return invocation === resolved || invocation.startsWith(`${resolved}${sep3}`);
 }
 function recordForTarget(records, expected) {
   for (const item of records) {
@@ -3144,21 +3868,21 @@ function recordForTarget(records, expected) {
   return null;
 }
 function storedRecordForTarget(records, target) {
-  const expected = resolve4(target);
+  const expected = resolve6(target);
   for (const item of records) {
-    if (resolve4(item.path) === expected)
+    if (resolve6(item.path) === expected)
       return item;
   }
   return null;
 }
 function registeredRecord(records, target) {
   const canonical = (path) => {
-    const full = resolve4(path);
+    const full = resolve6(path);
     const real = physicalPath(full);
     if (real !== null)
       return real;
     const parent = physicalPath(dirname4(full));
-    return parent === null ? full : join4(parent, basename3(full));
+    return parent === null ? full : join7(parent, basename3(full));
   };
   const expected = canonical(target);
   for (const item of records) {
@@ -3334,7 +4058,7 @@ async function cleanupInRepository(params, cwd, deps) {
     const listed = await readWorktrees(cwd, run, bounds.refReadMs);
     if (!Array.isArray(listed))
       return;
-    const record = storedRecordForTarget(listed, resolve4(cwd, params.worktree.trim()));
+    const record = storedRecordForTarget(listed, resolve6(cwd, params.worktree.trim()));
     if (record === null)
       return;
     const branch = record.detached || record.branch === null ? null : record.branch.slice(LOCAL_REF_PREFIX.length);
@@ -3344,7 +4068,7 @@ async function cleanupInRepository(params, cwd, deps) {
     if (params.worktree === undefined || params.worktree.trim() === "")
       return false;
     const listed = await readWorktrees(cwd, run, bounds.refReadMs);
-    return Array.isArray(listed) && await isForeignCheckout(resolve4(cwd, params.worktree.trim()), cwd, listed, run, bounds.refReadMs);
+    return Array.isArray(listed) && await isForeignCheckout(resolve6(cwd, params.worktree.trim()), cwd, listed, run, bounds.refReadMs);
   };
   const alreadyCleaned = async (receipt, receiptPath) => {
     const target = receipt.worktree.path;
@@ -3729,7 +4453,7 @@ function deferredToolResult(deferred) {
 }
 
 // plugins/delivery/opencode/src/land.ts
-import { resolve as resolve5 } from "path";
+import { resolve as resolve7 } from "path";
 
 // lib/src/pr-approval.ts
 function own2(holder, key) {
@@ -3865,8 +4589,8 @@ async function readChecks(run, bound) {
 
 // plugins/delivery/opencode/src/merge-queue.ts
 import { randomBytes as randomBytes2 } from "crypto";
-import { linkSync as linkSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync4, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
-import { join as join5 } from "path";
+import { linkSync as linkSync2, mkdirSync as mkdirSync6, readFileSync as readFileSync6, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "fs";
+import { join as join8 } from "path";
 var DEFAULT_QUEUE_WAIT_SECONDS = 600;
 var MAX_QUEUE_WAIT_SECONDS = 3600;
 var FIRST_POLL_DELAY_MS = 5000;
@@ -3884,7 +4608,7 @@ function own3(holder, key) {
   const descriptor = Object.getOwnPropertyDescriptor(holder, key);
   return descriptor?.enumerable === true && "value" in descriptor ? descriptor.value : undefined;
 }
-function text2(holder, key) {
+function text3(holder, key) {
   const value = own3(holder, key);
   return typeof value === "string" ? value : null;
 }
@@ -3899,14 +4623,14 @@ function queueRuleFrom(payload) {
     return { reason: `rules: observed ${payload.length} rules, a full page; the merge queue rule cannot be ruled out` };
   }
   for (const [index, rule] of payload.entries()) {
-    if (text2(rule, "type") === null) {
+    if (text3(rule, "type") === null) {
       return { reason: `rules: observed element ${index} without a string type, expected an object with a type` };
     }
   }
-  const queue = payload.find((rule) => text2(rule, "type") === "merge_queue");
+  const queue = payload.find((rule) => text3(rule, "type") === "merge_queue");
   if (queue === undefined)
     return { required: false };
-  const raw = text2(own3(queue, "parameters"), "merge_method");
+  const raw = text3(own3(queue, "parameters"), "merge_method");
   const method = raw === null ? undefined : QUEUE_METHODS.get(raw);
   if (method === undefined) {
     return {
@@ -3941,8 +4665,8 @@ async function noQueueConfirmed(run, repoPath, branch, env) {
   if (errors !== null)
     return errors;
   const repository = own3(own3(payload, "data"), "repository");
-  if (text2(repository, "nameWithOwner")?.toLowerCase() !== repoPath.toLowerCase()) {
-    return `gh api graphql (mergeQueue): observed repository ${JSON.stringify(text2(repository, "nameWithOwner"))}, expected ${JSON.stringify(repoPath)}`;
+  if (text3(repository, "nameWithOwner")?.toLowerCase() !== repoPath.toLowerCase()) {
+    return `gh api graphql (mergeQueue): observed repository ${JSON.stringify(text3(repository, "nameWithOwner"))}, expected ${JSON.stringify(repoPath)}`;
   }
   const field = typeof repository === "object" && repository !== null ? Object.getOwnPropertyDescriptor(repository, "mergeQueue") : undefined;
   if (field === undefined || !("value" in field) || field.value !== null) {
@@ -4006,7 +4730,7 @@ function enqueueArgv(pullRequestId, head) {
   return ["gh", "api", "graphql", "-f", `query=${ENQUEUE_MUTATION}`, "-f", `id=${pullRequestId}`, "-f", `head=${head}`];
 }
 function entryFrom(value) {
-  const state = text2(value, "state");
+  const state = text3(value, "state");
   if (state === null)
     return null;
   const position = own3(value, "position");
@@ -4025,12 +4749,12 @@ function parseSnapshot(payload) {
     return { reason: errors };
   const repository = own3(own3(payload, "data"), "repository");
   const pr = own3(repository, "pullRequest");
-  const name = text2(repository, "nameWithOwner");
+  const name = text3(repository, "nameWithOwner");
   const number = own3(pr, "number");
-  const base = text2(pr, "baseRefName");
-  const id = text2(pr, "id");
-  const state = text2(pr, "state");
-  const head = text2(pr, "headRefOid");
+  const base = text3(pr, "baseRefName");
+  const id = text3(pr, "id");
+  const state = text3(pr, "state");
+  const head = text3(pr, "headRefOid");
   if (id === null || state === null || head === null || name === null || base === null || typeof number !== "number") {
     return {
       reason: "graphql: observed no pull request with repository, id, number, baseRefName, state and headRefOid, expected one"
@@ -4173,13 +4897,13 @@ function enqueueAnswer(result) {
   return { kind: "queued" };
 }
 function pendingPath(directory, number, head) {
-  return join5(directory, `pending-queue-${number}-${head.slice(0, 12)}.json`);
+  return join8(directory, `pending-queue-${number}-${head.slice(0, 12)}.json`);
 }
 function readPending(directory, repository, number, head) {
   const path = pendingPath(directory, number, head);
   let raw;
   try {
-    raw = readFileSync4(path, "utf8");
+    raw = readFileSync6(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { kind: "absent" };
@@ -4191,10 +4915,10 @@ function readPending(directory, repository, number, head) {
   } catch {
     return { kind: "unreadable", path, reason: "observed content that is not one JSON object, as a truncated write leaves" };
   }
-  const named = text2(record, "method");
+  const named = text3(record, "method");
   const method = named === null ? undefined : MERGE_METHODS.find((known) => known === named);
-  const holder = text2(record, "repository");
-  const mismatch = own3(record, "schema") !== 1 ? `schema ${JSON.stringify(own3(record, "schema"))}, expected 1` : holder === null || holder.toLowerCase() !== repository.toLowerCase() ? `repository ${JSON.stringify(holder)}, expected ${JSON.stringify(repository)}` : own3(record, "number") !== number ? `number ${JSON.stringify(own3(record, "number"))}, expected ${number}` : text2(record, "head") !== head ? `head ${JSON.stringify(text2(record, "head"))}, expected ${JSON.stringify(head)}` : method === undefined ? `method ${JSON.stringify(named)}, expected one of ${MERGE_METHODS.join(", ")}` : null;
+  const holder = text3(record, "repository");
+  const mismatch = own3(record, "schema") !== 1 ? `schema ${JSON.stringify(own3(record, "schema"))}, expected 1` : holder === null || holder.toLowerCase() !== repository.toLowerCase() ? `repository ${JSON.stringify(holder)}, expected ${JSON.stringify(repository)}` : own3(record, "number") !== number ? `number ${JSON.stringify(own3(record, "number"))}, expected ${number}` : text3(record, "head") !== head ? `head ${JSON.stringify(text3(record, "head"))}, expected ${JSON.stringify(head)}` : method === undefined ? `method ${JSON.stringify(named)}, expected one of ${MERGE_METHODS.join(", ")}` : null;
   if (mismatch !== null || holder === null || method === undefined) {
     return { kind: "unreadable", path, reason: `observed ${mismatch ?? "an incomplete record"}` };
   }
@@ -4206,18 +4930,18 @@ function readPending(directory, repository, number, head) {
       number,
       head,
       method,
-      enqueuedAt: text2(record, "enqueuedAt") ?? "",
-      generation: text2(record, "generation") ?? ""
+      enqueuedAt: text3(record, "enqueuedAt") ?? "",
+      generation: text3(record, "generation") ?? ""
     }
   };
 }
 function publishExclusive(path, content) {
   const temporary = `${path}.${process.pid}.${randomBytes2(6).toString("hex")}.tmp`;
   try {
-    writeFileSync3(temporary, content, { mode: 384, flag: "wx" });
+    writeFileSync6(temporary, content, { mode: 384, flag: "wx" });
   } catch (error) {
     if (error.code !== "EEXIST")
-      rmSync2(temporary, { force: true });
+      rmSync5(temporary, { force: true });
     throw error;
   }
   try {
@@ -4228,20 +4952,20 @@ function publishExclusive(path, content) {
       return "exists";
     throw error;
   } finally {
-    rmSync2(temporary, { force: true });
+    rmSync5(temporary, { force: true });
   }
 }
 function newGeneration() {
   return randomBytes2(12).toString("hex");
 }
 function writePending(directory, record) {
-  mkdirSync3(directory, { recursive: true, mode: 448 });
+  mkdirSync6(directory, { recursive: true, mode: 448 });
   const content = { schema: 1, ...record, generation: record.generation ?? newGeneration() };
   return publishExclusive(pendingPath(directory, record.number, record.head), `${JSON.stringify(content)}
 `);
 }
 function enqueueLockPath(directory, number, head) {
-  return join5(directory, `pending-queue-${number}-${head.slice(0, 12)}.lock`);
+  return join8(directory, `pending-queue-${number}-${head.slice(0, 12)}.lock`);
 }
 function processAlive2(pid) {
   try {
@@ -4253,19 +4977,19 @@ function processAlive2(pid) {
 }
 function readOrNull(path) {
   try {
-    return readFileSync4(path, "utf8");
+    return readFileSync6(path, "utf8");
   } catch {
     return null;
   }
 }
 function acquireEnqueueLock(directory, number, head, nowMs, alive = processAlive2) {
-  mkdirSync3(directory, { recursive: true, mode: 448 });
+  mkdirSync6(directory, { recursive: true, mode: 448 });
   const path = enqueueLockPath(directory, number, head);
   const token = randomBytes2(12).toString("hex");
   const content = `${JSON.stringify({ pid: process.pid, at: nowMs, token })}
 `;
   if (publishExclusive(path, content) === "created") {
-    return { kind: "acquired", release: () => readOrNull(path) === content ? rmSync2(path, { force: true }) : undefined };
+    return { kind: "acquired", release: () => readOrNull(path) === content ? rmSync5(path, { force: true }) : undefined };
   }
   let holder = null;
   try {
@@ -4281,7 +5005,7 @@ function removePendingLocked(directory, repository, number, head, generation) {
   const now = readPending(directory, repository, number, head);
   if (now.kind !== "record" || now.record.generation !== generation)
     return "kept";
-  rmSync2(pendingPath(directory, number, head), { force: true });
+  rmSync5(pendingPath(directory, number, head), { force: true });
   return "cleared";
 }
 function clearPending(directory, repository, number, head, generation, nowMs) {
@@ -4913,7 +5637,7 @@ async function landPullRequest(params, deps = {}) {
   const gitlabHosts = deps.gitlabHosts ?? [];
   const forgeEnv = forgeEnvironment(env);
   const gitEnv = gitObservationEnvironment(env);
-  const explicitWorktree = params.worktree === undefined || params.worktree.trim() === "" ? null : resolve5(sessionCwd, params.worktree.trim());
+  const explicitWorktree = params.worktree === undefined || params.worktree.trim() === "" ? null : resolve7(sessionCwd, params.worktree.trim());
   const readAt = (at, argv) => gitOutput(run, at, argv, gitEnv);
   const forgeRun = (argv, options) => run(argv, { ...options, env: options.env ?? forgeEnv });
   const now = deps.now?.() ?? Date.now();
@@ -5613,7 +6337,7 @@ function landOutput(outcome, cleanup) {
 // plugins/delivery/opencode/src/pending-cleanup.ts
 import { randomUUID as randomUUID4 } from "crypto";
 import { existsSync as existsSync3, mkdirSync as mkdirSync8, readdirSync as readdirSync5 } from "fs";
-import { hostname as hostname2 } from "os";
+import { hostname as hostname3 } from "os";
 import { isAbsolute as isAbsolute4, join as join10, resolve as resolve8 } from "path";
 
 // lib/src/event-watch.ts
@@ -5716,725 +6440,6 @@ function watchEvents(deps) {
     }
   };
 }
-
-// lib/src/lease-lock.ts
-import { AsyncLocalStorage } from "async_hooks";
-import { randomUUID } from "crypto";
-import { closeSync as closeSync3, openSync as openSync3, statSync, unlinkSync as unlinkSync2, writeSync } from "fs";
-import { hostname } from "os";
-
-// lib/src/backoff.ts
-var POLL_MS = 20;
-var POLL_MAX_MS = 400;
-function backoffDelayMs(attempt, random = Math.random) {
-  const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
-  return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
-}
-
-// lib/src/lease-lock.ts
-var LEASE_MS = 120000;
-var RENEW_MS = 20000;
-var WAIT_MS = 120000;
-function parseLeaseRecord(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    return;
-  const { host, pid, owner, token, taken, expires } = value;
-  if (typeof host !== "string" || typeof owner !== "string" || typeof token !== "string")
-    return;
-  if (typeof pid !== "number" || !Number.isInteger(pid) || typeof taken !== "number" || typeof expires !== "number")
-    return;
-  return { host, pid, owner, token, taken, expires };
-}
-function leaseAbandoned(record, facts) {
-  if (record === undefined)
-    return facts.ageMs > facts.leaseMs;
-  if (record.host === facts.host && !facts.alive(record.pid))
-    return true;
-  return facts.now > record.expires;
-}
-var insideLock = new AsyncLocalStorage;
-var stealPathFor = (lock) => `${lock}.steal`;
-var ageOf = (path, now) => {
-  try {
-    return now - statSync(path).mtimeMs;
-  } catch {
-    return 0;
-  }
-};
-function abandoned(path, c) {
-  const record = readBounded(path);
-  if (record.kind !== "text")
-    return false;
-  let parsed;
-  try {
-    parsed = parseLeaseRecord(JSON.parse(record.text));
-  } catch {
-    parsed = undefined;
-  }
-  return leaseAbandoned(parsed, { now: c.now(), host: c.host, alive: c.alive, leaseMs: c.leaseMs, ageMs: ageOf(path, c.now()) });
-}
-var recordFor = (c, token) => {
-  const taken = c.now();
-  return { host: c.host, pid: process.pid, owner: c.owner.slice(0, 256), token, taken, expires: taken + c.leaseMs };
-};
-function stillOurs(lock, token, host) {
-  try {
-    const record = readBounded(lock);
-    if (record.kind !== "text")
-      return false;
-    const parsed = parseLeaseRecord(JSON.parse(record.text));
-    return parsed?.token === token && parsed.pid === process.pid && parsed.host === host;
-  } catch {
-    return false;
-  }
-}
-function takeOverIfAbandoned(c) {
-  if (!abandoned(c.lock, c))
-    return;
-  c.afterJudged?.();
-  let fd;
-  try {
-    fd = openSync3(c.steal, "wx");
-  } catch (error) {
-    if (error.code !== "EEXIST")
-      return;
-    if (abandoned(c.steal, c)) {
-      try {
-        unlinkSync2(c.steal);
-      } catch {}
-    }
-    return;
-  }
-  try {
-    writeSync(fd, JSON.stringify(recordFor(c, `steal-${randomUUID()}`)));
-    if (abandoned(c.lock, c))
-      unlinkSync2(c.lock);
-  } catch {} finally {
-    closeSync3(fd);
-    try {
-      unlinkSync2(c.steal);
-    } catch {}
-  }
-}
-function withOwnership(c, token, change) {
-  let fd;
-  try {
-    fd = openSync3(c.steal, "wx");
-  } catch (error) {
-    if (error.code === "EEXIST")
-      return "busy";
-    throw error;
-  }
-  try {
-    if (!stillOurs(c.lock, token, c.host))
-      return "lost";
-    change();
-    return "done";
-  } finally {
-    closeSync3(fd);
-    try {
-      unlinkSync2(c.steal);
-    } catch {}
-  }
-}
-function rewrite(c, token) {
-  return withOwnership(c, token, () => {
-    const fd = openSync3(c.lock, "w");
-    try {
-      writeSync(fd, JSON.stringify(recordFor(c, token)));
-    } finally {
-      closeSync3(fd);
-    }
-  });
-}
-async function withLease(lockPath, options, work) {
-  const held = insideLock.getStore();
-  if (held?.has(lockPath))
-    return { kind: "done", value: await work() };
-  const c = {
-    lock: lockPath,
-    steal: stealPathFor(lockPath),
-    now: options.now ?? Date.now,
-    host: options.host ?? hostname().split(".")[0] ?? "localhost",
-    alive: options.alive ?? processAlive,
-    leaseMs: options.leaseMs ?? LEASE_MS,
-    owner: options.owner,
-    afterJudged: options.seams?.afterJudged
-  };
-  const sleep = options.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
-  const random = options.random ?? Math.random;
-  const deadline = Date.now() + (options.waitMs ?? WAIT_MS);
-  const token = `${process.pid}-${Date.now()}-${randomUUID()}`;
-  let attempt = 0;
-  let fd;
-  while (fd === undefined) {
-    try {
-      fd = openSync3(lockPath, "wx");
-      writeSync(fd, JSON.stringify(recordFor(c, token)));
-    } catch (error) {
-      if (fd !== undefined) {
-        closeSync3(fd);
-        fd = undefined;
-      }
-      const code = error.code;
-      if (code !== "EEXIST")
-        return { kind: "failed", reason: `the lock at ${lockPath} could not be taken (${code ?? "unknown error"})`, cause: error };
-      if (readBounded(lockPath).kind === "unreadable" || readBounded(c.steal).kind === "unreadable") {
-        return { kind: "failed", reason: `the lock path ${lockPath} (or its steal lock) is not a small regular file, so its holder cannot be read safely` };
-      }
-      takeOverIfAbandoned(c);
-      if (Date.now() >= deadline) {
-        return { kind: "failed", busy: true, reason: `the lock at ${lockPath} stayed held for ${Math.round((options.waitMs ?? WAIT_MS) / 1000 * 10) / 10}s` };
-      }
-      await sleep(Math.min(backoffDelayMs(attempt++, random), Math.max(1, deadline - Date.now())));
-    }
-  }
-  const owned = fd;
-  const heartbeat = setInterval(() => {
-    try {
-      if (rewrite(c, token) === "lost")
-        clearInterval(heartbeat);
-    } catch {}
-  }, options.renewMs ?? RENEW_MS);
-  heartbeat.unref?.();
-  try {
-    const value = await insideLock.run(new Set([...held ?? [], lockPath]), async () => work());
-    return { kind: "done", value };
-  } finally {
-    clearInterval(heartbeat);
-    try {
-      closeSync3(owned);
-    } catch {}
-    const releaseBy = Date.now() + 2000;
-    for (;; ) {
-      try {
-        if (withOwnership(c, token, () => unlinkSync2(lockPath)) !== "busy")
-          break;
-      } catch {
-        break;
-      }
-      if (Date.now() >= releaseBy)
-        break;
-      await sleep(POLL_MS);
-    }
-  }
-}
-async function holdLease(lockPath, options) {
-  let release = () => {};
-  const held = new Promise((done) => {
-    release = done;
-  });
-  let entered = () => {};
-  const inside = new Promise((done) => {
-    entered = done;
-  });
-  const running = withLease(lockPath, options, () => {
-    entered("held");
-    return held;
-  });
-  const first = await Promise.race([inside, running]);
-  if (first === "held") {
-    return {
-      kind: "held",
-      release: async () => {
-        release();
-        await running;
-      }
-    };
-  }
-  return first.kind === "failed" ? first : { kind: "failed", reason: "the lease was not entered" };
-}
-
-// lib/src/running-reports.ts
-import { createHash as createHash4, randomUUID as randomUUID3 } from "crypto";
-import { mkdirSync as mkdirSync6, readdirSync as readdirSync4, renameSync as renameSync3, rmSync as rmSync5, statSync as statSync3, writeFileSync as writeFileSync6 } from "fs";
-import { join as join8, resolve as resolve7, sep as sep3 } from "path";
-
-// lib/src/worktree-locks.ts
-import { createHash as createHash3, randomUUID as randomUUID2 } from "crypto";
-import { mkdirSync as mkdirSync5, readdirSync as readdirSync3, readFileSync as readFileSync6, renameSync as renameSync2, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "fs";
-import { join as join7 } from "path";
-
-// lib/src/worktree-claims.ts
-import { createHash as createHash2 } from "crypto";
-import { mkdirSync as mkdirSync4, readdirSync as readdirSync2, readFileSync as readFileSync5, realpathSync as realpathSync4, renameSync, rmSync as rmSync3, statSync as statSync2, writeFileSync as writeFileSync4 } from "fs";
-import { join as join6, resolve as resolve6 } from "path";
-var MAX_FILE_BYTES = 64 * 1024;
-var MAX_LANDINGS = 500;
-var text3 = (value) => typeof value === "string" && value !== "" ? value : undefined;
-var finite = (value) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
-var isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-function parseClaim(value) {
-  if (!isObject(value))
-    return;
-  const directory = text3(value.directory);
-  const branch = text3(value.branch);
-  const sessionID = text3(value.sessionID);
-  const parentID = text3(value.parentID);
-  const createdAt = finite(value.createdAt);
-  if (!directory || !branch || !sessionID || !parentID || createdAt === undefined)
-    return;
-  const resumedAt = finite(value.resumedAt);
-  return { directory, branch, sessionID, parentID, createdAt, generation: finite(value.generation) ?? 0, ...resumedAt === undefined ? {} : { resumedAt } };
-}
-function parseLanding(value) {
-  if (!isObject(value))
-    return;
-  const receiptId = text3(value.receiptId);
-  const worktree = text3(value.worktree);
-  const headRefOid = text3(value.headRefOid);
-  const sessionID = text3(value.sessionID);
-  const landedAt = finite(value.landedAt);
-  if (!receiptId || !worktree || !headRefOid || !sessionID || landedAt === undefined)
-    return;
-  const denied = isObject(value.denied) ? value.denied : undefined;
-  const deniedAt = finite(denied?.at);
-  const deniedBy = text3(denied?.sessionID);
-  return {
-    receiptId,
-    worktree,
-    headRefOid,
-    sessionID,
-    landedAt,
-    ...deniedAt !== undefined && deniedBy ? { denied: { at: deniedAt, sessionID: deniedBy } } : {},
-    ...value.nudged === true ? { nudged: true } : {}
-  };
-}
-function canonicalDirectory(path) {
-  try {
-    return realpathSync4(path);
-  } catch {
-    return resolve6(path);
-  }
-}
-function claimKey(directory) {
-  return createHash2("sha1").update(canonicalDirectory(directory)).digest("hex");
-}
-var claimFile = (commonDir, directory) => join6(commonDir, "opencode", "lane-claims", `${claimKey(directory)}.json`);
-var SAFE_ID = /^[A-Za-z0-9._-]+$/;
-var landingFile = (commonDir, receiptId) => {
-  if (!SAFE_ID.test(receiptId))
-    throw new Error(`unsafe receipt id ${JSON.stringify(receiptId)}`);
-  return join6(commonDir, "opencode", "landings", `${receiptId}.json`);
-};
-function readJson(path, parse) {
-  let raw;
-  try {
-    raw = readFileSync5(path, "utf8");
-  } catch (error) {
-    return error.code === "ENOENT" ? { kind: "missing" } : { kind: "unreadable", reason: error.message };
-  }
-  if (raw.length > MAX_FILE_BYTES)
-    return { kind: "unreadable", reason: "file too large" };
-  try {
-    const value = parse(JSON.parse(raw));
-    return value === undefined ? { kind: "unreadable", reason: "unrecognised content" } : { kind: "present", value };
-  } catch (error) {
-    return { kind: "unreadable", reason: error.message };
-  }
-}
-function writeAtomic(path, value) {
-  mkdirSync4(join6(path, ".."), { recursive: true });
-  const temp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  writeFileSync4(temp, `${JSON.stringify(value)}
-`);
-  renameSync(temp, path);
-}
-var readClaim = (commonDir, directory) => readJson(claimFile(commonDir, directory), parseClaim);
-var readLanding = (commonDir, receiptId) => readJson(landingFile(commonDir, receiptId), parseLanding);
-function writeLanding(commonDir, record) {
-  writeAtomic(landingFile(commonDir, record.receiptId), record);
-}
-function removeLanding(commonDir, receiptId) {
-  rmSync3(landingFile(commonDir, receiptId), { force: true });
-}
-function listLandings(commonDir) {
-  const directory = join6(commonDir, "opencode", "landings");
-  try {
-    statSync2(directory);
-  } catch (error) {
-    return { records: [], unreadable: error.code !== "ENOENT" };
-  }
-  let names;
-  try {
-    names = readdirSync2(directory).filter((name) => name.endsWith(".json"));
-  } catch {
-    return { records: [], unreadable: true };
-  }
-  if (names.length > MAX_LANDINGS)
-    return { records: [], unreadable: true };
-  const records = [];
-  let unreadable = false;
-  for (const name of names) {
-    const read = readJson(join6(directory, name), parseLanding);
-    if (read.kind === "present")
-      records.push(read.value);
-    else if (read.kind === "unreadable")
-      unreadable = true;
-  }
-  return { records, unreadable };
-}
-function landingsFor(records, directory) {
-  const want = canonicalDirectory(directory);
-  return records.filter((record) => canonicalDirectory(record.worktree) === want);
-}
-function ownershipOf(read) {
-  if (read.kind === "present")
-    return { owner: "lane", claim: read.value };
-  if (read.kind === "unreadable")
-    return { owner: "unknown", reason: read.reason };
-  return { owner: "none" };
-}
-
-// lib/src/worktree-locks.ts
-var HOLD_EXPIRY_MS = 24 * 3600000;
-var sha1 = (text) => createHash3("sha1").update(text).digest("hex");
-var isObject2 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var LOCK_TTL_MS = 120000;
-var lockFile = (commonDir, directory) => join7(commonDir, "opencode", "locks", `${sha1(canonicalDirectory(directory))}.lock`);
-
-class LockTimeout extends Error {
-  directory;
-  constructor(directory, detail = "") {
-    super(`could not lock ${directory}${detail === "" ? "" : ` (${detail})`}`);
-    this.directory = directory;
-    this.name = "LockTimeout";
-  }
-}
-async function withDiskLock(commonDir, directory, options, work) {
-  const path = lockFile(commonDir, directory);
-  mkdirSync5(join7(path, ".."), { recursive: true });
-  const result = await withLease(path, {
-    owner: options.sessionID,
-    leaseMs: options.ttlMs ?? LOCK_TTL_MS,
-    waitMs: options.waitMs ?? 30000,
-    ...options.renewMs === undefined ? {} : { renewMs: options.renewMs },
-    ...options.now === undefined ? {} : { now: options.now },
-    ...options.host === undefined ? {} : { host: options.host },
-    ...options.alive === undefined ? {} : { alive: options.alive },
-    ...options.sleep === undefined ? {} : { sleep: options.sleep },
-    ...options.seams === undefined ? {} : { seams: options.seams }
-  }, work);
-  if (result.kind === "done")
-    return result.value;
-  throw new LockTimeout(directory, result.reason);
-}
-function parseHold(value) {
-  if (!isObject2(value))
-    return;
-  const { sessionID, directory, jobs, updatedAt } = value;
-  if (typeof sessionID !== "string" || typeof directory !== "string" || typeof updatedAt !== "number" || !Array.isArray(jobs))
-    return;
-  const parsed = [];
-  for (const job of jobs) {
-    if (!isObject2(job) || typeof job.kind !== "string" || typeof job.id !== "string")
-      return;
-    parsed.push({ kind: job.kind, id: job.id });
-  }
-  return { sessionID, directory, jobs: parsed, updatedAt };
-}
-var holdsDir = (commonDir, directory) => join7(commonDir, "opencode", "holds", sha1(canonicalDirectory(directory)));
-var PENDING_SUFFIX = ".pending.json";
-function readHolds(commonDir, directory) {
-  const dir = holdsDir(commonDir, directory);
-  let names;
-  try {
-    names = readdirSync3(dir).filter((name) => name.endsWith(".json"));
-  } catch (error) {
-    const absent = error.code === "ENOENT";
-    return { holds: [], unreadable: !absent, ...absent ? { missing: true } : {} };
-  }
-  const holds = [];
-  let unreadable = false;
-  for (const name of names) {
-    try {
-      const hold = parseHold(JSON.parse(readFileSync6(join7(dir, name), "utf8")));
-      if (hold === undefined)
-        unreadable = true;
-      else
-        holds.push(name.endsWith(PENDING_SUFFIX) ? { ...hold, pendingFile: join7(dir, name) } : hold);
-    } catch {
-      unreadable = true;
-    }
-  }
-  return { holds, unreadable };
-}
-function elapsed(ms) {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
-  if (seconds < 60)
-    return `${seconds} s`;
-  const minutes = Math.floor(seconds / 60);
-  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
-}
-function holdBlock(read, now, expiryMs = HOLD_EXPIRY_MS) {
-  if (read.unreadable)
-    return "the background-work records cannot be read";
-  const live = read.holds.find((hold) => hold.jobs.length > 0 && now - hold.updatedAt < expiryMs);
-  if (live === undefined)
-    return;
-  const first = live.jobs[0];
-  const running = `session ${live.sessionID} has ${live.jobs.length} background job(s) running (${first?.kind} ${first?.id})`;
-  if (live.pendingFile === undefined)
-    return running;
-  const ignoredAfter = new Date(live.updatedAt + expiryMs).toISOString();
-  const jobs = live.jobs.map((job) => `${job.kind} ${job.id}`).join(", ");
-  return `${running}; recorded before its lock was taken, ${elapsed(now - live.updatedAt)} ago; ignored after ${ignoredAfter}; ${live.pendingFile}; ` + `delete it only after session ${live.sessionID}'s ${live.jobs.length} job(s) (${jobs}) have finished and that session has ended`;
-}
-function holdsWritable(commonDir, directory) {
-  const dir = holdsDir(commonDir, directory);
-  try {
-    mkdirSync5(dir, { recursive: true });
-    const probe = join7(dir, `.probe.${randomUUID2()}`);
-    writeFileSync5(probe, "");
-    rmSync4(probe, { force: true });
-    return true;
-  } catch {
-    return false;
-  }
-}
-function holdsState(commonDir, directory, now, expiryMs = HOLD_EXPIRY_MS) {
-  const read = readHolds(commonDir, directory);
-  const blocked = holdBlock(read, now, expiryMs);
-  if (blocked !== undefined)
-    return blocked;
-  if (!holdsWritable(commonDir, directory))
-    return "the coordination store is not writable, so running work cannot be ruled out";
-  return;
-}
-async function lockedWorktreeRead(commonDir, directory, lock, read) {
-  let entered = false;
-  try {
-    return await withDiskLock(commonDir, directory, lock, async () => {
-      entered = true;
-      return { locked: true, value: await read() };
-    });
-  } catch (error) {
-    if (entered)
-      throw error;
-    const message = error instanceof LockTimeout ? `the worktree is locked by another remover (${error.message})` : `the lock could not be taken (${error instanceof Error ? error.message : String(error)})`;
-    return { locked: false, reason: message };
-  }
-}
-async function lockedWorktreeRemoval(commonDir, directory, lock, steps) {
-  const outcome = await lockedWorktreeRead(commonDir, directory, lock, async () => {
-    const reason = await steps.recheck();
-    if (reason !== undefined)
-      return { removed: false, reason };
-    return { removed: true, value: await steps.remove() };
-  });
-  return outcome.locked ? outcome.value : { removed: false, reason: outcome.reason };
-}
-function lockedWrite(commonDir, directory, options, write) {
-  return withDiskLock(commonDir, directory, { waitMs: 1e4, ...options }, async () => write());
-}
-
-// lib/src/running-reports.ts
-var MAX_REPORT_BYTES = 1024 * 1024;
-var runningDirectory = (receiptsRoot) => join8(receiptsRoot, ".running");
-var sessionKey = (sessionID) => createHash4("sha1").update(sessionID).digest("hex");
-var reportFile = (receiptsRoot, sessionID, instance) => join8(runningDirectory(receiptsRoot), `${sessionKey(sessionID)}.${createHash4("sha1").update(instance).digest("hex").slice(0, 16)}.json`);
-var isObject3 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-var optionalString = (value) => typeof value === "string" ? value : undefined;
-function parseReport(text) {
-  let raw;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return;
-  }
-  if (!isObject3(raw) || typeof raw.sessionID !== "string" || raw.sessionID === "")
-    return;
-  if (typeof raw.at !== "number" || !Number.isFinite(raw.at))
-    return;
-  if (typeof raw.pid !== "number" || !Number.isInteger(raw.pid) || raw.pid < 1)
-    return;
-  if (typeof raw.host !== "string" || raw.host === "" || typeof raw.instance !== "string" || !Array.isArray(raw.jobs))
-    return;
-  if (raw.gen !== undefined && (typeof raw.gen !== "number" || !Number.isInteger(raw.gen) || raw.gen < 0))
-    return;
-  const jobs = [];
-  for (const job of raw.jobs) {
-    if (!isObject3(job) || typeof job.kind !== "string")
-      return;
-    const fields = [job.sessionID, job.childSessionID, job.shellID, job.command, job.cwd, job.placedFor];
-    if (fields.some((field) => field !== undefined && typeof field !== "string"))
-      return;
-    if (job.endedAt !== undefined && (typeof job.endedAt !== "number" || !Number.isFinite(job.endedAt)))
-      return;
-    const [sessionID, childSessionID, shellID, command, cwd, placedFor] = fields.map(optionalString);
-    jobs.push({
-      kind: job.kind,
-      ...sessionID === undefined ? {} : { sessionID },
-      ...childSessionID === undefined ? {} : { childSessionID },
-      ...shellID === undefined ? {} : { shellID },
-      ...command === undefined ? {} : { command },
-      ...cwd === undefined ? {} : { cwd },
-      ...job.placeUnknown === true ? { placeUnknown: true } : {},
-      ...placedFor === undefined ? {} : { placedFor },
-      ...typeof job.endedAt === "number" ? { endedAt: job.endedAt } : {}
-    });
-  }
-  return { sessionID: raw.sessionID, jobs, at: raw.at, pid: raw.pid, host: raw.host, instance: raw.instance, gen: raw.gen ?? 0 };
-}
-function readStored(path) {
-  const read = readBoundedBytes(path, MAX_REPORT_BYTES);
-  if (read.kind === "absent")
-    return { kind: "absent" };
-  if (read.kind === "unreadable")
-    return { kind: "unreadable" };
-  const parsed = parseReport(read.bytes.toString("utf8"));
-  if (parsed === undefined)
-    return { kind: "unreadable" };
-  try {
-    return { kind: "report", report: { ...parsed, mtimeMs: statSync3(path).mtimeMs } };
-  } catch {
-    return { kind: "unreadable" };
-  }
-}
-function wireJob(job) {
-  if (job.placeUnknown !== true || job.cwd !== undefined)
-    return job;
-  const { sessionID, childSessionID: _child, ...rest } = job;
-  return { ...rest, ...sessionID === undefined ? {} : { placedFor: sessionID } };
-}
-function writeReport(receiptsRoot, report) {
-  const full = { ...report, jobs: report.jobs.map(wireJob), gen: report.gen ?? 0 };
-  const text = JSON.stringify(full);
-  if (Buffer.byteLength(text) > MAX_REPORT_BYTES)
-    throw new Error(`the report of ${report.sessionID} is larger than ${MAX_REPORT_BYTES} bytes`);
-  mkdirSync6(runningDirectory(receiptsRoot), { recursive: true });
-  const file = reportFile(receiptsRoot, report.sessionID, report.instance);
-  const temp = `${file}.${randomUUID3()}.tmp`;
-  writeFileSync6(temp, text);
-  renameSync3(temp, file);
-}
-function clearReport(receiptsRoot, sessionID, instance) {
-  rmSync5(reportFile(receiptsRoot, sessionID, instance), { force: true });
-}
-function removeReport(receiptsRoot, sessionID, instance, maxGen = Number.POSITIVE_INFINITY) {
-  const file = reportFile(receiptsRoot, sessionID, instance);
-  const stored = readStored(file);
-  if (stored.kind === "report" && stored.report.gen > maxGen)
-    return "kept";
-  rmSync5(file, { force: true });
-  return "removed";
-}
-function readReports(receiptsRoot) {
-  const directory = runningDirectory(receiptsRoot);
-  let names;
-  try {
-    names = readdirSync4(directory).filter((name) => name.endsWith(".json"));
-  } catch (error) {
-    return { reports: [], unreadable: error.code !== "ENOENT" };
-  }
-  const reports = [];
-  let unreadable = false;
-  for (const name of names) {
-    const stored = readStored(join8(directory, name));
-    if (stored.kind === "report")
-      reports.push(stored.report);
-    else if (stored.kind === "unreadable")
-      unreadable = true;
-  }
-  return { reports, unreadable };
-}
-function reportsWritable(receiptsRoot) {
-  const directory = runningDirectory(receiptsRoot);
-  try {
-    mkdirSync6(directory, { recursive: true });
-    const probe = join8(directory, `.probe.${randomUUID3()}`);
-    writeFileSync6(probe, "");
-    rmSync5(probe, { force: true });
-    return true;
-  } catch {
-    return false;
-  }
-}
-var reportVersion = (report) => `${report.sessionID}:${report.at}:${report.instance}:${report.gen}:${JSON.stringify(report.jobs)}`;
-function reportLive(report, clock) {
-  if (report.instance === clock.instance)
-    return true;
-  if (report.host === clock.host)
-    return clock.alive(report.pid);
-  return clock.now - report.mtimeMs < (clock.expiryMs ?? HOLD_EXPIRY_MS);
-}
-var sameServer = (report, clock) => report.instance === clock.instance;
-var namesWorktree = (command, forms) => command !== undefined && forms.some((form) => command.includes(form));
-var jobSessions = (job) => [job.sessionID, job.childSessionID].filter((id) => typeof id === "string");
-var within2 = (directory, forms) => forms.some((form) => directory === form || directory.startsWith(form.endsWith(sep3) ? form : `${form}${sep3}`));
-var above = (directory, forms) => forms.some((form) => form.startsWith(directory.endsWith(sep3) ? directory : `${directory}${sep3}`));
-var UNCERTAIN_REACH = /(^|[\s;&|(){}])(cd|pushd|popd|chdir|eval|source|exec|\.)(?=[\s;&|(){}]|$)|[$`~*?[\\{"']/;
-function mayReach(command, cwd, forms, canonical) {
-  if (above(cwd, forms))
-    return true;
-  if (command === undefined || command.trim() === "")
-    return true;
-  if (UNCERTAIN_REACH.test(command))
-    return true;
-  return command.split(/[\s;&|(){}<>=:,]+/).some((word) => word !== "" && !word.startsWith("-") && within2(canonical(resolve7(cwd, word)), forms));
-}
-function neededLookups(reports, forms, clock) {
-  const ids = new Set;
-  for (const report of reports) {
-    if (!reportLive(report, clock) || report.jobs.length === 0)
-      continue;
-    if (sameServer(report, clock))
-      ids.add(report.sessionID);
-    for (const job of report.jobs) {
-      if (namesWorktree(job.command, forms) || job.cwd !== undefined || job.placeUnknown === true)
-        continue;
-      for (const id of jobSessions(job))
-        ids.add(id);
-    }
-  }
-  return [...ids];
-}
-function reportBlock(reports, forms, lookup, clock, canonical) {
-  for (const report of reports) {
-    if (!reportLive(report, clock) || report.jobs.length === 0)
-      continue;
-    const ours = sameServer(report, clock);
-    const sessionGone = ours && lookup(report.sessionID)?.state === "missing";
-    for (const job of report.jobs) {
-      if (sessionGone && job.endedAt === undefined)
-        continue;
-      if (namesWorktree(job.command, forms))
-        return `session ${report.sessionID} has a ${job.kind} running that names the worktree`;
-      if (job.cwd === undefined && job.placeUnknown === true)
-        return `session ${report.sessionID} has a ${job.kind} whose start directory is not known yet`;
-      if (job.cwd !== undefined) {
-        if (within2(canonical(job.cwd), forms))
-          return `session ${report.sessionID} has a ${job.kind} running in the worktree`;
-        if (mayReach(job.command, canonical(job.cwd), forms, canonical))
-          return `session ${report.sessionID} has a ${job.kind} that may reach the worktree from its directory`;
-        continue;
-      }
-      const owners = jobSessions(job);
-      if (owners.length === 0)
-        return `session ${report.sessionID} has a ${job.kind} whose working directory is unknown`;
-      for (const id of owners) {
-        const found = lookup(id);
-        if (found === undefined)
-          return `session ${report.sessionID} reported work in session ${id}, which has not been looked up`;
-        if (found.state === "unknown")
-          return `session ${report.sessionID} reported work in session ${id}, whose location could not be read`;
-        if (found.state === "missing") {
-          if (ours && job.endedAt !== undefined)
-            return `session ${report.sessionID} has a ${job.kind} that ended and may still be stopping, in session ${id}, which the host no longer has`;
-          if (ours)
-            continue;
-          return `session ${report.sessionID} (another server) reported work in session ${id}, which this server cannot place`;
-        }
-        if (found.directory === undefined)
-          return `session ${report.sessionID} reported work in session ${id}, which has no working directory`;
-        if (within2(canonical(found.directory), forms))
-          return `session ${report.sessionID} has work in session ${id}, which runs in the worktree`;
-      }
-    }
-  }
-  return;
-}
-var runningLeaseFile = (receiptsRoot) => join8(receiptsRoot, ".running.lock");
 
 // lib/src/session-eviction.ts
 import { basename as basename4, dirname as dirname5 } from "path";
@@ -6932,7 +6937,7 @@ function startedShellID(result) {
   return typeof id === "string" && id !== "" ? id : undefined;
 }
 var UNWRITABLE_AFTER = 3;
-var SERVER_INSTANCE = `${hostname2()}:${process.pid}:${Date.now().toString(36)}`;
+var SERVER_INSTANCE = `${hostname3()}:${process.pid}:${Date.now().toString(36)}`;
 var jobKey = (job) => [job.kind, job.sessionID, job.childSessionID, job.shellID, job.command].join("\x00");
 var SESSION_LOOKUP_MS = 5000;
 var IDLE_PASS_MS = 60000;
@@ -7899,7 +7904,7 @@ function createPendingCleanup(deps) {
     }
     return;
   };
-  const reportClock = () => ({ now: (deps.fileNow ?? Date.now)(), host: hostname2(), instance: activation, alive: processAlive });
+  const reportClock = () => ({ now: (deps.fileNow ?? Date.now)(), host: hostname3(), instance: activation, alive: processAlive });
   const runningBlock = async (worktree, hold, spellings = []) => {
     const unreadable = "the running-work reports cannot be read, so running work cannot be ruled out";
     const root = receiptDirectory(env);
@@ -8089,7 +8094,7 @@ function createPendingCleanup(deps) {
             return false;
           clearReport(root, sessionID, activation);
         } else
-          writeReport(root, { sessionID, jobs, at, pid: process.pid, host: hostname2(), instance: activation, gen });
+          writeReport(root, { sessionID, jobs, at, pid: process.pid, host: hostname3(), instance: activation, gen });
         return true;
       });
       if (unsettled.get(sessionID)?.gen === gen)
@@ -8169,7 +8174,7 @@ function createPendingCleanup(deps) {
     if (jobs.some((job) => endedFor(sessionID, job) < GRACE_MS)) {
       const changed = jobs.some((job, index) => job !== before[index]);
       if (changed)
-        writeReport(root, { sessionID, jobs, at: stamp(), pid: process.pid, host: hostname2(), instance: activation, gen: token });
+        writeReport(root, { sessionID, jobs, at: stamp(), pid: process.pid, host: hostname3(), instance: activation, gen: token });
       if (changed || !graceTimers.has(sessionID))
         scheduleExpiry(sessionID, jobs);
       return false;
