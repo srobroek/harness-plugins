@@ -153,6 +153,7 @@ function signalName(code) {
 
 // plugins/design/shared/impeccable.ts
 var SCAN_TOOL = "design_impeccable_scan";
+var IMPECCABLE_INSTALL = "mise use -g npm:impeccable";
 var DEFAULT_TIMEOUT_SECONDS = 180;
 var MAX_TIMEOUT_SECONDS = 900;
 var MAX_OUTPUT_CHARS = 60000;
@@ -280,10 +281,12 @@ function interpretScan(run, timeoutSeconds) {
 ${clip(body)}` : head
   };
 }
-var spawnScan = async (argv, { cwd, timeoutMs, signal }) => {
+var spawnScan = async (argv, { cwd, timeoutMs, signal, unsetEnv }) => {
   try {
+    const env = unsetEnv ? Object.fromEntries(Object.entries(process.env).filter(([key]) => !unsetEnv.includes(key))) : undefined;
     const child = Bun.spawn(argv, {
       cwd,
+      ...env ? { env } : {},
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -296,7 +299,12 @@ var spawnScan = async (argv, { cwd, timeoutMs, signal }) => {
 };
 async function runScan(params, cwd, signal, exec = spawnScan, runner = NPX_RUNNER) {
   const argv = scanArgv(params, resolveTargets(params.targets, cwd), runner);
-  const run = await exec(argv, { cwd, timeoutMs: params.timeoutSeconds * 1000, signal });
+  const run = await exec(argv, {
+    cwd,
+    timeoutMs: params.timeoutSeconds * 1000,
+    signal,
+    ...runner.unsetEnv ? { unsetEnv: runner.unsetEnv } : {}
+  });
   return interpretScan(run, params.timeoutSeconds);
 }
 
@@ -364,7 +372,6 @@ function hostBrowserMode(env, platform, exists) {
 }
 
 // plugins/design/pi-src/design.ts
-var IMPECCABLE_INSTALL = "mise use -g npm:impeccable";
 var PI_SCAN_DESCRIPTION = `${SCAN_SUMMARY}
 ` + "Runs the impeccable on PATH (the design package's prerequisite) without a prompt. Without it, npx may download " + "impeccable and its engine, so the tool asks first, and refuses in a session that cannot ask. " + SCAN_CAVEAT;
 function scanConsent(runner, hasUI) {

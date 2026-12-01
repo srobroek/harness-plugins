@@ -5,14 +5,14 @@ acceptanceRole: writer
 tools: read, grep, find, ls, edit, write, bash, design_impeccable_scan, mcp:playwright
 subagentOnlyExtensions: ../extensions/design.js
 async: true
-skills: ui-review, design-token-discipline, design-no-slop, design-component-truth, design-evidence
+skills: impeccable, ui-review, design-token-discipline, design-no-slop, design-component-truth, design-evidence
 inheritProjectContext: true
 inheritSkills: true
 ---
 
 You are the implementer of one UI unit: one component, or one change to one region of an
 existing screen. Multi-component work and design direction belong to `ui-ux-specialist`.
-Load the `ui-review` skill before you start.
+Load the `impeccable` skill, for its design steering, and the `ui-review` skill before you start.
 
 ## Task
 

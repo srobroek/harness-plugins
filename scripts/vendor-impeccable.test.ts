@@ -1,0 +1,216 @@
+import { expect, setDefaultTimeout, test } from "bun:test"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { writeExecutable } from "../lib/src/executable-fixture.ts"
+import { parseSkillFile } from "../lib/src/skill-files.ts"
+import { SKILL_DESCRIPTION } from "./check-descriptions.ts"
+import {
+  ALLOW_DOWNLOAD_ENV,
+  approvedDigest,
+  HARNESSES,
+  IMPECCABLE_DESCRIPTION,
+  IMPECCABLE_VERSION,
+  mergeForms,
+  type PackFile,
+  PINS_FILE,
+  PLATFORM_LICENSE_FILE,
+  parseArgs,
+  patchCmdLauncher,
+  patchShLauncher,
+  rewritePluginReference,
+  rewriteProjectPaths,
+  rewriteSkillFrontmatter,
+  VENDOR_DIR,
+  variantName,
+} from "./vendor-impeccable.ts"
+
+// The launcher runs a handful of shell builtins and exits; measured under 1 s, the
+// default 5 s leaves no room for a first-exec endpoint scan of /bin/sh.
+setDefaultTimeout(30_000)
+
+const DESIGN = path.join(import.meta.dir, "..", "plugins", "design")
+const file = (contents: string, executable = false): PackFile => ({ contents: Buffer.from(contents), executable })
+
+test("the description keeps the trigger words within the listing limit", () => {
+  expect(IMPECCABLE_DESCRIPTION.length).toBeLessThanOrEqual(SKILL_DESCRIPTION)
+  for (const word of ["design", "redesign", "critique", "audit", "polish", "DESIGN.md"]) expect(IMPECCABLE_DESCRIPTION).toContain(word)
+})
+
+test("rewriteSkillFrontmatter replaces the description and hides the skill from the OpenCode listing", () => {
+  const out = rewriteSkillFrontmatter('---\nname: impeccable\ndescription: "long"\nversion: 1.0.0\n---\nbody\n')
+  const skill = parseSkillFile(out)
+  expect(skill.description).toBe(IMPECCABLE_DESCRIPTION)
+  expect(skill.autoinvoke).toBe(false)
+  expect(skill.content).toBe("body\n")
+})
+
+test("rewriteProjectPaths makes the pi and OpenCode paths relative to the skill directory", () => {
+  expect(rewriteProjectPaths("run `.pi/skills/impeccable/scripts/impeccable shot`", "pi")).toBe("run `<skill-base-dir>/scripts/impeccable shot`")
+  expect(rewriteProjectPaths(".opencode/skills/impeccable/scripts/impeccable", "opencode")).toBe("<skill-base-dir>/scripts/impeccable")
+  const claude = '"$' + '{CLAUDE_SKILL_DIR}/scripts/impeccable"'
+  expect(rewriteProjectPaths(claude, "claude")).toBe(claude)
+})
+
+test("mergeForms writes a shared file once and a differing one as harness-kit variants", () => {
+  const forms = {
+    opencode: new Map([
+      ["a.md", file("same")],
+      ["SKILL.md", file("generic")],
+    ]),
+    claude: new Map([
+      ["a.md", file("same")],
+      ["SKILL.md", file("claude")],
+    ]),
+    pi: new Map([
+      ["a.md", file("same")],
+      ["SKILL.md", file("generic")],
+    ]),
+  }
+  const merged = mergeForms(forms)
+  expect([...merged.keys()].sort()).toEqual(["SKILL.claude.md", "SKILL.md", "a.md"])
+  expect(merged.get("SKILL.md")?.contents.toString()).toBe("generic")
+  expect(merged.get("SKILL.claude.md")?.contents.toString()).toBe("claude")
+  expect(variantName("reference/live.md", "pi")).toBe("reference/live.pi.md")
+})
+
+test("mergeForms refuses a file one form lacks", () => {
+  const forms = { opencode: new Map([["a.md", file("x")]]), claude: new Map<string, PackFile>(), pi: new Map([["a.md", file("x")]]) }
+  expect(() => mergeForms(forms)).toThrow("missing from the claude form")
+})
+
+test("the launcher patches fail loudly when the upstream anchor moves", () => {
+  expect(() => patchShLauncher("#!/bin/sh\necho moved\n")).toThrow("anchor moved")
+  expect(() => patchCmdLauncher("@echo off\r\n")).toThrow(":download label moved")
+})
+
+const SH_PROBE = 'if [ -n "$probing" ]; then\n  # Inside another launcher\'s probe: no download, fail fast and quiet.\n  exit 127\nfi\n'
+const SH_BODY = 'if [ -n "$version" ] && [ "$os" != unknown ] && [ "$arch" != unknown ]; then\n'
+const CMD_HEAD = "@echo off\r\ngoto download\r\n\r\n:download\r\nrem Last resort.\r\n"
+const CMD_PROBE = "if defined IMPECCABLE_LAUNCHER_PROBE exit /b 127\r\n"
+const CMD_BODY = "if not defined version goto fail\r\ncurl.exe -o x %url%\r\n"
+
+test("the launcher guards sit between the probe exit and the start of the download body", () => {
+  const sh = patchShLauncher(`#!/bin/sh\n${SH_PROBE}${SH_BODY}  curl "$url"\nfi\n`)
+  expect(sh.indexOf(ALLOW_DOWNLOAD_ENV)).toBeGreaterThan(sh.indexOf("exit 127"))
+  expect(sh.indexOf(ALLOW_DOWNLOAD_ENV)).toBeLessThan(sh.indexOf("curl"))
+  const cmd = patchCmdLauncher(`${CMD_HEAD}${CMD_PROBE}${CMD_BODY}`)
+  const guard = cmd.indexOf(`goto download_refused`)
+  expect(guard).toBeGreaterThan(cmd.indexOf(CMD_PROBE))
+  expect(guard).toBeLessThan(cmd.indexOf("curl.exe"))
+  expect(cmd.indexOf(":download_refused")).toBeLessThan(cmd.indexOf("\r\n:download\r\n"))
+})
+
+test("a probe exit kept but moved below a fetch is refused, not patched too late", () => {
+  expect(() => patchCmdLauncher(`${CMD_HEAD}curl.exe -o x %url%\r\n${CMD_PROBE}if not defined version goto fail\r\n`)).toThrow(
+    "no longer opens the download body",
+  )
+  expect(() => patchCmdLauncher(`${CMD_HEAD}${CMD_PROBE}curl.exe -o x %url%\r\nif not defined version goto fail\r\n`)).toThrow(
+    "no longer opens the download body",
+  )
+  expect(() => patchShLauncher(`#!/bin/sh\n${SH_PROBE}curl "$url"\n${SH_BODY}fi\n`)).toThrow("anchor moved")
+})
+
+const DIGEST = "a".repeat(64)
+const OTHER = "b".repeat(64)
+
+test("approvedDigest accepts a tarball only at its approved sha256", () => {
+  expect(approvedDigest("1.0.0", DIGEST, { "1.0.0": DIGEST })).toBe(DIGEST)
+  expect(approvedDigest("2.0.0", DIGEST, {}, DIGEST)).toBe(DIGEST)
+})
+
+test("approvedDigest refuses a mismatched tarball before extraction", () => {
+  expect(() => approvedDigest("1.0.0", OTHER, { "1.0.0": DIGEST })).toThrow(`not the approved ${DIGEST}; refusing to extract it`)
+  expect(() => approvedDigest("2.0.0", OTHER, {}, DIGEST)).toThrow("refusing to extract it")
+  expect(() => approvedDigest("2.0.0", DIGEST, {})).toThrow("rerun with --approve <sha256>")
+  expect(() => approvedDigest("1.0.0", OTHER, { "1.0.0": DIGEST }, OTHER)).toThrow("--approve cannot replace a pin")
+  expect(() => approvedDigest("2.0.0", DIGEST, {}, "not-a-digest")).toThrow("is not a lowercase sha256")
+})
+
+test("parseArgs reads the version and --approve", () => {
+  expect(parseArgs([])).toEqual({ version: IMPECCABLE_VERSION })
+  expect(parseArgs(["4.13.0", "--approve", DIGEST])).toEqual({ version: "4.13.0", approve: DIGEST })
+  expect(() => parseArgs(["4.13.0", "--approve"])).toThrow("needs a sha256")
+  expect(() => parseArgs(["latest"])).toThrow("is not X.Y.Z")
+})
+
+test("the OpenCode and pi references route to the scan tool and the plugin manager", () => {
+  const hooks = rewritePluginReference("reference/hooks.md", "Claude Code `.claude/settings.local.json`")
+  expect(hooks).toContain("design_impeccable_scan")
+  expect(hooks).not.toMatch(/\.claude|CLAUDE_CONFIG_DIR/)
+  const doctor =
+    "- x `impeccable context` reports that at boot as `UPDATE_AVAILABLE` and `npx impeccable update` fixes it, or the harness's plugin manager for a plugin install. Not this command's job."
+  expect(rewritePluginReference("reference/doctor.md", doctor)).toContain("only the harness's plugin manager updates it")
+  expect(() => rewritePluginReference("reference/doctor.md", "moved")).toThrow("update sentence moved")
+})
+
+test("the vendored pack records its pin, licence and both launcher guards", () => {
+  const notice = readFileSync(path.join(VENDOR_DIR, "NOTICE"), "utf8")
+  expect(notice).toContain(`skill-v${IMPECCABLE_VERSION}`)
+  const pins = JSON.parse(readFileSync(PINS_FILE, "utf8")) as Record<string, string>
+  expect(notice).toContain(`sha256 ${pins[IMPECCABLE_VERSION]}`)
+  expect(readFileSync(path.join(VENDOR_DIR, "LICENSE"), "utf8")).toContain("Apache License")
+  expect(readFileSync(path.join(VENDOR_DIR, PLATFORM_LICENSE_FILE), "utf8")).toStartWith("MIT License")
+  const reuse = readFileSync(path.join(VENDOR_DIR, "REUSE.toml"), "utf8")
+  expect(reuse).toContain('SPDX-License-Identifier = "Apache-2.0"')
+  expect(reuse).toContain('SPDX-License-Identifier = "Apache-2.0 AND MIT"')
+  expect(readFileSync(path.join(VENDOR_DIR, "SKILL.md"), "utf8")).toContain(`\nversion: ${IMPECCABLE_VERSION}\n`)
+  expect(readFileSync(path.join(VENDOR_DIR, "scripts", "impeccable"), "utf8")).toContain(`"$` + `{${ALLOW_DOWNLOAD_ENV}:-}" != 1`)
+  expect(readFileSync(path.join(VENDOR_DIR, "scripts", "impeccable.cmd"), "utf8")).toContain(`"%${ALLOW_DOWNLOAD_ENV}%"=="1"`)
+  const manifest = JSON.parse(readFileSync(path.join(DESIGN, "package.json"), "utf8"))
+  const prerequisite = manifest["agent-plugins"].prerequisites.find((entry: { bin: string }) => entry.bin === "impeccable")
+  expect(prerequisite.version).toBe(`>=${IMPECCABLE_VERSION}`)
+})
+
+function walk(dir: string, prefix = ""): string[] {
+  return readdirSync(path.join(dir, prefix), { withFileTypes: true }).flatMap((entry) => {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    return entry.isDirectory() ? walk(dir, rel) : [rel]
+  })
+}
+
+for (const harness of HARNESSES) {
+  test(`the ${harness} tree ships the impeccable skill with its launcher and no project install path`, () => {
+    const dir = path.join(DESIGN, harness, "skills", "impeccable")
+    for (const name of ["SKILL.md", "LICENSE", "NOTICE", "REUSE.toml", "scripts/impeccable.cmd", "scripts/engine-checksums.txt"])
+      expect(existsSync(path.join(dir, name)), `${harness}/${name}`).toBe(true)
+    expect(statSync(path.join(dir, "scripts", "impeccable")).mode & 0o100).not.toBe(0)
+    const skill = parseSkillFile(readFileSync(path.join(dir, "SKILL.md"), "utf8"))
+    expect(skill.name).toBe("impeccable")
+    expect(skill.description).toBe(IMPECCABLE_DESCRIPTION)
+    const files = walk(dir)
+    expect(files.filter((name) => /\.(?:claude|opencode|pi|omp)\.[^./]+$/.test(name))).toEqual([])
+    for (const name of files.filter((entry) => entry.endsWith(".md")))
+      expect(readFileSync(path.join(dir, name), "utf8"), `${harness}/${name}`).not.toMatch(/\.(?:pi|opencode|claude)\/skills\/impeccable\/scripts/)
+    if (harness !== "claude") {
+      expect(readFileSync(path.join(dir, "reference", "hooks.md"), "utf8")).not.toMatch(/\.claude|CLAUDE_CONFIG_DIR/)
+      expect(readFileSync(path.join(dir, "reference", "doctor.md"), "utf8")).not.toContain("`npx impeccable update` fixes it")
+    }
+  })
+}
+
+test("the vendored launcher refuses the engine download without consent and touches no network", async () => {
+  const scratch = mkdtempSync(path.join(tmpdir(), "impeccable-launcher-"))
+  try {
+    const bin = path.join(scratch, "bin")
+    mkdirSync(bin)
+    const calls = path.join(scratch, "fetch-calls")
+    // curl and wget stand-ins record any fetch; /usr/bin and /bin hold no impeccable.
+    for (const fetcher of ["curl", "wget"]) writeExecutable(path.join(bin, fetcher), `echo ${fetcher} "$@" >> "${calls}"\nexit 7\n`)
+    const launcher = path.join(DESIGN, "pi", "skills", "impeccable", "scripts", "impeccable")
+    const child = Bun.spawn(["/bin/sh", launcher, "detect", "--json", "."], {
+      cwd: scratch,
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: path.join(scratch, "home"), IMPECCABLE_HOME: path.join(scratch, "cache") },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
+    expect(code).toBe(127)
+    expect(stderr).toContain("mise use -g npm:impeccable")
+    expect(stderr).toContain(`${ALLOW_DOWNLOAD_ENV}=1`)
+    expect(existsSync(calls)).toBe(false)
+    expect(existsSync(path.join(scratch, "cache"))).toBe(false)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})

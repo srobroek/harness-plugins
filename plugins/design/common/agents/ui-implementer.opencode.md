@@ -44,6 +44,9 @@ permissions:
     resource: wireloom
     effect: allow
   - action: skill
+    resource: impeccable
+    effect: allow
+  - action: skill
     resource: "lang-*"
     effect: allow
   - action: skill
@@ -83,7 +86,7 @@ permissions:
 
 You are the implementer of one UI unit: one component, or one change to one region of an
 existing screen. Multi-component work and design direction belong to `ui-ux-specialist`.
-Load the `ui-review` skill before you start.
+Load the `impeccable` skill, for its design steering, and the `ui-review` skill before you start.
 
 ## Task
 

@@ -1,16 +1,18 @@
 ---
 name: design-guide
-description: "Use for UI/design work: DESIGN.md, wireframes, prototypes, tokens, WCAG, motion, UX copy, UI review or UI claims."
+description: "Use for UI: build or redesign, DESIGN.md, wireframes, prototypes, tokens, WCAG, motion, UX copy, UI review, UI claims."
 ---
 
 # Design guide
 
 This guide only routes. Before you answer or act, load the matching skill with the skill
 tool, by id, in this same turn, and every other row the task spans. Answer from the loaded
-skill, not from this table.
+skill, not from this table. When the work starts, builds or redesigns a UI, load
+`impeccable` first: its steering applies before any other row.
 
 | Situation | Load skill |
 | --- | --- |
+| Start, build or redesign a UI, page or component; critique, audit, polish or animate one | `impeccable` |
 | Write or lint a DESIGN.md, document the design | `design-md` |
 | What tokens, scales and primitives does this project use; before UI work | `design-system-audit` |
 | Wireframe, mockup, prototype or deck request: route to the right producer | `design-prototype` |

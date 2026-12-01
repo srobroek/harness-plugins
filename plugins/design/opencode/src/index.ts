@@ -1,4 +1,5 @@
-import { resolve } from "node:path"
+import { existsSync, readFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
@@ -12,16 +13,25 @@ import { installFormulas, SETUP_TOOL } from "./formulas.ts"
 import {
   confirmScan,
   type Exec,
+  NO_ENGINE_REFUSAL,
+  openCodeScanRunner,
   readScanParams,
   resolveTargets,
-  runScan, SCAN_DESCRIPTION, SCAN_INPUT, SCAN_TOOL } from "./impeccable.ts"
+  runScan,
+  SCAN_DESCRIPTION,
+  SCAN_INPUT,
+  SCAN_TOOL,
+} from "./impeccable.ts"
 
 export { FRONTEND_MARKERS, isFrontendProject } from "./detect.ts"
 export { FORMULAS, installFormulas, SETUP_TOOL } from "./formulas.ts"
 export {
+  cachedEngines,
   confirmScan,
   countFindings,
   interpretScan,
+  NO_ENGINE_REFUSAL,
+  openCodeScanRunner,
   readScanParams,
   resolveTargets,
   runScan,
@@ -56,13 +66,24 @@ export function parseOptions(options: Record<string, unknown> | undefined): Desi
   return { confirmScan: options?.confirmScan === true }
 }
 
-/** Test seam; the host never passes it. */
-export type Overrides = { exec?: Exec }
+/** Test seams; the host never passes them. */
+export type Overrides = {
+  exec?: Exec
+  which?: (bin: string) => string | null
+  exists?: (path: string) => boolean
+  env?: Readonly<Record<string, string | undefined>>
+}
 
 export async function setupDesign(ctx: Context, moduleUrl: string, overrides: Overrides = {}) {
   const options = parseOptions(ctx.options as Record<string, unknown>)
+  const which = overrides.which ?? ((bin: string) => Bun.which(bin))
   const location = ctx.location.directory as string
   const { skills, agents } = contentPaths(moduleUrl)
+  // The vendored impeccable skill's launcher and the engine version it pins; see openCodeScanRunner.
+  const skillDir = skills.map(dirname).find((dir) => dir.endsWith("/impeccable"))
+  const launcher = skillDir === undefined ? undefined : join(skillDir, "scripts", "impeccable")
+  const versionFile = skillDir === undefined ? undefined : join(skillDir, "scripts", "VERSION")
+  const engineVersion = versionFile !== undefined && existsSync(versionFile) ? readFileSync(versionFile, "utf8").trim() : ""
   const registrations: { dispose: () => Promise<void> }[] = []
   const cleanup = async () => {
     for (const registration of registrations.reverse()) await registration.dispose()
@@ -112,11 +133,21 @@ export async function setupDesign(ctx: Context, moduleUrl: string, overrides: Ov
             const params = readScanParams(input)
             if (typeof params === "string") return { content: `${SCAN_TOOL}: ${params}`, metadata: { ok: false } }
             const cwd = await directory(context.sessionID)
+            // No npx fallback: with no installed or cached engine the scan refuses before any prompt.
+            const runner = openCodeScanRunner({
+              which,
+              exists: overrides.exists ?? existsSync,
+              env: overrides.env ?? process.env,
+              platform: process.platform,
+              launcher,
+              engineVersion,
+            })
+            if (runner === null) return { content: NO_ENGINE_REFUSAL, metadata: { ok: false, status: "refused" } }
             await assert(context, SCAN_TOOL, resolveTargets(params.targets, cwd), { ...params })
-            const result = await runScan(params, cwd, context.signal, overrides.exec)
+            const result = await runScan(params, cwd, context.signal, overrides.exec, runner)
             return {
               content: result.text,
-              metadata: { ok: result.ok, status: result.status, exitCode: result.exitCode, findings: result.findings },
+              metadata: { ok: result.ok, status: result.status, exitCode: result.exitCode, findings: result.findings, runner: runner.kind },
             }
           },
         })

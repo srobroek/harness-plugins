@@ -5,6 +5,7 @@ import { dirname, join } from "node:path"
 import { type AgentPermission, permissionEffect, readAgentFile } from "@srobroek/opencode-lib/agent-files"
 import type { SupervisedRun } from "@srobroek/opencode-lib/subprocess"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
+import type { Exec } from "./impeccable.ts"
 import plugin, { createPlugin, SCAN_TOOL, SETUP_TOOL } from "./index.ts"
 
 const SKILLS = [
@@ -18,6 +19,7 @@ const SKILLS = [
   "design-system-audit",
   "design-token-discipline",
   "design-upstream-preflight",
+  "impeccable",
   "motion-design",
   "ui-microcopy",
   "ui-review",
@@ -99,29 +101,77 @@ test("design_setup asks for the resolved workspace and copies the formulas", asy
   }
 })
 
-test("design_impeccable_scan asks before npx runs, and a rejection stops it", async () => {
+test("design_impeccable_scan runs the impeccable on PATH and never calls npx", async () => {
   const seen: string[][] = []
   const exec = async (argv: string[]): Promise<SupervisedRun> => {
     seen.push(argv)
     return { kind: "exited", exitCode: 0, signalCode: null, stdout: "[]", stderr: "" }
   }
   const fake = createFakeContext({ directory: "/project" })
-  await createPlugin({ exec }).setup(fake.context)
+  await createPlugin({ exec, which: (bin) => (bin === "impeccable" ? "/usr/local/bin/impeccable" : null) }).setup(fake.context)
   const scan = fake.tools.get(SCAN_TOOL)?.execute as Execute
-  const result = await scan({ targets: ["src", "https://example.test/"] }, context)
-  expect(result.metadata).toMatchObject({ ok: true, status: "clean", findings: 0 })
-  expect(fake.asserts[0]).toMatchObject({ action: SCAN_TOOL, resources: ["/project/src", "https://example.test/"] })
-  expect(seen[0]).toEqual(["npx", "--yes", "impeccable", "detect", "--json", "/project/src", "https://example.test/"])
+  const result = await scan({ targets: ["src"] }, context)
+  expect(result.metadata).toMatchObject({ ok: true, status: "clean", runner: "path" })
+  expect(fake.asserts.map((input) => input.action)).toEqual([SCAN_TOOL])
+  expect(seen).toEqual([["/usr/local/bin/impeccable", "detect", "--json", "/project/src"]])
+  expect(seen.flat()).not.toContain("npx")
+})
 
+test("without impeccable on PATH or a cached engine the scan refuses at once and never launches npx", async () => {
+  const seen: string[][] = []
+  const exec = async (argv: string[]): Promise<SupervisedRun> => {
+    seen.push(argv)
+    return { kind: "exited", exitCode: 0, signalCode: null, stdout: "[]", stderr: "" }
+  }
+  const fake = createFakeContext({ directory: "/project" })
+  await createPlugin({ exec, which: () => null, exists: () => false, env: { HOME: "/home/u" } }).setup(fake.context)
+  const scan = fake.tools.get(SCAN_TOOL)?.execute as Execute
+  const refusal = await scan({ targets: ["src"] }, context)
+  expect(refusal.metadata).toMatchObject({ ok: false, status: "refused" })
+  expect(refusal.content).toContain("mise use -g npm:impeccable")
+  expect(refusal.content).toContain("never downloads")
+  expect(seen).toEqual([])
+  expect(fake.asserts).toEqual([])
+})
+
+test("without impeccable on PATH a cached engine runs through the vendored launcher with downloads off", async () => {
+  const seen: { argv: string[]; unsetEnv?: readonly string[] }[] = []
+  const exec: Exec = async (argv, options) => {
+    seen.push({ argv, unsetEnv: options.unsetEnv })
+    return { kind: "exited", exitCode: 0, signalCode: null, stdout: "[]", stderr: "" }
+  }
+  const cached = "/home/u/.impeccable/bin/0.1.32/impeccable"
+  const fake = createFakeContext({ directory: "/project" })
+  await createPlugin({
+    exec,
+    which: () => null,
+    exists: (path) => path === cached || path.endsWith("/skills/impeccable/scripts/impeccable"),
+    env: { HOME: "/home/u" },
+  }).setup(fake.context)
+  const scan = fake.tools.get(SCAN_TOOL)?.execute as Execute
+  const result = await scan({ targets: ["src"] }, context)
+  expect(result.metadata).toMatchObject({ ok: true, status: "clean", runner: "launcher" })
+  expect(seen[0]?.argv[0]).toEndWith("/skills/impeccable/scripts/impeccable")
+  expect(seen[0]?.argv.slice(1)).toEqual(["detect", "--json", "/project/src"])
+  expect(seen[0]?.unsetEnv).toEqual(["IMPECCABLE_ALLOW_DOWNLOAD"])
+  expect(seen.flatMap((call) => call.argv)).not.toContain("npx")
+})
+
+test("a rejected scan permission stops design_impeccable_scan before any runner", async () => {
+  const seen: string[][] = []
+  const exec = async (argv: string[]): Promise<SupervisedRun> => {
+    seen.push(argv)
+    return { kind: "exited", exitCode: 0, signalCode: null, stdout: "[]", stderr: "" }
+  }
   const refused = createFakeContext({
     assert: () => {
       throw new Error("rejected")
     },
   })
-  await createPlugin({ exec }).setup(refused.context)
+  await createPlugin({ exec, which: () => "/usr/local/bin/impeccable" }).setup(refused.context)
   const blocked = refused.tools.get(SCAN_TOOL)?.execute as Execute
   await expect(blocked({ targets: ["src"] }, context)).rejects.toThrow("rejected")
-  expect(seen).toHaveLength(1)
+  expect(seen).toHaveLength(0)
   expect((await blocked({ targets: [] }, context)).metadata.ok).toBe(false)
 })
 

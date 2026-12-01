@@ -7,6 +7,7 @@ import {
   chooseScanRunner,
   downloadQuestion,
   type Exec,
+  IMPECCABLE_INSTALL,
   readScanParams,
   resolveTargets,
   runScan,
@@ -18,8 +19,7 @@ import {
 } from "../shared/impeccable.ts"
 import { hostBrowserMode, PLAYWRIGHT_SERVER, playwrightMcp } from "./playwright.ts"
 
-/** How to install the prerequisite; the same route as `prerequisites` in plugins/design/package.json. */
-export const IMPECCABLE_INSTALL = "mise use -g npm:impeccable"
+export { IMPECCABLE_INSTALL }
 
 export const PI_SCAN_DESCRIPTION =
   `${SCAN_SUMMARY}\n` +

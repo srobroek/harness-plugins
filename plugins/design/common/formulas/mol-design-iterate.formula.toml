@@ -104,8 +104,8 @@ last. Widths 1440, 768, 375, and only for the assertions in scope. Verify at
 component level before page level. Cite each re-run.
 
 Then apply the design-upstream-preflight skill for the impeccable row, run the
-design_impeccable_scan tool on "{{surface}}" (it asks before it runs
-npx --yes impeccable detect --json), and record its JSON on this bead. RECRITIQUE
+design_impeccable_scan tool on "{{surface}}" (it runs impeccable detect --json
+and never downloads unasked), and record its JSON on this bead. RECRITIQUE
 needs it, and design-critic has no shell to run it.
 """
 
