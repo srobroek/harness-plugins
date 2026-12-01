@@ -445,10 +445,13 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
 
    A child's write to a path pi cannot resolve, such as a URL with a remote host, is refused.
 
-   The claim is asked of the store where the written file really sits. The gate follows
-   symbolic links on the file and its directories first. The lookup, its working directory and
-   the 30-second cache all use that store. A write through a link loop, a dangling directory
-   link or an unreadable directory is refused.
+   The claim is asked of the store where the written file really sits. The gate takes an
+   existing file's real path from the operating system. A new file is placed under its
+   deepest existing directory's real path. The lookup, its working directory and the
+   30-second cache all use that store. These writes are refused:
+
+   - a write through a dangling link, a link loop or an unreadable directory
+   - a write into a directory whose Git repository cannot be read, since it may hold a store
 
    A retired store takes no claims. To let a child write beside one without a bd lookup, list
    the store in the `beads` key of pi's user settings, next to `gitWrappers`:

@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type ToolCallEventResult } from "@earendil-works/pi-coding-agent"
 import { isMutatingBdCommand } from "@srobroek/opencode-lib/bd-actor-gate"
 import { embeddedWriteRunner, resolveBdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
-import { sessionPinFor } from "@srobroek/opencode-lib/beads-store"
+import { repoIdentity, sessionPinFor } from "@srobroek/opencode-lib/beads-store"
 import { readGitWrappers } from "@srobroek/opencode-lib/git-wrappers"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import { loadPiPluginSettings, PI_SETTINGS_FILE } from "@srobroek/opencode-lib/pi-settings"
@@ -40,6 +40,7 @@ import {
   retiredEntry,
   settingsWriteRefusal,
   targetsSettings,
+  unknownStoreRefusal,
   unplacedPathRefusal,
   unresolvedDestinationRefusal,
   writeDestination,
@@ -167,6 +168,16 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     return pin
   }
 
+  const gitIdentities = new Map<string, { at: number; identity: string | undefined }>()
+  /** The Git common directory `repoIdentity` reports for `dir` (itself outside a repository); undefined when Git cannot answer. */
+  const cachedIdentityFor = (dir: string): string | undefined => {
+    const hit = gitIdentities.get(dir)
+    if (hit !== undefined && now() - hit.at < PIN_CACHE_MS) return hit.identity
+    const identity = repoIdentity(dir)
+    gitIdentities.set(dir, { at: now(), identity })
+    return identity
+  }
+
   const cachedBindingFor = (dir: string): ReturnType<typeof gitBinding> => {
     const hit = bindings.get(dir)
     if (hit !== undefined && now() - hit.at < PIN_CACHE_MS) return hit.binding
@@ -239,7 +250,8 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     if (destination === undefined) return { block: true, reason: refusalText(unresolvedDestinationRefusal(target)) }
     const dir = existingDirectory(destination)
     const store = cachedPinFor(dir)
-    if (store === undefined) return undefined
+    // No pin is proof of no store only when Git answered; a checkout Git cannot read may still hold one.
+    if (store === undefined) return cachedIdentityFor(dir) === undefined ? { block: true, reason: refusalText(unknownStoreRefusal(target, dir)) } : undefined
     const key = `${store}\0${actor}`
     const verified = held.get(key)
     if (verified !== undefined && now() - verified < HELD_CACHE_MS) return undefined

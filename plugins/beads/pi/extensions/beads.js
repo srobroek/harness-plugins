@@ -6387,48 +6387,43 @@ function targetsSettings(target, settings) {
   return a.rest.every((name, index) => nameKey(name) === nameKey(b.rest[index]));
 }
 function writeDestination(target) {
-  let current = resolve12(target);
-  for (let hop = 0;; hop += 1) {
-    if (hop >= 40)
+  const path = resolve12(target);
+  try {
+    return realpathSync7.native(path);
+  } catch (error) {
+    if (error.code !== "ENOENT")
       return;
-    let stat;
-    try {
-      stat = lstatSync7(current);
-    } catch (error) {
-      const code = error.code;
-      if (code === "ENOENT")
-        break;
-      return;
-    }
-    if (!stat.isSymbolicLink())
-      return attempt(() => realpathSync7(current));
-    const link = attempt(() => readlinkSync(current));
-    if (link === undefined)
-      return;
-    current = resolve12(dirname10(current), link);
   }
-  const rest = [basename8(current)];
-  let ancestor = dirname10(current);
+  const rest = [];
+  let current = path;
   for (;; ) {
-    let stat;
+    let exists = true;
     try {
-      stat = lstatSync7(ancestor);
+      lstatSync7(current);
     } catch (error) {
       if (error.code !== "ENOENT")
         return;
+      exists = false;
     }
-    if (stat !== undefined) {
-      const real = attempt(() => realpathSync7(ancestor));
-      if (real === undefined || attempt(() => statSync6(real).isDirectory()) !== true)
+    if (exists) {
+      if (rest.length === 0)
         return;
-      return join10(real, ...rest);
+      const real = attempt(() => realpathSync7.native(current));
+      return real !== undefined && attempt(() => statSync6(real).isDirectory()) === true ? join10(real, ...rest) : undefined;
     }
-    const parent = dirname10(ancestor);
-    if (parent === ancestor)
+    const parent = dirname10(current);
+    if (parent === current)
       return;
-    rest.unshift(basename8(ancestor));
-    ancestor = parent;
+    rest.unshift(basename8(current));
+    current = parent;
   }
+}
+function unknownStoreRefusal(path, dir) {
+  return {
+    gate: WRITE_CLAIM_GATE,
+    cause: `whether ${path} sits beside a Beads store could not be told: Git cannot read the repository at ${dir}`,
+    resolution: "repair the checkout's .git, or write somewhere Git can read"
+  };
 }
 function unresolvedDestinationRefusal(path) {
   return {
@@ -6558,6 +6553,15 @@ function setupBeadsPi(pi, deps = {}) {
     pins.set(cwd, { at: now(), pin });
     return pin;
   };
+  const gitIdentities = new Map;
+  const cachedIdentityFor = (dir) => {
+    const hit = gitIdentities.get(dir);
+    if (hit !== undefined && now() - hit.at < PIN_CACHE_MS)
+      return hit.identity;
+    const identity = repoIdentity(dir);
+    gitIdentities.set(dir, { at: now(), identity });
+    return identity;
+  };
   const cachedBindingFor = (dir) => {
     const hit = bindings.get(dir);
     if (hit !== undefined && now() - hit.at < PIN_CACHE_MS)
@@ -6634,7 +6638,7 @@ function setupBeadsPi(pi, deps = {}) {
     const dir = existingDirectory(destination);
     const store = cachedPinFor(dir);
     if (store === undefined)
-      return;
+      return cachedIdentityFor(dir) === undefined ? { block: true, reason: refusalText(unknownStoreRefusal(target, dir)) } : undefined;
     const key = `${store}\x00${actor}`;
     const verified = held.get(key);
     if (verified !== undefined && now() - verified < HELD_CACHE_MS)

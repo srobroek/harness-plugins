@@ -315,47 +315,50 @@ export function targetsSettings(target: string, settings: string): boolean {
 }
 
 /**
- * The file a write to `target` really changes, or undefined when that is uncertain. Symbolic links on the
- * final name are followed (up to 40), an existing file is named by its real path, and a missing one by
- * its deepest existing ancestor's real path plus the missing names. A lookup error other than not found,
- * a link loop, a dangling link among the ancestors, or an ancestor that is not a directory gives undefined.
+ * The file a write to `target` really changes, or undefined when that is uncertain.
+ *
+ * An existing file is named by the operating system's `realpath`, which resolves every link, relative
+ * ones against their physical directory. A missing file is named by its deepest existing ancestor's real
+ * path plus the missing names. A dangling link (on the file or on an ancestor), a link loop, an ancestor
+ * that is not a directory, or a lookup error other than not found gives undefined, so the caller
+ * refuses the write rather than guess where it lands.
  */
 export function writeDestination(target: string): string | undefined {
-  let current = resolve(target)
-  for (let hop = 0; ; hop += 1) {
-    if (hop >= 40) return undefined
-    let stat: ReturnType<typeof lstatSync>
-    try {
-      stat = lstatSync(current)
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === "ENOENT") break
-      return undefined
-    }
-    if (!stat.isSymbolicLink()) return attempt(() => realpathSync(current))
-    const link = attempt(() => readlinkSync(current))
-    if (link === undefined) return undefined
-    current = resolve(dirname(current), link)
+  const path = resolve(target)
+  try {
+    return realpathSync.native(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined
   }
-  const rest = [basename(current)]
-  let ancestor = dirname(current)
+  const rest: string[] = []
+  let current = path
   for (;;) {
-    let stat: ReturnType<typeof lstatSync> | undefined
+    let exists = true
     try {
-      stat = lstatSync(ancestor)
+      lstatSync(current)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined
+      exists = false
     }
-    if (stat !== undefined) {
-      // An ancestor that exists must be a directory, through a link that resolves; a dangling one is uncertain.
-      const real = attempt(() => realpathSync(ancestor))
-      if (real === undefined || attempt(() => statSync(real).isDirectory()) !== true) return undefined
-      return join(real, ...rest)
+    if (exists) {
+      // It exists, yet the path through it did not resolve: a dangling link, here or above.
+      if (rest.length === 0) return undefined
+      const real = attempt(() => realpathSync.native(current))
+      return real !== undefined && attempt(() => statSync(real).isDirectory()) === true ? join(real, ...rest) : undefined
     }
-    const parent = dirname(ancestor)
-    if (parent === ancestor) return undefined
-    rest.unshift(basename(ancestor))
-    ancestor = parent
+    const parent = dirname(current)
+    if (parent === current) return undefined
+    rest.unshift(basename(current))
+    current = parent
+  }
+}
+
+/** The refusal for a child's file write in a directory whose Git repository, and so its store, cannot be read. */
+export function unknownStoreRefusal(path: string, dir: string): WorkRefusal {
+  return {
+    gate: WRITE_CLAIM_GATE,
+    cause: `whether ${path} sits beside a Beads store could not be told: Git cannot read the repository at ${dir}`,
+    resolution: "repair the checkout's .git, or write somewhere Git can read",
   }
 }
 

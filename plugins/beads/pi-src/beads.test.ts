@@ -557,7 +557,6 @@ describe("child write gate on a retired store", () => {
     // Without a live claim: each redirected write is refused after asking the store its file really sits in.
     const cases: Array<[string, string, string, string]> = [
       [join(retired, "sym.ts"), retired, liveStore, live],
-      [join(retired, "dangling.ts"), retired, liveStore, live],
       [join(retired, "dirlink", "a.ts"), retired, liveStore, live],
       // A hard link cannot be traced to its other name, so the claim is asked where it sits, with no retirement.
       [join(retired, "hard.ts"), retired, retiredStore, retired],
@@ -570,6 +569,8 @@ describe("child write gate on a retired store", () => {
     }
     // With a live claim, a write through a link into the live checkout passes on that claim.
     const holder = recording(liveStore)
+    // A dangling link's destination is not guessed: the write is refused before any store is asked.
+    expect((await holder.gate.write(join(retired, "dangling.ts"), { ...CHILD, cwd: retired }))?.reason).toContain("could not be resolved")
     expect(await holder.gate.write(join(retired, "sym.ts"), { ...CHILD, cwd: retired })).toBeUndefined()
     expect(await holder.gate.write(join(retired, "dirlink", "b.ts"), { ...CHILD, cwd: retired })).toBeUndefined()
     expect(holder.asked).toEqual([{ store: liveStore, cwd: live }])
@@ -580,6 +581,74 @@ describe("child write gate on a retired store", () => {
     expect(await cached.gate.write(join(other, "a.ts"), { ...CHILD, cwd: other })).toBeUndefined()
     expect((await cached.gate.write(join(other, "into-live.ts"), { ...CHILD, cwd: other }))?.block).toBe(true)
     expect(cached.asked.map((entry) => entry.store)).toEqual([join(other, ".beads"), liveStore])
+  })
+
+  /** A bd that records the store, directory and actor of each claim lookup, and holds a claim only in `holding`. */
+  const recordingBd = (holding: string | undefined) => {
+    const asked: Array<{ store: string | undefined; cwd: string }> = []
+    const run: BdRun = async (cwd, _args, _deadline, env) => {
+      asked.push({ store: env?.BEADS_DIR, cwd })
+      const rows = env?.BEADS_DIR === holding ? [{ id: "ab-1", status: "in_progress", assignee: "pi/root/child" }] : []
+      return { output: JSON.stringify({ schema_version: 1, data: rows }) }
+    }
+    return { asked, run }
+  }
+
+  test("a relative link with .. under a linked directory is checked in the physical store, not the lexical one", async () => {
+    const literal = repoWith("phys-literal", undefined)
+    const via = repoWith("deep/phys-via", undefined)
+    const physical = repoWith("deep/phys-target", undefined)
+    const lexical = repoWith("phys-target", undefined)
+    mkdirSync(join(via, "sub"))
+    writeFileSync(join(physical, "x.ts"), "physical\n")
+    writeFileSync(join(lexical, "x.ts"), "lexical\n")
+    symlinkSync(join(via, "sub"), join(literal, "dirlink"))
+    // From the physical directory deep/phys-via/sub, ../../phys-target is deep/phys-target; read lexically
+    // from phys-literal/dirlink it would be phys-target, a different checkout.
+    symlinkSync("../../phys-target/x.ts", join(via, "sub", "leaf.ts"))
+    const settings = join(base, "missing.settings.json")
+    const path = join(literal, "dirlink", "leaf.ts")
+    expect(writeDestination(path)).toBe(join(physical, "x.ts"))
+    const physicalStore = join(physical, ".beads")
+    const lexicalStore = join(lexical, ".beads")
+
+    // A claim held only in the lexical store does not let the write through, even once it is cached.
+    const lexicalHolder = recordingBd(lexicalStore)
+    const a = setup({}, { pinFor: undefined, settingsPath: settings, run: lexicalHolder.run })
+    expect(await a.write(join(lexical, "y.ts"), { ...CHILD, cwd: lexical })).toBeUndefined()
+    expect((await a.write(path, { ...CHILD, cwd: literal }))?.block).toBe(true)
+    expect(lexicalHolder.asked).toEqual([{ store: lexicalStore, cwd: lexical }, { store: physicalStore, cwd: physical }])
+
+    // A claim in the physical store lets it through, asked once there and then cached under that store.
+    const physicalHolder = recordingBd(physicalStore)
+    const b = setup({}, { pinFor: undefined, settingsPath: settings, run: physicalHolder.run })
+    expect(await b.write(path, { ...CHILD, cwd: literal })).toBeUndefined()
+    expect(await b.write(join(physical, "z.ts"), { ...CHILD, cwd: physical })).toBeUndefined()
+    expect(physicalHolder.asked).toEqual([{ store: physicalStore, cwd: physical }])
+  })
+
+  test("a store whose Git binding cannot be read is unknown, not absent", async () => {
+    const live = repoWith("unknown-live", undefined)
+    const broken = join(base, "unknown-broken")
+    mkdirSync(join(broken, ".beads"), { recursive: true })
+    writeFileSync(join(broken, ".git"), "garbage\n")
+    writeFileSync(join(broken, "f.ts"), "x\n")
+    symlinkSync(join(broken, "f.ts"), join(live, "out.ts"))
+    const holder = recordingBd(join(live, ".beads"))
+    const { write } = setup({}, { pinFor: undefined, settingsPath: join(base, "missing.settings.json"), run: holder.run })
+    for (const [path, cwd] of [[join(live, "out.ts"), live], [join(broken, "g.ts"), broken]] as const) {
+      const result = await write(path, { ...CHILD, cwd })
+      expect({ path, block: result?.block, unknown: result?.reason?.includes("could not be told") }).toEqual({ path, block: true, unknown: true })
+    }
+    // A plain directory and a repository with no ledger are still ungated, and bd is never asked.
+    const plain = join(base, "unknown-plain")
+    mkdirSync(plain)
+    const noLedger = join(base, "unknown-noledger")
+    mkdirSync(noLedger)
+    git(noLedger, "init", "-q")
+    expect(await write(join(plain, "a.ts"), { ...CHILD, cwd: plain })).toBeUndefined()
+    expect(await write(join(noLedger, "a.ts"), { ...CHILD, cwd: noLedger })).toBeUndefined()
+    expect(holder.asked).toEqual([])
   })
 
   test("a write whose destination cannot be resolved is refused", async () => {
@@ -631,7 +700,8 @@ describe("child write gate on a retired store", () => {
         expect(asked(calls)).toBe(true)
       }
     }
-  })
+    // Ten linked worktrees: 29 s at a load average of 43, near the 30 s default.
+  }, 120_000)
 })
 
 describe("child writes to the user settings file", () => {
