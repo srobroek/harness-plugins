@@ -476,7 +476,7 @@ describe("child write gate on a retired store", () => {
     const empty = repoWith("empty", "")
     expect((await gate(empty, settingsWith("empty", [entryFor(empty)]))).result).toBeUndefined()
     const exec = repoWith("exec")
-    chmodSync(join(exec, ".beads", "RETIRED"), 0o755)
+    chmodSync(join(exec, ".beads", "RETIRED"), 0o755) // check-test-executables: retirement marker tests file mode, not script execution
     expect((await gate(exec, settingsWith("exec", [entryFor(exec)]))).result).toBeUndefined()
   })
 
