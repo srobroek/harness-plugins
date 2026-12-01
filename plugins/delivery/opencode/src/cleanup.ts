@@ -1407,6 +1407,32 @@ async function verifyLocalRef(
   return planLocalRef(result.stdout.trim(), receipt.pr.headRefOid)
 }
 
+/**
+ * The last Git read before a removal is dispatched: HEAD and the checked-out branch of the target, read with the target's
+ * pin through the bounded runner, against what the boundary listed. Anything unknown (a read that did not complete, an
+ * unexpected answer) refuses. This narrows the window between proof and removal; it is not an atomic snapshot of Git and
+ * the filesystem, and a process that does not take the delivery locks can still change the tree afterwards.
+ */
+async function verifyHeadAndBranch(
+  boundary: TargetIdentity,
+  run: CliRunner,
+  refReadMs: number,
+): Promise<CleanupFailure | null> {
+  const headArgv = ["rev-parse", "--verify", "HEAD"]
+  const head = await runGit(run, boundary.cwd, headArgv, refReadMs, boundary.pin)
+  if (!completed(head)) return commandFailure("worktree.HEAD", ["git", ...headArgv], head, "exit 0 and the oid proved before the removal")
+  if (head.stdout.trim() !== boundary.target.head) return refuse("worktree.HEAD", head.stdout.trim(), `${boundary.target.head} at the moment of removal`)
+  const branchArgv = ["symbolic-ref", "-q", "HEAD"]
+  const branch = await runGit(run, boundary.cwd, branchArgv, refReadMs, boundary.pin)
+  if (branch.error !== undefined || !branch.ok) return commandFailure("worktree.branch", ["git", ...branchArgv], branch, "a completed branch read")
+  const expected = boundary.target.detached ? null : boundary.target.branch
+  if (expected === null) {
+    // Detached: `symbolic-ref -q` exits 1 with no output; anything else is a change.
+    return branch.exitCode === 1 && branch.stdout.trim() === "" ? null : refuse("worktree.branch", branch.stdout.trim() || `exit ${branch.exitCode}`, "a detached HEAD at the moment of removal")
+  }
+  return branch.exitCode === 0 && branch.stdout.trim() === expected ? null : refuse("worktree.branch", branch.stdout.trim() || `exit ${branch.exitCode}`, `${expected} at the moment of removal`)
+}
+
 async function revalidateBoundary(
   receipt: LandingReceipt,
   cwd: string,
@@ -1785,10 +1811,18 @@ async function cleanupInRepository(
           "the physical worktree and Git pin proved before the leases were taken; nothing was removed",
         )
       }
+      // Last of the awaited observations: HEAD and the branch, read with the pin that the removal below uses.
+      const final = await verifyHeadAndBranch(boundary, run, bounds.refReadMs)
+      if (final !== null) return final
     }
     // An interrupt that arrived during the final lookup still stops the call; once the removal starts, nothing does.
     if ((signal as AbortSignal | undefined)?.aborted === true)
       return refuse("signal", "an abort", "no interrupt before the worktree removal; nothing was removed")
+    // The dispatch boundary, shared by the host and the git route, is synchronous from here: the receipt's path still resolves to
+    // the physical target proved above, then the markers, then the coordination's last check (denial, unsettled reports).
+    if (physicalPath(receipt.worktree.path as string) !== boundary.cwd || worktreePathState(boundary.cwd) !== "directory") {
+      return refuse("worktree.path", `${receipt.worktree.path} (now ${physicalPath(receipt.worktree.path as string) ?? "absent"}, was ${boundary.cwd})`, "the physical worktree proved before the removal; nothing was removed")
+    }
     // The markers were proved before the host listing and the final check, both of which wait. They are
     // proved again here, synchronously, so no wait sits between this proof and the removal call.
     const rebound = markersStillBound(boundary, executionDir, executionPin)

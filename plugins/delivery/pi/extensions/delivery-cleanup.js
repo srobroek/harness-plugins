@@ -3003,6 +3003,23 @@ async function verifyLocalRef(receipt, cwd, run, refReadMs, pin) {
     return commandFailure("branch.localRef", ["git", ...argv], result, `exit 0 and oid ${receipt.pr.headRefOid}`);
   return planLocalRef(result.stdout.trim(), receipt.pr.headRefOid);
 }
+async function verifyHeadAndBranch(boundary, run, refReadMs) {
+  const headArgv = ["rev-parse", "--verify", "HEAD"];
+  const head = await runGit(run, boundary.cwd, headArgv, refReadMs, boundary.pin);
+  if (!completed(head))
+    return commandFailure("worktree.HEAD", ["git", ...headArgv], head, "exit 0 and the oid proved before the removal");
+  if (head.stdout.trim() !== boundary.target.head)
+    return refuse2("worktree.HEAD", head.stdout.trim(), `${boundary.target.head} at the moment of removal`);
+  const branchArgv = ["symbolic-ref", "-q", "HEAD"];
+  const branch = await runGit(run, boundary.cwd, branchArgv, refReadMs, boundary.pin);
+  if (branch.error !== undefined || !branch.ok)
+    return commandFailure("worktree.branch", ["git", ...branchArgv], branch, "a completed branch read");
+  const expected = boundary.target.detached ? null : boundary.target.branch;
+  if (expected === null) {
+    return branch.exitCode === 1 && branch.stdout.trim() === "" ? null : refuse2("worktree.branch", branch.stdout.trim() || `exit ${branch.exitCode}`, "a detached HEAD at the moment of removal");
+  }
+  return branch.exitCode === 0 && branch.stdout.trim() === expected ? null : refuse2("worktree.branch", branch.stdout.trim() || `exit ${branch.exitCode}`, `${expected} at the moment of removal`);
+}
 async function revalidateBoundary(receipt, cwd, run, bounds, git) {
   const identity = await verifyTargetIdentity(receipt, cwd, run, bounds.refReadMs, git);
   if (isFailure(identity))
@@ -3267,9 +3284,15 @@ async function cleanupInRepository(params, cwd, deps) {
       if (again.cwd !== boundary.cwd || again.target.path !== boundary.target.path || again.common !== boundary.common || again.pin.GIT_DIR !== boundary.pin.GIT_DIR || again.pin.GIT_COMMON_DIR !== boundary.pin.GIT_COMMON_DIR) {
         return refuse2("worktree.path", `${receipt.worktree.path} (now ${again.cwd}, was ${boundary.cwd})`, "the physical worktree and Git pin proved before the leases were taken; nothing was removed");
       }
+      const final = await verifyHeadAndBranch(boundary, run, bounds.refReadMs);
+      if (final !== null)
+        return final;
     }
     if (signal?.aborted === true)
       return refuse2("signal", "an abort", "no interrupt before the worktree removal; nothing was removed");
+    if (physicalPath(receipt.worktree.path) !== boundary.cwd || worktreePathState(boundary.cwd) !== "directory") {
+      return refuse2("worktree.path", `${receipt.worktree.path} (now ${physicalPath(receipt.worktree.path) ?? "absent"}, was ${boundary.cwd})`, "the physical worktree proved before the removal; nothing was removed");
+    }
     const rebound = markersStillBound(boundary, executionDir, executionPin);
     if (rebound !== null)
       return rebound;

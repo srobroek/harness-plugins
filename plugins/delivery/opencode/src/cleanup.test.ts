@@ -5267,6 +5267,8 @@ describe("pending cleanup: one remover per worktree", () => {
         removeForReal?: boolean
         /** The receipt to clean up (default: the fixture's). */
         receiptPath?: string
+        /** Wraps the Git runner: a controlled injected observation. */
+        wrapRun?: (run: CliRunner) => CliRunner
       } = {},
     ) => {
       await h.pending.start()
@@ -5283,7 +5285,7 @@ describe("pending cleanup: one remover per worktree", () => {
       }
       const removal = h.pending.removalFor("ses_lead")
       const result = await cleanupDelivery({ receipt: stages.receiptPath ?? h.f.receiptPath }, h.f.main, {
-        run: h.scripted.run,
+        run: stages.wrapRun?.(h.scripted.run) ?? h.scripted.run,
         now: () => NOW + 10,
         env: h.f.env,
         bounds: HEAVY_FIXTURE_BOUNDS,
@@ -5322,6 +5324,80 @@ describe("pending cleanup: one remover per worktree", () => {
       expect(removed(h)).toBe(false)
       // The leases are let go on the refusal.
       expect(await leaseBusy(runningLeaseFile(physicalRoot(receiptDirectory(h.f.env))))).toBe(false)
+      await h.finish()
+    })
+
+    // Controlled injected observations of the target's last Git reads: the answers are made up, nothing is raced.
+    const lastRead = (verb: string, answer: (real: CliResult) => CliResult, arm: () => boolean) => (inner: CliRunner): CliRunner => async (argv, options) => {
+      const real = await inner(argv, options)
+      return arm() && argv.slice(-3).join(" ").includes(verb) ? answer(real) : real
+    }
+    const finalReadStages = (h: Harness, verb: string, answer: (real: CliResult) => CliResult) => {
+      let armed = false
+      return {
+        afterFinalCheck: () => {
+          armed = true
+        },
+        wrapRun: lastRead(verb, answer, () => armed),
+      }
+    }
+
+    test("a HEAD that differs in the last pinned read refuses the removal, and nothing is dispatched", async () => {
+      const h = await harness("final-head-read")
+      const run = await endToEnd(h, finalReadStages(h, "rev-parse --verify HEAD", (real) => ({ ...real, stdout: `${"d".repeat(40)}\n` })))
+      expect(run.dispatched()).toBe(false)
+      expect(refusal(run.result)).toContain("worktree.HEAD")
+      expect(removed(h)).toBe(false)
+      await h.finish()
+    })
+
+    test("a branch that differs in the last pinned read refuses the removal", async () => {
+      const h = await harness("final-branch-read")
+      const run = await endToEnd(h, finalReadStages(h, "symbolic-ref -q HEAD", (real) => ({ ...real, stdout: "refs/heads/another\n" })))
+      expect(run.dispatched()).toBe(false)
+      expect(refusal(run.result)).toContain("worktree.branch")
+      expect(removed(h)).toBe(false)
+      await h.finish()
+    })
+
+    test("a last read that cannot be completed refuses: unknown is not a pass", async () => {
+      const h = await harness("final-read-unknown")
+      const run = await endToEnd(h, finalReadStages(h, "rev-parse --verify HEAD", (real) => ({ ...real, ok: false, exitCode: 128, stdout: "" })))
+      expect(run.dispatched()).toBe(false)
+      expect(run.result.ok).toBe(false)
+      expect(removed(h)).toBe(false)
+      await h.finish()
+    })
+
+    test("a receipt path that resolves elsewhere after the last Git read is refused by the synchronous identity check", async () => {
+      const h = await harness("final-identity-sync")
+      const alias = join(h.f.root, "alias")
+      symlinkSync(h.f.root, alias, "dir")
+      const receipt = buildReceipt({ ...h.f.receipt, now: NOW + 2, worktree: { ...h.f.receipt.worktree, path: join(alias, "linked worktree") } })
+      const receiptPath = writeReceipt(receipt, receiptDirectory(h.f.env, receipt.repo.key))
+      rmSync(h.f.receiptPath)
+      const elsewhereRoot = join(h.f.root, "elsewhere-root")
+      mkdirSync(elsewhereRoot)
+      mkdirSync(join(elsewhereRoot, "linked worktree"))
+      let armed = false
+      const run = await endToEnd(h, {
+        receiptPath,
+        afterFinalCheck: () => {
+          armed = true
+        },
+        // The branch read is the last Git read: the path is repointed as it returns, with no await left before the dispatch.
+        wrapRun: (inner) => async (argv, options) => {
+          const real = await inner(argv, options)
+          if (armed && argv.slice(-3).join(" ").includes("symbolic-ref -q HEAD")) {
+            rmSync(alias)
+            symlinkSync(elsewhereRoot, alias, "dir")
+          }
+          return real
+        },
+      })
+      expect(run.dispatched()).toBe(false)
+      expect(refusal(run.result)).toContain("worktree.path")
+      expect(removed(h)).toBe(false)
       await h.finish()
     })
 
@@ -5410,6 +5486,10 @@ describe("pending cleanup: one remover per worktree", () => {
         // The checkout is really gone and its absence was verified: the cleanup succeeded.
         expect(run.result.ok).toBe(true)
         expect(removed(h)).toBe(true)
+        // Verified removal: the continuation receipt is written, superseding the landing receipt.
+        const cleaned = listReceipts(receiptDirectory(h.f.env, h.f.receipt.repo.key)).filter((receipt) => receipt.outcome === "cleaned")
+        expect(cleaned.map((receipt) => receipt.supersedes)).toEqual([h.f.receipt.receiptId])
+        expect(run.result.ok && run.result.partlyRemoved).toBe(false)
         expect(during).toEqual([true, true, true])
         expect(await leaseBusy(rootsLeaseFile(physicalRoot(rootOf(h, "anchor"))))).toBe(false)
         expect(await leaseBusy(runningLeaseFile(physicalRoot(rootOf(h, "configured"))))).toBe(false)
