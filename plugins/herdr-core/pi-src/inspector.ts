@@ -293,39 +293,44 @@ export function createHcInspector(deps: Deps): InspectorPlugin {
       )
     },
 
-    async status(context) {
-      const binding = readBindingForTarget(context.target)
-      if (!binding) return result(`No hc inspector binding exists for ${label(context.target)}.`)
-      const live = await getTerminal(hc, binding.terminal, context.signal)
-      const current = readHostTarget(binding.targetFile)
-      const run = `Run state: ${context.target.status.state}`
-      if (live?.state !== "live") return result(`The hc side terminal ${binding.terminal} for ${label(context.target)} is closed.\n${run}`)
-      if (current?.seq !== binding.seq) {
-        return result(`The hc side terminal ${binding.terminal} now shows async run ${current?.runId ?? "unknown"}, not ${label(context.target)}.\n${run}`)
-      }
-      return result(`The hc side terminal ${binding.terminal} shows the inspector for ${label(context.target)}.\n${run}\nBinding: ${bindingPath(context.target.asyncDir, context.target.index)}`)
-    },
-
-    async close(context) {
-      const binding = readBindingForTarget(context.target)
-      if (!binding) return result(`No hc inspector binding exists for ${label(context.target)}.`)
-      const current = readHostTarget(binding.targetFile)
-      const showing = current?.seq === binding.seq
-      if (showing) {
-        const live = await getTerminal(hc, binding.terminal, context.signal)
-        if (live?.state === "live") {
-          const r = await hc(["kill", binding.terminal], context.signal)
-          if (r.code !== 0) return result(hcError(`closing ${binding.terminal}`, r), true)
-        }
-      }
-      fs.rmSync(bindingPath(context.target.asyncDir, context.target.index), { force: true })
-      return result(
-        showing
-          ? `Closed the hc side terminal ${binding.terminal} for ${label(context.target)}. The subagent run was not stopped.`
-          : `The hc side terminal ${binding.terminal} shows another run, so it stays open; removed the binding for ${label(context.target)}.`,
-      )
-    },
+    status: (context) => inspectorStatus(hc, context),
+    close: (context) => closeInspector(hc, context),
   }
+}
+
+async function inspectorStatus(hc: Hc, context: InspectorContext): Promise<InspectorResult> {
+  const binding = readBindingForTarget(context.target)
+  if (!binding) return result(`No hc inspector binding exists for ${label(context.target)}.`)
+  const live = await getTerminal(hc, binding.terminal, context.signal)
+  const current = readHostTarget(binding.targetFile)
+  const run = `Run state: ${context.target.status.state}`
+  if (live?.state !== "live") return result(`The hc side terminal ${binding.terminal} for ${label(context.target)} is closed.\n${run}`)
+  if (current?.seq !== binding.seq) {
+    return result(`The hc side terminal ${binding.terminal} now shows async run ${current?.runId ?? "unknown"}, not ${label(context.target)}.\n${run}`)
+  }
+  return result(`The hc side terminal ${binding.terminal} shows the inspector for ${label(context.target)}.\n${run}\nBinding: ${bindingPath(context.target.asyncDir, context.target.index)}`)
+}
+
+async function closeInspector(hc: Hc, context: InspectorContext): Promise<InspectorResult> {
+  const binding = readBindingForTarget(context.target)
+  if (!binding) return result(`No hc inspector binding exists for ${label(context.target)}.`)
+  const shows = () => readHostTarget(binding.targetFile)?.seq === binding.seq
+  let showing = shows()
+  if (showing) {
+    const live = await getTerminal(hc, binding.terminal, context.signal)
+    // An open for another run may have retargeted the pane during that lookup: check again before the kill.
+    showing = shows()
+    if (showing && live?.state === "live") {
+      const r = await hc(["kill", binding.terminal], context.signal)
+      if (r.code !== 0) return result(hcError(`closing ${binding.terminal}`, r), true)
+    }
+  }
+  fs.rmSync(bindingPath(context.target.asyncDir, context.target.index), { force: true })
+  return result(
+    showing
+      ? `Closed the hc side terminal ${binding.terminal} for ${label(context.target)}. The subagent run was not stopped.`
+      : `The hc side terminal ${binding.terminal} shows another run, so it stays open; removed the binding for ${label(context.target)}.`,
+  )
 }
 
 /** Runs hc with no shell, bounded so a stuck core cannot hang the inspector action. */
