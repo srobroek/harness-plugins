@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
@@ -352,6 +353,72 @@ describe("child write gate", () => {
   test("a bd answer the gate cannot read refuses the write", async () => {
     const { write } = setup({}, { pinFor: store, run: async () => ({ failure: "bd command timed out" }) })
     expect((await write("a.ts", CHILD))?.reason).toContain("could not be read (bd command timed out)")
+  })
+})
+
+describe("child write gate on a retired store", () => {
+  const MARKER = "Retired by the repository owner; no bead can be claimed.\n"
+  const git = (cwd: string, ...args: string[]) => {
+    const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" })
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`)
+  }
+  /** A repo with a `.beads` dir; `commit` decides whether the marker is committed. */
+  const fixture = (name: string, marker: string | "symlink" | undefined, commit: boolean) => {
+    const dir = join(root, name)
+    mkdirSync(join(dir, ".beads"), { recursive: true })
+    git(dir, "init", "-q")
+    writeFileSync(join(dir, ".beads", "config.yaml"), "x\n")
+    if (marker === "symlink") symlinkSync(join(dir, ".beads", "config.yaml"), join(dir, ".beads", "RETIRED"))
+    else if (marker !== undefined) writeFileSync(join(dir, ".beads", "RETIRED"), marker)
+    git(dir, "add", "-A")
+    if (!commit) git(dir, "reset", "-q")
+    git(dir, "commit", "-q", "--allow-empty", "-m", "init", ...(commit ? [] : []))
+    return dir
+  }
+  const gate = async (dir: string, cwd = dir) => {
+    const { write, calls } = setup({}, { pinFor: () => join(dir, ".beads") })
+    const result = await write(join(cwd, "a.ts"), { ...CHILD, cwd })
+    return { result, calls }
+  }
+
+  test("a committed regular marker lets a write through without asking bd", async () => {
+    const { result, calls } = await gate(fixture("r-direct", MARKER, true))
+    expect(result).toBeUndefined()
+    expect(calls).toEqual([])
+  })
+
+  test("a linked checkout of a retired store writes without asking bd", async () => {
+    const dir = fixture("r-linked", MARKER, true)
+    const linked = join(root, "r-linked-wt")
+    git(dir, "worktree", "add", "-q", linked, "-b", "feature")
+    const { result, calls } = await gate(dir, linked)
+    expect(result).toBeUndefined()
+    expect(calls).toEqual([])
+  })
+
+  test("a planted, uncommitted marker does not retire the store", async () => {
+    const dir = fixture("r-planted", undefined, true)
+    writeFileSync(join(dir, ".beads", "RETIRED"), MARKER)
+    const { result } = await gate(dir)
+    expect(result?.block).toBe(true)
+  })
+
+  test("a staged but uncommitted marker does not retire the store", async () => {
+    const { result } = await gate(fixture("r-staged", MARKER, false))
+    expect(result?.block).toBe(true)
+  })
+
+  test("a marker edited after commit does not retire the store", async () => {
+    const dir = fixture("r-edited", MARKER, true)
+    writeFileSync(join(dir, ".beads", "RETIRED"), "changed\n")
+    expect((await gate(dir)).result?.block).toBe(true)
+  })
+
+  test("empty, symlinked and absent markers do not retire the store", async () => {
+    for (const [name, marker] of [["r-empty", ""], ["r-link", "symlink"], ["r-none", undefined]] as const) {
+      const { result } = await gate(fixture(name, marker, true))
+      expect(result?.block).toBe(true)
+    }
   })
 })
 

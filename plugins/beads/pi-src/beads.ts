@@ -22,6 +22,7 @@ import { type TSchema, Type } from "typebox"
 import { contentionAdvisory } from "../opencode/src/claims.ts"
 import { FORMULAS_DESCRIPTION, FORMULAS_INPUT, FORMULAS_TOOL, runFormulas } from "../opencode/src/formulas.ts"
 import { type BdRun, bdStoreDir, GateAdmitter, lifecycleBdEnvironment, runBdResult } from "../opencode/src/gate-admission.ts"
+import { storeRetired } from "../opencode/src/retired-marker.ts"
 import { actorEnvironment, decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "../opencode/src/shell-gates.ts"
 import { pinnedEnvironment, selectionExports, selectStore, withoutInheritedPin } from "../opencode/src/store-pin.ts"
 import {
@@ -213,6 +214,8 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     const dir = existingDirectory(target)
     const store = cachedPinFor(dir)
     if (store === undefined) return undefined
+    // A store with trusted, committed retirement evidence has no claims to ask bd about.
+    if (storeRetired(store)) return undefined
     const key = `${store}\0${actor}`
     const verified = held.get(key)
     if (verified !== undefined && now() - verified < HELD_CACHE_MS) return undefined
