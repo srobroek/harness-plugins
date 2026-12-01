@@ -3,7 +3,9 @@
  *
  * Registration goes through pi-subagents' synchronous `pi-subagents:inspector-register:v1` event, so this package
  * needs no runtime dependency on pi-subagents. It registers on every session start, after every extension has loaded,
- * and disposes on shutdown. Without pi-subagents, or outside an hc terminal, it does nothing.
+ * and disposes on shutdown. Without pi-subagents, outside an hc terminal, or in a pi-subagents child (which inherits
+ * `HC_TERMINAL_ID` without owning that terminal, so its inspector would take over the parent's side terminal), it does
+ * nothing.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
@@ -27,9 +29,18 @@ export function registerInspector(events: Pick<ExtensionAPI["events"], "emit">, 
   return request.result.registration
 }
 
-export function createHerdrCoreExtension(overrides: Partial<Deps> = {}) {
+/** pi-subagents sets this in every child process it starts. */
+export const SUBAGENT_CHILD_ENV = "PI_SUBAGENT_CHILD"
+
+export function isSubagentChild(env: NodeJS.ProcessEnv): boolean {
+  return env[SUBAGENT_CHILD_ENV] === "1"
+}
+
+export function createHerdrCoreExtension(overrides: Partial<Deps> & { env?: NodeJS.ProcessEnv } = {}) {
   return (pi: ExtensionAPI): void => {
-    const plugin = createHcInspector({ hc: overrides.hc ?? execHc(), stateDir: overrides.stateDir ?? defaultStateDir(process.env) })
+    const env = overrides.env ?? process.env
+    if (isSubagentChild(env)) return
+    const plugin = createHcInspector({ hc: overrides.hc ?? execHc(), stateDir: overrides.stateDir ?? defaultStateDir(env) })
     let registration: Registration | undefined
     pi.on("session_start", () => {
       registration?.dispose()

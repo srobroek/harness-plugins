@@ -21,6 +21,8 @@ settings.
   `pi-subagents:inspector-register:v1` event.
 - pi-subagents tries its built-in Herdr, Ghostty and tmux inspectors first. It uses `hc`
   when none of them applies and `HC_TERMINAL_ID` is not blank.
+- In a pi-subagents child (`PI_SUBAGENT_CHILD=1`), the extension registers nothing. A
+  child inherits `HC_TERMINAL_ID` but does not own that terminal.
 - The first `inspector.open` starts a side terminal with `hc run --bg`. There is one
   side terminal for each parent hc terminal. Its name is `pi-inspect-` followed by the
   parent's terminal ID, in lowercase.
