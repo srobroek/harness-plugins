@@ -175,7 +175,7 @@ function keepFallback(id, owners, owned, exists) {
 import { createHash as createHash3, randomUUID as randomUUID3 } from "crypto";
 import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, realpathSync as realpathSync2, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
 import { homedir, hostname as hostname2 } from "os";
-import { join as join3, resolve as resolve2, sep } from "path";
+import { basename, join as join3, resolve as resolve2, sep } from "path";
 
 // lib/src/bounded-read.ts
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "fs";
@@ -1107,7 +1107,7 @@ function physicalRoot(path) {
       const parent = resolve2(existing, "..");
       if (parent === existing)
         return absolute;
-      rest.unshift(existing.slice(parent.length + 1));
+      rest.unshift(basename(existing));
       existing = parent;
     }
   }
@@ -1146,6 +1146,125 @@ async function registerRoot(anchor, entry, lease = {}, alive = processAlive) {
   if (result.kind === "failed")
     throw new Error(result.reason, { cause: result.cause });
   return root;
+}
+function readRoots(anchor, clock) {
+  const home = physicalRoot(anchor);
+  const directory = rootsDirectory(home);
+  let names;
+  try {
+    names = readdirSync3(directory).filter((name) => name.endsWith(".json"));
+  } catch (error) {
+    return { roots: [], unreadable: error.code !== "ENOENT" };
+  }
+  if (names.length > MAX_REGISTRY_SCAN)
+    return { roots: [], unreadable: true };
+  const roots = new Set;
+  let live = 0;
+  for (const name of names) {
+    const read = readBoundedBytes(join3(directory, name), MAX_ROOT_ENTRY_BYTES);
+    if (read.kind === "absent")
+      continue;
+    const entry = read.kind === "unreadable" ? undefined : parseRootEntry(read.bytes.toString("utf8"));
+    if (entry === undefined)
+      return { roots: [], unreadable: true };
+    if (entry.host === clock.host && !clock.alive(entry.pid))
+      continue;
+    if (++live > MAX_REGISTERED_ROOTS)
+      return { roots: [], unreadable: true };
+    const root = physicalRoot(entry.root);
+    if (root !== home)
+      roots.add(root);
+  }
+  return { roots: [...roots].sort(), unreadable: false };
+}
+var NOT_WRITABLE = "the running-work store is not writable, so running work cannot be ruled out";
+var UNREADABLE = "the running-work reports cannot be read, so running work cannot be ruled out";
+var NO_REGISTRY = "the registry of receipts roots cannot be read, so running work cannot be ruled out";
+function readEvery(roots) {
+  const reports = [];
+  for (const root of roots) {
+    if (!reportsWritable(root))
+      return { reports, refusal: NOT_WRITABLE };
+    const read = readReports(root);
+    if (read.unreadable)
+      return { reports, refusal: UNREADABLE };
+    for (const report of read.reports)
+      reports.push({ ...report, root });
+  }
+  return { reports };
+}
+async function reportsBlockRemoval(check) {
+  const blocked = (reason) => ({ kind: "blocked", reason });
+  const anchor = physicalRoot(check.root);
+  const clock = () => ({ now: check.now(), host: check.host ?? hostname2(), instance: check.instance ?? "", alive: check.alive ?? processAlive });
+  const rootsNow = () => {
+    const registered = readRoots(anchor, clock());
+    return registered.unreadable ? { refusal: NO_REGISTRY } : { roots: [...new Set([anchor, ...registered.roots, ...(check.extraRoots ?? []).map(physicalRoot)])].sort() };
+  };
+  const key = (report) => `${report.root}\x00${report.sessionID}\x00${report.instance}`;
+  const first = rootsNow();
+  if ("refusal" in first)
+    return blocked(first.refusal);
+  const early = readEvery(first.roots);
+  if (early.refusal !== undefined)
+    return blocked(early.refusal);
+  const seen = new Map(early.reports.map((report) => [key(report), reportVersion(report)]));
+  const cache = new Map;
+  const lookUp = async (reports) => {
+    await Promise.all(neededLookups(reports, check.forms, clock()).map(async (id) => void cache.set(id, await check.lookup(id))));
+  };
+  await lookUp(early.reports);
+  const held = [];
+  const releaseAll = async () => {
+    for (const lease of held.splice(0).reverse())
+      await lease.release();
+  };
+  const take = async (path) => {
+    try {
+      mkdirSync3(resolve2(path, ".."), { recursive: true });
+      const taken = await holdLease(path, { owner: "running-report check", ...check.lease });
+      if (taken.kind !== "held")
+        return `the running-work store lease could not be taken (${taken.reason}), so running work cannot be ruled out`;
+      held.push(taken);
+      return;
+    } catch (error) {
+      return `the running-work store lease could not be taken (${error instanceof Error ? error.message : String(error)}), so running work cannot be ruled out`;
+    }
+  };
+  try {
+    let roots = first.roots;
+    if (check.holdLease === true) {
+      const why = await take(rootsLeaseFile(anchor));
+      if (why !== undefined)
+        return blocked(why);
+      const locked = rootsNow();
+      if ("refusal" in locked) {
+        await releaseAll();
+        return blocked(locked.refusal);
+      }
+      roots = locked.roots;
+      for (const root of roots) {
+        const failed = await take(runningLeaseFile(root));
+        if (failed !== undefined) {
+          await releaseAll();
+          return blocked(failed);
+        }
+      }
+      const peek = readEvery(roots);
+      if (peek.refusal === undefined)
+        await lookUp(peek.reports.filter((report) => seen.get(key(report)) !== reportVersion(report)));
+    }
+    const unsettled = check.settled?.();
+    const last = readEvery(roots);
+    const reason = unsettled ?? last.refusal ?? reportBlock(last.reports, check.forms, (id) => cache.get(id), clock(), check.canonical);
+    if (reason === undefined)
+      return held.length === 0 ? { kind: "free" } : { kind: "free", lease: { kind: "held", release: releaseAll } };
+    await releaseAll();
+    return blocked(reason);
+  } catch (error) {
+    await releaseAll();
+    throw error;
+  }
 }
 
 // lib/src/shell-result.ts
@@ -1413,7 +1532,7 @@ function textAfterCleanup(text, report) {
 
 // plugins/delivery/opencode/src/cleanup.ts
 import { existsSync as existsSync2, lstatSync as lstatSync4, realpathSync as realpathSync5 } from "fs";
-import { basename as basename3, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep3 } from "path";
+import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep3 } from "path";
 import { isDeepStrictEqual } from "util";
 
 // lib/src/checkout-marker.ts
@@ -1632,7 +1751,7 @@ var package_default = {
 // plugins/delivery/opencode/src/forge-adapter.ts
 import { mkdirSync as mkdirSync4, mkdtempSync, realpathSync as realpathSync3, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "fs";
 import { devNull as devNull2, tmpdir } from "os";
-import { basename, dirname as dirname2, join as join5, resolve as resolve3, sep as sep2 } from "path";
+import { basename as basename2, dirname as dirname2, join as join5, resolve as resolve3, sep as sep2 } from "path";
 
 // lib/src/safe-git.ts
 import { devNull } from "os";
@@ -2262,7 +2381,7 @@ function readCheckoutObjects(stdout, cwd, commonDir) {
   const shallowFile = resolve3(cwd, shallowPath);
   let physicalShallow;
   try {
-    physicalShallow = join5(realpathSync3(dirname2(shallowFile)), basename(shallowFile));
+    physicalShallow = join5(realpathSync3(dirname2(shallowFile)), basename2(shallowFile));
   } catch {
     return { reason: `${label}: observed a shallow path ${shallowFile} whose directory does not resolve` };
   }
@@ -2508,7 +2627,7 @@ import {
   unlinkSync as unlinkSync2,
   writeFileSync as writeFileSync5
 } from "fs";
-import { basename as basename2, dirname as dirname3, isAbsolute, join as join6, resolve as resolve4 } from "path";
+import { basename as basename3, dirname as dirname3, isAbsolute, join as join6, resolve as resolve4 } from "path";
 var RECEIPT_SCHEMA = "omp.receipt.landing";
 var RECEIPT_SCHEMAS = [RECEIPT_SCHEMA, "delivery.receipt.landing"];
 var RECEIPT_VERSION = 1;
@@ -2661,7 +2780,7 @@ function receiptDirectory(env = process.env, key) {
 }
 function provenReceiptDirectory(env, key) {
   const composed = resolve4(receiptDirectory(env, key));
-  const receiptsName = basename2(dirname3(composed));
+  const receiptsName = basename3(dirname3(composed));
   const parent = dirname3(dirname3(composed));
   const missing = (error) => {
     const code = error.code;
@@ -3125,7 +3244,7 @@ function readReceipt(path) {
   if (path !== canonicalPath) {
     return refuse("path", path, `the canonical receipt path ${canonicalPath}`);
   }
-  const name = basename2(path);
+  const name = basename3(path);
   if (!RECEIPT_FILE.test(name)) {
     return refuse("path", path, "a canonical receiptId.json basename");
   }
@@ -3596,7 +3715,7 @@ function canonicalReceiptPath(raw, cwd, directory) {
   }
   if (parent !== directory)
     return refuse2("receipt.path", supplied, `a direct entry under ${show2(directory)}`);
-  const target = join7(directory, basename3(supplied));
+  const target = join7(directory, basename4(supplied));
   let stat;
   try {
     stat = lstatSync4(target);
@@ -3625,7 +3744,7 @@ async function resolveReceipt(params, cwd, env, refReadMs, git, head) {
   let receipt = null;
   let receiptPath = null;
   if (params.receipt !== undefined) {
-    const named = basename3(dirname4(resolve6(cwd, params.receipt)));
+    const named = basename4(dirname4(resolve6(cwd, params.receipt)));
     if (/^[0-9a-f]{16}$/.test(named) && named !== key)
       return { tag: "refused", failure: foreignRepository() };
     if (!proof.ok)
@@ -3950,7 +4069,7 @@ function registeredRecord(records, target) {
     if (real !== null)
       return real;
     const parent = physicalPath(dirname4(full));
-    return parent === null ? full : join7(parent, basename3(full));
+    return parent === null ? full : join7(parent, basename4(full));
   };
   const expected = canonical(target);
   for (const item of records) {
@@ -6510,9 +6629,9 @@ function watchEvents(deps) {
 }
 
 // lib/src/session-eviction.ts
-import { basename as basename4, dirname as dirname5 } from "path";
+import { basename as basename5, dirname as dirname5 } from "path";
 function canonicalCheckout(commonDir, fallback) {
-  if (commonDir !== undefined && basename4(commonDir) === ".git")
+  if (commonDir !== undefined && basename5(commonDir) === ".git")
     return dirname5(commonDir);
   return fallback;
 }
@@ -7214,16 +7333,6 @@ function createPendingCleanup(deps) {
     if (result.kind === "failed")
       throw new Error(result.reason, { cause: result.cause });
     return result.value;
-  };
-  const takeStore = async () => {
-    const why = (reason) => `the running-work store lease could not be taken (${reason}), so running work cannot be ruled out`;
-    try {
-      mkdirSync8(reportsRoot(), { recursive: true });
-      const taken = await holdLease(leaseFile(), leaseOptions());
-      return taken.kind === "held" ? taken : why(taken.reason);
-    } catch (error) {
-      return why(error instanceof Error ? error.message : String(error));
-    }
   };
   const releaseStore = async (hold) => {
     const lease = hold?.lease;
@@ -7975,62 +8084,33 @@ function createPendingCleanup(deps) {
   };
   const reportClock = () => ({ now: (deps.fileNow ?? Date.now)(), host: hostname3(), instance: activation, alive: processAlive });
   const runningBlock = async (worktree, hold, spellings = []) => {
-    const unreadable = "the running-work reports cannot be read, so running work cannot be ruled out";
-    const root = reportsRoot();
     if (hold?.lease === undefined && retryOn("check"))
       await retryUnsettled();
     const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])];
     const early = stuck(forms);
     if (early !== undefined)
       return early;
-    if (!reportsWritable(root))
-      return "the running-work store is not writable, so running work cannot be ruled out";
-    const first = readReports(root);
-    if (first.unreadable)
-      return unreadable;
-    const seenKey = (report) => `${report.sessionID}\x00${report.instance}`;
-    const seen = new Map(first.reports.map((report) => [seenKey(report), reportVersion(report)]));
-    const cache = new Map;
-    const lookUp = async (ids) => {
-      await Promise.all(ids.map(async (id) => void cache.set(id, await sessionState(id))));
-    };
-    await lookUp(neededLookups(first.reports, forms, reportClock()));
-    let leased = false;
-    if (hold?.active === true) {
+    if (hold?.active === true)
       await releaseStore(hold);
-      const taken = await takeStore();
-      if (typeof taken === "string")
-        return taken;
-      hold.lease = taken;
-      leased = true;
+    const checked = await reportsBlockRemoval({
+      root: deps.discoveryRoot ?? receiptDirectory(env),
+      extraRoots: [reportsRoot(), receiptDirectory(env)],
+      forms,
+      lookup: sessionState,
+      canonical: canonicalDirectory,
+      now: deps.fileNow ?? Date.now,
+      instance: activation,
+      holdLease: hold?.active === true,
+      lease: leaseOptions(),
+      settled: () => stuck(forms)
+    });
+    if (checked.kind === "blocked") {
+      console.error(`delivery: cleanup of ${worktree} is held: ${checked.reason}`);
+      return checked.reason;
     }
-    const refuse = async (why) => {
-      if (leased)
-        await releaseStore(hold);
-      return why;
-    };
-    try {
-      if (leased) {
-        const peek = readReports(root);
-        if (!peek.unreadable)
-          await lookUp(neededLookups(peek.reports.filter((report) => seen.get(seenKey(report)) !== reportVersion(report)), forms, reportClock()));
-      }
-      const again = stuck(forms);
-      if (again !== undefined)
-        return await refuse(again);
-      const last = readReports(root);
-      if (last.unreadable)
-        return await refuse(unreadable);
-      const blocked = reportBlock(last.reports, forms, (id) => cache.get(id), reportClock(), canonicalDirectory);
-      if (blocked === undefined)
-        return;
-      console.error(`delivery: cleanup of ${worktree} is held: ${blocked}`);
-      return await refuse(blocked);
-    } catch (error) {
-      if (leased)
-        await releaseStore(hold);
-      throw error;
-    }
+    if (hold !== undefined && checked.lease !== undefined)
+      hold.lease = checked.lease;
+    return;
   };
   const startedIn = (job) => {
     if (job.kind !== "shell" || job.sessionID === undefined || job.shellID === undefined)
@@ -8531,7 +8611,7 @@ async function setupDelivery(ctx, overrides = {}) {
     ctx,
     cwd: directory,
     env: environment(options),
-    ...reportsRoot === undefined ? {} : { reportsRoot },
+    ...reportsRoot === undefined ? {} : { reportsRoot, discoveryRoot: physicalRoot(receiptsRoot(discoveryEnv)) },
     gitlabHosts: options.gitlabHosts,
     host: () => hostWorktrees(ctx),
     hostFor: () => worktreeRegistry(ctx),

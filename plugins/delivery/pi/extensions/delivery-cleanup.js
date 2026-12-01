@@ -418,7 +418,7 @@ async function holdLease(lockPath, options) {
 import { createHash as createHash3, randomUUID as randomUUID3 } from "crypto";
 import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, realpathSync as realpathSync2, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
 import { homedir, hostname as hostname2 } from "os";
-import { join as join3, resolve as resolve2, sep } from "path";
+import { basename, join as join3, resolve as resolve2, sep } from "path";
 
 // lib/src/worktree-locks.ts
 import { createHash as createHash2, randomUUID as randomUUID2 } from "crypto";
@@ -806,7 +806,7 @@ function ownershipDeferral(ownership) {
 
 // plugins/delivery/opencode/src/cleanup.ts
 import { existsSync, lstatSync as lstatSync4, realpathSync as realpathSync5 } from "fs";
-import { basename as basename3, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep3 } from "path";
+import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep3 } from "path";
 import { isDeepStrictEqual } from "util";
 
 // lib/src/checkout-marker.ts
@@ -989,7 +989,7 @@ var package_default = {
 // plugins/delivery/opencode/src/forge-adapter.ts
 import { mkdirSync as mkdirSync4, mkdtempSync, realpathSync as realpathSync3, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "fs";
 import { devNull as devNull2, tmpdir } from "os";
-import { basename, dirname as dirname2, join as join5, resolve as resolve3, sep as sep2 } from "path";
+import { basename as basename2, dirname as dirname2, join as join5, resolve as resolve3, sep as sep2 } from "path";
 
 // lib/src/safe-git.ts
 import { devNull } from "os";
@@ -1522,7 +1522,7 @@ import {
   unlinkSync as unlinkSync2,
   writeFileSync as writeFileSync5
 } from "fs";
-import { basename as basename2, dirname as dirname3, isAbsolute, join as join6, resolve as resolve4 } from "path";
+import { basename as basename3, dirname as dirname3, isAbsolute, join as join6, resolve as resolve4 } from "path";
 var RECEIPT_SCHEMA = "omp.receipt.landing";
 var RECEIPT_SCHEMAS = [RECEIPT_SCHEMA, "delivery.receipt.landing"];
 var RECEIPT_VERSION = 1;
@@ -1671,7 +1671,7 @@ function receiptDirectory(env = process.env, key) {
 }
 function provenReceiptDirectory(env, key) {
   const composed = resolve4(receiptDirectory(env, key));
-  const receiptsName = basename2(dirname3(composed));
+  const receiptsName = basename3(dirname3(composed));
   const parent = dirname3(dirname3(composed));
   const missing = (error) => {
     const code = error.code;
@@ -2135,7 +2135,7 @@ function readReceipt(path) {
   if (path !== canonicalPath) {
     return refuse("path", path, `the canonical receipt path ${canonicalPath}`);
   }
-  const name = basename2(path);
+  const name = basename3(path);
   if (!RECEIPT_FILE.test(name)) {
     return refuse("path", path, "a canonical receiptId.json basename");
   }
@@ -2602,7 +2602,7 @@ function canonicalReceiptPath(raw, cwd, directory) {
   }
   if (parent !== directory)
     return refuse2("receipt.path", supplied, `a direct entry under ${show2(directory)}`);
-  const target = join7(directory, basename3(supplied));
+  const target = join7(directory, basename4(supplied));
   let stat;
   try {
     stat = lstatSync4(target);
@@ -2631,7 +2631,7 @@ async function resolveReceipt(params, cwd, env, refReadMs, git, head) {
   let receipt = null;
   let receiptPath = null;
   if (params.receipt !== undefined) {
-    const named = basename3(dirname4(resolve6(cwd, params.receipt)));
+    const named = basename4(dirname4(resolve6(cwd, params.receipt)));
     if (/^[0-9a-f]{16}$/.test(named) && named !== key)
       return { tag: "refused", failure: foreignRepository() };
     if (!proof.ok)
@@ -2950,7 +2950,7 @@ function registeredRecord(records, target) {
     if (real !== null)
       return real;
     const parent = physicalPath(dirname4(full));
-    return parent === null ? full : join7(parent, basename3(full));
+    return parent === null ? full : join7(parent, basename4(full));
   };
   const expected = canonical(target);
   for (const item of records) {

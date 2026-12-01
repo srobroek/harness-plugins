@@ -234,7 +234,7 @@ export async function setupDelivery(
     ctx,
     cwd: directory,
     env: environment(options),
-    ...(reportsRoot === undefined ? {} : { reportsRoot }),
+    ...(reportsRoot === undefined ? {} : { reportsRoot, discoveryRoot: physicalRoot(receiptsRoot(discoveryEnv)) }),
     gitlabHosts: options.gitlabHosts,
     host: () => hostWorktrees(ctx),
     hostFor: () => worktreeRegistry(ctx),

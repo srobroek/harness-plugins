@@ -1626,7 +1626,7 @@ import { join as join4, resolve as resolve3 } from "path";
 import { createHash as createHash3, randomUUID as randomUUID3 } from "crypto";
 import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, realpathSync as realpathSync2, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
 import { homedir, hostname as hostname2 } from "os";
-import { join as join3, resolve as resolve2, sep } from "path";
+import { basename, join as join3, resolve as resolve2, sep } from "path";
 var MAX_REPORT_BYTES = 1024 * 1024;
 function receiptsRoot(env = process.env) {
   const configured = env.DELIVERY_RECEIPTS_DIR?.trim() ?? "";
@@ -1838,7 +1838,7 @@ function physicalRoot(path) {
       const parent = resolve2(existing, "..");
       if (parent === existing)
         return absolute;
-      rest.unshift(existing.slice(parent.length + 1));
+      rest.unshift(basename(existing));
       existing = parent;
     }
   }
@@ -1893,10 +1893,10 @@ function readEvery(roots) {
 async function reportsBlockRemoval(check) {
   const blocked = (reason) => ({ kind: "blocked", reason });
   const anchor = physicalRoot(check.root);
-  const clock = () => ({ now: check.now(), host: check.host ?? hostname2(), instance: "", alive: check.alive ?? processAlive });
+  const clock = () => ({ now: check.now(), host: check.host ?? hostname2(), instance: check.instance ?? "", alive: check.alive ?? processAlive });
   const rootsNow = () => {
     const registered = readRoots(anchor, clock());
-    return registered.unreadable ? { refusal: NO_REGISTRY } : { roots: [anchor, ...registered.roots].sort() };
+    return registered.unreadable ? { refusal: NO_REGISTRY } : { roots: [...new Set([anchor, ...registered.roots, ...(check.extraRoots ?? []).map(physicalRoot)])].sort() };
   };
   const key = (report) => `${report.root}\x00${report.sessionID}\x00${report.instance}`;
   const first = rootsNow();
@@ -1951,8 +1951,9 @@ async function reportsBlockRemoval(check) {
       if (peek.refusal === undefined)
         await lookUp(peek.reports.filter((report) => seen.get(key(report)) !== reportVersion(report)));
     }
+    const unsettled = check.settled?.();
     const last = readEvery(roots);
-    const reason = last.refusal ?? reportBlock(last.reports, check.forms, (id) => cache.get(id), clock(), check.canonical);
+    const reason = unsettled ?? last.refusal ?? reportBlock(last.reports, check.forms, (id) => cache.get(id), clock(), check.canonical);
     if (reason === undefined)
       return held.length === 0 ? { kind: "free" } : { kind: "free", lease: { kind: "held", release: releaseAll } };
     await releaseAll();
@@ -1964,9 +1965,9 @@ async function reportsBlockRemoval(check) {
 }
 
 // lib/src/session-eviction.ts
-import { basename, dirname } from "path";
+import { basename as basename2, dirname } from "path";
 function canonicalCheckout(commonDir, fallback) {
-  if (commonDir !== undefined && basename(commonDir) === ".git")
+  if (commonDir !== undefined && basename2(commonDir) === ".git")
     return dirname(commonDir);
   return fallback;
 }

@@ -21,7 +21,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir, hostname } from "node:os"
-import { join, resolve, sep } from "node:path"
+import { basename, join, resolve, sep } from "node:path"
 import { readBoundedBytes } from "@srobroek/opencode-lib/bounded-read"
 import { type HeldLease, holdLease, type LeaseOptions, withLease } from "@srobroek/opencode-lib/lease-lock"
 import { processAlive } from "@srobroek/opencode-lib/subprocess"
@@ -413,7 +413,7 @@ export function physicalRoot(path: string): string {
     } catch {
       const parent = resolve(existing, "..")
       if (parent === existing) return absolute
-      rest.unshift(existing.slice(parent.length + 1))
+      rest.unshift(basename(existing))
       existing = parent
     }
   }
@@ -499,6 +499,12 @@ export type RemovalCheck = {
   lease?: Omit<LeaseOptions, "owner">
   host?: string
   alive?: (pid: number) => boolean
+  /** Roots to judge besides the anchor and the registered ones (Delivery's own reports root and its configured receipts root, which may be undiscoverable). */
+  extraRoots?: readonly string[]
+  /** This reader's server instance: its own reports count as live and its sessions are looked up. Default none. */
+  instance?: string
+  /** Read synchronously right before the last read, after every await: a reason holds the removal. */
+  settled?: () => string | undefined
 }
 
 type RootReports = { reports: Array<StoredReport & { root: string }>; refusal?: string }
@@ -531,11 +537,11 @@ function readEvery(roots: readonly string[]): RootReports {
 export async function reportsBlockRemoval(check: RemovalCheck): Promise<{ kind: "free"; lease?: HeldLease } | { kind: "blocked"; reason: string }> {
   const blocked = (reason: string) => ({ kind: "blocked" as const, reason })
   const anchor = physicalRoot(check.root)
-  const clock = (): ReportClock => ({ now: check.now(), host: check.host ?? hostname(), instance: "", alive: check.alive ?? processAlive })
+  const clock = (): ReportClock => ({ now: check.now(), host: check.host ?? hostname(), instance: check.instance ?? "", alive: check.alive ?? processAlive })
   /** The roots to judge now, in lease order. */
   const rootsNow = (): { roots: string[] } | { refusal: string } => {
     const registered = readRoots(anchor, clock())
-    return registered.unreadable ? { refusal: NO_REGISTRY } : { roots: [anchor, ...registered.roots].sort() }
+    return registered.unreadable ? { refusal: NO_REGISTRY } : { roots: [...new Set([anchor, ...registered.roots, ...(check.extraRoots ?? []).map(physicalRoot)])].sort() }
   }
   const key = (report: StoredReport & { root: string }) => `${report.root}\0${report.sessionID}\0${report.instance}`
   const first = rootsNow()
@@ -585,8 +591,9 @@ export async function reportsBlockRemoval(check: RemovalCheck): Promise<{ kind: 
       const peek = readEvery(roots)
       if (peek.refusal === undefined) await lookUp(peek.reports.filter((report) => seen.get(key(report)) !== reportVersion(report)))
     }
+    const unsettled = check.settled?.()
     const last = readEvery(roots)
-    const reason = last.refusal ?? reportBlock(last.reports, check.forms, (id) => cache.get(id), clock(), check.canonical)
+    const reason = unsettled ?? last.refusal ?? reportBlock(last.reports, check.forms, (id) => cache.get(id), clock(), check.canonical)
     if (reason === undefined) return held.length === 0 ? { kind: "free" } : { kind: "free", lease: { kind: "held", release: releaseAll } }
     await releaseAll()
     return blocked(reason)

@@ -11,6 +11,8 @@ import {
   reportsBlockRemoval,
   rootsDirectory,
   rootsLeaseFile,
+  runningDirectory,
+  runningLeaseFile,
   writeReport,
 } from "./running-reports.ts"
 
@@ -150,5 +152,30 @@ describe("root registration", () => {
     expect(readRoots(anchor, { host: hostname(), alive: () => true }).roots).toEqual([realpathSync(override)])
     reportIn(override)
     expect((await check({ holdLease: true })).kind).toBe("blocked")
+  })
+  test("a path missing directly under / keeps its whole first component", () => {
+    expect(physicalRoot("/zz-ayy-missing")).toBe("/zz-ayy-missing")
+    expect(physicalRoot("/zz-ayy-missing/sub/dir")).toBe("/zz-ayy-missing/sub/dir")
+  })
+
+  test("Delivery's own roots are judged both ways: a report at the anchor, or under an unregistered configured root, holds", async () => {
+    mkdirSync(override, { recursive: true })
+    reportIn(override)
+    expect((await check({ extraRoots: [override], holdLease: true })).kind).toBe("blocked")
+    rmSync(runningDirectory(override), { recursive: true, force: true })
+    reportIn(anchor)
+    expect((await check({ extraRoots: [override], holdLease: true })).kind).toBe("blocked")
+    rmSync(runningDirectory(anchor), { recursive: true, force: true })
+    const free = await check({ extraRoots: [override], holdLease: true })
+    expect(free.kind).toBe("free")
+    if (free.kind === "free") await free.lease?.release()
+  })
+
+  test("the leases a removal holds keep a report writer on the configured root waiting until it ends", async () => {
+    const free = await check({ extraRoots: [override], holdLease: true, lease: { waitMs: 2_000 } })
+    if (free.kind !== "free" || free.lease === undefined) throw new Error("expected held")
+    const writer = await holdLease(runningLeaseFile(physicalRoot(override)), { owner: "writer", waitMs: 100 })
+    expect(writer.kind).toBe("failed")
+    await free.lease.release()
   })
 })

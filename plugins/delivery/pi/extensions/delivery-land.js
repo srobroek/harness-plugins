@@ -1366,11 +1366,11 @@ import {
   unlinkSync,
   writeFileSync as writeFileSync2
 } from "fs";
-import { basename as basename2, dirname as dirname3, isAbsolute, join as join4, resolve as resolve3 } from "path";
+import { basename as basename3, dirname as dirname3, isAbsolute, join as join4, resolve as resolve3 } from "path";
 
 // lib/src/running-reports.ts
 import { homedir, hostname } from "os";
-import { join as join3, resolve as resolve2, sep as sep2 } from "path";
+import { basename as basename2, join as join3, resolve as resolve2, sep as sep2 } from "path";
 
 // lib/src/lease-lock.ts
 import { AsyncLocalStorage } from "async_hooks";
@@ -1959,7 +1959,7 @@ function readReceipt(path) {
   if (path !== canonicalPath) {
     return refuse("path", path, `the canonical receipt path ${canonicalPath}`);
   }
-  const name = basename2(path);
+  const name = basename3(path);
   if (!RECEIPT_FILE.test(name)) {
     return refuse("path", path, "a canonical receiptId.json basename");
   }
