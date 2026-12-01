@@ -1601,7 +1601,9 @@ molecule's unconditional \`implement\` step instead:
   prerequisites and gates are closed, and the user confirms that exact scope in a Pi
   dialog; a declined or unavailable dialog means no watch. Keep the watch ID. Do not use model turns or scheduled prompts to poll readiness.
 - On a watch alert, check \`speckit_watch\` status with the alert's \`watchId\`. Ignore
-  alerts from stopped or replaced watches. On start, on a valid alert and when a
+  alerts from stopped or replaced watches: a queued wake can arrive once after a stop, and
+  only an active status for exactly that \`watchId\` allows work. Check it again
+  immediately before each launch. On start, on a valid alert and when a
   worker finishes, run \`bd ready --parent <implement-step-id> --limit 0 --json\` in the
   same ledger. Recheck the run, approval gates and user filter. Only dispatch open,
   unclaimed work beads in scope. Skip containers and human gates. After a failed scan, leave the run open and retry readiness.
@@ -3429,7 +3431,7 @@ function guardInput(input, cwd) {
 }
 
 // plugins/speckit-beads/pi-src/speckit-beads.ts
-var SETTLE_MS = 250;
+var READY_TYPE = "speckit-ready";
 var schema = (value) => value;
 var firstLine = (text) => text.split(`
 `, 1)[0] ?? text;
@@ -3470,20 +3472,26 @@ function setupSpeckitPi(pi, deps = {}) {
   let starting;
   let implementRequest;
   const held = new Set;
-  let cancelSettle;
+  let wakeInFlight = false;
   const stopWatch = () => {
     implementRequest = undefined;
     held.clear();
-    cancelSettle?.();
-    cancelSettle = undefined;
     starting?.abort();
     starting = undefined;
     watch?.runner.stop();
     watch = undefined;
   };
-  pi.on("session_shutdown", stopWatch);
+  pi.on("session_shutdown", () => {
+    stopWatch();
+    wakeInFlight = false;
+  });
+  pi.on("message_start", (event) => {
+    const message = event.message;
+    if (message.role === "custom" && message.customType === READY_TYPE)
+      wakeInFlight = false;
+  });
   const flush = (ctx, expected) => {
-    if (watch?.id !== expected || held.size === 0 || !ctx.isIdle())
+    if (wakeInFlight || watch?.id !== expected || held.size === 0 || !ctx.isIdle())
       return;
     const snapshot = watch.runner.snapshot();
     if (!snapshot.available)
@@ -3493,26 +3501,16 @@ function setupSpeckitPi(pi, deps = {}) {
     held.clear();
     if (ids.length === 0)
       return;
+    wakeInFlight = true;
     pi.sendMessage({
-      customType: "speckit-ready",
-      content: `Newly ready under ${parent}: ${ids.join(", ")}. Check speckit_watch status for watchId ${id} before acting. If active, recheck approval and fresh readiness and fill free lanes from all eligible beads in scope.`,
+      customType: READY_TYPE,
+      content: `Newly ready under ${parent}: ${ids.join(", ")}. Check speckit_watch status for watchId ${id} before acting; ignore this alert unless it reports active for exactly that ID. If active, recheck approval and fresh readiness and fill free lanes from all eligible beads in scope.`,
       display: true
     }, { triggerTurn: true });
   };
-  const later = deps.settle ?? ((callback) => {
-    const timer = setTimeout(callback, SETTLE_MS);
-    timer.unref();
-    return () => clearTimeout(timer);
-  });
   pi.on("agent_settled", (event, ctx) => {
-    if (event.aborted || watch === undefined || held.size === 0)
-      return;
-    const expected = watch.id;
-    cancelSettle?.();
-    cancelSettle = later(() => {
-      cancelSettle = undefined;
-      flush(ctx, expected);
-    });
+    if (!event.aborted && watch !== undefined)
+      flush(ctx, watch.id);
   });
   pi.registerCommand("speckit-watch-stop", {
     description: "Stop the current SpecKit readiness watch",

@@ -51,7 +51,7 @@ import {
   WORKFLOW_SECTION,
 } from "./routes.ts"
 
-const SETTLE_MS = 250
+const READY_TYPE = "speckit-ready"
 
 /** Seams for tests; production passes none. */
 export type SpeckitPiDeps = {
@@ -60,8 +60,6 @@ export type SpeckitPiDeps = {
   settingsPath?: string
   watchLedger?: typeof watchLedger
   verifyStep?: typeof verifyImplementStep
-  /** Runs a check once after the session settles; returns its cancel. Default: a short unref'd timer. */
-  settle?: (callback: () => void) => () => void
   readyWatch?: Pick<ReadyWatchOptions, "scan" | "defer">
 }
 
@@ -113,48 +111,47 @@ export function setupSpeckitPi(pi: ExtensionAPI, deps: SpeckitPiDeps = {}): void
   let implementRequest: string | undefined
   // Ready IDs found while the agent was busy; delivered once, when it is idle.
   const held = new Set<string>()
-  let cancelSettle: (() => void) | undefined
+  // True from `pi.sendMessage` until Pi starts that message (`message_start`), the one public delivery
+  // signal. Pi may defer the send behind other work, so a stop cannot recall it. Only one wake is ever in
+  // flight, across stops and restarts: further ready IDs coalesce in `held`, so a stop leaves at most one obsolete wake.
+  let wakeInFlight = false
   const stopWatch = () => {
     implementRequest = undefined
     held.clear()
-    cancelSettle?.()
-    cancelSettle = undefined
     starting?.abort()
     starting = undefined
     watch?.runner.stop()
     watch = undefined
   }
-  pi.on("session_shutdown", stopWatch)
-  // Never queue behind a streaming run: deliver held IDs only when idle, as one new turn. Held IDs
-  // stay while readiness is unknown (a failed scan) and drop only when a successful scan no longer lists them.
+  pi.on("session_shutdown", () => {
+    stopWatch()
+    wakeInFlight = false
+  })
+  pi.on("message_start", (event) => {
+    const message = event.message as { role?: string; customType?: string }
+    if (message.role === "custom" && message.customType === READY_TYPE) wakeInFlight = false
+  })
+  // Never queue behind a streaming run: deliver held IDs only when idle, as one new turn, and never
+  // while an earlier wake is in flight. Held IDs stay while readiness is unknown (a failed scan) and
+  // drop only when a successful scan no longer lists them.
   const flush = (ctx: ExtensionContext, expected: string) => {
-    if (watch?.id !== expected || held.size === 0 || !ctx.isIdle()) return
+    if (wakeInFlight || watch?.id !== expected || held.size === 0 || !ctx.isIdle()) return
     const snapshot = watch.runner.snapshot()
     if (!snapshot.available) return
     const { id, parent } = watch
     const ids = [...held].filter((candidate) => snapshot.ready.includes(candidate)).sort()
     held.clear()
     if (ids.length === 0) return
+    wakeInFlight = true
     pi.sendMessage({
-      customType: "speckit-ready",
-      content: `Newly ready under ${parent}: ${ids.join(", ")}. Check speckit_watch status for watchId ${id} before acting. If active, recheck approval and fresh readiness and fill free lanes from all eligible beads in scope.`,
+      customType: READY_TYPE,
+      content: `Newly ready under ${parent}: ${ids.join(", ")}. Check speckit_watch status for watchId ${id} before acting; ignore this alert unless it reports active for exactly that ID. If active, recheck approval and fresh readiness and fill free lanes from all eligible beads in scope.`,
       display: true,
     }, { triggerTurn: true })
   }
-  // Pi defers a turn started inside `agent_settled`, and a queued user stop runs after it: check later, outside the event.
-  const later = deps.settle ?? ((callback: () => void) => {
-    const timer = setTimeout(callback, SETTLE_MS)
-    timer.unref()
-    return () => clearTimeout(timer)
-  })
+  // Pi runs work requested here after every settled handler completes, so the send is not re-entrant.
   pi.on("agent_settled", (event, ctx) => {
-    if (event.aborted || watch === undefined || held.size === 0) return
-    const expected = watch.id
-    cancelSettle?.()
-    cancelSettle = later(() => {
-      cancelSettle = undefined
-      flush(ctx, expected)
-    })
+    if (!event.aborted && watch !== undefined) flush(ctx, watch.id)
   })
   pi.registerCommand("speckit-watch-stop", {
     description: "Stop the current SpecKit readiness watch",

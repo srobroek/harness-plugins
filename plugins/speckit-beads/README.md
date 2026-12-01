@@ -176,6 +176,12 @@ workers finish and fills free lanes from all eligible beads. Empty or blocked
 queues keep the watch alive. It stops when the selected work is complete, the
 session ends, or you run `/speckit-watch-stop`.
 
+Known limit: Pi can defer a wake behind other work and does not let an extension recall it.
+The watch keeps one wake in flight until Pi starts it and folds later ready beads into the
+next one. A stop therefore leaves at most one already queued wake. It names the stopped
+watch, finds that watch inactive and dispatches no worker. A restarted watch's alert waits
+for that wake to be delivered, then goes out normally.
+
 Other hosts check readiness after workers finish but do not watch in the background.
 
 Upstream writers the guard denies: `speckit-tasks`, `speckit-converge` (it appends a

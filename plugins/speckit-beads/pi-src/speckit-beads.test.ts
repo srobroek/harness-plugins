@@ -166,19 +166,15 @@ describe("readiness watch", () => {
     expect((await execute("speckit_watch", { action: "start", parent: "other.implement" })).details.error).toContain("Stop the existing watch")
   })
 
-  /** A harness whose post-settlement check is captured, so a test decides when it runs. */
-  function held() {
+  /**
+   * A host that defers `pi.sendMessage` as Pi does while a settled handler runs: sends queue until
+   * `drain()`, which starts the oldest one (Pi's `message_start`), in the order reviewer a5801826 reproduced.
+   */
+  function host() {
     const { state, defer } = timer()
-    const checks: (() => void)[] = []
-    const cancelled: number[] = []
     const scan = { ready: [] as string[], fail: false }
     const harness = load({}, {
       ...ledgerDeps,
-      settle: (callback) => {
-        checks.push(callback)
-        const index = checks.length - 1
-        return () => cancelled.push(index)
-      },
       readyWatch: {
         scan: async () => {
           if (scan.fail) throw new Error("scan failed")
@@ -187,17 +183,27 @@ describe("readiness watch", () => {
         defer,
       },
     })
+    const delivered: unknown[] = []
+    const drain = async () => {
+      const next = harness.messages.slice(delivered.length)[0]
+      if (next === undefined) return
+      delivered.push(next)
+      await harness.emit("message_start", { type: "message_start", message: { role: "custom", customType: "speckit-ready" } })
+    }
     const settle = async (aborted = false) => {
       for (const handler of harness.handlers.get("agent_settled") ?? [])
         await handler({ type: "agent_settled", aborted }, { cwd: speckit, isIdle: () => harness.ui.idle, hasUI: true })
     }
-    return { ...harness, state, checks, cancelled, settle, scan }
+    const arm = async () => {
+      await harness.emit("input", typed)
+      return (await harness.execute("speckit_watch", start)).details.watchId as string
+    }
+    return { ...harness, state, scan, drain, settle, arm }
   }
 
   test("busy, ready, failed scan, settle, identical successful scan: delivered once, nothing lost", async () => {
-    const h = held()
-    await h.emit("input", typed)
-    await h.execute("speckit_watch", start)
+    const h = host()
+    await h.arm()
     h.ui.idle = false
     h.scan.ready = ["a"]
     await h.state.tick?.()
@@ -205,7 +211,6 @@ describe("readiness watch", () => {
     await h.state.tick?.()
     h.ui.idle = true
     await h.settle()
-    h.checks.at(-1)?.()
     expect(h.messages).toEqual([])
     h.scan.fail = false
     await h.state.tick?.()
@@ -216,9 +221,8 @@ describe("readiness watch", () => {
   })
 
   test("an ID that a known scan no longer lists drops, and an unknown scan keeps it", async () => {
-    const h = held()
-    await h.emit("input", typed)
-    await h.execute("speckit_watch", start)
+    const h = host()
+    await h.arm()
     h.ui.idle = false
     h.scan.ready = ["a", "b"]
     await h.state.tick?.()
@@ -234,42 +238,68 @@ describe("readiness watch", () => {
     expect(content).not.toContain("a,")
   })
 
-  test("a settle never sends inside the event, and a queued stop leaves no obsolete wake", async () => {
-    const h = held()
-    await h.emit("input", typed)
-    await h.execute("speckit_watch", start)
-    h.ui.idle = false
-    h.scan.ready = ["a"]
-    await h.state.tick?.()
-    h.ui.idle = true
-    await h.settle()
-    expect(h.messages).toEqual([])
-    expect(h.checks).toHaveLength(1)
-    await h.execute("speckit_watch", { action: "stop" })
-    expect(h.cancelled).toEqual([0])
-    h.checks[0]?.()
-    expect(h.messages).toEqual([])
-  })
-
-  test("the post-settle check waits while busy, ignores aborted settles and sends once when idle", async () => {
-    const h = held()
-    await h.emit("input", typed)
-    await h.execute("speckit_watch", start)
+  test("busy sessions get no send; an aborted settle sends nothing and a normal one sends from the event once", async () => {
+    const h = host()
+    await h.arm()
     h.ui.idle = false
     h.scan.ready = ["a"]
     await h.state.tick?.()
     await h.settle()
-    h.checks[0]?.()
     expect(h.messages).toEqual([])
     h.ui.idle = true
     await h.settle(true)
-    expect(h.checks).toHaveLength(1)
+    expect(h.messages).toEqual([])
     await h.settle()
-    h.checks[1]?.()
     expect(h.messages).toHaveLength(1)
     expect(h.messages[0]).toMatchObject({ options: { triggerTurn: true } })
-    h.checks[1]?.()
+    await h.settle()
     expect(h.messages).toHaveLength(1)
+  })
+
+  test("while Pi defers sends, scans coalesce into one wake; a stop before the drain leaves one obsolete wake, then a restarted watch still wakes", async () => {
+    const h = host()
+    const oldId = await h.arm()
+    h.scan.ready = ["a"]
+    await h.state.tick?.()
+    h.scan.ready = ["a", "b"]
+    await h.state.tick?.()
+    h.scan.ready = ["a", "b", "c"]
+    await h.state.tick?.()
+    await h.settle()
+    // Three successful scans and a settle, but Pi has not started the first wake: exactly one is submitted.
+    expect(h.messages).toHaveLength(1)
+    await h.execute("speckit_watch", { action: "stop" })
+    const newId = await h.arm()
+    expect(newId).not.toBe(oldId)
+    h.scan.ready = ["a", "b", "c", "d"]
+    await h.state.tick?.()
+    await h.settle()
+    // The restarted watch's delta waits behind the in-flight wake rather than stacking a second one.
+    expect(h.messages).toHaveLength(1)
+    expect((await h.execute("speckit_watch", { action: "status", watchId: oldId })).details).toEqual({ active: false })
+    await h.drain()
+    expect(JSON.stringify(h.messages[0])).toContain(oldId)
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(2)
+    expect(JSON.stringify(h.messages[1])).toContain(newId)
+    expect(JSON.stringify(h.messages[1])).toContain("d.")
+    await h.drain()
+    h.scan.ready = ["a", "b", "c", "d", "e"]
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(3)
+  })
+
+  test("a session shutdown drops the in-flight latch, so a later session can wake", async () => {
+    const h = host()
+    await h.arm()
+    h.scan.ready = ["a"]
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(1)
+    await h.emit("session_shutdown", {})
+    await h.arm()
+    h.scan.ready = ["a", "b"]
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(2)
   })
 })
 
@@ -277,7 +307,7 @@ describe("registration", () => {
   test("registers tools and lifecycle handlers", () => {
     const { tools, handlers } = load()
     expect([...tools.keys()].sort()).toEqual(["speckit_commit", "speckit_setup", "speckit_start", "speckit_watch"])
-    expect([...handlers.keys()].sort()).toEqual(["agent_settled", "before_agent_start", "input", "session_shutdown", "session_start", "tool_call", "tool_result"])
+    expect([...handlers.keys()].sort()).toEqual(["agent_settled", "before_agent_start", "input", "message_start", "session_shutdown", "session_start", "tool_call", "tool_result"])
     expect(tools.get("speckit_setup")?.promptSnippet).toStartWith("Resumable SpecKit bootstrap")
   })
 
