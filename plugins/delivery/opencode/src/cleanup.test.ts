@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { holdLease, outsideLocks, withLease } from "@srobroek/opencode-lib/lease-lock"
-import { blockWithoutSessionLookup, MAX_REPORT_BYTES, readReports, runningDirectory, runningLeaseFile, writeReport } from "@srobroek/opencode-lib/running-reports"
+import { blockWithoutSessionLookup, MAX_REPORT_BYTES, physicalRoot, readReports, rootsLeaseFile, runningDirectory, runningLeaseFile, writeReport } from "@srobroek/opencode-lib/running-reports"
 import { readReports as v1ReadReports, reportBlock as v1ReportBlock } from "@srobroek/opencode-lib/testdata/running-reports-v1"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
 import {
@@ -3568,6 +3568,8 @@ describe("pending cleanup: one remover per worktree", () => {
       graceTimer?: (run: () => void | Promise<void>, ms: number) => () => void
       /** The host's worktree registry (default: none, so git removes). */
       host?: HostWorktrees
+      /** Split roots: reports go to the anchor (`<root>/anchor-x`, as after a failed registration) or to the configured receipts root; the anchor is where registered roots are found. */
+      reportsAt?: "anchor" | "configured"
       /** Prime the repository cache as `setupDelivery` does (default); false leaves it cold. */
       prime?: boolean
       /** Receives the pending cleanup's warnings (default: dropped). */
@@ -3594,6 +3596,9 @@ describe("pending cleanup: one remover per worktree", () => {
       cwd: f.main,
       env: f.env,
       host: () => over.host,
+      ...(over.reportsAt === undefined
+        ? {}
+        : { reportsRoot: over.reportsAt === "anchor" ? join(f.root, "anchor-x") : receiptDirectory(f.env), discoveryRoot: join(f.root, "anchor-x") }),
       debounceMs: 1,
       watch: { sleep: async () => {} },
       warn: over.warn ?? (() => {}),
@@ -5256,6 +5261,8 @@ describe("pending cleanup: one remover per worktree", () => {
         afterBeforeRemoval?: () => void
         /** Read when the host removal is dispatched. */
         probe?: () => boolean
+        /** Awaited inside the host removal: the leases of the removal are held here. */
+        during?: () => Promise<void>
       } = {},
     ) => {
       await h.pending.start()
@@ -5266,6 +5273,7 @@ describe("pending cleanup: one remover per worktree", () => {
         remove: async () => {
           dispatched = true
           probed = stages.probe?.()
+          await stages.during?.()
         },
       }
       const removal = h.pending.removalFor("ses_lead")
@@ -5289,6 +5297,75 @@ describe("pending cleanup: one remover per worktree", () => {
         },
       })
       return { result, dispatched: () => dispatched, probed: () => probed }
+    }
+
+    const leaseBusy = async (path: string) => {
+      const taken = await holdLease(path, { owner: "probe", waitMs: 50 })
+      if (taken.kind === "held") await taken.release()
+      return taken.kind !== "held"
+    }
+
+    test("a clean commit made while the final check waits for the report leases refuses the removal: the Git proof is repeated", async () => {
+      const h = await harness("running-head-drift-under-leases")
+      const run = await endToEnd(h, {
+        afterFinalCheck: () => {
+          git(h.f.linked, ["commit", "-q", "--allow-empty", "-m", "clean commit while the leases were awaited"])
+        },
+      })
+      expect(run.dispatched()).toBe(false)
+      expect(run.result.ok).toBe(false)
+      expect(removed(h)).toBe(false)
+      // The leases are let go on the refusal.
+      expect(await leaseBusy(runningLeaseFile(physicalRoot(receiptDirectory(h.f.env))))).toBe(false)
+      await h.finish()
+    })
+
+    // Delivery's receipts stay at the configured root; its reports go to one root; the lane owner's anchor is another.
+    // A live report of another server at whichever of the two Delivery does not write to holds the removal.
+    const foreignReport = (root: string, h: Harness) =>
+      writeReport(root, {
+        sessionID: "ses_foreign",
+        jobs: [{ kind: "shell", sessionID: "ses_foreign", command: "sleep 60", cwd: h.f.linked }],
+        at: 1,
+        pid: process.pid,
+        host: hostname(),
+        instance: "another-server",
+      })
+    for (const [reportsAt, foreignAt] of [
+      ["anchor", "configured"],
+      ["configured", "anchor"],
+    ] as const) {
+      const rootOf = (h: Harness, which: "anchor" | "configured") => (which === "anchor" ? join(h.f.root, "anchor-x") : receiptDirectory(h.f.env))
+      test(`split roots (reports at ${reportsAt}, foreign report at ${foreignAt}): the real cleanup is held, and the leases are released`, async () => {
+        const h = await harness(`split-${reportsAt}-held`, { reportsAt })
+        foreignReport(rootOf(h, foreignAt), h)
+        const run = await endToEnd(h)
+        expect(run.dispatched()).toBe(false)
+        expect(refusal(run.result)).toContain("ses_foreign")
+        expect(removed(h)).toBe(false)
+        expect(await leaseBusy(rootsLeaseFile(physicalRoot(rootOf(h, "anchor"))))).toBe(false)
+        expect(await leaseBusy(runningLeaseFile(physicalRoot(rootOf(h, "configured"))))).toBe(false)
+        await h.finish()
+      })
+
+      test(`split roots (reports at ${reportsAt}): with no live report the registry and both root leases are held through the physical removal and released after`, async () => {
+        const h = await harness(`split-${reportsAt}-clear`, { reportsAt })
+        const during: boolean[] = []
+        const run = await endToEnd(h, {
+          during: async () => {
+            during.push(
+              await leaseBusy(rootsLeaseFile(physicalRoot(rootOf(h, "anchor")))),
+              await leaseBusy(runningLeaseFile(physicalRoot(rootOf(h, "anchor")))),
+              await leaseBusy(runningLeaseFile(physicalRoot(rootOf(h, "configured")))),
+            )
+          },
+        })
+        expect(run.dispatched()).toBe(true)
+        expect(during).toEqual([true, true, true])
+        expect(await leaseBusy(rootsLeaseFile(physicalRoot(rootOf(h, "anchor"))))).toBe(false)
+        expect(await leaseBusy(runningLeaseFile(physicalRoot(rootOf(h, "configured"))))).toBe(false)
+        await h.finish()
+      })
     }
 
     test("a session marked after the final check's last await refuses the removal: the host removal is never dispatched", async () => {

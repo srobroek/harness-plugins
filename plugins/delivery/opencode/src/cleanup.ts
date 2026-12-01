@@ -1761,6 +1761,24 @@ async function cleanupInRepository(
     if (held !== undefined) {
       return refuse("worktree.held", held, "no owner, hold, denial or competing remover at the moment of removal; nothing was removed")
     }
+    // The final check may have waited for locks (the running-reports leases), so the Git proof made before it is stale: the
+    // identity (HEAD and branch against the receipt, the checkout marker), the local ref, the boundary, a clean tree with its
+    // stashes, and the pushed state are proved again here, with the leases held. Only the pull request's merge (immutable, and
+    // a network call) is not read again. Nothing but the synchronous checks below follows.
+    if (deps.finalCheck !== undefined) {
+      if ((signal as AbortSignal | undefined)?.aborted === true)
+        return refuse("signal", "an abort", "no interrupt before the worktree removal; nothing was removed")
+      const again = await verifyTargetIdentity(receipt, cwd, run, bounds.refReadMs, git)
+      if (isFailure(again)) return again
+      const dirtyAgain = await verifyCleanTarget(again.cwd, run, bounds.treeScanMs, again.pin, stashBranches(receipt.branch.name, again.target))
+      if (dirtyAgain !== null) return dirtyAgain
+      const pushedAgain = await verifyPushed(again.cwd, run, bounds.refReadMs, again.pin)
+      if (isFailure(pushedAgain)) return pushedAgain
+      const refAgain = await verifyLocalRef(receipt, cwd, run, bounds.refReadMs)
+      if (isFailure(refAgain)) return refAgain
+      const boundaryAgain = await revalidateBoundary(receipt, cwd, run, bounds, git)
+      if (isFailure(boundaryAgain)) return boundaryAgain
+    }
     // An interrupt that arrived during the final lookup still stops the call; once the removal starts, nothing does.
     if ((signal as AbortSignal | undefined)?.aborted === true)
       return refuse("signal", "an abort", "no interrupt before the worktree removal; nothing was removed")
