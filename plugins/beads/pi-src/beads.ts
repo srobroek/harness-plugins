@@ -22,7 +22,6 @@ import { type TSchema, Type } from "typebox"
 import { contentionAdvisory } from "../opencode/src/claims.ts"
 import { FORMULAS_DESCRIPTION, FORMULAS_INPUT, FORMULAS_TOOL, runFormulas } from "../opencode/src/formulas.ts"
 import { type BdRun, bdStoreDir, GateAdmitter, lifecycleBdEnvironment, runBdResult } from "../opencode/src/gate-admission.ts"
-import { storeRetired } from "../opencode/src/retired-marker.ts"
 import { actorEnvironment, decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "../opencode/src/shell-gates.ts"
 import { pinnedEnvironment, selectionExports, selectStore, withoutInheritedPin } from "../opencode/src/store-pin.ts"
 import {
@@ -36,6 +35,7 @@ import {
 import { isSubagentChild, piActor, sessionLineage } from "../shared/pi-session.ts"
 import { APPLY_NOTE, optionsError, type PreflightDeps, runPreflight, systemDeps } from "../shared/preflight.ts"
 import { type Assignment, bindHandoff, handoffVerified, type VerifyProgress, verifyWithHelper } from "./handoff.ts"
+import { gitBinding, readRetiredStores, retiredEntry, settingsWriteRefusal, targetsSettings } from "./retired-stores.ts"
 
 /** How long a store pin lookup (a `git rev-parse`) is reused. */
 const PIN_CACHE_MS = 5_000
@@ -133,13 +133,13 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const readHeader = deps.readHeader ?? readSessionHeader
   // A pi started from a shell this plugin pinned inherits that pin; each session resolves its own.
   const baseEnv = (): NodeJS.ProcessEnv => withoutInheritedPin(deps.env ?? process.env)
-  // `{ "beads": { "gitWrappers": [...] } }`: the only beads option pi reads.
-  const loaded = loadPiPluginSettings(
-    deps.settingsPath ?? join(getAgentDir(), PI_SETTINGS_FILE),
-    "beads",
-    "close evidence counts only `git` as git",
-  )
+  // `{ "beads": { "gitWrappers": [...], "retiredStores": [...] } }`: the only beads options pi reads.
+  const settingsPath = deps.settingsPath ?? join(getAgentDir(), PI_SETTINGS_FILE)
+  const loaded = loadPiPluginSettings(settingsPath, "beads", "close evidence counts only `git` as git and every store needs a claim")
   const gitWrappers = readGitWrappers(loaded.options)
+  const retired = readRetiredStores(loaded.options)
+  const warnings = [...(loaded.warning === undefined ? [] : [loaded.warning]), ...retired.warnings]
+  const bindings = new Map<string, { at: number; binding: ReturnType<typeof gitBinding> }>()
   const calls = claimedCalls()
   const pins = new Map<string, { at: number; pin: string | undefined }>()
   const identities = new Map<string, SessionIdentity>()
@@ -158,6 +158,14 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     const pin = pinFor(cwd)
     pins.set(cwd, { at: now(), pin })
     return pin
+  }
+
+  const cachedBindingFor = (dir: string): ReturnType<typeof gitBinding> => {
+    const hit = bindings.get(dir)
+    if (hit !== undefined && now() - hit.at < PIN_CACHE_MS) return hit.binding
+    const binding = gitBinding(dir, baseEnv())
+    bindings.set(dir, { at: now(), binding })
+    return binding
   }
 
   const identityOf = (ctx: ExtensionContext): SessionIdentity => {
@@ -211,14 +219,16 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     const { actor, child } = identityOf(ctx)
     if (!child || typeof input.path !== "string" || input.path === "") return undefined
     const target = toolPath(input.path, ctx.cwd)
+    // The user settings file holds the retired-store opt-out; a child's file tools may not grant it to later sessions.
+    if (targetsSettings(target, settingsPath)) return { block: true, reason: refusalText(settingsWriteRefusal(target, settingsPath)) }
     const dir = existingDirectory(target)
     const store = cachedPinFor(dir)
     if (store === undefined) return undefined
-    // A store with trusted, committed retirement evidence has no claims to ask bd about.
-    if (storeRetired(store)) return undefined
     const key = `${store}\0${actor}`
     const verified = held.get(key)
     if (verified !== undefined && now() - verified < HELD_CACHE_MS) return undefined
+    // A store the operator listed as retired, in its own checkout and still marked, takes no claims to ask bd about.
+    if (retiredEntry(retired.stores, store, baseEnv(), () => cachedBindingFor(dir)) !== undefined) return undefined
     const env = lifecycleBdEnvironment(dir, { ...pinnedEnvironment(dir, baseEnv(), cachedPinFor), BEADS_DIR: store })
     const answer = await run(dir, heldClaimArgs(actor), now() + TOOL_CALL_BUDGET_MS, env)
     const holds = "failure" in answer ? undefined : holdsClaim(answer.output)
@@ -231,7 +241,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   }
 
   pi.on("session_start", (_event, ctx) => {
-    if (loaded.warning !== undefined && ctx.hasUI) ctx.ui.notify(loaded.warning, "warning")
+    if (warnings.length > 0 && ctx.hasUI) ctx.ui.notify(warnings.join("\n"), "warning")
     // Start the store's gate verification now, so the first mutation rarely waits for it.
     if (identityOf(ctx).child) return
     const env = lifecycleBdEnvironment(ctx.cwd, pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor))

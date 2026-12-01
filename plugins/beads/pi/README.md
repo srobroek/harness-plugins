@@ -419,8 +419,8 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
 
    A reason such as `done` or `N/A` fails this gate.
 
-   pi passes no options to an extension. This gate reads `gitWrappers`, the only beads option on
-   pi, from the `beads` key of pi's user settings, `~/.pi/agent/settings.json` (or
+   pi passes no options to an extension. This gate reads `gitWrappers`, one of the two beads
+   options on pi, from the `beads` key of pi's user settings, `~/.pi/agent/settings.json` (or
    `settings.json` under `PI_CODING_AGENT_DIR`), for example
    `{ "beads": { "gitWrappers": ["git", "<wrapper>"] } }`. The gate ignores a project's
    `.pi/settings.json`, so a repository cannot widen what counts as evidence. The default is
@@ -435,6 +435,44 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
 
    - it runs in a detached pi-subagents runner (`PI_SUBAGENT_CHILD=1`)
    - its session file sits under its parent's pi-subagents session directory.
+
+   A retired store takes no claims. To let a child write beside one without a bd lookup, list
+   the store in the `beads` key of pi's user settings, next to `gitWrappers`:
+
+   ```json
+   { "beads": { "retiredStores": [{ "repository": "/real/path/repo/.git", "store": "/real/path/repo/.beads" }] } }
+   ```
+
+   - `repository` is the primary checkout's Git common directory and `store` is the `.beads`
+     beside it. Both must be absolute real paths with no symbolic link.
+   - A write skips the claim only when all of these hold:
+     - the store the write resolves, from the primary checkout or one of its linked
+       worktrees, is that `store`
+     - a hardened `git rev-parse` from the write's directory names that `repository`, from
+       a work tree Git registered for it
+     - the environment sets no repository selector, such as `GIT_DIR` or `GIT_WORK_TREE`
+     - the store has no `redirect` file
+     - `.beads/RETIRED` is a regular file, read from one descriptor without following a link.
+       It holds at most 4096 bytes and no NUL byte, and may be empty or executable.
+   - Any other answer keeps the claim gate in force. A malformed entry is dropped with a
+     session-start warning.
+   - Only this settings entry grants the opt-out. The gate ignores a committed or new
+     `RETIRED` marker with no entry, a project `.pi/settings.json`, and a borrowed `.git` file
+     or link.
+   - The entry covers only this file-tool gate. Shell gates, the embedded-store write lock
+     and the PR gate do not change, and neither does any store that is not listed.
+
+   A child's `edit` and `write` may not change the user settings file this plugin loaded. The
+   block covers these aliases of the file:
+
+   - a symbolic or hard link
+   - a differently cased name
+   - a path that a write would create
+
+   So a child cannot grant itself the opt-out through pi's file tools. The root session can
+   still edit the file. These checks guard against mistakes in pi's file tools and do not prove
+   who is asking. A child runs as the same user. Its `bash` can still write files and settings,
+   or start processes, without a claim.
 
 ### `beads_preflight`
 
@@ -484,7 +522,7 @@ These parts stay OpenCode-only:
 - claim tracking and lease heartbeats
 - the stop nudge and guarded claim release
 - subagent routing (`bead-agent-routing`) and the fork notice
-- session-start advisories and the plugin options (pi reads only `gitWrappers`, above)
+- session-start advisories and the plugin options (pi reads only `gitWrappers` and `retiredStores`, above)
 
 # Project ledger store
 

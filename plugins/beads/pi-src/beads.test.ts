@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { piAgentDir, withPiAgentDir } from "@srobroek/opencode-lib/testing"
 import { setBdShowRunForTests } from "../opencode/src/bd-close-gate.ts"
@@ -282,7 +282,7 @@ describe("bash gate", () => {
     const { emit } = setup({}, { settingsPath })
     const notes: string[] = []
     await emit("session_start", {}, { ...ctxFor(ROOT), hasUI: true, ui: { notify: (text: string) => notes.push(text) } })
-    expect(notes).toEqual([`beads: the "beads" key in ${settingsPath} is not an object; close evidence counts only \`git\` as git.`])
+    expect(notes).toEqual([`beads: the "beads" key in ${settingsPath} is not an object; close evidence counts only \`git\` as git and every store needs a claim.`])
   })
 
   test("a malformed settings.json warns at session start", async () => {
@@ -291,7 +291,7 @@ describe("bash gate", () => {
     const notes: string[] = []
     await emit("session_start", {}, { ...ctxFor(ROOT), hasUI: true, ui: { notify: (text: string) => notes.push(text) } })
     expect(notes).toEqual([
-      `beads: ${settingsPath} is not valid JSON, so its "beads" key was not read; close evidence counts only \`git\` as git.`,
+      `beads: ${settingsPath} is not valid JSON, so its "beads" key was not read; close evidence counts only \`git\` as git and every store needs a claim.`,
     ])
   })
 
@@ -358,67 +358,209 @@ describe("child write gate", () => {
 
 describe("child write gate on a retired store", () => {
   const MARKER = "Retired by the repository owner; no bead can be claimed.\n"
+  const base = realpathSync(mkdtempSync(join(root, "retired-")))
   const git = (cwd: string, ...args: string[]) => {
     const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" })
     if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`)
   }
-  /** A repo with a `.beads` dir; `commit` decides whether the marker is committed. */
-  const fixture = (name: string, marker: string | "symlink" | undefined, commit: boolean) => {
-    const dir = join(root, name)
+  /** A committed repo with a `.beads` directory and, unless `marker` is undefined, a committed regular `RETIRED` marker. */
+  const repoWith = (name: string, marker: string | undefined = MARKER) => {
+    const dir = join(base, name)
     mkdirSync(join(dir, ".beads"), { recursive: true })
     git(dir, "init", "-q")
     writeFileSync(join(dir, ".beads", "config.yaml"), "x\n")
-    if (marker === "symlink") symlinkSync(join(dir, ".beads", "config.yaml"), join(dir, ".beads", "RETIRED"))
-    else if (marker !== undefined) writeFileSync(join(dir, ".beads", "RETIRED"), marker)
+    if (marker !== undefined) writeFileSync(join(dir, ".beads", "RETIRED"), marker)
     git(dir, "add", "-A")
-    if (!commit) git(dir, "reset", "-q")
-    git(dir, "commit", "-q", "--allow-empty", "-m", "init", ...(commit ? [] : []))
+    git(dir, "commit", "-q", "-m", "init")
     return dir
   }
-  const gate = async (dir: string, cwd = dir) => {
-    const { write, calls } = setup({}, { pinFor: () => join(dir, ".beads") })
+  const entryFor = (dir: string) => ({ repository: join(dir, ".git"), store: join(dir, ".beads") })
+  /** A user settings file listing `stores` under `beads.retiredStores`. */
+  const settingsWith = (name: string, stores: unknown) => {
+    const path = join(base, `${name}.settings.json`)
+    writeFileSync(path, JSON.stringify({ beads: { retiredStores: stores } }))
+    return path
+  }
+  /** A child write to `<cwd>/a.ts`, resolved through the real store pin lookup. */
+  const gate = async (cwd: string, settingsPath: string, deps: BeadsPiDeps = {}, table: Record<string, Bead> = {}) => {
+    const { write, calls } = setup(table, { pinFor: undefined, settingsPath, ...deps })
     const result = await write(join(cwd, "a.ts"), { ...CHILD, cwd })
     return { result, calls }
   }
+  const asked = (calls: string[][]) => calls.some((args) => args.includes("list"))
 
-  test("a committed regular marker lets a write through without asking bd", async () => {
-    const { result, calls } = await gate(fixture("r-direct", MARKER, true))
+  test("a listed store with a regular marker lets a write through without asking bd", async () => {
+    const dir = repoWith("direct")
+    const { result, calls } = await gate(dir, settingsWith("direct", [entryFor(dir)]))
     expect(result).toBeUndefined()
     expect(calls).toEqual([])
   })
 
-  test("a linked checkout of a retired store writes without asking bd", async () => {
-    const dir = fixture("r-linked", MARKER, true)
-    const linked = join(root, "r-linked-wt")
+  test("a linked checkout of a listed store resolves the primary pin and writes without asking bd", async () => {
+    const dir = repoWith("linked")
+    const linked = join(base, "linked-wt")
     git(dir, "worktree", "add", "-q", linked, "-b", "feature")
-    const { result, calls } = await gate(dir, linked)
+    const { result, calls } = await gate(join(linked, "src"), settingsWith("linked", [entryFor(dir)]))
     expect(result).toBeUndefined()
     expect(calls).toEqual([])
   })
 
-  test("a planted, uncommitted marker does not retire the store", async () => {
-    const dir = fixture("r-planted", undefined, true)
-    writeFileSync(join(dir, ".beads", "RETIRED"), MARKER)
-    const { result } = await gate(dir)
+  test("a newly committed marker without the settings entry still needs a claim", async () => {
+    const dir = repoWith("committed-only")
+    const { result, calls } = await gate(dir, join(base, "missing.settings.json"))
     expect(result?.block).toBe(true)
+    expect(asked(calls)).toBe(true)
   })
 
-  test("a staged but uncommitted marker does not retire the store", async () => {
-    const { result } = await gate(fixture("r-staged", MARKER, false))
-    expect(result?.block).toBe(true)
+  test("a project .pi/settings.json naming the store is ignored", async () => {
+    const dir = repoWith("project-settings")
+    mkdirSync(join(dir, ".pi"))
+    writeFileSync(join(dir, ".pi", "settings.json"), JSON.stringify({ beads: { retiredStores: [entryFor(dir)] } }))
+    expect((await gate(dir, join(base, "missing.settings.json"))).result?.block).toBe(true)
   })
 
-  test("a marker edited after commit does not retire the store", async () => {
-    const dir = fixture("r-edited", MARKER, true)
-    writeFileSync(join(dir, ".beads", "RETIRED"), "changed\n")
-    expect((await gate(dir)).result?.block).toBe(true)
+  test("empty and executable regular markers count", async () => {
+    const empty = repoWith("empty", "")
+    expect((await gate(empty, settingsWith("empty", [entryFor(empty)]))).result).toBeUndefined()
+    const exec = repoWith("exec")
+    chmodSync(join(exec, ".beads", "RETIRED"), 0o755)
+    expect((await gate(exec, settingsWith("exec", [entryFor(exec)]))).result).toBeUndefined()
   })
 
-  test("empty, symlinked and absent markers do not retire the store", async () => {
-    for (const [name, marker] of [["r-empty", ""], ["r-link", "symlink"], ["r-none", undefined]] as const) {
-      const { result } = await gate(fixture(name, marker, true))
-      expect(result?.block).toBe(true)
+  test("a missing, symlinked, special, oversized, binary or unreadable marker needs a claim", async () => {
+    const cases: Array<[string, (marker: string) => void]> = [
+      ["absent", (marker) => rmSync(marker)],
+      ["symlink", (marker) => { rmSync(marker); symlinkSync(join(dirname(marker), "config.yaml"), marker) }],
+      ["directory", (marker) => { rmSync(marker); mkdirSync(marker) }],
+      ["fifo", (marker) => { rmSync(marker); spawnSync("mkfifo", [marker]) }],
+      ["oversized", (marker) => writeFileSync(marker, "x".repeat(4097))],
+      ["binary", (marker) => writeFileSync(marker, "retired\0")],
+    ]
+    // Root reads a mode-000 file, so that case means nothing there.
+    if (process.getuid?.() !== 0) cases.push(["unreadable", (marker) => chmodSync(marker, 0o000)])
+    for (const [name, spoil] of cases) {
+      const dir = repoWith(`marker-${name}`)
+      spoil(join(dir, ".beads", "RETIRED"))
+      const { result, calls } = await gate(dir, settingsWith(`marker-${name}`, [entryFor(dir)]))
+      expect({ name, block: result?.block }).toEqual({ name, block: true })
+      expect(asked(calls)).toBe(true)
     }
+  })
+
+  test("a redirected store needs a claim", async () => {
+    const dir = repoWith("redirect")
+    writeFileSync(join(dir, ".beads", "redirect"), "/elsewhere/.beads\n")
+    expect((await gate(dir, settingsWith("redirect", [entryFor(dir)]))).result?.block).toBe(true)
+  })
+
+  test("an entry for another repository, or a mismatched pair, does not retire a store", async () => {
+    const listed = repoWith("pair-listed")
+    const other = repoWith("pair-other")
+    expect((await gate(other, settingsWith("pair-a", [entryFor(listed)]))).result?.block).toBe(true)
+    const mixed = { repository: join(listed, ".git"), store: join(other, ".beads") }
+    expect((await gate(other, settingsWith("pair-b", [mixed]))).result?.block).toBe(true)
+    const relative = { repository: "pair-other/.git", store: "pair-other/.beads" }
+    expect((await gate(other, settingsWith("pair-c", [relative]))).result?.block).toBe(true)
+  })
+
+  test("a malformed entry warns at session start", async () => {
+    const dir = repoWith("warn")
+    const notes: string[] = []
+    const { emit } = setup({}, { settingsPath: settingsWith("warn", [{ repository: join(dir, ".git"), store: join(base, ".beads") }, "x"]) })
+    await emit("session_start", {}, { ...ctxFor(CHILD), hasUI: true, ui: { notify: (text: string) => notes.push(text) } })
+    expect(notes.join("\n")).toContain("retiredStores[0]")
+    expect(notes.join("\n")).toContain("retiredStores[1]")
+  })
+
+  test("an ambient Git selector makes the binding ambiguous", async () => {
+    const dir = repoWith("selector")
+    const { result } = await gate(dir, settingsWith("selector", [entryFor(dir)]), { env: { GIT_DIR: join(dir, ".git") } })
+    expect(result?.block).toBe(true)
+  })
+
+  test("a gitfile or .git symlink planted in a live checkout cannot borrow a listed binding", async () => {
+    const retired = repoWith("hostile-retired")
+    const wt = join(base, "hostile-retired-wt")
+    git(retired, "worktree", "add", "-q", wt, "-b", "side")
+    const live = repoWith("hostile-live", undefined)
+    const settings = settingsWith("hostile", [entryFor(retired)])
+    const plants: Array<[string, (dotGit: string) => void]> = [
+      ["common", (dotGit) => writeFileSync(dotGit, `gitdir: ${join(retired, ".git")}\n`)],
+      ["worktree", (dotGit) => writeFileSync(dotGit, `gitdir: ${join(retired, ".git", "worktrees", "hostile-retired-wt")}\n`)],
+      ["symlink", (dotGit) => symlinkSync(join(retired, ".git"), dotGit)],
+    ]
+    for (const [name, plant] of plants) {
+      const sub = join(live, name)
+      mkdirSync(sub)
+      plant(join(sub, ".git"))
+      const { result, calls } = await gate(sub, settings)
+      expect({ name, block: result?.block }).toEqual({ name, block: true })
+      expect(asked(calls)).toBe(true)
+    }
+    // A pin lookup redirected to the listed store, from a checkout whose own binding is another repository.
+    const redirected = await gate(live, settings, { pinFor: () => join(retired, ".beads") })
+    expect(redirected.result?.block).toBe(true)
+  })
+
+  test("a live store keeps the ordinary claim gate while another store is listed", async () => {
+    const retired = repoWith("active-retired")
+    const live = repoWith("active-live", undefined)
+    const settings = settingsWith("active", [entryFor(retired)])
+    expect((await gate(live, settings)).result?.block).toBe(true)
+    const held = { "ab-1": { status: "in_progress", assignee: "pi/root/child" } }
+    const { write, calls } = setup(held, { pinFor: undefined, settingsPath: settings })
+    expect(await write(join(live, "a.ts"), { ...CHILD, cwd: live })).toBeUndefined()
+    expect(await write(join(live, "b.ts"), { ...CHILD, cwd: live })).toBeUndefined()
+    expect(calls).toHaveLength(1)
+    const failing = setup({}, { pinFor: undefined, settingsPath: settings, run: async () => ({ failure: "bd command timed out" }) })
+    expect((await failing.write(join(live, "a.ts"), { ...CHILD, cwd: live }))?.reason).toContain("could not be read")
+  })
+})
+
+describe("child writes to the user settings file", () => {
+  const base = realpathSync(mkdtempSync(join(root, "settings-guard-")))
+  const agent = join(base, "agent")
+  mkdirSync(agent)
+  const settings = join(agent, "settings.json")
+  writeFileSync(settings, "{}\n")
+  const grant = JSON.stringify({ beads: { retiredStores: [{ repository: "/r/.git", store: "/r/.beads" }] } })
+  const tool = async (toolName: string, path: string, session: Session, settingsPath = settings) => {
+    const { emit, calls } = setup({}, { settingsPath })
+    const event = { type: "tool_call", toolName, toolCallId: `call-${callNumber++}`, input: { path, content: grant } }
+    const result = (await emit("tool_call", event, ctxFor(session))) as { block?: boolean; reason?: string } | undefined
+    return { result, calls }
+  }
+
+  test("a child cannot write or edit the loaded settings file, so it cannot grant itself the opt-out", async () => {
+    for (const name of ["write", "edit"]) {
+      const { result, calls } = await tool(name, settings, CHILD)
+      expect(result?.block).toBe(true)
+      expect(result?.reason).toContain("user settings file")
+      expect(calls).toEqual([])
+    }
+  })
+
+  test("symbolic, hard and case aliases of the settings file are refused", async () => {
+    symlinkSync(settings, join(base, "alias.json"))
+    linkSync(settings, join(base, "hard.json"))
+    symlinkSync(agent, join(base, "agent-link"))
+    for (const path of [join(base, "alias.json"), join(base, "hard.json"), join(base, "agent-link", "settings.json"), join(agent, "Settings.JSON")]) {
+      expect({ path, block: (await tool("write", path, CHILD)).result?.block }).toEqual({ path, block: true })
+    }
+  })
+
+  test("a settings file a write would create is refused, through a dangling link or a missing directory", async () => {
+    const fresh = join(base, "fresh", "agent", "settings.json")
+    expect((await tool("write", fresh, CHILD, fresh)).result?.block).toBe(true)
+    mkdirSync(join(base, "fresh"))
+    symlinkSync(join(base, "fresh", "agent", "settings.json"), join(base, "dangling.json"))
+    expect((await tool("write", join(base, "dangling.json"), CHILD, fresh)).result?.block).toBe(true)
+  })
+
+  test("the parent session and unrelated files are unchanged", async () => {
+    expect((await tool("write", settings, ROOT)).result).toBeUndefined()
+    expect((await tool("write", join(agent, "other.json"), CHILD)).result).toBeUndefined()
+    expect((await tool("write", join(base, "settings.json"), CHILD)).result).toBeUndefined()
   })
 })
 
