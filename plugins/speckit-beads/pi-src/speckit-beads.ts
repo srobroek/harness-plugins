@@ -52,6 +52,10 @@ import {
 } from "./routes.ts"
 
 const READY_TYPE = "speckit-ready"
+/** How long an undelivered wake stalls ready alerts before the user is told. */
+const STALL_MS = 120_000
+const STALL_WARNING =
+  "SpecKit ready alerts are paused: Pi has not started the last alert, and ready beads are waiting. Run /reload, then /speckit.implement again; finishing workers still prompt a readiness check."
 
 /** Seams for tests; production passes none. */
 export type SpeckitPiDeps = {
@@ -60,6 +64,7 @@ export type SpeckitPiDeps = {
   settingsPath?: string
   watchLedger?: typeof watchLedger
   verifyStep?: typeof verifyImplementStep
+  now?: () => number
   readyWatch?: Pick<ReadyWatchOptions, "scan" | "defer">
 }
 
@@ -115,6 +120,16 @@ export function setupSpeckitPi(pi: ExtensionAPI, deps: SpeckitPiDeps = {}): void
   // signal. Pi may defer the send behind other work, so a stop cannot recall it. Only one wake is ever in
   // flight, across stops and restarts: further ready IDs coalesce in `held`, so a stop leaves at most one obsolete wake.
   let wakeInFlight = false
+  // Pi 1.7.0 drops a send it deferred behind a user prompt that failed its preflight, with no event. The
+  // latch is never cleared by time, which could stack stale wakes; a long stall only warns, once.
+  let wakeSentAt = 0
+  let stallWarned = false
+  const now = deps.now ?? Date.now
+  const warnIfStalled = (ctx: ExtensionContext) => {
+    if (!wakeInFlight || stallWarned || held.size === 0 || now() - wakeSentAt < STALL_MS) return
+    stallWarned = true
+    notify(ctx, STALL_WARNING)
+  }
   const stopWatch = () => {
     implementRequest = undefined
     held.clear()
@@ -143,6 +158,8 @@ export function setupSpeckitPi(pi: ExtensionAPI, deps: SpeckitPiDeps = {}): void
     held.clear()
     if (ids.length === 0) return
     wakeInFlight = true
+    wakeSentAt = now()
+    stallWarned = false
     pi.sendMessage({
       customType: READY_TYPE,
       content: `Newly ready under ${parent}: ${ids.join(", ")}. Check speckit_watch status for watchId ${id} before acting; ignore this alert unless it reports active for exactly that ID. If active, recheck approval and fresh readiness and fill free lanes from all eligible beads in scope.`,
@@ -220,6 +237,7 @@ export function setupSpeckitPi(pi: ExtensionAPI, deps: SpeckitPiDeps = {}): void
           },
           onScan(ready) {
             for (const candidate of held) if (!ready.includes(candidate)) held.delete(candidate)
+            warnIfStalled(ctx)
             flush(ctx, id)
           },
           onUnavailable() {

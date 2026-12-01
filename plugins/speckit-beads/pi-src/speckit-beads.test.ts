@@ -173,8 +173,10 @@ describe("readiness watch", () => {
   function host() {
     const { state, defer } = timer()
     const scan = { ready: [] as string[], fail: false }
+    const clock = { now: 1_000 }
     const harness = load({}, {
       ...ledgerDeps,
+      now: () => clock.now,
       readyWatch: {
         scan: async () => {
           if (scan.fail) throw new Error("scan failed")
@@ -198,7 +200,7 @@ describe("readiness watch", () => {
       await harness.emit("input", typed)
       return (await harness.execute("speckit_watch", start)).details.watchId as string
     }
-    return { ...harness, state, scan, drain, settle, arm }
+    return { ...harness, state, scan, clock, drain, settle, arm }
   }
 
   test("busy, ready, failed scan, settle, identical successful scan: delivered once, nothing lost", async () => {
@@ -287,6 +289,39 @@ describe("readiness watch", () => {
     h.scan.ready = ["a", "b", "c", "d", "e"]
     await h.state.tick?.()
     expect(h.messages).toHaveLength(3)
+  })
+
+  test("a wake Pi discards (failed prompt preflight, no message_start) warns once, never clears the latch, and a reload recovers", async () => {
+    const h = host()
+    const oldId = await h.arm()
+    h.scan.ready = ["a"]
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(1)
+    // Pi dropped the deferred send: no drain. Later deltas wait and nothing stacks, however long it lasts.
+    h.scan.ready = ["a", "b"]
+    await h.state.tick?.()
+    h.clock.now += 119_000
+    await h.state.tick?.()
+    expect(h.notices.filter((n) => n.includes("alerts are paused"))).toEqual([])
+    h.clock.now += 2_000
+    await h.state.tick?.()
+    await h.state.tick?.()
+    expect(h.notices.filter((n) => n.includes("alerts are paused"))).toHaveLength(1)
+    expect(h.notices.join()).toContain("/reload")
+    await h.execute("speckit_watch", { action: "stop" })
+    await h.arm()
+    h.scan.ready = ["a", "b", "c"]
+    await h.state.tick?.()
+    h.clock.now += 500_000
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(1)
+    expect((await h.execute("speckit_watch", { action: "status", watchId: oldId })).details).toEqual({ active: false })
+    // /reload emits session_shutdown and rebinds fresh state: the next watch wakes again.
+    await h.emit("session_shutdown", {})
+    await h.arm()
+    h.scan.ready = ["a", "b", "c", "d"]
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(2)
   })
 
   test("a session shutdown drops the in-flight latch, so a later session can wake", async () => {

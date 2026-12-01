@@ -182,6 +182,11 @@ next one. A stop therefore leaves at most one already queued wake. It names the 
 watch, finds that watch inactive and dispatches no worker. A restarted watch's alert waits
 for that wake to be delivered, then goes out normally.
 
+Pi 1.7.0 discards a deferred wake without any event when an earlier deferred user prompt fails
+its preflight, for example on an authentication error. The watch never clears its latch on
+time alone, since that could stack stale wakes. After two minutes with ready beads waiting, it
+warns once. Run `/reload`, which rebinds the extension and drops the watch, then run
+`/speckit.implement` again. Until then, finishing workers still prompt a readiness check.
 Other hosts check readiness after workers finish but do not watch in the background.
 
 Upstream writers the guard denies: `speckit-tasks`, `speckit-converge` (it appends a

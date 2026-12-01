@@ -3432,6 +3432,8 @@ function guardInput(input, cwd) {
 
 // plugins/speckit-beads/pi-src/speckit-beads.ts
 var READY_TYPE = "speckit-ready";
+var STALL_MS = 120000;
+var STALL_WARNING = "SpecKit ready alerts are paused: Pi has not started the last alert, and ready beads are waiting. Run /reload, then /speckit.implement again; finishing workers still prompt a readiness check.";
 var schema = (value) => value;
 var firstLine = (text) => text.split(`
 `, 1)[0] ?? text;
@@ -3473,6 +3475,15 @@ function setupSpeckitPi(pi, deps = {}) {
   let implementRequest;
   const held = new Set;
   let wakeInFlight = false;
+  let wakeSentAt = 0;
+  let stallWarned = false;
+  const now = deps.now ?? Date.now;
+  const warnIfStalled = (ctx) => {
+    if (!wakeInFlight || stallWarned || held.size === 0 || now() - wakeSentAt < STALL_MS)
+      return;
+    stallWarned = true;
+    notify(ctx, STALL_WARNING);
+  };
   const stopWatch = () => {
     implementRequest = undefined;
     held.clear();
@@ -3502,6 +3513,8 @@ function setupSpeckitPi(pi, deps = {}) {
     if (ids.length === 0)
       return;
     wakeInFlight = true;
+    wakeSentAt = now();
+    stallWarned = false;
     pi.sendMessage({
       customType: READY_TYPE,
       content: `Newly ready under ${parent}: ${ids.join(", ")}. Check speckit_watch status for watchId ${id} before acting; ignore this alert unless it reports active for exactly that ID. If active, recheck approval and fresh readiness and fill free lanes from all eligible beads in scope.`,
@@ -3585,6 +3598,7 @@ The watch only reads readiness and alerts when idle; it launches nothing.`, { si
             for (const candidate of held)
               if (!ready.includes(candidate))
                 held.delete(candidate);
+            warnIfStalled(ctx);
             flush(ctx, id);
           },
           onUnavailable() {
