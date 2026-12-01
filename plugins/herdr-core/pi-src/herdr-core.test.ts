@@ -60,4 +60,13 @@ describe("the extension", () => {
     createHerdrCoreExtension({ stateDir: "/unused" })(pi as unknown as ExtensionAPI)
     expect(() => handlers.get("session_start")?.()).not.toThrow()
   })
+
+  test("registers nothing in a pi-subagents child, which does not own its hc terminal", () => {
+    const b = bus(true)
+    const handlers = new Map<string, () => void>()
+    const pi = { events: b.events, on: (name: string, handler: () => void) => handlers.set(name, handler) }
+    createHerdrCoreExtension({ stateDir: "/unused", env: { PI_SUBAGENT_CHILD: "1", HC_TERMINAL_ID: "t2m" } })(pi as unknown as ExtensionAPI)
+    expect(handlers.size).toBe(0)
+    expect(b.registered.size).toBe(0)
+  })
 })

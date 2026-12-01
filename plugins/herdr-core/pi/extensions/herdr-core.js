@@ -286,9 +286,16 @@ function registerInspector(events, plugin) {
     return request.result.error.message;
   return request.result.registration;
 }
+var SUBAGENT_CHILD_ENV = "PI_SUBAGENT_CHILD";
+function isSubagentChild(env) {
+  return env[SUBAGENT_CHILD_ENV] === "1";
+}
 function createHerdrCoreExtension(overrides = {}) {
   return (pi) => {
-    const plugin = createHcInspector({ hc: overrides.hc ?? execHc(), stateDir: overrides.stateDir ?? defaultStateDir(process.env) });
+    const env = overrides.env ?? process.env;
+    if (isSubagentChild(env))
+      return;
+    const plugin = createHcInspector({ hc: overrides.hc ?? execHc(), stateDir: overrides.stateDir ?? defaultStateDir(env) });
     let registration;
     pi.on("session_start", () => {
       registration?.dispose();
@@ -306,7 +313,9 @@ function createHerdrCoreExtension(overrides = {}) {
 var herdr_core_default = createHerdrCoreExtension();
 export {
   INSPECTOR_REGISTER_EVENT,
+  SUBAGENT_CHILD_ENV,
   createHerdrCoreExtension,
   herdr_core_default as default,
+  isSubagentChild,
   registerInspector
 };
