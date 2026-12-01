@@ -1,3 +1,9 @@
+## beads [1.7.1](https://github.com/srobroek/harness-plugins/compare/beads--v1.7.0...beads--v1.7.1) (2026-12-01)
+
+### Bug Fixes
+
+* **beads:** honor explicitly retired ledgers in Pi writes ([9f85b2c](https://github.com/srobroek/harness-plugins/commit/9f85b2ca215e963ee885746468ca7c1a23f41e4a))
+
 ## beads [1.7.0](https://github.com/srobroek/harness-plugins/compare/beads--v1.6.3...beads--v1.7.0) (2026-12-01)
 
 ### Features
