@@ -1,3 +1,9 @@
+## modes [1.6.0](https://github.com/srobroek/harness-plugins/compare/modes--v1.5.1...modes--v1.6.0) (2026-12-01)
+
+### Features
+
+* **design:** ship the impeccable skill pack in every harness tree ([37a0957](https://github.com/srobroek/harness-plugins/commit/37a09574e0c3ac7b393b624715b97ef84e8849f2))
+
 ## modes [1.5.1](https://github.com/srobroek/harness-plugins/compare/modes--v1.5.0...modes--v1.5.1) (2026-11-30)
 
 ### Bug Fixes
