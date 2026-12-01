@@ -4380,21 +4380,12 @@ async function cleanupInRepository(params, cwd, deps) {
     if (deps.finalCheck !== undefined) {
       if (signal?.aborted === true)
         return refuse2("signal", "an abort", "no interrupt before the worktree removal; nothing was removed");
-      const again = await verifyTargetIdentity(receipt, cwd, run, bounds.refReadMs, git);
+      const again = await revalidateBoundary(receipt, cwd, run, bounds, git);
       if (isFailure(again))
         return again;
-      const dirtyAgain = await verifyCleanTarget(again.cwd, run, bounds.treeScanMs, again.pin, stashBranches(receipt.branch.name, again.target));
-      if (dirtyAgain !== null)
-        return dirtyAgain;
-      const pushedAgain = await verifyPushed(again.cwd, run, bounds.refReadMs, again.pin);
-      if (isFailure(pushedAgain))
-        return pushedAgain;
-      const refAgain = await verifyLocalRef(receipt, cwd, run, bounds.refReadMs);
-      if (isFailure(refAgain))
-        return refAgain;
-      const boundaryAgain = await revalidateBoundary(receipt, cwd, run, bounds, git);
-      if (isFailure(boundaryAgain))
-        return boundaryAgain;
+      if (again.cwd !== boundary.cwd || again.target.path !== boundary.target.path || again.common !== boundary.common || again.pin.GIT_DIR !== boundary.pin.GIT_DIR || again.pin.GIT_COMMON_DIR !== boundary.pin.GIT_COMMON_DIR) {
+        return refuse2("worktree.path", `${receipt.worktree.path} (now ${again.cwd}, was ${boundary.cwd})`, "the physical worktree and Git pin proved before the leases were taken; nothing was removed");
+      }
     }
     if (signal?.aborted === true)
       return refuse2("signal", "an abort", "no interrupt before the worktree removal; nothing was removed");
@@ -7750,11 +7741,15 @@ function createPendingCleanup(deps) {
     let roots = [];
     let forms = [];
     const hold = { active: false, lease: undefined };
+    let checkedCommon = null;
+    let checkedWorktree;
     return {
       proofSection: proofIn(repo),
       removalSection: sectionIn(repo, hold),
       finalCheck: async (worktree, spellings = []) => {
         const common = await commonOf(repo);
+        checkedCommon = common;
+        checkedWorktree = worktree;
         const held = await holdCheckAt(repo, common, worktree, hold, spellings);
         if (held !== undefined)
           return held;
@@ -7763,7 +7758,7 @@ function createPendingCleanup(deps) {
         forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])];
         return;
       },
-      beforeRemoval: () => stuck(forms),
+      beforeRemoval: () => stuck(forms) ?? (checkedWorktree === undefined ? undefined : landingBlockAt(checkedCommon, checkedWorktree)),
       afterRemoval: async (worktree) => {
         const lane = await laneSessionsIn(client, roots, forms.length === 0 ? [worktree] : forms);
         return moveLaneHome(client, lane, canonicalCheckout(await commonOf(repo) ?? undefined, repo.cwd));

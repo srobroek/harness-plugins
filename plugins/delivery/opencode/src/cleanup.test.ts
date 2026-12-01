@@ -5263,6 +5263,10 @@ describe("pending cleanup: one remover per worktree", () => {
         probe?: () => boolean
         /** Awaited inside the host removal: the leases of the removal are held here. */
         during?: () => Promise<void>
+        /** The host removal really removes the checkout (`git worktree remove`), as the OpenCode host does. */
+        removeForReal?: boolean
+        /** The receipt to clean up (default: the fixture's). */
+        receiptPath?: string
       } = {},
     ) => {
       await h.pending.start()
@@ -5274,10 +5278,11 @@ describe("pending cleanup: one remover per worktree", () => {
           dispatched = true
           probed = stages.probe?.()
           await stages.during?.()
+          if (stages.removeForReal === true) git(h.f.main, ["worktree", "remove", h.f.linked])
         },
       }
       const removal = h.pending.removalFor("ses_lead")
-      const result = await cleanupDelivery({ receipt: h.f.receiptPath }, h.f.main, {
+      const result = await cleanupDelivery({ receipt: stages.receiptPath ?? h.f.receiptPath }, h.f.main, {
         run: h.scripted.run,
         now: () => NOW + 10,
         env: h.f.env,
@@ -5320,6 +5325,46 @@ describe("pending cleanup: one remover per worktree", () => {
       await h.finish()
     })
 
+    test("a denial recorded while the Git proof is repeated refuses the removal at the last synchronous check", async () => {
+      const h = await harness("running-late-denial")
+      let denial: Promise<void> | undefined
+      const run = await endToEnd(h, {
+        afterFinalCheck: () => {
+          // The denial is visible in memory at once, before its records are written.
+          denial = h.pending.deny(h.f.linked, "ses_lead")
+        },
+      })
+      expect(run.dispatched()).toBe(false)
+      expect(refusal(run.result)).toContain("denied")
+      expect(removed(h)).toBe(false)
+      await denial
+      await h.finish()
+    })
+
+    test("a receipt parent symlink moved to another registered worktree while the leases are awaited refuses the removal", async () => {
+      const h = await harness("running-parent-symlink-moved")
+      const alias = join(h.f.root, "alias")
+      symlinkSync(h.f.root, alias, "dir")
+      // A decoy checkout of the same commit, registered, clean and pushed: every proof about it would pass.
+      const decoyRoot = join(h.f.root, "decoy")
+      mkdirSync(decoyRoot)
+      git(h.f.main, ["worktree", "add", "-q", "--detach", join(decoyRoot, "linked worktree"), h.f.head])
+      const receipt = buildReceipt({ ...h.f.receipt, now: NOW + 2, worktree: { ...h.f.receipt.worktree, path: join(alias, "linked worktree") } })
+      const receiptPath = writeReceipt(receipt, receiptDirectory(h.f.env, receipt.repo.key))
+      rmSync(h.f.receiptPath)
+      const run = await endToEnd(h, {
+        receiptPath,
+        afterFinalCheck: () => {
+          rmSync(alias)
+          symlinkSync(decoyRoot, alias, "dir")
+        },
+      })
+      expect(run.dispatched()).toBe(false)
+      expect(run.result.ok).toBe(false)
+      expect(removed(h)).toBe(false)
+      await h.finish()
+    })
+
     // Delivery's receipts stay at the configured root; its reports go to one root; the lane owner's anchor is another.
     // A live report of another server at whichever of the two Delivery does not write to holds the removal.
     const foreignReport = (root: string, h: Harness) =>
@@ -5352,6 +5397,7 @@ describe("pending cleanup: one remover per worktree", () => {
         const h = await harness(`split-${reportsAt}-clear`, { reportsAt })
         const during: boolean[] = []
         const run = await endToEnd(h, {
+          removeForReal: true,
           during: async () => {
             during.push(
               await leaseBusy(rootsLeaseFile(physicalRoot(rootOf(h, "anchor")))),
@@ -5361,6 +5407,9 @@ describe("pending cleanup: one remover per worktree", () => {
           },
         })
         expect(run.dispatched()).toBe(true)
+        // The checkout is really gone and its absence was verified: the cleanup succeeded.
+        expect(run.result.ok).toBe(true)
+        expect(removed(h)).toBe(true)
         expect(during).toEqual([true, true, true])
         expect(await leaseBusy(rootsLeaseFile(physicalRoot(rootOf(h, "anchor"))))).toBe(false)
         expect(await leaseBusy(runningLeaseFile(physicalRoot(rootOf(h, "configured"))))).toBe(false)

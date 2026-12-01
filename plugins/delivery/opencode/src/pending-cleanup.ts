@@ -36,7 +36,6 @@ import { type LeaseOptions, withLease } from "@srobroek/opencode-lib/lease-lock"
 import {
   clearReport,
   type JobLookup,
-  neededLookups,
   type ReportClock,
   type ReportJob,
   readStored,
@@ -45,7 +44,6 @@ import {
   reportFile,
   reportsBlockRemoval,
   reportsWritable,
-  reportVersion,
   runningLeaseFile,
   type StoredReport,
   writeReport,
@@ -1229,11 +1227,16 @@ export function createPendingCleanup(deps: PendingDeps) {
     let roots: string[] = []
     let forms: string[] = []
     const hold: StoreHold = { active: false, lease: undefined }
+    // What the last final check looked at, for the synchronous check right before the dispatch.
+    let checkedCommon: string | null = null
+    let checkedWorktree: string | undefined
     return {
       proofSection: proofIn(repo),
       removalSection: sectionIn(repo, hold),
       finalCheck: async (worktree: string, spellings: readonly string[] = []): Promise<string | undefined> => {
         const common = await commonOf(repo)
+        checkedCommon = common
+        checkedWorktree = worktree
         const held = await holdCheckAt(repo, common, worktree, hold, spellings)
         if (held !== undefined) return held
         const recorded = common === null ? [] : landingsFor(listLandings(common).records, worktree).map((entry) => entry.sessionID)
@@ -1242,7 +1245,8 @@ export function createPendingCleanup(deps: PendingDeps) {
         return undefined
       },
       // The check made synchronously right before the removal is dispatched, with nothing awaited between it and the call.
-      beforeRemoval: (): string | undefined => stuck(forms),
+      // A denial (in memory or on disk) is read again with the unsettled reports, after every Git await. Synchronous.
+      beforeRemoval: (): string | undefined => stuck(forms) ?? (checkedWorktree === undefined ? undefined : landingBlockAt(checkedCommon, checkedWorktree)),
       afterRemoval: async (worktree: string): Promise<string[]> => {
         const lane = await laneSessionsIn(client, roots, forms.length === 0 ? [worktree] : forms)
         return moveLaneHome(client, lane, canonicalCheckout((await commonOf(repo)) ?? undefined, repo.cwd))

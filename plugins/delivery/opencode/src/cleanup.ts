@@ -1768,16 +1768,23 @@ async function cleanupInRepository(
     if (deps.finalCheck !== undefined) {
       if ((signal as AbortSignal | undefined)?.aborted === true)
         return refuse("signal", "an abort", "no interrupt before the worktree removal; nothing was removed")
-      const again = await verifyTargetIdentity(receipt, cwd, run, bounds.refReadMs, git)
+      // The complete boundary again: identity, local ref, clean tree with stashes, pushed. It must be the very target and Git pin the
+      // removal below is bound to; a receipt path that now resolves elsewhere (a parent symlink moved while the leases were awaited) is refused.
+      const again = await revalidateBoundary(receipt, cwd, run, bounds, git)
       if (isFailure(again)) return again
-      const dirtyAgain = await verifyCleanTarget(again.cwd, run, bounds.treeScanMs, again.pin, stashBranches(receipt.branch.name, again.target))
-      if (dirtyAgain !== null) return dirtyAgain
-      const pushedAgain = await verifyPushed(again.cwd, run, bounds.refReadMs, again.pin)
-      if (isFailure(pushedAgain)) return pushedAgain
-      const refAgain = await verifyLocalRef(receipt, cwd, run, bounds.refReadMs)
-      if (isFailure(refAgain)) return refAgain
-      const boundaryAgain = await revalidateBoundary(receipt, cwd, run, bounds, git)
-      if (isFailure(boundaryAgain)) return boundaryAgain
+      if (
+        again.cwd !== boundary.cwd ||
+        again.target.path !== boundary.target.path ||
+        again.common !== boundary.common ||
+        again.pin.GIT_DIR !== boundary.pin.GIT_DIR ||
+        again.pin.GIT_COMMON_DIR !== boundary.pin.GIT_COMMON_DIR
+      ) {
+        return refuse(
+          "worktree.path",
+          `${receipt.worktree.path} (now ${again.cwd}, was ${boundary.cwd})`,
+          "the physical worktree and Git pin proved before the leases were taken; nothing was removed",
+        )
+      }
     }
     // An interrupt that arrived during the final lookup still stops the call; once the removal starts, nothing does.
     if ((signal as AbortSignal | undefined)?.aborted === true)
