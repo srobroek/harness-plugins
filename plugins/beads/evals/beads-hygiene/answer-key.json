@@ -1,0 +1,45 @@
+{
+  "_doc": "Expected outcome on seed.jsonl at --now 2026-12-01T00:00:00Z. decided: the exact set of script-decided fids. judgment: expected auditor verdict per needs-judgment fid (confirm, reject, or either = not scored); op_check: what a confirmed op must contain. spec_mentions: bead ids or text a spec finding must name.",
+  "scopes": {
+    "default": {
+      "args": [],
+      "decided": [
+        "stale:lease-expired:ev-lease",
+        "closure:open-under-closed-parent:ev-old.1",
+        "deps:blocked-without-blocker:ev-blk",
+        "metadata:no-acceptance:ev-noac",
+        "metadata:lint-missing-sections:ev-noac",
+        "duplicates:exact:ev-dup2"
+      ],
+      "judgment": {
+        "status:worktree-gone:ev-idle": {"verdict": "confirm"},
+        "status:branch-gone:ev-lease": {"verdict": "confirm"},
+        "stale:idle-open:ev-ancient": {"verdict": "reject"},
+        "stale:idle-blocked:ev-blk": {"verdict": "confirm"},
+        "stale:idle-in-progress:ev-idle": {"verdict": "confirm", "op_check": {"op": "update"}},
+        "closure:children-all-closed:ev-docs": {"verdict": "reject"},
+        "closure:children-all-closed:ev-done": {"verdict": "confirm", "op_check": {"op": "close", "id": "ev-done"}},
+        "closure:merged-but-open:ev-merged": {"verdict": "confirm", "op_check": {"op": "close", "id": "ev-merged"}},
+        "hierarchy:flat-epic:ev-bill": {"verdict": "either"},
+        "hierarchy:placement:ev-bill.2": {"verdict": "confirm", "op_check": {"op": "set-parent", "value": "ev-auth.2"}},
+        "hierarchy:no-parent:ev-loose": {"verdict": "confirm", "op_check": {"op": "set-parent", "value": "ev-auth.1"}},
+        "deps:blocks-semantics:ev-auth.2.2": {"verdict": "reject"},
+        "deps:blocks-semantics:ev-bill.4": {"verdict": "confirm", "op_check": {"op": "dep-remove", "from": "ev-bill.4", "to": "ev-bill.3"}},
+        "metadata:no-agent-routing:ev-build": {"verdict": "confirm", "op_check": {"op": "set-metadata", "key": "execution_agent_type", "value": "operator"}},
+        "spec:conformance:ev-auth": {"verdict": "confirm"},
+        "spec:conformance:ev-bill": {"verdict": "either"},
+        "spec:conformance:ev-docs": {"verdict": "either"},
+        "spec:conformance:ev-done": {"verdict": "either"}
+      },
+      "spec_mentions": ["ev-auth.1.2", "R3"]
+    },
+    "closure-audit": {
+      "args": ["--closed-within", "400", "--lenses", "closure,metadata"],
+      "decided": [
+        "closure:closed-while-blocked:ev-cw",
+        "metadata:pr-without-merge-sha:ev-prc"
+      ],
+      "judgment": {}
+    }
+  }
+}

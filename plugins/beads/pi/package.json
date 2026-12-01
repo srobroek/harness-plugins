@@ -15,6 +15,7 @@
     "CHANGELOG.md",
     "LICENSE",
     "README.md",
+    "agents",
     "extensions",
     "formulas",
     "skills"
@@ -34,6 +35,11 @@
     ],
     "skills": [
       "./skills"
-    ]
+    ],
+    "subagents": {
+      "agents": [
+        "./agents"
+      ]
+    }
   }
 }

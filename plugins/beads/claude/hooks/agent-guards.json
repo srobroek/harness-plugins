@@ -1,0 +1,53 @@
+{
+  "ledger-auditor": [
+    {
+      "tools": [
+        "Read"
+      ],
+      "rules": [
+        {
+          "resource": "*.env",
+          "effect": "ask"
+        },
+        {
+          "resource": "*.env.*",
+          "effect": "ask"
+        }
+      ]
+    }
+  ],
+  "ledger-auditor-fast": [
+    {
+      "tools": [
+        "Read"
+      ],
+      "rules": [
+        {
+          "resource": "*.env",
+          "effect": "ask"
+        },
+        {
+          "resource": "*.env.*",
+          "effect": "ask"
+        }
+      ]
+    }
+  ],
+  "ledger-auditor-high": [
+    {
+      "tools": [
+        "Read"
+      ],
+      "rules": [
+        {
+          "resource": "*.env",
+          "effect": "ask"
+        },
+        {
+          "resource": "*.env.*",
+          "effect": "ask"
+        }
+      ]
+    }
+  ]
+}

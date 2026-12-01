@@ -639,11 +639,16 @@
             "beads-contention-retry",
             "beads-evidence",
             "beads-guide",
+            "beads-hygiene",
             "beads-ledger",
             "beads-preflight",
             "beads-setup"
           ],
-          "agents": [],
+          "agents": [
+            "ledger-auditor",
+            "ledger-auditor-fast",
+            "ledger-auditor-high"
+          ],
           "commands": [],
           "rules": [],
           "hooks": [],
@@ -658,11 +663,16 @@
             "beads-contention-retry",
             "beads-evidence",
             "beads-guide",
+            "beads-hygiene",
             "beads-ledger",
             "beads-preflight",
             "beads-setup"
           ],
-          "agents": [],
+          "agents": [
+            "ledger-auditor",
+            "ledger-auditor-fast",
+            "ledger-auditor-high"
+          ],
           "commands": [],
           "rules": [],
           "hooks": [
@@ -678,11 +688,14 @@
             "beads-contention-retry",
             "beads-evidence",
             "beads-guide",
+            "beads-hygiene",
             "beads-ledger",
             "beads-preflight",
             "beads-setup"
           ],
-          "agents": [],
+          "agents": [
+            "ledger-auditor"
+          ],
           "commands": [],
           "rules": [],
           "hooks": [],

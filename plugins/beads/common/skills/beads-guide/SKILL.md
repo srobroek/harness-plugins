@@ -1,6 +1,6 @@
 ---
 name: beads-guide
-description: "Use for Beads: planning beads or dependencies, stubs, init, remotes, BEADS_DIR, separate ledger, preflight, closing."
+description: "Use for Beads: planning beads or deps, stubs, init, remotes, BEADS_DIR, separate ledger, preflight, hygiene, closing."
 ---
 
 # Beads guide
@@ -17,6 +17,7 @@ skill, not from this table.
 | Creating, planning or bulk-editing beads: acceptance, metadata, routing, deps | `beads-ledger` |
 | A task that depends on another workstream's unfinished work: contracts, stubs, swap beads, soft blocks | `beads-ledger` |
 | Closing or reviewing a bead: the evidence a close needs | `beads-evidence` |
+| Auditing the ledger: status, stale or closable beads, wrong epic or feature, wrong dependencies, spec drift, ledger hygiene | `beads-hygiene` |
 | `lock busy`, `workspace gate busy` or a failed `bd dolt pull`/`push` | `beads-contention-retry` |
 
 When a `bd` command is refused, the ledger is busy, a claim lapses or a bead lands in the wrong ledger, read [references/pitfalls.md](references/pitfalls.md).
