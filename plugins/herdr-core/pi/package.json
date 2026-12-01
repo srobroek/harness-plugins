@@ -1,6 +1,6 @@
 {
   "name": "@srobroek/pi-herdr-core",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
   "keywords": [
     "pi-package"
@@ -12,6 +12,7 @@
     "directory": "plugins/herdr-core/pi"
   },
   "files": [
+    "CHANGELOG.md",
     "LICENSE",
     "README.md",
     "extensions"
