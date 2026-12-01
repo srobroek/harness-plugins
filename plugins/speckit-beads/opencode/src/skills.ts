@@ -32,9 +32,42 @@ molecule's unconditional \`implement\` step instead:
 1. Find the run: \`bd query 'spec_id="<NNN-slug>"' --json\`, then \`bd mol current <root-id>\`.
 2. Check the implement step's prerequisites are closed, including every analysis
    approval gate that was not waived. Stop and report when one is open.
-3. Pick work with \`bd ready\`, claim it with \`bd update <id> --claim\`, implement and
-   test it, then \`bd close <id> --reason "<evidence>"\`.
-4. Keep the implement step open until every child is closed; then close it.
+3. When the user starts implementation, the main agent owns the ready-bead watch and
+   dispatch. Start the watch before the first scan, then scan immediately. Keep the
+   implement step open until every child is closed; then close it with evidence.
+
+## Ready-bead watch
+
+- On Pi, call \`speckit_watch\` with \`action: "start"\` and \`parent\` set to the selected
+  implement-step bead ID. Pass \`only\` for an explicit list of selected bead IDs.
+  The watch starts only after the user typed \`/speckit.implement\`, the step's
+  prerequisites and gates are closed, and the user confirms that exact scope in a Pi
+  dialog; a declined or unavailable dialog means no watch. Keep the watch ID. Do not use model turns or scheduled prompts to poll readiness.
+- On a watch alert, check \`speckit_watch\` status with the alert's \`watchId\`. Ignore
+  alerts from stopped or replaced watches: a queued wake can arrive once after a stop, and
+  only an active status for exactly that \`watchId\` allows work. Check it again
+  immediately before each launch. On start, on a valid alert and when a
+  worker finishes, run \`bd ready --parent <implement-step-id> --limit 0 --json\` in the
+  same ledger. Recheck the run, approval gates and user filter. Only dispatch open,
+  unclaimed work beads in scope. Skip containers and human gates. After a failed scan, leave the run open and retry readiness.
+- The watch displays newly ready beads, including work a closed dependency unblocks.
+  Fill free lanes from **all** eligible beads, not just the IDs in the alert. Route by
+  \`metadata.execution_agent_type\`; use the host's implementer for untyped work.
+  Report missing agents. Follow the host's Beads dispatch and checkpoint rules.
+  Recheck eligibility just before launch. Workers claim with \`bd update <id> --claim\`
+  before editing, use isolated worktrees for code changes, and close only with evidence.
+  On Pi, use native asynchronous workers with \`Bead: FULL_ID\` on the first line of
+  the brief and explicit verified acceptance where supported. Otherwise use a tracked
+  foreground worker. Do not launch work already starting or running.
+  Keep a pending launch in the lane count until its result is known. Use the session's
+  lane limit, or one worker if none is set. Report a launch failure and check its handoff
+  before retrying; do not retry it on every tick.
+- Do not overlap scans. Leave the watch running when readiness is empty, work is blocked,
+  or every lane is busy. Stop it with \`speckit_watch\` when the authorized scope is
+  complete or the run ends. The user can also run \`/speckit-watch-stop\`. Check the
+  watch is still active before dispatching from an alert. A filtered run does not close
+  the whole implement step. If the host cannot start a watch, say so and rescan after
+  worker completions; do not claim to be watching in the background.
 
 Do not create or edit \`specs/*/tasks.md\`; the speckit-beads plugin refuses those writes.
 If a check script demands tasks.md (\`check-prerequisites.sh --require-tasks\`), skip it

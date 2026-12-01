@@ -25,9 +25,12 @@ function load(options: Record<string, unknown> = {}, deps: Partial<SpeckitPiDeps
   const handlers = new Map<string, Handler[]>()
   const tools = new Map<string, ToolDefinition>()
   const probes: string[] = []
+  const messages: unknown[] = []
   const pi = {
     on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
     registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool),
+    registerCommand: () => undefined,
+    sendMessage: (message: unknown, options: unknown) => messages.push({ message, options }),
   } as unknown as ExtensionAPI
   setupSpeckitPi(pi, {
     settingsPath,
@@ -38,7 +41,20 @@ function load(options: Record<string, unknown> = {}, deps: Partial<SpeckitPiDeps
     ...deps,
   })
   const notices: string[] = []
-  const ctxFor = (cwd: string) => ({ cwd, hasUI: true, ui: { notify: (message: string) => notices.push(message) } })
+  const confirms: string[] = []
+  const ui = { idle: true, approve: true }
+  const ctxFor = (cwd: string) => ({
+    cwd,
+    hasUI: true,
+    isIdle: () => ui.idle,
+    ui: {
+      notify: (message: string) => notices.push(message),
+      confirm: async (_title: string, message: string) => {
+        confirms.push(message)
+        return ui.approve
+      },
+    },
+  })
   const emit = async (name: string, event: unknown, cwd = speckit) => {
     let last: unknown
     for (const handler of handlers.get(name) ?? []) last = (await handler(event, ctxFor(cwd))) ?? last
@@ -49,16 +65,284 @@ function load(options: Record<string, unknown> = {}, deps: Partial<SpeckitPiDeps
       content: { text: string }[]
       details: Record<string, unknown>
     }>
-  return { handlers, tools, probes, notices, emit, execute, settingsPath }
+  return { handlers, tools, probes, notices, messages, emit, execute, settingsPath, ui, confirms }
 }
 
 const agentStart = () => ({ type: "before_agent_start", messageType: "user", prompt: "x", systemPromptOptions: { sections: {} as Record<string, string> } })
 
+const typed = { type: "input", text: "/speckit.implement", source: "interactive" }
+const start = { action: "start", parent: "run.implement" }
+const ledgerDeps = { watchLedger: async () => join(root, ".beads"), verifyStep: async () => undefined }
+
+function timer() {
+  const state: { tick?: () => Promise<void> } = {}
+  return {
+    state,
+    defer: (callback: () => Promise<void>) => {
+      state.tick = callback
+      return () => {
+        state.tick = undefined
+      }
+    },
+  }
+}
+
+describe("readiness watch", () => {
+  test("starts only for a typed implement request, a verified step and a confirmed scope, then stays quiet until work appears", async () => {
+    const { state, defer } = timer()
+    let ready: string[] = []
+    const { execute, emit, messages, confirms } = load({}, {
+      ...ledgerDeps,
+      readyWatch: {
+        scan: async (scope) => {
+          expect(scope).toEqual({ cwd: speckit, ledger: join(root, ".beads"), parent: "run.implement", only: [] })
+          return ready
+        },
+        defer,
+      },
+    })
+    expect((await execute("speckit_watch", start)).details.error).toContain("/speckit.implement")
+    await emit("input", typed)
+    const first = await execute("speckit_watch", start)
+    expect(confirms).toHaveLength(1)
+    expect(confirms[0]).toContain("run.implement")
+    expect(first.details).toMatchObject({ active: true, available: true, ready: [] })
+    expect((await execute("speckit_watch", start)).details.watchId).toBe(first.details.watchId)
+    await state.tick?.()
+    expect(messages).toEqual([])
+    ready = ["work-1"]
+    await state.tick?.()
+    await state.tick?.()
+    expect(messages).toEqual([{
+      message: { customType: "speckit-ready", content: expect.stringContaining("work-1"), display: true },
+      options: { triggerTurn: true },
+    }])
+    const late = state.tick
+    await emit("session_shutdown", {})
+    ready = ["work-2"]
+    await late?.()
+    expect(messages).toHaveLength(1)
+    expect((await execute("speckit_watch", { action: "status", watchId: first.details.watchId })).details).toEqual({ active: false })
+  })
+
+  test("a model-only start, an extension-sent command, a declined scope or an unmet prerequisite arms nothing", async () => {
+    const scans: string[] = []
+    let unmet: string | undefined
+    const { execute, emit, ui, confirms } = load({}, {
+      ...ledgerDeps,
+      verifyStep: async () => unmet,
+      readyWatch: { scan: async (scope) => (scans.push(scope.parent), []), defer: timer().defer },
+    })
+    await emit("input", { ...typed, source: "extension" })
+    await emit("input", { ...typed, source: "rpc" })
+    expect((await execute("speckit_watch", start)).details.error).toContain("/speckit.implement")
+    await emit("input", typed)
+    unmet = "Prerequisite gate-1 (gate) is not closed"
+    expect((await execute("speckit_watch", start)).details.error).toBe(unmet)
+    expect(confirms).toEqual([])
+    unmet = undefined
+    ui.approve = false
+    expect((await execute("speckit_watch", start)).details.error).toContain("did not authorize")
+    expect(scans).toEqual([])
+    expect((await execute("speckit_watch", { action: "status" })).details).toEqual({ active: false })
+    ui.approve = true
+    expect((await execute("speckit_watch", { action: "start", parent: "run.implement", only: ["bad id"] })).details.error).toBe("Invalid selected bead ID")
+    expect((await execute("speckit_watch", start)).details.active).toBe(true)
+  })
+
+  test("the authorization is spent by one start and is lost on stop", async () => {
+    const { execute, emit } = load({}, { ...ledgerDeps, readyWatch: { scan: async () => [], defer: timer().defer } })
+    await emit("input", typed)
+    expect((await execute("speckit_watch", start)).details.active).toBe(true)
+    await execute("speckit_watch", { action: "stop" })
+    expect((await execute("speckit_watch", start)).details.error).toContain("/speckit.implement")
+  })
+
+  test("a different scope needs its own stop and a fresh typed request", async () => {
+    const { execute, emit } = load({}, { ...ledgerDeps, readyWatch: { scan: async () => [], defer: timer().defer } })
+    await emit("input", typed)
+    await execute("speckit_watch", start)
+    await emit("input", typed)
+    expect((await execute("speckit_watch", { action: "start", parent: "other.implement" })).details.error).toContain("Stop the existing watch")
+  })
+
+  /**
+   * A host that defers `pi.sendMessage` as Pi does while a settled handler runs: sends queue until
+   * `drain()`, which starts the oldest one (Pi's `message_start`), in the order reviewer a5801826 reproduced.
+   */
+  function host() {
+    const { state, defer } = timer()
+    const scan = { ready: [] as string[], fail: false }
+    const clock = { now: 1_000 }
+    const harness = load({}, {
+      ...ledgerDeps,
+      now: () => clock.now,
+      readyWatch: {
+        scan: async () => {
+          if (scan.fail) throw new Error("scan failed")
+          return scan.ready
+        },
+        defer,
+      },
+    })
+    const delivered: unknown[] = []
+    const drain = async () => {
+      const next = harness.messages.slice(delivered.length)[0]
+      if (next === undefined) return
+      delivered.push(next)
+      await harness.emit("message_start", { type: "message_start", message: { role: "custom", customType: "speckit-ready" } })
+    }
+    const settle = async (aborted = false) => {
+      for (const handler of harness.handlers.get("agent_settled") ?? [])
+        await handler({ type: "agent_settled", aborted }, { cwd: speckit, isIdle: () => harness.ui.idle, hasUI: true })
+    }
+    const arm = async () => {
+      await harness.emit("input", typed)
+      return (await harness.execute("speckit_watch", start)).details.watchId as string
+    }
+    return { ...harness, state, scan, clock, drain, settle, arm }
+  }
+
+  test("busy, ready, failed scan, settle, identical successful scan: delivered once, nothing lost", async () => {
+    const h = host()
+    await h.arm()
+    h.ui.idle = false
+    h.scan.ready = ["a"]
+    await h.state.tick?.()
+    h.scan.fail = true
+    await h.state.tick?.()
+    h.ui.idle = true
+    await h.settle()
+    expect(h.messages).toEqual([])
+    h.scan.fail = false
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(1)
+    expect(JSON.stringify(h.messages[0])).toContain("a.")
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(1)
+  })
+
+  test("an ID that a known scan no longer lists drops, and an unknown scan keeps it", async () => {
+    const h = host()
+    await h.arm()
+    h.ui.idle = false
+    h.scan.ready = ["a", "b"]
+    await h.state.tick?.()
+    h.scan.fail = true
+    await h.state.tick?.()
+    h.scan.fail = false
+    h.scan.ready = ["b"]
+    h.ui.idle = true
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(1)
+    const content = (h.messages[0] as { message: { content: string } }).message.content
+    expect(content).toContain("b.")
+    expect(content).not.toContain("a,")
+  })
+
+  test("busy sessions get no send; an aborted settle sends nothing and a normal one sends from the event once", async () => {
+    const h = host()
+    await h.arm()
+    h.ui.idle = false
+    h.scan.ready = ["a"]
+    await h.state.tick?.()
+    await h.settle()
+    expect(h.messages).toEqual([])
+    h.ui.idle = true
+    await h.settle(true)
+    expect(h.messages).toEqual([])
+    await h.settle()
+    expect(h.messages).toHaveLength(1)
+    expect(h.messages[0]).toMatchObject({ options: { triggerTurn: true } })
+    await h.settle()
+    expect(h.messages).toHaveLength(1)
+  })
+
+  test("while Pi defers sends, scans coalesce into one wake; a stop before the drain leaves one obsolete wake, then a restarted watch still wakes", async () => {
+    const h = host()
+    const oldId = await h.arm()
+    h.scan.ready = ["a"]
+    await h.state.tick?.()
+    h.scan.ready = ["a", "b"]
+    await h.state.tick?.()
+    h.scan.ready = ["a", "b", "c"]
+    await h.state.tick?.()
+    await h.settle()
+    // Three successful scans and a settle, but Pi has not started the first wake: exactly one is submitted.
+    expect(h.messages).toHaveLength(1)
+    await h.execute("speckit_watch", { action: "stop" })
+    const newId = await h.arm()
+    expect(newId).not.toBe(oldId)
+    h.scan.ready = ["a", "b", "c", "d"]
+    await h.state.tick?.()
+    await h.settle()
+    // The restarted watch's delta waits behind the in-flight wake rather than stacking a second one.
+    expect(h.messages).toHaveLength(1)
+    expect((await h.execute("speckit_watch", { action: "status", watchId: oldId })).details).toEqual({ active: false })
+    await h.drain()
+    expect(JSON.stringify(h.messages[0])).toContain(oldId)
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(2)
+    expect(JSON.stringify(h.messages[1])).toContain(newId)
+    expect(JSON.stringify(h.messages[1])).toContain("d.")
+    await h.drain()
+    h.scan.ready = ["a", "b", "c", "d", "e"]
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(3)
+  })
+
+  test("a wake Pi discards (failed prompt preflight, no message_start) warns once, never clears the latch, and a reload recovers", async () => {
+    const h = host()
+    const oldId = await h.arm()
+    h.scan.ready = ["a"]
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(1)
+    // Pi dropped the deferred send: no drain. Later deltas wait and nothing stacks, however long it lasts.
+    h.scan.ready = ["a", "b"]
+    await h.state.tick?.()
+    h.clock.now += 119_000
+    await h.state.tick?.()
+    expect(h.notices.filter((n) => n.includes("alerts are paused"))).toEqual([])
+    h.clock.now += 2_000
+    await h.state.tick?.()
+    await h.state.tick?.()
+    expect(h.notices.filter((n) => n.includes("alerts are paused"))).toHaveLength(1)
+    expect(h.notices.join()).toContain("/reload")
+    await h.execute("speckit_watch", { action: "stop" })
+    await h.arm()
+    h.scan.ready = ["a", "b", "c"]
+    await h.state.tick?.()
+    h.clock.now += 500_000
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(1)
+    expect((await h.execute("speckit_watch", { action: "status", watchId: oldId })).details).toEqual({ active: false })
+    // /reload emits session_shutdown and rebinds fresh state: the next watch wakes again.
+    await h.emit("session_shutdown", {})
+    await h.arm()
+    h.scan.ready = ["a", "b", "c", "d"]
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(2)
+  })
+
+  test("a session shutdown drops the in-flight latch, so a later session can wake", async () => {
+    const h = host()
+    await h.arm()
+    h.scan.ready = ["a"]
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(1)
+    await h.emit("session_shutdown", {})
+    await h.arm()
+    h.scan.ready = ["a", "b"]
+    await h.state.tick?.()
+    expect(h.messages).toHaveLength(2)
+  })
+})
+
 describe("registration", () => {
-  test("registers the three tools and every handler", () => {
+  test("registers tools and lifecycle handlers", () => {
     const { tools, handlers } = load()
-    expect([...tools.keys()].sort()).toEqual(["speckit_commit", "speckit_setup", "speckit_start"])
-    expect([...handlers.keys()].sort()).toEqual(["before_agent_start", "input", "session_start", "tool_call", "tool_result"])
+    expect([...tools.keys()].sort()).toEqual(["speckit_commit", "speckit_setup", "speckit_start", "speckit_watch"])
+    expect([...handlers.keys()].sort()).toEqual(["agent_settled", "before_agent_start", "input", "message_start", "session_shutdown", "session_start", "tool_call", "tool_result"])
     expect(tools.get("speckit_setup")?.promptSnippet).toStartWith("Resumable SpecKit bootstrap")
   })
 

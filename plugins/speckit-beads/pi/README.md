@@ -167,6 +167,28 @@ it cannot run.
 | Analyze command | Gets a beads preamble ahead of the upstream text. The preamble drops `--require-tasks --include-tasks` from the prerequisite script. It also says to read the task beads where the command reads tasks.md. The spec and plan analysis stays as upstream wrote it. OpenCode adds the preamble to the skill. pi sends it as a message with a typed `/speckit.analyze`, and adds it to a `read` of the prompt file. |
 | `speckit-taskstoissues`, `speckit-github-taskstoissues` | Refused. OpenCode: the `skill` tool does not load them, and their content becomes the refusal. pi: a typed command stops and shows the refusal. A `read` of the file returns it. |
 
+On interactive Pi, the main agent starts `speckit_watch` for the selected implement
+step, but only after you typed `/speckit.implement`, the step's prerequisites and
+gates are closed, and you confirm the exact parent, filter and ledger in a dialog.
+The watch only reads readiness and launches nothing itself. The extension checks readiness every few seconds without starting a model
+turn. It wakes the agent only when beads become ready and the session is idle; alerts found while it is busy wait, and survive a failed scan. The agent also checks when
+workers finish and fills free lanes from all eligible beads. Empty or blocked
+queues keep the watch alive. It stops when the selected work is complete, the
+session ends, or you run `/speckit-watch-stop`.
+
+Known limit: Pi can defer a wake behind other work and does not let an extension recall it.
+The watch keeps one wake in flight until Pi starts it and folds later ready beads into the
+next one. A stop therefore leaves at most one already queued wake. It names the stopped
+watch, finds that watch inactive and dispatches no worker. A restarted watch's alert waits
+for that wake to be delivered, then goes out normally.
+
+Pi 1.7.0 discards a deferred wake without any event when an earlier deferred user prompt fails
+its preflight, for example on an authentication error. The watch never clears its latch on
+time alone, since that could stack stale wakes. After two minutes with ready beads waiting, it
+warns once. Run `/reload`, which rebinds the extension and drops the watch, then run
+`/speckit.implement` again. Until then, finishing workers still prompt a readiness check.
+Other hosts check readiness after workers finish but do not watch in the background.
+
 Upstream writers the guard denies: `speckit-tasks`, `speckit-converge` (it appends a
 `## Phase N: Convergence` section), and the bugfix, cleanup, iterate, reconcile and
 refine extensions.
