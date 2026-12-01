@@ -7,7 +7,7 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { keepFallback, ownedElsewhere } from "@srobroek/opencode-lib/agent-fallback"
 import { grantTools, mcpGrant } from "@srobroek/opencode-lib/agent-tools"
-import { receiptsRoot, registerRoot } from "@srobroek/opencode-lib/running-reports"
+import { physicalRoot, receiptsRoot, registerRoot } from "@srobroek/opencode-lib/running-reports"
 import { appendResultText, shellOutput } from "@srobroek/opencode-lib/shell-result"
 import { registerSkills } from "@srobroek/opencode-lib/skill-files"
 import {
@@ -196,22 +196,26 @@ async function isPrimary(ctx: Context, sessionID: string): Promise<boolean> {
 }
 
 /**
- * The options with a receipts root that other plugins can find. Reports go under `<root>/.running/`, and the lane
- * owner (another plugin, which cannot read this option) judges the root the environment names plus the roots registered under
- * it. A root that differs from that one is registered first, before anything is written to it; when it cannot be
- * registered the override is dropped, so reports go where every remover looks.
+ * Where running reports go, apart from the receipts root. Reports are judged by the lane owner (another plugin, which
+ * cannot read `receiptsDirectory`): it reads the root the environment names (the anchor) and the roots registered under
+ * it. A configured root that differs from the anchor is registered before anything is written to it, and reports go
+ * there once it is. When it cannot be registered the receipts stay where they were configured (they are durable and
+ * never move), and reports go to the anchor instead, which every remover reads; the failure is logged. Never a silent move of receipts.
+ *
+ * Limits: a remover finds an overridden root only through this registration, so it needs this version of Delivery and of
+ * the lane owner together, and servers sharing one anchor. A Delivery that predates the registry writes reports to its
+ * override unregistered, which the lane owner cannot see.
  */
-export async function publishedOptions(options: DeliveryOptions, discoveryEnv: NodeJS.ProcessEnv = process.env): Promise<DeliveryOptions> {
-  if (options.receiptsDirectory === undefined) return options
-  const anchor = receiptsRoot(discoveryEnv)
-  const root = receiptsRoot({ ...discoveryEnv, DELIVERY_RECEIPTS_DIR: options.receiptsDirectory })
-  if (root === anchor) return options
+export async function reportsRootFor(options: DeliveryOptions, discoveryEnv: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+  if (options.receiptsDirectory === undefined) return undefined
+  const anchor = physicalRoot(receiptsRoot(discoveryEnv))
+  const root = physicalRoot(receiptsRoot({ ...discoveryEnv, DELIVERY_RECEIPTS_DIR: options.receiptsDirectory }))
+  if (root === anchor) return undefined
   try {
-    await registerRoot(anchor, { root, pid: process.pid, host: hostname(), instance: `${process.pid}:${randomUUID()}` }, { waitMs: 10_000 })
-    return options
+    return await registerRoot(anchor, { root, pid: process.pid, host: hostname(), instance: `${process.pid}:${randomUUID()}` }, { waitMs: 10_000 })
   } catch (error) {
-    console.error(`delivery: receiptsDirectory ${root} could not be registered under ${anchor}, so it is not used: ${error instanceof Error ? error.message : String(error)}`)
-    return { ...options, receiptsDirectory: undefined }
+    console.error(`delivery: receiptsDirectory ${root} could not be registered under ${anchor}; receipts stay there and running reports go to ${anchor}: ${error instanceof Error ? error.message : String(error)}`)
+    return anchor
   }
 }
 
@@ -220,7 +224,8 @@ export async function setupDelivery(
   overrides: Pick<PendingDeps, "debounceMs" | "now" | "cleanup" | "listReceipts"> & { discoveryEnv?: NodeJS.ProcessEnv } = {},
 ): Promise<() => Promise<void>> {
   const { discoveryEnv, ...pendingOverrides } = overrides
-  const options = await publishedOptions(parseOptions(ctx.options as Record<string, unknown>), discoveryEnv)
+  const options = parseOptions(ctx.options as Record<string, unknown>)
+  const reportsRoot = await reportsRootFor(options, discoveryEnv)
   const directory = ctx.location.directory
   const disposers: Array<() => Promise<void>> = []
   // Always set up: denials and landing records coordinate with the lane owner whatever autoCleanup says.
@@ -229,6 +234,7 @@ export async function setupDelivery(
     ctx,
     cwd: directory,
     env: environment(options),
+    ...(reportsRoot === undefined ? {} : { reportsRoot }),
     gitlabHosts: options.gitlabHosts,
     host: () => hostWorktrees(ctx),
     hostFor: () => worktreeRegistry(ctx),

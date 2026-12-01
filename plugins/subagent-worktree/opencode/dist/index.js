@@ -1619,12 +1619,12 @@ function createGit(run) {
 }
 
 // plugins/subagent-worktree/opencode/src/lifecycle.ts
-import { existsSync, realpathSync as realpathSync2 } from "fs";
+import { existsSync, realpathSync as realpathSync3 } from "fs";
 import { join as join4, resolve as resolve3 } from "path";
 
 // lib/src/running-reports.ts
 import { createHash as createHash3, randomUUID as randomUUID3 } from "crypto";
-import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
+import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, realpathSync as realpathSync2, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
 import { homedir, hostname as hostname2 } from "os";
 import { join as join3, resolve as resolve2, sep } from "path";
 var MAX_REPORT_BYTES = 1024 * 1024;
@@ -1827,17 +1827,36 @@ function parseRootEntry(text) {
     return;
   return { root: raw.root, pid: raw.pid, host: raw.host, instance: raw.instance };
 }
+function physicalRoot(path) {
+  const absolute = resolve2(path);
+  let existing = absolute;
+  const rest = [];
+  for (;; ) {
+    try {
+      return join3(realpathSync2(existing), ...rest);
+    } catch {
+      const parent = resolve2(existing, "..");
+      if (parent === existing)
+        return absolute;
+      rest.unshift(existing.slice(parent.length + 1));
+      existing = parent;
+    }
+  }
+}
+var MAX_REGISTRY_SCAN = 1024;
 function readRoots(anchor, clock) {
-  const directory = rootsDirectory(anchor);
+  const home = physicalRoot(anchor);
+  const directory = rootsDirectory(home);
   let names;
   try {
     names = readdirSync3(directory).filter((name) => name.endsWith(".json"));
   } catch (error) {
     return { roots: [], unreadable: error.code !== "ENOENT" };
   }
-  if (names.length > MAX_REGISTERED_ROOTS)
+  if (names.length > MAX_REGISTRY_SCAN)
     return { roots: [], unreadable: true };
   const roots = new Set;
+  let live = 0;
   for (const name of names) {
     const read = readBoundedBytes(join3(directory, name), MAX_ROOT_ENTRY_BYTES);
     if (read.kind === "absent")
@@ -1847,8 +1866,11 @@ function readRoots(anchor, clock) {
       return { roots: [], unreadable: true };
     if (entry.host === clock.host && !clock.alive(entry.pid))
       continue;
-    if (entry.root !== resolve2(anchor))
-      roots.add(entry.root);
+    if (++live > MAX_REGISTERED_ROOTS)
+      return { roots: [], unreadable: true };
+    const root = physicalRoot(entry.root);
+    if (root !== home)
+      roots.add(root);
   }
   return { roots: [...roots].sort(), unreadable: false };
 }
@@ -1870,7 +1892,7 @@ function readEvery(roots) {
 }
 async function reportsBlockRemoval(check) {
   const blocked = (reason) => ({ kind: "blocked", reason });
-  const anchor = resolve2(check.root);
+  const anchor = physicalRoot(check.root);
   const clock = () => ({ now: check.now(), host: check.host ?? hostname2(), instance: "", alive: check.alive ?? processAlive });
   const rootsNow = () => {
     const registered = readRoots(anchor, clock());
@@ -2291,7 +2313,7 @@ function longIdleReport(input) {
 }
 var canonical = (path) => {
   try {
-    return realpathSync2(path);
+    return realpathSync3(path);
   } catch {
     return resolve3(path);
   }

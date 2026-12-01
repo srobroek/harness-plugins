@@ -19,7 +19,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir, hostname } from "node:os"
 import { join, resolve, sep } from "node:path"
 import { readBoundedBytes } from "@srobroek/opencode-lib/bounded-read"
@@ -400,45 +400,88 @@ export function parseRootEntry(text: string): RootEntry | undefined {
 }
 
 /**
- * Register `entry.root` under `anchor`, holding the registry's lease. Throws when it cannot: the caller must then
- * not write reports to that root.
+ * The physical form of a root: symlinks of its deepest existing part resolved, the rest appended. Two spellings of
+ * one directory are one root, so each is registered, leased and read once. A path that cannot be resolved is returned as is.
  */
-export async function registerRoot(anchor: string, entry: RootEntry, lease: Omit<LeaseOptions, "owner"> = {}): Promise<void> {
-  if (resolve(entry.root) !== entry.root) throw new Error(`the receipts root ${entry.root} is not an absolute path`)
-  mkdirSync(anchor, { recursive: true })
-  const result = await withLease(rootsLeaseFile(anchor), { owner: "delivery root registration", ...lease }, () => {
-    const directory = rootsDirectory(anchor)
+export function physicalRoot(path: string): string {
+  const absolute = resolve(path)
+  let existing = absolute
+  const rest: string[] = []
+  for (;;) {
+    try {
+      return join(realpathSync(existing), ...rest)
+    } catch {
+      const parent = resolve(existing, "..")
+      if (parent === existing) return absolute
+      rest.unshift(existing.slice(parent.length + 1))
+      existing = parent
+    }
+  }
+}
+
+/** Names read from the registry at most; a directory with more is not one a removal or a registration can judge. */
+const MAX_REGISTRY_SCAN = 1024
+
+/**
+ * Register `entry.root` (in its physical form) under `anchor`, holding the registry's lease. Under the lease it first
+ * reclaims the registrations that are provably dead (their registrant is on this host and gone), so restarts do not
+ * fill the cap; an entry that cannot be read is left, and a registry that is still at the cap refuses. Throws when it
+ * cannot: the caller must then not write reports to that root. Returns the physical root.
+ */
+export async function registerRoot(anchor: string, entry: RootEntry, lease: Omit<LeaseOptions, "owner"> = {}, alive: (pid: number) => boolean = processAlive): Promise<string> {
+  const root = physicalRoot(entry.root)
+  const home = physicalRoot(anchor)
+  mkdirSync(home, { recursive: true })
+  const result = await withLease(rootsLeaseFile(home), { owner: "delivery root registration", ...lease }, () => {
+    const directory = rootsDirectory(home)
     mkdirSync(directory, { recursive: true })
-    const file = join(directory, `${createHash("sha1").update(entry.root).digest("hex")}.${createHash("sha1").update(entry.instance).digest("hex").slice(0, 16)}.json`)
+    const names = readdirSync(directory).filter((name) => name.endsWith(".json"))
+    if (names.length > MAX_REGISTRY_SCAN) throw new Error(`the registry of receipts roots holds more than ${MAX_REGISTRY_SCAN} entries`)
+    const file = join(directory, `${createHash("sha1").update(root).digest("hex")}.${createHash("sha1").update(entry.instance).digest("hex").slice(0, 16)}.json`)
+    let live = 0
+    for (const name of names) {
+      if (join(directory, name) === file) continue
+      const read = readBoundedBytes(join(directory, name), MAX_ROOT_ENTRY_BYTES)
+      if (read.kind === "absent") continue
+      const found = read.kind === "unreadable" ? undefined : parseRootEntry(read.bytes.toString("utf8"))
+      if (found !== undefined && found.host === entry.host && !alive(found.pid)) rmSync(join(directory, name), { force: true })
+      else live++
+    }
+    if (live >= MAX_REGISTERED_ROOTS) throw new Error(`the registry of receipts roots is full (${MAX_REGISTERED_ROOTS} live entries)`)
     const temp = `${file}.${randomUUID()}.tmp`
-    writeFileSync(temp, JSON.stringify(entry))
+    writeFileSync(temp, JSON.stringify({ ...entry, root }))
     renameSync(temp, file)
   })
   if (result.kind === "failed") throw new Error(result.reason, { cause: result.cause })
+  return root
 }
 
 /**
- * The registered roots other than `anchor` that may hold reports: those of a registrant that is alive on this host,
- * or on another host (where liveness is not known, so it counts). `unreadable` when the registry (other than absent),
- * an entry or the count cannot be read safely. Bounded.
+ * The registered roots other than `anchor` that may hold reports, physical and without duplicates: those of a registrant
+ * that is alive on this host, or on another host (where liveness is not known, so it counts). `unreadable` when the
+ * registry (other than absent), an entry, the scan bound or the live count cannot be judged. Bounded; it deletes nothing.
  */
 export function readRoots(anchor: string, clock: Pick<ReportClock, "host" | "alive">): { roots: string[]; unreadable: boolean } {
-  const directory = rootsDirectory(anchor)
+  const home = physicalRoot(anchor)
+  const directory = rootsDirectory(home)
   let names: string[]
   try {
     names = readdirSync(directory).filter((name) => name.endsWith(".json"))
   } catch (error) {
     return { roots: [], unreadable: (error as NodeJS.ErrnoException).code !== "ENOENT" }
   }
-  if (names.length > MAX_REGISTERED_ROOTS) return { roots: [], unreadable: true }
+  if (names.length > MAX_REGISTRY_SCAN) return { roots: [], unreadable: true }
   const roots = new Set<string>()
+  let live = 0
   for (const name of names) {
     const read = readBoundedBytes(join(directory, name), MAX_ROOT_ENTRY_BYTES)
     if (read.kind === "absent") continue
     const entry = read.kind === "unreadable" ? undefined : parseRootEntry(read.bytes.toString("utf8"))
     if (entry === undefined) return { roots: [], unreadable: true }
     if (entry.host === clock.host && !clock.alive(entry.pid)) continue
-    if (entry.root !== resolve(anchor)) roots.add(entry.root)
+    if (++live > MAX_REGISTERED_ROOTS) return { roots: [], unreadable: true }
+    const root = physicalRoot(entry.root)
+    if (root !== home) roots.add(root)
   }
   return { roots: [...roots].sort(), unreadable: false }
 }
@@ -487,7 +530,7 @@ function readEvery(roots: readonly string[]): RootReports {
  */
 export async function reportsBlockRemoval(check: RemovalCheck): Promise<{ kind: "free"; lease?: HeldLease } | { kind: "blocked"; reason: string }> {
   const blocked = (reason: string) => ({ kind: "blocked" as const, reason })
-  const anchor = resolve(check.root)
+  const anchor = physicalRoot(check.root)
   const clock = (): ReportClock => ({ now: check.now(), host: check.host ?? hostname(), instance: "", alive: check.alive ?? processAlive })
   /** The roots to judge now, in lease order. */
   const rootsNow = (): { roots: string[] } | { refusal: string } => {

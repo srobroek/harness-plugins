@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { holdLease } from "@srobroek/opencode-lib/lease-lock"
 import {
   MAX_REGISTERED_ROOTS,
+  physicalRoot,
   readRoots,
   registerRoot,
   reportsBlockRemoval,
@@ -63,7 +64,7 @@ describe("root registration", () => {
     await registerRoot(anchor, { ...ENTRY(), pid: 2 ** 31 - 2 })
     expect(readRoots(anchor, { host: hostname(), alive: () => false }).roots).toEqual([])
     await registerRoot(anchor, { ...ENTRY(), host: "elsewhere", instance: "delivery-c" })
-    expect(readRoots(anchor, { host: hostname(), alive: () => false }).roots).toEqual([override])
+    expect(readRoots(anchor, { host: hostname(), alive: () => false }).roots).toEqual([physicalRoot(override)])
   })
 
   test("a malformed, relative or unreadable registration holds every removal", async () => {
@@ -121,5 +122,33 @@ describe("root registration", () => {
     if (taken.kind !== "held") throw new Error("lease")
     expect((await check({ holdLease: true, lease: { waitMs: 100 } })).kind).toBe("blocked")
     await taken.release()
+  })
+  test("restart churn: dead registrations are reclaimed under the lease, so the cap is not filled by them", async () => {
+    mkdirSync(rootsDirectory(anchor), { recursive: true })
+    for (let n = 0; n < MAX_REGISTERED_ROOTS; n++) writeFileSync(join(rootsDirectory(anchor), `dead${n}.json`), JSON.stringify({ ...ENTRY(), root: join(base, `r${n}`), pid: 99_000 + n, instance: `i${n}` }))
+    await registerRoot(anchor, ENTRY(), {}, (pid) => pid === process.pid)
+    expect(readdirSync(rootsDirectory(anchor)).filter((name) => name.endsWith(".json"))).toHaveLength(1)
+  })
+
+  test("a registry full of live registrations refuses a new one, and an unreadable entry is not reclaimed", async () => {
+    mkdirSync(rootsDirectory(anchor), { recursive: true })
+    for (let n = 0; n < MAX_REGISTERED_ROOTS; n++) writeFileSync(join(rootsDirectory(anchor), `live${n}.json`), JSON.stringify({ ...ENTRY(), root: join(base, `r${n}`), instance: `i${n}` }))
+    await expect(registerRoot(anchor, ENTRY())).rejects.toThrow("full")
+    rmSync(rootsDirectory(anchor), { recursive: true, force: true })
+    mkdirSync(rootsDirectory(anchor), { recursive: true })
+    writeFileSync(join(rootsDirectory(anchor), "bad.json"), "{")
+    await registerRoot(anchor, ENTRY())
+    expect(readdirSync(rootsDirectory(anchor))).toContain("bad.json")
+  })
+
+  test("an alias of a registered root is one root: one lease, one read", async () => {
+    mkdirSync(override, { recursive: true })
+    const alias = join(base, "alias")
+    symlinkSync(override, alias)
+    await registerRoot(anchor, ENTRY())
+    await registerRoot(anchor, { ...ENTRY(), root: alias, instance: "delivery-b" })
+    expect(readRoots(anchor, { host: hostname(), alive: () => true }).roots).toEqual([realpathSync(override)])
+    reportIn(override)
+    expect((await check({ holdLease: true })).kind).toBe("blocked")
   })
 })

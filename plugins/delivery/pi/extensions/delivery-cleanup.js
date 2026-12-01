@@ -416,7 +416,7 @@ async function holdLease(lockPath, options) {
 
 // lib/src/running-reports.ts
 import { createHash as createHash3, randomUUID as randomUUID3 } from "crypto";
-import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
+import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, realpathSync as realpathSync2, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
 import { homedir, hostname as hostname2 } from "os";
 import { join as join3, resolve as resolve2, sep } from "path";
 
@@ -805,7 +805,7 @@ function ownershipDeferral(ownership) {
 }
 
 // plugins/delivery/opencode/src/cleanup.ts
-import { existsSync, lstatSync as lstatSync4, realpathSync as realpathSync4 } from "fs";
+import { existsSync, lstatSync as lstatSync4, realpathSync as realpathSync5 } from "fs";
 import { basename as basename3, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep3 } from "path";
 import { isDeepStrictEqual } from "util";
 
@@ -987,7 +987,7 @@ var package_default = {
 };
 
 // plugins/delivery/opencode/src/forge-adapter.ts
-import { mkdirSync as mkdirSync4, mkdtempSync, realpathSync as realpathSync2, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "fs";
+import { mkdirSync as mkdirSync4, mkdtempSync, realpathSync as realpathSync3, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "fs";
 import { devNull as devNull2, tmpdir } from "os";
 import { basename, dirname as dirname2, join as join5, resolve as resolve3, sep as sep2 } from "path";
 
@@ -1457,7 +1457,7 @@ function absenceProbe(remoteOrUrl, branch, cwd, environment, gitlabHosts) {
   if (forgeTarget(remoteOrUrl, gitlabHosts) !== null) {
     let neutral;
     try {
-      neutral = realpathSync2(mkdtempSync(join5(tmpdir(), "forge-ls-remote-")));
+      neutral = realpathSync3(mkdtempSync(join5(tmpdir(), "forge-ls-remote-")));
     } catch {
       return null;
     }
@@ -1518,7 +1518,7 @@ import {
   openSync as openSync3,
   readFileSync as readFileSync3,
   readSync as readSync2,
-  realpathSync as realpathSync3,
+  realpathSync as realpathSync4,
   unlinkSync as unlinkSync2,
   writeFileSync as writeFileSync5
 } from "fs";
@@ -1556,7 +1556,7 @@ var REPOSITORY_OBSERVATION_ARGS = [
 ];
 function physicalDirectory(path) {
   try {
-    const real = realpathSync3(path);
+    const real = realpathSync4(path);
     return lstatSync3(real).isDirectory() ? real : null;
   } catch {
     return null;
@@ -1679,7 +1679,7 @@ function provenReceiptDirectory(env, key) {
   };
   let root;
   try {
-    root = realpathSync3(parent);
+    root = realpathSync4(parent);
   } catch (error) {
     return { ok: false, reason: missing(error), at: parent, directory: composed };
   }
@@ -2596,7 +2596,7 @@ function canonicalReceiptPath(raw, cwd, directory) {
   const supplied = resolve6(cwd, raw);
   let parent;
   try {
-    parent = realpathSync4(dirname4(supplied));
+    parent = realpathSync5(dirname4(supplied));
   } catch {
     parent = null;
   }
@@ -2707,7 +2707,7 @@ function worktreePathState(path) {
   if (stat.isSymbolicLink() || !stat.isDirectory())
     return "unsafe";
   try {
-    realpathSync4(path);
+    realpathSync5(path);
     return "directory";
   } catch {
     return "unsafe";

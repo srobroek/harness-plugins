@@ -173,7 +173,7 @@ function keepFallback(id, owners, owned, exists) {
 
 // lib/src/running-reports.ts
 import { createHash as createHash3, randomUUID as randomUUID3 } from "crypto";
-import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
+import { mkdirSync as mkdirSync3, readdirSync as readdirSync3, realpathSync as realpathSync2, renameSync as renameSync3, rmSync as rmSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
 import { homedir, hostname as hostname2 } from "os";
 import { join as join3, resolve as resolve2, sep } from "path";
 
@@ -1077,22 +1077,75 @@ function reportBlock(reports, forms, lookup, clock, canonical) {
   return;
 }
 var runningLeaseFile = (receiptsRoot) => join3(receiptsRoot, ".running.lock");
+var MAX_REGISTERED_ROOTS = 64;
+var MAX_ROOT_ENTRY_BYTES = 4096;
 var rootsDirectory = (anchor) => join3(anchor, ".roots");
 var rootsLeaseFile = (anchor) => join3(anchor, ".roots.lock");
-async function registerRoot(anchor, entry, lease = {}) {
-  if (resolve2(entry.root) !== entry.root)
-    throw new Error(`the receipts root ${entry.root} is not an absolute path`);
-  mkdirSync3(anchor, { recursive: true });
-  const result = await withLease(rootsLeaseFile(anchor), { owner: "delivery root registration", ...lease }, () => {
-    const directory = rootsDirectory(anchor);
+function parseRootEntry(text) {
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (!isObject3(raw) || typeof raw.root !== "string" || raw.root === "" || resolve2(raw.root) !== raw.root)
+    return;
+  if (typeof raw.pid !== "number" || !Number.isInteger(raw.pid) || raw.pid < 1)
+    return;
+  if (typeof raw.host !== "string" || raw.host === "" || typeof raw.instance !== "string")
+    return;
+  return { root: raw.root, pid: raw.pid, host: raw.host, instance: raw.instance };
+}
+function physicalRoot(path) {
+  const absolute = resolve2(path);
+  let existing = absolute;
+  const rest = [];
+  for (;; ) {
+    try {
+      return join3(realpathSync2(existing), ...rest);
+    } catch {
+      const parent = resolve2(existing, "..");
+      if (parent === existing)
+        return absolute;
+      rest.unshift(existing.slice(parent.length + 1));
+      existing = parent;
+    }
+  }
+}
+var MAX_REGISTRY_SCAN = 1024;
+async function registerRoot(anchor, entry, lease = {}, alive = processAlive) {
+  const root = physicalRoot(entry.root);
+  const home = physicalRoot(anchor);
+  mkdirSync3(home, { recursive: true });
+  const result = await withLease(rootsLeaseFile(home), { owner: "delivery root registration", ...lease }, () => {
+    const directory = rootsDirectory(home);
     mkdirSync3(directory, { recursive: true });
-    const file = join3(directory, `${createHash3("sha1").update(entry.root).digest("hex")}.${createHash3("sha1").update(entry.instance).digest("hex").slice(0, 16)}.json`);
+    const names = readdirSync3(directory).filter((name) => name.endsWith(".json"));
+    if (names.length > MAX_REGISTRY_SCAN)
+      throw new Error(`the registry of receipts roots holds more than ${MAX_REGISTRY_SCAN} entries`);
+    const file = join3(directory, `${createHash3("sha1").update(root).digest("hex")}.${createHash3("sha1").update(entry.instance).digest("hex").slice(0, 16)}.json`);
+    let live = 0;
+    for (const name of names) {
+      if (join3(directory, name) === file)
+        continue;
+      const read = readBoundedBytes(join3(directory, name), MAX_ROOT_ENTRY_BYTES);
+      if (read.kind === "absent")
+        continue;
+      const found = read.kind === "unreadable" ? undefined : parseRootEntry(read.bytes.toString("utf8"));
+      if (found !== undefined && found.host === entry.host && !alive(found.pid))
+        rmSync3(join3(directory, name), { force: true });
+      else
+        live++;
+    }
+    if (live >= MAX_REGISTERED_ROOTS)
+      throw new Error(`the registry of receipts roots is full (${MAX_REGISTERED_ROOTS} live entries)`);
     const temp = `${file}.${randomUUID3()}.tmp`;
-    writeFileSync3(temp, JSON.stringify(entry));
+    writeFileSync3(temp, JSON.stringify({ ...entry, root }));
     renameSync3(temp, file);
   });
   if (result.kind === "failed")
     throw new Error(result.reason, { cause: result.cause });
+  return root;
 }
 
 // lib/src/shell-result.ts
@@ -1359,7 +1412,7 @@ function textAfterCleanup(text, report) {
 }
 
 // plugins/delivery/opencode/src/cleanup.ts
-import { existsSync as existsSync2, lstatSync as lstatSync4, realpathSync as realpathSync4 } from "fs";
+import { existsSync as existsSync2, lstatSync as lstatSync4, realpathSync as realpathSync5 } from "fs";
 import { basename as basename3, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep3 } from "path";
 import { isDeepStrictEqual } from "util";
 
@@ -1577,7 +1630,7 @@ var package_default = {
 };
 
 // plugins/delivery/opencode/src/forge-adapter.ts
-import { mkdirSync as mkdirSync4, mkdtempSync, realpathSync as realpathSync2, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "fs";
+import { mkdirSync as mkdirSync4, mkdtempSync, realpathSync as realpathSync3, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "fs";
 import { devNull as devNull2, tmpdir } from "os";
 import { basename, dirname as dirname2, join as join5, resolve as resolve3, sep as sep2 } from "path";
 
@@ -2194,8 +2247,8 @@ function readCheckoutObjects(stdout, cwd, commonDir) {
   let common;
   let objectDirectory;
   try {
-    common = realpathSync2(commonDir);
-    objectDirectory = realpathSync2(resolve3(cwd, objects));
+    common = realpathSync3(commonDir);
+    objectDirectory = realpathSync3(resolve3(cwd, objects));
   } catch {
     return { reason: `${label}: observed object directory ${JSON.stringify(objects)} that does not resolve, expected one inside ${commonDir}` };
   }
@@ -2209,7 +2262,7 @@ function readCheckoutObjects(stdout, cwd, commonDir) {
   const shallowFile = resolve3(cwd, shallowPath);
   let physicalShallow;
   try {
-    physicalShallow = join5(realpathSync2(dirname2(shallowFile)), basename(shallowFile));
+    physicalShallow = join5(realpathSync3(dirname2(shallowFile)), basename(shallowFile));
   } catch {
     return { reason: `${label}: observed a shallow path ${shallowFile} whose directory does not resolve` };
   }
@@ -2259,7 +2312,7 @@ async function fetchGithubCommits(repo, wants, checkout, run = runCli, environme
   const failed = (error) => ({ argv, result: { ok: false, exitCode: null, stdout: "", stderr: "", error } });
   let neutral;
   try {
-    neutral = realpathSync2(mkdtempSync(join5(tmpdir(), "forge-fetch-")));
+    neutral = realpathSync3(mkdtempSync(join5(tmpdir(), "forge-fetch-")));
   } catch {
     return failed("no directory for the isolated fetch repository could be created");
   }
@@ -2390,7 +2443,7 @@ function absenceProbe(remoteOrUrl, branch, cwd, environment, gitlabHosts) {
   if (forgeTarget(remoteOrUrl, gitlabHosts) !== null) {
     let neutral;
     try {
-      neutral = realpathSync2(mkdtempSync(join5(tmpdir(), "forge-ls-remote-")));
+      neutral = realpathSync3(mkdtempSync(join5(tmpdir(), "forge-ls-remote-")));
     } catch {
       return null;
     }
@@ -2451,7 +2504,7 @@ import {
   openSync as openSync3,
   readFileSync as readFileSync5,
   readSync as readSync2,
-  realpathSync as realpathSync3,
+  realpathSync as realpathSync4,
   unlinkSync as unlinkSync2,
   writeFileSync as writeFileSync5
 } from "fs";
@@ -2489,7 +2542,7 @@ var REPOSITORY_OBSERVATION_ARGS = [
 ];
 function physicalDirectory(path) {
   try {
-    const real = realpathSync3(path);
+    const real = realpathSync4(path);
     return lstatSync3(real).isDirectory() ? real : null;
   } catch {
     return null;
@@ -2616,7 +2669,7 @@ function provenReceiptDirectory(env, key) {
   };
   let root;
   try {
-    root = realpathSync3(parent);
+    root = realpathSync4(parent);
   } catch (error) {
     return { ok: false, reason: missing(error), at: parent, directory: composed };
   }
@@ -3537,7 +3590,7 @@ function canonicalReceiptPath(raw, cwd, directory) {
   const supplied = resolve6(cwd, raw);
   let parent;
   try {
-    parent = realpathSync4(dirname4(supplied));
+    parent = realpathSync5(dirname4(supplied));
   } catch {
     parent = null;
   }
@@ -3648,7 +3701,7 @@ function worktreePathState(path) {
   if (stat.isSymbolicLink() || !stat.isDirectory())
     return "unsafe";
   try {
-    realpathSync4(path);
+    realpathSync5(path);
     return "directory";
   } catch {
     return "unsafe";
@@ -7039,6 +7092,7 @@ function createWarnBatch(options) {
 }
 function createPendingCleanup(deps) {
   const { ctx, cwd, env } = deps;
+  const reportsRoot = () => deps.reportsRoot ?? receiptDirectory(env);
   const now = deps.now ?? Date.now;
   const debounceMs = deps.debounceMs ?? DEBOUNCE_MS;
   const limit = deps.maxPerPass ?? MAX_PER_PASS;
@@ -7142,7 +7196,7 @@ function createPendingCleanup(deps) {
     lastAt = Math.max(now(), lastAt + 1);
     return lastAt;
   };
-  const leaseFile = () => runningLeaseFile(receiptDirectory(env));
+  const leaseFile = () => runningLeaseFile(reportsRoot());
   const leaseOptions = () => ({
     owner: "delivery running reports",
     ...deps.lock?.waitMs === undefined ? {} : { waitMs: deps.lock.waitMs },
@@ -7155,7 +7209,7 @@ function createPendingCleanup(deps) {
     ...deps.lock?.seams === undefined ? {} : { seams: deps.lock.seams }
   });
   const underStore = async (work) => {
-    mkdirSync8(receiptDirectory(env), { recursive: true });
+    mkdirSync8(reportsRoot(), { recursive: true });
     const result = await withLease(leaseFile(), leaseOptions(), work);
     if (result.kind === "failed")
       throw new Error(result.reason, { cause: result.cause });
@@ -7164,7 +7218,7 @@ function createPendingCleanup(deps) {
   const takeStore = async () => {
     const why = (reason) => `the running-work store lease could not be taken (${reason}), so running work cannot be ruled out`;
     try {
-      mkdirSync8(receiptDirectory(env), { recursive: true });
+      mkdirSync8(reportsRoot(), { recursive: true });
       const taken = await holdLease(leaseFile(), leaseOptions());
       return taken.kind === "held" ? taken : why(taken.reason);
     } catch (error) {
@@ -7922,7 +7976,7 @@ function createPendingCleanup(deps) {
   const reportClock = () => ({ now: (deps.fileNow ?? Date.now)(), host: hostname3(), instance: activation, alive: processAlive });
   const runningBlock = async (worktree, hold, spellings = []) => {
     const unreadable = "the running-work reports cannot be read, so running work cannot be ruled out";
-    const root = receiptDirectory(env);
+    const root = reportsRoot();
     if (hold?.lease === undefined && retryOn("check"))
       await retryUnsettled();
     const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])];
@@ -8097,7 +8151,7 @@ function createPendingCleanup(deps) {
     const entry = unsettled.get(sessionID);
     if (entry === undefined || entry.gen !== gen || entry.deleting !== undefined)
       return;
-    const root = receiptDirectory(env);
+    const root = reportsRoot();
     const { at, jobs } = entry;
     let committed = false;
     try {
@@ -8131,7 +8185,7 @@ function createPendingCleanup(deps) {
   const retryUnsettled = async (except) => {
     const due = [...unsettled].filter(([id, entry]) => entry.failed && entry.deleting === undefined && id !== except && !retrying.has(id));
     const lapsed = [...reported].filter(([id, jobs]) => id !== except && !unsettled.has(id) && !pendingDeletes.has(id) && !retrying.has(id) && jobs.length > 0 && jobs.every((job) => job.endedAt !== undefined && endedFor(id, job) >= GRACE_MS)).map(([id]) => id);
-    if (due.length === 0 && lapsed.length === 0 && pendingDeletes.size === 0 || !reportsWritable(receiptDirectory(env)))
+    if (due.length === 0 && lapsed.length === 0 && pendingDeletes.size === 0 || !reportsWritable(reportsRoot()))
       return;
     const deletes = [...pendingDeletes].map(async ([id, token]) => {
       try {
@@ -8176,7 +8230,7 @@ function createPendingCleanup(deps) {
     if (disposed || (lastGen.get(sessionID) ?? 0) > token)
       return true;
     const t = now();
-    const root = receiptDirectory(env);
+    const root = reportsRoot();
     const stored = readStored(reportFile(root, sessionID, activation));
     const before = stored.kind === "report" && stored.report.gen <= token ? stored.report.jobs : [];
     const jobs = before.map((job) => {
@@ -8453,30 +8507,31 @@ async function isPrimary(ctx, sessionID) {
     return false;
   }
 }
-async function publishedOptions(options, discoveryEnv = process.env) {
+async function reportsRootFor(options, discoveryEnv = process.env) {
   if (options.receiptsDirectory === undefined)
-    return options;
-  const anchor = receiptsRoot(discoveryEnv);
-  const root = receiptsRoot({ ...discoveryEnv, DELIVERY_RECEIPTS_DIR: options.receiptsDirectory });
+    return;
+  const anchor = physicalRoot(receiptsRoot(discoveryEnv));
+  const root = physicalRoot(receiptsRoot({ ...discoveryEnv, DELIVERY_RECEIPTS_DIR: options.receiptsDirectory }));
   if (root === anchor)
-    return options;
+    return;
   try {
-    await registerRoot(anchor, { root, pid: process.pid, host: hostname4(), instance: `${process.pid}:${randomUUID5()}` }, { waitMs: 1e4 });
-    return options;
+    return await registerRoot(anchor, { root, pid: process.pid, host: hostname4(), instance: `${process.pid}:${randomUUID5()}` }, { waitMs: 1e4 });
   } catch (error) {
-    console.error(`delivery: receiptsDirectory ${root} could not be registered under ${anchor}, so it is not used: ${error instanceof Error ? error.message : String(error)}`);
-    return { ...options, receiptsDirectory: undefined };
+    console.error(`delivery: receiptsDirectory ${root} could not be registered under ${anchor}; receipts stay there and running reports go to ${anchor}: ${error instanceof Error ? error.message : String(error)}`);
+    return anchor;
   }
 }
 async function setupDelivery(ctx, overrides = {}) {
   const { discoveryEnv, ...pendingOverrides } = overrides;
-  const options = await publishedOptions(parseOptions(ctx.options), discoveryEnv);
+  const options = parseOptions(ctx.options);
+  const reportsRoot = await reportsRootFor(options, discoveryEnv);
   const directory = ctx.location.directory;
   const disposers = [];
   const pending = createPendingCleanup({
     ctx,
     cwd: directory,
     env: environment(options),
+    ...reportsRoot === undefined ? {} : { reportsRoot },
     gitlabHosts: options.gitlabHosts,
     host: () => hostWorktrees(ctx),
     hostFor: () => worktreeRegistry(ctx),
@@ -8690,7 +8745,7 @@ export {
   parseModel,
   parseOptions,
   parseVerdict,
-  publishedOptions,
+  reportsRootFor,
   setupDelivery,
   shapeAgent2 as shapeAgent,
   worktreeRegistry

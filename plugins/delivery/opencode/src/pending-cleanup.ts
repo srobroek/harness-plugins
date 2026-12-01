@@ -318,6 +318,8 @@ export type PendingDeps = {
   ctx: Context
   cwd: string
   env: NodeJS.ProcessEnv
+  /** Where running reports go; default the receipts root of env. */
+  reportsRoot?: string
   host: () => HostWorktrees | undefined
   /**
    * OpenCode's worktree registry for a given project, when the host has one. Another repository's
@@ -515,6 +517,8 @@ export function createWarnBatch(options: {
 
 export function createPendingCleanup(deps: PendingDeps) {
   const { ctx, cwd, env } = deps
+  /** Where running reports go: a root other plugins can find, which is not always the receipts root (see publishedOptions). */
+  const reportsRoot = (): string => deps.reportsRoot ?? receiptDirectory(env)
   const now = deps.now ?? Date.now
   const debounceMs = deps.debounceMs ?? DEBOUNCE_MS
   const limit = deps.maxPerPass ?? MAX_PER_PASS
@@ -651,7 +655,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     return lastAt
   }
   /** The lease every write to the running-reports store, and a removal from its last read to its end, holds. */
-  const leaseFile = () => runningLeaseFile(receiptDirectory(env))
+  const leaseFile = () => runningLeaseFile(reportsRoot())
   const leaseOptions = (): LeaseOptions => ({
     owner: "delivery running reports",
     ...(deps.lock?.waitMs === undefined ? {} : { waitMs: deps.lock.waitMs }),
@@ -665,7 +669,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   })
   /** Run `work` holding the store's lease; throws when it cannot be taken. */
   const underStore = async <T>(work: () => T): Promise<T> => {
-    mkdirSync(receiptDirectory(env), { recursive: true })
+    mkdirSync(reportsRoot(), { recursive: true })
     const result = await withLease(leaseFile(), leaseOptions(), work)
     if (result.kind === "failed") throw new Error(result.reason, { cause: result.cause })
     return result.value
@@ -674,7 +678,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   const takeStore = async (): Promise<{ release: () => Promise<void> } | string> => {
     const why = (reason: string) => `the running-work store lease could not be taken (${reason}), so running work cannot be ruled out`
     try {
-      mkdirSync(receiptDirectory(env), { recursive: true })
+      mkdirSync(reportsRoot(), { recursive: true })
       const taken = await holdLease(leaseFile(), leaseOptions())
       return taken.kind === "held" ? taken : why(taken.reason)
     } catch (error) {
@@ -1672,7 +1676,7 @@ export function createPendingCleanup(deps: PendingDeps) {
    */
   const runningBlock = async (worktree: string, hold?: StoreHold, spellings: readonly string[] = []): Promise<string | undefined> => {
     const unreadable = "the running-work reports cannot be read, so running work cannot be ruled out"
-    const root = receiptDirectory(env)
+    const root = reportsRoot()
     // A report whose write was refused is written again first: storage may be back.
     if (hold?.lease === undefined && retryOn("check")) await retryUnsettled()
     const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])]
@@ -1867,7 +1871,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   const recordHolds = async (sessionID: string, gen: number): Promise<void> => {
     const entry = unsettled.get(sessionID)
     if (entry === undefined || entry.gen !== gen || entry.deleting !== undefined) return
-    const root = receiptDirectory(env)
+    const root = reportsRoot()
     const { at, jobs } = entry
     let committed = false
     try {
@@ -1911,7 +1915,7 @@ export function createPendingCleanup(deps: PendingDeps) {
       .filter(([id, jobs]) => id !== except && !unsettled.has(id) && !pendingDeletes.has(id) && !retrying.has(id) && jobs.length > 0 && jobs.every((job) => job.endedAt !== undefined && endedFor(id, job) >= GRACE_MS))
       .map(([id]) => id)
     // Storage still refusing writes: a retry would only fail again, once per report.
-    if ((due.length === 0 && lapsed.length === 0 && pendingDeletes.size === 0) || !reportsWritable(receiptDirectory(env))) return
+    if ((due.length === 0 && lapsed.length === 0 && pendingDeletes.size === 0) || !reportsWritable(reportsRoot())) return
     const deletes = [...pendingDeletes].map(async ([id, token]) => {
       try {
         const done = await underStore(() => removeDeleted(id, token))
@@ -1959,7 +1963,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   const removeDeleted = (sessionID: string, token: number): boolean => {
     if (disposed || (lastGen.get(sessionID) ?? 0) > token) return true
     const t = now()
-    const root = receiptDirectory(env)
+    const root = reportsRoot()
     // What this activation put on disk, not what it meant to: a snapshot that was never written holds nothing.
     const stored = readStored(reportFile(root, sessionID, activation))
     const before = stored.kind === "report" && stored.report.gen <= token ? stored.report.jobs : []
