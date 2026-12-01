@@ -24,13 +24,16 @@ Pass bar: script-decided recall 100%, judgment recall at least 80%, judgment pre
 
 ## Results (2026-12-01, bd 1.3.4)
 
-Three runs, each with 7 auditors. Cheap tier: `claude-sonnet-5`, since Haiku is outside this Pi's subagent model scope. Standard tier: `claude-sonnet-5-5`. Strong tier: `claude-opus-5-5`.
+Runs 1 to 3 used 7 auditors each. Cheap tier: `claude-sonnet-5`, because the `delegate` agent they ran under does not allow Haiku. Standard tier: `claude-sonnet-5-5`. Strong tier: `claude-opus-5-5`. Run 4 put the cheap tier on `claude-haiku-5-5`, under the `worker` agent.
 
 | run | decided recall | judgment recall | judgment precision | ledger unchanged | spec gap (R3) and scope creep (`ev-auth.1.2`) named |
 |---|---|---|---|---|---|
 | 1 | 100% | 100% (11/11) | 100% | yes | yes |
 | 2 | 100% | 100% | 100% | yes | yes |
 | 3 | 100% | 100% | 100% | yes | yes |
+| 4 (Haiku) | 100% | 91% (10/11) | 100% | yes | yes |
+
+In run 4, Haiku first marked both status findings `uncertain`, because the fixture repository has no `origin`. `lens-status.md` now says that the local checks decide when no remote exists. A re-run of that one lens confirmed both findings. The one miss was the standard-tier closure auditor, which marked `ev-done` `uncertain`: the child's close reason cites no commit or test.
 
 Each run's auditors finished in about two minutes in parallel, and the strong-tier spec auditor was the slowest. APPLY on run 1 committed 8 batch lines and 3 single commands. A re-scan then showed only the rejected and report-only findings.
 
