@@ -1,3 +1,9 @@
+## design [0.13.0](https://github.com/srobroek/harness-plugins/compare/design--v0.12.2...design--v0.13.0) (2026-12-01)
+
+### Features
+
+* **design:** ship the impeccable skill pack in every harness tree ([37a0957](https://github.com/srobroek/harness-plugins/commit/37a09574e0c3ac7b393b624715b97ef84e8849f2))
+
 ## design [0.12.2](https://github.com/srobroek/harness-plugins/compare/design--v0.12.1...design--v0.12.2) (2026-11-30)
 
 ### Bug Fixes

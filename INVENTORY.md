@@ -22,7 +22,7 @@
 | debate | 1.2.0 | productivity | global | opencode, claude, omp, pi |
 | delivery | 0.18.3 | development | global | opencode, pi |
 | dep-update | 0.8.0 | development | global | opencode, pi |
-| design | 0.12.2 | development | project | opencode, claude, pi |
+| design | 0.13.0 | development | project | opencode, claude, pi |
 | docs | 0.5.1 | development | global | opencode, omp, pi |
 | eli5 | 0.8.0 | productivity | global | opencode, claude, omp, pi |
 | find-tools | 0.6.2 | development | global | opencode, omp, pi |
