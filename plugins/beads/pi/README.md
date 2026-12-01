@@ -436,6 +436,15 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
    - it runs in a detached pi-subagents runner (`PI_SUBAGENT_CHILD=1`)
    - its session file sits under its parent's pi-subagents session directory.
 
+   The gate resolves a tool path the way pi 1.6.1 and 1.7.0 `edit` and `write` do:
+
+   - a leading `@` is dropped
+   - Unicode spaces become plain spaces
+   - `~` expands to the home directory
+   - a `file://` URL becomes a path
+
+   A child's write to a path pi cannot resolve, such as a URL with a remote host, is refused.
+
    A retired store takes no claims. To let a child write beside one without a bd lookup, list
    the store in the `beads` key of pi's user settings, next to `gitWrappers`:
 
@@ -446,10 +455,14 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
    - `repository` is the primary checkout's Git common directory and `store` is the `.beads`
      beside it. Both must be absolute real paths with no symbolic link.
    - A write skips the claim only when all of these hold:
-     - the store the write resolves, from the primary checkout or one of its linked
-       worktrees, is that `store`
-     - a hardened `git rev-parse` from the write's directory names that `repository`, from
-       a work tree Git registered for it
+     - the store that the written directory and its real path both resolve is that `store`.
+       A linked worktree resolves the primary checkout's store.
+     - the file pi opens is missing, or is a regular file with one link
+     - a hardened `git rev-parse` from the real directory names that `repository`, from a
+       work tree Git registered for it
+     - a linked worktree's `.git` file and its `gitdir` back-pointer are each one line in a
+       regular file of at most 4096 bytes. Each is read without following a link or waiting
+       on a FIFO. The back-pointer names that same `.git` file.
      - the environment sets no repository selector, such as `GIT_DIR` or `GIT_WORK_TREE`
      - the store has no `redirect` file
      - `.beads/RETIRED` is a regular file, read from one descriptor without following a link.
@@ -462,12 +475,13 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
    - The entry covers only this file-tool gate. Shell gates, the embedded-store write lock
      and the PR gate do not change, and neither does any store that is not listed.
 
-   A child's `edit` and `write` may not change the user settings file this plugin loaded. The
-   block covers these aliases of the file:
+   A child's `edit` and `write` may not change the user settings file this plugin loaded:
 
-   - a symbolic or hard link
-   - a differently cased name
-   - a path that a write would create
+   - When the file exists, the check compares file identity. A symbolic or hard link, or any
+     spelling the file system maps to the file, is refused. A distinct file is allowed.
+   - When the file does not exist yet, a path that would create it is refused. Names are
+     compared without case only where the directory's file system ignores case.
+   - A target that cannot be looked up is refused.
 
    So a child cannot grant itself the opt-out through pi's file tools. The root session can
    still edit the file. These checks guard against mistakes in pi's file tools and do not prove

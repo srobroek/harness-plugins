@@ -17,7 +17,7 @@
  */
 
 import { spawnSync } from "node:child_process"
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs"
+import { closeSync, constants, fstatSync, lstatSync, openSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { hardenedGitEnv, SAFE_GIT_ARGS } from "@srobroek/opencode-lib/safe-git"
 import { type WorkRefusal, WRITE_CLAIM_GATE } from "../shared/claim-gate.ts"
@@ -89,32 +89,48 @@ export function readRetiredStores(options: Readonly<Record<string, unknown>> | u
   return { stores, warnings }
 }
 
+/** A small regular file read whole from one descriptor, with the identity of the file it read. */
+type BoundedFile = { bytes: Buffer; dev: number; ino: number }
+
 /**
- * Whether `<store>/RETIRED` is a regular file, read from one descriptor opened without following a
- * symbolic link: at most {@link MARKER_LIMIT} bytes and no NUL byte. An empty or executable marker
- * counts. A missing, symlinked, special, oversized, binary or unreadable marker does not.
+ * `path` read from one descriptor opened without following a symbolic link and without blocking: at
+ * most `limit` bytes, no NUL byte, and only from a regular file. A missing, symlinked, special (FIFO,
+ * device, socket or directory), oversized, binary or unreadable file gives undefined, without waiting
+ * for a writer.
  */
-export function retiredMarkerPresent(store: string): boolean {
+export function readBounded(path: string, limit: number): BoundedFile | undefined {
   let fd: number | undefined
   try {
-    fd = openSync(join(store, "RETIRED"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const stat = fstatSync(fd)
-    if (!stat.isFile() || stat.size > MARKER_LIMIT) return false
-    const buffer = Buffer.alloc(MARKER_LIMIT + 1)
+    if (!stat.isFile() || stat.size > limit) return undefined
+    const bytes = Buffer.alloc(limit + 1)
     let length = 0
     for (;;) {
-      const read = readSync(fd, buffer, length, buffer.length - length, null)
+      const read = readSync(fd, bytes, length, bytes.length - length, null)
       if (read === 0) break
       length += read
-      if (length > MARKER_LIMIT) return false
+      if (length > limit) return undefined
     }
-    return !buffer.subarray(0, length).includes(0)
+    const content = bytes.subarray(0, length)
+    return content.includes(0) ? undefined : { bytes: content, dev: stat.dev, ino: stat.ino }
   } catch {
-    return false
+    return undefined
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
 }
+
+/**
+ * Whether `<store>/RETIRED` is a regular file of at most {@link MARKER_LIMIT} bytes with no NUL byte,
+ * read as {@link readBounded} reads. An empty or executable marker counts.
+ */
+export function retiredMarkerPresent(store: string): boolean {
+  return readBounded(join(store, "RETIRED"), MARKER_LIMIT) !== undefined
+}
+
+/** The largest `.git` file or worktree `gitdir` back-pointer accepted. */
+export const POINTER_LIMIT = 4096
 
 /** The Git common directory and work tree root `dir` belongs to, from one hardened `git rev-parse`. */
 export type GitBinding = { common: string; toplevel: string }
@@ -141,25 +157,34 @@ export function gitBinding(dir: string, env: Readonly<Record<string, string | un
   }
 }
 
+/** The one path a pointer file holds, `<prefix><path>` and an optional newline; undefined for any other shape. */
+function pointerPath(file: BoundedFile | undefined, prefix: string): string | undefined {
+  if (file === undefined) return undefined
+  const text = file.bytes.toString("utf8")
+  const match = /^([^\n\r]*)\n?$/.exec(text)
+  const line = match?.[1]
+  if (line === undefined || !line.startsWith(prefix) || line.length === prefix.length) return undefined
+  return line.slice(prefix.length)
+}
+
 /**
  * Whether `toplevel` is a work tree Git itself registered for `common`: the primary checkout beside it,
- * or a linked worktree whose `.git` file names `<common>/worktrees/<id>` and whose entry there names that
- * `.git` file back. A `.git` symlink, or a gitfile planted in another checkout, owns no binding.
+ * or a linked worktree whose `.git` file names `<common>/worktrees/<id>` and whose `gitdir` there names
+ * that same `.git` file back (by device and inode). Both pointers are read as {@link readBounded} reads,
+ * so a `.git` symlink, a symlinked, special, oversized or malformed pointer, or a gitfile planted in
+ * another checkout owns no binding.
  */
 export function ownsBinding({ common, toplevel }: GitBinding): boolean {
   if (basename(common) === ".git" && dirname(common) === toplevel) return true
-  try {
-    const dotGit = join(toplevel, ".git")
-    if (!lstatSync(dotGit).isFile()) return false
-    const pointer = /^gitdir: (.+)\n?$/.exec(readFileSync(dotGit, "utf8"))?.[1]
-    if (pointer === undefined) return false
-    const admin = realpathSync(resolve(toplevel, pointer))
-    if (dirname(admin) !== join(common, "worktrees")) return false
-    const back = readFileSync(join(admin, "gitdir"), "utf8").trim()
-    return realpathSync(resolve(admin, back)) === realpathSync(dotGit)
-  } catch {
-    return false
-  }
+  const dotGit = readBounded(join(toplevel, ".git"), POINTER_LIMIT)
+  const pointer = pointerPath(dotGit, "gitdir: ")
+  if (dotGit === undefined || pointer === undefined) return false
+  const admin = attempt(() => realpathSync(resolve(toplevel, pointer)))
+  if (admin === undefined || dirname(admin) !== join(common, "worktrees")) return false
+  const back = pointerPath(readBounded(join(admin, "gitdir"), POINTER_LIMIT), "")
+  if (back === undefined) return false
+  const named = attempt(() => lstatSync(resolve(admin, back)))
+  return named?.isFile() === true && named.dev === dotGit.dev && named.ino === dotGit.ino
 }
 
 /** Whether `env` names a repository, work tree or index of its own, which makes any binding ambiguous. */
@@ -168,74 +193,168 @@ export function hasGitSelector(env: Readonly<Record<string, string | undefined>>
 }
 
 /**
- * The listed entry for `store` when it is free of claims for a write in `dir`: the store is a real,
- * unredirected directory that is the entry's `store`, `dir`'s own hardened Git binding is the entry's
- * `repository` in a work tree Git registered for it, no ambient selector is set, and the marker is present.
- * `binding` runs the Git lookup only after the cheap checks pass.
+ * Whether the file pi would open at `target` is the file at that path and nowhere else: it is missing
+ * (a write creates it in place) or a regular file with one link. A symbolic link (dangling or not), a
+ * hard link shared with another path, or anything else may land in another checkout, so it is not.
+ */
+export function unredirectedTarget(target: string): boolean {
+  try {
+    const stat = lstatSync(target)
+    return stat.isFile() && stat.nlink === 1
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+  }
+}
+
+/** Where a write lands: the directory it resolves to, and the stores the literal and the real directory pin. */
+export type RetiredWrite = {
+  /** The absolute file pi opens. */
+  target: string
+  /** The store the literal directory pins, which the claim gate would ask about. */
+  store: string
+  /** The real path of the target's deepest existing directory, undefined when it cannot be read. */
+  realDir: string | undefined
+  /** The store the real directory pins. */
+  realStore: string | undefined
+}
+
+/**
+ * The listed entry that frees a write from the claim lookup, or undefined. Every one of these must hold:
+ * the literal and the real directory pin the same real, unredirected store, which is the entry's `store`;
+ * the target is not a link (see {@link unredirectedTarget}); the real directory's hardened Git binding is
+ * the entry's `repository` in a work tree Git registered for it; no ambient selector is set; and the
+ * marker is present. `binding` runs the Git lookup only after the cheap checks pass.
  */
 export function retiredEntry(
   stores: readonly RetiredStore[],
-  store: string,
+  write: RetiredWrite,
   env: Readonly<Record<string, string | undefined>>,
-  binding: () => GitBinding | undefined,
+  binding: (realDir: string) => GitBinding | undefined,
 ): RetiredStore | undefined {
   if (stores.length === 0 || hasGitSelector(env)) return undefined
+  const { store, realDir, realStore, target } = write
+  if (realDir === undefined || realStore === undefined) return undefined
   let real: string
   try {
     if (!lstatSync(store).isDirectory()) return undefined
     real = realpathSync(store)
+    if (realpathSync(realStore) !== real) return undefined
   } catch {
     return undefined
   }
   const entry = stores.find((candidate) => candidate.store === real)
-  if (entry === undefined) return undefined
+  if (entry === undefined || !unredirectedTarget(target)) return undefined
   // A `redirect` file sends bd to another store, so this one's retirement says nothing about it.
   if (attempt(() => lstatSync(join(real, "redirect"))) !== undefined) return undefined
   if (!retiredMarkerPresent(real)) return undefined
-  const found = binding()
+  const found = binding(realDir)
   if (found === undefined || found.common !== entry.repository || !ownsBinding(found)) return undefined
   return entry
 }
 
-/**
- * `path` with every symbolic link resolved, as far as the file system allows: an existing file by its
- * real path, a dangling link by its target, and a missing file by its deepest existing ancestor's real
- * path plus the rest. `pi`'s `write` creates missing parent directories, so a missing path still names
- * the file a write would create.
- */
-function resolvedTarget(path: string): string {
-  let current = resolve(path)
-  for (let hop = 0; hop < 40; hop += 1) {
-    const real = attempt(() => realpathSync(current))
-    if (real !== undefined) return real
-    const link = attempt(() => readlinkSync(current))
-    if (link === undefined) break
-    current = resolve(dirname(current), link)
-  }
+/** `path` split at its deepest existing ancestor: that ancestor's real path and the missing names below it. */
+function splitMissing(path: string): { ancestor: string; rest: string[] } {
   const rest: string[] = []
-  let ancestor = current
+  let current = resolve(path)
   for (;;) {
-    const parent = dirname(ancestor)
-    rest.unshift(basename(ancestor))
-    if (parent === ancestor) return current
-    ancestor = parent
-    const real = attempt(() => realpathSync(ancestor))
-    if (real !== undefined) return join(real, ...rest)
+    const real = attempt(() => realpathSync(current))
+    if (real !== undefined) return { ancestor: real, rest }
+    const parent = dirname(current)
+    if (parent === current) return { ancestor: current, rest }
+    rest.unshift(basename(current))
+    current = parent
   }
 }
 
+/** `path` with a dangling final symbolic link followed to the path a write through it creates. */
+function followDangling(path: string): string {
+  let current = resolve(path)
+  for (let hop = 0; hop < 40; hop += 1) {
+    const link = attempt(() => readlinkSync(current))
+    if (link === undefined) return current
+    current = resolve(dirname(current), link)
+  }
+  return current
+}
+
+/** The same name with every letter's case flipped, or undefined when it has no cased letter. */
+function flipCase(name: string): string | undefined {
+  const flipped = [...name].map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join("")
+  return flipped === name ? undefined : flipped
+}
+
 /**
- * Whether a file-tool write to `target` would change the settings file at `settings`: the same file by
- * device and inode (a hard or symbolic link to it), or the same resolved path, with the file name
- * compared without case because pi's default file systems on macOS and Windows ignore it.
+ * Whether names in the existing directory `dir` match without case: probed by looking up `dir` (or the
+ * nearest ancestor with a cased letter) under its case-flipped name and comparing device and inode. When
+ * no ancestor can be probed, or the probe errors other than not found, the answer is yes, which errs
+ * toward refusing a write.
+ */
+function caseInsensitive(dir: string): boolean {
+  let current = dir
+  for (;;) {
+    const parent = dirname(current)
+    if (parent === current) return true
+    const flipped = flipCase(basename(current))
+    if (flipped !== undefined) {
+      try {
+        const a = statSync(current)
+        const b = statSync(join(parent, flipped))
+        return a.dev === b.dev && a.ino === b.ino
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code !== "ENOENT"
+      }
+    }
+    current = parent
+  }
+}
+
+/** A missing name as the file system in `dir` compares it: Unicode-normalized on macOS, case-folded where names ignore case. */
+function nameKey(name: string, folded: boolean): string {
+  const normalized = process.platform === "darwin" ? name.normalize("NFD") : name
+  return folded ? normalized.toLowerCase() : normalized
+}
+
+/**
+ * Whether a file-tool write to `target` would change the settings file at `settings`. When both exist, they
+ * are the same file by device and inode (a symbolic or hard link, or another spelling the file system maps
+ * to it). When the settings file is missing, the target would create it: after a dangling final link is
+ * followed, both split at the same existing directory and their missing names match as that directory's
+ * file system compares names.
  */
 export function targetsSettings(target: string, settings: string): boolean {
-  const a = resolvedTarget(target)
-  const b = resolvedTarget(settings)
-  const sa = attempt(() => statSync(a))
-  const sb = attempt(() => statSync(b))
-  if (sa !== undefined && sb !== undefined && sa.dev === sb.dev && sa.ino === sb.ino) return true
-  return dirname(a) === dirname(b) && basename(a).toLowerCase() === basename(b).toLowerCase()
+  const settingsStat = attempt(() => statSync(settings))
+  let targetStat: ReturnType<typeof statSync> | undefined
+  try {
+    targetStat = statSync(target)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    // A target the guard cannot look up could be the settings file; only a missing one is known not to be.
+    if (code !== "ENOENT" && code !== "ENOTDIR") return true
+  }
+  if (settingsStat !== undefined) return targetStat !== undefined && targetStat.dev === settingsStat.dev && targetStat.ino === settingsStat.ino
+  if (targetStat !== undefined) return false
+  const a = splitMissing(followDangling(target))
+  const b = splitMissing(followDangling(settings))
+  if (a.rest.length !== b.rest.length) return false
+  const ancestorA = attempt(() => statSync(a.ancestor))
+  const ancestorB = attempt(() => statSync(b.ancestor))
+  if (ancestorA === undefined || ancestorB === undefined || ancestorA.dev !== ancestorB.dev || ancestorA.ino !== ancestorB.ino) return false
+  const folded = caseInsensitive(a.ancestor)
+  return a.rest.every((name, index) => nameKey(name, folded) === nameKey(b.rest[index] as string, folded))
+}
+
+/** The real path of the existing directory `dir`, or undefined when it cannot be resolved. */
+export function realDirectory(dir: string): string | undefined {
+  return attempt(() => realpathSync(dir))
+}
+
+/** The refusal for a child's file write whose path pi's resolver cannot place. */
+export function unplacedPathRefusal(path: string): WorkRefusal {
+  return {
+    gate: WRITE_CLAIM_GATE,
+    cause: `pi cannot resolve ${JSON.stringify(path)} to a local file, so the write was refused`,
+    resolution: "give a local path, or a file:// URL without a host",
+  }
 }
 
 /** The refusal for a child's file write to the user settings file. */

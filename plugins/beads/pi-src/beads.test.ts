@@ -1,16 +1,22 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { pathToFileURL } from "node:url"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { piAgentDir, withPiAgentDir } from "@srobroek/opencode-lib/testing"
 import { setBdShowRunForTests } from "../opencode/src/bd-close-gate.ts"
 import type { BdRun } from "../opencode/src/gate-admission.ts"
 import { commandResult, type PreflightDeps } from "../shared/preflight.ts"
 import { type BeadsPiDeps, keptAlive, refusalText, setupBeadsPi, toolPath } from "./beads.ts"
+import { ownsBinding } from "./retired-stores.ts"
+import { piToolPath } from "./tool-path.ts"
 
 const root = mkdtempSync(join(tmpdir(), "beads-pi-"))
+// The retired-store tests build real Git repositories and worktrees: the longest (ten linked worktrees)
+// took 8.8 s at a load average of 52, against the 5 s default.
+setDefaultTimeout(30_000)
 const repo = join(root, "repo")
 mkdirSync(repo, { recursive: true })
 afterAll(() => {
@@ -515,6 +521,71 @@ describe("child write gate on a retired store", () => {
     const failing = setup({}, { pinFor: undefined, settingsPath: settings, run: async () => ({ failure: "bd command timed out" }) })
     expect((await failing.write(join(live, "a.ts"), { ...CHILD, cwd: live }))?.reason).toContain("could not be read")
   })
+
+  test("a regular file already in a listed checkout is still written without asking bd", async () => {
+    const dir = repoWith("existing-file")
+    writeFileSync(join(dir, "a.ts"), "old\n")
+    const { result, calls } = await gate(dir, settingsWith("existing-file", [entryFor(dir)]))
+    expect(result).toBeUndefined()
+    expect(calls).toEqual([])
+  })
+
+  test("a link from a listed checkout into a live one never skips the live claim", async () => {
+    const retired = repoWith("link-retired")
+    const live = repoWith("link-live", undefined)
+    writeFileSync(join(live, "target.ts"), "live\n")
+    const settings = settingsWith("link", [entryFor(retired)])
+    symlinkSync(join(live, "target.ts"), join(retired, "sym.ts"))
+    symlinkSync(join(live, "missing.ts"), join(retired, "dangling.ts"))
+    linkSync(join(live, "target.ts"), join(retired, "hard.ts"))
+    symlinkSync(live, join(retired, "dirlink"))
+    const { write, calls } = setup({}, { pinFor: undefined, settingsPath: settings })
+    for (const path of ["sym.ts", "dangling.ts", "hard.ts", "dirlink/a.ts"]) {
+      const before = calls.length
+      const result = await write(join(retired, path), { ...CHILD, cwd: retired })
+      expect({ path, block: result?.block }).toEqual({ path, block: true })
+      expect(calls.length).toBeGreaterThan(before)
+    }
+    // From the live side, a link into the listed checkout is still a write in the live checkout.
+    symlinkSync(join(retired, "src"), join(live, "into-retired"))
+    mkdirSync(join(retired, "src"))
+    expect((await write(join(live, "into-retired", "a.ts"), { ...CHILD, cwd: live }))?.block).toBe(true)
+  })
+
+  const readText = (path: string) => readFileSync(path, "utf8")
+
+  test("a malformed, oversized, symlinked or special worktree pointer owns no binding, without hanging", async () => {
+    const spoils: Array<[string, (dotGit: string, backlink: string) => void]> = [
+      ["gitfile-oversized", (dotGit) => writeFileSync(dotGit, `gitdir: ${"x".repeat(5000)}\n`)],
+      ["gitfile-two-lines", (dotGit) => writeFileSync(dotGit, `${readText(dotGit)}gitdir: /elsewhere\n`)],
+      ["gitfile-symlink", (dotGit) => { writeFileSync(`${dotGit}.real`, readText(dotGit)); rmSync(dotGit); symlinkSync(`${dotGit}.real`, dotGit) }],
+      ["gitfile-fifo", (dotGit) => { rmSync(dotGit); spawnSync("mkfifo", [dotGit]) }],
+      ["backlink-oversized", (_dotGit, backlink) => writeFileSync(backlink, `${readText(backlink).trim()}${"/".repeat(5000)}\n`)],
+      ["backlink-empty", (_dotGit, backlink) => writeFileSync(backlink, "")],
+      ["backlink-two-lines", (_dotGit, backlink) => writeFileSync(backlink, `${readText(backlink)}/elsewhere\n`)],
+      ["backlink-symlink", (_dotGit, backlink) => { writeFileSync(`${backlink}.real`, readText(backlink)); rmSync(backlink); symlinkSync(`${backlink}.real`, backlink) }],
+      ["backlink-to-copy", (dotGit, backlink) => { const copy = join(dirname(dotGit), "copy.git"); writeFileSync(copy, readText(dotGit)); writeFileSync(backlink, `${copy}\n`) }],
+      ["backlink-fifo", (_dotGit, backlink) => { rmSync(backlink); spawnSync("mkfifo", [backlink]) }],
+    ]
+    for (const [name, spoil] of spoils) {
+      const dir = repoWith(`pointer-${name}`)
+      const wt = join(base, `pointer-${name}-wt`)
+      git(dir, "worktree", "add", "-q", wt, "-b", "side")
+      const binding = { common: join(dir, ".git"), toplevel: wt }
+      expect({ name, intact: ownsBinding(binding) }).toEqual({ name, intact: true })
+      spoil(join(wt, ".git"), join(dir, ".git", "worktrees", `pointer-${name}-wt`, "gitdir"))
+      const started = Date.now()
+      expect({ name, owns: ownsBinding(binding) }).toEqual({ name, owns: false })
+      // A FIFO opened for a blocking read never returns, so any finite bound shows the read did not wait.
+      expect(Date.now() - started).toBeLessThan(3_000)
+      // Git ignores the back-pointer, so the store still pins and the claim gate must answer.
+      if (name.startsWith("backlink")) {
+        const { result, calls } = await gate(wt, settingsWith(`pointer-${name}`, [entryFor(dir)]))
+        expect({ name, block: result?.block }).toEqual({ name, block: true })
+        expect(asked(calls)).toBe(true)
+      }
+    }
+  })
 })
 
 describe("child writes to the user settings file", () => {
@@ -561,6 +632,57 @@ describe("child writes to the user settings file", () => {
     expect((await tool("write", settings, ROOT)).result).toBeUndefined()
     expect((await tool("write", join(agent, "other.json"), CHILD)).result).toBeUndefined()
     expect((await tool("write", join(base, "settings.json"), CHILD)).result).toBeUndefined()
+  })
+
+  test("every form pi's edit and write resolve to the settings file is refused for both tools", async () => {
+    const spaced = join(base, "a b", "agent")
+    mkdirSync(spaced, { recursive: true })
+    const spacedSettings = join(spaced, "settings.json")
+    writeFileSync(spacedSettings, "{}\n")
+    const forms = [
+      pathToFileURL(spacedSettings).href,
+      `@${pathToFileURL(spacedSettings).href}`,
+      `file://localhost${spacedSettings.replaceAll(" ", "%20")}`,
+      join(base, "a\u00A0b", "agent", "settings.json"),
+      join(base, "a\u3000b", "agent", "settings.json"),
+      `@${join(base, "a\u202Fb", "agent", "settings.json")}`,
+      `${spaced}/./../agent/settings.json`,
+    ]
+    // A tilde names the real home; this settings path under it is only looked up, never created.
+    const homeSettings = join(homedir(), `.beads-b5k-absent-${process.pid}`, "agent", "settings.json")
+    expect(existsSync(dirname(dirname(homeSettings)))).toBe(false)
+    const tildeForms = [`~/.beads-b5k-absent-${process.pid}/agent/settings.json`, `@~/.beads-b5k-absent-${process.pid}/agent/settings.json`]
+    for (const [form, loaded] of [...forms.map((f) => [f, spacedSettings]), ...tildeForms.map((f) => [f, homeSettings])] as Array<[string, string]>) {
+      expect(piToolPath(form, repo)).toBe(loaded)
+      for (const name of ["write", "edit"]) {
+        const { result, calls } = await tool(name, form, CHILD, loaded)
+        expect({ form, name, block: result?.block }).toEqual({ form, name, block: true })
+        expect(calls).toEqual([])
+      }
+    }
+    expect(existsSync(dirname(dirname(homeSettings)))).toBe(false)
+  })
+
+  test("a path pi cannot place is refused for a child and left alone for the root session", async () => {
+    const remote = "file://remote-host/tmp/settings.json"
+    for (const name of ["write", "edit"]) expect((await tool(name, remote, CHILD)).result?.block).toBe(true)
+    expect((await tool("write", remote, ROOT)).result).toBeUndefined()
+  })
+
+  test("a differently cased name is the settings file only where the file system says so", async () => {
+    const dir = join(base, "case")
+    mkdirSync(dir)
+    const lower = join(dir, "settings.json")
+    writeFileSync(lower, "{}\n")
+    const upper = join(dir, "SETTINGS.json")
+    const insensitive = existsSync(upper)
+    // On a case-sensitive file system a distinct file with the other spelling is not the settings file.
+    if (!insensitive) writeFileSync(upper, "{}\n")
+    expect((await tool("write", upper, CHILD, lower)).result?.block === true).toBe(insensitive)
+    // A settings file that does not exist yet: the spelling a write would create counts the same way.
+    const missing = join(dir, "fresh", "settings.json")
+    expect((await tool("write", join(dir, "fresh", "Settings.JSON"), CHILD, missing)).result?.block === true).toBe(insensitive)
+    expect((await tool("write", join(dir, "fresh", "other.json"), CHILD, missing)).result).toBeUndefined()
   })
 })
 

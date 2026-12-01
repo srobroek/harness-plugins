@@ -8,8 +8,7 @@
  * process environment, so the prefix is the only per-session place for them.
  */
 
-import { homedir } from "node:os"
-import { dirname, isAbsolute, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type ToolCallEventResult } from "@earendil-works/pi-coding-agent"
 import { isMutatingBdCommand } from "@srobroek/opencode-lib/bd-actor-gate"
@@ -35,7 +34,16 @@ import {
 import { isSubagentChild, piActor, sessionLineage } from "../shared/pi-session.ts"
 import { APPLY_NOTE, optionsError, type PreflightDeps, runPreflight, systemDeps } from "../shared/preflight.ts"
 import { type Assignment, bindHandoff, handoffVerified, type VerifyProgress, verifyWithHelper } from "./handoff.ts"
-import { gitBinding, readRetiredStores, retiredEntry, settingsWriteRefusal, targetsSettings } from "./retired-stores.ts"
+import {
+  gitBinding,
+  readRetiredStores,
+  realDirectory,
+  retiredEntry,
+  settingsWriteRefusal,
+  targetsSettings,
+  unplacedPathRefusal,
+} from "./retired-stores.ts"
+import { piToolPath } from "./tool-path.ts"
 
 /** How long a store pin lookup (a `git rev-parse`) is reused. */
 const PIN_CACHE_MS = 5_000
@@ -100,11 +108,9 @@ export function refusalText(refusal: WorkRefusal): string {
 /** Who a session is: the actor its `bd` calls write under, and whether pi-subagents started it. */
 export type SessionIdentity = { actor: string; child: boolean }
 
-/** A tool path as pi's file tools resolve it: an `@` prefix dropped, `~` expanded, relative to `cwd`. */
+/** A tool path as pi's `edit` and `write` resolve it (see `tool-path.ts`); throws where pi throws. */
 export function toolPath(path: string, cwd: string): string {
-  const plain = path.startsWith("@") ? path.slice(1) : path
-  const expanded = plain === "~" ? homedir() : plain.startsWith("~/") ? `${homedir()}${plain.slice(1)}` : plain
-  return isAbsolute(expanded) ? expanded : resolve(cwd, expanded)
+  return piToolPath(path, cwd)
 }
 
 /** Seams for tests; production passes none. */
@@ -218,7 +224,13 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const gateWrite = async (input: { path?: unknown }, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> => {
     const { actor, child } = identityOf(ctx)
     if (!child || typeof input.path !== "string" || input.path === "") return undefined
-    const target = toolPath(input.path, ctx.cwd)
+    let target: string
+    try {
+      target = toolPath(input.path, ctx.cwd)
+    } catch {
+      // pi's own resolver throws here too; refuse rather than guess which file it means.
+      return { block: true, reason: refusalText(unplacedPathRefusal(input.path)) }
+    }
     // The user settings file holds the retired-store opt-out; a child's file tools may not grant it to later sessions.
     if (targetsSettings(target, settingsPath)) return { block: true, reason: refusalText(settingsWriteRefusal(target, settingsPath)) }
     const dir = existingDirectory(target)
@@ -227,8 +239,10 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     const key = `${store}\0${actor}`
     const verified = held.get(key)
     if (verified !== undefined && now() - verified < HELD_CACHE_MS) return undefined
-    // A store the operator listed as retired, in its own checkout and still marked, takes no claims to ask bd about.
-    if (retiredEntry(retired.stores, store, baseEnv(), () => cachedBindingFor(dir)) !== undefined) return undefined
+    // A store the operator listed as retired, which the file pi opens really sits in, takes no claims to ask bd about.
+    const realDir = realDirectory(dir)
+    const write = { target, store, realDir, realStore: realDir === undefined ? undefined : cachedPinFor(realDir) }
+    if (retiredEntry(retired.stores, write, baseEnv(), cachedBindingFor) !== undefined) return undefined
     const env = lifecycleBdEnvironment(dir, { ...pinnedEnvironment(dir, baseEnv(), cachedPinFor), BEADS_DIR: store })
     const answer = await run(dir, heldClaimArgs(actor), now() + TOOL_CALL_BUDGET_MS, env)
     const holds = "failure" in answer ? undefined : holdsClaim(answer.output)
