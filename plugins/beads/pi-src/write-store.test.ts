@@ -1,10 +1,10 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { sessionPinFor } from "@srobroek/opencode-lib/beads-store"
-import { discoverWriteStore, type GitCommonDir, type WriteStore } from "./write-store.ts"
+import { discoverWriteStore, type GitCommonDir, gitCommonDir, type WriteStore } from "./write-store.ts"
 
 // Real Git fixtures: about 2 s in total at a load average of 40, against the 5 s default.
 setDefaultTimeout(30_000)
@@ -81,5 +81,40 @@ describe("discoverWriteStore", () => {
     mkdirSync(shadowed, { recursive: true })
     writeFileSync(join(root, "shadowed", ".git"), "gitdir: /elsewhere\n")
     expect(discoverWriteStore(shadowed, () => notRepo)).toEqual({ kind: "unknown" })
+  })
+
+  test("an exit-zero answer the checkout's own .git does not name is unknown, in direct and linked checkouts", () => {
+    const primary = repo("forged", false)
+    mkdirSync(join(primary, "src", "deep"), { recursive: true })
+    const linked = join(root, "forged-wt")
+    git(primary, "worktree", "add", "-q", linked, "-b", "side")
+    mkdirSync(join(linked, "src", "deep"), { recursive: true })
+    const unrelated = repo("forged-unrelated", true)
+    const answer = (stdout: string): GitCommonDir => () => ({ signal: null, status: 0, stdout, stderr: "" })
+    for (const dir of [join(primary, "src", "deep"), join(linked, "src", "deep")]) {
+      // The real answer still works.
+      expect({ dir, found: discoverWriteStore(dir, gitCommonDir) }).toEqual({ dir, found: { kind: "absent" } })
+      const forgeries = [".\n", `${dir}\n`, `${root}\n`, `${join(unrelated, ".git")}\n`, `${join(primary, ".git", "worktrees", "forged-wt")}\n`]
+      for (const forged of forgeries) {
+        expect({ dir, forged, found: discoverWriteStore(dir, answer(forged)) }).toEqual({ dir, forged, found: { kind: "unknown" } })
+      }
+    }
+    // A store beside the primary checkout is found from the linked one; a forged answer still is not trusted.
+    mkdirSync(join(primary, ".beads"))
+    expect(discoverWriteStore(join(linked, "src", "deep"), gitCommonDir)).toEqual({ kind: "found", store: join(primary, ".beads") })
+    expect(discoverWriteStore(join(linked, "src", "deep"), answer(".\n"))).toEqual({ kind: "unknown" })
+  })
+
+  test("a .git that is a link, or a gitdir pointer that is malformed, is unknown even when Git answers", () => {
+    const target = repo("link-target", false)
+    const linkedGit = join(root, "link-git")
+    mkdirSync(linkedGit)
+    symlinkSync(join(target, ".git"), join(linkedGit, ".git"))
+    expect(discoverWriteStore(linkedGit, gitCommonDir)).toEqual({ kind: "unknown" })
+    const two = join(root, "two-lines")
+    mkdirSync(two)
+    writeFileSync(join(two, ".git"), `gitdir: ${join(target, ".git")}\ngitdir: /elsewhere\n`)
+    const claims: GitCommonDir = () => ({ signal: null, status: 0, stdout: `${join(target, ".git")}\n`, stderr: "" })
+    expect(discoverWriteStore(two, claims)).toEqual({ kind: "unknown" })
   })
 })

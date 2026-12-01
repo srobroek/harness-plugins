@@ -455,7 +455,7 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
      count as a failure:
      - Git not running, or a timeout
      - a Git failure other than "not a git repository"
-     - malformed Git output
+     - malformed Git output, or output that the checkout's own `.git` metadata does not name
 
    Only a definite absence skips the claim. Absence is looked up again on every write, so a
    store created meanwhile is gated at once.

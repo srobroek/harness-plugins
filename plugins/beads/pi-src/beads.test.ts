@@ -12,7 +12,7 @@ import { commandResult, type PreflightDeps } from "../shared/preflight.ts"
 import { type BeadsPiDeps, keptAlive, refusalText, setupBeadsPi, toolPath } from "./beads.ts"
 import { ownsBinding, writeDestination } from "./retired-stores.ts"
 import { piToolPath } from "./tool-path.ts"
-import type { WriteStore } from "./write-store.ts"
+import { discoverWriteStore, type GitCommonDir, type WriteStore } from "./write-store.ts"
 
 // The real path: the write gate asks the store of the file a write really lands in, and macOS puts tmpdir behind /var -> /private/var.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "beads-pi-")))
@@ -548,7 +548,9 @@ describe("child write gate on a retired store", () => {
       plant(join(sub, ".git"))
       const { result, calls } = await gate(sub, settings)
       expect({ name, block: result?.block }).toEqual({ name, block: true })
-      expect(asked(calls)).toBe(true)
+      // A .git link is not trusted as metadata, so that write stops as an unknown store before bd is asked.
+      if (name === "symlink") expect(result?.reason).toContain("could not be told")
+      else expect(asked(calls)).toBe(true)
     }
     // A pin lookup redirected to the listed store, from a checkout whose own binding is another repository.
     const redirected = await gate(live, settings, { pinFor: () => join(retired, ".beads") })
@@ -695,6 +697,25 @@ describe("child write gate on a retired store", () => {
     expect(await write(join(plain, "a.ts"), { ...CHILD, cwd: plain })).toBeUndefined()
     expect(await write(join(noLedger, "a.ts"), { ...CHILD, cwd: noLedger })).toBeUndefined()
     expect(holder.asked).toEqual([])
+  })
+
+  test("a forged Git answer from a linked checkout's subdirectory neither skips nor opts out of the claim", async () => {
+    const primary = repoWith("forged-primary", undefined)
+    const linked = join(base, "forged-primary-wt")
+    git(primary, "worktree", "add", "-q", linked, "-b", "side")
+    mkdirSync(join(linked, "src"))
+    const store = join(primary, ".beads")
+    const forged: GitCommonDir = () => ({ signal: null, status: 0, stdout: ".\n", stderr: "" })
+    // No retiredStores opt-in and no claim: the forged answer is unknown, and the real one asks the primary store.
+    const settings = join(base, "missing.settings.json")
+    const forgedBd = recordingBd(undefined)
+    const a = setup({}, { settingsPath: settings, run: forgedBd.run, writeStoreFor: (dir) => discoverWriteStore(dir, forged) })
+    expect((await a.write(join(linked, "src", "a.ts"), { ...CHILD, cwd: linked }))?.reason).toContain("could not be told")
+    expect(forgedBd.asked).toEqual([])
+    const realBd = recordingBd(undefined)
+    const b = setup({}, { settingsPath: settings, run: realBd.run, pinFor: undefined })
+    expect((await b.write(join(linked, "src", "a.ts"), { ...CHILD, cwd: linked }))?.block).toBe(true)
+    expect(realBd.asked).toEqual([{ store, cwd: join(linked, "src") }])
   })
 
   test("a write whose destination cannot be resolved is refused", async () => {

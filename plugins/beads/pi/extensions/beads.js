@@ -6502,20 +6502,53 @@ function directory(path) {
     return code === "ENOENT" || code === "ENOTDIR" ? false : undefined;
   }
 }
-function gitAbove(dir) {
+function nearestGit(dir) {
   let current = dir;
   for (;; ) {
+    const entry = resolve14(current, ".git");
     try {
-      lstatSync8(resolve14(current, ".git"));
-      return true;
+      lstatSync8(entry);
+      return entry;
     } catch (error) {
       if (error.code !== "ENOENT")
         return;
     }
     const parent = dirname11(current);
     if (parent === current)
-      return false;
+      return "none";
     current = parent;
+  }
+}
+function metadataCommonDir(entry) {
+  try {
+    const stat = lstatSync8(entry);
+    if (stat.isDirectory())
+      return realpathSync8(entry);
+    if (!stat.isFile())
+      return;
+  } catch {
+    return;
+  }
+  const pointer = pointerPath(readBounded2(entry, POINTER_LIMIT), "gitdir: ");
+  if (pointer === undefined)
+    return;
+  try {
+    const admin = realpathSync8(resolve14(dirname11(entry), pointer));
+    const commondirFile = resolve14(admin, "commondir");
+    let present = true;
+    try {
+      lstatSync8(commondirFile);
+    } catch (error) {
+      if (error.code !== "ENOENT")
+        return;
+      present = false;
+    }
+    if (!present)
+      return admin;
+    const common = pointerPath(readBounded2(commondirFile, POINTER_LIMIT), "");
+    return common === undefined ? undefined : realpathSync8(resolve14(admin, common));
+  } catch {
+    return;
   }
 }
 function storeAt(path) {
@@ -6538,7 +6571,7 @@ function discoverWriteStore(dir, git = gitCommonDir) {
   if (result.error || result.signal)
     return UNKNOWN;
   if (result.status !== 0) {
-    if (!/not a git repository/i.test(String(result.stderr ?? "")) || gitAbove(real) !== false)
+    if (!/not a git repository/i.test(String(result.stderr ?? "")) || nearestGit(real) !== "none")
       return UNKNOWN;
     return storeAt(local) ?? ABSENT;
   }
@@ -6555,6 +6588,9 @@ function discoverWriteStore(dir, git = gitCommonDir) {
   } catch {
     return UNKNOWN;
   }
+  const entry = nearestGit(real);
+  if (entry === undefined || entry === "none" || metadataCommonDir(entry) !== common)
+    return UNKNOWN;
   if (common !== real && common.endsWith("/.git")) {
     const primaryRoot = resolve14(common, "..");
     if (real !== primaryRoot) {

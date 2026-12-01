@@ -4,13 +4,16 @@
  *
  * It picks the store `sessionPinFor` in `lib/src/beads-store.ts` picks, which is what the shell gates
  * pin, but it keeps every failure apart from absence. A Git timeout, a missing Git, a non-zero exit
- * that is not a plain "not a git repository", an exit-zero answer that is not one real directory, and
- * an unreadable `.git` or `.beads` are all `unknown`. Only `absent` lets a write skip the claim.
+ * that is not a plain "not a git repository", an exit-zero answer that is not one real directory, an
+ * answer the checkout's nearest `.git` metadata does not name (or a `.git` that is a link, special or
+ * malformed), and an unreadable `.git` or `.beads` are all `unknown`. Only `absent` lets a write skip
+ * the claim.
  */
 
 import { type SpawnSyncReturns, spawnSync } from "node:child_process"
 import { lstatSync, realpathSync, statSync } from "node:fs"
 import { dirname, isAbsolute, resolve } from "node:path"
+import { POINTER_LIMIT, pointerPath, readBounded } from "./retired-stores.ts"
 
 export type WriteStore = { kind: "found"; store: string } | { kind: "absent" } | { kind: "unknown" }
 
@@ -40,19 +43,55 @@ function directory(path: string): boolean | undefined {
   }
 }
 
-/** Whether a `.git` entry sits in `dir` or above it: yes, no, or undefined when an entry cannot be read. */
-function gitAbove(dir: string): boolean | undefined {
+/** The nearest `.git` entry in `dir` or above it, "none" when there is none, or undefined when an entry cannot be read. */
+function nearestGit(dir: string): string | "none" | undefined {
   let current = dir
   for (;;) {
+    const entry = resolve(current, ".git")
     try {
-      lstatSync(resolve(current, ".git"))
-      return true
+      lstatSync(entry)
+      return entry
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined
     }
     const parent = dirname(current)
-    if (parent === current) return false
+    if (parent === current) return "none"
     current = parent
+  }
+}
+
+/**
+ * The Git common directory the `.git` entry at `entry` names, read from the checkout's own metadata:
+ * a `.git` directory is itself the common directory; a `.git` file names its admin directory in one
+ * bounded `gitdir:` line, and that directory's `commondir` file, when present, names the common directory.
+ * Both pointers are read as `readBounded` reads. A symbolic link, a special or malformed pointer, or an
+ * unreadable entry gives undefined.
+ */
+function metadataCommonDir(entry: string): string | undefined {
+  try {
+    const stat = lstatSync(entry)
+    if (stat.isDirectory()) return realpathSync(entry)
+    if (!stat.isFile()) return undefined
+  } catch {
+    return undefined
+  }
+  const pointer = pointerPath(readBounded(entry, POINTER_LIMIT), "gitdir: ")
+  if (pointer === undefined) return undefined
+  try {
+    const admin = realpathSync(resolve(dirname(entry), pointer))
+    const commondirFile = resolve(admin, "commondir")
+    let present = true
+    try {
+      lstatSync(commondirFile)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined
+      present = false
+    }
+    if (!present) return admin
+    const common = pointerPath(readBounded(commondirFile, POINTER_LIMIT), "")
+    return common === undefined ? undefined : realpathSync(resolve(admin, common))
+  } catch {
+    return undefined
   }
 }
 
@@ -80,7 +119,7 @@ export function discoverWriteStore(dir: string, git: GitCommonDir = gitCommonDir
   if (result.error || result.signal) return UNKNOWN
   if (result.status !== 0) {
     // Only a plain "not a git repository", with no `.git` anywhere above, means no repository.
-    if (!/not a git repository/i.test(String(result.stderr ?? "")) || gitAbove(real) !== false) return UNKNOWN
+    if (!/not a git repository/i.test(String(result.stderr ?? "")) || nearestGit(real) !== "none") return UNKNOWN
     return storeAt(local) ?? ABSENT
   }
   const lines = String(result.stdout ?? "").split("\n").filter((line) => line !== "")
@@ -93,6 +132,9 @@ export function discoverWriteStore(dir: string, git: GitCommonDir = gitCommonDir
   } catch {
     return UNKNOWN
   }
+  // Git's answer counts only when the checkout's own `.git` metadata names the same common directory.
+  const entry = nearestGit(real)
+  if (entry === undefined || entry === "none" || metadataCommonDir(entry) !== common) return UNKNOWN
   if (common !== real && common.endsWith("/.git")) {
     const primaryRoot = resolve(common, "..")
     if (real !== primaryRoot) {

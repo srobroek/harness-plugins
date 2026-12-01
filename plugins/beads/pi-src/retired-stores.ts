@@ -90,7 +90,7 @@ export function readRetiredStores(options: Readonly<Record<string, unknown>> | u
 }
 
 /** A small regular file read whole from one descriptor, with the identity of the file it read. */
-type BoundedFile = { bytes: Buffer; dev: number; ino: number }
+export type BoundedFile = { bytes: Buffer; dev: number; ino: number }
 
 /**
  * `path` read from one descriptor opened without following a symbolic link and without blocking: at
@@ -158,7 +158,7 @@ export function gitBinding(dir: string, env: Readonly<Record<string, string | un
 }
 
 /** The one path a pointer file holds, `<prefix><path>` and an optional newline; undefined for any other shape. */
-function pointerPath(file: BoundedFile | undefined, prefix: string): string | undefined {
+export function pointerPath(file: BoundedFile | undefined, prefix: string): string | undefined {
   if (file === undefined) return undefined
   const text = file.bytes.toString("utf8")
   const match = /^([^\n\r]*)\n?$/.exec(text)
