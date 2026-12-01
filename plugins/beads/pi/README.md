@@ -451,7 +451,14 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
    30-second cache all use that store. These writes are refused:
 
    - a write through a dangling link, a link loop or an unreadable directory
-   - a write into a directory whose Git repository cannot be read, since it may hold a store
+   - a write into a directory whose store discovery fails, since it may hold a store. These
+     count as a failure:
+     - Git not running, or a timeout
+     - a Git failure other than "not a git repository"
+     - malformed Git output
+
+   Only a definite absence skips the claim. Absence is looked up again on every write, so a
+   store created meanwhile is gated at once.
 
    A retired store takes no claims. To let a child write beside one without a bd lookup, list
    the store in the `beads` key of pi's user settings, next to `gitWrappers`:

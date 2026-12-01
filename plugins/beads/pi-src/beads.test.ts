@@ -12,6 +12,7 @@ import { commandResult, type PreflightDeps } from "../shared/preflight.ts"
 import { type BeadsPiDeps, keptAlive, refusalText, setupBeadsPi, toolPath } from "./beads.ts"
 import { ownsBinding, writeDestination } from "./retired-stores.ts"
 import { piToolPath } from "./tool-path.ts"
+import type { WriteStore } from "./write-store.ts"
 
 // The real path: the write gate asks the store of the file a write really lands in, and macOS puts tmpdir behind /var -> /private/var.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "beads-pi-")))
@@ -360,6 +361,51 @@ describe("child write gate", () => {
   test("a bd answer the gate cannot read refuses the write", async () => {
     const { write } = setup({}, { pinFor: store, run: async () => ({ failure: "bd command timed out" }) })
     expect((await write("a.ts", CHILD))?.reason).toContain("could not be read (bd command timed out)")
+  })
+
+  /** Write-store answers handed out in order, then the last one again; and the stores each bd lookup named. */
+  const sequence = (...answers: WriteStore[]) => {
+    let next = 0
+    return () => answers[Math.min(next++, answers.length - 1)] as WriteStore
+  }
+  const found: WriteStore = { kind: "found", store: join(repo, ".beads") }
+  const lookups = (holding: boolean) => {
+    const stores: Array<string | undefined> = []
+    const run: BdRun = async (_cwd, _args, _deadline, env) => {
+      stores.push(env?.BEADS_DIR)
+      const rows = holding ? [{ id: "ab-1", status: "in_progress", assignee: "pi/root/child" }] : []
+      return { output: JSON.stringify({ schema_version: 1, data: rows }) }
+    }
+    return { stores, run }
+  }
+
+  test("a failed discovery refuses the write, and the next write after recovery asks for the claim", async () => {
+    for (const holding of [false, true]) {
+      const bd = lookups(holding)
+      const { write } = setup({}, { writeStoreFor: sequence({ kind: "unknown" }, found), run: bd.run })
+      const failed = await write("src/a.ts", CHILD)
+      expect(failed?.reason).toContain("could not be told")
+      expect(bd.stores).toEqual([])
+      const recovered = await write("src/a.ts", CHILD)
+      expect(recovered?.block === true).toBe(!holding)
+      expect(bd.stores).toEqual([join(repo, ".beads")])
+    }
+  })
+
+  test("absence is asked again on every write, so a store created meanwhile is gated at once", async () => {
+    const bd = lookups(false)
+    const { write } = setup({}, { writeStoreFor: sequence({ kind: "absent" }, found), run: bd.run })
+    expect(await write("src/a.ts", CHILD)).toBeUndefined()
+    expect((await write("src/a.ts", CHILD))?.block).toBe(true)
+    expect(bd.stores).toEqual([join(repo, ".beads")])
+  })
+
+  test("a negative pin the shell gate cached does not let a write skip its store", async () => {
+    const bd = lookups(false)
+    const { bash, write } = setup({}, { pinFor: () => undefined, writeStoreFor: () => found, run: bd.run })
+    await bash("echo hi", CHILD)
+    expect((await write("src/a.ts", CHILD))?.block).toBe(true)
+    expect(bd.stores).toEqual([join(repo, ".beads")])
   })
 })
 

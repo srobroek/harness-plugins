@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type ToolCallEventResult } from "@earendil-works/pi-coding-agent"
 import { isMutatingBdCommand } from "@srobroek/opencode-lib/bd-actor-gate"
 import { embeddedWriteRunner, resolveBdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
-import { repoIdentity, sessionPinFor } from "@srobroek/opencode-lib/beads-store"
+import { sessionPinFor } from "@srobroek/opencode-lib/beads-store"
 import { readGitWrappers } from "@srobroek/opencode-lib/git-wrappers"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import { loadPiPluginSettings, PI_SETTINGS_FILE } from "@srobroek/opencode-lib/pi-settings"
@@ -46,6 +46,7 @@ import {
   writeDestination,
 } from "./retired-stores.ts"
 import { piToolPath } from "./tool-path.ts"
+import { discoverWriteStore, type WriteStore } from "./write-store.ts"
 
 /** How long a store pin lookup (a `git rev-parse`) is reused. */
 const PIN_CACHE_MS = 5_000
@@ -121,6 +122,8 @@ export type BeadsPiDeps = {
   run?: BdRun
   admitter?: GateAdmitter
   pinFor?: (cwd: string) => string | undefined
+  /** Replaces the write gate's store discovery; without it, an injected `pinFor` stands in (a pin is found, none is absent). */
+  writeStoreFor?: (dir: string) => WriteStore
   readHeader?: (file: string) => SessionHeaderView | undefined
   runnerLookup?: ShellGateDeps["runnerLookup"]
   repositoryControl?: ShellGateDeps["repositoryControl"]
@@ -168,14 +171,26 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     return pin
   }
 
-  const gitIdentities = new Map<string, { at: number; identity: string | undefined }>()
-  /** The Git common directory `repoIdentity` reports for `dir` (itself outside a repository); undefined when Git cannot answer. */
-  const cachedIdentityFor = (dir: string): string | undefined => {
-    const hit = gitIdentities.get(dir)
-    if (hit !== undefined && now() - hit.at < PIN_CACHE_MS) return hit.identity
-    const identity = repoIdentity(dir)
-    gitIdentities.set(dir, { at: now(), identity })
-    return identity
+  const writeStores = new Map<string, { at: number; store: string }>()
+  const discover =
+    deps.writeStoreFor ??
+    (deps.pinFor === undefined
+      ? (dir: string) => discoverWriteStore(dir)
+      : (dir: string): WriteStore => {
+          const pin = (deps.pinFor as (cwd: string) => string | undefined)(dir)
+          return pin === undefined ? { kind: "absent" } : { kind: "found", store: pin }
+        })
+  /**
+   * The store a child write in `dir` lands beside. A found store is reused for the pin window; absence and
+   * failure are asked again on every write, so a store created or a Git that recovers is seen at once.
+   */
+  const cachedWriteStoreFor = (dir: string): WriteStore => {
+    const hit = writeStores.get(dir)
+    if (hit !== undefined && now() - hit.at < PIN_CACHE_MS) return { kind: "found", store: hit.store }
+    const found = discover(dir)
+    if (found.kind === "found") writeStores.set(dir, { at: now(), store: found.store })
+    else writeStores.delete(dir)
+    return found
   }
 
   const cachedBindingFor = (dir: string): ReturnType<typeof gitBinding> => {
@@ -249,16 +264,18 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     const destination = writeDestination(target)
     if (destination === undefined) return { block: true, reason: refusalText(unresolvedDestinationRefusal(target)) }
     const dir = existingDirectory(destination)
-    const store = cachedPinFor(dir)
-    // No pin is proof of no store only when Git answered; a checkout Git cannot read may still hold one.
-    if (store === undefined) return cachedIdentityFor(dir) === undefined ? { block: true, reason: refusalText(unknownStoreRefusal(target, dir)) } : undefined
+    const found = cachedWriteStoreFor(dir)
+    // Only a store Git proved absent skips the claim; a failed discovery refuses.
+    if (found.kind === "unknown") return { block: true, reason: refusalText(unknownStoreRefusal(target, dir)) }
+    if (found.kind === "absent") return undefined
+    const store = found.store
     const key = `${store}\0${actor}`
     const verified = held.get(key)
     if (verified !== undefined && now() - verified < HELD_CACHE_MS) return undefined
     // A store the operator listed as retired takes no claims, when the path as written and the file pi opens are both in it.
-    const literalStore = cachedPinFor(existingDirectory(target))
-    if (literalStore !== undefined) {
-      const write = { target, store: literalStore, realDir: dir, realStore: store }
+    const literal = cachedWriteStoreFor(existingDirectory(target))
+    if (literal.kind === "found") {
+      const write = { target, store: literal.store, realDir: dir, realStore: store }
       if (retiredEntry(retired.stores, write, baseEnv(), cachedBindingFor) !== undefined) return undefined
     }
     const env = lifecycleBdEnvironment(dir, { ...pinnedEnvironment(dir, baseEnv(), cachedPinFor), BEADS_DIR: store })
