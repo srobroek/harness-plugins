@@ -1,0 +1,28 @@
+{
+  "name": "@srobroek/pi-herdr-core",
+  "version": "0.1.0",
+  "description": "Opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/srobroek/harness-plugins.git",
+    "directory": "plugins/herdr-core/pi"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "extensions"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/herdr-core.js"
+    ]
+  }
+}
