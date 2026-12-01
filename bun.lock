@@ -45,7 +45,7 @@
     },
     "plugins/agent-coder": {
       "name": "agent-coder",
-      "version": "0.15.0",
+      "version": "0.16.0",
     },
     "plugins/agent-efficiency": {
       "name": "agent-efficiency",
@@ -61,7 +61,7 @@
     },
     "plugins/agent-reviewer": {
       "name": "agent-reviewer",
-      "version": "0.17.1",
+      "version": "0.18.0",
     },
     "plugins/agent-seance": {
       "name": "agent-seance",
@@ -93,7 +93,7 @@
     },
     "plugins/business-rules": {
       "name": "business-rules",
-      "version": "0.0.0",
+      "version": "1.0.0",
     },
     "plugins/chezmoi": {
       "name": "chezmoi",
@@ -113,7 +113,7 @@
     },
     "plugins/delivery": {
       "name": "delivery",
-      "version": "0.18.1",
+      "version": "0.18.3",
     },
     "plugins/dep-update": {
       "name": "dep-update",
@@ -121,7 +121,7 @@
     },
     "plugins/design": {
       "name": "design",
-      "version": "0.12.2",
+      "version": "0.13.0",
     },
     "plugins/docs": {
       "name": "docs",
@@ -135,25 +135,29 @@
       "name": "find-tools",
       "version": "0.6.2",
     },
+    "plugins/herdr-core": {
+      "name": "herdr-core",
+      "version": "0.1.0",
+    },
     "plugins/journeys": {
       "name": "journeys",
       "version": "0.6.4",
     },
     "plugins/lang-go": {
       "name": "lang-go",
-      "version": "0.11.0",
+      "version": "0.12.0",
     },
     "plugins/lang-python": {
       "name": "lang-python",
-      "version": "0.11.0",
+      "version": "0.12.0",
     },
     "plugins/lang-rust": {
       "name": "lang-rust",
-      "version": "0.11.0",
+      "version": "0.12.0",
     },
     "plugins/lang-typescript": {
       "name": "lang-typescript",
-      "version": "0.12.0",
+      "version": "0.13.0",
     },
     "plugins/lsp": {
       "name": "lsp",
@@ -165,7 +169,7 @@
     },
     "plugins/modes": {
       "name": "modes",
-      "version": "1.5.1",
+      "version": "1.6.0",
     },
     "plugins/parley": {
       "name": "parley",
@@ -177,7 +181,7 @@
     },
     "plugins/project": {
       "name": "project",
-      "version": "1.1.0",
+      "version": "1.2.0",
     },
     "plugins/project-secrets": {
       "name": "project-secrets",
@@ -185,7 +189,7 @@
     },
     "plugins/quality": {
       "name": "quality",
-      "version": "0.21.0",
+      "version": "0.22.0",
     },
     "plugins/repomix": {
       "name": "repomix",
@@ -1057,6 +1061,8 @@
     "has-flag": ["has-flag@4.0.0", "", {}, "sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ=="],
 
     "hasown": ["hasown@2.0.4", "", { "dependencies": { "function-bind": "^1.1.2" } }, "sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A=="],
+
+    "herdr-core": ["herdr-core@workspace:plugins/herdr-core"],
 
     "highlight.js": ["highlight.js@10.7.3", "", {}, "sha512-tzcUFauisWKNHaRkN4Wjl/ZA07gENAjFl3J/c480dprkGTg5EQstgaNFqBfUqCq54kZRIEcreTsAgF/m2quD7A=="],
 
