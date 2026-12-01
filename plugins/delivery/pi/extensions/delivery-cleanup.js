@@ -936,7 +936,18 @@ var package_default = {
     ],
     scope: "global",
     piAgents: false,
-    discrepancies: "pi (and OMP, which loads the pi bundles) gets delivery_land, an explicit delivery_cleanup for the session's repository and the delivery-git-workflow skill: a merge asks the user first and is refused without a UI, no cleanup runs after a land, and there is no retry or clone registry. The agents and delivery-fan-out are OpenCode only.",
+    discrepancies: "pi (and OMP, which loads the pi bundles) gets delivery_land, an explicit delivery_cleanup for the session's repository, the delivery-git-workflow skill, and the orchestrator and shepherd agents: a merge asks the user first and is refused without a UI. The agents have neither tool: the shepherd checks read-only that a PR is ready to land, and the interactive lead runs delivery_land and then delivery_cleanup in the target clone. No cleanup runs after a land, and there is no retry or clone registry. The other five agents and delivery-fan-out are OpenCode only.",
+    companions: [
+      {
+        package: "pi-subagents",
+        for: "the orchestrator and shepherd agents and the orchestrator's subagent tool"
+      },
+      {
+        package: "pi-web-access",
+        for: "the orchestrator's web tools",
+        required: true
+      }
+    ],
     prerequisites: [
       {
         bin: "git",

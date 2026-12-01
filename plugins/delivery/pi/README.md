@@ -420,6 +420,35 @@ The pi package (`@srobroek/pi-delivery`, `plugins/delivery/pi`) ships these part
   It holds the worktree lock that every delivery remover and `subagent-worktree` take.
   Under that lock it reads the lane claim and the background-work records.
 - The `delivery-git-workflow` skill.
+- The `orchestrator` and `shepherd` agents for pi-subagents, in `agents/`. Their
+  source is the hand-written `common/agents/<id>.pi.md`, not a translation of the
+  OpenCode form. Both need `pi-subagents`, and the orchestrator's web tools need
+  `pi-web-access`.
+  - The orchestrator asks the lead for decisions through `contact_supervisor`.
+  - The orchestrator may launch these agents: `coder`, `mechanic`, `researcher`,
+    `scout`, `debug`, `code-reviewer`, `pr-reviewer` and `shepherd`.
+  - The shepherd has no `subagent` tool.
+  - Neither agent has `delivery_land` or `delivery_cleanup`. A subagent has no UI,
+    and with `"delivery": {"confirm": false}` `delivery_land` would merge there
+    unasked.
+  - The shepherd checks with read-only `gh` reads that the PR is ready to land:
+    - an approval at the exact head: the latest review per user from the reviews
+      API, with its `commit_id` matched to the head, or, for a self-authored PR, an
+      author comment `VERDICT: APPROVE` that names the head
+    - every check green at the head
+    - a mergeable state
+    - a merge method the repository allows
+  - The shepherd hands back the exact `delivery_land` inputs and the target clone,
+    and the orchestrator passes them to the interactive session as a progress report.
+  - The interactive lead then runs `delivery_land` itself and confirms the merge.
+  - Pi's `delivery_cleanup` refuses another repository from the current session.
+    So the lead then opens an interactive session rooted in the target clone and runs
+    the receipt's bead close-out there. After that it calls `delivery_cleanup` with
+    the exact receipt.
+  - Both agents are told never to merge or clean up from the shell: no
+    `gh pr merge`, `glab mr merge`, `git worktree remove` or branch deletion. This is
+    a workflow guard, not a sandbox. Both agents keep `bash`, so nothing stops such a
+    command except the agent following its prompt.
 
 Both tools write and read receipts in the directory from [Receipts](#receipts):
 `DELIVERY_RECEIPTS_DIR`, then `~/.omp/receipts`. Pi has no `receiptsDirectory`
@@ -433,9 +462,9 @@ The pi tools differ from the OpenCode tools in these ways:
   a merge or `setupAutoDelete`. The dialog names the request, the head and the method.
   A session without a UI (a subagent, `pi -p`) cannot answer, so the tool refuses the
   call there and writes nothing. Proof of an already MERGED request writes only the
-  local receipt and asks nothing. Set `"delivery": {"confirm": false}` in the user
-  `settings.json` to skip the dialog and the refusal: every land then writes unasked,
-  also from a session without a UI.
+  local receipt and asks nothing. Set
+  `"delivery": {"confirm": false}` in the user `settings.json` to skip the dialog and
+  the refusal: every land then writes unasked, also from a session without a UI.
 - The OMP approval mode gates both tools as `exec`, so OMP can also ask before a call.
 - No cleanup runs after a land, and nothing retries one. Call `delivery_cleanup` while
   `next` lists it.
@@ -450,17 +479,18 @@ The pi tools differ from the OpenCode tools in these ways:
 
 These parts stay OpenCode only:
 
-- The seven agents:
+- Five of the seven agents:
   - `pr-reviewer` and `researcher` already ship on pi, from `agent-reviewer` and
     `agent-researcher`. A test keeps two pi packages from shipping different agents
-    of one name.
-  - `shepherd` and `orchestrator` land PRs from a subagent. Pi's `delivery_land`
-    refuses to merge there.
+    of one name. So `piAgents` stays `false`: with `true`, the build would translate
+    every composed agent for pi, these two included.
   - On pi, `coder` and `mechanic` fill the roles of `implementer`,
-    `implementer-high` and `operator`.
+    `implementer-high` and `operator`. The pi orchestrator launches `coder` with a
+    strong model and high thinking where OpenCode uses `implementer-high`.
 - The `delivery-fan-out` skill and its instructions. They dispatch to `implementer`
   and `implementer-high`. They also read verdicts from `metadata.delivery`, which
-  only the OpenCode plugin fills.
+  only the OpenCode plugin fills. On pi, the orchestrator's own prompt carries the
+  writer caps and the review and land rules.
 
 No harness got a port of the hygiene report (see the top of this file). The
 omp-plugins `delivery` package (1.4.5) is the only implementation left.
@@ -612,3 +642,12 @@ This agent denies `execute`, so OpenCode lists its allowed MCP tools directly, e
   }]
 }
 ```
+
+## Works with
+
+This package works with these pi packages. Install them next to it.
+
+| Package | Required | For | Install |
+| --- | --- | --- | --- |
+| `pi-subagents` | no | the orchestrator and shepherd agents and the orchestrator's subagent tool | `pi install npm:pi-subagents` |
+| `pi-web-access` | yes | the orchestrator's web tools | `pi install npm:pi-web-access` |
