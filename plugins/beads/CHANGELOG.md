@@ -1,3 +1,9 @@
+## beads [1.7.0](https://github.com/srobroek/harness-plugins/compare/beads--v1.6.3...beads--v1.7.0) (2026-12-01)
+
+### Features
+
+* **speckit-beads:** watch for newly ready implementation beads ([3b24bf1](https://github.com/srobroek/harness-plugins/commit/3b24bf1cfc1f8850d4dc90016eaa7728082ac474))
+
 ## beads [1.6.3](https://github.com/srobroek/harness-plugins/compare/beads--v1.6.2...beads--v1.6.3) (2026-11-30)
 
 ### Bug Fixes
