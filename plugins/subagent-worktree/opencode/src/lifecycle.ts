@@ -251,12 +251,12 @@ export function createLifecycle(deps: LifecycleDeps) {
   const unsafeHolds = new Map<string, string>()
 
   /** Why background work (from any session's idle gate) blocks removing `directory`; read fresh from disk. */
-  const holdReason = async (directory: string, parentDir: string): Promise<string | undefined> => {
+  const holdReason = async (directory: string, parentDir: string, reports = false): Promise<string | undefined> => {
     const failed = unsafeHolds.get(canonical(directory))
     if (failed !== undefined) return failed
     const common = await deps.commonDir(parentDir)
     if (common === undefined) return "the background-work records cannot be located"
-    return (holdsState(common, directory, now()) ?? (await reportHold(directory)).reason)
+    return holdsState(common, directory, now()) ?? (reports ? (await reportHold(directory)).reason : undefined)
   }
 
   /** What the host says about a session, in the form the running reports are judged by. */
@@ -623,12 +623,12 @@ export function createLifecycle(deps: LifecycleDeps) {
   }
 
   /** Whether the child may be running, read fresh: a pending shutdown resume, a resume, a start since `seq`, a background job, or a running or unknown session. */
-  const liveRefusal = async (lane: Lane, options: FinalizeOptions, seq: number): Promise<Finalized | undefined> => {
+  const liveRefusal = async (lane: Lane, options: FinalizeOptions, seq: number, reports = true): Promise<Finalized | undefined> => {
     const started = startedSince([lane.child], seq)
     if (started !== undefined) return started
     const resumed = await resumeRefusal(lane, options)
     if (resumed !== undefined) return resumed
-    const held = await holdReason(lane.directory, lane.parentDir)
+    const held = await holdReason(lane.directory, lane.parentDir, reports)
     if (held !== undefined) return keptBecause("running", held)
     const child = await childState(ctx.session.get({ sessionID: lane.child } as never), deps.lookupMs, lane.child)
     if (child === "running" || child === "unknown") return keptBecause("running", `the child session is ${child}`)
@@ -825,31 +825,32 @@ export function createLifecycle(deps: LifecycleDeps) {
         // Fail closed: a refused write means the lane is not ours to remove any more.
         if ((await save({ ...stored, state: "removing", removal })) === false) return keptBecause("handed-over", HANDED_OVER)
         if (present) {
-          // Every async look comes first: liveness, then the descendants and their sessions.
-          const live = await liveRefusal(stored, options, seq)
-          if (live !== undefined) {
-            await save(stored)
-            return live
-          }
-          // Descendants hold no claim of their own: one running in the worktree keeps it, and so does a listing that may be short.
-          const descendants = await descendantRefusal(stored)
-          if (!("ids" in descendants)) {
-            await save(stored)
-            return descendants
-          }
-          // The tree proof is the last async step: a commit, a change, a stash or an operation made during any await above keeps the worktree.
-          const drift = await treeDrift(stored, head, within)
-          if (drift !== undefined) {
-            await save(stored)
-            return drift
-          }
-          // The running reports, last of the async looks: the store's lease is taken here and kept through the host removal.
+          // The running reports first: the store's lease is taken (worktree lock, then lease) and kept through the host removal, so
+          // no report is written meanwhile. The lease wait is an await, so every other look comes after it and is read fresh.
           const reports = await reportHold(stored.directory, true)
           if (reports.reason !== undefined) {
             await save(stored)
             return keptBecause("running", reports.reason)
           }
           try {
+            // Every async look comes next: liveness, then the descendants and their sessions. The reports are settled under the lease.
+            const live = await liveRefusal(stored, options, seq, false)
+            if (live !== undefined) {
+              await save(stored)
+              return live
+            }
+            // Descendants hold no claim of their own: one running in the worktree keeps it, and so does a listing that may be short.
+            const descendants = await descendantRefusal(stored)
+            if (!("ids" in descendants)) {
+              await save(stored)
+              return descendants
+            }
+            // The tree proof is the last async step: a commit, a change, a stash or an operation made during any await above, the lease wait included, keeps the worktree.
+            const drift = await treeDrift(stored, head, within)
+            if (drift !== undefined) {
+              await save(stored)
+              return drift
+            }
             // The last look, synchronous and immediately before the host call: an event delivered during the awaits above is seen here.
             const late = startedSince([stored.child, ...descendants.ids], seq)
             if (late !== undefined) {

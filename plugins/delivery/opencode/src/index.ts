@@ -1,10 +1,13 @@
+import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
+import { hostname } from "node:os"
 import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { keepFallback, ownedElsewhere } from "@srobroek/opencode-lib/agent-fallback"
 import { grantTools, mcpGrant } from "@srobroek/opencode-lib/agent-tools"
+import { receiptsRoot, registerRoot } from "@srobroek/opencode-lib/running-reports"
 import { appendResultText, shellOutput } from "@srobroek/opencode-lib/shell-result"
 import { registerSkills } from "@srobroek/opencode-lib/skill-files"
 import {
@@ -192,11 +195,32 @@ async function isPrimary(ctx: Context, sessionID: string): Promise<boolean> {
   }
 }
 
+/**
+ * The options with a receipts root that other plugins can find. Reports go under `<root>/.running/`, and the lane
+ * owner (another plugin, which cannot read this option) judges the root the environment names plus the roots registered under
+ * it. A root that differs from that one is registered first, before anything is written to it; when it cannot be
+ * registered the override is dropped, so reports go where every remover looks.
+ */
+export async function publishedOptions(options: DeliveryOptions, discoveryEnv: NodeJS.ProcessEnv = process.env): Promise<DeliveryOptions> {
+  if (options.receiptsDirectory === undefined) return options
+  const anchor = receiptsRoot(discoveryEnv)
+  const root = receiptsRoot({ ...discoveryEnv, DELIVERY_RECEIPTS_DIR: options.receiptsDirectory })
+  if (root === anchor) return options
+  try {
+    await registerRoot(anchor, { root, pid: process.pid, host: hostname(), instance: `${process.pid}:${randomUUID()}` }, { waitMs: 10_000 })
+    return options
+  } catch (error) {
+    console.error(`delivery: receiptsDirectory ${root} could not be registered under ${anchor}, so it is not used: ${error instanceof Error ? error.message : String(error)}`)
+    return { ...options, receiptsDirectory: undefined }
+  }
+}
+
 export async function setupDelivery(
   ctx: Context,
-  overrides: Pick<PendingDeps, "debounceMs" | "now" | "cleanup" | "listReceipts"> = {},
+  overrides: Pick<PendingDeps, "debounceMs" | "now" | "cleanup" | "listReceipts"> & { discoveryEnv?: NodeJS.ProcessEnv } = {},
 ): Promise<() => Promise<void>> {
-  const options = parseOptions(ctx.options as Record<string, unknown>)
+  const { discoveryEnv, ...pendingOverrides } = overrides
+  const options = await publishedOptions(parseOptions(ctx.options as Record<string, unknown>), discoveryEnv)
   const directory = ctx.location.directory
   const disposers: Array<() => Promise<void>> = []
   // Always set up: denials and landing records coordinate with the lane owner whatever autoCleanup says.
@@ -208,7 +232,7 @@ export async function setupDelivery(
     gitlabHosts: options.gitlabHosts,
     host: () => hostWorktrees(ctx),
     hostFor: () => worktreeRegistry(ctx),
-    ...overrides,
+    ...pendingOverrides,
   })
   // Before any tool or hook can run: a veto is then written to disk without waiting on git first.
   await pending.prime()

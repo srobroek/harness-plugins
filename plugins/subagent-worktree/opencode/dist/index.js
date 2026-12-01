@@ -1808,48 +1808,135 @@ function reportBlock(reports, forms, lookup, clock, canonical) {
   return;
 }
 var runningLeaseFile = (receiptsRoot) => join3(receiptsRoot, ".running.lock");
+var MAX_REGISTERED_ROOTS = 64;
+var MAX_ROOT_ENTRY_BYTES = 4096;
+var rootsDirectory = (anchor) => join3(anchor, ".roots");
+var rootsLeaseFile = (anchor) => join3(anchor, ".roots.lock");
+function parseRootEntry(text) {
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (!isObject3(raw) || typeof raw.root !== "string" || raw.root === "" || resolve2(raw.root) !== raw.root)
+    return;
+  if (typeof raw.pid !== "number" || !Number.isInteger(raw.pid) || raw.pid < 1)
+    return;
+  if (typeof raw.host !== "string" || raw.host === "" || typeof raw.instance !== "string")
+    return;
+  return { root: raw.root, pid: raw.pid, host: raw.host, instance: raw.instance };
+}
+function readRoots(anchor, clock) {
+  const directory = rootsDirectory(anchor);
+  let names;
+  try {
+    names = readdirSync3(directory).filter((name) => name.endsWith(".json"));
+  } catch (error) {
+    return { roots: [], unreadable: error.code !== "ENOENT" };
+  }
+  if (names.length > MAX_REGISTERED_ROOTS)
+    return { roots: [], unreadable: true };
+  const roots = new Set;
+  for (const name of names) {
+    const read = readBoundedBytes(join3(directory, name), MAX_ROOT_ENTRY_BYTES);
+    if (read.kind === "absent")
+      continue;
+    const entry = read.kind === "unreadable" ? undefined : parseRootEntry(read.bytes.toString("utf8"));
+    if (entry === undefined)
+      return { roots: [], unreadable: true };
+    if (entry.host === clock.host && !clock.alive(entry.pid))
+      continue;
+    if (entry.root !== resolve2(anchor))
+      roots.add(entry.root);
+  }
+  return { roots: [...roots].sort(), unreadable: false };
+}
+var NOT_WRITABLE = "the running-work store is not writable, so running work cannot be ruled out";
+var UNREADABLE = "the running-work reports cannot be read, so running work cannot be ruled out";
+var NO_REGISTRY = "the registry of receipts roots cannot be read, so running work cannot be ruled out";
+function readEvery(roots) {
+  const reports = [];
+  for (const root of roots) {
+    if (!reportsWritable(root))
+      return { reports, refusal: NOT_WRITABLE };
+    const read = readReports(root);
+    if (read.unreadable)
+      return { reports, refusal: UNREADABLE };
+    for (const report of read.reports)
+      reports.push({ ...report, root });
+  }
+  return { reports };
+}
 async function reportsBlockRemoval(check) {
   const blocked = (reason) => ({ kind: "blocked", reason });
-  const unreadable = "the running-work reports cannot be read, so running work cannot be ruled out";
+  const anchor = resolve2(check.root);
   const clock = () => ({ now: check.now(), host: check.host ?? hostname2(), instance: "", alive: check.alive ?? processAlive });
-  if (!reportsWritable(check.root))
-    return blocked("the running-work store is not writable, so running work cannot be ruled out");
-  const first = readReports(check.root);
-  if (first.unreadable)
-    return blocked(unreadable);
-  const seenKey = (report) => `${report.sessionID}\x00${report.instance}`;
-  const seen = new Map(first.reports.map((report) => [seenKey(report), reportVersion(report)]));
-  const cache = new Map;
-  const lookUp = async (ids) => {
-    await Promise.all(ids.map(async (id) => void cache.set(id, await check.lookup(id))));
+  const rootsNow = () => {
+    const registered = readRoots(anchor, clock());
+    return registered.unreadable ? { refusal: NO_REGISTRY } : { roots: [anchor, ...registered.roots].sort() };
   };
-  await lookUp(neededLookups(first.reports, check.forms, clock()));
-  let lease;
-  if (check.holdLease === true) {
+  const key = (report) => `${report.root}\x00${report.sessionID}\x00${report.instance}`;
+  const first = rootsNow();
+  if ("refusal" in first)
+    return blocked(first.refusal);
+  const early = readEvery(first.roots);
+  if (early.refusal !== undefined)
+    return blocked(early.refusal);
+  const seen = new Map(early.reports.map((report) => [key(report), reportVersion(report)]));
+  const cache = new Map;
+  const lookUp = async (reports) => {
+    await Promise.all(neededLookups(reports, check.forms, clock()).map(async (id) => void cache.set(id, await check.lookup(id))));
+  };
+  await lookUp(early.reports);
+  const held = [];
+  const releaseAll = async () => {
+    for (const lease of held.splice(0).reverse())
+      await lease.release();
+  };
+  const take = async (path) => {
     try {
-      mkdirSync3(check.root, { recursive: true });
-      const taken = await holdLease(runningLeaseFile(check.root), { owner: "running-report check", ...check.lease });
+      mkdirSync3(resolve2(path, ".."), { recursive: true });
+      const taken = await holdLease(path, { owner: "running-report check", ...check.lease });
       if (taken.kind !== "held")
-        return blocked(`the running-work store lease could not be taken (${taken.reason}), so running work cannot be ruled out`);
-      lease = taken;
+        return `the running-work store lease could not be taken (${taken.reason}), so running work cannot be ruled out`;
+      held.push(taken);
+      return;
     } catch (error) {
-      return blocked(`the running-work store lease could not be taken (${error instanceof Error ? error.message : String(error)}), so running work cannot be ruled out`);
+      return `the running-work store lease could not be taken (${error instanceof Error ? error.message : String(error)}), so running work cannot be ruled out`;
     }
-  }
+  };
   try {
-    if (lease !== undefined) {
-      const peek = readReports(check.root);
-      if (!peek.unreadable)
-        await lookUp(neededLookups(peek.reports.filter((report) => seen.get(seenKey(report)) !== reportVersion(report)), check.forms, clock()));
+    let roots = first.roots;
+    if (check.holdLease === true) {
+      const why = await take(rootsLeaseFile(anchor));
+      if (why !== undefined)
+        return blocked(why);
+      const locked = rootsNow();
+      if ("refusal" in locked) {
+        await releaseAll();
+        return blocked(locked.refusal);
+      }
+      roots = locked.roots;
+      for (const root of roots) {
+        const failed = await take(runningLeaseFile(root));
+        if (failed !== undefined) {
+          await releaseAll();
+          return blocked(failed);
+        }
+      }
+      const peek = readEvery(roots);
+      if (peek.refusal === undefined)
+        await lookUp(peek.reports.filter((report) => seen.get(key(report)) !== reportVersion(report)));
     }
-    const last = readReports(check.root);
-    const reason = last.unreadable ? unreadable : reportBlock(last.reports, check.forms, (id) => cache.get(id), clock(), check.canonical);
+    const last = readEvery(roots);
+    const reason = last.refusal ?? reportBlock(last.reports, check.forms, (id) => cache.get(id), clock(), check.canonical);
     if (reason === undefined)
-      return lease === undefined ? { kind: "free" } : { kind: "free", lease };
-    await lease?.release();
+      return held.length === 0 ? { kind: "free" } : { kind: "free", lease: { kind: "held", release: releaseAll } };
+    await releaseAll();
     return blocked(reason);
   } catch (error) {
-    await lease?.release();
+    await releaseAll();
     throw error;
   }
 }
@@ -2301,14 +2388,14 @@ function createLifecycle(deps) {
     return { heads, block: denied ? "delivery cleanup was denied; an explicit delivery_cleanup re-arms it" : undefined };
   };
   const unsafeHolds = new Map;
-  const holdReason = async (directory, parentDir) => {
+  const holdReason = async (directory, parentDir, reports = false) => {
     const failed = unsafeHolds.get(canonical(directory));
     if (failed !== undefined)
       return failed;
     const common = await deps.commonDir(parentDir);
     if (common === undefined)
       return "the background-work records cannot be located";
-    return holdsState(common, directory, now()) ?? (await reportHold(directory)).reason;
+    return holdsState(common, directory, now()) ?? (reports ? (await reportHold(directory)).reason : undefined);
   };
   const reportLookup = async (sessionID) => {
     const found = await lookupSession(sessionID);
@@ -2593,14 +2680,14 @@ function createLifecycle(deps) {
     }
     return;
   };
-  const liveRefusal = async (lane, options, seq) => {
+  const liveRefusal = async (lane, options, seq, reports = true) => {
     const started = startedSince([lane.child], seq);
     if (started !== undefined)
       return started;
     const resumed = await resumeRefusal(lane, options);
     if (resumed !== undefined)
       return resumed;
-    const held = await holdReason(lane.directory, lane.parentDir);
+    const held = await holdReason(lane.directory, lane.parentDir, reports);
     if (held !== undefined)
       return keptBecause("running", held);
     const child = await childState(ctx.session.get({ sessionID: lane.child }), deps.lookupMs, lane.child);
@@ -2768,27 +2855,27 @@ function createLifecycle(deps) {
         if (await save({ ...stored, state: "removing", removal }) === false)
           return keptBecause("handed-over", HANDED_OVER);
         if (present) {
-          const live = await liveRefusal(stored, options, seq);
-          if (live !== undefined) {
-            await save(stored);
-            return live;
-          }
-          const descendants = await descendantRefusal(stored);
-          if (!("ids" in descendants)) {
-            await save(stored);
-            return descendants;
-          }
-          const drift = await treeDrift(stored, head, within);
-          if (drift !== undefined) {
-            await save(stored);
-            return drift;
-          }
           const reports = await reportHold(stored.directory, true);
           if (reports.reason !== undefined) {
             await save(stored);
             return keptBecause("running", reports.reason);
           }
           try {
+            const live = await liveRefusal(stored, options, seq, false);
+            if (live !== undefined) {
+              await save(stored);
+              return live;
+            }
+            const descendants = await descendantRefusal(stored);
+            if (!("ids" in descendants)) {
+              await save(stored);
+              return descendants;
+            }
+            const drift = await treeDrift(stored, head, within);
+            if (drift !== undefined) {
+              await save(stored);
+              return drift;
+            }
             const late = startedSince([stored.child, ...descendants.ids], seq);
             if (late !== undefined) {
               await save(stored);
