@@ -1,3 +1,9 @@
+## project [1.3.0](https://github.com/srobroek/harness-plugins/compare/project--v1.2.0...project--v1.3.0) (2026-12-01)
+
+### Features
+
+* **herdr-core:** open pi-subagents inspectors in an hc side terminal ([e50c08f](https://github.com/srobroek/harness-plugins/commit/e50c08f78cfe0ae87d394bb4d397d15e22d14e69))
+
 ## project [1.2.0](https://github.com/srobroek/harness-plugins/compare/project--v1.1.0...project--v1.2.0) (2026-11-30)
 
 ### Features
