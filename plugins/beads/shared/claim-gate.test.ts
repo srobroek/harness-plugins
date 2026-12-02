@@ -130,8 +130,8 @@ describe("workSites", () => {
   test("ids the shell computes are reported, not looked up", () => {
     const [site] = workSites('bd close "$ID" `cat id` ab-1 -r x')
     expect(site?.ids).toEqual(["ab-1"])
-    // The parser splits a backtick substitution into its words; each still marks itself computed.
-    expect(site?.dynamic).toEqual(["$ID", "`cat", "id`"])
+    // The structured scanner keeps a backtick substitution as the one word bash gives bd.
+    expect(site?.dynamic).toEqual(["$ID", "`cat id`"])
   })
 
   test("store selectors are replayed on the lookup", () => {
@@ -494,6 +494,57 @@ describe("reclaim host gate", () => {
 })
 
 describe("claim detection", () => {
+  test("a redirect attached to an option is split off before the options are read", async () => {
+    const ledger = { "ab-epic": { status: "open", metadata: { offload_host: "lane-b" } }, "ab-task": { status: "open", parent: "ab-epic" } }
+    expect((await decide("bd update ab-task --claim>log", ledger))?.gate).toBe(EPIC_HOST_GATE)
+    expect((await decide("bd update ab-task --claim 2>&1 >log", ledger))?.gate).toBe(EPIC_HOST_GATE)
+    expect(reclaimRefusal("bd reclaim --any-replica>log")?.gate).toBe(RECLAIM_HOST_GATE)
+    expect(workSites("bd update ab-task --claim>log").map((site) => site.words)).toEqual([["ab-task", "--claim"]])
+  })
+
+  test("--help counts only in an option position", async () => {
+    const ledger = { "ab-epic": { status: "open", metadata: { offload_host: "lane-b" } }, "ab-task": { status: "open", parent: "ab-epic" } }
+    expect((await decide("bd update ab-task --notes --help --claim", ledger))?.gate).toBe(EPIC_HOST_GATE)
+    expect((await decide("bd update ab-task --claim --notes=-h", ledger))?.gate).toBe(EPIC_HOST_GATE)
+    expect(reclaimRefusal("bd reclaim --any-replica --label --help")?.gate).toBe(RECLAIM_HOST_GATE)
+    expect(workSites("bd update ab-task --claim --help")).toEqual([])
+    expect(workSites("bd --help update ab-task --claim")).toEqual([])
+    expect(reclaimRefusal("bd reclaim --any-replica -h")).toBeUndefined()
+  })
+
+  test("a redirected claim is looked up in the ledger the write planner places it in", async () => {
+    const other = join(root, "other-ledger", ".beads")
+    mkdirSync(other, { recursive: true })
+    const command = `export BEADS_DIR=${other}; bd update ab-free --claim >log`
+    const seen: (string | undefined)[] = []
+    const env = {}
+    const refusal = await decideBeadWork(command, root, {
+      actor: ACTOR,
+      host: "home",
+      env,
+      deadline: Date.now() + 5_000,
+      run: async (cwd, args, deadline, runEnv) => {
+        seen.push(runEnv?.BEADS_DIR)
+        return fakeShow({ "ab-free": { status: "open" } })(cwd, args, deadline, runEnv)
+      },
+      targets: resolveBdTargets(command, root, env),
+    })
+    expect(refusal).toBeUndefined()
+    expect(seen.length).toBeGreaterThan(0)
+    for (const dir of seen) expect(realpathSync(dir ?? "")).toBe(realpathSync(other))
+  })
+
+  test("a claim whose ledger cannot be placed is refused", async () => {
+    const ledger = { "ab-free": { status: "open" } }
+    const calls: string[][] = []
+    const nested = await decide("bash -c 'bd update ab-free --claim'", ledger, calls)
+    expect(nested?.gate).toBe(EPIC_HOST_GATE)
+    expect(nested?.cause).toContain("cannot tell which ledger")
+    const wrapped = await decide("env bd update ab-free --claim", ledger, calls)
+    expect(wrapped?.gate).toBe(CLAIM_GATE)
+    expect(wrapped?.cause).toContain("behind a wrapper")
+    expect(calls).toEqual([])
+  })
   test("bd ready --claim is a claim with no bead, refused before bd is asked", async () => {
     const calls: string[][] = []
     const refusal = await decide("bd ready --claim", {}, calls)

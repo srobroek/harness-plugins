@@ -527,9 +527,10 @@ export async function checkRemoteSync(state: PreflightState, deps: PreflightDeps
     const fields = line.split(/\s+/).filter((field) => field !== "")
     if (fields.length !== 2) return result("skip", "bd dolt remote list returned an unrecognized remote list")
     const [remoteName, remoteUrl] = fields as [string, string]
-    if (!/^[A-Za-z0-9._-]+$/.test(remoteName) || !REMOTE_PREFIXES.some((prefix) => remoteUrl.startsWith(prefix)))
+    const sshUrl = isSshRemote(remoteUrl)
+    if (!/^[A-Za-z0-9._-]+$/.test(remoteName) || !(sshUrl || REMOTE_PREFIXES.some((prefix) => remoteUrl.startsWith(prefix))))
       return result("skip", "bd dolt remote list returned an unrecognized remote list")
-    if (isSshRemote(remoteUrl)) ssh.push([remoteName, remoteUrl])
+    if (sshUrl) ssh.push([remoteName, remoteUrl])
   }
   if (ssh.length > 0) {
     const fix = remoteRewrite(ssh)

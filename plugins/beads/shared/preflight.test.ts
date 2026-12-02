@@ -169,6 +169,12 @@ describe("beads preflight, as test_preflight.py", () => {
     expect(isSshRemote(url)).toBe(expected)
   })
 
+  test("an scp-style remote with any user warns with the rewrite", async () => {
+    const outcome = await checkRemoteSync({ timeoutSeconds: 1 }, always(commandResult(0, "origin alice@example.test:team/ledger.git\n", "")))
+    expect(outcome.status).toBe("warn")
+    expect(outcome.fix).toBe("bd dolt remote remove origin && bd dolt remote add origin git+https://example.test/team/ledger.git")
+  })
+
   test("an ssh remote with an ambiguous https form warns with no rewrite", async () => {
     const deps = always(commandResult(0, "origin ssh://git@[2001:db8::1]:2222/team/ledger\n", ""))
     const outcome = await checkRemoteSync({ timeoutSeconds: 1 }, deps)

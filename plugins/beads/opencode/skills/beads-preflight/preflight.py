@@ -529,10 +529,11 @@ def check_remote_sync(state: dict[str, Any]) -> dict[str, Any]:
             return result("skip", "bd dolt remote list returned an unrecognized remote list")
         remote_name, remote_url = fields
         valid_name = bool(re.fullmatch(r"[A-Za-z0-9._-]+", remote_name))
-        valid_url = remote_url.startswith(valid_prefixes)
+        ssh_url = is_ssh_remote(remote_url)
+        valid_url = ssh_url or remote_url.startswith(valid_prefixes)
         if not valid_name or not valid_url:
             return result("skip", "bd dolt remote list returned an unrecognized remote list")
-        if is_ssh_remote(remote_url):
+        if ssh_url:
             ssh.append((remote_name, remote_url))
     if ssh:
         named = ", ".join(f"{name} ({url})" for name, url in ssh)

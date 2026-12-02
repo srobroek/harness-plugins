@@ -287,7 +287,10 @@ The rules below still bind any host that does write.
   When the push is rejected, fails, or its result is uncertain, a local
   `bd show` still shows your claim, not the remote winner. Do not decide who owns
   the bead and do not clean up yet: run `bd dolt pull`, let it reconcile, then
-  read the bead with `bd show ID --json`. When the assignee is another actor,
+  read the bead with `bd show ID --json`. When the re-read still names your
+  actor, a pull may have kept your unpublished local claim: run `bd dolt push`
+  again and start work only once it prints `Push complete.`; if it still does
+  not, report the claim as UNKNOWN (DELIVERY above). When the assignee is another actor,
   another session won the race: back off. If your claim is still in your local
   store and lost on the remote, release only your own claim
   (`bd unclaim ID --if-assignee "<your actor>"`), and report the bead as taken.

@@ -156,6 +156,15 @@ class BeadsPreflightRegressionTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertEqual(preflight.is_ssh_remote(url), expected)
 
+    def test_scp_remote_with_any_user_warns_with_rewrite(self) -> None:
+        command = preflight.CommandResult(0, "origin alice@example.test:team/ledger.git\n", "")
+        with patch.object(preflight, "run_bd", return_value=command):
+            result = preflight.check_remote_sync({"timeout_seconds": 1})
+        self.assertEqual(result["status"], "warn")
+        self.assertEqual(
+            result["fix"], "bd dolt remote remove origin && bd dolt remote add origin git+https://example.test/team/ledger.git"
+        )
+
     def test_ambiguous_ssh_remote_warns_without_rewrite(self) -> None:
         command = preflight.CommandResult(0, "origin ssh://git@[2001:db8::1]:2222/team/ledger\n", "")
         with patch.object(preflight, "run_bd", return_value=command):

@@ -1034,6 +1034,28 @@ function operatorAt(items: ShellScan["items"], index: number): string | undefine
   return item?.kind === "operator" ? item.operator : undefined
 }
 
+/** One top-level `bd` call as the write planner reads it: its argv after `bd`, redirections split off, and the assignments before it. */
+export type ScannedBdCall = { argv: ShellWord[]; assignments: ShellWord[] }
+
+/**
+ * Every top-level `bd` call in `command`, a runner-rewritten one included, read with the same
+ * scanner and command shapes as {@link planEmbeddedWrites}: an invocation built from `argv` with
+ * `invocationFromArgv` is the key {@link resolveBdTargets} records. `undefined` when the scan is
+ * incomplete. Wrapped (`env bd`, `sudo bd`) and nested (`bash -c`, `$(...)`) calls are not listed.
+ */
+export function scannedBdCalls(command: string): ScannedBdCall[] | undefined {
+  const scan = scanShell(command)
+  if (!scan.complete) return undefined
+  const calls: ScannedBdCall[] = []
+  for (const item of scan.items) {
+    if (item.kind !== "command") continue
+    const shape = shapeOf(item, command)
+    if (shape.kind === "bd") calls.push({ argv: shape.args, assignments: shape.assignments })
+    else if (shape.kind === "runner") calls.push({ argv: shape.child.slice(1), assignments: shape.assignments })
+  }
+  return calls
+}
+
 /** What one simple command is: a `bd` call, an already rewritten write, or anything else. */
 function shapeOf(command: SimpleCommand, source: string): CommandShape {
   const { words } = command

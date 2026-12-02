@@ -2342,6 +2342,22 @@ function operatorAt(items, index) {
   const item = items[index];
   return item?.kind === "operator" ? item.operator : undefined;
 }
+function scannedBdCalls(command) {
+  const scan = scanShell(command);
+  if (!scan.complete)
+    return;
+  const calls = [];
+  for (const item of scan.items) {
+    if (item.kind !== "command")
+      continue;
+    const shape = shapeOf(item, command);
+    if (shape.kind === "bd")
+      calls.push({ argv: shape.args, assignments: shape.assignments });
+    else if (shape.kind === "runner")
+      calls.push({ argv: shape.child.slice(1), assignments: shape.assignments });
+  }
+  return calls;
+}
 function shapeOf(command, source) {
   const { words } = command;
   let i = 0;
@@ -5566,9 +5582,10 @@ async function checkRemoteSync(state, deps) {
     if (fields.length !== 2)
       return result("skip", "bd dolt remote list returned an unrecognized remote list");
     const [remoteName, remoteUrl] = fields;
-    if (!/^[A-Za-z0-9._-]+$/.test(remoteName) || !REMOTE_PREFIXES.some((prefix) => remoteUrl.startsWith(prefix)))
+    const sshUrl = isSshRemote(remoteUrl);
+    if (!/^[A-Za-z0-9._-]+$/.test(remoteName) || !(sshUrl || REMOTE_PREFIXES.some((prefix) => remoteUrl.startsWith(prefix))))
       return result("skip", "bd dolt remote list returned an unrecognized remote list");
-    if (isSshRemote(remoteUrl))
+    if (sshUrl)
       ssh.push([remoteName, remoteUrl]);
   }
   if (ssh.length > 0) {
@@ -5780,18 +5797,13 @@ function readOptions(words, valueFlags, name, valued) {
 var EPIC_HOST_GATE = "bd-epic-host-gate";
 var RECLAIM_HOST_GATE = "bd-reclaim-host-gate";
 function reclaimRefusal(command) {
-  const parsed = parse(command);
-  if (parsed.unknown)
+  const calls = bdCalls(command);
+  if (typeof calls === "string")
     return;
-  for (const invocation of parsedInvocations2(parsed)) {
-    if (invocation.verb !== "reclaim")
+  for (const call of calls) {
+    if (call.verb !== "reclaim" || helpRequested(call, RECLAIM_VALUE_FLAGS))
       continue;
-    const args = withoutRedirections(invocation.args, invocation.position.words).slice(invocation.globals.length + 1);
-    if (flagEnabled(invocation.globals, ["--help", "-h"]) || readOptions(args, RECLAIM_VALUE_FLAGS, "--help").set)
-      continue;
-    if (readOptions(args, RECLAIM_VALUE_FLAGS, "-h").set)
-      continue;
-    const { set, values } = readOptions(args, RECLAIM_VALUE_FLAGS, "--any-replica", "--id");
+    const { set, values } = readOptions(call.args, RECLAIM_VALUE_FLAGS, "--any-replica", "--id");
     if (!set)
       continue;
     if (values.length > 0 && values.every((value) => value.trim() !== "" && !DYNAMIC.test(value)))
@@ -5824,78 +5836,105 @@ function changesLifecycle(words) {
   }
   return false;
 }
-var REDIRECTION = /^(?:\d+|&)?(?:>>?|<<?<?|>\||>&|<&)/;
-function withoutRedirections(args, words) {
-  const offset = words.length - args.length;
-  const kept = [];
-  for (let i = 0;i < args.length; i++) {
-    const word = args[i] ?? "";
-    const match = words[offset + i]?.quoted === true ? null : REDIRECTION.exec(word);
-    if (match === null) {
-      kept.push(word);
-      continue;
-    }
-    if (match[0].length === word.length)
-      i++;
-  }
-  return kept;
-}
 var DB_FLAGS = { "--db": true, "-C": true, "--directory": true };
 var DYNAMIC = /[$`]/;
-var ASSIGNMENT5 = /^[A-Za-z_][A-Za-z0-9_]*=/;
-function workVerb(verb, args, verbAt) {
+function workVerb(verb, words) {
   switch (verb) {
     case "close":
     case "done":
       return { verb: "close", skip: 0 };
-    case "update": {
-      const words = args.slice(verbAt + 1);
+    case "update":
       if (readOptions(words, UPDATE_VALUE_FLAGS, "--claim").set)
         return { verb: "claim", skip: 0 };
       return !changesLifecycle(words) ? undefined : { verb: "update", skip: 0 };
-    }
     case "claim":
       return { verb: "claim", skip: 0 };
     case "ready":
-      return readOptions(args.slice(verbAt + 1), READY_VALUE_FLAGS, "--claim").set ? { verb: "claim", skip: Number.POSITIVE_INFINITY } : undefined;
+      return readOptions(words, READY_VALUE_FLAGS, "--claim").set ? { verb: "claim", skip: Number.POSITIVE_INFINITY } : undefined;
     default:
       return;
   }
 }
-function workSites(command) {
+var GATED_VERBS = { close: true, done: true, update: true, claim: true, ready: true, reclaim: true };
+function gatedCounts(verbs) {
+  const counts = new Map;
+  for (const verb of verbs)
+    if (GATED_VERBS[verb] === true)
+      counts.set(verb, (counts.get(verb) ?? 0) + 1);
+  return counts;
+}
+function bdCalls(command) {
   const parsed = parse(command);
   if (parsed.unknown)
     return [];
+  const scanned = scannedBdCalls(command);
+  if (scanned === undefined)
+    return "it leaves a quote, substitution or here-document open, so its bd calls cannot be read";
+  const calls = [];
+  for (const { argv, assignments } of scanned) {
+    const invocation = invocationFromArgv(argv.map((word) => word.value));
+    if (invocation === undefined)
+      continue;
+    const beadsDir = assignments.findLast((word) => word.value.startsWith("BEADS_DIR="))?.value.slice("BEADS_DIR=".length);
+    calls.push({ verb: invocation.verb, args: invocation.args, globals: invocation.globals, ...beadsDir === undefined ? {} : { beadsDir } });
+  }
+  for (const child of parsed.nested) {
+    const nested = bdCalls(child.command);
+    if (typeof nested === "string")
+      return nested;
+    calls.push(...nested);
+  }
+  const read = gatedCounts(calls.map((call) => call.verb));
+  for (const [verb, count] of gatedCounts(parsedInvocations2(parsed).map((invocation) => invocation.verb?.toLowerCase() ?? "")))
+    if (count > (read.get(verb) ?? 0))
+      return `its bd ${verb} runs behind a wrapper (such as env, sudo or xargs) that the gates do not read`;
+  return calls;
+}
+function unreadableBdCalls(command) {
+  const calls = bdCalls(command);
+  return typeof calls === "string" ? calls : undefined;
+}
+function helpRequested(call, valueFlags) {
+  return ["--help", "-h"].some((flag) => readOptions(call.globals, {}, flag).set || readOptions(call.args, valueFlags, flag).set);
+}
+function globalSelectors(globals) {
+  const dbArgs = [];
+  for (let i = 0;i < globals.length; i++) {
+    const token = globals[i] ?? "";
+    const flag = token.split("=", 1)[0] ?? "";
+    if (DB_FLAGS[flag] === true) {
+      dbArgs.push(token);
+      if (!token.includes("=") && globals[i + 1] !== undefined)
+        dbArgs.push(globals[++i]);
+    } else if (token === "--global")
+      dbArgs.push(token);
+    else if (GLOBAL_VALUE_FLAGS3[flag] === true && !token.includes("="))
+      i++;
+  }
+  return dbArgs;
+}
+function workSites(command) {
+  const calls = bdCalls(command);
+  if (typeof calls === "string")
+    return [];
   const sites = [];
-  for (const invocation of parsedInvocations2(parsed)) {
-    if (invocation.verb === undefined)
-      continue;
-    const { globals } = invocation;
-    const args = withoutRedirections(invocation.args, invocation.position.words);
-    if (flagEnabled(globals, ["--help", "-h"]) || flagEnabled(args, ["--help", "-h"]))
-      continue;
-    const verbAt = globals.length;
-    const kind = workVerb(invocation.verb, args, verbAt);
+  for (const call of calls) {
+    const { globals, args } = call;
+    const kind = workVerb(call.verb, args);
     if (kind === undefined)
       continue;
-    const valueFlags = VERB_VALUE_FLAGS[kind.verb];
-    const dbArgs = [];
-    for (let i = 0;i < verbAt; i++) {
-      const token = args[i] ?? "";
-      const flag = token.split("=", 1)[0] ?? "";
-      if (DB_FLAGS[flag] === true) {
-        dbArgs.push(token);
-        if (!token.includes("=") && args[i + 1] !== undefined)
-          dbArgs.push(args[++i]);
-      } else if (token === "--global")
-        dbArgs.push(token);
-      else if (GLOBAL_VALUE_FLAGS3[flag] === true && !token.includes("="))
-        i++;
-    }
+    const valueFlags = call.verb === "ready" ? READY_VALUE_FLAGS : VERB_VALUE_FLAGS[kind.verb];
+    if (helpRequested(call, valueFlags))
+      continue;
+    const dbArgs = globalSelectors(globals);
     const positionals = [];
     const reasons = [];
-    for (let i = verbAt + 1;i < args.length; i++) {
+    for (let i = 0;i < args.length; i++) {
       const token = args[i] ?? "";
+      if (token === "--") {
+        positionals.push(...args.slice(i + 1));
+        break;
+      }
       if (!token.startsWith("-") || token === "-") {
         positionals.push(token);
         continue;
@@ -5916,25 +5955,19 @@ function workSites(command) {
       if (!inline && (valueFlags[flag] === true || GLOBAL_VALUE_FLAGS3[flag] === true))
         i++;
     }
-    const named = positionals.slice(kind.skip);
-    const idWords = named;
-    const beadsDir = leadingAssignment(invocation.position.argv, "BEADS_DIR");
+    const idWords = positionals.slice(kind.skip);
     sites.push({
       verb: kind.verb,
       ids: idWords.filter((word) => !DYNAMIC.test(word)),
       dynamic: idWords.filter((word) => DYNAMIC.test(word)),
       dbArgs,
-      ...beadsDir === undefined ? {} : { beadsDir },
+      ...call.beadsDir === undefined ? {} : { beadsDir: call.beadsDir },
       reasons,
-      words: args.slice(verbAt + 1),
-      shape: { verb: invocation.verb, args: invocation.args.slice(verbAt + 1), globals }
+      words: args,
+      shape: { verb: call.verb, args, globals }
     });
   }
   return sites;
-}
-function leadingAssignment(argv, name) {
-  const end = argv.findIndex((word) => !ASSIGNMENT5.test(word));
-  return argv.slice(0, end < 0 ? argv.length : end).findLast((word) => word.startsWith(`${name}=`))?.slice(name.length + 1);
 }
 var EVIDENCE = [
   /`[^`\n]+`/,
@@ -6130,6 +6163,13 @@ async function decideBeadWork(command, cwd, deps) {
   const reclaim = reclaimRefusal(command);
   if (reclaim !== undefined)
     return reclaim;
+  const unreadable = unreadableBdCalls(command);
+  if (unreadable !== undefined)
+    return {
+      gate: CLAIM_GATE,
+      cause: `the command cannot be checked: ${unreadable}`,
+      resolution: "run each bd command plainly at the top level: `bd update ID --claim`, not `env bd ...` or `sudo bd ...`"
+    };
   const sites = workSites(command);
   for (const site of sites) {
     const named = `bd ${site.shape.verb}`;
@@ -6157,9 +6197,16 @@ async function decideBeadWork(command, cwd, deps) {
   }
   for (const site of sites) {
     const named = `bd ${site.shape.verb}`;
+    const target = deps.targets.get(site.shape);
+    if (site.verb === "claim" && target === undefined)
+      return {
+        gate: EPIC_HOST_GATE,
+        cause: `${named} runs where the gate cannot tell which ledger it writes (inside \`bash -c\`, a substitution or a wrapper), so its epic host cannot be checked`,
+        resolution: "run the claim as a plain top-level command: `bd update ID --claim`"
+      };
     let lookup;
     try {
-      lookup = lookupSite(site, cwd, deps.env, deps.targets.get(site.shape));
+      lookup = lookupSite(site, cwd, deps.env, target);
     } catch {
       return {
         gate: CLAIM_GATE,

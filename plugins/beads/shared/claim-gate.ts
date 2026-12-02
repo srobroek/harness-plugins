@@ -14,13 +14,19 @@
  *   `offload_host=<label>` on the bead or any ancestor names another host than this machine's;
  * - reclaim host: `bd reclaim --any-replica` must give bd a literal `--id`.
  *
+ * The claim and reclaim gates read bd's argv with the write planner's structured scanner
+ * (`scannedBdCalls`): redirections are split off before options are parsed, `--help` counts only
+ * in an option position, and the target ledger key is the planner's. Limits, refused outright:
+ * a gated `bd` behind a wrapper (`env`, `sudo`, `xargs`), and a claim whose ledger the planner
+ * does not place (inside `bash -c` or a substitution).
+ *
  * Every lookup fails closed: when bd cannot answer, the work is refused, not let through.
  */
 
 import { existsSync, statSync } from "node:fs"
 import { dirname, resolve } from "node:path"
-import { flagEnabled } from "@srobroek/opencode-lib/bd-actor-gate"
-import type { BdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
+import { invocationFromArgv } from "@srobroek/opencode-lib/bd-actor-gate"
+import { type BdTargets, scannedBdCalls } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { parse, parsedInvocations } from "@srobroek/opencode-lib/beads-shell"
 import { readBounded } from "@srobroek/opencode-lib/bounded-read"
 import { DEFAULT_GIT_WRAPPERS, gitWrapperPattern } from "@srobroek/opencode-lib/git-wrappers"
@@ -201,17 +207,14 @@ export const RECLAIM_HOST_GATE = "bd-reclaim-host-gate"
 /**
  * Refuse a `bd reclaim --any-replica` unless bd receives a literal, nonempty `--id` for it: bd
  * otherwise reverts every stale lease another replica granted, live hosts included. The check
- * reads the words bd receives, redirections dropped, and skips the values of other flags.
+ * reads bd's argv as the write planner does, redirections split off, and skips other flags' values.
  */
 export function reclaimRefusal(command: string): WorkRefusal | undefined {
-  const parsed = parse(command)
-  if (parsed.unknown) return undefined
-  for (const invocation of parsedInvocations(parsed)) {
-    if (invocation.verb !== "reclaim") continue
-    const args = withoutRedirections(invocation.args, invocation.position.words).slice(invocation.globals.length + 1)
-    if (flagEnabled(invocation.globals, ["--help", "-h"]) || readOptions(args, RECLAIM_VALUE_FLAGS, "--help").set) continue
-    if (readOptions(args, RECLAIM_VALUE_FLAGS, "-h").set) continue
-    const { set, values } = readOptions(args, RECLAIM_VALUE_FLAGS, "--any-replica", "--id")
+  const calls = bdCalls(command)
+  if (typeof calls === "string") return undefined
+  for (const call of calls) {
+    if (call.verb !== "reclaim" || helpRequested(call, RECLAIM_VALUE_FLAGS)) continue
+    const { set, values } = readOptions(call.args, RECLAIM_VALUE_FLAGS, "--any-replica", "--id")
     if (!set) continue
     if (values.length > 0 && values.every((value) => value.trim() !== "" && !DYNAMIC.test(value))) continue
     return {
@@ -244,89 +247,121 @@ function changesLifecycle(words: readonly string[]): boolean {
   return false
 }
 
-/**
- * A redirection the legacy tokenizer leaves among the arguments: `>f`, `2>`, `>>log`, `<in`, `&>f`.
- * `bd` never sees it, so it names no bead.
- */
-const REDIRECTION = /^(?:\d+|&)?(?:>>?|<<?<?|>\||>&|<&)/
-
-/** The words of an invocation bd receives: redirections and the target written after a bare one dropped. */
-function withoutRedirections(args: readonly string[], words: readonly { value: string; quoted: boolean }[]): string[] {
-  const offset = words.length - args.length
-  const kept: string[] = []
-  for (let i = 0; i < args.length; i++) {
-    const word = args[i] ?? ""
-    const match = words[offset + i]?.quoted === true ? null : REDIRECTION.exec(word)
-    if (match === null) {
-      kept.push(word)
-      continue
-    }
-    // A bare operator (`>` or `2>`) takes the next word as its target.
-    if (match[0].length === word.length) i++
-  }
-  return kept
-}
-
 const DB_FLAGS: Readonly<Record<string, true>> = { "--db": true, "-C": true, "--directory": true }
 
 /** A word the shell rewrites: a parameter, command or arithmetic expansion, or a backtick. */
 const DYNAMIC = /[$`]/
 
-const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
-
 /** The gated verb an invocation is, and how many positional words precede its ids. */
-function workVerb(verb: string, args: readonly string[], verbAt: number): { verb: WorkVerb; skip: number } | undefined {
+function workVerb(verb: string, words: readonly string[]): { verb: WorkVerb; skip: number } | undefined {
   switch (verb) {
     case "close":
     case "done":
       return { verb: "close", skip: 0 }
-    case "update": {
+    case "update":
       // A claim is how work starts; bd itself refuses one on a bead another actor holds. Only the
       // epic host check reads it. `--claim` counts only as an option, never as another flag's value.
-      const words = args.slice(verbAt + 1)
       if (readOptions(words, UPDATE_VALUE_FLAGS, "--claim").set) return { verb: "claim", skip: 0 }
       return !changesLifecycle(words) ? undefined : { verb: "update", skip: 0 }
-    }
     case "claim":
       return { verb: "claim", skip: 0 }
     case "ready":
       // `bd ready --claim` claims whatever bd picks, so it names no bead the gate can check.
-      return readOptions(args.slice(verbAt + 1), READY_VALUE_FLAGS, "--claim").set
-        ? { verb: "claim", skip: Number.POSITIVE_INFINITY }
-        : undefined
+      return readOptions(words, READY_VALUE_FLAGS, "--claim").set ? { verb: "claim", skip: Number.POSITIVE_INFINITY } : undefined
     default:
       return undefined
   }
 }
 
-/** Every gated invocation in `command`, nested children included. An unparseable command has none here. */
-export function workSites(command: string): WorkSite[] {
+/** One `bd` call as bd receives it: verb, the words after it, the globals before it, and a command-local `BEADS_DIR`. */
+type BdCall = { verb: string; args: string[]; globals: string[]; beadsDir?: string }
+
+/** The verbs the claim, evidence and reclaim gates read. */
+const GATED_VERBS: Readonly<Record<string, true>> = { close: true, done: true, update: true, claim: true, ready: true, reclaim: true }
+
+/** How many calls of each gated verb `verbs` lists. */
+function gatedCounts(verbs: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const verb of verbs) if (GATED_VERBS[verb] === true) counts.set(verb, (counts.get(verb) ?? 0) + 1)
+  return counts
+}
+
+/**
+ * Every `bd` call in `command`, read as the write planner reads it ({@link scannedBdCalls}), then
+ * those in nested sources (`bash -c`, `$(...)`). A string when the gates cannot read the command:
+ * an incomplete scan, or a gated `bd` call the planner's shapes do not list (behind a wrapper such
+ * as `env` or `sudo`). An unparseable command has no calls here; other gates judge it.
+ */
+function bdCalls(command: string): BdCall[] | string {
   const parsed = parse(command)
   if (parsed.unknown) return []
+  const scanned = scannedBdCalls(command)
+  if (scanned === undefined) return "it leaves a quote, substitution or here-document open, so its bd calls cannot be read"
+  const calls: BdCall[] = []
+  for (const { argv, assignments } of scanned) {
+    const invocation = invocationFromArgv(argv.map((word) => word.value))
+    if (invocation === undefined) continue
+    const beadsDir = assignments.findLast((word) => word.value.startsWith("BEADS_DIR="))?.value.slice("BEADS_DIR=".length)
+    calls.push({ verb: invocation.verb, args: invocation.args, globals: invocation.globals, ...(beadsDir === undefined ? {} : { beadsDir }) })
+  }
+  for (const child of parsed.nested) {
+    const nested = bdCalls(child.command)
+    if (typeof nested === "string") return nested
+    calls.push(...nested)
+  }
+  // A gated call the structured scan misses (`env bd`, `sudo bd`, `xargs bd`) would go unchecked.
+  const read = gatedCounts(calls.map((call) => call.verb))
+  for (const [verb, count] of gatedCounts(parsedInvocations(parsed).map((invocation) => invocation.verb?.toLowerCase() ?? "")))
+    if (count > (read.get(verb) ?? 0)) return `its bd ${verb} runs behind a wrapper (such as env, sudo or xargs) that the gates do not read`
+  return calls
+}
+
+/** Why the claim gates cannot read `command`'s bd calls, or `undefined` when they can. */
+export function unreadableBdCalls(command: string): string | undefined {
+  const calls = bdCalls(command)
+  return typeof calls === "string" ? calls : undefined
+}
+
+/** Whether bd prints help instead of running: `--help`/`-h` in an option position, never as another flag's value. */
+function helpRequested(call: BdCall, valueFlags: Readonly<Record<string, true>>): boolean {
+  return ["--help", "-h"].some((flag) => readOptions(call.globals, {}, flag).set || readOptions(call.args, valueFlags, flag).set)
+}
+
+/** The `--db`/`-C`/`--directory` words (and `--global`) among a call's globals. */
+function globalSelectors(globals: readonly string[]): string[] {
+  const dbArgs: string[] = []
+  for (let i = 0; i < globals.length; i++) {
+    const token = globals[i] ?? ""
+    const flag = token.split("=", 1)[0] ?? ""
+    if (DB_FLAGS[flag] === true) {
+      dbArgs.push(token)
+      if (!token.includes("=") && globals[i + 1] !== undefined) dbArgs.push(globals[++i] as string)
+    } else if (token === "--global") dbArgs.push(token)
+    else if (GLOBAL_VALUE_FLAGS[flag] === true && !token.includes("=")) i++
+  }
+  return dbArgs
+}
+
+/** Every gated invocation in `command`, nested children included. An unreadable command has none here. */
+export function workSites(command: string): WorkSite[] {
+  const calls = bdCalls(command)
+  if (typeof calls === "string") return []
   const sites: WorkSite[] = []
-  for (const invocation of parsedInvocations(parsed)) {
-    if (invocation.verb === undefined) continue
-    const { globals } = invocation
-    const args = withoutRedirections(invocation.args, invocation.position.words)
-    if (flagEnabled(globals, ["--help", "-h"]) || flagEnabled(args, ["--help", "-h"])) continue
-    const verbAt = globals.length
-    const kind = workVerb(invocation.verb, args, verbAt)
+  for (const call of calls) {
+    const { globals, args } = call
+    const kind = workVerb(call.verb, args)
     if (kind === undefined) continue
-    const valueFlags = VERB_VALUE_FLAGS[kind.verb]
-    const dbArgs: string[] = []
-    for (let i = 0; i < verbAt; i++) {
-      const token = args[i] ?? ""
-      const flag = token.split("=", 1)[0] ?? ""
-      if (DB_FLAGS[flag] === true) {
-        dbArgs.push(token)
-        if (!token.includes("=") && args[i + 1] !== undefined) dbArgs.push(args[++i] as string)
-      } else if (token === "--global") dbArgs.push(token)
-      else if (GLOBAL_VALUE_FLAGS[flag] === true && !token.includes("=")) i++
-    }
+    const valueFlags = call.verb === "ready" ? READY_VALUE_FLAGS : VERB_VALUE_FLAGS[kind.verb]
+    if (helpRequested(call, valueFlags)) continue
+    const dbArgs = globalSelectors(globals)
     const positionals: string[] = []
     const reasons: CloseReason[] = []
-    for (let i = verbAt + 1; i < args.length; i++) {
+    for (let i = 0; i < args.length; i++) {
       const token = args[i] ?? ""
+      if (token === "--") {
+        positionals.push(...args.slice(i + 1))
+        break
+      }
       if (!token.startsWith("-") || token === "-") {
         positionals.push(token)
         continue
@@ -342,30 +377,19 @@ export function workSites(command: string): WorkSite[] {
       if (kind.verb === "close" && flag === "--reason-file") reasons.push({ kind: "file", path: value ?? "" })
       if (!inline && (valueFlags[flag] === true || GLOBAL_VALUE_FLAGS[flag] === true)) i++
     }
-    const named = positionals.slice(kind.skip)
-    const idWords = named
-    const beadsDir = leadingAssignment(invocation.position.argv, "BEADS_DIR")
+    const idWords = positionals.slice(kind.skip)
     sites.push({
       verb: kind.verb,
       ids: idWords.filter((word) => !DYNAMIC.test(word)),
       dynamic: idWords.filter((word) => DYNAMIC.test(word)),
       dbArgs,
-      ...(beadsDir === undefined ? {} : { beadsDir }),
+      ...(call.beadsDir === undefined ? {} : { beadsDir: call.beadsDir }),
       reasons,
-      words: args.slice(verbAt + 1),
-      shape: { verb: invocation.verb, args: invocation.args.slice(verbAt + 1), globals },
+      words: args,
+      shape: { verb: call.verb, args, globals },
     })
   }
   return sites
-}
-
-/** The value of the last `NAME=` assignment a command position starts with. */
-function leadingAssignment(argv: readonly string[], name: string): string | undefined {
-  const end = argv.findIndex((word) => !ASSIGNMENT.test(word))
-  return argv
-    .slice(0, end < 0 ? argv.length : end)
-    .findLast((word) => word.startsWith(`${name}=`))
-    ?.slice(name.length + 1)
 }
 
 /**
@@ -651,6 +675,13 @@ function claimResolution(site: WorkSite, actor: string, rows: readonly IssueRow[
 export async function decideBeadWork(command: string, cwd: string, deps: WorkGateDeps): Promise<WorkRefusal | undefined> {
   const reclaim = reclaimRefusal(command)
   if (reclaim !== undefined) return reclaim
+  const unreadable = unreadableBdCalls(command)
+  if (unreadable !== undefined)
+    return {
+      gate: CLAIM_GATE,
+      cause: `the command cannot be checked: ${unreadable}`,
+      resolution: "run each bd command plainly at the top level: `bd update ID --claim`, not `env bd ...` or `sudo bd ...`",
+    }
   const sites = workSites(command)
   for (const site of sites) {
     const named = `bd ${site.shape.verb}`
@@ -679,9 +710,18 @@ export async function decideBeadWork(command: string, cwd: string, deps: WorkGat
   }
   for (const site of sites) {
     const named = `bd ${site.shape.verb}`
+    const target = deps.targets.get(site.shape)
+    // A claim lands where the write planner places it; a claim it did not place cannot be checked
+    // against the right ledger, so it is refused rather than read from the session's ledger.
+    if (site.verb === "claim" && target === undefined)
+      return {
+        gate: EPIC_HOST_GATE,
+        cause: `${named} runs where the gate cannot tell which ledger it writes (inside \`bash -c\`, a substitution or a wrapper), so its epic host cannot be checked`,
+        resolution: "run the claim as a plain top-level command: `bd update ID --claim`",
+      }
     let lookup: { cwd: string; env: NodeJS.ProcessEnv }
     try {
-      lookup = lookupSite(site, cwd, deps.env, deps.targets.get(site.shape))
+      lookup = lookupSite(site, cwd, deps.env, target)
     } catch {
       return {
         gate: CLAIM_GATE,
