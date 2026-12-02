@@ -1,3 +1,9 @@
+## model-roles [0.13.0](https://github.com/srobroek/harness-plugins/compare/model-roles--v0.12.1...model-roles--v0.13.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## model-roles [0.12.1](https://github.com/srobroek/harness-plugins/compare/model-roles--v0.12.0...model-roles--v0.12.1) (2026-11-29)
 
 ### Bug Fixes
