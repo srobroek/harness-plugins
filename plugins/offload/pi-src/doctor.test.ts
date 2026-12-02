@@ -371,6 +371,17 @@ describe("pickMachine", () => {
     expect(pickMachine([{ machine: "d", probe: parsed({ load: "6", cpus: "8" }) }], { maxLoadPerCpu: 1 }).machine).toBe("d")
     expect(pickMachine([]).machine).toBeUndefined()
   })
+
+  test("lanes are read from own properties only, and invalid limits reject every machine", () => {
+    const busy = parsed({ load: "6", cpus: "8" })
+    expect(pickMachine([{ machine: "constructor", probe: busy }], { lanes: {} }).machine).toBeUndefined()
+    expect(pickMachine([{ machine: "toString", probe: parsed() }], { lanes: {} }).machine).toBe("toString")
+    for (const options of [{ maxLoadPerCpu: Number.NaN }, { minFreeGiB: -1 }, { cpusPerLane: Number.POSITIVE_INFINITY }, { lanes: { a: 1.5 } }]) {
+      const pick = pickMachine([{ machine: "a", probe: parsed() }], options)
+      expect(pick.machine).toBeUndefined()
+      expect(pick.rejected[0]?.reason).toContain("must be")
+    }
+  })
 })
 
 describe("remoteLeafPreamble", () => {

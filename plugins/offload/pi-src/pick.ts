@@ -18,8 +18,22 @@ export type Rejected = { machine: string; reason: string }
 
 export type Pick = { machine?: string; ranked: Ranked[]; rejected: Rejected[] }
 
+/** A finite, non-negative number, or why not. */
+function limitProblem(name: string, value: number | undefined, positive: boolean): string | undefined {
+  if (value === undefined) return undefined
+  return Number.isFinite(value) && (positive ? value > 0 : value >= 0) ? undefined : `${name} must be a ${positive ? "positive" : "non-negative"} number`
+}
+
 /** Ranks the probed machines; `machine` is the best one, absent when none qualifies. */
 export function pickMachine(candidates: readonly Candidate[], options: PickOptions = {}): Pick {
+  const invalid =
+    limitProblem("minFreeGiB", options.minFreeGiB, false) ??
+    limitProblem("maxLoadPerCpu", options.maxLoadPerCpu, true) ??
+    limitProblem("cpusPerLane", options.cpusPerLane, false) ??
+    Object.entries(options.lanes ?? {})
+      .map(([label, count]) => (Number.isInteger(count) && count >= 0 ? undefined : `lanes.${label} must be a non-negative integer`))
+      .find((entry) => entry !== undefined)
+  if (invalid !== undefined) return { ranked: [], rejected: candidates.map((entry) => ({ machine: entry.machine, reason: invalid })) }
   const minFreeGiB = options.minFreeGiB ?? DEFAULT_MIN_FREE_GIB
   const maxLoadPerCpu = options.maxLoadPerCpu ?? DEFAULT_MAX_LOAD_PER_CPU
   const cpusPerLane = options.cpusPerLane ?? DEFAULT_CPUS_PER_LANE
@@ -35,7 +49,7 @@ export function pickMachine(candidates: readonly Candidate[], options: PickOptio
       rejected.push({ machine: candidate.machine, reason: "the probe has no load, CPU count or free disk" })
       continue
     }
-    const lanes = options.lanes?.[candidate.machine] ?? 0
+    const lanes = options.lanes !== undefined && Object.hasOwn(options.lanes, candidate.machine) ? (options.lanes[candidate.machine] ?? 0) : 0
     const freeGiB = probe.diskKb / 1024 / 1024
     const used = probe.load + (lanes + 1) * cpusPerLane
     const loadPerCpu = used / probe.cpus
