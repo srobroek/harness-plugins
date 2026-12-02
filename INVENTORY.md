@@ -39,7 +39,7 @@
 | plugin-audit | 0.2.0 | development | project | opencode |
 | project | 1.4.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.0 | productivity | global | opencode, claude, omp, pi |
-| quality | 0.22.0 | development | global | opencode, claude, omp, pi |
+| quality | 0.23.0 | development | global | opencode, claude, omp, pi |
 | repomix | 0.7.0 | development | global | opencode, claude, pi |
 | safety | 3.0.4 | development | global | opencode, pi |
 | secret-store | 1.0.2 | development | global | opencode, pi |

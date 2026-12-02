@@ -1,3 +1,9 @@
+## quality [0.23.0](https://github.com/srobroek/harness-plugins/compare/quality--v0.22.0...quality--v0.23.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## quality [0.22.0](https://github.com/srobroek/harness-plugins/compare/quality--v0.21.0...quality--v0.22.0) (2026-11-30)
 
 ### Features
