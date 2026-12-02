@@ -434,34 +434,50 @@ child-gates refuses every launch when one of these holds:
 The refusal sits in two places:
 
 - A `tool_call` gate on `subagent` and on `subagent_launch`, which a workflow calls for each child.
-  It names the file, the key and the entry, and says how to fix it. It holds even when the
-  registration never ran or failed.
-- The sentinel, a required child extension, fails a child that starts without a tool call behind
-  it, such as a schedule tick or an auto-resume.
+  It counts the problems and says how to fix them; the session notice and the log line name the
+  file, the key and the entry. It holds even when the registration never ran or failed.
+- The sentinel, a required child extension, fails a local child at startup when no tool call
+  stood in front of it. A child on a machine or under an external runner is refused by
+  `requireForAllRunners` before the sentinel is ever loaded.
 
 To recover, fix the entry and run `/reload`, or restart pi.
 
 #### Runners and machines
 
-child-gates registers the gates without `requireForAllRunners`. pi-subagents then starts every
-launch that child-gates lets through. child-gates registers its own file too, so a local child's own
-launches pass the same gate. Its `tool_call` gate finds where each child of a launch runs, the
-way pi-subagents 0.90.0 does, and decides:
+child-gates registers the gates with `requireForAllRunners`. pi-subagents then refuses every child
+on a machine or under an external runner, on every route that starts it:
 
-| Child                                                     | Decision                         |
-| --------------------------------------------------------- | -------------------------------- |
-| runs here (no machine, or `machine: local`)               | starts                           |
-| agent with `runner.type` other than `pi`                  | refused                          |
-| on a machine, agent has `subagent` or `subagents_enable`  | refused, no probe                |
-| on a machine that attests                                 | starts                           |
-| on a machine that does not attest                         | refused, with the reason         |
-| a placement or a launch field child-gates cannot work out | refused, never taken for local   |
+- a tool call;
+- a schedule tick;
+- a slash command;
+- the RPC bridge;
+- an auto-resume.
+
+child-gates registers its own file too, so a local child's own launches meet the same gate.
+
+child-gates also checks each launch tool call itself, before pi-subagents does any work, and gives
+a clear refusal. It finds where each child of a `subagent` or `subagent_launch` call runs, the way
+pi-subagents 0.90.0 does:
+
+| Child                                                     | Decision                             |
+| --------------------------------------------------------- | ------------------------------------ |
+| runs here (no machine)                                    | starts                               |
+| `machine: local` (a new pane, without the gates)          | refused                              |
+| agent with `runner.type` other than `pi`                  | refused                              |
+| on a machine, agent has `subagent` or `subagents_enable`  | refused, no probe                    |
+| on any other machine                                      | refused (no `admitPlacement` in 0.90.0) |
+| a scheduled workflow script                               | refused                              |
+| a placement or a launch field child-gates cannot work out | refused, never taken for local       |
 
 Placement comes from these sources:
 
 - The call's own `machine` wins: a task's or step's first, then the launch's.
 - Otherwise the agent's frontmatter `machine` applies. `subagents.agentOverrides` from the user
-  settings, then from the project settings, can change it.
+  settings, then from the project settings, can change it. child-gates reads every override key
+  that could name the agent:
+  - its bare name;
+  - its `<package>.<name>` runtime name;
+  - its aliases.
 - The agent's tools are its frontmatter `tools` after the same overrides.
 
 child-gates reads the frontmatter from these agent directories:
@@ -471,46 +487,62 @@ child-gates reads the frontmatter from these agent directories:
 - user
 - project
 
-The launch is refused in four open cases:
+It resolves them from the session's cwd and, for a child with its own `cwd`, from that cwd too,
+as pi-subagents does. The launch is refused in these open cases:
 
 - no definition of the agent;
 - two definitions of the same priority that disagree;
+- two override keys for the agent that disagree;
 - an `agentOverridesByProvider` entry that sets a machine or tools;
-- an answer that depends on project trust.
+- an answer that depends on project trust, or on which cwd it is read from;
+- a placement field whose type pi-subagents would coerce, such as a number for `machine`;
+- a `runner` value child-gates cannot read exactly.
 
 A delegating agent stays off machines because a placed run cannot delegate. Launch it here, or
-broker its helpers through the orchestrator (the offload skill). Some placements stay out of
-child-gates' sight; [Subagent placement limits](#subagent-placement-limits) lists them.
+broker its helpers through the orchestrator (the offload skill).
+[Subagent placement limits](#subagent-placement-limits) lists what the tool call cannot see.
 
 #### Attestation
 
-A remote child runs with that machine's own installed packages. child-gates checks them first:
+Attestation is built and tested but dormant. It runs only when the installed pi-subagents offers
+an `admitPlacement` callback in its required child-extension API; 0.90.0 does not.
+[docs/pi-subagents-admit-machine.md](docs/pi-subagents-admit-machine.md) proposes the hook. With
+it, pi-subagents asks child-gates about each child at launch, on every route. child-gates then
+checks a machine child as follows:
 
-1. It reads the machine's ssh target from `herdr machine list --json`. Over batch-mode ssh, as
-   pi-subagents' own transport does, it runs the plan command that the machine's copy of this
-   package ships: `node <agentDir>/npm/node_modules/@srobroek/pi-safety/child-gates-plan.js --json`.
-2. That prints the machine's gate plan. Both machines build it with the same code from each
+1. It resolves the selector to the host pi-subagents would use. A Rex SSH host in the user
+   settings and `local` are refused. Otherwise `herdr machine list --json` names the ssh target.
+2. Over batch-mode ssh, as pi-subagents' own transport does, it runs the plan command that the
+   machine's copy of this package ships:
+   `node <agentDir>/npm/node_modules/@srobroek/pi-safety/child-gates-plan.js --json`. It passes
+   the child's cwd there, base64url-encoded, so the plan applies that project's package settings.
+3. That prints the machine's gate plan. Both machines build it with the same code from each
    package's `pi.extensions`. For each package the plan holds:
    - its version, or its commit for a git package;
    - the sha256 of each extension file;
-   - the `extensions` filter from that machine's user settings.
-3. Each local package must be there at an equal or newer version within the same major. Hashes
-   count only at an equal version. A git package needs the same commit, or one that this machine's
-   clone proves descends from it.
-4. The machine fails when any of these hold:
-   - a package is missing or older;
+   - the `extensions` filter from that machine's user and project settings.
+
+   It also says whether child-gates itself is loaded there.
+4. Each local package must be there at an equal or newer version within the same major, with
+   every extension this machine registers. Hashes count only at an equal version. A git package
+   needs the same commit, or one that this machine's clone proves descends from it.
+5. The machine fails when any of these hold:
+   - a package is missing or older, or lacks an extension;
    - a package is on another major, or on another commit line;
-   - its settings filter a package off;
-   - child-gates is not installed there, or its gates are not in force there;
-   - it is unreachable or gives no answer within 15 seconds.
+   - its settings filter a package off, or do not load it;
+   - child-gates is not installed or not loaded there, or its gates are not in force there;
+   - it is unreachable or gives no answer within 15 seconds;
+   - its plan is malformed: a duplicate package or extension, a bad hash, version or commit.
    The refusal names the package and the reason, never a path.
-5. The refusal hint depends on which side is behind:
+6. The refusal hint depends on which side is behind:
    - the machine: run `offload doctor <machine> --fix` or `pi update --extensions` on that host;
    - this machine: run `pi update --extensions` here, then `/reload`.
 
    The hook only refuses; updates are left to you.
-6. A pass for a machine lasts up to 10 minutes. A change to the local plan or a new session drops it.
-   A resume that names a machine is attested again once the pass has expired.
+7. A pass lasts up to 10 minutes for one resolved host and cwd. These drop it:
+   - a label that now points at another host;
+   - a change to the local plan;
+   - a new session.
 
 ## Limits
 
@@ -524,22 +556,31 @@ The guard catches honest mistakes in the common forms of a command and refuses t
 follow. It is not a sandbox against a command built to evade it. For that reason it refuses every
 value-carrying `op item create|edit` and `fnox set` from the shell. The
 [`safety_secret_store`](#secret-store-tool) tool does that work without a shell.
+
 ### Subagent placement limits
 
 These limits come from pi-subagents 0.90.0:
 
+- pi-subagents has no placement admission hook. With `requireForAllRunners` it refuses every
+  child on a machine, attested or not. Remote children wait for the
+  [`admitPlacement` proposal](docs/pi-subagents-admit-machine.md).
+- The `tool_call` check sees only the `subagent` and `subagent_launch` tools. Other routes meet
+  pi-subagents' own refusal, with its wording:
+  - schedule ticks;
+  - the `/run` and `/subagents` slash commands;
+  - prompt-template workflows;
+  - the RPC bridge;
+  - workflow auto-resume.
 - A workflow's `subagent_launch` call for a child does not carry the step's `machine`. A fresh
-  local workflow child always gets a `cwd`, and a placed one gets none. So the gate blocks a fresh
+  local workflow child always gets a `cwd`, and a placed one gets none. So the check blocks a fresh
   workflow child without `cwd`. Place remote children with a direct `subagent` call.
 - A placed run cannot be resumed. A resume that names no machine keeps its run's placement and
-  passes.
-- A child that starts with no tool call behind it, such as a schedule tick, meets only the sentinel.
+  passes the check.
+- The sentinel fails a local child only while child-gates' own setup has a problem. It adds no
+  check for machines or runners; `requireForAllRunners` does that.
 - pi-subagents does not apply these to a placed run:
   - permissions;
   - tool budgets;
   - tool exclusions;
   - `outputSchema`;
   - nested delegation.
-
-[docs/pi-subagents-admit-machine.md](docs/pi-subagents-admit-machine.md) proposes an optional
-`admitPlacement` hook upstream. A native hook would also cover the resolution paths above.

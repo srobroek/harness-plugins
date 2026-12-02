@@ -36,8 +36,8 @@ export type GatePlanPackage = {
 
 export type GatePlan = {
 	version: typeof GATE_PLAN_VERSION
-	/** Set by the plan command that the safety package ships, so a plan always comes from an installed child-gates. */
-	childGates: true
+	/** Whether child-gates itself is registered and kept by that machine's package settings; a plan without it does not attest. */
+	childGates: boolean
 	packages: GatePlanPackage[]
 	missingPackages: string[]
 	brokenPackages: string[]
@@ -58,7 +58,13 @@ export function buildGatePlan(
 		problemCount,
 		hash = fileSha256,
 		filterOf = () => ({ filteredOff: false }),
-	}: { problemCount: number; hash?: (file: string) => string; filterOf?: (name: string, extensions: readonly string[]) => PackageFilter },
+		childGates = true,
+	}: {
+		problemCount: number
+		hash?: (file: string) => string
+		filterOf?: (name: string, extensions: readonly string[]) => PackageFilter
+		childGates?: boolean
+	},
 ): GatePlan {
 	const packages = plan.registeredPackages.map((name): GatePlanPackage => {
 		const installed = readPackage(name)
@@ -76,7 +82,7 @@ export function buildGatePlan(
 	})
 	return {
 		version: GATE_PLAN_VERSION,
-		childGates: true,
+		childGates,
 		packages,
 		missingPackages: [...plan.missingPackages],
 		brokenPackages: [...new Set(plan.brokenPackages.map(({ name }) => name))],
@@ -91,9 +97,14 @@ export function gatePlanDigest(plan: GatePlan): string {
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string")
-const optionalString = (value: unknown) => value === undefined || typeof value === "string"
+const SHA256 = /^[0-9a-f]{64}$/
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 
-/** The plan a machine printed, or undefined when the text is not a gate plan of this version. */
+/**
+ * The plan a machine printed, or undefined when it is not a well-formed gate plan of this version: every package
+ * once, each with a semver version or a full commit, at least one extension, each extension id once, each sha256
+ * 64 hex digits.
+ */
 export function parseGatePlan(text: string): GatePlan | undefined {
 	let value: unknown
 	try {
@@ -101,47 +112,68 @@ export function parseGatePlan(text: string): GatePlan | undefined {
 	} catch {
 		return undefined
 	}
-	if (!isObject(value) || value.version !== GATE_PLAN_VERSION || value.childGates !== true) return undefined
+	if (!isObject(value) || value.version !== GATE_PLAN_VERSION || typeof value.childGates !== "boolean") return undefined
 	const { packages, missingPackages, brokenPackages, problemCount } = value
 	if (!Array.isArray(packages) || !isStrings(missingPackages) || !isStrings(brokenPackages)) return undefined
 	if (typeof problemCount !== "number" || !Number.isInteger(problemCount) || problemCount < 0) return undefined
 	const parsed: GatePlanPackage[] = []
+	const names = new Set<string>()
 	for (const entry of packages) {
-		if (!isObject(entry) || typeof entry.name !== "string" || !Array.isArray(entry.extensions) || typeof entry.filteredOff !== "boolean") return undefined
-		if (!optionalString(entry.version) || !optionalString(entry.commit) || (entry.filter !== undefined && !isStrings(entry.filter))) return undefined
+		if (!isObject(entry) || typeof entry.name !== "string" || !entry.name || names.has(entry.name)) return undefined
+		names.add(entry.name)
+		if (!Array.isArray(entry.extensions) || entry.extensions.length === 0 || typeof entry.filteredOff !== "boolean") return undefined
+		if (entry.filter !== undefined && !isStrings(entry.filter)) return undefined
+		const version = typeof entry.version === "string" && parseSemver(entry.version) ? entry.version : undefined
+		const commit = typeof entry.commit === "string" && COMMIT.test(entry.commit) ? entry.commit : undefined
+		if (entry.version !== undefined && version === undefined) return undefined
+		if (entry.commit !== undefined && commit === undefined) return undefined
+		if ((version === undefined) === (commit === undefined)) return undefined
 		const extensions: GatePlanPackage["extensions"] = []
+		const ids = new Set<string>()
 		for (const extension of entry.extensions) {
-			if (!isObject(extension) || typeof extension.id !== "string" || typeof extension.sha256 !== "string") return undefined
+			if (!isObject(extension) || typeof extension.id !== "string" || !extension.id || ids.has(extension.id)) return undefined
+			if (typeof extension.sha256 !== "string" || !SHA256.test(extension.sha256)) return undefined
+			ids.add(extension.id)
 			extensions.push({ id: extension.id, sha256: extension.sha256 })
 		}
 		parsed.push({
 			name: entry.name,
-			...(typeof entry.version === "string" ? { version: entry.version } : {}),
-			...(typeof entry.commit === "string" ? { commit: entry.commit } : {}),
+			...(version !== undefined ? { version } : {}),
+			...(commit !== undefined ? { commit } : {}),
 			extensions,
 			...(entry.filter !== undefined ? { filter: entry.filter as string[] } : {}),
 			filteredOff: entry.filteredOff,
 		})
 	}
-	return { version: GATE_PLAN_VERSION, childGates: true, packages: parsed, missingPackages, brokenPackages, problemCount }
+	return { version: GATE_PLAN_VERSION, childGates: value.childGates, packages: parsed, missingPackages, brokenPackages, problemCount }
 }
 
-type Semver = { major: number; minor: number; patch: number; pre?: string }
+type Semver = { major: number; minor: number; patch: number; pre?: string[] }
 
 export function parseSemver(version: string): Semver | undefined {
-	const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version.trim())
+	const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version.trim())
 	if (!match) return undefined
-	return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), ...(match[4] ? { pre: match[4] } : {}) }
+	return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), ...(match[4] ? { pre: match[4].split(".") } : {}) }
 }
 
-/** Negative when `a` is older than `b`, zero when equal, positive when newer. A pre-release sorts before its release. */
+/** SemVer 2.0 precedence: negative when `a` is older than `b`, zero when equal, positive when newer. */
 export function compareSemver(a: Semver, b: Semver): number {
 	const core = a.major - b.major || a.minor - b.minor || a.patch - b.patch
 	if (core !== 0) return core
-	if (a.pre === b.pre) return 0
-	if (a.pre === undefined) return 1
-	if (b.pre === undefined) return -1
-	return a.pre < b.pre ? -1 : 1
+	if (a.pre === undefined || b.pre === undefined) return a.pre === b.pre ? 0 : a.pre === undefined ? 1 : -1
+	for (let index = 0; index < Math.max(a.pre.length, b.pre.length); index++) {
+		const x = a.pre[index]
+		const y = b.pre[index]
+		if (x === undefined) return -1
+		if (y === undefined) return 1
+		if (x === y) continue
+		const numeric = (part: string) => /^\d+$/.test(part)
+		if (numeric(x) && numeric(y)) return Number(x) - Number(y)
+		if (numeric(x)) return -1
+		if (numeric(y)) return 1
+		return x < y ? -1 : 1
+	}
+	return 0
 }
 
 /** Which side has to update: `remote` (that machine is behind), `home` (this machine is behind), or `either`. */
@@ -167,9 +199,9 @@ function compareHashes(wanted: GatePlanPackage, found: GatePlanPackage): Differe
 function compareVersions(wanted: GatePlanPackage, found: GatePlanPackage): Difference[] {
 	const here = wanted.version
 	const there = found.version
-	if (here === undefined || there === undefined) {
-		return here === there ? compareHashes(wanted, found) : [{ package: wanted.name, reason: `version unknown (here ${here ?? "none"}, there ${there ?? "none"})`, behind: "either" }]
-	}
+	// A git package needs a proven commit; a package with neither version nor commit is never attested.
+	if (here === undefined) return [{ package: wanted.name, reason: "no proven version or commit here", behind: "home" }]
+	if (there === undefined) return [{ package: wanted.name, reason: `no version there (here ${here})`, behind: "remote" }]
 	if (here === there) return compareHashes(wanted, found)
 	const a = parseSemver(here)
 	const b = parseSemver(there)
@@ -177,7 +209,10 @@ function compareVersions(wanted: GatePlanPackage, found: GatePlanPackage): Diffe
 	if (b.major !== a.major) return [{ package: wanted.name, reason: `different major version (here ${here}, there ${there})`, behind: b.major < a.major ? "remote" : "home" }]
 	const order = compareSemver(b, a)
 	if (order < 0) return [{ package: wanted.name, reason: `older there (here ${here}, there ${there})`, behind: "remote" }]
-	return order === 0 ? compareHashes(wanted, found) : []
+	if (order === 0) return compareHashes(wanted, found)
+	// A newer version may change its files, but it must still register every gate this machine registers.
+	const ids = new Set(found.extensions.map((extension) => extension.id))
+	return wanted.extensions.filter((extension) => !ids.has(extension.id)).map((extension) => ({ package: wanted.name, reason: `extension ${extension.id} is missing there`, behind: "remote" as const }))
 }
 
 function compareCommits(wanted: GatePlanPackage, found: GatePlanPackage, isAncestor: IsAncestor): Difference[] {
@@ -199,6 +234,7 @@ function compareCommits(wanted: GatePlanPackage, found: GatePlanPackage, isAnces
 /** What `remote` lacks against `local`; empty when the remote covers every local gate and its own gates are in force. */
 export function diffGatePlans(local: GatePlan, remote: GatePlan, isAncestor: IsAncestor = () => undefined): Difference[] {
 	const differences: Difference[] = []
+	if (!remote.childGates) differences.push({ package: "child-gates", reason: "child-gates is not enabled there", behind: "remote" })
 	if (remote.problemCount > 0) differences.push({ package: "child-gates", reason: "its child gates are not in force there", behind: "remote" })
 	for (const name of remote.brokenPackages) differences.push({ package: name, reason: "broken there", behind: "remote" })
 	const remotePackages = new Map(remote.packages.map((entry) => [entry.name, entry]))
@@ -229,8 +265,20 @@ export function updateHint(machine: string, differences: readonly Difference[]):
 /** What a transport reports for one run of the plan command on a machine. `reason`, when set, names no path or secret. */
 export type TransportResult = { exitCode: number | null; stdout: string; error?: string; reason?: string }
 
-/** Runs the plan command on `machine` and reports its output. It must stop when `signal` aborts. */
-export type MachineTransport = (machine: string, signal: AbortSignal) => Promise<TransportResult>
+/**
+ * The machine a launch lands on, as pi-subagents would resolve it: `identity` names the provider and the target, so
+ * a cached pass never carries over to another host behind the same label. `cwd` is the child's cwd there.
+ */
+export type ResolvedMachine = { machine: string; identity: string; target: string; cwd?: string }
+
+/** Resolves a machine selector to the host pi-subagents would launch on, or refuses with a reason. */
+export type MachineResolver = (machine: string, signal: AbortSignal) => Promise<{ ok: true; resolved: ResolvedMachine } | { ok: false; reason: string }>
+
+/** Runs the plan command on the resolved machine and reports its output. It must stop when `signal` aborts. */
+export type MachineTransport = (resolved: ResolvedMachine, signal: AbortSignal) => Promise<TransportResult>
+
+/** A resolver that takes the selector as the target, for transports that resolve on their own. */
+export const selectorResolver: MachineResolver = async (machine) => ({ ok: true, resolved: { machine, identity: `selector:${machine}`, target: machine } })
 
 export const PROBE_TIMEOUT_MS = 15_000
 
@@ -243,7 +291,9 @@ export type ProbeResult = { ok: true; plan: GatePlan } | { ok: false; reason: st
  * The gate plan `machine` reports through `transport`, bounded by `timeoutMs`. A timeout, a transport error, a
  * non-zero exit or output that is not a gate plan each fail closed with a reason that names the machine.
  */
-export async function probeRemotePlan(transport: MachineTransport, machine: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<ProbeResult> {
+export async function probeRemotePlan(transport: MachineTransport, resolved: ResolvedMachine | string, timeoutMs = PROBE_TIMEOUT_MS): Promise<ProbeResult> {
+	const target = typeof resolved === "string" ? { machine: resolved, identity: `selector:${resolved}`, target: resolved } : resolved
+	const machine = target.machine
 	const controller = new AbortController()
 	let timer: ReturnType<typeof setTimeout> | undefined
 	const deadline = new Promise<"timeout">((resolve) => {
@@ -251,7 +301,7 @@ export async function probeRemotePlan(transport: MachineTransport, machine: stri
 	})
 	try {
 		const outcome = await Promise.race([
-			transport(machine, controller.signal).catch((error: unknown): TransportResult => ({ exitCode: null, stdout: "", error: errorText(error) })),
+			transport(target, controller.signal).catch((error: unknown): TransportResult => ({ exitCode: null, stdout: "", error: errorText(error) })),
 			deadline,
 		])
 		if (outcome === "timeout") {
@@ -305,13 +355,18 @@ export class AttestationCache {
 }
 
 export type Attestation = { attested: true; cached: boolean } | { attested: false; reason: string }
-
-/** Attests `machine` against `local`: a cached pass, else a probe and a diff. Only a pass is cached. */
+/**
+ * Attests `machine` against `local`. The selector is resolved to the host pi-subagents would launch on first, and
+ * the cache is keyed by that host's identity and the child's cwd there, so a remapped label is probed again. A
+ * cached pass, else a probe and a diff. Only a pass is cached.
+ */
 export async function attestMachine({
 	machine,
 	local,
 	transport,
 	cache,
+	resolve = selectorResolver,
+	cwd,
 	isAncestor,
 	timeoutMs = PROBE_TIMEOUT_MS,
 }: {
@@ -319,12 +374,19 @@ export async function attestMachine({
 	local: GatePlan
 	transport: MachineTransport
 	cache: AttestationCache
+	resolve?: MachineResolver
+	cwd?: string
 	isAncestor?: IsAncestor
 	timeoutMs?: number
 }): Promise<Attestation> {
+	const controller = new AbortController()
+	const resolution = await resolve(machine, controller.signal)
+	if (!resolution.ok) return { attested: false, reason: resolution.reason }
+	const resolved = { ...resolution.resolved, ...(cwd !== undefined ? { cwd } : {}) }
+	const key = JSON.stringify([resolved.identity, resolved.cwd ?? null])
 	const digest = gatePlanDigest(local)
-	if (cache.has(machine, digest)) return { attested: true, cached: true }
-	const probe = await probeRemotePlan(transport, machine, timeoutMs)
+	if (cache.has(key, digest)) return { attested: true, cached: true }
+	const probe = await probeRemotePlan(transport, resolved, timeoutMs)
 	if (!probe.ok) {
 		const hint = updateHint(machine, probe.behind ? [{ package: "child-gates", reason: probe.reason, behind: probe.behind }] : [])
 		return { attested: false, reason: hint ? `${probe.reason}; ${hint}` : probe.reason }
@@ -335,7 +397,7 @@ export async function attestMachine({
 		const listed = differences.map((difference) => `${difference.package}: ${difference.reason}`).join("; ")
 		return { attested: false, reason: `machine '${machine}' does not match this machine's gates: ${listed}${hint ? `. To fix it, ${hint}` : ""}` }
 	}
-	cache.set(machine, digest)
+	cache.set(key, digest)
 	return { attested: true, cached: false }
 }
 

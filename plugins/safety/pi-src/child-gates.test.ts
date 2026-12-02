@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { AttestationCache, type GatePlan, type MachineTransport } from "./child-gates/attestation.ts"
+import type { AdmitPlacement } from "./child-gates/admission.ts"
+import { supportsPlacementAdmission } from "./child-gates/admission.ts"
+import { AttestationCache, type GatePlan, type MachineTransport, selectorResolver } from "./child-gates/attestation.ts"
 import { buildLocalPlan } from "./child-gates/local-plan.ts"
 import {
   buildRegistrationPlan,
@@ -14,16 +16,24 @@ import {
   withFailureSentinel,
 } from "./child-gates/registration.ts"
 import { SENTINEL_SOURCE } from "./child-gates/sentinel-source.ts"
-import { createChildGatesExtension } from "./child-gates.ts"
+import { createChildGatesExtension, piSubagentsDirs, type RequiredChildExtensionsApi } from "./child-gates.ts"
 
 /** child-gates' own extension file, which children load too. */
 const CHILD_GATES_EXTENSION = "/agent/npm/node_modules/@srobroek/pi-safety/extensions/child-gates.js"
 
-type RegistrationInput = { sessionId: string; extensions: readonly { id: string; path: string }[]; requireForAllRunners?: boolean }
+type RegistrationInput = {
+  sessionId: string
+  extensions: readonly { id: string; path: string }[]
+  requireForAllRunners?: boolean
+  admitPlacement?: AdmitPlacement
+}
 
-/** A fake pi-subagents registration that records each registration. */
-function fakeRegistration(record: (input: RegistrationInput) => void = () => {}): (agentDir: string) => Promise<(input: RegistrationInput) => { dispose(): void }> {
-  return async () => (input) => { record(input); return { dispose() {} } }
+/** A fake pi-subagents install that records each registration; `admitsPlacements` makes it offer admitPlacement. */
+function fakeRegistration(
+  record: (input: RegistrationInput) => void = () => {},
+  { admitsPlacements = false, onDispose = () => {} }: { admitsPlacements?: boolean; onDispose?: () => void } = {},
+): (agentDir: string) => Promise<RequiredChildExtensionsApi[]> {
+  return async () => [{ admitsPlacements, register: (input) => { record(input); return { dispose: onDispose } } }]
 }
 const id = (name: string, index: number) => `cg-${Buffer.from(name).toString("base64url")}-${index}`
 
@@ -378,20 +388,21 @@ describe("child-gates extension", () => {
         },
       }),
       readExtras: () => [],
-      registerRequiredChildExtensions: async () => (input) => { calls.push(input); return { dispose: () => { disposed++ } } },
+      registerRequiredChildExtensions: fakeRegistration((input) => { calls.push(input) }, { onDispose: () => { disposed++ } }),
       ownExtension: CHILD_GATES_EXTENSION,
       log: (message) => logs.push(message),
     })
     extension(pi.api as never)
     await pi.handler("session_start")({}, { sessionManager: { getSessionId: () => "session" } })
     expect(calls).toHaveLength(1)
-    // No requireForAllRunners: child-gates refuses runners and machines itself, in its tool_call gate.
+    // requireForAllRunners: pi-subagents refuses every machine and external child on every launch route.
     expect(calls[0]).toEqual({
       sessionId: "session",
       extensions: [
         { id: "cg-Y2Mtc2FmZXR5LW5ldA-0", path: "/agent/npm/node_modules/cc-safety-net/index.js" },
         { id: "cg-self", path: CHILD_GATES_EXTENSION },
       ],
+      requireForAllRunners: true,
     })
     expect(logs).toHaveLength(1)
     expect(logs[0]).toContain("registered [cc-safety-net]")
@@ -479,8 +490,8 @@ const LAUNCHES = [
   ["a workflow child", "subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t", cwd: "/project" }],
 ] as const
 
-// Local native children load every gate; child-gates decides about runners and machines in its own tool_call gate.
-describe("no registration asks pi-subagents to require the gates for every runner", () => {
+// pi-subagents refuses every machine and external child on every launch route while a registration requires its gates.
+describe("every registration requires the gates for every runner", () => {
   test.each([
     ["built-in gates only", {}],
     ["an extra package", {
@@ -498,7 +509,7 @@ describe("no registration asks pi-subagents to require the gates for every runne
       const gates = gatesIn(dir)
       await gates.start()
       expect(gates.calls).toHaveLength(1)
-      expect(gates.calls[0]?.requireForAllRunners).toBeUndefined()
+      expect(gates.calls[0]?.requireForAllRunners).toBe(true)
     })
   })
 })
@@ -523,15 +534,16 @@ describe("child-gates fails closed on an invalid child-gates key", () => {
   ]
 
   describe.each(INVALID)("%s", (_name, files, detail) => {
-    test.each(LAUNCHES)("refuses %s, naming settings.json, the key, the problem and the fix", async (_launch, toolName, input) => {
+    test.each(LAUNCHES)("refuses %s, naming the key and the fix but no path", async (_launch, toolName, input) => {
       await withAgentDirAsync(files, async (dir) => {
         const gates = gatesIn(dir)
         await gates.start()
         const verdict = await gates.launch(toolName, input)
         expect(verdict?.block).toBe(true)
-        expect(verdict?.reason).toContain(`Fix the "child-gates" key in ${path.join(dir, "settings.json")}:`)
-        expect(verdict?.reason).toContain(detail)
+        expect(verdict?.reason).toContain("without its required safety gates")
+        expect(verdict?.reason).toContain('Fix the "child-gates" key in pi\'s user settings')
         expect(verdict?.reason).toContain("/reload")
+        expect(verdict?.reason).not.toContain(dir)
       })
     })
 
@@ -591,17 +603,42 @@ describe("child-gates fails closed on an invalid child-gates key", () => {
   test("a launch in a session child-gates has not started registers first, once", async () => {
     await withAgentDirAsync({ "settings.json": settings({ extraPackages: ["@acme/pi-gate"] }) }, async (dir) => {
       const gates = gatesIn(dir)
-      expect((await gates.launch("subagent", { agent: "coder", task: "t" }, "fresh"))?.reason).toContain("entry '@acme/pi-gate' is not installed")
+      expect((await gates.launch("subagent", { agent: "coder", task: "t" }, "fresh"))?.reason).toContain("(1 problem)")
       expect((await gates.launch("subagent", { agent: "coder", task: "t" }, "fresh"))?.block).toBe(true)
       expect(gates.calls).toHaveLength(1)
     })
   })
 
-  test("a registration that throws refuses every launch with its error", async () => {
+  test("a registration that throws refuses every launch without leaking its error", async () => {
     await withAgentDirAsync({}, async (dir) => {
-      const gates = gatesIn(dir, async () => { throw new Error("pi-subagents is installed but its required child-extension API is unavailable") })
+      const gates = gatesIn(dir, async () => { throw new Error(`pi-subagents is installed but its required child-extension API is unavailable at ${dir}`) })
       await gates.start()
-      expect((await gates.launch("subagent", { agent: "coder", task: "t" }))?.reason).toContain("required child-extension API is unavailable")
+      const verdict = await gates.launch("subagent", { agent: "coder", task: "t" })
+      expect(verdict?.reason).toContain("(1 problem)")
+      expect(verdict?.reason).not.toContain(dir)
+    })
+  })
+
+  // P1-7: a launch tool exists only when pi-subagents is loaded, so finding no install to register with fails closed.
+  test("finding no pi-subagents install refuses every launch", async () => {
+    await withAgentDirAsync({}, async (dir) => {
+      const gates = gatesIn(dir, async () => [] as never)
+      await gates.start()
+      for (const [, toolName, input] of LAUNCHES) expect((await gates.launch(toolName, input))?.reason).toContain("found no pi-subagents install")
+    })
+  })
+
+  test("a project npm install and a git install of pi-subagents are found next to the user one", async () => {
+    await withAgentDirAsync({
+      "npm/node_modules/pi-subagents/package.json": "{}",
+      "git/github.com/acme/pi-subagents/package.json": "{}",
+      "project/.pi/npm/node_modules/pi-subagents/package.json": "{}",
+    }, async (dir) => {
+      expect(piSubagentsDirs(dir, path.join(dir, "project")).sort()).toEqual([
+        path.join(dir, "git/github.com/acme/pi-subagents"),
+        path.join(dir, "npm/node_modules/pi-subagents"),
+        path.join(dir, "project/.pi/npm/node_modules/pi-subagents"),
+      ])
     })
   })
 
@@ -629,33 +666,22 @@ describe("the sentinel", () => {
   })
 })
 
-/** An agent directory with one installed gate and builtin agents: local, placed on `box`, delegating, and external. */
+/** An agent directory with installed gates, the settings that load them, and builtin agents: local, placed, delegating and external. */
 const MACHINE_FILES = {
+  "settings.json": JSON.stringify({ packages: ["npm:cc-safety-net", "npm:@srobroek/pi-safety"] }),
   "npm/node_modules/cc-safety-net/package.json": JSON.stringify({ name: "cc-safety-net", version: "2.9.0", pi: { extensions: ["./index.js"] } }),
   "npm/node_modules/cc-safety-net/index.js": "export default () => {}",
+  "npm/node_modules/@srobroek/pi-safety/package.json": JSON.stringify({
+    name: "@srobroek/pi-safety",
+    version: "3.1.0",
+    pi: { extensions: ["./extensions/safety.js", "./extensions/child-gates.js"] },
+  }),
+  "npm/node_modules/@srobroek/pi-safety/extensions/safety.js": "export default () => {}",
+  "npm/node_modules/@srobroek/pi-safety/extensions/child-gates.js": "export default () => {}",
   "builtin-agents/coder.md": "---\nname: coder\ntools: read, bash\n---\nbody\n",
   "builtin-agents/remote-coder.md": "---\nname: remote-coder\nmachine: box\n---\nbody\n",
   "builtin-agents/lead.md": "---\nname: lead\ntools: read, subagent\n---\nbody\n",
   "builtin-agents/claude.md": "---\nname: claude\nrunner:\n  type: external-cli\n  command: claude\n---\nbody\n",
-}
-
-/** child-gates over `dir` whose machines answer through `transport`. */
-function machineGates(dir: string, transport: MachineTransport) {
-  const pi = fakePi()
-  createChildGatesExtension({
-    agentDir: dir,
-    home: dir,
-    builtinAgentDirs: [path.join(dir, "builtin-agents")],
-    readExtras: () => [],
-    registerRequiredChildExtensions: fakeRegistration(),
-    transport,
-    cache: new AttestationCache(),
-    ownExtension: CHILD_GATES_EXTENSION,
-    log: () => {},
-  })(pi.api as never)
-  const launch = (input: Record<string, unknown>, toolName = "subagent") =>
-    pi.handler("tool_call")({ toolName, input }, session("session", dir)) as Promise<{ block: true; reason: string } | undefined>
-  return { start: () => pi.handler("session_start")({}, session("session", dir)), launch }
 }
 
 /** A transport that answers with the plan of `dir` as this machine sees it, changed by `edit`, counting its runs. */
@@ -669,6 +695,33 @@ function mirror(dir: string, edit: (plan: GatePlan) => GatePlan = (plan) => plan
   return { transport, state }
 }
 
+/** child-gates over `dir`, registered with a fake pi-subagents that offers admitPlacement when `admitsPlacements`. */
+function machineGates(dir: string, transport: MachineTransport, { admitsPlacements = false, probeTimeoutMs }: { admitsPlacements?: boolean; probeTimeoutMs?: number } = {}) {
+  const pi = fakePi()
+  const calls: RegistrationInput[] = []
+  createChildGatesExtension({
+    agentDir: dir,
+    home: dir,
+    builtinAgentDirs: [path.join(dir, "builtin-agents")],
+    readExtras: () => [],
+    registerRequiredChildExtensions: fakeRegistration((input) => { calls.push(input) }, { admitsPlacements }),
+    machines: { resolve: selectorResolver, transport },
+    cache: new AttestationCache(),
+    ...(probeTimeoutMs !== undefined ? { probeTimeoutMs } : {}),
+    isAncestor: () => undefined,
+    ownExtension: CHILD_GATES_EXTENSION,
+    log: () => {},
+  })(pi.api as never)
+  const launch = (input: Record<string, unknown>, toolName = "subagent") =>
+    pi.handler("tool_call")({ toolName, input }, session("session", dir)) as Promise<{ block: true; reason: string } | undefined>
+  const admit = (request: Parameters<AdmitPlacement>[0]) => {
+    const callback = calls[0]?.admitPlacement
+    if (!callback) throw new Error("no admitPlacement was registered")
+    return callback(request)
+  }
+  return { start: () => pi.handler("session_start")({}, session("session", dir)), launch, admit, calls }
+}
+
 describe("the plan command", () => {
   test("the built child-gates-plan.js prints this machine's gate plan with --json", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
@@ -677,32 +730,98 @@ describe("the plan command", () => {
       expect(run.exitCode).toBe(0)
       const printed = JSON.parse(run.stdout.toString())
       expect(printed).toMatchObject({ version: 2, childGates: true, problemCount: 0 })
-      expect(printed.packages.map((entry: { name: string; version?: string }) => [entry.name, entry.version])).toEqual([["cc-safety-net", "2.9.0"]])
+      expect(printed.packages.map((entry: { name: string; version?: string }) => [entry.name, entry.version])).toEqual([
+        ["cc-safety-net", "2.9.0"],
+        ["@srobroek/pi-safety", "3.1.0"],
+      ])
       expect(run.stdout.toString()).not.toContain(dir)
     })
   })
+
+  test("a project that filters child-gates off makes the plan say so", async () => {
+    await withAgentDirAsync(
+      { ...MACHINE_FILES, "work/.pi/settings.json": JSON.stringify({ packages: [{ source: "npm:@srobroek/pi-safety", extensions: ["!child-gates.js"] }] }) },
+      async (dir) => {
+        const script = path.join(import.meta.dir, "..", "pi", "child-gates-plan.js")
+        const cwd = Buffer.from(path.join(dir, "work"), "utf8").toString("base64url")
+        const run = Bun.spawnSync([process.execPath, script, "--json", "--cwd-b64", cwd], { env: { PATH: process.env.PATH ?? "", PI_CODING_AGENT_DIR: dir } })
+        expect(JSON.parse(run.stdout.toString()).childGates).toBe(false)
+      },
+    )
+  })
 })
 
-describe("the refusal matrix", () => {
-  test("a local launch runs no probe and passes", async () => {
+describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admitPlacement)", () => {
+  test("through the real pi-subagents 0.90.0 API, the registration refuses machine, pane and external children and admits local ones", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await import(path.join(import.meta.dir, "..", "..", "..", "node_modules", "pi-subagents", "src", "shared", "required-child-extensions.js"))
+      const piDir = path.join(import.meta.dir, "..", "..", "..", "node_modules", "pi-subagents")
+      const pi = fakePi()
+      const sessionId = `real-${path.basename(dir)}`
+      writeFileSync(path.join(dir, "own.ts"), "export default () => {}")
+      createChildGatesExtension({
+        agentDir: dir,
+        home: dir,
+        readExtras: () => [],
+        registerRequiredChildExtensions: async () => {
+          const api = await import(path.join(piDir, "src", "api", "required-child-extensions.js"))
+          return [{ register: api.registerRequiredChildExtensions, admitsPlacements: supportsPlacementAdmission(api) }]
+        },
+        ownExtension: path.join(dir, "own.ts"),
+        log: () => {},
+      })(pi.api as never)
+      await pi.handler("session_start")({}, session(sessionId, dir))
+      const snapshot = shared.resolveRequiredChildExtensions(sessionId)
+      const admit = (launch: Record<string, unknown>) => () => shared.assertRequiredChildExtensionsAdmitted([snapshot], { agent: "coder", ...launch })
+      expect(admit({ runnerType: "pi" })).not.toThrow()
+      expect(admit({ runnerType: "pi", machine: "box" })).toThrow("cannot run on machine 'box'")
+      expect(admit({ runnerType: "pi", machine: "local" })).toThrow("cannot run on machine 'local'")
+      expect(admit({ runnerType: "external-cli" })).toThrow("runner.type='external-cli'")
+      await pi.handler("session_shutdown")()
+    })
+  })
+
+  test("every registration requires the gates for every runner and offers no callback", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const gates = machineGates(dir, mirror(dir).transport)
+      await gates.start()
+      expect(gates.calls[0]?.requireForAllRunners).toBe(true)
+      expect(gates.calls[0]).not.toHaveProperty("admitPlacement")
+    })
+  })
+
+  test("local launches pass, and the tool call never probes a host", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const { transport, state } = mirror(dir)
       const gates = machineGates(dir, transport)
       await gates.start()
       expect(await gates.launch({ agent: "coder", task: "t" })).toBeUndefined()
-      expect(await gates.launch({ agent: "coder", task: "t", options: { machine: "local" } })).toBeUndefined()
-      expect(state.runs).toBe(0)
-    })
-  })
-
-  test("a local parallel and chain whose steps give no cwd and no machine pass, and so do their workflow children", async () => {
-    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const gates = machineGates(dir, mirror(dir).transport)
-      await gates.start()
       expect(await gates.launch({ tasks: [{ agent: "coder", task: "a" }, { agent: "coder", task: "b" }] })).toBeUndefined()
       expect(await gates.launch({ chain: [{ agent: "coder", task: "a" }, { parallel: [{ agent: "coder", task: "b" }] }] })).toBeUndefined()
       // pi-subagents gives every fresh local workflow child its run's cwd (pinned in placement.test.ts).
       expect(await gates.launch({ workflowRunId: "r", key: "k", agent: "coder", task: "t", cwd: dir }, "subagent_launch")).toBeUndefined()
+      await gates.launch({ agent: "coder", task: "t", options: { machine: "box" } })
+      expect(state.runs).toBe(0)
+    })
+  })
+
+  test.each([
+    ["a machine in the call", { agent: "coder", task: "t", options: { machine: "box" } }, "cannot admit an attested machine"],
+    ["a machine in the agent's frontmatter", { agent: "remote-coder", task: "t" }, "cannot admit an attested machine"],
+    ["machine 'local', a new pane", { agent: "coder", task: "t", options: { machine: "local" } }, "runs the child in a new pane"],
+    ["a delegating agent on a machine", { agent: "lead", task: "t", options: { machine: "box" } }, "Launch it locally, or broker its helpers through the orchestrator (offload skill)"],
+    ["an external runner", { agent: "claude", task: "t" }, "runner.type 'external-cli'"],
+    ["an external runner among tasks", { tasks: [{ agent: "coder", task: "a" }, { agent: "claude", task: "b" }] }, "runner.type 'external-cli'"],
+    ["an unknown agent", { agent: "runtime-only", task: "t" }, "found no definition of agent 'runtime-only'"],
+    ["an unknown option", { agent: "coder", task: "t", options: { host: "box" } }, "does not recognise subagent options field 'host'"],
+    ["a numeric machine", { agent: "coder", task: "t", options: { machine: 7 } }, "field 'machine' is not a string"],
+    ["a schedule of a workflow script", { action: "schedule.create", workflow: true, options: { at: "10m" } }, "scheduled workflow script"],
+    ["a schedule of a placed agent", { action: "schedule.create", agent: "remote-coder", task: "t", options: { at: "10m" } }, "cannot admit an attested machine"],
+  ])("%s is refused", async (_name, input, reason) => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const gates = machineGates(dir, mirror(dir).transport)
+      await gates.start()
+      expect((await gates.launch(input))?.reason).toContain(reason)
     })
   })
 
@@ -711,114 +830,7 @@ describe("the refusal matrix", () => {
       const gates = machineGates(dir, mirror(dir).transport)
       await gates.start()
       const verdict = await gates.launch({ workflowRunId: "r", key: "k", agent: "remote-coder", task: "t" }, "subagent_launch")
-      expect(verdict?.reason).toContain("place remote children with a direct subagent call".replace("place", "Place"))
-    })
-  })
-
-  test("an attested machine passes, and a second launch within ten minutes is not probed again", async () => {
-    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const { transport, state } = mirror(dir)
-      const gates = machineGates(dir, transport)
-      await gates.start()
-      expect(await gates.launch({ agent: "coder", task: "t", options: { machine: "box" } })).toBeUndefined()
-      expect(await gates.launch({ agent: "coder", task: "t", options: { machine: "box" } })).toBeUndefined()
-      expect(state.runs).toBe(1)
-    })
-  })
-
-  test("the agent's frontmatter machine and the user's agentOverrides machine are attested", async () => {
-    await withAgentDirAsync({ ...MACHINE_FILES, "settings.json": JSON.stringify({ subagents: { agentOverrides: { coder: { machine: "far" } } } }) }, async (dir) => {
-      const asked: string[] = []
-      const transport: MachineTransport = async (machine) => {
-        asked.push(machine)
-        return { exitCode: 255, stdout: "" }
-      }
-      const gates = machineGates(dir, transport)
-      await gates.start()
-      expect((await gates.launch({ agent: "remote-coder", task: "t" }))?.reason).toContain("machine 'box' is unreachable")
-      expect((await gates.launch({ agent: "coder", task: "t" }))?.reason).toContain("machine 'far' is unreachable")
-      expect(asked).toEqual(["box", "far"])
-    })
-  })
-
-  test("a machine whose gates are older is refused, naming the package, the versions and the fix", async () => {
-    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const older = mirror(dir, (plan) => ({ ...plan, packages: plan.packages.map((entry) => ({ ...entry, version: "2.8.0" })) }))
-      const gates = machineGates(dir, older.transport)
-      await gates.start()
-      const verdict = await gates.launch({ agent: "coder", task: "t", options: { machine: "box" } })
-      expect(verdict?.reason).toContain("cc-safety-net: older there (here 2.9.0, there 2.8.0)")
-      expect(verdict?.reason).toContain("`offload doctor box --fix`")
-      expect(verdict?.reason).not.toContain(dir)
-    })
-  })
-
-  test("a machine without child-gates is refused", async () => {
-    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const gates = machineGates(dir, async () => ({ exitCode: 3, stdout: "" }))
-      await gates.start()
-      expect((await gates.launch({ agent: "coder", task: "t", options: { machine: "box" } }))?.reason).toContain("child-gates is not installed on machine 'box'")
-    })
-  })
-
-  test("a delegating agent is refused on a machine without a probe, whichever way it gets there", async () => {
-    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const { transport, state } = mirror(dir)
-      const gates = machineGates(dir, transport)
-      await gates.start()
-      const verdict = await gates.launch({ agent: "lead", task: "t", options: { machine: "box" } })
-      expect(verdict?.reason).toContain("Launch it locally, or broker its helpers through the orchestrator (offload skill)")
-      expect(state.runs).toBe(0)
-      // The same agent runs locally.
-      expect(await gates.launch({ agent: "lead", task: "t" })).toBeUndefined()
-    })
-  })
-
-  test("an agentOverrides tools entry that adds subagent makes the agent a delegator", async () => {
-    await withAgentDirAsync({ ...MACHINE_FILES, "settings.json": JSON.stringify({ subagents: { agentOverrides: { coder: { tools: ["read", "subagent"] } } } }) }, async (dir) => {
-      const gates = machineGates(dir, mirror(dir).transport)
-      await gates.start()
-      expect((await gates.launch({ agent: "coder", task: "t", options: { machine: "box" } }))?.reason).toContain("offload skill")
-    })
-  })
-
-  test("an external runner is refused, here or on a machine", async () => {
-    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const gates = machineGates(dir, mirror(dir).transport)
-      await gates.start()
-      expect((await gates.launch({ agent: "claude", task: "t" }))?.reason).toContain("runner.type 'external-cli'")
-      expect((await gates.launch({ tasks: [{ agent: "coder", task: "a" }, { agent: "claude", task: "b" }] }))?.reason).toContain("runner.type 'external-cli'")
-    })
-  })
-
-  test("an ambiguous placement is refused: an unknown agent or a field child-gates does not know", async () => {
-    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const gates = machineGates(dir, mirror(dir).transport)
-      await gates.start()
-      expect((await gates.launch({ agent: "runtime-only", task: "t" }))?.reason).toContain("found no definition of agent 'runtime-only'")
-      expect((await gates.launch({ agent: "coder", task: "t", options: { host: "box" } }))?.reason).toContain("does not recognise subagent options field 'host'")
-    })
-  })
-
-  test("a machine that does not answer within the probe deadline is refused", async () => {
-    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const pi = fakePi()
-      createChildGatesExtension({
-        agentDir: dir,
-        home: dir,
-        builtinAgentDirs: [path.join(dir, "builtin-agents")],
-        readExtras: () => [],
-        registerRequiredChildExtensions: fakeRegistration(),
-        transport: (_machine, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve({ exitCode: null, stdout: "" }))),
-        probeTimeoutMs: 20,
-        ownExtension: CHILD_GATES_EXTENSION,
-        log: () => {},
-      })(pi.api as never)
-      await pi.handler("session_start")({}, session("session", dir))
-      const verdict = (await pi.handler("tool_call")({ toolName: "subagent", input: { agent: "coder", task: "t", options: { machine: "box" } } }, session("session", dir))) as
-        | { reason: string }
-        | undefined
-      expect(verdict?.reason).toContain("machine 'box' did not report its gate plan within 1 s")
+      expect(verdict?.reason).toContain("Place remote children with a direct subagent call")
     })
   })
 
@@ -827,7 +839,6 @@ describe("the refusal matrix", () => {
       const parent = gatesIn(dir)
       await parent.start()
       expect(parent.calls[0]?.extensions).toContainEqual({ id: "cg-self", path: CHILD_GATES_EXTENSION })
-      // The child's session runs its own copy of child-gates.
       const child = machineGates(dir, mirror(dir).transport)
       await child.start()
       expect(await child.launch({ agent: "coder", task: "t" })).toBeUndefined()
@@ -835,13 +846,83 @@ describe("the refusal matrix", () => {
       expect((await child.launch({ agent: "claude", task: "t" }))?.reason).toContain("runner.type 'external-cli'")
     })
   })
+})
 
-  test("a launch whose machine is filtered off there is refused", async () => {
+describe("admitPlacement, once pi-subagents offers it (dormant on 0.90.0)", () => {
+  const request = (dir: string, extra: Partial<Parameters<AdmitPlacement>[0]> = {}) => ({ agent: "coder", runnerType: "pi", machine: "box", tools: ["read"], cwd: path.join(dir, "work"), ...extra })
+
+  test("the registration keeps requireForAllRunners and hands over the callback; the tool call defers machines to it", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const filtered = mirror(dir, (plan) => ({ ...plan, packages: plan.packages.map((entry) => ({ ...entry, filter: [], filteredOff: true })) }))
-      const gates = machineGates(dir, filtered.transport)
+      const gates = machineGates(dir, mirror(dir).transport, { admitsPlacements: true })
       await gates.start()
-      expect((await gates.launch({ agent: "coder", task: "t", options: { machine: "box" } }))?.reason).toContain("filtered off by that machine's package settings")
+      expect(gates.calls[0]?.requireForAllRunners).toBe(true)
+      expect(typeof gates.calls[0]?.admitPlacement).toBe("function")
+      expect(await gates.launch({ agent: "coder", task: "t", options: { machine: "box" } })).toBeUndefined()
+      expect((await gates.launch({ agent: "lead", task: "t", options: { machine: "box" } }))?.reason).toContain("offload skill")
+    })
+  })
+
+  test("an attested machine is admitted, and a second child within ten minutes is not probed again", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const { transport, state } = mirror(dir)
+      const gates = machineGates(dir, transport, { admitsPlacements: true })
+      await gates.start()
+      expect(await gates.admit(request(dir))).toEqual({ admitted: true })
+      expect(await gates.admit(request(dir))).toEqual({ admitted: true })
+      expect(state.runs).toBe(1)
+    })
+  })
+
+  test.each([
+    ["an older package", (plan: GatePlan) => ({ ...plan, packages: plan.packages.map((entry) => ({ ...entry, version: "2.8.0" })) }), "older there"],
+    ["a package filtered off", (plan: GatePlan) => ({ ...plan, packages: plan.packages.map((entry) => ({ ...entry, filteredOff: true })) }), "filtered off by that machine's package settings"],
+    ["child-gates switched off", (plan: GatePlan) => ({ ...plan, childGates: false }), "child-gates is not enabled there"],
+  ])("a machine with %s is refused, naming the package and the reason", async (_name, edit, reason) => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const gates = machineGates(dir, mirror(dir, edit).transport, { admitsPlacements: true })
+      await gates.start()
+      const verdict = await gates.admit(request(dir))
+      expect(verdict).toMatchObject({ admitted: false })
+      expect(JSON.stringify(verdict)).toContain(reason)
+      expect(JSON.stringify(verdict)).not.toContain(dir)
+    })
+  })
+
+  test("an unreachable, a slow and a child-gates-less machine are refused", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const unreachable = machineGates(dir, async () => ({ exitCode: 255, stdout: "" }), { admitsPlacements: true })
+      await unreachable.start()
+      expect(JSON.stringify(await unreachable.admit(request(dir)))).toContain("is unreachable")
+      const missing = machineGates(dir, async () => ({ exitCode: 3, stdout: "" }), { admitsPlacements: true })
+      await missing.start()
+      expect(JSON.stringify(await missing.admit(request(dir)))).toContain("child-gates is not installed on machine 'box'")
+      const hanging: MachineTransport = (_resolved, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve({ exitCode: null, stdout: "" })))
+      const slow = machineGates(dir, hanging, { admitsPlacements: true, probeTimeoutMs: 20 })
+      await slow.start()
+      expect(JSON.stringify(await slow.admit(request(dir)))).toContain("did not report its gate plan within 1 s")
+    })
+  })
+
+  test.each([
+    ["an external runner", { runnerType: "external-cli" }, "runner.type 'external-cli'"],
+    ["machine 'local'", { machine: "local" }, "new pane"],
+    ["a delegating agent", { tools: ["read", "subagent"] }, "offload skill"],
+    ["no cwd on the machine", { cwd: undefined }, "without the child's cwd"],
+  ])("%s is refused without a probe", async (_name, extra, reason) => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const { transport, state } = mirror(dir)
+      const gates = machineGates(dir, transport, { admitsPlacements: true })
+      await gates.start()
+      expect(JSON.stringify(await gates.admit(request(dir, extra)))).toContain(reason)
+      expect(state.runs).toBe(0)
+    })
+  })
+
+  test("a local native child is admitted", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const gates = machineGates(dir, mirror(dir).transport, { admitsPlacements: true })
+      await gates.start()
+      expect(await gates.admit(request(dir, { machine: undefined }))).toEqual({ admitted: true })
     })
   })
 })

@@ -12,6 +12,8 @@ import {
 	parseNameList,
 	readFrontmatter,
 	resolvePlacement,
+	runnerType,
+	SCHEDULED_WORKFLOW,
 	SUBAGENT_ACTIONS,
 	SUBAGENT_FIELDS,
 	SUBAGENT_OPTION_FIELDS,
@@ -151,8 +153,45 @@ describe("the children a launch tool call starts", () => {
 		expect(specsOf("subagent", { action: "schedule.create", agent: "coder", task: "t", options: { at: "10m", machine: "box" } })).toEqual([{ agent: "coder", machine: "box" }])
 	})
 
+	test("a schedule of a workflow script is refused: its children start on a tick, unchecked", () => {
+		expect(specsOf("subagent", { action: "schedule.create", workflow: true, options: { at: "10m" } })).toBe(SCHEDULED_WORKFLOW)
+		expect(specsOf("subagent", { action: "schedule.create", options: { at: "10m", script: "runs.all([])" } })).toBe(SCHEDULED_WORKFLOW)
+		expect(specsOf("subagent", { action: "schedule.create", options: { at: "10m" } })).toContain("names no agent")
+	})
+
+	describe("coercion agrees with pi-subagents' own normalization (P1-2)", () => {
+		const flatten = async (input: Record<string, unknown>) => {
+			const { flattenSubagentToolOptions } = await piSubagents("extension/subagent-options.js")
+			return flattenSubagentToolOptions(structuredClone(input)) as Record<string, unknown>
+		}
+
+		test('a top-level workflow of "false" is dropped by both, so the direct launch is checked', async () => {
+			const input = { agent: "coder", task: "t", workflow: "false", options: { machine: "box" } }
+			const real = await flatten(input)
+			expect(real.workflow).toBeUndefined()
+			expect(real.machine).toBe("box")
+			expect(specsOf("subagent", input)).toEqual([{ agent: "coder", machine: "box" }])
+		})
+
+		test("a numeric machine that pi-subagents coerces to a string is refused", async () => {
+			const input = { agent: "coder", task: "t", options: { machine: 7 } }
+			expect((await flatten(input)).machine).toBe("7")
+			expect(specsOf("subagent", input)).toContain("field 'machine' is not a string")
+		})
+
+		test.each([
+			["a boolean machine", { agent: "coder", task: "t", options: { machine: true } }],
+			['a string workflow "true"', { workflow: "true" }],
+			["a numeric task machine", { tasks: [{ agent: "coder", task: "t", machine: 7 }] }],
+			["a non-string cwd", { agent: "coder", task: "t", cwd: 1 }],
+			["a machine given twice with different values", { agent: "coder", task: "t", machine: "a", options: { machine: "b" } }],
+		])("%s is refused", (_name, input) => {
+			expect(typeof specsOf("subagent", input)).toBe("string")
+		})
+	})
+
 	test("a fresh workflow child with cwd runs locally; one without cwd is placed out of sight", () => {
-		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t", cwd: "/p" })).toEqual([{ agent: "coder", local: true }])
+		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t", cwd: "/p" })).toEqual([{ agent: "coder", cwd: "/p", local: true }])
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t" })).toBe(HIDDEN_PLACEMENT)
 		expect(HIDDEN_PLACEMENT).toContain("Place remote children with a direct subagent call")
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", resume: "run-1" })).toEqual([])
@@ -164,8 +203,77 @@ describe("placement", () => {
 		expect(resolvePlacement({ agent: "coder", machine: "box" }, layout({ "builtin/coder.md": agent("coder") }))).toEqual({ kind: "machine", machine: "box", delegates: false })
 	})
 
-	test("machine 'local' runs here", () => {
-		expect(resolvePlacement({ agent: "coder", machine: "local" }, layout({ "builtin/coder.md": agent("coder") }))).toEqual({ kind: "local" })
+	test("machine 'local' is a new pane, which drops the gates", () => {
+		expect(resolvePlacement({ agent: "coder", machine: "local" }, layout({ "builtin/coder.md": agent("coder") }))).toEqual({ kind: "pane" })
+	})
+
+	describe("the directory pi-subagents resolves the agent from (P1-3)", () => {
+		test("a child cwd in another project whose agent is placed is ambiguous, not local", () => {
+			const context = layout({ "builtin/coder.md": agent("coder"), "other/.pi/agents/coder.md": agent("coder", { machine: "box" }) })
+			const other = path.join(path.dirname(path.dirname(context.cwd)), "other")
+			expect(resolvePlacement({ agent: "coder" }, context)).toEqual({ kind: "local" })
+			expect(resolvePlacement({ agent: "coder", cwd: other }, context).kind).toBe("ambiguous")
+		})
+
+		test("a child cwd whose project overrides the agent onto an external runner is caught there", () => {
+			const context = layout({ "builtin/coder.md": agent("coder"), "other/.pi/agents/coder.md": "---\nname: coder\nrunner:\n  type: external-cli\n  command: x\n---\n" })
+			const other = path.join(path.dirname(path.dirname(context.cwd)), "other")
+			expect(resolvePlacement({ agent: "coder", cwd: other }, context).kind).not.toBe("local")
+		})
+
+		test("a child cwd inside the same project resolves the same", () => {
+			const context = layout({ "builtin/coder.md": agent("coder") })
+			expect(resolvePlacement({ agent: "coder", cwd: ".." }, context)).toEqual({ kind: "local" })
+		})
+	})
+
+	describe("the resolver reads definitions and overrides as pi-subagents does (P1-4)", () => {
+		test("an override keyed by the package-qualified runtime name applies to the bare call name", () => {
+			const context = layout({
+				"builtin/coder.md": agent("coder", { package: "acme" }),
+				"agent/settings.json": settingsWith({ agentOverrides: { "acme.coder": { machine: "box" } } }),
+			})
+			expect(resolvePlacement({ agent: "coder" }, context)).toEqual({ kind: "machine", machine: "box", delegates: false })
+		})
+
+		test("two override keys that could name the agent and differ are ambiguous", () => {
+			const context = layout({
+				"builtin/coder.md": agent("coder"),
+				"agent/settings.json": settingsWith({ agentOverrides: { coder: { machine: "box" }, "acme.coder": { machine: "far" } } }),
+			})
+			expect(resolvePlacement({ agent: "coder" }, context).kind).toBe("ambiguous")
+		})
+
+		test("override tool names are trimmed", () => {
+			const context = layout({
+				"builtin/coder.md": agent("coder", { machine: "box" }),
+				"agent/settings.json": settingsWith({ agentOverrides: { coder: { tools: ["read", " subagent "] } } }),
+			})
+			expect(resolvePlacement({ agent: "coder" }, context)).toEqual({ kind: "machine", machine: "box", delegates: true })
+		})
+
+		test("a non-string override machine is ambiguous", () => {
+			const context = layout({ "builtin/coder.md": agent("coder"), "agent/settings.json": settingsWith({ agentOverrides: { coder: { machine: 7 } } }) })
+			expect(resolvePlacement({ agent: "coder" }, context).kind).toBe("ambiguous")
+		})
+
+		test("an agent found by alias is resolved", () => {
+			const context = layout({ "builtin/coder.md": agent("coder", { aliases: "dev", machine: "box" }) })
+			expect(resolvePlacement({ agent: "dev" }, context)).toEqual({ kind: "machine", machine: "box", delegates: false })
+		})
+
+		test.each([
+			["type: external-cli\ncommand: x", "external-cli"],
+			['type: "pi"', "pi"],
+			["{ type: external-job, provider: p }", "external-job"],
+			["command: echo type: pi\ntype: external-cli", "external-cli"],
+			["command: x\n  type: pi", undefined],
+			["type: pi\ntype: external-cli", undefined],
+			["type: &a pi", undefined],
+			["- type: pi", undefined],
+		])("reads runner %j as %s, and refuses what it cannot read exactly", (raw, expected) => {
+			expect(runnerType(raw)).toBe(expected)
+		})
 	})
 
 	test("a builtin agent without a machine runs locally", () => {

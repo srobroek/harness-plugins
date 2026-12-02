@@ -10,7 +10,8 @@ function fileSha256(file) {
 function buildGatePlan(readPackage, plan, {
   problemCount,
   hash = fileSha256,
-  filterOf = () => ({ filteredOff: false })
+  filterOf = () => ({ filteredOff: false }),
+  childGates = true
 }) {
   const packages = plan.registeredPackages.map((name) => {
     const installed = readPackage(name);
@@ -28,7 +29,7 @@ function buildGatePlan(readPackage, plan, {
   });
   return {
     version: GATE_PLAN_VERSION,
-    childGates: true,
+    childGates,
     packages,
     missingPackages: [...plan.missingPackages],
     brokenPackages: [...new Set(plan.brokenPackages.map(({ name }) => name))],
@@ -218,7 +219,7 @@ function readInstalledPackage(agentDir, name) {
     return {
       root,
       piExtensions: manifest.pi?.extensions,
-      ...commit !== undefined ? { commit } : typeof manifest.version === "string" ? { version: manifest.version } : {},
+      ...commit !== undefined ? { commit } : !isGitSource(name) && typeof manifest.version === "string" ? { version: manifest.version } : {},
       resolveExtension: (extension) => resolveInside(root, extension)
     };
   } catch (error) {
@@ -328,20 +329,24 @@ function globRegex(glob) {
   }
   return new RegExp(`^${source}$`);
 }
+function matches(pattern, file) {
+  const glob = normalize(pattern);
+  return globRegex(glob).test(file) || !glob.includes("/") && globRegex(glob).test(path2.posix.basename(file));
+}
 function applyFilter(extensions, filter) {
   const files = extensions.map(normalize);
   if (filter.length === 0)
     return [];
   const plain = filter.filter((pattern) => !/^[!+-]/.test(pattern));
-  let kept = new Set(plain.length > 0 ? files.filter((file) => plain.some((pattern) => globRegex(normalize(pattern)).test(file))) : files);
+  let kept = new Set(plain.length > 0 ? files.filter((file) => plain.some((pattern) => matches(pattern, file))) : files);
   for (const pattern of filter) {
-    const rest = normalize(pattern.slice(1));
+    const rest = pattern.slice(1);
     if (pattern.startsWith("!"))
-      kept = new Set([...kept].filter((file) => !globRegex(rest).test(file)));
+      kept = new Set([...kept].filter((file) => !matches(rest, file)));
     else if (pattern.startsWith("-"))
-      kept.delete(rest);
-    else if (pattern.startsWith("+") && files.includes(rest))
-      kept.add(rest);
+      kept.delete(normalize(rest));
+    else if (pattern.startsWith("+") && files.includes(normalize(rest)))
+      kept.add(normalize(rest));
   }
   return files.filter((file) => kept.has(file));
 }
@@ -354,16 +359,19 @@ function sourceIdentity(source) {
   const at = name.indexOf("@", 1);
   return at > 0 ? name.slice(0, at) : name;
 }
-function readPackageEntries(agentDir) {
+function readEntries(file) {
   const entries = new Map;
   let settings;
   try {
-    settings = JSON.parse(readFileSync4(path2.join(agentDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
-  } catch {
-    return entries;
+    settings = JSON.parse(readFileSync4(file, "utf8").replace(/^\uFEFF/, ""));
+  } catch (error) {
+    return isObject2(error) && error.code === "ENOENT" ? entries : undefined;
   }
-  const packages = isObject2(settings) && Array.isArray(settings.packages) ? settings.packages : [];
-  for (const entry of packages) {
+  if (!isObject2(settings))
+    return;
+  if (settings.packages !== undefined && !Array.isArray(settings.packages))
+    return;
+  for (const entry of settings.packages ?? []) {
     const source = typeof entry === "string" ? entry : isObject2(entry) && typeof entry.source === "string" ? entry.source : undefined;
     const identity = source === undefined ? undefined : sourceIdentity(source);
     if (identity !== undefined)
@@ -371,13 +379,38 @@ function readPackageEntries(agentDir) {
   }
   return entries;
 }
+function readPackageEntries(agentDir, projectDir) {
+  const user = readEntries(path2.join(agentDir, "settings.json"));
+  const project = projectDir === undefined ? new Map : readEntries(path2.join(projectDir, ".pi", "settings.json"));
+  return { ...user ? { user } : {}, ...project ? { project } : {} };
+}
+function entryKeeps(entry, extensions) {
+  if (entry === undefined)
+    return;
+  if (typeof entry === "string")
+    return { kept: extensions.map(normalize) };
+  if (!isObject2(entry) || entry.autoload === false)
+    return;
+  if (entry.extensions === undefined)
+    return { kept: extensions.map(normalize) };
+  const filter = Array.isArray(entry.extensions) ? entry.extensions.filter((item) => typeof item === "string") : [];
+  return { kept: applyFilter(extensions, filter), filter };
+}
 function packageFilter(entries, name, extensions) {
   const identity = sourceIdentity(name);
-  const entry = identity === undefined ? undefined : entries.get(identity);
-  if (!isObject2(entry) || entry.extensions === undefined)
-    return { filteredOff: false };
-  const filter = Array.isArray(entry.extensions) ? entry.extensions.filter((item) => typeof item === "string") : [];
-  return { filter, filteredOff: applyFilter(extensions, filter).length < extensions.length };
+  if (identity === undefined || entries.user === undefined || entries.project === undefined)
+    return { filteredOff: true };
+  const projectEntry = entries.project.get(identity);
+  const userKeeps = entryKeeps(entries.user.get(identity), extensions);
+  let result = userKeeps;
+  if (projectEntry !== undefined) {
+    const narrowing = isObject2(projectEntry) && projectEntry.autoload === false;
+    const projectKeeps = entryKeeps(narrowing ? { ...projectEntry, autoload: true } : projectEntry, extensions);
+    result = narrowing ? userKeeps && projectKeeps ? { kept: userKeeps.kept.filter((file) => projectKeeps.kept.includes(file)), filter: [...userKeeps.filter ?? [], ...projectKeeps.filter ?? []] } : undefined : projectKeeps;
+  }
+  if (result === undefined)
+    return { filteredOff: true };
+  return { ...result.filter ? { filter: result.filter } : {}, filteredOff: result.kept.length < extensions.length };
 }
 
 // plugins/safety/pi-src/child-gates/local-plan.ts
@@ -385,7 +418,8 @@ var errorText = (error) => error instanceof Error ? error.message : String(error
 function buildLocalPlan({
   agentDir,
   readPackage,
-  readExtras = readExtraPackages
+  readExtras = readExtraPackages,
+  projectDir
 }) {
   const problems = [];
   let extras = [];
@@ -397,23 +431,57 @@ function buildLocalPlan({
   const registration = buildRegistrationPlan(readPackage, extras, DEFAULT_PACKAGES);
   problems.push(...extraPackageProblems(agentDir, extras, registration));
   const gatePlan = () => {
-    const entries = readPackageEntries(agentDir);
+    const entries = readPackageEntries(agentDir, projectDir);
     return buildGatePlan(readPackage, registration, {
       problemCount: problems.length + registration.brokenPackages.length,
-      filterOf: (name, extensions) => packageFilter(entries, name, extensions)
+      filterOf: (name, extensions) => packageFilter(entries, name, extensions),
+      childGates: childGatesEnabled(readPackage, registration, entries)
     });
   };
   return { registration, gatePlan, problems };
 }
+var CHILD_GATES_PACKAGE = "@srobroek/pi-safety";
+var CHILD_GATES_FILE = /(?:^|\/)extensions\/child-gates\.js$/;
+function childGatesEnabled(readPackage, registration, entries) {
+  if (!registration.registeredPackages.includes(CHILD_GATES_PACKAGE))
+    return false;
+  const installed = readPackage(CHILD_GATES_PACKAGE);
+  const listed = Array.isArray(installed?.piExtensions) ? installed.piExtensions.filter((entry) => typeof entry === "string") : [];
+  const own = listed.filter((entry) => CHILD_GATES_FILE.test(entry));
+  if (own.length !== 1)
+    return false;
+  const filter = packageFilter(entries, CHILD_GATES_PACKAGE, own);
+  return !filter.filteredOff;
+}
+
+// plugins/safety/pi-src/child-gates/placement.ts
+import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync5, statSync as statSync2 } from "fs";
+import path3 from "path";
+function projectRoot(cwd) {
+  let current = path3.resolve(cwd);
+  while (true) {
+    if (["agents", "settings.json"].some((entry) => existsSync2(path3.join(current, ".pi", entry))) || existsSync2(path3.join(current, ".agents")))
+      return current;
+    const parent = path3.dirname(current);
+    if (parent === current)
+      return path3.resolve(cwd);
+    current = parent;
+  }
+}
 
 // plugins/safety/pi-src/child-gates-plan.ts
-if (process.argv.includes("--json")) {
+var args = process.argv.slice(2);
+var at = args.indexOf("--cwd-b64");
+var encoded = at >= 0 ? args[at + 1] : undefined;
+var valid = args.includes("--json") && (at < 0 || encoded !== undefined && /^[A-Za-z0-9_-]+$/.test(encoded));
+if (valid) {
   const agentDir = getAgentDir();
-  const { gatePlan } = buildLocalPlan({ agentDir, readPackage: createPackageReader(agentDir) });
+  const cwd = encoded === undefined ? undefined : Buffer.from(encoded, "base64url").toString("utf8");
+  const { gatePlan } = buildLocalPlan({ agentDir, readPackage: createPackageReader(agentDir), ...cwd ? { projectDir: projectRoot(cwd) } : {} });
   process.stdout.write(`${JSON.stringify(gatePlan())}
 `);
 } else {
-  process.stderr.write(`usage: child-gates-plan.js --json
+  process.stderr.write(`usage: child-gates-plan.js --json [--cwd-b64 <base64url cwd>]
 `);
   process.exitCode = 2;
 }

@@ -8,7 +8,9 @@
  */
 
 import { spawn } from "node:child_process"
-import type { MachineTransport, TransportResult } from "./attestation.ts"
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import type { MachineResolver, MachineTransport, TransportResult } from "./attestation.ts"
 
 /** The ssh options pi-subagents passes for saved-machine commands (`HERDR_SSH_BASE` in pi-subagents 0.90.0). */
 export const SSH_OPTIONS = [
@@ -42,8 +44,13 @@ export const REMOTE_PLAN_COMMAND = [
 	// biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion
 	'plan="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/npm/node_modules/@srobroek/pi-safety/child-gates-plan.js"',
 	'[ -f "$plan" ] || exit 3',
-	'exec node "$plan" --json',
+	'exec node "$plan" --json "$@"',
 ].join("; ")
+
+/** The child's cwd as the plan command's `--cwd-b64` argument: base64url, so it passes the remote shell unchanged. */
+export function cwdArgument(cwd: string | undefined): string[] {
+	return cwd === undefined ? [] : ["--cwd-b64", Buffer.from(cwd, "utf8").toString("base64url")]
+}
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 
@@ -113,28 +120,69 @@ function sshEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 	return { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", ...(source.HOME ? { HOME: source.HOME } : {}), ...(source.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: source.SSH_AUTH_SOCK } : {}) }
 }
 
-/** The default transport: Herdr's catalog for the target, then ssh for the plan command. */
+/**
+ * Whether the user settings give `machine` a Rex SSH host (`subagents.machines.<machine>.rex`). pi-subagents
+ * resolves such a name to Rex before it looks at Herdr (`resolveMachinePlacement`), so the Herdr catalog would name
+ * a different host.
+ */
+export function isRexMachine(agentDir: string, machine: string): boolean | undefined {
+	let settings: unknown
+	try {
+		settings = JSON.parse(readFileSync(path.join(agentDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""))
+	} catch (error) {
+		return error !== null && typeof error === "object" && "code" in error && error.code === "ENOENT" ? false : undefined
+	}
+	const record = (value: unknown) => (value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined)
+	const machines = record(record(record(settings)?.subagents)?.machines)
+	const entry = machines === undefined ? undefined : record(machines[machine])
+	return entry?.rex !== undefined
+}
+
+/**
+ * The default transport: a resolver that maps a selector to the host pi-subagents would launch on, and a probe that
+ * runs the plan command there over ssh. Only Herdr saved machines are attested; `local` (a pane on this machine)
+ * and Rex SSH hosts are refused.
+ */
 export function createHerdrTransport({
+	agentDir,
 	herdrBin = process.env.HERDR_BIN ?? "herdr",
 	sshBin = "ssh",
 	env = process.env,
 	run = runBounded,
 }: {
+	agentDir: string
 	herdrBin?: string
 	sshBin?: string
 	env?: NodeJS.ProcessEnv
 	run?: typeof runBounded
-} = {}): MachineTransport {
-	return async (machine, signal) => {
+}): { resolve: MachineResolver; transport: MachineTransport } {
+	const resolve: MachineResolver = async (machine, signal) => {
+		if (machine === "local") return { ok: false, reason: "machine 'local' runs in a new pane, which loads none of the required gates" }
+		const rex = isRexMachine(agentDir, machine)
+		if (rex === undefined) return { ok: false, reason: `child-gates cannot read the user settings to tell where machine '${machine}' is` }
+		if (rex) return { ok: false, reason: `machine '${machine}' is a Rex SSH host, which child-gates does not attest` }
 		const listed = await run(herdrBin, ["machine", "list", "--json"], env, signal)
-		if (listed.error !== undefined || listed.exitCode !== 0) return { exitCode: listed.exitCode, stdout: "", error: "herdr machine list failed", reason: "herdr machine list failed" }
-		let target: string
+		if (listed.error !== undefined || listed.exitCode !== 0) return { ok: false, reason: `child-gates could not list Herdr machines to find '${machine}'` }
 		try {
-			target = machineTarget(parseMachineCatalog(listed.stdout), machine)
+			const catalog = parseMachineCatalog(listed.stdout)
+			const target = machineTarget(catalog, machine)
+			const id = (catalog.find((entry) => entry.id === machine) ?? catalog.find((entry) => entry.label === machine))?.id ?? machine
+			return { ok: true, resolved: { machine, identity: `herdr:${id}:${target}`, target } }
 		} catch (error) {
-			const reason = error instanceof Error ? error.message : String(error)
-			return { exitCode: null, stdout: "", error: reason, reason }
+			return { ok: false, reason: error instanceof Error ? error.message : String(error) }
 		}
-		return run(sshBin, [...SSH_OPTIONS, ...(env.SSH_AUTH_SOCK ? ["-o", `IdentityAgent=${env.SSH_AUTH_SOCK}`] : []), target, `sh -c ${quote(REMOTE_PLAN_COMMAND)}`], sshEnv(env), signal)
 	}
+	const transport: MachineTransport = (resolved, signal) =>
+		run(
+			sshBin,
+			[
+				...SSH_OPTIONS,
+				...(env.SSH_AUTH_SOCK ? ["-o", `IdentityAgent=${env.SSH_AUTH_SOCK}`] : []),
+				resolved.target,
+				`sh -c ${quote(REMOTE_PLAN_COMMAND)} sh ${cwdArgument(resolved.cwd).join(" ")}`.trimEnd(),
+			],
+			sshEnv(env),
+			signal,
+		)
+	return { resolve, transport }
 }

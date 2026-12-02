@@ -211,7 +211,7 @@ function readInstalledPackage(agentDir: string, name: string) {
     return {
       root,
       piExtensions: manifest.pi?.extensions,
-      ...(commit !== undefined ? { commit } : typeof manifest.version === "string" ? { version: manifest.version } : {}),
+      ...(commit !== undefined ? { commit } : !isGitSource(name) && typeof manifest.version === "string" ? { version: manifest.version } : {}),
       resolveExtension: (extension: string) => resolveInside(root, extension),
     }
   } catch (error) {

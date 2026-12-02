@@ -8,6 +8,7 @@ import {
 	diffGatePlans,
 	type GatePlan,
 	type GatePlanPackage,
+	type MachineResolver,
 	type MachineTransport,
 	parseGatePlan,
 	parseSemver,
@@ -15,6 +16,9 @@ import {
 	updateHint,
 } from "./attestation.ts"
 import type { PackageReader } from "./registration.ts"
+
+/** A 64-hex-digit sha256 made of one repeated digit. */
+const H = (digit: string) => digit.repeat(64)
 
 const plan = (packages: GatePlan["packages"], extra: Partial<GatePlan> = {}): GatePlan => ({
 	version: 2,
@@ -26,10 +30,10 @@ const plan = (packages: GatePlan["packages"], extra: Partial<GatePlan> = {}): Ga
 	...extra,
 })
 
-const pkg = (name: string, extra: Partial<GatePlanPackage> = {}): GatePlanPackage => ({ name, extensions: [], filteredOff: false, ...extra })
-const SAFETY = pkg("@srobroek/pi-safety", { version: "3.1.0", extensions: [{ id: "cg-a-0", sha256: "aa" }, { id: "cg-a-1", sha256: "bb" }] })
-const NET = pkg("cc-safety-net", { version: "2.9.0", extensions: [{ id: "cg-b-0", sha256: "cc" }] })
-const GATES = pkg("git:github.com/acme/gates", { commit: "1".repeat(40), extensions: [{ id: "cg-g-0", sha256: "gg" }] })
+const pkg = (name: string, extra: Partial<GatePlanPackage> = {}): GatePlanPackage => ({ name, extensions: [{ id: `${name}-0`, sha256: H("0") }], filteredOff: false, ...extra })
+const SAFETY = pkg("@srobroek/pi-safety", { version: "3.1.0", extensions: [{ id: "cg-a-0", sha256: H("a") }, { id: "cg-a-1", sha256: H("b") }] })
+const NET = pkg("cc-safety-net", { version: "2.9.0", extensions: [{ id: "cg-b-0", sha256: H("c") }] })
+const GATES = pkg("git:github.com/acme/gates", { commit: "1".repeat(40), extensions: [{ id: "cg-g-0", sha256: H("d") }] })
 const LOCAL = plan([SAFETY, NET])
 
 const reasons = (local: GatePlan, remote: GatePlan, isAncestor?: Parameters<typeof diffGatePlans>[2]) =>
@@ -47,31 +51,51 @@ describe("the gate plan", () => {
 		const registration = { extensions: [{ id: "cg-g-1", path: "/pkg/b.ts" }], registeredPackages: ["gates"], missingPackages: ["other"], brokenPackages: [] }
 		const built = buildGatePlan(reader, registration, {
 			problemCount: 0,
-			hash: (file) => (file === "/pkg/b.ts" ? "b-hash" : "other"),
+			hash: (file) => (file === "/pkg/b.ts" ? H("b") : H("0")),
 			filterOf: (_name, extensions) => ({ filter: ["!a.ts"], filteredOff: extensions.includes("./a.ts") }),
+			childGates: false,
 		})
 		expect(built).toEqual(
-			plan([pkg("gates", { version: "1.2.3", extensions: [{ id: "cg-g-1", sha256: "b-hash" }], filter: ["!a.ts"], filteredOff: true })], { missingPackages: ["other"] }),
+			plan([pkg("gates", { version: "1.2.3", extensions: [{ id: "cg-g-1", sha256: H("b") }], filter: ["!a.ts"], filteredOff: true })], { missingPackages: ["other"], childGates: false }),
 		)
 		expect(JSON.stringify(built)).not.toContain("/pkg")
 	})
 
-	test("parses a printed plan and rejects anything else", () => {
+	test("parses a printed plan", () => {
 		expect(parseGatePlan(JSON.stringify(LOCAL))).toEqual(LOCAL)
-		expect(parseGatePlan("not json")).toBeUndefined()
-		expect(parseGatePlan(JSON.stringify({ ...LOCAL, version: 1 }))).toBeUndefined()
-		expect(parseGatePlan(JSON.stringify({ ...LOCAL, childGates: false }))).toBeUndefined()
-		expect(parseGatePlan(JSON.stringify({ ...LOCAL, packages: [{ name: "x", extensions: [{ id: "i" }], filteredOff: false }] }))).toBeUndefined()
+	})
+
+	test.each([
+		["not JSON", "not json"],
+		["another plan version", JSON.stringify({ ...LOCAL, version: 1 })],
+		["no childGates flag", JSON.stringify({ ...LOCAL, childGates: "yes" })],
+		["a duplicate package", JSON.stringify(plan([SAFETY, SAFETY]))],
+		["a package without extensions", JSON.stringify(plan([{ ...SAFETY, extensions: [] }]))],
+		["a duplicate extension id", JSON.stringify(plan([{ ...NET, extensions: [NET.extensions[0] as never, NET.extensions[0] as never] }]))],
+		["a sha256 that is not 64 hex digits", JSON.stringify(plan([{ ...NET, extensions: [{ id: "x", sha256: "cc" }] }]))],
+		["a version that is not semver", JSON.stringify(plan([{ ...NET, version: "latest" }]))],
+		["a short commit", JSON.stringify(plan([{ ...GATES, commit: "abc" }]))],
+		["neither version nor commit", JSON.stringify(plan([{ ...NET, version: undefined }]))],
+		["both version and commit", JSON.stringify(plan([{ ...NET, commit: "1".repeat(40) }]))],
+	])("rejects %s", (_name, text) => {
+		expect(parseGatePlan(text)).toBeUndefined()
 	})
 })
 
 describe("semver", () => {
+	const order = (a: string, b: string) => Math.sign(compareSemver(parseSemver(a) as never, parseSemver(b) as never))
+
 	test("orders versions, a pre-release before its release", () => {
-		const order = (a: string, b: string) => Math.sign(compareSemver(parseSemver(a) as never, parseSemver(b) as never))
 		expect(order("3.1.0", "3.0.9")).toBe(1)
 		expect(order("3.1.0-rc.1", "3.1.0")).toBe(-1)
 		expect(order("3.1.0", "3.1.0")).toBe(0)
 		expect(parseSemver("latest")).toBeUndefined()
+	})
+
+	test("compares numeric pre-release identifiers by value", () => {
+		expect(order("1.0.0-rc.2", "1.0.0-rc.10")).toBe(-1)
+		expect(order("1.0.0-alpha", "1.0.0-alpha.1")).toBe(-1)
+		expect(order("1.0.0-1", "1.0.0-alpha")).toBe(-1)
 	})
 })
 
@@ -81,11 +105,17 @@ describe("the plan diff", () => {
 	})
 
 	test("a remote plan with more packages passes", () => {
-		expect(reasons(LOCAL, plan([SAFETY, NET, pkg("@acme/extra")]))).toEqual([])
+		expect(reasons(LOCAL, plan([SAFETY, NET, pkg("@acme/extra", { version: "1.0.0" })]))).toEqual([])
 	})
 
-	test("a newer version within the same major passes, without comparing hashes", () => {
-		expect(reasons(LOCAL, plan([{ ...SAFETY, version: "3.2.0", extensions: [{ id: "cg-a-0", sha256: "new" }] }, NET]))).toEqual([])
+	test("a newer version within the same major passes when it registers every local gate", () => {
+		expect(reasons(LOCAL, plan([{ ...SAFETY, version: "3.2.0", extensions: [{ id: "cg-a-0", sha256: H("e") }, { id: "cg-a-1", sha256: H("f") }] }, NET]))).toEqual([])
+	})
+
+	test("a newer version that drops a gate fails", () => {
+		expect(reasons(LOCAL, plan([{ ...SAFETY, version: "3.2.0", extensions: [{ id: "cg-a-0", sha256: H("e") }] }, NET]))).toEqual([
+			"@srobroek/pi-safety: extension cg-a-1 is missing there",
+		])
 	})
 
 	test("a missing package fails", () => {
@@ -103,7 +133,7 @@ describe("the plan diff", () => {
 	})
 
 	test("at an equal version a different hash or a missing extension fails", () => {
-		const remote = plan([{ ...SAFETY, extensions: [{ id: "cg-a-0", sha256: "zz" }] }, NET])
+		const remote = plan([{ ...SAFETY, extensions: [{ id: "cg-a-0", sha256: H("f") }] }, NET])
 		expect(reasons(LOCAL, remote)).toEqual(["@srobroek/pi-safety: extension cg-a-0 sha256 differs at the same version", "@srobroek/pi-safety: extension cg-a-1 is missing there"])
 	})
 
@@ -118,13 +148,22 @@ describe("the plan diff", () => {
 		])
 	})
 
+	test("a remote where child-gates is not enabled fails", () => {
+		expect(reasons(LOCAL, plan([SAFETY, NET], { childGates: false }))).toEqual(["child-gates: child-gates is not enabled there"])
+	})
+
+	test("a local package with neither a version nor a proven commit fails", () => {
+		const unproven = pkg("git:github.com/acme/gates")
+		expect(reasons(plan([unproven]), plan([unproven]))).toEqual(["git:github.com/acme/gates: no proven version or commit here"])
+	})
+
 	describe("a git package", () => {
 		const local = plan([GATES])
 		const newer = "2".repeat(40)
 
 		test("the same commit passes, and its hashes count", () => {
 			expect(reasons(local, plan([GATES]))).toEqual([])
-			expect(reasons(local, plan([{ ...GATES, extensions: [{ id: "cg-g-0", sha256: "xx" }] }]))).toEqual(["git:github.com/acme/gates: extension cg-g-0 sha256 differs at the same version"])
+			expect(reasons(local, plan([{ ...GATES, extensions: [{ id: "cg-g-0", sha256: H("9") }] }]))).toEqual(["git:github.com/acme/gates: extension cg-g-0 sha256 differs at the same version"])
 		})
 
 		test("a commit that descends from this one passes", () => {
@@ -201,9 +240,10 @@ describe("attestation", () => {
 		}
 	}
 	const counting = (answer: () => GatePlan) => {
-		const state = { asked: 0 }
-		const transport: MachineTransport = async () => {
+		const state = { asked: 0, targets: [] as string[] }
+		const transport: MachineTransport = async (resolved) => {
 			state.asked++
+			state.targets.push(resolved.target)
 			return { exitCode: 0, stdout: JSON.stringify(answer()) }
 		}
 		return { transport, state }
@@ -219,6 +259,27 @@ describe("attestation", () => {
 		time.advance(1)
 		expect(await attestMachine({ machine: "box", local: LOCAL, transport, cache })).toEqual({ attested: true, cached: false })
 		expect(state.asked).toBe(2)
+	})
+
+	test("a label remapped to another host is probed again, at the new host", async () => {
+		const cache = new AttestationCache()
+		const { transport, state } = counting(() => LOCAL)
+		let host = "one.example"
+		const resolve: MachineResolver = async (machine) => ({ ok: true, resolved: { machine, identity: `herdr:${host}`, target: host } })
+		await attestMachine({ machine: "box", local: LOCAL, transport, cache, resolve })
+		host = "two.example"
+		expect(await attestMachine({ machine: "box", local: LOCAL, transport, cache, resolve })).toEqual({ attested: true, cached: false })
+		expect(state.targets).toEqual(["one.example", "two.example"])
+	})
+
+	test("a selector the resolver refuses is not probed", async () => {
+		const { transport, state } = counting(() => LOCAL)
+		const resolve: MachineResolver = async () => ({ ok: false, reason: "machine 'box' is a Rex SSH host, which child-gates does not attest" })
+		expect(await attestMachine({ machine: "box", local: LOCAL, transport, cache: new AttestationCache(), resolve })).toEqual({
+			attested: false,
+			reason: "machine 'box' is a Rex SSH host, which child-gates does not attest",
+		})
+		expect(state.asked).toBe(0)
 	})
 
 	test("a change to the local plan drops the pass", async () => {

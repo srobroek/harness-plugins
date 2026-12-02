@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test"
-import { applyFilter, packageFilter, sourceIdentity } from "./filters.ts"
+import { applyFilter, type PackageEntries, packageFilter, sourceIdentity } from "./filters.ts"
+
+const entries = (user: Record<string, unknown>, project: Record<string, unknown> = {}): PackageEntries => ({
+	user: new Map(Object.entries(user)),
+	project: new Map(Object.entries(project)),
+})
+const FILES = ["./extensions/safety.js", "./extensions/child-gates.js"]
 
 describe("pi package filters", () => {
-	test("no extensions key keeps everything, an empty list drops everything", () => {
+	test("an empty list drops everything", () => {
 		expect(applyFilter(["./extensions/a.js", "./extensions/b.js"], [])).toEqual([])
-		expect(packageFilter(new Map([["x", "npm:x"]]), "x", ["./a.js"])).toEqual({ filteredOff: false })
 	})
 
 	test("plain globs select, ! and - exclude, + adds an exact path back", () => {
@@ -16,6 +21,10 @@ describe("pi package filters", () => {
 		expect(applyFilter(files, ["**/*.ts"])).toEqual(["_kit/prereqs.ts"])
 	})
 
+	test("a pattern without a slash matches the basename, as pi does", () => {
+		expect(applyFilter(FILES, ["!child-gates.js"])).toEqual(["extensions/safety.js"])
+	})
+
 	test("a settings entry matches a package by pi's identity", () => {
 		expect(sourceIdentity("npm:cc-safety-net@2.8.3")).toBe("cc-safety-net")
 		expect(sourceIdentity("npm:@srobroek/pi-safety")).toBe("@srobroek/pi-safety")
@@ -23,12 +32,29 @@ describe("pi package filters", () => {
 		expect(sourceIdentity("https://github.com/acme/gates")).toBe("git:github.com/acme/gates")
 	})
 
+	test("a plain entry keeps everything", () => {
+		expect(packageFilter(entries({ "@srobroek/pi-safety": "npm:@srobroek/pi-safety" }), "@srobroek/pi-safety", FILES)).toEqual({ filteredOff: false })
+	})
+
 	test("a filter that drops one of a package's extensions switches it off", () => {
-		const entries = new Map<string, unknown>([["@srobroek/pi-safety", { source: "npm:@srobroek/pi-safety", extensions: ["!extensions/child-gates.js"] }]])
-		expect(packageFilter(entries, "@srobroek/pi-safety", ["./extensions/safety.js", "./extensions/child-gates.js"])).toEqual({
-			filter: ["!extensions/child-gates.js"],
-			filteredOff: true,
-		})
-		expect(packageFilter(entries, "@srobroek/pi-safety", ["./extensions/safety.js"]).filteredOff).toBe(false)
+		const user = entries({ "@srobroek/pi-safety": { source: "npm:@srobroek/pi-safety", extensions: ["!extensions/child-gates.js"] } })
+		expect(packageFilter(user, "@srobroek/pi-safety", FILES)).toEqual({ filter: ["!extensions/child-gates.js"], filteredOff: true })
+		expect(packageFilter(user, "@srobroek/pi-safety", ["./extensions/safety.js"]).filteredOff).toBe(false)
+	})
+
+	test("a package with no entry, autoload false, or unreadable settings counts as off", () => {
+		expect(packageFilter(entries({}), "@srobroek/pi-safety", FILES).filteredOff).toBe(true)
+		expect(packageFilter(entries({ "@srobroek/pi-safety": { source: "npm:@srobroek/pi-safety", autoload: false } }), "@srobroek/pi-safety", FILES).filteredOff).toBe(true)
+		expect(packageFilter({ project: new Map() }, "@srobroek/pi-safety", FILES).filteredOff).toBe(true)
+	})
+
+	test("a project entry replaces the user entry, and one with autoload false narrows it", () => {
+		const user = { "@srobroek/pi-safety": "npm:@srobroek/pi-safety" }
+		expect(packageFilter(entries(user, { "@srobroek/pi-safety": { source: "npm:@srobroek/pi-safety", extensions: ["extensions/safety.js"] } }), "@srobroek/pi-safety", FILES).filteredOff).toBe(true)
+		expect(
+			packageFilter(entries(user, { "@srobroek/pi-safety": { source: "npm:@srobroek/pi-safety", autoload: false, extensions: ["!child-gates.js"] } }), "@srobroek/pi-safety", FILES)
+				.filteredOff,
+		).toBe(true)
+		expect(packageFilter(entries(user, { "@srobroek/pi-safety": "npm:@srobroek/pi-safety" }), "@srobroek/pi-safety", FILES).filteredOff).toBe(false)
 	})
 })
