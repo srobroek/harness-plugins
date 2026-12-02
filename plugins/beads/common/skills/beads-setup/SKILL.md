@@ -100,12 +100,33 @@ remote add upstream` hint. It is a fork-workflow hint, not ledger sync.
 The generated `.beads/README.md` shows `bd update ID --status done`. In the setup change, replace that
 example with `bd close ID --reason "REASON"`.
 # REMOTE
-MUST verify `bd dolt remote list` shows `origin git+ssh://git@github.com/OWNER/REPO.git`
-(or git+https / git+file). When it prints `No remotes configured.`, run
-`bd dolt remote add origin git+ssh://git@github.com/OWNER/REPO.git`.
+MUST verify `bd dolt remote list` shows `origin git+https://github.com/OWNER/REPO.git`
+(or git+ssh / git+file). When it prints `No remotes configured.`, run
+`bd dolt remote add origin git+https://github.com/OWNER/REPO.git`.
 Use the same repository as the code. Run it only in that case. The ledger lives under `refs/dolt/data`, separate
 from branches. NEVER re-add an existing name: `bd dolt remote add` silently
 replaces it.
+# FEDERATED LEDGER
+When this ledger is shared through the Dolt remote with other machines, set up each
+machine that writes to it as follows. With leaf-only offload that is usually the home
+machine alone; a machine that runs only remote leaves needs no ledger. The
+`beads-ledger` skill (FEDERATED LEDGER) has the rules that
+apply when you claim, close and reclaim.
+
+1. The remote MUST be https. The `beads-preflight` check `remote-sync-configured`
+   warns on `git+ssh://`, `ssh://` and `git@host:path`, and its `fix` gives the
+   rewrite. To rewrite by hand, remove the remote, then add its https form:
+   `bd dolt remote remove origin`, then
+   `bd dolt remote add origin git+https://github.com/OWNER/REPO.git`. Here, and only
+   here, the remove comes first, so the add does not silently replace it.
+   Then run `bd dolt pull` to confirm that the machine authenticates over https.
+2. Export `BEADS_NODE_ID=<label>` on each machine, in its shell profile or its
+   per-user mise config, never in the committed `.beads/config.yaml`. Use the
+   machine's label, the name the lanes and `offload_host` use for it. The beads
+   plugin puts the label in every actor, and `bd reclaim` uses it to skip leases
+   that another machine granted. Without it, the actor falls back to the short
+   hostname and `bd reclaim` does not guard foreign leases.
+3. Join a machine with `bd bootstrap --yes` (see DETECT), never `bd init`.
 # FIRST PUSH + PROOF
 `bd dolt push` MUST print `Push complete.`. Prove it with
 `git ls-remote origin refs/dolt/data` returning non-empty output. `bd dolt push` can exit 0 and push nothing when no remote exists.

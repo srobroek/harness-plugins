@@ -7,6 +7,7 @@ import {
   agentActor,
   GateRefusal,
   gateEnabled,
+  hostLabel,
   type Options,
   type SessionChain,
   sessionChain,
@@ -149,6 +150,8 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     }
   }
   const on = (gate: Parameters<typeof gateEnabled>[1]) => gateEnabled(options, gate)
+  // The machine this server runs on, named in every subagent actor.
+  const host = hostLabel(deps.env ?? process.env)
   const admitter = new GateAdmitter(deps.run)
   const pinFor = store === undefined ? (deps.pinFor ?? sessionPinFor) : () => store
   const baseEnv = (): NodeJS.ProcessEnv => {
@@ -253,7 +256,7 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     if (call === undefined || call.command.trim() === "") return
     const chain = await chainFor(event.sessionID, event.agent)
     const env = pinnedEnvironment(call.cwd, baseEnv(), cachedPinFor)
-    const actor = agentActor(chain)
+    const actor = agentActor(chain, host)
     // Any shell call of a subagent may write under its actor (a function, a script, a status update),
     // so none runs while an older release of this session is mid-mutation.
     if (actor !== undefined) await lifecycle.awaitRelease(event.sessionID)

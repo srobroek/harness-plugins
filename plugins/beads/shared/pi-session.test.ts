@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { hostLabel } from "@srobroek/opencode-lib/beads-host"
 import type { SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import { actorCovers, isSubagentChild, piActor, sessionLineage } from "./pi-session.ts"
 
@@ -37,12 +38,20 @@ describe("sessionLineage", () => {
 })
 
 describe("piActor", () => {
-  test("joins the lineage under pi/", () => {
-    expect(piActor(["root", "child"])).toBe("pi/root/child")
+  test("joins the host and the lineage under pi/", () => {
+    expect(piActor(["root", "child"], "box")).toBe("pi/box/root/child")
+  })
+
+  test("defaults the host to this machine's label", () => {
+    expect(piActor(["root"])).toBe(`pi/${hostLabel()}/root`)
   })
 
   test("an unsafe own id is made safe", () => {
-    expect(piActor(["a b'c"])).toBe("pi/a_b_c")
+    expect(piActor(["a b'c"], "box")).toBe("pi/box/a_b_c")
+  })
+
+  test("actors on two hosts never cover each other", () => {
+    expect(actorCovers(piActor(["root"], "a"), piActor(["root", "child"], "b"))).toBe(false)
   })
 })
 

@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type ToolCallEventResult } from "@earendil-works/pi-coding-agent"
 import { isMutatingBdCommand } from "@srobroek/opencode-lib/bd-actor-gate"
 import { embeddedWriteRunner, resolveBdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
+import { hostLabel } from "@srobroek/opencode-lib/beads-host"
 import { sessionPinFor } from "@srobroek/opencode-lib/beads-store"
 import { readGitWrappers } from "@srobroek/opencode-lib/git-wrappers"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
@@ -142,6 +143,8 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const now = deps.now ?? Date.now
   const pinFor = deps.pinFor ?? sessionPinFor
   const readHeader = deps.readHeader ?? readSessionHeader
+  // The machine this pi runs on: named in every actor, and matched against an epic's offload_host.
+  const host = hostLabel(deps.env ?? process.env)
   // A pi started from a shell this plugin pinned inherits that pin; each session resolves its own.
   const baseEnv = (): NodeJS.ProcessEnv => withoutInheritedPin(deps.env ?? process.env)
   // `{ "beads": { "gitWrappers": [...], "retiredStores": [...] } }`: the only beads options pi reads.
@@ -209,7 +212,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     const parentSession = manager.getHeader()?.parentSession
     const header = parentSession === undefined || parentSession === "" ? { id } : { id, parentSession }
     const identity = {
-      actor: piActor(sessionLineage(header, readHeader)),
+      actor: piActor(sessionLineage(header, readHeader), host),
       child: isSubagentChild({ env: deps.env ?? process.env, parentSession, sessionFile: manager.getSessionFile() }),
     }
     identities.set(id, identity)
@@ -236,6 +239,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     if (decision.kind === "block") return { block: true, reason: refusalText(decision) }
     const work = await decideBeadWork(command, cwd, {
       actor,
+      host,
       env: selection.env,
       deadline,
       run,

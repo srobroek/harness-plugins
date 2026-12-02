@@ -32,7 +32,7 @@ export const STALE_LEASE_LIMIT = 50
 const SETUP_RULE = "see the beads-setup skill"
 export const BOOTSTRAP_FIX = "bd bootstrap --yes"
 export const INIT_FIX = "bd init --init-if-missing --skip-hooks --skip-agents"
-export const REMOTE_FIX = "bd dolt remote add origin git+ssh://git@github.com/OWNER/REPO.git"
+export const REMOTE_FIX = "bd dolt remote add origin git+https://github.com/OWNER/REPO.git"
 export const APPLY_NOTE = "No beads check has a safe automatic fix; --apply performed no mutation."
 
 type Env = Readonly<Record<string, string | undefined>>
@@ -467,6 +467,19 @@ const REMOTE_PREFIXES = [
   "git+file://",
 ]
 
+/**
+ * The https form of an ssh Dolt remote (`git+ssh://`, `ssh://` or scp-like `git@host:path`), or
+ * `undefined` for a remote that is not ssh. A port is dropped: it names the ssh port, not the
+ * https one. A ledger shared across hosts uses https, so every host authenticates the same way.
+ */
+export function httpsRemote(url: string): string | undefined {
+  const scheme = /^(?:git\+ssh|ssh):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/.exec(url)
+  if (scheme !== null) return `git+https://${scheme[1]}/${scheme[2]}`
+  const scp = /^[^@/:]+@([^/:]+):(?!\/)(.+)$/.exec(url)
+  if (scp !== null) return `git+https://${scp[1]}/${scp[2]}`
+  return undefined
+}
+
 export async function checkRemoteSync(state: PreflightState, deps: PreflightDeps): Promise<CheckOutcome> {
   const command = await runBd(["dolt", "remote", "list"], timeoutFor(state), deps)
   if (command.timedOut) return timeoutResult(command)
@@ -485,13 +498,23 @@ export async function checkRemoteSync(state: PreflightState, deps: PreflightDeps
       "no Dolt remote configured; bd dolt push exits 0 without pushing when no remote exists",
       REMOTE_FIX,
     )
+  const ssh: Array<[string, string]> = []
   for (const line of text.split(/\r\n|\r|\n/).filter((entry) => entry.trim() !== "")) {
     const fields = line.split(/\s+/).filter((field) => field !== "")
     if (fields.length !== 2) return result("skip", "bd dolt remote list returned an unrecognized remote list")
     const [remoteName, remoteUrl] = fields as [string, string]
     if (!/^[A-Za-z0-9._-]+$/.test(remoteName) || !REMOTE_PREFIXES.some((prefix) => remoteUrl.startsWith(prefix)))
       return result("skip", "bd dolt remote list returned an unrecognized remote list")
+    if (httpsRemote(remoteUrl) !== undefined) ssh.push([remoteName, remoteUrl])
   }
+  if (ssh.length > 0)
+    return result(
+      "warn",
+      `Dolt remote ${ssh.map(([name, url]) => `${name} (${url})`).join(", ")} uses ssh; a ledger shared across hosts needs a git+https remote`,
+      ssh
+        .map(([name, url]) => `bd dolt remote remove ${name} && bd dolt remote add ${name} ${httpsRemote(url)}`)
+        .join(" && "),
+    )
   return result("pass", "Dolt remote configured: yes")
 }
 

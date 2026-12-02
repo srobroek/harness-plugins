@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { hostLabel } from "@srobroek/opencode-lib/beads-host"
 import { piAgentDir, withPiAgentDir } from "@srobroek/opencode-lib/testing"
 import { setBdShowRunForTests } from "../opencode/src/bd-close-gate.ts"
 import type { BdRun } from "../opencode/src/gate-admission.ts"
@@ -13,6 +14,8 @@ import { type BeadsPiDeps, keptAlive, refusalText, setupBeadsPi, toolPath } from
 import { ownsBinding, writeDestination } from "./retired-stores.ts"
 import { piToolPath } from "./tool-path.ts"
 import { discoverWriteStore, type GitCommonDir, type WriteStore } from "./write-store.ts"
+
+const HOST = hostLabel({})
 
 // The real path: the write gate asks the store of the file a write really lands in, and macOS puts tmpdir behind /var -> /private/var.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "beads-pi-")))
@@ -136,7 +139,7 @@ describe("tracked foreground handoff", () => {
     expect(await f.emit("tool_call", event, ctxFor(ROOT))).toBeUndefined()
     const result = await f.emit("tool_result", { ...event, details, content: [{ type: "text", text: "DONE" }] }, ctxFor(ROOT))
     expect(seen).toHaveLength(1)
-    expect(seen[0]?.slice(0, 3)).toEqual(["proj-123", store, "pi/root/child"])
+    expect(seen[0]?.slice(0, 3)).toEqual(["proj-123", store, `pi/${HOST}/root/child`])
     expect(input.task).toContain(seen[0]?.[3] ?? "unreachable")
     if (verified) expect(result).toBeUndefined()
     else expect(result).toMatchObject({ isError: true, details: { handoff: "unverified" } })
@@ -204,12 +207,12 @@ describe("bash gate", () => {
     const { bash } = setup()
     const { result, command } = await bash("ls")
     expect(result).toBeUndefined()
-    expect(command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/root'; ls")
+    expect(command).toBe(`unset BEADS_ACTOR; export BD_ACTOR='pi/${HOST}/root'; ls`)
   })
 
   test("a child writes under its own actor below its root", async () => {
     const { bash } = setup()
-    expect((await bash("ls", CHILD)).command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/root/child'; ls")
+    expect((await bash("ls", CHILD)).command).toBe(`unset BEADS_ACTOR; export BD_ACTOR='pi/${HOST}/root/child'; ls`)
   })
 
   test("the session's store is pinned ahead of the command", async () => {
@@ -224,10 +227,10 @@ describe("bash gate", () => {
   })
 
   test("an unclaimed close is blocked and a claimed one passes", async () => {
-    const { bash } = setup({ "ab-1": { status: "open" }, "ab-2": { status: "in_progress", assignee: "pi/root" } })
+    const { bash } = setup({ "ab-1": { status: "open" }, "ab-2": { status: "in_progress", assignee: `pi/${HOST}/root` } })
     const blocked = await bash(`bd close ab-1 ${EVIDENCE}`)
     expect(blocked.result?.block).toBe(true)
-    expect(blocked.result?.reason).toContain("ab-1 (open), which this session (pi/root) has not claimed")
+    expect(blocked.result?.reason).toContain(`ab-1 (open), which this session (pi/${HOST}/root) has not claimed`)
     expect(blocked.result?.reason).toContain("(beads gate bd-claim-gate)")
     expect(blocked.command).toBe(`bd close ab-1 ${EVIDENCE}`)
     const passed = await bash(`bd close ab-2 ${EVIDENCE}`)
@@ -236,14 +239,14 @@ describe("bash gate", () => {
   })
 
   test("a parent closes its child's claim; the child may not close its parent's", async () => {
-    const { bash } = setup({ "ab-1": { status: "in_progress", assignee: "pi/root/child" }, "ab-2": { status: "in_progress", assignee: "pi/root" } })
+    const { bash } = setup({ "ab-1": { status: "in_progress", assignee: `pi/${HOST}/root/child` }, "ab-2": { status: "in_progress", assignee: `pi/${HOST}/root` } })
     expect((await bash(`bd close ab-1 ${EVIDENCE}`)).result).toBeUndefined()
-    expect((await bash(`bd close ab-2 ${EVIDENCE}`, CHILD)).result?.reason).toContain("held by pi/root")
+    expect((await bash(`bd close ab-2 ${EVIDENCE}`, CHILD)).result?.reason).toContain(`held by pi/${HOST}/root`)
   })
 
   test("an in_progress bead nobody holds is reopened through bd's guard, then claimed", async () => {
     const { bash } = setup({ "ab-1": { status: "in_progress", assignee: "" } })
-    const forced = await bash("bd update ab-1 --assignee pi/root --force")
+    const forced = await bash(`bd update ab-1 --assignee pi/${HOST}/root --force`)
     expect(forced.result?.reason).toContain("--if-status in_progress --if-assignee ''")
     const reopen = "bd update ab-1 --status open --if-status in_progress --if-assignee ''"
     const passed = await bash(reopen, CHILD)
@@ -253,13 +256,13 @@ describe("bash gate", () => {
   })
 
   test("a close without evidence is blocked", async () => {
-    const { bash, calls } = setup({ "ab-2": { status: "in_progress", assignee: "pi/root" } })
+    const { bash, calls } = setup({ "ab-2": { status: "in_progress", assignee: `pi/${HOST}/root` } })
     expect((await bash('bd close ab-2 --reason "done"')).result?.reason).toContain("(beads gate bd-close-evidence-gate)")
     expect(calls).toEqual([])
   })
 
   test("gitWrappers under the beads key lets close evidence cite a listed wrapper", async () => {
-    const table = { "ab-2": { status: "in_progress", assignee: "pi/root" } }
+    const table = { "ab-2": { status: "in_progress", assignee: `pi/${HOST}/root` } }
     const close = 'bd close ab-2 --reason "dgit push origin topic"'
     expect((await setup(table).bash(close)).result?.reason).toContain("(beads gate bd-close-evidence-gate)")
     const settingsPath = join(piAgentDir(root, { defaultModel: "m", beads: { gitWrappers: ["git", "dgit"] } }), "settings.json")
@@ -267,7 +270,7 @@ describe("bash gate", () => {
   })
 
   test("reads <agentDir>/settings.json alone: a stale beads.json and a project's .pi/settings.json are ignored", async () => {
-    const table = { "ab-2": { status: "in_progress", assignee: "pi/root" } }
+    const table = { "ab-2": { status: "in_progress", assignee: `pi/${HOST}/root` } }
     const close = (wrapper: string) => `bd close ab-2 --reason "${wrapper} push origin topic"`
     const dir = piAgentDir(root, { beads: { gitWrappers: ["git", "dgit"] } })
     writeFileSync(join(dir, "beads.json"), JSON.stringify({ gitWrappers: ["git", "hgit"] }))
@@ -317,7 +320,7 @@ describe("bash gate", () => {
     setupBeadsPi(fake.pi, deps)
     const event = { type: "tool_call", toolName: "bash", toolCallId: "dup-1", input: { command: "ls" } }
     await fake.emit("tool_call", event, ctxFor({ id: "dedupe" }))
-    expect(event.input.command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/dedupe'; ls")
+    expect(event.input.command).toBe(`unset BEADS_ACTOR; export BD_ACTOR='pi/${HOST}/dedupe'; ls`)
   })
 
   test("the result carries the gates' advisories and bd's contention hint", async () => {
@@ -340,12 +343,12 @@ describe("child write gate", () => {
     const { write } = setup({}, { pinFor: store })
     const result = await write("src/a.ts", CHILD)
     expect(result?.block).toBe(true)
-    expect(result?.reason).toContain("this subagent (pi/root/child) holds no claim")
+    expect(result?.reason).toContain(`this subagent (pi/${HOST}/root/child) holds no claim`)
     expect(result?.reason).toContain("(beads gate write-claim-gate)")
   })
 
   test("a child holding a claim writes, and bd is asked once per window", async () => {
-    const { write, calls } = setup({ "ab-1": { status: "in_progress", assignee: "pi/root/child" } }, { pinFor: store })
+    const { write, calls } = setup({ "ab-1": { status: "in_progress", assignee: `pi/${HOST}/root/child` } }, { pinFor: store })
     expect(await write("src/a.ts", CHILD)).toBeUndefined()
     expect(await write("src/b.ts", CHILD)).toBeUndefined()
     expect(calls).toHaveLength(1)
@@ -373,7 +376,7 @@ describe("child write gate", () => {
     const stores: Array<string | undefined> = []
     const run: BdRun = async (_cwd, _args, _deadline, env) => {
       stores.push(env?.BEADS_DIR)
-      const rows = holding ? [{ id: "ab-1", status: "in_progress", assignee: "pi/root/child" }] : []
+      const rows = holding ? [{ id: "ab-1", status: "in_progress", assignee: `pi/${HOST}/root/child` }] : []
       return { output: JSON.stringify({ schema_version: 1, data: rows }) }
     }
     return { stores, run }
@@ -562,7 +565,7 @@ describe("child write gate on a retired store", () => {
     const live = repoWith("active-live", undefined)
     const settings = settingsWith("active", [entryFor(retired)])
     expect((await gate(live, settings)).result?.block).toBe(true)
-    const held = { "ab-1": { status: "in_progress", assignee: "pi/root/child" } }
+    const held = { "ab-1": { status: "in_progress", assignee: `pi/${HOST}/root/child` } }
     const { write, calls } = setup(held, { pinFor: undefined, settingsPath: settings })
     expect(await write(join(live, "a.ts"), { ...CHILD, cwd: live })).toBeUndefined()
     expect(await write(join(live, "b.ts"), { ...CHILD, cwd: live })).toBeUndefined()
@@ -597,7 +600,7 @@ describe("child write gate on a retired store", () => {
       const asked: Array<{ store: string | undefined; cwd: string }> = []
       const run: BdRun = async (cwd, _args, _deadline, env) => {
         asked.push({ store: env?.BEADS_DIR, cwd })
-        const rows = env?.BEADS_DIR === holding ? [{ id: "ab-1", status: "in_progress", assignee: "pi/root/child" }] : []
+        const rows = env?.BEADS_DIR === holding ? [{ id: "ab-1", status: "in_progress", assignee: `pi/${HOST}/root/child` }] : []
         return { output: JSON.stringify({ schema_version: 1, data: rows }) }
       }
       return { asked, gate: setup({}, { pinFor: undefined, settingsPath: settings, run }) }
@@ -636,7 +639,7 @@ describe("child write gate on a retired store", () => {
     const asked: Array<{ store: string | undefined; cwd: string }> = []
     const run: BdRun = async (cwd, _args, _deadline, env) => {
       asked.push({ store: env?.BEADS_DIR, cwd })
-      const rows = env?.BEADS_DIR === holding ? [{ id: "ab-1", status: "in_progress", assignee: "pi/root/child" }] : []
+      const rows = env?.BEADS_DIR === holding ? [{ id: "ab-1", status: "in_progress", assignee: `pi/${HOST}/root/child` }] : []
       return { output: JSON.stringify({ schema_version: 1, data: rows }) }
     }
     return { asked, run }
@@ -892,7 +895,7 @@ describe("beads_preflight tool", () => {
       ["actor-identity", "pass"],
     ])
     expect(result?.content[1]).toEqual({ type: "text", text: "No beads check has a safe automatic fix; --apply performed no mutation." })
-    expect(seen[0]?.BD_ACTOR).toBe("pi/root/child")
+    expect(seen[0]?.BD_ACTOR).toBe(`pi/${HOST}/root/child`)
   })
 
   test("an unknown check id is a tool error", async () => {

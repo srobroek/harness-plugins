@@ -262,3 +262,46 @@ or continue as though the remote were current. If the final attempt may have
 applied remotely but its result is unknown, report the sync as UNKNOWN and do
 not claim that the ledger is synchronized. Re-run `bd dolt pull` before trusting
 a read that decides assignment after any retry sequence.
+
+# FEDERATED LEDGER
+A ledger shared across machines (one Dolt remote) follows these rules wherever a
+`bd` write happens. Set it up with the `beads-setup` skill (FEDERATED LEDGER):
+an https remote and a `BEADS_NODE_ID` per machine.
+
+Offloaded work runs as leaf agents only. The orchestrator, landing and the
+ledger stay on the home machine. A remote leaf normally makes no ledger writes:
+its orchestrator claims and closes the leaf's beads, and records its progress.
+The rules below still bind any host that does write.
+
+- **Actor.** The beads plugin names the host in every actor it sets:
+  `<harness>/<host>/<session>...` (for example `pi/<host>/<root>/<child>`). The
+  host is `BEADS_NODE_ID`, else the short hostname. An assignee shows which
+  machine holds the lease.
+- **Claim.** Run each step as its own command, so the claim stays a plain
+  tracked `bd update ID --claim`:
+  1. `bd dolt pull`
+  2. `bd update ID --claim`
+  3. `bd dolt push`, at once
+  4. `bd show ID --json`, and compare `assignee` with your actor
+     (`echo "${BEADS_ACTOR:-$BD_ACTOR}"`).
+  When the assignee is another actor, another host won the race: back off. If
+  your claim landed locally but lost on the remote, release only your own claim
+  (`bd unclaim ID --if-assignee "<your actor>"`), pull again, and report the
+  bead as taken. NEVER overwrite the other holder.
+- **Close.** `bd dolt pull`, then `bd close ID --reason ...`, then `bd dolt push`.
+- **Reclaim.** NEVER release a lease whose actor names another host. With
+  `BEADS_NODE_ID` set, `bd reclaim` skips leases another replica granted; keep it
+  that way. NEVER run bare `bd reclaim --any-replica`. Use
+  `--any-replica --id ID` only when that host is gone for good. Scope a manual
+  reclaim with `--assignee` values that name this host. The bulk reclaim
+  recipe under BULK MUTATION applies only to beads whose assignee names this
+  host.
+- **Epic host.** An epic may carry `offload_host=<label>` in its metadata
+  (`bd update EPIC --set-metadata offload_host=<label>`). A lane on another host
+  does not claim that epic's beads, its own or any descendant's, until the epic's
+  owner moves the field. On pi the claim gate (`bd-epic-host-gate`) refuses such
+  a claim; on other harnesses, check the epic before claiming.
+- **Epic status.** The orchestrator comments on its epic with `bd comment EPIC
+  "..."` at each milestone and when a lane finishes. Each comment lists what
+  landed, what is in review and what is blocked (with the PR or the blocker), and
+  the host the lane ran on. Run `bd dolt push` after each comment.

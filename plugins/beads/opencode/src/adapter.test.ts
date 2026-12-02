@@ -2,10 +2,12 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { agentActor, blockReason, gateEnabled, sessionChain, shellInput } from "@srobroek/opencode-lib/beads-host"
+import { agentActor, blockReason, gateEnabled, hostLabel, sessionChain, shellInput } from "@srobroek/opencode-lib/beads-host"
 import { closeInvocations, parse, parsedInvocations } from "@srobroek/opencode-lib/beads-shell"
 import { CONTENTION_ADVISORY, confirmClaims, contentionAdvisory, inspectClaim, readClaimState, withJson } from "./claims.ts"
 import { claimJson, recordResult } from "./test-support.ts"
+
+const HOST = hostLabel({})
 
 describe("a claim that carries or inherits any ledger selector is never tracked", () => {
   const claim = (command: string, inherited: NodeJS.ProcessEnv = {}) =>
@@ -201,7 +203,7 @@ describe("host", () => {
     const parents: Record<string, string | undefined> = { c: "b", b: "a", a: undefined }
     const chain = await sessionChain("c", "general", async (id) => ({ parentID: parents[id] }))
     expect(chain).toEqual({ sessionID: "c", parentID: "b", rootID: "a", agent: "general" })
-    expect(agentActor(chain)).toBe("opencode/a/general/c")
+    expect(agentActor(chain)).toBe(`opencode/${HOST}/a/general/c`)
     const main = await sessionChain("a", "build", async (id) => ({ parentID: parents[id] }))
     expect(agentActor(main)).toBeUndefined()
     const broken = await sessionChain("c", "general", async () => {

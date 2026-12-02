@@ -468,6 +468,17 @@ def check_stale_leases(state: dict[str, Any]) -> dict[str, Any]:
 
 
 
+def https_remote(url: str) -> str | None:
+    """The https form of an ssh Dolt remote, or None when the remote is not ssh. A port is dropped."""
+    scheme = re.fullmatch(r"(?:git\+ssh|ssh)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+)", url)
+    if scheme:
+        return f"git+https://{scheme.group(1)}/{scheme.group(2)}"
+    scp = re.fullmatch(r"[^@/:]+@([^/:]+):(?!/)(.+)", url)
+    if scp:
+        return f"git+https://{scp.group(1)}/{scp.group(2)}"
+    return None
+
+
 def check_remote_sync(state: dict[str, Any]) -> dict[str, Any]:
     command = run_bd(["dolt", "remote", "list"], timeout_for(state))
     if command.timed_out:
@@ -483,10 +494,11 @@ def check_remote_sync(state: dict[str, Any]) -> dict[str, Any]:
         return result(
             "warn",
             "no Dolt remote configured; bd dolt push exits 0 without pushing when no remote exists",
-            "bd dolt remote add origin git+ssh://git@github.com/OWNER/REPO.git",
+            "bd dolt remote add origin git+https://github.com/OWNER/REPO.git",
         )
     lines = [line for line in text.splitlines() if line.strip()]
     valid_prefixes = ("http://", "https://", "ssh://", "git://", "git@", "file://", "git+ssh://", "git+https://", "git+http://", "git+file://")
+    ssh: list[tuple[str, str]] = []
     for line in lines:
         fields = line.split()
         if len(fields) != 2:
@@ -496,6 +508,15 @@ def check_remote_sync(state: dict[str, Any]) -> dict[str, Any]:
         valid_url = remote_url.startswith(valid_prefixes)
         if not valid_name or not valid_url:
             return result("skip", "bd dolt remote list returned an unrecognized remote list")
+        if https_remote(remote_url) is not None:
+            ssh.append((remote_name, remote_url))
+    if ssh:
+        named = ", ".join(f"{name} ({url})" for name, url in ssh)
+        return result(
+            "warn",
+            f"Dolt remote {named} uses ssh; a ledger shared across hosts needs a git+https remote",
+            " && ".join(f"bd dolt remote remove {name} && bd dolt remote add {name} {https_remote(url)}" for name, url in ssh),
+        )
     return result("pass", "Dolt remote configured: yes")
 
 

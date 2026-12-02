@@ -1043,6 +1043,7 @@ function leadingAssignments(argv) {
   return argv.slice(0, end < 0 ? argv.length : end);
 }
 // lib/src/beads-host.ts
+import { hostname as osHostname } from "os";
 function gateEnabled(options, gate) {
   const gates = options?.gates;
   if (gates === null || typeof gates !== "object")
@@ -1053,6 +1054,14 @@ function gateEnabled(options, gate) {
   if (value !== null && typeof value === "object")
     return value.enabled !== false;
   return true;
+}
+var HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+function hostLabel(env = process.env, hostname = osHostname) {
+  const raw = (env.BEADS_NODE_ID ?? "").trim() || (hostname().split(".", 1)[0] ?? "");
+  if (HOST_SEGMENT.test(raw))
+    return raw;
+  const safe = raw.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[._-]+/, "").slice(0, 63);
+  return safe === "" ? "host" : safe;
 }
 
 // lib/src/bd-actor-gate.ts

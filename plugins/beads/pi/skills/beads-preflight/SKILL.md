@@ -42,6 +42,6 @@ It performs no ledger mutation.
 | `actor-identity` | Neither actor environment variable is non-blank. | In a main session run `export BEADS_ACTOR='your-name'`; the beads plugin supplies a subagent's actor. |
 | `ready-work-readable` | `bd ready --json` failed. Its JSON was unparseable or unknown-shaped. | For `no beads database found`, follow the `store-reachable` remedy (the `beads-setup` skill); otherwise repair the Beads store. |
 | `no-stale-lease-on-open-work` | The verified JSON lease scan could not run. Its result could not be parsed. | Run `bd unclaim ID` for each stale assigned bead. |
-| `remote-sync-configured` | This check never fails. | No remotes configured is a `warn`; add one with `bd dolt remote add origin git+ssh://git@github.com/OWNER/REPO.git`. A `skip` means `bd dolt remote list` could not determine the setting read-only. |
+| `remote-sync-configured` | This check never fails. | No remotes configured is a `warn`; add one with `bd dolt remote add origin git+https://github.com/OWNER/REPO.git`. An ssh remote (`git+ssh://`, `ssh://`, `git@host:path`) is a `warn` too: a ledger shared across hosts needs https. Its `fix` removes the remote and adds the https form (`beads-setup`, FEDERATED LEDGER). A `skip` means `bd dolt remote list` could not determine the setting read-only. |
 
 A stale lease is a `warn`, never a failure. The script never runs `bd unclaim` or any synchronization command.

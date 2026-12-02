@@ -85,24 +85,59 @@ class BeadsPreflightRegressionTests(unittest.TestCase):
         with patch.object(preflight, "run_bd", return_value=command):
             result = preflight.check_remote_sync({"timeout_seconds": 1})
         self.assertEqual(result["status"], "warn")
-        self.assertEqual(result["fix"], "bd dolt remote add origin git+ssh://git@github.com/OWNER/REPO.git")
+        self.assertEqual(result["fix"], "bd dolt remote add origin git+https://github.com/OWNER/REPO.git")
         self.assertIn("bd dolt push exits 0 without pushing", result["detail"])
 
-    def test_git_ssh_remote_passes(self) -> None:
-        command = preflight.CommandResult(0, "origin git+ssh://git@github.com/srobroek/omp-plugins.git\n", "")
+    def test_git_ssh_remote_warns_with_https_rewrite(self) -> None:
+        command = preflight.CommandResult(0, "origin git+ssh://git@github.com/OWNER/REPO.git\n", "")
+        with patch.object(preflight, "run_bd", return_value=command):
+            result = preflight.check_remote_sync({"timeout_seconds": 1})
+        self.assertEqual(result["status"], "warn")
+        self.assertIn("origin (git+ssh://git@github.com/OWNER/REPO.git) uses ssh", result["detail"])
+        self.assertEqual(
+            result["fix"], "bd dolt remote remove origin && bd dolt remote add origin git+https://github.com/OWNER/REPO.git"
+        )
+
+    def test_git_https_remote_passes(self) -> None:
+        command = preflight.CommandResult(0, "origin git+https://github.com/OWNER/REPO.git\n", "")
         with patch.object(preflight, "run_bd", return_value=command):
             result = preflight.check_remote_sync({"timeout_seconds": 1})
         self.assertEqual(result["status"], "pass")
 
-    def test_multiple_valid_remotes_pass(self) -> None:
+    def test_multiple_https_remotes_pass(self) -> None:
         command = preflight.CommandResult(
             0,
-            "origin git+ssh://git@github.com/srobroek/omp-plugins.git\nbackup git+https://example.test/ledger.git\n",
+            "origin git+https://github.com/OWNER/REPO.git\nbackup git+https://example.test/ledger.git\n",
             "",
         )
         with patch.object(preflight, "run_bd", return_value=command):
             result = preflight.check_remote_sync({"timeout_seconds": 1})
         self.assertEqual(result["status"], "pass")
+
+    def test_one_ssh_remote_among_several_warns_for_that_remote(self) -> None:
+        command = preflight.CommandResult(
+            0, "origin git+https://github.com/OWNER/REPO.git\nbackup git@example.test:team/ledger.git\n", ""
+        )
+        with patch.object(preflight, "run_bd", return_value=command):
+            result = preflight.check_remote_sync({"timeout_seconds": 1})
+        self.assertEqual(result["status"], "warn")
+        self.assertEqual(
+            result["fix"], "bd dolt remote remove backup && bd dolt remote add backup git+https://example.test/team/ledger.git"
+        )
+
+    def test_https_remote_rewrites(self) -> None:
+        cases = {
+            "git+ssh://git@github.com/OWNER/REPO.git": "git+https://github.com/OWNER/REPO.git",
+            "ssh://git@example.test:2222/team/ledger": "git+https://example.test/team/ledger",
+            "git+ssh://example.test/ledger.git": "git+https://example.test/ledger.git",
+            "git@example.test:team/ledger.git": "git+https://example.test/team/ledger.git",
+            "git+https://github.com/OWNER/REPO.git": None,
+            "https://user@example.test/ledger.git": None,
+            "file:///srv/ledger": None,
+        }
+        for url, expected in cases.items():
+            with self.subTest(url=url):
+                self.assertEqual(preflight.https_remote(url), expected)
 
     def test_garbage_remote_line_skips(self) -> None:
         command = preflight.CommandResult(0, "this is garbage\n", "")

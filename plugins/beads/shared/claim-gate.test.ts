@@ -8,12 +8,18 @@ import {
   CLAIM_GATE,
   closeEvidenceRefusal,
   decideBeadWork,
+  EPIC_HOST_GATE,
   EVIDENCE_GATE,
   existingDirectory,
   hasCheckableEvidence,
   heldClaimArgs,
   holdsClaim,
+  hostReservation,
+  type IssueRow,
   issueRows,
+  RECLAIM_HOST_GATE,
+  reclaimRefusal,
+  reservedElsewhere,
   unclaimedBeads,
   WRITE_CLAIM_GATE,
   workSites,
@@ -25,7 +31,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 const ACTOR = "pi/root"
 
-type Bead = { status: string; assignee?: string }
+type Bead = { status: string; assignee?: string; parent?: string; metadata?: Record<string, unknown> | string }
 
 /** A fake `bd show --json` over a fixed table, in bd 1.3.1's envelope, recording every call. */
 function fakeShow(table: Record<string, Bead>, calls: string[][] = []): BdRun {
@@ -41,10 +47,11 @@ function fakeShow(table: Record<string, Bead>, calls: string[][] = []): BdRun {
   }
 }
 
-async function decide(command: string, table: Record<string, Bead>, calls: string[][] = [], actor = ACTOR) {
+async function decide(command: string, table: Record<string, Bead>, calls: string[][] = [], actor = ACTOR, host = "home") {
   const env = {}
   return decideBeadWork(command, root, {
     actor,
+    host,
     env,
     deadline: Date.now() + 5_000,
     run: fakeShow(table, calls),
@@ -55,6 +62,10 @@ async function decide(command: string, table: Record<string, Bead>, calls: strin
 const EVIDENCE = '--reason "bun test x.test.ts: 3 pass"'
 
 describe("workSites", () => {
+  test("a claim is a claim site, in both spellings", () => {
+    expect(workSites("bd update ab-1 --claim").map((site) => [site.verb, site.ids])).toEqual([["claim", ["ab-1"]]])
+    expect(workSites("bd claim ab-1").map((site) => [site.verb, site.ids])).toEqual([["claim", ["ab-1"]]])
+  })
   test("a close names its ids and reasons in every spelling", () => {
     const [site] = workSites(`bd close ab-1 ab-2 --reason "ran bun test" -r=second --reason-file notes.md`)
     expect(site?.verb).toBe("close")
@@ -70,9 +81,9 @@ describe("workSites", () => {
     expect(workSites("bd done ab-1 -r x")[0]?.verb).toBe("close")
   })
 
-  test("a claim starts work and is not gated", () => {
-    expect(workSites("bd update ab-1 --claim")).toEqual([])
-    expect(workSites("bd update ab-1 --claim=true --notes n")).toEqual([])
+  test("a claim is a claim site, not a lifecycle update", () => {
+    expect(workSites("bd update ab-1 --claim").map((site) => site.verb)).toEqual(["claim"])
+    expect(workSites("bd update ab-1 --claim=true --notes n").map((site) => site.verb)).toEqual(["claim"])
   })
 
   test("an update skips its option values", () => {
@@ -383,6 +394,7 @@ describe("decideBeadWork", () => {
       const env = {}
       return decideBeadWork(command, repo, {
         actor: ACTOR,
+        host: "home",
         env,
         deadline: Date.now() + 5_000,
         run: run(table),
@@ -446,8 +458,80 @@ describe("decideBeadWork", () => {
 
   test("commands without gated work never ask bd", async () => {
     const calls: string[][] = []
-    expect(await decide("git status && bd ready --json && bd update p-ab-1 --claim", {}, calls)).toBeUndefined()
+    expect(await decide("git status && bd ready --json && bd update p-ab-1 --notes n", {}, calls)).toBeUndefined()
     expect(calls).toEqual([])
+  })
+
+  test("a claim reads only the bead it names, for its epic host", async () => {
+    const calls: string[][] = []
+    expect(await decide("bd update p-ab-1 --claim", { "p-ab-1": { status: "open" } }, calls)).toBeUndefined()
+    expect(calls).toEqual([["show", "p-ab-1", "--json"]])
+  })
+})
+
+describe("reclaim host gate", () => {
+  test("refuses a bare --any-replica and lets bd's narrow form and a plain reclaim through", async () => {
+    expect((await decide("bd reclaim --any-replica", {}))?.gate).toBe(RECLAIM_HOST_GATE)
+    expect(reclaimRefusal("bd reclaim --older-than 0s --any-replica")?.gate).toBe(RECLAIM_HOST_GATE)
+    expect(reclaimRefusal("bd reclaim --any-replica --id ab-1")).toBeUndefined()
+    expect(reclaimRefusal("bd reclaim --any-replica --id=ab-1")).toBeUndefined()
+    expect(reclaimRefusal("bd reclaim")).toBeUndefined()
+    expect(reclaimRefusal("bd reclaim --any-replica --help")).toBeUndefined()
+  })
+})
+
+describe("epic host gate", () => {
+  const ledger: Record<string, Bead> = {
+    "ab-epic": { status: "open", metadata: { offload_host: "lane-b" } },
+    "ab-feat": { status: "open", parent: "ab-epic" },
+    "ab-task": { status: "open", parent: "ab-feat" },
+    "ab-free": { status: "open" },
+    "ab-text": { status: "open", metadata: '{"offload_host":"lane-b"}' },
+  }
+
+  test("refuses a claim under an epic another host owns, naming the owner and the move", async () => {
+    const refusal = await decide("bd update ab-task --claim", ledger, [], ACTOR, "home")
+    expect(refusal?.gate).toBe(EPIC_HOST_GATE)
+    expect(refusal?.cause).toContain("ab-task belongs to ab-epic, whose offload_host=lane-b")
+    expect(refusal?.cause).toContain("runs on home")
+    expect(refusal?.resolution).toContain("bd update ab-epic --set-metadata offload_host=home")
+  })
+
+  test("lets the owning host claim, whatever the case of its label", async () => {
+    expect(await decide("bd update ab-task --claim", ledger, [], ACTOR, "Lane-B")).toBeUndefined()
+  })
+
+  test("bd claim and metadata as JSON text are read the same way", async () => {
+    expect((await decide("bd claim ab-text", ledger, [], ACTOR, "home"))?.gate).toBe(EPIC_HOST_GATE)
+  })
+
+  test("a bead with no reserved ancestor is claimed with one lookup", async () => {
+    const calls: string[][] = []
+    expect(await decide("bd update ab-free --claim", ledger, calls)).toBeUndefined()
+    expect(calls).toEqual([["show", "ab-free", "--json"]])
+  })
+
+  test("an ancestor that cannot be read refuses the claim", async () => {
+    const orphan = { "ab-child": { status: "open", parent: "ab-gone" } }
+    const refusal = await decide("bd update ab-child --claim", orphan)
+    expect(refusal?.gate).toBe(EPIC_HOST_GATE)
+    expect(refusal?.cause).toContain("could not be read")
+  })
+
+  test("a claim with no literal id is left to bd", async () => {
+    const calls: string[][] = []
+    expect(await decide("bd update --claim", ledger, calls)).toBeUndefined()
+    expect(await decide("bd update $ID --claim", ledger, calls)).toBeUndefined()
+    expect(calls).toEqual([])
+  })
+
+  test("hostReservation stops at a cycle", async () => {
+    const loop: Record<string, IssueRow> = {
+      a: { id: "a", status: "open", assignee: "", parent: "b" },
+      b: { id: "b", status: "open", assignee: "", parent: "a" },
+    }
+    expect(await hostReservation(loop.a as IssueRow, async (id) => loop[id])).toBeUndefined()
+    expect(reservedElsewhere(undefined, "home")).toBe(false)
   })
 })
 
