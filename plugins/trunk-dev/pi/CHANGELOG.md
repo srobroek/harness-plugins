@@ -1,3 +1,9 @@
+## trunk-dev [1.1.0](https://github.com/srobroek/harness-plugins/compare/trunk-dev--v1.0.1...trunk-dev--v1.1.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## trunk-dev [1.0.1](https://github.com/srobroek/harness-plugins/compare/trunk-dev--v1.0.0...trunk-dev--v1.0.1) (2026-11-29)
 
 ### Bug Fixes

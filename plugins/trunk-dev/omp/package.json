@@ -1,6 +1,6 @@
 {
   "name": "@agent-plugins/trunk-dev",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: Conventional Commit and main-push gates, skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
   "private": true,
   "omp": {
