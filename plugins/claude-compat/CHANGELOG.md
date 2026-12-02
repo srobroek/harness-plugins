@@ -1,3 +1,9 @@
+## claude-compat [0.6.0](https://github.com/srobroek/harness-plugins/compare/claude-compat--v0.5.4...claude-compat--v0.6.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## claude-compat [0.5.4](https://github.com/srobroek/harness-plugins/compare/claude-compat--v0.5.3...claude-compat--v0.5.4) (2026-11-25)
 
 ## claude-compat [0.5.3](https://github.com/srobroek/harness-plugins/compare/claude-compat--v0.5.2...claude-compat--v0.5.3) (2026-11-24)
