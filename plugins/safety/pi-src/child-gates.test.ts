@@ -852,6 +852,51 @@ describe("the real pi-subagents 0.90.0 registry", () => {
     })
   })
 
+  // P1 duplicate installs: two installs share the process-global registry, so child-gates registers once.
+  test("two installs of 0.90.0 that share one registry get one registration, and local launches pass", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const gates = realGates(dir, launchTools(copyPiSubagents(path.join(dir, "npm/node_modules/pi-subagents")), copyPiSubagents(path.join(dir, "project/.pi/npm/node_modules/pi-subagents"))))
+      await gates.start()
+      expect(shared.resolveRequiredChildExtensions(gates.sessionId).map((entry: { id: string }) => entry.id)).toContain("cg-self")
+      expect(await gates.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      await gates.stop()
+      expect(shared.resolveRequiredChildExtensions(gates.sessionId)).toEqual([])
+    })
+  })
+
+  test("a registry that refuses partway keeps the registrations already made, and shutdown releases them", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const real = await import(path.join(PI_SUBAGENTS_DIR, "bundle", "required-child-extensions.js"))
+      const pi = fakePi()
+      const sessionId = `partial-${Math.random().toString(36).slice(2)}`
+      writeFileSync(path.join(dir, "own.ts"), "export default () => {}")
+      createChildGatesExtension({
+        agentDir: dir,
+        home: dir,
+        builtinAgentDirs: [path.join(dir, "builtin-agents")],
+        readExtras: () => [],
+        discover: async () => ({
+          apis: [
+            { id: "real", admitsPlacements: false, register: real.registerRequiredChildExtensions },
+            { id: "other", admitsPlacements: false, register: () => { throw new Error("refused") } },
+          ],
+          problems: [],
+          launchToolsFound: true,
+        }),
+        ownExtension: path.join(dir, "own.ts"),
+        log: () => {},
+      })(pi.api as never)
+      await pi.handler("session_start")({}, session(sessionId, dir))
+      expect(shared.resolveRequiredChildExtensions(sessionId).length).toBeGreaterThan(0)
+      const verdict = (await pi.handler("tool_call")({ toolName: "subagent", input: { agent: "coder", task: "t" } }, session(sessionId, dir))) as { reason: string }
+      expect(verdict.reason).toContain("pi-subagents: its registry refused child-gates' registration")
+      await pi.handler("session_shutdown")()
+      expect(shared.resolveRequiredChildExtensions(sessionId)).toEqual([])
+    })
+  })
+
   test("no reported source refuses every launch and says the other routes are unprotected", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const gates = realGates(dir, launchTools(undefined))

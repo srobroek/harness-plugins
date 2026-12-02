@@ -380,6 +380,18 @@ async function loadApi(root) {
     throw new Error("its export has no registerRequiredChildExtensions function");
   return { id: modulePath, register: api.registerRequiredChildExtensions, admitsPlacements: supportsPlacementAdmission(api) };
 }
+function sameRegistry(a, b) {
+  const sessionId = `child-gates-registry-probe-${process.pid}-${Math.random().toString(36).slice(2)}`;
+  const probe = a.register({ sessionId, extensions: [] });
+  try {
+    b.register({ sessionId, extensions: [] }).dispose();
+    return false;
+  } catch (error) {
+    return /already registered/.test(error instanceof Error ? error.message : String(error)) ? true : undefined;
+  } finally {
+    probe.dispose();
+  }
+}
 async function discoverRegistries(tools) {
   const launchTools = tools.filter((tool) => LAUNCH_TOOLS.includes(tool.name));
   const problems = [];
@@ -401,12 +413,25 @@ async function discoverRegistries(tools) {
   }
   const apis = [];
   for (const [root, toolName] of roots) {
+    let api;
     try {
-      const api = await loadApi(root);
-      if (!apis.some((known) => known.id === api.id))
-        apis.push(api);
+      api = await loadApi(root);
     } catch (error) {
       problems.push({ package: PI_SUBAGENTS, reason: `the package that registered the ${toolName} tool offers no usable registry: ${error instanceof Error ? error.message : String(error)}` });
+      continue;
+    }
+    if (apis.some((known) => known.id === api.id))
+      continue;
+    try {
+      const shared = apis.map((known) => sameRegistry(known, api));
+      if (shared.includes(undefined)) {
+        problems.push({ package: PI_SUBAGENTS, reason: `child-gates cannot tell whether the registry of the ${toolName} tool's package is one it already registers with` });
+        continue;
+      }
+      if (!shared.includes(true))
+        apis.push(api);
+    } catch {
+      problems.push({ package: PI_SUBAGENTS, reason: `the registry of the ${toolName} tool's package cannot be probed` });
     }
   }
   if (launchTools.length > 0 && apis.length === 0 && problems.length === 0)

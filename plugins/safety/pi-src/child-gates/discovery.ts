@@ -23,7 +23,7 @@ export type GateProblem = { package: string; reason: string }
 export type RegistrationInput = {
 	sessionId: string
 	extensions: readonly { id: string; path: string }[]
-	requireForAllRunners: true
+	requireForAllRunners?: true
 	admitPlacement?: unknown
 }
 export type RegisterRequiredChildExtensions = (input: RegistrationInput) => { dispose(): void }
@@ -82,9 +82,28 @@ async function loadApi(root: string): Promise<RequiredChildExtensionsApi> {
 }
 
 /**
- * The registration APIs of the pi-subagents that registered the launch tools in `tools`. Each distinct module is
- * loaded once. A tool whose source child-gates cannot place, or a package that cannot be loaded, is a problem; the
- * other candidates are still loaded.
+ * Whether `a` and `b` write to one registry. Each pi-subagents copy keeps its registry on `globalThis`, so two
+ * modules can share one. The test uses only the public API: a throwaway session registered through `a` is refused
+ * as already registered through `b` exactly when they share it. Undefined when `b` fails for another reason.
+ */
+export function sameRegistry(a: RequiredChildExtensionsApi, b: RequiredChildExtensionsApi): boolean | undefined {
+	const sessionId = `child-gates-registry-probe-${process.pid}-${Math.random().toString(36).slice(2)}`
+	const probe = a.register({ sessionId, extensions: [] })
+	try {
+		b.register({ sessionId, extensions: [] }).dispose()
+		return false
+	} catch (error) {
+		return /already registered/.test(error instanceof Error ? error.message : String(error)) ? true : undefined
+	} finally {
+		probe.dispose()
+	}
+}
+
+/**
+ * The registration APIs of the pi-subagents that registered the launch tools in `tools`, one per registry. Each
+ * distinct module is loaded once, and a module that shares a registry with one already kept is dropped. A tool whose
+ * source child-gates cannot place, or a package that cannot be loaded or probed, is a problem; the other candidates
+ * are still loaded.
  */
 export async function discoverRegistries(tools: readonly ToolInfo[]): Promise<Discovery> {
 	const launchTools = tools.filter((tool) => LAUNCH_TOOLS.includes(tool.name))
@@ -106,11 +125,23 @@ export async function discoverRegistries(tools: readonly ToolInfo[]): Promise<Di
 	}
 	const apis: RequiredChildExtensionsApi[] = []
 	for (const [root, toolName] of roots) {
+		let api: RequiredChildExtensionsApi
 		try {
-			const api = await loadApi(root)
-			if (!apis.some((known) => known.id === api.id)) apis.push(api)
+			api = await loadApi(root)
 		} catch (error) {
 			problems.push({ package: PI_SUBAGENTS, reason: `the package that registered the ${toolName} tool offers no usable registry: ${error instanceof Error ? error.message : String(error)}` })
+			continue
+		}
+		if (apis.some((known) => known.id === api.id)) continue
+		try {
+			const shared = apis.map((known) => sameRegistry(known, api))
+			if (shared.includes(undefined)) {
+				problems.push({ package: PI_SUBAGENTS, reason: `child-gates cannot tell whether the registry of the ${toolName} tool's package is one it already registers with` })
+				continue
+			}
+			if (!shared.includes(true)) apis.push(api)
+		} catch {
+			problems.push({ package: PI_SUBAGENTS, reason: `the registry of the ${toolName} tool's package cannot be probed` })
 		}
 	}
 	if (launchTools.length > 0 && apis.length === 0 && problems.length === 0) problems.push({ package: PI_SUBAGENTS, reason: "no registry was found" })
