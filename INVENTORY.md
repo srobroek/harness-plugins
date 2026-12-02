@@ -15,7 +15,7 @@
 | aws | 0.11.0 | development | global | opencode, claude, omp, pi |
 | beads | 1.8.0 | development | project | opencode, claude, pi |
 | build | 0.13.0 | development | project | opencode, omp, pi |
-| business-rules | 1.0.0 | development | global | opencode, claude, omp, pi |
+| business-rules | 1.1.0 | development | global | opencode, claude, omp, pi |
 | chezmoi | 0.7.2 | development | global | opencode, claude, pi |
 | claude-compat | 0.5.4 | development | project | opencode |
 | code-challenge | 2.3.1 | development | global | opencode, omp, pi |
