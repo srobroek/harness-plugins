@@ -1,3 +1,9 @@
+## lang-rust [0.13.0](https://github.com/srobroek/harness-plugins/compare/lang-rust--v0.12.0...lang-rust--v0.13.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## lang-rust [0.12.0](https://github.com/srobroek/harness-plugins/compare/lang-rust--v0.11.0...lang-rust--v0.12.0) (2026-11-30)
 
 ### Features
