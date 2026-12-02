@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { UpdateResult } from "./commands.ts"
@@ -317,6 +317,28 @@ describe("machine settings", () => {
     expect(missing.detail).not.toContain("local")
     const orphan = machineSettingsCheck({ ...base, entries: new Map([["builder", "/r"], ["old", "/o"]]) })
     expect(orphan.detail).toBe("subagents.machines entries for labels Herdr has not saved: old")
+  })
+
+  test("writes under pi's settings lock, keeps the file mode and takes over only a stale lock", () => {
+    const dir = mkdtempSync(join(tmpdir(), "offload-lock-"))
+    try {
+      const file = join(dir, "settings.json")
+      writeFileSync(file, "{}\n", { mode: 0o600 })
+      chmodSync(file, 0o600)
+      mkdirSync(`${file}.lock`)
+      expect(writeMachineCwd(file, "builder", "/r")).toMatchObject({ status: "skipped", reason: expect.stringContaining("locked") })
+      expect(readFileSync(file, "utf8")).toBe("{}\n")
+      const old = new Date(Date.now() - 60_000)
+      utimesSync(`${file}.lock`, old, old)
+      expect(writeMachineCwd(file, "builder", "/r").status).toBe("written")
+      expect(existsSync(`${file}.lock`)).toBe(false)
+      expect(statSync(file).mode & 0o777).toBe(0o600)
+      const fresh = join(dir, "new", "settings.json")
+      expect(writeMachineCwd(fresh, "builder", "/r").status).toBe("written")
+      expect(statSync(fresh).mode & 0o777).toBe(0o600)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("reads user then project settings and writes a cwd once, keeping other keys and comments", () => {

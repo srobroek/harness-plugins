@@ -6,7 +6,7 @@
  */
 
 import { randomUUID } from "node:crypto"
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser"
@@ -73,12 +73,65 @@ export type CwdWrite =
   | { status: "written" | "kept"; path: string; cwd: string }
   | { status: "skipped"; path: string; reason: string }
 
+/** proper-lockfile's defaults, which pi's settings manager uses: a `<file>.lock` directory, stale after 10 s. */
+const LOCK_STALE_MS = 10_000
+const LOCK_ATTEMPTS = 10
+const LOCK_DELAY_MS = 20
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/**
+ * Runs `fn` holding pi's settings lock on `path`: the `<path>.lock` directory that proper-lockfile,
+ * and so pi's settings manager, creates. A lock older than proper-lockfile's stale limit is taken over,
+ * as proper-lockfile does. Retries like pi (10 attempts, 20 ms apart); undefined when the lock stays held.
+ */
+export function withSettingsLock<T>(path: string, fn: () => T): T | undefined {
+  const lock = `${path}.lock`
+  mkdirSync(dirname(path), { recursive: true })
+  for (let attempt = 1; attempt <= LOCK_ATTEMPTS; attempt += 1) {
+    try {
+      mkdirSync(lock)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+      let stale = false
+      try {
+        stale = Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS
+      } catch {
+        // The holder released it between mkdir and stat; retry at once.
+        continue
+      }
+      if (stale) rmSync(lock, { recursive: true, force: true })
+      else sleepSync(LOCK_DELAY_MS)
+      continue
+    }
+    try {
+      return fn()
+    } finally {
+      rmSync(lock, { recursive: true, force: true })
+    }
+  }
+  return undefined
+}
+
 /**
  * Sets `subagents.machines.<label>.cwd` in the settings file at `path` when the entry has no cwd.
  * An entry with the same cwd is kept; one with another cwd is left alone and reported, since the
- * user chose it. The file is replaced by rename, so a reader never sees half a file.
+ * user chose it. The read, edit and write run under pi's settings lock, so a concurrent pi write is
+ * not lost; the file is replaced by rename with its old mode (0600 for a new file), so a reader never
+ * sees half a file and the permissions never widen.
  */
 export function writeMachineCwd(path: string, label: string, cwd: string): CwdWrite {
+  try {
+    const result = withSettingsLock(path, () => writeLocked(path, label, cwd))
+    return result ?? { status: "skipped", path, reason: `${path} is locked by another writer; try again` }
+  } catch (error) {
+    return { status: "skipped", path, reason: `cannot lock ${path}: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
+function writeLocked(path: string, label: string, cwd: string): CwdWrite {
   const read = readSettings(path)
   if (!read.ok) return { status: "skipped", path, reason: read.error }
   const current = machineEntries(read.data).get(label)
@@ -90,7 +143,9 @@ export function writeMachineCwd(path: string, label: string, cwd: string): CwdWr
   const next = applyEdits(base, edits)
   const temp = join(dirname(path), `.settings.json.${randomUUID()}.tmp`)
   try {
-    writeFileSync(temp, next.endsWith("\n") ? next : `${next}\n`, { flag: "wx" })
+    const mode = existsSync(path) ? statSync(path).mode & 0o7777 : 0o600
+    writeFileSync(temp, next.endsWith("\n") ? next : `${next}\n`, { flag: "wx", mode })
+    chmodSync(temp, mode)
     renameSync(temp, path)
   } catch (error) {
     rmSync(temp, { force: true })
