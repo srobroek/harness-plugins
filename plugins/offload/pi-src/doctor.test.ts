@@ -259,8 +259,8 @@ describe("remoteLeafPreamble", () => {
   test("states the machine, the DELEGATE brokering, the briefs rule and the optional worktree and bead", () => {
     const text = remoteLeafPreamble({ machine: "builder", worktree: "~/offload/r.worktrees/feat", bead: "x-1" })
     expect(text).toStartWith('You run on the saved machine "builder"')
-    expect(text).toContain('`contact_supervisor` with `reason: "need_decision"`')
-    expect(text).toContain("`DELEGATE <agent>: <task>`")
+    expect(text).toContain('`contact_supervisor` once with `reason: "need_decision"`')
+    expect(text).toContain("one `DELEGATE <agent>: <task>` line per helper")
     expect(text).toContain("`.git/agent-scratch/`")
     expect(text).toContain("- Your worktree: ~/offload/r.worktrees/feat")
     expect(text).toContain("- Your bead: x-1.")

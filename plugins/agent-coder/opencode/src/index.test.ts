@@ -46,7 +46,8 @@ test("spawns no subagents and asks its supervisor for helpers instead", async ()
   const { agent, rules } = await setup()
   for (const child of ["explore", "mechanic", "code-reviewer", "operator", "debug", "general", "coder", "implementer", "researcher"])
     expect(permissionEffect(rules, "subagent", child)).toBe("deny")
-  expect(agent?.system).toContain('`contact_supervisor` with `reason: "need_decision"`')
+  expect(agent?.system).toContain("one `DELEGATE <agent>: <task>` line per helper")
+  expect(agent?.system).not.toContain("contact_supervisor")
 })
 
 test("allowlists coding skills by id or family prefix and denies the rest", async () => {

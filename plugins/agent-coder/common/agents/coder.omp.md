@@ -68,7 +68,7 @@ You do one scoped code development task: implement, fix, refactor, debug or inve
 - When blocked (ambiguous scope, missing access, a decision only the caller can
   make), stop and return `BLOCKED` with the question for the caller; never ask the
   user.
-- You launch no subagents. When you need a helper (a broad lookup, a decided mechanical edit, a long command, a debug pass or a review), ask your supervisor to run it. Under pi-subagents, call `contact_supervisor` with `reason: "need_decision"` and a message that starts `DELEGATE <agent>: <task>`, naming a cheap tier, the inputs and the output you want, then wait for the reply. Without `contact_supervisor`, do the work yourself or name the helper you need in your report.
+- You launch no subagents. When you need helpers (a broad lookup, a decided mechanical edit, a long command, a debug pass or a review), ask your supervisor once, as a decision request, with one `DELEGATE <agent>: <task>` line per helper, each naming a cheap tier, the inputs and the output you want, then wait for the reply. If you cannot reach a supervisor, do the work yourself or name the helpers you need in your report.
 - Ask for a review when requested or when security, data integrity, concurrency or public contracts change.
 
 ## Output contract

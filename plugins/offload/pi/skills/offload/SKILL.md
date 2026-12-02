@@ -67,8 +67,8 @@ subagent({ agent: "<leaf agent>", machine: "<label>", task: "<preamble><brief>" 
 
 pi-subagents refuses nested delegation from a machine-placed child, so leaves ask instead of spawning.
 
-- **The leaf** calls `contact_supervisor` with `reason: "need_decision"` and a message that starts `DELEGATE <agent>: <task>`, naming a cheap tier, the inputs and the output wanted. Then it waits. pi-subagents adds `contact_supervisor` to every child.
-- **The orchestrator** launches the helper and answers with `subagent_supervisor` `reply`, giving the result or an artifact path. A read-only helper may run on any machine. A writer gets its own worktree and bead.
+- **The leaf** calls `contact_supervisor` once with `reason: "need_decision"` and a message holding one `DELEGATE <agent>: <task>` line per helper, each naming a cheap tier, the inputs and the output wanted. Then it waits. pi-subagents adds `contact_supervisor` to every child.
+- **The orchestrator** launches the helpers and answers the request with one `subagent_supervisor` `reply`, giving each result or an artifact path. A read-only helper may run on any machine. A writer gets its own worktree and bead.
 - Instead, the orchestrator may run the helpers before the leaf and put their output in the leaf's task.
 
 ## 6. The leaf's worktree
