@@ -190,23 +190,60 @@ class MergeRenderTests(unittest.TestCase):
         dup = hygiene.check_duplicates(["ev-dup1"], [{"target": "ev-dup1", "ids": ["ev-dup1", "ev-dup2"]}], [])
         self.assertIsNone(dup[0]["proposed_op"])
 
+    def approved_proposal(self) -> tuple[dict, dict]:
+        candidates = self.candidates()
+        replies = [
+            self.reply("closure", {"fid": "closure:merged-but-open:ev-merged", "verdict": "confirm", "op": {"op": "close", "id": "ev-merged", "reason": "merged in abc1234"}}),
+            self.reply("metadata", {"fid": "metadata:no-agent-routing:ev-build", "verdict": "confirm", "op": {"op": "set-metadata", "id": "ev-build", "key": "execution_agent_type", "value": "operator"}}),
+            self.reply("hierarchy", {"fid": "hierarchy:no-parent:ev-loose", "verdict": "confirm", "op": {"op": "set-parent", "id": "ev-loose", "value": "ev-auth.1"}},
+                       {"fid": "hierarchy:placement:ev-bill.2", "verdict": "confirm", "op": {"op": "set-parent", "id": "ev-bill.2", "value": "ev-auth.2"}}),
+            self.reply("deps", {"fid": "deps:blocks-semantics:ev-bill.4->ev-bill.3", "verdict": "confirm", "op": {"op": "dep-replace", "from": "ev-bill.4", "to": "ev-bill.3", "type": "related"}}),
+        ]
+        return candidates, hygiene.merge(candidates, replies)
+
     def test_render_splits_batch_from_single_commands_and_honours_approval(self) -> None:
-        proposal = {"findings": [
-            {"fid": "a", "lens": "stale", "op": {"op": "update", "id": "x", "fields": {"status": "open", "assignee": ""}}},
-            {"fid": "b", "lens": "closure", "op": {"op": "close", "id": "y", "reason": "all children closed"}},
-            {"fid": "c", "lens": "metadata", "op": {"op": "set-metadata", "id": "z", "key": "execution_agent_type", "value": "operator"}},
-            {"fid": "d", "lens": "hierarchy", "op": {"op": "set-parent", "id": "w", "value": "p"}},
-            {"fid": "e", "lens": "closure", "op": {"op": "close", "id": "v"}},
-            {"fid": "f", "lens": "deps", "op": {"op": "dep-replace", "from": "m", "to": "n", "type": "related"}},
-            {"fid": "g", "lens": "comment", "op": {"op": "comment", "id": "x", "value": "--flag-like"}},
-        ]}
-        out = hygiene.render(proposal, ["stale", "closure", "metadata", "deps"], ["e"], ["stale", "closure", "metadata", "hierarchy", "deps"])
-        self.assertEqual(out["batch"], ['update x status="open" assignee=""', 'close y "all children closed"', "dep remove m n", "dep add m n related"])
-        self.assertEqual(out["commands"], [["bd", "update", "z", "--set-metadata=execution_agent_type=operator"]])
-        self.assertEqual(out["applied"], ["a", "b", "c", "f"])
-        everything = hygiene.render(proposal, ["all"], [], ["hierarchy", "comment"])
-        self.assertEqual(everything["applied"], ["d", "g"], "all means the scanned lenses only")
-        self.assertEqual(everything["commands"][1], ["bd", "comments", "add", "x", "--", "--flag-like"])
+        candidates, proposal = self.approved_proposal()
+        out = hygiene.render(proposal, ["stale", "closure", "metadata", "deps"], ["stale:lease-expired:ev-lease"], candidates)
+        self.assertEqual(out["rejected"], [])
+        self.assertEqual(out["batch"], ['close ev-merged "merged in abc1234"', "dep remove ev-bill.4 ev-bill.3", "dep add ev-bill.4 ev-bill.3 related", 'update ev-blk status="open"'])
+        self.assertEqual(out["commands"], [["bd", "update", "ev-build", "--set-metadata=execution_agent_type=operator"]])
+        everything = hygiene.render(proposal, ["all"], [], {**candidates, "meta": {**candidates["meta"], "lenses": ["hierarchy"]}})
+        self.assertEqual(set(everything["applied"]), {"hierarchy:no-parent:ev-loose", "hierarchy:placement:ev-bill.2"}, "all means the scanned lenses only")
+
+    def test_render_checks_each_op_against_its_scan_candidate_again(self) -> None:
+        candidates, proposal = self.approved_proposal()
+        edited = [dict(f) for f in proposal["findings"]]
+        for f in edited:
+            if f["fid"] == "closure:merged-but-open:ev-merged":
+                f["op"] = {"op": "add-label", "id": "ev-merged", "value": "x"}
+        edited.append({"fid": "closure:forged:ev-auth", "lens": "closure", "op": {"op": "close", "id": "ev-auth"}})
+        out = hygiene.render({"findings": edited}, ["closure"], [], candidates)
+        self.assertEqual(out["applied"], [])
+        self.assertEqual({r["fid"] for r in out["rejected"]}, {"closure:merged-but-open:ev-merged", "closure:forged:ev-auth"})
+
+    def test_a_placement_fix_renders_and_a_changed_old_parent_stops_it(self) -> None:
+        candidates, proposal = self.approved_proposal()
+        fid = "hierarchy:placement:ev-bill.2"
+        self.assertIn(fid, hygiene.render(proposal, ["hierarchy"], [], candidates)["applied"])
+        self.assertEqual(hygiene.changed_since_scan(proposal, [fid], candidates["index"], SEED), [])
+        moved = [{**r, "status": "closed"} if r["id"] == "ev-bill" else r for r in SEED]
+        self.assertEqual(hygiene.changed_since_scan(proposal, [fid], candidates["index"], moved), [fid])
+
+    def test_duplicate_closes_never_close_every_copy(self) -> None:
+        members = ["ev-dup1", "ev-dup2", "ev-loose"]
+        found = hygiene.check_duplicates(members, [], [{"a": "ev-dup1", "b": "ev-dup2"}, {"a": "ev-dup1", "b": "ev-loose"}, {"a": "ev-dup2", "b": "ev-loose"}])
+        candidates = {"meta": {"lenses": ["duplicates"]}, "lenses": {"duplicates": {"candidates": found}}, "slice": members, "index": {}}
+        closes = {"duplicates:similar:ev-dup1<>ev-dup2": "ev-dup2", "duplicates:similar:ev-dup1<>ev-loose": "ev-dup1", "duplicates:similar:ev-dup2<>ev-loose": "ev-loose"}
+        proposal = {"findings": [{"fid": fid, "lens": "duplicates", "op": {"op": "close", "id": bead}} for fid, bead in closes.items()]}
+        out = hygiene.render(proposal, ["duplicates"], [], candidates)
+        self.assertEqual(out["applied"], [])
+        self.assertTrue(all("survivor" in r["reason"] for r in out["rejected"]))
+        one = hygiene.render({"findings": proposal["findings"][:1]}, ["duplicates"], [], candidates)
+        self.assertEqual(one["batch"], ['close ev-dup2 "ledger hygiene"'])
+
+    def test_encode_writes_one_token_per_value_and_ends_options_before_text(self) -> None:
+        self.assertEqual(hygiene.encode({"op": "update", "id": "x", "fields": {"status": "open", "assignee": ""}})[0], ['update x status="open" assignee=""'])
+        self.assertEqual(hygiene.encode({"op": "comment", "id": "x", "value": "--flag-like"})[1], [["bd", "comments", "add", "x", "--", "--flag-like"]])
 
     def test_quote_escapes_what_bd_batch_unescapes(self) -> None:
         self.assertEqual(hygiene.quote('say "hi" a\\b'), '"say \\"hi\\" a\\\\b"')
@@ -216,7 +253,7 @@ class MergeRenderTests(unittest.TestCase):
         self.assertEqual(hygiene.parse_reply(reply)["findings"][0]["fid"], "a")
         self.assertIsNone(hygiene.parse_reply("no json here"))
 
-    def test_render_rejects_ops_that_could_smuggle_another_line_or_flag(self) -> None:
+    def test_encode_rejects_ops_that_could_smuggle_another_line_or_flag(self) -> None:
         bad = [
             {"op": "close", "id": "x", "reason": "done\nclose ev-auth"},
             {"op": "close", "id": "x\nclose ev-auth"},
@@ -226,11 +263,9 @@ class MergeRenderTests(unittest.TestCase):
             {"op": "set-parent", "id": "-x", "value": "p"},
             {"op": "add-label", "id": "x", "value": "a b"},
         ]
-        findings = [{"fid": str(i), "lens": "closure", "op": op} for i, op in enumerate(bad)]
-        out = hygiene.render({"findings": findings}, ["all"], [], ["closure"])
-        self.assertEqual(out["batch"], [])
-        self.assertEqual(out["commands"], [])
-        self.assertEqual(len(out["rejected"]), len(bad))
+        for op in bad:
+            with self.subTest(op=op), self.assertRaises(ValueError):
+                hygiene.encode(op)
 
     def test_changed_since_scan_catches_a_renewed_lease(self) -> None:
         proposal = {"findings": [{"fid": "a", "id": "x", "evidence": {}, "op": {"op": "update", "id": "x", "fields": {"status": "open"}}}]}

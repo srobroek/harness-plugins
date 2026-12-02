@@ -775,7 +775,9 @@ def related_ids(f: dict[str, Any]) -> set[str]:
     """The beads whose state justified finding F's fix: its target, the op's other end and the evidence ids."""
     op, evidence = f.get("op") or {}, f.get("evidence") or {}
     ids = {mutated_bead(op), op.get("to"), op.get("value") if op.get("op") == "set-parent" else None, f.get("id")}
-    ids |= {evidence.get(k) for k in ("from", "to", "target", "parent")}
+    for key in ("from", "to", "target", "parent"):
+        value = evidence.get(key)
+        ids.add(value.get("id") if isinstance(value, dict) else value)
     ids |= set(evidence.get("pair") or []) | set(evidence.get("open_blockers") or [])
     return {i for i in ids if isinstance(i, str)}
 
@@ -934,26 +936,56 @@ def encode(op: dict[str, Any]) -> tuple[list[str], list[list[str]]]:
     return [], [["bd", "comments", "add", op["id"], "--", op["value"]]]
 
 
-def render(proposal: dict[str, Any], approve: list[str], exclude: list[str], lenses: list[str]) -> dict[str, Any]:
-    """Batch lines and single commands for the approved findings of the scanned LENSES."""
+def survivor(c: dict[str, Any], op: dict[str, Any]) -> str | None:
+    """The bead a duplicate close keeps open."""
+    evidence = c.get("evidence") or {}
+    if c["check"] == "exact":
+        return evidence.get("target")
+    others = [b for b in evidence.get("pair") or [] if b != op.get("id")]
+    return others[0] if others else None
+
+
+def render(proposal: dict[str, Any], approve: list[str], exclude: list[str], candidates: dict[str, Any]) -> dict[str, Any]:
+    """Batch lines and single commands for the approved findings of the scanned lenses.
+
+    Every op is checked again against its scan candidate, the slice and the index, so an edited
+    proposed.json cannot add a write. A duplicate close whose survivor would also close is refused.
+    """
+    lenses = candidates["meta"]["lenses"]
     approved = set(lenses) if "all" in approve else set(approve) & set(lenses)
-    batch: list[str] = []
-    commands: list[list[str]] = []
-    applied: list[str] = []
+    by_cand = {c["fid"]: c for d in candidates["lenses"].values() for c in d["candidates"]}
+    in_slice, index = set(candidates.get("slice", [])), candidates.get("index") or {}
+    accepted: list[tuple[dict[str, Any], dict[str, Any], list[str], list[list[str]]]] = []
     rejected: list[dict[str, str]] = []
     for f in proposal["findings"]:
         op = f.get("op")
         if not op or f["fid"] in exclude or f["lens"] not in approved or f.get("source") == "auditor-new":
+            continue
+        c = by_cand.get(f["fid"])
+        if c is None:
+            rejected.append({"fid": f["fid"], "reason": "not a candidate of this scan"})
+            continue
+        problem = op_problem(c, op, in_slice, index)
+        if problem:
+            rejected.append({"fid": f["fid"], "reason": problem})
             continue
         try:
             lines, argv = encode(op)
         except ValueError as error:
             rejected.append({"fid": f["fid"], "reason": str(error)})
             continue
-        batch += lines
-        commands += argv
-        applied.append(f["fid"])
-    return {"batch": batch, "commands": commands, "applied": applied, "rejected": rejected}
+        accepted.append((f, c, lines, argv))
+    closing = {op["id"] for f, _, _, _ in accepted if (op := f["op"])["op"] == "close"}
+    out: dict[str, Any] = {"batch": [], "commands": [], "applied": [], "rejected": rejected}
+    for f, c, lines, argv in accepted:
+        keep = survivor(c, f["op"]) if c["lens"] == "duplicates" else None
+        if keep in closing:
+            rejected.append({"fid": f["fid"], "reason": f"its survivor {keep} is also being closed"})
+            continue
+        out["batch"] += lines
+        out["commands"] += argv
+        out["applied"].append(f["fid"])
+    return out
 
 
 def changed_since_scan(proposal: dict[str, Any], fids: list[str], index: dict[str, dict[str, Any]], current: list[dict[str, Any]]) -> list[str]:
@@ -1080,11 +1112,11 @@ def cmd_render(args: argparse.Namespace) -> int:
     if store != meta.get("store"):
         raise RuntimeError(f"bd now resolves store {store}, but the scan read {meta.get('store')}: run from the scanned repository")
     proposal = read_json(run_dir / "proposed.json")
-    out = render(proposal, split_list(args.approve), split_list(args.exclude), meta["lenses"])
+    out = render(proposal, split_list(args.approve), split_list(args.exclude), candidates)
     changed = changed_since_scan(proposal, out["applied"], candidates.get("index") or {}, load_export(args.timeout))
     if changed:
         keep = [f for f in proposal["findings"] if f["fid"] not in changed]
-        out = render({**proposal, "findings": keep}, split_list(args.approve), split_list(args.exclude), meta["lenses"])
+        out = render({**proposal, "findings": keep}, split_list(args.approve), split_list(args.exclude), candidates)
     (run_dir / "proposed.batch").write_text("".join(line + "\n" for line in out["batch"]), encoding="utf-8")
     (run_dir / "commands.json").write_text(json.dumps(out["commands"], indent=1), encoding="utf-8")
     print(json.dumps({"batch_file": str(run_dir / "proposed.batch") if out["batch"] else None, "batch_lines": len(out["batch"]), "commands": out["commands"], "applied": out["applied"], "rejected": out["rejected"], "changed_since_scan": changed}, indent=1))
