@@ -1,3 +1,9 @@
+## agent-reviewer [0.19.0](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.18.0...agent-reviewer--v0.19.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## agent-reviewer [0.18.0](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.17.1...agent-reviewer--v0.18.0) (2026-11-30)
 
 ### Features
