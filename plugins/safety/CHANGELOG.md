@@ -1,3 +1,9 @@
+## safety [3.1.0](https://github.com/srobroek/harness-plugins/compare/safety--v3.0.4...safety--v3.1.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## safety [3.0.4](https://github.com/srobroek/harness-plugins/compare/safety--v3.0.3...safety--v3.0.4) (2026-11-29)
 
 ### Bug Fixes

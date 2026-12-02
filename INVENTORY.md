@@ -41,7 +41,7 @@
 | project-secrets | 1.2.0 | productivity | global | opencode, claude, omp, pi |
 | quality | 0.23.0 | development | global | opencode, claude, omp, pi |
 | repomix | 0.8.0 | development | global | opencode, claude, pi |
-| safety | 3.0.4 | development | global | opencode, pi |
+| safety | 3.1.0 | development | global | opencode, pi |
 | secret-store | 1.0.2 | development | global | opencode, pi |
 | session | 0.4.3 | development | global | opencode |
 | speckit-beads | 2.2.0 | development | project | opencode, claude, pi |
