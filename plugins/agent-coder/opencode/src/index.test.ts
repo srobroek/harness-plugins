@@ -26,7 +26,7 @@ test("registers the standard-tier coder subagent and disposes it", async () => {
   expect(agent?.model).toBeUndefined()
   expect(agent?.description).toContain("Use for scoped code work")
   expect(agent?.system).toContain("VERDICT: DONE|PARTIAL|BLOCKED")
-  expect(agent?.system).toContain("omit `tier`")
+  expect(agent?.system).toContain("`DELEGATE <agent>: <task>`")
   await cleanup?.()
   expect(fake.active()).toBe(0)
 })
@@ -42,11 +42,11 @@ test("allows only coding tools", async () => {
   expect(permissionEffect(rules, "external_directory", "/tmp/x/*")).toBe("ask")
 })
 
-test("spawns only explore, mechanic, code-reviewer and operator", async () => {
-  const { rules } = await setup()
-  for (const child of ["explore", "mechanic", "code-reviewer", "operator"]) expect(permissionEffect(rules, "subagent", child)).toBe("allow")
-  for (const child of ["general", "coder", "implementer", "researcher"])
+test("spawns no subagents and asks its supervisor for helpers instead", async () => {
+  const { agent, rules } = await setup()
+  for (const child of ["explore", "mechanic", "code-reviewer", "operator", "debug", "general", "coder", "implementer", "researcher"])
     expect(permissionEffect(rules, "subagent", child)).toBe("deny")
+  expect(agent?.system).toContain('`contact_supervisor` with `reason: "need_decision"`')
 })
 
 test("allowlists coding skills by id or family prefix and denies the rest", async () => {
@@ -93,11 +93,4 @@ test("every allowlisted router member's router is allowlisted too", async () => 
   }
   for (const router of ["lang-go", "lang-python", "lang-typescript", "lang-rust", "toolchain-guide", "architecture-guide", "trunk-dev-guide"])
     expect(permissionEffect(rules, "skill", router)).toBe("allow")
-})
-
-test("coder may spawn debug alongside its other helpers, and no other agent", async () => {
-  const { cleanup, rules } = await setup()
-  for (const helper of ["debug", "explore", "mechanic", "code-reviewer", "operator"]) expect(permissionEffect(rules, "subagent", helper)).toBe("allow")
-  expect(permissionEffect(rules, "subagent", "general")).toBe("deny")
-  await cleanup?.()
 })
