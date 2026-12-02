@@ -20,10 +20,12 @@ import {
   DEFAULT_TIMEOUT_SECONDS,
   httpsRemote,
   INIT_FIX,
+  isSshRemote,
   optionsError,
   type PreflightDeps,
   pathRemedy,
   REMOTE_FIX,
+  remoteRewrite,
   runBd,
   runPreflight,
   systemDeps,
@@ -142,14 +144,42 @@ describe("beads preflight, as test_preflight.py", () => {
 
   test.each([
     ["git+ssh://git@github.com/OWNER/REPO.git", "git+https://github.com/OWNER/REPO.git"],
-    ["ssh://git@example.test:2222/team/ledger", "git+https://example.test/team/ledger"],
     ["git+ssh://example.test/ledger.git", "git+https://example.test/ledger.git"],
     ["git@example.test:team/ledger.git", "git+https://example.test/team/ledger.git"],
+    ["ssh://git@[2001:db8::1]/team/ledger", "git+https://[2001:db8::1]/team/ledger"],
+    ["git@[2001:db8::1]:team/ledger", "git+https://[2001:db8::1]/team/ledger"],
+    ["ssh://git@example.test:2222/team/ledger", undefined],
+    ["ssh://git@[2001:db8::1]:2222/team/ledger", undefined],
+    ["git@example.test:team/a;b", undefined],
+    ["git+ssh://example.test/team/../x", undefined],
     ["git+https://github.com/OWNER/REPO.git", undefined],
     ["https://user@example.test/ledger.git", undefined],
     ["file:///srv/ledger", undefined],
   ])("httpsRemote(%s)", (url, expected) => {
     expect(httpsRemote(url)).toBe(expected)
+  })
+
+  test.each([
+    ["ssh://git@[2001:db8::1]:2222/team/ledger", true],
+    ["git@example.test:team/a;b", true],
+    ["git+ssh://x/y", true],
+    ["git+https://github.com/OWNER/REPO.git", false],
+    ["file:///srv/ledger", false],
+  ])("isSshRemote(%s)", (url, expected) => {
+    expect(isSshRemote(url)).toBe(expected)
+  })
+
+  test("an ssh remote with an ambiguous https form warns with no rewrite", async () => {
+    const deps = always(commandResult(0, "origin ssh://git@[2001:db8::1]:2222/team/ledger\n", ""))
+    const outcome = await checkRemoteSync({ timeoutSeconds: 1 }, deps)
+    expect(outcome.status).toBe("warn")
+    expect(outcome.fix).toBeNull()
+    expect(outcome.detail).toContain("rewrite it by hand")
+  })
+
+  test("the rewrite quotes every argument", () => {
+    expect(remoteRewrite([["origin", "git@h:o/r"]])).toBe("bd dolt remote remove origin && bd dolt remote add origin git+https://h/o/r")
+    expect(remoteRewrite([["a~b", "git@h:o/r~x"]])).toBe("bd dolt remote remove 'a~b' && bd dolt remote add 'a~b' 'git+https://h/o/r~x'")
   })
 
   test("non-text ready output fails without throwing", async () => {

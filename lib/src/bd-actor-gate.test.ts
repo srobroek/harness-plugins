@@ -13,7 +13,6 @@ import {
   isClaimCommand,
   isMutatingBdCommand,
 } from "./bd-actor-gate.ts"
-import { hostLabel } from "./beads-host.ts"
 import { parse } from "./beads-shell.ts"
 
 const emptyEnv = {} as NodeJS.ProcessEnv
@@ -98,14 +97,10 @@ describe("actorValues / environmentForInput", () => {
 })
 
 describe("agentActor", () => {
-  test("names a subagent by host, root session, agent and its own session", () => {
-    expect(agentActor({ sessionID: "ses_child", parentID: "ses_lead", rootID: "ses_root", agent: "build" }, "box")).toBe(
-      "opencode/box/ses_root/build/ses_child",
+  test("names a subagent by root session, agent and its own session", () => {
+    expect(agentActor({ sessionID: "ses_child", parentID: "ses_lead", rootID: "ses_root", agent: "build" })).toBe(
+      "opencode/ses_root/build/ses_child",
     )
-  })
-
-  test("defaults the host to this machine's label", () => {
-    expect(agentActor({ sessionID: "s", parentID: "p", rootID: "r", agent: "a" })).toBe(`opencode/${hostLabel()}/r/a/s`)
   })
 
   test("gives a main session no actor", () => {
@@ -117,22 +112,6 @@ describe("agentActor", () => {
     const one = agentActor({ sessionID: "ses_a", parentID: "ses_r", rootID: "ses_r", agent: "general" })
     const two = agentActor({ sessionID: "ses_b", parentID: "ses_r", rootID: "ses_r", agent: "general" })
     expect(one).not.toBe(two)
-  })
-})
-
-describe("hostLabel", () => {
-  test("prefers BEADS_NODE_ID over the hostname", () => {
-    expect(hostLabel({ BEADS_NODE_ID: "lane-2" }, () => "other.local")).toBe("lane-2")
-  })
-
-  test("falls back to the short hostname", () => {
-    expect(hostLabel({}, () => "box.example.test")).toBe("box")
-    expect(hostLabel({ BEADS_NODE_ID: "  " }, () => "box")).toBe("box")
-  })
-
-  test("makes an unsafe label one safe segment", () => {
-    expect(hostLabel({ BEADS_NODE_ID: "my box/1" }, () => "x")).toBe("my_box_1")
-    expect(hostLabel({}, () => "")).toBe("host")
   })
 })
 

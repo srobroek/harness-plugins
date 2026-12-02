@@ -13,7 +13,6 @@ import { fileURLToPath } from "node:url"
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, type ToolCallEventResult } from "@earendil-works/pi-coding-agent"
 import { isMutatingBdCommand } from "@srobroek/opencode-lib/bd-actor-gate"
 import { embeddedWriteRunner, resolveBdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
-import { hostLabel } from "@srobroek/opencode-lib/beads-host"
 import { sessionPinFor } from "@srobroek/opencode-lib/beads-store"
 import { readGitWrappers } from "@srobroek/opencode-lib/git-wrappers"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
@@ -32,6 +31,7 @@ import {
   type WorkRefusal,
   writeClaimRefusal,
 } from "../shared/claim-gate.ts"
+import { hostIdentity } from "../shared/host.ts"
 import { isSubagentChild, piActor, sessionLineage } from "../shared/pi-session.ts"
 import { APPLY_NOTE, optionsError, type PreflightDeps, runPreflight, systemDeps } from "../shared/preflight.ts"
 import { type Assignment, bindHandoff, handoffVerified, type VerifyProgress, verifyWithHelper } from "./handoff.ts"
@@ -130,6 +130,8 @@ export type BeadsPiDeps = {
   repositoryControl?: ShellGateDeps["repositoryControl"]
   preflight?: (env: NodeJS.ProcessEnv, cwd: string, signal?: AbortSignal) => PreflightDeps
   now?: () => number
+  /** Replaces `os.hostname()` for the epic host check. */
+  hostname?: () => string
   verifyProgress?: VerifyProgress
   /** Replaces `<agentDir>/settings.json`. */
   settingsPath?: string
@@ -143,8 +145,8 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const now = deps.now ?? Date.now
   const pinFor = deps.pinFor ?? sessionPinFor
   const readHeader = deps.readHeader ?? readSessionHeader
-  // The machine this pi runs on: named in every actor, and matched against an epic's offload_host.
-  const host = hostLabel(deps.env ?? process.env)
+  // The machine this pi runs on, matched against an epic's offload_host; independent of the actor.
+  const host = hostIdentity(deps.env ?? process.env, deps.hostname)
   // A pi started from a shell this plugin pinned inherits that pin; each session resolves its own.
   const baseEnv = (): NodeJS.ProcessEnv => withoutInheritedPin(deps.env ?? process.env)
   // `{ "beads": { "gitWrappers": [...], "retiredStores": [...] } }`: the only beads options pi reads.
@@ -212,7 +214,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     const parentSession = manager.getHeader()?.parentSession
     const header = parentSession === undefined || parentSession === "" ? { id } : { id, parentSession }
     const identity = {
-      actor: piActor(sessionLineage(header, readHeader), host),
+      actor: piActor(sessionLineage(header, readHeader)),
       child: isSubagentChild({ env: deps.env ?? process.env, parentSession, sessionFile: manager.getSessionFile() }),
     }
     identities.set(id, identity)

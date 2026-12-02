@@ -1,11 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { hostLabel } from "@srobroek/opencode-lib/beads-host"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { processAlive } from "@srobroek/opencode-lib/subprocess"
-
-const HOST = hostLabel({})
 
 /** The runner's store flags, as the gate writes them: the real path held, the path as named. */
 const runnerStore = (store: string): string[] => ["--beads-store", realpathSync(store), "--beads-store-selected", store]
@@ -78,7 +75,7 @@ describe("beads claude-hook executable: pre-tool-use", () => {
   test("rewrites a subagent's bd command with its actor", async () => {
     const run = await hook("pre-tool-use", bash("bd show proj-1", { agent_id: "a1", agent_type: "explore" }))
     expect(run.code).toBe(0)
-    expect(JSON.parse(run.stdout).hookSpecificOutput.updatedInput.command).toBe(`unset BEADS_ACTOR; export BD_ACTOR='claude/${HOST}/s1/explore/a1'; bd show proj-1`)
+    expect(JSON.parse(run.stdout).hookSpecificOutput.updatedInput.command).toBe("unset BEADS_ACTOR; export BD_ACTOR='claude/s1/explore/a1'; bd show proj-1")
   }, SPAWN_MS)
 
   test("says nothing about a command no gate looks at", async () => {

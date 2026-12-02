@@ -4,28 +4,6 @@
 import { randomUUID as randomUUID3 } from "crypto";
 import { appendFileSync } from "fs";
 
-// lib/src/beads-host.ts
-import { hostname as osHostname } from "os";
-function gateEnabled(options, gate) {
-  const gates = options?.gates;
-  if (gates === null || typeof gates !== "object")
-    return true;
-  const value = gates[gate];
-  if (value === false)
-    return false;
-  if (value !== null && typeof value === "object")
-    return value.enabled !== false;
-  return true;
-}
-var HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
-function hostLabel(env = process.env, hostname = osHostname) {
-  const raw = (env.BEADS_NODE_ID ?? "").trim() || (hostname().split(".", 1)[0] ?? "");
-  if (HOST_SEGMENT.test(raw))
-    return raw;
-  const safe = raw.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[._-]+/, "").slice(0, 63);
-  return safe === "" ? "host" : safe;
-}
-
 // plugins/beads/opencode/src/gate-admission.ts
 import { randomUUID } from "crypto";
 import { existsSync as existsSync2, realpathSync as realpathSync3, statSync as statSync3 } from "fs";
@@ -1044,6 +1022,18 @@ var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 function leadingAssignments(argv) {
   const end = argv.findIndex((word) => !ASSIGNMENT.test(word));
   return argv.slice(0, end < 0 ? argv.length : end);
+}
+// lib/src/beads-host.ts
+function gateEnabled(options, gate) {
+  const gates = options?.gates;
+  if (gates === null || typeof gates !== "object")
+    return true;
+  const value = gates[gate];
+  if (value === false)
+    return false;
+  if (value !== null && typeof value === "object")
+    return value.enabled !== false;
+  return true;
 }
 
 // lib/src/bd-actor-gate.ts
@@ -5239,12 +5229,12 @@ var CONTEXT_CAP = 1e4;
 var TRUNCATED = "\n\n[beads context truncated; run `bd prime` for the rest]";
 var EXPANSION = /[$`]/;
 var GATED_WORD = /(?:^|[^\w.-])(?:bd|git|gh)(?=$|[^\w.-])/;
-function claudeActor(input, host = hostLabel()) {
+function claudeActor(input) {
   if (input.agent_id === undefined || input.agent_id === "")
     return;
   const session = input.session_id !== undefined && input.session_id !== "" ? input.session_id : "session";
   const agent = input.agent_type !== undefined && input.agent_type !== "" ? input.agent_type : "subagent";
-  return `claude/${host}/${session}/${agent}/${input.agent_id}`;
+  return `claude/${session}/${agent}/${input.agent_id}`;
 }
 async function claudeDecision(input, deps) {
   if (input.tool_name !== "Bash")

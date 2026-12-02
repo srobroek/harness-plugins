@@ -54,7 +54,7 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
     `bd-embedded-write-runner`, which holds the store's write lock for exactly the
     life of the `bd` process. The lock files are shared with the omp plugin.
 12. Every shell call of a subagent session starts with
-    `unset BEADS_ACTOR; export BD_ACTOR='opencode/<host>/<root-session>/<agent>/<session>'`.
+    `unset BEADS_ACTOR; export BD_ACTOR='opencode/<root-session>/<agent>/<session>'`.
     A main session gets no prefix. The prefix is fixed text, not a parse of the command:
     anything the command sets later wins through shell order and bd's precedence
     (`--actor`, then `BEADS_ACTOR`, then `BD_ACTOR`). The actor gate only warns when a
@@ -345,7 +345,7 @@ It ships the skills and the two hooks in `hooks/claude-hooks.json`. Both hooks r
   command that names none of `bd`, `git` and `gh`. A refusal denies the call. A rewrite replaces
   `command`. An advisory becomes context. Every Bash command of a subagent, gated or not,
   starts with
-  `unset BEADS_ACTOR; export BD_ACTOR='claude/<host>/<session>/<agent type>/<agent id>';`, so a script
+  `unset BEADS_ACTOR; export BD_ACTOR='claude/<session>/<agent type>/<agent id>';`, so a script
   it runs writes under that actor. A main session gets no injected actor and writes under the
   actor its own environment or command chooses.
 
@@ -371,11 +371,9 @@ A refusal blocks the call with `<cause>; <fix>. (beads gate <name>)`. A call tha
 gets two prefixes:
 
 - The store pin: `export` lines for `BEADS_DIR`, its `HARNESS_BEADS_PIN` marker and an empty
-- The actor: `unset BEADS_ACTOR; export BD_ACTOR='pi/<host>/<root session>/.../<this session>';`.
+- The actor: `unset BEADS_ACTOR; export BD_ACTOR='pi/<root session>/.../<this session>';`.
 
-Every pi session gets its own actor, the interactive root session included. `<host>` is
-`BEADS_NODE_ID` when set, else the short hostname, so a lease on a ledger shared across machines
-shows which machine holds it. pi runs a
+Every pi session gets its own actor, the interactive root session included. pi runs a
 foreground subagent inside the parent's process. The process environment therefore cannot
 tell the child's writes from the parent's, but each session's `parentSession` header can. The
 actor lists the session ids from the root down. A `--actor` flag or `BEADS_ACTOR=` in the
@@ -398,7 +396,7 @@ The OpenCode plugin and the Claude Code hook do not run these gates.
    any session may run them: a lead can annotate an epic or a child's bead without claiming it.
    Redirections such as `>/dev/null` or `2>&1` name no bead.
 
-   `pi/<host>/<root>/<child>` descends from `pi/<host>/<root>`. A parent can therefore close the bead its
+   `pi/<root>/<child>` descends from `pi/<root>`. A parent can therefore close the bead its
    child claimed, but the child cannot close the parent's. Name the ids as literal words. The
    gate reads the claim with `bd show --json` from the store the write lands in. It refuses
    the command when bd cannot answer.
@@ -506,16 +504,23 @@ The OpenCode plugin and the Claude Code hook do not run these gates.
    still edit the file. These checks guard against mistakes in pi's file tools and do not prove
    who is asking. A child runs as the same user. Its `bash` can still write files and settings,
    or start processes, without a claim.
-4. `bd-epic-host-gate` (federated ledger): a `bd update ID --claim` or `bd claim ID` is refused
-   when the bead, or its nearest ancestor that carries one, has `offload_host=<label>` metadata
-   naming another host than this session's (`BEADS_NODE_ID`, else the short hostname; compared
-   without case). The gate walks the bead's `parent` with `bd show --json`, at most eight levels,
-   and refuses when one of those reads fails. A claim with no literal id is left to bd. The
-   epic's owner releases the epic by moving the field:
+4. `bd-epic-host-gate` (federated ledger): a claim must name its bead literally. `bd ready
+   --claim`, `bd update --claim` with no id and a computed id are refused. A literal `bd update ID
+   --claim` or `bd claim ID` is refused when `offload_host=<label>` metadata, on the bead or on
+   any ancestor, names another host than this machine's. The gate compares labels without case.
+   Every label on the chain must match, so a nearer bead cannot override its epic. This machine
+   is `BEADS_NODE_ID`, else the short hostname. The actor does not name a host. When neither is
+   known, the host is unknown, and any reservation refuses the claim. The gate follows each
+   bead's parent edge (`parent`, or a `parent-child` dependency) with `bd show --json` to the
+   root, reading at most eight ancestors. It refuses when the walk is incomplete: a failed read,
+   a missing parent, two parents, unreadable metadata, a cycle, or a deeper chain. The epic's
+   owner releases the epic by moving the field:
    `bd update EPIC --set-metadata offload_host=<label>`.
-5. `bd-reclaim-host-gate`: `bd reclaim --any-replica` without `--id` is refused, because it
-   reverts the stale leases of every other host, live ones included. `bd reclaim --any-replica
-   --id ID` passes, for a host that is gone for good.
+5. `bd-reclaim-host-gate`: `bd reclaim --any-replica` is refused unless bd receives a literal,
+   nonempty `--id`, because without one bd reverts the stale leases of every other host, live
+   ones included. The gate reads the words bd receives, so a redirection target or another
+   flag's value spelled `--id` does not count. `bd reclaim --any-replica --id ID` passes, for a
+   host that is gone for good.
 
 ### `beads_preflight`
 

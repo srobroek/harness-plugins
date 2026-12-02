@@ -10,9 +10,9 @@
  * - close with evidence: a close needs a `--reason` (or `--reason-file`) that carries checkable
  *   evidence (a command, a changed path, a commit or PR, or a test result);
  * - a pi-subagents child edits files in a Beads checkout only while it holds a claim there;
- * - epic host (federated ledger): a claim on a bead whose epic, or nearest ancestor, carries
- *   `offload_host=<label>` needs this session's host to be that label;
- * - reclaim host: `bd reclaim --any-replica` must name its beads with `--id`.
+ * - epic host (federated ledger): a claim must name its bead literally, and is refused when an
+ *   `offload_host=<label>` on the bead or any ancestor names another host than this machine's;
+ * - reclaim host: `bd reclaim --any-replica` must give bd a literal `--id`.
  *
  * Every lookup fails closed: when bd cannot answer, the work is refused, not let through.
  */
@@ -117,6 +117,81 @@ const VERB_VALUE_FLAGS: Readonly<Record<WorkVerb, Readonly<Record<string, true>>
   claim: UPDATE_VALUE_FLAGS,
 }
 
+/** The flags of `bd ready` that take a value (bd 1.3.4 `--help`). */
+const READY_VALUE_FLAGS: Readonly<Record<string, true>> = {
+  "--assignee": true,
+  "-a": true,
+  "--exclude-label": true,
+  "--exclude-type": true,
+  "--has-metadata-key": true,
+  "--label": true,
+  "-l": true,
+  "--label-any": true,
+  "--label-pattern": true,
+  "--label-regex": true,
+  "--limit": true,
+  "-n": true,
+  "--max-rows": true,
+  "--metadata-field": true,
+  "--mol": true,
+  "--mol-type": true,
+  "--offset": true,
+  "--parent": true,
+  "--priority": true,
+  "-p": true,
+  "--sort": true,
+  "-s": true,
+  "--type": true,
+  "-t": true,
+}
+
+/** The flags of `bd reclaim` that take a value (bd 1.3.4 `--help`). */
+const RECLAIM_VALUE_FLAGS: Readonly<Record<string, true>> = {
+  "--assignee": true,
+  "-a": true,
+  "--exclude-label": true,
+  "--id": true,
+  "--label": true,
+  "-l": true,
+  "--label-any": true,
+  "--older-than": true,
+}
+
+/** A pflag boolean value that means false. */
+const FALSE_VALUE = /^(?:0|f|false)$/i
+
+/**
+ * Read the options in `words` (bd's words after the verb) as pflag does: a flag in `valueFlags`
+ * or the global value flags takes the next word unless written `--flag=value`, and `--` ends the
+ * options. Returns whether boolean `name` ends up set, and every value given to `valued`.
+ */
+function readOptions(
+  words: readonly string[],
+  valueFlags: Readonly<Record<string, true>>,
+  name: string,
+  valued?: string,
+): { set: boolean; values: string[] } {
+  let set = false
+  const values: string[] = []
+  for (let i = 0; i < words.length; i++) {
+    const token = words[i] ?? ""
+    if (token === "--") break
+    if (!token.startsWith("-") || token === "-") continue
+    const eq = token.indexOf("=")
+    const flag = eq < 0 ? token : token.slice(0, eq)
+    const inline = eq < 0 ? undefined : token.slice(eq + 1)
+    if (flag === name) {
+      set = inline === undefined || !FALSE_VALUE.test(inline)
+      continue
+    }
+    const takesValue = valueFlags[flag] === true || GLOBAL_VALUE_FLAGS[flag] === true
+    if (!takesValue) continue
+    const value = inline ?? words[++i]
+    if (flag === valued) values.push(value ?? "")
+  }
+  return { set, values }
+}
+
 /** The gate that keeps a lane off the beads of an epic another host owns (`offload_host`). */
 export const EPIC_HOST_GATE = "bd-epic-host-gate"
 
@@ -124,20 +199,24 @@ export const EPIC_HOST_GATE = "bd-epic-host-gate"
 export const RECLAIM_HOST_GATE = "bd-reclaim-host-gate"
 
 /**
- * Refuse a `bd reclaim --any-replica` that names no `--id`: bd then reverts every stale lease
- * another replica granted, live hosts included. `--any-replica --id ID` (bd's narrow form) passes.
+ * Refuse a `bd reclaim --any-replica` unless bd receives a literal, nonempty `--id` for it: bd
+ * otherwise reverts every stale lease another replica granted, live hosts included. The check
+ * reads the words bd receives, redirections dropped, and skips the values of other flags.
  */
 export function reclaimRefusal(command: string): WorkRefusal | undefined {
   const parsed = parse(command)
   if (parsed.unknown) return undefined
   for (const invocation of parsedInvocations(parsed)) {
     if (invocation.verb !== "reclaim") continue
-    const args = invocation.args.slice(invocation.globals.length + 1)
-    if (flagEnabled(args, ["--help", "-h"]) || !flagEnabled(args, ["--any-replica"])) continue
-    if (args.some((arg) => arg === "--id" || arg.startsWith("--id="))) continue
+    const args = withoutRedirections(invocation.args, invocation.position.words).slice(invocation.globals.length + 1)
+    if (flagEnabled(invocation.globals, ["--help", "-h"]) || readOptions(args, RECLAIM_VALUE_FLAGS, "--help").set) continue
+    if (readOptions(args, RECLAIM_VALUE_FLAGS, "-h").set) continue
+    const { set, values } = readOptions(args, RECLAIM_VALUE_FLAGS, "--any-replica", "--id")
+    if (!set) continue
+    if (values.length > 0 && values.every((value) => value.trim() !== "" && !DYNAMIC.test(value))) continue
     return {
       gate: RECLAIM_HOST_GATE,
-      cause: "bd reclaim --any-replica without --id reverts the stale leases of every other host, live ones included",
+      cause: "bd reclaim --any-replica without a literal --id reverts the stale leases of every other host, live ones included",
       resolution: "reclaim on the host that granted the lease; when that host is gone for good, name each bead with `bd reclaim --any-replica --id ID`",
     }
   }
@@ -203,13 +282,18 @@ function workVerb(verb: string, args: readonly string[], verbAt: number): { verb
       return { verb: "close", skip: 0 }
     case "update": {
       // A claim is how work starts; bd itself refuses one on a bead another actor holds. Only the
-      // epic host check reads it.
+      // epic host check reads it. `--claim` counts only as an option, never as another flag's value.
       const words = args.slice(verbAt + 1)
-      if (flagEnabled(words, ["--claim"])) return { verb: "claim", skip: 0 }
+      if (readOptions(words, UPDATE_VALUE_FLAGS, "--claim").set) return { verb: "claim", skip: 0 }
       return !changesLifecycle(words) ? undefined : { verb: "update", skip: 0 }
     }
     case "claim":
       return { verb: "claim", skip: 0 }
+    case "ready":
+      // `bd ready --claim` claims whatever bd picks, so it names no bead the gate can check.
+      return readOptions(args.slice(verbAt + 1), READY_VALUE_FLAGS, "--claim").set
+        ? { verb: "claim", skip: Number.POSITIVE_INFINITY }
+        : undefined
     default:
       return undefined
   }
@@ -337,25 +421,57 @@ export function closeEvidenceRefusal(
   return undefined
 }
 
-/** One bead as `bd show --json` reports it; `parent` and `offloadHost` only when bd reports them. */
-export type IssueRow = { id: string; status: string; assignee: string; parent?: string; offloadHost?: string }
+/**
+ * One bead as `bd show --json` reports it. `parents` are its parent edges, from `parent` and from
+ * `dependencies[]` entries of type `parent-child`; `ancestryUnreadable` says why they, or its
+ * `offload_host`, cannot be trusted.
+ */
+export type IssueRow = {
+  id: string
+  status: string
+  assignee: string
+  parents?: string[]
+  offloadHost?: string
+  ancestryUnreadable?: string
+}
 
 /** The metadata key that reserves an epic's beads for the lanes on one host. */
 export const OFFLOAD_HOST_KEY = "offload_host"
 
-/** The `offload_host` a bead's metadata (an object, or bd's JSON text of one) names, trimmed. */
-function offloadHostOf(metadata: unknown): string | undefined {
+/** The `offload_host` a bead's metadata (an object, or bd's JSON text of one) names, or why it cannot be read. */
+function offloadHostOf(metadata: unknown): { host?: string; unreadable?: string } {
+  if (metadata === undefined || metadata === null || metadata === "") return {}
   let value = metadata
   if (typeof value === "string") {
     try {
       value = JSON.parse(value)
     } catch {
-      return undefined
+      return { unreadable: "its metadata is not JSON" }
     }
   }
-  if (value === null || typeof value !== "object") return undefined
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return { unreadable: "its metadata is not an object" }
   const host = (value as Record<string, unknown>)[OFFLOAD_HOST_KEY]
-  return typeof host === "string" && host.trim() !== "" ? host.trim() : undefined
+  if (host === undefined) return {}
+  if (typeof host !== "string" || host.trim() === "") return { unreadable: `its ${OFFLOAD_HOST_KEY} is not a host label` }
+  return { host: host.trim() }
+}
+
+/** A bead's parent edges: its `parent` field and its `parent-child` dependencies, or why they cannot be read. */
+function parentsOf(row: { parent?: unknown; dependencies?: unknown }): { parents: string[]; unreadable?: string } {
+  const parents = new Set<string>()
+  if (typeof row.parent === "string" && row.parent !== "") parents.add(row.parent)
+  else if (row.parent !== undefined && row.parent !== null && row.parent !== "") return { parents: [], unreadable: "its parent is not an id" }
+  if (row.dependencies !== undefined && row.dependencies !== null) {
+    if (!Array.isArray(row.dependencies)) return { parents: [], unreadable: "its dependencies are not a list" }
+    for (const item of row.dependencies) {
+      const edge = item as { id?: unknown; dependency_type?: unknown } | null
+      if (edge === null || typeof edge !== "object") return { parents: [], unreadable: "a dependency is not an object" }
+      if (edge.dependency_type !== "parent-child") continue
+      if (typeof edge.id !== "string" || edge.id === "") return { parents: [], unreadable: "a parent-child edge names no id" }
+      parents.add(edge.id)
+    }
+  }
+  return { parents: [...parents] }
 }
 
 /** The issues in bd's `--json` output (envelope or bare), or `undefined` when it is not an issue list. */
@@ -366,53 +482,67 @@ export function issueRows(output: string): IssueRow[] | undefined {
   if (list === undefined) return undefined
   const rows: IssueRow[] = []
   for (const item of list) {
-    const row = item as { id?: unknown; status?: unknown; assignee?: unknown; parent?: unknown; metadata?: unknown } | null
+    const row = item as { id?: unknown; status?: unknown; assignee?: unknown; parent?: unknown; dependencies?: unknown; metadata?: unknown } | null
     if (row === null || typeof row !== "object" || typeof row.id !== "string" || typeof row.status !== "string") return undefined
-    const offloadHost = offloadHostOf(row.metadata)
-    rows.push({
-      id: row.id,
-      status: row.status,
-      assignee: typeof row.assignee === "string" ? row.assignee.trim() : "",
-      ...(typeof row.parent === "string" && row.parent !== "" ? { parent: row.parent } : {}),
-      ...(offloadHost === undefined ? {} : { offloadHost }),
-    })
+    rows.push({ id: row.id, status: row.status, assignee: typeof row.assignee === "string" ? row.assignee.trim() : "", ...ancestry(row) })
   }
   return rows
+}
+
+/** The epic-host fields of a raw `bd show` row. */
+function ancestry(row: { parent?: unknown; dependencies?: unknown; metadata?: unknown }): Pick<IssueRow, "parents" | "offloadHost" | "ancestryUnreadable"> {
+  const host = offloadHostOf(row.metadata)
+  const edges = parentsOf(row)
+  const unreadable = host.unreadable ?? edges.unreadable ?? (edges.parents.length > 1 ? `it has ${edges.parents.length} parents` : undefined)
+  return {
+    ...(edges.parents.length === 0 ? {} : { parents: edges.parents }),
+    ...(host.host === undefined ? {} : { offloadHost: host.host }),
+    ...(unreadable === undefined ? {} : { ancestryUnreadable: unreadable }),
+  }
 }
 
 /** The most ancestors a claim's host check reads: a task, its feature and its epic fit well within it. */
 export const MAX_HOST_DEPTH = 8
 
-/** Where an `offload_host` reserves a bead: the bead (itself or its nearest ancestor) that names it, and the host. */
+/** An `offload_host` on a bead or one of its ancestors: the bead that names it, and the host. */
 export type HostReservation = { owner: string; host: string }
 
 /**
- * The reservation that governs `row`: its own `offload_host`, else its nearest ancestor's. `show`
- * reads one bead (`undefined` when bd lists none, a string when the read failed); a failed read
- * fails the whole check, so the caller refuses.
+ * Every `offload_host` on `row` and its ancestors, nearest first, walked to the root. `show` reads
+ * one bead (`undefined` when bd lists none, a string when the read failed). The walk fails closed:
+ * a failed read, a missing parent, an unreadable or ambiguous parent edge, a cycle, or a chain
+ * deeper than `maxDepth` ancestors is a failure, never "no reservation".
  */
-export async function hostReservation(
+export async function ancestorReservations(
   row: IssueRow,
   show: (id: string) => Promise<IssueRow | undefined | string>,
   maxDepth = MAX_HOST_DEPTH,
-): Promise<HostReservation | undefined | { failure: string }> {
-  let current: IssueRow | undefined = row
-  const seen = new Set<string>()
-  for (let depth = 0; current !== undefined && depth <= maxDepth; depth++) {
-    if (current.offloadHost !== undefined) return { owner: current.id, host: current.offloadHost }
-    const parent: string | undefined = current.parent
-    if (parent === undefined || seen.has(parent)) return undefined
-    seen.add(current.id)
-    const next: IssueRow | undefined | string = await show(parent)
+): Promise<{ reservations: HostReservation[] } | { failure: string }> {
+  const reservations: HostReservation[] = []
+  const seen = new Set<string>([row.id])
+  let current = row
+  for (let read = 0; ; read++) {
+    if (current.ancestryUnreadable !== undefined) return { failure: `${current.id}: ${current.ancestryUnreadable}` }
+    if (current.offloadHost !== undefined) reservations.push({ owner: current.id, host: current.offloadHost })
+    const parent = current.parents?.[0]
+    if (parent === undefined) return { reservations }
+    if (seen.has(parent)) return { failure: `the ancestry of ${row.id} loops back to ${parent}` }
+    if (read >= maxDepth) return { failure: `the ancestry of ${row.id} is deeper than ${maxDepth} levels` }
+    const next = await show(parent)
     if (typeof next === "string") return { failure: next }
+    if (next === undefined) return { failure: `${parent}, the parent of ${current.id}, is not in the ledger` }
+    seen.add(next.id)
     current = next
   }
-  return undefined
 }
 
-/** Whether a reservation keeps a session on `host` off the bead: host labels compare without case. */
-export function reservedElsewhere(reservation: HostReservation | undefined, host: string): boolean {
-  return reservation !== undefined && reservation.host.toLowerCase() !== host.toLowerCase()
+/**
+ * The reservation that keeps a session on `host` off the bead, or `undefined` when none does. Every
+ * reservation on the chain must name `host`, so a nearer bead's field cannot override its epic's;
+ * the outermost mismatch is reported. An unknown host matches no reservation. Labels compare without case.
+ */
+export function reservedElsewhere(reservations: readonly HostReservation[], host: string | undefined): HostReservation | undefined {
+  return reservations.findLast((reservation) => host === undefined || reservation.host.toLowerCase() !== host.toLowerCase())
 }
 
 /** The row bd returned for a requested id: the same id, or the full id of a short one. */
@@ -436,8 +566,8 @@ export function unclaimedBeads(actor: string, ids: readonly string[], rows: read
 export type WorkGateDeps = {
   /** This session's actor. */
   actor: string
-  /** The machine this session runs on (`hostLabel`), which an epic's `offload_host` must name for a claim. */
-  host: string
+  /** This machine's label (`hostIdentity`), which an epic's `offload_host` must name for a claim; `undefined` when unknown. */
+  host: string | undefined
   /** The environment the command's shell starts from, store pin applied. */
   env: NodeJS.ProcessEnv
   deadline: number
@@ -524,9 +654,8 @@ export async function decideBeadWork(command: string, cwd: string, deps: WorkGat
   const sites = workSites(command)
   for (const site of sites) {
     const named = `bd ${site.shape.verb}`
-    // A claim with no literal id (bd's `--claim` of ready work, or a computed id) is left to bd:
-    // the epic host check is best-effort and only reads the beads a claim names.
-    if (site.verb === "claim") continue
+    // A claim must name its bead literally: the epic host check reads that bead's ancestry, and a
+    // claim of whatever bd picks (`bd ready --claim`) or a computed id cannot be checked first.
     if (site.dynamic.length > 0)
       return {
         gate: CLAIM_GATE,
@@ -534,7 +663,12 @@ export async function decideBeadWork(command: string, cwd: string, deps: WorkGat
         resolution: "name the bead id literally",
       }
     if (site.ids.length === 0)
-      return { gate: CLAIM_GATE, cause: `${named} names no bead id, so its claim cannot be checked`, resolution: "name the bead id literally" }
+      return {
+        gate: CLAIM_GATE,
+        cause: `${named} names no bead id, so its ${site.verb === "claim" ? "epic host" : "claim"} cannot be checked`,
+        resolution:
+          site.verb === "claim" ? "pick the bead with `bd ready --json`, then claim it with `bd update ID --claim`" : "name the bead id literally",
+      }
   }
   for (const site of sites) {
     if (site.verb !== "close") continue
@@ -545,7 +679,6 @@ export async function decideBeadWork(command: string, cwd: string, deps: WorkGat
   }
   for (const site of sites) {
     const named = `bd ${site.shape.verb}`
-    if (site.verb === "claim" && (site.ids.length === 0 || site.dynamic.length > 0)) continue
     let lookup: { cwd: string; env: NodeJS.ProcessEnv }
     try {
       lookup = lookupSite(site, cwd, deps.env, deps.targets.get(site.shape))
@@ -593,8 +726,8 @@ export async function decideBeadWork(command: string, cwd: string, deps: WorkGat
 }
 
 /**
- * Refuse a claim on a bead whose epic (or nearest ancestor) reserves it for another host through
- * `offload_host`. A bead bd does not list is left to bd, which refuses the claim itself.
+ * Refuse a claim on a bead whose epic, or any ancestor or the bead itself, reserves it for another
+ * host through `offload_host`, and a claim whose ancestry cannot be read in full.
  */
 async function epicHostRefusal(
   site: WorkSite,
@@ -610,20 +743,32 @@ async function epicHostRefusal(
   }
   for (const id of site.ids) {
     const row = rowFor(rows, id)
-    if (row === undefined) continue
-    const reservation = await hostReservation(row, show)
-    if (reservation !== undefined && "failure" in reservation)
+    if (row === undefined)
       return {
         gate: EPIC_HOST_GATE,
-        cause: `the epic of ${row.id} could not be read (${reservation.failure}), so whether another host owns it is unknown`,
-        resolution: "retry once bd answers; the claim was refused without proof of the epic's host",
+        cause: `bd show did not list ${id}, so whether another host owns its epic is unknown`,
+        resolution: "name the bead by its full id and retry once bd answers",
       }
-    if (reservedElsewhere(reservation, deps.host))
+    const walk = await ancestorReservations(row, show)
+    if ("failure" in walk)
       return {
         gate: EPIC_HOST_GATE,
-        cause: `${row.id} belongs to ${reservation?.owner}, whose ${OFFLOAD_HOST_KEY}=${reservation?.host} reserves its beads for that host; this session runs on ${deps.host}`,
-        resolution: `leave it to a lane on ${reservation?.host}; only the epic's owner moves the field, with \`bd update ${reservation?.owner} --set-metadata ${OFFLOAD_HOST_KEY}=${deps.host}\``,
+        cause: `the ancestry of ${row.id} could not be read in full (${walk.failure}), so whether another host owns its epic is unknown`,
+        resolution: "retry once bd answers, or repair the bead's parent edge; the claim was refused without proof of the epic's host",
       }
+    const blocking = reservedElsewhere(walk.reservations, deps.host)
+    if (blocking === undefined) continue
+    if (deps.host === undefined)
+      return {
+        gate: EPIC_HOST_GATE,
+        cause: `${row.id} is under ${blocking.owner}, whose ${OFFLOAD_HOST_KEY}=${blocking.host} reserves it for one host, and this machine's host is unknown (no BEADS_NODE_ID and no hostname)`,
+        resolution: "export BEADS_NODE_ID=<this machine's label> and retry",
+      }
+    return {
+      gate: EPIC_HOST_GATE,
+      cause: `${row.id} is under ${blocking.owner}, whose ${OFFLOAD_HOST_KEY}=${blocking.host} reserves its beads for that host; this session runs on ${deps.host}`,
+      resolution: `leave it to ${blocking.host}; only the epic's owner moves the field, with \`bd update ${blocking.owner} --set-metadata ${OFFLOAD_HOST_KEY}=${deps.host}\``,
+    }
   }
   return undefined
 }

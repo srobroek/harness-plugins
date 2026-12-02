@@ -9,7 +9,6 @@
  */
 
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
-import { hostLabel } from "@srobroek/opencode-lib/beads-host"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 
 /** A session id as it may appear in an actor: pi's own ids (UUIDs) pass unchanged. */
@@ -40,14 +39,13 @@ export function sessionLineage(
 }
 
 /**
- * The actor a session's `bd` calls write under: `pi/<host>/<root session>/.../<this session>`.
- * The host names the machine (`hostLabel`), so a lease shows which machine holds it. Every
+ * The actor a session's `bd` calls write under: `pi/<root session>/.../<this session>`. Every
  * session has one, the interactive root included, so no session writes under an actor it
  * inherited from the process that started pi. Its descendants' actors start with it.
  */
-export function piActor(lineage: readonly string[], host: string = hostLabel()): string {
+export function piActor(lineage: readonly string[]): string {
   const segments = lineage.map((id) => (SAFE_SEGMENT.test(id) ? id : id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 128) || "session"))
-  return `pi/${host}/${segments.join("/")}`
+  return `pi/${segments.join("/")}`
 }
 
 /** Whether a claim held by `assignee` is this session's own or one of its descendants'. */

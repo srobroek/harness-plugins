@@ -1046,7 +1046,6 @@ function leadingAssignments(argv) {
   return argv.slice(0, end < 0 ? argv.length : end);
 }
 // lib/src/beads-host.ts
-import { hostname as osHostname } from "os";
 import { isAbsolute, resolve } from "path";
 function gateEnabled(options, gate) {
   const gates = options?.gates;
@@ -1071,19 +1070,11 @@ class GateRefusal extends Error {
     this.gate = gate;
   }
 }
-var HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
-function hostLabel(env = process.env, hostname = osHostname) {
-  const raw = (env.BEADS_NODE_ID ?? "").trim() || (hostname().split(".", 1)[0] ?? "");
-  if (HOST_SEGMENT.test(raw))
-    return raw;
-  const safe = raw.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[._-]+/, "").slice(0, 63);
-  return safe === "" ? "host" : safe;
-}
-function agentActor(chain, host = hostLabel()) {
+function agentActor(chain) {
   if (chain === undefined || chain.parentID === undefined || chain.parentID === "")
     return;
   const agent = chain.agent !== undefined && chain.agent !== "" ? chain.agent : "subagent";
-  return `opencode/${host}/${chain.rootID}/${agent}/${chain.sessionID}`;
+  return `opencode/${chain.rootID}/${agent}/${chain.sessionID}`;
 }
 async function sessionChain(sessionID, agent, lookup, maxDepth = 16) {
   let parentID;

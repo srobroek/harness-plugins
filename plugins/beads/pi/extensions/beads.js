@@ -1020,7 +1020,6 @@ function leadingAssignments(argv) {
   return argv.slice(0, end < 0 ? argv.length : end);
 }
 // lib/src/beads-host.ts
-import { hostname as osHostname } from "os";
 function gateEnabled(options, gate) {
   const gates = options?.gates;
   if (gates === null || typeof gates !== "object")
@@ -1031,14 +1030,6 @@ function gateEnabled(options, gate) {
   if (value !== null && typeof value === "object")
     return value.enabled !== false;
   return true;
-}
-var HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
-function hostLabel(env = process.env, hostname = osHostname) {
-  const raw = (env.BEADS_NODE_ID ?? "").trim() || (hostname().split(".", 1)[0] ?? "");
-  if (HOST_SEGMENT.test(raw))
-    return raw;
-  const safe = raw.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[._-]+/, "").slice(0, 63);
-  return safe === "" ? "host" : safe;
 }
 
 // lib/src/bd-actor-gate.ts
@@ -5124,9 +5115,9 @@ function sessionLineage(session, readHeader = readSessionHeader, maxDepth = MAX_
   }
   return lineage;
 }
-function piActor(lineage, host = hostLabel()) {
+function piActor(lineage) {
   const segments = lineage.map((id) => SAFE_SEGMENT.test(id) ? id : id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 128) || "session");
-  return `pi/${host}/${segments.join("/")}`;
+  return `pi/${segments.join("/")}`;
 }
 function actorCovers(actor, assignee) {
   return assignee === actor || assignee.startsWith(`${actor}/`);
@@ -5527,14 +5518,34 @@ var REMOTE_PREFIXES = [
   "git+http://",
   "git+file://"
 ];
+function isSshRemote(url) {
+  if (/^(?:git\+ssh|ssh):\/\//i.test(url))
+    return true;
+  return !url.includes("://") && /^[^@/\s]+@[^/\s]+:/.test(url);
+}
+var REMOTE_HOST = String.raw`(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])`;
+var REMOTE_PATH = String.raw`[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*`;
+var SSH_SCHEME = new RegExp(String.raw`^(?:git\+ssh|ssh)://(?:[A-Za-z0-9._~-]+@)?(${REMOTE_HOST})/(${REMOTE_PATH})$`, "i");
+var SSH_SCP = new RegExp(String.raw`^[A-Za-z0-9._~-]+@(${REMOTE_HOST}):(${REMOTE_PATH})$`);
 function httpsRemote(url) {
-  const scheme = /^(?:git\+ssh|ssh):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/.exec(url);
-  if (scheme !== null)
-    return `git+https://${scheme[1]}/${scheme[2]}`;
-  const scp = /^[^@/:]+@([^/:]+):(?!\/)(.+)$/.exec(url);
-  if (scp !== null)
-    return `git+https://${scp[1]}/${scp[2]}`;
-  return;
+  const match = SSH_SCHEME.exec(url) ?? SSH_SCP.exec(url);
+  const host = match?.[1];
+  const path = match?.[2];
+  if (host === undefined || path === undefined)
+    return;
+  if (path.split("/").some((segment) => segment === "." || segment === ".."))
+    return;
+  return `git+https://${host}/${path}`;
+}
+function remoteRewrite(remotes) {
+  const steps = [];
+  for (const [name, url] of remotes) {
+    const https = httpsRemote(url);
+    if (https === undefined)
+      return null;
+    steps.push(`bd dolt remote remove ${shellQuote2(name)}`, `bd dolt remote add ${shellQuote2(name)} ${shellQuote2(https)}`);
+  }
+  return steps.join(" && ");
 }
 async function checkRemoteSync(state, deps) {
   const command = await runBd(["dolt", "remote", "list"], timeoutFor(state), deps);
@@ -5557,11 +5568,13 @@ async function checkRemoteSync(state, deps) {
     const [remoteName, remoteUrl] = fields;
     if (!/^[A-Za-z0-9._-]+$/.test(remoteName) || !REMOTE_PREFIXES.some((prefix) => remoteUrl.startsWith(prefix)))
       return result("skip", "bd dolt remote list returned an unrecognized remote list");
-    if (httpsRemote(remoteUrl) !== undefined)
+    if (isSshRemote(remoteUrl))
       ssh.push([remoteName, remoteUrl]);
   }
-  if (ssh.length > 0)
-    return result("warn", `Dolt remote ${ssh.map(([name, url]) => `${name} (${url})`).join(", ")} uses ssh; a ledger shared across hosts needs a git+https remote`, ssh.map(([name, url]) => `bd dolt remote remove ${name} && bd dolt remote add ${name} ${httpsRemote(url)}`).join(" && "));
+  if (ssh.length > 0) {
+    const fix = remoteRewrite(ssh);
+    return result("warn", `Dolt remote ${ssh.map(([name, url]) => `${name} (${url})`).join(", ")} uses ssh; a ledger shared across hosts needs a git+https remote${fix === null ? "; its https URL is ambiguous, so rewrite it by hand with bd dolt remote remove and bd dolt remote add" : ""}`, fix);
+  }
   return result("pass", "Dolt remote configured: yes");
 }
 var CHECKS = {
@@ -5702,6 +5715,68 @@ var VERB_VALUE_FLAGS = {
   update: UPDATE_VALUE_FLAGS,
   claim: UPDATE_VALUE_FLAGS
 };
+var READY_VALUE_FLAGS = {
+  "--assignee": true,
+  "-a": true,
+  "--exclude-label": true,
+  "--exclude-type": true,
+  "--has-metadata-key": true,
+  "--label": true,
+  "-l": true,
+  "--label-any": true,
+  "--label-pattern": true,
+  "--label-regex": true,
+  "--limit": true,
+  "-n": true,
+  "--max-rows": true,
+  "--metadata-field": true,
+  "--mol": true,
+  "--mol-type": true,
+  "--offset": true,
+  "--parent": true,
+  "--priority": true,
+  "-p": true,
+  "--sort": true,
+  "-s": true,
+  "--type": true,
+  "-t": true
+};
+var RECLAIM_VALUE_FLAGS = {
+  "--assignee": true,
+  "-a": true,
+  "--exclude-label": true,
+  "--id": true,
+  "--label": true,
+  "-l": true,
+  "--label-any": true,
+  "--older-than": true
+};
+var FALSE_VALUE = /^(?:0|f|false)$/i;
+function readOptions(words, valueFlags, name, valued) {
+  let set = false;
+  const values = [];
+  for (let i = 0;i < words.length; i++) {
+    const token = words[i] ?? "";
+    if (token === "--")
+      break;
+    if (!token.startsWith("-") || token === "-")
+      continue;
+    const eq = token.indexOf("=");
+    const flag = eq < 0 ? token : token.slice(0, eq);
+    const inline = eq < 0 ? undefined : token.slice(eq + 1);
+    if (flag === name) {
+      set = inline === undefined || !FALSE_VALUE.test(inline);
+      continue;
+    }
+    const takesValue = valueFlags[flag] === true || GLOBAL_VALUE_FLAGS3[flag] === true;
+    if (!takesValue)
+      continue;
+    const value = inline ?? words[++i];
+    if (flag === valued)
+      values.push(value ?? "");
+  }
+  return { set, values };
+}
 var EPIC_HOST_GATE = "bd-epic-host-gate";
 var RECLAIM_HOST_GATE = "bd-reclaim-host-gate";
 function reclaimRefusal(command) {
@@ -5711,14 +5786,19 @@ function reclaimRefusal(command) {
   for (const invocation of parsedInvocations2(parsed)) {
     if (invocation.verb !== "reclaim")
       continue;
-    const args = invocation.args.slice(invocation.globals.length + 1);
-    if (flagEnabled(args, ["--help", "-h"]) || !flagEnabled(args, ["--any-replica"]))
+    const args = withoutRedirections(invocation.args, invocation.position.words).slice(invocation.globals.length + 1);
+    if (flagEnabled(invocation.globals, ["--help", "-h"]) || readOptions(args, RECLAIM_VALUE_FLAGS, "--help").set)
       continue;
-    if (args.some((arg) => arg === "--id" || arg.startsWith("--id=")))
+    if (readOptions(args, RECLAIM_VALUE_FLAGS, "-h").set)
+      continue;
+    const { set, values } = readOptions(args, RECLAIM_VALUE_FLAGS, "--any-replica", "--id");
+    if (!set)
+      continue;
+    if (values.length > 0 && values.every((value) => value.trim() !== "" && !DYNAMIC.test(value)))
       continue;
     return {
       gate: RECLAIM_HOST_GATE,
-      cause: "bd reclaim --any-replica without --id reverts the stale leases of every other host, live ones included",
+      cause: "bd reclaim --any-replica without a literal --id reverts the stale leases of every other host, live ones included",
       resolution: "reclaim on the host that granted the lease; when that host is gone for good, name each bead with `bd reclaim --any-replica --id ID`"
     };
   }
@@ -5770,12 +5850,14 @@ function workVerb(verb, args, verbAt) {
       return { verb: "close", skip: 0 };
     case "update": {
       const words = args.slice(verbAt + 1);
-      if (flagEnabled(words, ["--claim"]))
+      if (readOptions(words, UPDATE_VALUE_FLAGS, "--claim").set)
         return { verb: "claim", skip: 0 };
       return !changesLifecycle(words) ? undefined : { verb: "update", skip: 0 };
     }
     case "claim":
       return { verb: "claim", skip: 0 };
+    case "ready":
+      return readOptions(args.slice(verbAt + 1), READY_VALUE_FLAGS, "--claim").set ? { verb: "claim", skip: Number.POSITIVE_INFINITY } : undefined;
     default:
       return;
   }
@@ -5892,18 +5974,46 @@ function closeEvidenceRefusal(reasons, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS) 
 }
 var OFFLOAD_HOST_KEY = "offload_host";
 function offloadHostOf(metadata) {
+  if (metadata === undefined || metadata === null || metadata === "")
+    return {};
   let value = metadata;
   if (typeof value === "string") {
     try {
       value = JSON.parse(value);
     } catch {
-      return;
+      return { unreadable: "its metadata is not JSON" };
     }
   }
-  if (value === null || typeof value !== "object")
-    return;
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    return { unreadable: "its metadata is not an object" };
   const host = value[OFFLOAD_HOST_KEY];
-  return typeof host === "string" && host.trim() !== "" ? host.trim() : undefined;
+  if (host === undefined)
+    return {};
+  if (typeof host !== "string" || host.trim() === "")
+    return { unreadable: `its ${OFFLOAD_HOST_KEY} is not a host label` };
+  return { host: host.trim() };
+}
+function parentsOf(row) {
+  const parents = new Set;
+  if (typeof row.parent === "string" && row.parent !== "")
+    parents.add(row.parent);
+  else if (row.parent !== undefined && row.parent !== null && row.parent !== "")
+    return { parents: [], unreadable: "its parent is not an id" };
+  if (row.dependencies !== undefined && row.dependencies !== null) {
+    if (!Array.isArray(row.dependencies))
+      return { parents: [], unreadable: "its dependencies are not a list" };
+    for (const item of row.dependencies) {
+      const edge = item;
+      if (edge === null || typeof edge !== "object")
+        return { parents: [], unreadable: "a dependency is not an object" };
+      if (edge.dependency_type !== "parent-child")
+        continue;
+      if (typeof edge.id !== "string" || edge.id === "")
+        return { parents: [], unreadable: "a parent-child edge names no id" };
+      parents.add(edge.id);
+    }
+  }
+  return { parents: [...parents] };
 }
 function issueRows(output) {
   const data = envelopeData(parseTrailingJson(output));
@@ -5917,37 +6027,48 @@ function issueRows(output) {
     const row = item;
     if (row === null || typeof row !== "object" || typeof row.id !== "string" || typeof row.status !== "string")
       return;
-    const offloadHost = offloadHostOf(row.metadata);
-    rows.push({
-      id: row.id,
-      status: row.status,
-      assignee: typeof row.assignee === "string" ? row.assignee.trim() : "",
-      ...typeof row.parent === "string" && row.parent !== "" ? { parent: row.parent } : {},
-      ...offloadHost === undefined ? {} : { offloadHost }
-    });
+    rows.push({ id: row.id, status: row.status, assignee: typeof row.assignee === "string" ? row.assignee.trim() : "", ...ancestry(row) });
   }
   return rows;
 }
+function ancestry(row) {
+  const host = offloadHostOf(row.metadata);
+  const edges = parentsOf(row);
+  const unreadable = host.unreadable ?? edges.unreadable ?? (edges.parents.length > 1 ? `it has ${edges.parents.length} parents` : undefined);
+  return {
+    ...edges.parents.length === 0 ? {} : { parents: edges.parents },
+    ...host.host === undefined ? {} : { offloadHost: host.host },
+    ...unreadable === undefined ? {} : { ancestryUnreadable: unreadable }
+  };
+}
 var MAX_HOST_DEPTH = 8;
-async function hostReservation(row, show, maxDepth = MAX_HOST_DEPTH) {
+async function ancestorReservations(row, show, maxDepth = MAX_HOST_DEPTH) {
+  const reservations = [];
+  const seen = new Set([row.id]);
   let current = row;
-  const seen = new Set;
-  for (let depth = 0;current !== undefined && depth <= maxDepth; depth++) {
+  for (let read = 0;; read++) {
+    if (current.ancestryUnreadable !== undefined)
+      return { failure: `${current.id}: ${current.ancestryUnreadable}` };
     if (current.offloadHost !== undefined)
-      return { owner: current.id, host: current.offloadHost };
-    const parent = current.parent;
-    if (parent === undefined || seen.has(parent))
-      return;
-    seen.add(current.id);
+      reservations.push({ owner: current.id, host: current.offloadHost });
+    const parent = current.parents?.[0];
+    if (parent === undefined)
+      return { reservations };
+    if (seen.has(parent))
+      return { failure: `the ancestry of ${row.id} loops back to ${parent}` };
+    if (read >= maxDepth)
+      return { failure: `the ancestry of ${row.id} is deeper than ${maxDepth} levels` };
     const next = await show(parent);
     if (typeof next === "string")
       return { failure: next };
+    if (next === undefined)
+      return { failure: `${parent}, the parent of ${current.id}, is not in the ledger` };
+    seen.add(next.id);
     current = next;
   }
-  return;
 }
-function reservedElsewhere(reservation, host) {
-  return reservation !== undefined && reservation.host.toLowerCase() !== host.toLowerCase();
+function reservedElsewhere(reservations, host) {
+  return reservations.findLast((reservation) => host === undefined || reservation.host.toLowerCase() !== host.toLowerCase());
 }
 function rowFor(rows, id) {
   return rows.find((row) => row.id === id) ?? rows.find((row) => row.id.endsWith(`-${id}`));
@@ -6012,8 +6133,6 @@ async function decideBeadWork(command, cwd, deps) {
   const sites = workSites(command);
   for (const site of sites) {
     const named = `bd ${site.shape.verb}`;
-    if (site.verb === "claim")
-      continue;
     if (site.dynamic.length > 0)
       return {
         gate: CLAIM_GATE,
@@ -6021,7 +6140,11 @@ async function decideBeadWork(command, cwd, deps) {
         resolution: "name the bead id literally"
       };
     if (site.ids.length === 0)
-      return { gate: CLAIM_GATE, cause: `${named} names no bead id, so its claim cannot be checked`, resolution: "name the bead id literally" };
+      return {
+        gate: CLAIM_GATE,
+        cause: `${named} names no bead id, so its ${site.verb === "claim" ? "epic host" : "claim"} cannot be checked`,
+        resolution: site.verb === "claim" ? "pick the bead with `bd ready --json`, then claim it with `bd update ID --claim`" : "name the bead id literally"
+      };
   }
   for (const site of sites) {
     if (site.verb !== "close")
@@ -6034,8 +6157,6 @@ async function decideBeadWork(command, cwd, deps) {
   }
   for (const site of sites) {
     const named = `bd ${site.shape.verb}`;
-    if (site.verb === "claim" && (site.ids.length === 0 || site.dynamic.length > 0))
-      continue;
     let lookup;
     try {
       lookup = lookupSite(site, cwd, deps.env, deps.targets.get(site.shape));
@@ -6089,20 +6210,32 @@ async function epicHostRefusal(site, rows, lookup, deps) {
   for (const id of site.ids) {
     const row = rowFor(rows, id);
     if (row === undefined)
+      return {
+        gate: EPIC_HOST_GATE,
+        cause: `bd show did not list ${id}, so whether another host owns its epic is unknown`,
+        resolution: "name the bead by its full id and retry once bd answers"
+      };
+    const walk = await ancestorReservations(row, show);
+    if ("failure" in walk)
+      return {
+        gate: EPIC_HOST_GATE,
+        cause: `the ancestry of ${row.id} could not be read in full (${walk.failure}), so whether another host owns its epic is unknown`,
+        resolution: "retry once bd answers, or repair the bead's parent edge; the claim was refused without proof of the epic's host"
+      };
+    const blocking = reservedElsewhere(walk.reservations, deps.host);
+    if (blocking === undefined)
       continue;
-    const reservation = await hostReservation(row, show);
-    if (reservation !== undefined && "failure" in reservation)
+    if (deps.host === undefined)
       return {
         gate: EPIC_HOST_GATE,
-        cause: `the epic of ${row.id} could not be read (${reservation.failure}), so whether another host owns it is unknown`,
-        resolution: "retry once bd answers; the claim was refused without proof of the epic's host"
+        cause: `${row.id} is under ${blocking.owner}, whose ${OFFLOAD_HOST_KEY}=${blocking.host} reserves it for one host, and this machine's host is unknown (no BEADS_NODE_ID and no hostname)`,
+        resolution: "export BEADS_NODE_ID=<this machine's label> and retry"
       };
-    if (reservedElsewhere(reservation, deps.host))
-      return {
-        gate: EPIC_HOST_GATE,
-        cause: `${row.id} belongs to ${reservation?.owner}, whose ${OFFLOAD_HOST_KEY}=${reservation?.host} reserves its beads for that host; this session runs on ${deps.host}`,
-        resolution: `leave it to a lane on ${reservation?.host}; only the epic's owner moves the field, with \`bd update ${reservation?.owner} --set-metadata ${OFFLOAD_HOST_KEY}=${deps.host}\``
-      };
+    return {
+      gate: EPIC_HOST_GATE,
+      cause: `${row.id} is under ${blocking.owner}, whose ${OFFLOAD_HOST_KEY}=${blocking.host} reserves its beads for that host; this session runs on ${deps.host}`,
+      resolution: `leave it to ${blocking.host}; only the epic's owner moves the field, with \`bd update ${blocking.owner} --set-metadata ${OFFLOAD_HOST_KEY}=${deps.host}\``
+    };
   }
   return;
 }
@@ -6143,6 +6276,22 @@ function writeClaimRefusal(path, store, actor, failure) {
     cause: `whether this subagent (${actor}) holds a claim in ${store} could not be read (${failure})`,
     resolution: "retry once bd answers; the write was refused without proof of a claim"
   };
+}
+
+// plugins/beads/shared/host.ts
+import { hostname as osHostname } from "os";
+function hostIdentity(env = process.env, hostname = osHostname) {
+  const node = (env.BEADS_NODE_ID ?? "").trim();
+  if (node !== "")
+    return node;
+  let name = "";
+  try {
+    name = hostname();
+  } catch {
+    return;
+  }
+  const short = (name.split(".", 1)[0] ?? "").trim();
+  return short === "" ? undefined : short;
 }
 
 // plugins/beads/pi-src/handoff.ts
@@ -6782,7 +6931,7 @@ function setupBeadsPi(pi, deps = {}) {
   const now = deps.now ?? Date.now;
   const pinFor = deps.pinFor ?? sessionPinFor;
   const readHeader = deps.readHeader ?? readSessionHeader;
-  const host = hostLabel(deps.env ?? process.env);
+  const host = hostIdentity(deps.env ?? process.env, deps.hostname);
   const baseEnv = () => withoutInheritedPin(deps.env ?? process.env);
   const settingsPath = deps.settingsPath ?? join12(getAgentDir(), PI_SETTINGS_FILE);
   const loaded = loadPiPluginSettings(settingsPath, "beads", "close evidence counts only `git` as git and every store needs a claim");
@@ -6842,7 +6991,7 @@ function setupBeadsPi(pi, deps = {}) {
     const parentSession = manager.getHeader()?.parentSession;
     const header = parentSession === undefined || parentSession === "" ? { id } : { id, parentSession };
     const identity = {
-      actor: piActor(sessionLineage(header, readHeader), host),
+      actor: piActor(sessionLineage(header, readHeader)),
       child: isSubagentChild({ env: deps.env ?? process.env, parentSession, sessionFile: manager.getSessionFile() })
     };
     identities.set(id, identity);

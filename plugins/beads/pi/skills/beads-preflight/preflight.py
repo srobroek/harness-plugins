@@ -468,15 +468,39 @@ def check_stale_leases(state: dict[str, Any]) -> dict[str, Any]:
 
 
 
+def is_ssh_remote(url: str) -> bool:
+    """Whether a Dolt remote URL uses ssh: git+ssh://, ssh://, or scp-like user@host:path."""
+    if re.match(r"(?:git\+ssh|ssh)://", url, re.IGNORECASE):
+        return True
+    return "://" not in url and re.match(r"[^@/\s]+@[^/\s]+:", url) is not None
+
+
+REMOTE_HOST = r"(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])"
+REMOTE_PATH = r"[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*"
+SSH_SCHEME = re.compile(rf"(?:git\+ssh|ssh)://(?:[A-Za-z0-9._~-]+@)?({REMOTE_HOST})/({REMOTE_PATH})", re.IGNORECASE)
+SSH_SCP = re.compile(rf"[A-Za-z0-9._~-]+@({REMOTE_HOST}):({REMOTE_PATH})")
+
+
 def https_remote(url: str) -> str | None:
-    """The https form of an ssh Dolt remote, or None when the remote is not ssh. A port is dropped."""
-    scheme = re.fullmatch(r"(?:git\+ssh|ssh)://(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+)", url)
-    if scheme:
-        return f"git+https://{scheme.group(1)}/{scheme.group(2)}"
-    scp = re.fullmatch(r"[^@/:]+@([^/:]+):(?!/)(.+)", url)
-    if scp:
-        return f"git+https://{scp.group(1)}/{scp.group(2)}"
-    return None
+    """The https form of an ssh Dolt remote, or None when it is not ssh or its https form is ambiguous."""
+    match = SSH_SCHEME.fullmatch(url) or SSH_SCP.fullmatch(url)
+    if not match:
+        return None
+    host, path = match.group(1), match.group(2)
+    if any(segment in (".", "..") for segment in path.split("/")):
+        return None
+    return f"git+https://{host}/{path}"
+
+
+def remote_rewrite(remotes: list[tuple[str, str]]) -> str | None:
+    """The exact commands that rewrite ssh remotes to https, every argument quoted; None when any is ambiguous."""
+    steps: list[str] = []
+    for name, url in remotes:
+        https = https_remote(url)
+        if https is None:
+            return None
+        steps += [f"bd dolt remote remove {shlex.quote(name)}", f"bd dolt remote add {shlex.quote(name)} {shlex.quote(https)}"]
+    return " && ".join(steps)
 
 
 def check_remote_sync(state: dict[str, Any]) -> dict[str, Any]:
@@ -508,15 +532,13 @@ def check_remote_sync(state: dict[str, Any]) -> dict[str, Any]:
         valid_url = remote_url.startswith(valid_prefixes)
         if not valid_name or not valid_url:
             return result("skip", "bd dolt remote list returned an unrecognized remote list")
-        if https_remote(remote_url) is not None:
+        if is_ssh_remote(remote_url):
             ssh.append((remote_name, remote_url))
     if ssh:
         named = ", ".join(f"{name} ({url})" for name, url in ssh)
-        return result(
-            "warn",
-            f"Dolt remote {named} uses ssh; a ledger shared across hosts needs a git+https remote",
-            " && ".join(f"bd dolt remote remove {name} && bd dolt remote add {name} {https_remote(url)}" for name, url in ssh),
-        )
+        fix = remote_rewrite(ssh)
+        ambiguous = "" if fix is not None else "; its https URL is ambiguous, so rewrite it by hand with bd dolt remote remove and bd dolt remote add"
+        return result("warn", f"Dolt remote {named} uses ssh; a ledger shared across hosts needs a git+https remote{ambiguous}", fix)
     return result("pass", "Dolt remote configured: yes")
 
 

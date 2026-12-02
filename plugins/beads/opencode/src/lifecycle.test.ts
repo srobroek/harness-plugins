@@ -1,7 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import { hostLabel } from "@srobroek/opencode-lib/beads-host"
 import { BACKGROUND_HOLD_MS, type HoldTimer } from "@srobroek/opencode-lib/idle-background"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
 import { setBdShowRunForTests } from "./bd-close-gate.ts"
@@ -21,8 +20,6 @@ import {
 } from "./lifecycle.ts"
 import { MAX_RETAINED_SCOPES } from "./reconcile.ts"
 import { claimJson } from "./test-support.ts"
-
-const HOST = hostLabel({})
 
 describe("decisions", () => {
   const state = { claims: 1, nudged: false, continuing: false }
@@ -370,12 +367,12 @@ describe("subagent claim release", () => {
   test("a foreground subagent's claims are released in its parent's tool result", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const actor = `opencode/${HOST}/${parent}/general/${child}`
+    const actor = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-7": { status: "in_progress", assignee: actor } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
     const call = { tool: "subagent", sessionID: parent, agent: "build", messageID: "m", id: "call_sub", input: { prompt: "do it" } }
     await t.fake.fire.tool("execute.before", call)
-    await t.shell(child, "bd update proj-7 --claim", claimJson({ "proj-7": `opencode/${HOST}/${parent}/general/${child}` }))
+    await t.shell(child, "bd update proj-7 --claim", claimJson({ "proj-7": `opencode/${parent}/general/${child}` }))
     await t.emit("session.execution.succeeded", child)
     expect(bd.calls.some((args) => args[0] === "unclaim")).toBe(false)
     const after = await t.fake.fire.tool("execute.after", {
@@ -392,7 +389,7 @@ describe("subagent claim release", () => {
   test("a child end that arrives while its foreground release runs is not reported twice", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const bd = ledger({ "proj-6": { status: "in_progress", assignee: `opencode/${HOST}/${parent}/general/${child}` } })
+    const bd = ledger({ "proj-6": { status: "in_progress", assignee: `opencode/${parent}/general/${child}` } })
     const showEntered = Promise.withResolvers<void>()
     const allowShow = Promise.withResolvers<void>()
     let armed = false
@@ -408,7 +405,7 @@ describe("subagent claim release", () => {
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run })
     const call = { tool: "subagent", sessionID: parent, agent: "build", messageID: "m", id: "call_race", input: { prompt: "x" } }
     await t.fake.fire.tool("execute.before", call)
-    await t.shell(child, "bd update proj-6 --claim", claimJson({ "proj-6": `opencode/${HOST}/${parent}/general/${child}` }))
+    await t.shell(child, "bd update proj-6 --claim", claimJson({ "proj-6": `opencode/${parent}/general/${child}` }))
     armed = true
     const after = t.fake.fire.tool("execute.after", {
       ...call,
@@ -428,13 +425,13 @@ describe("subagent claim release", () => {
   test("an unverified foreground release is appended with its check and release commands", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const bd = ledger({ "proj-8": { status: "in_progress", assignee: `opencode/${HOST}/${parent}/general/${child}` } })
+    const bd = ledger({ "proj-8": { status: "in_progress", assignee: `opencode/${parent}/general/${child}` } })
     const run: BdRun = async (cwd, args, deadline, env) =>
       args[0] === "unclaim" ? { failure: "bd command timed out" } : bd.run(cwd, args, deadline, env)
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run })
     const call = { tool: "subagent", sessionID: parent, agent: "build", messageID: "m", id: "call_sub", input: { prompt: "x" } }
     await t.fake.fire.tool("execute.before", call)
-    await t.shell(child, "bd update proj-8 --claim", claimJson({ "proj-8": `opencode/${HOST}/${parent}/general/${child}` }))
+    await t.shell(child, "bd update proj-8 --claim", claimJson({ "proj-8": `opencode/${parent}/general/${child}` }))
     const after = await t.fake.fire.tool("execute.after", {
       ...call,
       status: "completed" as const,
@@ -450,7 +447,7 @@ describe("subagent claim release", () => {
   test("a background subagent's claims are released when it ends and its parent is told without waking", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const bd = ledger({ "proj-9": { status: "blocked", assignee: `opencode/${HOST}/${parent}/general/${child}` } })
+    const bd = ledger({ "proj-9": { status: "blocked", assignee: `opencode/${parent}/general/${child}` } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
     const call = { tool: "subagent", sessionID: parent, agent: "build", messageID: "m", id: "call_bg", input: { prompt: "x", background: true } }
     await t.fake.fire.tool("execute.before", call)
@@ -459,7 +456,7 @@ describe("subagent claim release", () => {
       status: "completed" as const,
       result: { content: "started", metadata: { sessionID: child, status: "running" } },
     })
-    await t.shell(child, "bd update proj-9 --claim", claimJson({ "proj-9": `opencode/${HOST}/${parent}/general/${child}` }))
+    await t.shell(child, "bd update proj-9 --claim", claimJson({ "proj-9": `opencode/${parent}/general/${child}` }))
     await t.emit("session.execution.succeeded", child)
     const released = bd.calls.filter((args) => args[0] !== "gate")
     expect(released.filter((args) => args[0] === "unclaim")).toHaveLength(1)
@@ -501,12 +498,12 @@ describe("subagent claim release", () => {
     const claimedChild = async () => {
       const parent = sid("parent")
       const child = sid("child")
-      const bd = ledger({ "proj-4": { status: "in_progress", assignee: `opencode/${HOST}/${parent}/general/${child}` } })
+      const bd = ledger({ "proj-4": { status: "in_progress", assignee: `opencode/${parent}/general/${child}` } })
       const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
       const call = { tool: "subagent", sessionID: parent, agent: "build", messageID: "m", id: "call_bgw", input: { prompt: "x", background: true } }
       await t.fake.fire.tool("execute.before", call)
       await t.fake.fire.tool("execute.after", { ...call, status: "completed" as const, result: { content: "started", metadata: { sessionID: child, status: "running" } } })
-      await t.shell(child, "bd update proj-4 --claim", claimJson({ "proj-4": `opencode/${HOST}/${parent}/general/${child}` }))
+      await t.shell(child, "bd update proj-4 --claim", claimJson({ "proj-4": `opencode/${parent}/general/${child}` }))
       const unclaims = () => bd.calls.filter((args) => args[0] === "unclaim").length
       return { parent, child, t, unclaims }
     }
@@ -583,9 +580,9 @@ describe("subagent claim release", () => {
   test("a failed or interrupted subagent keeps its claims for a resume", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const bd = ledger({ "proj-3": { status: "in_progress", assignee: `opencode/${HOST}/${parent}/general/${child}` } })
+    const bd = ledger({ "proj-3": { status: "in_progress", assignee: `opencode/${parent}/general/${child}` } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
-    await t.shell(child, "bd update proj-3 --claim", claimJson({ "proj-3": `opencode/${HOST}/${parent}/general/${child}` }))
+    await t.shell(child, "bd update proj-3 --claim", claimJson({ "proj-3": `opencode/${parent}/general/${child}` }))
     await t.emit("session.execution.failed", child, { error: { message: "provider outage" } })
     await t.emit("session.execution.interrupted", child, { reason: "user" })
     expect(bd.calls.some((args) => args[0] === "unclaim")).toBe(false)
@@ -595,9 +592,9 @@ describe("subagent claim release", () => {
   test("deleting a failed subagent releases the claims it kept", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const bd = ledger({ "proj-3": { status: "in_progress", assignee: `opencode/${HOST}/${parent}/general/${child}` } })
+    const bd = ledger({ "proj-3": { status: "in_progress", assignee: `opencode/${parent}/general/${child}` } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
-    await t.shell(child, "bd update proj-3 --claim", claimJson({ "proj-3": `opencode/${HOST}/${parent}/general/${child}` }))
+    await t.shell(child, "bd update proj-3 --claim", claimJson({ "proj-3": `opencode/${parent}/general/${child}` }))
     await t.emit("session.execution.failed", child, { error: { message: "provider outage" } })
     expect(bd.calls.some((args) => args[0] === "unclaim")).toBe(false)
     await t.emit("session.deleted", child)
@@ -612,8 +609,8 @@ describe("subagent claim release", () => {
       const parent = sid("parent")
       const child = sid("child")
       const other = sid("other")
-      const mine = `opencode/${HOST}/${parent}/general/${child}`
-      const theirs = `opencode/${HOST}/${parent}/general/${other}`
+      const mine = `opencode/${parent}/general/${child}`
+      const theirs = `opencode/${parent}/general/${other}`
       const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine }, "proj-5": { status: "in_progress", assignee: theirs } })
       const t = await start([{ id: parent }, { id: child, parentID: parent }, { id: other, parentID: parent }], { run: bd.run })
       await t.shell(child, "bd update proj-3 --claim", claimJson({ "proj-3": mine }))
@@ -642,9 +639,9 @@ describe("subagent claim release", () => {
   test("a superseded subagent keeps its claims; the release gate switches release off", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const bd = ledger({ "proj-3": { status: "in_progress", assignee: `opencode/${HOST}/${parent}/general/${child}` } })
+    const bd = ledger({ "proj-3": { status: "in_progress", assignee: `opencode/${parent}/general/${child}` } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
-    await t.shell(child, "bd update proj-3 --claim", claimJson({ "proj-3": `opencode/${HOST}/${parent}/general/${child}` }))
+    await t.shell(child, "bd update proj-3 --claim", claimJson({ "proj-3": `opencode/${parent}/general/${child}` }))
     await t.emit("session.execution.interrupted", child, { reason: "superseded" })
     expect(bd.calls.some((args) => args[0] === "unclaim")).toBe(false)
     await t.cleanup()
@@ -688,9 +685,9 @@ describe("lease heartbeat", () => {
   test("a superseded subagent keeps its claims; the release gate switches release off", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const bd = ledger({ "proj-3": { status: "in_progress", assignee: `opencode/${HOST}/${parent}/general/${child}` } })
+    const bd = ledger({ "proj-3": { status: "in_progress", assignee: `opencode/${parent}/general/${child}` } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
-    await t.shell(child, "bd update proj-3 --claim", claimJson({ "proj-3": `opencode/${HOST}/${parent}/general/${child}` }))
+    await t.shell(child, "bd update proj-3 --claim", claimJson({ "proj-3": `opencode/${parent}/general/${child}` }))
     await t.emit("session.execution.interrupted", child, { reason: "superseded" })
     expect(bd.calls.some((args) => args[0] === "unclaim")).toBe(false)
     await t.cleanup()
@@ -856,7 +853,7 @@ describe("a subagent's claims the tracker never saw", () => {
   async function wrapped(extra: Record<string, Row> = {}, deps: Partial<AdapterDeps> = {}) {
     const parent = sid("parent")
     const child = sid("child")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine }, ...extra })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run, ...deps })
     mkdirSync(join(t.directory, ".beads"))
@@ -878,15 +875,15 @@ describe("a subagent's claims the tracker never saw", () => {
     const parent = sid("parent")
     const child = sid("child")
     const bd = ledger({
-      "proj-3": { status: "in_progress", assignee: `opencode/${HOST}/${parent}/general/${child}` },
-      "proj-5": { status: "in_progress", assignee: `opencode/${HOST}/${parent}/general/ses_sibling` },
+      "proj-3": { status: "in_progress", assignee: `opencode/${parent}/general/${child}` },
+      "proj-5": { status: "in_progress", assignee: `opencode/${parent}/general/ses_sibling` },
     })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
     mkdirSync(join(t.directory, ".beads"))
     await t.shell(child, hidden, "claimed")
     await t.emit("session.execution.succeeded", child)
     expect(bd.calls.filter((args) => args[0] === "unclaim").map((args) => args[1])).toEqual(["proj-3"])
-    expect(bd.rows["proj-5"]?.assignee).toBe(`opencode/${HOST}/${parent}/general/ses_sibling`)
+    expect(bd.rows["proj-5"]?.assignee).toBe(`opencode/${parent}/general/ses_sibling`)
     await t.cleanup()
   })
 
@@ -908,7 +905,7 @@ describe("a subagent's claims the tracker never saw", () => {
   test("a bead tracked and listed is released once", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
     mkdirSync(join(t.directory, ".beads"))
@@ -921,7 +918,7 @@ describe("a subagent's claims the tracker never saw", () => {
   test("a list that fails is reported, and the tracked claims are still released", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
     const run: BdRun = async (cwd, args, deadline, env) =>
       args[0] === "list" ? { failure: "bd exited with code 1: database locked" } : bd.run(cwd, args, deadline, env)
@@ -939,7 +936,7 @@ describe("a subagent's claims the tracker never saw", () => {
   test("the release gate switches reconciliation off", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const bd = ledger({ "proj-3": { status: "in_progress", assignee: `opencode/${HOST}/${parent}/general/${child}` } })
+    const bd = ledger({ "proj-3": { status: "in_progress", assignee: `opencode/${parent}/general/${child}` } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run }, { gates: { "beads-claim-release": false } })
     mkdirSync(join(t.directory, ".beads"))
     await t.shell(child, hidden, "claimed")
@@ -966,7 +963,7 @@ describe("reconciliation follows the run it belongs to", () => {
   test("a resumed child's claim waits for an old unclaim and stays assigned after failure", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
     const unclaim = Promise.withResolvers<void>()
     const open = Promise.withResolvers<void>()
@@ -1014,7 +1011,7 @@ describe("reconciliation follows the run it belongs to", () => {
   test("a list that was in flight when the child resumed does not release the resumed run's claims", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
     mkdirSync(join(t.directory, ".beads"))
@@ -1040,7 +1037,7 @@ describe("reconciliation follows the run it belongs to", () => {
     test(`a resumed child's ${name} waits for an old unclaim and stays assigned after failure`, async () => {
       const parent = sid("parent")
       const child = sid("child")
-      const mine = `opencode/${HOST}/${parent}/general/${child}`
+      const mine = `opencode/${parent}/general/${child}`
       const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
       const events: string[] = []
       const paused = Promise.withResolvers<void>()
@@ -1092,7 +1089,7 @@ describe("reconciliation follows the run it belongs to", () => {
     const parent = sid("parent")
     const child = sid("child")
     const other = sid("other")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }, { id: other }], { run: bd.run, maxRuns: 1 })
     mkdirSync(join(t.directory, ".beads"))
@@ -1115,7 +1112,7 @@ describe("reconciliation follows the run it belongs to", () => {
     const parent = sid("parent")
     const child = sid("child")
     const other = sid("other")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }, { id: other }], { run: bd.run, maxRuns: 1 })
     mkdirSync(join(t.directory, ".beads"))
@@ -1138,7 +1135,7 @@ describe("reconciliation follows the run it belongs to", () => {
     const parent = sid("parent")
     const child = sid("child")
     const other = sid("other")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }, { id: other }], { run: bd.run, maxRuns: 1 })
     mkdirSync(join(t.directory, ".beads"))
@@ -1160,7 +1157,7 @@ describe("reconciliation follows the run it belongs to", () => {
   test("a newer run that ended during a stale release is released next", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
     mkdirSync(join(t.directory, ".beads"))
@@ -1182,7 +1179,7 @@ describe("reconciliation follows the run it belongs to", () => {
   test("a later end of the resumed run still releases what it holds", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
     mkdirSync(join(t.directory, ".beads"))
@@ -1202,7 +1199,7 @@ describe("the stores a subagent's claims are reconciled in", () => {
   async function twoStores() {
     const parent = sid("parent")
     const child = sid("child")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger()
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
     mkdirSync(join(t.directory, ".beads"))
@@ -1242,7 +1239,7 @@ describe("the reconcile record of a subagent", () => {
   async function child1() {
     const parent = sid("parent")
     const child = sid("child")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
     const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
     mkdirSync(join(t.directory, ".beads"))
@@ -1270,7 +1267,7 @@ describe("the reconcile record of a subagent", () => {
   test("is kept while a claim could not be verified as released", async () => {
     const parent = sid("parent")
     const child = sid("child")
-    const mine = `opencode/${HOST}/${parent}/general/${child}`
+    const mine = `opencode/${parent}/general/${child}`
     const bd = ledger({ "proj-3": { status: "in_progress", assignee: mine } })
     const run: BdRun = async (cwd, args, deadline, env) =>
       args[0] === "unclaim" ? { failure: "bd exited with code 1: database locked" } : bd.run(cwd, args, deadline, env)

@@ -43,7 +43,7 @@ describe("the extension", () => {
     const b = bus(true)
     const handlers = new Map<string, () => void>()
     const pi = { events: b.events, on: (name: string, handler: () => void) => handlers.set(name, handler) }
-    createHerdrCoreExtension({ hc: async () => ({ code: 0, stdout: "", stderr: "" }), stateDir: "/unused" })(pi as unknown as ExtensionAPI)
+    createHerdrCoreExtension({ hc: async () => ({ code: 0, stdout: "", stderr: "" }), stateDir: "/unused", env: {} })(pi as unknown as ExtensionAPI)
 
     handlers.get("session_start")?.()
     expect(b.registered.has("hc")).toBe(true)
@@ -57,7 +57,7 @@ describe("the extension", () => {
   test("loads without pi-subagents", () => {
     const handlers = new Map<string, () => void>()
     const pi = { events: bus(false).events, on: (name: string, handler: () => void) => handlers.set(name, handler) }
-    createHerdrCoreExtension({ stateDir: "/unused" })(pi as unknown as ExtensionAPI)
+    createHerdrCoreExtension({ stateDir: "/unused", env: {} })(pi as unknown as ExtensionAPI)
     expect(() => handlers.get("session_start")?.()).not.toThrow()
   })
 

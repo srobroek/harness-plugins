@@ -3,13 +3,10 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { hostLabel } from "@srobroek/opencode-lib/beads-host"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
 import { setBdShowRunForTests } from "./bd-close-gate.ts"
 import plugin, { type AdapterDeps, pinnedEnvironment, setupBeads, shellPin } from "./index.ts"
-
-const HOST = hostLabel({})
 
 // Real `git init` children in the ledger-repository fixture: the whole file runs in 1.8 s here (bun test, 94 tests);
 // 30 s leaves headroom for a loaded machine (AGENTS.md, Testing).
@@ -60,7 +57,7 @@ describe("plugin definition", () => {
   })
 })
 
-const PREFIX = `unset BEADS_ACTOR; export BD_ACTOR='opencode/${HOST}/ses_root/general/ses_child'; `
+const PREFIX = "unset BEADS_ACTOR; export BD_ACTOR='opencode/ses_root/general/ses_child'; "
 
 describe("execute.before on shell", () => {
   test("refuses `bd update --status closed` by throwing the gate reason", async () => {
@@ -132,7 +129,7 @@ describe("execute.before on shell", () => {
     fake.sessions.set("ses_late", { id: "ses_late", parentID: "ses_root" })
     const later = await fake.fire.tool("execute.before", shellCall("bd list", "ses_late"))
     expect((later.input as { command: string }).command).toBe(
-      `unset BEADS_ACTOR; export BD_ACTOR='opencode/${HOST}/ses_root/general/ses_late'; bd list`,
+      "unset BEADS_ACTOR; export BD_ACTOR='opencode/ses_root/general/ses_late'; bd list",
     )
     await cleanup()
   })
@@ -490,7 +487,7 @@ describe("execute.after on shell", () => {
     }
   }
 
-  const GENERATED = `opencode/${HOST}/ses_root/general/ses_child`
+  const GENERATED = "opencode/ses_root/general/ses_child"
 
   /**
    * A stand-in `bd` on PATH that prints what bd 1.3.1 prints for a claim: `✓ Updated issue: X — title`

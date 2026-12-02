@@ -4,7 +4,6 @@
  * from here rather than from `@opencode/plugin`.
  */
 
-import { hostname as osHostname } from "node:os"
 import { isAbsolute, resolve } from "node:path"
 
 /** Gates the plugin options can switch off: `{ gates: { "<gate>": { enabled: false } } }` or `{ gates: { "<gate>": false } }`. */
@@ -61,31 +60,15 @@ export class GateRefusal extends Error {
 /** Where a session sits in its spawn tree. */
 export type SessionChain = { sessionID: string; parentID?: string; rootID: string; agent?: string }
 
-/** A host label as it may appear in an actor segment. */
-const HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/
-
 /**
- * The machine a session runs on, as its actor names it: `BEADS_NODE_ID` when set (bd's replica
- * id, which a federated ledger sets per machine to the machine's label), else the short
- * hostname. Unsafe characters become `_`, so the label is always one actor segment.
+ * The run-scoped actor a subagent writes under: `opencode/<rootSessionID>/<agent>/<sessionID>`.
+ * Claim tooling should match on the final session segment. A main session has none; it writes
+ * under the actor its own environment or command chooses.
  */
-export function hostLabel(env: Readonly<Record<string, string | undefined>> = process.env, hostname: () => string = osHostname): string {
-  const raw = (env.BEADS_NODE_ID ?? "").trim() || (hostname().split(".", 1)[0] ?? "")
-  if (HOST_SEGMENT.test(raw)) return raw
-  const safe = raw.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[._-]+/, "").slice(0, 63)
-  return safe === "" ? "host" : safe
-}
-
-/**
- * The run-scoped actor a subagent writes under: `opencode/<host>/<rootSessionID>/<agent>/<sessionID>`.
- * The host names the machine, so a lease shows where it is held. Claim tooling should match on
- * the final session segment. A main session has none; it writes under the actor its own
- * environment or command chooses.
- */
-export function agentActor(chain: SessionChain | undefined, host: string = hostLabel()): string | undefined {
+export function agentActor(chain: SessionChain | undefined): string | undefined {
   if (chain === undefined || chain.parentID === undefined || chain.parentID === "") return undefined
   const agent = chain.agent !== undefined && chain.agent !== "" ? chain.agent : "subagent"
-  return `opencode/${host}/${chain.rootID}/${agent}/${chain.sessionID}`
+  return `opencode/${chain.rootID}/${agent}/${chain.sessionID}`
 }
 
 type SessionLookup = (sessionID: string) => Promise<{ parentID?: string } | undefined>
