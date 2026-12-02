@@ -191,11 +191,14 @@ test("every npm package a plugin's Pi agents load is a required companion of tha
 /** Every agent file a shipped pi tree carries, as `<plugin>/<file>`: what pi-subagents loads from `subagents.agents`. */
 const shippedPiAgentFiles = () => [...new Bun.Glob("*/pi/agents/*.md").scanSync(PLUGINS)].filter((file) => !file.endsWith(".chain.md")).sort()
 
-test("the delivery pi tree ships no agents and registers no agent directory", () => {
-  const manifest = JSON.parse(readFileSync(path.join(PLUGINS, "delivery", "pi", "package.json"), "utf8")) as { pi: Record<string, unknown> }
-  expect(existsSync(path.join(PLUGINS, "delivery", "pi", "agents"))).toBe(false)
-  expect(manifest.pi.subagents).toBeUndefined()
-  expect(shippedPiAgentFiles().filter((file) => file.startsWith("delivery/"))).toEqual([])
+test("the delivery pi tree ships only the orchestrator and shepherd, from their hand-written pi forms", () => {
+  // piAgents stays false: the composed agents stay OpenCode variants, so harness-kit translates none of them
+  // for pi. researcher and pr-reviewer would clash with agent-researcher and agent-reviewer.
+  expect(shippedPiAgentFiles().filter((file) => file.startsWith("delivery/"))).toEqual(["delivery/pi/agents/orchestrator.md", "delivery/pi/agents/shepherd.md"])
+  for (const id of ["orchestrator", "shepherd"])
+    expect(readFileSync(path.join(PLUGINS, "delivery", "pi", "agents", `${id}.md`), "utf8")).toBe(
+      readFileSync(path.join(PLUGINS, "delivery", "common", "agents", `${id}.pi.md`), "utf8"),
+    )
 })
 
 test("no two pi packages ship different agents of one name", () => {

@@ -6,7 +6,7 @@ Pull-request landing with merge proof and receipts, receipt-driven worktree clea
 | Kind | opencode | pi |
 | --- | --- | --- |
 | skills | delivery-fan-out, delivery-git-workflow | delivery-git-workflow |
-| agents | implementer, implementer-high, operator, orchestrator, pr-reviewer, researcher, shepherd | - |
+| agents | implementer, implementer-high, operator, orchestrator, pr-reviewer, researcher, shepherd | orchestrator, shepherd |
 | commands | - | - |
 | rules | - | - |
 | hooks | - | - |
