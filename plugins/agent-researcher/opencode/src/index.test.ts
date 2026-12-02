@@ -21,7 +21,7 @@ describe("researcher agent", () => {
     expect(fake.active()).toBe(0)
   })
 
-  test("allows web and code reads and only explore as a child", async () => {
+  test("allows web and code reads and no subagents", async () => {
     const fake = createFakeContext()
     await plugin.setup(fake.context)
     const rules = fake.agents.get(RESEARCHER)?.permissions as AgentPermission[]
@@ -31,8 +31,7 @@ describe("researcher agent", () => {
     for (const skill of ["lang-rust", "quality-code-design"]) expect(permissionEffect(rules, "skill", skill)).toBe("allow")
     for (const skill of ["beads-guide", "chezmoi-editor"]) expect(permissionEffect(rules, "skill", skill)).toBe("deny")
     for (const action of ["edit", "write", "question", "some_plugin_tool"]) expect(permissionEffect(rules, action)).toBe("deny")
-    expect(permissionEffect(rules, "subagent", "explore")).toBe("allow")
-    for (const child of ["general", "implementer", "researcher"]) expect(permissionEffect(rules, "subagent", child)).toBe("deny")
+    for (const child of ["explore", "general", "implementer", "researcher"]) expect(permissionEffect(rules, "subagent", child)).toBe("deny")
     expect(permissionEffect(rules, "external_directory")).toBe("ask")
   })
 
