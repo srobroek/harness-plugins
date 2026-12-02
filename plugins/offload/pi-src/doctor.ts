@@ -138,6 +138,17 @@ export function piCheck(home: Probe, remote: Probe): Check {
   )
 }
 
+/** The fix's own update reaches user packages only; project packages need a trusted `pi update` in the clone. */
+export const PROJECT_DRIFT_HINT =
+  "project packages are not updated by fix (it runs pi update --extensions --no-approve from $HOME); trust the clone, then run `pi update --extensions` in it"
+
+/** The packages home lists that are missing or at another version on the machine. */
+export function packageDrift(home: Probe, remote: Probe): { name: string; project: boolean }[] {
+  return [...home.packages]
+    .filter(([name, version]) => remote.packages.get(name) !== version)
+    .map(([name]) => ({ name, project: name.startsWith("project ") }))
+}
+
 export function packagesCheck(home: Probe, remote: Probe): Check {
   if (home.packages.size === 0) return check("packages", "skip", "home lists no pi packages")
   const problems: string[] = []
@@ -151,7 +162,8 @@ export function packagesCheck(home: Probe, remote: Probe): Check {
     }
   }
   if (problems.length === 0) return check("packages", "pass", `${home.packages.size} packages match`)
-  return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}`)
+  const project = packageDrift(home, remote).some((entry) => entry.project) ? `; ${PROJECT_DRIFT_HINT}` : ""
+  return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}${project}`)
 }
 
 /** The valid plans of both sides, or undefined when either side has none. */
@@ -290,6 +302,8 @@ export type FixReport = {
   error?: string
   /** Set when the machine still differs after the update. */
   stillBehind?: boolean
+  /** Project-scope packages that differ: fix does not update them (see {@link PROJECT_DRIFT_HINT}). */
+  projectDrift?: string[]
   /** Set when home is the side behind: the user updates home, no tool does. */
   homeBehind?: string
 }
@@ -342,6 +356,23 @@ export function sameHostProblem(home: Probe, remote: Probe): string | undefined 
 }
 
 /**
+ * Why the update does not run, as the fix report: the gates match, only home is behind, only project
+ * packages differ, or the machine is the home host or of unknown identity. Undefined when it runs.
+ */
+export function skipUpdate(home: Probe, before: Probe, beforeChecks: readonly Check[]): FixReport | undefined {
+  if (!failed(beforeChecks)) return { updated: [], changed: [] }
+  const homeHint = homeHintFor(home, before)
+  if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
+    return { updated: [], changed: [], homeBehind: homeHint }
+  const drift = packageDrift(home, before)
+  const otherFailures = beforeChecks.some((entry) => entry.name !== "packages" && entry.status === "fail")
+  if (drift.length > 0 && drift.every((entry) => entry.project) && !otherFailures)
+    return { updated: [], changed: [], projectDrift: drift.map((entry) => entry.name), stillBehind: true }
+  const identity = sameHostProblem(home, before)
+  return identity === undefined ? undefined : { updated: [], changed: [], error: identity }
+}
+
+/**
  * The gate update: `pi update --extensions` on the machine, plus `pi update --self` when its pi is
  * older than home's, then a second probe and comparison. Skipped when the gates already match, and
  * when only home is behind, since no machine update can fix that. Refused when the machine's identity
@@ -356,13 +387,9 @@ export async function syncGates(
   update: (transport: Transport, self: boolean, signal?: AbortSignal) => Promise<UpdateResult> = updateMachine,
 ): Promise<{ probe: Probe; fix: FixReport }> {
   const beforeChecks = gateChecks(home, before)
-  const homeHint = homeHintFor(home, before)
-  if (!failed(beforeChecks)) return { probe: before, fix: { updated: [], changed: [] } }
-  if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
-    return { probe: before, fix: { updated: [], changed: [], homeBehind: homeHint } }
+  const skipped = skipUpdate(home, before, beforeChecks)
+  if (skipped !== undefined) return { probe: before, fix: skipped }
   const self = compareVersions(before.pi, home.pi) === -1
-  const identity = sameHostProblem(home, before)
-  if (identity !== undefined) return { probe: before, fix: { updated: [], changed: [], error: identity } }
   const updated = await update(remote, self, signal)
   if (!updated.ok) return { probe: before, fix: { updated: [], changed: [], error: updated.error } }
   const again = await remote.run(PROBE_SCRIPT, [path ?? ""], { timeoutMs: PROBE_TIMEOUT_MS, signal })
@@ -378,6 +405,9 @@ export async function syncGates(
       changed.push({ name: entry.name, before: `${previous.status}: ${previous.detail}`, after: `${entry.status}: ${entry.detail}` })
   }
   const hint = homeHintFor(home, after)
+  const projectDrift = packageDrift(home, after)
+    .filter((entry) => entry.project)
+    .map((entry) => entry.name)
   return {
     probe: after,
     fix: {
@@ -385,6 +415,7 @@ export async function syncGates(
       changed,
       ...(failed(afterChecks) ? { stillBehind: true } : {}),
       ...(hint === undefined ? {} : { homeBehind: hint }),
+      ...(projectDrift.length === 0 ? {} : { projectDrift }),
     },
   }
 }

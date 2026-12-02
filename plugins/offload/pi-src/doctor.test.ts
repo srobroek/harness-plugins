@@ -204,6 +204,24 @@ describe("probe completion", () => {
   })
 })
 
+describe("project package drift", () => {
+  const withProject = (version: string) =>
+    probeText().replace("probe_done\t1\n", `pkg\tproject\tnpm:local\t${version}\nprobe_done\t1\n`)
+
+  test("fix does not run its user-scope update for project-only drift and reports it", async () => {
+    const updates = recorder()
+    const remote: Transport = { machine: "builder", run: async () => ok(withProject("1.0.0")) }
+    const home: Transport = {
+      machine: "home",
+      run: async () => ok(withProject("2.0.0").replace("builder", "home").replace("id-builder", "id-home")),
+    }
+    const report = await doctor({ machine: "builder", fix: true }, remote, home, { update: updates.update })
+    expect(updates.calls).toEqual([])
+    expect(report.fix).toMatchObject({ projectDrift: ["project npm:local"], stillBehind: true })
+    expect(report.checks.find((entry) => entry.name === "packages")?.detail).toContain("project packages are not updated by fix")
+  })
+})
+
 describe("home identity", () => {
   test("a saved machine that is the home host, or of unknown identity, is never updated", async () => {
     for (const [shape, error] of [
