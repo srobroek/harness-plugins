@@ -2265,7 +2265,7 @@
     },
     {
       "name": "project-secrets",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Per-project secrets with fnox and 1Password: store, use, inspect and rotate them with no value in the transcript.",
       "category": "productivity",
       "harnesses": {
