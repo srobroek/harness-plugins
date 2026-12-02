@@ -1,3 +1,9 @@
+## agent-efficiency [0.16.0](https://github.com/srobroek/harness-plugins/compare/agent-efficiency--v0.15.0...agent-efficiency--v0.16.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## agent-efficiency [0.15.0](https://github.com/srobroek/harness-plugins/compare/agent-efficiency--v0.14.7...agent-efficiency--v0.15.0) (2026-11-29)
 
 ### Features
