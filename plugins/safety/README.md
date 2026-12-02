@@ -365,25 +365,152 @@ counterpart. Their ids are not accepted on pi:
 
 ### Subagent children
 
-pi-subagents' foreground children load no ambient extensions, so a child runs without cc-safety-net
-and without this extension unless both are listed as required child extensions. Hosts register those
-through an API ([Required host extensions](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#required-host-extensions));
-as a user, list them in the pi-subagents setting `subagents.defaultSubagentOnlyExtensions` in
-`~/.pi/agent/settings.json`, by absolute path:
+pi-subagents' foreground children load no ambient extensions. A child runs without cc-safety-net and
+without this extension unless both are required child extensions. This package's second pi
+extension, `pi/extensions/child-gates.js` (from `pi-src/child-gates.ts`), registers them through
+pi-subagents' API
+([Required host extensions](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#required-host-extensions)).
+It does nothing unless pi has installed `pi-subagents`, which must export
+`./required-child-extensions`.
+
+#### What children get
+
+child-gates registers these packages in every native child, each one that pi has installed for the
+user, in this load order:
+
+1. `cc-safety-net`
+2. the packages in `child-gates.extraPackages` (below)
+3. `@srobroek/pi-safety` (this package, child-gates included)
+4. `@srobroek/pi-beads-enforcer`
+5. `@srobroek/pi-trunk-dev-policy`
+6. `@srobroek/pi-worktrunk-merge-policy`
+7. `@srobroek/pi-chezmoi-editor`
+8. `context-mode`
+
+The extra packages load before pi-beads-enforcer. It prefixes every bash command with store exports,
+and a gate that reads the literal command has to see it first. A package that pi did not install is
+skipped. An installed package whose `pi.extensions` entries do not resolve is broken, and its child
+fails at startup through a sentinel extension.
+
+child-gates owns the one `registerRequiredChildExtensions` registration per parent session. Other
+plugins must not register separately; add their packages to `extraPackages` instead.
+
+#### Extra packages
+
+Private and host-local gates are never in the default list. Add them under the `child-gates` key of
+pi's user settings, `$PI_CODING_AGENT_DIR/settings.json` (or `~/.pi/agent/settings.json`):
 
 ```json
 {
-  "subagents": {
-    "defaultSubagentOnlyExtensions": [
-      "/Users/me/.pi/agent/npm/node_modules/cc-safety-net/dist/pi/index.js",
-      "/Users/me/src/harness-plugins/plugins/safety/pi/extensions/safety.js"
-    ]
+  "child-gates": {
+    "extraPackages": ["@acme/pi-gate", "git:github.com/acme/gates"]
   }
 }
 ```
 
-An agent whose frontmatter sets its own `subagentOnlyExtensions` replaces this default, so it must
-list both files itself.
+Only the user settings count. child-gates reads no project `.pi/settings.json` and not pi's merged
+settings. Project settings are repository content, and a repository must not change the gates.
+
+An npm name resolves in `$PI_CODING_AGENT_DIR/npm/node_modules/<name>`. A git source takes a form
+that `pi install` takes, with an optional `@<ref>` and `.git`:
+
+- `git:<host>/<owner>/<repo>`
+- `git:git@<host>:<owner>/<repo>`
+- an `ssh://` or `https://` URL
+
+It resolves where pi clones it for the user, `$PI_CODING_AGENT_DIR/git/<host>/<owner>/<repo>`.
+child-gates registers every entry of the package's root `pi.extensions`, each file once.
+
+#### An invalid key fails closed
+
+child-gates refuses every launch when one of these holds:
+
+- `settings.json` cannot be read, or is not a JSON object.
+- The key is not an object.
+- `extraPackages` is not an array of trimmed, non-empty names.
+- An entry is a git source that child-gates cannot place.
+- An entry is not installed, or does not resolve.
+
+The refusal sits in two places:
+
+- A `tool_call` gate on `subagent` and on `subagent_launch`, which a workflow calls for each child.
+  It names the file, the key and the entry, and says how to fix it. It holds even when the
+  registration never ran or failed.
+- The sentinel, a required child extension, fails a child that starts without a tool call behind
+  it, such as a schedule tick or an auto-resume.
+
+To recover, fix the entry and run `/reload`, or restart pi.
+
+#### Runners and machines
+
+child-gates registers the gates without `requireForAllRunners`. pi-subagents then starts every
+launch that child-gates lets through. child-gates registers its own file too, so a local child's own
+launches pass the same gate. Its `tool_call` gate finds where each child of a launch runs, the
+way pi-subagents 0.90.0 does, and decides:
+
+| Child                                                     | Decision                         |
+| --------------------------------------------------------- | -------------------------------- |
+| runs here (no machine, or `machine: local`)               | starts                           |
+| agent with `runner.type` other than `pi`                  | refused                          |
+| on a machine, agent has `subagent` or `subagents_enable`  | refused, no probe                |
+| on a machine that attests                                 | starts                           |
+| on a machine that does not attest                         | refused, with the reason         |
+| a placement or a launch field child-gates cannot work out | refused, never taken for local   |
+
+Placement comes from these sources:
+
+- The call's own `machine` wins: a task's or step's first, then the launch's.
+- Otherwise the agent's frontmatter `machine` applies. `subagents.agentOverrides` from the user
+  settings, then from the project settings, can change it.
+- The agent's tools are its frontmatter `tools` after the same overrides.
+
+child-gates reads the frontmatter from these agent directories:
+
+- builtin
+- package
+- user
+- project
+
+The launch is refused in four open cases:
+
+- no definition of the agent;
+- two definitions of the same priority that disagree;
+- an `agentOverridesByProvider` entry that sets a machine or tools;
+- an answer that depends on project trust.
+
+A delegating agent stays off machines because a placed run cannot delegate. Launch it here, or
+broker its helpers through the orchestrator (the offload skill). Some placements stay out of
+child-gates' sight; [Subagent placement limits](#subagent-placement-limits) lists them.
+
+#### Attestation
+
+A remote child runs with that machine's own installed packages. child-gates checks them first:
+
+1. It reads the machine's ssh target from `herdr machine list --json`. Over batch-mode ssh, as
+   pi-subagents' own transport does, it runs the plan command that the machine's copy of this
+   package ships: `node <agentDir>/npm/node_modules/@srobroek/pi-safety/child-gates-plan.js --json`.
+2. That prints the machine's gate plan. Both machines build it with the same code from each
+   package's `pi.extensions`. For each package the plan holds:
+   - its version, or its commit for a git package;
+   - the sha256 of each extension file;
+   - the `extensions` filter from that machine's user settings.
+3. Each local package must be there at an equal or newer version within the same major. Hashes
+   count only at an equal version. A git package needs the same commit, or one that this machine's
+   clone proves descends from it.
+4. The machine fails when any of these hold:
+   - a package is missing or older;
+   - a package is on another major, or on another commit line;
+   - its settings filter a package off;
+   - child-gates is not installed there, or its gates are not in force there;
+   - it is unreachable or gives no answer within 15 seconds.
+   The refusal names the package and the reason, never a path.
+5. The refusal hint depends on which side is behind:
+   - the machine: run `offload doctor <machine> --fix` or `pi update --extensions` on that host;
+   - this machine: run `pi update --extensions` here, then `/reload`.
+
+   The hook only refuses; updates are left to you.
+6. A pass for a machine lasts up to 10 minutes. A change to the local plan or a new session drops it.
+   A resume that names a machine is attested again once the pass has expired.
 
 ## Limits
 
@@ -397,3 +524,22 @@ The guard catches honest mistakes in the common forms of a command and refuses t
 follow. It is not a sandbox against a command built to evade it. For that reason it refuses every
 value-carrying `op item create|edit` and `fnox set` from the shell. The
 [`safety_secret_store`](#secret-store-tool) tool does that work without a shell.
+### Subagent placement limits
+
+These limits come from pi-subagents 0.90.0:
+
+- A workflow's `subagent_launch` call for a child does not carry the step's `machine`. A fresh
+  local workflow child always gets a `cwd`, and a placed one gets none. So the gate blocks a fresh
+  workflow child without `cwd`. Place remote children with a direct `subagent` call.
+- A placed run cannot be resumed. A resume that names no machine keeps its run's placement and
+  passes.
+- A child that starts with no tool call behind it, such as a schedule tick, meets only the sentinel.
+- pi-subagents does not apply these to a placed run:
+  - permissions;
+  - tool budgets;
+  - tool exclusions;
+  - `outputSchema`;
+  - nested delegation.
+
+[docs/pi-subagents-admit-machine.md](docs/pi-subagents-admit-machine.md) proposes an optional
+`admitPlacement` hook upstream. A native hook would also cover the resolution paths above.

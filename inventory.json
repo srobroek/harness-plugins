@@ -2496,6 +2496,7 @@
           "hooks": [],
           "tools": [],
           "extensions": [
+            "child-gates",
             "safety"
           ],
           "mcp": []

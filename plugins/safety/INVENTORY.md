@@ -11,5 +11,5 @@ Hard gates and permission checks for destructive, indirect, remote-exec and attr
 | rules | - | - |
 | hooks | - | - |
 | tools | - | - |
-| extensions | index | safety |
+| extensions | index | child-gates, safety |
 | mcp | - | - |
