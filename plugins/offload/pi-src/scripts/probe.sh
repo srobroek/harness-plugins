@@ -1,0 +1,105 @@
+# offload doctor probe. Read-only: prints one tab-separated "key value..." line per fact.
+# Arguments: $1 = clone path on this machine (may be empty; "~/" is expanded). pi list and df
+# run there when it exists, else in the current directory (the session directory at home, $HOME over ssh).
+set -u
+export GIT_TERMINAL_PROMPT=0
+export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+
+emit() {
+  printf '%s' "$1"
+  shift
+  for value in "$@"; do printf '\t%s' "$value"; done
+  printf '\n'
+}
+
+# shellcheck disable=SC2088 # the patterns match a literal "~" argument
+expand() {
+  case $1 in
+    "~") printf '%s' "$HOME" ;;
+    "~/"*) printf '%s/%s' "$HOME" "${1#"~/"}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d ' ' -f 1
+  else
+    shasum -a 256 "$1" | cut -d ' ' -f 1
+  fi
+}
+
+dir=$(expand "${1:-}")
+emit probe 1
+
+if command -v pi >/dev/null 2>&1; then
+  emit pi "$(pi --version 2>/dev/null | head -n 1)"
+  listdir=$PWD
+  if [ -n "$dir" ] && [ -d "$dir" ]; then listdir=$dir; fi
+  (cd "$listdir" && pi list 2>/dev/null) | {
+    scope=""
+    src=""
+    while IFS= read -r line; do
+      case $line in
+        "    "*)
+          path=${line#"    "}
+          [ -n "$src" ] || continue
+          if [ -e "$path/.git" ]; then
+            emit pkg "$scope" "$src" "$(git -C "$path" rev-parse HEAD 2>/dev/null)"
+          elif [ -f "$path/package.json" ]; then
+            version=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$path/package.json" | head -n 1)
+            emit pkg "$scope" "$src" "$version"
+          else
+            emit pkg "$scope" "$src" ""
+          fi
+          find "$path" -maxdepth 6 -name node_modules -prune -o -type f -path '*child-gates*' -path '*/extensions/*' -print 2>/dev/null |
+            sort | while IFS= read -r file; do
+              emit ext "$src" "${file#"$path"/}" "$(hash_file "$file")"
+            done
+          src=""
+          ;;
+        "  "*) src=${line#"  "} ;;
+        *:) scope=$(printf '%s' "$line" | cut -d ' ' -f 1 | tr '[:upper:]' '[:lower:]') ;;
+      esac
+    done
+  }
+else
+  emit pi ""
+fi
+
+settings="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json"
+if [ -f "$settings" ] && grep -q '"child-gates"' "$settings"; then
+  emit child_gates_settings yes
+else
+  emit child_gates_settings no
+fi
+
+# STUB: the safety plugin's gate plan, when the machine has the command (see plan.ts).
+if command -v child-gates-plan >/dev/null 2>&1; then
+  emit gate_plan "$(child-gates-plan --json 2>/dev/null | tr -d '\n\r\t')"
+fi
+
+diskdir=$PWD
+if [ -n "$dir" ] && [ -d "$dir" ]; then diskdir=$dir; fi
+emit disk_kb "$(df -Pk "$diskdir" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+if [ -r /proc/loadavg ]; then
+  load=$(cut -d ' ' -f 1 /proc/loadavg)
+else
+  load=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{ print $1 }')
+fi
+emit load "$load"
+emit cpus "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null)"
+
+if [ -n "$dir" ]; then
+  if [ -e "$dir/.git" ]; then
+    emit clone present
+    emit clone_head "$(git -C "$dir" rev-parse HEAD 2>/dev/null)"
+    emit clone_branch "$(git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null)"
+    default=$(git -C "$dir" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)
+    emit clone_default "${default#origin/}"
+    emit clone_upstream "$(git -C "$dir" ls-remote origin HEAD 2>/dev/null | cut -f 1)"
+    emit clone_dirty "$(git -C "$dir" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+  else
+    emit clone absent
+  fi
+fi

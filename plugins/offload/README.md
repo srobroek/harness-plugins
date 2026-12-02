@@ -1,0 +1,135 @@
+# offload
+
+The pi package `@srobroek/pi-offload` runs leaf agents on other machines that
+[Herdr](https://herdr.dev) has saved, with the `machine:` placement of
+[pi-subagents](https://github.com/nicobailon/pi-subagents). The lead, every orchestrator,
+landing and the beads ledger stay on the home machine, the one the session runs on. The
+other machines clone, build, test and push.
+
+## Install
+
+```sh
+pi install npm:@srobroek/pi-offload
+```
+
+The home machine needs `herdr`, `ssh` and `sh`. Each saved machine needs `git`, `pi` and
+pi-subagents at the same versions as home, plus the tools its repositories set up with
+(mise, uv, pnpm, bun, bd).
+
+The package has no settings of its own. Machines come from `herdr machine list`. The
+repository root on each machine is pi-subagents' own `subagents.machines.<label>.cwd`,
+which `offload_provision` writes when it is missing. Limits are built-in defaults that
+only tool arguments change.
+
+## What it ships
+
+- The `offload` skill: leaves-only placement, choosing machines, one lane per epic per
+  host, provisioning, the doctor before every batch, brokered delegation, the leaf's own
+  worktree, test and push on the machine, landing at home, cleanup, the briefs rule and the
+  beads rules across hosts. Its `references/remote-leaf-preamble.md` is the text an
+  orchestrator puts at the top of every remote leaf's task.
+- `offload_pick`: probes the saved machines and picks the one with the most spare CPU.
+- `offload_provision`: clones or updates a repository on a machine, runs its setup,
+  bootstraps its beads ledger, creates the worktree root, brings the machine's pi gates up
+  to date and records the machine's cwd.
+- `offload_doctor`: compares a machine with home and prints JSON, with `pass`, `fail`,
+  `warn` or `skip` per check. With `fix`, it updates the machine first.
+- `offload_cleanup`: removes a landed lane's linked worktree on a machine.
+
+All tools are idempotent and return JSON. A failure names the failing step, for example
+`clone.origin` or `worktree.dirty`, and carries the last lines of the tool output.
+
+## How a machine is reached
+
+- The machine is a label or id from `herdr machine list --json`. That catalog is the
+  allowlist: a name that is not saved there, a disabled machine and `local` are refused.
+  No raw ssh target is accepted.
+- The tools run POSIX `sh` scripts there over `ssh` with the saved target. They use the
+  same hardening pi-subagents uses for its probes: `BatchMode`, no password prompts, strict
+  host keys, no agent forwarding and no environment sent. Connect once by hand
+  (`ssh <target>`) to accept a host key.
+- The scripts run with a fixed `PATH`: `~/.local/bin`, the mise shims, `/opt/homebrew/bin`,
+  `/usr/local/bin` and the system directories. Login profiles are not read.
+
+## offload_pick
+
+Parameters, all optional: `machines` (labels; default every enabled saved machine),
+`lanes` (lanes already placed, by label), `minFreeGiB` (default 5), `maxLoadPerCpu`
+(default 0.8) and `cpusPerLane` (default 2). For each machine it adds the 1-minute load and
+`cpusPerLane` for each placed lane plus the new one, divides by the CPU count, and rejects
+the machine above `maxLoadPerCpu` or below `minFreeGiB`. The rest are ranked by spare CPU.
+
+## offload_provision
+
+Parameters: `machine`, `repoUrl`, optional `path` (default `~/offload/<repo>`) and
+`worktreeRoot` (default `<path>.worktrees`). Paths are absolute or start with `~/`.
+
+1. With no clone at `path`, it clones `repoUrl`. With a clone of the same origin, it fetches
+   and fast-forwards the default branch when that is checked out and clean, and otherwise
+   leaves the checkout as it is with a warning. Any other content at `path` is refused.
+2. It runs the repository's setup: `mise trust --yes .` and `mise install` for a mise
+   config, then `uv sync`, `pnpm install --frozen-lockfile` and `bun install
+   --frozen-lockfile` for the lockfiles present (through `mise exec` when mise ran). When
+   none applies, it runs the executable `.offload/setup` hook from the clone root, if there
+   is one. Setup runs repository code, so provision only trusted repositories.
+3. With a `.beads` directory, it runs `bd bootstrap --yes` and fails when the Dolt remote
+   uses ssh. The `beads-setup` skill of the beads plugin rewrites it to https.
+4. It creates the worktree root.
+5. It runs the gate step of `offload_doctor` `fix` and reports it under `gates`. `ok` is
+   false when the gates still differ.
+6. It sets `subagents.machines.<label>.cwd` in pi's user settings to the clone's path when
+   the entry has none, keeping every other key, comments and formatting. An entry that
+   names another directory is left alone and reported under `settings`.
+
+## offload_doctor
+
+Parameters: `machine`, optional `path`, `fix`, `lanes`, `minFreeGiB`, `maxLoadPerCpu` and
+`cpusPerLane`. It runs the same read-only probe on home and on the machine, then compares:
+
+| Check | Passes when |
+|---|---|
+| `reach` | the machine ran the probe |
+| `pi` | `pi --version` is the same |
+| `packages` | every package of `pi list` at home is on the machine at the same version (npm) or commit (git) |
+| `child-gates` | the machine's gate plan covers home's: each package at the same version, each extension file with the same sha256, and the `child-gates` settings key when home has it; `skip` when home has no child-gates |
+| `clone` | the clone at `path` is clean, on its default branch and at `origin` HEAD; `skip` without `path` |
+| `disk` | free space at `path` (or the login directory) is at least `minFreeGiB` |
+| `load` | the 1-minute load plus `lanes` placed lanes, per CPU, is at most `maxLoadPerCpu` |
+| `machine-settings` | `warn` when the machine has no `subagents.machines` cwd, or an entry names a label Herdr has not saved; never fails |
+
+`ok` is true when no check fails.
+
+With `fix: true`, when the `pi`, `packages` or `child-gates` checks fail, it runs
+`pi update --extensions` on the machine, with `pi update --self` first when the machine's
+pi is older than home's. Then it probes again and reports `fix`: `updated`, the checks that
+`changed` (before and after), `stillBehind` when the machine still differs, and `error` when
+the update failed. When only home is behind, nothing runs and `fix.homeBehind` says to run
+`pi update --extensions` and `/reload` at home. No tool updates home.
+
+### The gate plan (stub)
+
+The `child-gates` check reads the gate plan from the safety plugin's `child-gates-plan
+--json` output when the machine has that command. That output is still being built, so its
+shape is an assumption, read only through one adapter (`parseGatePlan` in
+`pi-src/plan.ts`). Without the command, the probe approximates the plan from the installed
+child-gates extension files, their packages and the settings key.
+
+## offload_cleanup
+
+Parameters: `machine` and `worktree`. It removes the worktree with `git worktree remove`,
+never with `--force`. It refuses a main checkout, a path inside a worktree, a worktree with
+changed or untracked files, and commits that no remote ref holds. A worktree that is already
+gone reports `state: "absent"`. It leaves the branch in place.
+
+## Limits
+
+- The gate-plan adapter follows an assumed shape until the safety plugin ships
+  `child-gates-plan`. The authoritative check is child-gates' own attestation at launch.
+- The clone check reads `origin` HEAD with `git ls-remote` on the machine, so it needs that
+  machine's credentials for the repository.
+- `pi update --extensions` moves the machine to the latest package versions, not to home's.
+  A machine that ends up ahead makes home the side that is behind.
+- The settings write replaces the file by rename. A pi session that writes its settings at
+  the same moment can lose that write.
+- The tools do not launch agents. Launching, brokering and landing follow the `offload`
+  skill.

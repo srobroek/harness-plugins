@@ -1,0 +1,323 @@
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
+import { CLEANUP_SCRIPT, cleanup, PROBE_SCRIPT, provision, updateMachine } from "./commands.ts"
+import { parseProbe } from "./doctor.ts"
+import { execBounded, localTransport, type Transport } from "./transport.ts"
+
+// The scripts run real git against throwaway repositories. Measured here: 0.5 to 3 s per test,
+// almost all of it git process start-up; 30 s leaves room for a loaded machine.
+setDefaultTimeout(30_000)
+
+let root: string
+let home: string
+let bin: string
+let env: NodeJS.ProcessEnv
+let transport: Transport
+
+function git(cwd: string, ...args: string[]): string {
+  const result = Bun.spawnSync(["git", ...args], { cwd, env })
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`)
+  return result.stdout.toString().trim()
+}
+
+/** A bare origin with one commit on main, holding `files`; returns its URL. */
+function origin(name: string, files: Record<string, string> = { "README.md": "hi\n" }): string {
+  const bare = join(root, "remotes", `${name}.git`)
+  mkdirSync(bare, { recursive: true })
+  git(bare, "init", "--quiet", "--bare", "--initial-branch=main")
+  const seed = join(root, "seed", name)
+  mkdirSync(seed, { recursive: true })
+  git(seed, "init", "--quiet", "--initial-branch=main")
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(join(seed, file, ".."), { recursive: true })
+    writeFileSync(join(seed, file), text)
+  }
+  git(seed, "add", "-A")
+  git(seed, "commit", "--quiet", "-m", "seed")
+  git(seed, "remote", "add", "origin", bare)
+  git(seed, "push", "--quiet", "origin", "main")
+  git(bare, "symbolic-ref", "HEAD", "refs/heads/main")
+  return `file://${bare}`
+}
+
+/** Pushes one more commit to an origin made by {@link origin}. */
+function advance(name: string): string {
+  const seed = join(root, "seed", name)
+  writeFileSync(join(seed, "next.txt"), `${Date.now()}\n`)
+  git(seed, "add", "-A")
+  git(seed, "commit", "--quiet", "-m", "next")
+  git(seed, "push", "--quiet", "origin", "main")
+  return git(seed, "rev-parse", "HEAD")
+}
+
+beforeAll(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), "offload-scripts-")))
+  home = join(root, "home")
+  bin = join(root, "bin")
+  mkdirSync(home)
+  mkdirSync(bin)
+  env = {
+    PATH: `${bin}:${process.env.PATH}`,
+    HOME: home,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "Offload Test",
+    GIT_AUTHOR_EMAIL: "offload@example.invalid",
+    GIT_COMMITTER_NAME: "Offload Test",
+    GIT_COMMITTER_EMAIL: "offload@example.invalid",
+    PI_CODING_AGENT_DIR: join(home, "agent"),
+  }
+  transport = localTransport(execBounded, env, home)
+})
+
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true })
+})
+
+describe("provision script", () => {
+  test("clones under ~/, creates the worktree root, and on a rerun fetches and fast-forwards", async () => {
+    const url = origin("plain")
+    const first = await provision({ machine: "m", repoUrl: url, path: "~/offload/plain" }, transport)
+    expect(first).toMatchObject({
+      ok: true,
+      path: join(home, "offload/plain"),
+      worktreeRoot: join(home, "offload/plain.worktrees"),
+      actions: ["cloned"],
+      setup: ["none"],
+      beads: false,
+      warnings: [],
+    })
+    expect(existsSync(join(home, "offload/plain.worktrees"))).toBe(true)
+
+    const tip = advance("plain")
+    const second = await provision({ machine: "m", repoUrl: url, path: "~/offload/plain" }, transport)
+    expect(second).toMatchObject({ ok: true, actions: ["fetched", "fast-forwarded main"] })
+    expect(git(join(home, "offload/plain"), "rev-parse", "HEAD")).toBe(tip)
+  })
+
+  test("leaves a clone on another branch alone, with a warning", async () => {
+    const url = origin("branchy")
+    const path = join(home, "branchy")
+    await provision({ machine: "m", repoUrl: url, path }, transport)
+    git(path, "switch", "--quiet", "-c", "feature")
+    const result = await provision({ machine: "m", repoUrl: url, path }, transport)
+    expect(result).toMatchObject({ ok: true, actions: ["fetched"] })
+    expect(result.ok && result.warnings[0]).toContain("clone.branch")
+  })
+
+  test("refuses a clone of another repository and a non-empty directory", async () => {
+    const path = join(home, "taken")
+    await provision({ machine: "m", repoUrl: origin("first"), path }, transport)
+    const other = await provision({ machine: "m", repoUrl: origin("second"), path }, transport)
+    expect(other.ok === false && other.error).toStartWith("clone.origin:")
+
+    const full = join(home, "full")
+    mkdirSync(full)
+    writeFileSync(join(full, "file"), "x")
+    const busy = await provision({ machine: "m", repoUrl: origin("third"), path: full }, transport)
+    expect(busy.ok === false && busy.error).toStartWith("clone.path:")
+  })
+
+  test("runs mise for a mise repository", async () => {
+    const log = join(root, "mise.log")
+    writeExecutable(join(bin, "mise"), `printf '%s\\n' "$*" >> '${log}'\n`)
+    try {
+      const result = await provision({ machine: "m", repoUrl: origin("mised", { ".mise.toml": "[tools]\n" }), path: join(home, "mised") }, transport)
+      expect(result).toMatchObject({ ok: true, setup: ["mise"] })
+      expect(readFileSync(log, "utf8")).toBe("trust --yes .\ninstall\n")
+    } finally {
+      rmSync(join(bin, "mise"))
+      rmSync(join(bin, "mise.body"))
+    }
+  })
+
+  test("runs an executable .offload/setup hook and refuses a plain one", async () => {
+    const url = origin("hooked")
+    // Commit the fixture's symlink and body, so the clone carries an executable hook.
+    const seed = join(root, "seed", "hooked")
+    mkdirSync(join(seed, ".offload"))
+    writeExecutable(join(seed, ".offload/setup"), "touch hook-ran\n")
+    git(seed, "add", "-A")
+    git(seed, "commit", "--quiet", "-m", "hook")
+    git(seed, "push", "--quiet", "origin", "main")
+    const result = await provision({ machine: "m", repoUrl: url, path: join(home, "hooked") }, transport)
+    expect(result).toMatchObject({ ok: true, setup: ["hook"] })
+    expect(existsSync(join(home, "hooked/hook-ran"))).toBe(true)
+
+    const plain = await provision({ machine: "m", repoUrl: origin("plainhook", { ".offload/setup": "true\n" }), path: join(home, "plainhook") }, transport)
+    expect(plain.ok === false && plain.error).toStartWith("setup.hook:")
+  })
+
+  test("bootstraps beads and refuses an ssh Dolt remote", async () => {
+    const remote = join(root, "dolt-remote")
+    writeExecutable(
+      join(bin, "bd"),
+      `case "$1" in bootstrap) exit 0 ;; dolt) cat '${remote}' ;; esac\n`,
+    )
+    try {
+      writeFileSync(remote, "origin  git+https://example.com/org/repo.git\n")
+      const https = await provision({ machine: "m", repoUrl: origin("beady", { ".beads/config.yaml": "x: 1\n" }), path: join(home, "beady") }, transport)
+      expect(https).toMatchObject({ ok: true, beads: true })
+
+      writeFileSync(remote, "origin  git+ssh://git@example.com/org/repo.git\n")
+      const ssh = await provision({ machine: "m", repoUrl: origin("beadssh", { ".beads/config.yaml": "x: 1\n" }), path: join(home, "beadssh") }, transport)
+      expect(ssh.ok === false && ssh.error).toContain("beads-setup")
+    } finally {
+      rmSync(join(bin, "bd"))
+      rmSync(join(bin, "bd.body"))
+    }
+  })
+})
+
+describe("cleanup script", () => {
+  let clone: string
+  let tree = 0
+
+  beforeAll(() => {
+    clone = join(root, "cleanup-clone")
+    git(root, "clone", "--quiet", origin("cleanup"), clone)
+  })
+
+  /** A linked worktree on a new branch; `pushed` pushes the branch so no commit is local only. */
+  function worktree(pushed: boolean): string {
+    tree += 1
+    const path = join(root, "trees", `t${tree}`)
+    git(clone, "worktree", "add", "--quiet", "-b", `lane-${tree}`, path, "origin/main")
+    // Unique content: two commits with the same tree, parent and second would share a SHA.
+    writeFileSync(join(path, "work.txt"), `work ${tree}\n`)
+    git(path, "add", "-A")
+    git(path, "commit", "--quiet", "-m", "work")
+    if (pushed) git(path, "push", "--quiet", "origin", `lane-${tree}`)
+    return path
+  }
+
+  test("removes a clean, pushed worktree, then reports it absent", async () => {
+    const path = worktree(true)
+    expect(await cleanup({ machine: "m", worktree: path }, transport)).toEqual({
+      ok: true,
+      machine: "home",
+      path,
+      state: "removed",
+      branch: `lane-${tree}`,
+    })
+    expect(existsSync(path)).toBe(false)
+    expect(await cleanup({ machine: "m", worktree: path }, transport)).toMatchObject({ ok: true, state: "absent" })
+  })
+
+  test("refuses a dirty worktree and keeps it", async () => {
+    const path = worktree(true)
+    writeFileSync(join(path, "untracked.txt"), "x\n")
+    const result = await cleanup({ machine: "m", worktree: path }, transport)
+    expect(result.ok === false && result.error).toStartWith("worktree.dirty: 1 ")
+    expect(existsSync(path)).toBe(true)
+  })
+
+  test("refuses commits that no remote ref holds", async () => {
+    const path = worktree(false)
+    const result = await cleanup({ machine: "m", worktree: path }, transport)
+    expect(result.ok === false && result.error).toStartWith("worktree.unpushed: 1 ")
+    expect(existsSync(path)).toBe(true)
+  })
+
+  test("refuses the main checkout and a directory inside a worktree", async () => {
+    const main = await cleanup({ machine: "m", worktree: clone }, transport)
+    expect(main.ok === false && main.error).toStartWith("worktree.main:")
+    const path = worktree(true)
+    mkdirSync(join(path, "sub"))
+    writeFileSync(join(path, "sub/keep.txt"), "x\n")
+    git(path, "add", "-A")
+    git(path, "commit", "--quiet", "-m", "sub")
+    git(path, "push", "--quiet", "origin", `lane-${tree}`)
+    const inner = await cleanup({ machine: "m", worktree: join(path, "sub") }, transport)
+    expect(inner.ok === false && inner.error).toStartWith("worktree.top:")
+  })
+
+  test("the script is the one cleanup sends", () => {
+    expect(CLEANUP_SCRIPT).toContain("git --git-dir=\"$common\" worktree remove \"$worktree\"")
+    expect(CLEANUP_SCRIPT).not.toContain("--force")
+  })
+})
+
+describe("update script", () => {
+  test("runs pi update --self only when asked, then --extensions, never prompting", async () => {
+    const log = join(root, "pi-update.log")
+    writeExecutable(join(bin, "pi"), `printf '%s\\n' "$*" >> '${log}'\n`)
+    try {
+      expect(await updateMachine(transport, true)).toEqual({ ok: true, machine: "home", updated: ["self", "extensions"] })
+      expect(await updateMachine(transport, false)).toEqual({ ok: true, machine: "home", updated: ["extensions"] })
+      expect(readFileSync(log, "utf8")).toBe(
+        "update --self --no-approve\nupdate --extensions --no-approve\nupdate --extensions --no-approve\n",
+      )
+      writeExecutable(join(bin, "pi"), "exit 3\n")
+      const failed = await updateMachine(transport, false)
+      expect(failed.ok === false && failed.error).toStartWith("pi.extensions:")
+    } finally {
+      rmSync(join(bin, "pi"))
+      rmSync(join(bin, "pi.body"))
+    }
+  })
+
+  test("the probe reports the child-gates-plan output when the command exists", async () => {
+    writeExecutable(
+      join(bin, "child-gates-plan"),
+      `printf '{\\n  "packages": [],\\n  "extensions": [],\\n  "settingsKey": true\\n}\\n'\n`,
+    )
+    try {
+      const probe = parseProbe((await transport.run(PROBE_SCRIPT, [""], { timeoutMs: 20_000 })).stdout)
+      expect(probe?.plan).toEqual({ origin: "child-gates-plan", packages: [], extensions: [], settingsKey: true })
+    } finally {
+      rmSync(join(bin, "child-gates-plan"))
+      rmSync(join(bin, "child-gates-plan.body"))
+    }
+  })
+})
+
+describe("probe script", () => {
+  test("reports pi, package versions and commits, child-gates hashes, settings, disk, load and the clone", async () => {
+    const npm = join(root, "pkgs/npm-a")
+    mkdirSync(npm, { recursive: true })
+    writeFileSync(join(npm, "package.json"), '{\n  "name": "a",\n  "version": "2.0.0",\n  "dependencies": { "b": "1.0.0" }\n}\n')
+    const gates = join(root, "pkgs/gates")
+    const extension = join(gates, "plugins/child-gates/pi/extensions/child-gates.ts")
+    mkdirSync(join(extension, ".."), { recursive: true })
+    writeFileSync(extension, "export default 1\n")
+    git(gates, "init", "--quiet", "--initial-branch=main")
+    git(gates, "add", "-A")
+    git(gates, "commit", "--quiet", "-m", "gates")
+    writeExecutable(
+      join(bin, "pi"),
+      `case "$1" in --version) echo 1.7.0 ;; list) printf 'User packages:\\n  npm:a\\n    %s\\n  git:example.com/org/gates\\n    %s\\n' '${npm}' '${gates}' ;; esac\n`,
+    )
+    mkdirSync(join(home, "agent"), { recursive: true })
+    writeFileSync(join(home, "agent/settings.json"), '{ "child-gates": { "extraPackages": [] } }\n')
+    const clone = join(root, "probe-clone")
+    git(root, "clone", "--quiet", origin("probed"), clone)
+    try {
+      const result = await transport.run(PROBE_SCRIPT, [clone], { timeoutMs: 20_000 })
+      const probe = parseProbe(result.stdout)
+      expect(probe?.pi).toBe("1.7.0")
+      expect(probe?.packages.get("user npm:a")).toBe("2.0.0")
+      expect(probe?.packages.get("user git:example.com/org/gates")).toBe(git(gates, "rev-parse", "HEAD"))
+      const hash = createHash("sha256").update("export default 1\n").digest("hex")
+      expect([...(probe?.extensions ?? [])]).toEqual([
+        ["git:example.com/org/gates\tplugins/child-gates/pi/extensions/child-gates.ts", hash],
+      ])
+      expect(probe?.childGatesSettings).toBe(true)
+      expect(probe?.diskKb).toBeGreaterThan(0)
+      expect(probe?.cpus).toBeGreaterThan(0)
+      expect(probe?.load).toBeGreaterThanOrEqual(0)
+      const head = git(clone, "rev-parse", "HEAD")
+      expect(probe?.clone).toEqual({ head, branch: "main", defaultBranch: "main", upstream: head, dirty: 0 })
+
+      const absent = parseProbe((await transport.run(PROBE_SCRIPT, [join(root, "nowhere")], { timeoutMs: 20_000 })).stdout)
+      expect(absent?.clone).toBe("absent")
+    } finally {
+      rmSync(join(bin, "pi"))
+      rmSync(join(bin, "pi.body"))
+    }
+  })
+})

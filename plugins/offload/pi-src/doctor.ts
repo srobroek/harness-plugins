@@ -1,0 +1,398 @@
+/**
+ * The doctor: probe home and a machine with the same read-only script, compare them, and with `fix`
+ * bring the machine's pi packages (and pi itself when it is older) up to date, probe again and report
+ * what changed. Home is never updated by a tool; when home is the side that is behind, the report says
+ * so. Capacity (cores against load, free disk and lanes already placed) uses built-in defaults that
+ * only arguments override.
+ */
+
+import { checkPath, PROBE_SCRIPT, PROBE_TIMEOUT_MS, parseLines, type UpdateResult, updateMachine, value } from "./commands.ts"
+import {
+  approximatePlan,
+  compareVersions,
+  describeDifference,
+  diffPlans,
+  type GatePlan,
+  HOME_UPDATE_HINT,
+  homeBehind,
+  parseGatePlan,
+} from "./plan.ts"
+import { lastLine, type RunResult, type Transport } from "./transport.ts"
+
+export const DEFAULT_MIN_FREE_GIB = 5
+export const DEFAULT_MAX_LOAD_PER_CPU = 0.8
+/** The load one placed lane is counted as, in CPUs. */
+export const DEFAULT_CPUS_PER_LANE = 2
+
+/** The default limits, in the words the doctor tool's description uses. */
+export const PROBE_DEFAULTS_DOC = "Defaults: 5 GiB free disk, 0.8 load per CPU, 2 CPUs per placed lane."
+
+export type Clone = { head: string; branch: string; defaultBranch: string; upstream: string; dirty: number }
+
+/** What the probe script reports about one machine. */
+export type Probe = {
+  pi: string
+  /** `<scope> <source>` to version or commit. */
+  packages: Map<string, string>
+  /** `<source>\t<relative path>` of each child-gates extension file to its sha256. */
+  extensions: Map<string, string>
+  childGatesSettings: boolean
+  /** The gate plan: the safety plugin's output when the machine has it, else the approximation. */
+  plan: GatePlan
+  diskKb?: number
+  load?: number
+  cpus?: number
+  clone?: Clone | "absent"
+}
+
+function number(text: string | undefined): number | undefined {
+  if (text === undefined || text.trim() === "") return undefined
+  const parsed = Number(text)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+/** Parses the probe script's lines; undefined when the output is not a probe. */
+export function parseProbe(stdout: string): Probe | undefined {
+  const lines = parseLines(stdout)
+  if (value(lines, "probe") !== "1") return undefined
+  const packages = new Map<string, string>()
+  const extensions = new Map<string, string>()
+  for (const line of lines) {
+    const [a = "", b = "", c = ""] = line.values
+    if (line.key === "pkg") packages.set(`${a} ${b}`.trim(), c)
+    if (line.key === "ext") extensions.set(`${a}\t${b}`, c)
+  }
+  const cloneState = value(lines, "clone")
+  const clone: Probe["clone"] =
+    cloneState === "absent"
+      ? "absent"
+      : cloneState === "present"
+        ? {
+            head: value(lines, "clone_head") ?? "",
+            branch: value(lines, "clone_branch") ?? "",
+            defaultBranch: value(lines, "clone_default") ?? "",
+            upstream: value(lines, "clone_upstream") ?? "",
+            dirty: number(value(lines, "clone_dirty")) ?? 0,
+          }
+        : undefined
+  const childGatesSettings = value(lines, "child_gates_settings") === "yes"
+  const reported = value(lines, "gate_plan")
+  const plan =
+    (reported === undefined ? undefined : parseGatePlan(reported)) ?? approximatePlan(packages, extensions, childGatesSettings)
+  return {
+    pi: value(lines, "pi") ?? "",
+    packages,
+    extensions,
+    childGatesSettings,
+    plan,
+    diskKb: number(value(lines, "disk_kb")),
+    load: number(value(lines, "load")),
+    cpus: number(value(lines, "cpus")),
+    clone,
+  }
+}
+
+/** `warn` is reported and never fails the doctor. */
+export type CheckStatus = "pass" | "fail" | "warn" | "skip"
+export type Check = { name: string; status: CheckStatus; detail: string }
+
+export type Limits = { minFreeGiB?: number; maxLoadPerCpu?: number; cpusPerLane?: number }
+
+export type DoctorOptions = Limits & {
+  path?: string
+  /** Lanes already placed on this machine, counted against its load. */
+  lanes?: number
+}
+
+function check(name: string, status: CheckStatus, detail: string): Check {
+  return { name, status, detail }
+}
+
+const short = (sha: string) => (sha === "" ? "(none)" : /^[0-9a-f]{40,64}$/.test(sha) ? sha.slice(0, 12) : sha)
+
+export function piCheck(home: Probe, remote: Probe): Check {
+  if (remote.pi === "") return check("pi", "fail", "pi is not on the machine's PATH")
+  if (home.pi === "") return check("pi", "fail", "pi is not on the home PATH")
+  if (home.pi === remote.pi) return check("pi", "pass", `pi ${remote.pi}`)
+  const behind = compareVersions(home.pi, remote.pi) === -1
+  return check(
+    "pi",
+    "fail",
+    `pi: home ${home.pi}, machine ${remote.pi}${behind ? "; home is behind: run `pi update --self` and `/reload` at home" : ""}`,
+  )
+}
+
+export function packagesCheck(home: Probe, remote: Probe): Check {
+  if (home.packages.size === 0) return check("packages", "skip", "home lists no pi packages")
+  const problems: string[] = []
+  let behind = false
+  for (const [name, version] of home.packages) {
+    const there = remote.packages.get(name)
+    if (there === undefined) problems.push(`${name}: missing`)
+    else if (there !== version) {
+      problems.push(`${name}: home ${short(version)}, machine ${short(there)}`)
+      if (compareVersions(version, there) === -1) behind = true
+    }
+  }
+  if (problems.length === 0) return check("packages", "pass", `${home.packages.size} packages match`)
+  return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}`)
+}
+
+/** The gate-plan comparison: what the machine's child-gates plan lacks against home's. */
+export function childGatesCheck(home: Probe, remote: Probe): Check {
+  if (home.plan.extensions.length === 0 && home.plan.packages.length === 0 && !home.plan.settingsKey)
+    return check("child-gates", "skip", "child-gates is not installed at home")
+  const differences = diffPlans(home.plan, remote.plan)
+  const source = home.plan.origin === "child-gates-plan" && remote.plan.origin === "child-gates-plan" ? "plan" : "approximated plan"
+  if (differences.length === 0)
+    return check("child-gates", "pass", `${source}: ${home.plan.packages.length} packages, ${home.plan.extensions.length} files match`)
+  return check("child-gates", "fail", `${source}: ${differences.map(describeDifference).join("; ")}`)
+}
+
+/** Whether the gate differences are only ones home must fix: nothing a machine update can repair. */
+export function onlyHomeBehind(home: Probe, remote: Probe): boolean {
+  const differences = diffPlans(home.plan, remote.plan)
+  return differences.length > 0 && differences.every(homeBehind)
+}
+
+export function cloneCheck(remote: Probe, path: string | undefined): Check {
+  if (path === undefined) return check("clone", "skip", "no path given")
+  if (remote.clone === undefined || remote.clone === "absent") return check("clone", "fail", "no clone at the path; run offload_provision")
+  const clone = remote.clone
+  if (clone.upstream === "") return check("clone", "fail", "cannot read origin HEAD from the machine")
+  const problems: string[] = []
+  if (clone.dirty > 0) problems.push(`${clone.dirty} changed paths`)
+  if (clone.defaultBranch !== "" && clone.branch !== clone.defaultBranch)
+    problems.push(`on ${clone.branch || "a detached HEAD"}, not ${clone.defaultBranch}`)
+  if (clone.head !== clone.upstream) problems.push(`HEAD ${short(clone.head)}, origin HEAD ${short(clone.upstream)}`)
+  return problems.length === 0
+    ? check("clone", "pass", `at origin HEAD ${short(clone.head)}`)
+    : check("clone", "fail", `${problems.join("; ")}; run offload_provision`)
+}
+
+export function diskCheck(remote: Probe, minFreeGiB = DEFAULT_MIN_FREE_GIB): Check {
+  if (remote.diskKb === undefined) return check("disk", "fail", "cannot read free disk space")
+  const free = remote.diskKb / 1024 / 1024
+  const text = `${free.toFixed(1)} GiB free`
+  return free >= minFreeGiB ? check("disk", "pass", text) : check("disk", "fail", `${text}, below ${minFreeGiB} GiB`)
+}
+
+/** The 1-minute load per CPU with the placed lanes added, or undefined when the probe has no load or CPUs. */
+export function loadPerCpu(remote: Probe, lanes = 0, cpusPerLane = DEFAULT_CPUS_PER_LANE): number | undefined {
+  if (remote.load === undefined || remote.cpus === undefined || remote.cpus <= 0) return undefined
+  return (remote.load + lanes * cpusPerLane) / remote.cpus
+}
+
+export function loadCheck(remote: Probe, limits: Limits = {}, lanes = 0): Check {
+  const max = limits.maxLoadPerCpu ?? DEFAULT_MAX_LOAD_PER_CPU
+  const perCpu = loadPerCpu(remote, lanes, limits.cpusPerLane)
+  if (perCpu === undefined) return check("load", "fail", "cannot read the load average or CPU count")
+  const placed = lanes > 0 ? ` plus ${lanes} placed lanes` : ""
+  const text = `load ${remote.load}${placed} on ${remote.cpus} CPUs (${perCpu.toFixed(2)} per CPU)`
+  return perCpu <= max ? check("load", "pass", text) : check("load", "fail", `${text}, above ${max}`)
+}
+
+/** What doctor knows about the Herdr catalog and pi-subagents' `subagents.machines` settings. */
+export type MachineFacts = {
+  /** The machine's label and id in the Herdr catalog. */
+  label: string
+  id?: string
+  /** Every saved label and id. */
+  saved: readonly string[]
+  /** `subagents.machines` label to cwd, user and project merged. */
+  entries: ReadonlyMap<string, string | undefined>
+  /** Settings files that could not be read. */
+  errors: readonly string[]
+}
+
+/** Flags a saved machine without a `subagents.machines` cwd, and entries whose label Herdr has not saved. */
+export function machineSettingsCheck(facts: MachineFacts): Check {
+  const notes: string[] = [...facts.errors]
+  const own = facts.entries.get(facts.label) ?? (facts.id === undefined ? undefined : facts.entries.get(facts.id))
+  if (own === undefined) notes.push(`no subagents.machines.${facts.label}.cwd; offload_provision writes it`)
+  const saved = new Set(facts.saved)
+  const orphans = [...facts.entries.keys()].filter((label) => label !== "local" && !saved.has(label))
+  if (orphans.length > 0) notes.push(`subagents.machines entries for labels Herdr has not saved: ${orphans.join(", ")}`)
+  return notes.length === 0
+    ? check("machine-settings", "pass", `subagents.machines.${facts.label}.cwd is ${own}`)
+    : check("machine-settings", "warn", notes.join("; "))
+}
+
+/** The checks that compare home with the machine. */
+export function gateChecks(home: Probe, remote: Probe): Check[] {
+  return [piCheck(home, remote), packagesCheck(home, remote), childGatesCheck(home, remote)]
+}
+
+/** Every check of one doctor run, from the two probes. */
+export function compareProbes(home: Probe, remote: Probe, options: DoctorOptions = {}): Check[] {
+  return [
+    check("reach", "pass", "the machine ran the probe"),
+    ...gateChecks(home, remote),
+    cloneCheck(remote, options.path),
+    diskCheck(remote, options.minFreeGiB),
+    loadCheck(remote, options, options.lanes),
+  ]
+}
+
+export type Change = { name: string; before: string; after: string }
+
+export type FixReport = {
+  updated: string[]
+  /** The gate checks whose status or detail changed with the update. */
+  changed: Change[]
+  error?: string
+  /** Set when the machine still differs after the update. */
+  stillBehind?: boolean
+  /** Set when home is the side behind: the user updates home, no tool does. */
+  homeBehind?: string
+}
+
+export type DoctorReport = { ok: boolean; machine: string; path?: string; checks: Check[]; fix?: FixReport }
+
+const COMPARED = ["pi", "packages", "child-gates"] as const
+const REMOTE_ONLY = ["clone", "disk", "load"] as const
+
+function report(machine: string, path: string | undefined, checks: Check[], fix?: FixReport): DoctorReport {
+  return {
+    ok: checks.every((entry) => entry.status !== "fail"),
+    machine,
+    ...(path === undefined ? {} : { path }),
+    checks,
+    ...(fix === undefined ? {} : { fix }),
+  }
+}
+
+function probeError(result: RunResult): string {
+  if (result.error !== undefined) return result.error
+  return `exit ${result.code}${lastLine(result.stderr) ? `: ${lastLine(result.stderr)}` : ""}`
+}
+
+const failed = (checks: readonly Check[]) => checks.some((entry) => entry.status === "fail")
+
+/**
+ * The gate update: `pi update --extensions` on the machine, plus `pi update --self` when its pi is
+ * older than home's, then a second probe and comparison. Skipped when the gates already match, and
+ * when only home is behind, since no machine update can fix that.
+ */
+export async function syncGates(
+  remote: Transport,
+  home: Probe,
+  before: Probe,
+  path: string | undefined,
+  signal?: AbortSignal,
+  update: (transport: Transport, self: boolean, signal?: AbortSignal) => Promise<UpdateResult> = updateMachine,
+): Promise<{ probe: Probe; fix: FixReport }> {
+  const beforeChecks = gateChecks(home, before)
+  const homeHint = homeHintFor(home, before)
+  if (!failed(beforeChecks)) return { probe: before, fix: { updated: [], changed: [] } }
+  if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
+    return { probe: before, fix: { updated: [], changed: [], homeBehind: homeHint } }
+  const self = compareVersions(before.pi, home.pi) === -1
+  const updated = await update(remote, self, signal)
+  if (!updated.ok) return { probe: before, fix: { updated: [], changed: [], error: updated.error } }
+  const again = await remote.run(PROBE_SCRIPT, [path ?? ""], { timeoutMs: PROBE_TIMEOUT_MS, signal })
+  const after = parseProbe(again.stdout)
+  if (after === undefined)
+    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${probeError(again)}` } }
+  const afterChecks = gateChecks(home, after)
+  const changed: Change[] = []
+  for (const [index, entry] of afterChecks.entries()) {
+    const previous = beforeChecks[index]
+    if (previous !== undefined && (previous.status !== entry.status || previous.detail !== entry.detail))
+      changed.push({ name: entry.name, before: `${previous.status}: ${previous.detail}`, after: `${entry.status}: ${entry.detail}` })
+  }
+  const hint = homeHintFor(home, after)
+  return {
+    probe: after,
+    fix: {
+      updated: updated.updated,
+      changed,
+      ...(failed(afterChecks) ? { stillBehind: true } : {}),
+      ...(hint === undefined ? {} : { homeBehind: hint }),
+    },
+  }
+}
+
+/** The instruction for the user when home holds older pi or packages than the machine. */
+export function homeHintFor(home: Probe, remote: Probe): string | undefined {
+  const piBehind = home.pi !== "" && remote.pi !== "" && compareVersions(home.pi, remote.pi) === -1
+  const packagesBehind = [...home.packages].some(([name, version]) => {
+    const there = remote.packages.get(name)
+    return there !== undefined && compareVersions(version, there) === -1
+  })
+  const planBehind = diffPlans(home.plan, remote.plan).some(homeBehind)
+  if (!piBehind && !packagesBehind && !planBehind) return undefined
+  return piBehind
+    ? "home is behind: run `pi update --self`, `pi update --extensions` and `/reload` at home"
+    : HOME_UPDATE_HINT
+}
+
+export type GateStep = { ok: boolean; checks: Check[]; fix?: FixReport; error?: string }
+
+/** The last step of a provision: probe both sides, update the machine when the gates differ, compare again. */
+export async function gateStep(
+  remote: Transport,
+  home: Transport,
+  path: string,
+  signal?: AbortSignal,
+  update?: (transport: Transport, self: boolean, signal?: AbortSignal) => Promise<UpdateResult>,
+): Promise<GateStep> {
+  const run = { timeoutMs: PROBE_TIMEOUT_MS, signal }
+  const [there, here] = await Promise.all([remote.run(PROBE_SCRIPT, [path], run), home.run(PROBE_SCRIPT, [""], run)])
+  const remoteProbe = parseProbe(there.stdout)
+  const homeProbe = parseProbe(here.stdout)
+  if (remoteProbe === undefined) return { ok: false, checks: [], error: `the machine probe did not run: ${probeError(there)}` }
+  if (homeProbe === undefined) return { ok: false, checks: [], error: `the home probe did not run: ${probeError(here)}` }
+  const synced = await syncGates(remote, homeProbe, remoteProbe, path, signal, update)
+  const checks = gateChecks(homeProbe, synced.probe)
+  return { ok: !failed(checks), checks, fix: synced.fix }
+}
+
+export type DoctorDeps = {
+  /** Herdr catalog and settings facts; without them the machine-settings check is skipped. */
+  facts?: MachineFacts
+  update?: (transport: Transport, self: boolean, signal?: AbortSignal) => Promise<UpdateResult>
+  signal?: AbortSignal
+}
+
+/** Probes home and the machine, then compares them; with `fix`, updates the machine first. */
+export async function doctor(
+  options: DoctorOptions & { machine: string; fix?: boolean },
+  remote: Transport | string,
+  home: Transport,
+  deps: DoctorDeps = {},
+): Promise<DoctorReport> {
+  const path = options.path
+  const problem = path === undefined ? undefined : checkPath(path, "path")
+  const machine = typeof remote === "string" ? options.machine : remote.machine
+  if (problem !== undefined) return report(machine, path, [check("input", "fail", problem)])
+  const settings =
+    deps.facts === undefined ? check("machine-settings", "skip", "no Herdr catalog facts") : machineSettingsCheck(deps.facts)
+  const unreached = (reason: string) =>
+    report(machine, path, [
+      check("reach", "fail", reason),
+      ...[...COMPARED, ...REMOTE_ONLY].map((name) => check(name, "skip", "the machine was not reached")),
+      settings,
+    ])
+  if (typeof remote === "string") return unreached(remote)
+  const run = { timeoutMs: PROBE_TIMEOUT_MS, signal: deps.signal }
+  const [there, here] = await Promise.all([remote.run(PROBE_SCRIPT, [path ?? ""], run), home.run(PROBE_SCRIPT, [""], run)])
+  let remoteProbe = parseProbe(there.stdout)
+  if (remoteProbe === undefined) return unreached(`the probe did not run: ${probeError(there)}`)
+  const homeProbe = parseProbe(here.stdout)
+  if (homeProbe === undefined) {
+    const checks = compareProbes(remoteProbe, remoteProbe, options).map((entry) =>
+      (COMPARED as readonly string[]).includes(entry.name)
+        ? check(entry.name, "fail", `the home probe did not run: ${probeError(here)}`)
+        : entry,
+    )
+    return report(machine, path, [...checks, settings])
+  }
+  let fix: FixReport | undefined
+  if (options.fix === true) {
+    const synced = await syncGates(remote, homeProbe, remoteProbe, path, deps.signal, deps.update)
+    remoteProbe = synced.probe
+    fix = synced.fix
+  }
+  return report(machine, path, [...compareProbes(homeProbe, remoteProbe, options), settings], fix)
+}
