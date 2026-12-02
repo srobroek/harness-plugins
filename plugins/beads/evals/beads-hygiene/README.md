@@ -7,14 +7,14 @@ A seeded ledger with a known defect for each check, plus clean controls, and an 
 | `seed.jsonl` | 31 beads in `bd import` form, timestamps relative to `--now 2026-12-01T00:00:00Z` |
 | `fixture/` | repository files the spec lens reads (`docs/design/auth.md`) |
 | `answer-key.json` | per scope: the exact script-decided fids, and the expected auditor verdict and op for each judgment fid |
-| `make-ledger.sh` | builds a scratch git repository with the seeded ledger and prints its path |
+| `make_ledger.py` | builds a scratch git repository with the seeded ledger and prints its path |
 | `score.py` | scores a run directory against the key |
 
 `test_hygiene.py` in the skill checks the script layer against the key on every `just python-tests`. Hold that layer at 100%.
 
 ## Scored run
 
-1. `L=$(./make-ledger.sh)`, with `BEADS_DIR` and `HARNESS_BEADS_PIN` unset in the shell.
+1. `L=$(python3 make_ledger.py)`. The script unsets `BEADS_DIR` and `HARNESS_BEADS_PIN` for its own `bd` calls; unset them in your shell too.
 2. From `$L`: `python3 <skill>/hygiene.py scan --run-dir $L/.git/agent-scratch/beads-hygiene/eval --now 2026-12-01T00:00:00Z --repo $L`. Then export the ledger to `$L.export-before.jsonl` (`bd export` has a read-only mode).
 3. Spawn one auditor per `spawn` entry, with the tier's model and the run directory, store, lens, shard and lens reference in the brief. Save each reply as its `findings_file`.
 4. `hygiene.py merge --run-dir ...`. Export the ledger again, to `$L.export-after.jsonl`.

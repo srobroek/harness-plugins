@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -173,7 +174,7 @@ class LedgerIntegrationTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         env = {k: v for k, v in os.environ.items() if k not in ("BEADS_DIR", "HARNESS_BEADS_PIN")}
         cls.env = env
-        cls.repo = Path(subprocess.run([str(EVAL_DIR / "make-ledger.sh")], capture_output=True, text=True, check=True, env=env).stdout.strip().splitlines()[-1])
+        cls.repo = Path(subprocess.run([sys.executable, str(EVAL_DIR / "make_ledger.py")], capture_output=True, text=True, check=True, env=env).stdout.strip().splitlines()[-1])
 
     @classmethod
     def tearDownClass(cls) -> None:
