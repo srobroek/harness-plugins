@@ -2651,7 +2651,7 @@
     },
     {
       "name": "subagent-worktree",
-      "version": "0.9.8",
+      "version": "0.9.9",
       "description": "Runs opted-in subagents in their own git worktree and merges their branch back with wt merge.",
       "category": "development",
       "harnesses": {

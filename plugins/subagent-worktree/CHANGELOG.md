@@ -1,3 +1,9 @@
+## subagent-worktree [0.9.9](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.8...subagent-worktree--v0.9.9) (2026-12-02)
+
+### Bug Fixes
+
+* **subagent-worktree:** keep worktrees with live Delivery reports ([530d398](https://github.com/srobroek/harness-plugins/commit/530d39840df3b45f42d7a818420bc81463b94616))
+
 ## subagent-worktree [0.9.8](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.7...subagent-worktree--v0.9.8) (2026-11-30)
 
 ### Bug Fixes
