@@ -151,9 +151,18 @@ describe("the children a launch tool call starts", () => {
 		expect(specsOf("subagent", { options: { script: "runs.all([])" } })).toEqual([])
 	})
 
-	test("a resume is refused, whatever it names; schedule.create is a launch", () => {
-		expect(specsOf("subagent", { action: "resume", id: "x" })).toBe(RESUME_UNVERIFIED)
-		expect(specsOf("subagent", { action: "resume", id: "x", agent: "coder", options: { machine: "box" } })).toBe(RESUME_UNVERIFIED)
+	test("a resume names the run it resumes, by full id; one without an id, or by dir, or with steps, is refused", () => {
+		expect(parseLaunch("subagent", { action: "resume", id: "x", message: "go on" })).toEqual({ ok: true, specs: [], starts: true, resumeOf: "x" })
+		expect(parseLaunch("subagent", { action: "resume", id: "x", options: { index: 1 } })).toMatchObject({ ok: true, resumeOf: "x" })
+		expect(specsOf("subagent", { action: "resume", message: "go on" })).toBe(RESUME_UNVERIFIED)
+		expect(specsOf("subagent", { action: "resume", id: "x", options: { dir: "/tmp/run" } })).toBe(RESUME_UNVERIFIED)
+		expect(specsOf("subagent", { action: "resume", id: "x", chain: [{ agent: "coder", task: "t" }] })).toBe(RESUME_UNVERIFIED)
+		expect(parseLaunch("subagent_launch", { workflowRunId: "r", key: "k", resume: "run-1" })).toEqual({ ok: true, specs: [], starts: true, resumeOf: "run-1" })
+		expect(parseLaunch("subagent", { action: "status", id: "x" })).toEqual({ ok: true, specs: [] })
+		expect(parseLaunch("subagent", { agent: "coder", task: "t" })).toMatchObject({ ok: true, starts: true })
+	})
+
+	test("schedule.create is a launch", () => {
 		expect(specsOf("subagent", { action: "schedule.create", agent: "coder", task: "t", options: { at: "10m", machine: "box" } })).toEqual([{ agent: "coder", machine: "box" }])
 	})
 
@@ -199,7 +208,7 @@ describe("the children a launch tool call starts", () => {
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t" })).toBe(HIDDEN_PLACEMENT)
 		expect(HIDDEN_PLACEMENT).toContain("Remote placement is unavailable until pi-subagents offers the admitPlacement hook")
 		expect(HIDDEN_PLACEMENT).not.toContain("direct subagent call")
-		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", resume: "run-1" })).toBe(RESUME_UNVERIFIED)
+		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", resume: "run-1" })).toEqual([])
 	})
 })
 

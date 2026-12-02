@@ -1057,7 +1057,8 @@ var SUBAGENT_ACTIONS = [
 ];
 var DELEGATION_TOOLS = ["subagent", "subagents_enable"];
 var HIDDEN_PLACEMENT = "a workflow child that pi-subagents places on a machine, which the subagent_launch call does not name, so child-gates cannot attest it. Remote placement is unavailable until pi-subagents offers the admitPlacement hook; run the child here";
-var RESUME_UNVERIFIED = "a resumed run starts with the gate snapshot it saved at launch, which pi-subagents 0.90.0 neither merges with the current gates nor lets child-gates read, so it could lack a gate added since or the sentinel. Start a new run instead";
+var RESUME_FOREIGN = "this run was started before the current safety gates were registered; launch it again instead of resuming";
+var RESUME_UNVERIFIED = "a resumed run starts with the gate snapshot it saved at launch, and this resume does not name one full run id child-gates admitted, so it could lack the current gates. Resume by the run's full id, or launch it again";
 var SCHEDULED_WORKFLOW = "a scheduled workflow script starts its children on a tick, with no tool call child-gates can check them by. Schedule a single agent, tasks or a chain instead";
 var isObject4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var text = (value) => typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -1093,12 +1094,14 @@ function parseLaunch(toolName, input) {
     const unknown = unknownField("subagent_launch", call, LAUNCH_TOOL_FIELDS) ?? nonCanonical("subagent_launch", call);
     if (unknown)
       return { ok: false, reason: unknown };
-    if (call.resume !== undefined)
-      return { ok: false, reason: RESUME_UNVERIFIED };
+    if (call.resume !== undefined) {
+      const id = text(call.resume);
+      return id === undefined ? { ok: false, reason: RESUME_UNVERIFIED } : { ok: true, specs: [], starts: true, resumeOf: id };
+    }
     const cwd = text(call.cwd);
     if (cwd === undefined)
       return { ok: false, reason: HIDDEN_PLACEMENT };
-    return { ok: true, specs: [{ ...text(call.agent) ? { agent: text(call.agent) } : {}, cwd, local: true }] };
+    return { ok: true, specs: [{ ...text(call.agent) ? { agent: text(call.agent) } : {}, cwd, local: true }], starts: true };
   }
   const top = Object.fromEntries(Object.entries(present(input)).filter(([key, value]) => !(key === "workflow" && value === "false")));
   const unknownTop = unknownField("subagent", top, SUBAGENT_FIELDS) ?? nonCanonical("subagent", top);
@@ -1123,15 +1126,19 @@ function parseLaunch(toolName, input) {
   if (action !== undefined) {
     if (!SUBAGENT_ACTIONS.includes(action))
       return { ok: false, reason: `child-gates does not recognise subagent action '${action}'` };
-    if (action === "resume")
-      return { ok: false, reason: RESUME_UNVERIFIED };
+    if (action === "resume") {
+      const id = text(params.id);
+      if (id === undefined || params.dir !== undefined || params.chain !== undefined || params.tasks !== undefined)
+        return { ok: false, reason: RESUME_UNVERIFIED };
+      return { ok: true, specs: [], starts: true, resumeOf: id };
+    }
     if (action !== "schedule.create")
       return { ok: true, specs: [] };
     if (isWorkflow)
       return { ok: false, reason: SCHEDULED_WORKFLOW };
   }
   if (isWorkflow)
-    return { ok: true, specs: [] };
+    return { ok: true, specs: [], starts: true };
   const spec = (step) => {
     const agent = text(step.agent);
     const machine = text(step.machine) ?? launchMachine;
@@ -1176,7 +1183,7 @@ function parseLaunch(toolName, input) {
     specs.push(spec(params));
   if (specs.length === 0 && action === "schedule.create")
     return { ok: false, reason: "the schedule names no agent child-gates can check" };
-  return { ok: true, specs };
+  return action === undefined ? { ok: true, specs, starts: true } : { ok: true, specs };
 }
 var SCOPE_RANK = { builtin: 0, package: 1, user: 2, project: 3 };
 function readFrontmatter(source) {
@@ -1841,7 +1848,8 @@ function createChildGatesExtension({
     current?.dispose?.();
     current = undefined;
     cache.clear();
-    const done = register(sessionId).then((registration) => {
+    const done = register(sessionId).then((base) => {
+      const registration = { ...base, admitted: new Set, pending: new Set };
       if (starting?.done === done) {
         current = registration;
         starting = undefined;
@@ -1858,14 +1866,16 @@ function createChildGatesExtension({
       return starting.done;
     return start(sessionId);
   };
-  const launchRefusal = (event, cwd, admitsPlacements) => {
+  const launchRefusal = (event, cwd, registration) => {
     const parsed = parseLaunch(event.toolName, event.input);
     if (!parsed.ok)
-      return `${REFUSED} ${parsed.reason}.`;
+      return { reason: `${REFUSED} ${parsed.reason}.`, records: false };
+    if (parsed.resumeOf !== undefined && !registration.admitted.has(parsed.resumeOf))
+      return { reason: `${REFUSED} ${RESUME_FOREIGN}.`, records: false };
     const context = { agentDir, cwd, ...home ? { home } : {}, ...builtinAgentDirs ? { builtinDirs: builtinAgentDirs } : {} };
-    const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context), admitsPlacements) ?? []));
-    return refusals.size > 0 ? [...refusals].join(`
-`) : undefined;
+    const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context), registration.admitsPlacements) ?? []));
+    return refusals.size > 0 ? { reason: [...refusals].join(`
+`), records: false } : { records: parsed.starts === true };
   };
   return (pi) => {
     tools = () => typeof pi.getAllTools === "function" ? pi.getAllTools() : [];
@@ -1883,11 +1893,25 @@ function createChildGatesExtension({
       if (!registration.registered)
         return { block: true, reason: notInForce([NO_PI_SUBAGENTS]) };
       try {
-        const reason = launchRefusal(event, ctx.cwd ?? process.cwd(), registration.admitsPlacements);
-        return reason === undefined ? undefined : { block: true, reason };
+        const { reason, records } = launchRefusal(event, ctx.cwd ?? process.cwd(), registration);
+        if (reason !== undefined)
+          return { block: true, reason };
+        if (records && typeof event.toolCallId === "string")
+          registration.pending.add(event.toolCallId);
+        return;
       } catch {
         return { block: true, reason: `${REFUSED} it could not tell where the child runs.` };
       }
+    });
+    pi.on("tool_result", async (event) => {
+      const registration = current;
+      if (!registration || typeof event.toolCallId !== "string" || !registration.pending.delete(event.toolCallId))
+        return;
+      const details = event.details !== null && typeof event.details === "object" ? event.details : {};
+      for (const id of [details.runId, details.asyncId])
+        if (typeof id === "string" && id.trim())
+          registration.admitted.add(id.trim());
+      return;
     });
     pi.on("session_shutdown", () => {
       current?.dispose?.();

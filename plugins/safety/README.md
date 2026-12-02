@@ -589,10 +589,15 @@ These limits come from pi-subagents 0.90.0:
   workflow child without `cwd`. Remote placement is unavailable on every route until pi-subagents
   offers the `admitPlacement` hook.
 - A resumed run starts with the gate snapshot it saved at launch. pi-subagents does not merge
-  that snapshot with the current gates. It also offers no API to read it. So the check refuses both resume forms:
-  `subagent` with `action: "resume"`, and a workflow's `subagent_launch` with `resume`. Start a
-  new run instead. A resume on another route, such as RPC or auto-resume, still uses the saved
-  snapshot.
+  that snapshot with the current gates. It offers no API to read it either. So the check admits a
+  resume only for a run that the current registration admitted:
+  - It records the run id from each admitted launch's result (`runId`, else `asyncId`).
+  - It records the new run id from each admitted resume's result, so a chain of resumes works.
+  - The record lives in memory. A reload, a new session or a re-registration clears it.
+
+  Name the run by its full id. A resume by prefix, by `dir` or with appended steps
+  is refused, and so is any run started before the current registration. A resume on another
+  route, such as RPC or auto-resume, still uses the saved snapshot.
 - The sentinel fails a local child only while child-gates' own setup has a problem. It adds no
   check for machines or runners; `requireForAllRunners` does that.
 - pi-subagents does not apply these to a placed run:

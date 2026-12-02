@@ -791,13 +791,16 @@ function realGates(dir: string, tools: ReturnType<typeof launchTools>) {
     ownExtension: path.join(dir, "own.ts"),
     log: () => {},
   })(pi.api as never)
-  const launch = (input: Record<string, unknown>, toolName = "subagent") =>
-    pi.handler("tool_call")({ toolName, input }, session(sessionId, dir)) as Promise<{ block: true; reason: string } | undefined>
+  const launch = (input: Record<string, unknown>, toolName = "subagent", toolCallId?: string) =>
+    pi.handler("tool_call")({ toolName, input, ...(toolCallId ? { toolCallId } : {}) }, session(sessionId, dir)) as Promise<{ block: true; reason: string } | undefined>
+  const result = (toolCallId: string, details: Record<string, unknown>, toolName = "subagent") =>
+    pi.handler("tool_result")({ toolName, toolCallId, input: {}, content: [], details, isError: false }, session(sessionId, dir))
   return {
     sessionId,
     start: () => pi.handler("session_start")({}, session(sessionId, dir)),
     stop: () => pi.handler("session_shutdown")(),
     launch,
+    result,
   }
 }
 
@@ -897,8 +900,9 @@ describe("the real pi-subagents 0.90.0 registry", () => {
     })
   })
 
-  // P1 resume: pi-subagents resumes with the snapshot it saved, which replaces the current registration.
-  test("a resume is refused, because the saved snapshot can lack the current gates and the sentinel", async () => {
+  // Resume: pi-subagents resumes with the snapshot it saved, which replaces the current registration. Only a run that
+  // this registration admitted saved this registration's snapshot.
+  test("a resume of a run from before this registration is refused: its saved snapshot lacks a current gate", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const shared = await realRegistry()
       const gates = realGates(dir, launchTools(path.join(PI_SUBAGENTS_DIR, "bundle", "index.js")))
@@ -912,18 +916,48 @@ describe("the real pi-subagents 0.90.0 registry", () => {
       const gate = `cg-${Buffer.from("cc-safety-net").toString("base64url")}-0`
       expect(currentIds).toContain(gate)
       expect(savedIds).not.toContain(gate)
-      expect(await gates.launch({ action: "resume", id: "run-1" })).toMatchObject({ block: true })
+      const verdict = await gates.launch({ action: "resume", id: "run-old", message: "go on" })
+      expect(verdict?.reason).toContain("this run was started before the current safety gates were registered; launch it again instead of resuming")
+      expect((await gates.launch({ workflowRunId: "r", key: "k", resume: "run-old" }, "subagent_launch"))?.block).toBe(true)
       await gates.stop()
     })
   })
 
-  test("with the gates in force, a resume and a workflow child resume are still refused", async () => {
+  test("a resume of a run this registration admitted passes, and so does a resume of the run that resume started", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const gates = realGates(dir, launchTools(path.join(PI_SUBAGENTS_DIR, "bundle", "index.js")))
       await gates.start()
-      expect((await gates.launch({ action: "resume", id: "run-1", message: "go on" }))?.reason).toContain("Start a new run instead")
-      expect((await gates.launch({ workflowRunId: "r", key: "k", resume: "run-1" }, "subagent_launch"))?.reason).toContain("Start a new run instead")
-      expect(await gates.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      expect(await gates.launch({ agent: "coder", task: "t", async: true }, "subagent", "call-1")).toBeUndefined()
+      await gates.result("call-1", { mode: "single", results: [], asyncId: "run-1" })
+      expect(await gates.launch({ action: "resume", id: "run-1", message: "go on" }, "subagent", "call-2")).toBeUndefined()
+      await gates.result("call-2", { mode: "single", results: [], runId: "run-2" })
+      expect(await gates.launch({ action: "resume", id: "run-2", message: "again" })).toBeUndefined()
+      // A prefix of an admitted id could select another run, so only the full id passes.
+      expect((await gates.launch({ action: "resume", id: "run-", message: "x" }))?.block).toBe(true)
+      await gates.stop()
+    })
+  })
+
+  test("a status call naming a foreign run does not admit it", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const gates = realGates(dir, launchTools(path.join(PI_SUBAGENTS_DIR, "bundle", "index.js")))
+      await gates.start()
+      expect(await gates.launch({ action: "status", id: "run-foreign" }, "subagent", "call-1")).toBeUndefined()
+      await gates.result("call-1", { mode: "management", results: [], asyncId: "run-foreign" })
+      expect((await gates.launch({ action: "resume", id: "run-foreign", message: "x" }))?.block).toBe(true)
+      await gates.stop()
+    })
+  })
+
+  test("a re-registration clears the admitted runs", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const gates = realGates(dir, launchTools(path.join(PI_SUBAGENTS_DIR, "bundle", "index.js")))
+      await gates.start()
+      await gates.launch({ agent: "coder", task: "t", async: true }, "subagent", "call-1")
+      await gates.result("call-1", { asyncId: "run-1" })
+      expect(await gates.launch({ action: "resume", id: "run-1", message: "go on" })).toBeUndefined()
+      await gates.start()
+      expect((await gates.launch({ action: "resume", id: "run-1", message: "go on" }))?.reason).toContain("launch it again instead of resuming")
       await gates.stop()
     })
   })

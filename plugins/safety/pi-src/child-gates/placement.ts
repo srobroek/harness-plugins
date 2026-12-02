@@ -63,9 +63,12 @@ export const DELEGATION_TOOLS: readonly string[] = ["subagent", "subagents_enabl
 export const HIDDEN_PLACEMENT =
 	"a workflow child that pi-subagents places on a machine, which the subagent_launch call does not name, so child-gates cannot attest it. Remote placement is unavailable until pi-subagents offers the admitPlacement hook; run the child here"
 
-/** The refusal for a resume: child-gates cannot tell which gates the run saved. */
+/** The refusal for a resume this registration did not admit: its saved snapshot may lack the current gates. */
+export const RESUME_FOREIGN = "this run was started before the current safety gates were registered; launch it again instead of resuming"
+
+/** The refusal for a resume child-gates cannot tie to one run id. */
 export const RESUME_UNVERIFIED =
-	"a resumed run starts with the gate snapshot it saved at launch, which pi-subagents 0.90.0 neither merges with the current gates nor lets child-gates read, so it could lack a gate added since or the sentinel. Start a new run instead"
+	"a resumed run starts with the gate snapshot it saved at launch, and this resume does not name one full run id child-gates admitted, so it could lack the current gates. Resume by the run's full id, or launch it again"
 
 /** The refusal for a schedule of a workflow script. */
 export const SCHEDULED_WORKFLOW =
@@ -74,7 +77,11 @@ export const SCHEDULED_WORKFLOW =
 /** One child of a launch: its agent, the machine the call names, and the cwd it gives. `local` marks a workflow child known to run here. */
 export type LaunchSpec = { agent?: string; machine?: string; cwd?: string; local?: true }
 
-export type ParsedLaunch = { ok: true; specs: LaunchSpec[] } | { ok: false; reason: string }
+/**
+ * A parsed launch. `starts` marks a call whose result names the run it started (`details.runId ?? details.asyncId`).
+ * `resumeOf` is the run id a resume names; child-gates admits it only when this registration admitted that run.
+ */
+export type ParsedLaunch = { ok: true; specs: LaunchSpec[]; starts?: true; resumeOf?: string } | { ok: false; reason: string }
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value.trim() : undefined)
@@ -117,11 +124,14 @@ export function parseLaunch(toolName: string, input: unknown): ParsedLaunch {
 		const call = present(input)
 		const unknown = unknownField("subagent_launch", call, LAUNCH_TOOL_FIELDS) ?? nonCanonical("subagent_launch", call)
 		if (unknown) return { ok: false, reason: unknown }
-		// A resumed workflow child starts with its saved snapshot, which child-gates cannot check.
-		if (call.resume !== undefined) return { ok: false, reason: RESUME_UNVERIFIED }
+		// A resumed workflow child starts with its saved snapshot; only a run this registration admitted has the current one.
+		if (call.resume !== undefined) {
+			const id = text(call.resume)
+			return id === undefined ? { ok: false, reason: RESUME_UNVERIFIED } : { ok: true, specs: [], starts: true, resumeOf: id }
+		}
 		const cwd = text(call.cwd)
 		if (cwd === undefined) return { ok: false, reason: HIDDEN_PLACEMENT }
-		return { ok: true, specs: [{ ...(text(call.agent) ? { agent: text(call.agent) } : {}), cwd, local: true }] }
+		return { ok: true, specs: [{ ...(text(call.agent) ? { agent: text(call.agent) } : {}), cwd, local: true }], starts: true }
 	}
 	// pi-subagents' flattenSubagentToolOptions drops "null" everywhere and a top-level workflow of "false".
 	const top = Object.fromEntries(Object.entries(present(input)).filter(([key, value]) => !(key === "workflow" && value === "false")))
@@ -143,14 +153,19 @@ export function parseLaunch(toolName: string, input: unknown): ParsedLaunch {
 	const isWorkflow = params.workflow === true || typeof params.workflow === "string" || params.script !== undefined
 	if (action !== undefined) {
 		if (!SUBAGENT_ACTIONS.includes(action)) return { ok: false, reason: `child-gates does not recognise subagent action '${action}'` }
-		// A resume starts with the run's saved snapshot, which child-gates cannot check or extend.
-		if (action === "resume") return { ok: false, reason: RESUME_UNVERIFIED }
+		// A resume starts with the run's saved snapshot. pi-subagents finds the run by `id` (a full id or a prefix) or by
+		// `dir`; child-gates admits only a full id it recorded, and refuses a directory or appended steps it cannot check.
+		if (action === "resume") {
+			const id = text(params.id)
+			if (id === undefined || params.dir !== undefined || params.chain !== undefined || params.tasks !== undefined) return { ok: false, reason: RESUME_UNVERIFIED }
+			return { ok: true, specs: [], starts: true, resumeOf: id }
+		}
 		if (action !== "schedule.create") return { ok: true, specs: [] }
 		// A scheduled workflow script's children start on a tick, with no tool call to check them by.
 		if (isWorkflow) return { ok: false, reason: SCHEDULED_WORKFLOW }
 	}
 	// A workflow script's children each come through subagent_launch.
-	if (isWorkflow) return { ok: true, specs: [] }
+	if (isWorkflow) return { ok: true, specs: [], starts: true }
 	const spec = (step: Record<string, unknown>): LaunchSpec => {
 		const agent = text(step.agent)
 		const machine = text(step.machine) ?? launchMachine
@@ -186,7 +201,7 @@ export function parseLaunch(toolName: string, input: unknown): ParsedLaunch {
 	}
 	if (specs.length === 0 && text(params.agent) !== undefined) specs.push(spec(params))
 	if (specs.length === 0 && action === "schedule.create") return { ok: false, reason: "the schedule names no agent child-gates can check" }
-	return { ok: true, specs }
+	return action === undefined ? { ok: true, specs, starts: true } : { ok: true, specs }
 }
 
 type Scope = "builtin" | "package" | "user" | "project"

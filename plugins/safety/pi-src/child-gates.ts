@@ -30,7 +30,7 @@ import {
 } from "./child-gates/attestation.ts"
 import { type Discovery, discoverRegistries, type GateProblem, LAUNCH_TOOLS, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan, gitIsAncestor } from "./child-gates/local-plan.ts"
-import { DELEGATION_TOOLS, type Placement, parseLaunch, resolvePlacement } from "./child-gates/placement.ts"
+import { DELEGATION_TOOLS, type Placement, parseLaunch, RESUME_FOREIGN, resolvePlacement } from "./child-gates/placement.ts"
 import { createPackageReader, getAgentDir, type PackageReader, readExtraPackages, SETTINGS_KEY, withFailureSentinel } from "./child-gates/registration.ts"
 import { SENTINEL_SOURCE } from "./child-gates/sentinel-source.ts"
 import { createHerdrTransport } from "./child-gates/transport.ts"
@@ -48,11 +48,13 @@ type Session = {
 	hasUI?: boolean
 	ui?: { notify(message: string, level: "error"): void }
 }
-type ToolCall = { toolName: string; input?: unknown }
+type ToolCall = { toolName: string; toolCallId?: string; input?: unknown }
+type ToolResult = { toolName: string; toolCallId?: string; details?: unknown }
 type PiAPI = {
 	on(event: "session_start", handler: (_event: unknown, ctx: Session) => void | Promise<void>): void
 	on(event: "session_shutdown", handler: () => void): void
 	on(event: "tool_call", handler: (event: ToolCall, ctx: Session) => Promise<{ block: true; reason: string } | undefined>): void
+	on(event: "tool_result", handler: (event: ToolResult) => Promise<undefined>): void
 	getAllTools?: () => readonly ToolInfo[]
 }
 
@@ -131,7 +133,9 @@ export function placementRefusal(placement: Placement, admitsPlacements: boolean
  * One session's registration: the problems that keep its gates out of force (path-free, for refusals), whether any
  * registry took it, and how to undo it.
  */
-type Registration = { sessionId: string; problems: GateProblem[]; registered: boolean; admitsPlacements: boolean; dispose?: () => void }
+type BaseRegistration = { sessionId: string; problems: GateProblem[]; registered: boolean; admitsPlacements: boolean; dispose?: () => void }
+/** A registration, with the run ids it admitted and the tool calls whose results still owe a run id. In memory only. */
+type Registration = BaseRegistration & { admitted: Set<string>; pending: Set<string> }
 
 /** The refusal when pi-subagents' launch tools are called but no pi-subagents owns them. */
 const NO_PI_SUBAGENTS: GateProblem = { package: "pi-subagents", reason: "pi reports no pi-subagents that registered the launch tools" }
@@ -204,7 +208,7 @@ export function createChildGatesExtension({
 	 * returned, and the sentinel is registered for it. A failed registry does not stop the others, and every
 	 * registration that succeeded keeps its disposer.
 	 */
-	const register = async (sessionId: string): Promise<Registration> => {
+	const register = async (sessionId: string): Promise<BaseRegistration> => {
 		const problems: GateProblem[] = []
 		const details: string[] = []
 		const disposers: Array<() => void> = []
@@ -265,7 +269,9 @@ export function createChildGatesExtension({
 		current?.dispose?.()
 		current = undefined
 		cache.clear()
-		const done = register(sessionId).then((registration) => {
+		const done = register(sessionId).then((base): Registration => {
+			// Runs admitted under this registration, by run id; a new registration starts empty.
+			const registration: Registration = { ...base, admitted: new Set(), pending: new Set() }
 			if (starting?.done === done) {
 				current = registration
 				starting = undefined
@@ -282,13 +288,17 @@ export function createChildGatesExtension({
 		return start(sessionId)
 	}
 
-	/** The refusal for a launch's children, or undefined when every one of them may start. The tool call never probes a host. */
-	const launchRefusal = (event: ToolCall, cwd: string, admitsPlacements: boolean): string | undefined => {
+	/**
+	 * The refusal for a launch's children, or undefined when every one of them may start; and whether its result names
+	 * a run to record. The tool call never probes a host. A resume passes only for a run this registration admitted.
+	 */
+	const launchRefusal = (event: ToolCall, cwd: string, registration: Registration): { reason?: string; records: boolean } => {
 		const parsed = parseLaunch(event.toolName, event.input)
-		if (!parsed.ok) return `${REFUSED} ${parsed.reason}.`
+		if (!parsed.ok) return { reason: `${REFUSED} ${parsed.reason}.`, records: false }
+		if (parsed.resumeOf !== undefined && !registration.admitted.has(parsed.resumeOf)) return { reason: `${REFUSED} ${RESUME_FOREIGN}.`, records: false }
 		const context = { agentDir, cwd, ...(home ? { home } : {}), ...(builtinAgentDirs ? { builtinDirs: builtinAgentDirs } : {}) }
-		const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context), admitsPlacements) ?? []))
-		return refusals.size > 0 ? [...refusals].join("\n") : undefined
+		const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context), registration.admitsPlacements) ?? []))
+		return refusals.size > 0 ? { reason: [...refusals].join("\n"), records: false } : { records: parsed.starts === true }
 	}
 
 	return (pi: PiAPI) => {
@@ -306,11 +316,23 @@ export function createChildGatesExtension({
 			if (registration.problems.length > 0) return { block: true, reason: notInForce(registration.problems) }
 			if (!registration.registered) return { block: true, reason: notInForce([NO_PI_SUBAGENTS]) }
 			try {
-				const reason = launchRefusal(event, ctx.cwd ?? process.cwd(), registration.admitsPlacements)
-				return reason === undefined ? undefined : { block: true, reason }
+				const { reason, records } = launchRefusal(event, ctx.cwd ?? process.cwd(), registration)
+				if (reason !== undefined) return { block: true, reason }
+				if (records && typeof event.toolCallId === "string") registration.pending.add(event.toolCallId)
+				return undefined
 			} catch {
 				return { block: true, reason: `${REFUSED} it could not tell where the child runs.` }
 			}
+		})
+
+		// An admitted launch's result names its run (`details.runId ?? details.asyncId`, as pi-subagents reads it), and a
+		// resume's result names the new run. Both start with this registration's snapshot, so both may be resumed.
+		pi.on("tool_result", async (event) => {
+			const registration = current
+			if (!registration || typeof event.toolCallId !== "string" || !registration.pending.delete(event.toolCallId)) return undefined
+			const details = event.details !== null && typeof event.details === "object" ? (event.details as Record<string, unknown>) : {}
+			for (const id of [details.runId, details.asyncId]) if (typeof id === "string" && id.trim()) registration.admitted.add(id.trim())
+			return undefined
 		})
 
 		pi.on("session_shutdown", () => {
