@@ -163,6 +163,8 @@ async function session(
   const { setupDelivery, LAND_ACTION, CLEANUP_ACTION } = await import("./index.ts")
   const dispose = await setupDelivery(fake.context, {
     debounceMs: 0,
+    // The anchor of root discovery is this test's own root, never the real home.
+    discoveryEnv: env(),
     ...(cleanup === undefined ? {} : { cleanup }),
     ...(observe === undefined ? {} : { observe }),
     ...(listing === undefined ? {} : { listReceipts: listing }),

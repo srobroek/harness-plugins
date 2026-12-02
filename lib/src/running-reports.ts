@@ -19,9 +19,12 @@
  */
 
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { join, resolve, sep } from "node:path"
+import { mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { homedir, hostname } from "node:os"
+import { basename, join, resolve, sep } from "node:path"
 import { readBoundedBytes } from "@srobroek/opencode-lib/bounded-read"
+import { type HeldLease, holdLease, type LeaseOptions, withLease } from "@srobroek/opencode-lib/lease-lock"
+import { processAlive } from "@srobroek/opencode-lib/subprocess"
 import { HOLD_EXPIRY_MS } from "@srobroek/opencode-lib/worktree-locks"
 
 /** A report is a few hundred bytes per job; anything bigger than this is not read, and not written. */
@@ -55,6 +58,13 @@ export type StoredReport = RunningReport & { mtimeMs: number }
 
 /** What a job's session lookup found: where it works, that the host does not have it, or that nothing could be learned. */
 export type JobLookup = { state: "at"; directory: string | undefined } | { state: "missing" } | { state: "unknown" }
+
+/** The receipts root, where every plugin of a machine keeps `.running/` and its lease: `DELIVERY_RECEIPTS_DIR`, else `~/.omp/receipts`. */
+export function receiptsRoot(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.DELIVERY_RECEIPTS_DIR?.trim() ?? ""
+  const home = env.HOME?.trim() ?? ""
+  return configured === "" ? join(home === "" ? homedir() : home, ".omp", "receipts") : resolve(configured)
+}
 
 export const runningDirectory = (receiptsRoot: string) => join(receiptsRoot, ".running")
 
@@ -348,4 +358,247 @@ export function blockWithoutSessionLookup(
   if (read.unreadable) return "the running-work reports cannot be read, so running work cannot be ruled out"
   // No instance of a server matches this one, so no report is judged dead by what a session lookup says.
   return reportBlock(read.reports, forms, () => ({ state: "unknown" }), { ...clock, instance: "" }, canonical)
+}
+
+
+// --- discovery of the roots reports may be written under ----------------------------------------
+//
+// Delivery's `receiptsDirectory` option moves its receipts root, and with it `.running/`, away from the
+// root the environment names. Another plugin (the lane remover) cannot read that option, so a Delivery
+// with an overridden root registers it under a fixed anchor: the root the environment names
+// (`DELIVERY_RECEIPTS_DIR`, else `~/.omp/receipts`), which every plugin of one server resolves alike. A remover judges the
+// anchor's own reports and those of every live registered root. Registration happens before Delivery
+// writes a report to its root, under the registry's lease; a remover holds that lease, then each root's
+// lease in path order, from its last read to the end of its removal, so a root registered meanwhile
+// waits and is seen by the next removal. A writer takes one root's lease and never the registry's while
+// holding it, so no lease is taken against this order. A registration that cannot be written or read
+// is never ignored: the registrant falls back to the anchor, and a remover holds.
+
+/** Registrations read at most; more than this is not a registry a removal can judge, so it holds. */
+export const MAX_REGISTERED_ROOTS = 64
+const MAX_ROOT_ENTRY_BYTES = 4096
+
+/** Where a server says its reports go, and who says so. */
+export type RootEntry = { root: string; pid: number; host: string; instance: string }
+
+export const rootsDirectory = (anchor: string) => join(anchor, ".roots")
+/** The registry's lease: held to register a root, and by a remover from its last read to its end. */
+export const rootsLeaseFile = (anchor: string) => join(anchor, ".roots.lock")
+
+/** A registration from its file's text; undefined when it is not one (a relative or empty root included). Pure. */
+export function parseRootEntry(text: string): RootEntry | undefined {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (!isObject(raw) || typeof raw.root !== "string" || raw.root === "" || resolve(raw.root) !== raw.root) return undefined
+  if (typeof raw.pid !== "number" || !Number.isInteger(raw.pid) || raw.pid < 1) return undefined
+  if (typeof raw.host !== "string" || raw.host === "" || typeof raw.instance !== "string") return undefined
+  return { root: raw.root, pid: raw.pid, host: raw.host, instance: raw.instance }
+}
+
+/**
+ * The physical form of a root: symlinks of its deepest existing part resolved, the rest appended. Two spellings of
+ * one directory are one root, so each is registered, leased and read once. A path that cannot be resolved is returned as is.
+ */
+export function physicalRoot(path: string): string {
+  const absolute = resolve(path)
+  let existing = absolute
+  const rest: string[] = []
+  for (;;) {
+    try {
+      return join(realpathSync(existing), ...rest)
+    } catch {
+      const parent = resolve(existing, "..")
+      if (parent === existing) return absolute
+      rest.unshift(basename(existing))
+      existing = parent
+    }
+  }
+}
+
+/** Names read from the registry at most; a directory with more is not one a removal or a registration can judge. */
+const MAX_REGISTRY_SCAN = 1024
+
+/**
+ * Register `entry.root` (in its physical form) under `anchor`, holding the registry's lease. Under the lease it first
+ * reclaims the registrations that are provably dead (their registrant is on this host and gone), so restarts do not
+ * fill the cap; an entry that cannot be read is left, and a registry that is still at the cap refuses. Throws when it
+ * cannot: the caller must then not write reports to that root. Returns the physical root.
+ */
+export async function registerRoot(anchor: string, entry: RootEntry, lease: Omit<LeaseOptions, "owner"> = {}, alive: (pid: number) => boolean = processAlive): Promise<string> {
+  const root = physicalRoot(entry.root)
+  const home = physicalRoot(anchor)
+  mkdirSync(home, { recursive: true })
+  const result = await withLease(rootsLeaseFile(home), { owner: "delivery root registration", ...lease }, () => {
+    const directory = rootsDirectory(home)
+    mkdirSync(directory, { recursive: true })
+    const names = readdirSync(directory).filter((name) => name.endsWith(".json"))
+    if (names.length > MAX_REGISTRY_SCAN) throw new Error(`the registry of receipts roots holds more than ${MAX_REGISTRY_SCAN} entries`)
+    const file = join(directory, `${createHash("sha1").update(root).digest("hex")}.${createHash("sha1").update(entry.instance).digest("hex").slice(0, 16)}.json`)
+    let live = 0
+    for (const name of names) {
+      if (join(directory, name) === file) continue
+      const read = readBoundedBytes(join(directory, name), MAX_ROOT_ENTRY_BYTES)
+      if (read.kind === "absent") continue
+      const found = read.kind === "unreadable" ? undefined : parseRootEntry(read.bytes.toString("utf8"))
+      if (found !== undefined && found.host === entry.host && !alive(found.pid)) rmSync(join(directory, name), { force: true })
+      else live++
+    }
+    if (live >= MAX_REGISTERED_ROOTS) throw new Error(`the registry of receipts roots is full (${MAX_REGISTERED_ROOTS} live entries)`)
+    const temp = `${file}.${randomUUID()}.tmp`
+    writeFileSync(temp, JSON.stringify({ ...entry, root }))
+    renameSync(temp, file)
+  })
+  if (result.kind === "failed") throw new Error(result.reason, { cause: result.cause })
+  return root
+}
+
+/**
+ * The registered roots other than `anchor` that may hold reports, physical and without duplicates: those of a registrant
+ * that is alive on this host, or on another host (where liveness is not known, so it counts). `unreadable` when the
+ * registry (other than absent), an entry, the scan bound or the live count cannot be judged. Bounded; it deletes nothing.
+ */
+export function readRoots(anchor: string, clock: Pick<ReportClock, "host" | "alive">): { roots: string[]; unreadable: boolean } {
+  const home = physicalRoot(anchor)
+  const directory = rootsDirectory(home)
+  let names: string[]
+  try {
+    names = readdirSync(directory).filter((name) => name.endsWith(".json"))
+  } catch (error) {
+    return { roots: [], unreadable: (error as NodeJS.ErrnoException).code !== "ENOENT" }
+  }
+  if (names.length > MAX_REGISTRY_SCAN) return { roots: [], unreadable: true }
+  const roots = new Set<string>()
+  let live = 0
+  for (const name of names) {
+    const read = readBoundedBytes(join(directory, name), MAX_ROOT_ENTRY_BYTES)
+    if (read.kind === "absent") continue
+    const entry = read.kind === "unreadable" ? undefined : parseRootEntry(read.bytes.toString("utf8"))
+    if (entry === undefined) return { roots: [], unreadable: true }
+    if (entry.host === clock.host && !clock.alive(entry.pid)) continue
+    if (++live > MAX_REGISTERED_ROOTS) return { roots: [], unreadable: true }
+    const root = physicalRoot(entry.root)
+    if (root !== home) roots.add(root)
+  }
+  return { roots: [...roots].sort(), unreadable: false }
+}
+
+/** What {@link reportsBlockRemoval} needs. `lookup` is the caller's session lookup; it must answer `unknown` when it cannot tell. */
+export type RemovalCheck = {
+  /** The anchor: the root the environment names. Registered roots are read from under it. */
+  root: string
+  forms: readonly string[]
+  lookup: (sessionID: string) => Promise<JobLookup>
+  canonical: (path: string) => string
+  now: () => number
+  /** Take the leases and return them held: the check's last read and the caller's removal are then one step against report writers and registrations. */
+  holdLease?: boolean
+  lease?: Omit<LeaseOptions, "owner">
+  host?: string
+  alive?: (pid: number) => boolean
+  /** Roots to judge besides the anchor and the registered ones (Delivery's own reports root and its configured receipts root, which may be undiscoverable). */
+  extraRoots?: readonly string[]
+  /** This reader's server instance: its own reports count as live and its sessions are looked up. Default none. */
+  instance?: string
+  /** Read synchronously right before the last read, after every await: a reason holds the removal. */
+  settled?: () => string | undefined
+}
+
+type RootReports = { reports: Array<StoredReport & { root: string }>; refusal?: string }
+
+const NOT_WRITABLE = "the running-work store is not writable, so running work cannot be ruled out"
+const UNREADABLE = "the running-work reports cannot be read, so running work cannot be ruled out"
+const NO_REGISTRY = "the registry of receipts roots cannot be read, so running work cannot be ruled out"
+
+/** Every report of `roots`, each tagged with its root; a root that cannot be written or read refuses. */
+function readEvery(roots: readonly string[]): RootReports {
+  const reports: RootReports["reports"] = []
+  for (const root of roots) {
+    if (!reportsWritable(root)) return { reports, refusal: NOT_WRITABLE }
+    const read = readReports(root)
+    if (read.unreadable) return { reports, refusal: UNREADABLE }
+    for (const report of read.reports) reports.push({ ...report, root })
+  }
+  return { reports }
+}
+
+/**
+ * Whether the running reports keep a worktree, for a remover that is not delivery. No report of this
+ * caller exists, so every live report is another server's: it is judged by its pid on this host and by
+ * expiry on another, and a session the host does not have cannot be placed, so its job holds. The reports of the anchor and
+ * of every registered root are read, the sessions they name looked up and, with `holdLease`, the registry's lease and then
+ * each root's (in path order) taken before the last read, with the lookups made again for reports that changed or
+ * appeared since, so nothing awaited sits between the last read and the decision. A `free` result carries the leases:
+ * the caller releases them when its removal ends. Any store or registry that cannot be read, written or leased holds.
+ */
+export async function reportsBlockRemoval(check: RemovalCheck): Promise<{ kind: "free"; lease?: HeldLease } | { kind: "blocked"; reason: string }> {
+  const blocked = (reason: string) => ({ kind: "blocked" as const, reason })
+  const anchor = physicalRoot(check.root)
+  const clock = (): ReportClock => ({ now: check.now(), host: check.host ?? hostname(), instance: check.instance ?? "", alive: check.alive ?? processAlive })
+  /** The roots to judge now, in lease order. */
+  const rootsNow = (): { roots: string[] } | { refusal: string } => {
+    const registered = readRoots(anchor, clock())
+    return registered.unreadable ? { refusal: NO_REGISTRY } : { roots: [...new Set([anchor, ...registered.roots, ...(check.extraRoots ?? []).map(physicalRoot)])].sort() }
+  }
+  const key = (report: StoredReport & { root: string }) => `${report.root}\0${report.sessionID}\0${report.instance}`
+  const first = rootsNow()
+  if ("refusal" in first) return blocked(first.refusal)
+  const early = readEvery(first.roots)
+  if (early.refusal !== undefined) return blocked(early.refusal)
+  const seen = new Map(early.reports.map((report) => [key(report), reportVersion(report)]))
+  const cache = new Map<string, JobLookup>()
+  const lookUp = async (reports: readonly StoredReport[]) => {
+    await Promise.all(neededLookups(reports, check.forms, clock()).map(async (id) => void cache.set(id, await check.lookup(id))))
+  }
+  await lookUp(early.reports)
+  const held: HeldLease[] = []
+  const releaseAll = async () => {
+    for (const lease of held.splice(0).reverse()) await lease.release()
+  }
+  const take = async (path: string): Promise<string | undefined> => {
+    try {
+      mkdirSync(resolve(path, ".."), { recursive: true })
+      const taken = await holdLease(path, { owner: "running-report check", ...check.lease })
+      if (taken.kind !== "held") return `the running-work store lease could not be taken (${taken.reason}), so running work cannot be ruled out`
+      held.push(taken)
+      return undefined
+    } catch (error) {
+      return `the running-work store lease could not be taken (${error instanceof Error ? error.message : String(error)}), so running work cannot be ruled out`
+    }
+  }
+  try {
+    let roots = first.roots
+    if (check.holdLease === true) {
+      // The registry's lease first: no root is registered from here to the end of the removal. Then the roots it names, in path order.
+      const why = await take(rootsLeaseFile(anchor))
+      if (why !== undefined) return blocked(why)
+      const locked = rootsNow()
+      if ("refusal" in locked) {
+        await releaseAll()
+        return blocked(locked.refusal)
+      }
+      roots = locked.roots
+      for (const root of roots) {
+        const failed = await take(runningLeaseFile(root))
+        if (failed !== undefined) {
+          await releaseAll()
+          return blocked(failed)
+        }
+      }
+      const peek = readEvery(roots)
+      if (peek.refusal === undefined) await lookUp(peek.reports.filter((report) => seen.get(key(report)) !== reportVersion(report)))
+    }
+    const unsettled = check.settled?.()
+    const last = readEvery(roots)
+    const reason = unsettled ?? last.refusal ?? reportBlock(last.reports, check.forms, (id) => cache.get(id), clock(), check.canonical)
+    if (reason === undefined) return held.length === 0 ? { kind: "free" } : { kind: "free", lease: { kind: "held", release: releaseAll } }
+    await releaseAll()
+    return blocked(reason)
+  } catch (error) {
+    await releaseAll()
+    throw error
+  }
 }

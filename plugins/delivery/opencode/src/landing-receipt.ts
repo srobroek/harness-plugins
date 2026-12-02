@@ -17,9 +17,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs"
-import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { markedCommonDir } from "@srobroek/opencode-lib/checkout-marker"
+import { receiptsRoot } from "@srobroek/opencode-lib/running-reports"
 import { SAFE_GIT_ARGS } from "@srobroek/opencode-lib/safe-git"
 import { type CliOptions, runCli } from "./forge-adapter.ts"
 
@@ -474,9 +474,7 @@ export async function canonicalLedger(
  * receipts, and sanitising would invent a key nothing else agrees on.
  */
 export function receiptDirectory(env: NodeJS.ProcessEnv = process.env, key?: string): string {
-  const configured = env.DELIVERY_RECEIPTS_DIR?.trim() ?? ""
-  const home = env.HOME?.trim() ?? ""
-  const receipts = configured === "" ? join(home === "" ? homedir() : home, ".omp", "receipts") : resolve(configured)
+  const receipts = receiptsRoot(env)
   if (key === undefined) return receipts
   if (!REPO_KEY.test(key)) throw new Error(`repo.key: observed ${show(key)}, expected ${REPO_KEY_TEXT}`)
   return join(receipts, key)

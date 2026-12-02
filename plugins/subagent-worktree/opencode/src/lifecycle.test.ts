@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Error as ToolError } from "@opencode/plugin/promise/tool"
+import { holdLease } from "@srobroek/opencode-lib/lease-lock"
+import { registerRoot, rootsDirectory, runningDirectory, runningLeaseFile, writeReport } from "@srobroek/opencode-lib/running-reports"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
 import { landingFile, readClaim, removeClaim, writeClaim, writeLanding } from "@srobroek/opencode-lib/worktree-claims"
 import { lockFile, readHolds, setHold, withDiskLock } from "@srobroek/opencode-lib/worktree-locks"
@@ -25,8 +27,14 @@ const NOW = 100_000_000
 const COMMONS: string[] = []
 // Removed after each test, not once at the end: under `--rerun-each 20` the end-of-file hook deleted thousands of
 // directories at once and, on a loaded machine, exceeded bun's 5 s hook timeout (bead harness-plugins-a2n.8).
+// Delivery's running reports live under the receipts root; point every test at its own, never the user's.
+const RECEIPTS = mkdtempSync(join(tmpdir(), "receipts-"))
+process.env.DELIVERY_RECEIPTS_DIR = RECEIPTS
+
 afterEach(() => {
   for (const root of COMMONS.splice(0)) rmSync(root, { recursive: true, force: true })
+  rmSync(runningDirectory(RECEIPTS), { recursive: true, force: true })
+  rmSync(rootsDirectory(RECEIPTS), { recursive: true, force: true })
 })
 
 type World = {
@@ -3276,6 +3284,110 @@ describe("unfence", () => {
     release()
     refused(await pending, "started a new execution")
     expect(fenceOf(fake)).toEqual(fenced)
+    await cleanup()
+  })
+})
+
+describe("running reports keep a landed lane's worktree", () => {
+  const OTHER = "ses_unrelated"
+  // A pid above the kernel's maximum is never alive, so a report from it is released.
+  const DEAD_PID = 2 ** 31 - 2
+  const report = (job: Record<string, unknown>, pid = process.pid) =>
+    writeReport(RECEIPTS, { sessionID: OTHER, jobs: [{ kind: "shell", sessionID: OTHER, command: "sleep 100", ...job }], at: 1, pid, host: hostname(), instance: "other-server" })
+
+  test("an unrelated session's job running in the worktree keeps a landed lane", async () => {
+    report({ cwd: WT })
+    const { fake, worktree, cleanup } = await start({ ancestor: 0 })
+    fake.emit({ type: "session.idle", data: { sessionID: PARENT } })
+    await settle()
+    expect(worktree.filter((entry) => entry.method === "remove")).toEqual([])
+    expect(stored(fake).state).toBe("active")
+    await cleanup()
+  })
+
+  test("a job whose command names the worktree keeps it", async () => {
+    report({ cwd: "/elsewhere", command: `tail -f ${WT}/log` })
+    const { fake, worktree, cleanup } = await start({ ancestor: 0 })
+    fake.emit({ type: "session.idle", data: { sessionID: PARENT } })
+    await settle()
+    expect(worktree.filter((entry) => entry.method === "remove")).toEqual([])
+    await cleanup()
+  })
+
+  test("a job whose location cannot be established keeps it", async () => {
+    report({ cwd: undefined, sessionID: undefined })
+    const { fake, worktree, cleanup } = await start({ ancestor: 0 })
+    fake.emit({ type: "session.idle", data: { sessionID: PARENT } })
+    await settle()
+    expect(worktree.filter((entry) => entry.method === "remove")).toEqual([])
+    await cleanup()
+  })
+
+  test("a job that provably runs elsewhere does not keep it", async () => {
+    report({ cwd: "/elsewhere", command: "sleep 100" })
+    const { fake, worktree, cleanup } = await start({ ancestor: 0 })
+    fake.emit({ type: "session.idle", data: { sessionID: PARENT } })
+    await settle()
+    expect(worktree.filter((entry) => entry.method === "remove")).toHaveLength(1)
+    expect(stored(fake).state).toBe("landed")
+    await cleanup()
+  })
+
+  test("a report whose server is gone does not keep it", async () => {
+    report({ cwd: WT }, DEAD_PID)
+    const { fake, worktree, cleanup } = await start({ ancestor: 0 })
+    fake.emit({ type: "session.idle", data: { sessionID: PARENT } })
+    await settle()
+    expect(worktree.filter((entry) => entry.method === "remove")).toHaveLength(1)
+    expect(stored(fake).state).toBe("landed")
+    await cleanup()
+  })
+
+  test("a report that cannot be read keeps it", async () => {
+    mkdirSync(runningDirectory(RECEIPTS), { recursive: true })
+    writeFileSync(join(runningDirectory(RECEIPTS), "bad.json"), "{")
+    const { fake, worktree, cleanup } = await start({ ancestor: 0 })
+    fake.emit({ type: "session.idle", data: { sessionID: PARENT } })
+    await settle()
+    expect(worktree.filter((entry) => entry.method === "remove")).toEqual([])
+    await cleanup()
+  })
+
+  test("a live report under a root Delivery registered keeps a landed lane, and one under an unregistered root cannot be seen", async () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), "override-"))
+    COMMONS.push(elsewhere)
+    writeReport(elsewhere, { sessionID: OTHER, jobs: [{ kind: "shell", sessionID: OTHER, command: "sleep 100", cwd: WT }], at: 1, pid: process.pid, host: hostname(), instance: "other-server" })
+    await registerRoot(RECEIPTS, { root: elsewhere, pid: process.pid, host: hostname(), instance: "delivery" })
+    const { fake, worktree, cleanup } = await start({ ancestor: 0 })
+    fake.emit({ type: "session.idle", data: { sessionID: PARENT } })
+    await settle()
+    expect(worktree.filter((entry) => entry.method === "remove")).toEqual([])
+    expect(stored(fake).state).toBe("active")
+    await cleanup()
+  })
+
+  test("a commit made while the removal waits for the store's lease keeps the worktree", async () => {
+    const { fake, state, worktree, cleanup } = await start({ ancestor: 0 }, { lock: { waitMs: 5_000 } })
+    const held = await holdLease(runningLeaseFile(RECEIPTS), { owner: "a report writer", waitMs: 1_000 })
+    if (held.kind !== "held") throw new Error("lease not taken")
+    fake.emit({ type: "session.idle", data: { sessionID: PARENT } })
+    await settle(150)
+    // Every earlier read saw the proven head; a clean commit lands while the lease is awaited.
+    state.head = TIP2
+    await held.release()
+    await settle(300)
+    expect(worktree.filter((entry) => entry.method === "remove")).toEqual([])
+    expect(stored(fake).state).toBe("active")
+    await cleanup()
+  })
+
+  test("a live report does not hold back moving the sessions of a worktree that is already gone", async () => {
+    report({ cwd: WT })
+    const { fake, worktree, cleanup } = await start({ missing: [WT] })
+    fake.emit({ type: "session.execution.failed", data: { sessionID: CHILD, error: { type: "LocationNotFoundError", message: `Location not found: ${WT}` } } })
+    await until(() => stored(fake).state !== "active")
+    expect(stored(fake).state).toBe("removed")
+    expect(worktree.filter((entry) => entry.method === "remove")).toEqual([])
     await cleanup()
   })
 })

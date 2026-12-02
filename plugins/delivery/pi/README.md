@@ -409,6 +409,24 @@ different root, set `DELIVERY_RECEIPTS_DIR` or the `receiptsDirectory` option.
 `PI_CODING_AGENT_DIR` is not read. A directory scan reads at most 1000 receipts
 per repository.
 
+### Running reports and `receiptsDirectory`
+
+Running-work reports are written under `<root>/.running/`. The lane owner (`subagent-worktree`) cannot read the
+`receiptsDirectory` option, so it looks at the root the environment names (`DELIVERY_RECEIPTS_DIR`, else
+`~/.omp/receipts`, the shared anchor) and at the roots registered under `<anchor>/.roots/`. With a different
+`receiptsDirectory`, Delivery registers that root before it writes a report there. If it cannot register, receipts stay
+where configured and reports go to the anchor; Delivery logs it. Delivery's own removals judge the anchor, the registered
+roots, its reports root and its configured root.
+
+Limits, stated plainly:
+
+- Upgrade Delivery and `subagent-worktree` together, and run every server against one shared anchor. Servers with
+  different `DELIVERY_RECEIPTS_DIR` values do not see each other's reports.
+- A Delivery that predates the registry writes reports to its override unregistered, so the lane owner cannot see them.
+  Drain or restart those servers after the upgrade before relying on lane removal.
+- The pi and OMP remover reads only the anchor, as before; it does not see reports under a registered override root.
+- Removal is guarded by a final pinned read of HEAD and the branch and by synchronous path, marker, denial and report checks right before dispatch (the denial and unsettled-report checks are OpenCode-only; the pi and OMP remover checks the reports earlier, under the anchor lease). That narrows the window between proof and removal. It is not an atomic snapshot of Git and the filesystem: a process that does not take Delivery's locks can still change the tree in that window.
+
 ## pi and OMP
 
 The pi package (`@srobroek/pi-delivery`, `plugins/delivery/pi`) ships these parts:
