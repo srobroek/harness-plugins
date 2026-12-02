@@ -282,6 +282,22 @@ describe("attestation", () => {
 		expect(state.asked).toBe(0)
 	})
 
+	test("resolving the host counts against the same deadline, and a slow resolver is stopped", async () => {
+		const { transport, state } = counting(() => LOCAL)
+		let aborted = false
+		const resolve: MachineResolver = (_machine, signal) =>
+			new Promise((done) => {
+				signal.addEventListener("abort", () => {
+					aborted = true
+					done({ ok: false, reason: "aborted" })
+				})
+			})
+		const result = await attestMachine({ machine: "box", local: LOCAL, transport, cache: new AttestationCache(), resolve, timeoutMs: 20 })
+		expect(result).toEqual({ attested: false, reason: "machine 'box' did not report its gate plan within 1 s" })
+		expect(aborted).toBe(true)
+		expect(state.asked).toBe(0)
+	})
+
 	test("a change to the local plan drops the pass", async () => {
 		const cache = new AttestationCache()
 		const { transport, state } = counting(() => LOCAL)

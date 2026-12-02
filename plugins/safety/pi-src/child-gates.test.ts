@@ -990,7 +990,7 @@ describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admi
       const gates = machineGates(dir, mirror(dir).transport)
       await gates.start()
       const verdict = await gates.launch({ workflowRunId: "r", key: "k", agent: "remote-coder", task: "t" }, "subagent_launch")
-      expect(verdict?.reason).toContain("Place remote children with a direct subagent call")
+      expect(verdict?.reason).toContain("Remote placement is unavailable until pi-subagents offers the admitPlacement hook")
     })
   })
 

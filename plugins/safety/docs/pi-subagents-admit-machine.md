@@ -12,7 +12,7 @@ The refusal holds on every route that starts a child:
 
 - a tool call;
 - a schedule tick;
-- a slash command;
+- a slash command, or the slash and prompt-template bridges;
 - the RPC bridge;
 - auto-resume.
 
@@ -33,7 +33,9 @@ routes that start children. pi-subagents 0.90.0 offers no way to switch them all
 | `subagent_launch` from a workflow script | yes, without the step's `machine` | none needed |
 | `subagent_launch` when the workflow runtime has no `executeTool` | no; the launch is approved | none |
 | schedule ticks and `run` / `run-due` | no | `scheduledRuns.enabled: false` |
-| `/run`, `/subagents`, prompt-template workflows | no; commands skip the `input` event | `enableSlashCommands: false` |
+| `/run` and `/subagents` slash commands | no; commands skip the `input` event | `enableSlashCommands: false` |
+| slash-subagent bridge over `pi.events` | no; listeners cannot veto | none; registered on its own |
+| prompt-template delegation bridge over `pi.events` | no; listeners cannot veto | none; registered on its own |
 | workflow auto-resume | no | `autoResume: false` |
 | RPC `spawn` over `pi.events` | no; listeners cannot veto | none |
 

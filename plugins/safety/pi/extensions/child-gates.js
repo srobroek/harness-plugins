@@ -294,18 +294,37 @@ async function attestMachine({
   timeoutMs = PROBE_TIMEOUT_MS
 }) {
   const controller = new AbortController;
-  const resolution = await resolve(machine, controller.signal);
+  const started = Date.now();
+  const timedOut = { attested: false, reason: `machine '${machine}' did not report its gate plan within ${Math.ceil(timeoutMs / 1000)} s` };
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+  });
+  let resolution;
+  try {
+    resolution = await Promise.race([resolve(machine, controller.signal).catch(() => ({ ok: false, reason: `child-gates could not resolve machine '${machine}'` })), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (resolution === "timeout") {
+    controller.abort();
+    return timedOut;
+  }
   if (!resolution.ok)
     return { attested: false, reason: resolution.reason };
+  const remaining = timeoutMs - (Date.now() - started);
+  if (remaining <= 0)
+    return timedOut;
   const resolved = { ...resolution.resolved, ...cwd !== undefined ? { cwd } : {} };
   const key = JSON.stringify([resolved.identity, resolved.cwd ?? null]);
   const digest = gatePlanDigest(local);
   if (cache.has(key, digest))
     return { attested: true, cached: true };
-  const probe = await probeRemotePlan(transport, resolved, timeoutMs);
+  const probe = await probeRemotePlan(transport, resolved, remaining);
   if (!probe.ok) {
-    const hint = updateHint(machine, probe.behind ? [{ package: "child-gates", reason: probe.reason, behind: probe.behind }] : []);
-    return { attested: false, reason: hint ? `${probe.reason}; ${hint}` : probe.reason };
+    const reason = probe.reason.replace(/within \d+ s$/, `within ${Math.ceil(timeoutMs / 1000)} s`);
+    const hint = updateHint(machine, probe.behind ? [{ package: "child-gates", reason, behind: probe.behind }] : []);
+    return { attested: false, reason: hint ? `${reason}; ${hint}` : reason };
   }
   const differences = diffGatePlans(local, probe.plan, isAncestor);
   if (differences.length > 0) {
@@ -764,18 +783,18 @@ function applyFilter(extensions, filter) {
   const files = extensions.map(normalize);
   if (filter.length === 0)
     return [];
+  const of = (prefix) => filter.filter((pattern) => pattern.startsWith(prefix)).map((pattern) => pattern.slice(1));
   const plain = filter.filter((pattern) => !/^[!+-]/.test(pattern));
-  let kept = new Set(plain.length > 0 ? files.filter((file) => plain.some((pattern) => matches(pattern, file))) : files);
-  for (const pattern of filter) {
-    const rest = pattern.slice(1);
-    if (pattern.startsWith("!"))
-      kept = new Set([...kept].filter((file) => !matches(rest, file)));
-    else if (pattern.startsWith("-"))
-      kept.delete(normalize(rest));
-    else if (pattern.startsWith("+") && files.includes(normalize(rest)))
-      kept.add(normalize(rest));
-  }
-  return files.filter((file) => kept.has(file));
+  const excludes = of("!");
+  const forceIncludes = of("+").map(normalize);
+  const forceExcludes = of("-").map(normalize);
+  let kept = plain.length > 0 ? files.filter((file) => plain.some((pattern) => matches(pattern, file))) : [...files];
+  kept = kept.filter((file) => !excludes.some((pattern) => matches(pattern, file)));
+  for (const file of files)
+    if (!kept.includes(file) && forceIncludes.includes(file))
+      kept.push(file);
+  kept = kept.filter((file) => !forceExcludes.includes(file));
+  return files.filter((file) => kept.includes(file));
 }
 function sourceIdentity(source) {
   if (isGitSource(source) || /^git@/.test(source)) {
@@ -1037,7 +1056,7 @@ var SUBAGENT_ACTIONS = [
   "schedule.delete"
 ];
 var DELEGATION_TOOLS = ["subagent", "subagents_enable"];
-var HIDDEN_PLACEMENT = "a workflow child that pi-subagents places on a machine, which the subagent_launch call does not name, so child-gates cannot attest it. Place remote children with a direct subagent call";
+var HIDDEN_PLACEMENT = "a workflow child that pi-subagents places on a machine, which the subagent_launch call does not name, so child-gates cannot attest it. Remote placement is unavailable until pi-subagents offers the admitPlacement hook; run the child here";
 var RESUME_UNVERIFIED = "a resumed run starts with the gate snapshot it saved at launch, which pi-subagents 0.90.0 neither merges with the current gates nor lets child-gates read, so it could lack a gate added since or the sentinel. Start a new run instead";
 var SCHEDULED_WORKFLOW = "a scheduled workflow script starts its children on a tick, with no tool call child-gates can check them by. Schedule a single agent, tasks or a chain instead";
 var isObject4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1049,10 +1068,16 @@ function nonCanonical(where, record) {
     if (value !== undefined && typeof value !== "string")
       return `${where} field '${key}' is not a string, and pi-subagents would coerce it`;
   }
-  for (const key of ["workflow", "async"]) {
+  for (const key of ["async"]) {
     const value = record[key];
     if (value !== undefined && typeof value !== "boolean")
       return `${where} field '${key}' is not a boolean, and pi-subagents would coerce it`;
+  }
+  const workflow = record.workflow;
+  if (workflow === "true")
+    return `${where} field 'workflow' is the string "true", which pi-subagents would coerce to true`;
+  if (workflow !== undefined && workflow !== true && workflow !== false && (typeof workflow !== "string" || !workflow.trim())) {
+    return `${where} field 'workflow' is not true, a script path or a workflow name`;
   }
   return;
 }
@@ -1094,7 +1119,7 @@ function parseLaunch(toolName, input) {
   const launchMachine = text(params.machine);
   const launchCwd = text(params.cwd);
   const action = text(params.action);
-  const isWorkflow = params.workflow === true || params.script !== undefined;
+  const isWorkflow = params.workflow === true || typeof params.workflow === "string" || params.script !== undefined;
   if (action !== undefined) {
     if (!SUBAGENT_ACTIONS.includes(action))
       return { ok: false, reason: `child-gates does not recognise subagent action '${action}'` };

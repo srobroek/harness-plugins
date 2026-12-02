@@ -457,9 +457,14 @@ child-gates registers its own file too, so a local child's own launches meet the
 
 child-gates registers with the pi-subagents that pi loaded. It finds that package from the file
 that pi reports for the `subagent` and `subagent_launch` tools (`pi.getAllTools()`), so any
-install source works. When that lookup or the registration fails, child-gates refuses every
-`subagent` and `subagent_launch` call and names the problem. Until you fix it, launches on the
-other routes are not protected: RPC, slash commands, schedules and auto-resume.
+install source works. When that lookup or the registration fails, the `tool_call` check blocks
+every `subagent` and `subagent_launch` call and names the problem. Until you fix it, launches on
+these other routes are not protected:
+
+- RPC;
+- slash commands and their bridges;
+- schedules;
+- auto-resume.
 
 child-gates also checks each launch tool call itself, before pi-subagents does any work, and gives
 a clear refusal. It finds where each child of a `subagent` or `subagent_launch` call runs, the way
@@ -526,7 +531,8 @@ checks a machine child as follows:
    package's `pi.extensions`. For each package the plan holds:
    - its version, or its commit for a git package;
    - the sha256 of each extension file;
-   - the `extensions` filter from that machine's user and project settings.
+   - the `extensions` filter from that machine's user and project settings, applied in pi's
+     order, with `-` force-excludes last.
 
    It also says whether child-gates itself is loaded there.
 4. Each local package must be there at an equal or newer version within the same major, with
@@ -537,7 +543,7 @@ checks a machine child as follows:
    - a package is on another major, or on another commit line;
    - its settings filter a package off, or do not load it;
    - child-gates is not installed or not loaded there, or its gates are not in force there;
-   - it is unreachable or gives no answer within 15 seconds;
+   - it is unreachable, or resolving and asking it take more than 15 seconds in total;
    - its plan is malformed: a duplicate package or extension, a bad hash, version or commit.
    The refusal names the package and the reason, never a path.
 6. The refusal hint depends on which side is behind:
@@ -574,16 +580,19 @@ These limits come from pi-subagents 0.90.0:
   pi-subagents' own refusal, with its wording:
   - schedule ticks;
   - the `/run` and `/subagents` slash commands;
-  - prompt-template workflows;
+  - the slash-subagent bridge;
+  - the prompt-template delegation bridge;
   - the RPC bridge;
   - workflow auto-resume.
 - A workflow's `subagent_launch` call for a child does not carry the step's `machine`. A fresh
   local workflow child always gets a `cwd`, and a placed one gets none. So the check blocks a fresh
-  workflow child without `cwd`. Place remote children with a direct `subagent` call.
-- A resumed run starts with the gate snapshot it saved at launch. pi-subagents neither merges it
-  with the current gates nor offers an API to read it. So the check refuses every resume, both
-  `subagent` `action: "resume"` and a workflow's `subagent_launch` `resume`. Start a new run
-  instead. A resume on another route, such as RPC or auto-resume, still uses the saved snapshot.
+  workflow child without `cwd`. Remote placement is unavailable on every route until pi-subagents
+  offers the `admitPlacement` hook.
+- A resumed run starts with the gate snapshot it saved at launch. pi-subagents does not merge
+  that snapshot with the current gates. It also offers no API to read it. So the check refuses both resume forms:
+  `subagent` with `action: "resume"`, and a workflow's `subagent_launch` with `resume`. Start a
+  new run instead. A resume on another route, such as RPC or auto-resume, still uses the saved
+  snapshot.
 - The sentinel fails a local child only while child-gates' own setup has a problem. It adds no
   check for machines or runners; `requireForAllRunners` does that.
 - pi-subagents does not apply these to a placed run:

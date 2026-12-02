@@ -38,19 +38,23 @@ function matches(pattern: string, file: string): boolean {
 	return globRegex(glob).test(file) || (!glob.includes("/") && globRegex(glob).test(path.posix.basename(file)))
 }
 
-/** The entries of `extensions` (manifest paths) that `filter` keeps. */
+/**
+ * The entries of `extensions` (manifest paths) that `filter` keeps, in pi's order (`applyPatterns`): plain patterns
+ * select (all when there are none), then `!` patterns exclude, then `+` paths add back, and `-` paths exclude last.
+ */
 export function applyFilter(extensions: readonly string[], filter: readonly string[]): string[] {
 	const files = extensions.map(normalize)
 	if (filter.length === 0) return []
+	const of = (prefix: string) => filter.filter((pattern) => pattern.startsWith(prefix)).map((pattern) => pattern.slice(1))
 	const plain = filter.filter((pattern) => !/^[!+-]/.test(pattern))
-	let kept = new Set(plain.length > 0 ? files.filter((file) => plain.some((pattern) => matches(pattern, file))) : files)
-	for (const pattern of filter) {
-		const rest = pattern.slice(1)
-		if (pattern.startsWith("!")) kept = new Set([...kept].filter((file) => !matches(rest, file)))
-		else if (pattern.startsWith("-")) kept.delete(normalize(rest))
-		else if (pattern.startsWith("+") && files.includes(normalize(rest))) kept.add(normalize(rest))
-	}
-	return files.filter((file) => kept.has(file))
+	const excludes = of("!")
+	const forceIncludes = of("+").map(normalize)
+	const forceExcludes = of("-").map(normalize)
+	let kept = plain.length > 0 ? files.filter((file) => plain.some((pattern) => matches(pattern, file))) : [...files]
+	kept = kept.filter((file) => !excludes.some((pattern) => matches(pattern, file)))
+	for (const file of files) if (!kept.includes(file) && forceIncludes.includes(file)) kept.push(file)
+	kept = kept.filter((file) => !forceExcludes.includes(file))
+	return files.filter((file) => kept.includes(file))
 }
 
 /** pi's identity of a source: an npm package by name, a git package by repository without the ref. */

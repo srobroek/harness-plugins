@@ -380,16 +380,35 @@ export async function attestMachine({
 	timeoutMs?: number
 }): Promise<Attestation> {
 	const controller = new AbortController()
-	const resolution = await resolve(machine, controller.signal)
+	const started = Date.now()
+	const timedOut = { attested: false as const, reason: `machine '${machine}' did not report its gate plan within ${Math.ceil(timeoutMs / 1000)} s` }
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const deadline = new Promise<"timeout">((resolve) => {
+		timer = setTimeout(() => resolve("timeout"), timeoutMs)
+	})
+	// Resolving the host and probing it share one deadline.
+	let resolution: Awaited<ReturnType<MachineResolver>> | "timeout"
+	try {
+		resolution = await Promise.race([resolve(machine, controller.signal).catch(() => ({ ok: false as const, reason: `child-gates could not resolve machine '${machine}'` })), deadline])
+	} finally {
+		clearTimeout(timer)
+	}
+	if (resolution === "timeout") {
+		controller.abort()
+		return timedOut
+	}
 	if (!resolution.ok) return { attested: false, reason: resolution.reason }
+	const remaining = timeoutMs - (Date.now() - started)
+	if (remaining <= 0) return timedOut
 	const resolved = { ...resolution.resolved, ...(cwd !== undefined ? { cwd } : {}) }
 	const key = JSON.stringify([resolved.identity, resolved.cwd ?? null])
 	const digest = gatePlanDigest(local)
 	if (cache.has(key, digest)) return { attested: true, cached: true }
-	const probe = await probeRemotePlan(transport, resolved, timeoutMs)
+	const probe = await probeRemotePlan(transport, resolved, remaining)
 	if (!probe.ok) {
-		const hint = updateHint(machine, probe.behind ? [{ package: "child-gates", reason: probe.reason, behind: probe.behind }] : [])
-		return { attested: false, reason: hint ? `${probe.reason}; ${hint}` : probe.reason }
+		const reason = probe.reason.replace(/within \d+ s$/, `within ${Math.ceil(timeoutMs / 1000)} s`)
+		const hint = updateHint(machine, probe.behind ? [{ package: "child-gates", reason, behind: probe.behind }] : [])
+		return { attested: false, reason: hint ? `${reason}; ${hint}` : reason }
 	}
 	const differences = diffGatePlans(local, probe.plan, isAncestor)
 	if (differences.length > 0) {

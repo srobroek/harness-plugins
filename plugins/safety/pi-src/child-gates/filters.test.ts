@@ -25,6 +25,12 @@ describe("pi package filters", () => {
 		expect(applyFilter(FILES, ["!child-gates.js"])).toEqual(["extensions/safety.js"])
 	})
 
+	test("force-excludes apply last, whatever the order they are written in, as pi's applyPatterns does", () => {
+		expect(applyFilter(FILES, ["-extensions/child-gates.js", "+extensions/child-gates.js"])).toEqual(["extensions/safety.js"])
+		expect(applyFilter(FILES, ["+extensions/child-gates.js", "!child-gates.js"])).toEqual(["extensions/safety.js", "extensions/child-gates.js"])
+		expect(applyFilter(FILES, ["+extensions/child-gates.js", "extensions/safety.js"])).toEqual(["extensions/safety.js", "extensions/child-gates.js"])
+	})
+
 	test("a settings entry matches a package by pi's identity", () => {
 		expect(sourceIdentity("npm:cc-safety-net@2.8.3")).toBe("cc-safety-net")
 		expect(sourceIdentity("npm:@srobroek/pi-safety")).toBe("@srobroek/pi-safety")

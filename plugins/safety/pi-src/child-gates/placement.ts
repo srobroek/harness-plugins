@@ -61,7 +61,7 @@ export const DELEGATION_TOOLS: readonly string[] = ["subagent", "subagents_enabl
 
 /** The refusal for a workflow child that pi-subagents places on a machine. */
 export const HIDDEN_PLACEMENT =
-	"a workflow child that pi-subagents places on a machine, which the subagent_launch call does not name, so child-gates cannot attest it. Place remote children with a direct subagent call"
+	"a workflow child that pi-subagents places on a machine, which the subagent_launch call does not name, so child-gates cannot attest it. Remote placement is unavailable until pi-subagents offers the admitPlacement hook; run the child here"
 
 /** The refusal for a resume: child-gates cannot tell which gates the run saved. */
 export const RESUME_UNVERIFIED =
@@ -91,9 +91,16 @@ function nonCanonical(where: string, record: Record<string, unknown>): string | 
 		const value = record[key]
 		if (value !== undefined && typeof value !== "string") return `${where} field '${key}' is not a string, and pi-subagents would coerce it`
 	}
-	for (const key of ["workflow", "async"]) {
+	for (const key of ["async"]) {
 		const value = record[key]
 		if (value !== undefined && typeof value !== "boolean") return `${where} field '${key}' is not a boolean, and pi-subagents would coerce it`
+	}
+	// `workflow` is true, a script path or a named resource. pi-subagents coerces the string "true" to true, so that
+	// form is refused; anything else that is not a non-empty string is not a workflow pi-subagents would run.
+	const workflow = record.workflow
+	if (workflow === "true") return `${where} field 'workflow' is the string "true", which pi-subagents would coerce to true`
+	if (workflow !== undefined && workflow !== true && workflow !== false && (typeof workflow !== "string" || !workflow.trim())) {
+		return `${where} field 'workflow' is not true, a script path or a workflow name`
 	}
 	return undefined
 }
@@ -133,7 +140,7 @@ export function parseLaunch(toolName: string, input: unknown): ParsedLaunch {
 	const launchMachine = text(params.machine)
 	const launchCwd = text(params.cwd)
 	const action = text(params.action)
-	const isWorkflow = params.workflow === true || params.script !== undefined
+	const isWorkflow = params.workflow === true || typeof params.workflow === "string" || params.script !== undefined
 	if (action !== undefined) {
 		if (!SUBAGENT_ACTIONS.includes(action)) return { ok: false, reason: `child-gates does not recognise subagent action '${action}'` }
 		// A resume starts with the run's saved snapshot, which child-gates cannot check or extend.

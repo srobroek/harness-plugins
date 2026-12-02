@@ -143,6 +143,9 @@ describe("the children a launch tool call starts", () => {
 	})
 
 	test("management calls start no child; a workflow's children come through subagent_launch", () => {
+		expect(specsOf("subagent", { workflow: "./scripts/fanout.js" })).toEqual([])
+		expect(specsOf("subagent", { workflow: "review-fanout", args: { n: 2 } })).toEqual([])
+		expect(specsOf("subagent", { workflow: "  " })).toContain("is not true, a script path or a workflow name")
 		expect(specsOf("subagent", { action: "status", id: "x" })).toEqual([])
 		expect(specsOf("subagent", { workflow: true })).toEqual([])
 		expect(specsOf("subagent", { options: { script: "runs.all([])" } })).toEqual([])
@@ -194,7 +197,8 @@ describe("the children a launch tool call starts", () => {
 	test("a fresh workflow child with cwd runs locally; one without cwd is placed out of sight", () => {
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t", cwd: "/p" })).toEqual([{ agent: "coder", cwd: "/p", local: true }])
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t" })).toBe(HIDDEN_PLACEMENT)
-		expect(HIDDEN_PLACEMENT).toContain("Place remote children with a direct subagent call")
+		expect(HIDDEN_PLACEMENT).toContain("Remote placement is unavailable until pi-subagents offers the admitPlacement hook")
+		expect(HIDDEN_PLACEMENT).not.toContain("direct subagent call")
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", resume: "run-1" })).toBe(RESUME_UNVERIFIED)
 	})
 })
