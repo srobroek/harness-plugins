@@ -1,3 +1,9 @@
+## beads [1.8.0](https://github.com/srobroek/harness-plugins/compare/beads--v1.7.1...beads--v1.8.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## beads [1.7.1](https://github.com/srobroek/harness-plugins/compare/beads--v1.7.0...beads--v1.7.1) (2026-12-01)
 
 ### Bug Fixes
