@@ -13,7 +13,7 @@ function metadataOf(output) {
 }
 
 // plugins/delivery/opencode/src/land.ts
-import { resolve as resolve4 } from "path";
+import { resolve as resolve5 } from "path";
 
 // lib/src/checkout-marker.ts
 import { lstatSync as lstatSync2, readlinkSync } from "fs";
@@ -156,7 +156,7 @@ function verifyCheckout(checkout, commonDir) {
 // plugins/delivery/package.json
 var package_default = {
   name: "delivery",
-  version: "0.18.3",
+  version: "0.18.4",
   description: "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
   private: true,
   type: "module",
@@ -1377,8 +1377,31 @@ import {
   unlinkSync,
   writeFileSync as writeFileSync2
 } from "fs";
-import { homedir } from "os";
-import { basename as basename2, dirname as dirname3, isAbsolute, join as join3, resolve as resolve2 } from "path";
+import { basename as basename3, dirname as dirname3, isAbsolute, join as join4, resolve as resolve3 } from "path";
+
+// lib/src/running-reports.ts
+import { homedir, hostname } from "os";
+import { basename as basename2, join as join3, resolve as resolve2, sep as sep2 } from "path";
+
+// lib/src/lease-lock.ts
+import { AsyncLocalStorage } from "async_hooks";
+var insideLock = new AsyncLocalStorage;
+
+// lib/src/worktree-claims.ts
+var MAX_FILE_BYTES = 64 * 1024;
+
+// lib/src/worktree-locks.ts
+var HOLD_EXPIRY_MS = 24 * 3600000;
+
+// lib/src/running-reports.ts
+var MAX_REPORT_BYTES = 1024 * 1024;
+function receiptsRoot(env = process.env) {
+  const configured = env.DELIVERY_RECEIPTS_DIR?.trim() ?? "";
+  const home = env.HOME?.trim() ?? "";
+  return configured === "" ? join3(home === "" ? homedir() : home, ".omp", "receipts") : resolve2(configured);
+}
+
+// plugins/delivery/opencode/src/landing-receipt.ts
 var RECEIPT_SCHEMA = "omp.receipt.landing";
 var RECEIPT_SCHEMAS = [RECEIPT_SCHEMA, "delivery.receipt.landing"];
 var RECEIPT_VERSION = 1;
@@ -1419,7 +1442,7 @@ function physicalDirectory(path) {
   }
 }
 function checkoutGitDirectory(checkout) {
-  const marker = join3(checkout, ".git");
+  const marker = join4(checkout, ".git");
   try {
     const stat = lstatSync3(marker);
     if (stat.isDirectory())
@@ -1432,7 +1455,7 @@ function checkoutGitDirectory(checkout) {
     const target = match[1];
     if (target === undefined || target === "" || target.includes("\x00"))
       return null;
-    return physicalDirectory(isAbsolute(target) ? target : resolve2(checkout, target));
+    return physicalDirectory(isAbsolute(target) ? target : resolve3(checkout, target));
   } catch {
     return null;
   }
@@ -1487,7 +1510,7 @@ async function repositoryContext(cwd, run = spawnGit, timeoutMs = GIT_TIMEOUT_MS
   };
 }
 function ledgerActive(dir) {
-  const beads = join3(resolve2(dir), ".beads");
+  const beads = join4(resolve3(dir), ".beads");
   let beadsStat;
   try {
     beadsStat = lstatSync3(beads);
@@ -1497,20 +1520,18 @@ function ledgerActive(dir) {
   if (!beadsStat.isDirectory())
     return true;
   try {
-    return !lstatSync3(join3(beads, "RETIRED")).isFile();
+    return !lstatSync3(join4(beads, "RETIRED")).isFile();
   } catch {
     return true;
   }
 }
 function receiptDirectory(env = process.env, key) {
-  const configured = env.DELIVERY_RECEIPTS_DIR?.trim() ?? "";
-  const home = env.HOME?.trim() ?? "";
-  const receipts = configured === "" ? join3(home === "" ? homedir() : home, ".omp", "receipts") : resolve2(configured);
+  const receipts = receiptsRoot(env);
   if (key === undefined)
     return receipts;
   if (!REPO_KEY.test(key))
     throw new Error(`repo.key: observed ${show(key)}, expected ${REPO_KEY_TEXT}`);
-  return join3(receipts, key);
+  return join4(receipts, key);
 }
 function receiptId(now, mergeCommitOid) {
   if (!Number.isSafeInteger(now) || now < 0 || now > MAX_RECEIPT_EPOCH) {
@@ -1878,7 +1899,7 @@ function writeReceipt(receipt, directory, options) {
   const validation = validateReceipt(receipt);
   if (!validation.ok)
     throw new Error(`refusing to persist an invalid receipt: ${validation.reason}`);
-  const into = resolve2(directory ?? receiptDirectory(process.env, receipt.repo.key));
+  const into = resolve3(directory ?? receiptDirectory(process.env, receipt.repo.key));
   mkdirSync2(into, { recursive: true, mode: 448 });
   let directoryFd;
   try {
@@ -1896,7 +1917,7 @@ function writeReceipt(receipt, directory, options) {
     closeSync2(directoryFd);
   }
   const targetName = `${receipt.receiptId}.json`;
-  const target = join3(into, targetName);
+  const target = join4(into, targetName);
   const payload = `${JSON.stringify(receipt, null, 2)}
 `;
   const payloadBytes = Buffer.byteLength(payload, "utf8");
@@ -1911,7 +1932,7 @@ function writeReceipt(receipt, directory, options) {
     if (typeof temporaryName !== "string" || temporaryName === "" || temporaryName === "." || temporaryName === ".." || temporaryName === targetName || temporaryName.includes("/") || temporaryName.includes("\\") || temporaryName.includes("\x00")) {
       throw new Error(`temporary file: observed ${show(temporaryName)}, expected a safe basename distinct from ${JSON.stringify(targetName)}`);
     }
-    temporary = join3(into, temporaryName);
+    temporary = join4(into, temporaryName);
     try {
       fd = openSync2(temporary, "wx", 384);
     } catch (error) {
@@ -1945,11 +1966,11 @@ function writeReceipt(receipt, directory, options) {
   return target;
 }
 function readReceipt(path) {
-  const canonicalPath = resolve2(path);
+  const canonicalPath = resolve3(path);
   if (path !== canonicalPath) {
     return refuse("path", path, `the canonical receipt path ${canonicalPath}`);
   }
-  const name = basename2(path);
+  const name = basename3(path);
   if (!RECEIPT_FILE.test(name)) {
     return refuse("path", path, "a canonical receiptId.json basename");
   }
@@ -2001,7 +2022,7 @@ function newestReceipts(directory) {
     for (let entry = dir.readSync();entry !== null; entry = dir.readSync()) {
       if (!entry.isFile() || !RECEIPT_FILE.test(entry.name))
         continue;
-      const result = readReceipt(join3(directory, entry.name));
+      const result = readReceipt(join4(directory, entry.name));
       if (!result.ok)
         continue;
       if (kept.length >= MAX_LISTED_RECEIPTS) {
@@ -2033,7 +2054,7 @@ function listReceipts(directory, filter) {
 }
 
 // plugins/delivery/opencode/src/target-repo.ts
-import { resolve as resolve3 } from "path";
+import { resolve as resolve4 } from "path";
 function selectRemoteForRepo(remotes, repo) {
   const matching = remotes.filter((remote) => remote.path !== null && remote.path === repo);
   return matching.find((remote) => remote.name === "origin")?.name ?? matching[0]?.name ?? null;
@@ -2086,7 +2107,7 @@ async function retargetRepository(input, sessionCwd, read, gitlabHosts) {
     const names = session.flatMap((remote) => remote.path === null ? [] : [remote.path]);
     return { reason: missingCloneReason(repo, names) };
   }
-  const dir = resolve3(sessionCwd, clone.value);
+  const dir = resolve4(sessionCwd, clone.value);
   const printed = await read(dir, REPOSITORY_OBSERVATION_ARGS);
   const context = printed === null ? null : await repositoryContext(dir, (argv) => argv.length === REPOSITORY_OBSERVATION_ARGS.length && argv.every((part, index) => part === REPOSITORY_OBSERVATION_ARGS[index]) ? printed : null);
   if (context === null)
@@ -2136,7 +2157,7 @@ function parseWorktreeList(output) {
 // plugins/delivery/opencode/src/merge-queue.ts
 import { randomBytes as randomBytes2 } from "crypto";
 import { linkSync as linkSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync2, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
-import { join as join4 } from "path";
+import { join as join5 } from "path";
 var DEFAULT_QUEUE_WAIT_SECONDS = 600;
 var MAX_QUEUE_WAIT_SECONDS = 3600;
 var FIRST_POLL_DELAY_MS = 5000;
@@ -2443,7 +2464,7 @@ function enqueueAnswer(result) {
   return { kind: "queued" };
 }
 function pendingPath(directory, number, head) {
-  return join4(directory, `pending-queue-${number}-${head.slice(0, 12)}.json`);
+  return join5(directory, `pending-queue-${number}-${head.slice(0, 12)}.json`);
 }
 function readPending(directory, repository, number, head) {
   const path = pendingPath(directory, number, head);
@@ -2511,7 +2532,7 @@ function writePending(directory, record) {
 `);
 }
 function enqueueLockPath(directory, number, head) {
-  return join4(directory, `pending-queue-${number}-${head.slice(0, 12)}.lock`);
+  return join5(directory, `pending-queue-${number}-${head.slice(0, 12)}.lock`);
 }
 function processAlive2(pid) {
   try {
@@ -3183,7 +3204,7 @@ async function landPullRequest(params, deps = {}) {
   const gitlabHosts = deps.gitlabHosts ?? [];
   const forgeEnv = forgeEnvironment(env);
   const gitEnv = gitObservationEnvironment(env);
-  const explicitWorktree = params.worktree === undefined || params.worktree.trim() === "" ? null : resolve4(sessionCwd, params.worktree.trim());
+  const explicitWorktree = params.worktree === undefined || params.worktree.trim() === "" ? null : resolve5(sessionCwd, params.worktree.trim());
   const readAt = (at, argv) => gitOutput(run, at, argv, gitEnv);
   const forgeRun = (argv, options) => run(argv, { ...options, env: options.env ?? forgeEnv });
   const now = deps.now?.() ?? Date.now();
@@ -3881,7 +3902,7 @@ function landOutput(outcome, cleanup) {
 }
 
 // plugins/delivery/pi-src/host.ts
-import { join as join5 } from "path";
+import { join as join6 } from "path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 // lib/src/pi-settings.ts
@@ -3921,7 +3942,7 @@ function deliverySettings(path) {
   return { gitlabHosts: parseGitlabHosts(loaded.options.gitlabHosts), confirm: loaded.options.confirm !== false, warning: loaded.warning };
 }
 function callSettings(ctx, path) {
-  const settings = deliverySettings(path ?? join5(getAgentDir(), PI_SETTINGS_FILE));
+  const settings = deliverySettings(path ?? join6(getAgentDir(), PI_SETTINGS_FILE));
   if (settings.warning !== undefined && ctx.hasUI)
     ctx.ui.notify(settings.warning, "warning");
   return { gitlabHosts: settings.gitlabHosts, confirm: settings.confirm };

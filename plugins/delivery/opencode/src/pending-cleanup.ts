@@ -32,20 +32,18 @@ import { hostname } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { type EventWatchDeps, watchEvents } from "@srobroek/opencode-lib/event-watch"
-import { holdLease, type LeaseOptions, withLease } from "@srobroek/opencode-lib/lease-lock"
+import { type LeaseOptions, withLease } from "@srobroek/opencode-lib/lease-lock"
 import {
   clearReport,
   type JobLookup,
-  neededLookups,
   type ReportClock,
   type ReportJob,
-  readReports,
   readStored,
   removeReport,
   reportBlock,
   reportFile,
+  reportsBlockRemoval,
   reportsWritable,
-  reportVersion,
   runningLeaseFile,
   type StoredReport,
   writeReport,
@@ -318,6 +316,10 @@ export type PendingDeps = {
   ctx: Context
   cwd: string
   env: NodeJS.ProcessEnv
+  /** Where running reports go; default the receipts root of env. */
+  reportsRoot?: string
+  /** The root the environment names, where the registry of receipts roots lives (see `reportsRootFor`); default the receipts root of `env`. */
+  discoveryRoot?: string
   host: () => HostWorktrees | undefined
   /**
    * OpenCode's worktree registry for a given project, when the host has one. Another repository's
@@ -515,6 +517,8 @@ export function createWarnBatch(options: {
 
 export function createPendingCleanup(deps: PendingDeps) {
   const { ctx, cwd, env } = deps
+  /** Where running reports go: a root other plugins can find, which is not always the receipts root (see publishedOptions). */
+  const reportsRoot = (): string => deps.reportsRoot ?? receiptDirectory(env)
   const now = deps.now ?? Date.now
   const debounceMs = deps.debounceMs ?? DEBOUNCE_MS
   const limit = deps.maxPerPass ?? MAX_PER_PASS
@@ -651,7 +655,7 @@ export function createPendingCleanup(deps: PendingDeps) {
     return lastAt
   }
   /** The lease every write to the running-reports store, and a removal from its last read to its end, holds. */
-  const leaseFile = () => runningLeaseFile(receiptDirectory(env))
+  const leaseFile = () => runningLeaseFile(reportsRoot())
   const leaseOptions = (): LeaseOptions => ({
     owner: "delivery running reports",
     ...(deps.lock?.waitMs === undefined ? {} : { waitMs: deps.lock.waitMs }),
@@ -665,21 +669,10 @@ export function createPendingCleanup(deps: PendingDeps) {
   })
   /** Run `work` holding the store's lease; throws when it cannot be taken. */
   const underStore = async <T>(work: () => T): Promise<T> => {
-    mkdirSync(receiptDirectory(env), { recursive: true })
+    mkdirSync(reportsRoot(), { recursive: true })
     const result = await withLease(leaseFile(), leaseOptions(), work)
     if (result.kind === "failed") throw new Error(result.reason, { cause: result.cause })
     return result.value
-  }
-  /** Take the lease and keep it until `release`; a string is why it could not be taken. */
-  const takeStore = async (): Promise<{ release: () => Promise<void> } | string> => {
-    const why = (reason: string) => `the running-work store lease could not be taken (${reason}), so running work cannot be ruled out`
-    try {
-      mkdirSync(receiptDirectory(env), { recursive: true })
-      const taken = await holdLease(leaseFile(), leaseOptions())
-      return taken.kind === "held" ? taken : why(taken.reason)
-    } catch (error) {
-      return why(error instanceof Error ? error.message : String(error))
-    }
   }
   const releaseStore = async (hold: StoreHold | undefined): Promise<void> => {
     const lease = hold?.lease
@@ -1234,11 +1227,16 @@ export function createPendingCleanup(deps: PendingDeps) {
     let roots: string[] = []
     let forms: string[] = []
     const hold: StoreHold = { active: false, lease: undefined }
+    // What the last final check looked at, for the synchronous check right before the dispatch.
+    let checkedCommon: string | null = null
+    let checkedWorktree: string | undefined
     return {
       proofSection: proofIn(repo),
       removalSection: sectionIn(repo, hold),
       finalCheck: async (worktree: string, spellings: readonly string[] = []): Promise<string | undefined> => {
         const common = await commonOf(repo)
+        checkedCommon = common
+        checkedWorktree = worktree
         const held = await holdCheckAt(repo, common, worktree, hold, spellings)
         if (held !== undefined) return held
         const recorded = common === null ? [] : landingsFor(listLandings(common).records, worktree).map((entry) => entry.sessionID)
@@ -1247,7 +1245,8 @@ export function createPendingCleanup(deps: PendingDeps) {
         return undefined
       },
       // The check made synchronously right before the removal is dispatched, with nothing awaited between it and the call.
-      beforeRemoval: (): string | undefined => stuck(forms),
+      // A denial (in memory or on disk) is read again with the unsettled reports, after every Git await. Synchronous.
+      beforeRemoval: (): string | undefined => stuck(forms) ?? (checkedWorktree === undefined ? undefined : landingBlockAt(checkedCommon, checkedWorktree)),
       afterRemoval: async (worktree: string): Promise<string[]> => {
         const lane = await laneSessionsIn(client, roots, forms.length === 0 ? [worktree] : forms)
         return moveLaneHome(client, lane, canonicalCheckout((await commonOf(repo)) ?? undefined, repo.cwd))
@@ -1671,55 +1670,34 @@ export function createPendingCleanup(deps: PendingDeps) {
    * made again for each report that changed since the first read, so the decision uses fresh ones.
    */
   const runningBlock = async (worktree: string, hold?: StoreHold, spellings: readonly string[] = []): Promise<string | undefined> => {
-    const unreadable = "the running-work reports cannot be read, so running work cannot be ruled out"
-    const root = receiptDirectory(env)
     // A report whose write was refused is written again first: storage may be back.
     if (hold?.lease === undefined && retryOn("check")) await retryUnsettled()
     const forms = [...new Set([worktree, canonicalDirectory(worktree), ...spellings, ...spellings.map(canonicalDirectory)])]
     const early = stuck(forms)
     if (early !== undefined) return early
-    if (!reportsWritable(root)) return "the running-work store is not writable, so running work cannot be ruled out"
-    const first = readReports(root)
-    if (first.unreadable) return unreadable
-    const seenKey = (report: { sessionID: string; instance: string }) => `${report.sessionID}\0${report.instance}`
-    const seen = new Map(first.reports.map((report) => [seenKey(report), reportVersion(report)]))
-    const cache = new Map<string, JobLookup>()
-    const lookUp = async (ids: readonly string[]) => {
-      await Promise.all(ids.map(async (id) => void cache.set(id, await sessionState(id))))
+    // The lease of a removal in an earlier section is let go first: the order is the worktree's lock, the registry, then each root.
+    if (hold?.active === true) await releaseStore(hold)
+    // The same judgment as the lane owner's (`reportsBlockRemoval`): the anchor, the registered roots, and also this server's own
+    // reports root and its configured receipts root, which may be undiscoverable. A reader limited to one of them could miss a live report.
+    const checked = await reportsBlockRemoval({
+      root: deps.discoveryRoot ?? receiptDirectory(env),
+      extraRoots: [reportsRoot(), receiptDirectory(env)],
+      forms,
+      lookup: sessionState,
+      canonical: canonicalDirectory,
+      now: deps.fileNow ?? Date.now,
+      instance: activation,
+      holdLease: hold?.active === true,
+      lease: leaseOptions(),
+      // The idle hook may mark a session unsettled while the sessions are awaited (it needs no lease): read last, after every await.
+      settled: () => stuck(forms),
+    })
+    if (checked.kind === "blocked") {
+      console.error(`delivery: cleanup of ${worktree} is held: ${checked.reason}`)
+      return checked.reason
     }
-    await lookUp(neededLookups(first.reports, forms, reportClock()))
-    let leased = false
-    if (hold?.active === true) {
-      await releaseStore(hold)
-      const taken = await takeStore()
-      if (typeof taken === "string") return taken
-      hold.lease = taken
-      leased = true
-    }
-    const refuse = async (why: string): Promise<string> => {
-      if (leased) await releaseStore(hold)
-      return why
-    }
-    try {
-      // Under the lease no report is written, so the reports that changed since the first read are looked up now; the sessions
-      // are awaited here, and an idle hook may mark one `unsettled` meanwhile (it needs no lease). So the last read and the
-      // decision come after every await, with nothing awaited between them.
-      if (leased) {
-        const peek = readReports(root)
-        if (!peek.unreadable) await lookUp(neededLookups(peek.reports.filter((report) => seen.get(seenKey(report)) !== reportVersion(report)), forms, reportClock()))
-      }
-      const again = stuck(forms)
-      if (again !== undefined) return await refuse(again)
-      const last = readReports(root)
-      if (last.unreadable) return await refuse(unreadable)
-      const blocked = reportBlock(last.reports, forms, (id) => cache.get(id), reportClock(), canonicalDirectory)
-      if (blocked === undefined) return undefined
-      console.error(`delivery: cleanup of ${worktree} is held: ${blocked}`)
-      return await refuse(blocked)
-    } catch (error) {
-      if (leased) await releaseStore(hold)
-      throw error
-    }
+    if (hold !== undefined && checked.lease !== undefined) hold.lease = checked.lease
+    return undefined
   }
 
   /**
@@ -1867,7 +1845,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   const recordHolds = async (sessionID: string, gen: number): Promise<void> => {
     const entry = unsettled.get(sessionID)
     if (entry === undefined || entry.gen !== gen || entry.deleting !== undefined) return
-    const root = receiptDirectory(env)
+    const root = reportsRoot()
     const { at, jobs } = entry
     let committed = false
     try {
@@ -1911,7 +1889,7 @@ export function createPendingCleanup(deps: PendingDeps) {
       .filter(([id, jobs]) => id !== except && !unsettled.has(id) && !pendingDeletes.has(id) && !retrying.has(id) && jobs.length > 0 && jobs.every((job) => job.endedAt !== undefined && endedFor(id, job) >= GRACE_MS))
       .map(([id]) => id)
     // Storage still refusing writes: a retry would only fail again, once per report.
-    if ((due.length === 0 && lapsed.length === 0 && pendingDeletes.size === 0) || !reportsWritable(receiptDirectory(env))) return
+    if ((due.length === 0 && lapsed.length === 0 && pendingDeletes.size === 0) || !reportsWritable(reportsRoot())) return
     const deletes = [...pendingDeletes].map(async ([id, token]) => {
       try {
         const done = await underStore(() => removeDeleted(id, token))
@@ -1959,7 +1937,7 @@ export function createPendingCleanup(deps: PendingDeps) {
   const removeDeleted = (sessionID: string, token: number): boolean => {
     if (disposed || (lastGen.get(sessionID) ?? 0) > token) return true
     const t = now()
-    const root = receiptDirectory(env)
+    const root = reportsRoot()
     // What this activation put on disk, not what it meant to: a snapshot that was never written holds nothing.
     const stored = readStored(reportFile(root, sessionID, activation))
     const before = stored.kind === "report" && stored.report.gen <= token ? stored.report.jobs : []

@@ -13,14 +13,14 @@
 | ast-grep | 1.3.2 | development | global | opencode, claude |
 | autopilot | 1.4.4 | development | global | opencode, pi |
 | aws | 0.10.1 | development | global | opencode, claude, omp, pi |
-| beads | 1.7.0 | development | project | opencode, claude, pi |
+| beads | 1.7.1 | development | project | opencode, claude, pi |
 | build | 0.12.0 | development | project | opencode, omp, pi |
 | business-rules | 1.0.0 | development | global | opencode, claude, omp, pi |
 | chezmoi | 0.7.2 | development | global | opencode, claude, pi |
 | claude-compat | 0.5.4 | development | project | opencode |
 | code-challenge | 2.3.1 | development | global | opencode, omp, pi |
 | debate | 1.2.0 | productivity | global | opencode, claude, omp, pi |
-| delivery | 0.18.3 | development | global | opencode, pi |
+| delivery | 0.18.4 | development | global | opencode, pi |
 | dep-update | 0.8.0 | development | global | opencode, pi |
 | design | 0.13.0 | development | project | opencode, claude, pi |
 | docs | 0.5.1 | development | global | opencode, omp, pi |
@@ -46,7 +46,7 @@
 | session | 0.4.3 | development | global | opencode |
 | speckit-beads | 2.2.0 | development | project | opencode, claude, pi |
 | statusline | 0.4.0 | development | global | opencode |
-| subagent-worktree | 0.9.8 | development | global | opencode |
+| subagent-worktree | 0.9.9 | development | global | opencode |
 | toolchain | 0.12.0 | development | global | opencode, claude, omp, pi |
 | trunk-dev | 1.0.1 | development | global | opencode, claude, omp, pi |
 | whats-new | 0.5.4 | development | global | opencode, pi |

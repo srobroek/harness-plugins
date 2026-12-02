@@ -132,7 +132,10 @@ describe("writing and clearing: one file per session and instance", () => {
     expect(read.unreadable).toBe(false)
     expect(read.reports.map((r) => `${r.sessionID}/${r.instance}`).sort()).toEqual([`ses_a/${INSTANCE_A}`, `ses_a/${INSTANCE_B}`, `ses_other/${INSTANCE_B}`])
     const holds = (reports: typeof read.reports) => v1ReportBlock(reports, ["/w/linked"], () => undefined, clock(), identity)
-    expect(holds(read.reports)).toContain("names the worktree")
+    const linked = read.reports.filter((r) => r.sessionID === "ses_a")
+    const other = read.reports.filter((r) => r.sessionID === "ses_other")
+    expect(holds([...linked, ...other])).toContain("names the worktree")
+    expect(holds([...other, ...linked])).toContain("working directory is unknown")
     // A job that ended (the writer's grace window) is still a job to this reader: it holds, and ignores the extra field.
     writeReport(root, by(INSTANCE_A, "ses_ended", 1, [{ kind: "shell", command: "cd /w/ended && make", endedAt: 1_400 }]))
     const withEnded = v1ReadReports(root)

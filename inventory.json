@@ -630,7 +630,7 @@
     },
     {
       "name": "beads",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "description": "Beads issue tracking: bd prime session context, shell gates on bd, git and gh commands, store pinning and the Beads skills.",
       "category": "development",
       "harnesses": {
@@ -1098,7 +1098,7 @@
     },
     {
       "name": "delivery",
-      "version": "0.18.3",
+      "version": "0.18.4",
       "description": "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
       "category": "development",
       "harnesses": {
@@ -2666,7 +2666,7 @@
     },
     {
       "name": "subagent-worktree",
-      "version": "0.9.8",
+      "version": "0.9.9",
       "description": "Runs opted-in subagents in their own git worktree and merges their branch back with wt merge.",
       "category": "development",
       "harnesses": {
