@@ -1,3 +1,9 @@
+## herdr-core [1.1.0](https://github.com/srobroek/harness-plugins/compare/herdr-core--v1.0.1...herdr-core--v1.1.0) (2026-12-02)
+
+### Features
+
+* **beads:** federated-ledger rules for a ledger shared across hosts ([88d34db](https://github.com/srobroek/harness-plugins/commit/88d34db511f57eb5fcdcc084d8e8051e67378a52))
+
 ## herdr-core [1.0.1](https://github.com/srobroek/harness-plugins/compare/herdr-core--v1.0.0...herdr-core--v1.0.1) (2026-12-01)
 
 ### Bug Fixes
