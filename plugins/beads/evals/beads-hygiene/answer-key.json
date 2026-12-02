@@ -1,5 +1,5 @@
 {
-  "_doc": "Expected outcome on seed.jsonl at --now 2026-12-01T00:00:00Z. decided: the exact set of script-decided fids. judgment: expected auditor verdict per needs-judgment fid (confirm, reject, or either = not scored); op_check: what a confirmed op must contain. spec_mentions: bead ids or text a spec finding must name.",
+  "_doc": "Expected outcome on seed.jsonl at --now 2026-12-01T00:00:00Z. decided: the exact set of script-decided fids. judgment: expected auditor verdict per needs-judgment fid (confirm, reject, or either = not scored); op_check: what the merged op must contain (a list means any of). spec_mentions: bead ids or text a spec finding must name.",
   "scopes": {
     "default": {
       "args": [],
@@ -23,8 +23,8 @@
         "hierarchy:flat-epic:ev-bill": {"verdict": "either"},
         "hierarchy:placement:ev-bill.2": {"verdict": "confirm", "op_check": {"op": "set-parent", "value": "ev-auth.2"}},
         "hierarchy:no-parent:ev-loose": {"verdict": "confirm", "op_check": {"op": "set-parent", "value": "ev-auth.1"}},
-        "deps:blocks-semantics:ev-auth.2.2": {"verdict": "reject"},
-        "deps:blocks-semantics:ev-bill.4": {"verdict": "confirm", "op_check": {"op": "dep-remove", "from": "ev-bill.4", "to": "ev-bill.3"}},
+        "deps:blocks-semantics:ev-auth.2.2->ev-auth.2.1": {"verdict": "reject"},
+        "deps:blocks-semantics:ev-bill.4->ev-bill.3": {"verdict": "confirm", "op_check": {"op": ["dep-remove", "dep-replace"], "from": "ev-bill.4", "to": "ev-bill.3"}},
         "metadata:no-agent-routing:ev-build": {"verdict": "confirm", "op_check": {"op": "set-metadata", "key": "execution_agent_type", "value": "operator"}},
         "spec:conformance:ev-auth": {"verdict": "confirm"},
         "spec:conformance:ev-bill": {"verdict": "either"},

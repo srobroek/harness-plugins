@@ -48,6 +48,14 @@ CONTAINER_TYPES = ("epic", "feature")
 TYPE_RANK = {"epic": 3, "feature": 2}
 FLAT_EPIC_TASK_LIMIT = 6
 BATCH_UPDATE_KEYS = ("status", "priority", "title", "assignee")
+STATUSES = ("open", "in_progress", "blocked", "deferred", "closed")
+DEP_TYPES = ("blocks", "related", "tracks", "discovered-from")
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_./-]*$")
+META_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+# Fields whose change after the scan means an approved fix may be stale (APPLY re-checks them).
+FINGERPRINT_KEYS = ("status", "assignee", "updated_at", "lease_expires_at", "heartbeat_at", "closed_at", "metadata", "dependencies")
 DEFAULT_TIMEOUT = 90.0
 SPEC_PATH = re.compile(r"(?:specs/[\w./-]+|docs/(?:design|decisions)/[\w./-]+\.md)")
 
@@ -71,7 +79,10 @@ def bd_json(args: list[str], timeout: float = DEFAULT_TIMEOUT) -> Any:
     if result.returncode != 0:
         raise RuntimeError(f"bd {' '.join(args)} failed: {(result.stderr or result.stdout).strip()[:300]}")
     text = result.stdout.strip()
-    return json.loads(text) if text else None
+    try:
+        return json.loads(text) if text else None
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"bd {' '.join(args)}: output is not JSON ({error})") from error
 
 
 def load_export(timeout: float = DEFAULT_TIMEOUT) -> list[dict[str, Any]]:
@@ -82,7 +93,10 @@ def load_export(timeout: float = DEFAULT_TIMEOUT) -> list[dict[str, Any]]:
     for line in result.stdout.splitlines():
         line = line.strip()
         if line:
-            row = json.loads(line)
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as error:
+                raise RuntimeError(f"bd export: a line is not JSON ({error})") from error
             if row.get("_type", "issue") == "issue":
                 rows.append(row)
     return rows
@@ -200,8 +214,6 @@ def list_args(filters: dict[str, Any]) -> list[list[str]]:
         base += ["--status", filters["status"]]
     elif not filters.get("id"):
         base += ["--status", ",".join(ACTIVE_STATUSES)]
-    if filters.get("under") and int(filters.get("depth") or 0) == 1:
-        base += ["--parent", filters["under"]]
     types = split_list(filters.get("type"))
     return [base + ["--type", kind] for kind in types] if types else [base]
 
@@ -217,15 +229,29 @@ def resolve_filters(args: argparse.Namespace, now: dt.datetime) -> dict[str, Any
         if not actor:
             raise RuntimeError("--mine needs BD_ACTOR or BEADS_ACTOR")
         filters["assignee"] = actor
+    if filters.get("depth") is not None and int(filters["depth"]) < 1:
+        raise RuntimeError("--depth must be 1 or more")
+    if filters.get("depth") is not None and not filters.get("under"):
+        raise RuntimeError("--depth needs --under")
     if filters.get("since") and not re.match(r"^\d{4}-\d{2}-\d{2}", filters["since"]):
-        sha = filters["since"]
-        result = subprocess.run(["git", "log", "-1", "--format=%cI", sha], capture_output=True, text=True, check=False)
-        if result.returncode != 0 or not result.stdout.strip():
-            raise RuntimeError(f"--since {sha}: not a date and not a commit")
-        filters["since"] = result.stdout.strip()
+        filters["since"] = commit_time(filters["since"])
     if filters.get("closed_within") is not None:
         filters["closed_after"] = (now - dt.timedelta(days=int(filters["closed_within"]))).date().isoformat()
     return filters
+
+
+def commit_time(ref: str) -> str:
+    """Commit time of REF; REF is resolved as a revision only, never parsed as an option."""
+    if ref.startswith("-"):
+        raise RuntimeError(f"--since {ref}: not a date and not a commit")
+    resolved = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}"], capture_output=True, text=True, check=False)
+    sha = resolved.stdout.strip()
+    if resolved.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        raise RuntimeError(f"--since {ref}: not a date and not a commit")
+    shown = subprocess.run(["git", "show", "-s", "--format=%cI", sha], capture_output=True, text=True, check=False)
+    if shown.returncode != 0 or not shown.stdout.strip():
+        raise RuntimeError(f"--since {ref}: cannot read the commit time")
+    return shown.stdout.strip()
 
 
 def select_slice(filters: dict[str, Any], graph: Graph, timeout: float) -> list[str]:
@@ -238,6 +264,7 @@ def select_slice(filters: dict[str, Any], graph: Graph, timeout: float) -> list[
 
 
 def narrow_under(ids: list[str], filters: dict[str, Any], graph: Graph) -> list[str]:
+    """Keep ROOT and its descendants down to --depth; the other filters still apply to every one."""
     root = filters.get("under")
     if not root:
         return ids
@@ -249,9 +276,9 @@ def narrow_under(ids: list[str], filters: dict[str, Any], graph: Graph) -> list[
 # ---------------------------------------------------------------------- checks
 
 
-def candidate(lens: str, check: str, bead: str, evidence: dict[str, Any], *, decided: bool, op: dict[str, Any] | None = None) -> dict[str, Any]:
+def candidate(lens: str, check: str, bead: str, evidence: dict[str, Any], *, decided: bool, op: dict[str, Any] | None = None, key: str | None = None) -> dict[str, Any]:
     return {
-        "fid": f"{lens}:{check}:{bead}",
+        "fid": f"{lens}:{check}:{key or bead}",
         "lens": lens,
         "check": check,
         "id": bead,
@@ -418,16 +445,19 @@ def check_deps(slice_ids: list[str], graph: Graph, cycles: list[list[str]]) -> l
         if src not in members and dst not in members:
             continue
         bead = src if src in members else dst
+        key = f"{src}->{dst}"
+        # The edge belongs to its `from` bead; a fix is proposed only when that bead is in the slice.
+        remove = {"op": "dep-remove", "from": src, "to": dst} if src in members else None
         if dst not in graph.rows or src not in graph.rows:
-            found.append(candidate("deps", "dangling-edge", bead, edge, decided=True, op={"op": "dep-remove", "from": src, "to": dst}))
+            found.append(candidate("deps", "dangling-edge", bead, edge, decided=True, op=remove, key=key))
             continue
         if edge["type"] != "blocks":
             continue
         if dst in graph.ancestors(src) or src in graph.ancestors(dst):
-            found.append(candidate("deps", "blocks-own-ancestor", bead, edge, decided=True, op={"op": "dep-remove", "from": src, "to": dst}))
+            found.append(candidate("deps", "blocks-own-ancestor", bead, edge, decided=True, op=remove, key=key))
             continue
         if graph.rows[src]["status"] != "closed":
-            found.append(candidate("deps", "blocks-semantics", bead, {**edge, "from_title": graph.rows[src]["title"], "to_title": graph.rows[dst]["title"], "to_status": graph.rows[dst]["status"]}, decided=False))
+            found.append(candidate("deps", "blocks-semantics", bead, {**edge, "from_title": graph.rows[src]["title"], "to_title": graph.rows[dst]["title"], "to_status": graph.rows[dst]["status"]}, decided=False, key=key))
     for bead in slice_ids:
         row = graph.rows[bead]
         if row["status"] == "blocked" and not open_blockers(bead, graph):
@@ -459,7 +489,8 @@ def check_duplicates(slice_ids: list[str], exact: list[dict[str, Any]], similar:
         target, others = group.get("target"), [i for i in group.get("ids", []) if i != group.get("target")]
         for bead in others:
             if bead in members or target in members:
-                found.append(candidate("duplicates", "exact", bead, {"target": target}, decided=True, op={"op": "close", "id": bead, "reason": f"duplicate of {target}"}))
+                op = {"op": "close", "id": bead, "reason": f"duplicate of {target}"} if bead in members else None
+                found.append(candidate("duplicates", "exact", bead, {"target": target}, decided=True, op=op))
     for pair in similar:
         a, b = pair.get("a"), pair.get("b")
         if not (isinstance(a, str) and isinstance(b, str)):
@@ -614,16 +645,44 @@ def spawn_plan(result: dict[str, Any]) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------ merge step
 
 
-def merge(candidates: dict[str, Any], findings: list[dict[str, Any]]) -> dict[str, Any]:
-    """Fold auditor findings into the decided candidates; returns the proposal."""
-    verdicts = {f["fid"]: f for f in findings if f.get("fid")}
+def merge(candidates: dict[str, Any], replies: list[dict[str, Any]], rows: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Fold auditor replies into the decided candidates; returns the proposal.
+
+    Each reply is {"lens", "shard", "findings"} for one spawn entry. A verdict counts only for a fid
+    in that entry's shard, once. An op must target the candidate's own bead (or edge) inside the
+    slice; anything else is kept as report-only. Extra findings are always report-only.
+    """
+    rows = rows or {}
+    in_slice = set(candidates.get("slice", []))
+    verdicts: dict[str, dict[str, Any]] = {}
+    duplicated: set[str] = set()
+    extras: list[tuple[str, dict[str, Any]]] = []
+    errors: list[str] = []
+    for reply in replies:
+        lens, shard = reply["lens"], reply["shard"]
+        shards = candidates["lenses"].get(lens, {}).get("shards", [])
+        allowed = set(shards[shard]) if 0 <= shard < len(shards) else set()
+        for f in reply["findings"]:
+            fid = f.get("fid")
+            if not fid:
+                extras.append((lens, f))
+            elif fid not in allowed:
+                errors.append(f"{lens}-{shard}: verdict for {fid}, which is not in this shard")
+            elif fid in verdicts:
+                duplicated.add(fid)
+            else:
+                verdicts[fid] = f
+    for fid in sorted(duplicated):
+        errors.append(f"{fid}: more than one verdict; left unjudged")
+        verdicts.pop(fid, None)
     proposal: list[dict[str, Any]] = []
     unjudged: list[str] = []
     for lens, data in candidates["lenses"].items():
         for c in data["candidates"]:
             entry = {"fid": c["fid"], "lens": lens, "check": c["check"], "id": c["id"], "evidence": c["evidence"], "source": "script"}
             if c["decided"]:
-                proposal.append({**entry, "op": c["proposed_op"], "confidence": "high"})
+                op = c["proposed_op"] if op_problem(c, c["proposed_op"], in_slice, rows) is None else None
+                proposal.append({**entry, "op": op, "confidence": "high"})
                 continue
             verdict = verdicts.get(c["fid"])
             if verdict is None:
@@ -631,18 +690,49 @@ def merge(candidates: dict[str, Any], findings: list[dict[str, Any]]) -> dict[st
                 continue
             if verdict.get("verdict") == "reject":
                 continue
+            note = str(verdict.get("evidence", ""))
             op = verdict.get("op") if verdict.get("verdict") == "confirm" else None
             if op is None and verdict.get("verdict") == "confirm" and valid_op(c["proposed_op"]):
                 op = c["proposed_op"]
-            proposal.append({**entry, "source": "auditor", "op": op if valid_op(op) else None, "confidence": verdict.get("confidence", "medium"), "note": verdict.get("evidence", ""), "verdict": verdict.get("verdict")})
+            if op is not None:
+                problem = op_problem(c, op, in_slice, rows)
+                if problem:
+                    note = f"{note} [fix dropped: {problem}]".strip()
+                    op = None
+            proposal.append({**entry, "source": "auditor", "op": op, "confidence": verdict.get("confidence", "medium"), "note": note, "verdict": verdict.get("verdict")})
     seen: dict[str, int] = {}
-    for extra in (f for f in findings if not f.get("fid")):
-        lens, bead, check = extra.get("lens", "?"), extra.get("id", "?"), extra.get("check", "new")
-        op = extra.get("op")
+    for lens, extra in extras:
+        bead, check = str(extra.get("id", "?")), str(extra.get("check", "new"))
         base = f"{lens}:{check}:{bead}"
         seen[base] = seen.get(base, 0) + 1
-        proposal.append({"fid": f"{base}#{seen[base]}", "lens": lens, "check": check, "id": bead, "evidence": {}, "source": "auditor-new", "op": op if valid_op(op) else None, "confidence": extra.get("confidence", "low"), "note": extra.get("evidence", ""), "verdict": "new"})
-    return {"findings": proposal, "unjudged": unjudged}
+        proposal.append({"fid": f"{base}#{seen[base]}", "lens": lens, "check": check, "id": bead, "evidence": {}, "source": "auditor-new", "op": None, "confidence": extra.get("confidence", "low"), "note": str(extra.get("evidence", "")), "verdict": "new"})
+    return {"findings": proposal, "unjudged": unjudged, "errors": errors}
+
+
+def mutated_bead(op: dict[str, Any]) -> str | None:
+    return op.get("from") if op.get("op", "").startswith("dep-") else op.get("id")
+
+
+def op_problem(c: dict[str, Any], op: Any, in_slice: set[str], rows: dict[str, dict[str, Any]]) -> str | None:
+    """Why OP may not run as the fix for candidate C, or None when it may."""
+    if op is None:
+        return None
+    if not valid_op(op):
+        return "not a valid op"
+    kind, bead = op["op"], mutated_bead(op)
+    if kind in ("dep-remove", "dep-replace"):
+        edge = c.get("evidence") or {}
+        if (op["from"], op["to"]) != (edge.get("from"), edge.get("to")):
+            return "it changes a different edge"
+    elif bead != c["id"]:
+        return f"it targets {bead}, not {c['id']}"
+    if in_slice and bead not in in_slice:
+        return f"{bead} is outside the slice"
+    if kind == "set-parent":
+        parent = rows.get(op["value"])
+        if rows and (parent is None or parent.get("issue_type") not in CONTAINER_TYPES or op["value"] == bead):
+            return f"{op['value']} is not an epic or feature in the scan"
+    return None
 
 
 def parse_reply(text: str) -> dict[str, Any] | None:
@@ -663,20 +753,42 @@ def parse_reply(text: str) -> dict[str, Any] | None:
 
 
 def valid_op(op: Any) -> bool:
+    """OP has a known kind, canonical ids and values that one batch line or argv can carry."""
     if not isinstance(op, dict):
         return False
     kind = op.get("op")
+
+    def bead(value: Any) -> bool:
+        return isinstance(value, str) and bool(ID_RE.match(value))
+
+    def text(value: Any, required: bool = True) -> bool:
+        return isinstance(value, str) and (bool(value.strip()) or not required) and not CONTROL_RE.search(value) and len(value) <= 2000
+
     if kind == "close":
-        return bool(op.get("id"))
+        return bead(op.get("id")) and (op.get("reason") is None or text(op.get("reason")))
     if kind == "update":
-        fields = op.get("fields") or {}
-        return bool(op.get("id")) and bool(fields) and set(fields) <= set(BATCH_UPDATE_KEYS)
-    if kind in ("dep-add", "dep-remove"):
-        return bool(op.get("from")) and bool(op.get("to"))
+        fields = op.get("fields")
+        if not (bead(op.get("id")) and isinstance(fields, dict) and fields and set(fields) <= set(BATCH_UPDATE_KEYS)):
+            return False
+        checks = {
+            "status": lambda v: v in STATUSES,
+            "priority": lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 4,
+            "title": lambda v: text(v),
+            "assignee": lambda v: text(v, required=False),
+        }
+        return all(checks[k](v) for k, v in fields.items())
+    if kind == "dep-remove":
+        return bead(op.get("from")) and bead(op.get("to"))
+    if kind in ("dep-add", "dep-replace"):
+        return bead(op.get("from")) and bead(op.get("to")) and op.get("type", "blocks") in DEP_TYPES
     if kind == "set-metadata":
-        return bool(op.get("id")) and bool(op.get("key")) and op.get("value") not in (None, "")
-    if kind in ("add-label", "remove-label", "set-parent", "comment"):
-        return bool(op.get("id")) and isinstance(op.get("value"), str)
+        return bead(op.get("id")) and isinstance(op.get("key"), str) and bool(META_KEY_RE.match(op["key"])) and text(op.get("value"))
+    if kind in ("add-label", "remove-label"):
+        return bead(op.get("id")) and isinstance(op.get("value"), str) and bool(LABEL_RE.match(op["value"]))
+    if kind == "set-parent":
+        return bead(op.get("id")) and bead(op.get("value"))
+    if kind == "comment":
+        return bead(op.get("id")) and text(op.get("value"))
     return False
 
 
@@ -722,8 +834,8 @@ def describe_op(op: dict[str, Any] | None) -> str:
         return f"close {op['id']}"
     if kind == "update":
         return f"update {op['id']} " + " ".join(f"{k}={v!r}" for k, v in op["fields"].items())
-    if kind in ("dep-add", "dep-remove"):
-        return f"{kind} {op['from']} -> {op['to']}" + (f" ({op.get('type', 'blocks')})" if kind == "dep-add" else "")
+    if kind in ("dep-add", "dep-remove", "dep-replace"):
+        return f"{kind} {op['from']} -> {op['to']}" + (f" ({op.get('type', 'blocks')})" if kind != "dep-remove" else "")
     if kind == "set-metadata":
         return f"metadata {op['id']} {op['key']}={op['value']}"
     return f"{kind} {op['id']} {op.get('value', '')}"
@@ -733,42 +845,69 @@ def describe_op(op: dict[str, Any] | None) -> str:
 
 
 def quote(value: Any) -> str:
+    """One bd batch token: always double-quoted, with backslash and quote escaped."""
     text = str(value)
-    if "\n" in text or '"' in text:
+    if CONTROL_RE.search(text):
         raise ValueError(f"value not representable in bd batch: {text!r}")
-    return f'"{text}"' if (not text or re.search(r"\s", text)) else text
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def render(proposal: dict[str, Any], approve: list[str], exclude: list[str]) -> tuple[list[str], list[list[str]], list[str]]:
-    """Batch lines and single commands for the approved findings."""
+def encode(op: dict[str, Any]) -> tuple[list[str], list[list[str]]]:
+    """Batch lines and argv lists for one op; raises ValueError for an op that is not valid."""
+    if not valid_op(op):
+        raise ValueError("not a valid op")
+    kind = op["op"]
+    if kind == "close":
+        return [f"close {op['id']} {quote(op.get('reason') or 'ledger hygiene')}"], []
+    if kind == "update":
+        return ["update " + op["id"] + " " + " ".join(f"{k}={v}" if k == "priority" else f"{k}={quote(v)}" for k, v in op["fields"].items())], []
+    if kind == "dep-add":
+        return [f"dep add {op['from']} {op['to']} {op.get('type', 'blocks')}"], []
+    if kind == "dep-remove":
+        return [f"dep remove {op['from']} {op['to']}"], []
+    if kind == "dep-replace":
+        return [f"dep remove {op['from']} {op['to']}", f"dep add {op['from']} {op['to']} {op.get('type', 'related')}"], []
+    if kind == "set-metadata":
+        return [], [["bd", "update", op["id"], f"--set-metadata={op['key']}={op['value']}"]]
+    if kind == "add-label":
+        return [], [["bd", "update", op["id"], f"--add-label={op['value']}"]]
+    if kind == "remove-label":
+        return [], [["bd", "update", op["id"], f"--remove-label={op['value']}"]]
+    if kind == "set-parent":
+        return [], [["bd", "update", op["id"], f"--parent={op['value']}"]]
+    return [], [["bd", "comments", "add", op["id"], "--", op["value"]]]
+
+
+def render(proposal: dict[str, Any], approve: list[str], exclude: list[str], lenses: list[str]) -> dict[str, Any]:
+    """Batch lines and single commands for the approved findings of the scanned LENSES."""
+    approved = set(lenses) if "all" in approve else set(approve) & set(lenses)
     batch: list[str] = []
     commands: list[list[str]] = []
     applied: list[str] = []
+    rejected: list[dict[str, str]] = []
     for f in proposal["findings"]:
         op = f.get("op")
-        if not op or f["fid"] in exclude or ("all" not in approve and f["lens"] not in approve):
+        if not op or f["fid"] in exclude or f["lens"] not in approved or f.get("source") == "auditor-new":
             continue
-        kind = op["op"]
-        if kind == "close":
-            batch.append(f"close {op['id']} {quote(op.get('reason') or 'ledger hygiene')}".rstrip())
-        elif kind == "update":
-            batch.append(f"update {op['id']} " + " ".join(f"{k}={quote(v)}" for k, v in op["fields"].items()))
-        elif kind == "dep-add":
-            batch.append(f"dep add {op['from']} {op['to']} {op.get('type', 'blocks')}")
-        elif kind == "dep-remove":
-            batch.append(f"dep remove {op['from']} {op['to']}")
-        elif kind == "set-metadata":
-            commands.append(["bd", "update", op["id"], "--set-metadata", f"{op['key']}={op['value']}"])
-        elif kind == "add-label":
-            commands.append(["bd", "update", op["id"], "--add-label", op["value"]])
-        elif kind == "remove-label":
-            commands.append(["bd", "update", op["id"], "--remove-label", op["value"]])
-        elif kind == "set-parent":
-            commands.append(["bd", "update", op["id"], "--parent", op["value"]])
-        elif kind == "comment":
-            commands.append(["bd", "comments", "add", op["id"], op["value"]])
+        try:
+            lines, argv = encode(op)
+        except ValueError as error:
+            rejected.append({"fid": f["fid"], "reason": str(error)})
+            continue
+        batch += lines
+        commands += argv
         applied.append(f["fid"])
-    return batch, commands, applied
+    return {"batch": batch, "commands": commands, "applied": applied, "rejected": rejected}
+
+
+def fingerprint(row: dict[str, Any] | None) -> str:
+    return json.dumps({k: (row or {}).get(k) for k in FINGERPRINT_KEYS}, sort_keys=True, default=str)
+
+
+def changed_since_scan(proposal: dict[str, Any], fids: list[str], scanned: dict[str, dict[str, Any]], current: dict[str, dict[str, Any]]) -> list[str]:
+    """The approved fids whose target bead changed between the scan and now."""
+    by_fid = {f["fid"]: f for f in proposal["findings"]}
+    return [fid for fid in fids if fingerprint(scanned.get(mutated_bead(by_fid[fid]["op"]) or "")) != fingerprint(current.get(mutated_bead(by_fid[fid]["op"]) or ""))]
 
 
 # ------------------------------------------------------------------------- cli
@@ -835,40 +974,68 @@ def cmd_scan(args: argparse.Namespace) -> int:
     return 0
 
 
+def read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"{path}: cannot read run file ({error}); re-run the step that writes it") from error
+
+
+def read_slice(run_dir: Path) -> dict[str, dict[str, Any]]:
+    path = run_dir / "slice.jsonl"
+    try:
+        return {row["id"]: row for row in (json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip())}
+    except (OSError, json.JSONDecodeError, KeyError) as error:
+        raise RuntimeError(f"{path}: cannot read run file ({error}); re-run scan") from error
+
+
 def cmd_merge(args: argparse.Namespace) -> int:
     run_dir = Path(args.run_dir)
-    candidates = json.loads((run_dir / "candidates.json").read_text(encoding="utf-8"))
-    findings: list[dict[str, Any]] = []
+    candidates = read_json(run_dir / "candidates.json")
+    replies: list[dict[str, Any]] = []
     errors: list[str] = []
-    for path in sorted((run_dir / "findings").glob("*.txt")):
-        value = parse_reply(path.read_text(encoding="utf-8"))
+    planned = {s["findings_file"]: s for s in candidates.get("spawn", [])}
+    for name, entry in planned.items():
+        path = run_dir / name
+        value = parse_reply(path.read_text(encoding="utf-8")) if path.exists() else None
         if value is None:
-            errors.append(f"{path.name}: no findings JSON in the reply")
+            errors.append(f"{name}: missing, or no findings JSON in the reply")
             continue
-        findings.extend(i for i in value["findings"] if isinstance(i, dict))
-    proposal = merge(candidates, findings)
-    proposal["errors"] = errors
+        replies.append({"lens": entry["lens"], "shard": entry["shard"], "findings": [i for i in value["findings"] if isinstance(i, dict)]})
+    unplanned = sorted(p.name for p in (run_dir / "findings").glob("*") if f"findings/{p.name}" not in planned)
+    errors += [f"findings/{name}: not in the spawn plan; ignored" for name in unplanned]
+    proposal = merge(candidates, replies, read_slice(run_dir))
+    proposal["errors"] = errors + proposal["errors"]
     (run_dir / "proposed.json").write_text(json.dumps(proposal, indent=1), encoding="utf-8")
     (run_dir / "report.md").write_text(report(candidates, proposal), encoding="utf-8")
     per_lens: dict[str, int] = {}
     for f in proposal["findings"]:
         if f["op"]:
             per_lens[f["lens"]] = per_lens.get(f["lens"], 0) + 1
-    print(json.dumps({"report": str(run_dir / "report.md"), "findings": len(proposal["findings"]), "fixes_per_lens": per_lens, "unjudged": len(proposal["unjudged"]), "errors": errors}, indent=1))
+    print(json.dumps({"report": str(run_dir / "report.md"), "findings": len(proposal["findings"]), "fixes_per_lens": per_lens, "unjudged": len(proposal["unjudged"]), "errors": proposal["errors"]}, indent=1))
     return 0
 
 
 def cmd_render(args: argparse.Namespace) -> int:
     run_dir = Path(args.run_dir)
-    candidates = json.loads((run_dir / "candidates.json").read_text(encoding="utf-8"))
-    if candidates["meta"].get("stale_read"):
+    candidates = read_json(run_dir / "candidates.json")
+    meta = candidates["meta"]
+    if meta.get("stale_read"):
         raise RuntimeError("run is STALE-READ: re-scan after a successful bd dolt pull before applying")
-    proposal = json.loads((run_dir / "proposed.json").read_text(encoding="utf-8"))
-    batch, commands, applied = render(proposal, split_list(args.approve), split_list(args.exclude))
-    (run_dir / "proposed.batch").write_text("".join(line + "\n" for line in batch), encoding="utf-8")
-    (run_dir / "commands.json").write_text(json.dumps(commands, indent=1), encoding="utf-8")
-    print(json.dumps({"batch_file": str(run_dir / "proposed.batch") if batch else None, "batch_lines": len(batch), "commands": commands, "applied": applied}, indent=1))
-    return 0
+    store = (bd_json(["where"], args.timeout) or {}).get("path")
+    if store != meta.get("store"):
+        raise RuntimeError(f"bd now resolves store {store}, but the scan read {meta.get('store')}: run from the scanned repository")
+    proposal = read_json(run_dir / "proposed.json")
+    out = render(proposal, split_list(args.approve), split_list(args.exclude), meta["lenses"])
+    current = {row["id"]: row for row in load_export(args.timeout)}
+    changed = changed_since_scan(proposal, out["applied"], read_slice(run_dir), current)
+    if changed:
+        keep = [f for f in proposal["findings"] if f["fid"] not in changed]
+        out = render({**proposal, "findings": keep}, split_list(args.approve), split_list(args.exclude), meta["lenses"])
+    (run_dir / "proposed.batch").write_text("".join(line + "\n" for line in out["batch"]), encoding="utf-8")
+    (run_dir / "commands.json").write_text(json.dumps(out["commands"], indent=1), encoding="utf-8")
+    print(json.dumps({"batch_file": str(run_dir / "proposed.batch") if out["batch"] else None, "batch_lines": len(out["batch"]), "commands": out["commands"], "applied": out["applied"], "rejected": out["rejected"], "changed_since_scan": changed}, indent=1))
+    return 2 if changed or out["rejected"] else 0
 
 
 def default_run_dir() -> str:
@@ -895,6 +1062,7 @@ def main(argv: list[str] | None = None) -> int:
     for name, text in (("merge", "fold auditor findings into proposed.json and report.md"), ("render", "write proposed.batch and commands.json for approved lenses")):
         p = sub.add_parser(name, help=text)
         p.add_argument("--run-dir", required=True)
+        p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
         if name == "render":
             p.add_argument("--approve", required=True, help="comma list of lenses, or all")
             p.add_argument("--exclude", help="finding ids to leave out (comma list)")

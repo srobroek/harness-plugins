@@ -99,9 +99,11 @@ class FilterTests(unittest.TestCase):
         calls = hygiene.list_args({"label": "a,b", "no_label": "skip", "type": "task,bug", "priority": "0-1", "under": "ev-auth", "depth": 1})
         self.assertEqual(len(calls), 2)
         first = calls[0]
-        for flag in ("--label-any", "--exclude-label", "--priority-min", "--priority-max", "--parent"):
+        for flag in ("--label-any", "--exclude-label", "--priority-min", "--priority-max"):
             self.assertIn(flag, first)
-        self.assertEqual(first[-2:], ["--type", "task"])
+        self.assertNotIn("--parent", first)
+        self.assertEqual([c[-2:] for c in calls], [["--type", "task"], ["--type", "bug"]])
+        self.assertEqual(calls[0][:-2], calls[1][:-2])
         self.assertIn("open,in_progress,blocked", first)
 
     def test_closed_within_replaces_the_status_filter(self) -> None:
@@ -116,32 +118,79 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(set(hygiene.narrow_under(ids, {"under": "ev-auth", "depth": 1}, graph)), {"ev-auth", "ev-auth.1", "ev-auth.2"})
 
 
+ROWS = {r["id"]: r for r in SEED}
+
+
 class MergeRenderTests(unittest.TestCase):
     def candidates(self) -> dict:
         result = hygiene.analyze(SEED, active_ids(), list(hygiene.LENSES), NOW, dict(hygiene.DEFAULT_THRESHOLDS), NO_TOOLS, {}, EVAL_DIR, [])
         result["meta"] = {"run_id": "t", "filters": {}, "lenses": list(hygiene.LENSES), "warnings": []}
         return result
 
+    def reply(self, lens: str, *findings: dict) -> dict:
+        return {"lens": lens, "shard": 0, "findings": list(findings)}
+
+    def merge(self, *replies: dict) -> tuple[dict, dict]:
+        proposal = hygiene.merge(self.candidates(), list(replies), ROWS)
+        return proposal, {f["fid"]: f for f in proposal["findings"]}
+
     def test_merge_keeps_decided_drops_rejected_and_lists_unjudged(self) -> None:
-        findings = [
-            {"fid": "deps:blocks-semantics:ev-auth.2.2", "verdict": "reject"},
-            {"fid": "deps:blocks-semantics:ev-bill.4", "verdict": "confirm", "op": {"op": "dep-remove", "from": "ev-bill.4", "to": "ev-bill.3"}},
-            {"fid": "closure:merged-but-open:ev-merged", "verdict": "confirm"},
-            {"fid": "metadata:no-agent-routing:ev-build", "verdict": "confirm", "op": {"op": "set-metadata", "id": "ev-build", "key": "execution_agent_type", "value": None}},
-            {"lens": "hierarchy", "id": "ev-x", "check": "new", "op": {"op": "drop-table"}},
-            {"lens": "hierarchy", "id": "ev-x", "check": "new", "op": None},
-        ]
-        proposal = hygiene.merge(self.candidates(), findings)
-        by_fid = {f["fid"]: f for f in proposal["findings"]}
-        self.assertNotIn("deps:blocks-semantics:ev-auth.2.2", by_fid)
-        self.assertEqual(by_fid["deps:blocks-semantics:ev-bill.4"]["op"]["op"], "dep-remove")
+        proposal, by_fid = self.merge(
+            self.reply("deps",
+                {"fid": "deps:blocks-semantics:ev-auth.2.2->ev-auth.2.1", "verdict": "reject"},
+                {"fid": "deps:blocks-semantics:ev-bill.4->ev-bill.3", "verdict": "confirm", "op": {"op": "dep-replace", "from": "ev-bill.4", "to": "ev-bill.3", "type": "related"}}),
+            self.reply("closure", {"fid": "closure:merged-but-open:ev-merged", "verdict": "confirm"}),
+            self.reply("metadata", {"fid": "metadata:no-agent-routing:ev-build", "verdict": "confirm", "op": {"op": "set-metadata", "id": "ev-build", "key": "execution_agent_type", "value": None}}),
+            self.reply("hierarchy", {"lens": "x", "id": "ev-x", "check": "new", "op": {"op": "close", "id": "ev-x"}}, {"id": "ev-x", "check": "new"}),
+        )
+        self.assertNotIn("deps:blocks-semantics:ev-auth.2.2->ev-auth.2.1", by_fid)
+        self.assertEqual(by_fid["deps:blocks-semantics:ev-bill.4->ev-bill.3"]["op"]["op"], "dep-replace")
         self.assertEqual(by_fid["closure:merged-but-open:ev-merged"]["op"]["op"], "close")
         self.assertIsNone(by_fid["metadata:no-agent-routing:ev-build"]["op"])
-        self.assertIsNone(by_fid["hierarchy:new:ev-x#1"]["op"])
-        self.assertIn("hierarchy:new:ev-x#2", by_fid)
+        self.assertIsNone(by_fid["hierarchy:new:ev-x#1"]["op"], "extra findings are report-only")
+        self.assertEqual(by_fid["hierarchy:new:ev-x#2"]["lens"], "hierarchy", "an extra takes its reply's lens")
         self.assertIn("stale:idle-open:ev-ancient", proposal["unjudged"])
         self.assertIn("stale:lease-expired:ev-lease", by_fid)
         self.assertIn("| `stale:lease-expired:ev-lease` |", hygiene.report(self.candidates(), proposal))
+
+    def test_merge_accepts_a_verdict_only_from_its_own_shard_and_only_once(self) -> None:
+        proposal, _ = self.merge(
+            self.reply("stale", {"fid": "closure:merged-but-open:ev-merged", "verdict": "confirm"}),
+            self.reply("closure", {"fid": "closure:children-all-closed:ev-done", "verdict": "confirm"}, {"fid": "closure:children-all-closed:ev-done", "verdict": "reject"}),
+        )
+        self.assertIn("closure:merged-but-open:ev-merged", proposal["unjudged"])
+        self.assertIn("closure:children-all-closed:ev-done", proposal["unjudged"])
+        self.assertEqual(len(proposal["errors"]), 2)
+
+    def test_merge_drops_a_fix_that_targets_another_bead_edge_or_container(self) -> None:
+        _, by_fid = self.merge(
+            self.reply("closure", {"fid": "closure:merged-but-open:ev-merged", "verdict": "confirm", "op": {"op": "close", "id": "ev-auth"}}),
+            self.reply("deps", {"fid": "deps:blocks-semantics:ev-bill.4->ev-bill.3", "verdict": "confirm", "op": {"op": "dep-remove", "from": "ev-auth.2.2", "to": "ev-auth.2.1"}}),
+            self.reply("hierarchy", {"fid": "hierarchy:no-parent:ev-loose", "verdict": "confirm", "op": {"op": "set-parent", "id": "ev-loose", "value": "ev-build"}}),
+        )
+        for fid in ("closure:merged-but-open:ev-merged", "deps:blocks-semantics:ev-bill.4->ev-bill.3", "hierarchy:no-parent:ev-loose"):
+            self.assertIsNone(by_fid[fid]["op"], fid)
+            self.assertIn("fix dropped", by_fid[fid]["note"])
+
+    def test_two_blocks_edges_of_one_bead_get_their_own_fids(self) -> None:
+        rows = [
+            {"id": "a", "issue_type": "task", "status": "open", "title": "a", "dependencies": [{"issue_id": "a", "depends_on_id": "b", "type": "blocks"}, {"issue_id": "a", "depends_on_id": "c", "type": "blocks"}]},
+            {"id": "b", "issue_type": "task", "status": "open", "title": "b"},
+            {"id": "c", "issue_type": "task", "status": "open", "title": "c"},
+        ]
+        found = hygiene.check_deps(["a"], hygiene.Graph(rows), [])
+        self.assertEqual(sorted(c["fid"] for c in found), ["deps:blocks-semantics:a->b", "deps:blocks-semantics:a->c"])
+
+    def test_a_fix_on_a_context_bead_is_report_only(self) -> None:
+        rows = [
+            {"id": "p", "issue_type": "feature", "status": "open", "title": "p"},
+            {"id": "a", "issue_type": "task", "status": "open", "title": "a", "dependencies": [{"issue_id": "a", "depends_on_id": "p", "type": "parent-child"}, {"issue_id": "a", "depends_on_id": "p", "type": "blocks"}]},
+        ]
+        found = hygiene.check_deps(["p"], hygiene.Graph(rows), [])
+        self.assertEqual([(c["check"], c["proposed_op"]) for c in found], [("blocks-own-ancestor", None)], "the edge belongs to a, outside the slice")
+        self.assertIsNotNone(hygiene.check_deps(["a"], hygiene.Graph(rows), [])[0]["proposed_op"])
+        dup = hygiene.check_duplicates(["ev-dup1"], [{"target": "ev-dup1", "ids": ["ev-dup1", "ev-dup2"]}], [])
+        self.assertIsNone(dup[0]["proposed_op"])
 
     def test_render_splits_batch_from_single_commands_and_honours_approval(self) -> None:
         proposal = {"findings": [
@@ -150,20 +199,51 @@ class MergeRenderTests(unittest.TestCase):
             {"fid": "c", "lens": "metadata", "op": {"op": "set-metadata", "id": "z", "key": "execution_agent_type", "value": "operator"}},
             {"fid": "d", "lens": "hierarchy", "op": {"op": "set-parent", "id": "w", "value": "p"}},
             {"fid": "e", "lens": "closure", "op": {"op": "close", "id": "v"}},
+            {"fid": "f", "lens": "deps", "op": {"op": "dep-replace", "from": "m", "to": "n", "type": "related"}},
+            {"fid": "g", "lens": "comment", "op": {"op": "comment", "id": "x", "value": "--flag-like"}},
         ]}
-        batch, commands, applied = hygiene.render(proposal, ["stale", "closure", "metadata"], ["e"])
-        self.assertEqual(batch, ['update x status=open assignee=""', 'close y "all children closed"'])
-        self.assertEqual(commands, [["bd", "update", "z", "--set-metadata", "execution_agent_type=operator"]])
-        self.assertEqual(applied, ["a", "b", "c"])
+        out = hygiene.render(proposal, ["stale", "closure", "metadata", "deps"], ["e"], ["stale", "closure", "metadata", "hierarchy", "deps"])
+        self.assertEqual(out["batch"], ['update x status="open" assignee=""', 'close y "all children closed"', "dep remove m n", "dep add m n related"])
+        self.assertEqual(out["commands"], [["bd", "update", "z", "--set-metadata=execution_agent_type=operator"]])
+        self.assertEqual(out["applied"], ["a", "b", "c", "f"])
+        everything = hygiene.render(proposal, ["all"], [], ["hierarchy", "comment"])
+        self.assertEqual(everything["applied"], ["d", "g"], "all means the scanned lenses only")
+        self.assertEqual(everything["commands"][1], ["bd", "comments", "add", "x", "--", "--flag-like"])
+
+    def test_quote_escapes_what_bd_batch_unescapes(self) -> None:
+        self.assertEqual(hygiene.quote('say "hi" a\\b'), '"say \\"hi\\" a\\\\b"')
 
     def test_parse_reply_takes_the_findings_object_out_of_fences_and_prose(self) -> None:
         reply = 'report:\n```json\n{"other": 1}\n```\n```\n{"lens": "stale", "findings": [{"fid": "a", "verdict": "confirm"}]}\n```'
         self.assertEqual(hygiene.parse_reply(reply)["findings"][0]["fid"], "a")
         self.assertIsNone(hygiene.parse_reply("no json here"))
 
-    def test_render_refuses_values_bd_batch_cannot_carry(self) -> None:
-        with self.assertRaises(ValueError):
-            hygiene.render({"findings": [{"fid": "a", "lens": "closure", "op": {"op": "close", "id": "x", "reason": 'say "hi"'}}]}, ["all"], [])
+    def test_render_rejects_ops_that_could_smuggle_another_line_or_flag(self) -> None:
+        bad = [
+            {"op": "close", "id": "x", "reason": "done\nclose ev-auth"},
+            {"op": "close", "id": "x\nclose ev-auth"},
+            {"op": "dep-add", "from": "a", "to": "b", "type": "blocks\ndep remove c d"},
+            {"op": "update", "id": "x", "fields": {"status": "done"}},
+            {"op": "set-metadata", "id": "x", "key": "a=b", "value": "c"},
+            {"op": "set-parent", "id": "-x", "value": "p"},
+            {"op": "add-label", "id": "x", "value": "a b"},
+        ]
+        findings = [{"fid": str(i), "lens": "closure", "op": op} for i, op in enumerate(bad)]
+        out = hygiene.render({"findings": findings}, ["all"], [], ["closure"])
+        self.assertEqual(out["batch"], [])
+        self.assertEqual(out["commands"], [])
+        self.assertEqual(len(out["rejected"]), len(bad))
+
+    def test_changed_since_scan_catches_a_renewed_lease(self) -> None:
+        proposal = {"findings": [{"fid": "a", "op": {"op": "update", "id": "x", "fields": {"status": "open"}}}]}
+        scanned = {"x": {"id": "x", "status": "in_progress", "lease_expires_at": "2026-12-01T10:00:00Z"}}
+        self.assertEqual(hygiene.changed_since_scan(proposal, ["a"], scanned, scanned), [])
+        renewed = {"x": {**scanned["x"], "lease_expires_at": "2026-12-01T12:00:00Z"}}
+        self.assertEqual(hygiene.changed_since_scan(proposal, ["a"], scanned, renewed), ["a"])
+
+    def test_since_never_hands_an_option_to_git(self) -> None:
+        with self.assertRaises(RuntimeError):
+            hygiene.commit_time("--output=/tmp/x")
 
 
 @unittest.skipUnless(shutil.which("bd") and shutil.which("git"), "bd and git are needed")
@@ -189,14 +269,32 @@ class LedgerIntegrationTests(unittest.TestCase):
         shutil.rmtree(run_dir.parent, ignore_errors=True)
         return result
 
+    def scan_args(self, *extra: str) -> dict:
+        run_dir = Path(tempfile.mkdtemp()) / "x"
+        out = subprocess.run(["python3", str(MODULE_PATH), "scan", "--run-dir", str(run_dir), "--now", "2026-12-01T00:00:00Z", "--repo", str(self.repo), *extra], capture_output=True, text=True, cwd=self.repo, env=self.env, check=False)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        result = json.loads((run_dir / "candidates.json").read_text(encoding="utf-8"))
+        shutil.rmtree(run_dir.parent, ignore_errors=True)
+        return result
+
+    def test_filters_select_exact_slices_through_bd(self) -> None:
+        cases = {
+            ("--under", "ev-auth", "--depth", "1"): {"ev-auth", "ev-auth.1", "ev-auth.2"},
+            ("--under", "ev-auth.2"): {"ev-auth.2", "ev-auth.2.1", "ev-auth.2.2", "ev-lease"},
+            ("--type", "epic,feature", "--under", "ev-auth"): {"ev-auth", "ev-auth.1", "ev-auth.2"},
+            ("--id", "ev-loose,ev-build"): {"ev-loose", "ev-build"},
+        }
+        for args, expected in cases.items():
+            with self.subTest(args=args):
+                self.assertEqual(set(self.scan_args("--lenses", "status", *args)["slice"]), expected)
+
     def test_scopes_match_the_answer_key(self) -> None:
         for scope, expected in KEY["scopes"].items():
             with self.subTest(scope=scope):
                 result = self.scan(scope)
                 self.assertTrue(result["meta"]["store"].endswith(".beads"), result["meta"]["store"])
                 self.assertEqual(fids(result, True), set(expected["decided"]))
-                if expected["judgment"]:
-                    self.assertEqual(fids(result, False), set(expected["judgment"]))
+                self.assertEqual(fids(result, False), set(expected["judgment"]))
 
 
 if __name__ == "__main__":

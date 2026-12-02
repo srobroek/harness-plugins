@@ -67,7 +67,7 @@ Each lens has its rules in `references/lens-<lens>.md`. Each auditor loads only 
 7. APPROVE, in `fix` mode only. Ask one question per lens that has fixes. Give the fix count and the fids. Let the user exclude single fids in a note. An agent caller approves through its brief or the escalation channel. Apply only the lenses that someone approved.
 8. APPLY, in this session only, as the single writer:
    - run `bd dolt pull`;
-   - run `H render --run-dir DIR --approve <lenses|all> [--exclude fid,...]`;
+   - run `H render --run-dir DIR --approve <lenses|all> [--exclude fid,...]`. It checks that `bd` still resolves the scanned store, re-reads the ledger and leaves out any fix whose bead changed since the scan. `all` means the scanned lenses. Extra auditor findings never render. Exit 2 means it left out a changed or invalid fix: show `changed_since_scan` and `rejected`, and ask again before you apply the rest;
    - run `bd batch -f DIR/proposed.batch` as one simple command;
    - run each argv in `commands.json` as its own simple command, in order. These are the metadata, label, parent and comment changes;
    - run `bd dolt push`.

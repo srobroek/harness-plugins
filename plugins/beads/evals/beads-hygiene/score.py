@@ -3,9 +3,10 @@
 
     python3 score.py RUN_DIR [--scope default] [--export-before F --export-after F]
 
-Script-decided recall must be 100%. For judgment, a key `confirm` counts as a
-true positive only when the auditor confirmed it and every `op_check` field
-matches its op. A key `reject` that the auditor confirmed is a false positive.
+Run `hygiene.py merge` first: judgment is scored on proposed.json, the ops that
+would actually render. Script-decided recall must be 100%. For judgment, a key
+`confirm` counts as a true positive only when the merged finding is confirmed
+and every `op_check` field matches its op (a list value means any of). A key `reject` that the auditor confirmed is a false positive.
 `either` candidates are not scored. A verdict of `uncertain` counts as not
 confirmed.
 """
@@ -13,16 +14,11 @@ confirmed.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-_SPEC = importlib.util.spec_from_file_location("beads_hygiene", HERE.parents[1] / "common" / "skills" / "beads-hygiene" / "hygiene.py")
-assert _SPEC and _SPEC.loader
-hygiene = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(hygiene)
 
 
 def op_matches(op: dict | None, check: dict | None) -> bool:
@@ -30,21 +26,23 @@ def op_matches(op: dict | None, check: dict | None) -> bool:
         return True
     if not isinstance(op, dict):
         return False
-    return all(str(op.get(k)) == str(v) for k, v in check.items())
+    return all(str(op.get(k)) in [str(x) for x in v] if isinstance(v, list) else str(op.get(k)) == str(v) for k, v in check.items())
+
+
+def load(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        sys.exit(f"{path}: {error} (run scan and merge first)")
 
 
 def score(run_dir: Path, scope: str) -> dict:
-    key = json.loads((HERE / "answer-key.json").read_text(encoding="utf-8"))["scopes"][scope]
-    cand = json.loads((run_dir / "candidates.json").read_text(encoding="utf-8"))
+    key = load(HERE / "answer-key.json")["scopes"][scope]
+    cand = load(run_dir / "candidates.json")
     decided = {c["fid"] for d in cand["lenses"].values() for c in d["candidates"] if c["decided"]}
-    findings: list[dict] = []
-    for path in sorted((run_dir / "findings").glob("*.txt")):
-        value = hygiene.parse_reply(path.read_text(encoding="utf-8"))
-        if value is None:
-            findings.append({"_parse_error": path.name})
-            continue
-        findings.extend(value["findings"])
-    by_fid = {f.get("fid"): f for f in findings if f.get("fid")}
+    proposal = load(run_dir / "proposed.json")
+    by_fid = {f["fid"]: f for f in proposal["findings"]}
+    parse_errors = [e for e in proposal.get("errors", []) if "no findings JSON" in e]
     per_lens: dict[str, dict[str, int]] = {}
     misses: list[str] = []
     for fid, expect in key["judgment"].items():
@@ -68,7 +66,7 @@ def score(run_dir: Path, scope: str) -> dict:
     tp = sum(r["tp"] for r in per_lens.values())
     fp = sum(r["fp"] for r in per_lens.values())
     fn = sum(r["fn"] for r in per_lens.values())
-    spec_text = json.dumps([f for f in findings if f.get("lens") == "spec" or str(f.get("fid", "")).startswith("spec:")])
+    spec_text = json.dumps([f for f in proposal["findings"] if f["lens"] == "spec"])
     spec_hits = {m: (m in spec_text) for m in key.get("spec_mentions", [])}
     missing_files = [p for p in {s.get("findings_file") for s in cand.get("spawn", [])} if p and not (run_dir / p).exists()]
     expected_decided = set(key["decided"])
@@ -80,10 +78,11 @@ def score(run_dir: Path, scope: str) -> dict:
         "judgment_precision": tp / (tp + fp) if tp + fp else 1.0,
         "per_lens": per_lens,
         "spec_mentions": spec_hits,
-        "unanswered": sorted({f for s in cand["lenses"].values() for shard in s["shards"] for f in shard} - set(by_fid)),
+        "unanswered": sorted(proposal["unjudged"]),
         "missing_findings_files": missing_files,
-        "parse_errors": [f["_parse_error"] for f in findings if "_parse_error" in f],
+        "parse_errors": parse_errors,
         "misses": misses,
+        "merge_errors": proposal.get("errors", []),
     }
 
 

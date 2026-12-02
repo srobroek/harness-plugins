@@ -15,7 +15,8 @@ Check `blocks-semantics`: the bead `from` depends on the bead `to`. Read both be
 
 - Reject the finding when `from` uses something that `to` produces. The edge stays.
 - Confirm the finding when `from` uses nothing from `to`. Op: `{"op":"dep-remove","from":FROM,"to":TO}`.
-- When the two beads are related, add a second finding with the same check and `fid` null. Op: `{"op":"dep-add","from":FROM,"to":TO,"type":"related"}`.
+- When the two beads are still related, confirm with `{"op":"dep-replace","from":FROM,"to":TO,"type":"related"}` instead. It removes the `blocks` edge and adds a `related` one.
+- The fid names the edge, `deps:blocks-semantics:FROM->TO`. An op for any other edge is dropped.
 
 The script decides these checks, and they never reach you:
 
