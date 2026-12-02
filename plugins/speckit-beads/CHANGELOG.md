@@ -1,3 +1,9 @@
+## speckit-beads [2.3.0](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v2.2.0...speckit-beads--v2.3.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## speckit-beads [2.2.0](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v2.1.3...speckit-beads--v2.2.0) (2026-12-01)
 
 ### Features
