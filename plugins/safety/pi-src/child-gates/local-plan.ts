@@ -11,14 +11,17 @@ import {
 	buildRegistrationPlan,
 	DEFAULT_PACKAGES,
 	extraPackageProblems,
+	type LocalProblem,
 	type PackageReader,
 	packageRoot,
 	type RegistrationPlan,
 	readExtraPackages,
+	SETTINGS_KEY_PACKAGE,
+	SettingsKeyError,
 } from "./registration.ts"
 
 /** This machine's registration plan, its gate plan (built on demand: it hashes every extension), and its problems. */
-export type LocalPlan = { registration: RegistrationPlan; gatePlan: () => GatePlan; problems: string[] }
+export type LocalPlan = { registration: RegistrationPlan; gatePlan: () => GatePlan; problems: LocalProblem[] }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -34,12 +37,12 @@ export function buildLocalPlan({
 	readExtras?: (agentDir: string) => string[]
 	projectDir?: string
 }): LocalPlan {
-	const problems: string[] = []
+	const problems: LocalProblem[] = []
 	let extras: string[] = []
 	try {
 		extras = readExtras(agentDir)
 	} catch (error) {
-		problems.push(errorText(error))
+		problems.push({ package: SETTINGS_KEY_PACKAGE, reason: error instanceof SettingsKeyError ? error.reason : "cannot be read", detail: errorText(error) })
 	}
 	const registration = buildRegistrationPlan(readPackage, extras, DEFAULT_PACKAGES)
 	problems.push(...extraPackageProblems(agentDir, extras, registration))

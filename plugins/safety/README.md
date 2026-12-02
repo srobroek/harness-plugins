@@ -455,6 +455,12 @@ on a machine or under an external runner, on every route that starts it:
 
 child-gates registers its own file too, so a local child's own launches meet the same gate.
 
+child-gates registers with the pi-subagents that pi loaded. It finds that package from the file
+that pi reports for the `subagent` and `subagent_launch` tools (`pi.getAllTools()`), so any
+install source works. When that lookup or the registration fails, child-gates refuses every
+`subagent` and `subagent_launch` call and names the problem. Until you fix it, launches on the
+other routes are not protected: RPC, slash commands, schedules and auto-resume.
+
 child-gates also checks each launch tool call itself, before pi-subagents does any work, and gives
 a clear refusal. It finds where each child of a `subagent` or `subagent_launch` call runs, the way
 pi-subagents 0.90.0 does:

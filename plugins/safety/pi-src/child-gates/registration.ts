@@ -117,7 +117,7 @@ export function buildRegistrationPlan(
 }
 
 /** `plan` with the sentinel last, when a package is broken or `problems` keeps the gates out of force. */
-export function withFailureSentinel(plan: RegistrationPlan, sentinelPath: string, problems: readonly string[] = []): RegistrationPlan {
+export function withFailureSentinel(plan: RegistrationPlan, sentinelPath: string, problems: readonly unknown[] = []): RegistrationPlan {
   if (plan.brokenPackages.length === 0 && problems.length === 0) return plan
   return {
     ...plan,
@@ -265,6 +265,22 @@ function settingName(agentDir: string): string {
   return `${userSettingsPath(agentDir)} key "${SETTINGS_KEY}"`
 }
 
+/** How a problem names the key without a path. */
+export const SETTINGS_KEY_PACKAGE = `settings key "${SETTINGS_KEY}"`
+
+/** A problem with the `child-gates` key: `message` names the file for local diagnostics, `reason` names no path. */
+export class SettingsKeyError extends Error {
+  constructor(
+    message: string,
+    readonly reason: string,
+  ) {
+    super(message)
+  }
+}
+
+/** A problem that keeps the gates out of force: path-free `package` and `reason`, and a local `detail` that may name paths. */
+export type LocalProblem = { package: string; reason: string; detail: string }
+
 /** Whether the user-scope `settings.json` sets anything under the `child-gates` key. Throws when the file cannot be used. */
 export function hasSettingsKey(agentDir: string): boolean {
   return Object.keys(readChildGatesKey(agentDir)).length > 0
@@ -275,7 +291,7 @@ function readChildGatesKey(agentDir: string): Readonly<Record<string, unknown>> 
   // pi takes an empty settings.json for `{}`.
   if (isEmptyFile(userSettingsPath(agentDir))) return {}
   const { options, warning } = loadPiPluginSettings(userSettingsPath(agentDir), SETTINGS_KEY, "so child launches are refused")
-  if (warning !== undefined) throw new Error(warning)
+  if (warning !== undefined) throw new SettingsKeyError(warning, warning.replaceAll(userSettingsPath(agentDir), "pi's user settings.json").replaceAll(agentDir, "the pi agent directory"))
   return options
 }
 
@@ -299,24 +315,30 @@ export function readExtraPackages(agentDir: string): string[] {
   const extras = settings.extraPackages
   if (extras === undefined) return []
   if (!isStringArray(extras) || extras.some((name) => name.trim() !== name || name.length === 0)) {
-    throw new Error(`${key}: extraPackages must be an array of non-empty package names`)
+    const reason = "extraPackages must be an array of non-empty package names"
+    throw new SettingsKeyError(`${key}: ${reason}`, reason)
   }
   const malformed = extras.find((name) => isGitSource(name) && gitInstallParts(name) === undefined)
   if (malformed !== undefined) {
-    throw new Error(`${key}: extraPackages entry '${malformed}' is not a git source that pi installs under git/<host>/<owner>/<repo>`)
+    const reason = `extraPackages entry '${malformed}' is not a git source that pi installs under git/<host>/<owner>/<repo>`
+    throw new SettingsKeyError(`${key}: ${reason}`, reason)
   }
   return extras
 }
 
-/** One line per package that the `child-gates` key names and `plan` could not register: not installed, or broken. */
-export function extraPackageProblems(agentDir: string, extras: readonly string[], plan: RegistrationPlan): string[] {
+/** One problem per package that the `child-gates` key names and `plan` could not register: not installed, or broken. */
+export function extraPackageProblems(agentDir: string, extras: readonly string[], plan: RegistrationPlan): LocalProblem[] {
   const key = settingName(agentDir)
   const missing = extras
     .filter((name) => plan.missingPackages.includes(name))
-    .map((name) => `${key}: extraPackages entry '${name}' is not installed; child-gates looked for ${path.join(packageRoot(agentDir, name) ?? name, "package.json")}`)
+    .map((name) => ({
+      package: name,
+      reason: "is named in extraPackages but not installed",
+      detail: `${key}: extraPackages entry '${name}' is not installed; child-gates looked for ${path.join(packageRoot(agentDir, name) ?? name, "package.json")}`,
+    }))
   const broken = plan.brokenPackages
-    .filter(({ name }) => extras.includes(name))
-    .map(({ name, reason }) => `${key}: extraPackages entry '${name}' does not resolve: ${reason}`)
+    .filter(({ name }, index, all) => extras.includes(name) && all.findIndex((other) => other.name === name) === index)
+    .map(({ name, reason }) => ({ package: name, reason: `does not resolve: ${reason}`, detail: `${key}: extraPackages entry '${name}' does not resolve: ${reason}` }))
   return [...missing, ...broken]
 }
 

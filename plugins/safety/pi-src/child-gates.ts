@@ -2,23 +2,24 @@
  * child-gates on pi: registers the installed safety gates as required extensions of every pi-subagents child, and
  * refuses, early and with a clear reason, launches that pi-subagents would start without them.
  *
- * - `session_start` registers the gates, child-gates itself included, with every pi-subagents install it finds, and
- *   with `requireForAllRunners`. pi-subagents then refuses every child on a machine or under an external runner, on
- *   every launch route: tool calls, schedules, slash commands, RPC and auto-resume alike. A broken package or an
- *   unusable `child-gates` key adds the sentinel, which fails every local child at startup.
+ * - `session_start` finds the pi-subagents that pi loaded, from the provenance pi reports for its `subagent` and
+ *   `subagent_launch` tools (`discovery.ts`), and registers the gates, child-gates itself included, with its registry
+ *   and `requireForAllRunners`. pi-subagents then refuses every child on a machine or under an external runner, on
+ *   every launch route: tool calls, schedules, slash commands, RPC and auto-resume alike. A broken package, an
+ *   unusable `child-gates` key or a discovery problem adds the sentinel, which fails every local child at startup.
  * - `tool_call` on `subagent` and `subagent_launch` resolves each child (`placement.ts`) and refuses the ones that
  *   would not start with the gates, before pi-subagents does any work: an external runner, a `local` pane, a
  *   delegating agent on a machine, a machine while pi-subagents cannot admit one, and any placement it cannot work out.
+ *   While the registration failed it refuses every launch; the other routes are then unprotected.
  * - When an installed pi-subagents offers `admitPlacement` (`admission.ts`), child-gates hands it a callback that
  *   attests each machine child at launch (`attestation.ts`). pi-subagents 0.90.0 does not, so attestation is dormant.
  */
 
 import { createHash } from "node:crypto"
-import { existsSync, readdirSync } from "node:fs"
-import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises"
+import { mkdir, realpath, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { type AdmitPlacement, type PlacementAdmission, supportsPlacementAdmission } from "./child-gates/admission.ts"
+import type { AdmitPlacement, PlacementAdmission } from "./child-gates/admission.ts"
 import {
 	AttestationCache,
 	attestMachine,
@@ -27,25 +28,19 @@ import {
 	type MachineTransport,
 	PROBE_TIMEOUT_MS,
 } from "./child-gates/attestation.ts"
+import { type Discovery, discoverRegistries, type GateProblem, LAUNCH_TOOLS, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan, gitIsAncestor } from "./child-gates/local-plan.ts"
-import { DELEGATION_TOOLS, type Placement, parseLaunch, projectRoot, resolvePlacement } from "./child-gates/placement.ts"
+import { DELEGATION_TOOLS, type Placement, parseLaunch, resolvePlacement } from "./child-gates/placement.ts"
 import { createPackageReader, getAgentDir, type PackageReader, readExtraPackages, SETTINGS_KEY, withFailureSentinel } from "./child-gates/registration.ts"
 import { SENTINEL_SOURCE } from "./child-gates/sentinel-source.ts"
 import { createHerdrTransport } from "./child-gates/transport.ts"
 
+export type { GateProblem, RequiredChildExtensionsApi } from "./child-gates/discovery.ts"
+export { LAUNCH_TOOLS }
+
 /** This file, which the safety package lists among its extensions. Children load it too. */
 const OWN_EXTENSION = fileURLToPath(import.meta.url)
 const SELF_ID = "cg-self"
-
-type RegistrationInput = {
-	sessionId: string
-	extensions: readonly { id: string; path: string }[]
-	requireForAllRunners: true
-	admitPlacement?: AdmitPlacement
-}
-type RegisterRequiredChildExtensions = (input: RegistrationInput) => { dispose(): void }
-/** One pi-subagents install's registration API, and whether it takes `admitPlacement`. */
-export type RequiredChildExtensionsApi = { register: RegisterRequiredChildExtensions; admitsPlacements: boolean }
 
 type Session = {
 	sessionManager: { getSessionId(): string }
@@ -58,63 +53,13 @@ type PiAPI = {
 	on(event: "session_start", handler: (_event: unknown, ctx: Session) => void | Promise<void>): void
 	on(event: "session_shutdown", handler: () => void): void
 	on(event: "tool_call", handler: (event: ToolCall, ctx: Session) => Promise<{ block: true; reason: string } | undefined>): void
+	getAllTools?: () => readonly ToolInfo[]
 }
 
-/** The pi-subagents tools that start a child from a tool call. Other routes meet pi-subagents' own refusal. */
-export const LAUNCH_TOOLS: readonly string[] = ["subagent", "subagent_launch"]
-
-/** What the sentinel fails a child with: packages that are installed but broken, and every other problem. */
-export type SentinelFailure = { packages: string[]; problems: string[] }
+/** What the sentinel fails a child with: each problem by package and reason, none naming a path. */
+export type SentinelFailure = { problems: GateProblem[] }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-/** The pi-subagents package directories pi may load: the user's npm and git installs, and the project's npm install. */
-export function piSubagentsDirs(agentDir: string, cwd: string | undefined): string[] {
-	const dirs = [path.join(agentDir, "npm", "node_modules", "pi-subagents")]
-	if (cwd !== undefined) dirs.push(path.join(projectRoot(cwd), ".pi", "npm", "node_modules", "pi-subagents"))
-	const git = path.join(agentDir, "git")
-	const walk = (dir: string, depth: number) => {
-		if (depth > 3) return
-		let entries: import("node:fs").Dirent[]
-		try {
-			entries = readdirSync(dir, { withFileTypes: true })
-		} catch {
-			return
-		}
-		for (const entry of entries) {
-			if (!entry.isDirectory() || entry.name.startsWith(".")) continue
-			const full = path.join(dir, entry.name)
-			if (depth === 2 && entry.name === "pi-subagents") dirs.push(full)
-			else walk(full, depth + 1)
-		}
-	}
-	walk(git, 0)
-	return [...new Set(dirs)].filter((dir) => existsSync(dir))
-}
-
-async function loadApi(packageDir: string): Promise<RequiredChildExtensionsApi> {
-	try {
-		const manifest = JSON.parse(await readFile(path.join(packageDir, "package.json"), "utf8")) as {
-			exports?: Record<string, { default?: string }>
-		}
-		const exportPath = manifest.exports?.["./required-child-extensions"]?.default
-		if (typeof exportPath !== "string") throw new Error("the package does not export ./required-child-extensions")
-		const modulePath = await realpath(path.resolve(packageDir, exportPath))
-		if (!(await stat(modulePath)).isFile()) throw new Error("the required-child-extensions export is not a file")
-		const api = await import(modulePath)
-		if (typeof api.registerRequiredChildExtensions !== "function") throw new Error("the export has no registerRequiredChildExtensions function")
-		return { register: api.registerRequiredChildExtensions as RegisterRequiredChildExtensions, admitsPlacements: supportsPlacementAdmission(api) }
-	} catch (error) {
-		throw new Error(`pi-subagents is installed but its required child-extension API is unavailable; reinstall pi-subagents and restart Pi. ${errorText(error)}`)
-	}
-}
-
-/** The registration API of every pi-subagents install pi may load; empty when there is none. */
-async function loadRegistrations(agentDir: string, cwd: string | undefined): Promise<RequiredChildExtensionsApi[]> {
-	const apis: RequiredChildExtensionsApi[] = []
-	for (const dir of piSubagentsDirs(agentDir, cwd)) apis.push(await loadApi(dir))
-	return apis
-}
 
 function isAlreadyCreated(error: unknown): boolean {
 	return error !== null && typeof error === "object" && "code" in error && error.code === "EEXIST"
@@ -144,16 +89,17 @@ async function writeFailureSentinel(agentDir: string, failure: SentinelFailure):
 
 const REFUSED = "child-gates refused this subagent launch:"
 
-/** The refusal a launch gets while the session's gates are not in force. It names no path: the details stay local. */
-function notInForce(problemCount: number): string {
+/** The refusal a launch gets while the session's gates are not in force: each package and reason, and no path. */
+export function notInForce(problems: readonly GateProblem[]): string {
 	return [
-		`${REFUSED} the child would start without its required safety gates (${problemCount} problem${problemCount === 1 ? "" : "s"}).`,
-		`The session notice and the child-gates log line list them. Fix the "${SETTINGS_KEY}" key in pi's user settings, or reinstall the package it names, then run /reload or restart pi.`,
+		`${REFUSED} the child would start without its required safety gates.`,
+		...problems.map((problem) => `- ${problem.package}: ${problem.reason}`),
+		`Fix each one (the "${SETTINGS_KEY}" key in pi's user settings, or the package it names), then run /reload or restart pi.`,
+		...(problems.some((problem) => problem.package === "pi-subagents")
+			? ["Until child-gates registers with pi-subagents, launches that skip this tool call (RPC, slash commands, schedules, auto-resume) are not protected."]
+			: []),
 	].join("\n")
 }
-
-/** The refusal a launch gets when child-gates found no pi-subagents install to register with. */
-const NO_REGISTRATION = `${REFUSED} child-gates found no pi-subagents install to register its gates with, so a child would start without them. Install pi-subagents under pi's agent directory or this project's .pi, then run /reload.`
 
 /** The text of the delegation refusal. */
 const DELEGATES = "Launch it locally, or broker its helpers through the orchestrator (offload skill)."
@@ -174,21 +120,27 @@ export function placementRefusal(placement: Placement, admitsPlacements: boolean
 				return `${REFUSED} its agent can start subagents of its own (it has the subagent or subagents_enable tool), so it cannot run on machine '${placement.machine}'. ${DELEGATES}`
 			}
 			if (!admitsPlacements) {
-				return `${REFUSED} machine '${placement.machine}' cannot load this session's safety gates, and the installed pi-subagents cannot admit an attested machine (it has no admitPlacement). Run the child here.`
+				return `${REFUSED} machine '${placement.machine}' cannot load this session's safety gates, and the installed pi-subagents cannot admit an attested machine (it has no admitPlacement). Remote placement is unavailable until pi-subagents offers that hook; run the child here.`
 			}
 			// pi-subagents asks the admitPlacement callback at launch.
 			return undefined
 	}
 }
 
-/** One session's registration: the problems that keep its gates out of force, whether any install took it, and how to undo it. */
-type Registration = { sessionId: string; problems: string[]; registered: boolean; admitsPlacements: boolean; dispose?: () => void }
+/**
+ * One session's registration: the problems that keep its gates out of force (path-free, for refusals), whether any
+ * registry took it, and how to undo it.
+ */
+type Registration = { sessionId: string; problems: GateProblem[]; registered: boolean; admitsPlacements: boolean; dispose?: () => void }
+
+/** The refusal when pi-subagents' launch tools are called but no pi-subagents owns them. */
+const NO_PI_SUBAGENTS: GateProblem = { package: "pi-subagents", reason: "pi reports no pi-subagents that registered the launch tools" }
 
 export function createChildGatesExtension({
 	agentDir = getAgentDir(),
 	readPackage,
 	readExtras = readExtraPackages,
-	registerRequiredChildExtensions = loadRegistrations,
+	discover = discoverRegistries,
 	writeSentinel = writeFailureSentinel,
 	machines,
 	cache = new AttestationCache(),
@@ -202,7 +154,8 @@ export function createChildGatesExtension({
 	agentDir?: string
 	readPackage?: PackageReader
 	readExtras?: (agentDir: string) => string[]
-	registerRequiredChildExtensions?: (agentDir: string, cwd: string | undefined) => Promise<RequiredChildExtensionsApi[]>
+	/** Finds the pi-subagents registries from the tools pi reports; the default follows each launch tool's provenance. */
+	discover?: (tools: readonly ToolInfo[]) => Promise<Discovery>
 	writeSentinel?: (agentDir: string, failure: SentinelFailure) => Promise<string>
 	/** How a machine selector resolves to a host, and how that host is asked for its plan. */
 	machines?: { resolve: MachineResolver; transport: MachineTransport }
@@ -217,6 +170,7 @@ export function createChildGatesExtension({
 } = {}) {
 	let current: Registration | undefined
 	let starting: { sessionId: string; done: Promise<Registration> } | undefined
+	let tools: () => readonly ToolInfo[] = () => []
 	const reader = () => readPackage ?? createPackageReader(agentDir)
 	const own = async () => ownExtension ?? (await realpath(OWN_EXTENSION))
 	const hosts = () => machines ?? createHerdrTransport({ agentDir })
@@ -246,53 +200,72 @@ export function createChildGatesExtension({
 	}
 
 	/**
-	 * Registers the session's gates with every pi-subagents install. Never throws: a problem with the `child-gates` key
-	 * or with the registration itself is returned, and the sentinel is registered for it.
+	 * Registers the session's gates with each registry of the pi-subagents pi loaded. Never throws: every problem is
+	 * returned, and the sentinel is registered for it. A failed registry does not stop the others, and every
+	 * registration that succeeded keeps its disposer.
 	 */
-	const register = async (sessionId: string, cwd: string | undefined): Promise<Registration> => {
-		const problems: string[] = []
+	const register = async (sessionId: string): Promise<Registration> => {
+		const problems: GateProblem[] = []
+		const details: string[] = []
+		const disposers: Array<() => void> = []
+		const dispose = () => {
+			for (const undo of disposers.splice(0)) undo()
+		}
 		try {
-			const apis = await registerRequiredChildExtensions(agentDir, cwd)
-			if (apis.length === 0) {
-				log("child-gates: no pi-subagents install found; subagent launches are refused")
-				return { sessionId, problems, registered: false, admitsPlacements: false }
+			let discovery: Discovery
+			try {
+				discovery = await discover(tools())
+			} catch (error) {
+				discovery = { apis: [], problems: [{ package: "pi-subagents", reason: "child-gates could not look up the pi-subagents pi loaded" }], launchToolsFound: true }
+				details.push(errorText(error))
+			}
+			problems.push(...discovery.problems)
+			if (!discovery.launchToolsFound) {
+				log("child-gates: pi reports no subagent launch tools; nothing to register")
+				return { sessionId, problems: [NO_PI_SUBAGENTS], registered: false, admitsPlacements: false }
 			}
 			const local = buildLocalPlan({ agentDir, readPackage: reader(), readExtras })
 			const plan = local.registration
-			problems.push(...local.problems)
-			const brokenPackages = [...new Set(plan.brokenPackages.map(({ name }) => name))]
-			const sentinelPath = brokenPackages.length > 0 || problems.length > 0 ? await writeSentinel(agentDir, { packages: brokenPackages, problems }) : ""
+			problems.push(...local.problems.map(({ package: name, reason }) => ({ package: name, reason })))
+			details.push(...local.problems.map((problem) => problem.detail))
+			for (const { name, reason } of plan.brokenPackages) {
+				if (!problems.some((problem) => problem.package === name)) problems.push({ package: name, reason: `is broken: ${reason}; reinstall it` })
+			}
+			const sentinelPath = problems.length > 0 ? await writeSentinel(agentDir, { problems }) : ""
 			const { extensions } = withFailureSentinel(plan, sentinelPath, problems)
 			// A child loads child-gates too, so the launches it makes are gated the same way.
 			const self = await own()
 			const withSelf = extensions.some((entry) => entry.path === self) ? extensions : [...extensions, { id: SELF_ID, path: self }]
-			const admitsPlacements = apis.every((api) => api.admitsPlacements)
-			const disposers = apis.map(
-				(api) =>
-					api.register({
-						sessionId,
-						extensions: withSelf,
-						requireForAllRunners: true,
-						...(api.admitsPlacements ? { admitPlacement } : {}),
-					}).dispose,
-			)
+			for (const api of discovery.apis) {
+				try {
+					disposers.push(
+						api.register({ sessionId, extensions: withSelf, requireForAllRunners: true, ...(api.admitsPlacements ? { admitPlacement } : {}) }).dispose,
+					)
+				} catch (error) {
+					problems.push({ package: "pi-subagents", reason: "its registry refused child-gates' registration" })
+					details.push(errorText(error))
+				}
+			}
+			const registered = disposers.length > 0
+			if (!registered && problems.length === 0) problems.push({ package: "pi-subagents", reason: "no registry took child-gates' registration" })
+			const admitsPlacements = registered && discovery.apis.every((api) => api.admitsPlacements)
 			log(
-				`child-gates: registered [${plan.registeredPackages.join(", ") || "none"}]; missing [${plan.missingPackages.join(", ") || "none"}]${brokenPackages.length ? `; broken [${brokenPackages.join(", ")}]` : ""}${problems.length ? `; launches refused: ${problems.join("; ")}` : ""}`,
+				`child-gates: registered [${plan.registeredPackages.join(", ") || "none"}] with ${disposers.length} registr${disposers.length === 1 ? "y" : "ies"}; missing [${plan.missingPackages.join(", ") || "none"}]${problems.length ? `; launches refused: ${[...problems.map((problem) => `${problem.package}: ${problem.reason}`), ...details].join("; ")}` : ""}`,
 			)
-			return { sessionId, problems, registered: true, admitsPlacements, dispose: () => { for (const dispose of disposers) dispose() } }
+			return { sessionId, problems, registered, admitsPlacements, dispose }
 		} catch (error) {
-			problems.push(errorText(error))
-			log(`child-gates: launches refused: ${problems.join("; ")}`)
-			return { sessionId, problems, registered: false, admitsPlacements: false }
+			problems.push({ package: "child-gates", reason: "its registration failed" })
+			log(`child-gates: launches refused: ${[...problems.map((problem) => `${problem.package}: ${problem.reason}`), ...details, errorText(error)].join("; ")}`)
+			return { sessionId, problems, registered: disposers.length > 0, admitsPlacements: false, dispose }
 		}
 	}
 
 	/** Drops the previous session's registration and registers `sessionId`, once even when calls overlap. */
-	const start = (sessionId: string, cwd: string | undefined): Promise<Registration> => {
+	const start = (sessionId: string): Promise<Registration> => {
 		current?.dispose?.()
 		current = undefined
 		cache.clear()
-		const done = register(sessionId, cwd).then((registration) => {
+		const done = register(sessionId).then((registration) => {
 			if (starting?.done === done) {
 				current = registration
 				starting = undefined
@@ -303,10 +276,10 @@ export function createChildGatesExtension({
 		return done
 	}
 
-	const registrationFor = (sessionId: string, cwd: string | undefined): Promise<Registration> => {
+	const registrationFor = (sessionId: string): Promise<Registration> => {
 		if (current?.sessionId === sessionId) return Promise.resolve(current)
 		if (starting?.sessionId === sessionId) return starting.done
-		return start(sessionId, cwd)
+		return start(sessionId)
 	}
 
 	/** The refusal for a launch's children, or undefined when every one of them may start. The tool call never probes a host. */
@@ -319,17 +292,19 @@ export function createChildGatesExtension({
 	}
 
 	return (pi: PiAPI) => {
+		tools = () => (typeof pi.getAllTools === "function" ? pi.getAllTools() : [])
+
 		pi.on("session_start", async (_event, ctx) => {
-			const { problems } = await start(ctx.sessionManager.getSessionId(), ctx.cwd)
-			if (problems.length > 0 && ctx.hasUI) ctx.ui?.notify(`child-gates: subagent launches are refused.\n${problems.map((problem) => `- ${problem}`).join("\n")}`, "error")
+			const { problems } = await start(ctx.sessionManager.getSessionId())
+			if (problems.length > 0 && problems[0] !== NO_PI_SUBAGENTS && ctx.hasUI) ctx.ui?.notify(notInForce(problems), "error")
 		})
 
 		// The gate lives on the launch itself, so it holds even when no session_start ran or the registration failed.
 		pi.on("tool_call", async (event, ctx) => {
 			if (!LAUNCH_TOOLS.includes(event.toolName)) return undefined
-			const registration = await registrationFor(ctx.sessionManager.getSessionId(), ctx.cwd)
-			if (registration.problems.length > 0) return { block: true, reason: notInForce(registration.problems.length) }
-			if (!registration.registered) return { block: true, reason: NO_REGISTRATION }
+			const registration = await registrationFor(ctx.sessionManager.getSessionId())
+			if (registration.problems.length > 0) return { block: true, reason: notInForce(registration.problems) }
+			if (!registration.registered) return { block: true, reason: notInForce([NO_PI_SUBAGENTS]) }
 			try {
 				const reason = launchRefusal(event, ctx.cwd ?? process.cwd(), registration.admitsPlacements)
 				return reason === undefined ? undefined : { block: true, reason }

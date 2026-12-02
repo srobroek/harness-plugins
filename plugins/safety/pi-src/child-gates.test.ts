@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { AdmitPlacement } from "./child-gates/admission.ts"
-import { supportsPlacementAdmission } from "./child-gates/admission.ts"
 import { AttestationCache, type GatePlan, type MachineTransport, selectorResolver } from "./child-gates/attestation.ts"
+import type { Discovery } from "./child-gates/discovery.ts"
 import { buildLocalPlan } from "./child-gates/local-plan.ts"
 import {
   buildRegistrationPlan,
@@ -16,7 +16,7 @@ import {
   withFailureSentinel,
 } from "./child-gates/registration.ts"
 import { SENTINEL_SOURCE } from "./child-gates/sentinel-source.ts"
-import { createChildGatesExtension, piSubagentsDirs, type RequiredChildExtensionsApi } from "./child-gates.ts"
+import { createChildGatesExtension, type SentinelFailure } from "./child-gates.ts"
 
 /** child-gates' own extension file, which children load too. */
 const CHILD_GATES_EXTENSION = "/agent/npm/node_modules/@srobroek/pi-safety/extensions/child-gates.js"
@@ -32,8 +32,12 @@ type RegistrationInput = {
 function fakeRegistration(
   record: (input: RegistrationInput) => void = () => {},
   { admitsPlacements = false, onDispose = () => {} }: { admitsPlacements?: boolean; onDispose?: () => void } = {},
-): (agentDir: string) => Promise<RequiredChildExtensionsApi[]> {
-  return async () => [{ admitsPlacements, register: (input) => { record(input); return { dispose: onDispose } } }]
+): () => Promise<Discovery> {
+  return async () => ({
+    apis: [{ id: "fake", admitsPlacements, register: (input) => { record(input as RegistrationInput); return { dispose: onDispose } } }],
+    problems: [],
+    launchToolsFound: true,
+  })
 }
 const id = (name: string, index: number) => `cg-${Buffer.from(name).toString("base64url")}-${index}`
 
@@ -388,7 +392,7 @@ describe("child-gates extension", () => {
         },
       }),
       readExtras: () => [],
-      registerRequiredChildExtensions: fakeRegistration((input) => { calls.push(input) }, { onDispose: () => { disposed++ } }),
+      discover: fakeRegistration((input) => { calls.push(input) }, { onDispose: () => { disposed++ } }),
       ownExtension: CHILD_GATES_EXTENSION,
       log: (message) => logs.push(message),
     })
@@ -421,8 +425,8 @@ describe("child-gates extension", () => {
         "broken-package": { root: "/agent/npm/node_modules/broken-package", extensions: ["./one.js", "./two.js"] },
       }),
       readExtras: () => ["broken-package"],
-      registerRequiredChildExtensions: fakeRegistration((input) => calls.push(input as (typeof calls)[number])),
-      writeSentinel: async (_agentDir, failure) => { sentinels.push(failure.packages); return "/agent/sentinel.ts" },
+      discover: fakeRegistration((input) => calls.push(input as (typeof calls)[number])),
+      writeSentinel: async (_agentDir, failure) => { sentinels.push(failure.problems.map((problem) => problem.package)); return "/agent/sentinel.ts" },
       ownExtension: CHILD_GATES_EXTENSION,
       log: (message) => logs.push(message),
     })
@@ -430,7 +434,7 @@ describe("child-gates extension", () => {
     await pi.handler("session_start")({}, { sessionManager: { getSessionId: () => "session" } })
     expect(sentinels).toEqual([["broken-package"]])
     expect(calls[0]?.extensions).toEqual([{ id: "cg-sentinel", path: "/agent/sentinel.ts" }, { id: "cg-self", path: CHILD_GATES_EXTENSION }])
-    expect(logs[0]).toContain("broken [broken-package]")
+    expect(logs[0]).toContain("broken-package: does not resolve")
   })
 
   test("registers its own file once, so a child's own launches are gated too", async () => {
@@ -447,7 +451,7 @@ describe("child-gates extension", () => {
         },
       }),
       readExtras: () => [source],
-      registerRequiredChildExtensions: fakeRegistration((input) => calls.push(input as (typeof calls)[number])),
+      discover: fakeRegistration((input) => calls.push(input as (typeof calls)[number])),
       ownExtension: CHILD_GATES_EXTENSION,
       log: () => {},
     })
@@ -464,17 +468,17 @@ describe("child-gates extension", () => {
 const session = (id = "session", cwd?: string) => ({ sessionManager: { getSessionId: () => id }, hasUI: false, ...(cwd ? { cwd } : {}) })
 
 /** child-gates over a real agent directory, with pi-subagents' registration and the sentinel writer recorded. */
-function gatesIn(dir: string, register?: () => Promise<never>) {
+function gatesIn(dir: string, register?: () => Promise<Discovery>) {
   const pi = fakePi()
   const calls: RegistrationInput[] = []
-  const sentinels: { packages: string[]; problems: string[] }[] = []
+  const sentinels: SentinelFailure[] = []
   // A builtin `coder` agent with no machine, so launches resolve to local children.
   writeFiles(dir, { "builtin-agents/coder.md": "---\nname: coder\n---\nbody\n" })
   createChildGatesExtension({
     agentDir: dir,
     home: dir,
     builtinAgentDirs: [path.join(dir, "builtin-agents")],
-    registerRequiredChildExtensions: register ?? fakeRegistration((input) => { calls.push(input) }),
+    discover: register ?? fakeRegistration((input) => { calls.push(input) }),
     writeSentinel: async (_agentDir, failure) => { sentinels.push(failure); return path.join(dir, "sentinel.ts") },
     ownExtension: CHILD_GATES_EXTENSION,
     log: () => {},
@@ -524,12 +528,12 @@ describe("child-gates fails closed on an invalid child-gates key", () => {
     ["extraPackages that is not an array", { "settings.json": settings({ extraPackages: "@acme/pi-gate" }) }, "extraPackages must be an array"],
     ["a padded name", { "settings.json": settings({ extraPackages: [" @acme/pi-gate"] }) }, "extraPackages must be an array of non-empty package names"],
     ["a refused git source", { "settings.json": settings({ extraPackages: ["git:github.com/acme"] }) }, "entry 'git:github.com/acme' is not a git source"],
-    ["an npm package that is not installed", { "settings.json": settings({ extraPackages: ["@acme/pi-gate"] }) }, 'key "child-gates": extraPackages entry \'@acme/pi-gate\' is not installed'],
-    ["a git package that is not cloned", { "settings.json": settings({ extraPackages: ["git:github.com/acme/gates"] }) }, "entry 'git:github.com/acme/gates' is not installed"],
+    ["an npm package that is not installed", { "settings.json": settings({ extraPackages: ["@acme/pi-gate"] }) }, "@acme/pi-gate: is named in extraPackages but not installed"],
+    ["a git package that is not cloned", { "settings.json": settings({ extraPackages: ["git:github.com/acme/gates"] }) }, "git:github.com/acme/gates: is named in extraPackages but not installed"],
     [
       "an installed package whose listed file is missing",
       { "settings.json": settings({ extraPackages: ["@acme/pi-gate"] }), "npm/node_modules/@acme/pi-gate/package.json": manifest(["./gone.ts"]) },
-      "entry '@acme/pi-gate' does not resolve: pi.extensions[0] './gone.ts'",
+      "@acme/pi-gate: does not resolve: pi.extensions[0] './gone.ts'",
     ],
   ]
 
@@ -541,7 +545,8 @@ describe("child-gates fails closed on an invalid child-gates key", () => {
         const verdict = await gates.launch(toolName, input)
         expect(verdict?.block).toBe(true)
         expect(verdict?.reason).toContain("without its required safety gates")
-        expect(verdict?.reason).toContain('Fix the "child-gates" key in pi\'s user settings')
+        expect(verdict?.reason).toContain(detail)
+        expect(verdict?.reason).toContain('the "child-gates" key in pi\'s user settings')
         expect(verdict?.reason).toContain("/reload")
         expect(verdict?.reason).not.toContain(dir)
       })
@@ -552,7 +557,8 @@ describe("child-gates fails closed on an invalid child-gates key", () => {
         const gates = gatesIn(dir)
         await gates.start()
         expect(gates.calls[0]?.extensions).toContainEqual({ id: "cg-sentinel", path: path.join(dir, "sentinel.ts") })
-        expect(gates.sentinels[0]?.problems.join("\n")).toContain(detail)
+        expect(gates.sentinels[0]?.problems.map((problem) => `${problem.package}: ${problem.reason}`).join("\n")).toContain(detail)
+        expect(JSON.stringify(gates.sentinels[0])).not.toContain(dir)
       })
     })
   })
@@ -603,42 +609,28 @@ describe("child-gates fails closed on an invalid child-gates key", () => {
   test("a launch in a session child-gates has not started registers first, once", async () => {
     await withAgentDirAsync({ "settings.json": settings({ extraPackages: ["@acme/pi-gate"] }) }, async (dir) => {
       const gates = gatesIn(dir)
-      expect((await gates.launch("subagent", { agent: "coder", task: "t" }, "fresh"))?.reason).toContain("(1 problem)")
+      expect((await gates.launch("subagent", { agent: "coder", task: "t" }, "fresh"))?.reason).toContain("@acme/pi-gate: is named in extraPackages but not installed")
       expect((await gates.launch("subagent", { agent: "coder", task: "t" }, "fresh"))?.block).toBe(true)
       expect(gates.calls).toHaveLength(1)
     })
   })
 
-  test("a registration that throws refuses every launch without leaking its error", async () => {
+  test("a discovery that throws refuses every launch without leaking its error", async () => {
     await withAgentDirAsync({}, async (dir) => {
       const gates = gatesIn(dir, async () => { throw new Error(`pi-subagents is installed but its required child-extension API is unavailable at ${dir}`) })
       await gates.start()
       const verdict = await gates.launch("subagent", { agent: "coder", task: "t" })
-      expect(verdict?.reason).toContain("(1 problem)")
+      expect(verdict?.reason).toContain("pi-subagents: child-gates could not look up the pi-subagents pi loaded")
+      expect(verdict?.reason).toContain("are not protected")
       expect(verdict?.reason).not.toContain(dir)
     })
   })
 
-  // P1-7: a launch tool exists only when pi-subagents is loaded, so finding no install to register with fails closed.
-  test("finding no pi-subagents install refuses every launch", async () => {
+  test("pi reporting no launch tools refuses a launch that arrives anyway", async () => {
     await withAgentDirAsync({}, async (dir) => {
-      const gates = gatesIn(dir, async () => [] as never)
+      const gates = gatesIn(dir, async () => ({ apis: [], problems: [], launchToolsFound: false }))
       await gates.start()
-      for (const [, toolName, input] of LAUNCHES) expect((await gates.launch(toolName, input))?.reason).toContain("found no pi-subagents install")
-    })
-  })
-
-  test("a project npm install and a git install of pi-subagents are found next to the user one", async () => {
-    await withAgentDirAsync({
-      "npm/node_modules/pi-subagents/package.json": "{}",
-      "git/github.com/acme/pi-subagents/package.json": "{}",
-      "project/.pi/npm/node_modules/pi-subagents/package.json": "{}",
-    }, async (dir) => {
-      expect(piSubagentsDirs(dir, path.join(dir, "project")).sort()).toEqual([
-        path.join(dir, "git/github.com/acme/pi-subagents"),
-        path.join(dir, "npm/node_modules/pi-subagents"),
-        path.join(dir, "project/.pi/npm/node_modules/pi-subagents"),
-      ])
+      for (const [, toolName, input] of LAUNCHES) expect((await gates.launch(toolName, input))?.reason).toContain("pi reports no pi-subagents that registered the launch tools")
     })
   })
 
@@ -652,16 +644,26 @@ describe("child-gates fails closed on an invalid child-gates key", () => {
 })
 
 describe("the sentinel", () => {
-  test("fails child startup with the problems and the broken packages it was written for", async () => {
+  test("fails child startup with each package and reason it was written for, naming no path", async () => {
     await withAgentDirAsync({}, async (dir) => {
       writeFileSync(path.join(dir, "failure-x.ts"), SENTINEL_SOURCE)
-      writeFileSync(path.join(dir, "failure-x.json"), JSON.stringify({ packages: ["broken-package"], problems: ["/agent/settings.json key \"child-gates\": extraPackages entry '@acme/pi-gate' is not installed"] }))
+      writeFileSync(path.join(dir, "failure-x.json"), JSON.stringify({ problems: [{ package: "@acme/pi-gate", reason: "is named in extraPackages but not installed" }, { package: "broken-package", reason: "is broken" }] }))
       const { default: sentinel } = await import(path.join(dir, "failure-x.ts"))
       let start: (() => void) | undefined
       sentinel({ on: (_event: string, handler: () => void) => { start = handler } })
-      expect(() => start?.()).toThrow("entry '@acme/pi-gate' is not installed")
-      expect(() => start?.()).toThrow("broken for broken-package")
-      expect(() => start?.()).toThrow('Fix the "child-gates" key in settings.json in the Pi agent directory')
+      expect(() => start?.()).toThrow("- @acme/pi-gate: is named in extraPackages but not installed")
+      expect(() => start?.()).toThrow("- broken-package: is broken")
+      expect(() => start?.()).toThrow('the "child-gates" key in pi\'s user settings')
+    })
+  })
+
+  test("an unreadable failure record still fails the child", async () => {
+    await withAgentDirAsync({}, async (dir) => {
+      writeFileSync(path.join(dir, "failure-y.ts"), SENTINEL_SOURCE)
+      const { default: sentinel } = await import(path.join(dir, "failure-y.ts"))
+      let start: (() => void) | undefined
+      sentinel({ on: (_event: string, handler: () => void) => { start = handler } })
+      expect(() => start?.()).toThrow("its failure record cannot be read")
     })
   })
 })
@@ -704,7 +706,7 @@ function machineGates(dir: string, transport: MachineTransport, { admitsPlacemen
     home: dir,
     builtinAgentDirs: [path.join(dir, "builtin-agents")],
     readExtras: () => [],
-    registerRequiredChildExtensions: fakeRegistration((input) => { calls.push(input) }, { admitsPlacements }),
+    discover: fakeRegistration((input) => { calls.push(input) }, { admitsPlacements }),
     machines: { resolve: selectorResolver, transport },
     cache: new AttestationCache(),
     ...(probeTimeoutMs !== undefined ? { probeTimeoutMs } : {}),
@@ -751,36 +753,118 @@ describe("the plan command", () => {
   })
 })
 
-describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admitPlacement)", () => {
-  test("through the real pi-subagents 0.90.0 API, the registration refuses machine, pane and external children and admits local ones", async () => {
+/** The pi-subagents 0.90.0 install in this repository's node_modules. */
+const PI_SUBAGENTS_DIR = path.join(import.meta.dir, "..", "..", "..", "node_modules", "pi-subagents")
+
+/** The real registry module; every copy of pi-subagents in this process shares its global registry. */
+const realRegistry = () => import(path.join(PI_SUBAGENTS_DIR, "src", "shared", "required-child-extensions.js"))
+
+/** Copies the parts of pi-subagents 0.90.0 that its required-child-extensions export needs to `dest`, as another install. */
+function copyPiSubagents(dest: string): string {
+  const bundle = path.join(PI_SUBAGENTS_DIR, "bundle")
+  const entry = readFileSync(path.join(bundle, "required-child-extensions.js"), "utf8")
+  const files = ["required-child-extensions.js", ...[...entry.matchAll(/from "\.\/([^"]+)"/g)].map((match) => match[1] as string)]
+  mkdirSync(path.join(dest, "bundle"), { recursive: true })
+  for (const file of files) copyFileSync(path.join(bundle, file), path.join(dest, "bundle", file))
+  copyFileSync(path.join(PI_SUBAGENTS_DIR, "package.json"), path.join(dest, "package.json"))
+  writeFileSync(path.join(dest, "bundle", "index.js"), "export default () => {}")
+  return path.join(dest, "bundle", "index.js")
+}
+
+/** The launch tools as pi reports them, registered by the extension files given. */
+const launchTools = (subagent: string | undefined, subagentLaunch = subagent) => [
+  { name: "read", sourceInfo: { path: "builtin:read" } },
+  { name: "subagent", sourceInfo: subagent === undefined ? {} : { path: subagent } },
+  { name: "subagent_launch", sourceInfo: subagentLaunch === undefined ? {} : { path: subagentLaunch } },
+]
+
+/** child-gates over `dir` with the default discovery, given the tools pi reports. */
+function realGates(dir: string, tools: ReturnType<typeof launchTools>) {
+  const pi = fakePi({ getAllTools: () => tools })
+  const sessionId = `real-${path.basename(dir)}-${Math.random().toString(36).slice(2)}`
+  writeFileSync(path.join(dir, "own.ts"), "export default () => {}")
+  createChildGatesExtension({
+    agentDir: dir,
+    home: dir,
+    builtinAgentDirs: [path.join(dir, "builtin-agents")],
+    readExtras: () => [],
+    ownExtension: path.join(dir, "own.ts"),
+    log: () => {},
+  })(pi.api as never)
+  const launch = (input: Record<string, unknown>, toolName = "subagent") =>
+    pi.handler("tool_call")({ toolName, input }, session(sessionId, dir)) as Promise<{ block: true; reason: string } | undefined>
+  return {
+    sessionId,
+    start: () => pi.handler("session_start")({}, session(sessionId, dir)),
+    stop: () => pi.handler("session_shutdown")(),
+    launch,
+  }
+}
+
+describe("the real pi-subagents 0.90.0 registry", () => {
+  test("the registration refuses machine, pane and external children and admits local ones", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const shared = await import(path.join(import.meta.dir, "..", "..", "..", "node_modules", "pi-subagents", "src", "shared", "required-child-extensions.js"))
-      const piDir = path.join(import.meta.dir, "..", "..", "..", "node_modules", "pi-subagents")
-      const pi = fakePi()
-      const sessionId = `real-${path.basename(dir)}`
-      writeFileSync(path.join(dir, "own.ts"), "export default () => {}")
-      createChildGatesExtension({
-        agentDir: dir,
-        home: dir,
-        readExtras: () => [],
-        registerRequiredChildExtensions: async () => {
-          const api = await import(path.join(piDir, "src", "api", "required-child-extensions.js"))
-          return [{ register: api.registerRequiredChildExtensions, admitsPlacements: supportsPlacementAdmission(api) }]
-        },
-        ownExtension: path.join(dir, "own.ts"),
-        log: () => {},
-      })(pi.api as never)
-      await pi.handler("session_start")({}, session(sessionId, dir))
-      const snapshot = shared.resolveRequiredChildExtensions(sessionId)
+      const shared = await realRegistry()
+      const gates = realGates(dir, launchTools(path.join(PI_SUBAGENTS_DIR, "bundle", "index.js")))
+      await gates.start()
+      const snapshot = shared.resolveRequiredChildExtensions(gates.sessionId)
       const admit = (launch: Record<string, unknown>) => () => shared.assertRequiredChildExtensionsAdmitted([snapshot], { agent: "coder", ...launch })
       expect(admit({ runnerType: "pi" })).not.toThrow()
       expect(admit({ runnerType: "pi", machine: "box" })).toThrow("cannot run on machine 'box'")
       expect(admit({ runnerType: "pi", machine: "local" })).toThrow("cannot run on machine 'local'")
       expect(admit({ runnerType: "external-cli" })).toThrow("runner.type='external-cli'")
-      await pi.handler("session_shutdown")()
+      expect(await gates.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      await gates.stop()
+      expect(shared.resolveRequiredChildExtensions(gates.sessionId)).toEqual([])
     })
   })
 
+  // P1 install discovery: the package comes from the provenance pi reports, wherever pi installed it.
+  test.each([
+    ["a project git install", "project/.pi/git/github.com/acme/pi-subagents"],
+    ["a local package source", "vendor/forks/pi-subagents"],
+    ["a legacy global npm install", "global/lib/node_modules/pi-subagents"],
+  ])("%s that pi loaded is found and registered with", async (_name, where) => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const gates = realGates(dir, launchTools(copyPiSubagents(path.join(dir, where))))
+      await gates.start()
+      expect(shared.resolveRequiredChildExtensions(gates.sessionId).map((entry: { id: string }) => entry.id)).toContain("cg-self")
+      expect(await gates.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      await gates.stop()
+    })
+  })
+
+  test("an unreadable candidate does not stop the others, and the launch tools still fail closed", async () => {
+    await withAgentDirAsync({ ...MACHINE_FILES, "broken/pi-subagents/package.json": "{", "broken/pi-subagents/bundle/index.js": "" }, async (dir) => {
+      const shared = await realRegistry()
+      const good = copyPiSubagents(path.join(dir, "good/pi-subagents"))
+      const gates = realGates(dir, launchTools(path.join(dir, "broken/pi-subagents/bundle/index.js"), good))
+      await gates.start()
+      const ids = shared.resolveRequiredChildExtensions(gates.sessionId).map((entry: { id: string }) => entry.id)
+      expect(ids).toContain("cg-self")
+      // The sentinel fails a local child that starts on a route the tool call does not see.
+      expect(ids).toContain("cg-sentinel")
+      const verdict = await gates.launch({ agent: "coder", task: "t" })
+      expect(verdict?.reason).toContain("pi-subagents: the package that registered the subagent tool offers no usable registry: its package.json cannot be read")
+      expect(verdict?.reason).not.toContain(dir)
+      await gates.stop()
+    })
+  })
+
+  test("no reported source refuses every launch and says the other routes are unprotected", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const gates = realGates(dir, launchTools(undefined))
+      await gates.start()
+      const verdict = await gates.launch({ agent: "coder", task: "t" })
+      expect(verdict?.reason).toContain("pi does not report which file registered the subagent tool")
+      expect(verdict?.reason).toContain("(RPC, slash commands, schedules, auto-resume) are not protected")
+      await gates.stop()
+    })
+  })
+})
+
+describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admitPlacement)", () => {
   test("every registration requires the gates for every runner and offers no callback", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const gates = machineGates(dir, mirror(dir).transport)
