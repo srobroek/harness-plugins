@@ -1,3 +1,9 @@
+## repomix [0.8.0](https://github.com/srobroek/harness-plugins/compare/repomix--v0.7.0...repomix--v0.8.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## repomix [0.7.0](https://github.com/srobroek/harness-plugins/compare/repomix--v0.6.3...repomix--v0.7.0) (2026-11-26)
 
 ### Features

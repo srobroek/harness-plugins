@@ -2423,7 +2423,7 @@
     },
     {
       "name": "repomix",
-      "version": "0.7.0",
+      "version": "0.8.0",
       "description": "Pack a local or remote repo into one file with repomix for bulk context: external repos, module packs and version diffs.",
       "category": "development",
       "harnesses": {
