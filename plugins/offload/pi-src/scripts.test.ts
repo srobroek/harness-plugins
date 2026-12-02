@@ -203,7 +203,7 @@ describe("cleanup script", () => {
   /** A linked worktree on a new branch; `pushed` pushes the branch so no commit is local only. */
   function worktree(pushed: boolean): string {
     tree += 1
-    const path = join(clone + ".worktrees", `t${tree}`)
+    const path = join(`${clone}.worktrees`, `t${tree}`)
     git(clone, "worktree", "add", "--quiet", "-b", `lane-${tree}`, path, "origin/main")
     // Unique content: two commits with the same tree, parent and second would share a SHA.
     writeFileSync(join(path, "work.txt"), `work ${tree}\n`)

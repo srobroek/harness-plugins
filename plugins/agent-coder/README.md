@@ -40,19 +40,15 @@ Its permissions are an allowlist; every other tool, questions included, is denie
 | `dep_scan`, `dep_apply` | Dependency upgrades (dep-update plugin); `dep_apply` still prompts per bump |
 | `version_gap_scan` | Offline dependency inventory for upgrade research (whats-new plugin) |
 
-It may spawn four helpers and names no `tier` in those calls; each helper uses its
-own tier:
-
-- `explore`: broad read-only lookups across unfamiliar files.
-- `mechanic`: decided mechanical edits, such as renames, bulk moves and formatting.
-  The coder does feature work, fixes and tests itself.
-- `operator`: one bounded command with long output, returning only the requested
-  lines.
-- `code-reviewer`: diff reviews when requested or when changes touch security, data
-  integrity, concurrency or a public contract.
-
-`operator` requires the delivery plugin; `code-reviewer` requires agent-reviewer.
-Without those plugins, their permission allows are inert.
+It spawns no subagents. When it needs helpers (a broad lookup, a decided mechanical
+edit, a long command, a debug pass or a review), it asks its supervisor once, as a
+decision request with one `DELEGATE <agent>: <task>` line per helper, each naming a
+cheap tier, the inputs and the output it wants. The supervisor runs the helpers and
+answers with one reply. Under pi-subagents the request is a `contact_supervisor` call
+with `reason: "need_decision"`, answered by one `subagent_supervisor` reply. The same
+rule works on a Herdr saved machine, where pi-subagents refuses nested delegation.
+Without a reachable supervisor, the coder does the work itself or names the helpers it
+needs in its report.
 
 `.env` reads and `external_directory` ask. `find_tools_scan` is denied: adopting new
 tools is not development work.

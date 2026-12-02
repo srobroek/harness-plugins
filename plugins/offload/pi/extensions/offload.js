@@ -4,10 +4,11 @@
 import { Type } from "typebox";
 
 // plugins/offload/pi-src/scripts/cleanup.sh
-var cleanup_default = `# offload cleanup. Removes one linked worktree after its branch has landed. Never forces:
-# it refuses a main checkout, a dirty worktree and commits that no remote ref holds.
+var cleanup_default = `# offload cleanup. Removes one linked worktree of the configured clone after its branch has landed.
+# Never forces: it refuses a worktree outside the worktree root, one of another repository, a main
+# checkout, a dirty worktree and commits that no remote ref holds.
 # Idempotent: a worktree that is already gone reports "absent".
-# Arguments: $1 = worktree path ("~/" is expanded).
+# Arguments: $1 = worktree path, $2 = the configured clone, $3 = the worktree root ("~/" is expanded).
 # Prints tab-separated "key value" lines; the last line is "ok" or "fail<TAB>reason".
 set -u
 
@@ -24,41 +25,71 @@ expand() {
     *) printf '%s' "$1" ;;
   esac
 }
+# The physical path of an existing directory, symlinks resolved; empty when it cannot be entered.
+physical() { (cd "$1" 2>/dev/null && pwd -P); }
 
 worktree=$(expand "$1")
+clone=$(expand "$2")
+root=$(expand "$3")
 emit path "$worktree"
-if [ ! -e "$worktree" ]; then
+
+command -v git >/dev/null 2>&1 || fail "git.missing: git is not on PATH"
+rootdir=$(physical "$root")
+[ -n "$rootdir" ] || fail "confine.root: the worktree root does not exist; nothing was removed"
+clonedir=$(physical "$clone")
+[ -n "$clonedir" ] || fail "confine.clone: the configured clone does not exist; nothing was removed"
+clonecommon=$(git -C "$clonedir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) ||
+  fail "confine.clone: the configured clone is not a git checkout; nothing was removed"
+clonecommon=$(physical "$clonecommon")
+[ -n "$clonecommon" ] || fail "confine.clone: cannot resolve the clone's git directory; nothing was removed"
+
+if [ ! -e "$worktree" ] && [ ! -L "$worktree" ]; then
+  parent=$(physical "$(dirname "$worktree")")
+  case $parent/ in
+    "$rootdir"/*) ;;
+    *) fail "confine.root: the path is not under the worktree root; nothing was removed" ;;
+  esac
   emit state absent
   printf 'ok\\n'
   exit 0
 fi
 
-command -v git >/dev/null 2>&1 || fail "git.missing: git is not on PATH"
-gitdir=$(git -C "$worktree" rev-parse --path-format=absolute --git-dir 2>/dev/null) || fail "worktree.git: the path is not a git worktree"
-common=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || fail "worktree.git: the path is not a git worktree"
-[ "$gitdir" != "$common" ] || fail "worktree.main: the path is a main checkout; only linked worktrees are removed"
-top=$(git -C "$worktree" rev-parse --show-toplevel 2>/dev/null) || fail "worktree.git: the path is not a git worktree"
-[ "$(cd "$top" && pwd -P)" = "$(cd "$worktree" && pwd -P)" ] || fail "worktree.top: the path is inside a worktree, not its top directory"
+target=$(physical "$worktree")
+[ -n "$target" ] || fail "worktree.git: the path is not a directory"
+case $target in
+  "$rootdir"/*) ;;
+  *) fail "confine.root: the path is not under the worktree root once symlinks are resolved; nothing was removed" ;;
+esac
 
-changed=$(git -C "$worktree" status --porcelain --untracked-files=all | wc -l | tr -d ' ')
+gitdir=$(git -C "$target" rev-parse --path-format=absolute --git-dir 2>/dev/null) || fail "worktree.git: the path is not a git worktree"
+common=$(git -C "$target" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || fail "worktree.git: the path is not a git worktree"
+[ "$(physical "$common")" = "$clonecommon" ] || fail "confine.repository: the worktree belongs to another repository than the configured clone; nothing was removed"
+[ "$gitdir" != "$common" ] || fail "worktree.main: the path is a main checkout; only linked worktrees are removed"
+top=$(git -C "$target" rev-parse --show-toplevel 2>/dev/null) || fail "worktree.git: the path is not a git worktree"
+[ "$(physical "$top")" = "$target" ] || fail "worktree.top: the path is inside a worktree, not its top directory"
+
+changed=$(git -C "$target" status --porcelain --untracked-files=all | wc -l | tr -d ' ')
 [ "$changed" = 0 ] || fail "worktree.dirty: $changed changed or untracked paths; commit and push them or discard them first"
-unpushed=$(git -C "$worktree" rev-list --count HEAD --not --remotes 2>/dev/null) || fail "worktree.head: cannot read HEAD"
+unpushed=$(git -C "$target" rev-list --count HEAD --not --remotes 2>/dev/null) || fail "worktree.head: cannot read HEAD"
 [ "$unpushed" = 0 ] || fail "worktree.unpushed: $unpushed commits are on no remote ref; push them first"
 
-branch=$(git -C "$worktree" symbolic-ref --quiet --short HEAD 2>/dev/null)
-git --git-dir="$common" worktree remove "$worktree" >&2 || fail "worktree.remove: git worktree remove refused"
+branch=$(git -C "$target" symbolic-ref --quiet --short HEAD 2>/dev/null)
+git --git-dir="$clonecommon" worktree remove "$target" >&2 || fail "worktree.remove: git worktree remove refused"
 emit branch "$branch"
 emit state removed
 printf 'ok\\n'
 `;
 
 // plugins/offload/pi-src/scripts/probe.sh
-var probe_default = `# offload doctor probe. Read-only: prints one tab-separated "key value..." line per fact.
+var probe_default = `# offload doctor probe. Read-only: prints one tab-separated "key value..." line per fact and ends with
+# "probe_done 1"; output without that line is incomplete and is not read.
 # Arguments: $1 = clone path on this machine (may be empty; "~/" is expanded). pi list and df
 # run there when it exists, else in the current directory (the session directory at home, $HOME over ssh).
 set -u
 export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+# The same transport allowlist as provision, for the clone check's git ls-remote.
+export GIT_ALLOW_PROTOCOL=https:ssh:file
 
 emit() {
   printf '%s' "$1"
@@ -86,6 +117,17 @@ hash_file() {
 
 dir=$(expand "\${1:-}")
 emit probe 1
+
+# Host identity, so a saved machine that resolves to the home machine is never updated as a remote.
+emit host_name "$(hostname 2>/dev/null || uname -n 2>/dev/null)"
+machine_id=""
+for file in /etc/machine-id /var/lib/dbus/machine-id; do
+  if [ -z "$machine_id" ] && [ -r "$file" ]; then machine_id=$(head -n 1 "$file"); fi
+done
+if [ -z "$machine_id" ] && command -v ioreg >/dev/null 2>&1; then
+  machine_id=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | sed -n 's/.*"IOPlatformUUID" = "\\([^"]*\\)".*/\\1/p' | head -n 1)
+fi
+emit machine_id "$machine_id"
 
 if command -v pi >/dev/null 2>&1; then
   emit pi "$(pi --version 2>/dev/null | head -n 1)"
@@ -129,9 +171,18 @@ else
   emit child_gates_settings no
 fi
 
-# STUB: the safety plugin's gate plan, when the machine has the command (see plan.ts).
+# STUB: the safety plugin's gate plan (see plan.ts). Three states: the command is missing
+# (unavailable), it exited nonzero (failed), or it reported a plan. The command's own exit status is
+# checked before its output is used; tr then only joins the captured JSON onto one line.
 if command -v child-gates-plan >/dev/null 2>&1; then
-  emit gate_plan "$(child-gates-plan --json 2>/dev/null | tr -d '\\n\\r\\t')"
+  if plan=$(child-gates-plan --json 2>/dev/null); then
+    emit gate_plan_state reported
+    emit gate_plan "$(printf '%s' "$plan" | tr -d '\\n\\r\\t')"
+  else
+    emit gate_plan_state failed
+  fi
+else
+  emit gate_plan_state unavailable
 fi
 
 diskdir=$PWD
@@ -158,6 +209,10 @@ if [ -n "$dir" ]; then
     emit clone absent
   fi
 fi
+
+# The completion marker: a probe without it (cut off, timed out) is never read.
+emit probe_done 1
+exit 0
 `;
 
 // plugins/offload/pi-src/scripts/provision.sh
@@ -169,6 +224,9 @@ var provision_default = `# offload provision. Idempotent: clones or updates the 
 set -u
 export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+# Only these transports run, whatever the URL or a url.*.insteadOf rewrite says: ext::, fd::, git://
+# and http:// never run. GIT_ALLOW_PROTOCOL overrides every protocol.*.allow setting.
+export GIT_ALLOW_PROTOCOL=https:ssh:file
 
 emit() { printf '%s\\t%s\\n' "$1" "$2"; }
 fail() {
@@ -360,7 +418,11 @@ function parseMachines(text) {
 function findMachine(machines, name) {
   if (name === "local")
     return 'machine "local" is this machine; offload works on Herdr saved machines only';
-  const machine = machines.find((entry) => entry.label === name) ?? machines.find((entry) => entry.id === name);
+  const byId = machines.find((entry) => entry.id === name);
+  const matches = byId === undefined ? machines.filter((entry) => entry.label === name) : [byId];
+  if (matches.length > 1)
+    return `machine label ${JSON.stringify(name)} is ambiguous in Herdr; use its profile id`;
+  const machine = matches[0];
   if (machine === undefined)
     return `machine ${JSON.stringify(name)} is not a Herdr saved machine (herdr machine list)`;
   if (!machine.enabled)
@@ -505,9 +567,21 @@ function repoName(url) {
   const last = url.replace(/\/+$/, "").split(/[/:]/).at(-1)?.replace(/\.git$/, "");
   return last && /^[A-Za-z0-9._-]+$/.test(last) && last !== "." && last !== ".." ? last : undefined;
 }
+function urlProtocol(url) {
+  if (url.includes("::"))
+    return;
+  const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(url)?.[1]?.toLowerCase();
+  if (scheme !== undefined)
+    return scheme === "https" || scheme === "ssh" || scheme === "file" ? scheme : undefined;
+  if (url.startsWith("/"))
+    return "file";
+  return /^([A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+:[^/]/.test(url) && !url.slice(0, url.indexOf(":")).includes("/") ? "ssh" : undefined;
+}
 function checkRepoUrl(url) {
   if (url === "" || url.startsWith("-") || /\s/.test(url) || hasControl(url))
     return "repoUrl must be one word that does not start with -";
+  if (urlProtocol(url) === undefined)
+    return "repoUrl must use https://, ssh://, user@host:path, file:// or an absolute path; other git transports never run";
   if (repoName(url) === undefined)
     return "repoUrl must end in a repository name";
   return;
@@ -532,7 +606,7 @@ function provisionPaths(params) {
   if (urlProblem !== undefined)
     return urlProblem;
   const path = (params.path ?? `${DEFAULT_ROOT}/${repoName(params.repoUrl)}`).replace(/\/+$/, "");
-  const worktreeRoot = (params.worktreeRoot ?? `${path}.worktrees`).replace(/\/+$/, "");
+  const worktreeRoot = (params.worktreeRoot ?? defaultWorktreeRoot(path)).replace(/\/+$/, "");
   return checkPath(path, "path") ?? checkPath(worktreeRoot, "worktreeRoot") ?? { path, worktreeRoot };
 }
 async function provision(params, transport, signal) {
@@ -566,11 +640,17 @@ async function updateMachine(transport, self, signal) {
     return failed;
   return { ok: true, machine: transport.machine, updated: values(lines, "updated") };
 }
-async function cleanup(params, transport, signal) {
-  const problem = checkPath(params.worktree, "worktree");
+function defaultWorktreeRoot(clone) {
+  return `${clone.replace(/\/+$/, "")}.worktrees`;
+}
+async function cleanup(params, clone, transport, signal) {
+  if (clone === undefined)
+    return { ok: false, machine: transport.machine, error: `confine.clone: no subagents.machines cwd for this machine; run offload_provision first` };
+  const root = params.worktreeRoot ?? defaultWorktreeRoot(clone);
+  const problem = checkPath(params.worktree, "worktree") ?? checkPath(clone, "clone") ?? checkPath(root, "worktreeRoot");
   if (problem !== undefined)
     return { ok: false, machine: transport.machine, error: `input: ${problem}` };
-  const result = await transport.run(cleanup_default, [params.worktree], { timeoutMs: CLEANUP_TIMEOUT_MS, signal });
+  const result = await transport.run(cleanup_default, [params.worktree, clone, root], { timeoutMs: CLEANUP_TIMEOUT_MS, signal });
   const lines = parseLines(result.stdout);
   const failed = failure(transport.machine, lines, result);
   if (failed !== undefined)
@@ -703,9 +783,19 @@ function number(text) {
   const parsed = Number(text);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
+function readGatePlanState(state, json) {
+  if (state === "unavailable")
+    return { state: "unavailable" };
+  if (state === "failed")
+    return { state: "invalid", detail: "child-gates-plan exited nonzero" };
+  if (state !== "reported")
+    return { state: "invalid", detail: "the probe reported no gate-plan state" };
+  const plan = json === undefined ? undefined : parseGatePlan(json);
+  return plan === undefined ? { state: "invalid", detail: "child-gates-plan output is not a gate plan" } : { state: "valid", plan };
+}
 function parseProbe(stdout) {
   const lines = parseLines(stdout);
-  if (value(lines, "probe") !== "1")
+  if (value(lines, "probe") !== "1" || value(lines, "probe_done") !== "1")
     return;
   const packages = new Map;
   const extensions = new Map;
@@ -725,14 +815,15 @@ function parseProbe(stdout) {
     dirty: number(value(lines, "clone_dirty")) ?? 0
   } : undefined;
   const childGatesSettings = value(lines, "child_gates_settings") === "yes";
-  const reported = value(lines, "gate_plan");
-  const plan = (reported === undefined ? undefined : parseGatePlan(reported)) ?? approximatePlan(packages, extensions, childGatesSettings);
   return {
+    hostName: value(lines, "host_name") ?? "",
+    machineId: value(lines, "machine_id") ?? "",
     pi: value(lines, "pi") ?? "",
     packages,
     extensions,
     childGatesSettings,
-    plan,
+    gatePlan: readGatePlanState(value(lines, "gate_plan_state"), value(lines, "gate_plan")),
+    approximation: approximatePlan(packages, extensions, childGatesSettings),
     diskKb: number(value(lines, "disk_kb")),
     load: number(value(lines, "load")),
     cpus: number(value(lines, "cpus")),
@@ -753,6 +844,10 @@ function piCheck(home, remote) {
   const behind = compareVersions(home.pi, remote.pi) === -1;
   return check("pi", "fail", `pi: home ${home.pi}, machine ${remote.pi}${behind ? "; home is behind: run `pi update --self` and `/reload` at home" : ""}`);
 }
+var PROJECT_DRIFT_HINT = "project packages are not updated by fix (it runs pi update --extensions --no-approve from $HOME); trust the clone, then run `pi update --extensions` in it";
+function packageDrift(home, remote) {
+  return [...home.packages].filter(([name, version]) => remote.packages.get(name) !== version).map(([name]) => ({ name, project: name.startsWith("project ") }));
+}
 function packagesCheck(home, remote) {
   if (home.packages.size === 0)
     return check("packages", "skip", "home lists no pi packages");
@@ -770,19 +865,36 @@ function packagesCheck(home, remote) {
   }
   if (problems.length === 0)
     return check("packages", "pass", `${home.packages.size} packages match`);
-  return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}`);
+  const project = packageDrift(home, remote).some((entry) => entry.project) ? `; ${PROJECT_DRIFT_HINT}` : "";
+  return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}${project}`);
+}
+function validPlans(home, remote) {
+  return home.gatePlan.state === "valid" && remote.gatePlan.state === "valid" ? { home: home.gatePlan.plan, remote: remote.gatePlan.plan } : undefined;
+}
+function planProblem(side, state) {
+  if (state.state === "valid")
+    return;
+  return state.state === "unavailable" ? `${side}: child-gates-plan is not on the PATH` : `${side}: ${state.detail}`;
 }
 function childGatesCheck(home, remote) {
-  if (home.plan.extensions.length === 0 && home.plan.packages.length === 0 && !home.plan.settingsKey)
-    return check("child-gates", "skip", "child-gates is not installed at home");
-  const differences = diffPlans(home.plan, remote.plan);
-  const source = home.plan.origin === "child-gates-plan" && remote.plan.origin === "child-gates-plan" ? "plan" : "approximated plan";
+  const plans = validPlans(home, remote);
+  if (plans === undefined) {
+    const problems = [planProblem("home", home.gatePlan), planProblem("machine", remote.gatePlan)].filter((entry) => entry !== undefined);
+    const approximated = diffPlans(home.approximation, remote.approximation);
+    const note = approximated.length === 0 ? "approximation (diagnostic only): no differences" : `approximation (diagnostic only): ${approximated.map(describeDifference).join("; ")}`;
+    return check("child-gates", "fail", `the gate plan cannot be verified: ${problems.join("; ")}; ${note}`);
+  }
+  const differences = diffPlans(plans.home, plans.remote);
   if (differences.length === 0)
-    return check("child-gates", "pass", `${source}: ${home.plan.packages.length} packages, ${home.plan.extensions.length} files match`);
-  return check("child-gates", "fail", `${source}: ${differences.map(describeDifference).join("; ")}`);
+    return check("child-gates", "pass", `plan: ${plans.home.packages.length} packages, ${plans.home.extensions.length} files match`);
+  return check("child-gates", "fail", `plan: ${differences.map(describeDifference).join("; ")}`);
+}
+function planDifferences(home, remote) {
+  const plans = validPlans(home, remote);
+  return plans === undefined ? [] : diffPlans(plans.home, plans.remote);
 }
 function onlyHomeBehind(home, remote) {
-  const differences = diffPlans(home.plan, remote.plan);
+  const differences = planDifferences(home, remote);
   return differences.length > 0 && differences.every(homeBehind);
 }
 function cloneCheck(remote, path) {
@@ -860,24 +972,55 @@ function report(machine, path, checks, fix) {
 function probeError(result) {
   if (result.error !== undefined)
     return result.error;
-  return `exit ${result.code}${lastLine(result.stderr) ? `: ${lastLine(result.stderr)}` : ""}`;
+  if (result.code !== 0)
+    return `exit ${result.code}${lastLine(result.stderr) ? `: ${lastLine(result.stderr)}` : ""}`;
+  return "the output has no completion marker";
+}
+function readProbe(result) {
+  if (result.error === undefined && result.code === 0) {
+    const probe = parseProbe(result.stdout);
+    if (probe !== undefined)
+      return { probe };
+  }
+  return { error: probeError(result) };
 }
 var failed = (checks) => checks.some((entry) => entry.status === "fail");
+function sameHostProblem(home, remote) {
+  if (home.machineId === "" || home.hostName === "")
+    return "identity.unknown: cannot read the home machine's host name and machine id";
+  if (remote.machineId === "" || remote.hostName === "")
+    return "identity.unknown: cannot read the machine's host name and machine id";
+  if (home.machineId === remote.machineId || home.hostName === remote.hostName)
+    return `identity.home: the machine is the home host (${remote.hostName}); offload never updates home`;
+  return;
+}
+function skipUpdate(home, before, beforeChecks) {
+  if (!failed(beforeChecks))
+    return { updated: [], changed: [] };
+  const homeHint = homeHintFor(home, before);
+  if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
+    return { updated: [], changed: [], homeBehind: homeHint };
+  const drift = packageDrift(home, before);
+  const otherFailures = beforeChecks.some((entry) => entry.name !== "packages" && entry.status === "fail");
+  if (drift.length > 0 && drift.every((entry) => entry.project) && !otherFailures)
+    return { updated: [], changed: [], projectDrift: drift.map((entry) => entry.name), stillBehind: true };
+  const identity = sameHostProblem(home, before);
+  return identity === undefined ? undefined : { updated: [], changed: [], error: identity };
+}
 async function syncGates(remote, home, before, path, signal, update = updateMachine) {
   const beforeChecks = gateChecks(home, before);
-  const homeHint = homeHintFor(home, before);
-  if (!failed(beforeChecks))
-    return { probe: before, fix: { updated: [], changed: [] } };
-  if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
-    return { probe: before, fix: { updated: [], changed: [], homeBehind: homeHint } };
+  const skipped = skipUpdate(home, before, beforeChecks);
+  if (skipped !== undefined)
+    return { probe: before, fix: skipped };
   const self = compareVersions(before.pi, home.pi) === -1;
   const updated = await update(remote, self, signal);
   if (!updated.ok)
     return { probe: before, fix: { updated: [], changed: [], error: updated.error } };
   const again = await remote.run(probe_default, [path ?? ""], { timeoutMs: PROBE_TIMEOUT_MS, signal });
-  const after = parseProbe(again.stdout);
-  if (after === undefined)
-    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${probeError(again)}` } };
+  const read = readProbe(again);
+  if ("error" in read)
+    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${read.error}` } };
+  const after = read.probe;
   const afterChecks = gateChecks(home, after);
   const changed = [];
   for (const [index, entry] of afterChecks.entries()) {
@@ -886,13 +1029,15 @@ async function syncGates(remote, home, before, path, signal, update = updateMach
       changed.push({ name: entry.name, before: `${previous.status}: ${previous.detail}`, after: `${entry.status}: ${entry.detail}` });
   }
   const hint = homeHintFor(home, after);
+  const projectDrift = packageDrift(home, after).filter((entry) => entry.project).map((entry) => entry.name);
   return {
     probe: after,
     fix: {
       updated: updated.updated,
       changed,
       ...failed(afterChecks) ? { stillBehind: true } : {},
-      ...hint === undefined ? {} : { homeBehind: hint }
+      ...hint === undefined ? {} : { homeBehind: hint },
+      ...projectDrift.length === 0 ? {} : { projectDrift }
     }
   };
 }
@@ -902,7 +1047,7 @@ function homeHintFor(home, remote) {
     const there = remote.packages.get(name);
     return there !== undefined && compareVersions(version, there) === -1;
   });
-  const planBehind = diffPlans(home.plan, remote.plan).some(homeBehind);
+  const planBehind = planDifferences(home, remote).some(homeBehind);
   if (!piBehind && !packagesBehind && !planBehind)
     return;
   return piBehind ? "home is behind: run `pi update --self`, `pi update --extensions` and `/reload` at home" : HOME_UPDATE_HINT;
@@ -910,12 +1055,14 @@ function homeHintFor(home, remote) {
 async function gateStep(remote, home, path, signal, update) {
   const run = { timeoutMs: PROBE_TIMEOUT_MS, signal };
   const [there, here] = await Promise.all([remote.run(probe_default, [path], run), home.run(probe_default, [""], run)]);
-  const remoteProbe = parseProbe(there.stdout);
-  const homeProbe = parseProbe(here.stdout);
-  if (remoteProbe === undefined)
-    return { ok: false, checks: [], error: `the machine probe did not run: ${probeError(there)}` };
-  if (homeProbe === undefined)
-    return { ok: false, checks: [], error: `the home probe did not run: ${probeError(here)}` };
+  const remoteRead = readProbe(there);
+  const homeRead = readProbe(here);
+  if ("error" in remoteRead)
+    return { ok: false, checks: [], error: `the machine probe did not run: ${remoteRead.error}` };
+  if ("error" in homeRead)
+    return { ok: false, checks: [], error: `the home probe did not run: ${homeRead.error}` };
+  const remoteProbe = remoteRead.probe;
+  const homeProbe = homeRead.probe;
   const synced = await syncGates(remote, homeProbe, remoteProbe, path, signal, update);
   const checks = gateChecks(homeProbe, synced.probe);
   return { ok: !failed(checks), checks, fix: synced.fix };
@@ -936,10 +1083,12 @@ async function doctor(options, remote, home, deps = {}) {
     return unreached(remote);
   const run = { timeoutMs: PROBE_TIMEOUT_MS, signal: deps.signal };
   const [there, here] = await Promise.all([remote.run(probe_default, [path ?? ""], run), home.run(probe_default, [""], run)]);
-  let remoteProbe = parseProbe(there.stdout);
-  if (remoteProbe === undefined)
-    return unreached(`the probe did not run: ${probeError(there)}`);
-  const homeProbe = parseProbe(here.stdout);
+  const remoteRead = readProbe(there);
+  if ("error" in remoteRead)
+    return unreached(`the probe did not run: ${remoteRead.error}`);
+  let remoteProbe = remoteRead.probe;
+  const homeRead = readProbe(here);
+  const homeProbe = "probe" in homeRead ? homeRead.probe : undefined;
   if (homeProbe === undefined) {
     const checks = compareProbes(remoteProbe, remoteProbe, options).map((entry) => COMPARED.includes(entry.name) ? check(entry.name, "fail", `the home probe did not run: ${probeError(here)}`) : entry);
     return report(machine, path, [...checks, settings]);
@@ -954,7 +1103,15 @@ async function doctor(options, remote, home, deps = {}) {
 }
 
 // plugins/offload/pi-src/pick.ts
+function limitProblem(name, value, positive) {
+  if (value === undefined)
+    return;
+  return Number.isFinite(value) && (positive ? value > 0 : value >= 0) ? undefined : `${name} must be a ${positive ? "positive" : "non-negative"} number`;
+}
 function pickMachine(candidates, options = {}) {
+  const invalid = limitProblem("minFreeGiB", options.minFreeGiB, false) ?? limitProblem("maxLoadPerCpu", options.maxLoadPerCpu, true) ?? limitProblem("cpusPerLane", options.cpusPerLane, false) ?? Object.entries(options.lanes ?? {}).map(([label, count]) => Number.isInteger(count) && count >= 0 ? undefined : `lanes.${label} must be a non-negative integer`).find((entry) => entry !== undefined);
+  if (invalid !== undefined)
+    return { ranked: [], rejected: candidates.map((entry) => ({ machine: entry.machine, reason: invalid })) };
   const minFreeGiB = options.minFreeGiB ?? DEFAULT_MIN_FREE_GIB;
   const maxLoadPerCpu = options.maxLoadPerCpu ?? DEFAULT_MAX_LOAD_PER_CPU;
   const cpusPerLane = options.cpusPerLane ?? DEFAULT_CPUS_PER_LANE;
@@ -970,7 +1127,7 @@ function pickMachine(candidates, options = {}) {
       rejected.push({ machine: candidate.machine, reason: "the probe has no load, CPU count or free disk" });
       continue;
     }
-    const lanes = options.lanes?.[candidate.machine] ?? 0;
+    const lanes = options.lanes !== undefined && Object.hasOwn(options.lanes, candidate.machine) ? options.lanes[candidate.machine] ?? 0 : 0;
     const freeGiB = probe.diskKb / 1024 / 1024;
     const used = probe.load + (lanes + 1) * cpusPerLane;
     const loadPerCpu = used / probe.cpus;
@@ -999,7 +1156,7 @@ function pickMachine(candidates, options = {}) {
 
 // plugins/offload/pi-src/settings.ts
 import { randomUUID } from "crypto";
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
 
@@ -2376,7 +2533,50 @@ function readMachineSettings(paths) {
   }
   return { entries, errors };
 }
+var LOCK_STALE_MS = 1e4;
+var LOCK_ATTEMPTS = 10;
+var LOCK_DELAY_MS = 20;
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+function withSettingsLock(path, fn) {
+  const lock = `${path}.lock`;
+  mkdirSync(dirname(path), { recursive: true });
+  for (let attempt = 1;attempt <= LOCK_ATTEMPTS; attempt += 1) {
+    try {
+      mkdirSync(lock);
+    } catch (error) {
+      if (error.code !== "EEXIST")
+        throw error;
+      let stale = false;
+      try {
+        stale = Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS;
+      } catch {
+        continue;
+      }
+      if (stale)
+        rmSync(lock, { recursive: true, force: true });
+      else
+        sleepSync(LOCK_DELAY_MS);
+      continue;
+    }
+    try {
+      return fn();
+    } finally {
+      rmSync(lock, { recursive: true, force: true });
+    }
+  }
+  return;
+}
 function writeMachineCwd(path, label, cwd) {
+  try {
+    const result = withSettingsLock(path, () => writeLocked(path, label, cwd));
+    return result ?? { status: "skipped", path, reason: `${path} is locked by another writer; try again` };
+  } catch (error) {
+    return { status: "skipped", path, reason: `cannot lock ${path}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+function writeLocked(path, label, cwd) {
   const read = readSettings(path);
   if (!read.ok)
     return { status: "skipped", path, reason: read.error };
@@ -2391,9 +2591,11 @@ function writeMachineCwd(path, label, cwd) {
   const next = applyEdits(base, edits);
   const temp = join(dirname(path), `.settings.json.${randomUUID()}.tmp`);
   try {
+    const mode = existsSync(path) ? statSync(path).mode & 4095 : 384;
     writeFileSync(temp, next.endsWith(`
 `) ? next : `${next}
-`, { flag: "wx" });
+`, { flag: "wx", mode });
+    chmodSync(temp, mode);
     renameSync(temp, path);
   } catch (error) {
     rmSync(temp, { force: true });
@@ -2431,7 +2633,8 @@ var doctorParameters = Type.Object({
 });
 var cleanupParameters = Type.Object({
   machine,
-  worktree: Type.String({ description: "Linked worktree path on the machine, absolute or ~/..." })
+  worktree: Type.String({ description: "Linked worktree path on the machine, absolute or ~/..." }),
+  worktreeRoot: Type.Optional(Type.String({ description: "Worktree root the path must sit under; default <clone>.worktrees" }))
 });
 function json(value) {
   return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
@@ -2477,8 +2680,8 @@ function offloadTools(overrides = {}) {
         if (typeof found === "string")
           return { machine: name, error: found };
         const result = await transportOf(found).run(probe_default, [""], { timeoutMs: PROBE_TIMEOUT_MS, signal });
-        const probe = parseProbe(result.stdout);
-        return probe === undefined ? { machine: found.label, error: `the probe did not run: ${result.error ?? `exit ${result.code}`}` } : { machine: found.label, probe };
+        const read = readProbe(result);
+        return "error" in read ? { machine: found.label, error: `the probe did not run: ${read.error}` } : { machine: found.label, probe: read.probe };
       }));
       const pick = pickMachine(candidates, params);
       return json({ ok: pick.machine !== undefined, ...pick });
@@ -2521,15 +2724,19 @@ function offloadTools(overrides = {}) {
   const cleanupTool = {
     name: "offload_cleanup",
     label: "Offload: remove a remote worktree",
-    description: `Remove a landed lane's linked worktree on a Herdr machine; never forces, refuses dirty or unpushed work.
-` + "Idempotent: a worktree that is already gone reports state absent. Returns JSON { ok, path, state, branch } or { ok: false, error }.",
+    description: `Remove a landed lane's linked worktree of the machine's configured clone; never forces or drops unpushed work.
+` + "The clone is subagents.machines.<label>.cwd; the worktree must share its git directory and sit under the worktree root (default <clone>.worktrees) with symlinks resolved. Idempotent: a worktree that is already gone reports state absent. Returns JSON { ok, path, state, branch } or { ok: false, error }.",
     promptSnippet: "Remove a remote lane worktree after its PR has landed",
     parameters: cleanupParameters,
-    async execute(_id, params, signal) {
+    async execute(_id, params, signal, _onUpdate, ctx) {
       const resolved = await resolve(params.machine, signal);
       if (typeof resolved === "string")
         return json({ ok: false, machine: params.machine, error: `machine: ${resolved}` });
-      return json(await cleanup(params, transportOf(resolved.machine), signal));
+      const known = facts(resolved.machine, resolved.machines, ctx.cwd);
+      if (known.errors.length > 0)
+        return json({ ok: false, machine: resolved.machine.label, error: `confine.clone: ${known.errors.join("; ")}` });
+      const clone = known.entries.get(resolved.machine.label) ?? known.entries.get(resolved.machine.id);
+      return json(await cleanup(params, clone, transportOf(resolved.machine), signal));
     }
   };
   return [pickTool, provisionTool, doctorTool, cleanupTool];

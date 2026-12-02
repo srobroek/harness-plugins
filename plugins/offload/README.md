@@ -41,21 +41,28 @@ All tools are idempotent and return JSON. A failure names the failing step, for 
 
 ## How a machine is reached
 
-- The machine is a label or id from `herdr machine list --json`. That catalog is the
-  allowlist: a name that is not saved there, a disabled machine and `local` are refused.
-  No raw ssh target is accepted.
+- The machine is a profile id or label from `herdr machine list --json`, selected as
+  pi-subagents and Herdr select it: id first, then a unique label; an ambiguous label is
+  refused. That catalog is the allowlist: a name that is not saved there, a disabled machine
+  and `local` are refused. No raw ssh target is accepted.
 - The tools run POSIX `sh` scripts there over `ssh` with the saved target. They use the
   same hardening pi-subagents uses for its probes: `BatchMode`, no password prompts, strict
   host keys, no agent forwarding and no environment sent. Connect once by hand
   (`ssh <target>`) to accept a host key.
 - The scripts run with a fixed `PATH`: `~/.local/bin`, the mise shims, `/opt/homebrew/bin`,
   `/usr/local/bin` and the system directories. Login profiles are not read.
+- Git runs only the `https`, `ssh` and `file` transports (`GIT_ALLOW_PROTOCOL`), whatever a
+  URL or a `url.*.insteadOf` rewrite selects. `repoUrl` must be `https://`, `ssh://`,
+  `user@host:path`, `file://` or an absolute path.
+- A probe counts only when it exits 0 and prints its completion marker. A timeout, an ssh
+  failure or cut-off output makes the machine unavailable.
 
 ## offload_pick
 
 Parameters, all optional: `machines` (labels; default every enabled saved machine),
 `lanes` (lanes already placed, by label), `minFreeGiB` (default 5), `maxLoadPerCpu`
-(default 0.8) and `cpusPerLane` (default 2). For each machine it adds the 1-minute load and
+(default 0.8) and `cpusPerLane` (default 2). Lane counts are non-negative integers and the
+limits finite numbers; an invalid value rejects every machine. For each machine it adds the 1-minute load and
 `cpusPerLane` for each placed lane plus the new one, divides by the CPU count, and rejects
 the machine above `maxLoadPerCpu` or below `minFreeGiB`. The rest are ranked by spare CPU.
 
@@ -91,7 +98,7 @@ Parameters: `machine`, optional `path`, `fix`, `lanes`, `minFreeGiB`, `maxLoadPe
 | `reach` | the machine ran the probe |
 | `pi` | `pi --version` is the same |
 | `packages` | every package of `pi list` at home is on the machine at the same version (npm) or commit (git) |
-| `child-gates` | the machine's gate plan covers home's: each package at the same version, each extension file with the same sha256, and the `child-gates` settings key when home has it; `skip` when home has no child-gates |
+| `child-gates` | both sides report a valid gate plan, and the machine's covers home's: each package at the same version, each extension file with the same sha256, and the `child-gates` settings key when home has it. An unavailable or invalid plan on either side fails |
 | `clone` | the clone at `path` is clean, on its default branch and at `origin` HEAD; `skip` without `path` |
 | `disk` | free space at `path` (or the login directory) is at least `minFreeGiB` |
 | `load` | the 1-minute load plus `lanes` placed lanes, per CPU, is at most `maxLoadPerCpu` |
@@ -106,20 +113,40 @@ pi is older than home's. Then it probes again and reports `fix`: `updated`, the 
 the update failed. When only home is behind, nothing runs and `fix.homeBehind` says to run
 `pi update --extensions` and `/reload` at home. No tool updates home.
 
+Before any update, fix compares the machine's host name and machine id (`/etc/machine-id`,
+the dbus id, or the macOS platform UUID) with home's. It refuses with `identity.home` when
+they match, as for a saved alias of this host, and with `identity.unknown` when either side
+cannot be read.
+
+The update runs from `$HOME` with `--no-approve`, so it reaches user packages only. Project
+packages that differ are listed in `fix.projectDrift`; trust the clone and run
+`pi update --extensions` in it yourself. Project-only drift runs no update.
+
 ### The gate plan (stub)
 
 The `child-gates` check reads the gate plan from the safety plugin's `child-gates-plan
---json` output when the machine has that command. That output is still being built, so its
-shape is an assumption, read only through one adapter (`parseGatePlan` in
-`pi-src/plan.ts`). Without the command, the probe approximates the plan from the installed
-child-gates extension files, their packages and the settings key.
+--json` output. That output is still being built, so its shape is an assumption, read only
+through one adapter (`parseGatePlan` in `pi-src/plan.ts`). The probe reports three distinct
+states: `unavailable` (no command), `invalid` (it exited nonzero, or its output is not a
+plan) and `valid`, which includes a valid empty plan. Only two valid plans can pass. The
+probe's approximation from the installed child-gates files, their packages and the settings
+key appears in a failing check's detail as a diagnostic, and never passes the check. Until
+the safety plugin ships the command, the `child-gates` check fails.
 
 ## offload_cleanup
 
-Parameters: `machine` and `worktree`. It removes the worktree with `git worktree remove`,
-never with `--force`. It refuses a main checkout, a path inside a worktree, a worktree with
-changed or untracked files, and commits that no remote ref holds. A worktree that is already
-gone reports `state: "absent"`. It leaves the branch in place.
+Parameters: `machine`, `worktree` and optional `worktreeRoot`. It removes only a linked
+worktree of the machine's configured clone, `subagents.machines.<label>.cwd`:
+
+- the worktree's git common directory must be the clone's;
+- its physical path, with symlinks resolved, must sit under the worktree root. The default
+  root is `<clone>.worktrees`, the sibling directory provision creates.
+
+It refuses when the clone is not configured or cannot be read, and when either check cannot
+be made. It removes the worktree with `git worktree remove`, never with `--force`. It refuses
+a main checkout, a path inside a worktree, a worktree with changed or untracked files, and
+commits that no remote ref holds. A worktree that is already gone reports `state: "absent"`.
+It leaves the branch in place.
 
 ## Limits
 
@@ -129,7 +156,8 @@ gone reports `state: "absent"`. It leaves the branch in place.
   machine's credentials for the repository.
 - `pi update --extensions` moves the machine to the latest package versions, not to home's.
   A machine that ends up ahead makes home the side that is behind.
-- The settings write replaces the file by rename. A pi session that writes its settings at
-  the same moment can lose that write.
+- The settings write holds pi's settings lock (the `<file>.lock` directory pi's settings
+  manager uses), replaces the file by rename and keeps its mode. A writer that ignores that
+  lock can still race it.
 - The tools do not launch agents. Launching, brokering and landing follow the `offload`
   skill.

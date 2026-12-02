@@ -38,15 +38,18 @@ Run `offload_doctor` with `machine`, the clone `path` and `fix: true` on every t
 
 | Check | Passes when |
 |---|---|
-| `reach` | the machine ran the probe over ssh |
+| `reach` | the machine's probe exited 0 and printed its completion marker |
 | `pi` | `pi --version` matches home |
 | `packages` | every pi package home lists is on the machine at the same version or commit |
-| `child-gates` | the machine's gate plan covers home's: packages, extension sha256 and the `child-gates` settings key |
+| `child-gates` | both sides report a valid gate plan and the machine's covers home's: packages, extension sha256 and the `child-gates` settings key. A missing or invalid plan fails |
 | `clone` | the clone is clean, on its default branch, at origin's HEAD |
 | `disk`, `load` | as in step 1, with `lanes` already placed |
 | `machine-settings` | `warn` only: the machine has no `subagents.machines` cwd, or an entry names a label Herdr has not saved |
 
 With `fix`, when the gates differ, it runs `pi update --extensions` on the machine, and `pi update --self` first when the machine's pi is older, then probes and compares again. `fix.changed` lists what the update changed, and `fix.stillBehind` says the machine still differs. When home is the side that is behind, nothing is updated: `fix.homeBehind` tells you to run `pi update --extensions` and `/reload` at home. Do that yourself only if the user asks; no tool updates home.
+
+- `identity.home` or `identity.unknown` in `fix.error`: the machine resolves to the home host, or its identity cannot be read, so nothing was updated. Fix the Herdr entry; never work around it.
+- `fix.projectDrift`: project packages differ, and fix does not update them. Trust the clone, then run `pi update --extensions` in it on the machine.
 
 Do not launch while a check fails.
 
@@ -88,7 +91,7 @@ The leaf runs the tests and checks in its worktree, commits and pushes its branc
 
 ## 8. Clean up
 
-After the land, `offload_cleanup` with `machine` and the worktree path. It never forces: it refuses the main checkout, a dirty worktree and commits that no remote ref holds, and reports `state: "absent"` when the worktree is already gone. Provision again before the next batch so the clone catches up.
+After the land, `offload_cleanup` with `machine` and the worktree path. It removes only a linked worktree of the clone in `subagents.machines.<label>.cwd`, whose physical path sits under the worktree root (default `<clone>.worktrees`; pass `worktreeRoot` if provision used another). It never forces: it refuses the main checkout, a dirty worktree and commits that no remote ref holds, and reports `state: "absent"` when the worktree is already gone. Provision again before the next batch so the clone catches up.
 
 ## Briefs
 
