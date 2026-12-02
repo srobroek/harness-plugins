@@ -1,3 +1,9 @@
+## architecture [0.15.0](https://github.com/srobroek/harness-plugins/compare/architecture--v0.14.1...architecture--v0.15.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## architecture [0.14.1](https://github.com/srobroek/harness-plugins/compare/architecture--v0.14.0...architecture--v0.14.1) (2026-11-29)
 
 ### Bug Fixes
