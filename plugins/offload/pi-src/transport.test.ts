@@ -48,7 +48,7 @@ describe("machines", () => {
     expect(() => parseMachines('"no"')).toThrow("no machine list")
   })
 
-  test("finds by label, then id, and refuses unknown, disabled and local", () => {
+  test("finds by id first, then a unique label, and refuses unknown, ambiguous, disabled and local", () => {
     const machines = parseMachines(MACHINES)
     expect(findMachine(machines, "builder")).toMatchObject({ id: "m-1" })
     expect(findMachine(machines, "m-1")).toMatchObject({ label: "builder" })
@@ -56,6 +56,15 @@ describe("machines", () => {
     expect(findMachine(machines, "spare")).toContain("disabled")
     expect(findMachine(machines, "local")).toContain("this machine")
     expect(findMachine([{ id: "x", label: "x", target: "-oProxyCommand=y", enabled: true }], "x")).toContain("no usable ssh target")
+    const tricky = [
+      { id: "a-1", label: "m-2", target: "a.example", enabled: true },
+      { id: "m-2", label: "b", target: "b.example", enabled: true },
+      { id: "c-1", label: "twin", target: "c.example", enabled: true },
+      { id: "c-2", label: "twin", target: "d.example", enabled: true },
+    ]
+    expect(findMachine(tricky, "m-2")).toMatchObject({ target: "b.example" })
+    expect(findMachine(tricky, "twin")).toContain("ambiguous")
+    expect(findMachine(tricky, "c-2")).toMatchObject({ target: "d.example" })
   })
 })
 

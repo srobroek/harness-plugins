@@ -33,6 +33,17 @@ hash_file() {
 dir=$(expand "${1:-}")
 emit probe 1
 
+# Host identity, so a saved machine that resolves to the home machine is never updated as a remote.
+emit host_name "$(hostname 2>/dev/null || uname -n 2>/dev/null)"
+machine_id=""
+for file in /etc/machine-id /var/lib/dbus/machine-id; do
+  if [ -z "$machine_id" ] && [ -r "$file" ]; then machine_id=$(head -n 1 "$file"); fi
+done
+if [ -z "$machine_id" ] && command -v ioreg >/dev/null 2>&1; then
+  machine_id=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | sed -n 's/.*"IOPlatformUUID" = "\([^"]*\)".*/\1/p' | head -n 1)
+fi
+emit machine_id "$machine_id"
+
 if command -v pi >/dev/null 2>&1; then
   emit pi "$(pi --version 2>/dev/null | head -n 1)"
   listdir=$PWD

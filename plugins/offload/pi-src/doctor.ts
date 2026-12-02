@@ -31,6 +31,9 @@ export type Clone = { head: string; branch: string; defaultBranch: string; upstr
 
 /** What the probe script reports about one machine. */
 export type Probe = {
+  /** The host's name and machine id (`/etc/machine-id`, or the platform UUID); empty when unknown. */
+  hostName: string
+  machineId: string
   pi: string
   /** `<scope> <source>` to version or commit. */
   packages: Map<string, string>
@@ -90,6 +93,8 @@ export function parseProbe(stdout: string): Probe | undefined {
         : undefined
   const childGatesSettings = value(lines, "child_gates_settings") === "yes"
   return {
+    hostName: value(lines, "host_name") ?? "",
+    machineId: value(lines, "machine_id") ?? "",
     pi: value(lines, "pi") ?? "",
     packages,
     extensions,
@@ -325,9 +330,22 @@ export function readProbe(result: RunResult): { probe: Probe } | { error: string
 const failed = (checks: readonly Check[]) => checks.some((entry) => entry.status === "fail")
 
 /**
+ * Why the machine must not be updated as a remote: either identity is unknown, or it is the home host
+ * (a saved alias of this machine). Undefined when both are known and distinct.
+ */
+export function sameHostProblem(home: Probe, remote: Probe): string | undefined {
+  if (home.machineId === "" || home.hostName === "") return "identity.unknown: cannot read the home machine's host name and machine id"
+  if (remote.machineId === "" || remote.hostName === "") return "identity.unknown: cannot read the machine's host name and machine id"
+  if (home.machineId === remote.machineId || home.hostName === remote.hostName)
+    return `identity.home: the machine is the home host (${remote.hostName}); offload never updates home`
+  return undefined
+}
+
+/**
  * The gate update: `pi update --extensions` on the machine, plus `pi update --self` when its pi is
  * older than home's, then a second probe and comparison. Skipped when the gates already match, and
- * when only home is behind, since no machine update can fix that.
+ * when only home is behind, since no machine update can fix that. Refused when the machine's identity
+ * is unknown or equals home's.
  */
 export async function syncGates(
   remote: Transport,
@@ -343,6 +361,8 @@ export async function syncGates(
   if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
     return { probe: before, fix: { updated: [], changed: [], homeBehind: homeHint } }
   const self = compareVersions(before.pi, home.pi) === -1
+  const identity = sameHostProblem(home, before)
+  if (identity !== undefined) return { probe: before, fix: { updated: [], changed: [], error: identity } }
   const updated = await update(remote, self, signal)
   if (!updated.ok) return { probe: before, fix: { updated: [], changed: [], error: updated.error } }
   const again = await remote.run(PROBE_SCRIPT, [path ?? ""], { timeoutMs: PROBE_TIMEOUT_MS, signal })

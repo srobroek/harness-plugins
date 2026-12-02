@@ -103,9 +103,13 @@ export function parseMachines(text: string): Machine[] {
 }
 
 /** The saved machine a label or id names, or why there is none. */
+/** Selects a saved machine with pi-subagents' and Herdr's rules: profile id first, then a unique label. */
 export function findMachine(machines: readonly Machine[], name: string): Machine | string {
   if (name === "local") return 'machine "local" is this machine; offload works on Herdr saved machines only'
-  const machine = machines.find((entry) => entry.label === name) ?? machines.find((entry) => entry.id === name)
+  const byId = machines.find((entry) => entry.id === name)
+  const matches = byId === undefined ? machines.filter((entry) => entry.label === name) : [byId]
+  if (matches.length > 1) return `machine label ${JSON.stringify(name)} is ambiguous in Herdr; use its profile id`
+  const machine = matches[0]
   if (machine === undefined) return `machine ${JSON.stringify(name)} is not a Herdr saved machine (herdr machine list)`
   if (!machine.enabled) return `machine ${JSON.stringify(name)} is disabled in Herdr (herdr machine enable)`
   if (machine.target.trim() === "" || machine.target.startsWith("-"))

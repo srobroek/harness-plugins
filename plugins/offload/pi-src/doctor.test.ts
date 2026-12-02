@@ -24,6 +24,9 @@ type ProbeShape = {
   load?: string
   cpus?: string
   diskGiB?: number
+  /** `host_name` and `machine_id`; default the machine's, `homeFake` uses home's. */
+  host?: string
+  id?: string
 }
 
 function probeText(shape: ProbeShape = {}): string {
@@ -39,6 +42,8 @@ function probeText(shape: ProbeShape = {}): string {
   const state = shape.planState ?? "reported"
   const rows = [
     ["probe", "1"],
+    ["host_name", shape.host ?? "builder"],
+    ["machine_id", shape.id ?? "id-builder"],
     ["pi", shape.pi ?? "1.7.0"],
     ["pkg", "user", "npm:gates", version],
     ["ext", "npm:gates", "extensions/child-gates.js", hash],
@@ -73,7 +78,10 @@ function machineFake(states: ProbeShape[]): Transport & { probes: number } {
   return transport
 }
 
-const homeFake = (shape: ProbeShape = {}): Transport => ({ machine: "home", run: async () => ok(probeText(shape)) })
+const homeFake = (shape: ProbeShape = {}): Transport => ({
+  machine: "home",
+  run: async () => ok(probeText({ host: "home", id: "id-home", ...shape })),
+})
 
 function recorder(result: UpdateResult = { ok: true, machine: "builder", updated: ["extensions"] }) {
   const calls: boolean[] = []
@@ -193,6 +201,36 @@ describe("probe completion", () => {
     const timedOut = readProbe({ code: null, stdout: full, stderr: "", error: "timed out" })
     const candidate = "error" in timedOut ? { machine: "slow", error: timedOut.error } : { machine: "slow", probe: timedOut.probe }
     expect(pickMachine([candidate]).rejected).toEqual([{ machine: "slow", reason: "timed out" }])
+  })
+})
+
+describe("home identity", () => {
+  test("a saved machine that is the home host, or of unknown identity, is never updated", async () => {
+    for (const [shape, error] of [
+      [{ hash: "h0", host: "home", id: "id-home" }, "identity.home:"],
+      [{ hash: "h0", id: "id-home" }, "identity.home:"],
+      [{ hash: "h0", id: "" }, "identity.unknown:"],
+    ] as const) {
+      const updates = recorder()
+      const report = await doctor({ machine: "builder", fix: true }, machineFake([shape]), homeFake(), { update: updates.update })
+      expect(updates.calls).toEqual([])
+      expect(report.fix?.error).toStartWith(error)
+      expect(report.ok).toBe(false)
+    }
+    const updates = recorder()
+    const unknownHome = await doctor({ machine: "builder", fix: true }, machineFake([{ hash: "h0" }]), homeFake({ id: "" }), {
+      update: updates.update,
+    })
+    expect(updates.calls).toEqual([])
+    expect(unknownHome.fix?.error).toStartWith("identity.unknown:")
+  })
+
+  test("the provision gate step refuses the same way", async () => {
+    const updates = recorder()
+    const step = await gateStep(machineFake([{ hash: "h0", id: "id-home" }]), homeFake(), "/p", undefined, updates.update)
+    expect(updates.calls).toEqual([])
+    expect(step.ok).toBe(false)
+    expect(step.fix?.error).toStartWith("identity.home:")
   })
 })
 
