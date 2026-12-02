@@ -89,15 +89,20 @@ else
 fi
 
 # STUB: the safety plugin's gate plan (see plan.ts). Three states: the command is missing
-# (unavailable), it exited nonzero (failed), or it reported a plan. The command's own exit status is
-# checked before its output is used; tr then only joins the captured JSON onto one line.
+# (unavailable), it exited nonzero (failed), or it reported a plan. The output goes to a temporary
+# file, so the command's own exit status is checked, and is sent as hex of its exact bytes
+# (gate_plan_hex); the parser decodes and parses the original output, so nothing is stripped.
 if command -v child-gates-plan >/dev/null 2>&1; then
-  if plan=$(child-gates-plan --json 2>/dev/null); then
+  plan_file=$(mktemp 2>/dev/null) || plan_file=""
+  if [ -z "$plan_file" ]; then
+    emit gate_plan_state failed
+  elif child-gates-plan --json >"$plan_file" 2>/dev/null; then
     emit gate_plan_state reported
-    emit gate_plan "$(printf '%s' "$plan" | tr -d '\n\r\t')"
+    emit gate_plan_hex "$(od -An -v -tx1 "$plan_file" | tr -d ' \n')"
   else
     emit gate_plan_state failed
   fi
+  [ -z "$plan_file" ] || rm -f "$plan_file"
 else
   emit gate_plan_state unavailable
 fi

@@ -16,10 +16,11 @@ The home machine needs `herdr`, `ssh` and `sh`. Each saved machine needs `git`, 
 pi-subagents at the same versions as home, plus the tools its repositories set up with
 (mise, uv, pnpm, bun, bd).
 
-The package has no settings of its own. Machines come from `herdr machine list`. The
-repository root on each machine is pi-subagents' own `subagents.machines.<label>.cwd`,
-which `offload_provision` writes when it is missing. Limits are built-in defaults that
-only tool arguments change.
+The package has no settings of its own and writes none. Machines come from `herdr machine
+list`. The repository root on each machine is pi-subagents' own
+`subagents.machines.<label>.cwd`. You add that entry yourself; `offload_provision` returns
+it as JSON. offload never writes `settings.json`, so it cannot race pi's own writes. Limits
+are built-in defaults that only tool arguments change.
 
 ## What it ships
 
@@ -31,7 +32,7 @@ only tool arguments change.
 - `offload_pick`: probes the saved machines and picks the one with the most spare CPU.
 - `offload_provision`: clones or updates a repository on a machine, runs its setup,
   bootstraps its beads ledger, creates the worktree root, brings the machine's pi gates up
-  to date and records the machine's cwd.
+  to date and returns the `subagents.machines` entry to add when it is missing.
 - `offload_doctor`: compares a machine with home and prints JSON, with `pass`, `fail`,
   `warn` or `skip` per check. With `fix`, it updates the machine first.
 - `offload_cleanup`: removes a landed lane's linked worktree on a machine.
@@ -68,8 +69,8 @@ the machine above `maxLoadPerCpu` or below `minFreeGiB`. The rest are ranked by 
 
 ## offload_provision
 
-Parameters: `machine`, `repoUrl`, optional `path` (default `~/offload/<repo>`) and
-`worktreeRoot` (default `<path>.worktrees`). Paths are absolute or start with `~/`.
+Parameters: `machine`, `repoUrl` and optional `path` (default `~/offload/<repo>`). Paths
+are absolute or start with `~/`. The worktree root is always `<path>.worktrees`.
 
 1. With no clone at `path`, it clones `repoUrl`. With a clone of the same origin, it fetches
    and fast-forwards the default branch when that is checked out and clean, and otherwise
@@ -84,9 +85,10 @@ Parameters: `machine`, `repoUrl`, optional `path` (default `~/offload/<repo>`) a
 4. It creates the worktree root.
 5. It runs the gate step of `offload_doctor` `fix` and reports it under `gates`. `ok` is
    false when the gates still differ.
-6. It sets `subagents.machines.<label>.cwd` in pi's user settings to the clone's path when
-   the entry has none, keeping every other key, comments and formatting. An entry that
-   names another directory is left alone and reported under `settings`.
+6. It reads `subagents.machines` the way pi-subagents' placement does and reports
+   `settings`. `configured` means the entry already names the clone. `missing` or
+   `different` comes with `suggestion`, the exact JSON entry to add to pi's user settings
+   or the project's `.pi/settings.json`. It never writes the file.
 
 ## offload_doctor
 
@@ -102,7 +104,7 @@ Parameters: `machine`, optional `path`, `fix`, `lanes`, `minFreeGiB`, `maxLoadPe
 | `clone` | the clone at `path` is clean, on its default branch and at `origin` HEAD; `skip` without `path` |
 | `disk` | free space at `path` (or the login directory) is at least `minFreeGiB` |
 | `load` | the 1-minute load plus `lanes` placed lanes, per CPU, is at most `maxLoadPerCpu` |
-| `machine-settings` | `warn` when the machine has no `subagents.machines` cwd, or an entry names a label Herdr has not saved; never fails |
+| `machine-settings` | `warn` when the machine has no `subagents.machines` cwd, with the entry to add, or an entry names a label Herdr has not saved; never fails |
 
 `ok` is true when no check fails.
 
@@ -113,10 +115,12 @@ pi is older than home's. Then it probes again and reports `fix`: `updated`, the 
 the update failed. When only home is behind, nothing runs and `fix.homeBehind` says to run
 `pi update --extensions` and `/reload` at home. No tool updates home.
 
-Before any update, fix compares the machine's host name and machine id (`/etc/machine-id`,
-the dbus id, or the macOS platform UUID) with home's. It refuses with `identity.home` when
-they match, as for a saved alias of this host, and with `identity.unknown` when either side
-cannot be read.
+The update script checks the host's identity itself, on the same ssh connection, before
+either `pi update`. It receives the identity the probe read (host name and machine id from
+`/etc/machine-id`, the dbus id or the macOS platform UUID) and home's. It refuses with
+`identity.home` when the host is home, as for a saved alias of this host. It refuses with
+`identity.mismatch` when the host is not the one probed, and with `identity.unknown` when
+any identity cannot be read. Doctor also compares the two probes before it connects again.
 
 The update runs from `$HOME` with `--no-approve`, so it reaches user packages only. Project
 packages that differ are listed in `fix.projectDrift`; trust the clone and run
@@ -128,21 +132,27 @@ The `child-gates` check reads the gate plan from the safety plugin's `child-gate
 --json` output. That output is still being built, so its shape is an assumption, read only
 through one adapter (`parseGatePlan` in `pi-src/plan.ts`). The probe reports three distinct
 states: `unavailable` (no command), `invalid` (it exited nonzero, or its output is not a
-plan) and `valid`, which includes a valid empty plan. Only two valid plans can pass. The
+plan) and `valid`, which includes a valid empty plan. The output is sent as hex of its exact
+bytes and parsed as strict UTF-8 JSON, so nothing is stripped on the way. Only two valid
+plans can pass. The
 probe's approximation from the installed child-gates files, their packages and the settings
 key appears in a failing check's detail as a diagnostic, and never passes the check. Until
 the safety plugin ships the command, the `child-gates` check fails.
 
 ## offload_cleanup
 
-Parameters: `machine`, `worktree` and optional `worktreeRoot`. It removes only a linked
-worktree of the machine's configured clone, `subagents.machines.<label>.cwd`:
+Parameters: `machine` and `worktree`. It removes only a linked worktree of the machine's
+configured clone, `subagents.machines.<label>.cwd`, read the way pi-subagents' placement
+reads it: the nearest project `.pi/settings.json` above the session directory over the
+user settings, and the first of the requested name, label and id in each file.
 
-- the worktree's git common directory must be the clone's;
-- its physical path, with symlinks resolved, must sit under the worktree root. The default
-  root is `<clone>.worktrees`, the sibling directory provision creates.
+- The worktree root is always `<physical clone>.worktrees`, derived by the script. It must
+  be a real directory: a symlinked root, or one that resolves anywhere else, is refused.
+- The worktree's physical path, with symlinks resolved, must sit under that root, and its
+  git common directory must be the clone's.
+- The configured cwd itself and any path that resolves to the clone are refused.
 
-It refuses when the clone is not configured or cannot be read, and when either check cannot
+It refuses when the clone is not configured or cannot be read, and when any check cannot
 be made. It removes the worktree with `git worktree remove`, never with `--force`. It refuses
 a main checkout, a path inside a worktree, a worktree with changed or untracked files, and
 commits that no remote ref holds. A worktree that is already gone reports `state: "absent"`.
@@ -156,8 +166,7 @@ It leaves the branch in place.
   machine's credentials for the repository.
 - `pi update --extensions` moves the machine to the latest package versions, not to home's.
   A machine that ends up ahead makes home the side that is behind.
-- The settings write holds pi's settings lock (the `<file>.lock` directory pi's settings
-  manager uses), replaces the file by rename and keeps its mode. A writer that ignores that
-  lock can still race it.
+- offload writes no settings. Until you add the `subagents.machines` entry that provision
+  suggests, placement has no root for the machine and cleanup refuses.
 - The tools do not launch agents. Launching, brokering and landing follow the `offload`
   skill.

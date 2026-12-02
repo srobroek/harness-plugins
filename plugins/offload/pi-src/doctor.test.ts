@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { UpdateResult } from "./commands.ts"
-import { doctor, gateStep, machineSettingsCheck, type Probe, parseProbe, readProbe } from "./doctor.ts"
+import type { UpdateRequest, UpdateResult } from "./commands.ts"
+import { decodePlanHex, doctor, gateStep, machineSettingsCheck, type Probe, parseProbe, readProbe } from "./doctor.ts"
 import { pickMachine } from "./pick.ts"
 import { compareVersions, diffPlans, type GatePlan, parseGatePlan } from "./plan.ts"
 import { remoteLeafPreamble } from "./preamble.ts"
-import { readMachineSettings, writeMachineCwd } from "./settings.ts"
+import { cwdSuggestion, placementCwd, projectSettingsPath } from "./settings.ts"
 import type { RunResult, Transport } from "./transport.ts"
 
 const ok = (stdout: string): RunResult => ({ code: 0, stdout, stderr: "" })
@@ -17,7 +17,7 @@ type ProbeShape = {
   pi?: string
   version?: string
   hash?: string
-  /** The raw `gate_plan` line; default a valid plan of the package and file above. */
+  /** The plan's exact output, sent as `gate_plan_hex`; default a valid plan of the package and file above. */
   plan?: string
   /** The `gate_plan_state` line; default `reported`. */
   planState?: string
@@ -52,7 +52,7 @@ function probeText(shape: ProbeShape = {}): string {
     ["load", shape.load ?? "0.5"],
     ["cpus", shape.cpus ?? "8"],
     ["gate_plan_state", state],
-    ...(state === "reported" ? [["gate_plan", plan]] : []),
+    ...(state === "reported" ? [["gate_plan_hex", Buffer.from(plan).toString("hex")]] : []),
     ["probe_done", "1"],
   ]
   return `${rows.map((row) => row.join("\t")).join("\n")}\n`
@@ -85,11 +85,14 @@ const homeFake = (shape: ProbeShape = {}): Transport => ({
 
 function recorder(result: UpdateResult = { ok: true, machine: "builder", updated: ["extensions"] }) {
   const calls: boolean[] = []
+  const requests: UpdateRequest[] = []
   return {
     calls,
-    update: async (_transport: Transport, self: boolean) => {
-      calls.push(self)
-      return self && result.ok ? { ...result, updated: ["self", ...result.updated] } : result
+    requests,
+    update: async (_transport: Transport, request: UpdateRequest) => {
+      calls.push(request.self)
+      requests.push(request)
+      return request.self && result.ok ? { ...result, updated: ["self", ...result.updated] } : result
     },
   }
 }
@@ -324,66 +327,63 @@ describe("doctor --fix", () => {
   })
 })
 
+describe("gate plan transport", () => {
+  test("the exact bytes are parsed: a raw control character inside a JSON string stays invalid", () => {
+    const good = '{"packages":[],"extensions":[],"settingsKey":true}'
+    expect(decodePlanHex(Buffer.from(good).toString("hex"))).toBe(good)
+    expect(decodePlanHex("abc")).toBeUndefined()
+    expect(decodePlanHex("zz")).toBeUndefined()
+    expect(decodePlanHex("ff")).toBeUndefined()
+    const tabbed = '{"packages":[{"source":"npm:g\tates","version":"1"}],"extensions":[],"settingsKey":true}'
+    expect(parsed({ plan: tabbed }).gatePlan).toEqual({ state: "invalid", detail: "child-gates-plan output is not a gate plan" })
+    const pretty = '{\n\t"packages": [],\n\t"extensions": [],\n\t"settingsKey": false\n}\n'
+    expect(parsed({ plan: pretty }).gatePlan.state).toBe("valid")
+  })
+})
+
 describe("machine settings", () => {
-  test("flags a missing cwd and entries for labels Herdr has not saved", () => {
-    const base = { label: "builder", id: "m-1", saved: ["builder", "m-1"], errors: [] }
-    expect(machineSettingsCheck({ ...base, entries: new Map([["builder", "/srv/r"]]) }).status).toBe("pass")
-    expect(machineSettingsCheck({ ...base, entries: new Map([["m-1", "/srv/r"]]) }).status).toBe("pass")
-    const missing = machineSettingsCheck({ ...base, entries: new Map([["local", "/x"]]) })
+  const base = { label: "builder", id: "m-1", saved: ["builder", "m-1"] }
+
+  test("flags a missing cwd with the entry to add, and entries for labels Herdr has not saved", () => {
+    expect(machineSettingsCheck({ ...base, placement: { cwd: "/srv/r", keys: ["builder"] } }).status).toBe("pass")
+    const missing = machineSettingsCheck({ ...base, placement: { keys: ["local"] } })
     expect(missing).toMatchObject({ status: "warn" })
-    expect(missing.detail).toContain("no subagents.machines.builder.cwd")
+    expect(missing.detail).toContain("no subagents.machines.builder.cwd; offload never writes settings")
+    expect(missing.detail).toContain(JSON.stringify(cwdSuggestion("builder", "<clone path>")))
     expect(missing.detail).not.toContain("local")
-    const orphan = machineSettingsCheck({ ...base, entries: new Map([["builder", "/r"], ["old", "/o"]]) })
+    const orphan = machineSettingsCheck({ ...base, placement: { cwd: "/r", keys: ["builder", "old"] } })
     expect(orphan.detail).toBe("subagents.machines entries for labels Herdr has not saved: old")
+    expect(machineSettingsCheck({ ...base, placement: { error: "bad file", keys: [] } }).detail).toBe("bad file")
   })
 
-  test("writes under pi's settings lock, keeps the file mode and takes over only a stale lock", () => {
-    const dir = mkdtempSync(join(tmpdir(), "offload-lock-"))
-    try {
-      const file = join(dir, "settings.json")
-      writeFileSync(file, "{}\n", { mode: 0o600 })
-      chmodSync(file, 0o600)
-      mkdirSync(`${file}.lock`)
-      expect(writeMachineCwd(file, "builder", "/r")).toMatchObject({ status: "skipped", reason: expect.stringContaining("locked") })
-      expect(readFileSync(file, "utf8")).toBe("{}\n")
-      const old = new Date(Date.now() - 60_000)
-      utimesSync(`${file}.lock`, old, old)
-      expect(writeMachineCwd(file, "builder", "/r").status).toBe("written")
-      expect(existsSync(`${file}.lock`)).toBe(false)
-      expect(statSync(file).mode & 0o777).toBe(0o600)
-      const fresh = join(dir, "new", "settings.json")
-      expect(writeMachineCwd(fresh, "builder", "/r").status).toBe("written")
-      expect(statSync(fresh).mode & 0o777).toBe(0o600)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  test("reads user then project settings and writes a cwd once, keeping other keys and comments", () => {
+  test("reads the cwd as pi-subagents placement does: key order per file, project over user, parent project dirs", () => {
     const dir = mkdtempSync(join(tmpdir(), "offload-settings-"))
     try {
       const user = join(dir, "user.json")
-      const project = join(dir, "project.json")
-      writeFileSync(user, '{\n  // mine\n  "theme": "dark",\n  "subagents": { "machines": { "spare": { "cwd": "/a" } } }\n}\n')
-      writeFileSync(project, JSON.stringify({ subagents: { machines: { spare: { cwd: "/b" } } } }))
-      expect([...readMachineSettings([user, project]).entries]).toEqual([["spare", "/b"]])
-      expect(readMachineSettings([join(dir, "absent.json")]).entries.size).toBe(0)
+      const repo = join(dir, "repo")
+      mkdirSync(join(repo, ".pi"), { recursive: true })
+      mkdirSync(join(repo, "sub", "deep"), { recursive: true })
+      const project = join(repo, ".pi", "settings.json")
+      expect(projectSettingsPath(join(repo, "sub", "deep"))).toBe(join(repo, "sub", "deep", ".pi", "settings.json"))
+      writeFileSync(project, "{}")
+      expect(projectSettingsPath(join(repo, "sub", "deep"))).toBe(project)
 
-      expect(writeMachineCwd(user, "builder", "/srv/r")).toEqual({ status: "written", path: user, cwd: "/srv/r" })
-      const text = readFileSync(user, "utf8")
-      expect(text).toContain("// mine")
-      expect(text).toContain('"theme": "dark"')
-      expect([...readMachineSettings([user]).entries]).toEqual([
-        ["spare", "/a"],
-        ["builder", "/srv/r"],
-      ])
-      expect(writeMachineCwd(user, "builder", "/srv/r").status).toBe("kept")
-      expect(writeMachineCwd(user, "builder", "/elsewhere")).toMatchObject({ status: "skipped" })
+      writeFileSync(user, JSON.stringify({ subagents: { machines: { builder: { cwd: "/u-label" }, "m-1": { cwd: "/u-id" } } } }))
+      writeFileSync(project, JSON.stringify({ subagents: { machines: { "m-1": { cwd: "/p-id" }, other: { cwd: "/o" } } } }))
+      const keys = ["builder", "builder", "m-1"]
+      // The project file holds only the id; it still wins over the user file's label.
+      expect(placementCwd({ user, project }, keys)).toEqual({ cwd: "/p-id", keys: ["builder", "m-1", "other"] })
+      // Within one file the first present key wins: the requested id before the label.
+      expect(placementCwd({ user, project: join(dir, "none.json") }, ["m-1", "builder", "m-1"]).cwd).toBe("/u-id")
+      expect(placementCwd({ user, project: join(dir, "none.json") }, keys).cwd).toBe("/u-label")
+      expect(placementCwd({ user: join(dir, "x.json"), project: join(dir, "y.json") }, keys)).toEqual({ keys: [] })
 
       writeFileSync(project, "not json")
-      expect(readMachineSettings([project]).errors).toHaveLength(1)
-      expect(writeMachineCwd(project, "builder", "/r").status).toBe("skipped")
-      expect(readFileSync(project, "utf8")).toBe("not json")
+      expect(placementCwd({ user, project }, keys).error).toContain("cannot read")
+      writeFileSync(project, JSON.stringify({ subagents: { machines: { builder: { cwd: "" } } } }))
+      expect(placementCwd({ user, project }, keys).error).toContain("not a non-empty string")
+      writeFileSync(project, JSON.stringify({ subagents: { machines: [] } }))
+      expect(placementCwd({ user, project }, keys).error).toContain("not an object")
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

@@ -2,7 +2,8 @@
 # Never forces: it refuses a worktree outside the worktree root, one of another repository, a main
 # checkout, a dirty worktree and commits that no remote ref holds.
 # Idempotent: a worktree that is already gone reports "absent".
-# Arguments: $1 = worktree path, $2 = the configured clone, $3 = the worktree root ("~/" is expanded).
+# Arguments: $1 = worktree path, $2 = the configured clone ("~/" is expanded). The worktree root is
+# always <physical clone>.worktrees, derived here; it must be a real directory, not a symlink.
 # Prints tab-separated "key value" lines; the last line is "ok" or "fail<TAB>reason".
 set -u
 
@@ -24,18 +25,21 @@ physical() { (cd "$1" 2>/dev/null && pwd -P); }
 
 worktree=$(expand "$1")
 clone=$(expand "$2")
-root=$(expand "$3")
 emit path "$worktree"
 
 command -v git >/dev/null 2>&1 || fail "git.missing: git is not on PATH"
-rootdir=$(physical "$root")
-[ -n "$rootdir" ] || fail "confine.root: the worktree root does not exist; nothing was removed"
+[ "${worktree%/}" != "${clone%/}" ] || fail "confine.clone: the path is the configured clone itself; nothing was removed"
 clonedir=$(physical "$clone")
 [ -n "$clonedir" ] || fail "confine.clone: the configured clone does not exist; nothing was removed"
 clonecommon=$(git -C "$clonedir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) ||
   fail "confine.clone: the configured clone is not a git checkout; nothing was removed"
 clonecommon=$(physical "$clonecommon")
 [ -n "$clonecommon" ] || fail "confine.clone: cannot resolve the clone's git directory; nothing was removed"
+root="$clonedir.worktrees"
+[ ! -L "$root" ] || fail "confine.root: $root is a symlink; nothing was removed"
+rootdir=$(physical "$root")
+[ -n "$rootdir" ] || fail "confine.root: the worktree root $root does not exist; nothing was removed"
+[ "$rootdir" = "$root" ] || fail "confine.root: the worktree root $root resolves to $rootdir; nothing was removed"
 
 if [ ! -e "$worktree" ] && [ ! -L "$worktree" ]; then
   parent=$(physical "$(dirname "$worktree")")
@@ -50,6 +54,7 @@ fi
 
 target=$(physical "$worktree")
 [ -n "$target" ] || fail "worktree.git: the path is not a directory"
+[ "$target" != "$clonedir" ] || fail "confine.clone: the path is the configured clone itself; nothing was removed"
 case $target in
   "$rootdir"/*) ;;
   *) fail "confine.root: the path is not under the worktree root once symlinks are resolved; nothing was removed" ;;

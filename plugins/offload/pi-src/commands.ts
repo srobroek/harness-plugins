@@ -104,7 +104,7 @@ export function value(lines: readonly Line[], key: string): string | undefined {
 
 // --- provision -------------------------------------------------------------
 
-export type ProvisionParams = { machine: string; repoUrl: string; path?: string; worktreeRoot?: string }
+export type ProvisionParams = { machine: string; repoUrl: string; path?: string }
 
 export type ProvisionResult =
   | {
@@ -119,13 +119,13 @@ export type ProvisionResult =
     }
   | Failure
 
-/** The clone path and worktree root: `~/offload/<name>` and `<path>.worktrees` unless given. */
+/** The clone path and worktree root: `~/offload/<name>` unless given, and always `<path>.worktrees`. */
 export function provisionPaths(params: ProvisionParams): { path: string; worktreeRoot: string } | string {
   const urlProblem = checkRepoUrl(params.repoUrl)
   if (urlProblem !== undefined) return urlProblem
   const path = (params.path ?? `${DEFAULT_ROOT}/${repoName(params.repoUrl)}`).replace(/\/+$/, "")
-  const worktreeRoot = (params.worktreeRoot ?? defaultWorktreeRoot(path)).replace(/\/+$/, "")
-  return checkPath(path, "path") ?? checkPath(worktreeRoot, "worktreeRoot") ?? { path, worktreeRoot }
+  const worktreeRoot = defaultWorktreeRoot(path)
+  return checkPath(path, "path") ?? { path, worktreeRoot }
 }
 
 /** The clone, setup, beads and worktree-root step of a provision. */
@@ -155,9 +155,29 @@ export async function provision(params: ProvisionParams, transport: Transport, s
 
 export type UpdateResult = { ok: true; machine: string; updated: string[] } | Failure
 
-/** `pi update --extensions` on the machine, after `pi update --self` when `self` is set. Never on home. */
-export async function updateMachine(transport: Transport, self: boolean, signal?: AbortSignal): Promise<UpdateResult> {
-  const result = await transport.run(UPDATE_SCRIPT, [self ? "self" : ""], { timeoutMs: UPDATE_TIMEOUT_MS, signal })
+/** A host's name and machine id as the probe and the update script read them; empty when unknown. */
+export type Identity = { hostName: string; machineId: string }
+
+/** What one update runs: `--self` too or not, the identity the machine must have, and home's, which it must not. */
+export type UpdateRequest = { self: boolean; expected: Identity; home: Identity }
+
+/** The update step; tests replace it. */
+export type Updater = (transport: Transport, request: UpdateRequest, signal?: AbortSignal) => Promise<UpdateResult>
+
+/**
+ * `pi update --extensions` on the machine, after `pi update --self` when `self` is set. The script
+ * reads the host's identity on the same connection first and refuses, before either update, when it
+ * is unknown, differs from `expected`, or equals home's.
+ */
+export async function updateMachine(transport: Transport, request: UpdateRequest, signal?: AbortSignal): Promise<UpdateResult> {
+  const args = [
+    request.self ? "self" : "",
+    request.expected.hostName,
+    request.expected.machineId,
+    request.home.hostName,
+    request.home.machineId,
+  ]
+  const result = await transport.run(UPDATE_SCRIPT, args, { timeoutMs: UPDATE_TIMEOUT_MS, signal })
   const lines = parseLines(result.stdout)
   const failed = failure(transport.machine, lines, result)
   if (failed !== undefined) return failed
@@ -166,19 +186,19 @@ export async function updateMachine(transport: Transport, self: boolean, signal?
 
 // --- cleanup ---------------------------------------------------------------
 
-export type CleanupParams = { machine: string; worktree: string; worktreeRoot?: string }
+export type CleanupParams = { machine: string; worktree: string }
 
 export type CleanupResult = { ok: true; machine: string; path: string; state: "removed" | "absent"; branch?: string } | Failure
 
-/** The worktree root derived from a clone path: the sibling directory `<clone>.worktrees`. */
+/** The worktree root of a clone path: always the sibling directory `<clone>.worktrees`. */
 export function defaultWorktreeRoot(clone: string): string {
   return `${clone.replace(/\/+$/, "")}.worktrees`
 }
 
 /**
  * Removes one linked worktree of `clone` (the machine's configured `subagents.machines.<label>.cwd`).
- * The script refuses a path outside the worktree root (default {@link defaultWorktreeRoot}) once symlinks
- * are resolved, and a worktree whose git common directory is not the clone's.
+ * The script derives the root `<physical clone>.worktrees` itself and refuses a redirected root, the
+ * clone itself, a path outside the root once symlinks are resolved, and another repository's worktree.
  */
 export async function cleanup(
   params: CleanupParams,
@@ -187,11 +207,14 @@ export async function cleanup(
   signal?: AbortSignal,
 ): Promise<CleanupResult> {
   if (clone === undefined)
-    return { ok: false, machine: transport.machine, error: `confine.clone: no subagents.machines cwd for this machine; run offload_provision first` }
-  const root = params.worktreeRoot ?? defaultWorktreeRoot(clone)
-  const problem = checkPath(params.worktree, "worktree") ?? checkPath(clone, "clone") ?? checkPath(root, "worktreeRoot")
+    return {
+      ok: false,
+      machine: transport.machine,
+      error: "confine.clone: no subagents.machines cwd for this machine; add the entry offload_provision suggests",
+    }
+  const problem = checkPath(params.worktree, "worktree") ?? checkPath(clone, "clone")
   if (problem !== undefined) return { ok: false, machine: transport.machine, error: `input: ${problem}` }
-  const result = await transport.run(CLEANUP_SCRIPT, [params.worktree, clone, root], { timeoutMs: CLEANUP_TIMEOUT_MS, signal })
+  const result = await transport.run(CLEANUP_SCRIPT, [params.worktree, clone], { timeoutMs: CLEANUP_TIMEOUT_MS, signal })
   const lines = parseLines(result.stdout)
   const failed = failure(transport.machine, lines, result)
   if (failed !== undefined) return failed

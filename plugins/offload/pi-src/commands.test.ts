@@ -46,12 +46,14 @@ const PROBE_HOME = lines(
   ["cpus", "8"],
   ["gate_plan_state", "reported"],
   [
-    "gate_plan",
-    JSON.stringify({
-      packages: [{ source: "git:example.com/org/gates", commit: "abc123" }],
-      extensions: [{ source: "git:example.com/org/gates", path: "plugins/child-gates/pi/extensions/child-gates.ts", sha256: "h1" }],
-      settingsKey: true,
-    }),
+    "gate_plan_hex",
+    Buffer.from(
+      JSON.stringify({
+        packages: [{ source: "git:example.com/org/gates", commit: "abc123" }],
+        extensions: [{ source: "git:example.com/org/gates", path: "plugins/child-gates/pi/extensions/child-gates.ts", sha256: "h1" }],
+        settingsKey: true,
+      }),
+    ).toString("hex"),
   ],
   ["probe_done", "1"],
 )
@@ -98,14 +100,14 @@ describe("input checks", () => {
     for (const script of [PROVISION_SCRIPT, PROBE_SCRIPT]) expect(script).toContain(`export GIT_ALLOW_PROTOCOL=${GIT_PROTOCOLS.join(":")}`)
   })
 
-  test("provision defaults to ~/offload/<repo> and <path>.worktrees", () => {
+  test("provision defaults to ~/offload/<repo>, and the worktree root is always <path>.worktrees", () => {
     expect(provisionPaths({ machine: "m", repoUrl: "https://example.com/org/tool.git" })).toEqual({
       path: "~/offload/tool",
       worktreeRoot: "~/offload/tool.worktrees",
     })
-    expect(provisionPaths({ machine: "m", repoUrl: "https://example.com/org/tool", path: "/srv/t/", worktreeRoot: "/srv/w" })).toEqual({
+    expect(provisionPaths({ machine: "m", repoUrl: "https://example.com/org/tool", path: "/srv/t/" })).toEqual({
       path: "/srv/t",
-      worktreeRoot: "/srv/w",
+      worktreeRoot: "/srv/t.worktrees",
     })
     expect(provisionPaths({ machine: "m", repoUrl: "https://example.com/org/tool", path: "rel" })).toContain("absolute")
   })
@@ -189,9 +191,9 @@ describe("cleanup", () => {
       state: "removed",
       branch: "feat",
     })
-    expect(removed.calls).toEqual([{ script: CLEANUP_SCRIPT, args: ["/w/feat", "/c", "/c.worktrees"] }])
+    expect(removed.calls).toEqual([{ script: CLEANUP_SCRIPT, args: ["/w/feat", "/c"] }])
     const absent = fake("box", () => ok(lines(["path", "/w/feat"], ["state", "absent"], ["ok"])))
-    expect(await cleanup({ machine: "box", worktree: "/w/feat", worktreeRoot: "/w" }, "/c", absent)).toEqual({
+    expect(await cleanup({ machine: "box", worktree: "/w/feat" }, "/c", absent)).toEqual({
       ok: true,
       machine: "box",
       path: "/w/feat",

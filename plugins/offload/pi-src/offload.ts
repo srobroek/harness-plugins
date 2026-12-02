@@ -9,10 +9,10 @@
 
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
-import { cleanup, PROBE_SCRIPT, PROBE_TIMEOUT_MS, type ProvisionParams, provision, type UpdateResult } from "./commands.ts"
+import { cleanup, PROBE_SCRIPT, PROBE_TIMEOUT_MS, type ProvisionParams, provision, type Updater } from "./commands.ts"
 import { doctor, type GateStep, gateStep, type MachineFacts, PROBE_DEFAULTS_DOC, readProbe } from "./doctor.ts"
 import { pickMachine } from "./pick.ts"
-import { type CwdWrite, projectSettingsPath, readMachineSettings, userSettingsPath, writeMachineCwd } from "./settings.ts"
+import { cwdSuggestion, placementCwd, projectSettingsPath, userSettingsPath } from "./settings.ts"
 import {
   type Exec,
   execBounded,
@@ -35,7 +35,7 @@ export type Overrides = {
   /** Replaces the home side of the comparisons. */
   home?: (cwd: string) => Transport
   /** Replaces `pi update` on the machine. */
-  update?: (transport: Transport, self: boolean, signal?: AbortSignal) => Promise<UpdateResult>
+  update?: Updater
   /** Replaces pi's user settings file. */
   userSettings?: string
 }
@@ -57,7 +57,6 @@ const provisionParameters = Type.Object({
   machine,
   repoUrl: Type.String({ description: "Repository URL to clone; prefer https" }),
   path: Type.Optional(Type.String({ description: "Clone path on the machine, absolute or ~/...; default ~/offload/<repo>" })),
-  worktreeRoot: Type.Optional(Type.String({ description: "Worktree root on the machine; default <path>.worktrees" })),
 })
 
 const doctorParameters = Type.Object({
@@ -73,7 +72,6 @@ const doctorParameters = Type.Object({
 const cleanupParameters = Type.Object({
   machine,
   worktree: Type.String({ description: "Linked worktree path on the machine, absolute or ~/..." }),
-  worktreeRoot: Type.Optional(Type.String({ description: "Worktree root the path must sit under; default <clone>.worktrees" })),
 })
 
 function json<T extends object>(value: T) {
@@ -96,16 +94,12 @@ export function offloadTools(overrides: Overrides = {}): ToolDefinition[] {
     return typeof found === "string" ? found : { machine: found, machines }
   }
 
-  const facts = (entry: Machine, machines: readonly Machine[], cwd: string): MachineFacts => {
-    const settings = readMachineSettings([userSettings(), projectSettingsPath(cwd)])
-    return {
-      label: entry.label,
-      id: entry.id,
-      saved: machines.flatMap((saved) => [saved.label, saved.id]),
-      entries: settings.entries,
-      errors: settings.errors,
-    }
-  }
+  const facts = (requested: string, entry: Machine, machines: readonly Machine[], cwd: string): MachineFacts => ({
+    label: entry.label,
+    id: entry.id,
+    saved: machines.flatMap((saved) => [saved.label, saved.id]),
+    placement: placementCwd({ user: userSettings(), project: projectSettingsPath(cwd) }, [requested, entry.label, entry.id]),
+  })
 
   const pickTool: ToolDefinition<typeof pickParameters> = {
     name: "offload_pick",
@@ -140,7 +134,7 @@ export function offloadTools(overrides: Overrides = {}): ToolDefinition[] {
     label: "Offload: provision a machine",
     description:
       "Clone or update a repo on a Herdr machine, run its setup and bd bootstrap, then bring its pi gates up to date.\n" +
-      "Idempotent. Runs the repository's own setup there (mise, uv, pnpm, bun, else .offload/setup), so use it for trusted repositories only. Writes subagents.machines.<label>.cwd when missing. Returns JSON { ok, path, worktreeRoot, actions, setup, beads, warnings, gates, settings } or { ok: false, error }.",
+      "Idempotent. Runs the repository's own setup there (mise, uv, pnpm, bun, else .offload/setup), so use it for trusted repositories only. Never writes settings: when the machine has no subagents.machines cwd, settings.suggestion is the entry to add. Returns JSON { ok, path, worktreeRoot, actions, setup, beads, warnings, gates, settings } or { ok: false, error }.",
     promptSnippet: "Provision a Herdr machine with a repository clone before offloading leaf agents to it",
     parameters: provisionParameters,
     async execute(_id, params, signal, _onUpdate, ctx) {
@@ -150,7 +144,17 @@ export function offloadTools(overrides: Overrides = {}): ToolDefinition[] {
       const result = await provision(params as ProvisionParams, transport, signal)
       if (!result.ok) return json(result)
       const gates: GateStep = await gateStep(transport, homeFor(ctx.cwd), result.path, signal, overrides.update)
-      const settings: CwdWrite = writeMachineCwd(userSettings(), resolved.machine.label, result.path)
+      const placement = facts(params.machine, resolved.machine, resolved.machines, ctx.cwd).placement
+      const settings =
+        placement.cwd === result.path
+          ? { status: "configured", cwd: placement.cwd }
+          : {
+              status: placement.cwd === undefined ? "missing" : "different",
+              ...(placement.cwd === undefined ? {} : { cwd: placement.cwd }),
+              ...(placement.error === undefined ? {} : { error: placement.error }),
+              suggestion: cwdSuggestion(resolved.machine.label, result.path),
+              note: "offload never writes settings; add this entry to pi's user settings or the project's .pi/settings.json",
+            }
       return json({ ...result, ok: gates.ok, gates, settings })
     },
   }
@@ -166,7 +170,7 @@ export function offloadTools(overrides: Overrides = {}): ToolDefinition[] {
     async execute(_id, params, signal, _onUpdate, ctx) {
       const resolved = await resolve(params.machine, signal)
       const remote = typeof resolved === "string" ? resolved : transportOf(resolved.machine)
-      const known = typeof resolved === "string" ? undefined : facts(resolved.machine, resolved.machines, ctx.cwd)
+      const known = typeof resolved === "string" ? undefined : facts(params.machine, resolved.machine, resolved.machines, ctx.cwd)
       return json(await doctor(params, remote, homeFor(ctx.cwd), { facts: known, update: overrides.update, signal }))
     },
   }
@@ -176,17 +180,15 @@ export function offloadTools(overrides: Overrides = {}): ToolDefinition[] {
     label: "Offload: remove a remote worktree",
     description:
       "Remove a landed lane's linked worktree of the machine's configured clone; never forces or drops unpushed work.\n" +
-      "The clone is subagents.machines.<label>.cwd; the worktree must share its git directory and sit under the worktree root (default <clone>.worktrees) with symlinks resolved. Idempotent: a worktree that is already gone reports state absent. Returns JSON { ok, path, state, branch } or { ok: false, error }.",
+      "The clone is subagents.machines.<label>.cwd, read as placement reads it; the worktree must share its git directory and sit under <clone>.worktrees with symlinks resolved. Idempotent: a worktree that is already gone reports state absent. Returns JSON { ok, path, state, branch } or { ok: false, error }.",
     promptSnippet: "Remove a remote lane worktree after its PR has landed",
     parameters: cleanupParameters,
     async execute(_id, params, signal, _onUpdate, ctx) {
       const resolved = await resolve(params.machine, signal)
       if (typeof resolved === "string") return json({ ok: false, machine: params.machine, error: `machine: ${resolved}` })
-      const known = facts(resolved.machine, resolved.machines, ctx.cwd)
-      if (known.errors.length > 0)
-        return json({ ok: false, machine: resolved.machine.label, error: `confine.clone: ${known.errors.join("; ")}` })
-      const clone = known.entries.get(resolved.machine.label) ?? known.entries.get(resolved.machine.id)
-      return json(await cleanup(params, clone, transportOf(resolved.machine), signal))
+      const placement = facts(params.machine, resolved.machine, resolved.machines, ctx.cwd).placement
+      if (placement.error !== undefined) return json({ ok: false, machine: resolved.machine.label, error: `confine.clone: ${placement.error}` })
+      return json(await cleanup(params, placement.cwd, transportOf(resolved.machine), signal))
     },
   }
 

@@ -23,14 +23,14 @@ The `offload_*` tools come with this plugin. Each resolves the machine through t
 
 ## 2. Provision
 
-`offload_provision` with `machine`, `repoUrl` and optionally `path` (default `~/offload/<repo>`) and `worktreeRoot` (default `<path>.worktrees`). It is idempotent:
+`offload_provision` with `machine`, `repoUrl` and optionally `path` (default `~/offload/<repo>`). The worktree root is always `<path>.worktrees`. It is idempotent:
 
 - It clones the repository, or fetches an existing clone of the same origin and fast-forwards its default branch when that is checked out and clean. Otherwise it leaves the checkout alone and returns a warning.
 - It runs the repository's own setup (mise, uv, pnpm, bun, else an executable `.offload/setup`). Setup runs repository code on that machine; provision trusted repositories only.
 - With `.beads`, it runs `bd bootstrap --yes` and fails if the Dolt remote uses ssh. Use an https `repoUrl`, and fix an ssh Dolt remote with the `beads-setup` skill.
 - It creates the worktree root.
 - It ends with the gate step of `offload_doctor` `fix` (step 3) and reports it under `gates`.
-- It writes pi-subagents' `subagents.machines.<label>.cwd` in the user settings when that entry is missing, keeping every other key. An entry that names another directory is left alone and reported under `settings`.
+- It never writes settings. When pi-subagents' `subagents.machines.<label>.cwd` does not name the clone, `settings.suggestion` is the exact JSON entry to add. Show it to the user, who adds it to pi's user settings or the project's `.pi/settings.json`. Placement and cleanup need it.
 
 ## 3. Doctor, before every batch
 
@@ -44,11 +44,11 @@ Run `offload_doctor` with `machine`, the clone `path` and `fix: true` on every t
 | `child-gates` | both sides report a valid gate plan and the machine's covers home's: packages, extension sha256 and the `child-gates` settings key. A missing or invalid plan fails |
 | `clone` | the clone is clean, on its default branch, at origin's HEAD |
 | `disk`, `load` | as in step 1, with `lanes` already placed |
-| `machine-settings` | `warn` only: the machine has no `subagents.machines` cwd, or an entry names a label Herdr has not saved |
+| `machine-settings` | `warn` only: the machine has no `subagents.machines` cwd (the detail holds the entry to add), or an entry names a label Herdr has not saved |
 
 With `fix`, when the gates differ, it runs `pi update --extensions` on the machine, and `pi update --self` first when the machine's pi is older, then probes and compares again. `fix.changed` lists what the update changed, and `fix.stillBehind` says the machine still differs. When home is the side that is behind, nothing is updated: `fix.homeBehind` tells you to run `pi update --extensions` and `/reload` at home. Do that yourself only if the user asks; no tool updates home.
 
-- `identity.home` or `identity.unknown` in `fix.error`: the machine resolves to the home host, or its identity cannot be read, so nothing was updated. Fix the Herdr entry; never work around it.
+- `identity.home`, `identity.mismatch` or `identity.unknown` in `fix.error`: the update script checked the host on its own connection and found home, a different host than the one probed, or no readable identity, so nothing was updated. Fix the Herdr entry; never work around it.
 - `fix.projectDrift`: project packages differ, and fix does not update them. Trust the clone, then run `pi update --extensions` in it on the machine.
 
 Do not launch while a check fails.
@@ -80,7 +80,7 @@ The leaf's first step creates its own linked worktree under the worktree root, f
 
 ```
 git -C <path> fetch origin
-git -C <path> worktree add <worktreeRoot>/<branch-slug> -b <branch> origin/<default>
+git -C <path> worktree add <path>.worktrees/<branch-slug> -b <branch> origin/<default>
 ```
 
 A repository that uses Worktrunk (`.config/wt.toml`) follows the `worktrunk-worktrees` skill instead. The clone at `path` stays on its default branch and clean, so doctor and later provisions keep passing.
@@ -91,7 +91,7 @@ The leaf runs the tests and checks in its worktree, commits and pushes its branc
 
 ## 8. Clean up
 
-After the land, `offload_cleanup` with `machine` and the worktree path. It removes only a linked worktree of the clone in `subagents.machines.<label>.cwd`, whose physical path sits under the worktree root (default `<clone>.worktrees`; pass `worktreeRoot` if provision used another). It never forces: it refuses the main checkout, a dirty worktree and commits that no remote ref holds, and reports `state: "absent"` when the worktree is already gone. Provision again before the next batch so the clone catches up.
+After the land, `offload_cleanup` with `machine` and the worktree path. It removes only a linked worktree of the clone in `subagents.machines.<label>.cwd`, whose physical path sits under `<clone>.worktrees`. It refuses a symlinked root, the configured cwd itself and any path that resolves to the clone. It never forces: it refuses the main checkout, a dirty worktree and commits that no remote ref holds, and reports `state: "absent"` when the worktree is already gone. Provision again before the next batch so the clone catches up.
 
 ## Briefs
 

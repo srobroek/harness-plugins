@@ -7,8 +7,9 @@ import { PROBE_SCRIPT, PROVISION_SCRIPT } from "./commands.ts"
 import { createExtension, offloadTools } from "./offload.ts"
 import type { Machine, RunResult, Transport } from "./transport.ts"
 
+const PLAN_HEX = Buffer.from('{"packages":[],"extensions":[],"settingsKey":false}').toString("hex")
 const PROBE = (pi = "1.7.0", load = "0.5") =>
-  ["probe\t1", `pi\t${pi}`, "pkg\tuser\tnpm:pi-subagents\t0.90.0", "child_gates_settings\tno", `disk_kb\t${50 * 1024 * 1024}`, `load\t${load}`, "cpus\t8", 'gate_plan_state\treported', 'gate_plan\t{"packages":[],"extensions":[],"settingsKey":false}', "probe_done\t1", ""].join("\n")
+  ["probe\t1", `pi\t${pi}`, "pkg\tuser\tnpm:pi-subagents\t0.90.0", "child_gates_settings\tno", `disk_kb\t${50 * 1024 * 1024}`, `load\t${load}`, "cpus\t8", "gate_plan_state\treported", `gate_plan_hex\t${PLAN_HEX}`, "probe_done\t1", ""].join("\n")
 
 const MACHINES: Machine[] = [
   { id: "m-1", label: "builder", target: "builder.example", enabled: true },
@@ -74,7 +75,7 @@ describe("extension", () => {
       writeFileSync(file.path, JSON.stringify({ subagents: { machines: { builder: { cwd: "/srv/r" } } } }))
       const cleanup = await call(tools, "offload_cleanup", { machine: "builder", worktree: "/p" })
       expect(cleanup.json).toEqual({ ok: true, machine: "builder", path: "/p", state: "removed" })
-      expect(remote.args).toEqual([["/p", "/srv/r", "/srv/r.worktrees"]])
+      expect(remote.args).toEqual([["/p", "/srv/r"]])
       expect(cleanup.details).toEqual(cleanup.json)
     } finally {
       file.done()
@@ -108,10 +109,11 @@ describe("extension", () => {
     }
   })
 
-  test("provision ends with the gate step and writes the machine's cwd once", async () => {
+  test("provision never writes settings and returns the exact entry to add", async () => {
     const file = settingsFile()
     try {
-      writeFileSync(file.path, '{\n  "theme": "dark"\n}\n')
+      const original = '{\n  "theme": "dark"\n}\n'
+      writeFileSync(file.path, original)
       const remote = fake("builder", (script) =>
         script === PROVISION_SCRIPT
           ? ok("path\t/home/u/offload/r\naction\tcloned\nsetup\tnone\nworktree_root\t/home/u/offload/r.worktrees\nok\n")
@@ -128,11 +130,17 @@ describe("extension", () => {
       const first = await call(tools, "offload_provision", { machine: "builder", repoUrl: "https://example.com/o/r" })
       expect(first.json.ok).toBe(true)
       expect(first.json.gates).toMatchObject({ ok: true, fix: { updated: [], changed: [] } })
-      expect(first.json.settings).toEqual({ status: "written", path: file.path, cwd: "/home/u/offload/r" })
-      const written = JSON.parse(readFileSync(file.path, "utf8"))
-      expect(written).toEqual({ theme: "dark", subagents: { machines: { builder: { cwd: "/home/u/offload/r" } } } })
-      const second = await call(tools, "offload_provision", { machine: "builder", repoUrl: "https://example.com/o/r" })
-      expect(second.json.settings).toMatchObject({ status: "kept" })
+      expect(first.json.settings).toMatchObject({
+        status: "missing",
+        suggestion: { subagents: { machines: { builder: { cwd: "/home/u/offload/r" } } } },
+      })
+      expect(readFileSync(file.path, "utf8")).toBe(original)
+      writeFileSync(file.path, JSON.stringify({ subagents: { machines: { builder: { cwd: "/elsewhere" } } } }))
+      const different = await call(tools, "offload_provision", { machine: "builder", repoUrl: "https://example.com/o/r" })
+      expect(different.json.settings).toMatchObject({ status: "different", cwd: "/elsewhere" })
+      writeFileSync(file.path, JSON.stringify({ subagents: { machines: { "m-1": { cwd: "/home/u/offload/r" } } } }))
+      const configured = await call(tools, "offload_provision", { machine: "builder", repoUrl: "https://example.com/o/r" })
+      expect(configured.json.settings).toEqual({ status: "configured", cwd: "/home/u/offload/r" })
     } finally {
       file.done()
     }

@@ -242,8 +242,10 @@ describe("cleanup script", () => {
   })
 
   test("refuses the main checkout and a directory inside a worktree", async () => {
-    const main = await cleanup({ machine: "m", worktree: clone, worktreeRoot: root }, clone, transport)
-    expect(main.ok === false && main.error).toStartWith("worktree.main:")
+    const main = await cleanup({ machine: "m", worktree: clone }, clone, transport)
+    expect(main.ok === false && main.error).toStartWith("confine.clone:")
+    const alias = await cleanup({ machine: "m", worktree: `${clone}/` }, clone, transport)
+    expect(alias.ok === false && alias.error).toStartWith("confine.clone:")
     const path = worktree(true)
     mkdirSync(join(path, "sub"))
     writeFileSync(join(path, "sub/keep.txt"), "x\n")
@@ -289,9 +291,36 @@ describe("cleanup script", () => {
     const path = worktree(true)
     const unset = await cleanup({ machine: "m", worktree: path }, undefined, transport)
     expect(unset.ok === false && unset.error).toStartWith("confine.clone:")
-    const missing = await cleanup({ machine: "m", worktree: path, worktreeRoot: `${clone}.worktrees` }, join(root, "no-clone"), transport)
+    const missing = await cleanup({ machine: "m", worktree: path }, join(root, "no-clone"), transport)
     expect(missing.ok === false && missing.error).toStartWith("confine.clone:")
     expect(existsSync(path)).toBe(true)
+  })
+
+  test("refuses when the configured cwd is itself a linked worktree of the clone, or its alias", async () => {
+    const linked = worktree(true)
+    const byLink = join(root, `cwd-link-${tree}`)
+    symlinkSync(linked, byLink)
+    for (const [target, configured] of [[linked, linked], [linked, byLink], [byLink, linked]]) {
+      const result = await cleanup({ machine: "m", worktree: target as string }, configured as string, transport)
+      expect(result.ok === false && result.error).toStartWith("confine.")
+    }
+    expect(existsSync(linked)).toBe(true)
+  })
+
+  test("refuses a worktree root that is a symlink, even to a real directory", async () => {
+    const repo = join(root, "linked-root-clone")
+    git(root, "clone", "--quiet", origin("linked-root"), repo)
+    const real = join(root, "real-trees")
+    mkdirSync(real)
+    symlinkSync(real, `${repo}.worktrees`)
+    const inside = join(real, "t")
+    git(repo, "worktree", "add", "--quiet", "-b", "t", inside, "origin/main")
+    git(inside, "push", "--quiet", "origin", "t")
+    for (const target of [inside, join(`${repo}.worktrees`, "t")]) {
+      const result = await cleanup({ machine: "m", worktree: target }, repo, transport)
+      expect(result.ok === false && result.error).toStartWith("confine.root:")
+    }
+    expect(existsSync(inside)).toBe(true)
   })
 
   test("the script is the one cleanup sends", () => {
@@ -301,21 +330,68 @@ describe("cleanup script", () => {
 })
 
 describe("update script", () => {
-  test("runs pi update --self only when asked, then --extensions, never prompting", async () => {
-    const log = join(root, "pi-update.log")
+  /** This host's identity, as the probe reads it; the tests run the update script here. */
+  async function here() {
+    const probe = parseProbe((await transport.run(PROBE_SCRIPT, [""], { timeoutMs: 20_000 })).stdout)
+    if (probe === undefined || probe.machineId === "" || probe.hostName === "") throw new Error("this host has no readable identity")
+    return { hostName: probe.hostName, machineId: probe.machineId }
+  }
+  const away = { hostName: "home.invalid", machineId: "home-id" }
+
+  test("refuses on this connection, before either update, when the host is home, another host or unknown", async () => {
+    const log = join(root, "pi-refused.log")
+    const actual = await here()
     writeExecutable(join(bin, "pi"), `printf '%s\\n' "$*" >> '${log}'\n`)
     try {
-      expect(await updateMachine(transport, true)).toEqual({ ok: true, machine: "home", updated: ["self", "extensions"] })
-      expect(await updateMachine(transport, false)).toEqual({ ok: true, machine: "home", updated: ["extensions"] })
+      const cases: [Parameters<typeof updateMachine>[1], string][] = [
+        [{ self: true, expected: actual, home: actual }, "identity.home:"],
+        [{ self: true, expected: actual, home: { ...away, hostName: actual.hostName } }, "identity.home:"],
+        [{ self: true, expected: { ...actual, machineId: "other-id" }, home: away }, "identity.mismatch:"],
+        [{ self: true, expected: { hostName: "", machineId: "" }, home: away }, "identity.unknown:"],
+        [{ self: true, expected: actual, home: { hostName: "", machineId: "" } }, "identity.unknown:"],
+      ]
+      for (const [request, error] of cases) {
+        const result = await updateMachine(transport, request)
+        expect(result.ok === false && result.error).toStartWith(error)
+      }
+      expect(existsSync(log)).toBe(false)
+    } finally {
+      rmSync(join(bin, "pi"))
+      rmSync(join(bin, "pi.body"))
+    }
+  })
+
+  test("runs pi update --self only when asked, then --extensions, never prompting", async () => {
+    const log = join(root, "pi-update.log")
+    const expected = await here()
+    writeExecutable(join(bin, "pi"), `printf '%s\\n' "$*" >> '${log}'\n`)
+    try {
+      expect(await updateMachine(transport, { self: true, expected, home: away })).toEqual({
+        ok: true,
+        machine: "home",
+        updated: ["self", "extensions"],
+      })
+      expect(await updateMachine(transport, { self: false, expected, home: away })).toEqual({ ok: true, machine: "home", updated: ["extensions"] })
       expect(readFileSync(log, "utf8")).toBe(
         "update --self --no-approve\nupdate --extensions --no-approve\nupdate --extensions --no-approve\n",
       )
       writeExecutable(join(bin, "pi"), "exit 3\n")
-      const failed = await updateMachine(transport, false)
+      const failed = await updateMachine(transport, { self: false, expected, home: away })
       expect(failed.ok === false && failed.error).toStartWith("pi.extensions:")
     } finally {
       rmSync(join(bin, "pi"))
       rmSync(join(bin, "pi.body"))
+    }
+  })
+
+  test("a plan with a raw tab inside a JSON string stays invalid through the probe", async () => {
+    writeExecutable(join(bin, "child-gates-plan"), `printf '{"packages":[{"source":"npm:g\\tx","version":"1"}],"extensions":[],"settingsKey":true}'\n`)
+    try {
+      const probe = parseProbe((await transport.run(PROBE_SCRIPT, [""], { timeoutMs: 20_000 })).stdout)
+      expect(probe?.gatePlan).toEqual({ state: "invalid", detail: "child-gates-plan output is not a gate plan" })
+    } finally {
+      rmSync(join(bin, "child-gates-plan"))
+      rmSync(join(bin, "child-gates-plan.body"))
     }
   })
 

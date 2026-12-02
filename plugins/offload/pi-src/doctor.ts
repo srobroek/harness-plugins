@@ -6,7 +6,7 @@
  * only arguments override.
  */
 
-import { checkPath, PROBE_SCRIPT, PROBE_TIMEOUT_MS, parseLines, type UpdateResult, updateMachine, value } from "./commands.ts"
+import { checkPath, PROBE_SCRIPT, PROBE_TIMEOUT_MS, parseLines, type Updater, updateMachine, value } from "./commands.ts"
 import {
   approximatePlan,
   compareVersions,
@@ -17,6 +17,7 @@ import {
   homeBehind,
   parseGatePlan,
 } from "./plan.ts"
+import { cwdSuggestion, type Placement } from "./settings.ts"
 import { lastLine, type RunResult, type Transport } from "./transport.ts"
 
 export const DEFAULT_MIN_FREE_GIB = 5
@@ -59,10 +60,21 @@ function number(text: string | undefined): number | undefined {
 /** Unavailable (no command), invalid (it failed, or its output is not a plan) and valid are distinct. */
 export type GatePlanState = { state: "valid"; plan: GatePlan } | { state: "unavailable" } | { state: "invalid"; detail: string }
 
-export function readGatePlanState(state: string | undefined, json: string | undefined): GatePlanState {
+/** The exact bytes of `gate_plan_hex` as strict UTF-8 text; undefined for bad hex or bad UTF-8. */
+export function decodePlanHex(hex: string | undefined): string | undefined {
+  if (hex === undefined || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) return undefined
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(hex, "hex"))
+  } catch {
+    return undefined
+  }
+}
+
+export function readGatePlanState(state: string | undefined, hex: string | undefined): GatePlanState {
   if (state === "unavailable") return { state: "unavailable" }
   if (state === "failed") return { state: "invalid", detail: "child-gates-plan exited nonzero" }
   if (state !== "reported") return { state: "invalid", detail: "the probe reported no gate-plan state" }
+  const json = decodePlanHex(hex)
   const plan = json === undefined ? undefined : parseGatePlan(json)
   return plan === undefined ? { state: "invalid", detail: "child-gates-plan output is not a gate plan" } : { state: "valid", plan }
 }
@@ -99,7 +111,7 @@ export function parseProbe(stdout: string): Probe | undefined {
     packages,
     extensions,
     childGatesSettings,
-    gatePlan: readGatePlanState(value(lines, "gate_plan_state"), value(lines, "gate_plan")),
+    gatePlan: readGatePlanState(value(lines, "gate_plan_state"), value(lines, "gate_plan_hex")),
     approximation: approximatePlan(packages, extensions, childGatesSettings),
     diskKb: number(value(lines, "disk_kb")),
     load: number(value(lines, "load")),
@@ -258,19 +270,20 @@ export type MachineFacts = {
   id?: string
   /** Every saved label and id. */
   saved: readonly string[]
-  /** `subagents.machines` label to cwd, user and project merged. */
-  entries: ReadonlyMap<string, string | undefined>
-  /** Settings files that could not be read. */
-  errors: readonly string[]
+  /** The placement lookup for this machine: its cwd, every `subagents.machines` key, or the read error. */
+  placement: Placement
 }
 
 /** Flags a saved machine without a `subagents.machines` cwd, and entries whose label Herdr has not saved. */
 export function machineSettingsCheck(facts: MachineFacts): Check {
-  const notes: string[] = [...facts.errors]
-  const own = facts.entries.get(facts.label) ?? (facts.id === undefined ? undefined : facts.entries.get(facts.id))
-  if (own === undefined) notes.push(`no subagents.machines.${facts.label}.cwd; offload_provision writes it`)
+  const notes: string[] = facts.placement.error === undefined ? [] : [facts.placement.error]
+  const own = facts.placement.cwd
+  if (own === undefined && facts.placement.error === undefined)
+    notes.push(
+      `no subagents.machines.${facts.label}.cwd; offload never writes settings: add ${JSON.stringify(cwdSuggestion(facts.label, "<clone path>"))} to pi's user or project settings`,
+    )
   const saved = new Set(facts.saved)
-  const orphans = [...facts.entries.keys()].filter((label) => label !== "local" && !saved.has(label))
+  const orphans = facts.placement.keys.filter((label) => label !== "local" && !saved.has(label))
   if (orphans.length > 0) notes.push(`subagents.machines entries for labels Herdr has not saved: ${orphans.join(", ")}`)
   return notes.length === 0
     ? check("machine-settings", "pass", `subagents.machines.${facts.label}.cwd is ${own}`)
@@ -384,13 +397,21 @@ export async function syncGates(
   before: Probe,
   path: string | undefined,
   signal?: AbortSignal,
-  update: (transport: Transport, self: boolean, signal?: AbortSignal) => Promise<UpdateResult> = updateMachine,
+  update: Updater = updateMachine,
 ): Promise<{ probe: Probe; fix: FixReport }> {
   const beforeChecks = gateChecks(home, before)
   const skipped = skipUpdate(home, before, beforeChecks)
   if (skipped !== undefined) return { probe: before, fix: skipped }
   const self = compareVersions(before.pi, home.pi) === -1
-  const updated = await update(remote, self, signal)
+  const updated = await update(
+    remote,
+    {
+      self,
+      expected: { hostName: before.hostName, machineId: before.machineId },
+      home: { hostName: home.hostName, machineId: home.machineId },
+    },
+    signal,
+  )
   if (!updated.ok) return { probe: before, fix: { updated: [], changed: [], error: updated.error } }
   const again = await remote.run(PROBE_SCRIPT, [path ?? ""], { timeoutMs: PROBE_TIMEOUT_MS, signal })
   const read = readProbe(again)
@@ -442,7 +463,7 @@ export async function gateStep(
   home: Transport,
   path: string,
   signal?: AbortSignal,
-  update?: (transport: Transport, self: boolean, signal?: AbortSignal) => Promise<UpdateResult>,
+  update?: Updater,
 ): Promise<GateStep> {
   const run = { timeoutMs: PROBE_TIMEOUT_MS, signal }
   const [there, here] = await Promise.all([remote.run(PROBE_SCRIPT, [path], run), home.run(PROBE_SCRIPT, [""], run)])
@@ -460,7 +481,7 @@ export async function gateStep(
 export type DoctorDeps = {
   /** Herdr catalog and settings facts; without them the machine-settings check is skipped. */
   facts?: MachineFacts
-  update?: (transport: Transport, self: boolean, signal?: AbortSignal) => Promise<UpdateResult>
+  update?: Updater
   signal?: AbortSignal
 }
 

@@ -8,7 +8,8 @@ var cleanup_default = `# offload cleanup. Removes one linked worktree of the con
 # Never forces: it refuses a worktree outside the worktree root, one of another repository, a main
 # checkout, a dirty worktree and commits that no remote ref holds.
 # Idempotent: a worktree that is already gone reports "absent".
-# Arguments: $1 = worktree path, $2 = the configured clone, $3 = the worktree root ("~/" is expanded).
+# Arguments: $1 = worktree path, $2 = the configured clone ("~/" is expanded). The worktree root is
+# always <physical clone>.worktrees, derived here; it must be a real directory, not a symlink.
 # Prints tab-separated "key value" lines; the last line is "ok" or "fail<TAB>reason".
 set -u
 
@@ -30,18 +31,21 @@ physical() { (cd "$1" 2>/dev/null && pwd -P); }
 
 worktree=$(expand "$1")
 clone=$(expand "$2")
-root=$(expand "$3")
 emit path "$worktree"
 
 command -v git >/dev/null 2>&1 || fail "git.missing: git is not on PATH"
-rootdir=$(physical "$root")
-[ -n "$rootdir" ] || fail "confine.root: the worktree root does not exist; nothing was removed"
+[ "\${worktree%/}" != "\${clone%/}" ] || fail "confine.clone: the path is the configured clone itself; nothing was removed"
 clonedir=$(physical "$clone")
 [ -n "$clonedir" ] || fail "confine.clone: the configured clone does not exist; nothing was removed"
 clonecommon=$(git -C "$clonedir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) ||
   fail "confine.clone: the configured clone is not a git checkout; nothing was removed"
 clonecommon=$(physical "$clonecommon")
 [ -n "$clonecommon" ] || fail "confine.clone: cannot resolve the clone's git directory; nothing was removed"
+root="$clonedir.worktrees"
+[ ! -L "$root" ] || fail "confine.root: $root is a symlink; nothing was removed"
+rootdir=$(physical "$root")
+[ -n "$rootdir" ] || fail "confine.root: the worktree root $root does not exist; nothing was removed"
+[ "$rootdir" = "$root" ] || fail "confine.root: the worktree root $root resolves to $rootdir; nothing was removed"
 
 if [ ! -e "$worktree" ] && [ ! -L "$worktree" ]; then
   parent=$(physical "$(dirname "$worktree")")
@@ -56,6 +60,7 @@ fi
 
 target=$(physical "$worktree")
 [ -n "$target" ] || fail "worktree.git: the path is not a directory"
+[ "$target" != "$clonedir" ] || fail "confine.clone: the path is the configured clone itself; nothing was removed"
 case $target in
   "$rootdir"/*) ;;
   *) fail "confine.root: the path is not under the worktree root once symlinks are resolved; nothing was removed" ;;
@@ -172,15 +177,20 @@ else
 fi
 
 # STUB: the safety plugin's gate plan (see plan.ts). Three states: the command is missing
-# (unavailable), it exited nonzero (failed), or it reported a plan. The command's own exit status is
-# checked before its output is used; tr then only joins the captured JSON onto one line.
+# (unavailable), it exited nonzero (failed), or it reported a plan. The output goes to a temporary
+# file, so the command's own exit status is checked, and is sent as hex of its exact bytes
+# (gate_plan_hex); the parser decodes and parses the original output, so nothing is stripped.
 if command -v child-gates-plan >/dev/null 2>&1; then
-  if plan=$(child-gates-plan --json 2>/dev/null); then
+  plan_file=$(mktemp 2>/dev/null) || plan_file=""
+  if [ -z "$plan_file" ]; then
+    emit gate_plan_state failed
+  elif child-gates-plan --json >"$plan_file" 2>/dev/null; then
     emit gate_plan_state reported
-    emit gate_plan "$(printf '%s' "$plan" | tr -d '\\n\\r\\t')"
+    emit gate_plan_hex "$(od -An -v -tx1 "$plan_file" | tr -d ' \\n')"
   else
     emit gate_plan_state failed
   fi
+  [ -z "$plan_file" ] || rm -f "$plan_file"
 else
   emit gate_plan_state unavailable
 fi
@@ -335,7 +345,10 @@ printf 'ok\\n'
 
 // plugins/offload/pi-src/scripts/update.sh
 var update_default = `# offload update. Brings the machine's pi packages, and pi itself when asked, up to date.
-# Arguments: $1 = "self" to run \`pi update --self\` too, else empty.
+# Arguments: $1 = "self" to run \`pi update --self\` too, else empty; $2 and $3 = the host name and
+# machine id this machine must have; $4 and $5 = home's host name and machine id, which it must not.
+# Before either update it reads its own identity on this same connection and refuses when that is
+# unknown, differs from $2/$3, or matches home's.
 # Prints tab-separated "key value" lines; the last line is "ok" or "fail<TAB>reason".
 # Tool output goes to stderr, so stdout carries only these lines.
 set -u
@@ -345,6 +358,30 @@ fail() {
   printf 'fail\\t%s\\n' "$1"
   exit 1
 }
+
+# The same identity the probe reports.
+host_name=$(hostname 2>/dev/null || uname -n 2>/dev/null)
+machine_id=""
+for file in /etc/machine-id /var/lib/dbus/machine-id; do
+  if [ -z "$machine_id" ] && [ -r "$file" ]; then machine_id=$(head -n 1 "$file"); fi
+done
+if [ -z "$machine_id" ] && command -v ioreg >/dev/null 2>&1; then
+  machine_id=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | sed -n 's/.*"IOPlatformUUID" = "\\([^"]*\\)".*/\\1/p' | head -n 1)
+fi
+
+expected_host=\${2:-}
+expected_id=\${3:-}
+home_host=\${4:-}
+home_id=\${5:-}
+[ -n "$host_name" ] && [ -n "$machine_id" ] || fail "identity.unknown: cannot read this host's name and machine id; nothing was updated"
+[ -n "$expected_host" ] && [ -n "$expected_id" ] || fail "identity.unknown: no expected identity was given; nothing was updated"
+[ -n "$home_host" ] && [ -n "$home_id" ] || fail "identity.unknown: home's identity was not given; nothing was updated"
+if [ "$machine_id" = "$home_id" ] || [ "$host_name" = "$home_host" ]; then
+  fail "identity.home: this host is the home machine ($host_name); nothing was updated"
+fi
+if [ "$machine_id" != "$expected_id" ] || [ "$host_name" != "$expected_host" ]; then
+  fail "identity.mismatch: this host is $host_name, not the probed $expected_host; nothing was updated"
+fi
 
 command -v pi >/dev/null 2>&1 || fail "pi.missing: pi is not on PATH"
 cd "$HOME" || fail "home: cannot enter the home directory"
@@ -606,8 +643,8 @@ function provisionPaths(params) {
   if (urlProblem !== undefined)
     return urlProblem;
   const path = (params.path ?? `${DEFAULT_ROOT}/${repoName(params.repoUrl)}`).replace(/\/+$/, "");
-  const worktreeRoot = (params.worktreeRoot ?? defaultWorktreeRoot(path)).replace(/\/+$/, "");
-  return checkPath(path, "path") ?? checkPath(worktreeRoot, "worktreeRoot") ?? { path, worktreeRoot };
+  const worktreeRoot = defaultWorktreeRoot(path);
+  return checkPath(path, "path") ?? { path, worktreeRoot };
 }
 async function provision(params, transport, signal) {
   const paths = provisionPaths(params);
@@ -632,8 +669,15 @@ async function provision(params, transport, signal) {
     warnings: values(lines, "warn")
   };
 }
-async function updateMachine(transport, self, signal) {
-  const result = await transport.run(update_default, [self ? "self" : ""], { timeoutMs: UPDATE_TIMEOUT_MS, signal });
+async function updateMachine(transport, request, signal) {
+  const args = [
+    request.self ? "self" : "",
+    request.expected.hostName,
+    request.expected.machineId,
+    request.home.hostName,
+    request.home.machineId
+  ];
+  const result = await transport.run(update_default, args, { timeoutMs: UPDATE_TIMEOUT_MS, signal });
   const lines = parseLines(result.stdout);
   const failed = failure(transport.machine, lines, result);
   if (failed !== undefined)
@@ -645,12 +689,15 @@ function defaultWorktreeRoot(clone) {
 }
 async function cleanup(params, clone, transport, signal) {
   if (clone === undefined)
-    return { ok: false, machine: transport.machine, error: `confine.clone: no subagents.machines cwd for this machine; run offload_provision first` };
-  const root = params.worktreeRoot ?? defaultWorktreeRoot(clone);
-  const problem = checkPath(params.worktree, "worktree") ?? checkPath(clone, "clone") ?? checkPath(root, "worktreeRoot");
+    return {
+      ok: false,
+      machine: transport.machine,
+      error: "confine.clone: no subagents.machines cwd for this machine; add the entry offload_provision suggests"
+    };
+  const problem = checkPath(params.worktree, "worktree") ?? checkPath(clone, "clone");
   if (problem !== undefined)
     return { ok: false, machine: transport.machine, error: `input: ${problem}` };
-  const result = await transport.run(cleanup_default, [params.worktree, clone, root], { timeoutMs: CLEANUP_TIMEOUT_MS, signal });
+  const result = await transport.run(cleanup_default, [params.worktree, clone], { timeoutMs: CLEANUP_TIMEOUT_MS, signal });
   const lines = parseLines(result.stdout);
   const failed = failure(transport.machine, lines, result);
   if (failed !== undefined)
@@ -772,6 +819,80 @@ function describeDifference(difference) {
   return homeBehind(difference) ? `${base} (${HOME_UPDATE_HINT})` : base;
 }
 
+// plugins/offload/pi-src/settings.ts
+import { existsSync, readFileSync } from "fs";
+import { homedir } from "os";
+import { dirname, join, resolve } from "path";
+function userSettingsPath(env = process.env, home = homedir()) {
+  return join(env.PI_CODING_AGENT_DIR?.trim() || join(home, ".pi", "agent"), "settings.json");
+}
+function projectSettingsPath(cwd) {
+  let current = resolve(cwd);
+  while (true) {
+    const candidate = join(current, ".pi", "settings.json");
+    if (existsSync(candidate))
+      return candidate;
+    const parent = dirname(current);
+    if (parent === current)
+      return join(resolve(cwd), ".pi", "settings.json");
+    current = parent;
+  }
+}
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function readJsonObject(path) {
+  if (!existsSync(path))
+    return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new Error(`cannot read ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return isRecord3(parsed) ? parsed : {};
+}
+function machinesOf(settings, path) {
+  const subagents = settings.subagents;
+  if (!isRecord3(subagents) || subagents.machines === undefined)
+    return;
+  if (!isRecord3(subagents.machines))
+    throw new Error(`${path}: subagents.machines is not an object`);
+  return subagents.machines;
+}
+function cwdFrom(machines, keys, path) {
+  if (machines === undefined)
+    return;
+  const key = keys.find((candidate) => Object.hasOwn(machines, candidate));
+  if (key === undefined)
+    return;
+  const entry = machines[key];
+  if (!isRecord3(entry))
+    throw new Error(`${path}: subagents.machines.${key} is not an object`);
+  if (entry.cwd === undefined)
+    return;
+  if (typeof entry.cwd !== "string" || entry.cwd.trim() === "")
+    throw new Error(`${path}: subagents.machines.${key}.cwd is not a non-empty string`);
+  return entry.cwd;
+}
+function placementCwd(paths, keys) {
+  const unique = [...new Set(keys)];
+  try {
+    const user = readJsonObject(paths.user);
+    const project = paths.project === paths.user ? {} : readJsonObject(paths.project);
+    const userMachines = machinesOf(user, paths.user);
+    const projectMachines = paths.project === paths.user ? undefined : machinesOf(project, paths.project);
+    const cwd = cwdFrom(projectMachines, unique, paths.project) ?? cwdFrom(userMachines, unique, paths.user);
+    const all = [...new Set([...Object.keys(userMachines ?? {}), ...Object.keys(projectMachines ?? {})])];
+    return { ...cwd === undefined ? {} : { cwd }, keys: all };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error), keys: [] };
+  }
+}
+function cwdSuggestion(label, cwd) {
+  return { subagents: { machines: { [label]: { cwd } } } };
+}
+
 // plugins/offload/pi-src/doctor.ts
 var DEFAULT_MIN_FREE_GIB = 5;
 var DEFAULT_MAX_LOAD_PER_CPU = 0.8;
@@ -783,13 +904,23 @@ function number(text) {
   const parsed = Number(text);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
-function readGatePlanState(state, json) {
+function decodePlanHex(hex) {
+  if (hex === undefined || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex))
+    return;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(hex, "hex"));
+  } catch {
+    return;
+  }
+}
+function readGatePlanState(state, hex) {
   if (state === "unavailable")
     return { state: "unavailable" };
   if (state === "failed")
     return { state: "invalid", detail: "child-gates-plan exited nonzero" };
   if (state !== "reported")
     return { state: "invalid", detail: "the probe reported no gate-plan state" };
+  const json = decodePlanHex(hex);
   const plan = json === undefined ? undefined : parseGatePlan(json);
   return plan === undefined ? { state: "invalid", detail: "child-gates-plan output is not a gate plan" } : { state: "valid", plan };
 }
@@ -822,7 +953,7 @@ function parseProbe(stdout) {
     packages,
     extensions,
     childGatesSettings,
-    gatePlan: readGatePlanState(value(lines, "gate_plan_state"), value(lines, "gate_plan")),
+    gatePlan: readGatePlanState(value(lines, "gate_plan_state"), value(lines, "gate_plan_hex")),
     approximation: approximatePlan(packages, extensions, childGatesSettings),
     diskKb: number(value(lines, "disk_kb")),
     load: number(value(lines, "load")),
@@ -936,12 +1067,12 @@ function loadCheck(remote, limits = {}, lanes = 0) {
   return perCpu <= max ? check("load", "pass", text) : check("load", "fail", `${text}, above ${max}`);
 }
 function machineSettingsCheck(facts) {
-  const notes = [...facts.errors];
-  const own = facts.entries.get(facts.label) ?? (facts.id === undefined ? undefined : facts.entries.get(facts.id));
-  if (own === undefined)
-    notes.push(`no subagents.machines.${facts.label}.cwd; offload_provision writes it`);
+  const notes = facts.placement.error === undefined ? [] : [facts.placement.error];
+  const own = facts.placement.cwd;
+  if (own === undefined && facts.placement.error === undefined)
+    notes.push(`no subagents.machines.${facts.label}.cwd; offload never writes settings: add ${JSON.stringify(cwdSuggestion(facts.label, "<clone path>"))} to pi's user or project settings`);
   const saved = new Set(facts.saved);
-  const orphans = [...facts.entries.keys()].filter((label) => label !== "local" && !saved.has(label));
+  const orphans = facts.placement.keys.filter((label) => label !== "local" && !saved.has(label));
   if (orphans.length > 0)
     notes.push(`subagents.machines entries for labels Herdr has not saved: ${orphans.join(", ")}`);
   return notes.length === 0 ? check("machine-settings", "pass", `subagents.machines.${facts.label}.cwd is ${own}`) : check("machine-settings", "warn", notes.join("; "));
@@ -1013,7 +1144,11 @@ async function syncGates(remote, home, before, path, signal, update = updateMach
   if (skipped !== undefined)
     return { probe: before, fix: skipped };
   const self = compareVersions(before.pi, home.pi) === -1;
-  const updated = await update(remote, self, signal);
+  const updated = await update(remote, {
+    self,
+    expected: { hostName: before.hostName, machineId: before.machineId },
+    home: { hostName: home.hostName, machineId: home.machineId }
+  }, signal);
   if (!updated.ok)
     return { probe: before, fix: { updated: [], changed: [], error: updated.error } };
   const again = await remote.run(probe_default, [path ?? ""], { timeoutMs: PROBE_TIMEOUT_MS, signal });
@@ -1154,1456 +1289,6 @@ function pickMachine(candidates, options = {}) {
   return { ...ranked[0] === undefined ? {} : { machine: ranked[0].machine }, ranked, rejected };
 }
 
-// plugins/offload/pi-src/settings.ts
-import { randomUUID } from "crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
-import { homedir } from "os";
-import { dirname, join } from "path";
-
-// node_modules/jsonc-parser/lib/esm/impl/scanner.js
-function createScanner(text, ignoreTrivia = false) {
-  const len = text.length;
-  let pos = 0, value = "", tokenOffset = 0, token = 16, lineNumber = 0, lineStartOffset = 0, tokenLineStartOffset = 0, prevTokenLineStartOffset = 0, scanError = 0;
-  function scanHexDigits(count, exact) {
-    let digits = 0;
-    let value = 0;
-    while (digits < count || !exact) {
-      let ch = text.charCodeAt(pos);
-      if (ch >= 48 && ch <= 57) {
-        value = value * 16 + ch - 48;
-      } else if (ch >= 65 && ch <= 70) {
-        value = value * 16 + ch - 65 + 10;
-      } else if (ch >= 97 && ch <= 102) {
-        value = value * 16 + ch - 97 + 10;
-      } else {
-        break;
-      }
-      pos++;
-      digits++;
-    }
-    if (digits < count) {
-      value = -1;
-    }
-    return value;
-  }
-  function setPosition(newPosition) {
-    pos = newPosition;
-    value = "";
-    tokenOffset = 0;
-    token = 16;
-    scanError = 0;
-  }
-  function scanNumber() {
-    let start = pos;
-    if (text.charCodeAt(pos) === 48) {
-      pos++;
-    } else {
-      pos++;
-      while (pos < text.length && isDigit(text.charCodeAt(pos))) {
-        pos++;
-      }
-    }
-    if (pos < text.length && text.charCodeAt(pos) === 46) {
-      pos++;
-      if (pos < text.length && isDigit(text.charCodeAt(pos))) {
-        pos++;
-        while (pos < text.length && isDigit(text.charCodeAt(pos))) {
-          pos++;
-        }
-      } else {
-        scanError = 3;
-        return text.substring(start, pos);
-      }
-    }
-    let end = pos;
-    if (pos < text.length && (text.charCodeAt(pos) === 69 || text.charCodeAt(pos) === 101)) {
-      pos++;
-      if (pos < text.length && text.charCodeAt(pos) === 43 || text.charCodeAt(pos) === 45) {
-        pos++;
-      }
-      if (pos < text.length && isDigit(text.charCodeAt(pos))) {
-        pos++;
-        while (pos < text.length && isDigit(text.charCodeAt(pos))) {
-          pos++;
-        }
-        end = pos;
-      } else {
-        scanError = 3;
-      }
-    }
-    return text.substring(start, end);
-  }
-  function scanString() {
-    let result = "", start = pos;
-    while (true) {
-      if (pos >= len) {
-        result += text.substring(start, pos);
-        scanError = 2;
-        break;
-      }
-      const ch = text.charCodeAt(pos);
-      if (ch === 34) {
-        result += text.substring(start, pos);
-        pos++;
-        break;
-      }
-      if (ch === 92) {
-        result += text.substring(start, pos);
-        pos++;
-        if (pos >= len) {
-          scanError = 2;
-          break;
-        }
-        const ch2 = text.charCodeAt(pos++);
-        switch (ch2) {
-          case 34:
-            result += '"';
-            break;
-          case 92:
-            result += "\\";
-            break;
-          case 47:
-            result += "/";
-            break;
-          case 98:
-            result += "\b";
-            break;
-          case 102:
-            result += "\f";
-            break;
-          case 110:
-            result += `
-`;
-            break;
-          case 114:
-            result += "\r";
-            break;
-          case 116:
-            result += "\t";
-            break;
-          case 117:
-            const ch3 = scanHexDigits(4, true);
-            if (ch3 >= 0) {
-              result += String.fromCharCode(ch3);
-            } else {
-              scanError = 4;
-            }
-            break;
-          default:
-            scanError = 5;
-        }
-        start = pos;
-        continue;
-      }
-      if (ch >= 0 && ch <= 31) {
-        if (isLineBreak(ch)) {
-          result += text.substring(start, pos);
-          scanError = 2;
-          break;
-        } else {
-          scanError = 6;
-        }
-      }
-      pos++;
-    }
-    return result;
-  }
-  function scanNext() {
-    value = "";
-    scanError = 0;
-    tokenOffset = pos;
-    lineStartOffset = lineNumber;
-    prevTokenLineStartOffset = tokenLineStartOffset;
-    if (pos >= len) {
-      tokenOffset = len;
-      return token = 17;
-    }
-    let code = text.charCodeAt(pos);
-    if (isWhiteSpace(code)) {
-      do {
-        pos++;
-        value += String.fromCharCode(code);
-        code = text.charCodeAt(pos);
-      } while (isWhiteSpace(code));
-      return token = 15;
-    }
-    if (isLineBreak(code)) {
-      pos++;
-      value += String.fromCharCode(code);
-      if (code === 13 && text.charCodeAt(pos) === 10) {
-        pos++;
-        value += `
-`;
-      }
-      lineNumber++;
-      tokenLineStartOffset = pos;
-      return token = 14;
-    }
-    switch (code) {
-      case 123:
-        pos++;
-        return token = 1;
-      case 125:
-        pos++;
-        return token = 2;
-      case 91:
-        pos++;
-        return token = 3;
-      case 93:
-        pos++;
-        return token = 4;
-      case 58:
-        pos++;
-        return token = 6;
-      case 44:
-        pos++;
-        return token = 5;
-      case 34:
-        pos++;
-        value = scanString();
-        return token = 10;
-      case 47:
-        const start = pos - 1;
-        if (text.charCodeAt(pos + 1) === 47) {
-          pos += 2;
-          while (pos < len) {
-            if (isLineBreak(text.charCodeAt(pos))) {
-              break;
-            }
-            pos++;
-          }
-          value = text.substring(start, pos);
-          return token = 12;
-        }
-        if (text.charCodeAt(pos + 1) === 42) {
-          pos += 2;
-          const safeLength = len - 1;
-          let commentClosed = false;
-          while (pos < safeLength) {
-            const ch = text.charCodeAt(pos);
-            if (ch === 42 && text.charCodeAt(pos + 1) === 47) {
-              pos += 2;
-              commentClosed = true;
-              break;
-            }
-            pos++;
-            if (isLineBreak(ch)) {
-              if (ch === 13 && text.charCodeAt(pos) === 10) {
-                pos++;
-              }
-              lineNumber++;
-              tokenLineStartOffset = pos;
-            }
-          }
-          if (!commentClosed) {
-            pos++;
-            scanError = 1;
-          }
-          value = text.substring(start, pos);
-          return token = 13;
-        }
-        value += String.fromCharCode(code);
-        pos++;
-        return token = 16;
-      case 45:
-        value += String.fromCharCode(code);
-        pos++;
-        if (pos === len || !isDigit(text.charCodeAt(pos))) {
-          return token = 16;
-        }
-      case 48:
-      case 49:
-      case 50:
-      case 51:
-      case 52:
-      case 53:
-      case 54:
-      case 55:
-      case 56:
-      case 57:
-        value += scanNumber();
-        return token = 11;
-      default:
-        while (pos < len && isUnknownContentCharacter(code)) {
-          pos++;
-          code = text.charCodeAt(pos);
-        }
-        if (tokenOffset !== pos) {
-          value = text.substring(tokenOffset, pos);
-          switch (value) {
-            case "true":
-              return token = 8;
-            case "false":
-              return token = 9;
-            case "null":
-              return token = 7;
-          }
-          return token = 16;
-        }
-        value += String.fromCharCode(code);
-        pos++;
-        return token = 16;
-    }
-  }
-  function isUnknownContentCharacter(code) {
-    if (isWhiteSpace(code) || isLineBreak(code)) {
-      return false;
-    }
-    switch (code) {
-      case 125:
-      case 93:
-      case 123:
-      case 91:
-      case 34:
-      case 58:
-      case 44:
-      case 47:
-        return false;
-    }
-    return true;
-  }
-  function scanNextNonTrivia() {
-    let result;
-    do {
-      result = scanNext();
-    } while (result >= 12 && result <= 15);
-    return result;
-  }
-  return {
-    setPosition,
-    getPosition: () => pos,
-    scan: ignoreTrivia ? scanNextNonTrivia : scanNext,
-    getToken: () => token,
-    getTokenValue: () => value,
-    getTokenOffset: () => tokenOffset,
-    getTokenLength: () => pos - tokenOffset,
-    getTokenStartLine: () => lineStartOffset,
-    getTokenStartCharacter: () => tokenOffset - prevTokenLineStartOffset,
-    getTokenError: () => scanError
-  };
-}
-function isWhiteSpace(ch) {
-  return ch === 32 || ch === 9;
-}
-function isLineBreak(ch) {
-  return ch === 10 || ch === 13;
-}
-function isDigit(ch) {
-  return ch >= 48 && ch <= 57;
-}
-var CharacterCodes;
-(function(CharacterCodes) {
-  CharacterCodes[CharacterCodes["lineFeed"] = 10] = "lineFeed";
-  CharacterCodes[CharacterCodes["carriageReturn"] = 13] = "carriageReturn";
-  CharacterCodes[CharacterCodes["space"] = 32] = "space";
-  CharacterCodes[CharacterCodes["_0"] = 48] = "_0";
-  CharacterCodes[CharacterCodes["_1"] = 49] = "_1";
-  CharacterCodes[CharacterCodes["_2"] = 50] = "_2";
-  CharacterCodes[CharacterCodes["_3"] = 51] = "_3";
-  CharacterCodes[CharacterCodes["_4"] = 52] = "_4";
-  CharacterCodes[CharacterCodes["_5"] = 53] = "_5";
-  CharacterCodes[CharacterCodes["_6"] = 54] = "_6";
-  CharacterCodes[CharacterCodes["_7"] = 55] = "_7";
-  CharacterCodes[CharacterCodes["_8"] = 56] = "_8";
-  CharacterCodes[CharacterCodes["_9"] = 57] = "_9";
-  CharacterCodes[CharacterCodes["a"] = 97] = "a";
-  CharacterCodes[CharacterCodes["b"] = 98] = "b";
-  CharacterCodes[CharacterCodes["c"] = 99] = "c";
-  CharacterCodes[CharacterCodes["d"] = 100] = "d";
-  CharacterCodes[CharacterCodes["e"] = 101] = "e";
-  CharacterCodes[CharacterCodes["f"] = 102] = "f";
-  CharacterCodes[CharacterCodes["g"] = 103] = "g";
-  CharacterCodes[CharacterCodes["h"] = 104] = "h";
-  CharacterCodes[CharacterCodes["i"] = 105] = "i";
-  CharacterCodes[CharacterCodes["j"] = 106] = "j";
-  CharacterCodes[CharacterCodes["k"] = 107] = "k";
-  CharacterCodes[CharacterCodes["l"] = 108] = "l";
-  CharacterCodes[CharacterCodes["m"] = 109] = "m";
-  CharacterCodes[CharacterCodes["n"] = 110] = "n";
-  CharacterCodes[CharacterCodes["o"] = 111] = "o";
-  CharacterCodes[CharacterCodes["p"] = 112] = "p";
-  CharacterCodes[CharacterCodes["q"] = 113] = "q";
-  CharacterCodes[CharacterCodes["r"] = 114] = "r";
-  CharacterCodes[CharacterCodes["s"] = 115] = "s";
-  CharacterCodes[CharacterCodes["t"] = 116] = "t";
-  CharacterCodes[CharacterCodes["u"] = 117] = "u";
-  CharacterCodes[CharacterCodes["v"] = 118] = "v";
-  CharacterCodes[CharacterCodes["w"] = 119] = "w";
-  CharacterCodes[CharacterCodes["x"] = 120] = "x";
-  CharacterCodes[CharacterCodes["y"] = 121] = "y";
-  CharacterCodes[CharacterCodes["z"] = 122] = "z";
-  CharacterCodes[CharacterCodes["A"] = 65] = "A";
-  CharacterCodes[CharacterCodes["B"] = 66] = "B";
-  CharacterCodes[CharacterCodes["C"] = 67] = "C";
-  CharacterCodes[CharacterCodes["D"] = 68] = "D";
-  CharacterCodes[CharacterCodes["E"] = 69] = "E";
-  CharacterCodes[CharacterCodes["F"] = 70] = "F";
-  CharacterCodes[CharacterCodes["G"] = 71] = "G";
-  CharacterCodes[CharacterCodes["H"] = 72] = "H";
-  CharacterCodes[CharacterCodes["I"] = 73] = "I";
-  CharacterCodes[CharacterCodes["J"] = 74] = "J";
-  CharacterCodes[CharacterCodes["K"] = 75] = "K";
-  CharacterCodes[CharacterCodes["L"] = 76] = "L";
-  CharacterCodes[CharacterCodes["M"] = 77] = "M";
-  CharacterCodes[CharacterCodes["N"] = 78] = "N";
-  CharacterCodes[CharacterCodes["O"] = 79] = "O";
-  CharacterCodes[CharacterCodes["P"] = 80] = "P";
-  CharacterCodes[CharacterCodes["Q"] = 81] = "Q";
-  CharacterCodes[CharacterCodes["R"] = 82] = "R";
-  CharacterCodes[CharacterCodes["S"] = 83] = "S";
-  CharacterCodes[CharacterCodes["T"] = 84] = "T";
-  CharacterCodes[CharacterCodes["U"] = 85] = "U";
-  CharacterCodes[CharacterCodes["V"] = 86] = "V";
-  CharacterCodes[CharacterCodes["W"] = 87] = "W";
-  CharacterCodes[CharacterCodes["X"] = 88] = "X";
-  CharacterCodes[CharacterCodes["Y"] = 89] = "Y";
-  CharacterCodes[CharacterCodes["Z"] = 90] = "Z";
-  CharacterCodes[CharacterCodes["asterisk"] = 42] = "asterisk";
-  CharacterCodes[CharacterCodes["backslash"] = 92] = "backslash";
-  CharacterCodes[CharacterCodes["closeBrace"] = 125] = "closeBrace";
-  CharacterCodes[CharacterCodes["closeBracket"] = 93] = "closeBracket";
-  CharacterCodes[CharacterCodes["colon"] = 58] = "colon";
-  CharacterCodes[CharacterCodes["comma"] = 44] = "comma";
-  CharacterCodes[CharacterCodes["dot"] = 46] = "dot";
-  CharacterCodes[CharacterCodes["doubleQuote"] = 34] = "doubleQuote";
-  CharacterCodes[CharacterCodes["minus"] = 45] = "minus";
-  CharacterCodes[CharacterCodes["openBrace"] = 123] = "openBrace";
-  CharacterCodes[CharacterCodes["openBracket"] = 91] = "openBracket";
-  CharacterCodes[CharacterCodes["plus"] = 43] = "plus";
-  CharacterCodes[CharacterCodes["slash"] = 47] = "slash";
-  CharacterCodes[CharacterCodes["formFeed"] = 12] = "formFeed";
-  CharacterCodes[CharacterCodes["tab"] = 9] = "tab";
-})(CharacterCodes || (CharacterCodes = {}));
-
-// node_modules/jsonc-parser/lib/esm/impl/string-intern.js
-var cachedSpaces = new Array(20).fill(0).map((_, index) => {
-  return " ".repeat(index);
-});
-var maxCachedValues = 200;
-var cachedBreakLinesWithSpaces = {
-  " ": {
-    "\n": new Array(maxCachedValues).fill(0).map((_, index) => {
-      return `
-` + " ".repeat(index);
-    }),
-    "\r": new Array(maxCachedValues).fill(0).map((_, index) => {
-      return "\r" + " ".repeat(index);
-    }),
-    "\r\n": new Array(maxCachedValues).fill(0).map((_, index) => {
-      return `\r
-` + " ".repeat(index);
-    })
-  },
-  "\t": {
-    "\n": new Array(maxCachedValues).fill(0).map((_, index) => {
-      return `
-` + "\t".repeat(index);
-    }),
-    "\r": new Array(maxCachedValues).fill(0).map((_, index) => {
-      return "\r" + "\t".repeat(index);
-    }),
-    "\r\n": new Array(maxCachedValues).fill(0).map((_, index) => {
-      return `\r
-` + "\t".repeat(index);
-    })
-  }
-};
-var supportedEols = [`
-`, "\r", `\r
-`];
-
-// node_modules/jsonc-parser/lib/esm/impl/format.js
-function format(documentText, range, options) {
-  let initialIndentLevel;
-  let formatText;
-  let formatTextStart;
-  let rangeStart;
-  let rangeEnd;
-  if (range) {
-    rangeStart = range.offset;
-    rangeEnd = rangeStart + range.length;
-    formatTextStart = rangeStart;
-    while (formatTextStart > 0 && !isEOL(documentText, formatTextStart - 1)) {
-      formatTextStart--;
-    }
-    let endOffset = rangeEnd;
-    while (endOffset < documentText.length && !isEOL(documentText, endOffset)) {
-      endOffset++;
-    }
-    formatText = documentText.substring(formatTextStart, endOffset);
-    initialIndentLevel = computeIndentLevel(formatText, options);
-  } else {
-    formatText = documentText;
-    initialIndentLevel = 0;
-    formatTextStart = 0;
-    rangeStart = 0;
-    rangeEnd = documentText.length;
-  }
-  const eol = getEOL(options, documentText);
-  const eolFastPathSupported = supportedEols.includes(eol);
-  let numberLineBreaks = 0;
-  let indentLevel = 0;
-  let indentValue;
-  if (options.insertSpaces) {
-    indentValue = cachedSpaces[options.tabSize || 4] ?? repeat(cachedSpaces[1], options.tabSize || 4);
-  } else {
-    indentValue = "\t";
-  }
-  const indentType = indentValue === "\t" ? "\t" : " ";
-  let scanner = createScanner(formatText, false);
-  let hasError = false;
-  function newLinesAndIndent() {
-    if (numberLineBreaks > 1) {
-      return repeat(eol, numberLineBreaks) + repeat(indentValue, initialIndentLevel + indentLevel);
-    }
-    const amountOfSpaces = indentValue.length * (initialIndentLevel + indentLevel);
-    if (!eolFastPathSupported || amountOfSpaces > cachedBreakLinesWithSpaces[indentType][eol].length) {
-      return eol + repeat(indentValue, initialIndentLevel + indentLevel);
-    }
-    if (amountOfSpaces <= 0) {
-      return eol;
-    }
-    return cachedBreakLinesWithSpaces[indentType][eol][amountOfSpaces];
-  }
-  function scanNext() {
-    let token = scanner.scan();
-    numberLineBreaks = 0;
-    while (token === 15 || token === 14) {
-      if (token === 14 && options.keepLines) {
-        numberLineBreaks += 1;
-      } else if (token === 14) {
-        numberLineBreaks = 1;
-      }
-      token = scanner.scan();
-    }
-    hasError = token === 16 || scanner.getTokenError() !== 0;
-    return token;
-  }
-  const editOperations = [];
-  function addEdit(text, startOffset, endOffset) {
-    if (!hasError && (!range || startOffset < rangeEnd && endOffset > rangeStart) && documentText.substring(startOffset, endOffset) !== text) {
-      editOperations.push({ offset: startOffset, length: endOffset - startOffset, content: text });
-    }
-  }
-  let firstToken = scanNext();
-  if (options.keepLines && numberLineBreaks > 0) {
-    addEdit(repeat(eol, numberLineBreaks), 0, 0);
-  }
-  if (firstToken !== 17) {
-    let firstTokenStart = scanner.getTokenOffset() + formatTextStart;
-    let initialIndent = indentValue.length * initialIndentLevel < 20 && options.insertSpaces ? cachedSpaces[indentValue.length * initialIndentLevel] : repeat(indentValue, initialIndentLevel);
-    addEdit(initialIndent, formatTextStart, firstTokenStart);
-  }
-  while (firstToken !== 17) {
-    let firstTokenEnd = scanner.getTokenOffset() + scanner.getTokenLength() + formatTextStart;
-    let secondToken = scanNext();
-    let replaceContent = "";
-    let needsLineBreak = false;
-    while (numberLineBreaks === 0 && (secondToken === 12 || secondToken === 13)) {
-      let commentTokenStart = scanner.getTokenOffset() + formatTextStart;
-      addEdit(cachedSpaces[1], firstTokenEnd, commentTokenStart);
-      firstTokenEnd = scanner.getTokenOffset() + scanner.getTokenLength() + formatTextStart;
-      needsLineBreak = secondToken === 12;
-      replaceContent = needsLineBreak ? newLinesAndIndent() : "";
-      secondToken = scanNext();
-    }
-    if (secondToken === 2) {
-      if (firstToken !== 1) {
-        indentLevel--;
-      }
-      if (options.keepLines && numberLineBreaks > 0 || !options.keepLines && firstToken !== 1) {
-        replaceContent = newLinesAndIndent();
-      } else if (options.keepLines) {
-        replaceContent = cachedSpaces[1];
-      }
-    } else if (secondToken === 4) {
-      if (firstToken !== 3) {
-        indentLevel--;
-      }
-      if (options.keepLines && numberLineBreaks > 0 || !options.keepLines && firstToken !== 3) {
-        replaceContent = newLinesAndIndent();
-      } else if (options.keepLines) {
-        replaceContent = cachedSpaces[1];
-      }
-    } else {
-      switch (firstToken) {
-        case 3:
-        case 1:
-          indentLevel++;
-          if (options.keepLines && numberLineBreaks > 0 || !options.keepLines) {
-            replaceContent = newLinesAndIndent();
-          } else {
-            replaceContent = cachedSpaces[1];
-          }
-          break;
-        case 5:
-          if (options.keepLines && numberLineBreaks > 0 || !options.keepLines) {
-            replaceContent = newLinesAndIndent();
-          } else {
-            replaceContent = cachedSpaces[1];
-          }
-          break;
-        case 12:
-          replaceContent = newLinesAndIndent();
-          break;
-        case 13:
-          if (numberLineBreaks > 0) {
-            replaceContent = newLinesAndIndent();
-          } else if (!needsLineBreak) {
-            replaceContent = cachedSpaces[1];
-          }
-          break;
-        case 6:
-          if (options.keepLines && numberLineBreaks > 0) {
-            replaceContent = newLinesAndIndent();
-          } else if (!needsLineBreak) {
-            replaceContent = cachedSpaces[1];
-          }
-          break;
-        case 10:
-          if (options.keepLines && numberLineBreaks > 0) {
-            replaceContent = newLinesAndIndent();
-          } else if (secondToken === 6 && !needsLineBreak) {
-            replaceContent = "";
-          }
-          break;
-        case 7:
-        case 8:
-        case 9:
-        case 11:
-        case 2:
-        case 4:
-          if (options.keepLines && numberLineBreaks > 0) {
-            replaceContent = newLinesAndIndent();
-          } else {
-            if ((secondToken === 12 || secondToken === 13) && !needsLineBreak) {
-              replaceContent = cachedSpaces[1];
-            } else if (secondToken !== 5 && secondToken !== 17) {
-              hasError = true;
-            }
-          }
-          break;
-        case 16:
-          hasError = true;
-          break;
-      }
-      if (numberLineBreaks > 0 && (secondToken === 12 || secondToken === 13)) {
-        replaceContent = newLinesAndIndent();
-      }
-    }
-    if (secondToken === 17) {
-      if (options.keepLines && numberLineBreaks > 0) {
-        replaceContent = newLinesAndIndent();
-      } else {
-        replaceContent = options.insertFinalNewline ? eol : "";
-      }
-    }
-    const secondTokenStart = scanner.getTokenOffset() + formatTextStart;
-    addEdit(replaceContent, firstTokenEnd, secondTokenStart);
-    firstToken = secondToken;
-  }
-  return editOperations;
-}
-function repeat(s, count) {
-  let result = "";
-  for (let i = 0;i < count; i++) {
-    result += s;
-  }
-  return result;
-}
-function computeIndentLevel(content, options) {
-  let i = 0;
-  let nChars = 0;
-  const tabSize = options.tabSize || 4;
-  while (i < content.length) {
-    let ch = content.charAt(i);
-    if (ch === cachedSpaces[1]) {
-      nChars++;
-    } else if (ch === "\t") {
-      nChars += tabSize;
-    } else {
-      break;
-    }
-    i++;
-  }
-  return Math.floor(nChars / tabSize);
-}
-function getEOL(options, text) {
-  for (let i = 0;i < text.length; i++) {
-    const ch = text.charAt(i);
-    if (ch === "\r") {
-      if (i + 1 < text.length && text.charAt(i + 1) === `
-`) {
-        return `\r
-`;
-      }
-      return "\r";
-    } else if (ch === `
-`) {
-      return `
-`;
-    }
-  }
-  return options && options.eol || `
-`;
-}
-function isEOL(text, offset) {
-  return `\r
-`.indexOf(text.charAt(offset)) !== -1;
-}
-
-// node_modules/jsonc-parser/lib/esm/impl/parser.js
-var ParseOptions;
-(function(ParseOptions) {
-  ParseOptions.DEFAULT = {
-    allowTrailingComma: false
-  };
-})(ParseOptions || (ParseOptions = {}));
-function parse(text, errors = [], options = ParseOptions.DEFAULT) {
-  let currentProperty = null;
-  let currentParent = [];
-  const previousParents = [];
-  function onValue(value) {
-    if (Array.isArray(currentParent)) {
-      currentParent.push(value);
-    } else if (currentProperty !== null) {
-      currentParent[currentProperty] = value;
-    }
-  }
-  const visitor = {
-    onObjectBegin: () => {
-      const object = {};
-      onValue(object);
-      previousParents.push(currentParent);
-      currentParent = object;
-      currentProperty = null;
-    },
-    onObjectProperty: (name) => {
-      currentProperty = name;
-    },
-    onObjectEnd: () => {
-      currentParent = previousParents.pop();
-    },
-    onArrayBegin: () => {
-      const array = [];
-      onValue(array);
-      previousParents.push(currentParent);
-      currentParent = array;
-      currentProperty = null;
-    },
-    onArrayEnd: () => {
-      currentParent = previousParents.pop();
-    },
-    onLiteralValue: onValue,
-    onError: (error, offset, length) => {
-      errors.push({ error, offset, length });
-    }
-  };
-  visit(text, visitor, options);
-  return currentParent[0];
-}
-function parseTree(text, errors = [], options = ParseOptions.DEFAULT) {
-  let currentParent = { type: "array", offset: -1, length: -1, children: [], parent: undefined };
-  function ensurePropertyComplete(endOffset) {
-    if (currentParent.type === "property") {
-      currentParent.length = endOffset - currentParent.offset;
-      currentParent = currentParent.parent;
-    }
-  }
-  function onValue(valueNode) {
-    currentParent.children.push(valueNode);
-    return valueNode;
-  }
-  const visitor = {
-    onObjectBegin: (offset) => {
-      currentParent = onValue({ type: "object", offset, length: -1, parent: currentParent, children: [] });
-    },
-    onObjectProperty: (name, offset, length) => {
-      currentParent = onValue({ type: "property", offset, length: -1, parent: currentParent, children: [] });
-      currentParent.children.push({ type: "string", value: name, offset, length, parent: currentParent });
-    },
-    onObjectEnd: (offset, length) => {
-      ensurePropertyComplete(offset + length);
-      currentParent.length = offset + length - currentParent.offset;
-      currentParent = currentParent.parent;
-      ensurePropertyComplete(offset + length);
-    },
-    onArrayBegin: (offset, length) => {
-      currentParent = onValue({ type: "array", offset, length: -1, parent: currentParent, children: [] });
-    },
-    onArrayEnd: (offset, length) => {
-      currentParent.length = offset + length - currentParent.offset;
-      currentParent = currentParent.parent;
-      ensurePropertyComplete(offset + length);
-    },
-    onLiteralValue: (value, offset, length) => {
-      onValue({ type: getNodeType(value), offset, length, parent: currentParent, value });
-      ensurePropertyComplete(offset + length);
-    },
-    onSeparator: (sep, offset, length) => {
-      if (currentParent.type === "property") {
-        if (sep === ":") {
-          currentParent.colonOffset = offset;
-        } else if (sep === ",") {
-          ensurePropertyComplete(offset);
-        }
-      }
-    },
-    onError: (error, offset, length) => {
-      errors.push({ error, offset, length });
-    }
-  };
-  visit(text, visitor, options);
-  const result = currentParent.children[0];
-  if (result) {
-    delete result.parent;
-  }
-  return result;
-}
-function findNodeAtLocation(root, path) {
-  if (!root) {
-    return;
-  }
-  let node = root;
-  for (let segment of path) {
-    if (typeof segment === "string") {
-      if (node.type !== "object" || !Array.isArray(node.children)) {
-        return;
-      }
-      let found = false;
-      for (const propertyNode of node.children) {
-        if (Array.isArray(propertyNode.children) && propertyNode.children[0].value === segment && propertyNode.children.length === 2) {
-          node = propertyNode.children[1];
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
-        return;
-      }
-    } else {
-      const index = segment;
-      if (node.type !== "array" || index < 0 || !Array.isArray(node.children) || index >= node.children.length) {
-        return;
-      }
-      node = node.children[index];
-    }
-  }
-  return node;
-}
-function visit(text, visitor, options = ParseOptions.DEFAULT) {
-  const _scanner = createScanner(text, false);
-  const _jsonPath = [];
-  let suppressedCallbacks = 0;
-  function toNoArgVisit(visitFunction) {
-    return visitFunction ? () => suppressedCallbacks === 0 && visitFunction(_scanner.getTokenOffset(), _scanner.getTokenLength(), _scanner.getTokenStartLine(), _scanner.getTokenStartCharacter()) : () => true;
-  }
-  function toOneArgVisit(visitFunction) {
-    return visitFunction ? (arg) => suppressedCallbacks === 0 && visitFunction(arg, _scanner.getTokenOffset(), _scanner.getTokenLength(), _scanner.getTokenStartLine(), _scanner.getTokenStartCharacter()) : () => true;
-  }
-  function toOneArgVisitWithPath(visitFunction) {
-    return visitFunction ? (arg) => suppressedCallbacks === 0 && visitFunction(arg, _scanner.getTokenOffset(), _scanner.getTokenLength(), _scanner.getTokenStartLine(), _scanner.getTokenStartCharacter(), () => _jsonPath.slice()) : () => true;
-  }
-  function toBeginVisit(visitFunction) {
-    return visitFunction ? () => {
-      if (suppressedCallbacks > 0) {
-        suppressedCallbacks++;
-      } else {
-        let cbReturn = visitFunction(_scanner.getTokenOffset(), _scanner.getTokenLength(), _scanner.getTokenStartLine(), _scanner.getTokenStartCharacter(), () => _jsonPath.slice());
-        if (cbReturn === false) {
-          suppressedCallbacks = 1;
-        }
-      }
-    } : () => true;
-  }
-  function toEndVisit(visitFunction) {
-    return visitFunction ? () => {
-      if (suppressedCallbacks > 0) {
-        suppressedCallbacks--;
-      }
-      if (suppressedCallbacks === 0) {
-        visitFunction(_scanner.getTokenOffset(), _scanner.getTokenLength(), _scanner.getTokenStartLine(), _scanner.getTokenStartCharacter());
-      }
-    } : () => true;
-  }
-  const onObjectBegin = toBeginVisit(visitor.onObjectBegin), onObjectProperty = toOneArgVisitWithPath(visitor.onObjectProperty), onObjectEnd = toEndVisit(visitor.onObjectEnd), onArrayBegin = toBeginVisit(visitor.onArrayBegin), onArrayEnd = toEndVisit(visitor.onArrayEnd), onLiteralValue = toOneArgVisitWithPath(visitor.onLiteralValue), onSeparator = toOneArgVisit(visitor.onSeparator), onComment = toNoArgVisit(visitor.onComment), onError = toOneArgVisit(visitor.onError);
-  const disallowComments = options && options.disallowComments;
-  const allowTrailingComma = options && options.allowTrailingComma;
-  function scanNext() {
-    while (true) {
-      const token = _scanner.scan();
-      switch (_scanner.getTokenError()) {
-        case 4:
-          handleError(14);
-          break;
-        case 5:
-          handleError(15);
-          break;
-        case 3:
-          handleError(13);
-          break;
-        case 1:
-          if (!disallowComments) {
-            handleError(11);
-          }
-          break;
-        case 2:
-          handleError(12);
-          break;
-        case 6:
-          handleError(16);
-          break;
-      }
-      switch (token) {
-        case 12:
-        case 13:
-          if (disallowComments) {
-            handleError(10);
-          } else {
-            onComment();
-          }
-          break;
-        case 16:
-          handleError(1);
-          break;
-        case 15:
-        case 14:
-          break;
-        default:
-          return token;
-      }
-    }
-  }
-  function handleError(error, skipUntilAfter = [], skipUntil = []) {
-    onError(error);
-    if (skipUntilAfter.length + skipUntil.length > 0) {
-      let token = _scanner.getToken();
-      while (token !== 17) {
-        if (skipUntilAfter.indexOf(token) !== -1) {
-          scanNext();
-          break;
-        } else if (skipUntil.indexOf(token) !== -1) {
-          break;
-        }
-        token = scanNext();
-      }
-    }
-  }
-  function parseString(isValue) {
-    const value = _scanner.getTokenValue();
-    if (isValue) {
-      onLiteralValue(value);
-    } else {
-      onObjectProperty(value);
-      _jsonPath.push(value);
-    }
-    scanNext();
-    return true;
-  }
-  function parseLiteral() {
-    switch (_scanner.getToken()) {
-      case 11:
-        const tokenValue = _scanner.getTokenValue();
-        let value = Number(tokenValue);
-        if (isNaN(value)) {
-          handleError(2);
-          value = 0;
-        }
-        onLiteralValue(value);
-        break;
-      case 7:
-        onLiteralValue(null);
-        break;
-      case 8:
-        onLiteralValue(true);
-        break;
-      case 9:
-        onLiteralValue(false);
-        break;
-      default:
-        return false;
-    }
-    scanNext();
-    return true;
-  }
-  function parseProperty() {
-    if (_scanner.getToken() !== 10) {
-      handleError(3, [], [2, 5]);
-      return false;
-    }
-    parseString(false);
-    if (_scanner.getToken() === 6) {
-      onSeparator(":");
-      scanNext();
-      if (!parseValue()) {
-        handleError(4, [], [2, 5]);
-      }
-    } else {
-      handleError(5, [], [2, 5]);
-    }
-    _jsonPath.pop();
-    return true;
-  }
-  function parseObject() {
-    onObjectBegin();
-    scanNext();
-    let needsComma = false;
-    while (_scanner.getToken() !== 2 && _scanner.getToken() !== 17) {
-      if (_scanner.getToken() === 5) {
-        if (!needsComma) {
-          handleError(4, [], []);
-        }
-        onSeparator(",");
-        scanNext();
-        if (_scanner.getToken() === 2 && allowTrailingComma) {
-          break;
-        }
-      } else if (needsComma) {
-        handleError(6, [], []);
-      }
-      if (!parseProperty()) {
-        handleError(4, [], [2, 5]);
-      }
-      needsComma = true;
-    }
-    onObjectEnd();
-    if (_scanner.getToken() !== 2) {
-      handleError(7, [2], []);
-    } else {
-      scanNext();
-    }
-    return true;
-  }
-  function parseArray() {
-    onArrayBegin();
-    scanNext();
-    let isFirstElement = true;
-    let needsComma = false;
-    while (_scanner.getToken() !== 4 && _scanner.getToken() !== 17) {
-      if (_scanner.getToken() === 5) {
-        if (!needsComma) {
-          handleError(4, [], []);
-        }
-        onSeparator(",");
-        scanNext();
-        if (_scanner.getToken() === 4 && allowTrailingComma) {
-          break;
-        }
-      } else if (needsComma) {
-        handleError(6, [], []);
-      }
-      if (isFirstElement) {
-        _jsonPath.push(0);
-        isFirstElement = false;
-      } else {
-        _jsonPath[_jsonPath.length - 1]++;
-      }
-      if (!parseValue()) {
-        handleError(4, [], [4, 5]);
-      }
-      needsComma = true;
-    }
-    onArrayEnd();
-    if (!isFirstElement) {
-      _jsonPath.pop();
-    }
-    if (_scanner.getToken() !== 4) {
-      handleError(8, [4], []);
-    } else {
-      scanNext();
-    }
-    return true;
-  }
-  function parseValue() {
-    switch (_scanner.getToken()) {
-      case 3:
-        return parseArray();
-      case 1:
-        return parseObject();
-      case 10:
-        return parseString(true);
-      default:
-        return parseLiteral();
-    }
-  }
-  scanNext();
-  if (_scanner.getToken() === 17) {
-    if (options.allowEmptyContent) {
-      return true;
-    }
-    handleError(4, [], []);
-    return false;
-  }
-  if (!parseValue()) {
-    handleError(4, [], []);
-    return false;
-  }
-  if (_scanner.getToken() !== 17) {
-    handleError(9, [], []);
-  }
-  return true;
-}
-function getNodeType(value) {
-  switch (typeof value) {
-    case "boolean":
-      return "boolean";
-    case "number":
-      return "number";
-    case "string":
-      return "string";
-    case "object": {
-      if (!value) {
-        return "null";
-      } else if (Array.isArray(value)) {
-        return "array";
-      }
-      return "object";
-    }
-    default:
-      return "null";
-  }
-}
-
-// node_modules/jsonc-parser/lib/esm/impl/edit.js
-function setProperty(text, originalPath, value, options) {
-  const path = originalPath.slice();
-  const errors = [];
-  const root = parseTree(text, errors);
-  let parent = undefined;
-  let lastSegment = undefined;
-  while (path.length > 0) {
-    lastSegment = path.pop();
-    parent = findNodeAtLocation(root, path);
-    if (parent === undefined && value !== undefined) {
-      if (typeof lastSegment === "string") {
-        value = { [lastSegment]: value };
-      } else {
-        value = [value];
-      }
-    } else {
-      break;
-    }
-  }
-  if (!parent) {
-    if (value === undefined) {
-      throw new Error("Can not delete in empty document");
-    }
-    return withFormatting(text, { offset: root ? root.offset : 0, length: root ? root.length : 0, content: JSON.stringify(value) }, options);
-  } else if (parent.type === "object" && typeof lastSegment === "string" && Array.isArray(parent.children)) {
-    const existing = findNodeAtLocation(parent, [lastSegment]);
-    if (existing !== undefined) {
-      if (value === undefined) {
-        if (!existing.parent) {
-          throw new Error("Malformed AST");
-        }
-        const propertyIndex = parent.children.indexOf(existing.parent);
-        let removeBegin;
-        let removeEnd = existing.parent.offset + existing.parent.length;
-        if (propertyIndex > 0) {
-          let previous = parent.children[propertyIndex - 1];
-          removeBegin = previous.offset + previous.length;
-        } else {
-          removeBegin = parent.offset + 1;
-          if (parent.children.length > 1) {
-            let next = parent.children[1];
-            removeEnd = next.offset;
-          }
-        }
-        return withFormatting(text, { offset: removeBegin, length: removeEnd - removeBegin, content: "" }, options);
-      } else {
-        return withFormatting(text, { offset: existing.offset, length: existing.length, content: JSON.stringify(value) }, options);
-      }
-    } else {
-      if (value === undefined) {
-        return [];
-      }
-      const newProperty = `${JSON.stringify(lastSegment)}: ${JSON.stringify(value)}`;
-      const index = options.getInsertionIndex ? options.getInsertionIndex(parent.children.map((p) => p.children[0].value)) : parent.children.length;
-      let edit;
-      if (index > 0) {
-        let previous = parent.children[index - 1];
-        edit = { offset: previous.offset + previous.length, length: 0, content: "," + newProperty };
-      } else if (parent.children.length === 0) {
-        edit = { offset: parent.offset + 1, length: 0, content: newProperty };
-      } else {
-        edit = { offset: parent.offset + 1, length: 0, content: newProperty + "," };
-      }
-      return withFormatting(text, edit, options);
-    }
-  } else if (parent.type === "array" && typeof lastSegment === "number" && Array.isArray(parent.children)) {
-    const insertIndex = lastSegment;
-    if (insertIndex === -1) {
-      const newProperty = `${JSON.stringify(value)}`;
-      let edit;
-      if (parent.children.length === 0) {
-        edit = { offset: parent.offset + 1, length: 0, content: newProperty };
-      } else {
-        const previous = parent.children[parent.children.length - 1];
-        edit = { offset: previous.offset + previous.length, length: 0, content: "," + newProperty };
-      }
-      return withFormatting(text, edit, options);
-    } else if (value === undefined && parent.children.length >= 0) {
-      const removalIndex = lastSegment;
-      const toRemove = parent.children[removalIndex];
-      let edit;
-      if (parent.children.length === 1) {
-        edit = { offset: parent.offset + 1, length: parent.length - 2, content: "" };
-      } else if (parent.children.length - 1 === removalIndex) {
-        let previous = parent.children[removalIndex - 1];
-        let offset = previous.offset + previous.length;
-        let parentEndOffset = parent.offset + parent.length;
-        edit = { offset, length: parentEndOffset - 2 - offset, content: "" };
-      } else {
-        edit = { offset: toRemove.offset, length: parent.children[removalIndex + 1].offset - toRemove.offset, content: "" };
-      }
-      return withFormatting(text, edit, options);
-    } else if (value !== undefined) {
-      let edit;
-      const newProperty = `${JSON.stringify(value)}`;
-      if (!options.isArrayInsertion && parent.children.length > lastSegment) {
-        const toModify = parent.children[lastSegment];
-        edit = { offset: toModify.offset, length: toModify.length, content: newProperty };
-      } else if (parent.children.length === 0 || lastSegment === 0) {
-        edit = { offset: parent.offset + 1, length: 0, content: parent.children.length === 0 ? newProperty : newProperty + "," };
-      } else {
-        const index = lastSegment > parent.children.length ? parent.children.length : lastSegment;
-        const previous = parent.children[index - 1];
-        edit = { offset: previous.offset + previous.length, length: 0, content: "," + newProperty };
-      }
-      return withFormatting(text, edit, options);
-    } else {
-      throw new Error(`Can not ${value === undefined ? "remove" : options.isArrayInsertion ? "insert" : "modify"} Array index ${insertIndex} as length is not sufficient`);
-    }
-  } else {
-    throw new Error(`Can not add ${typeof lastSegment !== "number" ? "index" : "property"} to parent of type ${parent.type}`);
-  }
-}
-function withFormatting(text, edit, options) {
-  if (!options.formattingOptions) {
-    return [edit];
-  }
-  let newText = applyEdit(text, edit);
-  let begin = edit.offset;
-  let end = edit.offset + edit.content.length;
-  if (edit.length === 0 || edit.content.length === 0) {
-    while (begin > 0 && !isEOL(newText, begin - 1)) {
-      begin--;
-    }
-    while (end < newText.length && !isEOL(newText, end)) {
-      end++;
-    }
-  }
-  const edits = format(newText, { offset: begin, length: end - begin }, { ...options.formattingOptions, keepLines: false });
-  for (let i = edits.length - 1;i >= 0; i--) {
-    const edit = edits[i];
-    newText = applyEdit(newText, edit);
-    begin = Math.min(begin, edit.offset);
-    end = Math.max(end, edit.offset + edit.length);
-    end += edit.content.length - edit.length;
-  }
-  const editLength = text.length - (newText.length - end) - begin;
-  return [{ offset: begin, length: editLength, content: newText.substring(begin, end) }];
-}
-function applyEdit(text, edit) {
-  return text.substring(0, edit.offset) + edit.content + text.substring(edit.offset + edit.length);
-}
-
-// node_modules/jsonc-parser/lib/esm/main.js
-var ScanError;
-(function(ScanError) {
-  ScanError[ScanError["None"] = 0] = "None";
-  ScanError[ScanError["UnexpectedEndOfComment"] = 1] = "UnexpectedEndOfComment";
-  ScanError[ScanError["UnexpectedEndOfString"] = 2] = "UnexpectedEndOfString";
-  ScanError[ScanError["UnexpectedEndOfNumber"] = 3] = "UnexpectedEndOfNumber";
-  ScanError[ScanError["InvalidUnicode"] = 4] = "InvalidUnicode";
-  ScanError[ScanError["InvalidEscapeCharacter"] = 5] = "InvalidEscapeCharacter";
-  ScanError[ScanError["InvalidCharacter"] = 6] = "InvalidCharacter";
-})(ScanError || (ScanError = {}));
-var SyntaxKind;
-(function(SyntaxKind) {
-  SyntaxKind[SyntaxKind["OpenBraceToken"] = 1] = "OpenBraceToken";
-  SyntaxKind[SyntaxKind["CloseBraceToken"] = 2] = "CloseBraceToken";
-  SyntaxKind[SyntaxKind["OpenBracketToken"] = 3] = "OpenBracketToken";
-  SyntaxKind[SyntaxKind["CloseBracketToken"] = 4] = "CloseBracketToken";
-  SyntaxKind[SyntaxKind["CommaToken"] = 5] = "CommaToken";
-  SyntaxKind[SyntaxKind["ColonToken"] = 6] = "ColonToken";
-  SyntaxKind[SyntaxKind["NullKeyword"] = 7] = "NullKeyword";
-  SyntaxKind[SyntaxKind["TrueKeyword"] = 8] = "TrueKeyword";
-  SyntaxKind[SyntaxKind["FalseKeyword"] = 9] = "FalseKeyword";
-  SyntaxKind[SyntaxKind["StringLiteral"] = 10] = "StringLiteral";
-  SyntaxKind[SyntaxKind["NumericLiteral"] = 11] = "NumericLiteral";
-  SyntaxKind[SyntaxKind["LineCommentTrivia"] = 12] = "LineCommentTrivia";
-  SyntaxKind[SyntaxKind["BlockCommentTrivia"] = 13] = "BlockCommentTrivia";
-  SyntaxKind[SyntaxKind["LineBreakTrivia"] = 14] = "LineBreakTrivia";
-  SyntaxKind[SyntaxKind["Trivia"] = 15] = "Trivia";
-  SyntaxKind[SyntaxKind["Unknown"] = 16] = "Unknown";
-  SyntaxKind[SyntaxKind["EOF"] = 17] = "EOF";
-})(SyntaxKind || (SyntaxKind = {}));
-var parse2 = parse;
-var ParseErrorCode;
-(function(ParseErrorCode) {
-  ParseErrorCode[ParseErrorCode["InvalidSymbol"] = 1] = "InvalidSymbol";
-  ParseErrorCode[ParseErrorCode["InvalidNumberFormat"] = 2] = "InvalidNumberFormat";
-  ParseErrorCode[ParseErrorCode["PropertyNameExpected"] = 3] = "PropertyNameExpected";
-  ParseErrorCode[ParseErrorCode["ValueExpected"] = 4] = "ValueExpected";
-  ParseErrorCode[ParseErrorCode["ColonExpected"] = 5] = "ColonExpected";
-  ParseErrorCode[ParseErrorCode["CommaExpected"] = 6] = "CommaExpected";
-  ParseErrorCode[ParseErrorCode["CloseBraceExpected"] = 7] = "CloseBraceExpected";
-  ParseErrorCode[ParseErrorCode["CloseBracketExpected"] = 8] = "CloseBracketExpected";
-  ParseErrorCode[ParseErrorCode["EndOfFileExpected"] = 9] = "EndOfFileExpected";
-  ParseErrorCode[ParseErrorCode["InvalidCommentToken"] = 10] = "InvalidCommentToken";
-  ParseErrorCode[ParseErrorCode["UnexpectedEndOfComment"] = 11] = "UnexpectedEndOfComment";
-  ParseErrorCode[ParseErrorCode["UnexpectedEndOfString"] = 12] = "UnexpectedEndOfString";
-  ParseErrorCode[ParseErrorCode["UnexpectedEndOfNumber"] = 13] = "UnexpectedEndOfNumber";
-  ParseErrorCode[ParseErrorCode["InvalidUnicode"] = 14] = "InvalidUnicode";
-  ParseErrorCode[ParseErrorCode["InvalidEscapeCharacter"] = 15] = "InvalidEscapeCharacter";
-  ParseErrorCode[ParseErrorCode["InvalidCharacter"] = 16] = "InvalidCharacter";
-})(ParseErrorCode || (ParseErrorCode = {}));
-function modify(text, path, value, options) {
-  return setProperty(text, path, value, options);
-}
-function applyEdits(text, edits) {
-  let sortedEdits = edits.slice(0).sort((a, b) => {
-    const diff = a.offset - b.offset;
-    if (diff === 0) {
-      return a.length - b.length;
-    }
-    return diff;
-  });
-  let lastModifiedOffset = text.length;
-  for (let i = sortedEdits.length - 1;i >= 0; i--) {
-    let e = sortedEdits[i];
-    if (e.offset + e.length <= lastModifiedOffset) {
-      text = applyEdit(text, e);
-    } else {
-      throw new Error("Overlapping edit");
-    }
-    lastModifiedOffset = e.offset;
-  }
-  return text;
-}
-
-// plugins/offload/pi-src/settings.ts
-function userSettingsPath(env = process.env, home = homedir()) {
-  return join(env.PI_CODING_AGENT_DIR?.trim() || join(home, ".pi", "agent"), "settings.json");
-}
-function projectSettingsPath(cwd) {
-  return join(cwd, ".pi", "settings.json");
-}
-function isRecord3(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function readSettings(path) {
-  if (!existsSync(path))
-    return { ok: true, data: {}, text: "" };
-  let text;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (error) {
-    return { ok: false, error: `cannot read ${path}: ${error instanceof Error ? error.message : String(error)}` };
-  }
-  const errors = [];
-  const data = text.trim() === "" ? {} : parse2(text, errors, { allowTrailingComma: true });
-  if (errors.length > 0 || !isRecord3(data))
-    return { ok: false, error: `${path} is not a JSON object` };
-  return { ok: true, data, text };
-}
-function machineEntries(data) {
-  const out = new Map;
-  const subagents = data.subagents;
-  const machines = isRecord3(subagents) ? subagents.machines : undefined;
-  if (!isRecord3(machines))
-    return out;
-  for (const [label, entry] of Object.entries(machines))
-    out.set(label, isRecord3(entry) && typeof entry.cwd === "string" ? entry.cwd : undefined);
-  return out;
-}
-function readMachineSettings(paths) {
-  const entries = new Map;
-  const errors = [];
-  for (const path of paths) {
-    const read = readSettings(path);
-    if (!read.ok) {
-      errors.push(read.error);
-      continue;
-    }
-    for (const [label, cwd] of machineEntries(read.data))
-      if (cwd !== undefined || !entries.has(label))
-        entries.set(label, cwd);
-  }
-  return { entries, errors };
-}
-var LOCK_STALE_MS = 1e4;
-var LOCK_ATTEMPTS = 10;
-var LOCK_DELAY_MS = 20;
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-function withSettingsLock(path, fn) {
-  const lock = `${path}.lock`;
-  mkdirSync(dirname(path), { recursive: true });
-  for (let attempt = 1;attempt <= LOCK_ATTEMPTS; attempt += 1) {
-    try {
-      mkdirSync(lock);
-    } catch (error) {
-      if (error.code !== "EEXIST")
-        throw error;
-      let stale = false;
-      try {
-        stale = Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS;
-      } catch {
-        continue;
-      }
-      if (stale)
-        rmSync(lock, { recursive: true, force: true });
-      else
-        sleepSync(LOCK_DELAY_MS);
-      continue;
-    }
-    try {
-      return fn();
-    } finally {
-      rmSync(lock, { recursive: true, force: true });
-    }
-  }
-  return;
-}
-function writeMachineCwd(path, label, cwd) {
-  try {
-    const result = withSettingsLock(path, () => writeLocked(path, label, cwd));
-    return result ?? { status: "skipped", path, reason: `${path} is locked by another writer; try again` };
-  } catch (error) {
-    return { status: "skipped", path, reason: `cannot lock ${path}: ${error instanceof Error ? error.message : String(error)}` };
-  }
-}
-function writeLocked(path, label, cwd) {
-  const read = readSettings(path);
-  if (!read.ok)
-    return { status: "skipped", path, reason: read.error };
-  const current = machineEntries(read.data).get(label);
-  if (current === cwd)
-    return { status: "kept", path, cwd };
-  if (current !== undefined)
-    return { status: "skipped", path, reason: `subagents.machines.${label}.cwd is already ${current}; left as it is` };
-  const base = read.text.trim() === "" ? `{}
-` : read.text;
-  const edits = modify(base, ["subagents", "machines", label, "cwd"], cwd, { formattingOptions: { insertSpaces: true, tabSize: 2 } });
-  const next = applyEdits(base, edits);
-  const temp = join(dirname(path), `.settings.json.${randomUUID()}.tmp`);
-  try {
-    const mode = existsSync(path) ? statSync(path).mode & 4095 : 384;
-    writeFileSync(temp, next.endsWith(`
-`) ? next : `${next}
-`, { flag: "wx", mode });
-    chmodSync(temp, mode);
-    renameSync(temp, path);
-  } catch (error) {
-    rmSync(temp, { force: true });
-    return { status: "skipped", path, reason: `cannot write ${path}: ${error instanceof Error ? error.message : String(error)}` };
-  }
-  return { status: "written", path, cwd };
-}
-
 // plugins/offload/pi-src/offload.ts
 var machine = Type.String({ description: "Herdr saved machine label or id (herdr machine list)" });
 var minFreeGiB = Type.Optional(Type.Number({ description: "Free disk the disk check needs, GiB; default 5" }));
@@ -2619,8 +1304,7 @@ var pickParameters = Type.Object({
 var provisionParameters = Type.Object({
   machine,
   repoUrl: Type.String({ description: "Repository URL to clone; prefer https" }),
-  path: Type.Optional(Type.String({ description: "Clone path on the machine, absolute or ~/...; default ~/offload/<repo>" })),
-  worktreeRoot: Type.Optional(Type.String({ description: "Worktree root on the machine; default <path>.worktrees" }))
+  path: Type.Optional(Type.String({ description: "Clone path on the machine, absolute or ~/...; default ~/offload/<repo>" }))
 });
 var doctorParameters = Type.Object({
   machine,
@@ -2633,8 +1317,7 @@ var doctorParameters = Type.Object({
 });
 var cleanupParameters = Type.Object({
   machine,
-  worktree: Type.String({ description: "Linked worktree path on the machine, absolute or ~/..." }),
-  worktreeRoot: Type.Optional(Type.String({ description: "Worktree root the path must sit under; default <clone>.worktrees" }))
+  worktree: Type.String({ description: "Linked worktree path on the machine, absolute or ~/..." })
 });
 function json(value) {
   return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
@@ -2653,16 +1336,12 @@ function offloadTools(overrides = {}) {
     const found = findMachine(machines, name);
     return typeof found === "string" ? found : { machine: found, machines };
   };
-  const facts = (entry, machines, cwd) => {
-    const settings = readMachineSettings([userSettings(), projectSettingsPath(cwd)]);
-    return {
-      label: entry.label,
-      id: entry.id,
-      saved: machines.flatMap((saved) => [saved.label, saved.id]),
-      entries: settings.entries,
-      errors: settings.errors
-    };
-  };
+  const facts = (requested, entry, machines, cwd) => ({
+    label: entry.label,
+    id: entry.id,
+    saved: machines.flatMap((saved) => [saved.label, saved.id]),
+    placement: placementCwd({ user: userSettings(), project: projectSettingsPath(cwd) }, [requested, entry.label, entry.id])
+  });
   const pickTool = {
     name: "offload_pick",
     label: "Offload: choose a machine",
@@ -2691,7 +1370,7 @@ function offloadTools(overrides = {}) {
     name: "offload_provision",
     label: "Offload: provision a machine",
     description: `Clone or update a repo on a Herdr machine, run its setup and bd bootstrap, then bring its pi gates up to date.
-` + "Idempotent. Runs the repository's own setup there (mise, uv, pnpm, bun, else .offload/setup), so use it for trusted repositories only. Writes subagents.machines.<label>.cwd when missing. Returns JSON { ok, path, worktreeRoot, actions, setup, beads, warnings, gates, settings } or { ok: false, error }.",
+` + "Idempotent. Runs the repository's own setup there (mise, uv, pnpm, bun, else .offload/setup), so use it for trusted repositories only. Never writes settings: when the machine has no subagents.machines cwd, settings.suggestion is the entry to add. Returns JSON { ok, path, worktreeRoot, actions, setup, beads, warnings, gates, settings } or { ok: false, error }.",
     promptSnippet: "Provision a Herdr machine with a repository clone before offloading leaf agents to it",
     parameters: provisionParameters,
     async execute(_id, params, signal, _onUpdate, ctx) {
@@ -2703,7 +1382,14 @@ function offloadTools(overrides = {}) {
       if (!result.ok)
         return json(result);
       const gates = await gateStep(transport, homeFor(ctx.cwd), result.path, signal, overrides.update);
-      const settings = writeMachineCwd(userSettings(), resolved.machine.label, result.path);
+      const placement = facts(params.machine, resolved.machine, resolved.machines, ctx.cwd).placement;
+      const settings = placement.cwd === result.path ? { status: "configured", cwd: placement.cwd } : {
+        status: placement.cwd === undefined ? "missing" : "different",
+        ...placement.cwd === undefined ? {} : { cwd: placement.cwd },
+        ...placement.error === undefined ? {} : { error: placement.error },
+        suggestion: cwdSuggestion(resolved.machine.label, result.path),
+        note: "offload never writes settings; add this entry to pi's user settings or the project's .pi/settings.json"
+      };
       return json({ ...result, ok: gates.ok, gates, settings });
     }
   };
@@ -2717,7 +1403,7 @@ function offloadTools(overrides = {}) {
     async execute(_id, params, signal, _onUpdate, ctx) {
       const resolved = await resolve(params.machine, signal);
       const remote = typeof resolved === "string" ? resolved : transportOf(resolved.machine);
-      const known = typeof resolved === "string" ? undefined : facts(resolved.machine, resolved.machines, ctx.cwd);
+      const known = typeof resolved === "string" ? undefined : facts(params.machine, resolved.machine, resolved.machines, ctx.cwd);
       return json(await doctor(params, remote, homeFor(ctx.cwd), { facts: known, update: overrides.update, signal }));
     }
   };
@@ -2725,18 +1411,17 @@ function offloadTools(overrides = {}) {
     name: "offload_cleanup",
     label: "Offload: remove a remote worktree",
     description: `Remove a landed lane's linked worktree of the machine's configured clone; never forces or drops unpushed work.
-` + "The clone is subagents.machines.<label>.cwd; the worktree must share its git directory and sit under the worktree root (default <clone>.worktrees) with symlinks resolved. Idempotent: a worktree that is already gone reports state absent. Returns JSON { ok, path, state, branch } or { ok: false, error }.",
+` + "The clone is subagents.machines.<label>.cwd, read as placement reads it; the worktree must share its git directory and sit under <clone>.worktrees with symlinks resolved. Idempotent: a worktree that is already gone reports state absent. Returns JSON { ok, path, state, branch } or { ok: false, error }.",
     promptSnippet: "Remove a remote lane worktree after its PR has landed",
     parameters: cleanupParameters,
     async execute(_id, params, signal, _onUpdate, ctx) {
       const resolved = await resolve(params.machine, signal);
       if (typeof resolved === "string")
         return json({ ok: false, machine: params.machine, error: `machine: ${resolved}` });
-      const known = facts(resolved.machine, resolved.machines, ctx.cwd);
-      if (known.errors.length > 0)
-        return json({ ok: false, machine: resolved.machine.label, error: `confine.clone: ${known.errors.join("; ")}` });
-      const clone = known.entries.get(resolved.machine.label) ?? known.entries.get(resolved.machine.id);
-      return json(await cleanup(params, clone, transportOf(resolved.machine), signal));
+      const placement = facts(params.machine, resolved.machine, resolved.machines, ctx.cwd).placement;
+      if (placement.error !== undefined)
+        return json({ ok: false, machine: resolved.machine.label, error: `confine.clone: ${placement.error}` });
+      return json(await cleanup(params, placement.cwd, transportOf(resolved.machine), signal));
     }
   };
   return [pickTool, provisionTool, doctorTool, cleanupTool];
