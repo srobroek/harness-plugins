@@ -1,3 +1,9 @@
+## worktrunk [0.8.0](https://github.com/srobroek/harness-plugins/compare/worktrunk--v0.7.4...worktrunk--v0.8.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## worktrunk [0.7.4](https://github.com/srobroek/harness-plugins/compare/worktrunk--v0.7.3...worktrunk--v0.7.4) (2026-11-29)
 
 ### Bug Fixes

@@ -1,6 +1,6 @@
 {
   "name": "worktrunk",
   "description": "Worktrunk (wt) skills: work in linked worktrees and run deterministic preflight checks before an agent run or merge.",
-  "version": "0.7.4",
+  "version": "0.8.0",
   "category": "development"
 }

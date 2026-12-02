@@ -50,7 +50,7 @@
 | toolchain | 0.13.0 | development | global | opencode, claude, omp, pi |
 | trunk-dev | 1.1.0 | development | global | opencode, claude, omp, pi |
 | whats-new | 0.5.4 | development | global | opencode, pi |
-| worktrunk | 0.7.4 | development | project | opencode, claude, omp, pi |
+| worktrunk | 0.8.0 | development | project | opencode, claude, omp, pi |
 
 Each plugin's own `INVENTORY.md` lists what it ships per harness.
 
