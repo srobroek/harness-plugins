@@ -51,10 +51,10 @@ function number(text: string | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-/** Parses the probe script's lines; undefined when the output is not a probe. */
+/** Parses the probe script's lines; undefined when the output is not a complete probe (no `probe_done` line). */
 export function parseProbe(stdout: string): Probe | undefined {
   const lines = parseLines(stdout)
-  if (value(lines, "probe") !== "1") return undefined
+  if (value(lines, "probe") !== "1" || value(lines, "probe_done") !== "1") return undefined
   const packages = new Map<string, string>()
   const extensions = new Map<string, string>()
   for (const line of lines) {
@@ -264,7 +264,20 @@ function report(machine: string, path: string | undefined, checks: Check[], fix?
 
 function probeError(result: RunResult): string {
   if (result.error !== undefined) return result.error
-  return `exit ${result.code}${lastLine(result.stderr) ? `: ${lastLine(result.stderr)}` : ""}`
+  if (result.code !== 0) return `exit ${result.code}${lastLine(result.stderr) ? `: ${lastLine(result.stderr)}` : ""}`
+  return "the output has no completion marker"
+}
+
+/**
+ * A probe run's result, only when the run ended with exit 0 and the probe's completion marker; anything
+ * else (a timeout, an ssh failure, a nonzero exit, cut-off output) means the machine is unavailable.
+ */
+export function readProbe(result: RunResult): { probe: Probe } | { error: string } {
+  if (result.error === undefined && result.code === 0) {
+    const probe = parseProbe(result.stdout)
+    if (probe !== undefined) return { probe }
+  }
+  return { error: probeError(result) }
 }
 
 const failed = (checks: readonly Check[]) => checks.some((entry) => entry.status === "fail")
@@ -291,9 +304,10 @@ export async function syncGates(
   const updated = await update(remote, self, signal)
   if (!updated.ok) return { probe: before, fix: { updated: [], changed: [], error: updated.error } }
   const again = await remote.run(PROBE_SCRIPT, [path ?? ""], { timeoutMs: PROBE_TIMEOUT_MS, signal })
-  const after = parseProbe(again.stdout)
-  if (after === undefined)
-    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${probeError(again)}` } }
+  const read = readProbe(again)
+  if ("error" in read)
+    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${read.error}` } }
+  const after = read.probe
   const afterChecks = gateChecks(home, after)
   const changed: Change[] = []
   for (const [index, entry] of afterChecks.entries()) {
@@ -339,10 +353,12 @@ export async function gateStep(
 ): Promise<GateStep> {
   const run = { timeoutMs: PROBE_TIMEOUT_MS, signal }
   const [there, here] = await Promise.all([remote.run(PROBE_SCRIPT, [path], run), home.run(PROBE_SCRIPT, [""], run)])
-  const remoteProbe = parseProbe(there.stdout)
-  const homeProbe = parseProbe(here.stdout)
-  if (remoteProbe === undefined) return { ok: false, checks: [], error: `the machine probe did not run: ${probeError(there)}` }
-  if (homeProbe === undefined) return { ok: false, checks: [], error: `the home probe did not run: ${probeError(here)}` }
+  const remoteRead = readProbe(there)
+  const homeRead = readProbe(here)
+  if ("error" in remoteRead) return { ok: false, checks: [], error: `the machine probe did not run: ${remoteRead.error}` }
+  if ("error" in homeRead) return { ok: false, checks: [], error: `the home probe did not run: ${homeRead.error}` }
+  const remoteProbe = remoteRead.probe
+  const homeProbe = homeRead.probe
   const synced = await syncGates(remote, homeProbe, remoteProbe, path, signal, update)
   const checks = gateChecks(homeProbe, synced.probe)
   return { ok: !failed(checks), checks, fix: synced.fix }
@@ -377,9 +393,11 @@ export async function doctor(
   if (typeof remote === "string") return unreached(remote)
   const run = { timeoutMs: PROBE_TIMEOUT_MS, signal: deps.signal }
   const [there, here] = await Promise.all([remote.run(PROBE_SCRIPT, [path ?? ""], run), home.run(PROBE_SCRIPT, [""], run)])
-  let remoteProbe = parseProbe(there.stdout)
-  if (remoteProbe === undefined) return unreached(`the probe did not run: ${probeError(there)}`)
-  const homeProbe = parseProbe(here.stdout)
+  const remoteRead = readProbe(there)
+  if ("error" in remoteRead) return unreached(`the probe did not run: ${remoteRead.error}`)
+  let remoteProbe = remoteRead.probe
+  const homeRead = readProbe(here)
+  const homeProbe = "probe" in homeRead ? homeRead.probe : undefined
   if (homeProbe === undefined) {
     const checks = compareProbes(remoteProbe, remoteProbe, options).map((entry) =>
       (COMPARED as readonly string[]).includes(entry.name)

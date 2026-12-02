@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { UpdateResult } from "./commands.ts"
-import { doctor, gateStep, machineSettingsCheck, type Probe, parseProbe } from "./doctor.ts"
+import { doctor, gateStep, machineSettingsCheck, type Probe, parseProbe, readProbe } from "./doctor.ts"
 import { pickMachine } from "./pick.ts"
 import { compareVersions, diffPlans, type GatePlan, parseGatePlan } from "./plan.ts"
 import { remoteLeafPreamble } from "./preamble.ts"
@@ -25,6 +25,7 @@ function probeText(shape: ProbeShape = {}): string {
     ["load", shape.load ?? "0.5"],
     ["cpus", shape.cpus ?? "8"],
     ...(shape.plan === undefined ? [] : [["gate_plan", shape.plan]]),
+    ["probe_done", "1"],
   ]
   return `${rows.map((row) => row.join("\t")).join("\n")}\n`
 }
@@ -113,6 +114,47 @@ describe("gate plan (STUB adapter)", () => {
     expect(compareVersions("v1.7.0", "1.7")).toBe(0)
     expect(compareVersions("1.6.0", "1.7.0-beta")).toBe(-1)
     expect(compareVersions("abc123", "1.0.0")).toBeUndefined()
+  })
+})
+
+describe("probe completion", () => {
+  const full = probeText()
+  const cut = full.replace("probe_done\t1\n", "")
+
+  test("only exit 0 with the completion marker is read", () => {
+    expect("probe" in readProbe(ok(full))).toBe(true)
+    expect(readProbe(ok(cut))).toEqual({ error: "the output has no completion marker" })
+    expect(readProbe({ code: 255, stdout: full, stderr: "ssh: lost connection\n" })).toEqual({ error: "exit 255: ssh: lost connection" })
+    expect(readProbe({ code: null, stdout: full, stderr: "", error: "timed out after 20000 ms" })).toEqual({
+      error: "timed out after 20000 ms",
+    })
+  })
+
+  test("doctor treats a nonzero exit with usable-looking output as unreached", async () => {
+    const remote: Transport = { machine: "builder", run: async () => ({ code: 255, stdout: full, stderr: "" }) }
+    const report = await doctor({ machine: "builder" }, remote, homeFake())
+    expect(report.ok).toBe(false)
+    expect(report.checks[0]).toMatchObject({ name: "reach", status: "fail" })
+  })
+
+  test("a cut-off probe after the update is an error, not a pass", async () => {
+    let calls = 0
+    const remote: Transport = {
+      machine: "builder",
+      run: async () => {
+        calls += 1
+        return ok(calls === 1 ? probeText({ hash: "h0" }) : cut)
+      },
+    }
+    const report = await doctor({ machine: "builder", fix: true }, remote, homeFake(), { update: recorder().update })
+    expect(report.ok).toBe(false)
+    expect(report.fix?.error).toContain("no completion marker")
+  })
+
+  test("pick rejects a machine whose probe timed out", () => {
+    const timedOut = readProbe({ code: null, stdout: full, stderr: "", error: "timed out" })
+    const candidate = "error" in timedOut ? { machine: "slow", error: timedOut.error } : { machine: "slow", probe: timedOut.probe }
+    expect(pickMachine([candidate]).rejected).toEqual([{ machine: "slow", reason: "timed out" }])
   })
 })
 

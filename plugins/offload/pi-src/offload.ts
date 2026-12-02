@@ -10,7 +10,7 @@
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 import { cleanup, PROBE_SCRIPT, PROBE_TIMEOUT_MS, type ProvisionParams, provision, type UpdateResult } from "./commands.ts"
-import { doctor, type GateStep, gateStep, type MachineFacts, PROBE_DEFAULTS_DOC, parseProbe } from "./doctor.ts"
+import { doctor, type GateStep, gateStep, type MachineFacts, PROBE_DEFAULTS_DOC, readProbe } from "./doctor.ts"
 import { pickMachine } from "./pick.ts"
 import { type CwdWrite, projectSettingsPath, readMachineSettings, userSettingsPath, writeMachineCwd } from "./settings.ts"
 import {
@@ -124,10 +124,10 @@ export function offloadTools(overrides: Overrides = {}): ToolDefinition[] {
           const found = findMachine(machines, name)
           if (typeof found === "string") return { machine: name, error: found }
           const result = await transportOf(found).run(PROBE_SCRIPT, [""], { timeoutMs: PROBE_TIMEOUT_MS, signal })
-          const probe = parseProbe(result.stdout)
-          return probe === undefined
-            ? { machine: found.label, error: `the probe did not run: ${result.error ?? `exit ${result.code}`}` }
-            : { machine: found.label, probe }
+          const read = readProbe(result)
+          return "error" in read
+            ? { machine: found.label, error: `the probe did not run: ${read.error}` }
+            : { machine: found.label, probe: read.probe }
         }),
       )
       const pick = pickMachine(candidates, params)

@@ -1,4 +1,5 @@
-# offload doctor probe. Read-only: prints one tab-separated "key value..." line per fact.
+# offload doctor probe. Read-only: prints one tab-separated "key value..." line per fact and ends with
+# "probe_done 1"; output without that line is incomplete and is not read.
 # Arguments: $1 = clone path on this machine (may be empty; "~/" is expanded). pi list and df
 # run there when it exists, else in the current directory (the session directory at home, $HOME over ssh).
 set -u
@@ -103,3 +104,7 @@ if [ -n "$dir" ]; then
     emit clone absent
   fi
 fi
+
+# The completion marker: a probe without it (cut off, timed out) is never read.
+emit probe_done 1
+exit 0

@@ -43,6 +43,7 @@ const PROBE_HOME = lines(
   ["disk_kb", String(50 * 1024 * 1024)],
   ["load", "0.5"],
   ["cpus", "8"],
+  ["probe_done", "1"],
 )
 
 function probe(overrides: Partial<Probe> = {}): Probe {
