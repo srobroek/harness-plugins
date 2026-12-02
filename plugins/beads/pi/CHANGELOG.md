@@ -1,3 +1,9 @@
+## beads [1.9.0](https://github.com/srobroek/harness-plugins/compare/beads--v1.8.0...beads--v1.9.0) (2026-12-02)
+
+### Features
+
+* **beads:** federated-ledger rules for a ledger shared across hosts ([88d34db](https://github.com/srobroek/harness-plugins/commit/88d34db511f57eb5fcdcc084d8e8051e67378a52))
+
 ## beads [1.8.0](https://github.com/srobroek/harness-plugins/compare/beads--v1.7.1...beads--v1.8.0) (2026-12-02)
 
 ### Features
