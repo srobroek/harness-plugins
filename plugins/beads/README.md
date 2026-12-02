@@ -190,7 +190,9 @@ entry instead of one per skill keeps the per-request skills listing short.
 
 Registered through `ctx.skill.transform` from `skills/` (a user skill of the same
 name wins): `beads-ledger`, `beads-evidence`, `beads-setup`,
-`beads-contention-retry` and `beads-preflight` (a read-only `preflight.py`). They are
+`beads-contention-retry`, `beads-preflight` (a read-only `preflight.py`) and `beads-hygiene`
+(a read-only `hygiene.py` pre-pass, then one `ledger-auditor` subagent per lens that needs judgment;
+fixes apply in one `bd batch` after approval). They are
 not exported to the Claude Code marketplaces, because they describe this
 plugin's write lock and prime context.
 

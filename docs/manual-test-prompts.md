@@ -659,6 +659,15 @@ Run a beads preflight on this repo before I start ledger work.
 **Expect:** loads `beads-preflight` and runs its read-only `preflight.py`.
 **If not:** `plugins/beads/common/skills/beads-preflight/preflight.py`; needs `python3`.
 
+### → `beads-hygiene`
+
+```text
+Audit this repo's beads ledger: what is stale, what should close, and is everything under the right epic? Report only.
+```
+
+**Expect:** loads `beads-guide`, then `beads-hygiene`; asks one intake round (lenses, scope, filters, mode) with defaults; runs `hygiene.py scan`, spawns one `ledger-auditor*` per lens with candidates, runs `hygiene.py merge` and shows `report.md` without writing to the ledger.
+**If not:** `plugins/beads/common/skills/beads-hygiene/hygiene.py` (needs `python3` and `bd`); a `store` path that is not this repo's `.beads` means `BEADS_DIR` points elsewhere (the skill's `references/pitfalls.md`). The scored eval is `plugins/beads/evals/beads-hygiene/README.md`.
+
 ### → `beads-ledger`
 
 ```text

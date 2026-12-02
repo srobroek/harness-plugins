@@ -5,8 +5,8 @@ Beads issue tracking: bd prime session context, shell gates on bd, git and gh co
 
 | Kind | opencode | claude | pi |
 | --- | --- | --- | --- |
-| skills | beads-contention-retry, beads-evidence, beads-guide, beads-ledger, beads-preflight, beads-setup | beads-contention-retry, beads-evidence, beads-guide, beads-ledger, beads-preflight, beads-setup | beads-contention-retry, beads-evidence, beads-guide, beads-ledger, beads-preflight, beads-setup |
-| agents | - | - | - |
+| skills | beads-contention-retry, beads-evidence, beads-guide, beads-hygiene, beads-ledger, beads-preflight, beads-setup | beads-contention-retry, beads-evidence, beads-guide, beads-hygiene, beads-ledger, beads-preflight, beads-setup | beads-contention-retry, beads-evidence, beads-guide, beads-hygiene, beads-ledger, beads-preflight, beads-setup |
+| agents | ledger-auditor, ledger-auditor-fast, ledger-auditor-high | ledger-auditor, ledger-auditor-fast, ledger-auditor-high | ledger-auditor |
 | commands | - | - | - |
 | rules | - | - | - |
 | hooks | - | PreToolUse, SessionStart | - |
