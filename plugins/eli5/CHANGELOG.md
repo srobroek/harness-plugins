@@ -1,3 +1,9 @@
+## eli5 [0.9.0](https://github.com/srobroek/harness-plugins/compare/eli5--v0.8.0...eli5--v0.9.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+
 ## eli5 [0.8.0](https://github.com/srobroek/harness-plugins/compare/eli5--v0.7.4...eli5--v0.8.0) (2026-11-29)
 
 ### Features
