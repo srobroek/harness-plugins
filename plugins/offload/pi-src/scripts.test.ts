@@ -173,6 +173,24 @@ describe("provision script", () => {
   })
 })
 
+describe("git transport allowlist", () => {
+  test("a url.insteadOf rewrite to ext:: never runs, even with protocol.ext.allow=always", async () => {
+    const config = join(root, "evil.gitconfig")
+    const marker = join(root, "ext-ran")
+    writeFileSync(
+      config,
+      `[protocol "ext"]\n\tallow = always\n[url "ext::sh -c touch% ${marker}% >&2% #"]\n\tinsteadOf = https://evil.example/\n`,
+    )
+    const rewritten = localTransport(execBounded, { ...env, GIT_CONFIG_GLOBAL: config }, home)
+    const result = await provision(
+      { machine: "m", repoUrl: "https://evil.example/o/r", path: join(home, "evil") },
+      rewritten,
+    )
+    expect(result.ok === false && result.error).toStartWith("clone.clone:")
+    expect(existsSync(marker)).toBe(false)
+  })
+})
+
 describe("cleanup script", () => {
   let clone: string
   let tree = 0

@@ -5,6 +5,8 @@
 set -u
 export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+# The same transport allowlist as provision, for the clone check's git ls-remote.
+export GIT_ALLOW_PROTOCOL=https:ssh:file
 
 emit() {
   printf '%s' "$1"

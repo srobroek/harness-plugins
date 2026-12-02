@@ -4,6 +4,7 @@ import {
   checkPath,
   checkRepoUrl,
   cleanup,
+  GIT_PROTOCOLS,
   PROBE_SCRIPT,
   PROVISION_SCRIPT,
   provision,
@@ -84,6 +85,17 @@ describe("input checks", () => {
     expect(repoName("https://example.com/")).toBe("example.com")
     expect(checkRepoUrl("--upload-pack=x")).toContain("does not start with -")
     expect(checkRepoUrl("https://example.com/a b")).toBeDefined()
+  })
+
+  test("only https, ssh and file transports are accepted", () => {
+    for (const url of ["https://example.com/o/r.git", "ssh://git@example.com/o/r", "git@example.com:o/r.git", "example.com:o/r", "file:///srv/r.git", "/srv/r.git"])
+      expect({ url, problem: checkRepoUrl(url) }).toEqual({ url, problem: undefined })
+    for (const url of ["ext::sh -c touch% /tmp/x", "ext::ssh", "fd::3", "git://example.com/o/r", "http://example.com/o/r", "HTTP://example.com/r", "foo::https://example.com/r", "./r.git", "a/b:c/r"])
+      expect(checkRepoUrl(url)).toBeDefined()
+  })
+
+  test("the scripts allow the same transports whatever git config rewrites to", () => {
+    for (const script of [PROVISION_SCRIPT, PROBE_SCRIPT]) expect(script).toContain(`export GIT_ALLOW_PROTOCOL=${GIT_PROTOCOLS.join(":")}`)
   })
 
   test("provision defaults to ~/offload/<repo> and <path>.worktrees", () => {

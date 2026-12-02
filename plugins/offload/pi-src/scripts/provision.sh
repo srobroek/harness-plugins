@@ -6,6 +6,9 @@
 set -u
 export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+# Only these transports run, whatever the URL or a url.*.insteadOf rewrite says: ext::, fd::, git://
+# and http:// never run. GIT_ALLOW_PROTOCOL overrides every protocol.*.allow setting.
+export GIT_ALLOW_PROTOCOL=https:ssh:file
 
 emit() { printf '%s\t%s\n' "$1" "$2"; }
 fail() {

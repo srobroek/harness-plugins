@@ -55,8 +55,25 @@ export function repoName(url: string): string | undefined {
   return last && /^[A-Za-z0-9._-]+$/.test(last) && last !== "." && last !== ".." ? last : undefined
 }
 
+/** The git transports offload runs: the scripts export the same list as `GIT_ALLOW_PROTOCOL`. */
+export const GIT_PROTOCOLS = ["https", "ssh", "file"] as const
+
+/**
+ * The transport a repository URL selects, or undefined for anything outside {@link GIT_PROTOCOLS}:
+ * `https://`, `ssh://`, scp-like `[user@]host:path`, `file://` and an absolute path.
+ */
+export function urlProtocol(url: string): (typeof GIT_PROTOCOLS)[number] | undefined {
+  if (url.includes("::")) return undefined
+  const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(url)?.[1]?.toLowerCase()
+  if (scheme !== undefined) return scheme === "https" || scheme === "ssh" || scheme === "file" ? scheme : undefined
+  if (url.startsWith("/")) return "file"
+  return /^([A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+:[^/]/.test(url) && !url.slice(0, url.indexOf(":")).includes("/") ? "ssh" : undefined
+}
+
 export function checkRepoUrl(url: string): string | undefined {
   if (url === "" || url.startsWith("-") || /\s/.test(url) || hasControl(url)) return "repoUrl must be one word that does not start with -"
+  if (urlProtocol(url) === undefined)
+    return "repoUrl must use https://, ssh://, user@host:path, file:// or an absolute path; other git transports never run"
   if (repoName(url) === undefined) return "repoUrl must end in a repository name"
   return undefined
 }
