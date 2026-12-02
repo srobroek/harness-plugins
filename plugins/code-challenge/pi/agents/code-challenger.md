@@ -43,7 +43,7 @@ parent for a cheap reader with `contact_supervisor` (pi-subagents provides it):
   quoted snippets and counts, never verdicts, findings or proposals.
 - Then wait for the reply. It holds the result or an artifact path; read the artifact with
   your own tools.
-- Batch several readers into one request: one disjoint file group or question per reader.
+- Batch: send one request holding one `DELEGATE <agent>: ...` line per reader task (one disjoint file group or question each). The lead answers it with one reply that holds every reader's result or artifact path.
 - Never wait idle on a reader you could replace with a handful of reads. A target of a few
   files you read yourself.
 - A reader's reply is a lead, never evidence. Confirm every claim a finding rests on with
