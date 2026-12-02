@@ -1,3 +1,9 @@
+## delivery [0.19.0](https://github.com/srobroek/harness-plugins/compare/delivery--v0.18.4...delivery--v0.19.0) (2026-12-02)
+
+### Features
+
+* **delivery:** ship orchestrator and shepherd on pi ([7a1a9d9](https://github.com/srobroek/harness-plugins/commit/7a1a9d9c79956960f57398cf3b4e3bdcba30232b))
+
 ## delivery [0.18.4](https://github.com/srobroek/harness-plugins/compare/delivery--v0.18.3...delivery--v0.18.4) (2026-12-02)
 
 ### Bug Fixes
