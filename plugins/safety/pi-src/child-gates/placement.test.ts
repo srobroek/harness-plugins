@@ -10,6 +10,7 @@ import {
 	type PlacementContext,
 	parseLaunch,
 	parseNameList,
+	RESUME_UNVERIFIED,
 	readFrontmatter,
 	resolvePlacement,
 	runnerType,
@@ -147,9 +148,9 @@ describe("the children a launch tool call starts", () => {
 		expect(specsOf("subagent", { options: { script: "runs.all([])" } })).toEqual([])
 	})
 
-	test("a resume keeps its placement unless it names a machine; schedule.create is a launch", () => {
-		expect(specsOf("subagent", { action: "resume", id: "x" })).toEqual([])
-		expect(specsOf("subagent", { action: "resume", id: "x", agent: "coder", options: { machine: "box" } })).toEqual([{ agent: "coder", machine: "box" }])
+	test("a resume is refused, whatever it names; schedule.create is a launch", () => {
+		expect(specsOf("subagent", { action: "resume", id: "x" })).toBe(RESUME_UNVERIFIED)
+		expect(specsOf("subagent", { action: "resume", id: "x", agent: "coder", options: { machine: "box" } })).toBe(RESUME_UNVERIFIED)
 		expect(specsOf("subagent", { action: "schedule.create", agent: "coder", task: "t", options: { at: "10m", machine: "box" } })).toEqual([{ agent: "coder", machine: "box" }])
 	})
 
@@ -194,7 +195,7 @@ describe("the children a launch tool call starts", () => {
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t", cwd: "/p" })).toEqual([{ agent: "coder", cwd: "/p", local: true }])
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t" })).toBe(HIDDEN_PLACEMENT)
 		expect(HIDDEN_PLACEMENT).toContain("Place remote children with a direct subagent call")
-		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", resume: "run-1" })).toEqual([])
+		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", resume: "run-1" })).toBe(RESUME_UNVERIFIED)
 	})
 })
 

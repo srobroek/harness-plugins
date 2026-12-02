@@ -63,6 +63,10 @@ export const DELEGATION_TOOLS: readonly string[] = ["subagent", "subagents_enabl
 export const HIDDEN_PLACEMENT =
 	"a workflow child that pi-subagents places on a machine, which the subagent_launch call does not name, so child-gates cannot attest it. Place remote children with a direct subagent call"
 
+/** The refusal for a resume: child-gates cannot tell which gates the run saved. */
+export const RESUME_UNVERIFIED =
+	"a resumed run starts with the gate snapshot it saved at launch, which pi-subagents 0.90.0 neither merges with the current gates nor lets child-gates read, so it could lack a gate added since or the sentinel. Start a new run instead"
+
 /** The refusal for a schedule of a workflow script. */
 export const SCHEDULED_WORKFLOW =
 	"a scheduled workflow script starts its children on a tick, with no tool call child-gates can check them by. Schedule a single agent, tasks or a chain instead"
@@ -106,8 +110,8 @@ export function parseLaunch(toolName: string, input: unknown): ParsedLaunch {
 		const call = present(input)
 		const unknown = unknownField("subagent_launch", call, LAUNCH_TOOL_FIELDS) ?? nonCanonical("subagent_launch", call)
 		if (unknown) return { ok: false, reason: unknown }
-		// A resumed workflow child keeps its placement; pi-subagents 0.90.0 cannot resume a placed one.
-		if (call.resume !== undefined) return { ok: true, specs: [] }
+		// A resumed workflow child starts with its saved snapshot, which child-gates cannot check.
+		if (call.resume !== undefined) return { ok: false, reason: RESUME_UNVERIFIED }
 		const cwd = text(call.cwd)
 		if (cwd === undefined) return { ok: false, reason: HIDDEN_PLACEMENT }
 		return { ok: true, specs: [{ ...(text(call.agent) ? { agent: text(call.agent) } : {}), cwd, local: true }] }
@@ -132,8 +136,8 @@ export function parseLaunch(toolName: string, input: unknown): ParsedLaunch {
 	const isWorkflow = params.workflow === true || params.script !== undefined
 	if (action !== undefined) {
 		if (!SUBAGENT_ACTIONS.includes(action)) return { ok: false, reason: `child-gates does not recognise subagent action '${action}'` }
-		// A resume keeps its run's placement; one that names a machine is checked like a launch.
-		if (action === "resume") return { ok: true, specs: launchMachine ? [{ ...(text(params.agent) ? { agent: text(params.agent) } : {}), machine: launchMachine }] : [] }
+		// A resume starts with the run's saved snapshot, which child-gates cannot check or extend.
+		if (action === "resume") return { ok: false, reason: RESUME_UNVERIFIED }
 		if (action !== "schedule.create") return { ok: true, specs: [] }
 		// A scheduled workflow script's children start on a tick, with no tool call to check them by.
 		if (isWorkflow) return { ok: false, reason: SCHEDULED_WORKFLOW }

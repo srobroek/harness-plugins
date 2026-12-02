@@ -580,8 +580,10 @@ These limits come from pi-subagents 0.90.0:
 - A workflow's `subagent_launch` call for a child does not carry the step's `machine`. A fresh
   local workflow child always gets a `cwd`, and a placed one gets none. So the check blocks a fresh
   workflow child without `cwd`. Place remote children with a direct `subagent` call.
-- A placed run cannot be resumed. A resume that names no machine keeps its run's placement and
-  passes the check.
+- A resumed run starts with the gate snapshot it saved at launch. pi-subagents neither merges it
+  with the current gates nor offers an API to read it. So the check refuses every resume, both
+  `subagent` `action: "resume"` and a workflow's `subagent_launch` `resume`. Start a new run
+  instead. A resume on another route, such as RPC or auto-resume, still uses the saved snapshot.
 - The sentinel fails a local child only while child-gates' own setup has a problem. It adds no
   check for machines or runners; `requireForAllRunners` does that.
 - pi-subagents does not apply these to a placed run:

@@ -1038,6 +1038,7 @@ var SUBAGENT_ACTIONS = [
 ];
 var DELEGATION_TOOLS = ["subagent", "subagents_enable"];
 var HIDDEN_PLACEMENT = "a workflow child that pi-subagents places on a machine, which the subagent_launch call does not name, so child-gates cannot attest it. Place remote children with a direct subagent call";
+var RESUME_UNVERIFIED = "a resumed run starts with the gate snapshot it saved at launch, which pi-subagents 0.90.0 neither merges with the current gates nor lets child-gates read, so it could lack a gate added since or the sentinel. Start a new run instead";
 var SCHEDULED_WORKFLOW = "a scheduled workflow script starts its children on a tick, with no tool call child-gates can check them by. Schedule a single agent, tasks or a chain instead";
 var isObject4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 var text = (value) => typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -1068,7 +1069,7 @@ function parseLaunch(toolName, input) {
     if (unknown)
       return { ok: false, reason: unknown };
     if (call.resume !== undefined)
-      return { ok: true, specs: [] };
+      return { ok: false, reason: RESUME_UNVERIFIED };
     const cwd = text(call.cwd);
     if (cwd === undefined)
       return { ok: false, reason: HIDDEN_PLACEMENT };
@@ -1098,7 +1099,7 @@ function parseLaunch(toolName, input) {
     if (!SUBAGENT_ACTIONS.includes(action))
       return { ok: false, reason: `child-gates does not recognise subagent action '${action}'` };
     if (action === "resume")
-      return { ok: true, specs: launchMachine ? [{ ...text(params.agent) ? { agent: text(params.agent) } : {}, machine: launchMachine }] : [] };
+      return { ok: false, reason: RESUME_UNVERIFIED };
     if (action !== "schedule.create")
       return { ok: true, specs: [] };
     if (isWorkflow)

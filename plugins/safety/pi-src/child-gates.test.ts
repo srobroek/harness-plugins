@@ -897,6 +897,37 @@ describe("the real pi-subagents 0.90.0 registry", () => {
     })
   })
 
+  // P1 resume: pi-subagents resumes with the snapshot it saved, which replaces the current registration.
+  test("a resume is refused, because the saved snapshot can lack the current gates and the sentinel", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const gates = realGates(dir, launchTools(path.join(PI_SUBAGENTS_DIR, "bundle", "index.js")))
+      // A run saved before cc-safety-net became a gate.
+      const saved = shared.snapshotRequiredChildExtensions([{ id: "cg-self", path: path.join(dir, "own.ts"), requireForAllRunners: true }], "saved")
+      mkdirSync(path.join(dir, "run"), { recursive: true })
+      shared.writeRetainedRequiredChildExtensions(path.join(dir, "run"), saved)
+      await gates.start()
+      const currentIds = shared.resolveRequiredChildExtensions(gates.sessionId).map((entry: { id: string }) => entry.id)
+      const savedIds = shared.readRetainedRequiredChildExtensions(path.join(dir, "run")).map((entry: { id: string }) => entry.id)
+      const gate = `cg-${Buffer.from("cc-safety-net").toString("base64url")}-0`
+      expect(currentIds).toContain(gate)
+      expect(savedIds).not.toContain(gate)
+      expect(await gates.launch({ action: "resume", id: "run-1" })).toMatchObject({ block: true })
+      await gates.stop()
+    })
+  })
+
+  test("with the gates in force, a resume and a workflow child resume are still refused", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const gates = realGates(dir, launchTools(path.join(PI_SUBAGENTS_DIR, "bundle", "index.js")))
+      await gates.start()
+      expect((await gates.launch({ action: "resume", id: "run-1", message: "go on" }))?.reason).toContain("Start a new run instead")
+      expect((await gates.launch({ workflowRunId: "r", key: "k", resume: "run-1" }, "subagent_launch"))?.reason).toContain("Start a new run instead")
+      expect(await gates.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      await gates.stop()
+    })
+  })
+
   test("no reported source refuses every launch and says the other routes are unprotected", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const gates = realGates(dir, launchTools(undefined))
