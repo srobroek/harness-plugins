@@ -8,7 +8,7 @@ import { createExtension, offloadTools } from "./offload.ts"
 import type { Machine, RunResult, Transport } from "./transport.ts"
 
 const PROBE = (pi = "1.7.0", load = "0.5") =>
-  ["probe\t1", `pi\t${pi}`, "pkg\tuser\tnpm:pi-subagents\t0.90.0", "child_gates_settings\tno", `disk_kb\t${50 * 1024 * 1024}`, `load\t${load}`, "cpus\t8", "probe_done\t1", ""].join("\n")
+  ["probe\t1", `pi\t${pi}`, "pkg\tuser\tnpm:pi-subagents\t0.90.0", "child_gates_settings\tno", `disk_kb\t${50 * 1024 * 1024}`, `load\t${load}`, "cpus\t8", 'gate_plan_state\treported', 'gate_plan\t{"packages":[],"extensions":[],"settingsKey":false}', "probe_done\t1", ""].join("\n")
 
 const MACHINES: Machine[] = [
   { id: "m-1", label: "builder", target: "builder.example", enabled: true },

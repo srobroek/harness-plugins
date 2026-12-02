@@ -43,14 +43,29 @@ const PROBE_HOME = lines(
   ["disk_kb", String(50 * 1024 * 1024)],
   ["load", "0.5"],
   ["cpus", "8"],
+  ["gate_plan_state", "reported"],
+  [
+    "gate_plan",
+    JSON.stringify({
+      packages: [{ source: "git:example.com/org/gates", commit: "abc123" }],
+      extensions: [{ source: "git:example.com/org/gates", path: "plugins/child-gates/pi/extensions/child-gates.ts", sha256: "h1" }],
+      settingsKey: true,
+    }),
+  ],
   ["probe_done", "1"],
 )
 
+/** A probe whose valid gate plan is built from its extension files, as `child-gates-plan` would report it. */
 function probe(overrides: Partial<Probe> = {}): Probe {
   const parsed = parseProbe(PROBE_HOME)
   if (parsed === undefined) throw new Error("fixture does not parse")
   const merged = { ...parsed, ...overrides }
-  return { ...merged, plan: overrides.plan ?? approximatePlan(merged.packages, merged.extensions, merged.childGatesSettings) }
+  const approximation = approximatePlan(merged.packages, merged.extensions, merged.childGatesSettings)
+  return {
+    ...merged,
+    approximation,
+    gatePlan: overrides.gatePlan ?? { state: "valid", plan: { ...approximation, origin: "child-gates-plan" } },
+  }
 }
 
 describe("input checks", () => {
@@ -261,9 +276,21 @@ describe("compareProbes", () => {
     expect(settings?.detail).toContain("settings")
   })
 
-  test("child-gates is skipped when home has none", () => {
-    const home = probe({ extensions: new Map(), childGatesSettings: false })
-    expect(status(compareProbes(home, probe()))["child-gates"]).toBe("skip")
+  test("a valid empty plan on both sides passes", () => {
+    const empty = probe({ extensions: new Map(), childGatesSettings: false })
+    expect(status(compareProbes(empty, empty))["child-gates"]).toBe("pass")
+  })
+
+  test("an unavailable or invalid plan fails even when the approximation matches", () => {
+    const unavailable = probe({ gatePlan: { state: "unavailable" } })
+    const home = compareProbes(unavailable, probe()).find((c) => c.name === "child-gates")
+    expect(home?.status).toBe("fail")
+    expect(home?.detail).toContain("home: child-gates-plan is not on the PATH")
+    expect(home?.detail).toContain("approximation (diagnostic only): no differences")
+    const invalid = probe({ gatePlan: { state: "invalid", detail: "child-gates-plan exited nonzero" } })
+    const machine = compareProbes(probe(), invalid).find((c) => c.name === "child-gates")
+    expect(machine?.status).toBe("fail")
+    expect(machine?.detail).toContain("machine: child-gates-plan exited nonzero")
   })
 
   test("the clone must exist, be clean, on its default branch and at origin HEAD", () => {

@@ -37,8 +37,10 @@ export type Probe = {
   /** `<source>\t<relative path>` of each child-gates extension file to its sha256. */
   extensions: Map<string, string>
   childGatesSettings: boolean
-  /** The gate plan: the safety plugin's output when the machine has it, else the approximation. */
-  plan: GatePlan
+  /** The gate plan from the safety plugin's `child-gates-plan`; only a valid plan can pass the gate. */
+  gatePlan: GatePlanState
+  /** The probe's own approximation of the plan, for diagnostics only; it never satisfies the gate. */
+  approximation: GatePlan
   diskKb?: number
   load?: number
   cpus?: number
@@ -49,6 +51,17 @@ function number(text: string | undefined): number | undefined {
   if (text === undefined || text.trim() === "") return undefined
   const parsed = Number(text)
   return Number.isFinite(parsed) ? parsed : undefined
+}
+
+/** Unavailable (no command), invalid (it failed, or its output is not a plan) and valid are distinct. */
+export type GatePlanState = { state: "valid"; plan: GatePlan } | { state: "unavailable" } | { state: "invalid"; detail: string }
+
+export function readGatePlanState(state: string | undefined, json: string | undefined): GatePlanState {
+  if (state === "unavailable") return { state: "unavailable" }
+  if (state === "failed") return { state: "invalid", detail: "child-gates-plan exited nonzero" }
+  if (state !== "reported") return { state: "invalid", detail: "the probe reported no gate-plan state" }
+  const plan = json === undefined ? undefined : parseGatePlan(json)
+  return plan === undefined ? { state: "invalid", detail: "child-gates-plan output is not a gate plan" } : { state: "valid", plan }
 }
 
 /** Parses the probe script's lines; undefined when the output is not a complete probe (no `probe_done` line). */
@@ -76,15 +89,13 @@ export function parseProbe(stdout: string): Probe | undefined {
           }
         : undefined
   const childGatesSettings = value(lines, "child_gates_settings") === "yes"
-  const reported = value(lines, "gate_plan")
-  const plan =
-    (reported === undefined ? undefined : parseGatePlan(reported)) ?? approximatePlan(packages, extensions, childGatesSettings)
   return {
     pi: value(lines, "pi") ?? "",
     packages,
     extensions,
     childGatesSettings,
-    plan,
+    gatePlan: readGatePlanState(value(lines, "gate_plan_state"), value(lines, "gate_plan")),
+    approximation: approximatePlan(packages, extensions, childGatesSettings),
     diskKb: number(value(lines, "disk_kb")),
     load: number(value(lines, "load")),
     cpus: number(value(lines, "cpus")),
@@ -138,20 +149,51 @@ export function packagesCheck(home: Probe, remote: Probe): Check {
   return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}`)
 }
 
-/** The gate-plan comparison: what the machine's child-gates plan lacks against home's. */
+/** The valid plans of both sides, or undefined when either side has none. */
+function validPlans(home: Probe, remote: Probe): { home: GatePlan; remote: GatePlan } | undefined {
+  return home.gatePlan.state === "valid" && remote.gatePlan.state === "valid"
+    ? { home: home.gatePlan.plan, remote: remote.gatePlan.plan }
+    : undefined
+}
+
+function planProblem(side: "home" | "machine", state: GatePlanState): string | undefined {
+  if (state.state === "valid") return undefined
+  return state.state === "unavailable" ? `${side}: child-gates-plan is not on the PATH` : `${side}: ${state.detail}`
+}
+
+/**
+ * The gate-plan comparison: what the machine's child-gates plan lacks against home's. Only two valid
+ * plans can pass; an unavailable or invalid plan on either side fails, with the probe's approximation
+ * added as a diagnostic.
+ */
 export function childGatesCheck(home: Probe, remote: Probe): Check {
-  if (home.plan.extensions.length === 0 && home.plan.packages.length === 0 && !home.plan.settingsKey)
-    return check("child-gates", "skip", "child-gates is not installed at home")
-  const differences = diffPlans(home.plan, remote.plan)
-  const source = home.plan.origin === "child-gates-plan" && remote.plan.origin === "child-gates-plan" ? "plan" : "approximated plan"
+  const plans = validPlans(home, remote)
+  if (plans === undefined) {
+    const problems = [planProblem("home", home.gatePlan), planProblem("machine", remote.gatePlan)].filter(
+      (entry): entry is string => entry !== undefined,
+    )
+    const approximated = diffPlans(home.approximation, remote.approximation)
+    const note =
+      approximated.length === 0
+        ? "approximation (diagnostic only): no differences"
+        : `approximation (diagnostic only): ${approximated.map(describeDifference).join("; ")}`
+    return check("child-gates", "fail", `the gate plan cannot be verified: ${problems.join("; ")}; ${note}`)
+  }
+  const differences = diffPlans(plans.home, plans.remote)
   if (differences.length === 0)
-    return check("child-gates", "pass", `${source}: ${home.plan.packages.length} packages, ${home.plan.extensions.length} files match`)
-  return check("child-gates", "fail", `${source}: ${differences.map(describeDifference).join("; ")}`)
+    return check("child-gates", "pass", `plan: ${plans.home.packages.length} packages, ${plans.home.extensions.length} files match`)
+  return check("child-gates", "fail", `plan: ${differences.map(describeDifference).join("; ")}`)
+}
+
+/** The differences between two valid plans; none when either side has no valid plan. */
+function planDifferences(home: Probe, remote: Probe) {
+  const plans = validPlans(home, remote)
+  return plans === undefined ? [] : diffPlans(plans.home, plans.remote)
 }
 
 /** Whether the gate differences are only ones home must fix: nothing a machine update can repair. */
 export function onlyHomeBehind(home: Probe, remote: Probe): boolean {
-  const differences = diffPlans(home.plan, remote.plan)
+  const differences = planDifferences(home, remote)
   return differences.length > 0 && differences.every(homeBehind)
 }
 
@@ -334,7 +376,7 @@ export function homeHintFor(home: Probe, remote: Probe): string | undefined {
     const there = remote.packages.get(name)
     return there !== undefined && compareVersions(version, there) === -1
   })
-  const planBehind = diffPlans(home.plan, remote.plan).some(homeBehind)
+  const planBehind = planDifferences(home, remote).some(homeBehind)
   if (!piBehind && !packagesBehind && !planBehind) return undefined
   return piBehind
     ? "home is behind: run `pi update --self`, `pi update --extensions` and `/reload` at home"

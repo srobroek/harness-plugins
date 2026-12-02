@@ -75,9 +75,18 @@ else
   emit child_gates_settings no
 fi
 
-# STUB: the safety plugin's gate plan, when the machine has the command (see plan.ts).
+# STUB: the safety plugin's gate plan (see plan.ts). Three states: the command is missing
+# (unavailable), it exited nonzero (failed), or it reported a plan. The command's own exit status is
+# checked before its output is used; tr then only joins the captured JSON onto one line.
 if command -v child-gates-plan >/dev/null 2>&1; then
-  emit gate_plan "$(child-gates-plan --json 2>/dev/null | tr -d '\n\r\t')"
+  if plan=$(child-gates-plan --json 2>/dev/null); then
+    emit gate_plan_state reported
+    emit gate_plan "$(printf '%s' "$plan" | tr -d '\n\r\t')"
+  else
+    emit gate_plan_state failed
+  fi
+else
+  emit gate_plan_state unavailable
 fi
 
 diskdir=$PWD

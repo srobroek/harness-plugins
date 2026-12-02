@@ -12,19 +12,42 @@ import type { RunResult, Transport } from "./transport.ts"
 
 const ok = (stdout: string): RunResult => ({ code: 0, stdout, stderr: "" })
 
-type ProbeShape = { pi?: string; version?: string; hash?: string; plan?: string; load?: string; cpus?: string; diskGiB?: number }
+
+type ProbeShape = {
+  pi?: string
+  version?: string
+  hash?: string
+  /** The raw `gate_plan` line; default a valid plan of the package and file above. */
+  plan?: string
+  /** The `gate_plan_state` line; default `reported`. */
+  planState?: string
+  load?: string
+  cpus?: string
+  diskGiB?: number
+}
 
 function probeText(shape: ProbeShape = {}): string {
+  const version = shape.version ?? "2.0.0"
+  const hash = shape.hash ?? "h1"
+  const plan =
+    shape.plan ??
+    JSON.stringify({
+      packages: [{ source: "npm:gates", version }],
+      extensions: [{ source: "npm:gates", path: "extensions/child-gates.js", sha256: hash }],
+      settingsKey: true,
+    })
+  const state = shape.planState ?? "reported"
   const rows = [
     ["probe", "1"],
     ["pi", shape.pi ?? "1.7.0"],
-    ["pkg", "user", "npm:gates", shape.version ?? "2.0.0"],
-    ["ext", "npm:gates", "extensions/child-gates.js", shape.hash ?? "h1"],
+    ["pkg", "user", "npm:gates", version],
+    ["ext", "npm:gates", "extensions/child-gates.js", hash],
     ["child_gates_settings", "yes"],
     ["disk_kb", String((shape.diskGiB ?? 50) * 1024 * 1024)],
     ["load", shape.load ?? "0.5"],
     ["cpus", shape.cpus ?? "8"],
-    ...(shape.plan === undefined ? [] : [["gate_plan", shape.plan]]),
+    ["gate_plan_state", state],
+    ...(state === "reported" ? [["gate_plan", plan]] : []),
     ["probe_done", "1"],
   ]
   return `${rows.map((row) => row.join("\t")).join("\n")}\n`
@@ -86,10 +109,15 @@ describe("gate plan (STUB adapter)", () => {
     expect(parseGatePlan(JSON.stringify({ packages: [], extensions: [] }))).toBeUndefined()
   })
 
-  test("the probe prefers a reported plan and falls back to the approximation", () => {
-    expect(parsed({ plan }).plan.origin).toBe("child-gates-plan")
-    expect(parsed({ plan: "garbage" }).plan.origin).toBe("approximation")
-    expect(parsed().plan).toEqual({
+  test("unavailable, invalid and valid (even empty) are three distinct states; the approximation stays separate", () => {
+    expect(parsed({ plan }).gatePlan.state).toBe("valid")
+    expect(parsed({ plan: "garbage" }).gatePlan).toEqual({ state: "invalid", detail: "child-gates-plan output is not a gate plan" })
+    expect(parsed({ planState: "failed" }).gatePlan).toEqual({ state: "invalid", detail: "child-gates-plan exited nonzero" })
+    expect(parsed({ planState: "unavailable" }).gatePlan).toEqual({ state: "unavailable" })
+    expect(parsed({ planState: "" }).gatePlan.state).toBe("invalid")
+    const empty = parsed({ plan: JSON.stringify({ packages: [], extensions: [], settingsKey: false }) }).gatePlan
+    expect(empty).toEqual({ state: "valid", plan: { origin: "child-gates-plan", packages: [], extensions: [], settingsKey: false } })
+    expect(parsed({ planState: "unavailable" }).approximation).toEqual({
       origin: "approximation",
       packages: [{ source: "npm:gates", version: "2.0.0" }],
       extensions: [{ source: "npm:gates", path: "extensions/child-gates.js", sha256: "h1" }],
@@ -97,9 +125,19 @@ describe("gate plan (STUB adapter)", () => {
     })
   })
 
+  test("doctor fails the gate when either side's plan is unavailable or invalid", async () => {
+    for (const planState of ["unavailable", "failed"]) {
+      const report = await doctor({ machine: "builder" }, machineFake([{}]), homeFake({ planState }))
+      expect(report.ok).toBe(false)
+      expect(report.checks.find((entry) => entry.name === "child-gates")?.status).toBe("fail")
+    }
+    const invalid = await doctor({ machine: "builder" }, machineFake([{ plan: "{" }]), homeFake())
+    expect(invalid.checks.find((entry) => entry.name === "child-gates")?.detail).toContain("machine: child-gates-plan output is not a gate plan")
+  })
+
   test("the diff names package and field; extra machine entries pass", () => {
-    const home: GatePlan = parsed().plan
-    const machine: GatePlan = { ...parsed({ version: "2.1.0", hash: "h2" }).plan, settingsKey: false }
+    const home: GatePlan = parsed().approximation
+    const machine: GatePlan = { ...parsed({ version: "2.1.0", hash: "h2" }).approximation, settingsKey: false }
     expect(diffPlans(home, machine)).toEqual([
       { kind: "package", name: "npm:gates", field: "version", home: "2.0.0", machine: "2.1.0" },
       { kind: "extension", name: "npm:gates extensions/child-gates.js", field: "sha256", home: "h1", machine: "h2" },

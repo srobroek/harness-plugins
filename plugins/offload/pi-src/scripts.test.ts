@@ -301,18 +301,27 @@ describe("update script", () => {
     }
   })
 
-  test("the probe reports the child-gates-plan output when the command exists", async () => {
+  test("the probe reports the child-gates-plan output when the command exists, and its failure as invalid", async () => {
     writeExecutable(
       join(bin, "child-gates-plan"),
       `printf '{\\n  "packages": [],\\n  "extensions": [],\\n  "settingsKey": true\\n}\\n'\n`,
     )
     try {
       const probe = parseProbe((await transport.run(PROBE_SCRIPT, [""], { timeoutMs: 20_000 })).stdout)
-      expect(probe?.plan).toEqual({ origin: "child-gates-plan", packages: [], extensions: [], settingsKey: true })
+      expect(probe?.gatePlan).toEqual({
+        state: "valid",
+        plan: { origin: "child-gates-plan", packages: [], extensions: [], settingsKey: true },
+      })
+      // A producer that prints a valid plan and then fails is not read as valid.
+      writeExecutable(join(bin, "child-gates-plan"), `printf '{"packages":[],"extensions":[],"settingsKey":true}'\nexit 2\n`)
+      const failed = parseProbe((await transport.run(PROBE_SCRIPT, [""], { timeoutMs: 20_000 })).stdout)
+      expect(failed?.gatePlan).toEqual({ state: "invalid", detail: "child-gates-plan exited nonzero" })
     } finally {
       rmSync(join(bin, "child-gates-plan"))
       rmSync(join(bin, "child-gates-plan.body"))
     }
+    const without = parseProbe((await transport.run(PROBE_SCRIPT, [""], { timeoutMs: 20_000 })).stdout)
+    expect(without?.gatePlan).toEqual({ state: "unavailable" })
   })
 })
 
