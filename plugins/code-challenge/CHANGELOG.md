@@ -1,3 +1,10 @@
+## code-challenge [2.4.0](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.3.1...code-challenge--v2.4.0) (2026-12-02)
+
+### Features
+
+* **beads:** add beads-hygiene ledger audit skill and ledger-auditor agents ([611b67a](https://github.com/srobroek/harness-plugins/commit/611b67a0a6e02ec7a1917170843feb946766a4a7))
+* **code-challenge:** code-challenger asks its parent for readers instead of spawning ([782f532](https://github.com/srobroek/harness-plugins/commit/782f5324a4d7e5e5735f3ddf187185b2faf1ecab))
+
 ## code-challenge [2.3.1](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.3.0...code-challenge--v2.3.1) (2026-11-29)
 
 ### Bug Fixes
