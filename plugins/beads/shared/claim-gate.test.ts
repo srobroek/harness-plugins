@@ -5,15 +5,21 @@ import { join, resolve } from "node:path"
 import { resolveBdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import type { BdRun } from "../opencode/src/gate-admission.ts"
 import {
+  ancestorReservations,
   CLAIM_GATE,
   closeEvidenceRefusal,
   decideBeadWork,
+  EPIC_HOST_GATE,
   EVIDENCE_GATE,
   existingDirectory,
   hasCheckableEvidence,
   heldClaimArgs,
   holdsClaim,
+  type IssueRow,
   issueRows,
+  RECLAIM_HOST_GATE,
+  reclaimRefusal,
+  reservedElsewhere,
   unclaimedBeads,
   WRITE_CLAIM_GATE,
   workSites,
@@ -25,7 +31,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 const ACTOR = "pi/root"
 
-type Bead = { status: string; assignee?: string }
+type Bead = { status: string; assignee?: string; parent?: string; metadata?: Record<string, unknown> | string; dependencies?: unknown }
 
 /** A fake `bd show --json` over a fixed table, in bd 1.3.1's envelope, recording every call. */
 function fakeShow(table: Record<string, Bead>, calls: string[][] = []): BdRun {
@@ -41,10 +47,11 @@ function fakeShow(table: Record<string, Bead>, calls: string[][] = []): BdRun {
   }
 }
 
-async function decide(command: string, table: Record<string, Bead>, calls: string[][] = [], actor = ACTOR) {
+async function decide(command: string, table: Record<string, Bead>, calls: string[][] = [], actor = ACTOR, host: string | null = "home") {
   const env = {}
   return decideBeadWork(command, root, {
     actor,
+    host: host ?? undefined,
     env,
     deadline: Date.now() + 5_000,
     run: fakeShow(table, calls),
@@ -55,6 +62,10 @@ async function decide(command: string, table: Record<string, Bead>, calls: strin
 const EVIDENCE = '--reason "bun test x.test.ts: 3 pass"'
 
 describe("workSites", () => {
+  test("a claim is a claim site, in both spellings", () => {
+    expect(workSites("bd update ab-1 --claim").map((site) => [site.verb, site.ids])).toEqual([["claim", ["ab-1"]]])
+    expect(workSites("bd claim ab-1").map((site) => [site.verb, site.ids])).toEqual([["claim", ["ab-1"]]])
+  })
   test("a close names its ids and reasons in every spelling", () => {
     const [site] = workSites(`bd close ab-1 ab-2 --reason "ran bun test" -r=second --reason-file notes.md`)
     expect(site?.verb).toBe("close")
@@ -70,9 +81,9 @@ describe("workSites", () => {
     expect(workSites("bd done ab-1 -r x")[0]?.verb).toBe("close")
   })
 
-  test("a claim starts work and is not gated", () => {
-    expect(workSites("bd update ab-1 --claim")).toEqual([])
-    expect(workSites("bd update ab-1 --claim=true --notes n")).toEqual([])
+  test("a claim is a claim site, not a lifecycle update", () => {
+    expect(workSites("bd update ab-1 --claim").map((site) => site.verb)).toEqual(["claim"])
+    expect(workSites("bd update ab-1 --claim=true --notes n").map((site) => site.verb)).toEqual(["claim"])
   })
 
   test("an update skips its option values", () => {
@@ -119,8 +130,8 @@ describe("workSites", () => {
   test("ids the shell computes are reported, not looked up", () => {
     const [site] = workSites('bd close "$ID" `cat id` ab-1 -r x')
     expect(site?.ids).toEqual(["ab-1"])
-    // The parser splits a backtick substitution into its words; each still marks itself computed.
-    expect(site?.dynamic).toEqual(["$ID", "`cat", "id`"])
+    // The structured scanner keeps a backtick substitution as the one word bash gives bd.
+    expect(site?.dynamic).toEqual(["$ID", "`cat id`"])
   })
 
   test("store selectors are replayed on the lookup", () => {
@@ -383,6 +394,7 @@ describe("decideBeadWork", () => {
       const env = {}
       return decideBeadWork(command, repo, {
         actor: ACTOR,
+        host: "home",
         env,
         deadline: Date.now() + 5_000,
         run: run(table),
@@ -446,8 +458,204 @@ describe("decideBeadWork", () => {
 
   test("commands without gated work never ask bd", async () => {
     const calls: string[][] = []
-    expect(await decide("git status && bd ready --json && bd update p-ab-1 --claim", {}, calls)).toBeUndefined()
+    expect(await decide("git status && bd ready --json && bd update p-ab-1 --notes n", {}, calls)).toBeUndefined()
     expect(calls).toEqual([])
+  })
+
+  test("a claim reads only the bead it names, for its epic host", async () => {
+    const calls: string[][] = []
+    expect(await decide("bd update p-ab-1 --claim", { "p-ab-1": { status: "open" } }, calls)).toBeUndefined()
+    expect(calls).toEqual([["show", "p-ab-1", "--json"]])
+  })
+})
+
+describe("reclaim host gate", () => {
+  test("refuses a bare --any-replica and lets bd's narrow form and a plain reclaim through", async () => {
+    expect((await decide("bd reclaim --any-replica", {}))?.gate).toBe(RECLAIM_HOST_GATE)
+    expect(reclaimRefusal("bd reclaim --older-than 0s --any-replica")?.gate).toBe(RECLAIM_HOST_GATE)
+    expect(reclaimRefusal("bd reclaim --any-replica --id ab-1")).toBeUndefined()
+    expect(reclaimRefusal("bd reclaim --any-replica --id=ab-1")).toBeUndefined()
+    expect(reclaimRefusal("bd reclaim")).toBeUndefined()
+    expect(reclaimRefusal("bd reclaim --any-replica=false")).toBeUndefined()
+    expect(reclaimRefusal("bd reclaim --any-replica --help")).toBeUndefined()
+  })
+
+  test.each([
+    ["a redirection target spelled as --id", "bd reclaim --any-replica > '--id=ignored'"],
+    ["an attached redirection", "bd reclaim --any-replica >--id=x"],
+    ["--id as another flag's value", "bd reclaim --any-replica --label --id"],
+    ["an empty --id", "bd reclaim --any-replica --id ''"],
+    ["an empty inline --id", "bd reclaim --any-replica --id="],
+    ["a computed --id", "bd reclaim --any-replica --id $ID"],
+    ["--id after --", "bd reclaim --any-replica -- --id=ab-1"],
+  ])("refuses %s", (_name, command) => {
+    expect(reclaimRefusal(command)?.gate).toBe(RECLAIM_HOST_GATE)
+  })
+})
+
+describe("claim detection", () => {
+  test("a redirect attached to an option is split off before the options are read", async () => {
+    const ledger = { "ab-epic": { status: "open", metadata: { offload_host: "lane-b" } }, "ab-task": { status: "open", parent: "ab-epic" } }
+    expect((await decide("bd update ab-task --claim>log", ledger))?.gate).toBe(EPIC_HOST_GATE)
+    expect((await decide("bd update ab-task --claim 2>&1 >log", ledger))?.gate).toBe(EPIC_HOST_GATE)
+    expect(reclaimRefusal("bd reclaim --any-replica>log")?.gate).toBe(RECLAIM_HOST_GATE)
+    expect(workSites("bd update ab-task --claim>log").map((site) => site.words)).toEqual([["ab-task", "--claim"]])
+  })
+
+  test("--help counts only in an option position", async () => {
+    const ledger = { "ab-epic": { status: "open", metadata: { offload_host: "lane-b" } }, "ab-task": { status: "open", parent: "ab-epic" } }
+    expect((await decide("bd update ab-task --notes --help --claim", ledger))?.gate).toBe(EPIC_HOST_GATE)
+    expect((await decide("bd update ab-task --claim --notes=-h", ledger))?.gate).toBe(EPIC_HOST_GATE)
+    expect(reclaimRefusal("bd reclaim --any-replica --label --help")?.gate).toBe(RECLAIM_HOST_GATE)
+    expect(workSites("bd update ab-task --claim --help")).toEqual([])
+    expect(workSites("bd --help update ab-task --claim")).toEqual([])
+    expect(reclaimRefusal("bd reclaim --any-replica -h")).toBeUndefined()
+  })
+
+  test("a redirected claim is looked up in the ledger the write planner places it in", async () => {
+    const other = join(root, "other-ledger", ".beads")
+    mkdirSync(other, { recursive: true })
+    const command = `export BEADS_DIR=${other}; bd update ab-free --claim >log`
+    const seen: (string | undefined)[] = []
+    const env = {}
+    const refusal = await decideBeadWork(command, root, {
+      actor: ACTOR,
+      host: "home",
+      env,
+      deadline: Date.now() + 5_000,
+      run: async (cwd, args, deadline, runEnv) => {
+        seen.push(runEnv?.BEADS_DIR)
+        return fakeShow({ "ab-free": { status: "open" } })(cwd, args, deadline, runEnv)
+      },
+      targets: resolveBdTargets(command, root, env),
+    })
+    expect(refusal).toBeUndefined()
+    expect(seen.length).toBeGreaterThan(0)
+    for (const dir of seen) expect(realpathSync(dir ?? "")).toBe(realpathSync(other))
+  })
+
+  test("a claim whose ledger cannot be placed is refused", async () => {
+    const ledger = { "ab-free": { status: "open" } }
+    const calls: string[][] = []
+    const nested = await decide("bash -c 'bd update ab-free --claim'", ledger, calls)
+    expect(nested?.gate).toBe(EPIC_HOST_GATE)
+    expect(nested?.cause).toContain("cannot tell which ledger")
+    const wrapped = await decide("env bd update ab-free --claim", ledger, calls)
+    expect(wrapped?.gate).toBe(CLAIM_GATE)
+    expect(wrapped?.cause).toContain("behind a wrapper")
+    expect(calls).toEqual([])
+  })
+  test("bd ready --claim is a claim with no bead, refused before bd is asked", async () => {
+    const calls: string[][] = []
+    const refusal = await decide("bd ready --claim", {}, calls)
+    expect(refusal?.gate).toBe(CLAIM_GATE)
+    expect(refusal?.resolution).toContain("bd update ID --claim")
+    expect(workSites("bd ready --label x --claim").map((site) => [site.verb, site.ids])).toEqual([["claim", []]])
+    expect(calls).toEqual([])
+  })
+
+  test("a note whose text is --claim is not a claim", () => {
+    expect(workSites("bd update ab-1 --notes --claim")).toEqual([])
+    expect(workSites("bd update ab-1 --notes=--claim")).toEqual([])
+    expect(workSites("bd ready --label --claim")).toEqual([])
+    expect(workSites("bd update ab-1 --claim=false --notes n")).toEqual([])
+  })
+
+  test("a claim with no literal id is refused before bd is asked", async () => {
+    const calls: string[][] = []
+    expect((await decide("bd update --claim", {}, calls))?.gate).toBe(CLAIM_GATE)
+    expect((await decide("bd update $ID --claim", {}, calls))?.gate).toBe(CLAIM_GATE)
+    expect(calls).toEqual([])
+  })
+})
+
+describe("epic host gate", () => {
+  const ledger: Record<string, Bead> = {
+    "ab-epic": { status: "open", metadata: { offload_host: "lane-b" } },
+    "ab-feat": { status: "open", parent: "ab-epic" },
+    "ab-task": { status: "open", parent: "ab-feat" },
+    "ab-free": { status: "open" },
+    "ab-text": { status: "open", metadata: '{"offload_host":"lane-b"}' },
+    "ab-dep": { status: "open", dependencies: [{ id: "ab-epic", dependency_type: "parent-child" }, { id: "ab-free", dependency_type: "blocks" }] },
+    "ab-near": { status: "open", parent: "ab-epic", metadata: { offload_host: "home" } },
+  }
+
+  test("refuses a claim under an epic another host owns, naming the owner and the move", async () => {
+    const refusal = await decide("bd update ab-task --claim", ledger, [], ACTOR, "home")
+    expect(refusal?.gate).toBe(EPIC_HOST_GATE)
+    expect(refusal?.cause).toContain("ab-task is under ab-epic, whose offload_host=lane-b")
+    expect(refusal?.cause).toContain("runs on home")
+    expect(refusal?.resolution).toContain("bd update ab-epic --set-metadata offload_host=home")
+  })
+
+  test("lets the owning host claim, whatever the case of its label", async () => {
+    expect(await decide("bd update ab-task --claim", ledger, [], ACTOR, "Lane-B")).toBeUndefined()
+  })
+
+  test("bd claim and metadata as JSON text are read the same way", async () => {
+    expect((await decide("bd claim ab-text", ledger, [], ACTOR, "home"))?.gate).toBe(EPIC_HOST_GATE)
+  })
+
+  test("a parent-child dependency is a parent edge", async () => {
+    expect((await decide("bd update ab-dep --claim", ledger))?.cause).toContain("under ab-epic")
+  })
+
+  test("a nearer bead's offload_host does not override its epic's", async () => {
+    const refusal = await decide("bd update ab-near --claim", ledger, [], ACTOR, "home")
+    expect(refusal?.cause).toContain("under ab-epic, whose offload_host=lane-b")
+  })
+
+  test("an unknown host refuses a reserved bead and claims a free one", async () => {
+    const refusal = await decide("bd update ab-task --claim", ledger, [], ACTOR, null)
+    expect(refusal?.gate).toBe(EPIC_HOST_GATE)
+    expect(refusal?.resolution).toContain("BEADS_NODE_ID")
+    expect(await decide("bd update ab-free --claim", ledger, [], ACTOR, null)).toBeUndefined()
+  })
+
+  test("a bead with no ancestor is claimed with one lookup", async () => {
+    const calls: string[][] = []
+    expect(await decide("bd update ab-free --claim", ledger, calls)).toBeUndefined()
+    expect(calls).toEqual([["show", "ab-free", "--json"]])
+  })
+
+  test.each([
+    ["a missing parent row", { "ab-c": { status: "open", parent: "ab-gone" } }],
+    ["two parents", { "ab-c": { status: "open", parent: "ab-x", dependencies: [{ id: "ab-y", dependency_type: "parent-child" }] } }],
+    ["unreadable dependencies", { "ab-c": { status: "open", dependencies: "x" } }],
+    ["unreadable metadata", { "ab-c": { status: "open", metadata: "{not json" } }],
+    ["a cycle", { "ab-c": { status: "open", parent: "ab-d" }, "ab-d": { status: "open", parent: "ab-c" } }],
+  ] as const)("%s refuses the claim", async (_name, table) => {
+    const refusal = await decide("bd update ab-c --claim", table as Record<string, Bead>)
+    expect(refusal?.gate).toBe(EPIC_HOST_GATE)
+    expect(refusal?.cause).toContain("could not be read in full")
+  })
+
+  test("the walk reads exactly maxDepth ancestors and refuses a deeper chain", async () => {
+    const chain = (length: number): Record<string, IssueRow> =>
+      Object.fromEntries(
+        Array.from({ length: length + 1 }, (_, i) => [
+          `n${i}`,
+          { id: `n${i}`, status: "open", assignee: "", parents: i < length ? [`n${i + 1}`] : [] },
+        ]),
+      )
+    const reads: string[] = []
+    const within = chain(3)
+    expect(await ancestorReservations(within.n0 as IssueRow, async (id) => (reads.push(id), within[id]), 3)).toEqual({ reservations: [] })
+    expect(reads).toEqual(["n1", "n2", "n3"])
+    const deeper = chain(4)
+    const walk = await ancestorReservations(deeper.n0 as IssueRow, async (id) => deeper[id], 3)
+    expect("failure" in walk && walk.failure).toContain("deeper than 3")
+  })
+
+  test("reservedElsewhere names the outermost mismatch, and an unknown host matches none", () => {
+    const chain = [
+      { owner: "task", host: "home" },
+      { owner: "epic", host: "lane-b" },
+    ]
+    expect(reservedElsewhere(chain, "home")?.owner).toBe("epic")
+    expect(reservedElsewhere(chain, undefined)?.owner).toBe("epic")
+    expect(reservedElsewhere([], undefined)).toBeUndefined()
+    expect(reservedElsewhere([{ owner: "epic", host: "home" }], "HOME")).toBeUndefined()
   })
 })
 

@@ -75,7 +75,7 @@ const ROOT: Session = { id: "root", file: "/s/root.jsonl" }
 const CHILD: Session = { id: "child", file: "/s/root/run/child.jsonl", parentSession: "/s/root.jsonl" }
 const headers = { "/s/root.jsonl": { id: "root" } } as Record<string, { id: string }>
 
-type Bead = { status: string; assignee?: string }
+type Bead = { status: string; assignee?: string; parent?: string; metadata?: Record<string, unknown> }
 
 /** A fake bd: `show` and `list --assignee` over `table`; every call recorded. */
 function fakeBd(table: Record<string, Bead>, calls: string[][] = []): BdRun {
@@ -205,6 +205,18 @@ describe("bash gate", () => {
     const { result, command } = await bash("ls")
     expect(result).toBeUndefined()
     expect(command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/root'; ls")
+  })
+
+  test("BEADS_NODE_ID picks the host for the epic check but never changes the actor", async () => {
+    const table: Record<string, Bead> = {
+      "ab-epic": { status: "open", metadata: { offload_host: "lane-b" } },
+      "ab-task": { status: "open", parent: "ab-epic" },
+    }
+    const home = setup(table, { env: { BEADS_NODE_ID: "home" } })
+    expect((await home.bash("ls")).command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/root'; ls")
+    expect((await home.bash("bd update ab-task --claim")).result?.reason).toContain("bd-epic-host-gate")
+    const lane = setup(table, { env: { BEADS_NODE_ID: "lane-b" } })
+    expect((await lane.bash("bd update ab-task --claim")).result).toBeUndefined()
   })
 
   test("a child writes under its own actor below its root", async () => {

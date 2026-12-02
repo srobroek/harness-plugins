@@ -382,7 +382,7 @@ the extension, which needs `bun` on `PATH`.
 
 ### Gates only pi has
 
-The OpenCode plugin and the Claude Code hook do not run these three gates.
+The OpenCode plugin and the Claude Code hook do not run these gates.
 
 1. `bd-claim-gate`: these commands need each bead they name to be `in_progress` under this
    session's actor or under a descendant's:
@@ -504,6 +504,23 @@ The OpenCode plugin and the Claude Code hook do not run these three gates.
    still edit the file. These checks guard against mistakes in pi's file tools and do not prove
    who is asking. A child runs as the same user. Its `bash` can still write files and settings,
    or start processes, without a claim.
+4. `bd-epic-host-gate` (federated ledger): a claim must name its bead literally. `bd ready
+   --claim`, `bd update --claim` with no id and a computed id are refused. A literal `bd update ID
+   --claim` or `bd claim ID` is refused when `offload_host=<label>` metadata, on the bead or on
+   any ancestor, names another host than this machine's. The gate compares labels without case.
+   Every label on the chain must match, so a nearer bead cannot override its epic. This machine
+   is `BEADS_NODE_ID`, else the short hostname. The actor does not name a host. When neither is
+   known, the host is unknown, and any reservation refuses the claim. The gate follows each
+   bead's parent edge (`parent`, or a `parent-child` dependency) with `bd show --json` to the
+   root, reading at most eight ancestors. It refuses when the walk is incomplete: a failed read,
+   a missing parent, two parents, unreadable metadata, a cycle, or a deeper chain. The epic's
+   owner releases the epic by moving the field:
+   `bd update EPIC --set-metadata offload_host=<label>`.
+5. `bd-reclaim-host-gate`: `bd reclaim --any-replica` is refused unless bd receives a literal,
+   nonempty `--id`, because without one bd reverts the stale leases of every other host, live
+   ones included. The gate reads the words bd receives, so a redirection target or another
+   flag's value spelled `--id` does not count. `bd reclaim --any-replica --id ID` passes, for a
+   host that is gone for good.
 
 ### `beads_preflight`
 

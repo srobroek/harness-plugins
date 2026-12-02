@@ -32,7 +32,7 @@ export const STALE_LEASE_LIMIT = 50
 const SETUP_RULE = "see the beads-setup skill"
 export const BOOTSTRAP_FIX = "bd bootstrap --yes"
 export const INIT_FIX = "bd init --init-if-missing --skip-hooks --skip-agents"
-export const REMOTE_FIX = "bd dolt remote add origin git+ssh://git@github.com/OWNER/REPO.git"
+export const REMOTE_FIX = "bd dolt remote add origin git+https://github.com/OWNER/REPO.git"
 export const APPLY_NOTE = "No beads check has a safe automatic fix; --apply performed no mutation."
 
 type Env = Readonly<Record<string, string | undefined>>
@@ -467,6 +467,43 @@ const REMOTE_PREFIXES = [
   "git+file://",
 ]
 
+/** Whether a Dolt remote URL uses ssh: `git+ssh://`, `ssh://`, or scp-like `user@host:path`. Independent of {@link httpsRemote}. */
+export function isSshRemote(url: string): boolean {
+  if (/^(?:git\+ssh|ssh):\/\//i.test(url)) return true
+  return !url.includes("://") && /^[^@/\s]+@[^/\s]+:/.test(url)
+}
+
+const REMOTE_HOST = String.raw`(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])`
+const REMOTE_PATH = String.raw`[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*`
+const SSH_SCHEME = new RegExp(String.raw`^(?:git\+ssh|ssh)://(?:[A-Za-z0-9._~-]+@)?(${REMOTE_HOST})/(${REMOTE_PATH})$`, "i")
+const SSH_SCP = new RegExp(String.raw`^[A-Za-z0-9._~-]+@(${REMOTE_HOST}):(${REMOTE_PATH})$`)
+
+/**
+ * The https form of an ssh Dolt remote, or `undefined` when the remote is not ssh or its https
+ * form is ambiguous: a port (which names the ssh port, not the https one), an unusual host or
+ * path character, or a `.`/`..` path segment. A ledger shared across hosts uses https, so every
+ * host authenticates the same way.
+ */
+export function httpsRemote(url: string): string | undefined {
+  const match = SSH_SCHEME.exec(url) ?? SSH_SCP.exec(url)
+  const host = match?.[1]
+  const path = match?.[2]
+  if (host === undefined || path === undefined) return undefined
+  if (path.split("/").some((segment) => segment === "." || segment === "..")) return undefined
+  return `git+https://${host}/${path}`
+}
+
+/** The exact commands that rewrite ssh remotes to https, every argument quoted; `null` when any rewrite is ambiguous. */
+export function remoteRewrite(remotes: ReadonlyArray<readonly [string, string]>): string | null {
+  const steps: string[] = []
+  for (const [name, url] of remotes) {
+    const https = httpsRemote(url)
+    if (https === undefined) return null
+    steps.push(`bd dolt remote remove ${shellQuote(name)}`, `bd dolt remote add ${shellQuote(name)} ${shellQuote(https)}`)
+  }
+  return steps.join(" && ")
+}
+
 export async function checkRemoteSync(state: PreflightState, deps: PreflightDeps): Promise<CheckOutcome> {
   const command = await runBd(["dolt", "remote", "list"], timeoutFor(state), deps)
   if (command.timedOut) return timeoutResult(command)
@@ -485,12 +522,23 @@ export async function checkRemoteSync(state: PreflightState, deps: PreflightDeps
       "no Dolt remote configured; bd dolt push exits 0 without pushing when no remote exists",
       REMOTE_FIX,
     )
+  const ssh: Array<[string, string]> = []
   for (const line of text.split(/\r\n|\r|\n/).filter((entry) => entry.trim() !== "")) {
     const fields = line.split(/\s+/).filter((field) => field !== "")
     if (fields.length !== 2) return result("skip", "bd dolt remote list returned an unrecognized remote list")
     const [remoteName, remoteUrl] = fields as [string, string]
-    if (!/^[A-Za-z0-9._-]+$/.test(remoteName) || !REMOTE_PREFIXES.some((prefix) => remoteUrl.startsWith(prefix)))
+    const sshUrl = isSshRemote(remoteUrl)
+    if (!/^[A-Za-z0-9._-]+$/.test(remoteName) || !(sshUrl || REMOTE_PREFIXES.some((prefix) => remoteUrl.startsWith(prefix))))
       return result("skip", "bd dolt remote list returned an unrecognized remote list")
+    if (sshUrl) ssh.push([remoteName, remoteUrl])
+  }
+  if (ssh.length > 0) {
+    const fix = remoteRewrite(ssh)
+    return result(
+      "warn",
+      `Dolt remote ${ssh.map(([name, url]) => `${name} (${url})`).join(", ")} uses ssh; a ledger shared across hosts needs a git+https remote${fix === null ? "; its https URL is ambiguous, so rewrite it by hand with bd dolt remote remove and bd dolt remote add" : ""}`,
+      fix,
+    )
   }
   return result("pass", "Dolt remote configured: yes")
 }

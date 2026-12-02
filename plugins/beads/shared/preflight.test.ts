@@ -18,11 +18,14 @@ import {
   checkStoreReachable,
   commandResult,
   DEFAULT_TIMEOUT_SECONDS,
+  httpsRemote,
   INIT_FIX,
+  isSshRemote,
   optionsError,
   type PreflightDeps,
   pathRemedy,
   REMOTE_FIX,
+  remoteRewrite,
   runBd,
   runPreflight,
   systemDeps,
@@ -106,20 +109,83 @@ describe("beads preflight, as test_preflight.py", () => {
     expect(outcome.detail).toContain("bd dolt push exits 0 without pushing")
   })
 
-  test("a git+ssh remote passes", async () => {
-    const deps = always(commandResult(0, "origin git+ssh://git@github.com/srobroek/omp-plugins.git\n", ""))
+  test("a git+ssh remote warns with the https rewrite", async () => {
+    const deps = always(commandResult(0, "origin git+ssh://git@github.com/OWNER/REPO.git\n", ""))
+    const outcome = await checkRemoteSync({ timeoutSeconds: 1 }, deps)
+    expect(outcome.status).toBe("warn")
+    expect(outcome.detail).toContain("origin (git+ssh://git@github.com/OWNER/REPO.git) uses ssh")
+    expect(outcome.fix).toBe("bd dolt remote remove origin && bd dolt remote add origin git+https://github.com/OWNER/REPO.git")
+  })
+
+  test("a git+https remote passes", async () => {
+    const deps = always(commandResult(0, "origin git+https://github.com/OWNER/REPO.git\n", ""))
     expect((await checkRemoteSync({ timeoutSeconds: 1 }, deps)).status).toBe("pass")
   })
 
-  test("multiple valid remotes pass", async () => {
+  test("multiple https remotes pass", async () => {
     const deps = always(
-      commandResult(0, "origin git+ssh://git@github.com/srobroek/omp-plugins.git\nbackup git+https://example.test/ledger.git\n", ""),
+      commandResult(0, "origin git+https://github.com/OWNER/REPO.git\nbackup git+https://example.test/ledger.git\n", ""),
     )
     expect((await checkRemoteSync({ timeoutSeconds: 1 }, deps)).status).toBe("pass")
   })
 
+  test("one ssh remote among several warns for that remote alone", async () => {
+    const deps = always(
+      commandResult(0, "origin git+https://github.com/OWNER/REPO.git\nbackup git@example.test:team/ledger.git\n", ""),
+    )
+    const outcome = await checkRemoteSync({ timeoutSeconds: 1 }, deps)
+    expect(outcome.status).toBe("warn")
+    expect(outcome.fix).toBe("bd dolt remote remove backup && bd dolt remote add backup git+https://example.test/team/ledger.git")
+  })
+
   test("a garbage remote line skips", async () => {
     expect((await checkRemoteSync({ timeoutSeconds: 1 }, always(commandResult(0, "this is garbage\n", "")))).status).toBe("skip")
+  })
+
+  test.each([
+    ["git+ssh://git@github.com/OWNER/REPO.git", "git+https://github.com/OWNER/REPO.git"],
+    ["git+ssh://example.test/ledger.git", "git+https://example.test/ledger.git"],
+    ["git@example.test:team/ledger.git", "git+https://example.test/team/ledger.git"],
+    ["ssh://git@[2001:db8::1]/team/ledger", "git+https://[2001:db8::1]/team/ledger"],
+    ["git@[2001:db8::1]:team/ledger", "git+https://[2001:db8::1]/team/ledger"],
+    ["ssh://git@example.test:2222/team/ledger", undefined],
+    ["ssh://git@[2001:db8::1]:2222/team/ledger", undefined],
+    ["git@example.test:team/a;b", undefined],
+    ["git+ssh://example.test/team/../x", undefined],
+    ["git+https://github.com/OWNER/REPO.git", undefined],
+    ["https://user@example.test/ledger.git", undefined],
+    ["file:///srv/ledger", undefined],
+  ])("httpsRemote(%s)", (url, expected) => {
+    expect(httpsRemote(url)).toBe(expected)
+  })
+
+  test.each([
+    ["ssh://git@[2001:db8::1]:2222/team/ledger", true],
+    ["git@example.test:team/a;b", true],
+    ["git+ssh://x/y", true],
+    ["git+https://github.com/OWNER/REPO.git", false],
+    ["file:///srv/ledger", false],
+  ])("isSshRemote(%s)", (url, expected) => {
+    expect(isSshRemote(url)).toBe(expected)
+  })
+
+  test("an scp-style remote with any user warns with the rewrite", async () => {
+    const outcome = await checkRemoteSync({ timeoutSeconds: 1 }, always(commandResult(0, "origin alice@example.test:team/ledger.git\n", "")))
+    expect(outcome.status).toBe("warn")
+    expect(outcome.fix).toBe("bd dolt remote remove origin && bd dolt remote add origin git+https://example.test/team/ledger.git")
+  })
+
+  test("an ssh remote with an ambiguous https form warns with no rewrite", async () => {
+    const deps = always(commandResult(0, "origin ssh://git@[2001:db8::1]:2222/team/ledger\n", ""))
+    const outcome = await checkRemoteSync({ timeoutSeconds: 1 }, deps)
+    expect(outcome.status).toBe("warn")
+    expect(outcome.fix).toBeNull()
+    expect(outcome.detail).toContain("rewrite it by hand")
+  })
+
+  test("the rewrite quotes every argument", () => {
+    expect(remoteRewrite([["origin", "git@h:o/r"]])).toBe("bd dolt remote remove origin && bd dolt remote add origin git+https://h/o/r")
+    expect(remoteRewrite([["a~b", "git@h:o/r~x"]])).toBe("bd dolt remote remove 'a~b' && bd dolt remote add 'a~b' 'git+https://h/o/r~x'")
   })
 
   test("non-text ready output fails without throwing", async () => {

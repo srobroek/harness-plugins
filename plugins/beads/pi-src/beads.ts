@@ -31,6 +31,7 @@ import {
   type WorkRefusal,
   writeClaimRefusal,
 } from "../shared/claim-gate.ts"
+import { hostIdentity } from "../shared/host.ts"
 import { isSubagentChild, piActor, sessionLineage } from "../shared/pi-session.ts"
 import { APPLY_NOTE, optionsError, type PreflightDeps, runPreflight, systemDeps } from "../shared/preflight.ts"
 import { type Assignment, bindHandoff, handoffVerified, type VerifyProgress, verifyWithHelper } from "./handoff.ts"
@@ -129,6 +130,8 @@ export type BeadsPiDeps = {
   repositoryControl?: ShellGateDeps["repositoryControl"]
   preflight?: (env: NodeJS.ProcessEnv, cwd: string, signal?: AbortSignal) => PreflightDeps
   now?: () => number
+  /** Replaces `os.hostname()` for the epic host check. */
+  hostname?: () => string
   verifyProgress?: VerifyProgress
   /** Replaces `<agentDir>/settings.json`. */
   settingsPath?: string
@@ -142,6 +145,8 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const now = deps.now ?? Date.now
   const pinFor = deps.pinFor ?? sessionPinFor
   const readHeader = deps.readHeader ?? readSessionHeader
+  // The machine this pi runs on, matched against an epic's offload_host; independent of the actor.
+  const host = hostIdentity(deps.env ?? process.env, deps.hostname)
   // A pi started from a shell this plugin pinned inherits that pin; each session resolves its own.
   const baseEnv = (): NodeJS.ProcessEnv => withoutInheritedPin(deps.env ?? process.env)
   // `{ "beads": { "gitWrappers": [...], "retiredStores": [...] } }`: the only beads options pi reads.
@@ -236,6 +241,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     if (decision.kind === "block") return { block: true, reason: refusalText(decision) }
     const work = await decideBeadWork(command, cwd, {
       actor,
+      host,
       env: selection.env,
       deadline,
       run,
