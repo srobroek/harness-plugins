@@ -945,25 +945,29 @@ def survivor(c: dict[str, Any], op: dict[str, Any]) -> str | None:
     return others[0] if others else None
 
 
-def render(proposal: dict[str, Any], approve: list[str], exclude: list[str], candidates: dict[str, Any]) -> dict[str, Any]:
+def render(proposal: dict[str, Any], approve: list[str], exclude: list[str], candidates: dict[str, Any], current: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Batch lines and single commands for the approved findings of the scanned lenses.
 
-    Every op is checked again against its scan candidate, the slice and the index, so an edited
-    proposed.json cannot add a write. A duplicate close whose survivor would also close is refused.
+    The lens, evidence and allowed op of each finding come from its scan candidate, so an edited
+    proposal cannot widen a write. With CURRENT (a fresh export), a fix whose beads changed since the
+    scan is dropped first; conflicts are then resolved over what is left: a duplicate close needs an
+    open survivor that is not also closing, and a reparent may not target a container being closed.
     """
     lenses = candidates["meta"]["lenses"]
     approved = set(lenses) if "all" in approve else set(approve) & set(lenses)
-    by_cand = {c["fid"]: c for d in candidates["lenses"].values() for c in d["candidates"]}
+    by_cand = {c["fid"]: {**c, "lens": lens} for lens, d in candidates["lenses"].items() for c in d["candidates"]}
     in_slice, index = set(candidates.get("slice", [])), candidates.get("index") or {}
-    accepted: list[tuple[dict[str, Any], dict[str, Any], list[str], list[list[str]]]] = []
+    valid: list[tuple[dict[str, Any], list[str], list[list[str]]]] = []
     rejected: list[dict[str, str]] = []
     for f in proposal["findings"]:
         op = f.get("op")
-        if not op or f["fid"] in exclude or f["lens"] not in approved or f.get("source") == "auditor-new":
+        if not op or f["fid"] in exclude or f.get("source") == "auditor-new":
             continue
         c = by_cand.get(f["fid"])
         if c is None:
             rejected.append({"fid": f["fid"], "reason": "not a candidate of this scan"})
+            continue
+        if c["lens"] not in approved:
             continue
         problem = op_problem(c, op, in_slice, index)
         if problem:
@@ -974,17 +978,28 @@ def render(proposal: dict[str, Any], approve: list[str], exclude: list[str], can
         except ValueError as error:
             rejected.append({"fid": f["fid"], "reason": str(error)})
             continue
-        accepted.append((f, c, lines, argv))
-    closing = {op["id"] for f, _, _, _ in accepted if (op := f["op"])["op"] == "close"}
-    out: dict[str, Any] = {"batch": [], "commands": [], "applied": [], "rejected": rejected}
-    for f, c, lines, argv in accepted:
-        keep = survivor(c, f["op"]) if c["lens"] == "duplicates" else None
-        if keep in closing:
-            rejected.append({"fid": f["fid"], "reason": f"its survivor {keep} is also being closed"})
+        valid.append(({**c, "op": op}, lines, argv))
+    changed: list[str] = []
+    if current is not None:
+        changed = changed_since_scan({"findings": [c for c, _, _ in valid]}, [c["fid"] for c, _, _ in valid], index, current)
+        valid = [v for v in valid if v[0]["fid"] not in changed]
+    status_now = {r["id"]: r.get("status") for r in current} if current is not None else {k: v.get("status") for k, v in index.items()}
+    closing = {c["op"]["id"] for c, _, _ in valid if c["op"]["op"] == "close"}
+    out: dict[str, Any] = {"batch": [], "commands": [], "applied": [], "rejected": rejected, "changed_since_scan": changed}
+    for c, lines, argv in valid:
+        op, problem = c["op"], None
+        if c["lens"] == "duplicates":
+            keep = survivor(c, op)
+            if keep in closing or status_now.get(keep or "", "closed") == "closed":
+                problem = f"its survivor {keep} is closed or also being closed"
+        if op["op"] == "set-parent" and op["value"] in closing:
+            problem = f"its new parent {op['value']} is being closed"
+        if problem:
+            rejected.append({"fid": c["fid"], "reason": problem})
             continue
         out["batch"] += lines
         out["commands"] += argv
-        out["applied"].append(f["fid"])
+        out["applied"].append(c["fid"])
     return out
 
 
@@ -1075,9 +1090,8 @@ def read_json(path: Path) -> Any:
         raise RuntimeError(f"{path}: cannot read run file ({error}); re-run the step that writes it") from error
 
 
-def cmd_merge(args: argparse.Namespace) -> int:
-    run_dir = Path(args.run_dir)
-    candidates = read_json(run_dir / "candidates.json")
+def build_proposal(run_dir: Path, candidates: dict[str, Any]) -> dict[str, Any]:
+    """Merge the planned findings files of RUN_DIR; the same result for merge and render."""
     replies: list[dict[str, Any]] = []
     errors: list[str] = []
     planned = {s["findings_file"]: s for s in candidates.get("spawn", [])}
@@ -1092,6 +1106,13 @@ def cmd_merge(args: argparse.Namespace) -> int:
     errors += [f"findings/{name}: not in the spawn plan; ignored" for name in unplanned]
     proposal = merge(candidates, replies)
     proposal["errors"] = errors + proposal["errors"]
+    return proposal
+
+
+def cmd_merge(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run_dir)
+    candidates = read_json(run_dir / "candidates.json")
+    proposal = build_proposal(run_dir, candidates)
     (run_dir / "proposed.json").write_text(json.dumps(proposal, indent=1), encoding="utf-8")
     (run_dir / "report.md").write_text(report(candidates, proposal), encoding="utf-8")
     per_lens: dict[str, int] = {}
@@ -1111,12 +1132,11 @@ def cmd_render(args: argparse.Namespace) -> int:
     store = (bd_json(["where"], args.timeout) or {}).get("path")
     if store != meta.get("store"):
         raise RuntimeError(f"bd now resolves store {store}, but the scan read {meta.get('store')}: run from the scanned repository")
-    proposal = read_json(run_dir / "proposed.json")
-    out = render(proposal, split_list(args.approve), split_list(args.exclude), candidates)
-    changed = changed_since_scan(proposal, out["applied"], candidates.get("index") or {}, load_export(args.timeout))
-    if changed:
-        keep = [f for f in proposal["findings"] if f["fid"] not in changed]
-        out = render({**proposal, "findings": keep}, split_list(args.approve), split_list(args.exclude), candidates)
+    proposal = build_proposal(run_dir, candidates)
+    if proposal != read_json(run_dir / "proposed.json"):
+        raise RuntimeError("proposed.json no longer matches the findings files: re-run merge and show the report again")
+    out = render(proposal, split_list(args.approve), split_list(args.exclude), candidates, load_export(args.timeout))
+    changed = out["changed_since_scan"]
     (run_dir / "proposed.batch").write_text("".join(line + "\n" for line in out["batch"]), encoding="utf-8")
     (run_dir / "commands.json").write_text(json.dumps(out["commands"], indent=1), encoding="utf-8")
     print(json.dumps({"batch_file": str(run_dir / "proposed.batch") if out["batch"] else None, "batch_lines": len(out["batch"]), "commands": out["commands"], "applied": out["applied"], "rejected": out["rejected"], "changed_since_scan": changed}, indent=1))

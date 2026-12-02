@@ -232,7 +232,7 @@ class MergeRenderTests(unittest.TestCase):
     def test_duplicate_closes_never_close_every_copy(self) -> None:
         members = ["ev-dup1", "ev-dup2", "ev-loose"]
         found = hygiene.check_duplicates(members, [], [{"a": "ev-dup1", "b": "ev-dup2"}, {"a": "ev-dup1", "b": "ev-loose"}, {"a": "ev-dup2", "b": "ev-loose"}])
-        candidates = {"meta": {"lenses": ["duplicates"]}, "lenses": {"duplicates": {"candidates": found}}, "slice": members, "index": {}}
+        candidates = {"meta": {"lenses": ["duplicates"]}, "lenses": {"duplicates": {"candidates": found}}, "slice": members, "index": hygiene.ledger_index(SEED)}
         closes = {"duplicates:similar:ev-dup1<>ev-dup2": "ev-dup2", "duplicates:similar:ev-dup1<>ev-loose": "ev-dup1", "duplicates:similar:ev-dup2<>ev-loose": "ev-loose"}
         proposal = {"findings": [{"fid": fid, "lens": "duplicates", "op": {"op": "close", "id": bead}} for fid, bead in closes.items()]}
         out = hygiene.render(proposal, ["duplicates"], [], candidates)
@@ -240,6 +240,30 @@ class MergeRenderTests(unittest.TestCase):
         self.assertTrue(all("survivor" in r["reason"] for r in out["rejected"]))
         one = hygiene.render({"findings": proposal["findings"][:1]}, ["duplicates"], [], candidates)
         self.assertEqual(one["batch"], ['close ev-dup2 "ledger hygiene"'])
+        survivor_closed = [{**r, "status": "closed"} if r["id"] == "ev-dup1" else r for r in SEED]
+        self.assertEqual(hygiene.render({"findings": proposal["findings"][:1]}, ["duplicates"], [], candidates, survivor_closed)["applied"], [])
+
+    def test_freshness_runs_before_conflicts_so_a_dropped_close_frees_nothing(self) -> None:
+        members = ["ev-dup1", "ev-dup2"]
+        found = hygiene.check_duplicates(members, [], [{"a": "ev-dup1", "b": "ev-dup2"}])
+        candidates = {"meta": {"lenses": ["duplicates"]}, "lenses": {"duplicates": {"candidates": found}}, "slice": members, "index": hygiene.ledger_index(SEED)}
+        proposal = {"findings": [{"fid": found[0]["fid"], "lens": "duplicates", "op": {"op": "close", "id": "ev-dup2"}}]}
+        survivor_closed = [{**r, "status": "closed"} if r["id"] == "ev-dup1" else r for r in SEED]
+        out = hygiene.render(proposal, ["duplicates"], [], candidates, survivor_closed)
+        self.assertEqual(out["applied"], [])
+        self.assertEqual(out["changed_since_scan"], [found[0]["fid"]])
+
+    def test_render_takes_the_lens_from_the_candidate_and_refuses_a_reparent_into_a_closing_parent(self) -> None:
+        candidates, proposal = self.approved_proposal()
+        relabeled = [{**f, "lens": "hierarchy"} if f["fid"] == "closure:merged-but-open:ev-merged" else f for f in proposal["findings"]]
+        self.assertNotIn("closure:merged-but-open:ev-merged", hygiene.render({"findings": relabeled}, ["hierarchy"], [], candidates)["applied"])
+        closing_parent = [*proposal["findings"], {"fid": "closure:children-all-closed:ev-done", "lens": "closure", "op": {"op": "close", "id": "ev-done", "reason": "done"}}]
+        for f in closing_parent:
+            if f["fid"] == "hierarchy:no-parent:ev-loose":
+                f["op"] = {"op": "set-parent", "id": "ev-loose", "value": "ev-done"}
+        out = hygiene.render({"findings": closing_parent}, ["closure", "hierarchy"], [], candidates)
+        self.assertIn("closure:children-all-closed:ev-done", out["applied"])
+        self.assertIn("hierarchy:no-parent:ev-loose", {r["fid"] for r in out["rejected"]})
 
     def test_encode_writes_one_token_per_value_and_ends_options_before_text(self) -> None:
         self.assertEqual(hygiene.encode({"op": "update", "id": "x", "fields": {"status": "open", "assignee": ""}})[0], ['update x status="open" assignee=""'])
