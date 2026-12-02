@@ -63,12 +63,22 @@ describe("extension", () => {
     expect((await call(tools, "offload_cleanup", { machine: "off", worktree: "/w" })).json.error).toContain("disabled")
   })
 
-  test("cleanup runs on the machine's transport and returns JSON", async () => {
-    const remote = fake("builder", () => ok("path\t/p\nstate\tremoved\nok\n"))
-    const tools = offloadTools({ machines: async () => MACHINES, transport: () => remote })
-    const cleanup = await call(tools, "offload_cleanup", { machine: "builder", worktree: "/p" })
-    expect(cleanup.json).toEqual({ ok: true, machine: "builder", path: "/p", state: "removed" })
-    expect(cleanup.details).toEqual(cleanup.json)
+  test("cleanup sends the configured clone and its default root, and refuses without one", async () => {
+    const file = settingsFile()
+    try {
+      const remote = fake("builder", () => ok("path\t/p\nstate\tremoved\nok\n"))
+      const tools = offloadTools({ machines: async () => MACHINES, transport: () => remote, userSettings: file.path })
+      const refused = await call(tools, "offload_cleanup", { machine: "builder", worktree: "/p" })
+      expect(String(refused.json.error)).toStartWith("confine.clone:")
+      expect(remote.args).toEqual([])
+      writeFileSync(file.path, JSON.stringify({ subagents: { machines: { builder: { cwd: "/srv/r" } } } }))
+      const cleanup = await call(tools, "offload_cleanup", { machine: "builder", worktree: "/p" })
+      expect(cleanup.json).toEqual({ ok: true, machine: "builder", path: "/p", state: "removed" })
+      expect(remote.args).toEqual([["/p", "/srv/r", "/srv/r.worktrees"]])
+      expect(cleanup.details).toEqual(cleanup.json)
+    } finally {
+      file.done()
+    }
   })
 
   test("doctor compares with the session directory's home probe and flags missing machine settings", async () => {

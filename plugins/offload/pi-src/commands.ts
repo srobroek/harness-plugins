@@ -107,7 +107,7 @@ export function provisionPaths(params: ProvisionParams): { path: string; worktre
   const urlProblem = checkRepoUrl(params.repoUrl)
   if (urlProblem !== undefined) return urlProblem
   const path = (params.path ?? `${DEFAULT_ROOT}/${repoName(params.repoUrl)}`).replace(/\/+$/, "")
-  const worktreeRoot = (params.worktreeRoot ?? `${path}.worktrees`).replace(/\/+$/, "")
+  const worktreeRoot = (params.worktreeRoot ?? defaultWorktreeRoot(path)).replace(/\/+$/, "")
   return checkPath(path, "path") ?? checkPath(worktreeRoot, "worktreeRoot") ?? { path, worktreeRoot }
 }
 
@@ -149,14 +149,32 @@ export async function updateMachine(transport: Transport, self: boolean, signal?
 
 // --- cleanup ---------------------------------------------------------------
 
-export type CleanupParams = { machine: string; worktree: string }
+export type CleanupParams = { machine: string; worktree: string; worktreeRoot?: string }
 
 export type CleanupResult = { ok: true; machine: string; path: string; state: "removed" | "absent"; branch?: string } | Failure
 
-export async function cleanup(params: CleanupParams, transport: Transport, signal?: AbortSignal): Promise<CleanupResult> {
-  const problem = checkPath(params.worktree, "worktree")
+/** The worktree root derived from a clone path: the sibling directory `<clone>.worktrees`. */
+export function defaultWorktreeRoot(clone: string): string {
+  return `${clone.replace(/\/+$/, "")}.worktrees`
+}
+
+/**
+ * Removes one linked worktree of `clone` (the machine's configured `subagents.machines.<label>.cwd`).
+ * The script refuses a path outside the worktree root (default {@link defaultWorktreeRoot}) once symlinks
+ * are resolved, and a worktree whose git common directory is not the clone's.
+ */
+export async function cleanup(
+  params: CleanupParams,
+  clone: string | undefined,
+  transport: Transport,
+  signal?: AbortSignal,
+): Promise<CleanupResult> {
+  if (clone === undefined)
+    return { ok: false, machine: transport.machine, error: `confine.clone: no subagents.machines cwd for this machine; run offload_provision first` }
+  const root = params.worktreeRoot ?? defaultWorktreeRoot(clone)
+  const problem = checkPath(params.worktree, "worktree") ?? checkPath(clone, "clone") ?? checkPath(root, "worktreeRoot")
   if (problem !== undefined) return { ok: false, machine: transport.machine, error: `input: ${problem}` }
-  const result = await transport.run(CLEANUP_SCRIPT, [params.worktree], { timeoutMs: CLEANUP_TIMEOUT_MS, signal })
+  const result = await transport.run(CLEANUP_SCRIPT, [params.worktree, clone, root], { timeoutMs: CLEANUP_TIMEOUT_MS, signal })
   const lines = parseLines(result.stdout)
   const failed = failure(transport.machine, lines, result)
   if (failed !== undefined) return failed

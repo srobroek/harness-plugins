@@ -154,16 +154,16 @@ describe("provision", () => {
 describe("cleanup", () => {
   test("removed and absent are both success", async () => {
     const removed = fake("box", () => ok(lines(["path", "/w/feat"], ["branch", "feat"], ["state", "removed"], ["ok"])))
-    expect(await cleanup({ machine: "box", worktree: "/w/feat" }, removed)).toEqual({
+    expect(await cleanup({ machine: "box", worktree: "/w/feat" }, "/c", removed)).toEqual({
       ok: true,
       machine: "box",
       path: "/w/feat",
       state: "removed",
       branch: "feat",
     })
-    expect(removed.calls).toEqual([{ script: CLEANUP_SCRIPT, args: ["/w/feat"] }])
+    expect(removed.calls).toEqual([{ script: CLEANUP_SCRIPT, args: ["/w/feat", "/c", "/c.worktrees"] }])
     const absent = fake("box", () => ok(lines(["path", "/w/feat"], ["state", "absent"], ["ok"])))
-    expect(await cleanup({ machine: "box", worktree: "/w/feat" }, absent)).toEqual({
+    expect(await cleanup({ machine: "box", worktree: "/w/feat", worktreeRoot: "/w" }, "/c", absent)).toEqual({
       ok: true,
       machine: "box",
       path: "/w/feat",
@@ -173,17 +173,19 @@ describe("cleanup", () => {
 
   test("a refusal keeps the script's reason", async () => {
     const transport = fake("box", () => ({ code: 1, stdout: lines(["path", "/w"], ["fail", "worktree.dirty: 2 changed"]), stderr: "" }))
-    expect(await cleanup({ machine: "box", worktree: "/w" }, transport)).toEqual({
+    expect(await cleanup({ machine: "box", worktree: "/w" }, "/c", transport)).toEqual({
       ok: false,
       machine: "box",
       error: "worktree.dirty: 2 changed",
     })
   })
 
-  test("a relative worktree path is refused before the machine is reached", async () => {
+  test("a relative worktree path or no configured clone is refused before the machine is reached", async () => {
     const transport = fake("box", () => ok("ok\n"))
-    const result = await cleanup({ machine: "box", worktree: "feat" }, transport)
+    const result = await cleanup({ machine: "box", worktree: "feat" }, "/c", transport)
     expect(result.ok).toBe(false)
+    const unset = await cleanup({ machine: "box", worktree: "/w/feat" }, undefined, transport)
+    expect(unset.ok === false && unset.error).toStartWith("confine.clone:")
     expect(transport.calls).toHaveLength(0)
   })
 })

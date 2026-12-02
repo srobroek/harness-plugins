@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
@@ -185,7 +185,7 @@ describe("cleanup script", () => {
   /** A linked worktree on a new branch; `pushed` pushes the branch so no commit is local only. */
   function worktree(pushed: boolean): string {
     tree += 1
-    const path = join(root, "trees", `t${tree}`)
+    const path = join(clone + ".worktrees", `t${tree}`)
     git(clone, "worktree", "add", "--quiet", "-b", `lane-${tree}`, path, "origin/main")
     // Unique content: two commits with the same tree, parent and second would share a SHA.
     writeFileSync(join(path, "work.txt"), `work ${tree}\n`)
@@ -197,7 +197,7 @@ describe("cleanup script", () => {
 
   test("removes a clean, pushed worktree, then reports it absent", async () => {
     const path = worktree(true)
-    expect(await cleanup({ machine: "m", worktree: path }, transport)).toEqual({
+    expect(await cleanup({ machine: "m", worktree: path }, clone, transport)).toEqual({
       ok: true,
       machine: "home",
       path,
@@ -205,26 +205,26 @@ describe("cleanup script", () => {
       branch: `lane-${tree}`,
     })
     expect(existsSync(path)).toBe(false)
-    expect(await cleanup({ machine: "m", worktree: path }, transport)).toMatchObject({ ok: true, state: "absent" })
+    expect(await cleanup({ machine: "m", worktree: path }, clone, transport)).toMatchObject({ ok: true, state: "absent" })
   })
 
   test("refuses a dirty worktree and keeps it", async () => {
     const path = worktree(true)
     writeFileSync(join(path, "untracked.txt"), "x\n")
-    const result = await cleanup({ machine: "m", worktree: path }, transport)
+    const result = await cleanup({ machine: "m", worktree: path }, clone, transport)
     expect(result.ok === false && result.error).toStartWith("worktree.dirty: 1 ")
     expect(existsSync(path)).toBe(true)
   })
 
   test("refuses commits that no remote ref holds", async () => {
     const path = worktree(false)
-    const result = await cleanup({ machine: "m", worktree: path }, transport)
+    const result = await cleanup({ machine: "m", worktree: path }, clone, transport)
     expect(result.ok === false && result.error).toStartWith("worktree.unpushed: 1 ")
     expect(existsSync(path)).toBe(true)
   })
 
   test("refuses the main checkout and a directory inside a worktree", async () => {
-    const main = await cleanup({ machine: "m", worktree: clone }, transport)
+    const main = await cleanup({ machine: "m", worktree: clone, worktreeRoot: root }, clone, transport)
     expect(main.ok === false && main.error).toStartWith("worktree.main:")
     const path = worktree(true)
     mkdirSync(join(path, "sub"))
@@ -232,12 +232,52 @@ describe("cleanup script", () => {
     git(path, "add", "-A")
     git(path, "commit", "--quiet", "-m", "sub")
     git(path, "push", "--quiet", "origin", `lane-${tree}`)
-    const inner = await cleanup({ machine: "m", worktree: join(path, "sub") }, transport)
+    const inner = await cleanup({ machine: "m", worktree: join(path, "sub") }, clone, transport)
     expect(inner.ok === false && inner.error).toStartWith("worktree.top:")
   })
 
+  test("refuses a clean, pushed worktree outside the worktree root and keeps it", async () => {
+    const outside = join(root, "elsewhere", `o${tree}`)
+    git(clone, "worktree", "add", "--quiet", "-b", `outside-${tree}`, outside, "origin/main")
+    const result = await cleanup({ machine: "m", worktree: outside }, clone, transport)
+    expect(result.ok === false && result.error).toStartWith("confine.root:")
+    expect(existsSync(outside)).toBe(true)
+    const gone = await cleanup({ machine: "m", worktree: join(root, "elsewhere", "never") }, clone, transport)
+    expect(gone.ok === false && gone.error).toStartWith("confine.root:")
+  })
+
+  test("refuses a symlink under the root that leads outside it", async () => {
+    const outside = join(root, "elsewhere", `s${tree}`)
+    git(clone, "worktree", "add", "--quiet", "-b", `link-${tree}`, outside, "origin/main")
+    const link = join(`${clone}.worktrees`, `link-${tree}`)
+    mkdirSync(`${clone}.worktrees`, { recursive: true })
+    symlinkSync(outside, link)
+    const result = await cleanup({ machine: "m", worktree: link }, clone, transport)
+    expect(result.ok === false && result.error).toStartWith("confine.root:")
+    expect(existsSync(outside)).toBe(true)
+  })
+
+  test("refuses a worktree of another repository under the root", async () => {
+    const other = join(root, "other-clone")
+    git(root, "clone", "--quiet", origin("cleanup-other"), other)
+    const foreign = join(`${clone}.worktrees`, "foreign")
+    git(other, "worktree", "add", "--quiet", "-b", "foreign", foreign, "origin/main")
+    const result = await cleanup({ machine: "m", worktree: foreign }, clone, transport)
+    expect(result.ok === false && result.error).toStartWith("confine.repository:")
+    expect(existsSync(foreign)).toBe(true)
+  })
+
+  test("refuses without a configured clone or with a missing one", async () => {
+    const path = worktree(true)
+    const unset = await cleanup({ machine: "m", worktree: path }, undefined, transport)
+    expect(unset.ok === false && unset.error).toStartWith("confine.clone:")
+    const missing = await cleanup({ machine: "m", worktree: path, worktreeRoot: `${clone}.worktrees` }, join(root, "no-clone"), transport)
+    expect(missing.ok === false && missing.error).toStartWith("confine.clone:")
+    expect(existsSync(path)).toBe(true)
+  })
+
   test("the script is the one cleanup sends", () => {
-    expect(CLEANUP_SCRIPT).toContain("git --git-dir=\"$common\" worktree remove \"$worktree\"")
+    expect(CLEANUP_SCRIPT).toContain('git --git-dir="$clonecommon" worktree remove "$target"')
     expect(CLEANUP_SCRIPT).not.toContain("--force")
   })
 })

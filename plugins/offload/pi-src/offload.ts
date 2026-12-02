@@ -73,6 +73,7 @@ const doctorParameters = Type.Object({
 const cleanupParameters = Type.Object({
   machine,
   worktree: Type.String({ description: "Linked worktree path on the machine, absolute or ~/..." }),
+  worktreeRoot: Type.Optional(Type.String({ description: "Worktree root the path must sit under; default <clone>.worktrees" })),
 })
 
 function json<T extends object>(value: T) {
@@ -174,14 +175,18 @@ export function offloadTools(overrides: Overrides = {}): ToolDefinition[] {
     name: "offload_cleanup",
     label: "Offload: remove a remote worktree",
     description:
-      "Remove a landed lane's linked worktree on a Herdr machine; never forces, refuses dirty or unpushed work.\n" +
-      "Idempotent: a worktree that is already gone reports state absent. Returns JSON { ok, path, state, branch } or { ok: false, error }.",
+      "Remove a landed lane's linked worktree of the machine's configured clone; never forces or drops unpushed work.\n" +
+      "The clone is subagents.machines.<label>.cwd; the worktree must share its git directory and sit under the worktree root (default <clone>.worktrees) with symlinks resolved. Idempotent: a worktree that is already gone reports state absent. Returns JSON { ok, path, state, branch } or { ok: false, error }.",
     promptSnippet: "Remove a remote lane worktree after its PR has landed",
     parameters: cleanupParameters,
-    async execute(_id, params, signal) {
+    async execute(_id, params, signal, _onUpdate, ctx) {
       const resolved = await resolve(params.machine, signal)
       if (typeof resolved === "string") return json({ ok: false, machine: params.machine, error: `machine: ${resolved}` })
-      return json(await cleanup(params, transportOf(resolved.machine), signal))
+      const known = facts(resolved.machine, resolved.machines, ctx.cwd)
+      if (known.errors.length > 0)
+        return json({ ok: false, machine: resolved.machine.label, error: `confine.clone: ${known.errors.join("; ")}` })
+      const clone = known.entries.get(resolved.machine.label) ?? known.entries.get(resolved.machine.id)
+      return json(await cleanup(params, clone, transportOf(resolved.machine), signal))
     },
   }
 
