@@ -59,7 +59,7 @@ class AnalyzeTests(unittest.TestCase):
     def test_tool_outputs_add_their_findings(self) -> None:
         tools = {**NO_TOOLS, "lint": {"ev-noac": ["## Acceptance"]}, "exact": [{"target": "ev-dup1", "ids": ["ev-dup1", "ev-dup2"]}], "cycles": [["ev-bill.3", "ev-bill.4"]]}
         decided = fids(self.run_default(tools), True)
-        self.assertTrue({"metadata:lint-missing-sections:ev-noac", "duplicates:exact:ev-dup2", "deps:cycle:ev-bill.3"} <= decided)
+        self.assertTrue({"metadata:lint-missing-sections:ev-noac", "duplicates:exact:ev-dup2", "deps:cycle:ev-bill.3->ev-bill.4"} <= decided)
 
     def test_closed_slice_finds_closure_defects(self) -> None:
         closed = [r["id"] for r in SEED if r["status"] == "closed"]
@@ -118,20 +118,18 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(set(hygiene.narrow_under(ids, {"under": "ev-auth", "depth": 1}, graph)), {"ev-auth", "ev-auth.1", "ev-auth.2"})
 
 
-ROWS = {r["id"]: r for r in SEED}
-
-
 class MergeRenderTests(unittest.TestCase):
     def candidates(self) -> dict:
         result = hygiene.analyze(SEED, active_ids(), list(hygiene.LENSES), NOW, dict(hygiene.DEFAULT_THRESHOLDS), NO_TOOLS, {}, EVAL_DIR, [])
         result["meta"] = {"run_id": "t", "filters": {}, "lenses": list(hygiene.LENSES), "warnings": []}
+        result["index"] = hygiene.ledger_index(SEED)
         return result
 
     def reply(self, lens: str, *findings: dict) -> dict:
         return {"lens": lens, "shard": 0, "findings": list(findings)}
 
     def merge(self, *replies: dict) -> tuple[dict, dict]:
-        proposal = hygiene.merge(self.candidates(), list(replies), ROWS)
+        proposal = hygiene.merge(self.candidates(), list(replies))
         return proposal, {f["fid"]: f for f in proposal["findings"]}
 
     def test_merge_keeps_decided_drops_rejected_and_lists_unjudged(self) -> None:
@@ -235,11 +233,51 @@ class MergeRenderTests(unittest.TestCase):
         self.assertEqual(len(out["rejected"]), len(bad))
 
     def test_changed_since_scan_catches_a_renewed_lease(self) -> None:
-        proposal = {"findings": [{"fid": "a", "op": {"op": "update", "id": "x", "fields": {"status": "open"}}}]}
-        scanned = {"x": {"id": "x", "status": "in_progress", "lease_expires_at": "2026-12-01T10:00:00Z"}}
-        self.assertEqual(hygiene.changed_since_scan(proposal, ["a"], scanned, scanned), [])
-        renewed = {"x": {**scanned["x"], "lease_expires_at": "2026-12-01T12:00:00Z"}}
-        self.assertEqual(hygiene.changed_since_scan(proposal, ["a"], scanned, renewed), ["a"])
+        proposal = {"findings": [{"fid": "a", "id": "x", "evidence": {}, "op": {"op": "update", "id": "x", "fields": {"status": "open"}}}]}
+        scanned = [{"id": "x", "status": "in_progress", "lease_expires_at": "2026-12-01T10:00:00Z"}]
+        index = hygiene.ledger_index(scanned)
+        self.assertEqual(hygiene.changed_since_scan(proposal, ["a"], index, scanned), [])
+        renewed = [{**scanned[0], "lease_expires_at": "2026-12-01T12:00:00Z"}]
+        self.assertEqual(hygiene.changed_since_scan(proposal, ["a"], index, renewed), ["a"])
+
+    def test_changed_since_scan_catches_a_child_change_that_leaves_the_target_alone(self) -> None:
+        proposal = {"findings": [{"fid": "c", "id": "ev-done", "evidence": {}, "op": {"op": "close", "id": "ev-done", "reason": "all done"}}]}
+        index = hygiene.ledger_index(SEED)
+        self.assertEqual(hygiene.changed_since_scan(proposal, ["c"], index, SEED), [])
+        reopened = [{**r, "status": "open"} if r["id"] == "ev-done.1" else r for r in SEED]
+        self.assertEqual(hygiene.changed_since_scan(proposal, ["c"], index, reopened), ["c"])
+        new_child = [*SEED, {"id": "ev-done.9", "issue_type": "task", "status": "open", "title": "n", "dependencies": [{"issue_id": "ev-done.9", "depends_on_id": "ev-done", "type": "parent-child"}]}]
+        self.assertEqual(hygiene.changed_since_scan(proposal, ["c"], index, new_child), ["c"])
+
+    def test_a_valid_verdict_cannot_carry_an_op_its_check_does_not_allow(self) -> None:
+        _, by_fid = self.merge(
+            self.reply("deps", {"fid": "deps:blocks-semantics:ev-bill.4->ev-bill.3", "verdict": "confirm", "op": {"op": "close", "id": "ev-bill.4"}}),
+            self.reply("stale", {"fid": "stale:idle-blocked:ev-blk", "verdict": "confirm", "op": {"op": "close", "id": "ev-blk"}}, {"fid": "stale:idle-in-progress:ev-idle", "verdict": "confirm", "op": {"op": "update", "id": "ev-idle", "fields": {"assignee": "mallory"}}}),
+            self.reply("metadata", {"fid": "metadata:no-agent-routing:ev-build", "verdict": "confirm", "op": {"op": "set-metadata", "id": "ev-build", "key": "merge_sha", "value": "x"}}),
+        )
+        for fid in ("deps:blocks-semantics:ev-bill.4->ev-bill.3", "stale:idle-blocked:ev-blk", "stale:idle-in-progress:ev-idle", "metadata:no-agent-routing:ev-build"):
+            self.assertIsNone(by_fid[fid]["op"], fid)
+        dep_add = {"fid": "deps:blocks-semantics:ev-bill.4->ev-bill.3", "verdict": "confirm", "op": {"op": "dep-add", "from": "ev-bill.4", "to": "ev-auth", "type": "blocks"}}
+        self.assertIsNone(self.merge(self.reply("deps", dep_add))[1][dep_add["fid"]]["op"])
+
+    def test_reparent_to_a_container_outside_a_narrow_slice_is_kept(self) -> None:
+        result = hygiene.analyze(SEED, ["ev-loose"], ["hierarchy"], NOW, dict(hygiene.DEFAULT_THRESHOLDS), NO_TOOLS, {}, EVAL_DIR, [])
+        result["index"] = hygiene.ledger_index(SEED)
+        op = {"op": "set-parent", "id": "ev-loose", "value": "ev-auth.1"}
+        proposal = hygiene.merge(result, [{"lens": "hierarchy", "shard": 0, "findings": [{"fid": "hierarchy:no-parent:ev-loose", "verdict": "confirm", "op": op}]}])
+        self.assertEqual(proposal["findings"][0]["op"], op)
+
+    def test_similar_pairs_get_their_own_fids_and_either_member_may_close(self) -> None:
+        similar = [{"a": "ev-dup1", "b": "ev-dup2"}, {"a": "ev-dup1", "b": "ev-loose"}]
+        found = hygiene.check_duplicates(["ev-dup1", "ev-dup2"], [], similar)
+        self.assertEqual([c["fid"] for c in found], ["duplicates:similar:ev-dup1<>ev-dup2", "duplicates:similar:ev-dup1<>ev-loose"])
+        close_b = {"op": "close", "id": "ev-dup2", "reason": "duplicate of ev-dup1"}
+        self.assertIsNone(hygiene.op_problem(found[0], close_b, {"ev-dup1", "ev-dup2"}, {}))
+        self.assertIsNotNone(hygiene.op_problem(found[1], {"op": "close", "id": "ev-loose"}, {"ev-dup1", "ev-dup2"}, {}), "ev-loose is outside the slice")
+
+    def test_a_trailing_newline_never_passes_as_a_token(self) -> None:
+        for op in ({"op": "close", "id": "x\n"}, {"op": "add-label", "id": "x", "value": "l\n"}, {"op": "set-metadata", "id": "x", "key": "k\n", "value": "v"}):
+            self.assertFalse(hygiene.valid_op(op), op)
 
     def test_since_never_hands_an_option_to_git(self) -> None:
         with self.assertRaises(RuntimeError):

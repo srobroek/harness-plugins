@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -56,6 +57,25 @@ META_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 # Fields whose change after the scan means an approved fix may be stale (APPLY re-checks them).
 FINGERPRINT_KEYS = ("status", "assignee", "updated_at", "lease_expires_at", "heartbeat_at", "closed_at", "metadata", "dependencies")
+# The op kinds each check may carry; a check not listed carries none. Targets are checked in op_problem.
+OP_POLICY: dict[str, tuple[str, ...]] = {
+    "stale:lease-expired": ("update",),
+    "stale:idle-in-progress": ("update",),
+    "stale:idle-open": ("close",),
+    "closure:children-all-closed": ("close",),
+    "closure:merged-but-open": ("close",),
+    "closure:pr-recorded": ("close",),
+    "closure:referenced-in-commit": ("close",),
+    "hierarchy:no-parent": ("set-parent",),
+    "hierarchy:placement": ("set-parent",),
+    "deps:dangling-edge": ("dep-remove",),
+    "deps:blocks-own-ancestor": ("dep-remove",),
+    "deps:blocks-semantics": ("dep-remove", "dep-replace"),
+    "deps:blocked-without-blocker": ("update",),
+    "metadata:no-agent-routing": ("set-metadata",),
+    "duplicates:exact": ("close",),
+    "duplicates:similar": ("close",),
+}
 DEFAULT_TIMEOUT = 90.0
 SPEC_PATH = re.compile(r"(?:specs/[\w./-]+|docs/(?:design|decisions)/[\w./-]+\.md)")
 
@@ -439,7 +459,7 @@ def check_deps(slice_ids: list[str], graph: Graph, cycles: list[list[str]]) -> l
     found, members = [], set(slice_ids)
     for cycle in cycles:
         if members & set(cycle):
-            found.append(candidate("deps", "cycle", cycle[0], {"cycle": cycle}, decided=True))
+            found.append(candidate("deps", "cycle", cycle[0], {"cycle": cycle}, decided=True, key="->".join(cycle)))
     for edge in graph.edges:
         src, dst = edge["from"], edge["to"]
         if src not in members and dst not in members:
@@ -496,7 +516,7 @@ def check_duplicates(slice_ids: list[str], exact: list[dict[str, Any]], similar:
         if not (isinstance(a, str) and isinstance(b, str)):
             continue
         if a in members or b in members:
-            found.append(candidate("duplicates", "similar", a if a in members else b, {"pair": [a, b], "similarity": pair.get("similarity")}, decided=False))
+            found.append(candidate("duplicates", "similar", a if a in members else b, {"pair": [a, b], "similarity": pair.get("similarity")}, decided=False, key="<>".join(sorted((a, b)))))
     return found
 
 
@@ -645,14 +665,14 @@ def spawn_plan(result: dict[str, Any]) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------ merge step
 
 
-def merge(candidates: dict[str, Any], replies: list[dict[str, Any]], rows: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+def merge(candidates: dict[str, Any], replies: list[dict[str, Any]]) -> dict[str, Any]:
     """Fold auditor replies into the decided candidates; returns the proposal.
 
     Each reply is {"lens", "shard", "findings"} for one spawn entry. A verdict counts only for a fid
     in that entry's shard, once. An op must target the candidate's own bead (or edge) inside the
     slice; anything else is kept as report-only. Extra findings are always report-only.
     """
-    rows = rows or {}
+    index = candidates.get("index") or {}
     in_slice = set(candidates.get("slice", []))
     verdicts: dict[str, dict[str, Any]] = {}
     duplicated: set[str] = set()
@@ -681,7 +701,7 @@ def merge(candidates: dict[str, Any], replies: list[dict[str, Any]], rows: dict[
         for c in data["candidates"]:
             entry = {"fid": c["fid"], "lens": lens, "check": c["check"], "id": c["id"], "evidence": c["evidence"], "source": "script"}
             if c["decided"]:
-                op = c["proposed_op"] if op_problem(c, c["proposed_op"], in_slice, rows) is None else None
+                op = c["proposed_op"] if op_problem(c, c["proposed_op"], in_slice, index) is None else None
                 proposal.append({**entry, "op": op, "confidence": "high"})
                 continue
             verdict = verdicts.get(c["fid"])
@@ -695,7 +715,7 @@ def merge(candidates: dict[str, Any], replies: list[dict[str, Any]], rows: dict[
             if op is None and verdict.get("verdict") == "confirm" and valid_op(c["proposed_op"]):
                 op = c["proposed_op"]
             if op is not None:
-                problem = op_problem(c, op, in_slice, rows)
+                problem = op_problem(c, op, in_slice, index)
                 if problem:
                     note = f"{note} [fix dropped: {problem}]".strip()
                     op = None
@@ -713,26 +733,62 @@ def mutated_bead(op: dict[str, Any]) -> str | None:
     return op.get("from") if op.get("op", "").startswith("dep-") else op.get("id")
 
 
-def op_problem(c: dict[str, Any], op: Any, in_slice: set[str], rows: dict[str, dict[str, Any]]) -> str | None:
-    """Why OP may not run as the fix for candidate C, or None when it may."""
+def op_problem(c: dict[str, Any], op: Any, in_slice: set[str], index: dict[str, dict[str, Any]]) -> str | None:
+    """Why OP may not run as the fix for candidate C, or None when it may.
+
+    INDEX is the scan-time index of the whole ledger (see ledger_index).
+    """
     if op is None:
         return None
     if not valid_op(op):
         return "not a valid op"
-    kind, bead = op["op"], mutated_bead(op)
-    if kind in ("dep-remove", "dep-replace"):
-        edge = c.get("evidence") or {}
-        if (op["from"], op["to"]) != (edge.get("from"), edge.get("to")):
+    kind, bead, check = op["op"], mutated_bead(op), f"{c['lens']}:{c['check']}"
+    if kind not in OP_POLICY.get(check, ()):
+        return f"{check} does not allow {kind}"
+    evidence = c.get("evidence") or {}
+    if kind.startswith("dep-"):
+        if (op["from"], op["to"]) != (evidence.get("from"), evidence.get("to")):
             return "it changes a different edge"
+        if kind == "dep-replace" and op.get("type", "related") != "related":
+            return "a blocks edge may only become related"
+    elif check == "duplicates:similar":
+        if bead not in (evidence.get("pair") or []):
+            return f"{bead} is not in the pair"
     elif bead != c["id"]:
         return f"it targets {bead}, not {c['id']}"
     if in_slice and bead not in in_slice:
         return f"{bead} is outside the slice"
+    if kind == "update":
+        fields = op["fields"]
+        if set(fields) - {"status", "assignee"} or fields.get("status") != "open" or fields.get("assignee", "") != "":
+            return "only a reclaim to open with no assignee is allowed"
+    if kind == "set-metadata" and op["key"] != "execution_agent_type":
+        return f"{check} sets only execution_agent_type"
     if kind == "set-parent":
-        parent = rows.get(op["value"])
-        if rows and (parent is None or parent.get("issue_type") not in CONTAINER_TYPES or op["value"] == bead):
-            return f"{op['value']} is not an epic or feature in the scan"
+        parent = index.get(op["value"])
+        if parent is None or parent.get("type") not in CONTAINER_TYPES or parent.get("status") == "closed" or op["value"] == bead:
+            return f"{op['value']} is not an open epic or feature"
     return None
+
+
+def related_ids(f: dict[str, Any]) -> set[str]:
+    """The beads whose state justified finding F's fix: its target, the op's other end and the evidence ids."""
+    op, evidence = f.get("op") or {}, f.get("evidence") or {}
+    ids = {mutated_bead(op), op.get("to"), op.get("value") if op.get("op") == "set-parent" else None, f.get("id")}
+    ids |= {evidence.get(k) for k in ("from", "to", "target", "parent")}
+    ids |= set(evidence.get("pair") or []) | set(evidence.get("open_blockers") or [])
+    return {i for i in ids if isinstance(i, str)}
+
+
+def row_hash(row: dict[str, Any]) -> str:
+    text = json.dumps({k: row.get(k) for k in FINGERPRINT_KEYS}, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def ledger_index(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Type, status, parent and a state hash for every bead, kept with the scan for merge and render."""
+    graph = Graph(rows)
+    return {r["id"]: {"type": r.get("issue_type"), "status": r.get("status"), "parent": graph.parent.get(r["id"]), "hash": row_hash(r)} for r in rows}
 
 
 def parse_reply(text: str) -> dict[str, Any] | None:
@@ -759,7 +815,7 @@ def valid_op(op: Any) -> bool:
     kind = op.get("op")
 
     def bead(value: Any) -> bool:
-        return isinstance(value, str) and bool(ID_RE.match(value))
+        return isinstance(value, str) and bool(ID_RE.fullmatch(value))
 
     def text(value: Any, required: bool = True) -> bool:
         return isinstance(value, str) and (bool(value.strip()) or not required) and not CONTROL_RE.search(value) and len(value) <= 2000
@@ -782,9 +838,9 @@ def valid_op(op: Any) -> bool:
     if kind in ("dep-add", "dep-replace"):
         return bead(op.get("from")) and bead(op.get("to")) and op.get("type", "blocks") in DEP_TYPES
     if kind == "set-metadata":
-        return bead(op.get("id")) and isinstance(op.get("key"), str) and bool(META_KEY_RE.match(op["key"])) and text(op.get("value"))
+        return bead(op.get("id")) and isinstance(op.get("key"), str) and bool(META_KEY_RE.fullmatch(op["key"])) and text(op.get("value"))
     if kind in ("add-label", "remove-label"):
-        return bead(op.get("id")) and isinstance(op.get("value"), str) and bool(LABEL_RE.match(op["value"]))
+        return bead(op.get("id")) and isinstance(op.get("value"), str) and bool(LABEL_RE.fullmatch(op["value"]))
     if kind == "set-parent":
         return bead(op.get("id")) and bead(op.get("value"))
     if kind == "comment":
@@ -900,14 +956,19 @@ def render(proposal: dict[str, Any], approve: list[str], exclude: list[str], len
     return {"batch": batch, "commands": commands, "applied": applied, "rejected": rejected}
 
 
-def fingerprint(row: dict[str, Any] | None) -> str:
-    return json.dumps({k: (row or {}).get(k) for k in FINGERPRINT_KEYS}, sort_keys=True, default=str)
-
-
-def changed_since_scan(proposal: dict[str, Any], fids: list[str], scanned: dict[str, dict[str, Any]], current: dict[str, dict[str, Any]]) -> list[str]:
-    """The approved fids whose target bead changed between the scan and now."""
+def changed_since_scan(proposal: dict[str, Any], fids: list[str], index: dict[str, dict[str, Any]], current: list[dict[str, Any]]) -> list[str]:
+    """The approved fids where a bead that justified the fix, or a child of its target, changed since the scan."""
+    now = ledger_index(current)
     by_fid = {f["fid"]: f for f in proposal["findings"]}
-    return [fid for fid in fids if fingerprint(scanned.get(mutated_bead(by_fid[fid]["op"]) or "")) != fingerprint(current.get(mutated_bead(by_fid[fid]["op"]) or ""))]
+    changed = []
+    for fid in fids:
+        f = by_fid[fid]
+        target = mutated_bead(f["op"])
+        ids = related_ids(f)
+        ids |= {i for i, v in index.items() if v.get("parent") == target} | {i for i, v in now.items() if v.get("parent") == target}
+        if any((index.get(i) or {}).get("hash") != (now.get(i) or {}).get("hash") for i in ids):
+            changed.append(fid)
+    return changed
 
 
 # ------------------------------------------------------------------------- cli
@@ -960,6 +1021,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         "warnings": warnings,
     }
     result["spawn"] = spawn_plan(result)
+    result["index"] = ledger_index(rows)
     (run_dir / "candidates.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     keep = set(result["slice"]) | set(result["context"])
     with (run_dir / "slice.jsonl").open("w", encoding="utf-8") as handle:
@@ -981,14 +1043,6 @@ def read_json(path: Path) -> Any:
         raise RuntimeError(f"{path}: cannot read run file ({error}); re-run the step that writes it") from error
 
 
-def read_slice(run_dir: Path) -> dict[str, dict[str, Any]]:
-    path = run_dir / "slice.jsonl"
-    try:
-        return {row["id"]: row for row in (json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip())}
-    except (OSError, json.JSONDecodeError, KeyError) as error:
-        raise RuntimeError(f"{path}: cannot read run file ({error}); re-run scan") from error
-
-
 def cmd_merge(args: argparse.Namespace) -> int:
     run_dir = Path(args.run_dir)
     candidates = read_json(run_dir / "candidates.json")
@@ -1004,7 +1058,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
         replies.append({"lens": entry["lens"], "shard": entry["shard"], "findings": [i for i in value["findings"] if isinstance(i, dict)]})
     unplanned = sorted(p.name for p in (run_dir / "findings").glob("*") if f"findings/{p.name}" not in planned)
     errors += [f"findings/{name}: not in the spawn plan; ignored" for name in unplanned]
-    proposal = merge(candidates, replies, read_slice(run_dir))
+    proposal = merge(candidates, replies)
     proposal["errors"] = errors + proposal["errors"]
     (run_dir / "proposed.json").write_text(json.dumps(proposal, indent=1), encoding="utf-8")
     (run_dir / "report.md").write_text(report(candidates, proposal), encoding="utf-8")
@@ -1027,8 +1081,7 @@ def cmd_render(args: argparse.Namespace) -> int:
         raise RuntimeError(f"bd now resolves store {store}, but the scan read {meta.get('store')}: run from the scanned repository")
     proposal = read_json(run_dir / "proposed.json")
     out = render(proposal, split_list(args.approve), split_list(args.exclude), meta["lenses"])
-    current = {row["id"]: row for row in load_export(args.timeout)}
-    changed = changed_since_scan(proposal, out["applied"], read_slice(run_dir), current)
+    changed = changed_since_scan(proposal, out["applied"], candidates.get("index") or {}, load_export(args.timeout))
     if changed:
         keep = [f for f in proposal["findings"] if f["fid"] not in changed]
         out = render({**proposal, "findings": keep}, split_list(args.approve), split_list(args.exclude), meta["lenses"])
