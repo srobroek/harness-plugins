@@ -27,13 +27,17 @@ Thirteen lenses, one reference each: scope (the code against its design and docs
 
 ## Delegation
 
-`code-challenger` keeps its own turns for judgement and hands bulk work to cheaper read-only helpers: trawling a directory, reading many files, listing call sites, counting and summarising. It fans large targets out to at most 4 helpers in parallel, and confirms every claim a finding rests on with its own tool result. It may spawn only these helpers:
+On Pi, `code-challenger` spawns nothing: it has no `subagent` tool. It keeps its own turns for judgement and reads small and local targets inline. For bulk, judgement-free reading (many files, a whole package, an outside question about a licence, CVE state or alternative) it calls `contact_supervisor` (provided by pi-subagents) with `reason: "need_decision"` and a message that starts `DELEGATE scout: <task>` or `DELEGATE researcher: <question>`, names the cheap model tier and asks for compact output. It batches its readers into one request, one `DELEGATE` line per reader task, and waits for the one reply, which holds every result or artifact path. It confirms every claim a finding rests on with its own tool result.
+
+The lead owns the fan-out. For a large target it splits the work into disjoint file groups or lenses and launches one challenger per group. It answers a `DELEGATE` request by launching that reader (`scout`, or `researcher` from `@srobroek/pi-agent-researcher` when installed) on a cheap model tier, then answers the request with one `subagent_supervisor reply` holding every result or output path. Readers are read-only, so the lead may place them on any machine.
+
+OpenCode and OMP keep the earlier behaviour: the challenger spawns the helper itself, because they have no supervisor channel.
 
 | Harness | Bulk reading | Outside questions (licence, CVE, alternatives) |
 | --- | --- | --- |
 | OpenCode | `explore`, on `tier: "cheap"` | `researcher` |
 | OMP | `scout` | `researcher` |
-| Pi | `scout`, with `model` set to the cheapest model the session offers | `researcher` (from `@srobroek/pi-agent-researcher`) |
+| Pi | `scout`, launched by the lead on a cheap model tier | `researcher`, launched by the lead |
 
 ## Pi subagent tools
 

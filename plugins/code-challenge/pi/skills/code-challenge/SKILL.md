@@ -79,5 +79,6 @@ One reference per lens, each with what to look for, the evidence needed and the 
 
 ## Subagents
 
+- Fan-out belongs to you, the lead. A `code-challenger` on Pi has no `subagent` tool. For a large target, split it into disjoint file groups or lenses and launch one challenger per group. A challenger may ask for bulk reading with one `contact_supervisor` request that holds one `DELEGATE scout: <task>` or `DELEGATE researcher: <question>` line per reader task. Launch each requested read-only reader (`scout`, or `researcher` when installed) with a cheap model tier and a compact-output instruction, then answer that request with one `subagent_supervisor reply`, to its `replyTo`, holding every reader's result or output path. Readers only read, so you may place them on any machine.
 - `code-challenger`: read-only, advisory, always autonomous. It skips INTAKE and takes its target and lens from the brief. Its verdict never blocks a merge. The orchestrator may also spawn it beside `code-reviewer` for large diffs.
 - `refactor-challenger`: read-only critic that attacks each finding at REFUTE. It accepts this skill's brief and the sniff skill's brief.
