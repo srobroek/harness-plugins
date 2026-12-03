@@ -1,3 +1,9 @@
+## architecture [0.15.1](https://github.com/srobroek/harness-plugins/compare/architecture--v0.15.0...architecture--v0.15.1) (2026-12-03)
+
+### Bug Fixes
+
+* **kit:** bump @srobroek/harness-kit to 1.11.1 (prereq probe timeout) ([206f2c4](https://github.com/srobroek/harness-plugins/commit/206f2c4c6c0dee08d9f06977db78f778b2fd1bf6))
+
 ## architecture [0.15.0](https://github.com/srobroek/harness-plugins/compare/architecture--v0.14.1...architecture--v0.15.0) (2026-12-02)
 
 ### Features
