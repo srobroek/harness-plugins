@@ -1,3 +1,9 @@
+## safety [3.3.0](https://github.com/srobroek/harness-plugins/compare/safety--v3.2.0...safety--v3.3.0) (2026-12-03)
+
+### Features
+
+* **remote-workers:** rename the offload plugin to remote-workers ([96c5948](https://github.com/srobroek/harness-plugins/commit/96c5948985d797de427c23fb5b4071a2dce10063))
+
 ## safety [3.2.0](https://github.com/srobroek/harness-plugins/compare/safety--v3.1.0...safety--v3.2.0) (2026-12-03)
 
 ### Features
