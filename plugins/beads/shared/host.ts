@@ -1,5 +1,5 @@
 /**
- * The machine a pi session runs on, for the epic host check (`offload_host`). It is independent
+ * The machine a pi session runs on, for the epic host check (`remote_workers_host`). It is independent
  * of the actor: actors do not name a host.
  */
 

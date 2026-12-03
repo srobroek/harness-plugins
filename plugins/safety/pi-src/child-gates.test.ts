@@ -1003,7 +1003,7 @@ describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admi
     ["a machine in the call", { agent: "coder", task: "t", options: { machine: "box" } }, "cannot admit an attested machine"],
     ["a machine in the agent's frontmatter", { agent: "remote-coder", task: "t" }, "cannot admit an attested machine"],
     ["machine 'local', a new pane", { agent: "coder", task: "t", options: { machine: "local" } }, "runs the child in a new pane"],
-    ["a delegating agent on a machine", { agent: "lead", task: "t", options: { machine: "box" } }, "Launch it locally, or broker its helpers through the orchestrator (offload skill)"],
+    ["a delegating agent on a machine", { agent: "lead", task: "t", options: { machine: "box" } }, "Launch it locally, or broker its helpers through the orchestrator (remote-workers skill)"],
     ["an external runner", { agent: "claude", task: "t" }, "runner.type 'external-cli'"],
     ["an external runner among tasks", { tasks: [{ agent: "coder", task: "a" }, { agent: "claude", task: "b" }] }, "runner.type 'external-cli'"],
     ["an unknown agent", { agent: "runtime-only", task: "t" }, "found no definition of agent 'runtime-only'"],
@@ -1036,7 +1036,7 @@ describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admi
       const child = machineGates(dir, mirror(dir).transport)
       await child.start()
       expect(await child.launch({ agent: "coder", task: "t" })).toBeUndefined()
-      expect((await child.launch({ agent: "lead", task: "t", options: { machine: "box" } }))?.reason).toContain("offload skill")
+      expect((await child.launch({ agent: "lead", task: "t", options: { machine: "box" } }))?.reason).toContain("remote-workers skill")
       expect((await child.launch({ agent: "claude", task: "t" }))?.reason).toContain("runner.type 'external-cli'")
     })
   })
@@ -1052,7 +1052,7 @@ describe("admitPlacement, once pi-subagents offers it (dormant on 0.90.0)", () =
       expect(gates.calls[0]?.requireForAllRunners).toBe(true)
       expect(typeof gates.calls[0]?.admitPlacement).toBe("function")
       expect(await gates.launch({ agent: "coder", task: "t", options: { machine: "box" } })).toBeUndefined()
-      expect((await gates.launch({ agent: "lead", task: "t", options: { machine: "box" } }))?.reason).toContain("offload skill")
+      expect((await gates.launch({ agent: "lead", task: "t", options: { machine: "box" } }))?.reason).toContain("remote-workers skill")
     })
   })
 
@@ -1100,7 +1100,7 @@ describe("admitPlacement, once pi-subagents offers it (dormant on 0.90.0)", () =
   test.each([
     ["an external runner", { runnerType: "external-cli" }, "runner.type 'external-cli'"],
     ["machine 'local'", { machine: "local" }, "new pane"],
-    ["a delegating agent", { tools: ["read", "subagent"] }, "offload skill"],
+    ["a delegating agent", { tools: ["read", "subagent"] }, "remote-workers skill"],
     ["no cwd on the machine", { cwd: undefined }, "without the child's cwd"],
   ])("%s is refused without a probe", async (_name, extra, reason) => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {

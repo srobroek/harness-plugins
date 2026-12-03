@@ -172,10 +172,6 @@
       "name": "modes",
       "version": "1.6.0",
     },
-    "plugins/offload": {
-      "name": "offload",
-      "version": "0.1.0",
-    },
     "plugins/parley": {
       "name": "parley",
       "version": "0.5.2",
@@ -195,6 +191,10 @@
     "plugins/quality": {
       "name": "quality",
       "version": "0.22.0",
+    },
+    "plugins/remote-workers": {
+      "name": "remote-workers",
+      "version": "1.0.0",
     },
     "plugins/repomix": {
       "name": "repomix",
@@ -1321,7 +1321,6 @@
 
     "object-assign": ["object-assign@4.1.1", "", {}, "sha512-rJgTQnkUnH1sFw8yT6VSU3zD3sWmu6sZhIseY8VX+GRu3P6F7Fu+JNDoXfklElbLJSnc3FUQHVe4cU5hj+BcUg=="],
 
-    "offload": ["offload@workspace:plugins/offload"],
 
     "onetime": ["onetime@6.0.0", "", { "dependencies": { "mimic-fn": "^4.0.0" } }, "sha512-1FlR+gjXK7X+AsAHso35MnyN5KqGwJRi/31ft6x0M194ht7S+rWAvd7PHss9xSKMzE0asv1pyIHaJYq+BbacAQ=="],
 
@@ -1442,6 +1441,8 @@
     "redis": ["redis@6.3.1", "", { "dependencies": { "@redis/bloom": "6.3.1", "@redis/client": "6.3.1", "@redis/json": "6.3.1", "@redis/search": "6.3.1", "@redis/time-series": "6.3.1" } }, "sha512-mV96ZKxQ4CGn3SyEGaY0Lb9YA443mdVey3c+mdr0NAUaBxiOZGoYCWX8PoM55kictSOmxlJRtZJxIsmZm3jL+w=="],
 
     "registry-auth-token": ["registry-auth-token@5.1.1", "", { "dependencies": { "@pnpm/npm-conf": "^3.0.2" } }, "sha512-P7B4+jq8DeD2nMsAcdfaqHbssgHtZ7Z5+++a5ask90fvmJ8p5je4mOa+wzu+DB4vQ5tdJV/xywY+UnVFeQLV5Q=="],
+
+    "remote-workers": ["remote-workers@workspace:plugins/remote-workers"],
 
     "repomix": ["repomix@workspace:plugins/repomix"],
 

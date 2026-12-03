@@ -145,7 +145,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const now = deps.now ?? Date.now
   const pinFor = deps.pinFor ?? sessionPinFor
   const readHeader = deps.readHeader ?? readSessionHeader
-  // The machine this pi runs on, matched against an epic's offload_host; independent of the actor.
+  // The machine this pi runs on, matched against an epic's remote_workers_host; independent of the actor.
   const host = hostIdentity(deps.env ?? process.env, deps.hostname)
   // A pi started from a shell this plugin pinned inherits that pin; each session resolves its own.
   const baseEnv = (): NodeJS.ProcessEnv => withoutInheritedPin(deps.env ?? process.env)

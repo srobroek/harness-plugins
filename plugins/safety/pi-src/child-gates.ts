@@ -104,7 +104,7 @@ export function notInForce(problems: readonly GateProblem[]): string {
 }
 
 /** The text of the delegation refusal. */
-const DELEGATES = "Launch it locally, or broker its helpers through the orchestrator (offload skill)."
+const DELEGATES = "Launch it locally, or broker its helpers through the orchestrator (remote-workers skill)."
 
 /** The refusal for one child's placement at the tool call, or undefined when it may start. */
 export function placementRefusal(placement: Placement, admitsPlacements: boolean): string | undefined {

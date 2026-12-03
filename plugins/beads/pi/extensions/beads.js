@@ -6005,8 +6005,8 @@ function closeEvidenceRefusal(reasons, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS) 
   }
   return;
 }
-var OFFLOAD_HOST_KEY = "offload_host";
-function offloadHostOf(metadata) {
+var REMOTE_WORKERS_HOST_KEY = "remote_workers_host";
+function remoteAgentsHostOf(metadata) {
   if (metadata === undefined || metadata === null || metadata === "")
     return {};
   let value = metadata;
@@ -6019,11 +6019,11 @@ function offloadHostOf(metadata) {
   }
   if (value === null || typeof value !== "object" || Array.isArray(value))
     return { unreadable: "its metadata is not an object" };
-  const host = value[OFFLOAD_HOST_KEY];
+  const host = value[REMOTE_WORKERS_HOST_KEY];
   if (host === undefined)
     return {};
   if (typeof host !== "string" || host.trim() === "")
-    return { unreadable: `its ${OFFLOAD_HOST_KEY} is not a host label` };
+    return { unreadable: `its ${REMOTE_WORKERS_HOST_KEY} is not a host label` };
   return { host: host.trim() };
 }
 function parentsOf(row) {
@@ -6065,12 +6065,12 @@ function issueRows(output) {
   return rows;
 }
 function ancestry(row) {
-  const host = offloadHostOf(row.metadata);
+  const host = remoteAgentsHostOf(row.metadata);
   const edges = parentsOf(row);
   const unreadable = host.unreadable ?? edges.unreadable ?? (edges.parents.length > 1 ? `it has ${edges.parents.length} parents` : undefined);
   return {
     ...edges.parents.length === 0 ? {} : { parents: edges.parents },
-    ...host.host === undefined ? {} : { offloadHost: host.host },
+    ...host.host === undefined ? {} : { remoteAgentsHost: host.host },
     ...unreadable === undefined ? {} : { ancestryUnreadable: unreadable }
   };
 }
@@ -6082,8 +6082,8 @@ async function ancestorReservations(row, show, maxDepth = MAX_HOST_DEPTH) {
   for (let read = 0;; read++) {
     if (current.ancestryUnreadable !== undefined)
       return { failure: `${current.id}: ${current.ancestryUnreadable}` };
-    if (current.offloadHost !== undefined)
-      reservations.push({ owner: current.id, host: current.offloadHost });
+    if (current.remoteAgentsHost !== undefined)
+      reservations.push({ owner: current.id, host: current.remoteAgentsHost });
     const parent = current.parents?.[0];
     if (parent === undefined)
       return { reservations };
@@ -6275,13 +6275,13 @@ async function epicHostRefusal(site, rows, lookup, deps) {
     if (deps.host === undefined)
       return {
         gate: EPIC_HOST_GATE,
-        cause: `${row.id} is under ${blocking.owner}, whose ${OFFLOAD_HOST_KEY}=${blocking.host} reserves it for one host, and this machine's host is unknown (no BEADS_NODE_ID and no hostname)`,
+        cause: `${row.id} is under ${blocking.owner}, whose ${REMOTE_WORKERS_HOST_KEY}=${blocking.host} reserves it for one host, and this machine's host is unknown (no BEADS_NODE_ID and no hostname)`,
         resolution: "export BEADS_NODE_ID=<this machine's label> and retry"
       };
     return {
       gate: EPIC_HOST_GATE,
-      cause: `${row.id} is under ${blocking.owner}, whose ${OFFLOAD_HOST_KEY}=${blocking.host} reserves its beads for that host; this session runs on ${deps.host}`,
-      resolution: `leave it to ${blocking.host}; only the epic's owner moves the field, with \`bd update ${blocking.owner} --set-metadata ${OFFLOAD_HOST_KEY}=${deps.host}\``
+      cause: `${row.id} is under ${blocking.owner}, whose ${REMOTE_WORKERS_HOST_KEY}=${blocking.host} reserves its beads for that host; this session runs on ${deps.host}`,
+      resolution: `leave it to ${blocking.host}; only the epic's owner moves the field, with \`bd update ${blocking.owner} --set-metadata ${REMOTE_WORKERS_HOST_KEY}=${deps.host}\``
     };
   }
   return;

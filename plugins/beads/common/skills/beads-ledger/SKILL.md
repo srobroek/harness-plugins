@@ -268,7 +268,7 @@ A ledger shared across machines (one Dolt remote) follows these rules wherever a
 `bd` write happens. Set it up with the `beads-setup` skill (FEDERATED LEDGER):
 an https remote and a `BEADS_NODE_ID` per machine.
 
-Offloaded work runs as leaf agents only. The orchestrator, landing and the
+Remote work runs as leaf agents only. The orchestrator, landing and the
 ledger stay on the home machine. A remote leaf normally makes no ledger writes:
 its orchestrator claims and closes the leaf's beads, and records its progress.
 The rules below still bind any host that does write.
@@ -303,10 +303,10 @@ The rules below still bind any host that does write.
   unless bd receives a literal `--id`). Use `--any-replica --id ID` only when
   that host is gone for good. Apply the bulk reclaim recipe under BULK MUTATION
   only to beads this host granted.
-- **Epic host.** An epic may carry `offload_host=<label>` in its metadata
-  (`bd update EPIC --set-metadata offload_host=<label>`). A lane on another host
+- **Epic host.** An epic may carry `remote_workers_host=<label>` in its metadata
+  (`bd update EPIC --set-metadata remote_workers_host=<label>`). A lane on another host
   does not claim that epic's beads, its own or any descendant's, until the epic's
-  owner moves the field. A nearer bead's `offload_host` does not override its
+  owner moves the field. A nearer bead's `remote_workers_host` does not override its
   epic's. On pi the claim gate (`bd-epic-host-gate`) refuses such a claim, and a
   claim whose ancestry it cannot read in full; on other harnesses, check the
   epic before claiming.

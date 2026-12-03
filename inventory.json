@@ -2134,55 +2134,6 @@
       ]
     },
     {
-      "name": "offload",
-      "version": "1.0.0",
-      "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
-      "category": "development",
-      "harnesses": {
-        "pi": {
-          "skills": [
-            "offload"
-          ],
-          "agents": [],
-          "commands": [],
-          "rules": [],
-          "hooks": [],
-          "tools": [],
-          "extensions": [
-            "offload"
-          ],
-          "mcp": []
-        }
-      },
-      "scope": "global",
-      "prerequisites": [
-        {
-          "bin": "herdr",
-          "for": "the saved-machine catalog (herdr machine list --json) that every offload tool resolves its machine through",
-          "required": true,
-          "install": {
-            "url": "https://herdr.dev"
-          }
-        },
-        {
-          "bin": "ssh",
-          "for": "running the offload scripts on a saved machine, with BatchMode and strict host keys",
-          "required": true,
-          "install": {
-            "url": "https://www.openssh.com"
-          }
-        },
-        {
-          "bin": "git",
-          "for": "the clone, fetch and worktree work on the machine, and the probe's clone check",
-          "required": true,
-          "install": {
-            "url": "https://git-scm.com/downloads"
-          }
-        }
-      ]
-    },
-    {
       "name": "parley",
       "version": "0.5.2",
       "description": "Ask the user rounds of typed questions in a TUI panel, with recommended answers, notes and deferrals.",
@@ -2469,6 +2420,55 @@
       },
       "scope": "global",
       "piName": "pi-code-quality"
+    },
+    {
+      "name": "remote-workers",
+      "version": "1.0.0",
+      "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
+      "category": "development",
+      "harnesses": {
+        "pi": {
+          "skills": [
+            "remote-workers"
+          ],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "remote-workers"
+          ],
+          "mcp": []
+        }
+      },
+      "scope": "global",
+      "prerequisites": [
+        {
+          "bin": "herdr",
+          "for": "the saved-machine catalog (herdr machine list --json) that every remote-workers tool resolves its machine through",
+          "required": true,
+          "install": {
+            "url": "https://herdr.dev"
+          }
+        },
+        {
+          "bin": "ssh",
+          "for": "running the remote-workers scripts on a saved machine, with BatchMode and strict host keys",
+          "required": true,
+          "install": {
+            "url": "https://www.openssh.com"
+          }
+        },
+        {
+          "bin": "git",
+          "for": "the clone, fetch and worktree work on the machine, and the probe's clone check",
+          "required": true,
+          "install": {
+            "url": "https://git-scm.com/downloads"
+          }
+        }
+      ]
     },
     {
       "name": "repomix",
