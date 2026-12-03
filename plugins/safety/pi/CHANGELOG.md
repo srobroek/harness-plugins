@@ -1,3 +1,9 @@
+## safety [3.3.3](https://github.com/srobroek/harness-plugins/compare/safety--v3.3.2...safety--v3.3.3) (2026-12-03)
+
+### Bug Fixes
+
+* **kit:** bump @srobroek/harness-kit to 1.11.1 (prereq probe timeout) ([206f2c4](https://github.com/srobroek/harness-plugins/commit/206f2c4c6c0dee08d9f06977db78f778b2fd1bf6))
+
 ## safety [3.3.2](https://github.com/srobroek/harness-plugins/compare/safety--v3.3.1...safety--v3.3.2) (2026-12-03)
 
 ### Bug Fixes
