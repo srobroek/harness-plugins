@@ -4,6 +4,7 @@ import {
   type ExecOptions,
   execBounded,
   findMachine,
+  identityAgentArgs,
   localTransport,
   machineTransport,
   parseMachines,
@@ -90,7 +91,7 @@ describe("commands", () => {
     expect(args).toContain("BatchMode=yes")
     expect(args).toContain("StrictHostKeyChecking=yes")
     expect(args).toContain("ForwardAgent=no")
-    expect(args).toContain("IdentityAgent=/tmp/agent.sock")
+    expect(args).toContain("IdentityAgent=SSH_AUTH_SOCK")
     expect(args.slice(-3)).toEqual(["--", "user@builder.example", "cmd"])
     expect(sshEnv({ HOME: "/h", SECRET_TOKEN: "s", PATH: "/evil" })).toEqual({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: "/h" })
   })
@@ -168,5 +169,21 @@ describe("execBounded and localTransport", () => {
     const result = await execBounded("remote-workers-no-such-program", [], { env: process.env, timeoutMs: 1_000 })
     expect(result.code).toBeNull()
     expect(result.error).toBeDefined()
+  })
+})
+
+describe("identityAgentArgs", () => {
+  const sock = '/tmp/a b/%h$X"q\\z.sock'
+  test("passes a fixed option and keeps the literal path in the environment", () => {
+    expect(identityAgentArgs(sock)).toEqual(["-o", "IdentityAgent=SSH_AUTH_SOCK"])
+    expect(sshEnv({ SSH_AUTH_SOCK: sock }).SSH_AUTH_SOCK).toBe(sock)
+    expect(sshArgs("t", "c", { SSH_AUTH_SOCK: sock }).join(" ")).not.toContain("a b")
+    expect(identityAgentArgs(undefined)).toEqual([])
+    expect(identityAgentArgs("")).toEqual([])
+  })
+  test.skipIf(!Bun.which("ssh"))("ssh reads the socket name from the environment", () => {
+    const r = Bun.spawnSync(["ssh", "-F", "/dev/null", "-G", ...identityAgentArgs(sock), "localhost"], { env: { PATH: process.env.PATH ?? "", SSH_AUTH_SOCK: sock } })
+    expect(r.exitCode).toBe(0)
+    expect(r.stdout.toString().split("\n")).toContain("identityagent SSH_AUTH_SOCK")
   })
 })

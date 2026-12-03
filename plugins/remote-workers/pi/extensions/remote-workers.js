@@ -431,12 +431,15 @@ function remoteCommand(script, args) {
   return shellScriptCommand(`PATH="${REMOTE_PATH}"; export PATH
 ${script}`, args);
 }
+function identityAgentArgs(sock) {
+  return sock ? ["-o", "IdentityAgent=SSH_AUTH_SOCK"] : [];
+}
 function sshArgs(target, command, env) {
-  const agent = env.SSH_AUTH_SOCK ? ["-o", `IdentityAgent=${env.SSH_AUTH_SOCK}`] : [];
+  const agent = identityAgentArgs(env.SSH_AUTH_SOCK);
   return [...SSH_OPTIONS, ...agent, "--", target, command];
 }
 function sshEnv(env) {
-  return { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", ...env.HOME ? { HOME: env.HOME } : {} };
+  return { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", ...env.HOME ? { HOME: env.HOME } : {}, ...env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: env.SSH_AUTH_SOCK } : {} };
 }
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);

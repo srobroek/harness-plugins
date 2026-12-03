@@ -13,6 +13,11 @@ import path from "node:path"
 import type { MachineResolver, MachineTransport, TransportResult } from "./attestation.ts"
 
 /** The ssh options pi-subagents passes for saved-machine commands (`HERDR_SSH_BASE` in pi-subagents 0.90.0). */
+/** The `-o IdentityAgent` pair. The fixed value `SSH_AUTH_SOCK` makes ssh read the path from its environment, so spaces, `%` and `$` in the path are never parsed. Empty without a socket. */
+export function identityAgentArgs(sock: string | undefined): string[] {
+	return sock ? ["-o", "IdentityAgent=SSH_AUTH_SOCK"] : []
+}
+
 export const SSH_OPTIONS = [
 	"-T",
 	"-o",
@@ -177,7 +182,7 @@ export function createHerdrTransport({
 			sshBin,
 			[
 				...SSH_OPTIONS,
-				...(env.SSH_AUTH_SOCK ? ["-o", `IdentityAgent=${env.SSH_AUTH_SOCK}`] : []),
+				...identityAgentArgs(env.SSH_AUTH_SOCK),
 				resolved.target,
 				`sh -c ${quote(REMOTE_PLAN_COMMAND)} sh ${cwdArgument(resolved.cwd).join(" ")}`.trimEnd(),
 			],

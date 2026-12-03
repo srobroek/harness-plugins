@@ -1559,6 +1559,9 @@ export default function (pi) {
 import { spawn } from "child_process";
 import { readFileSync as readFileSync6 } from "fs";
 import path5 from "path";
+function identityAgentArgs(sock) {
+  return sock ? ["-o", "IdentityAgent=SSH_AUTH_SOCK"] : [];
+}
 var SSH_OPTIONS = [
   "-T",
   "-o",
@@ -1690,7 +1693,7 @@ function createHerdrTransport({
   };
   const transport = (resolved, signal) => run(sshBin, [
     ...SSH_OPTIONS,
-    ...env.SSH_AUTH_SOCK ? ["-o", `IdentityAgent=${env.SSH_AUTH_SOCK}`] : [],
+    ...identityAgentArgs(env.SSH_AUTH_SOCK),
     resolved.target,
     `sh -c ${quote(REMOTE_PLAN_COMMAND)} sh ${cwdArgument(resolved.cwd).join(" ")}`.trimEnd()
   ], sshEnv(env), signal);
