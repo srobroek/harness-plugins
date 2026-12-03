@@ -1,3 +1,9 @@
+## autopilot [1.4.5](https://github.com/srobroek/harness-plugins/compare/autopilot--v1.4.4...autopilot--v1.4.5) (2026-12-03)
+
+### Bug Fixes
+
+* **kit:** bump @srobroek/harness-kit to 1.11.1 (prereq probe timeout) ([206f2c4](https://github.com/srobroek/harness-plugins/commit/206f2c4c6c0dee08d9f06977db78f778b2fd1bf6))
+
 ## autopilot [1.4.4](https://github.com/srobroek/harness-plugins/compare/autopilot--v1.4.3...autopilot--v1.4.4) (2026-11-29)
 
 ### Bug Fixes
