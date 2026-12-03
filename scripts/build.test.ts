@@ -97,6 +97,7 @@ describe("readBuild", () => {
         entries: { index: "index" },
         claudeEntries: { hook: "claude-hook" },
         piEntries: {},
+        piScripts: {},
         claudeAgents: ["a"],
         piAgents: true,
       })
@@ -108,7 +109,7 @@ describe("readBuild", () => {
   test("an OpenCode-only plugin without entries builds nothing", () => {
     const dir = manifest({ harnesses: ["opencode"] })
     try {
-      expect(readBuild(dir)).toEqual({ claude: false, harnesses: ["opencode"], entries: {}, claudeEntries: {}, piEntries: {}, piAgents: true })
+      expect(readBuild(dir)).toEqual({ claude: false, harnesses: ["opencode"], entries: {}, claudeEntries: {}, piEntries: {}, piScripts: {}, piAgents: true })
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

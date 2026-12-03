@@ -16,6 +16,7 @@
     "LICENSE",
     "README.md",
     "_kit",
+    "child-gates-plan.js",
     "extensions"
   ],
   "publishConfig": {
@@ -33,6 +34,7 @@
   },
   "pi": {
     "extensions": [
+      "./extensions/child-gates.js",
       "./extensions/safety.js",
       "./_kit/prereqs.ts"
     ]

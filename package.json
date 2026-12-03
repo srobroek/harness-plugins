@@ -53,6 +53,7 @@
     "effect": "4.1.7",
     "fast-xml-parser": "5.12.1",
     "jsonc-parser": "3.3.1",
+    "pi-subagents": "0.90.0",
     "semantic-release": "25.0.9",
     "solid-js": "1.9.19",
     "spdx-expression-parse": "5.0.0",
