@@ -1,3 +1,9 @@
+## agent-coder [0.18.1](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.18.0...agent-coder--v0.18.1) (2026-12-03)
+
+### Bug Fixes
+
+* **kit:** bump @srobroek/harness-kit to 1.11.1 (prereq probe timeout) ([206f2c4](https://github.com/srobroek/harness-plugins/commit/206f2c4c6c0dee08d9f06977db78f778b2fd1bf6))
+
 ## agent-coder [0.18.0](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.17.0...agent-coder--v0.18.0) (2026-12-03)
 
 ### Features
