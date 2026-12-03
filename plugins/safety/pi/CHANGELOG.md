@@ -1,3 +1,9 @@
+## safety [3.4.0](https://github.com/srobroek/harness-plugins/compare/safety--v3.3.3...safety--v3.4.0) (2026-12-03)
+
+### Features
+
+* **safety:** /safety trust <id> trusts a refused directory's repository for the session ([f25b5fa](https://github.com/srobroek/harness-plugins/commit/f25b5fa8cd9ee69bf7db0635c4c0df361a1cc8bf))
+
 ## safety [3.3.3](https://github.com/srobroek/harness-plugins/compare/safety--v3.3.2...safety--v3.3.3) (2026-12-03)
 
 ### Bug Fixes
