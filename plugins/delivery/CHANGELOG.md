@@ -1,3 +1,9 @@
+## delivery [0.21.1](https://github.com/srobroek/harness-plugins/compare/delivery--v0.21.0...delivery--v0.21.1) (2026-12-03)
+
+### Bug Fixes
+
+* **kit:** bump @srobroek/harness-kit to 1.11.1 (prereq probe timeout) ([206f2c4](https://github.com/srobroek/harness-plugins/commit/206f2c4c6c0dee08d9f06977db78f778b2fd1bf6))
+
 ## delivery [0.21.0](https://github.com/srobroek/harness-plugins/compare/delivery--v0.20.0...delivery--v0.21.0) (2026-12-03)
 
 ### Features
