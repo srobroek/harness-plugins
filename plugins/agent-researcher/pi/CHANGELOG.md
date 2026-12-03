@@ -1,3 +1,9 @@
+## agent-researcher [0.15.0](https://github.com/srobroek/harness-plugins/compare/agent-researcher--v0.14.0...agent-researcher--v0.15.0) (2026-12-03)
+
+### Features
+
+* **offload:** run leaf agents on Herdr saved machines ([6810092](https://github.com/srobroek/harness-plugins/commit/6810092829fc715d000d4dbca064f3fd13e2446d))
+
 ## agent-researcher [0.14.0](https://github.com/srobroek/harness-plugins/compare/agent-researcher--v0.13.0...agent-researcher--v0.14.0) (2026-12-02)
 
 ### Features
