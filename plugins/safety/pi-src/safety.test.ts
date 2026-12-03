@@ -32,6 +32,7 @@ import {
   resultPatch,
   STOP,
   settle,
+  trustHint,
   unresolvedMessage,
   type Verdict,
 } from "./safety.ts"
@@ -233,6 +234,7 @@ describe("gateBash evidence-based asks", () => {
     expect(await gateBash(`cd ${repo} && git -C migrations status`, plain, config())).toEqual({
       kind: "ask",
       message: externalMessage([{ resource: `${repo}/migrations/*`, save: `${repo}/*` }]),
+      trust: [repo],
     })
     expect(await gateBash('cd "$X" && git worktree remove wt', repo, config())).toEqual({ kind: "block", reason: UNKNOWN_DIRECTORY_REMOVAL })
     const deleted = await gateBash('cd "$X" && git branch -D local', repo, config())
@@ -286,6 +288,7 @@ describe("gateBash directory flags in the session repository's worktrees", () =>
     expect(await gateBash(`cd ${repo}; bun install --cwd x`, main, config())).toEqual({
       kind: "ask",
       message: externalMessage([{ resource: `${repo}/x/*`, save: `${repo}/*` }]),
+      trust: [repo],
     })
     expect(await gateBash('cd "$X"; bun install --cwd x', main, config())).toEqual({ kind: "ask", message: unresolvedMessage(["x"]) })
   })
@@ -318,6 +321,7 @@ describe("gateBash directory flags in the session repository's worktrees", () =>
     expect(await gateBash(into(join(rooted, "lane")), main, config())).toEqual({
       kind: "ask",
       message: externalMessage([{ resource: `${rooted}/lane/infra/*`, save: `${rooted}/lane/*` }]),
+      trust: [join(rooted, "lane")],
     })
     expect(await gateBash(into(join(rooted, "plain")), main, config({ worktreeRoots: [rooted] }))).toEqual({
       kind: "ask",
@@ -668,11 +672,106 @@ describe("the extension", () => {
       { value: "ask", label: "ask" },
       { value: "allow", label: "allow" },
     ])
+    expect(commands.get("safety")?.getArgumentCompletions?.("t")).toEqual([{ value: "trust", label: "trust" }])
     const ctx = context(true, repo)
     const id = refusalId(await fire("tool_call", bash("git stash drop"), ctx))
     await run(`allow ${id}`, ctx)
     await fire("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
     refusalId(await fire("tool_call", bash("git stash drop"), ctx))
+  })
+})
+
+describe("/safety trust", () => {
+  // Another repository, as the chezmoi source is to a session elsewhere, with a directory inside it.
+  const dotfiles = join(root, "dotfiles")
+  mkdirSync(join(dotfiles, "sub"), { recursive: true })
+  git(root, "init", "-q", "-b", "main", dotfiles)
+  const bash = (command: string) => ({ type: "tool_call", toolCallId: "8", toolName: "bash", input: { command } })
+  const lastNotice = (ctx: ReturnType<typeof context>) => ctx.ui.notify.mock.calls.at(-1)
+
+  test("gateBash names the repository root an external-directory ask could trust, and a trusted root is inside", async () => {
+    const verdict = await gateBash(`git -C ${dotfiles}/sub add .`, plain, config())
+    expect(verdict).toEqual({
+      kind: "ask",
+      message: externalMessage([{ resource: `${dotfiles}/sub/*`, save: `${dotfiles}/*` }]),
+      trust: [dotfiles],
+    })
+    const trusted = { ...config(), trusted: [dotfiles] }
+    expect(await gateBash(`git -C ${dotfiles}/sub add .`, plain, trusted)).toEqual({ kind: "run" })
+    expect(await gateBash(`git -C ${repo} status`, plain, trusted)).toEqual({
+      kind: "ask",
+      message: externalMessage([{ resource: `${repo}/*`, save: `${repo}/*` }]),
+      trust: [repo],
+    })
+  })
+
+  test("trusting an external-directory refusal lets later commands in that repository run for the session", async () => {
+    const { fire, run } = load()
+    const ctx = context(true)
+    const refusal = (await fire("tool_call", bash(`git -C ${dotfiles} add .`), ctx)) as { reason: string }
+    const id = refusalId(refusal)
+    expect(refusal.reason.endsWith(`${allowHint(id)}\n\n${trustHint(id, [dotfiles])}`)).toBe(true)
+    await run(`trust ${id.toUpperCase()}`, ctx)
+    expect(lastNotice(ctx)).toEqual([
+      `safety: trusting ${dotfiles} for the rest of this session: external-directory takes directories inside as inside. Every other check still runs.`,
+      "info",
+    ])
+    for (const command of [`git -C ${dotfiles} add .`, `git -C ${dotfiles} commit -m x`, `git -C ${dotfiles}/sub push`])
+      expect({ command, result: await fire("tool_call", bash(command), ctx) }).toEqual({ command, result: undefined })
+    await run("", ctx)
+    expect(ctx.ui.notify.mock.calls.some(([text]) => text.includes(`Trusted for this session (external-directory only): ${dotfiles}`))).toBe(true)
+  })
+
+  test("only an external-directory refusal of a directory in a repository can be trusted", async () => {
+    const { fire, run } = load()
+    const ctx = context(true, repo)
+    const rejected = (id: string) =>
+      `safety: refusal ${id} is not an external-directory refusal of a directory in a git repository, so /safety trust cannot trust it; /safety allow ${id} permits its command once.`
+    for (const command of ["git stash drop", "git -C /elsewhere/repo status", 'cd "$X" && git -C sub status']) {
+      const id = refusalId(await fire("tool_call", bash(command), ctx))
+      await run(`trust ${id}`, ctx)
+      expect({ command, notice: lastNotice(ctx) }).toEqual({ command, notice: [rejected(id), "error"] })
+    }
+    await run("trust zzzz", ctx)
+    expect(lastNotice(ctx)).toEqual(["safety: no refusal zzzz in this session; /safety allow lists them.", "error"])
+  })
+
+  test("a trusted root skips no other check or hard gate, and never reaches a child or a session without a UI", async () => {
+    const extension = createSafetyExtension({ settingsPath: join(root, "missing", "settings.json"), env: {} })
+    const parent = load({}, extension)
+    const child = load({}, extension)
+    const lead = context(true)
+    await parent.run(`trust ${refusalId(await parent.fire("tool_call", bash(`git -C ${dotfiles} add .`), lead))}`, lead)
+    expect(await parent.fire("tool_call", bash(`git -C ${dotfiles} commit -m 'x\n\nCo-Authored-By: Claude'`), lead)).toEqual({
+      block: true,
+      reason: MESSAGES.attribution,
+    })
+    expect(await parent.fire("tool_call", bash(`git -C ${dotfiles} add .`), lead)).toBeUndefined()
+    for (const [instance, ctx] of [
+      [child, context(false)],
+      [parent, context(false)],
+    ] as const) {
+      const refusal = (await instance.fire("tool_call", bash(`git -C ${dotfiles} add .`), ctx)) as { reason: string }
+      expect(refusal.reason.startsWith(`${NO_UI_REFUSAL}\n\nCommand, in ${plain}:\ngit -C ${dotfiles} add .`)).toBe(true)
+    }
+    const sub = context(false)
+    await child.run("trust abcd", sub)
+    expect(sub.ui.notify).not.toHaveBeenCalled()
+  })
+
+  test("a session end drops the trust, and an expired refusal cannot be trusted", async () => {
+    let now = 0
+    const { fire, run } = load({ now: () => now })
+    const ctx = context(true)
+    await run(`trust ${refusalId(await fire("tool_call", bash(`git -C ${dotfiles} add .`), ctx))}`, ctx)
+    expect(await fire("tool_call", bash(`git -C ${dotfiles} add .`), ctx)).toBeUndefined()
+    await fire("session_shutdown", { type: "session_shutdown", reason: "new" }, ctx)
+    const id = refusalId(await fire("tool_call", bash(`git -C ${dotfiles} add .`), ctx))
+    await run("", ctx)
+    expect(ctx.ui.notify.mock.calls.some(([text]) => text.includes("Trusted for this session"))).toBe(false)
+    now = PERMIT_MS
+    await run(`trust ${id}`, ctx)
+    expect(lastNotice(ctx)).toEqual([`safety: refusal ${id} expired after 30 minutes; let the agent run the command again for a new ID.`, "error"])
   })
 })
 

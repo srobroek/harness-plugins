@@ -10,7 +10,7 @@ import { lstatSync, readdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { commondirValue, markedCommonDir, physical, readBounded, verifyCheckout } from "@srobroek/opencode-lib/checkout-marker"
-import { type ExternalDirectory, externalDirectories, sessionRoots } from "@srobroek/opencode-lib/external-directories"
+import { type ExternalDirectory, externalDirectories, repositoryRoot, sessionRoots } from "@srobroek/opencode-lib/external-directories"
 import { DEFAULT_GIT_WRAPPERS, isGitCommand } from "@srobroek/opencode-lib/git-wrappers"
 import { leadingCd } from "@srobroek/opencode-lib/shell-command"
 import { under } from "@srobroek/opencode-lib/shell-write-targets"
@@ -290,8 +290,9 @@ function inLinkedWorktreeUnder(path: string, root: string): boolean {
 }
 
 /**
- * The `external_directory` resources for the flag directories outside {@link flagCheckRoots} and outside every
- * linked worktree under `worktreeRoots` (any repository's), each named as the command spelled it. Directories
+ * The `external_directory` resources for the flag directories outside {@link flagCheckRoots}, outside every
+ * linked worktree under `worktreeRoots` (any repository's) and outside every `trusted` real directory (the
+ * repositories `/safety trust` trusted on pi), each named as the command spelled it. Directories
  * compare by real path, so `/home/u/x` matches a root at `/local/home/u/x` when one links to the other, and a
  * symlink out of a root counts as outside. One whose real path cannot be read (a link loop) counts as outside too.
  */
@@ -299,9 +300,10 @@ export function externalFlagDirectories(
   dirs: readonly string[],
   sessionDirectory: string,
   worktreeRoots: readonly string[],
+  trusted: readonly string[] = [],
 ): ExternalDirectory[] {
   if (dirs.length === 0) return []
-  const roots = flagCheckRoots(sessionDirectory)
+  const roots = [...flagCheckRoots(sessionDirectory), ...trusted]
   const rooted = worktreeRoots.flatMap((root) => real(root) ?? [])
   const outside = dirs.filter((dir) => {
     const path = real(dir)
@@ -310,4 +312,18 @@ export function externalFlagDirectories(
   })
   // With no roots, `externalDirectories` builds the resources for exactly these directories.
   return externalDirectories(outside, [])
+}
+
+/**
+ * The real git repository roots that hold `dirs`, each once: what `/safety trust` trusts. A directory in no
+ * repository, one whose real path cannot be read, and a repository at `/` or `home` give none.
+ */
+export function flagRepositoryRoots(dirs: readonly string[], home: string = homedir()): string[] {
+  const roots = new Set<string>()
+  for (const dir of dirs) {
+    const path = real(dir)
+    const root = path === undefined ? undefined : repositoryRoot(path)
+    if (root !== undefined && root !== dirname(root) && root !== (real(home) ?? home)) roots.add(root)
+  }
+  return [...roots]
 }

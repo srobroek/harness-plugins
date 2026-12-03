@@ -4164,10 +4164,10 @@ function inLinkedWorktreeUnder(path, root) {
       return false;
   }
 }
-function externalFlagDirectories(dirs, sessionDirectory, worktreeRoots) {
+function externalFlagDirectories(dirs, sessionDirectory, worktreeRoots, trusted = []) {
   if (dirs.length === 0)
     return [];
-  const roots = flagCheckRoots(sessionDirectory);
+  const roots = [...flagCheckRoots(sessionDirectory), ...trusted];
   const rooted = worktreeRoots.flatMap((root) => real(root) ?? []);
   const outside = dirs.filter((dir) => {
     const path = real(dir);
