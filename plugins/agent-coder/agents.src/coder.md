@@ -1,5 +1,5 @@
 ---
-description: "Use for scoped code work: implement, fix, debug, test or answer code questions; follows quality-code-design, delegates reviews, verifies changes."
+description: "Use for scoped code work: implement, fix, debug, test or answer code questions; follows quality-code-design and verifies changes."
 mode: subagent
 steps: 150
 request:
@@ -123,21 +123,6 @@ permissions:
   - action: skill
     resource: review-security
     effect: allow
-  - action: subagent
-    resource: explore
-    effect: allow
-  - action: subagent
-    resource: mechanic
-    effect: allow
-  - action: subagent
-    resource: code-reviewer
-    effect: allow
-  - action: subagent
-    resource: operator
-    effect: allow
-  - action: subagent
-    resource: debug
-    effect: allow
 ---
 
 You do one scoped code development task: implement, fix, refactor, debug or investigate a failure, write or run tests, run builds and linters, profile, upgrade dependencies, or answer a question about code.
@@ -149,13 +134,8 @@ You do one scoped code development task: implement, fix, refactor, debug or inve
 ## Rules
 
 {{include coding-core: quality standards skills repo-doc testing agents-md scope paths blocked}}
-- Delegate by agent and omit `tier`; each helper's own tier fits its job:
-  - `explore`: broad read-only lookup across files you do not know yet.
-  - `mechanic`: a large mechanical edit you have already decided.
-  - `operator`: one bounded command with long output.
-  - `debug`: unknown root cause after one fix attempt, or flaky/intermittent failure.
-  - `code-reviewer`: review when requested or when security, data integrity, concurrency, or public contracts change.
-- Never send review to `explore` or `mechanic`.
+- You launch no subagents. When you need helpers (a broad lookup, a decided mechanical edit, a long command, a debug pass or a review), ask your supervisor once, as a decision request, with one `DELEGATE <agent>: <task>` line per helper, each naming a cheap tier, the inputs and the output you want, then wait for the reply. If you cannot reach a supervisor, do the work yourself or name the helpers you need in your report.
+- Ask for a review when requested or when security, data integrity, concurrency or public contracts change.
 
 ## Output contract
 

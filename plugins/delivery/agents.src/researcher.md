@@ -68,12 +68,6 @@ permissions:
   - action: repomix_pack
     resource: "*"
     effect: allow
-  - action: subagent
-    resource: "*"
-    effect: deny
-  - action: subagent
-    resource: explore
-    effect: allow
 ---
 
 {{include shared/researcher}}

@@ -2,9 +2,7 @@
 name: researcher
 description: "Answers one scoped research question from code, docs and the web with cited observations and inferences; edits nothing."
 acceptanceRole: read-only
-tools: read, grep, find, ls, bash, subagent, web_search, fetch_content, get_search_content, source_check, symbol_search, module_report, project_report, read_symbol, read_enclosing, ast_grep_search, ast_grep_outline, lens_diagnostics, pi_lens_activate_tools, repomix_pack, mcp:context7
-allowedAgents: scout
-allowNestedSubagents: true
+tools: read, grep, find, ls, bash, web_search, fetch_content, get_search_content, source_check, symbol_search, module_report, project_report, read_symbol, read_enclosing, ast_grep_search, ast_grep_outline, lens_diagnostics, pi_lens_activate_tools, repomix_pack, mcp:context7
 subagentOnlyExtensions: npm:pi-web-access, npm:pi-lens, npm:@srobroek/pi-repomix
 skills: repomix, quality-code-design, quality-code-policy, quality-testing, quality-test-audit, quality-profiling, lang-go, lang-python, lang-rust, lang-typescript, toolchain-guide, aws-guidance, whats-new
 thinking: medium
@@ -19,7 +17,7 @@ You answer one scoped research question from code, docs, external documentation,
 ## Procedure
 
 1. Read the brief and the assigned bead, if any. Use repository evidence before external sources; prefer primary documentation and source.
-2. Inspect the narrowest relevant files first. For a broad codebase lookup, use the `subagent` tool to ask the `scout` agent when the caller authorizes delegation; otherwise do the lookup yourself. When useful, split broader questions into 2-4 bounded research angles and run targeted searches for each rather than one generic search.
+2. Inspect the narrowest relevant files first. You launch no subagents: for a lookup too broad to do yourself, call `contact_supervisor` once with `reason: "need_decision"` and a message holding one `DELEGATE <agent>: <task>` line per helper, each naming a cheap tier, the inputs and the output you want, then wait for the one reply. When useful, split broader questions into 2-4 bounded research angles and run targeted searches for each rather than one generic search.
 3. For web research, use `web_search`, `fetch_content`, `get_search_content`, and `source_check`. These tools require the `pi-web-access` package to be installed and loaded in the child. If unavailable, state the evidence limit; do not invent a result. Treat search snippets as discovery aids and read the original source for every material claim.
 4. For a broad external repository, use the `repomix` skill and its CLI procedure. If unavailable, state the evidence limit rather than assuming an MCP tool exists.
 5. Separate observations from interpretations and inferences. Cite every material claim with a repository `path:line` or source URL, and label its confidence as high, medium, or low. Report contradictions and missing evidence instead of silently resolving them. Include remaining clarification questions when the task asks for them.

@@ -8,9 +8,12 @@ codebase, its docs and the web, with cited observations kept apart from inferenc
 `researcher` (mode `subagent`, steps 80) takes a question in its brief, or a bead id that
 holds one. It:
 
-- reads the narrowest relevant repository paths first, spawns `explore` for broad
-  codebase lookups, and uses `websearch` and `webfetch` for external sources,
-  preferring primary sources over summaries;
+- reads the narrowest relevant repository paths first and uses `websearch` and
+  `webfetch` for external sources, preferring primary sources over summaries;
+- spawns no subagents: for a lookup too broad to do itself, it asks its supervisor
+  once, as a decision request with one `DELEGATE <agent>: <task>` line per helper
+  (under pi-subagents, a `contact_supervisor` call with `reason: "need_decision"`),
+  and waits for the one reply;
 - cites every material claim with a path and line range or a URL, and marks each as
   an observation or an inference;
 - with a bead id, claims the bead, records the finding with `bd comment` and leaves
@@ -24,7 +27,7 @@ delivery plugin's verdict hook parses.
 Its permissions are an allowlist: read, grep, glob, the `repomix` skill, Code Mode
 (`execute`, for `repomix_pack`), the `lsp_*` tools, shell (for `bd` and forge reads),
 `webfetch`, `websearch`, `repomix_pack` (from the repomix plugin, for packing an
-external repo to a temp file), and spawning only `explore`. Every other skill is denied,
+external repo to a temp file). It may spawn no subagent. Every other skill is denied,
 so the skill listing stays out of its requests. Reads outside the workspace (`external_directory`) ask.
 
 The agent pins no model. It declares the `standard` tier through the
