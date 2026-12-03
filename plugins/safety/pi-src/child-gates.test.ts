@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import type { AdmitPlacement } from "./child-gates/admission.ts"
 import { AttestationCache, type GatePlan, type MachineTransport, selectorResolver } from "./child-gates/attestation.ts"
-import { type Discovery, discoverRegistries, FANOUT_CHILD_SOURCE, NESTED_LAUNCH_REASON, type ToolInfo } from "./child-gates/discovery.ts"
+import { type Discovery, discoverRegistries, FANOUT_CHILD_SOURCE, MIXED_SOURCES_REASON, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan } from "./child-gates/local-plan.ts"
 import {
   buildRegistrationPlan,
@@ -1013,50 +1013,34 @@ async function withArgv(extra: readonly string[], body: () => Promise<void>): Pr
 const OLD_CACHE_KEY = Symbol.for("srobroek.safety.child-gates.loaded-pi-subagents.v1")
 
 describe("a child session, where pi reports the launch tool as registered inline by pi-subagents", () => {
-  test("every launch is refused with the upstream gap named, and nothing is registered", async () => {
+  test("the exact inline source registers nothing and refuses no launch", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const shared = await realRegistry()
+      const discovery = await discoverRegistries(childTools())
+      expect(discovery).toEqual({ apis: [], problems: [], launchToolsFound: true, inheritedSnapshot: true })
       const child = realGates(dir, childTools())
       await child.start()
       expect(shared.resolveRequiredChildExtensions(child.sessionId)).toEqual([])
-      for (const input of [{ agent: "coder", task: "t" }, { action: "status" }]) {
-        const verdict = await child.launch(input)
-        expect(verdict?.block).toBe(true)
-        expect(verdict?.reason).toContain(NESTED_LAUNCH_REASON)
-        expect(verdict?.reason).toContain("from the top-level session")
-        expect(verdict?.reason).not.toContain("/reload")
-        expect(verdict?.reason).not.toContain(dir)
+      for (const input of [{ agent: "coder", task: "t" }, { action: "status" }, { action: "resume", id: "run-1", message: "go on" }]) {
+        expect(await child.launch(input)).toBeUndefined()
       }
       await child.stop()
     })
   })
 
-  test("a parent that found pi-subagents from a file in the same process does not make its child's launches pass", async () => {
-    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const parent = realGates(dir, launchTools(copyPiSubagents(path.join(dir, "npm/node_modules/pi-subagents"))))
-      await parent.start()
-      expect(await parent.launch({ agent: "coder", task: "t" })).toBeUndefined()
-      const child = realGates(dir, childTools())
-      await child.start()
-      expect((await child.launch({ agent: "coder", task: "t" }))?.reason).toContain(NESTED_LAUNCH_REASON)
-      await child.stop()
-      await parent.stop()
-    })
-  })
-
-  test("a child refuses even when the inherited snapshot would lack a gate installed after the parent registered", async () => {
-    // The parent registers [cg-self]; a gate then appears in settings. pi-subagents would start a grandchild with the
-    // parent's snapshot, so the child refuses rather than trust a registration of its own that the launch never reads.
+  test("the top-level session still registers and admits while a child in the same process registers nothing", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const shared = await realRegistry()
       const parent = realGates(dir, launchTools(copyPiSubagents(path.join(dir, "npm/node_modules/pi-subagents"))))
       await parent.start()
-      const inherited = shared.resolveRequiredChildExtensions(parent.sessionId).map((entry: { id: string }) => entry.id)
-      expect(inherited).toContain("cg-self")
+      const before = shared.resolveRequiredChildExtensions(parent.sessionId).map((entry: { id: string }) => entry.id)
+      expect(before).toContain("cg-self")
+      expect(await parent.launch({ agent: "coder", task: "t" })).toBeUndefined()
       const child = realGates(dir, childTools())
       await child.start()
-      expect((await child.launch({ agent: "coder", task: "t" }))?.reason).toContain(NESTED_LAUNCH_REASON)
+      expect(await child.launch({ agent: "coder", task: "t" })).toBeUndefined()
       expect(shared.resolveRequiredChildExtensions(child.sessionId)).toEqual([])
+      expect(shared.resolveRequiredChildExtensions(parent.sessionId).map((entry: { id: string }) => entry.id)).toEqual(before)
       await child.stop()
       await parent.stop()
     })
@@ -1068,7 +1052,10 @@ describe("a child session, where pi reports the launch tool as registered inline
       await withArgv([trap.file, `--extension=${trap.file}`], async () => {
         const discovery = await discoverRegistries(childTools())
         expect(discovery.apis).toEqual([])
-        expect(discovery.problems.map((problem) => problem.reason)).toEqual([NESTED_LAUNCH_REASON])
+        expect(discovery.problems).toEqual([])
+        const other = await discoverRegistries(childTools("other"))
+        expect(other.apis).toEqual([])
+        expect(other.problems.map((problem) => problem.reason)).toEqual(["pi does not report which file registered the subagent tool"])
       })
       expect(trap.imported()).toBe(false)
     })
@@ -1081,9 +1068,13 @@ describe("a child session, where pi reports the launch tool as registered inline
       const saved = Object.getOwnPropertyDescriptor(store, OLD_CACHE_KEY)
       store[OLD_CACHE_KEY] = new Set([trap.root])
       try {
+        const other = realGates(dir, childTools("other"))
+        await other.start()
+        expect((await other.launch({ agent: "coder", task: "t" }))?.reason).toContain("pi does not report which file registered the subagent tool")
+        await other.stop()
         const child = realGates(dir, childTools())
         await child.start()
-        expect((await child.launch({ agent: "coder", task: "t" }))?.reason).toContain(NESTED_LAUNCH_REASON)
+        expect(await child.launch({ agent: "coder", task: "t" })).toBeUndefined()
         await child.stop()
       } finally {
         if (saved) Object.defineProperty(store, OLD_CACHE_KEY, saved)
@@ -1093,28 +1084,40 @@ describe("a child session, where pi reports the launch tool as registered inline
     })
   })
 
-  test("the match is exact: another inline source stays unattributed", async () => {
-    for (const name of ["other", "pi-subagents:fanout-child-x", "pi-subagents:commands"]) {
-      const discovery = await discoverRegistries(childTools(name))
-      expect(discovery.apis).toEqual([])
-      expect(discovery.problems.map((problem) => problem.reason)).toEqual(["pi does not report which file registered the subagent tool"])
-    }
-  })
-
-  test("both launch tools inline give one refusal", async () => {
-    const tools: ToolInfo[] = [...childTools(), { name: "subagent_launch", sourceInfo: { path: FANOUT_CHILD_SOURCE } }]
-    const discovery = await discoverRegistries(tools)
-    expect(discovery.problems.map((problem) => problem.reason)).toEqual([NESTED_LAUNCH_REASON])
-    expect(discovery.launchToolsFound).toBe(true)
-  })
-
-  test("an inline launch tool refuses even beside one reported from a pi-subagents file", async () => {
+  test("the match is exact: any other inline name refuses every launch", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      for (const name of ["other", "pi-subagents:fanout-child-x", "pi-subagents:commands", "Pi-subagents:fanout-child"]) {
+        const discovery = await discoverRegistries(childTools(name))
+        expect(discovery.inheritedSnapshot).toBeUndefined()
+        expect(discovery.problems.map((problem) => problem.reason)).toEqual(["pi does not report which file registered the subagent tool"])
+        const gates = realGates(dir, childTools(name))
+        await gates.start()
+        const verdict = await gates.launch({ agent: "coder", task: "t" })
+        expect(verdict?.block).toBe(true)
+        expect(verdict?.reason).toContain("pi does not report which file registered the subagent tool")
+        await gates.stop()
+      }
+    })
+  })
+
+  test("both launch tools inline still mark an inherited snapshot", async () => {
+    const tools: ToolInfo[] = [...childTools(), { name: "subagent_launch", sourceInfo: { path: FANOUT_CHILD_SOURCE } }]
+    expect(await discoverRegistries(tools)).toEqual({ apis: [], problems: [], launchToolsFound: true, inheritedSnapshot: true })
+  })
+
+  test("an inline launch tool beside one reported from a pi-subagents file refuses every launch", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
       const entry = copyPiSubagents(path.join(dir, "pi-subagents"))
       const tools: ToolInfo[] = [...childTools(), { name: "subagent_launch", sourceInfo: { path: entry } }]
       const child = realGates(dir, tools)
       await child.start()
-      expect((await child.launch({ agent: "coder", task: "t" }, "subagent_launch"))?.reason).toContain(NESTED_LAUNCH_REASON)
+      for (const toolName of ["subagent", "subagent_launch"]) {
+        const verdict = await child.launch({ agent: "coder", task: "t" }, toolName)
+        expect(verdict?.block).toBe(true)
+        expect(verdict?.reason).toContain(MIXED_SOURCES_REASON)
+      }
+      expect(shared.resolveRequiredChildExtensions(child.sessionId).map((entry: { id: string }) => entry.id)).toContain("cg-self")
       await child.stop()
     })
   })

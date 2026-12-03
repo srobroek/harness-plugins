@@ -28,7 +28,7 @@ import {
 	type MachineTransport,
 	PROBE_TIMEOUT_MS,
 } from "./child-gates/attestation.ts"
-import { type Discovery, discoverRegistries, type GateProblem, LAUNCH_TOOLS, NESTED_LAUNCH_REASON, type ToolInfo } from "./child-gates/discovery.ts"
+import { type Discovery, discoverRegistries, type GateProblem, LAUNCH_TOOLS, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan, gitIsAncestor } from "./child-gates/local-plan.ts"
 import { DELEGATION_TOOLS, type Placement, parseLaunch, RESUME_FOREIGN, resolvePlacement } from "./child-gates/placement.ts"
 import { createPackageReader, getAgentDir, type PackageReader, readExtraPackages, SETTINGS_KEY, withFailureSentinel } from "./child-gates/registration.ts"
@@ -93,8 +93,6 @@ const REFUSED = "child-gates refused this subagent launch:"
 
 /** The refusal a launch gets while the session's gates are not in force: each package and reason, and no path. */
 export function notInForce(problems: readonly GateProblem[]): string {
-	if (problems.length > 0 && problems.every((problem) => problem.reason === NESTED_LAUNCH_REASON))
-		return `${REFUSED} ${NESTED_LAUNCH_REASON}. Start this child from the top-level session instead.`
 	return [
 		`${REFUSED} the child would start without its required safety gates.`,
 		...problems.map((problem) => `- ${problem.package}: ${problem.reason}`),
@@ -133,9 +131,17 @@ export function placementRefusal(placement: Placement, admitsPlacements: boolean
 
 /**
  * One session's registration: the problems that keep its gates out of force (path-free, for refusals), whether any
- * registry took it, and how to undo it.
+ * registry took it, and how to undo it. `inherited` marks a pi-subagents child session, whose launches use the snapshot
+ * it inherited: nothing is registered and no launch is refused.
  */
-type BaseRegistration = { sessionId: string; problems: GateProblem[]; registered: boolean; admitsPlacements: boolean; dispose?: () => void }
+type BaseRegistration = {
+	sessionId: string
+	problems: GateProblem[]
+	registered: boolean
+	admitsPlacements: boolean
+	inherited?: boolean
+	dispose?: () => void
+}
 /** A registration, with the run ids it admitted and the tool calls whose results still owe a run id. In memory only. */
 type Registration = BaseRegistration & { admitted: Set<string>; pending: Set<string> }
 
@@ -226,6 +232,10 @@ export function createChildGatesExtension({
 				details.push(errorText(error))
 			}
 			problems.push(...discovery.problems)
+			if (discovery.inheritedSnapshot && problems.length === 0) {
+				log("child-gates: a pi-subagents child session; its launches use the gates the parent passed down, so nothing is registered")
+				return { sessionId, problems: [], registered: false, admitsPlacements: false, inherited: true }
+			}
 			if (!discovery.launchToolsFound) {
 				log("child-gates: pi reports no subagent launch tools; nothing to register")
 				return { sessionId, problems: [NO_PI_SUBAGENTS], registered: false, admitsPlacements: false }
@@ -315,6 +325,8 @@ export function createChildGatesExtension({
 		pi.on("tool_call", async (event, ctx) => {
 			if (!LAUNCH_TOOLS.includes(event.toolName)) return undefined
 			const registration = await registrationFor(ctx.sessionManager.getSessionId())
+			// A pi-subagents child: pi-subagents forwards the inherited snapshot to every launch from it.
+			if (registration.inherited) return undefined
 			if (registration.problems.length > 0) return { block: true, reason: notInForce(registration.problems) }
 			if (!registration.registered) return { block: true, reason: notInForce([NO_PI_SUBAGENTS]) }
 			try {

@@ -356,7 +356,7 @@ function supportsPlacementAdmission(api) {
 var LAUNCH_TOOLS = ["subagent", "subagent_launch"];
 var PI_SUBAGENTS = "pi-subagents";
 var FANOUT_CHILD_SOURCE = "<inline:pi-subagents:fanout-child>";
-var NESTED_LAUNCH_REASON = "launches from a child session are refused: pi-subagents 0.90.0 starts them with the snapshot the child inherited, and exposes no way for child-gates to check that snapshot holds the current gates";
+var MIXED_SOURCES_REASON = "pi reports launch tools from both pi-subagents' child factory and a file, so child-gates cannot tell which gates a launch uses";
 var MAX_DEPTH = 6;
 async function packageRootOf(file) {
   let dir = path.dirname(path.resolve(file));
@@ -415,15 +415,15 @@ function sameRegistry(a, b) {
 }
 async function discoverRegistries(tools) {
   const launchTools = tools.filter((tool) => LAUNCH_TOOLS.includes(tool.name));
-  const problems = [];
+  const inline = launchTools.filter((tool) => tool.sourceInfo?.path === FANOUT_CHILD_SOURCE);
+  if (launchTools.length > 0 && inline.length === launchTools.length)
+    return { apis: [], problems: [], launchToolsFound: true, inheritedSnapshot: true };
+  const problems = inline.length > 0 ? [{ package: PI_SUBAGENTS, reason: MIXED_SOURCES_REASON }] : [];
   const roots = new Map;
   for (const tool of launchTools) {
     const source = tool.sourceInfo?.path;
-    if (source === FANOUT_CHILD_SOURCE) {
-      if (!problems.some((problem) => problem.reason === NESTED_LAUNCH_REASON))
-        problems.push({ package: PI_SUBAGENTS, reason: NESTED_LAUNCH_REASON });
+    if (source === FANOUT_CHILD_SOURCE)
       continue;
-    }
     if (typeof source !== "string" || !path.isAbsolute(source)) {
       problems.push({ package: PI_SUBAGENTS, reason: `pi does not report which file registered the ${tool.name} tool` });
       continue;
@@ -1719,8 +1719,6 @@ async function writeFailureSentinel(agentDir, failure) {
 }
 var REFUSED = "child-gates refused this subagent launch:";
 function notInForce(problems) {
-  if (problems.length > 0 && problems.every((problem) => problem.reason === NESTED_LAUNCH_REASON))
-    return `${REFUSED} ${NESTED_LAUNCH_REASON}. Start this child from the top-level session instead.`;
   return [
     `${REFUSED} the child would start without its required safety gates.`,
     ...problems.map((problem) => `- ${problem.package}: ${problem.reason}`),
@@ -1817,6 +1815,10 @@ function createChildGatesExtension({
         details.push(errorText3(error));
       }
       problems.push(...discovery.problems);
+      if (discovery.inheritedSnapshot && problems.length === 0) {
+        log("child-gates: a pi-subagents child session; its launches use the gates the parent passed down, so nothing is registered");
+        return { sessionId, problems: [], registered: false, admitsPlacements: false, inherited: true };
+      }
       if (!discovery.launchToolsFound) {
         log("child-gates: pi reports no subagent launch tools; nothing to register");
         return { sessionId, problems: [NO_PI_SUBAGENTS], registered: false, admitsPlacements: false };
@@ -1897,6 +1899,8 @@ function createChildGatesExtension({
       if (!LAUNCH_TOOLS.includes(event.toolName))
         return;
       const registration = await registrationFor(ctx.sessionManager.getSessionId());
+      if (registration.inherited)
+        return;
       if (registration.problems.length > 0)
         return { block: true, reason: notInForce(registration.problems) };
       if (!registration.registered)
