@@ -1,6 +1,6 @@
 {
   "name": "@srobroek/pi-offload",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
   "keywords": [
     "pi-package"
@@ -12,6 +12,7 @@
     "directory": "plugins/offload/pi"
   },
   "files": [
+    "CHANGELOG.md",
     "LICENSE",
     "README.md",
     "_kit",
