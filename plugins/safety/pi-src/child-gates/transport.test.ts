@@ -97,19 +97,29 @@ describe("the Herdr transport", () => {
 })
 
 describe("identityAgentArgs", () => {
-test("quotes a path with spaces", () => {
-	expect(identityAgentArgs("/tmp/a b/agent.sock")).toEqual(["-o", 'IdentityAgent="/tmp/a b/agent.sock"'])
-})
-test("refuses quote, backslash, newline and absent sockets", () => {
-	expect(identityAgentArgs('/tmp/a"b')).toEqual([])
-	expect(identityAgentArgs("/tmp/a\\b")).toEqual([])
-	expect(identityAgentArgs("/tmp/a\nb")).toEqual([])
-	expect(identityAgentArgs(undefined)).toEqual([])
-	expect(identityAgentArgs("")).toEqual([])
-})
-test.skipIf(!Bun.which("ssh"))("ssh accepts the quoted value", () => {
-	const sock = "/tmp/a b/agent.sock"
-	const out = Bun.spawnSync(["ssh", "-G", ...identityAgentArgs(sock), "localhost"]).stdout.toString()
-	expect(out).toContain(`identityagent ${sock}`)
-})
+	const sock = '/tmp/a b/%h$X"q\\z.sock'
+	test("passes a fixed option and keeps the literal path in the environment", async () => {
+		expect(identityAgentArgs(sock)).toEqual(["-o", "IdentityAgent=SSH_AUTH_SOCK"])
+		await withAgentDir(undefined, async (agentDir) => {
+		const calls: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = []
+		const run = async (file: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<TransportResult> => {
+			calls.push({ args, env })
+			return file === "herdr" ? { exitCode: 0, stdout: CATALOG } : { exitCode: 0, stdout: "{}" }
+		}
+		const { resolve, transport } = createHerdrTransport({ agentDir, herdrBin: "herdr", env: { PATH: "/x", SSH_AUTH_SOCK: sock }, run })
+		const resolution = await resolve("box", new AbortController().signal)
+		if (!resolution.ok) throw new Error("resolve failed")
+		await transport({ ...resolution.resolved, cwd: "/w" }, new AbortController().signal)
+		expect(calls[1]?.env.SSH_AUTH_SOCK).toBe(sock)
+		expect(calls[1]?.args.join(" ")).not.toContain("a b")
+		expect(calls[1]?.args).toContain("IdentityAgent=SSH_AUTH_SOCK")
+	})
+		expect(identityAgentArgs(undefined)).toEqual([])
+		expect(identityAgentArgs("")).toEqual([])
+	})
+	test.skipIf(!Bun.which("ssh"))("ssh reads the socket name from the environment", () => {
+		const r = Bun.spawnSync(["ssh", "-F", "/dev/null", "-G", ...identityAgentArgs(sock), "localhost"], { env: { PATH: process.env.PATH ?? "", SSH_AUTH_SOCK: sock } })
+		expect(r.exitCode).toBe(0)
+		expect(r.stdout.toString().split("\n")).toContain("identityagent SSH_AUTH_SOCK")
+	})
 })

@@ -69,10 +69,9 @@ export function remoteCommand(script: string, args: readonly string[]): string {
   return shellScriptCommand(`PATH="${REMOTE_PATH}"; export PATH\n${script}`, args)
 }
 
-/** The `-o IdentityAgent` pair; ssh splits option values on whitespace, so the path is quoted. Empty for an absent or unquotable socket. */
+/** The `-o IdentityAgent` pair. The fixed value `SSH_AUTH_SOCK` makes ssh read the path from its environment, so spaces, `%` and `$` in the path are never parsed. Empty without a socket. */
 export function identityAgentArgs(sock: string | undefined): string[] {
-  if (!sock || /["\\\n\r]/.test(sock)) return []
-  return ["-o", `IdentityAgent="${sock}"`]
+  return sock ? ["-o", "IdentityAgent=SSH_AUTH_SOCK"] : []
 }
 
 /** The ssh arguments for one remote command. */
@@ -81,9 +80,9 @@ export function sshArgs(target: string, command: string, env: NodeJS.ProcessEnv)
   return [...SSH_OPTIONS, ...agent, "--", target, command]
 }
 
-/** The environment ssh runs with: system PATH only, so no local setting reaches the far side. */
+/** The environment ssh runs with: system PATH, HOME and the agent socket, so no other local setting reaches the far side. */
 export function sshEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", ...(env.HOME ? { HOME: env.HOME } : {}) }
+  return { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", ...(env.HOME ? { HOME: env.HOME } : {}), ...(env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: env.SSH_AUTH_SOCK } : {}) }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

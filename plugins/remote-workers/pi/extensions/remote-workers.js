@@ -432,16 +432,14 @@ function remoteCommand(script, args) {
 ${script}`, args);
 }
 function identityAgentArgs(sock) {
-  if (!sock || /["\\\n\r]/.test(sock))
-    return [];
-  return ["-o", `IdentityAgent="${sock}"`];
+  return sock ? ["-o", "IdentityAgent=SSH_AUTH_SOCK"] : [];
 }
 function sshArgs(target, command, env) {
   const agent = identityAgentArgs(env.SSH_AUTH_SOCK);
   return [...SSH_OPTIONS, ...agent, "--", target, command];
 }
 function sshEnv(env) {
-  return { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", ...env.HOME ? { HOME: env.HOME } : {} };
+  return { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", ...env.HOME ? { HOME: env.HOME } : {}, ...env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: env.SSH_AUTH_SOCK } : {} };
 }
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);

@@ -1560,9 +1560,7 @@ import { spawn } from "child_process";
 import { readFileSync as readFileSync6 } from "fs";
 import path5 from "path";
 function identityAgentArgs(sock) {
-  if (!sock || /["\\\n\r]/.test(sock))
-    return [];
-  return ["-o", `IdentityAgent="${sock}"`];
+  return sock ? ["-o", "IdentityAgent=SSH_AUTH_SOCK"] : [];
 }
 var SSH_OPTIONS = [
   "-T",
