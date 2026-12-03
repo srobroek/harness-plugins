@@ -495,7 +495,7 @@ describe("reclaim host gate", () => {
 
 describe("claim detection", () => {
   test("a redirect attached to an option is split off before the options are read", async () => {
-    const ledger = { "ab-epic": { status: "open", metadata: { offload_host: "lane-b" } }, "ab-task": { status: "open", parent: "ab-epic" } }
+    const ledger = { "ab-epic": { status: "open", metadata: { remote_agents_host: "lane-b" } }, "ab-task": { status: "open", parent: "ab-epic" } }
     expect((await decide("bd update ab-task --claim>log", ledger))?.gate).toBe(EPIC_HOST_GATE)
     expect((await decide("bd update ab-task --claim 2>&1 >log", ledger))?.gate).toBe(EPIC_HOST_GATE)
     expect(reclaimRefusal("bd reclaim --any-replica>log")?.gate).toBe(RECLAIM_HOST_GATE)
@@ -503,7 +503,7 @@ describe("claim detection", () => {
   })
 
   test("--help counts only in an option position", async () => {
-    const ledger = { "ab-epic": { status: "open", metadata: { offload_host: "lane-b" } }, "ab-task": { status: "open", parent: "ab-epic" } }
+    const ledger = { "ab-epic": { status: "open", metadata: { remote_agents_host: "lane-b" } }, "ab-task": { status: "open", parent: "ab-epic" } }
     expect((await decide("bd update ab-task --notes --help --claim", ledger))?.gate).toBe(EPIC_HOST_GATE)
     expect((await decide("bd update ab-task --claim --notes=-h", ledger))?.gate).toBe(EPIC_HOST_GATE)
     expect(reclaimRefusal("bd reclaim --any-replica --label --help")?.gate).toBe(RECLAIM_HOST_GATE)
@@ -571,21 +571,21 @@ describe("claim detection", () => {
 
 describe("epic host gate", () => {
   const ledger: Record<string, Bead> = {
-    "ab-epic": { status: "open", metadata: { offload_host: "lane-b" } },
+    "ab-epic": { status: "open", metadata: { remote_agents_host: "lane-b" } },
     "ab-feat": { status: "open", parent: "ab-epic" },
     "ab-task": { status: "open", parent: "ab-feat" },
     "ab-free": { status: "open" },
-    "ab-text": { status: "open", metadata: '{"offload_host":"lane-b"}' },
+    "ab-text": { status: "open", metadata: '{"remote_agents_host":"lane-b"}' },
     "ab-dep": { status: "open", dependencies: [{ id: "ab-epic", dependency_type: "parent-child" }, { id: "ab-free", dependency_type: "blocks" }] },
-    "ab-near": { status: "open", parent: "ab-epic", metadata: { offload_host: "home" } },
+    "ab-near": { status: "open", parent: "ab-epic", metadata: { remote_agents_host: "home" } },
   }
 
   test("refuses a claim under an epic another host owns, naming the owner and the move", async () => {
     const refusal = await decide("bd update ab-task --claim", ledger, [], ACTOR, "home")
     expect(refusal?.gate).toBe(EPIC_HOST_GATE)
-    expect(refusal?.cause).toContain("ab-task is under ab-epic, whose offload_host=lane-b")
+    expect(refusal?.cause).toContain("ab-task is under ab-epic, whose remote_agents_host=lane-b")
     expect(refusal?.cause).toContain("runs on home")
-    expect(refusal?.resolution).toContain("bd update ab-epic --set-metadata offload_host=home")
+    expect(refusal?.resolution).toContain("bd update ab-epic --set-metadata remote_agents_host=home")
   })
 
   test("lets the owning host claim, whatever the case of its label", async () => {
@@ -600,9 +600,9 @@ describe("epic host gate", () => {
     expect((await decide("bd update ab-dep --claim", ledger))?.cause).toContain("under ab-epic")
   })
 
-  test("a nearer bead's offload_host does not override its epic's", async () => {
+  test("a nearer bead's remote_agents_host does not override its epic's", async () => {
     const refusal = await decide("bd update ab-near --claim", ledger, [], ACTOR, "home")
-    expect(refusal?.cause).toContain("under ab-epic, whose offload_host=lane-b")
+    expect(refusal?.cause).toContain("under ab-epic, whose remote_agents_host=lane-b")
   })
 
   test("an unknown host refuses a reserved bead and claims a free one", async () => {

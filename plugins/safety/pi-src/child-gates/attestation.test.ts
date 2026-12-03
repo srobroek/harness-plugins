@@ -188,7 +188,7 @@ describe("the plan diff", () => {
 
 describe("refusal hints", () => {
 	test("a remote that is behind gets the doctor and update hint, a home that is behind gets the local one", () => {
-		expect(updateHint("box", [{ package: "x", reason: "r", behind: "remote" }])).toBe("run `offload doctor box --fix` or `pi update --extensions` on that host")
+		expect(updateHint("box", [{ package: "x", reason: "r", behind: "remote" }])).toBe("run `remote-agents doctor box --fix` or `pi update --extensions` on that host")
 		expect(updateHint("box", [{ package: "x", reason: "r", behind: "home" }])).toBe("run `pi update --extensions` here, then `/reload`")
 		expect(updateHint("box", [{ package: "x", reason: "r" }])).toBeUndefined()
 	})
@@ -307,7 +307,7 @@ describe("attestation", () => {
 		expect(result).toEqual({
 			attested: false,
 			reason:
-				"machine 'box' does not match this machine's gates: @srobroek/pi-safety: older there (here 3.2.0, there 3.1.0). To fix it, run `offload doctor box --fix` or `pi update --extensions` on that host",
+				"machine 'box' does not match this machine's gates: @srobroek/pi-safety: older there (here 3.2.0, there 3.1.0). To fix it, run `remote-agents doctor box --fix` or `pi update --extensions` on that host",
 		})
 		expect(state.asked).toBe(2)
 	})
@@ -323,7 +323,7 @@ describe("attestation", () => {
 
 	test("a machine without child-gates gets the remote hint", async () => {
 		const result = await attestMachine({ machine: "box", local: LOCAL, transport: answering("", CHILD_GATES_MISSING_EXIT), cache: new AttestationCache() })
-		expect(result).toEqual({ attested: false, reason: "child-gates is not installed on machine 'box'; run `offload doctor box --fix` or `pi update --extensions` on that host" })
+		expect(result).toEqual({ attested: false, reason: "child-gates is not installed on machine 'box'; run `remote-agents doctor box --fix` or `pi update --extensions` on that host" })
 	})
 
 	test("each machine has its own entry", () => {

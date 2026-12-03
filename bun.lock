@@ -46,7 +46,7 @@
     },
     "plugins/agent-coder": {
       "name": "agent-coder",
-      "version": "0.17.0",
+      "version": "0.18.0",
     },
     "plugins/agent-efficiency": {
       "name": "agent-efficiency",
@@ -58,7 +58,7 @@
     },
     "plugins/agent-researcher": {
       "name": "agent-researcher",
-      "version": "0.14.0",
+      "version": "0.15.0",
     },
     "plugins/agent-reviewer": {
       "name": "agent-reviewer",
@@ -86,7 +86,7 @@
     },
     "plugins/beads": {
       "name": "beads",
-      "version": "1.8.0",
+      "version": "1.9.0",
     },
     "plugins/build": {
       "name": "build",
@@ -102,19 +102,19 @@
     },
     "plugins/claude-compat": {
       "name": "claude-compat",
-      "version": "0.5.4",
+      "version": "0.6.0",
     },
     "plugins/code-challenge": {
       "name": "code-challenge",
-      "version": "2.3.1",
+      "version": "2.4.0",
     },
     "plugins/debate": {
       "name": "debate",
-      "version": "1.2.0",
+      "version": "1.3.0",
     },
     "plugins/delivery": {
       "name": "delivery",
-      "version": "0.19.0",
+      "version": "0.21.0",
     },
     "plugins/dep-update": {
       "name": "dep-update",
@@ -122,7 +122,7 @@
     },
     "plugins/design": {
       "name": "design",
-      "version": "0.13.0",
+      "version": "0.14.0",
     },
     "plugins/docs": {
       "name": "docs",
@@ -130,7 +130,7 @@
     },
     "plugins/eli5": {
       "name": "eli5",
-      "version": "0.8.0",
+      "version": "0.9.0",
     },
     "plugins/find-tools": {
       "name": "find-tools",
@@ -138,7 +138,7 @@
     },
     "plugins/herdr-core": {
       "name": "herdr-core",
-      "version": "1.0.1",
+      "version": "1.1.0",
     },
     "plugins/journeys": {
       "name": "journeys",
@@ -146,19 +146,19 @@
     },
     "plugins/lang-go": {
       "name": "lang-go",
-      "version": "0.12.0",
+      "version": "0.13.0",
     },
     "plugins/lang-python": {
       "name": "lang-python",
-      "version": "0.12.0",
+      "version": "0.13.0",
     },
     "plugins/lang-rust": {
       "name": "lang-rust",
-      "version": "0.12.0",
+      "version": "0.13.0",
     },
     "plugins/lang-typescript": {
       "name": "lang-typescript",
-      "version": "0.13.0",
+      "version": "0.14.0",
     },
     "plugins/lsp": {
       "name": "lsp",
@@ -166,15 +166,11 @@
     },
     "plugins/model-roles": {
       "name": "model-roles",
-      "version": "0.12.1",
+      "version": "0.13.0",
     },
     "plugins/modes": {
       "name": "modes",
-      "version": "1.6.0",
-    },
-    "plugins/offload": {
-      "name": "offload",
-      "version": "0.1.0",
+      "version": "1.7.0",
     },
     "plugins/parley": {
       "name": "parley",
@@ -186,23 +182,27 @@
     },
     "plugins/project": {
       "name": "project",
-      "version": "1.3.0",
+      "version": "1.4.0",
     },
     "plugins/project-secrets": {
       "name": "project-secrets",
-      "version": "1.1.0",
+      "version": "1.2.0",
     },
     "plugins/quality": {
       "name": "quality",
-      "version": "0.22.0",
+      "version": "0.23.0",
+    },
+    "plugins/remote-agents": {
+      "name": "remote-agents",
+      "version": "1.0.0",
     },
     "plugins/repomix": {
       "name": "repomix",
-      "version": "0.7.0",
+      "version": "0.8.0",
     },
     "plugins/safety": {
       "name": "safety",
-      "version": "3.0.4",
+      "version": "3.2.0",
     },
     "plugins/secret-store": {
       "name": "secret-store",
@@ -214,7 +214,7 @@
     },
     "plugins/speckit-beads": {
       "name": "speckit-beads",
-      "version": "2.2.0",
+      "version": "2.3.0",
     },
     "plugins/statusline": {
       "name": "statusline",
@@ -226,11 +226,11 @@
     },
     "plugins/toolchain": {
       "name": "toolchain",
-      "version": "0.12.0",
+      "version": "0.13.0",
     },
     "plugins/trunk-dev": {
       "name": "trunk-dev",
-      "version": "1.0.1",
+      "version": "1.1.0",
     },
     "plugins/whats-new": {
       "name": "whats-new",
@@ -238,7 +238,7 @@
     },
     "plugins/worktrunk": {
       "name": "worktrunk",
-      "version": "0.7.4",
+      "version": "0.8.0",
     },
   },
   "overrides": {
@@ -1321,8 +1321,6 @@
 
     "object-assign": ["object-assign@4.1.1", "", {}, "sha512-rJgTQnkUnH1sFw8yT6VSU3zD3sWmu6sZhIseY8VX+GRu3P6F7Fu+JNDoXfklElbLJSnc3FUQHVe4cU5hj+BcUg=="],
 
-    "offload": ["offload@workspace:plugins/offload"],
-
     "onetime": ["onetime@6.0.0", "", { "dependencies": { "mimic-fn": "^4.0.0" } }, "sha512-1FlR+gjXK7X+AsAHso35MnyN5KqGwJRi/31ft6x0M194ht7S+rWAvd7PHss9xSKMzE0asv1pyIHaJYq+BbacAQ=="],
 
     "open": ["open@11.0.4", "", { "dependencies": { "default-browser": "^5.5.1", "define-lazy-prop": "^3.0.0", "is-in-ssh": "^1.0.0", "is-inside-container": "^1.0.0", "powershell-utils": "^0.2.1", "wsl-utils": "^1.0.0" } }, "sha512-++Zlftm0kVLPmzC06t6epuWmcRMDbI4z5P3NNX979WA/k23+NtSOynEGzsVfZwguKw2mi5umVgnBlJQMwRz4Pg=="],
@@ -1442,6 +1440,8 @@
     "redis": ["redis@6.3.1", "", { "dependencies": { "@redis/bloom": "6.3.1", "@redis/client": "6.3.1", "@redis/json": "6.3.1", "@redis/search": "6.3.1", "@redis/time-series": "6.3.1" } }, "sha512-mV96ZKxQ4CGn3SyEGaY0Lb9YA443mdVey3c+mdr0NAUaBxiOZGoYCWX8PoM55kictSOmxlJRtZJxIsmZm3jL+w=="],
 
     "registry-auth-token": ["registry-auth-token@5.1.1", "", { "dependencies": { "@pnpm/npm-conf": "^3.0.2" } }, "sha512-P7B4+jq8DeD2nMsAcdfaqHbssgHtZ7Z5+++a5ask90fvmJ8p5je4mOa+wzu+DB4vQ5tdJV/xywY+UnVFeQLV5Q=="],
+
+    "remote-agents": ["remote-agents@workspace:plugins/remote-agents"],
 
     "repomix": ["repomix@workspace:plugins/repomix"],
 
