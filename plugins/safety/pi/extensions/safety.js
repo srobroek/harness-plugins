@@ -3960,15 +3960,16 @@ function literalDir(raw, cwd, unresolved) {
   if (value === "" || /[$`]/.test(value))
     return;
   if (value === "~" || value.startsWith("~/"))
-    return join7(homedir3(), value.slice(1));
+    return { dir: join7(homedir3(), value.slice(1)), spelled: `${homedir3()}${value.slice(1)}` };
   if (isAbsolute5(value))
-    return resolve5(value);
+    return { dir: resolve5(value), spelled: value };
   if (cwd === undefined) {
     unresolved.push(raw);
     return;
   }
-  return resolve5(cwd, value);
+  return { dir: resolve5(cwd.dir, value), spelled: `${cwd.spelled}/${value}` };
 }
+var baseDir = (cwd) => cwd === undefined ? undefined : { dir: cwd, spelled: cwd };
 var FLAGS = {
   make: [{ names: ["-C", "--directory"], attached: true }],
   gmake: [{ names: ["-C", "--directory"], attached: true }],
@@ -4039,7 +4040,7 @@ function toolDirectories(name, argv, cwd, unresolved) {
       if (path === undefined)
         break;
       if (flag.file)
-        out.push(dirname6(path));
+        out.push({ dir: dirname6(path.dir), spelled: /(^|\/)\.\.?$/.test(path.spelled) ? `${path.spelled}/..` : dirname6(path.spelled) });
       else {
         if (name === "make" || name === "gmake")
           at = path;
@@ -4050,7 +4051,7 @@ function toolDirectories(name, argv, cwd, unresolved) {
   }
   return out;
 }
-function flagDirectories(command, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS, unresolved = []) {
+function spelledFlagDirectories(command, cwd, gitWrappers, unresolved) {
   if (isGitCommand(command.argv[0], gitWrappers))
     return gitDirectories(command, cwd, unresolved);
   return toolDirectories(base(command.argv[0]), command.argv, cwd, unresolved);
@@ -4061,7 +4062,7 @@ function changesShellDirectory(command) {
   return DIRECTORY_CHANGES.has(base(name)) || name === "builtin" && next !== undefined && DIRECTORY_CHANGES.has(next);
 }
 function readFlags(commands, bases, gitWrappers) {
-  const dirs = new Set;
+  const spellings = new Map;
   const unresolved = [];
   let known = bases;
   for (const command of commands) {
@@ -4069,16 +4070,20 @@ function readFlags(commands, bases, gitWrappers) {
       known = [];
     const here = command.directories.length > 0 || known.length === 0 ? [undefined] : known;
     for (const cwd of here)
-      for (const dir of flagDirectories(command, cwd, gitWrappers, unresolved))
-        dirs.add(dir);
+      for (const { dir, spelled } of spelledFlagDirectories(command, baseDir(cwd), gitWrappers, unresolved)) {
+        const seen = spellings.get(dir) ?? [];
+        if (!seen.includes(spelled))
+          seen.push(spelled);
+        spellings.set(dir, seen);
+      }
   }
-  return { dirs: [...dirs], unresolved: [...new Set(unresolved)] };
+  return { dirs: [...spellings.keys()], unresolved: [...new Set(unresolved)], spellings };
 }
 function afterLeadingCd(commands) {
   const [first] = commands;
   return first?.context === "top" && first.argv[0] === "cd" ? commands.slice(1) : commands;
 }
-function callFlagDirectoryReport(command, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS) {
+function spelledCallFlagDirectoryReport(command, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS) {
   const commands = walkShell(command).commands;
   const lead = leadingCd(command, cwd);
   if (lead.kind === "none")
@@ -4155,10 +4160,10 @@ function inLinkedWorktreeUnder(path, root) {
       return false;
   }
 }
-function externalFlagDirectories(dirs, sessionDirectory, worktreeRoots, trusted = []) {
+function externalFlagDirectories(dirs, sessionDirectory, worktreeRoots) {
   if (dirs.length === 0)
     return [];
-  const roots = [...flagCheckRoots(sessionDirectory), ...trusted];
+  const roots = flagCheckRoots(sessionDirectory);
   const rooted = worktreeRoots.flatMap((root) => real(root) ?? []);
   const outside = dirs.filter((dir) => {
     const path = real(dir);
@@ -4168,15 +4173,45 @@ function externalFlagDirectories(dirs, sessionDirectory, worktreeRoots, trusted 
   });
   return externalDirectories(outside, []);
 }
-function flagRepositoryRoots(dirs, home = homedir3()) {
-  const roots = new Set;
-  for (const dir of dirs) {
-    const path = real(dir);
-    const root = path === undefined ? undefined : repositoryRoot(path);
-    if (root !== undefined && root !== dirname6(root) && root !== (real(home) ?? home))
-      roots.add(root);
+var sameCheckout = (a, b) => a.root === b.root && a.common === b.common;
+function checkoutAt(root) {
+  if (root === "/")
+    return;
+  const git = join7(root, ".git");
+  const common = markedCommonDir(root);
+  const verdict = common === null ? undefined : verifyCheckout(root, common);
+  if (common === null || verdict?.state !== "same")
+    return;
+  const gitDir = verdict.pin.GIT_DIR;
+  if (readBounded(join7(gitDir, "HEAD")).kind !== "text")
+    return;
+  if (lstatSync5(git).isDirectory())
+    return gitDir === common ? { root, common } : undefined;
+  if (gitDir === common)
+    return;
+  const back = readBounded(join7(gitDir, "gitdir"));
+  const value = back.kind === "text" ? commondirValue(back.text) : null;
+  const named = value === null ? null : physical(value.startsWith("/") ? value : `${gitDir}/${value}`);
+  return named === git ? { root, common } : undefined;
+}
+function nearestCheckout(path) {
+  for (let at = path;; at = dirname6(at)) {
+    if (present2(join7(at, ".git")))
+      return checkoutAt(at);
+    if (dirname6(at) === at)
+      return;
   }
-  return [...roots];
+}
+function spelledCheckout(spellings, home = homedir3()) {
+  let found;
+  for (const spelled of spellings) {
+    const path = physical(spelled);
+    const checkout = path === null ? undefined : nearestCheckout(path);
+    if (checkout === undefined || found !== undefined && !sameCheckout(found, checkout))
+      return;
+    found = checkout;
+  }
+  return found === undefined || found.root === (physical(home) ?? home) ? undefined : found;
 }
 
 // plugins/safety/shared/guards.ts
@@ -6407,11 +6442,14 @@ var MODE_EFFECT = {
   deny: "a command a check asks about is refused under an ID, and /safety allow <id> permits that command once.",
   ask: "a command a check asks about opens a dialog."
 };
+var checkoutKey = (checkout) => `${checkout.root}
+${checkout.common}`;
+var trustKey = (trust) => trust.map(checkoutKey).sort().join("\x00");
 var minutes = (ms) => ms < 60000 ? "under a minute" : `${Math.floor(ms / 60000)} min`;
 function createApprovals(configured, now = Date.now) {
   let mode = configured;
   const refusals = new Map;
-  const trusted = new Set;
+  const trusted = new Map;
   const pending = (refusal) => refusal.state === "refused" && now() < refusal.refusedAt + PERMIT_MS;
   const allowed = (refusal) => refusal.state === "allowed" && now() < refusal.allowedUntil;
   const matches = (refusal, call) => refusal.command === call.command && refusal.cwd === call.cwd;
@@ -6429,8 +6467,8 @@ function createApprovals(configured, now = Date.now) {
       if (allowed(refusal))
         lines.push(`Allowed once (${refusal.id}), expiring in ${minutes(refusal.allowedUntil - now())}, in ${refusal.cwd}:
 ${refusal.command}`);
-    for (const root of trusted)
-      lines.push(`Trusted for this session (external-directory only): ${root}`);
+    for (const checkout of trusted.values())
+      lines.push(`Trusted for this session (external-directory only): ${checkout.root}`);
     return { text: lines.join(`
 `), level: "info" };
   };
@@ -6466,15 +6504,15 @@ ${refusal.command}`, level: "info" };
       return { text: `safety: no refusal ${given} in this session; /safety allow lists them.`, level: "error" };
     if (refusal.trust.length === 0)
       return {
-        text: `safety: refusal ${id} is not an external-directory refusal of a directory in a git repository, so /safety trust cannot trust it; /safety allow ${id} permits its command once.`,
+        text: `safety: refusal ${id} is not an external-directory refusal of directories in one verified git checkout, so /safety trust cannot trust it; /safety allow ${id} permits its command once.`,
         level: "error"
       };
     if (now() >= refusal.refusedAt + PERMIT_MS)
       return { text: `safety: refusal ${id} expired after 30 minutes; let the agent run the command again for a new ID.`, level: "error" };
-    for (const root of refusal.trust)
-      trusted.add(root);
+    for (const checkout of refusal.trust)
+      trusted.set(checkoutKey(checkout), checkout);
     return {
-      text: `safety: trusting ${refusal.trust.join(", ")} for the rest of this session: external-directory takes directories inside as inside. Every other check still runs.`,
+      text: `safety: trusting the checkout ${refusal.trust.map((checkout) => checkout.root).join(", ")} for the rest of this session: external-directory takes a directory whose nearest checkout is that one as inside. Every other check still runs.`,
       level: "info"
     };
   };
@@ -6483,17 +6521,18 @@ ${refusal.command}`, level: "info" };
       return mode;
     },
     get trusted() {
-      return [...trusted];
+      return [...trusted.values()];
     },
     refuse(call, trust = []) {
-      const known = find((refusal) => pending(refusal) && matches(refusal, call));
+      const key = trustKey(trust);
+      const known = find((refusal) => pending(refusal) && matches(refusal, call) && trustKey(refusal.trust) === key);
       if (known !== undefined) {
         known.refusedAt = now();
-        known.trust = trust;
         return known.id;
       }
       const id = newId();
-      refusals.set(id, { ...call, id, refusedAt: now(), state: "refused", allowedUntil: 0, trust });
+      const bound = Object.freeze(trust.map((checkout) => Object.freeze({ root: checkout.root, common: checkout.common })));
+      refusals.set(id, { ...call, id, refusedAt: now(), state: "refused", allowedUntil: 0, trust: bound });
       return id;
     },
     spend(call) {
@@ -6754,7 +6793,7 @@ async function gateBash(command, cwd, config) {
       return { kind: "block", reason };
   }
   const asks = [];
-  let trust = [];
+  const trust = [];
   try {
     const decision = await reviewPermission(command, cwd, {
       ...config.review,
@@ -6769,11 +6808,22 @@ async function gateBash(command, cwd, config) {
     asks.push(REVIEW_FAILED);
   }
   if (!disabled.has("external-directory")) {
-    const flags = attempt(() => callFlagDirectoryReport(command, cwd, config.options.gitWrappers));
-    const external = flags === undefined ? [] : attempt(() => externalFlagDirectories(flags.dirs, cwd, config.options.worktreeRoots, config.trusted)) ?? [];
-    if (external.length > 0) {
-      asks.push(externalMessage(external));
-      trust = attempt(() => flagRepositoryRoots(external.map((item) => dirname8(item.resource)))) ?? [];
+    const flags = attempt(() => spelledCallFlagDirectoryReport(command, cwd, config.options.gitWrappers));
+    const outside = flags === undefined ? [] : attempt(() => externalFlagDirectories(flags.dirs, cwd, config.options.worktreeRoots)) ?? [];
+    const checkouts = outside.map((item) => attempt(() => spelledCheckout(flags?.spellings.get(dirname8(item.resource)) ?? [])));
+    const trusted = config.trusted ?? [];
+    const kept = outside.filter((_item, i) => {
+      const checkout = checkouts[i];
+      return checkout === undefined || !trusted.some((root) => sameCheckout(root, checkout));
+    });
+    if (kept.length > 0) {
+      asks.push(externalMessage(kept));
+      const offered = outside.flatMap((item, i) => kept.includes(item) ? [checkouts[i]] : []);
+      if (offered.every((checkout) => checkout !== undefined)) {
+        for (const checkout of offered)
+          if (!trust.some((seen) => sameCheckout(seen, checkout)))
+            trust.push(checkout);
+      }
     }
     if (flags !== undefined && flags.unresolved.length > 0)
       asks.push(unresolvedMessage(flags.unresolved));
@@ -6801,7 +6851,7 @@ function allowHint(id) {
   return `${STOP} Give them the refusal ID ${id}. The user can run \`/safety allow ${id}\` to permit exactly this command, unchanged and in this directory, once; after they do, run it again. Do not try another form of it.`;
 }
 function trustHint(id, roots) {
-  return `For a directory outside the session, the user can instead run \`/safety trust ${id}\` to trust ${roots.join(", ")} for the rest of this session.`;
+  return `For a directory outside the session, the user can instead run \`/safety trust ${id}\` to trust the checkout ${roots.map((root) => root.root).join(", ")} for the rest of this session.`;
 }
 function refusal(head, message, call, id, trust = []) {
   const shown = call === undefined ? [] : [`${id === undefined ? "Command" : `Refusal ${id}: command`}, in ${call.cwd}:

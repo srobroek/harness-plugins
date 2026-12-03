@@ -10,7 +10,7 @@ import { lstatSync, readdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
 import { commondirValue, markedCommonDir, physical, readBounded, verifyCheckout } from "@srobroek/opencode-lib/checkout-marker"
-import { type ExternalDirectory, externalDirectories, repositoryRoot, sessionRoots } from "@srobroek/opencode-lib/external-directories"
+import { type ExternalDirectory, externalDirectories, sessionRoots } from "@srobroek/opencode-lib/external-directories"
 import { DEFAULT_GIT_WRAPPERS, isGitCommand } from "@srobroek/opencode-lib/git-wrappers"
 import { leadingCd } from "@srobroek/opencode-lib/shell-command"
 import { under } from "@srobroek/opencode-lib/shell-write-targets"
@@ -19,20 +19,28 @@ import { resolved } from "./resolved-path.ts"
 import { base, type Command, walkShell } from "./shell.ts"
 
 /**
+ * A flag directory twice: `dir` normalized as `resolve` does, which the roots compare, and `spelled`, the same
+ * path joined by plain concatenation so no `..` is collapsed before `physical` follows the links, as the tool will.
+ */
+type Dir = { dir: string; spelled: string }
+
+/**
  * `$HOME`/`~` expand; any other expansion cannot be read statically and yields `undefined`. A relative
  * value with no known base (`cwd` undefined) is recorded in `unresolved` and also yields `undefined`.
  */
-function literalDir(raw: string, cwd: string | undefined, unresolved: string[]): string | undefined {
+function literalDir(raw: string, cwd: Dir | undefined, unresolved: string[]): Dir | undefined {
   const value = raw.replace(/^\$\{?HOME\}?(?=\/|$)/, homedir())
   if (value === "" || /[$`]/.test(value)) return undefined
-  if (value === "~" || value.startsWith("~/")) return join(homedir(), value.slice(1))
-  if (isAbsolute(value)) return resolve(value)
+  if (value === "~" || value.startsWith("~/")) return { dir: join(homedir(), value.slice(1)), spelled: `${homedir()}${value.slice(1)}` }
+  if (isAbsolute(value)) return { dir: resolve(value), spelled: value }
   if (cwd === undefined) {
     unresolved.push(raw)
     return undefined
   }
-  return resolve(cwd, value)
+  return { dir: resolve(cwd.dir, value), spelled: `${cwd.spelled}/${value}` }
 }
+
+const baseDir = (cwd: string | undefined): Dir | undefined => (cwd === undefined ? undefined : { dir: cwd, spelled: cwd })
 
 type Flag = { names: readonly string[]; /** `-Cdir` spelling allowed. */ attached?: boolean; file?: boolean }
 
@@ -52,8 +60,8 @@ const FLAGS: Record<string, readonly Flag[]> = {
 const GIT_VALUED: ReadonlySet<string> = new Set(["-c", "--namespace", "--config-env", "--super-prefix"])
 
 /** `git`'s global `-C`, `--git-dir` and `--work-tree`, and `GIT_DIR`/`GIT_WORK_TREE` assignments. */
-function gitDirectories(command: Command, cwd: string | undefined, unresolved: string[]): string[] {
-  const out: string[] = []
+function gitDirectories(command: Command, cwd: Dir | undefined, unresolved: string[]): Dir[] {
+  const out: Dir[] = []
   for (const assignment of command.assignments) {
     const match = /^(GIT_DIR|GIT_WORK_TREE)=(.*)$/.exec(assignment)
     const dir = match?.[2] === undefined ? undefined : literalDir(match[2], cwd, unresolved)
@@ -81,10 +89,10 @@ function gitDirectories(command: Command, cwd: string | undefined, unresolved: s
   return out
 }
 
-function toolDirectories(name: string, argv: readonly string[], cwd: string | undefined, unresolved: string[]): string[] {
+function toolDirectories(name: string, argv: readonly string[], cwd: Dir | undefined, unresolved: string[]): Dir[] {
   if (!Object.hasOwn(FLAGS, name)) return []
   const flags = FLAGS[name] as readonly Flag[]
-  const out: string[] = []
+  const out: Dir[] = []
   let at = cwd
   for (let i = 1; i < argv.length; i++) {
     const word = argv[i] as string
@@ -100,7 +108,9 @@ function toolDirectories(name: string, argv: readonly string[], cwd: string | un
       if (value === undefined) continue
       const path = literalDir(value, at, unresolved)
       if (path === undefined) break
-      if (flag.file) out.push(dirname(path))
+      // A spelling that ends in `.` or `..` names no file: its `/..` then cannot resolve, so it is never trusted.
+      if (flag.file)
+        out.push({ dir: dirname(path.dir), spelled: /(^|\/)\.\.?$/.test(path.spelled) ? `${path.spelled}/..` : dirname(path.spelled) })
       else {
         // `make -C a -C b` nests; the others take the last one.
         if (name === "make" || name === "gmake") at = path
@@ -122,6 +132,10 @@ export function flagDirectories(
   gitWrappers: readonly string[] = DEFAULT_GIT_WRAPPERS,
   unresolved: string[] = [],
 ): string[] {
+  return spelledFlagDirectories(command, baseDir(cwd), gitWrappers, unresolved).map((item) => item.dir)
+}
+
+function spelledFlagDirectories(command: Command, cwd: Dir | undefined, gitWrappers: readonly string[], unresolved: string[]): Dir[] {
   if (isGitCommand(command.argv[0], gitWrappers)) return gitDirectories(command, cwd, unresolved)
   return toolDirectories(base(command.argv[0]), command.argv, cwd, unresolved)
 }
@@ -134,12 +148,17 @@ export function shellFlagDirectories(source: string, cwd: string, gitWrappers: r
 /** A shell call's flag directories, and the relative ones it names when `cwd` (its base) is unknown. */
 export type FlagDirectoryReport = { dirs: string[]; unresolved: string[] }
 
+/** A report with the spellings (`Dir.spelled`) of each entry in `dirs`, keyed by it. */
+export type SpelledFlagDirectoryReport = FlagDirectoryReport & { spellings: ReadonlyMap<string, readonly string[]> }
+
+const plainReport = ({ dirs, unresolved }: SpelledFlagDirectoryReport): FlagDirectoryReport => ({ dirs, unresolved })
+
 export function flagDirectoryReport(
   source: string,
   cwd: string | undefined,
   gitWrappers: readonly string[] = DEFAULT_GIT_WRAPPERS,
 ): FlagDirectoryReport {
-  return readFlags(walkShell(source).commands, cwd === undefined ? [] : [cwd], gitWrappers)
+  return plainReport(readFlags(walkShell(source).commands, cwd === undefined ? [] : [cwd], gitWrappers))
 }
 
 /** Builtins that move the shell itself, and with it every command after them. */
@@ -158,16 +177,21 @@ function changesShellDirectory(command: Command): boolean {
  * takes the base of its own command only. The walk reads a command substitution after the commands around it, so
  * a `cd` inside one, which moves only that subshell, leaves those commands their bases.
  */
-function readFlags(commands: readonly Command[], bases: readonly string[], gitWrappers: readonly string[]): FlagDirectoryReport {
-  const dirs = new Set<string>()
+function readFlags(commands: readonly Command[], bases: readonly string[], gitWrappers: readonly string[]): SpelledFlagDirectoryReport {
+  const spellings = new Map<string, string[]>()
   const unresolved: string[] = []
   let known = bases
   for (const command of commands) {
     if (changesShellDirectory(command)) known = []
     const here = command.directories.length > 0 || known.length === 0 ? [undefined] : known
-    for (const cwd of here) for (const dir of flagDirectories(command, cwd, gitWrappers, unresolved)) dirs.add(dir)
+    for (const cwd of here)
+      for (const { dir, spelled } of spelledFlagDirectories(command, baseDir(cwd), gitWrappers, unresolved)) {
+        const seen = spellings.get(dir) ?? []
+        if (!seen.includes(spelled)) seen.push(spelled)
+        spellings.set(dir, seen)
+      }
   }
-  return { dirs: [...dirs], unresolved: [...new Set(unresolved)] }
+  return { dirs: [...spellings.keys()], unresolved: [...new Set(unresolved)], spellings }
 }
 
 /** `commands` without the leading `cd` the bases stand for; whole when the walk does not start with it. */
@@ -194,6 +218,15 @@ export function callFlagDirectoryReport(
   cwd: string,
   gitWrappers: readonly string[] = DEFAULT_GIT_WRAPPERS,
 ): FlagDirectoryReport {
+  return plainReport(spelledCallFlagDirectoryReport(command, cwd, gitWrappers))
+}
+
+/** {@link callFlagDirectoryReport} with each directory's spellings, for `/safety trust` on pi. */
+export function spelledCallFlagDirectoryReport(
+  command: string,
+  cwd: string,
+  gitWrappers: readonly string[] = DEFAULT_GIT_WRAPPERS,
+): SpelledFlagDirectoryReport {
   const commands = walkShell(command).commands
   const lead = leadingCd(command, cwd)
   if (lead.kind === "none") return readFlags(commands, [cwd], gitWrappers)
@@ -290,9 +323,8 @@ function inLinkedWorktreeUnder(path: string, root: string): boolean {
 }
 
 /**
- * The `external_directory` resources for the flag directories outside {@link flagCheckRoots}, outside every
- * linked worktree under `worktreeRoots` (any repository's) and outside every `trusted` real directory (the
- * repositories `/safety trust` trusted on pi), each named as the command spelled it. Directories
+ * The `external_directory` resources for the flag directories outside {@link flagCheckRoots} and outside every
+ * linked worktree under `worktreeRoots` (any repository's), each named as the command spelled it. Directories
  * compare by real path, so `/home/u/x` matches a root at `/local/home/u/x` when one links to the other, and a
  * symlink out of a root counts as outside. One whose real path cannot be read (a link loop) counts as outside too.
  */
@@ -300,10 +332,9 @@ export function externalFlagDirectories(
   dirs: readonly string[],
   sessionDirectory: string,
   worktreeRoots: readonly string[],
-  trusted: readonly string[] = [],
 ): ExternalDirectory[] {
   if (dirs.length === 0) return []
-  const roots = [...flagCheckRoots(sessionDirectory), ...trusted]
+  const roots = flagCheckRoots(sessionDirectory)
   const rooted = worktreeRoots.flatMap((root) => real(root) ?? [])
   const outside = dirs.filter((dir) => {
     const path = real(dir)
@@ -314,16 +345,58 @@ export function externalFlagDirectories(
   return externalDirectories(outside, [])
 }
 
+/** A verified git checkout, as physical paths: its top directory and its common directory. */
+export type Checkout = { readonly root: string; readonly common: string }
+
+export const sameCheckout = (a: Checkout, b: Checkout): boolean => a.root === b.root && a.common === b.common
+
 /**
- * The real git repository roots that hold `dirs`, each once: what `/safety trust` trusts. A directory in no
- * repository, one whose real path cannot be read, and a repository at `/` or `home` give none.
+ * The checkout whose `.git` entry is at `root`, a physical path, or `undefined` unless it is one of:
+ * - a `.git` directory that is its own common directory and holds `HEAD`;
+ * - a `gitdir:` file of a linked worktree (`verifyCheckout`) whose admin directory holds `HEAD` and a
+ *   `gitdir` file naming this `.git` back.
+ * A submodule's or `--separate-git-dir` gitfile, a symlinked or malformed `.git`, and a checkout at `/` fail.
  */
-export function flagRepositoryRoots(dirs: readonly string[], home: string = homedir()): string[] {
-  const roots = new Set<string>()
-  for (const dir of dirs) {
-    const path = real(dir)
-    const root = path === undefined ? undefined : repositoryRoot(path)
-    if (root !== undefined && root !== dirname(root) && root !== (real(home) ?? home)) roots.add(root)
+function checkoutAt(root: string): Checkout | undefined {
+  if (root === "/") return undefined
+  const git = join(root, ".git")
+  const common = markedCommonDir(root)
+  const verdict = common === null ? undefined : verifyCheckout(root, common)
+  if (common === null || verdict?.state !== "same") return undefined
+  const gitDir = verdict.pin.GIT_DIR as string
+  if (readBounded(join(gitDir, "HEAD")).kind !== "text") return undefined
+  if (lstatSync(git).isDirectory()) return gitDir === common ? { root, common } : undefined
+  if (gitDir === common) return undefined
+  const back = readBounded(join(gitDir, "gitdir"))
+  const value = back.kind === "text" ? commondirValue(back.text) : null
+  const named = value === null ? null : physical(value.startsWith("/") ? value : `${gitDir}/${value}`)
+  return named === git ? { root, common } : undefined
+}
+
+/**
+ * The nearest checkout at or above the physical path `path`: the first `.git` entry found going up decides,
+ * and one that does not verify ({@link checkoutAt}) gives `undefined`, as does no entry at all.
+ */
+export function nearestCheckout(path: string): Checkout | undefined {
+  for (let at = path; ; at = dirname(at)) {
+    if (present(join(at, ".git"))) return checkoutAt(at)
+    if (dirname(at) === at) return undefined
   }
-  return [...roots]
+}
+
+/**
+ * The one checkout every spelling of a flag directory resolves into, physically (a `..` after a link climbs
+ * out of its target): what `/safety trust` offers and matches. `undefined` when a spelling does not resolve (a
+ * missing directory, a link loop), when one lies in no verified checkout, when two lie in different ones, and
+ * for a checkout at `home`. Each failure leaves the directory outside.
+ */
+export function spelledCheckout(spellings: readonly string[], home: string = homedir()): Checkout | undefined {
+  let found: Checkout | undefined
+  for (const spelled of spellings) {
+    const path = physical(spelled)
+    const checkout = path === null ? undefined : nearestCheckout(path)
+    if (checkout === undefined || (found !== undefined && !sameCheckout(found, checkout))) return undefined
+    found = checkout
+  }
+  return found === undefined || found.root === (physical(home) ?? home) ? undefined : found
 }

@@ -234,7 +234,7 @@ describe("gateBash evidence-based asks", () => {
     expect(await gateBash(`cd ${repo} && git -C migrations status`, plain, config())).toEqual({
       kind: "ask",
       message: externalMessage([{ resource: `${repo}/migrations/*`, save: `${repo}/*` }]),
-      trust: [repo],
+      trust: [{ root: repo, common: join(repo, ".git") }],
     })
     expect(await gateBash('cd "$X" && git worktree remove wt', repo, config())).toEqual({ kind: "block", reason: UNKNOWN_DIRECTORY_REMOVAL })
     const deleted = await gateBash('cd "$X" && git branch -D local', repo, config())
@@ -288,7 +288,6 @@ describe("gateBash directory flags in the session repository's worktrees", () =>
     expect(await gateBash(`cd ${repo}; bun install --cwd x`, main, config())).toEqual({
       kind: "ask",
       message: externalMessage([{ resource: `${repo}/x/*`, save: `${repo}/*` }]),
-      trust: [repo],
     })
     expect(await gateBash('cd "$X"; bun install --cwd x', main, config())).toEqual({ kind: "ask", message: unresolvedMessage(["x"]) })
   })
@@ -321,7 +320,6 @@ describe("gateBash directory flags in the session repository's worktrees", () =>
     expect(await gateBash(into(join(rooted, "lane")), main, config())).toEqual({
       kind: "ask",
       message: externalMessage([{ resource: `${rooted}/lane/infra/*`, save: `${rooted}/lane/*` }]),
-      trust: [join(rooted, "lane")],
     })
     expect(await gateBash(into(join(rooted, "plain")), main, config({ worktreeRoots: [rooted] }))).toEqual({
       kind: "ask",
@@ -684,50 +682,143 @@ describe("the extension", () => {
 describe("/safety trust", () => {
   // Another repository, as the chezmoi source is to a session elsewhere, with a directory inside it.
   const dotfiles = join(root, "dotfiles")
+  const home = { root: dotfiles, common: join(dotfiles, ".git") }
   mkdirSync(join(dotfiles, "sub"), { recursive: true })
   git(root, "init", "-q", "-b", "main", dotfiles)
+  // Inside it: a nested repository, a linked worktree of another repository, and a submodule-style gitfile.
+  const nested = join(dotfiles, "nested")
+  mkdirSync(nested)
+  git(nested, "init", "-q", "-b", "main")
+  const foreign = join(root, "foreign")
+  mkdirSync(foreign)
+  git(foreign, "init", "-q", "-b", "main")
+  git(foreign, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base")
+  git(foreign, "worktree", "add", "-q", "-b", "lane", join(dotfiles, "lane"))
+  mkdirSync(join(dotfiles, ".git", "modules", "m"), { recursive: true })
+  writeFileSync(join(dotfiles, ".git", "modules", "m", "HEAD"), "ref: refs/heads/main\n")
+  mkdirSync(join(dotfiles, "module"))
+  writeFileSync(join(dotfiles, "module", ".git"), "gitdir: ../.git/modules/m\n")
+  // A link inside it that leads out, so `out/..` is the trusted checkout to `resolve` but not to the OS.
+  const elsewhere = join(root, "elsewhere")
+  mkdirSync(join(elsewhere, "deep"), { recursive: true })
+  symlinkSync(join(elsewhere, "deep"), join(dotfiles, "out"))
+  // Directories whose `.git` is no checkout.
+  const bogus = join(root, "bogus")
+  mkdirSync(bogus)
+  writeFileSync(join(bogus, ".git"), "gitdir: nowhere\n")
+  const fake = join(root, "fake")
+  mkdirSync(join(fake, ".git"), { recursive: true })
   const bash = (command: string) => ({ type: "tool_call", toolCallId: "8", toolName: "bash", input: { command } })
   const lastNotice = (ctx: ReturnType<typeof context>) => ctx.ui.notify.mock.calls.at(-1)
+  const rejected = (id: string) =>
+    `safety: refusal ${id} is not an external-directory refusal of directories in one verified git checkout, so /safety trust cannot trust it; /safety allow ${id} permits its command once.`
+  const trusting = (checkout: string) =>
+    `safety: trusting the checkout ${checkout} for the rest of this session: external-directory takes a directory whose nearest checkout is that one as inside. Every other check still runs.`
 
-  test("gateBash names the repository root an external-directory ask could trust, and a trusted root is inside", async () => {
+  test("gateBash names the checkout an external-directory ask could trust, and a trusted checkout is inside", async () => {
     const verdict = await gateBash(`git -C ${dotfiles}/sub add .`, plain, config())
     expect(verdict).toEqual({
       kind: "ask",
       message: externalMessage([{ resource: `${dotfiles}/sub/*`, save: `${dotfiles}/*` }]),
-      trust: [dotfiles],
+      trust: [home],
     })
-    const trusted = { ...config(), trusted: [dotfiles] }
+    const trusted = { ...config(), trusted: [home] }
     expect(await gateBash(`git -C ${dotfiles}/sub add .`, plain, trusted)).toEqual({ kind: "run" })
     expect(await gateBash(`git -C ${repo} status`, plain, trusted)).toEqual({
       kind: "ask",
       message: externalMessage([{ resource: `${repo}/*`, save: `${repo}/*` }]),
-      trust: [repo],
+      trust: [{ root: repo, common: join(repo, ".git") }],
     })
   })
 
-  test("trusting an external-directory refusal lets later commands in that repository run for the session", async () => {
+  test("trusting an external-directory refusal lets later commands in that checkout run for the session", async () => {
     const { fire, run } = load()
     const ctx = context(true)
     const refusal = (await fire("tool_call", bash(`git -C ${dotfiles} add .`), ctx)) as { reason: string }
     const id = refusalId(refusal)
-    expect(refusal.reason.endsWith(`${allowHint(id)}\n\n${trustHint(id, [dotfiles])}`)).toBe(true)
+    expect(refusal.reason.endsWith(`${allowHint(id)}\n\n${trustHint(id, [home])}`)).toBe(true)
     await run(`trust ${id.toUpperCase()}`, ctx)
-    expect(lastNotice(ctx)).toEqual([
-      `safety: trusting ${dotfiles} for the rest of this session: external-directory takes directories inside as inside. Every other check still runs.`,
-      "info",
-    ])
+    expect(lastNotice(ctx)).toEqual([trusting(dotfiles), "info"])
     for (const command of [`git -C ${dotfiles} add .`, `git -C ${dotfiles} commit -m x`, `git -C ${dotfiles}/sub push`])
       expect({ command, result: await fire("tool_call", bash(command), ctx) }).toEqual({ command, result: undefined })
     await run("", ctx)
     expect(ctx.ui.notify.mock.calls.some(([text]) => text.includes(`Trusted for this session (external-directory only): ${dotfiles}`))).toBe(true)
   })
 
-  test("only an external-directory refusal of a directory in a repository can be trusted", async () => {
+  test("P1-1: a nested repository, a foreign linked worktree or a submodule inside a trusted checkout still asks", async () => {
+    const trusted = { ...config(), trusted: [home] }
+    for (const dir of [nested, join(dotfiles, "lane"), join(dotfiles, "module")]) {
+      const verdict = await gateBash(`git -C ${dir} status`, plain, trusted)
+      expect({ dir, kind: verdict.kind }).toEqual({ dir, kind: "ask" })
+    }
+    // The nested repository and the worktree are checkouts of their own; the submodule gitfile is none.
+    expect(await gateBash(`git -C ${nested} status`, plain, trusted)).toMatchObject({ trust: [{ root: nested, common: join(nested, ".git") }] })
+    expect(await gateBash(`git -C ${dotfiles}/lane status`, plain, trusted)).toMatchObject({
+      trust: [{ root: join(dotfiles, "lane"), common: join(foreign, ".git") }],
+    })
+    expect(await gateBash(`git -C ${dotfiles}/module status`, plain, trusted)).not.toHaveProperty("trust")
+  })
+
+  test("P1-2: a `..` after a link out of a trusted checkout, also across chained -C, resolves physically and asks", async () => {
+    const trusted = { ...config(), trusted: [home] }
+    for (const command of [
+      `git -C ${dotfiles}/out/.. status`,
+      `git -C ${dotfiles}/out -C .. status`,
+      `make -C ${dotfiles}/out -C ..`,
+      `git -C ${dotfiles}/missing status`,
+    ]) {
+      const verdict = await gateBash(command, plain, trusted)
+      expect({ command, kind: verdict.kind, trust: verdict.kind === "ask" ? verdict.trust : undefined }).toEqual({
+        command,
+        kind: "ask",
+        trust: undefined,
+      })
+    }
+  })
+
+  test("P1-3: a retry that resolves to another checkout gets a new ID, and the first ID trusts only its own checkout", async () => {
+    const { fire, run } = load()
+    const ctx = context(true)
+    const link = join(root, "swing")
+    symlinkSync(dotfiles, link)
+    const command = `git -C ${link} status`
+    const first = refusalId(await fire("tool_call", bash(command), ctx))
+    expect(refusalId(await fire("tool_call", bash(command), ctx))).toBe(first)
+    rmSync(link)
+    symlinkSync(foreign, link)
+    const retried = (await fire("tool_call", bash(command), ctx)) as { reason: string }
+    const second = refusalId(retried)
+    expect(second).not.toBe(first)
+    expect(retried.reason.endsWith(trustHint(second, [{ root: foreign, common: join(foreign, ".git") }]))).toBe(true)
+    await run(`trust ${first}`, ctx)
+    expect(lastNotice(ctx)).toEqual([trusting(dotfiles), "info"])
+    expect(refusalId(await fire("tool_call", bash(command), ctx))).toBe(second)
+    expect(await fire("tool_call", bash(`git -C ${dotfiles} status`), ctx)).toBeUndefined()
+  })
+
+  test("P1-3: createApprovals binds a refusal's checkouts to its ID", () => {
+    const approvals = createApprovals("deny")
+    const call = { command: "git -C x status", cwd: plain }
+    const other = { root: foreign, common: join(foreign, ".git") }
+    const a = approvals.refuse(call, [home])
+    const b = approvals.refuse(call, [other])
+    expect(b).not.toBe(a)
+    expect(approvals.refuse(call, [home])).toBe(a)
+    approvals.command(`trust ${a}`, true)
+    expect(approvals.trusted).toEqual([home])
+  })
+
+  test("only an external-directory refusal of directories in one verified checkout can be trusted", async () => {
     const { fire, run } = load()
     const ctx = context(true, repo)
-    const rejected = (id: string) =>
-      `safety: refusal ${id} is not an external-directory refusal of a directory in a git repository, so /safety trust cannot trust it; /safety allow ${id} permits its command once.`
-    for (const command of ["git stash drop", "git -C /elsewhere/repo status", 'cd "$X" && git -C sub status']) {
+    for (const command of [
+      "git stash drop",
+      "git -C /elsewhere/repo status",
+      'cd "$X" && git -C sub status',
+      // P2-1: a `.git` file naming nothing, and a `.git` directory without HEAD.
+      `npm --prefix ${bogus} install`,
+      `make -C ${fake}`,
+    ]) {
       const id = refusalId(await fire("tool_call", bash(command), ctx))
       await run(`trust ${id}`, ctx)
       expect({ command, notice: lastNotice(ctx) }).toEqual({ command, notice: [rejected(id), "error"] })
@@ -736,16 +827,32 @@ describe("/safety trust", () => {
     expect(lastNotice(ctx)).toEqual(["safety: no refusal zzzz in this session; /safety allow lists them.", "error"])
   })
 
-  test("a trusted root skips no other check or hard gate, and never reaches a child or a session without a UI", async () => {
+  test("a trusted checkout skips no other check or hard gate", async () => {
+    const { fire, run } = load()
+    const ctx = context(true, repo)
+    await run(`trust ${refusalId(await fire("tool_call", bash(`git -C ${dotfiles} add .`), ctx))}`, ctx)
+    expect(await fire("tool_call", bash(`git -C ${dotfiles} commit -m 'x\n\nCo-Authored-By: Claude'`), ctx)).toEqual({
+      block: true,
+      reason: MESSAGES.attribution,
+    })
+    const asked = (await fire("tool_call", bash(`git -C ${dotfiles} add . && git stash drop`), ctx)) as { reason: string }
+    refusalId(asked)
+    expect(asked.reason).toContain("safety (worktree-destruction-guard)")
+    expect(asked.reason).not.toContain("safety (external-directory)")
+  })
+
+  test("P2-2: a live ID submitted without a UI trusts nothing, and trust never reaches a child", async () => {
     const extension = createSafetyExtension({ settingsPath: join(root, "missing", "settings.json"), env: {} })
     const parent = load({}, extension)
     const child = load({}, extension)
     const lead = context(true)
-    await parent.run(`trust ${refusalId(await parent.fire("tool_call", bash(`git -C ${dotfiles} add .`), lead))}`, lead)
-    expect(await parent.fire("tool_call", bash(`git -C ${dotfiles} commit -m 'x\n\nCo-Authored-By: Claude'`), lead)).toEqual({
-      block: true,
-      reason: MESSAGES.attribution,
-    })
+    const id = refusalId(await parent.fire("tool_call", bash(`git -C ${dotfiles} add .`), lead))
+    const quiet = context(false)
+    await parent.run(`trust ${id}`, quiet)
+    await child.run(`trust ${id}`, quiet)
+    expect(quiet.ui.notify).not.toHaveBeenCalled()
+    expect(refusalId(await parent.fire("tool_call", bash(`git -C ${dotfiles} add .`), lead))).toBe(id)
+    await parent.run(`trust ${id}`, lead)
     expect(await parent.fire("tool_call", bash(`git -C ${dotfiles} add .`), lead)).toBeUndefined()
     for (const [instance, ctx] of [
       [child, context(false)],
@@ -754,9 +861,6 @@ describe("/safety trust", () => {
       const refusal = (await instance.fire("tool_call", bash(`git -C ${dotfiles} add .`), ctx)) as { reason: string }
       expect(refusal.reason.startsWith(`${NO_UI_REFUSAL}\n\nCommand, in ${plain}:\ngit -C ${dotfiles} add .`)).toBe(true)
     }
-    const sub = context(false)
-    await child.run("trust abcd", sub)
-    expect(sub.ui.notify).not.toHaveBeenCalled()
   })
 
   test("a session end drops the trust, and an expired refusal cannot be trusted", async () => {

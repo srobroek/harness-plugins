@@ -3963,15 +3963,16 @@ function literalDir(raw, cwd, unresolved) {
   if (value === "" || /[$`]/.test(value))
     return;
   if (value === "~" || value.startsWith("~/"))
-    return join7(homedir3(), value.slice(1));
+    return { dir: join7(homedir3(), value.slice(1)), spelled: `${homedir3()}${value.slice(1)}` };
   if (isAbsolute5(value))
-    return resolve5(value);
+    return { dir: resolve5(value), spelled: value };
   if (cwd === undefined) {
     unresolved.push(raw);
     return;
   }
-  return resolve5(cwd, value);
+  return { dir: resolve5(cwd.dir, value), spelled: `${cwd.spelled}/${value}` };
 }
+var baseDir = (cwd) => cwd === undefined ? undefined : { dir: cwd, spelled: cwd };
 var FLAGS = {
   make: [{ names: ["-C", "--directory"], attached: true }],
   gmake: [{ names: ["-C", "--directory"], attached: true }],
@@ -4042,7 +4043,7 @@ function toolDirectories(name, argv, cwd, unresolved) {
       if (path === undefined)
         break;
       if (flag.file)
-        out.push(dirname6(path));
+        out.push({ dir: dirname6(path.dir), spelled: /(^|\/)\.\.?$/.test(path.spelled) ? `${path.spelled}/..` : dirname6(path.spelled) });
       else {
         if (name === "make" || name === "gmake")
           at = path;
@@ -4054,6 +4055,9 @@ function toolDirectories(name, argv, cwd, unresolved) {
   return out;
 }
 function flagDirectories(command, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS, unresolved = []) {
+  return spelledFlagDirectories(command, baseDir(cwd), gitWrappers, unresolved).map((item) => item.dir);
+}
+function spelledFlagDirectories(command, cwd, gitWrappers, unresolved) {
   if (isGitCommand(command.argv[0], gitWrappers))
     return gitDirectories(command, cwd, unresolved);
   return toolDirectories(base(command.argv[0]), command.argv, cwd, unresolved);
@@ -4061,8 +4065,9 @@ function flagDirectories(command, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS, unres
 function shellFlagDirectories(source, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS) {
   return flagDirectoryReport(source, cwd, gitWrappers).dirs;
 }
+var plainReport = ({ dirs, unresolved }) => ({ dirs, unresolved });
 function flagDirectoryReport(source, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS) {
-  return readFlags(walkShell(source).commands, cwd === undefined ? [] : [cwd], gitWrappers);
+  return plainReport(readFlags(walkShell(source).commands, cwd === undefined ? [] : [cwd], gitWrappers));
 }
 var DIRECTORY_CHANGES = new Set(["cd", "pushd", "popd"]);
 function changesShellDirectory(command) {
@@ -4070,7 +4075,7 @@ function changesShellDirectory(command) {
   return DIRECTORY_CHANGES.has(base(name)) || name === "builtin" && next !== undefined && DIRECTORY_CHANGES.has(next);
 }
 function readFlags(commands, bases, gitWrappers) {
-  const dirs = new Set;
+  const spellings = new Map;
   const unresolved = [];
   let known = bases;
   for (const command of commands) {
@@ -4078,16 +4083,23 @@ function readFlags(commands, bases, gitWrappers) {
       known = [];
     const here = command.directories.length > 0 || known.length === 0 ? [undefined] : known;
     for (const cwd of here)
-      for (const dir of flagDirectories(command, cwd, gitWrappers, unresolved))
-        dirs.add(dir);
+      for (const { dir, spelled } of spelledFlagDirectories(command, baseDir(cwd), gitWrappers, unresolved)) {
+        const seen = spellings.get(dir) ?? [];
+        if (!seen.includes(spelled))
+          seen.push(spelled);
+        spellings.set(dir, seen);
+      }
   }
-  return { dirs: [...dirs], unresolved: [...new Set(unresolved)] };
+  return { dirs: [...spellings.keys()], unresolved: [...new Set(unresolved)], spellings };
 }
 function afterLeadingCd(commands) {
   const [first] = commands;
   return first?.context === "top" && first.argv[0] === "cd" ? commands.slice(1) : commands;
 }
 function callFlagDirectoryReport(command, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS) {
+  return plainReport(spelledCallFlagDirectoryReport(command, cwd, gitWrappers));
+}
+function spelledCallFlagDirectoryReport(command, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS) {
   const commands = walkShell(command).commands;
   const lead = leadingCd(command, cwd);
   if (lead.kind === "none")
@@ -4164,10 +4176,10 @@ function inLinkedWorktreeUnder(path, root) {
       return false;
   }
 }
-function externalFlagDirectories(dirs, sessionDirectory, worktreeRoots, trusted = []) {
+function externalFlagDirectories(dirs, sessionDirectory, worktreeRoots) {
   if (dirs.length === 0)
     return [];
-  const roots = [...flagCheckRoots(sessionDirectory), ...trusted];
+  const roots = flagCheckRoots(sessionDirectory);
   const rooted = worktreeRoots.flatMap((root) => real(root) ?? []);
   const outside = dirs.filter((dir) => {
     const path = real(dir);

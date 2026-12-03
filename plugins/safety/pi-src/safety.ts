@@ -31,7 +31,14 @@ import { type ProviderTypes, readProviderTypes } from "@srobroek/opencode-lib/fn
 import { readGitWrappers } from "@srobroek/opencode-lib/git-wrappers"
 import { loadPiPluginSettings, PI_SETTINGS_FILE } from "@srobroek/opencode-lib/pi-settings"
 import { rewriteCloseKeywords } from "../shared/close-keywords.ts"
-import { callFlagDirectoryReport, externalFlagDirectories, flagRepositoryRoots, readWorktreeRoots } from "../shared/flag-directories.ts"
+import {
+  type Checkout,
+  externalFlagDirectories,
+  readWorktreeRoots,
+  sameCheckout,
+  spelledCallFlagDirectoryReport,
+  spelledCheckout,
+} from "../shared/flag-directories.ts"
 import { GUARD_IDS, type GuardID, type GuardOptions, hardGate } from "../shared/guards.ts"
 import { decideToolCall, type MigrationOptions, migrationOverride } from "../shared/migrations.ts"
 import { createPackageAdvisor } from "../shared/package-investigate.ts"
@@ -101,10 +108,10 @@ export function loadPiOptions(path: string): { options: PiOptions; warning?: str
 }
 
 /**
- * `trust`, on an ask, holds the real repository roots of the flag directories external-directory asked
- * about, when there are any: what `/safety trust <id>` trusts for a refusal of that call.
+ * `trust`, on an ask, holds the verified checkouts of the flag directories external-directory asked about,
+ * when every one lies in one: what `/safety trust <id>` trusts for a refusal of that call.
  */
-export type Verdict = { kind: "run" } | { kind: "block"; reason: string } | { kind: "ask"; message: string; trust?: string[] }
+export type Verdict = { kind: "run" } | { kind: "block"; reason: string } | { kind: "ask"; message: string; trust?: Checkout[] }
 
 const RUN: Verdict = { kind: "run" }
 
@@ -112,8 +119,8 @@ export type GateConfig = {
   options: PiOptions
   /** The environment the shell inherits. */
   env: NodeJS.ProcessEnv
-  /** Real repository roots `/safety trust` trusted this session: external-directory takes flag directories inside them as inside. */
-  trusted?: readonly string[]
+  /** Checkouts `/safety trust` trusted this session: external-directory takes a flag directory whose nearest verified checkout is one of them as inside. */
+  trusted?: readonly Checkout[]
   /** Test seams. */
   guard?: Pick<GuardOptions, "read" | "analyzeOp" | "providerTypes">
   review?: ReviewOptions
@@ -189,7 +196,7 @@ export async function gateBash(command: string, cwd: string, config: GateConfig)
     if (reason) return { kind: "block", reason }
   }
   const asks: string[] = []
-  let trust: string[] = []
+  const trust: Checkout[] = []
   try {
     const decision = await reviewPermission(command, cwd, {
       ...config.review,
@@ -203,14 +210,22 @@ export async function gateBash(command: string, cwd: string, config: GateConfig)
     asks.push(REVIEW_FAILED)
   }
   if (!disabled.has("external-directory")) {
-    const flags = attempt(() => callFlagDirectoryReport(command, cwd, config.options.gitWrappers))
-    const external =
-      flags === undefined
-        ? []
-        : (attempt(() => externalFlagDirectories(flags.dirs, cwd, config.options.worktreeRoots, config.trusted)) ?? [])
-    if (external.length > 0) {
-      asks.push(externalMessage(external))
-      trust = attempt(() => flagRepositoryRoots(external.map((item) => dirname(item.resource)))) ?? []
+    const flags = attempt(() => spelledCallFlagDirectoryReport(command, cwd, config.options.gitWrappers))
+    const outside =
+      flags === undefined ? [] : (attempt(() => externalFlagDirectories(flags.dirs, cwd, config.options.worktreeRoots)) ?? [])
+    // Each directory's checkout, only when every spelling of it resolves physically into one verified checkout.
+    const checkouts = outside.map((item) => attempt(() => spelledCheckout(flags?.spellings.get(dirname(item.resource)) ?? [])))
+    const trusted = config.trusted ?? []
+    const kept = outside.filter((_item, i) => {
+      const checkout = checkouts[i]
+      return checkout === undefined || !trusted.some((root) => sameCheckout(root, checkout))
+    })
+    if (kept.length > 0) {
+      asks.push(externalMessage(kept))
+      const offered = outside.flatMap((item, i) => (kept.includes(item) ? [checkouts[i]] : []))
+      // Trust is offered only when every directory still asked about lies in a verified checkout.
+      if (offered.every((checkout) => checkout !== undefined))
+        for (const checkout of offered) if (!trust.some((seen) => sameCheckout(seen, checkout))) trust.push(checkout)
     }
     if (flags !== undefined && flags.unresolved.length > 0) asks.push(unresolvedMessage(flags.unresolved))
   }
@@ -244,11 +259,13 @@ export function allowHint(id: string): string {
 }
 
 /** The hint `/safety trust <id>` adds to a refusal of a call external-directory asked about inside `roots`. */
-export function trustHint(id: string, roots: readonly string[]): string {
-  return `For a directory outside the session, the user can instead run \`/safety trust ${id}\` to trust ${roots.join(", ")} for the rest of this session.`
+export function trustHint(id: string, roots: readonly Checkout[]): string {
+  return `For a directory outside the session, the user can instead run \`/safety trust ${id}\` to trust the checkout ${roots
+    .map((root) => root.root)
+    .join(", ")} for the rest of this session.`
 }
 
-function refusal(head: string, message: string, call: Call | undefined, id?: string, trust: readonly string[] = []): string {
+function refusal(head: string, message: string, call: Call | undefined, id?: string, trust: readonly Checkout[] = []): string {
   const shown = call === undefined ? [] : [`${id === undefined ? "Command" : `Refusal ${id}: command`}, in ${call.cwd}:\n${call.command}`]
   const tail = id === undefined ? [] : trust.length === 0 ? [allowHint(id)] : [allowHint(id), trustHint(id, trust)]
   return [head, ...shown, message, ...tail].join("\n\n")

@@ -263,11 +263,11 @@ The `/safety` command changes this for the current session:
 
 | Command | Effect |
 | --- | --- |
-| `/safety` | Shows the mode, each allowed command that has not run yet, and each trusted repository. |
+| `/safety` | Shows the mode, each allowed command that has not run yet, and each trusted checkout. |
 | `/safety ask`, `/safety deny` | Switches the mode until the session ends. It does not write `settings.json`. |
 | `/safety allow` | Lists the refusals of the last 30 minutes. It permits nothing. |
 | `/safety allow <id>` | Permits that refusal's command, in its directory, once. The reply shows what it permits. |
-| `/safety trust <id>` | For an `external-directory` refusal, trusts the git repository that holds its flag directories until the session ends. |
+| `/safety trust <id>` | For an `external-directory` refusal, trusts the git checkout that holds its flag directories until the session ends. |
 
 A permit lets the next call with that exact command string, in that directory, skip the checks that
 ask. The call spends it. It lapses 30 minutes after `/safety allow <id>`, or when the session ends
@@ -276,16 +276,25 @@ minutes. `/safety allow <id>` rejects an unknown, spent or expired ID. The gates
 permitted call, and a call they block stays blocked.
 
 `/safety trust <id>` is for work in another repository, such as
-`git -C ~/.local/share/chezmoi add`, then `commit`, then `push`. It trusts the git repository root,
-by real path, that holds the refusal's flag directories. For the rest of the session,
-`external-directory` treats flag directories inside that root as inside the session. Every other check
-and every hard gate still runs there. The trust lapses when the session ends, as a permit does.
+`git -C ~/.local/share/chezmoi add`, then `commit`, then `push`. It trusts the checkout that holds the
+refusal's flag directories: its top directory and its git common directory, both as physical paths.
+Safety binds the ID to that checkout when it refuses the call. If a retry of the same command resolves
+to another checkout, the retry gets a new ID.
+
+For the rest of the session, when a flag directory's nearest checkout is the trusted one,
+`external-directory` lets it through. The check resolves each directory physically, so a `..` after a symlink
+climbs out of the link's target. A nested repository, a submodule or another repository's linked
+worktree inside the trusted checkout is a different checkout, so it still asks. Every other check and
+every hard gate still runs there. The trust lapses when the session ends, as a permit does.
 
 `/safety trust <id>` rejects these refusals:
 
 - an unknown ID, or one older than 30 minutes
 - a refusal by any other rule
-- a refusal whose directories are in no repository, or in a repository at `/` or your home directory
+- a refusal with a directory that does not resolve, such as a missing one
+- a refusal with a directory outside one verified checkout (a `.git` directory holding `HEAD`, or a
+  linked worktree's `.git` file whose admin directory names it back)
+- a checkout at `/` or at your home directory
 
 Only you can create a permit or a trust. pi runs an extension command from these sources:
 
@@ -304,7 +313,7 @@ changes nothing there:
 - a pi-subagents child, which pi-subagents binds in print mode
 
 A child's prompt comes from its parent agent, so a child must not take `/safety allow` or
-`/safety trust`. Each session has its own extension instance. A permit or a trusted repository in the
+`/safety trust`. Each session has its own extension instance. A permit or a trusted checkout in the
 parent never reaches a child.
 
 ### Hand the six asks to this extension

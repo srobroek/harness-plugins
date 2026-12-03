@@ -46,18 +46,28 @@ const MODE_EFFECT: Record<ApprovalMode, string> = {
   ask: "a command a check asks about opens a dialog.",
 }
 
+/** A checkout `/safety trust` can trust: its physical top directory and git common directory. */
+export type TrustedCheckout = { readonly root: string; readonly common: string }
+
+const checkoutKey = (checkout: TrustedCheckout) => `${checkout.root}\n${checkout.common}`
+const trustKey = (trust: readonly TrustedCheckout[]) => trust.map(checkoutKey).sort().join("\0")
+
 export type Approvals = {
   /** How this session settles asks: the settings value until `/safety ask|deny` changes it. */
   readonly mode: ApprovalMode
-  /** Notes a call refused in `deny` mode and returns its refusal ID. A pending refusal of the same call keeps its ID. `trust` is what `/safety trust <id>` would trust. */
-  refuse(call: Call, trust?: readonly string[]): string
+  /**
+   * Notes a call refused in `deny` mode and returns its refusal ID. `trust` is what `/safety trust <id>` would
+   * trust, bound to the ID for good. A pending refusal of the same call with the same `trust` keeps its ID; a
+   * different `trust` gets a new ID.
+   */
+  refuse(call: Call, trust?: readonly TrustedCheckout[]): string
   /** Whether `call` is the command of an allowed, unexpired refusal. A match spends that permit. */
   spend(call: Call): boolean
-  /** The real repository roots `/safety trust` trusted this session, for the external-directory check only. */
-  readonly trusted: readonly string[]
+  /** The checkouts `/safety trust` trusted this session, for the external-directory check only. */
+  readonly trusted: readonly TrustedCheckout[]
   /** `/safety <args>`, typed by the user. A session without a UI changes nothing. */
   command(args: string, hasUI: boolean): Notice
-  /** Drops every refusal, permit and trusted root and restores the settings mode, at session end. */
+  /** Drops every refusal, permit and trusted checkout and restores the settings mode, at session end. */
   reset(): void
 }
 
@@ -66,8 +76,8 @@ type Refusal = Call & {
   refusedAt: number
   state: "refused" | "allowed" | "spent"
   allowedUntil: number
-  /** The repository roots external-directory asked about; empty for a refusal by any other rule. */
-  trust: readonly string[]
+  /** The checkouts external-directory asked about, frozen at the first refusal; empty for any other rule. */
+  readonly trust: readonly TrustedCheckout[]
 }
 
 const minutes = (ms: number) => (ms < 60_000 ? "under a minute" : `${Math.floor(ms / 60_000)} min`)
@@ -76,8 +86,8 @@ export function createApprovals(configured: ApprovalMode, now: () => number = Da
   let mode = configured
   // Every refusal of the session by ID. Spent ones stay, so no ID is issued twice.
   const refusals = new Map<string, Refusal>()
-  // Real repository roots trusted by `/safety trust`, until the session ends.
-  const trusted = new Set<string>()
+  // Checkouts trusted by `/safety trust`, by key, until the session ends.
+  const trusted = new Map<string, TrustedCheckout>()
 
   const pending = (refusal: Refusal) => refusal.state === "refused" && now() < refusal.refusedAt + PERMIT_MS
   const allowed = (refusal: Refusal) => refusal.state === "allowed" && now() < refusal.allowedUntil
@@ -96,7 +106,7 @@ export function createApprovals(configured: ApprovalMode, now: () => number = Da
     for (const refusal of refusals.values())
       if (allowed(refusal))
         lines.push(`Allowed once (${refusal.id}), expiring in ${minutes(refusal.allowedUntil - now())}, in ${refusal.cwd}:\n${refusal.command}`)
-    for (const root of trusted) lines.push(`Trusted for this session (external-directory only): ${root}`)
+    for (const checkout of trusted.values()) lines.push(`Trusted for this session (external-directory only): ${checkout.root}`)
     return { text: lines.join("\n"), level: "info" }
   }
 
@@ -126,14 +136,14 @@ export function createApprovals(configured: ApprovalMode, now: () => number = Da
     if (refusal === undefined) return { text: `safety: no refusal ${given} in this session; /safety allow lists them.`, level: "error" }
     if (refusal.trust.length === 0)
       return {
-        text: `safety: refusal ${id} is not an external-directory refusal of a directory in a git repository, so /safety trust cannot trust it; /safety allow ${id} permits its command once.`,
+        text: `safety: refusal ${id} is not an external-directory refusal of directories in one verified git checkout, so /safety trust cannot trust it; /safety allow ${id} permits its command once.`,
         level: "error",
       }
     if (now() >= refusal.refusedAt + PERMIT_MS)
       return { text: `safety: refusal ${id} expired after 30 minutes; let the agent run the command again for a new ID.`, level: "error" }
-    for (const root of refusal.trust) trusted.add(root)
+    for (const checkout of refusal.trust) trusted.set(checkoutKey(checkout), checkout)
     return {
-      text: `safety: trusting ${refusal.trust.join(", ")} for the rest of this session: external-directory takes directories inside as inside. Every other check still runs.`,
+      text: `safety: trusting the checkout ${refusal.trust.map((checkout) => checkout.root).join(", ")} for the rest of this session: external-directory takes a directory whose nearest checkout is that one as inside. Every other check still runs.`,
       level: "info",
     }
   }
@@ -143,17 +153,19 @@ export function createApprovals(configured: ApprovalMode, now: () => number = Da
       return mode
     },
     get trusted() {
-      return [...trusted]
+      return [...trusted.values()]
     },
     refuse(call, trust = []) {
-      const known = find((refusal) => pending(refusal) && matches(refusal, call))
+      // The checkouts behind an ID never change: the user trusts what that ID's refusal showed.
+      const key = trustKey(trust)
+      const known = find((refusal) => pending(refusal) && matches(refusal, call) && trustKey(refusal.trust) === key)
       if (known !== undefined) {
         known.refusedAt = now()
-        known.trust = trust
         return known.id
       }
       const id = newId()
-      refusals.set(id, { ...call, id, refusedAt: now(), state: "refused", allowedUntil: 0, trust })
+      const bound = Object.freeze(trust.map((checkout) => Object.freeze({ root: checkout.root, common: checkout.common })))
+      refusals.set(id, { ...call, id, refusedAt: now(), state: "refused", allowedUntil: 0, trust: bound })
       return id
     },
     spend(call) {
