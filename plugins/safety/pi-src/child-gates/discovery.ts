@@ -6,13 +6,10 @@
  * pi-subagents in force; child-gates imports the `./required-child-extensions` export of that package. A candidate
  * that cannot be read is reported and the others are still tried.
  *
- * A child session is the exception. pi-subagents starts a child in its own process through pi's SDK and registers the
- * child's launch tools from an inline extension factory named `pi-subagents:fanout-child`, which pi reports with the
- * synthetic path `<inline:pi-subagents:fanout-child>` and no file. Only for that source, child-gates falls back to the
- * pi-subagents packages this process is proven to have loaded: those a child-gates instance in this process already
- * found from a reported file, and those whose files the process was started with (pi-subagents' background runner
- * starts `pi --extension <pi-subagents>/…/binary-bootstrap.js` or node on its runner script). With neither, it fails
- * closed.
+ * A child session is refused. pi-subagents registers a child's launch tools from its inline factory
+ * `pi-subagents:fanout-child`, which pi reports as `<inline:pi-subagents:fanout-child>` with no file. A launch from that
+ * child uses the snapshot the child inherited, not the registry child-gates registers with. pi-subagents 0.90.0 keeps
+ * that snapshot private to the factory, so child-gates cannot prove it holds the current gates and refuses the launch.
  */
 
 import { readFile, realpath, stat } from "node:fs/promises"
@@ -43,33 +40,12 @@ export type RequiredChildExtensionsApi = { id: string; register: RegisterRequire
 export type Discovery = { apis: RequiredChildExtensionsApi[]; problems: GateProblem[]; launchToolsFound: boolean }
 
 const PI_SUBAGENTS = "pi-subagents"
+/** The source pi reports for the launch tools pi-subagents gives a child session. */
+export const FANOUT_CHILD_SOURCE = "<inline:pi-subagents:fanout-child>"
+/** Why a launch from a child session is refused. It names no host path. */
+export const NESTED_LAUNCH_REASON =
+	"launches from a child session are refused: pi-subagents 0.90.0 starts them with the snapshot the child inherited, and exposes no way for child-gates to check that snapshot holds the current gates"
 const MAX_DEPTH = 6
-/** pi names an inline factory's extension `<inline:NAME>`; pi-subagents names the factories it gives a child `pi-subagents:*`. */
-const PI_SUBAGENTS_INLINE = "<inline:pi-subagents:"
-
-/** The pi-subagents package roots this process has proven loaded, shared by every child-gates copy in the process. */
-export type LoadedPackages = { add(root: string): void; roots(): readonly string[] }
-
-const LOADED_KEY = Symbol.for("srobroek.safety.child-gates.loaded-pi-subagents.v1")
-
-/**
- * The process-wide record of proven pi-subagents roots. pi loads each session's extensions without a module cache,
- * so a child's child-gates is a new module; `globalThis` is what it shares with the parent's copy.
- */
-export function processLoadedPackages(): LoadedPackages {
-	const store = globalThis as Record<symbol, unknown>
-	const existing = store[LOADED_KEY]
-	const roots = existing instanceof Set ? (existing as Set<string>) : new Set<string>()
-	store[LOADED_KEY] = roots
-	return { add: (root) => void roots.add(root), roots: () => [...roots] }
-}
-
-export type DiscoveryOptions = {
-	/** Where proven roots are recorded and read; defaults to the process-wide record. */
-	loaded?: LoadedPackages
-	/** The process's command line; defaults to `process.argv`. */
-	argv?: readonly string[]
-}
 
 /** The nearest directory at or above `file`'s directory that holds a package.json, or undefined. */
 async function packageRootOf(file: string): Promise<string | undefined> {
@@ -85,42 +61,6 @@ async function packageRootOf(file: string): Promise<string | undefined> {
 		dir = parent
 	}
 	return undefined
-}
-
-/** Whether the package at `root` is pi-subagents by its manifest. */
-async function isPiSubagents(root: string): Promise<boolean> {
-	try {
-		return JSON.parse(await readFile(path.join(root, "package.json"), "utf8"))?.name === PI_SUBAGENTS
-	} catch {
-		return false
-	}
-}
-
-/** The real roots of the pi-subagents packages that own a file named on the command line, as a value or `--flag=value`. */
-async function argvPackageRoots(argv: readonly string[]): Promise<string[]> {
-	const roots: string[] = []
-	for (const arg of argv) {
-		const value = arg.startsWith("-") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg
-		if (!path.isAbsolute(value)) continue
-		try {
-			if (!(await stat(value)).isFile()) continue
-		} catch {
-			continue
-		}
-		const root = await packageRootOf(value)
-		if (root !== undefined) roots.push(root)
-	}
-	return roots
-}
-
-/** The real roots of the pi-subagents packages this process is proven to have loaded, deduplicated. */
-async function loadedPiSubagentsRoots(loaded: LoadedPackages, argv: readonly string[]): Promise<string[]> {
-	const found = new Set<string>()
-	for (const root of [...loaded.roots(), ...(await argvPackageRoots(argv))]) {
-		const real = await realpath(root).catch(() => undefined)
-		if (real !== undefined && !found.has(real) && (await isPiSubagents(real))) found.add(real)
-	}
-	return [...found]
 }
 
 /** Loads the registration API that the package at `root` exports. Throws a path-free reason. */
@@ -173,25 +113,16 @@ export function sameRegistry(a: RequiredChildExtensionsApi, b: RequiredChildExte
  * The registration APIs of the pi-subagents that registered the launch tools in `tools`, one per registry. Each
  * distinct module is loaded once, and a module that shares a registry with one already kept is dropped. A tool whose
  * source child-gates cannot place, or a package that cannot be loaded or probed, is a problem; the other candidates
- * are still loaded. A launch tool that pi-subagents registered inline in a child resolves to the pi-subagents
- * packages this process is proven to have loaded (see the module comment); a package found from a reported file is
- * recorded as proven once its registry loads.
+ * are still loaded.
  */
-export async function discoverRegistries(tools: readonly ToolInfo[], { loaded = processLoadedPackages(), argv = process.argv }: DiscoveryOptions = {}): Promise<Discovery> {
+export async function discoverRegistries(tools: readonly ToolInfo[]): Promise<Discovery> {
 	const launchTools = tools.filter((tool) => LAUNCH_TOOLS.includes(tool.name))
 	const problems: GateProblem[] = []
 	const roots = new Map<string, string>()
-	const reported = new Set<string>()
-	let inline: string[] | undefined
 	for (const tool of launchTools) {
 		const source = tool.sourceInfo?.path
-		if (typeof source === "string" && source.startsWith(PI_SUBAGENTS_INLINE)) {
-			inline ??= await loadedPiSubagentsRoots(loaded, argv)
-			if (inline.length === 0) {
-				problems.push({ package: PI_SUBAGENTS, reason: `pi reports the ${tool.name} tool as registered inline by pi-subagents, and this process has loaded no pi-subagents package child-gates can find` })
-				continue
-			}
-			for (const root of inline) if (!roots.has(root)) roots.set(root, tool.name)
+		if (source === FANOUT_CHILD_SOURCE) {
+			if (!problems.some((problem) => problem.reason === NESTED_LAUNCH_REASON)) problems.push({ package: PI_SUBAGENTS, reason: NESTED_LAUNCH_REASON })
 			continue
 		}
 		if (typeof source !== "string" || !path.isAbsolute(source)) {
@@ -204,7 +135,6 @@ export async function discoverRegistries(tools: readonly ToolInfo[], { loaded = 
 			continue
 		}
 		const real = await realpath(root).catch(() => root)
-		reported.add(real)
 		if (!roots.has(real)) roots.set(real, tool.name)
 	}
 	const apis: RequiredChildExtensionsApi[] = []
@@ -216,7 +146,6 @@ export async function discoverRegistries(tools: readonly ToolInfo[], { loaded = 
 			problems.push({ package: PI_SUBAGENTS, reason: `the package that registered the ${toolName} tool offers no usable registry: ${error instanceof Error ? error.message : String(error)}` })
 			continue
 		}
-		if (reported.has(root)) loaded.add(root)
 		if (apis.some((known) => known.id === api.id)) continue
 		try {
 			const shared = apis.map((known) => sameRegistry(known, api))
