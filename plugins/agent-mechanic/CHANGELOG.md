@@ -1,3 +1,9 @@
+## agent-mechanic [0.11.1](https://github.com/srobroek/harness-plugins/compare/agent-mechanic--v0.11.0...agent-mechanic--v0.11.1) (2026-12-03)
+
+### Bug Fixes
+
+* **kit:** bump @srobroek/harness-kit to 1.11.1 (prereq probe timeout) ([206f2c4](https://github.com/srobroek/harness-plugins/commit/206f2c4c6c0dee08d9f06977db78f778b2fd1bf6))
+
 ## agent-mechanic [0.11.0](https://github.com/srobroek/harness-plugins/compare/agent-mechanic--v0.10.0...agent-mechanic--v0.11.0) (2026-12-02)
 
 ### Features
