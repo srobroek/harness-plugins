@@ -13,7 +13,7 @@
 | ast-grep | 1.4.0 | development | global | opencode, claude |
 | autopilot | 1.4.4 | development | global | opencode, pi |
 | aws | 0.11.0 | development | global | opencode, claude, omp, pi |
-| beads | 1.9.0 | development | project | opencode, claude, pi |
+| beads | 1.10.0 | development | project | opencode, claude, pi |
 | build | 0.13.0 | development | project | opencode, omp, pi |
 | business-rules | 1.1.0 | development | global | opencode, claude, omp, pi |
 | chezmoi | 0.7.2 | development | global | opencode, claude, pi |

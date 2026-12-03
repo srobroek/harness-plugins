@@ -1,3 +1,9 @@
+## beads [1.10.0](https://github.com/srobroek/harness-plugins/compare/beads--v1.9.0...beads--v1.10.0) (2026-12-03)
+
+### Features
+
+* **remote-workers:** rename the offload plugin to remote-workers ([96c5948](https://github.com/srobroek/harness-plugins/commit/96c5948985d797de427c23fb5b4071a2dce10063))
+
 ## beads [1.9.0](https://github.com/srobroek/harness-plugins/compare/beads--v1.8.0...beads--v1.9.0) (2026-12-02)
 
 ### Features
