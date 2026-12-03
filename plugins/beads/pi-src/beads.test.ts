@@ -209,7 +209,7 @@ describe("bash gate", () => {
 
   test("BEADS_NODE_ID picks the host for the epic check but never changes the actor", async () => {
     const table: Record<string, Bead> = {
-      "ab-epic": { status: "open", metadata: { remote_agents_host: "lane-b" } },
+      "ab-epic": { status: "open", metadata: { remote_workers_host: "lane-b" } },
       "ab-task": { status: "open", parent: "ab-epic" },
     }
     const home = setup(table, { env: { BEADS_NODE_ID: "home" } })

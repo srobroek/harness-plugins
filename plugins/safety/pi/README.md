@@ -510,7 +510,7 @@ as pi-subagents does. The launch is refused in these open cases:
 - a `runner` value child-gates cannot read exactly.
 
 A delegating agent stays off machines because a placed run cannot delegate. Launch it here, or
-broker its helpers through the orchestrator (the remote-agents skill).
+broker its helpers through the orchestrator (the remote-workers skill).
 [Subagent placement limits](#subagent-placement-limits) lists what the tool call cannot see.
 
 #### Attestation
@@ -547,7 +547,7 @@ checks a machine child as follows:
    - its plan is malformed: a duplicate package or extension, a bad hash, version or commit.
    The refusal names the package and the reason, never a path.
 6. The refusal hint depends on which side is behind:
-   - the machine: run `remote-agents doctor <machine> --fix` or `pi update --extensions` on that host;
+   - the machine: run `remote-workers doctor <machine> --fix` or `pi update --extensions` on that host;
    - this machine: run `pi update --extensions` here, then `/reload`.
 
    The hook only refuses; updates are left to you.

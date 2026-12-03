@@ -215,7 +215,7 @@ function updateHint(machine, differences) {
   const remote = sides.has("remote") || sides.has("either");
   const home = sides.has("home") || sides.has("either");
   const hints = [
-    ...remote ? [`run \`remote-agents doctor ${machine} --fix\` or \`pi update --extensions\` on that host`] : [],
+    ...remote ? [`run \`remote-workers doctor ${machine} --fix\` or \`pi update --extensions\` on that host`] : [],
     ...home ? ["run `pi update --extensions` here, then `/reload`"] : []
   ];
   return hints.length > 0 ? hints.join("; or ") : undefined;
@@ -1720,7 +1720,7 @@ function notInForce(problems) {
   ].join(`
 `);
 }
-var DELEGATES = "Launch it locally, or broker its helpers through the orchestrator (remote-agents skill).";
+var DELEGATES = "Launch it locally, or broker its helpers through the orchestrator (remote-workers skill).";
 function placementRefusal(placement, admitsPlacements) {
   switch (placement.kind) {
     case "local":

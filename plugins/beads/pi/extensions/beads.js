@@ -6005,7 +6005,7 @@ function closeEvidenceRefusal(reasons, cwd, gitWrappers = DEFAULT_GIT_WRAPPERS) 
   }
   return;
 }
-var REMOTE_AGENTS_HOST_KEY = "remote_agents_host";
+var REMOTE_WORKERS_HOST_KEY = "remote_workers_host";
 function remoteAgentsHostOf(metadata) {
   if (metadata === undefined || metadata === null || metadata === "")
     return {};
@@ -6019,11 +6019,11 @@ function remoteAgentsHostOf(metadata) {
   }
   if (value === null || typeof value !== "object" || Array.isArray(value))
     return { unreadable: "its metadata is not an object" };
-  const host = value[REMOTE_AGENTS_HOST_KEY];
+  const host = value[REMOTE_WORKERS_HOST_KEY];
   if (host === undefined)
     return {};
   if (typeof host !== "string" || host.trim() === "")
-    return { unreadable: `its ${REMOTE_AGENTS_HOST_KEY} is not a host label` };
+    return { unreadable: `its ${REMOTE_WORKERS_HOST_KEY} is not a host label` };
   return { host: host.trim() };
 }
 function parentsOf(row) {
@@ -6275,13 +6275,13 @@ async function epicHostRefusal(site, rows, lookup, deps) {
     if (deps.host === undefined)
       return {
         gate: EPIC_HOST_GATE,
-        cause: `${row.id} is under ${blocking.owner}, whose ${REMOTE_AGENTS_HOST_KEY}=${blocking.host} reserves it for one host, and this machine's host is unknown (no BEADS_NODE_ID and no hostname)`,
+        cause: `${row.id} is under ${blocking.owner}, whose ${REMOTE_WORKERS_HOST_KEY}=${blocking.host} reserves it for one host, and this machine's host is unknown (no BEADS_NODE_ID and no hostname)`,
         resolution: "export BEADS_NODE_ID=<this machine's label> and retry"
       };
     return {
       gate: EPIC_HOST_GATE,
-      cause: `${row.id} is under ${blocking.owner}, whose ${REMOTE_AGENTS_HOST_KEY}=${blocking.host} reserves its beads for that host; this session runs on ${deps.host}`,
-      resolution: `leave it to ${blocking.host}; only the epic's owner moves the field, with \`bd update ${blocking.owner} --set-metadata ${REMOTE_AGENTS_HOST_KEY}=${deps.host}\``
+      cause: `${row.id} is under ${blocking.owner}, whose ${REMOTE_WORKERS_HOST_KEY}=${blocking.host} reserves its beads for that host; this session runs on ${deps.host}`,
+      resolution: `leave it to ${blocking.host}; only the epic's owner moves the field, with \`bd update ${blocking.owner} --set-metadata ${REMOTE_WORKERS_HOST_KEY}=${deps.host}\``
     };
   }
   return;

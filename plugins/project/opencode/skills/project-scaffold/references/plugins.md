@@ -68,7 +68,7 @@ Loaded in every project by the global configuration. Do not add them per project
 | project | Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license |
 | project-secrets | Per-project secrets with fnox and 1Password: store, use, inspect and rotate them with no value in the transcript |
 | quality | Code design and review guidance, a code-quality policy, testing standards with a test audit and its two tools, performance profiling, logic prototyping, and a read-only adversarial-challenger subagent |
-| remote-agents | Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup |
+| remote-workers | Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup |
 | repomix | Pack a local or remote repo into one file for bulk context with repomix: a repomix_pack tool that returns only the path and metrics, and a recipes skill |
 | safety | Hard gates and permission checks for destructive, indirect, remote-exec and attributed shell commands, shipped-migration edits and external directory flags, plus close-keyword and package-vetting help and redaction of secret environment values from tool output |
 | secret-store | A tool that stores a new secret in 1Password or a fnox store without a shell, so the value stays out of commands, logs and the transcript |

@@ -2422,14 +2422,14 @@
       "piName": "pi-code-quality"
     },
     {
-      "name": "remote-agents",
+      "name": "remote-workers",
       "version": "1.0.0",
       "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
       "category": "development",
       "harnesses": {
         "pi": {
           "skills": [
-            "remote-agents"
+            "remote-workers"
           ],
           "agents": [],
           "commands": [],
@@ -2437,7 +2437,7 @@
           "hooks": [],
           "tools": [],
           "extensions": [
-            "remote-agents"
+            "remote-workers"
           ],
           "mcp": []
         }
@@ -2446,7 +2446,7 @@
       "prerequisites": [
         {
           "bin": "herdr",
-          "for": "the saved-machine catalog (herdr machine list --json) that every remote-agents tool resolves its machine through",
+          "for": "the saved-machine catalog (herdr machine list --json) that every remote-workers tool resolves its machine through",
           "required": true,
           "install": {
             "url": "https://herdr.dev"
@@ -2454,7 +2454,7 @@
         },
         {
           "bin": "ssh",
-          "for": "running the remote-agents scripts on a saved machine, with BatchMode and strict host keys",
+          "for": "running the remote-workers scripts on a saved machine, with BatchMode and strict host keys",
           "required": true,
           "install": {
             "url": "https://www.openssh.com"

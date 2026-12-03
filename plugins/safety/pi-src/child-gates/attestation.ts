@@ -256,7 +256,7 @@ export function updateHint(machine: string, differences: readonly Difference[]):
 	const remote = sides.has("remote") || sides.has("either")
 	const home = sides.has("home") || sides.has("either")
 	const hints = [
-		...(remote ? [`run \`remote-agents doctor ${machine} --fix\` or \`pi update --extensions\` on that host`] : []),
+		...(remote ? [`run \`remote-workers doctor ${machine} --fix\` or \`pi update --extensions\` on that host`] : []),
 		...(home ? ["run `pi update --extensions` here, then `/reload`"] : []),
 	]
 	return hints.length > 0 ? hints.join("; or ") : undefined

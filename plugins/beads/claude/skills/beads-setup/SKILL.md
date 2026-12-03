@@ -122,8 +122,8 @@ apply when you claim, close and reclaim.
    Then run `bd dolt pull` to confirm that the machine authenticates over https.
 2. Export `BEADS_NODE_ID=<label>` on each machine, in its shell profile or its
    per-user mise config, never in the committed `.beads/config.yaml`. Use the
-   machine's label, the name the lanes and `remote_agents_host` use for it. The pi
-   claim gate compares it with an epic's `remote_agents_host`, and `bd reclaim` uses it
+   machine's label, the name the lanes and `remote_workers_host` use for it. The pi
+   claim gate compares it with an epic's `remote_workers_host`, and `bd reclaim` uses it
    to skip leases that another machine granted. Without it, the gate falls back to
    the short hostname and `bd reclaim` does not guard foreign leases. Actors do not
    name the host.

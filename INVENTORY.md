@@ -40,7 +40,7 @@
 | project | 1.4.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.0 | productivity | global | opencode, claude, omp, pi |
 | quality | 0.23.0 | development | global | opencode, claude, omp, pi |
-| remote-agents | 1.0.0 | development | global | pi |
+| remote-workers | 1.0.0 | development | global | pi |
 | repomix | 0.8.0 | development | global | opencode, claude, pi |
 | safety | 3.2.0 | development | global | opencode, pi |
 | secret-store | 1.0.2 | development | global | opencode, pi |

@@ -11,7 +11,7 @@
  *   evidence (a command, a changed path, a commit or PR, or a test result);
  * - a pi-subagents child edits files in a Beads checkout only while it holds a claim there;
  * - epic host (federated ledger): a claim must name its bead literally, and is refused when an
- *   `remote_agents_host=<label>` on the bead or any ancestor names another host than this machine's;
+ *   `remote_workers_host=<label>` on the bead or any ancestor names another host than this machine's;
  * - reclaim host: `bd reclaim --any-replica` must give bd a literal `--id`.
  *
  * The claim and reclaim gates read bd's argv with the write planner's structured scanner
@@ -198,7 +198,7 @@ function readOptions(
   return { set, values }
 }
 
-/** The gate that keeps a lane off the beads of an epic another host owns (`remote_agents_host`). */
+/** The gate that keeps a lane off the beads of an epic another host owns (`remote_workers_host`). */
 export const EPIC_HOST_GATE = "bd-epic-host-gate"
 
 /** The gate that keeps `bd reclaim` off leases other hosts granted. */
@@ -448,7 +448,7 @@ export function closeEvidenceRefusal(
 /**
  * One bead as `bd show --json` reports it. `parents` are its parent edges, from `parent` and from
  * `dependencies[]` entries of type `parent-child`; `ancestryUnreadable` says why they, or its
- * `remote_agents_host`, cannot be trusted.
+ * `remote_workers_host`, cannot be trusted.
  */
 export type IssueRow = {
   id: string
@@ -460,9 +460,9 @@ export type IssueRow = {
 }
 
 /** The metadata key that reserves an epic's beads for the lanes on one host. */
-export const REMOTE_AGENTS_HOST_KEY = "remote_agents_host"
+export const REMOTE_WORKERS_HOST_KEY = "remote_workers_host"
 
-/** The `remote_agents_host` a bead's metadata (an object, or bd's JSON text of one) names, or why it cannot be read. */
+/** The `remote_workers_host` a bead's metadata (an object, or bd's JSON text of one) names, or why it cannot be read. */
 function remoteAgentsHostOf(metadata: unknown): { host?: string; unreadable?: string } {
   if (metadata === undefined || metadata === null || metadata === "") return {}
   let value = metadata
@@ -474,9 +474,9 @@ function remoteAgentsHostOf(metadata: unknown): { host?: string; unreadable?: st
     }
   }
   if (value === null || typeof value !== "object" || Array.isArray(value)) return { unreadable: "its metadata is not an object" }
-  const host = (value as Record<string, unknown>)[REMOTE_AGENTS_HOST_KEY]
+  const host = (value as Record<string, unknown>)[REMOTE_WORKERS_HOST_KEY]
   if (host === undefined) return {}
-  if (typeof host !== "string" || host.trim() === "") return { unreadable: `its ${REMOTE_AGENTS_HOST_KEY} is not a host label` }
+  if (typeof host !== "string" || host.trim() === "") return { unreadable: `its ${REMOTE_WORKERS_HOST_KEY} is not a host label` }
   return { host: host.trim() }
 }
 
@@ -528,11 +528,11 @@ function ancestry(row: { parent?: unknown; dependencies?: unknown; metadata?: un
 /** The most ancestors a claim's host check reads: a task, its feature and its epic fit well within it. */
 export const MAX_HOST_DEPTH = 8
 
-/** An `remote_agents_host` on a bead or one of its ancestors: the bead that names it, and the host. */
+/** An `remote_workers_host` on a bead or one of its ancestors: the bead that names it, and the host. */
 export type HostReservation = { owner: string; host: string }
 
 /**
- * Every `remote_agents_host` on `row` and its ancestors, nearest first, walked to the root. `show` reads
+ * Every `remote_workers_host` on `row` and its ancestors, nearest first, walked to the root. `show` reads
  * one bead (`undefined` when bd lists none, a string when the read failed). The walk fails closed:
  * a failed read, a missing parent, an unreadable or ambiguous parent edge, a cycle, or a chain
  * deeper than `maxDepth` ancestors is a failure, never "no reservation".
@@ -590,7 +590,7 @@ export function unclaimedBeads(actor: string, ids: readonly string[], rows: read
 export type WorkGateDeps = {
   /** This session's actor. */
   actor: string
-  /** This machine's label (`hostIdentity`), which an epic's `remote_agents_host` must name for a claim; `undefined` when unknown. */
+  /** This machine's label (`hostIdentity`), which an epic's `remote_workers_host` must name for a claim; `undefined` when unknown. */
   host: string | undefined
   /** The environment the command's shell starts from, store pin applied. */
   env: NodeJS.ProcessEnv
@@ -767,7 +767,7 @@ export async function decideBeadWork(command: string, cwd: string, deps: WorkGat
 
 /**
  * Refuse a claim on a bead whose epic, or any ancestor or the bead itself, reserves it for another
- * host through `remote_agents_host`, and a claim whose ancestry cannot be read in full.
+ * host through `remote_workers_host`, and a claim whose ancestry cannot be read in full.
  */
 async function epicHostRefusal(
   site: WorkSite,
@@ -801,13 +801,13 @@ async function epicHostRefusal(
     if (deps.host === undefined)
       return {
         gate: EPIC_HOST_GATE,
-        cause: `${row.id} is under ${blocking.owner}, whose ${REMOTE_AGENTS_HOST_KEY}=${blocking.host} reserves it for one host, and this machine's host is unknown (no BEADS_NODE_ID and no hostname)`,
+        cause: `${row.id} is under ${blocking.owner}, whose ${REMOTE_WORKERS_HOST_KEY}=${blocking.host} reserves it for one host, and this machine's host is unknown (no BEADS_NODE_ID and no hostname)`,
         resolution: "export BEADS_NODE_ID=<this machine's label> and retry",
       }
     return {
       gate: EPIC_HOST_GATE,
-      cause: `${row.id} is under ${blocking.owner}, whose ${REMOTE_AGENTS_HOST_KEY}=${blocking.host} reserves its beads for that host; this session runs on ${deps.host}`,
-      resolution: `leave it to ${blocking.host}; only the epic's owner moves the field, with \`bd update ${blocking.owner} --set-metadata ${REMOTE_AGENTS_HOST_KEY}=${deps.host}\``,
+      cause: `${row.id} is under ${blocking.owner}, whose ${REMOTE_WORKERS_HOST_KEY}=${blocking.host} reserves its beads for that host; this session runs on ${deps.host}`,
+      resolution: `leave it to ${blocking.host}; only the epic's owner moves the field, with \`bd update ${blocking.owner} --set-metadata ${REMOTE_WORKERS_HOST_KEY}=${deps.host}\``,
     }
   }
   return undefined
