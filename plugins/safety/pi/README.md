@@ -600,6 +600,15 @@ These limits come from pi-subagents 0.90.0:
   route, such as RPC or auto-resume, still uses the saved snapshot.
 - The sentinel fails a local child only while child-gates' own setup has a problem. It adds no
   check for machines or runners; `requireForAllRunners` does that.
+- No `subagent` or `subagent_launch` call from a child session starts a child. In a child,
+  pi-subagents registers those tools from its inline `pi-subagents:fanout-child` factory, which pi
+  reports as `<inline:pi-subagents:fanout-child>`. That source names no file, so child-gates cannot
+  trace the registry to a package. And even with the right registry, a child's launch does not read
+  it. pi-subagents starts the grandchild with the snapshot the child inherited, and keeps that
+  snapshot private to the factory. A gate installed after the parent registered can drop out of
+  it, and child-gates has no way to check. Nested launches stay refused until pi-subagents exposes
+  the effective snapshot. Either a function such as `resolveEffectiveRequiredChildExtensions(pi)`
+  or an event that carries the effective `requiredExtensions` would do.
 - pi-subagents does not apply these to a placed run:
   - permissions;
   - tool budgets;
