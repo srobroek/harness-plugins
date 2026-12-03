@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import type { AdmitPlacement } from "./child-gates/admission.ts"
 import { AttestationCache, type GatePlan, type MachineTransport, selectorResolver } from "./child-gates/attestation.ts"
-import type { Discovery } from "./child-gates/discovery.ts"
+import { type Discovery, discoverRegistries, type LoadedPackages, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan } from "./child-gates/local-plan.ts"
 import {
   buildRegistrationPlan,
@@ -778,8 +778,8 @@ const launchTools = (subagent: string | undefined, subagentLaunch = subagent) =>
   { name: "subagent_launch", sourceInfo: subagentLaunch === undefined ? {} : { path: subagentLaunch } },
 ]
 
-/** child-gates over `dir` with the default discovery, given the tools pi reports. */
-function realGates(dir: string, tools: ReturnType<typeof launchTools>) {
+/** child-gates over `dir` with the default discovery (or the one given), given the tools pi reports. */
+function realGates(dir: string, tools: readonly ToolInfo[], discover?: (tools: readonly ToolInfo[]) => Promise<Discovery>) {
   const pi = fakePi({ getAllTools: () => tools })
   const sessionId = `real-${path.basename(dir)}-${Math.random().toString(36).slice(2)}`
   writeFileSync(path.join(dir, "own.ts"), "export default () => {}")
@@ -790,6 +790,7 @@ function realGates(dir: string, tools: ReturnType<typeof launchTools>) {
     readExtras: () => [],
     ownExtension: path.join(dir, "own.ts"),
     log: () => {},
+    ...(discover ? { discover } : {}),
   })(pi.api as never)
   const launch = (input: Record<string, unknown>, toolName = "subagent", toolCallId?: string) =>
     pi.handler("tool_call")({ toolName, input, ...(toolCallId ? { toolCallId } : {}) }, session(sessionId, dir)) as Promise<{ block: true; reason: string } | undefined>
@@ -970,6 +971,118 @@ describe("the real pi-subagents 0.90.0 registry", () => {
       expect(verdict?.reason).toContain("pi does not report which file registered the subagent tool")
       expect(verdict?.reason).toContain("(RPC, slash commands, schedules, auto-resume) are not protected")
       await gates.stop()
+    })
+  })
+})
+
+/** A launch tool as pi 1.7.0 reports it in a child: pi-subagents registers it from its inline `pi-subagents:fanout-child` factory. */
+const childTools = (name = "pi-subagents:fanout-child"): ToolInfo[] => [
+  { name: "read", sourceInfo: { path: "builtin:read" } },
+  { name: "subagent", sourceInfo: { path: `<inline:${name}>`, source: "inline", scope: "temporary", origin: "top-level" } as ToolInfo["sourceInfo"] },
+]
+
+/** A record of proven pi-subagents roots that this test owns, in place of the process-wide one. */
+function loadedStore(): LoadedPackages & { list: string[] } {
+  const list: string[] = []
+  return { list, add: (root) => void (list.includes(root) || list.push(root)), roots: () => [...list] }
+}
+
+describe("a child session, where pi reports the launch tool as registered inline by pi-subagents", () => {
+  test("a child in the parent's process registers once with the registry its parent's child-gates proved, and its launches pass", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const loaded = loadedStore()
+      const discover = (tools: readonly ToolInfo[]) => discoverRegistries(tools, { loaded, argv: [] })
+      const parent = realGates(dir, launchTools(copyPiSubagents(path.join(dir, "npm/node_modules/pi-subagents"))), discover)
+      await parent.start()
+      expect(loaded.list).toEqual([realpathSync(path.join(dir, "npm/node_modules/pi-subagents"))])
+      const child = realGates(dir, childTools(), discover)
+      await child.start()
+      const ids = shared.resolveRequiredChildExtensions(child.sessionId).map((entry: { id: string }) => entry.id)
+      expect(ids).toContain("cg-self")
+      expect(ids).not.toContain("cg-sentinel")
+      expect(await child.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      expect(await child.launch({ action: "status" })).toBeUndefined()
+      await child.stop()
+      expect(shared.resolveRequiredChildExtensions(child.sessionId)).toEqual([])
+      await parent.stop()
+    })
+  })
+
+  test("discovery in a child finds one registry, so child-gates registers once", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const loaded = loadedStore()
+      loaded.add(path.join(dir, "a/pi-subagents"))
+      loaded.add(path.join(dir, "b/pi-subagents"))
+      copyPiSubagents(path.join(dir, "a/pi-subagents"))
+      copyPiSubagents(path.join(dir, "b/pi-subagents"))
+      const discovery = await discoverRegistries(childTools(), { loaded, argv: [] })
+      expect(discovery.problems).toEqual([])
+      expect(discovery.apis).toHaveLength(1)
+    })
+  })
+
+  test("a child in pi-subagents' background runner finds the package from the file the runner was started with", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const root = path.join(dir, "npm/node_modules/pi-subagents")
+      copyPiSubagents(root)
+      const bootstrap = path.join(root, "src/runs/background/binary-bootstrap.js")
+      mkdirSync(path.dirname(bootstrap), { recursive: true })
+      writeFileSync(bootstrap, "export default () => {}")
+      const argv = ["bun", "/$bunfs/root/pi", "--no-extensions", "--mode", "rpc", "--extension", bootstrap]
+      const child = realGates(dir, childTools(), (tools) => discoverRegistries(tools, { loaded: loadedStore(), argv }))
+      await child.start()
+      expect(shared.resolveRequiredChildExtensions(child.sessionId).map((entry: { id: string }) => entry.id)).toContain("cg-self")
+      expect(await child.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      await child.stop()
+    })
+  })
+
+  test("with no proven pi-subagents by any route, every launch is refused", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const child = realGates(dir, childTools(), (tools) => discoverRegistries(tools, { loaded: loadedStore(), argv: [process.execPath] }))
+      await child.start()
+      const verdict = await child.launch({ agent: "coder", task: "t" })
+      expect(verdict?.reason).toContain("pi reports the subagent tool as registered inline by pi-subagents, and this process has loaded no pi-subagents package child-gates can find")
+      expect(verdict?.reason).not.toContain(dir)
+      await child.stop()
+    })
+  })
+
+  test("a package on the command line that is not pi-subagents is not taken for it", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const root = path.join(dir, "impostor")
+      const entry = copyPiSubagents(root)
+      writeFileSync(path.join(root, "package.json"), JSON.stringify({ ...JSON.parse(readFileSync(path.join(PI_SUBAGENTS_DIR, "package.json"), "utf8")), name: "impostor" }))
+      const discovery = await discoverRegistries(childTools(), { loaded: loadedStore(), argv: [entry] })
+      expect(discovery.apis).toEqual([])
+      expect(discovery.problems.map((problem) => problem.reason)).toEqual([
+        "pi reports the subagent tool as registered inline by pi-subagents, and this process has loaded no pi-subagents package child-gates can find",
+      ])
+    })
+  })
+
+  test("an inline launch tool that pi-subagents did not name stays unattributed, even with a proven package", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const loaded = loadedStore()
+      copyPiSubagents(path.join(dir, "pi-subagents"))
+      loaded.add(path.join(dir, "pi-subagents"))
+      const discovery = await discoverRegistries(childTools("other"), { loaded, argv: [] })
+      expect(discovery.apis).toEqual([])
+      expect(discovery.problems.map((problem) => problem.reason)).toEqual(["pi does not report which file registered the subagent tool"])
+    })
+  })
+
+  test("a package found inline is not recorded as proven; only one found from a reported file is", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const root = path.join(dir, "pi-subagents")
+      const entry = copyPiSubagents(root)
+      const loaded = loadedStore()
+      await discoverRegistries(childTools(), { loaded, argv: [entry] })
+      expect(loaded.list).toEqual([])
+      await discoverRegistries(launchTools(entry), { loaded, argv: [] })
+      expect(loaded.list).toEqual([realpathSync(root)])
     })
   })
 })

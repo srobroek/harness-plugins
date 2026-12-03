@@ -356,6 +356,15 @@ function supportsPlacementAdmission(api) {
 var LAUNCH_TOOLS = ["subagent", "subagent_launch"];
 var PI_SUBAGENTS = "pi-subagents";
 var MAX_DEPTH = 6;
+var PI_SUBAGENTS_INLINE = "<inline:pi-subagents:";
+var LOADED_KEY = Symbol.for("srobroek.safety.child-gates.loaded-pi-subagents.v1");
+function processLoadedPackages() {
+  const store = globalThis;
+  const existing = store[LOADED_KEY];
+  const roots = existing instanceof Set ? existing : new Set;
+  store[LOADED_KEY] = roots;
+  return { add: (root) => void roots.add(root), roots: () => [...roots] };
+}
 async function packageRootOf(file) {
   let dir = path.dirname(path.resolve(file));
   for (let depth = 0;depth < MAX_DEPTH; depth++) {
@@ -369,6 +378,42 @@ async function packageRootOf(file) {
     dir = parent;
   }
   return;
+}
+async function isPiSubagents(root) {
+  try {
+    return JSON.parse(await readFile(path.join(root, "package.json"), "utf8"))?.name === PI_SUBAGENTS;
+  } catch {
+    return false;
+  }
+}
+async function argvPackageRoots(argv) {
+  const roots = [];
+  for (const arg of argv) {
+    const value = arg.startsWith("-") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
+    if (!path.isAbsolute(value))
+      continue;
+    try {
+      if (!(await stat(value)).isFile())
+        continue;
+    } catch {
+      continue;
+    }
+    const root = await packageRootOf(value);
+    if (root !== undefined)
+      roots.push(root);
+  }
+  return roots;
+}
+async function loadedPiSubagentsRoots(loaded, argv) {
+  const found = new Set;
+  for (const root of [...loaded.roots(), ...await argvPackageRoots(argv)]) {
+    const real = await realpath(root).catch(() => {
+      return;
+    });
+    if (real !== undefined && !found.has(real) && await isPiSubagents(real))
+      found.add(real);
+  }
+  return [...found];
 }
 async function loadApi(root) {
   let manifest;
@@ -411,12 +456,25 @@ function sameRegistry(a, b) {
     probe.dispose();
   }
 }
-async function discoverRegistries(tools) {
+async function discoverRegistries(tools, { loaded = processLoadedPackages(), argv = process.argv } = {}) {
   const launchTools = tools.filter((tool) => LAUNCH_TOOLS.includes(tool.name));
   const problems = [];
   const roots = new Map;
+  const reported = new Set;
+  let inline;
   for (const tool of launchTools) {
     const source = tool.sourceInfo?.path;
+    if (typeof source === "string" && source.startsWith(PI_SUBAGENTS_INLINE)) {
+      inline ??= await loadedPiSubagentsRoots(loaded, argv);
+      if (inline.length === 0) {
+        problems.push({ package: PI_SUBAGENTS, reason: `pi reports the ${tool.name} tool as registered inline by pi-subagents, and this process has loaded no pi-subagents package child-gates can find` });
+        continue;
+      }
+      for (const root of inline)
+        if (!roots.has(root))
+          roots.set(root, tool.name);
+      continue;
+    }
     if (typeof source !== "string" || !path.isAbsolute(source)) {
       problems.push({ package: PI_SUBAGENTS, reason: `pi does not report which file registered the ${tool.name} tool` });
       continue;
@@ -427,6 +485,7 @@ async function discoverRegistries(tools) {
       continue;
     }
     const real = await realpath(root).catch(() => root);
+    reported.add(real);
     if (!roots.has(real))
       roots.set(real, tool.name);
   }
@@ -439,6 +498,8 @@ async function discoverRegistries(tools) {
       problems.push({ package: PI_SUBAGENTS, reason: `the package that registered the ${toolName} tool offers no usable registry: ${error instanceof Error ? error.message : String(error)}` });
       continue;
     }
+    if (reported.has(root))
+      loaded.add(root);
     if (apis.some((known) => known.id === api.id))
       continue;
     try {
