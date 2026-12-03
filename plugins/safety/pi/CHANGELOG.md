@@ -1,3 +1,9 @@
+## safety [3.3.1](https://github.com/srobroek/harness-plugins/compare/safety--v3.3.0...safety--v3.3.1) (2026-12-03)
+
+### Bug Fixes
+
+* **safety:** admit subagent launches from child sessions in child-gates ([b987704](https://github.com/srobroek/harness-plugins/commit/b98770486dd3e9b364a724995b82712419a90d0f))
+
 ## safety [3.3.0](https://github.com/srobroek/harness-plugins/compare/safety--v3.2.0...safety--v3.3.0) (2026-12-03)
 
 ### Features
