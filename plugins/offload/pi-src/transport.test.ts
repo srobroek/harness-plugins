@@ -154,6 +154,16 @@ describe("execBounded and localTransport", () => {
     expect(result.error).toBe("stdout exceeded the output limit")
   })
 
+  test("a stop also ends the processes the child started", async () => {
+    // A grandchild that outlived its shell kept writing into the test process and slowed the whole suite.
+    const result = await execBounded("sh", ["-c", "sleep 30 & echo $!; wait"], { env: process.env, timeoutMs: 200 })
+    expect(result.error).toBe("timed out after 200 ms")
+    const pid = Number(result.stdout.trim())
+    expect(pid).toBeGreaterThan(0)
+    await Bun.sleep(50)
+    expect(() => process.kill(pid, 0)).toThrow()
+  })
+
   test("a missing program is an error, not a throw", async () => {
     const result = await execBounded("offload-no-such-program", [], { env: process.env, timeoutMs: 1_000 })
     expect(result.code).toBeNull()

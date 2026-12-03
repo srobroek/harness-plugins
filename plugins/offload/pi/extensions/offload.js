@@ -477,7 +477,17 @@ var execBounded = (file, args, options) => new Promise((resolve) => {
   let failure;
   let settled = false;
   let escalation;
-  const child = spawn(file, [...args], { env: options.env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(file, [...args], { env: options.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const signalGroup = (signal) => {
+    try {
+      if (child.pid !== undefined)
+        process.kill(-child.pid, signal);
+      else
+        child.kill(signal);
+    } catch {
+      child.kill(signal);
+    }
+  };
   const finish = (code) => {
     if (settled)
       return;
@@ -486,6 +496,10 @@ var execBounded = (file, args, options) => new Promise((resolve) => {
     if (escalation)
       clearTimeout(escalation);
     options.signal?.removeEventListener("abort", onAbort);
+    if (failure !== undefined)
+      signalGroup("SIGKILL");
+    child.stdout.destroy();
+    child.stderr.destroy();
     resolve({
       code: failure === undefined ? code : null,
       stdout: Buffer.concat(out).toString("utf8"),
@@ -495,9 +509,9 @@ var execBounded = (file, args, options) => new Promise((resolve) => {
   };
   const stop = (reason) => {
     failure ??= reason;
-    child.kill("SIGTERM");
+    signalGroup("SIGTERM");
     escalation ??= setTimeout(() => {
-      child.kill("SIGKILL");
+      signalGroup("SIGKILL");
       finish(null);
     }, KILL_GRACE_MS);
     escalation.unref?.();
