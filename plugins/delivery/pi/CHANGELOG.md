@@ -1,3 +1,9 @@
+## delivery [0.21.0](https://github.com/srobroek/harness-plugins/compare/delivery--v0.20.0...delivery--v0.21.0) (2026-12-03)
+
+### Features
+
+* **offload:** run leaf agents on Herdr saved machines ([6810092](https://github.com/srobroek/harness-plugins/commit/6810092829fc715d000d4dbca064f3fd13e2446d))
+
 ## delivery [0.20.0](https://github.com/srobroek/harness-plugins/compare/delivery--v0.19.0...delivery--v0.20.0) (2026-12-02)
 
 ### Features
