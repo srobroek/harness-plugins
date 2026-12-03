@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { TransportResult } from "./attestation.ts"
-import { createHerdrTransport, cwdArgument, machineTarget, parseMachineCatalog, REMOTE_PLAN_COMMAND } from "./transport.ts"
+import { createHerdrTransport, cwdArgument, identityAgentArgs, machineTarget, parseMachineCatalog, REMOTE_PLAN_COMMAND } from "./transport.ts"
 
 const CATALOG = JSON.stringify({
 	machines: [
@@ -94,4 +94,22 @@ describe("the Herdr transport", () => {
 			expect((await createHerdrTransport({ agentDir, env: {}, run }).resolve("box", new AbortController().signal)).ok).toBe(false)
 		})
 	})
+})
+
+describe("identityAgentArgs", () => {
+test("quotes a path with spaces", () => {
+	expect(identityAgentArgs("/tmp/a b/agent.sock")).toEqual(["-o", 'IdentityAgent="/tmp/a b/agent.sock"'])
+})
+test("refuses quote, backslash, newline and absent sockets", () => {
+	expect(identityAgentArgs('/tmp/a"b')).toEqual([])
+	expect(identityAgentArgs("/tmp/a\\b")).toEqual([])
+	expect(identityAgentArgs("/tmp/a\nb")).toEqual([])
+	expect(identityAgentArgs(undefined)).toEqual([])
+	expect(identityAgentArgs("")).toEqual([])
+})
+test.skipIf(!Bun.which("ssh"))("ssh accepts the quoted value", () => {
+	const sock = "/tmp/a b/agent.sock"
+	const out = Bun.spawnSync(["ssh", "-G", ...identityAgentArgs(sock), "localhost"]).stdout.toString()
+	expect(out).toContain(`identityagent ${sock}`)
+})
 })

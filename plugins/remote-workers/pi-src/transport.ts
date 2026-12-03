@@ -69,9 +69,15 @@ export function remoteCommand(script: string, args: readonly string[]): string {
   return shellScriptCommand(`PATH="${REMOTE_PATH}"; export PATH\n${script}`, args)
 }
 
+/** The `-o IdentityAgent` pair; ssh splits option values on whitespace, so the path is quoted. Empty for an absent or unquotable socket. */
+export function identityAgentArgs(sock: string | undefined): string[] {
+  if (!sock || /["\\\n\r]/.test(sock)) return []
+  return ["-o", `IdentityAgent="${sock}"`]
+}
+
 /** The ssh arguments for one remote command. */
 export function sshArgs(target: string, command: string, env: NodeJS.ProcessEnv): string[] {
-  const agent = env.SSH_AUTH_SOCK ? ["-o", `IdentityAgent=${env.SSH_AUTH_SOCK}`] : []
+  const agent = identityAgentArgs(env.SSH_AUTH_SOCK)
   return [...SSH_OPTIONS, ...agent, "--", target, command]
 }
 

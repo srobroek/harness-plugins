@@ -4,6 +4,7 @@ import {
   type ExecOptions,
   execBounded,
   findMachine,
+  identityAgentArgs,
   localTransport,
   machineTransport,
   parseMachines,
@@ -90,7 +91,7 @@ describe("commands", () => {
     expect(args).toContain("BatchMode=yes")
     expect(args).toContain("StrictHostKeyChecking=yes")
     expect(args).toContain("ForwardAgent=no")
-    expect(args).toContain("IdentityAgent=/tmp/agent.sock")
+    expect(args).toContain('IdentityAgent="/tmp/agent.sock"')
     expect(args.slice(-3)).toEqual(["--", "user@builder.example", "cmd"])
     expect(sshEnv({ HOME: "/h", SECRET_TOKEN: "s", PATH: "/evil" })).toEqual({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: "/h" })
   })
@@ -169,4 +170,22 @@ describe("execBounded and localTransport", () => {
     expect(result.code).toBeNull()
     expect(result.error).toBeDefined()
   })
+})
+
+describe("identityAgentArgs", () => {
+test("quotes a path with spaces", () => {
+  expect(identityAgentArgs("/tmp/a b/agent.sock")).toEqual(["-o", 'IdentityAgent="/tmp/a b/agent.sock"'])
+})
+test("refuses quote, backslash, newline and absent sockets", () => {
+  expect(identityAgentArgs('/tmp/a"b')).toEqual([])
+  expect(identityAgentArgs("/tmp/a\\b")).toEqual([])
+  expect(identityAgentArgs("/tmp/a\nb")).toEqual([])
+  expect(identityAgentArgs(undefined)).toEqual([])
+  expect(identityAgentArgs("")).toEqual([])
+})
+test.skipIf(!Bun.which("ssh"))("ssh accepts the quoted value", () => {
+  const sock = "/tmp/a b/agent.sock"
+  const out = Bun.spawnSync(["ssh", "-G", ...identityAgentArgs(sock), "localhost"]).stdout.toString()
+  expect(out).toContain(`identityagent ${sock}`)
+})
 })

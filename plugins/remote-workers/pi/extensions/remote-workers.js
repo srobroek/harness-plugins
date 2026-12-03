@@ -431,8 +431,13 @@ function remoteCommand(script, args) {
   return shellScriptCommand(`PATH="${REMOTE_PATH}"; export PATH
 ${script}`, args);
 }
+function identityAgentArgs(sock) {
+  if (!sock || /["\\\n\r]/.test(sock))
+    return [];
+  return ["-o", `IdentityAgent="${sock}"`];
+}
 function sshArgs(target, command, env) {
-  const agent = env.SSH_AUTH_SOCK ? ["-o", `IdentityAgent=${env.SSH_AUTH_SOCK}`] : [];
+  const agent = identityAgentArgs(env.SSH_AUTH_SOCK);
   return [...SSH_OPTIONS, ...agent, "--", target, command];
 }
 function sshEnv(env) {
