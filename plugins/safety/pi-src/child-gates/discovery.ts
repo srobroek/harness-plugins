@@ -28,7 +28,7 @@ export type GateProblem = { package: string; reason: string }
 export type RegistrationInput = {
 	sessionId: string
 	extensions: readonly { id: string; path: string }[]
-	requireForAllRunners?: true
+	requireForAllRunners?: boolean
 	admitPlacement?: unknown
 }
 export type RegisterRequiredChildExtensions = (input: RegistrationInput) => { dispose(): void }

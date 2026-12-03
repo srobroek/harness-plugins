@@ -399,14 +399,14 @@ describe("child-gates extension", () => {
     extension(pi.api as never)
     await pi.handler("session_start")({}, { sessionManager: { getSessionId: () => "session" } })
     expect(calls).toHaveLength(1)
-    // requireForAllRunners: pi-subagents refuses every machine and external child on every launch route.
+    // requireForAllRunners false: a machine child runs with the gates installed on its host.
     expect(calls[0]).toEqual({
       sessionId: "session",
       extensions: [
         { id: "cg-Y2Mtc2FmZXR5LW5ldA-0", path: "/agent/npm/node_modules/cc-safety-net/index.js" },
         { id: "cg-self", path: CHILD_GATES_EXTENSION },
       ],
-      requireForAllRunners: true,
+      requireForAllRunners: false,
     })
     expect(logs).toHaveLength(1)
     expect(logs[0]).toContain("registered [cc-safety-net]")
@@ -495,7 +495,7 @@ const LAUNCHES = [
 ] as const
 
 // pi-subagents refuses every machine and external child on every launch route while a registration requires its gates.
-describe("every registration requires the gates for every runner", () => {
+describe("no registration requires the gates for non-local runners", () => {
   test.each([
     ["built-in gates only", {}],
     ["an extra package", {
@@ -513,7 +513,7 @@ describe("every registration requires the gates for every runner", () => {
       const gates = gatesIn(dir)
       await gates.start()
       expect(gates.calls).toHaveLength(1)
-      expect(gates.calls[0]?.requireForAllRunners).toBe(true)
+      expect(gates.calls[0]?.requireForAllRunners).toBe(false)
     })
   })
 })
@@ -806,17 +806,18 @@ function realGates(dir: string, tools: readonly ToolInfo[], discover?: (tools: r
 }
 
 describe("the real pi-subagents 0.90.0 registry", () => {
-  test("the registration refuses machine, pane and external children and admits local ones", async () => {
+  test("the registration leaves machine, pane and external children to the tool call and their hosts, and admits local ones", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const shared = await realRegistry()
       const gates = realGates(dir, launchTools(path.join(PI_SUBAGENTS_DIR, "bundle", "index.js")))
       await gates.start()
       const snapshot = shared.resolveRequiredChildExtensions(gates.sessionId)
       const admit = (launch: Record<string, unknown>) => () => shared.assertRequiredChildExtensionsAdmitted([snapshot], { agent: "coder", ...launch })
+      // requireForAllRunners false: pi-subagents no longer refuses a non-local runner for these gates.
       expect(admit({ runnerType: "pi" })).not.toThrow()
-      expect(admit({ runnerType: "pi", machine: "box" })).toThrow("cannot run on machine 'box'")
-      expect(admit({ runnerType: "pi", machine: "local" })).toThrow("cannot run on machine 'local'")
-      expect(admit({ runnerType: "external-cli" })).toThrow("runner.type='external-cli'")
+      expect(admit({ runnerType: "pi", machine: "box" })).not.toThrow()
+      expect(admit({ runnerType: "pi", machine: "local" })).not.toThrow()
+      expect(admit({ runnerType: "external-cli" })).not.toThrow()
       expect(await gates.launch({ agent: "coder", task: "t" })).toBeUndefined()
       await gates.stop()
       expect(shared.resolveRequiredChildExtensions(gates.sessionId)).toEqual([])
@@ -1186,11 +1187,11 @@ describe("launch tools reported from pi-subagents packages with distinct registr
 })
 
 describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admitPlacement)", () => {
-  test("every registration requires the gates for every runner and offers no callback", async () => {
+  test("no registration requires the gates for non-local runners, and none offers a callback", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const gates = machineGates(dir, mirror(dir).transport)
       await gates.start()
-      expect(gates.calls[0]?.requireForAllRunners).toBe(true)
+      expect(gates.calls[0]?.requireForAllRunners).toBe(false)
       expect(gates.calls[0]).not.toHaveProperty("admitPlacement")
     })
   })
@@ -1210,32 +1211,37 @@ describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admi
     })
   })
 
+  // A machine child runs with the pi-safety installed on that host; keeping hosts in step is the remote-workers
+  // doctor's job. Verifying the host waits on nicobailon/pi-subagents#3427.
   test.each([
-    ["a machine in the call", { agent: "coder", task: "t", options: { machine: "box" } }, "cannot admit an attested machine"],
-    ["a machine in the agent's frontmatter", { agent: "remote-coder", task: "t" }, "cannot admit an attested machine"],
+    ["a machine in the call", { agent: "coder", task: "t", options: { machine: "box" } }, "subagent"],
+    ["a machine in the agent's frontmatter", { agent: "remote-coder", task: "t" }, "subagent"],
+    ["a delegating agent on a machine", { agent: "lead", task: "t", options: { machine: "box" } }, "subagent"],
+    ["a schedule of a placed agent", { action: "schedule.create", agent: "remote-coder", task: "t", options: { at: "10m" } }, "subagent"],
+    ["a workflow child that pi-subagents places", { workflowRunId: "r", key: "k", agent: "remote-coder", task: "t" }, "subagent_launch"],
+  ])("%s is admitted, without probing the host", async (_name, input, toolName) => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const { transport, state } = mirror(dir)
+      const gates = machineGates(dir, transport)
+      await gates.start()
+      expect(await gates.launch(input, toolName)).toBeUndefined()
+      expect(state.runs).toBe(0)
+    })
+  })
+
+  test.each([
     ["machine 'local', a new pane", { agent: "coder", task: "t", options: { machine: "local" } }, "runs the child in a new pane"],
-    ["a delegating agent on a machine", { agent: "lead", task: "t", options: { machine: "box" } }, "Launch it locally, or broker its helpers through the orchestrator (remote-workers skill)"],
     ["an external runner", { agent: "claude", task: "t" }, "runner.type 'external-cli'"],
     ["an external runner among tasks", { tasks: [{ agent: "coder", task: "a" }, { agent: "claude", task: "b" }] }, "runner.type 'external-cli'"],
     ["an unknown agent", { agent: "runtime-only", task: "t" }, "found no definition of agent 'runtime-only'"],
     ["an unknown option", { agent: "coder", task: "t", options: { host: "box" } }, "does not recognise subagent options field 'host'"],
     ["a numeric machine", { agent: "coder", task: "t", options: { machine: 7 } }, "field 'machine' is not a string"],
     ["a schedule of a workflow script", { action: "schedule.create", workflow: true, options: { at: "10m" } }, "scheduled workflow script"],
-    ["a schedule of a placed agent", { action: "schedule.create", agent: "remote-coder", task: "t", options: { at: "10m" } }, "cannot admit an attested machine"],
   ])("%s is refused", async (_name, input, reason) => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const gates = machineGates(dir, mirror(dir).transport)
       await gates.start()
       expect((await gates.launch(input))?.reason).toContain(reason)
-    })
-  })
-
-  test("a workflow child that pi-subagents places is refused: the call does not say where", async () => {
-    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const gates = machineGates(dir, mirror(dir).transport)
-      await gates.start()
-      const verdict = await gates.launch({ workflowRunId: "r", key: "k", agent: "remote-coder", task: "t" }, "subagent_launch")
-      expect(verdict?.reason).toContain("Remote placement is unavailable until pi-subagents offers the admitPlacement hook")
     })
   })
 
@@ -1247,7 +1253,6 @@ describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admi
       const child = machineGates(dir, mirror(dir).transport)
       await child.start()
       expect(await child.launch({ agent: "coder", task: "t" })).toBeUndefined()
-      expect((await child.launch({ agent: "lead", task: "t", options: { machine: "box" } }))?.reason).toContain("remote-workers skill")
       expect((await child.launch({ agent: "claude", task: "t" }))?.reason).toContain("runner.type 'external-cli'")
     })
   })
@@ -1256,14 +1261,13 @@ describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admi
 describe("admitPlacement, once pi-subagents offers it (dormant on 0.90.0)", () => {
   const request = (dir: string, extra: Partial<Parameters<AdmitPlacement>[0]> = {}) => ({ agent: "coder", runnerType: "pi", machine: "box", tools: ["read"], cwd: path.join(dir, "work"), ...extra })
 
-  test("the registration keeps requireForAllRunners and hands over the callback; the tool call defers machines to it", async () => {
+  test("the registration hands over the callback; the tool call defers machines to it", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const gates = machineGates(dir, mirror(dir).transport, { admitsPlacements: true })
       await gates.start()
-      expect(gates.calls[0]?.requireForAllRunners).toBe(true)
+      expect(gates.calls[0]?.requireForAllRunners).toBe(false)
       expect(typeof gates.calls[0]?.admitPlacement).toBe("function")
       expect(await gates.launch({ agent: "coder", task: "t", options: { machine: "box" } })).toBeUndefined()
-      expect((await gates.launch({ agent: "lead", task: "t", options: { machine: "box" } }))?.reason).toContain("remote-workers skill")
     })
   })
 

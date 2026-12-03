@@ -1,7 +1,12 @@
 # Proposal: a placement admission hook for required child extensions
 
 This proposal for pi-subagents adds a placement admission hook. With it, child-gates could admit a
-child on a machine whose gates it has checked. Until then, child-gates keeps every machine child off.
+child on a machine whose gates it has checked.
+
+> Status: child-gates now registers with `requireForAllRunners: false`. A machine child runs with
+> the gates installed on its host, and the remote-workers doctor keeps hosts in step. The sections
+> below describe the earlier `requireForAllRunners: true` design. Turning it back on waits on
+> [nicobailon/pi-subagents#3427](https://github.com/nicobailon/pi-subagents/issues/3427).
 
 ## What child-gates does in 3.x
 

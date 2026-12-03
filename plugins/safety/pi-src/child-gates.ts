@@ -4,13 +4,14 @@
  *
  * - `session_start` finds the pi-subagents that pi loaded, from the provenance pi reports for its `subagent` and
  *   `subagent_launch` tools (`discovery.ts`), and registers the gates, child-gates itself included, with its registry
- *   and `requireForAllRunners`. pi-subagents then refuses every child on a machine or under an external runner, on
- *   every launch route: tool calls, schedules, slash commands, RPC and auto-resume alike. A broken package, an
- *   unusable `child-gates` key or a discovery problem adds the sentinel, which fails every local child at startup.
+ *   and `requireForAllRunners: false`. A local child loads them; a child on a machine runs with the pi-safety installed
+ *   on that host, since child-gates cannot yet verify a remote host's gates (nicobailon/pi-subagents#3427). A broken
+ *   package, an unusable `child-gates` key or a discovery problem adds the sentinel, which fails every local child at
+ *   startup.
  * - `tool_call` on `subagent` and `subagent_launch` resolves each child (`placement.ts`) and refuses the ones that
- *   would not start with the gates, before pi-subagents does any work: an external runner, a `local` pane, a
- *   delegating agent on a machine, a machine while pi-subagents cannot admit one, and any placement it cannot work out.
- *   While the registration failed it refuses every launch; the other routes are then unprotected.
+ *   would start with no gates at all, before pi-subagents does any work: an external runner, a `local` pane, and any
+ *   placement it cannot work out. While the registration failed it refuses every launch; the other routes are then
+ *   unprotected.
  * - When an installed pi-subagents offers `admitPlacement` (`admission.ts`), child-gates hands it a callback that
  *   attests each machine child at launch (`attestation.ts`). pi-subagents 0.90.0 does not, so attestation is dormant.
  */
@@ -109,7 +110,7 @@ export function notInForce(problems: readonly GateProblem[]): string {
 const DELEGATES = "Launch it locally, or broker its helpers through the orchestrator (remote-workers skill)."
 
 /** The refusal for one child's placement at the tool call, or undefined when it may start. */
-export function placementRefusal(placement: Placement, admitsPlacements: boolean): string | undefined {
+export function placementRefusal(placement: Placement): string | undefined {
 	switch (placement.kind) {
 		case "local":
 			return undefined
@@ -120,13 +121,8 @@ export function placementRefusal(placement: Placement, admitsPlacements: boolean
 		case "ambiguous":
 			return `${REFUSED} ${placement.reason}.`
 		case "machine":
-			if (placement.delegates) {
-				return `${REFUSED} its agent can start subagents of its own (it has the subagent or subagents_enable tool), so it cannot run on machine '${placement.machine}'. ${DELEGATES}`
-			}
-			if (!admitsPlacements) {
-				return `${REFUSED} machine '${placement.machine}' cannot load this session's safety gates, and the installed pi-subagents cannot admit an attested machine (it has no admitPlacement). Remote placement is unavailable until pi-subagents offers that hook; run the child here.`
-			}
-			// pi-subagents asks the admitPlacement callback at launch.
+			// A child on a machine runs with the pi-safety installed on that host; keeping hosts in step is the
+			// remote-workers doctor's job. When pi-subagents offers admitPlacement, it asks that callback at launch.
 			return undefined
 	}
 }
@@ -257,7 +253,7 @@ export function createChildGatesExtension({
 			for (const api of discovery.apis) {
 				try {
 					disposers.push(
-						api.register({ sessionId, extensions: withSelf, requireForAllRunners: true, ...(api.admitsPlacements ? { admitPlacement } : {}) }).dispose,
+						api.register({ sessionId, extensions: withSelf, requireForAllRunners: false, ...(api.admitsPlacements ? { admitPlacement } : {}) }).dispose,
 					)
 				} catch (error) {
 					problems.push({ package: "pi-subagents", reason: "its registry refused child-gates' registration" })
@@ -314,7 +310,7 @@ export function createChildGatesExtension({
 		if (parsed.resumeOf !== undefined && !registration.admitted.has(parsed.resumeOf)) return { reason: `${REFUSED} ${RESUME_FOREIGN}.`, records: false }
 		if (registration.inherited) return { records: parsed.starts === true }
 		const context = { agentDir, cwd, ...(home ? { home } : {}), ...(builtinAgentDirs ? { builtinDirs: builtinAgentDirs } : {}) }
-		const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context), registration.admitsPlacements) ?? []))
+		const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context)) ?? []))
 		return refusals.size > 0 ? { reason: [...refusals].join("\n"), records: false } : { records: parsed.starts === true }
 	}
 

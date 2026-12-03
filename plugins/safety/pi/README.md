@@ -437,21 +437,20 @@ The refusal sits in two places:
   It counts the problems and says how to fix them; the session notice and the log line name the
   file, the key and the entry. It holds even when the registration never ran or failed.
 - The sentinel, a required child extension, fails a local child at startup when no tool call
-  stood in front of it. A child on a machine or under an external runner is refused by
-  `requireForAllRunners` before the sentinel is ever loaded.
+  stood in front of it. A child on a machine does not load it.
 
 To recover, fix the entry and run `/reload`, or restart pi.
 
 #### Runners and machines
 
-child-gates registers the gates with `requireForAllRunners`. pi-subagents then refuses every child
-on a machine or under an external runner, on every route that starts it:
+child-gates registers the gates with `requireForAllRunners: false`. A local child loads them. A
+child on a machine runs with the gates of the pi-safety installed on that host. The remote-workers
+doctor keeps hosts in step. child-gates does not check them. Checking a host again waits on
+[nicobailon/pi-subagents#3427](https://github.com/nicobailon/pi-subagents/issues/3427).
 
-- a tool call;
-- a schedule tick;
-- a slash command;
-- the RPC bridge;
-- an auto-resume.
+pi-subagents no longer refuses any runner for these gates. So the refusal of an external runner
+and of a `local` pane holds only at the tool call. A schedule tick, a slash command, the RPC
+bridge or an auto-resume starts such a child without the gates.
 
 child-gates registers its own file too, so a local child's own launches meet the same gate.
 
@@ -475,8 +474,7 @@ pi-subagents 0.90.0 does:
 | runs here (no machine)                                    | starts                               |
 | `machine: local` (a new pane, without the gates)          | refused                              |
 | agent with `runner.type` other than `pi`                  | refused                              |
-| on a machine, agent has `subagent` or `subagents_enable`  | refused, no probe                    |
-| on any other machine                                      | refused (no `admitPlacement` in 0.90.0) |
+| on a machine                                              | starts, with that host's gates       |
 | a scheduled workflow script                               | refused                              |
 | a placement or a launch field child-gates cannot work out | refused, never taken for local       |
 
@@ -509,8 +507,6 @@ as pi-subagents does. The launch is refused in these open cases:
 - a placement field whose type pi-subagents would coerce, such as a number for `machine`;
 - a `runner` value child-gates cannot read exactly.
 
-A delegating agent stays off machines because a placed run cannot delegate. Launch it here, or
-broker its helpers through the orchestrator (the remote-workers skill).
 [Subagent placement limits](#subagent-placement-limits) lists what the tool call cannot see.
 
 #### Attestation
@@ -573,9 +569,10 @@ value-carrying `op item create|edit` and `fnox set` from the shell. The
 
 These limits come from pi-subagents 0.90.0:
 
-- pi-subagents has no placement admission hook. With `requireForAllRunners` it refuses every
-  child on a machine, attested or not. Remote children wait for the
-  [`admitPlacement` proposal](docs/pi-subagents-admit-machine.md).
+- pi-subagents has no placement admission hook. A child on a machine starts with the gates
+  installed on that host, and child-gates does not attest them. Attestation waits for the
+  [`admitPlacement` proposal](docs/pi-subagents-admit-machine.md) and for
+  [nicobailon/pi-subagents#3427](https://github.com/nicobailon/pi-subagents/issues/3427).
 - The `tool_call` check sees only the `subagent` and `subagent_launch` tools. Other routes meet
   pi-subagents' own refusal, with its wording:
   - schedule ticks;
@@ -585,9 +582,8 @@ These limits come from pi-subagents 0.90.0:
   - the RPC bridge;
   - workflow auto-resume.
 - A workflow's `subagent_launch` call for a child does not carry the step's `machine`. A fresh
-  local workflow child always gets a `cwd`, and a placed one gets none. So the check blocks a fresh
-  workflow child without `cwd`. Remote placement is unavailable on every route until pi-subagents
-  offers the `admitPlacement` hook.
+  local workflow child always gets a `cwd`, and a placed one gets none. So the check admits a
+  fresh workflow child without `cwd` as a child on a machine.
 - A resumed run starts with the gate snapshot it saved at launch. pi-subagents does not merge
   that snapshot with the current gates. It offers no API to read it either. So the check admits a
   resume only for a run that the current registration admitted:
@@ -599,7 +595,7 @@ These limits come from pi-subagents 0.90.0:
   is refused, and so is any run started before the current registration. A resume on another
   route, such as RPC or auto-resume, still uses the saved snapshot.
 - The sentinel fails a local child only while child-gates' own setup has a problem. It adds no
-  check for machines or runners; `requireForAllRunners` does that.
+  check for machines or runners.
 - In a child session, the gates come from the list the parent passed down. Every new launch from
   the child gets that list from pi-subagents. In a child, pi-subagents registers the `subagent`
   tool from its inline `pi-subagents:fanout-child` factory. That source shows in pi as

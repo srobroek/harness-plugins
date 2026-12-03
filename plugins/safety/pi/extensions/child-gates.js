@@ -1063,7 +1063,6 @@ var SUBAGENT_ACTIONS = [
   "schedule.delete"
 ];
 var DELEGATION_TOOLS = ["subagent", "subagents_enable"];
-var HIDDEN_PLACEMENT = "a workflow child that pi-subagents places on a machine, which the subagent_launch call does not name, so child-gates cannot attest it. Remote placement is unavailable until pi-subagents offers the admitPlacement hook; run the child here";
 var RESUME_FOREIGN = "this run was started before the current safety gates were registered; launch it again instead of resuming";
 var RESUME_UNVERIFIED = "a resumed run starts with the gate snapshot it saved at launch, and this resume does not name one full run id child-gates admitted, so it could lack the current gates. Resume by the run's full id, or launch it again";
 var SCHEDULED_WORKFLOW = "a scheduled workflow script starts its children on a tick, with no tool call child-gates can check them by. Schedule a single agent, tasks or a chain instead";
@@ -1107,7 +1106,7 @@ function parseLaunch(toolName, input) {
     }
     const cwd = text(call.cwd);
     if (cwd === undefined)
-      return { ok: false, reason: HIDDEN_PLACEMENT };
+      return { ok: true, specs: [], starts: true };
     return { ok: true, specs: [{ ...text(call.agent) ? { agent: text(call.agent) } : {}, cwd, local: true }], starts: true };
   }
   const top = Object.fromEntries(Object.entries(present(input)).filter(([key, value]) => !(key === "workflow" && value === "false")));
@@ -1737,7 +1736,7 @@ function notInForce(problems) {
 `);
 }
 var DELEGATES = "Launch it locally, or broker its helpers through the orchestrator (remote-workers skill).";
-function placementRefusal(placement, admitsPlacements) {
+function placementRefusal(placement) {
   switch (placement.kind) {
     case "local":
       return;
@@ -1748,12 +1747,6 @@ function placementRefusal(placement, admitsPlacements) {
     case "ambiguous":
       return `${REFUSED} ${placement.reason}.`;
     case "machine":
-      if (placement.delegates) {
-        return `${REFUSED} its agent can start subagents of its own (it has the subagent or subagents_enable tool), so it cannot run on machine '${placement.machine}'. ${DELEGATES}`;
-      }
-      if (!admitsPlacements) {
-        return `${REFUSED} machine '${placement.machine}' cannot load this session's safety gates, and the installed pi-subagents cannot admit an attested machine (it has no admitPlacement). Remote placement is unavailable until pi-subagents offers that hook; run the child here.`;
-      }
       return;
   }
 }
@@ -1846,7 +1839,7 @@ function createChildGatesExtension({
       const withSelf = extensions.some((entry) => entry.path === self) ? extensions : [...extensions, { id: SELF_ID, path: self }];
       for (const api of discovery.apis) {
         try {
-          disposers.push(api.register({ sessionId, extensions: withSelf, requireForAllRunners: true, ...api.admitsPlacements ? { admitPlacement } : {} }).dispose);
+          disposers.push(api.register({ sessionId, extensions: withSelf, requireForAllRunners: false, ...api.admitsPlacements ? { admitPlacement } : {} }).dispose);
         } catch (error) {
           problems.push({ package: "pi-subagents", reason: "its registry refused child-gates' registration" });
           details.push(errorText3(error));
@@ -1895,7 +1888,7 @@ function createChildGatesExtension({
     if (registration.inherited)
       return { records: parsed.starts === true };
     const context = { agentDir, cwd, ...home ? { home } : {}, ...builtinAgentDirs ? { builtinDirs: builtinAgentDirs } : {} };
-    const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context), registration.admitsPlacements) ?? []));
+    const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context)) ?? []));
     return refusals.size > 0 ? { reason: [...refusals].join(`
 `), records: false } : { records: parsed.starts === true };
   };
