@@ -38,6 +38,7 @@ import { createPackageAdvisor } from "../shared/package-investigate.ts"
 import { type DecisionID, type ReviewOptions, reviewPermission } from "../shared/permission.ts"
 import { createRedactor, type RedactOptions, type Redactor, readRedactOptions } from "../shared/redact.ts"
 import { type ApprovalMode, type Approvals, type Call, COMMAND_DESCRIPTION, createApprovals, readApprovalMode, SUBCOMMANDS } from "./approvals.ts"
+import { childGatesAnswers, noChildGatesWarning } from "./child-gates/presence.ts"
 import { SYSTEM_GATE_IDS, type SystemGateID, type SystemGateOptions, systemGate } from "./system-gates.ts"
 
 export type PiFeatureID =
@@ -316,6 +317,16 @@ export function createSafetyExtension(overrides: Overrides = {}) {
       })
     pi.on("session_shutdown", () => approvals.reset())
 
+    // A top-level session whose launch tools run without child-gates starts children with no gates.
+    const childGates = () =>
+      noChildGatesWarning(typeof pi.getAllTools === "function" ? pi.getAllTools() : [], childGatesAnswers(pi.events as Parameters<typeof childGatesAnswers>[0]))
+    pi.on("session_start", (_event, ctx) => {
+      const message = childGates()
+      if (message === undefined) return
+      if (ctx.hasUI) ctx.ui.notify(message, "warning")
+      else console.warn(message)
+    })
+
     // Only the user runs a command: typed, or a `prompt` over RPC. No tool call or file reaches it.
     pi.registerCommand("safety", {
       description: COMMAND_DESCRIPTION,
@@ -326,6 +337,8 @@ export function createSafetyExtension(overrides: Overrides = {}) {
       handler: async (args, ctx) => {
         const notice = approvals.command(args, ctx.hasUI)
         if (ctx.hasUI) ctx.ui.notify(notice.text, notice.level)
+        const message = args.trim() === "" ? childGates() : undefined
+        if (message !== undefined && ctx.hasUI) ctx.ui.notify(message, "warning")
       },
     })
 

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
+import { createEventBus } from "@earendil-works/pi-coding-agent"
 import { piAgentDir, withPiAgentDir } from "@srobroek/opencode-lib/testing"
 import { MESSAGES } from "../shared/guards.ts"
 import { OP_MESSAGE } from "../shared/op-guard.ts"
@@ -11,6 +12,9 @@ import { FORCE_PUSH_MESSAGE, SUDO_MESSAGE } from "../shared/permission.ts"
 import { createRedactor } from "../shared/redact.ts"
 import { UNKNOWN_DIRECTORY_REMOVAL } from "../shared/worktree-detached.ts"
 import { createApprovals, NO_UI_COMMAND, NOTHING_TO_ALLOW, PERMIT_MS } from "./approvals.ts"
+import { FANOUT_CHILD_SOURCE } from "./child-gates/discovery.ts"
+import { NO_CHILD_GATES } from "./child-gates/presence.ts"
+import { createChildGatesExtension } from "./child-gates.ts"
 import {
   type Asker,
   allowHint,
@@ -669,5 +673,66 @@ describe("the extension", () => {
     await run(`allow ${id}`, ctx)
     await fire("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx)
     refusalId(await fire("tool_call", bash("git stash drop"), ctx))
+  })
+})
+
+describe("the warning for a top-level session without child-gates", () => {
+  const topLevel = [{ name: "subagent", sourceInfo: { path: "/agent/npm/node_modules/pi-subagents/bundle/index.js" } }]
+  const child = [{ name: "subagent", sourceInfo: { path: FANOUT_CHILD_SOURCE } }]
+
+  /** The safety extension, and child-gates when `withChildGates`, on one pi with a real event bus. */
+  function session(tools: readonly unknown[], withChildGates: boolean) {
+    const handlers = new Map<string, Handler[]>()
+    const commands = new Map<string, Command>()
+    const pi = {
+      events: createEventBus(),
+      getAllTools: () => tools,
+      on: (event: string, handler: Handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+      registerTool: () => {},
+      registerCommand: (name: string, command: Command) => commands.set(name, command),
+    }
+    if (withChildGates) createChildGatesExtension({ log: () => {} })(pi as never)
+    createSafetyExtension({ settingsPath: join(root, "missing", "settings.json"), env: {} })(pi as unknown as ExtensionAPI)
+    const safetyStart = (handlers.get("session_start") ?? []).at(-1) as Handler
+    return { start: (ctx: unknown) => safetyStart({}, ctx), status: (ctx: unknown) => (commands.get("safety") as Command).handler("", ctx) }
+  }
+
+  test("a top-level session with pi-subagents and no child-gates warns at start and in /safety", async () => {
+    const s = session(topLevel, false)
+    const ctx = context(true)
+    await s.start(ctx)
+    expect(ctx.ui.notify).toHaveBeenCalledWith(NO_CHILD_GATES, "warning")
+    expect(NO_CHILD_GATES).toContain("Load child-gates in the top-level session")
+    const later = context(true)
+    await s.status(later)
+    expect(later.ui.notify).toHaveBeenCalledWith(NO_CHILD_GATES, "warning")
+  })
+
+  test("without a UI the warning goes to stderr", async () => {
+    const warn = mock((_message: string) => {})
+    const saved = console.warn
+    console.warn = warn
+    try {
+      await session(topLevel, false).start(context(false))
+    } finally {
+      console.warn = saved
+    }
+    expect(warn).toHaveBeenCalledWith(NO_CHILD_GATES)
+  })
+
+  test("child-gates on the same session silences it", async () => {
+    const s = session(topLevel, true)
+    const ctx = context(true)
+    await s.start(ctx)
+    await s.status(ctx)
+    expect(ctx.ui.notify.mock.calls.some(([message]) => message === NO_CHILD_GATES)).toBe(false)
+  })
+
+  test("a child session and a session without launch tools are not warned", async () => {
+    for (const tools of [child, [], [{ name: "read", sourceInfo: { path: "builtin:read" } }]]) {
+      const ctx = context(true)
+      await session(tools, false).start(ctx)
+      expect(ctx.ui.notify.mock.calls.some(([message]) => message === NO_CHILD_GATES)).toBe(false)
+    }
   })
 })

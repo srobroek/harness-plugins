@@ -5,6 +5,11 @@
  * (`pi.getAllTools()[].sourceInfo.path`). The package that owns the `subagent` and `subagent_launch` tools is the
  * pi-subagents in force; child-gates imports the `./required-child-extensions` export of that package. A candidate
  * that cannot be read is reported and the others are still tried.
+ *
+ * A child session trusts the snapshot it inherited. pi-subagents registers a child's launch tools from its inline factory
+ * `pi-subagents:fanout-child`, which pi reports as `<inline:pi-subagents:fanout-child>` with no file. A launch from that
+ * child uses the snapshot the child inherited, which pi-subagents forwards to every launch, so child-gates registers
+ * nothing there. Any other source with no file, and a mix of the inline source with a file source, stays refused.
  */
 
 import { readFile, realpath, stat } from "node:fs/promises"
@@ -23,7 +28,7 @@ export type GateProblem = { package: string; reason: string }
 export type RegistrationInput = {
 	sessionId: string
 	extensions: readonly { id: string; path: string }[]
-	requireForAllRunners?: true
+	requireForAllRunners?: boolean
 	admitPlacement?: unknown
 }
 export type RegisterRequiredChildExtensions = (input: RegistrationInput) => { dispose(): void }
@@ -32,9 +37,20 @@ export type RegisterRequiredChildExtensions = (input: RegistrationInput) => { di
 export type RequiredChildExtensionsApi = { id: string; register: RegisterRequiredChildExtensions; admitsPlacements: boolean }
 
 /** What discovery found: the APIs to register with, and the problems that keep the gates out of force. */
-export type Discovery = { apis: RequiredChildExtensionsApi[]; problems: GateProblem[]; launchToolsFound: boolean }
+export type Discovery = {
+	apis: RequiredChildExtensionsApi[]
+	problems: GateProblem[]
+	launchToolsFound: boolean
+	/** Every launch tool comes from pi-subagents' child factory: the session's launches use the snapshot it inherited. */
+	inheritedSnapshot?: boolean
+}
 
 const PI_SUBAGENTS = "pi-subagents"
+/** The source pi reports for the launch tools pi-subagents gives a child session. */
+export const FANOUT_CHILD_SOURCE = "<inline:pi-subagents:fanout-child>"
+/** Why a child session whose launch tools come from both the child factory and a file is refused. */
+export const MIXED_SOURCES_REASON =
+	"pi reports launch tools from both pi-subagents' child factory and a file, so child-gates cannot tell which gates a launch uses"
 const MAX_DEPTH = 6
 
 /** The nearest directory at or above `file`'s directory that holds a package.json, or undefined. */
@@ -107,10 +123,13 @@ export function sameRegistry(a: RequiredChildExtensionsApi, b: RequiredChildExte
  */
 export async function discoverRegistries(tools: readonly ToolInfo[]): Promise<Discovery> {
 	const launchTools = tools.filter((tool) => LAUNCH_TOOLS.includes(tool.name))
-	const problems: GateProblem[] = []
+	const inline = launchTools.filter((tool) => tool.sourceInfo?.path === FANOUT_CHILD_SOURCE)
+	if (launchTools.length > 0 && inline.length === launchTools.length) return { apis: [], problems: [], launchToolsFound: true, inheritedSnapshot: true }
+	const problems: GateProblem[] = inline.length > 0 ? [{ package: PI_SUBAGENTS, reason: MIXED_SOURCES_REASON }] : []
 	const roots = new Map<string, string>()
 	for (const tool of launchTools) {
 		const source = tool.sourceInfo?.path
+		if (source === FANOUT_CHILD_SOURCE) continue
 		if (typeof source !== "string" || !path.isAbsolute(source)) {
 			problems.push({ package: PI_SUBAGENTS, reason: `pi does not report which file registered the ${tool.name} tool` })
 			continue

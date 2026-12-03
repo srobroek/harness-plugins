@@ -59,10 +59,6 @@ export const SUBAGENT_ACTIONS: readonly string[] = [
 /** The tools whose presence makes an agent a delegator: it would start children of its own. */
 export const DELEGATION_TOOLS: readonly string[] = ["subagent", "subagents_enable"]
 
-/** The refusal for a workflow child that pi-subagents places on a machine. */
-export const HIDDEN_PLACEMENT =
-	"a workflow child that pi-subagents places on a machine, which the subagent_launch call does not name, so child-gates cannot attest it. Remote placement is unavailable until pi-subagents offers the admitPlacement hook; run the child here"
-
 /** The refusal for a resume this registration did not admit: its saved snapshot may lack the current gates. */
 export const RESUME_FOREIGN = "this run was started before the current safety gates were registered; launch it again instead of resuming"
 
@@ -130,7 +126,9 @@ export function parseLaunch(toolName: string, input: unknown): ParsedLaunch {
 			return id === undefined ? { ok: false, reason: RESUME_UNVERIFIED } : { ok: true, specs: [], starts: true, resumeOf: id }
 		}
 		const cwd = text(call.cwd)
-		if (cwd === undefined) return { ok: false, reason: HIDDEN_PLACEMENT }
+		// A fresh local workflow child always gets a cwd; one without is placed on a machine, which runs it with the
+		// pi-safety installed there.
+		if (cwd === undefined) return { ok: true, specs: [], starts: true }
 		return { ok: true, specs: [{ ...(text(call.agent) ? { agent: text(call.agent) } : {}), cwd, local: true }], starts: true }
 	}
 	// pi-subagents' flattenSubagentToolOptions drops "null" everywhere and a top-level workflow of "false".

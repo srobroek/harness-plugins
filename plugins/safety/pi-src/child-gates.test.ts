@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { AdmitPlacement } from "./child-gates/admission.ts"
 import { AttestationCache, type GatePlan, type MachineTransport, selectorResolver } from "./child-gates/attestation.ts"
-import type { Discovery } from "./child-gates/discovery.ts"
+import { type Discovery, discoverRegistries, FANOUT_CHILD_SOURCE, MIXED_SOURCES_REASON, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan } from "./child-gates/local-plan.ts"
 import {
   buildRegistrationPlan,
@@ -399,14 +399,14 @@ describe("child-gates extension", () => {
     extension(pi.api as never)
     await pi.handler("session_start")({}, { sessionManager: { getSessionId: () => "session" } })
     expect(calls).toHaveLength(1)
-    // requireForAllRunners: pi-subagents refuses every machine and external child on every launch route.
+    // requireForAllRunners false: a machine child runs with the gates installed on its host.
     expect(calls[0]).toEqual({
       sessionId: "session",
       extensions: [
         { id: "cg-Y2Mtc2FmZXR5LW5ldA-0", path: "/agent/npm/node_modules/cc-safety-net/index.js" },
         { id: "cg-self", path: CHILD_GATES_EXTENSION },
       ],
-      requireForAllRunners: true,
+      requireForAllRunners: false,
     })
     expect(logs).toHaveLength(1)
     expect(logs[0]).toContain("registered [cc-safety-net]")
@@ -495,7 +495,7 @@ const LAUNCHES = [
 ] as const
 
 // pi-subagents refuses every machine and external child on every launch route while a registration requires its gates.
-describe("every registration requires the gates for every runner", () => {
+describe("no registration requires the gates for non-local runners", () => {
   test.each([
     ["built-in gates only", {}],
     ["an extra package", {
@@ -513,7 +513,7 @@ describe("every registration requires the gates for every runner", () => {
       const gates = gatesIn(dir)
       await gates.start()
       expect(gates.calls).toHaveLength(1)
-      expect(gates.calls[0]?.requireForAllRunners).toBe(true)
+      expect(gates.calls[0]?.requireForAllRunners).toBe(false)
     })
   })
 })
@@ -778,8 +778,8 @@ const launchTools = (subagent: string | undefined, subagentLaunch = subagent) =>
   { name: "subagent_launch", sourceInfo: subagentLaunch === undefined ? {} : { path: subagentLaunch } },
 ]
 
-/** child-gates over `dir` with the default discovery, given the tools pi reports. */
-function realGates(dir: string, tools: ReturnType<typeof launchTools>) {
+/** child-gates over `dir` with the default discovery (or the one given), given the tools pi reports. */
+function realGates(dir: string, tools: readonly ToolInfo[], discover?: (tools: readonly ToolInfo[]) => Promise<Discovery>) {
   const pi = fakePi({ getAllTools: () => tools })
   const sessionId = `real-${path.basename(dir)}-${Math.random().toString(36).slice(2)}`
   writeFileSync(path.join(dir, "own.ts"), "export default () => {}")
@@ -790,6 +790,7 @@ function realGates(dir: string, tools: ReturnType<typeof launchTools>) {
     readExtras: () => [],
     ownExtension: path.join(dir, "own.ts"),
     log: () => {},
+    ...(discover ? { discover } : {}),
   })(pi.api as never)
   const launch = (input: Record<string, unknown>, toolName = "subagent", toolCallId?: string) =>
     pi.handler("tool_call")({ toolName, input, ...(toolCallId ? { toolCallId } : {}) }, session(sessionId, dir)) as Promise<{ block: true; reason: string } | undefined>
@@ -805,17 +806,18 @@ function realGates(dir: string, tools: ReturnType<typeof launchTools>) {
 }
 
 describe("the real pi-subagents 0.90.0 registry", () => {
-  test("the registration refuses machine, pane and external children and admits local ones", async () => {
+  test("the registration leaves machine, pane and external children to the tool call and their hosts, and admits local ones", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const shared = await realRegistry()
       const gates = realGates(dir, launchTools(path.join(PI_SUBAGENTS_DIR, "bundle", "index.js")))
       await gates.start()
       const snapshot = shared.resolveRequiredChildExtensions(gates.sessionId)
       const admit = (launch: Record<string, unknown>) => () => shared.assertRequiredChildExtensionsAdmitted([snapshot], { agent: "coder", ...launch })
+      // requireForAllRunners false: pi-subagents no longer refuses a non-local runner for these gates.
       expect(admit({ runnerType: "pi" })).not.toThrow()
-      expect(admit({ runnerType: "pi", machine: "box" })).toThrow("cannot run on machine 'box'")
-      expect(admit({ runnerType: "pi", machine: "local" })).toThrow("cannot run on machine 'local'")
-      expect(admit({ runnerType: "external-cli" })).toThrow("runner.type='external-cli'")
+      expect(admit({ runnerType: "pi", machine: "box" })).not.toThrow()
+      expect(admit({ runnerType: "pi", machine: "local" })).not.toThrow()
+      expect(admit({ runnerType: "external-cli" })).not.toThrow()
       expect(await gates.launch({ agent: "coder", task: "t" })).toBeUndefined()
       await gates.stop()
       expect(shared.resolveRequiredChildExtensions(gates.sessionId)).toEqual([])
@@ -974,12 +976,222 @@ describe("the real pi-subagents 0.90.0 registry", () => {
   })
 })
 
+/** A launch tool as pi reports it in a child: pi-subagents registers it from its inline `pi-subagents:fanout-child` factory. */
+const childTools = (name = "pi-subagents:fanout-child"): ToolInfo[] => [
+  { name: "read", sourceInfo: { path: "builtin:read" } },
+  { name: "subagent", sourceInfo: { path: `<inline:${name}>`, source: "inline", scope: "temporary", origin: "top-level" } as ToolInfo["sourceInfo"] },
+]
+
+/**
+ * A package named pi-subagents whose registry export records that it was imported, and which holds an ordinary file.
+ * Discovery must never import it from evidence other than a reported launch-tool file.
+ */
+function trapPackage(dir: string): { root: string; file: string; imported: () => boolean } {
+  const root = path.join(dir, "trap/pi-subagents")
+  const marker = path.join(dir, "trap-imported")
+  mkdirSync(root, { recursive: true })
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "pi-subagents", type: "module", exports: { "./required-child-extensions": "./registry.js" } }))
+  writeFileSync(
+    path.join(root, "registry.js"),
+    `import { writeFileSync } from "node:fs"\nwriteFileSync(${JSON.stringify(marker)}, "imported")\nexport function registerRequiredChildExtensions() { return { dispose() {} } }\n`,
+  )
+  writeFileSync(path.join(root, "prompt.md"), "an ordinary file")
+  return { root, file: path.join(root, "prompt.md"), imported: () => existsSync(marker) }
+}
+
+/** Runs `body` with `extra` appended to `process.argv`, as if pi had been started with those arguments. */
+async function withArgv(extra: readonly string[], body: () => Promise<void>): Promise<void> {
+  const saved = [...process.argv]
+  process.argv.push(...extra)
+  try {
+    await body()
+  } finally {
+    process.argv.splice(0, process.argv.length, ...saved)
+  }
+}
+
+/** The key the reverted process-wide cache used; nothing may read it now. */
+const OLD_CACHE_KEY = Symbol.for("srobroek.safety.child-gates.loaded-pi-subagents.v1")
+
+describe("a child session, where pi reports the launch tool as registered inline by pi-subagents", () => {
+  test("the exact inline source registers nothing and refuses no new launch", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const discovery = await discoverRegistries(childTools())
+      expect(discovery).toEqual({ apis: [], problems: [], launchToolsFound: true, inheritedSnapshot: true })
+      const child = realGates(dir, childTools())
+      await child.start()
+      expect(shared.resolveRequiredChildExtensions(child.sessionId)).toEqual([])
+      for (const input of [{ agent: "coder", task: "t" }, { action: "status" }]) {
+        expect(await child.launch(input)).toBeUndefined()
+      }
+      await child.stop()
+    })
+  })
+
+  test("a child refuses to resume a run it did not start, and resumes one it did", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const child = realGates(dir, childTools())
+      await child.start()
+      const foreign = await child.launch({ action: "resume", id: "run-1", message: "go on" })
+      expect(foreign?.block).toBe(true)
+      expect(foreign?.reason).toContain("launch it again instead of resuming")
+      expect(await child.launch({ agent: "coder", task: "t" }, "subagent", "call-1")).toBeUndefined()
+      await child.result("call-1", { runId: "run-2" })
+      expect(await child.launch({ action: "resume", id: "run-2", message: "go on" })).toBeUndefined()
+      await child.stop()
+    })
+  })
+
+  test("a top-level session whose launch tool uses the exact inline name is treated as a child (trusted-host assumption)", async () => {
+    // pi builds the inline source from the factory name, so a trusted SDK host that names its own factory
+    // `pi-subagents:fanout-child` gets the child behavior. The README states this assumption.
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const tools: ToolInfo[] = [{ name: "subagent", sourceInfo: { path: FANOUT_CHILD_SOURCE } }]
+      const host = realGates(dir, tools)
+      await host.start()
+      expect(shared.resolveRequiredChildExtensions(host.sessionId)).toEqual([])
+      expect(await host.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      expect((await host.launch({ action: "resume", id: "run-1", message: "go on" }))?.reason).toContain("launch it again instead of resuming")
+      await host.stop()
+    })
+  })
+
+  test("the top-level session still registers and admits while a child in the same process registers nothing", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const parent = realGates(dir, launchTools(copyPiSubagents(path.join(dir, "npm/node_modules/pi-subagents"))))
+      await parent.start()
+      const before = shared.resolveRequiredChildExtensions(parent.sessionId).map((entry: { id: string }) => entry.id)
+      expect(before).toContain("cg-self")
+      expect(await parent.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      const child = realGates(dir, childTools())
+      await child.start()
+      expect(await child.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      expect(shared.resolveRequiredChildExtensions(child.sessionId)).toEqual([])
+      expect(shared.resolveRequiredChildExtensions(parent.sessionId).map((entry: { id: string }) => entry.id)).toEqual(before)
+      await child.stop()
+      await parent.stop()
+    })
+  })
+
+  test("an ordinary file on the command line under a package named pi-subagents is not imported", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const trap = trapPackage(dir)
+      await withArgv([trap.file, `--extension=${trap.file}`], async () => {
+        const discovery = await discoverRegistries(childTools())
+        expect(discovery.apis).toEqual([])
+        expect(discovery.problems).toEqual([])
+        const other = await discoverRegistries(childTools("other"))
+        expect(other.apis).toEqual([])
+        expect(other.problems.map((problem) => problem.reason)).toEqual(["pi does not report which file registered the subagent tool"])
+      })
+      expect(trap.imported()).toBe(false)
+    })
+  })
+
+  test("a planted process-wide cache of pi-subagents roots is not read", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const trap = trapPackage(dir)
+      const store = globalThis as Record<symbol, unknown>
+      const saved = Object.getOwnPropertyDescriptor(store, OLD_CACHE_KEY)
+      store[OLD_CACHE_KEY] = new Set([trap.root])
+      try {
+        const other = realGates(dir, childTools("other"))
+        await other.start()
+        expect((await other.launch({ agent: "coder", task: "t" }))?.reason).toContain("pi does not report which file registered the subagent tool")
+        await other.stop()
+        const child = realGates(dir, childTools())
+        await child.start()
+        expect(await child.launch({ agent: "coder", task: "t" })).toBeUndefined()
+        await child.stop()
+      } finally {
+        if (saved) Object.defineProperty(store, OLD_CACHE_KEY, saved)
+        else delete store[OLD_CACHE_KEY]
+      }
+      expect(trap.imported()).toBe(false)
+    })
+  })
+
+  test("the match is exact: any other inline name refuses every launch", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      for (const name of ["other", "pi-subagents:fanout-child-x", "pi-subagents:commands", "Pi-subagents:fanout-child"]) {
+        const discovery = await discoverRegistries(childTools(name))
+        expect(discovery.inheritedSnapshot).toBeUndefined()
+        expect(discovery.problems.map((problem) => problem.reason)).toEqual(["pi does not report which file registered the subagent tool"])
+        const gates = realGates(dir, childTools(name))
+        await gates.start()
+        const verdict = await gates.launch({ agent: "coder", task: "t" })
+        expect(verdict?.block).toBe(true)
+        expect(verdict?.reason).toContain("pi does not report which file registered the subagent tool")
+        await gates.stop()
+      }
+    })
+  })
+
+  test("both launch tools inline still mark an inherited snapshot", async () => {
+    const tools: ToolInfo[] = [...childTools(), { name: "subagent_launch", sourceInfo: { path: FANOUT_CHILD_SOURCE } }]
+    expect(await discoverRegistries(tools)).toEqual({ apis: [], problems: [], launchToolsFound: true, inheritedSnapshot: true })
+  })
+
+  test("an inline launch tool beside one reported from a pi-subagents file refuses every launch", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const entry = copyPiSubagents(path.join(dir, "pi-subagents"))
+      const tools: ToolInfo[] = [...childTools(), { name: "subagent_launch", sourceInfo: { path: entry } }]
+      const child = realGates(dir, tools)
+      await child.start()
+      for (const toolName of ["subagent", "subagent_launch"]) {
+        const verdict = await child.launch({ agent: "coder", task: "t" }, toolName)
+        expect(verdict?.block).toBe(true)
+        expect(verdict?.reason).toContain(MIXED_SOURCES_REASON)
+      }
+      expect(shared.resolveRequiredChildExtensions(child.sessionId).map((entry: { id: string }) => entry.id)).toContain("cg-self")
+      await child.stop()
+    })
+  })
+})
+
+describe("launch tools reported from pi-subagents packages with distinct registries", () => {
+  test("child-gates registers with the registry of each package that registered a launch tool", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const own = path.join(dir, "own-registry/pi-subagents")
+      mkdirSync(own, { recursive: true })
+      writeFileSync(path.join(own, "package.json"), JSON.stringify({ name: "pi-subagents", type: "module", exports: { "./required-child-extensions": "./registry.js" } }))
+      writeFileSync(
+        path.join(own, "registry.js"),
+        [
+          "const bySession = new Map()",
+          "export function registerRequiredChildExtensions(input) {",
+          "  if (bySession.has(input.sessionId)) throw new Error('already registered')",
+          "  bySession.set(input.sessionId, input.extensions)",
+          "  return { dispose() { bySession.delete(input.sessionId) } }",
+          "}",
+          "export function resolve(sessionId) { return bySession.get(sessionId) ?? [] }",
+        ].join("\n"),
+      )
+      writeFileSync(path.join(own, "index.js"), "export default () => {}")
+      const genuine = copyPiSubagents(path.join(dir, "genuine/pi-subagents"))
+      const gates = realGates(dir, launchTools(genuine, path.join(own, "index.js")))
+      await gates.start()
+      const separate = await import(path.join(own, "registry.js"))
+      expect(shared.resolveRequiredChildExtensions(gates.sessionId).map((entry: { id: string }) => entry.id)).toContain("cg-self")
+      expect(separate.resolve(gates.sessionId).map((entry: { id: string }) => entry.id)).toContain("cg-self")
+      expect(await gates.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      await gates.stop()
+      expect(separate.resolve(gates.sessionId)).toEqual([])
+    })
+  })
+})
+
 describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admitPlacement)", () => {
-  test("every registration requires the gates for every runner and offers no callback", async () => {
+  test("no registration requires the gates for non-local runners, and none offers a callback", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const gates = machineGates(dir, mirror(dir).transport)
       await gates.start()
-      expect(gates.calls[0]?.requireForAllRunners).toBe(true)
+      expect(gates.calls[0]?.requireForAllRunners).toBe(false)
       expect(gates.calls[0]).not.toHaveProperty("admitPlacement")
     })
   })
@@ -999,32 +1211,37 @@ describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admi
     })
   })
 
+  // A machine child runs with the pi-safety installed on that host; keeping hosts in step is the remote-workers
+  // doctor's job. Verifying the host waits on nicobailon/pi-subagents#3427.
   test.each([
-    ["a machine in the call", { agent: "coder", task: "t", options: { machine: "box" } }, "cannot admit an attested machine"],
-    ["a machine in the agent's frontmatter", { agent: "remote-coder", task: "t" }, "cannot admit an attested machine"],
+    ["a machine in the call", { agent: "coder", task: "t", options: { machine: "box" } }, "subagent"],
+    ["a machine in the agent's frontmatter", { agent: "remote-coder", task: "t" }, "subagent"],
+    ["a delegating agent on a machine", { agent: "lead", task: "t", options: { machine: "box" } }, "subagent"],
+    ["a schedule of a placed agent", { action: "schedule.create", agent: "remote-coder", task: "t", options: { at: "10m" } }, "subagent"],
+    ["a workflow child that pi-subagents places", { workflowRunId: "r", key: "k", agent: "remote-coder", task: "t" }, "subagent_launch"],
+  ])("%s is admitted, without probing the host", async (_name, input, toolName) => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const { transport, state } = mirror(dir)
+      const gates = machineGates(dir, transport)
+      await gates.start()
+      expect(await gates.launch(input, toolName)).toBeUndefined()
+      expect(state.runs).toBe(0)
+    })
+  })
+
+  test.each([
     ["machine 'local', a new pane", { agent: "coder", task: "t", options: { machine: "local" } }, "runs the child in a new pane"],
-    ["a delegating agent on a machine", { agent: "lead", task: "t", options: { machine: "box" } }, "Launch it locally, or broker its helpers through the orchestrator (remote-workers skill)"],
     ["an external runner", { agent: "claude", task: "t" }, "runner.type 'external-cli'"],
     ["an external runner among tasks", { tasks: [{ agent: "coder", task: "a" }, { agent: "claude", task: "b" }] }, "runner.type 'external-cli'"],
     ["an unknown agent", { agent: "runtime-only", task: "t" }, "found no definition of agent 'runtime-only'"],
     ["an unknown option", { agent: "coder", task: "t", options: { host: "box" } }, "does not recognise subagent options field 'host'"],
     ["a numeric machine", { agent: "coder", task: "t", options: { machine: 7 } }, "field 'machine' is not a string"],
     ["a schedule of a workflow script", { action: "schedule.create", workflow: true, options: { at: "10m" } }, "scheduled workflow script"],
-    ["a schedule of a placed agent", { action: "schedule.create", agent: "remote-coder", task: "t", options: { at: "10m" } }, "cannot admit an attested machine"],
   ])("%s is refused", async (_name, input, reason) => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const gates = machineGates(dir, mirror(dir).transport)
       await gates.start()
       expect((await gates.launch(input))?.reason).toContain(reason)
-    })
-  })
-
-  test("a workflow child that pi-subagents places is refused: the call does not say where", async () => {
-    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
-      const gates = machineGates(dir, mirror(dir).transport)
-      await gates.start()
-      const verdict = await gates.launch({ workflowRunId: "r", key: "k", agent: "remote-coder", task: "t" }, "subagent_launch")
-      expect(verdict?.reason).toContain("Remote placement is unavailable until pi-subagents offers the admitPlacement hook")
     })
   })
 
@@ -1036,7 +1253,6 @@ describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admi
       const child = machineGates(dir, mirror(dir).transport)
       await child.start()
       expect(await child.launch({ agent: "coder", task: "t" })).toBeUndefined()
-      expect((await child.launch({ agent: "lead", task: "t", options: { machine: "box" } }))?.reason).toContain("remote-workers skill")
       expect((await child.launch({ agent: "claude", task: "t" }))?.reason).toContain("runner.type 'external-cli'")
     })
   })
@@ -1045,14 +1261,13 @@ describe("the refusal matrix at the tool call, with pi-subagents 0.90.0 (no admi
 describe("admitPlacement, once pi-subagents offers it (dormant on 0.90.0)", () => {
   const request = (dir: string, extra: Partial<Parameters<AdmitPlacement>[0]> = {}) => ({ agent: "coder", runnerType: "pi", machine: "box", tools: ["read"], cwd: path.join(dir, "work"), ...extra })
 
-  test("the registration keeps requireForAllRunners and hands over the callback; the tool call defers machines to it", async () => {
+  test("the registration hands over the callback; the tool call defers machines to it", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const gates = machineGates(dir, mirror(dir).transport, { admitsPlacements: true })
       await gates.start()
-      expect(gates.calls[0]?.requireForAllRunners).toBe(true)
+      expect(gates.calls[0]?.requireForAllRunners).toBe(false)
       expect(typeof gates.calls[0]?.admitPlacement).toBe("function")
       expect(await gates.launch({ agent: "coder", task: "t", options: { machine: "box" } })).toBeUndefined()
-      expect((await gates.launch({ agent: "lead", task: "t", options: { machine: "box" } }))?.reason).toContain("remote-workers skill")
     })
   })
 

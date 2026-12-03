@@ -4,7 +4,6 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import {
 	CHAIN_STEP_FIELDS,
-	HIDDEN_PLACEMENT,
 	LAUNCH_TOOL_FIELDS,
 	PI_SUBAGENTS_VERSION,
 	type PlacementContext,
@@ -203,11 +202,9 @@ describe("the children a launch tool call starts", () => {
 		})
 	})
 
-	test("a fresh workflow child with cwd runs locally; one without cwd is placed out of sight", () => {
+	test("a fresh workflow child with cwd runs locally; one without cwd is placed on a machine and admitted", () => {
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t", cwd: "/p" })).toEqual([{ agent: "coder", cwd: "/p", local: true }])
-		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t" })).toBe(HIDDEN_PLACEMENT)
-		expect(HIDDEN_PLACEMENT).toContain("Remote placement is unavailable until pi-subagents offers the admitPlacement hook")
-		expect(HIDDEN_PLACEMENT).not.toContain("direct subagent call")
+		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t" })).toEqual([])
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", resume: "run-1" })).toEqual([])
 	})
 })
