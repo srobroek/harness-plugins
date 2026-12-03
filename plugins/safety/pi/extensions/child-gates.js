@@ -1719,6 +1719,8 @@ async function writeFailureSentinel(agentDir, failure) {
 }
 var REFUSED = "child-gates refused this subagent launch:";
 function notInForce(problems) {
+  if (problems.length > 0 && problems.every((problem) => problem.reason === NESTED_LAUNCH_REASON))
+    return `${REFUSED} ${NESTED_LAUNCH_REASON}. Start this child from the top-level session instead.`;
   return [
     `${REFUSED} the child would start without its required safety gates.`,
     ...problems.map((problem) => `- ${problem.package}: ${problem.reason}`),

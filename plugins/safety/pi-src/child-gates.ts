@@ -28,7 +28,7 @@ import {
 	type MachineTransport,
 	PROBE_TIMEOUT_MS,
 } from "./child-gates/attestation.ts"
-import { type Discovery, discoverRegistries, type GateProblem, LAUNCH_TOOLS, type ToolInfo } from "./child-gates/discovery.ts"
+import { type Discovery, discoverRegistries, type GateProblem, LAUNCH_TOOLS, NESTED_LAUNCH_REASON, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan, gitIsAncestor } from "./child-gates/local-plan.ts"
 import { DELEGATION_TOOLS, type Placement, parseLaunch, RESUME_FOREIGN, resolvePlacement } from "./child-gates/placement.ts"
 import { createPackageReader, getAgentDir, type PackageReader, readExtraPackages, SETTINGS_KEY, withFailureSentinel } from "./child-gates/registration.ts"
@@ -93,6 +93,8 @@ const REFUSED = "child-gates refused this subagent launch:"
 
 /** The refusal a launch gets while the session's gates are not in force: each package and reason, and no path. */
 export function notInForce(problems: readonly GateProblem[]): string {
+	if (problems.length > 0 && problems.every((problem) => problem.reason === NESTED_LAUNCH_REASON))
+		return `${REFUSED} ${NESTED_LAUNCH_REASON}. Start this child from the top-level session instead.`
 	return [
 		`${REFUSED} the child would start without its required safety gates.`,
 		...problems.map((problem) => `- ${problem.package}: ${problem.reason}`),

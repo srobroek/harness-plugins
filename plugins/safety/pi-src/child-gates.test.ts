@@ -1023,6 +1023,8 @@ describe("a child session, where pi reports the launch tool as registered inline
         const verdict = await child.launch(input)
         expect(verdict?.block).toBe(true)
         expect(verdict?.reason).toContain(NESTED_LAUNCH_REASON)
+        expect(verdict?.reason).toContain("from the top-level session")
+        expect(verdict?.reason).not.toContain("/reload")
         expect(verdict?.reason).not.toContain(dir)
       }
       await child.stop()
