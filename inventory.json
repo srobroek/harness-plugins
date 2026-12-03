@@ -2423,7 +2423,7 @@
     },
     {
       "name": "remote-workers",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
       "category": "development",
       "harnesses": {
