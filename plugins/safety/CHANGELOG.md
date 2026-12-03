@@ -1,3 +1,9 @@
+## safety [3.3.2](https://github.com/srobroek/harness-plugins/compare/safety--v3.3.1...safety--v3.3.2) (2026-12-03)
+
+### Bug Fixes
+
+* pass IdentityAgent=SSH_AUTH_SOCK so socket paths with spaces work ([001a869](https://github.com/srobroek/harness-plugins/commit/001a869c2806c5a30511eb73f5988b29c83aecd1))
+
 ## safety [3.3.1](https://github.com/srobroek/harness-plugins/compare/safety--v3.3.0...safety--v3.3.1) (2026-12-03)
 
 ### Bug Fixes
