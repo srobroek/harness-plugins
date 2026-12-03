@@ -4185,6 +4185,8 @@ function checkoutAt(root) {
   const gitDir = verdict.pin.GIT_DIR;
   if (readBounded(join7(gitDir, "HEAD")).kind !== "text")
     return;
+  if (!isRealDirectory(join7(common, "objects")) || !isRealDirectory(join7(common, "refs")))
+    return;
   if (lstatSync5(git).isDirectory())
     return gitDir === common ? { root, common } : undefined;
   if (gitDir === common)
@@ -4194,6 +4196,13 @@ function checkoutAt(root) {
   const named = value === null ? null : physical(value.startsWith("/") ? value : `${gitDir}/${value}`);
   return named === git ? { root, common } : undefined;
 }
+function isRealDirectory(path) {
+  try {
+    return lstatSync5(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
 function nearestCheckout(path) {
   for (let at = path;; at = dirname6(at)) {
     if (present2(join7(at, ".git")))
@@ -4202,9 +4211,9 @@ function nearestCheckout(path) {
       return;
   }
 }
-function spelledCheckout(spellings, home = homedir3()) {
+function spelledCheckout(dir, spellings, home = homedir3()) {
   let found;
-  for (const spelled of spellings) {
+  for (const spelled of [dir, ...spellings]) {
     const path = physical(spelled);
     const checkout = path === null ? undefined : nearestCheckout(path);
     if (checkout === undefined || found !== undefined && !sameCheckout(found, checkout))
@@ -6810,7 +6819,10 @@ async function gateBash(command, cwd, config) {
   if (!disabled.has("external-directory")) {
     const flags = attempt(() => spelledCallFlagDirectoryReport(command, cwd, config.options.gitWrappers));
     const outside = flags === undefined ? [] : attempt(() => externalFlagDirectories(flags.dirs, cwd, config.options.worktreeRoots)) ?? [];
-    const checkouts = outside.map((item) => attempt(() => spelledCheckout(flags?.spellings.get(dirname8(item.resource)) ?? [])));
+    const checkouts = outside.map((item) => {
+      const dir = dirname8(item.resource);
+      return attempt(() => spelledCheckout(dir, flags?.spellings.get(dir) ?? []));
+    });
     const trusted = config.trusted ?? [];
     const kept = outside.filter((_item, i) => {
       const checkout = checkouts[i];

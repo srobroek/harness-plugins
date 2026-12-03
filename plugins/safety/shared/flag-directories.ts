@@ -352,9 +352,11 @@ export const sameCheckout = (a: Checkout, b: Checkout): boolean => a.root === b.
 
 /**
  * The checkout whose `.git` entry is at `root`, a physical path, or `undefined` unless it is one of:
- * - a `.git` directory that is its own common directory and holds `HEAD`;
- * - a `gitdir:` file of a linked worktree (`verifyCheckout`) whose admin directory holds `HEAD` and a
- *   `gitdir` file naming this `.git` back.
+ * - a `.git` directory that is its own common directory;
+ * - a `gitdir:` file of a linked worktree (`verifyCheckout`) whose admin directory holds a `gitdir` file
+ *   naming this `.git` back.
+ * Either way the git directory must hold a readable `HEAD` and the common directory real `objects/` and
+ * `refs/` directories, the structure Git checks before it takes a directory as a repository.
  * A submodule's or `--separate-git-dir` gitfile, a symlinked or malformed `.git`, and a checkout at `/` fail.
  */
 function checkoutAt(root: string): Checkout | undefined {
@@ -365,12 +367,22 @@ function checkoutAt(root: string): Checkout | undefined {
   if (common === null || verdict?.state !== "same") return undefined
   const gitDir = verdict.pin.GIT_DIR as string
   if (readBounded(join(gitDir, "HEAD")).kind !== "text") return undefined
+  if (!isRealDirectory(join(common, "objects")) || !isRealDirectory(join(common, "refs"))) return undefined
   if (lstatSync(git).isDirectory()) return gitDir === common ? { root, common } : undefined
   if (gitDir === common) return undefined
   const back = readBounded(join(gitDir, "gitdir"))
   const value = back.kind === "text" ? commondirValue(back.text) : null
   const named = value === null ? null : physical(value.startsWith("/") ? value : `${gitDir}/${value}`)
   return named === git ? { root, common } : undefined
+}
+
+/** Whether `path` itself is a directory, not a link to one. */
+function isRealDirectory(path: string): boolean {
+  try {
+    return lstatSync(path).isDirectory()
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -385,14 +397,16 @@ export function nearestCheckout(path: string): Checkout | undefined {
 }
 
 /**
- * The one checkout every spelling of a flag directory resolves into, physically (a `..` after a link climbs
- * out of its target): what `/safety trust` offers and matches. `undefined` when a spelling does not resolve (a
- * missing directory, a link loop), when one lies in no verified checkout, when two lie in different ones, and
- * for a checkout at `home`. Each failure leaves the directory outside.
+ * The one checkout a flag directory lies in under every reading of it: `dir`, the lexical resolution (what
+ * a tool such as npm, which normalizes `--prefix` before using it, works in), and each of its `spellings`
+ * resolved physically (a `..` after a link climbs out of its target, as `git -C` does). That is what
+ * `/safety trust` offers and matches. `undefined` when a reading does not resolve (a missing directory, a
+ * link loop), when one lies in no verified checkout, when two lie in different ones, and for a checkout at
+ * `home`. Each failure leaves the directory outside, so the external-directory check asks as without trust.
  */
-export function spelledCheckout(spellings: readonly string[], home: string = homedir()): Checkout | undefined {
+export function spelledCheckout(dir: string, spellings: readonly string[], home: string = homedir()): Checkout | undefined {
   let found: Checkout | undefined
-  for (const spelled of spellings) {
+  for (const spelled of [dir, ...spellings]) {
     const path = physical(spelled)
     const checkout = path === null ? undefined : nearestCheckout(path)
     if (checkout === undefined || (found !== undefined && !sameCheckout(found, checkout))) return undefined

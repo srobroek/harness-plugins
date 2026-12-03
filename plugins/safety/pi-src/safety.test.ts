@@ -702,12 +702,19 @@ describe("/safety trust", () => {
   const elsewhere = join(root, "elsewhere")
   mkdirSync(join(elsewhere, "deep"), { recursive: true })
   symlinkSync(join(elsewhere, "deep"), join(dotfiles, "out"))
+  // A link inside it into another checkout, so `hop/..` is dotfiles to `resolve` and `foreign` to the OS.
+  mkdirSync(join(foreign, "inner"))
+  symlinkSync(join(foreign, "inner"), join(dotfiles, "hop"))
   // Directories whose `.git` is no checkout.
   const bogus = join(root, "bogus")
   mkdirSync(bogus)
   writeFileSync(join(bogus, ".git"), "gitdir: nowhere\n")
   const fake = join(root, "fake")
   mkdirSync(join(fake, ".git"), { recursive: true })
+  // A `.git` directory with HEAD but no objects/ or refs/: Git does not take it as a repository.
+  const headOnly = join(root, "head-only")
+  mkdirSync(join(headOnly, ".git"), { recursive: true })
+  writeFileSync(join(headOnly, ".git", "HEAD"), "ref: refs/heads/main\n")
   const bash = (command: string) => ({ type: "tool_call", toolCallId: "8", toolName: "bash", input: { command } })
   const lastNotice = (ctx: ReturnType<typeof context>) => ctx.ui.notify.mock.calls.at(-1)
   const rejected = (id: string) =>
@@ -761,12 +768,7 @@ describe("/safety trust", () => {
 
   test("P1-2: a `..` after a link out of a trusted checkout, also across chained -C, resolves physically and asks", async () => {
     const trusted = { ...config(), trusted: [home] }
-    for (const command of [
-      `git -C ${dotfiles}/out/.. status`,
-      `git -C ${dotfiles}/out -C .. status`,
-      `make -C ${dotfiles}/out -C ..`,
-      `git -C ${dotfiles}/missing status`,
-    ]) {
+    for (const command of [`git -C ${dotfiles}/out/.. status`, `git -C ${dotfiles}/missing status`]) {
       const verdict = await gateBash(command, plain, trusted)
       expect({ command, kind: verdict.kind, trust: verdict.kind === "ask" ? verdict.trust : undefined }).toEqual({
         command,
@@ -774,6 +776,29 @@ describe("/safety trust", () => {
         trust: undefined,
       })
     }
+    // Chained: the first directory is in the trusted checkout and passes alone; only the final one asks.
+    expect(await gateBash(`git -C ${dotfiles}/sub status`, plain, trusted)).toEqual({ kind: "run" })
+    for (const command of [`git -C ${dotfiles}/sub -C ../out/.. status`, `make -C ${dotfiles}/sub -C ../out/..`]) {
+      expect({ command, verdict: await gateBash(command, plain, trusted) }).toEqual({
+        command,
+        verdict: { kind: "ask", message: externalMessage([{ resource: `${dotfiles}/*`, save: `${dotfiles}/*` }]) },
+      })
+    }
+  })
+
+  test("r2 P1: when the lexical and physical readings land in different checkouts, trust never applies", async () => {
+    // `npm --prefix` normalizes `hop/..` lexically to the dotfiles checkout; the OS climbs out of the link into `foreign`.
+    const command = `npm --prefix ${dotfiles}/hop/.. install`
+    const asked: Verdict = { kind: "ask", message: externalMessage([{ resource: `${dotfiles}/*`, save: `${dotfiles}/*` }]) }
+    for (const trusted of [[{ root: foreign, common: join(foreign, ".git") }], [home]])
+      expect(await gateBash(command, plain, { ...config(), trusted })).toEqual(asked)
+    const { fire, run } = load()
+    const ctx = context(true)
+    await run(`trust ${refusalId(await fire("tool_call", bash(`git -C ${foreign} status`), ctx))}`, ctx)
+    expect(await fire("tool_call", bash(`git -C ${foreign} status`), ctx)).toBeUndefined()
+    const id = refusalId(await fire("tool_call", bash(command), ctx))
+    await run(`trust ${id}`, ctx)
+    expect(lastNotice(ctx)).toEqual([rejected(id), "error"])
   })
 
   test("P1-3: a retry that resolves to another checkout gets a new ID, and the first ID trusts only its own checkout", async () => {
@@ -815,9 +840,10 @@ describe("/safety trust", () => {
       "git stash drop",
       "git -C /elsewhere/repo status",
       'cd "$X" && git -C sub status',
-      // P2-1: a `.git` file naming nothing, and a `.git` directory without HEAD.
+      // P2-1: a `.git` file naming nothing, a `.git` directory without HEAD, and one with HEAD only.
       `npm --prefix ${bogus} install`,
       `make -C ${fake}`,
+      `make -C ${headOnly}`,
     ]) {
       const id = refusalId(await fire("tool_call", bash(command), ctx))
       await run(`trust ${id}`, ctx)

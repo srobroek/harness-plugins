@@ -282,9 +282,12 @@ Safety binds the ID to that checkout when it refuses the call. If a retry of the
 to another checkout, the retry gets a new ID.
 
 For the rest of the session, when a flag directory's nearest checkout is the trusted one,
-`external-directory` lets it through. The check resolves each directory physically, so a `..` after a symlink
-climbs out of the link's target. A nested repository, a submodule or another repository's linked
-worktree inside the trusted checkout is a different checkout, so it still asks. Every other check and
+`external-directory` lets it through. The check reads each directory lexically, as npm reads
+`--prefix`. It also reads it physically, as `git -C` does, where a `..` after a symlink climbs out
+of the link's target. Both readings must land in the trusted checkout.
+
+A nested repository, a submodule or a linked worktree of another repository inside the trusted
+checkout is a different checkout, and it still asks. Every other check and
 every hard gate still runs there. The trust lapses when the session ends, as a permit does.
 
 `/safety trust <id>` rejects these refusals:
@@ -292,8 +295,9 @@ every hard gate still runs there. The trust lapses when the session ends, as a p
 - an unknown ID, or one older than 30 minutes
 - a refusal by any other rule
 - a refusal with a directory that does not resolve, such as a missing one
-- a refusal with a directory outside one verified checkout (a `.git` directory holding `HEAD`, or a
-  linked worktree's `.git` file whose admin directory names it back)
+- a refusal with a directory outside one verified checkout (a `.git` directory, or a linked worktree's
+  `.git` file whose admin directory names it back, with `HEAD`, `objects/` and `refs/` in place)
+- a refusal with a directory whose lexical and physical readings land in different checkouts
 - a checkout at `/` or at your home directory
 
 Only you can create a permit or a trust. pi runs an extension command from these sources:

@@ -213,8 +213,11 @@ export async function gateBash(command: string, cwd: string, config: GateConfig)
     const flags = attempt(() => spelledCallFlagDirectoryReport(command, cwd, config.options.gitWrappers))
     const outside =
       flags === undefined ? [] : (attempt(() => externalFlagDirectories(flags.dirs, cwd, config.options.worktreeRoots)) ?? [])
-    // Each directory's checkout, only when every spelling of it resolves physically into one verified checkout.
-    const checkouts = outside.map((item) => attempt(() => spelledCheckout(flags?.spellings.get(dirname(item.resource)) ?? [])))
+    // Each directory's checkout, only when its lexical resolution and every physical spelling lie in one verified checkout.
+    const checkouts = outside.map((item) => {
+      const dir = dirname(item.resource)
+      return attempt(() => spelledCheckout(dir, flags?.spellings.get(dir) ?? []))
+    })
     const trusted = config.trusted ?? []
     const kept = outside.filter((_item, i) => {
       const checkout = checkouts[i]
