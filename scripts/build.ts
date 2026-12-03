@@ -13,6 +13,8 @@
 //   claudeEntries   { "<name>": "<opencode/src file>" }  bundled to claude/dist/<name>.js
 //   piEntries       { "<name>": "<pi-src file>" }  bundled to pi/extensions/<name>.js, and copied to
 //                   omp/extensions/<name>.js when the plugin lists the omp harness (OMP loads Pi extensions)
+//   piScripts       { "<name>": "<pi-src file>" }  bundled to pi/<name>.js: a command the package ships that pi
+//                   does not load as an extension
 //
 // It also composes each `agents.src/<id>.md` into `common/agents/<id>.md` (`<id>.opencode.md`
 // when the plugin also ships to Claude Code, or sets `piAgents: false`), inlining `{{include <fragment>}}` lines from
@@ -73,6 +75,8 @@ export type PluginBuild = {
   claudeEntries: Record<string, string>
   /** `{ extension name: pi-src source name }` for the pi tree, and the OMP tree when the plugin lists `omp`. */
   piEntries: Record<string, string>
+  /** `{ script name: pi-src source name }` bundled to `pi/<name>.js`, outside `extensions/`, so pi does not load it. */
+  piScripts: Record<string, string>
   /** Agents translated for Claude Code; every non-primary one when absent. */
   claudeAgents?: string[]
   /**
@@ -113,6 +117,7 @@ export function readBuild(dir: string): PluginBuild | undefined {
     entries: map("entries"),
     claudeEntries: map("claudeEntries"),
     piEntries: map("piEntries"),
+    piScripts: map("piScripts"),
     ...(claudeAgents === undefined ? {} : { claudeAgents }),
     piAgents: own.piAgents !== false,
   }
@@ -196,8 +201,14 @@ export async function buildPlugin(dir: string, build = readBuild(dir)): Promise<
     dist: `dist/${out}.js`,
     source: sourceOf(dir, name, out),
   }))
-  const pi = Object.entries(build.piEntries).map(([out, name]): Entry => ({
-    dist: `extensions/${out}.js`,
+  const pi = [
+    ...Object.entries(build.piEntries).map(([out, name]): Entry => ({
+      dist: `extensions/${out}.js`,
+      source: sourceOf(dir, name, out, "pi-src"),
+    })),
+  ]
+  const scripts = Object.entries(build.piScripts).map(([out, name]): Entry => ({
+    dist: `${out}.js`,
     source: sourceOf(dir, name, out, "pi-src"),
   }))
   const piBundles = await bundlePi(dir, pi)
@@ -205,6 +216,7 @@ export async function buildPlugin(dir: string, build = readBuild(dir)): Promise<
     ...(await bundle(dir, opencode, "opencode")),
     ...(await bundle(dir, claude, "claude")),
     ...piBundles,
+    ...(await bundlePi(dir, scripts)),
     ...ompExtensionCopies(dir, build.harnesses, piBundles),
   ]
   for (const item of opencode) {

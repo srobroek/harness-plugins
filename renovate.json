@@ -96,5 +96,12 @@
       "depNameTemplate": "@playwright/mcp",
       "datasourceTemplate": "npm"
     }
+  ],
+  "packageRules": [
+    {
+      "description": "pi-subagents pins the launch shapes child-gates resolves (plugins/safety/pi-src/child-gates/placement.test.ts). A bump gets its own PR; a failing pin test there is the review prompt.",
+      "matchPackageNames": ["pi-subagents"],
+      "automerge": false
+    }
   ]
 }

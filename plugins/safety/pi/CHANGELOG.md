@@ -1,3 +1,9 @@
+## safety [3.2.0](https://github.com/srobroek/harness-plugins/compare/safety--v3.1.0...safety--v3.2.0) (2026-12-03)
+
+### Features
+
+* **safety:** child-gates pi entry with machine attestation ([f5ce21c](https://github.com/srobroek/harness-plugins/commit/f5ce21c84d9d3dfcb5c5ddc0660344bbd417d528)), closes [#277](https://github.com/srobroek/harness-plugins/issues/277)
+
 ## safety [3.1.0](https://github.com/srobroek/harness-plugins/compare/safety--v3.0.4...safety--v3.1.0) (2026-12-02)
 
 ### Features
