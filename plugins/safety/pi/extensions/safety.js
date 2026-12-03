@@ -6490,6 +6490,30 @@ ${refusal.command}`, level: "info" };
   };
 }
 
+// plugins/safety/pi-src/child-gates/discovery.ts
+var LAUNCH_TOOLS = ["subagent", "subagent_launch"];
+var FANOUT_CHILD_SOURCE = "<inline:pi-subagents:fanout-child>";
+
+// plugins/safety/pi-src/child-gates/presence.ts
+var PRESENCE_EVENT = "srobroek.child-gates.presence.v1";
+var NO_CHILD_GATES = "safety: child-gates is not running in this session, so the subagents it starts inherit no safety gates, and neither do theirs. Load child-gates in the top-level session.";
+function childGatesAnswers(events) {
+  let answered = false;
+  events?.emit?.(PRESENCE_EVENT, {
+    answer: () => {
+      answered = true;
+    }
+  });
+  return answered;
+}
+function noChildGatesWarning(tools, childGatesPresent) {
+  if (childGatesPresent)
+    return;
+  const launchTools = tools.filter((tool) => LAUNCH_TOOLS.includes(tool.name));
+  const topLevel = launchTools.some((tool) => tool.sourceInfo?.path !== FANOUT_CHILD_SOURCE);
+  return topLevel ? NO_CHILD_GATES : undefined;
+}
+
 // plugins/safety/pi-src/system-gates.ts
 import { homedir as homedir6 } from "os";
 import { join as join11 } from "path";
@@ -6796,6 +6820,16 @@ function createSafetyExtension(overrides = {}) {
           ctx.ui.notify(warning, "warning");
       });
     pi.on("session_shutdown", () => approvals.reset());
+    const childGates = () => noChildGatesWarning(typeof pi.getAllTools === "function" ? pi.getAllTools() : [], childGatesAnswers(pi.events));
+    pi.on("session_start", (_event, ctx) => {
+      const message = childGates();
+      if (message === undefined)
+        return;
+      if (ctx.hasUI)
+        ctx.ui.notify(message, "warning");
+      else
+        console.warn(message);
+    });
     pi.registerCommand("safety", {
       description: COMMAND_DESCRIPTION,
       getArgumentCompletions: (prefix) => {
@@ -6806,6 +6840,9 @@ function createSafetyExtension(overrides = {}) {
         const notice = approvals.command(args, ctx.hasUI);
         if (ctx.hasUI)
           ctx.ui.notify(notice.text, notice.level);
+        const message = args.trim() === "" ? childGates() : undefined;
+        if (message !== undefined && ctx.hasUI)
+          ctx.ui.notify(message, "warning");
       }
     });
     pi.on("tool_call", async (event, ctx) => {

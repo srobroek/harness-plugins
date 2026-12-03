@@ -31,6 +31,7 @@ import {
 import { type Discovery, discoverRegistries, type GateProblem, LAUNCH_TOOLS, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan, gitIsAncestor } from "./child-gates/local-plan.ts"
 import { DELEGATION_TOOLS, type Placement, parseLaunch, RESUME_FOREIGN, resolvePlacement } from "./child-gates/placement.ts"
+import { answerPresence } from "./child-gates/presence.ts"
 import { createPackageReader, getAgentDir, type PackageReader, readExtraPackages, SETTINGS_KEY, withFailureSentinel } from "./child-gates/registration.ts"
 import { SENTINEL_SOURCE } from "./child-gates/sentinel-source.ts"
 import { createHerdrTransport } from "./child-gates/transport.ts"
@@ -56,6 +57,7 @@ type PiAPI = {
 	on(event: "tool_call", handler: (event: ToolCall, ctx: Session) => Promise<{ block: true; reason: string } | undefined>): void
 	on(event: "tool_result", handler: (event: ToolResult) => Promise<undefined>): void
 	getAllTools?: () => readonly ToolInfo[]
+	events?: { on?: (channel: string, handler: (data: unknown) => unknown) => unknown }
 }
 
 /** What the sentinel fails a child with: each problem by package and reason, none naming a path. */
@@ -132,7 +134,7 @@ export function placementRefusal(placement: Placement, admitsPlacements: boolean
 /**
  * One session's registration: the problems that keep its gates out of force (path-free, for refusals), whether any
  * registry took it, and how to undo it. `inherited` marks a pi-subagents child session, whose launches use the snapshot
- * it inherited: nothing is registered and no launch is refused.
+ * it inherited: nothing is registered, and only an unreadable launch and a resume of a run it did not admit are refused.
  */
 type BaseRegistration = {
 	sessionId: string
@@ -302,12 +304,15 @@ export function createChildGatesExtension({
 
 	/**
 	 * The refusal for a launch's children, or undefined when every one of them may start; and whether its result names
-	 * a run to record. The tool call never probes a host. A resume passes only for a run this registration admitted.
+	 * a run to record. The tool call never probes a host. A resume passes only for a run this registration admitted. In
+	 * a child session the placement checks are left to the inherited snapshot; the resume check stays, because a
+	 * resumed run starts with the extensions it saved, not the inherited ones.
 	 */
 	const launchRefusal = (event: ToolCall, cwd: string, registration: Registration): { reason?: string; records: boolean } => {
 		const parsed = parseLaunch(event.toolName, event.input)
 		if (!parsed.ok) return { reason: `${REFUSED} ${parsed.reason}.`, records: false }
 		if (parsed.resumeOf !== undefined && !registration.admitted.has(parsed.resumeOf)) return { reason: `${REFUSED} ${RESUME_FOREIGN}.`, records: false }
+		if (registration.inherited) return { records: parsed.starts === true }
 		const context = { agentDir, cwd, ...(home ? { home } : {}), ...(builtinAgentDirs ? { builtinDirs: builtinAgentDirs } : {}) }
 		const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context), registration.admitsPlacements) ?? []))
 		return refusals.size > 0 ? { reason: [...refusals].join("\n"), records: false } : { records: parsed.starts === true }
@@ -315,6 +320,7 @@ export function createChildGatesExtension({
 
 	return (pi: PiAPI) => {
 		tools = () => (typeof pi.getAllTools === "function" ? pi.getAllTools() : [])
+		answerPresence(pi.events)
 
 		pi.on("session_start", async (_event, ctx) => {
 			const { problems } = await start(ctx.sessionManager.getSessionId())
@@ -325,10 +331,9 @@ export function createChildGatesExtension({
 		pi.on("tool_call", async (event, ctx) => {
 			if (!LAUNCH_TOOLS.includes(event.toolName)) return undefined
 			const registration = await registrationFor(ctx.sessionManager.getSessionId())
-			// A pi-subagents child: pi-subagents forwards the inherited snapshot to every launch from it.
-			if (registration.inherited) return undefined
 			if (registration.problems.length > 0) return { block: true, reason: notInForce(registration.problems) }
-			if (!registration.registered) return { block: true, reason: notInForce([NO_PI_SUBAGENTS]) }
+			// A pi-subagents child registers nothing: pi-subagents forwards the inherited snapshot to its launches.
+			if (!registration.registered && !registration.inherited) return { block: true, reason: notInForce([NO_PI_SUBAGENTS]) }
 			try {
 				const { reason, records } = launchRefusal(event, ctx.cwd ?? process.cwd(), registration)
 				if (reason !== undefined) return { block: true, reason }

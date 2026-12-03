@@ -600,12 +600,21 @@ These limits come from pi-subagents 0.90.0:
   route, such as RPC or auto-resume, still uses the saved snapshot.
 - The sentinel fails a local child only while child-gates' own setup has a problem. It adds no
   check for machines or runners; `requireForAllRunners` does that.
-- In a child session, the gates come from the list the parent passed down. Every launch from the
-  child gets that list from pi-subagents. In a child, pi-subagents registers the `subagent` tool
-  from its inline `pi-subagents:fanout-child` factory. That source shows in pi as
-  `<inline:pi-subagents:fanout-child>`. In such a child, child-gates does not register and does not
-  refuse, so the inherited list stays in force. Launches stay refused for any other source: no
-  source, a file outside pi-subagents, or another inline name.
+- In a child session, the gates come from the list the parent passed down. Every new launch from
+  the child gets that list from pi-subagents. In a child, pi-subagents registers the `subagent`
+  tool from its inline `pi-subagents:fanout-child` factory. That source shows in pi as
+  `<inline:pi-subagents:fanout-child>`. In such a child, child-gates does not register. It checks
+  no placement, so the inherited list stays in force. It still refuses two launches there: a launch
+  it cannot read, and a resume of a run that this child did not start. A resumed run loads the
+  extensions that it saved at its own launch. Launches stay refused for any other
+  source: no source, a file outside pi-subagents, or another inline name.
+- A child that inherited no gates starts its own children with no gates, the same as its parent.
+  That happens only when the top-level session runs without child-gates. The safety extension
+  warns about that at session start and in `/safety`. The fix is to load child-gates in the
+  top-level session.
+- child-gates trusts the label. pi builds the inline source from the name of the factory. A
+  trusted SDK host can name its own factory `pi-subagents:fanout-child`, and then it gets the
+  child behavior. Pi treats such a host as trusted code.
 - A gate added to settings during a run reaches new work only after the top-level session of that
   run restarts. The list that a child inherited is private to pi-subagents, so child-gates cannot
   read it. The upstream request

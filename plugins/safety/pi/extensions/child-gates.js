@@ -1521,6 +1521,15 @@ function resolvePlacement(spec, context) {
   return there;
 }
 
+// plugins/safety/pi-src/child-gates/presence.ts
+var PRESENCE_EVENT = "srobroek.child-gates.presence.v1";
+function answerPresence(events) {
+  events?.on?.(PRESENCE_EVENT, (probe) => {
+    if (probe !== null && typeof probe === "object" && typeof probe.answer === "function")
+      probe.answer();
+  });
+}
+
 // plugins/safety/pi-src/child-gates/sentinel-source.ts
 var SENTINEL_SOURCE = `import { readFileSync } from "node:fs"
 import path from "node:path"
@@ -1883,6 +1892,8 @@ function createChildGatesExtension({
       return { reason: `${REFUSED} ${parsed.reason}.`, records: false };
     if (parsed.resumeOf !== undefined && !registration.admitted.has(parsed.resumeOf))
       return { reason: `${REFUSED} ${RESUME_FOREIGN}.`, records: false };
+    if (registration.inherited)
+      return { records: parsed.starts === true };
     const context = { agentDir, cwd, ...home ? { home } : {}, ...builtinAgentDirs ? { builtinDirs: builtinAgentDirs } : {} };
     const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context), registration.admitsPlacements) ?? []));
     return refusals.size > 0 ? { reason: [...refusals].join(`
@@ -1890,6 +1901,7 @@ function createChildGatesExtension({
   };
   return (pi) => {
     tools = () => typeof pi.getAllTools === "function" ? pi.getAllTools() : [];
+    answerPresence(pi.events);
     pi.on("session_start", async (_event, ctx) => {
       const { problems } = await start(ctx.sessionManager.getSessionId());
       if (problems.length > 0 && problems[0] !== NO_PI_SUBAGENTS && ctx.hasUI)
@@ -1899,11 +1911,9 @@ function createChildGatesExtension({
       if (!LAUNCH_TOOLS.includes(event.toolName))
         return;
       const registration = await registrationFor(ctx.sessionManager.getSessionId());
-      if (registration.inherited)
-        return;
       if (registration.problems.length > 0)
         return { block: true, reason: notInForce(registration.problems) };
-      if (!registration.registered)
+      if (!registration.registered && !registration.inherited)
         return { block: true, reason: notInForce([NO_PI_SUBAGENTS]) };
       try {
         const { reason, records } = launchRefusal(event, ctx.cwd ?? process.cwd(), registration);

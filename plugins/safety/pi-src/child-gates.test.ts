@@ -1013,7 +1013,7 @@ async function withArgv(extra: readonly string[], body: () => Promise<void>): Pr
 const OLD_CACHE_KEY = Symbol.for("srobroek.safety.child-gates.loaded-pi-subagents.v1")
 
 describe("a child session, where pi reports the launch tool as registered inline by pi-subagents", () => {
-  test("the exact inline source registers nothing and refuses no launch", async () => {
+  test("the exact inline source registers nothing and refuses no new launch", async () => {
     await withAgentDirAsync(MACHINE_FILES, async (dir) => {
       const shared = await realRegistry()
       const discovery = await discoverRegistries(childTools())
@@ -1021,10 +1021,39 @@ describe("a child session, where pi reports the launch tool as registered inline
       const child = realGates(dir, childTools())
       await child.start()
       expect(shared.resolveRequiredChildExtensions(child.sessionId)).toEqual([])
-      for (const input of [{ agent: "coder", task: "t" }, { action: "status" }, { action: "resume", id: "run-1", message: "go on" }]) {
+      for (const input of [{ agent: "coder", task: "t" }, { action: "status" }]) {
         expect(await child.launch(input)).toBeUndefined()
       }
       await child.stop()
+    })
+  })
+
+  test("a child refuses to resume a run it did not start, and resumes one it did", async () => {
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const child = realGates(dir, childTools())
+      await child.start()
+      const foreign = await child.launch({ action: "resume", id: "run-1", message: "go on" })
+      expect(foreign?.block).toBe(true)
+      expect(foreign?.reason).toContain("launch it again instead of resuming")
+      expect(await child.launch({ agent: "coder", task: "t" }, "subagent", "call-1")).toBeUndefined()
+      await child.result("call-1", { runId: "run-2" })
+      expect(await child.launch({ action: "resume", id: "run-2", message: "go on" })).toBeUndefined()
+      await child.stop()
+    })
+  })
+
+  test("a top-level session whose launch tool uses the exact inline name is treated as a child (trusted-host assumption)", async () => {
+    // pi builds the inline source from the factory name, so a trusted SDK host that names its own factory
+    // `pi-subagents:fanout-child` gets the child behavior. The README states this assumption.
+    await withAgentDirAsync(MACHINE_FILES, async (dir) => {
+      const shared = await realRegistry()
+      const tools: ToolInfo[] = [{ name: "subagent", sourceInfo: { path: FANOUT_CHILD_SOURCE } }]
+      const host = realGates(dir, tools)
+      await host.start()
+      expect(shared.resolveRequiredChildExtensions(host.sessionId)).toEqual([])
+      expect(await host.launch({ agent: "coder", task: "t" })).toBeUndefined()
+      expect((await host.launch({ action: "resume", id: "run-1", message: "go on" }))?.reason).toContain("launch it again instead of resuming")
+      await host.stop()
     })
   })
 
