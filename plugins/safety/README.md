@@ -263,10 +263,11 @@ The `/safety` command changes this for the current session:
 
 | Command | Effect |
 | --- | --- |
-| `/safety` | Shows the mode, and each allowed command that has not run yet. |
+| `/safety` | Shows the mode, each allowed command that has not run yet, and each trusted checkout. |
 | `/safety ask`, `/safety deny` | Switches the mode until the session ends. It does not write `settings.json`. |
 | `/safety allow` | Lists the refusals of the last 30 minutes. It permits nothing. |
 | `/safety allow <id>` | Permits that refusal's command, in its directory, once. The reply shows what it permits. |
+| `/safety trust <id>` | For an `external-directory` refusal, trusts the git checkout that holds its flag directories until the session ends. |
 
 A permit lets the next call with that exact command string, in that directory, skip the checks that
 ask. The call spends it. It lapses 30 minutes after `/safety allow <id>`, or when the session ends
@@ -274,7 +275,32 @@ ask. The call spends it. It lapses 30 minutes after `/safety allow <id>`, or whe
 minutes. `/safety allow <id>` rejects an unknown, spent or expired ID. The gates still run on a
 permitted call, and a call they block stays blocked.
 
-Only you can create a permit. pi runs an extension command from these sources:
+`/safety trust <id>` is for work in another repository, such as
+`git -C ~/.local/share/chezmoi add`, then `commit`, then `push`. It trusts the checkout that holds the
+refusal's flag directories: its top directory and its git common directory, both as physical paths.
+Safety binds the ID to that checkout when it refuses the call. If a retry of the same command resolves
+to another checkout, the retry gets a new ID.
+
+For the rest of the session, when a flag directory's nearest checkout is the trusted one,
+`external-directory` lets it through. The check reads each directory lexically, as npm reads
+`--prefix`. It also reads it physically, as `git -C` does, where a `..` after a symlink climbs out
+of the link's target. Both readings must land in the trusted checkout.
+
+A nested repository, a submodule or a linked worktree of another repository inside the trusted
+checkout is a different checkout, and it still asks. Every other check and
+every hard gate still runs there. The trust lapses when the session ends, as a permit does.
+
+`/safety trust <id>` rejects these refusals:
+
+- an unknown ID, or one older than 30 minutes
+- a refusal by any other rule
+- a refusal with a directory that does not resolve, such as a missing one
+- a refusal with a directory outside one verified checkout (a `.git` directory, or a linked worktree's
+  `.git` file whose admin directory names it back, with `HEAD`, `objects/` and `refs/` in place)
+- a refusal with a directory whose lexical and physical readings land in different checkouts
+- a checkout at `/` or at your home directory
+
+Only you can create a permit or a trust. pi runs an extension command from these sources:
 
 - typed input
 - an RPC `prompt`
@@ -290,8 +316,9 @@ changes nothing there:
 - JSON mode
 - a pi-subagents child, which pi-subagents binds in print mode
 
-A child's prompt comes from its parent agent, so a child must not take `/safety allow`. Each
-session has its own extension instance, so a permit in the parent never reaches a child.
+A child's prompt comes from its parent agent, so a child must not take `/safety allow` or
+`/safety trust`. Each session has its own extension instance. A permit or a trusted checkout in the
+parent never reaches a child.
 
 ### Hand the six asks to this extension
 
