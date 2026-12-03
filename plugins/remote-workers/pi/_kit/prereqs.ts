@@ -74,6 +74,9 @@ export interface Finding {
 	prerequisite: Prerequisite
 	problem: "missing" | "version"
 	found?: string
+	/** Set when `<bin> --version` did not answer within `timeoutMs`, as opposed to answering with something unreadable. */
+	timedOut?: boolean
+	timeoutMs?: number
 }
 
 export type Env = Record<string, string | undefined>
@@ -102,7 +105,8 @@ interface Api {
 type Version = readonly [number, number, number]
 type Comparator = { op: "<" | "<=" | ">" | ">="; version: Version }
 
-const VERSION_TIMEOUT_MS = 2000
+/** Python and node CLIs take 1 to 2 s to start cold on a loaded machine, and many extensions start at once. */
+export const VERSION_TIMEOUT_MS = 10_000
 const OPERATOR = /^(<=|>=|<|>|=|\^|~)?v?(.+)$/
 const NUMBER = /^\d+$/
 const WILDCARD = /^[xX*]$/
@@ -215,20 +219,21 @@ export function which(bin: string, dirs: readonly string[]): string | undefined 
 	return undefined
 }
 
-function readVersion(file: string): string | undefined {
-	const run = spawnSync(file, ["--version"], { encoding: "utf8", timeout: VERSION_TIMEOUT_MS, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"] })
-	if (run.error) return undefined
-	return versionIn(`${run.stdout ?? ""}\n${run.stderr ?? ""}`)
+function readVersion(file: string, timeoutMs: number): { found?: string; timedOut?: true } {
+	const run = spawnSync(file, ["--version"], { encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"] })
+	if (run.error) return (run.error as NodeJS.ErrnoException).code === "ETIMEDOUT" ? { timedOut: true } : {}
+	const found = versionIn(`${run.stdout ?? ""}\n${run.stderr ?? ""}`)
+	return found === undefined ? {} : { found }
 }
 
 /** The unmet prerequisites of a manifest, in its order. Runs the lookups and version commands on every call. */
-export function check(manifest: Manifest, root: string, env: Env): Finding[] {
+export function check(manifest: Manifest, root: string, env: Env, timeoutMs = VERSION_TIMEOUT_MS): Finding[] {
 	return manifest.prerequisites.flatMap((prerequisite): Finding[] => {
 		const file = which(prerequisite.bin, searchPath(prerequisite, root, env))
 		if (!file) return [{ prerequisite, problem: "missing" }]
 		if (!prerequisite.version) return []
-		const found = readVersion(file)
-		if (found === undefined) return [{ prerequisite, problem: "version" }]
+		const { found, timedOut } = readVersion(file, timeoutMs)
+		if (found === undefined) return [{ prerequisite, problem: "version", ...(timedOut ? { timedOut, timeoutMs } : {}) }]
 		return satisfies(found, prerequisite.version) ? [] : [{ prerequisite, problem: "version", found }]
 	})
 }
@@ -240,9 +245,9 @@ export function installHint(install: Install): string {
 }
 
 /** One unmet prerequisite: what it is for, what is wrong, and how to install it. */
-export function describeFinding({ prerequisite, problem, found }: Finding): string {
+export function describeFinding({ prerequisite, problem, found, timedOut, timeoutMs }: Finding): string {
 	const where = prerequisite.install.npm ? "not in node_modules/.bin or on PATH" : "not on PATH"
-	const wrong = problem === "missing" ? where : found ? `version ${found} does not satisfy ${prerequisite.version}` : `cannot read its version from \`${prerequisite.bin} --version\` (needs ${prerequisite.version})`
+	const wrong = problem === "missing" ? where : found ? `version ${found} does not satisfy ${prerequisite.version}` : timedOut ? `\`${prerequisite.bin} --version\` did not answer within ${(timeoutMs ?? VERSION_TIMEOUT_MS) / 1000} s (needs ${prerequisite.version})` : `cannot read its version from \`${prerequisite.bin} --version\` (needs ${prerequisite.version})`
 	return `${prerequisite.bin} (${prerequisite.required ? "required, " : ""}for ${prerequisite.for}): ${wrong}; install: ${installHint(prerequisite.install)}`
 }
 

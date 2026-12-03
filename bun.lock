@@ -18,7 +18,7 @@
         "@semantic-release/exec": "7.1.0",
         "@semantic-release/git": "11.0.1",
         "@semantic-release/github": "12.0.11",
-        "@srobroek/harness-kit": "1.11.0",
+        "@srobroek/harness-kit": "1.11.1",
         "@types/bun": "1.4.5",
         "@types/spdx-expression-parse": "4.0.0",
         "@visulima/yaml": "2.0.0",
@@ -46,7 +46,7 @@
     },
     "plugins/agent-coder": {
       "name": "agent-coder",
-      "version": "0.17.0",
+      "version": "0.18.0",
     },
     "plugins/agent-efficiency": {
       "name": "agent-efficiency",
@@ -58,7 +58,7 @@
     },
     "plugins/agent-researcher": {
       "name": "agent-researcher",
-      "version": "0.14.0",
+      "version": "0.15.0",
     },
     "plugins/agent-reviewer": {
       "name": "agent-reviewer",
@@ -86,7 +86,7 @@
     },
     "plugins/beads": {
       "name": "beads",
-      "version": "1.8.0",
+      "version": "1.10.0",
     },
     "plugins/build": {
       "name": "build",
@@ -102,19 +102,19 @@
     },
     "plugins/claude-compat": {
       "name": "claude-compat",
-      "version": "0.5.4",
+      "version": "0.6.0",
     },
     "plugins/code-challenge": {
       "name": "code-challenge",
-      "version": "2.3.1",
+      "version": "2.4.0",
     },
     "plugins/debate": {
       "name": "debate",
-      "version": "1.2.0",
+      "version": "1.3.0",
     },
     "plugins/delivery": {
       "name": "delivery",
-      "version": "0.19.0",
+      "version": "0.21.0",
     },
     "plugins/dep-update": {
       "name": "dep-update",
@@ -122,7 +122,7 @@
     },
     "plugins/design": {
       "name": "design",
-      "version": "0.13.0",
+      "version": "0.14.0",
     },
     "plugins/docs": {
       "name": "docs",
@@ -130,7 +130,7 @@
     },
     "plugins/eli5": {
       "name": "eli5",
-      "version": "0.8.0",
+      "version": "0.9.0",
     },
     "plugins/find-tools": {
       "name": "find-tools",
@@ -138,7 +138,7 @@
     },
     "plugins/herdr-core": {
       "name": "herdr-core",
-      "version": "1.0.1",
+      "version": "1.1.0",
     },
     "plugins/journeys": {
       "name": "journeys",
@@ -146,19 +146,19 @@
     },
     "plugins/lang-go": {
       "name": "lang-go",
-      "version": "0.12.0",
+      "version": "0.13.0",
     },
     "plugins/lang-python": {
       "name": "lang-python",
-      "version": "0.12.0",
+      "version": "0.13.0",
     },
     "plugins/lang-rust": {
       "name": "lang-rust",
-      "version": "0.12.0",
+      "version": "0.13.0",
     },
     "plugins/lang-typescript": {
       "name": "lang-typescript",
-      "version": "0.13.0",
+      "version": "0.14.0",
     },
     "plugins/lsp": {
       "name": "lsp",
@@ -166,11 +166,11 @@
     },
     "plugins/model-roles": {
       "name": "model-roles",
-      "version": "0.12.1",
+      "version": "0.13.0",
     },
     "plugins/modes": {
       "name": "modes",
-      "version": "1.6.0",
+      "version": "1.7.0",
     },
     "plugins/parley": {
       "name": "parley",
@@ -182,15 +182,15 @@
     },
     "plugins/project": {
       "name": "project",
-      "version": "1.3.0",
+      "version": "1.5.0",
     },
     "plugins/project-secrets": {
       "name": "project-secrets",
-      "version": "1.1.0",
+      "version": "1.2.0",
     },
     "plugins/quality": {
       "name": "quality",
-      "version": "0.22.0",
+      "version": "0.23.0",
     },
     "plugins/remote-workers": {
       "name": "remote-workers",
@@ -198,11 +198,11 @@
     },
     "plugins/repomix": {
       "name": "repomix",
-      "version": "0.7.0",
+      "version": "0.8.0",
     },
     "plugins/safety": {
       "name": "safety",
-      "version": "3.0.4",
+      "version": "3.3.1",
     },
     "plugins/secret-store": {
       "name": "secret-store",
@@ -214,7 +214,7 @@
     },
     "plugins/speckit-beads": {
       "name": "speckit-beads",
-      "version": "2.2.0",
+      "version": "2.3.0",
     },
     "plugins/statusline": {
       "name": "statusline",
@@ -226,11 +226,11 @@
     },
     "plugins/toolchain": {
       "name": "toolchain",
-      "version": "0.12.0",
+      "version": "0.13.0",
     },
     "plugins/trunk-dev": {
       "name": "trunk-dev",
-      "version": "1.0.1",
+      "version": "1.1.0",
     },
     "plugins/whats-new": {
       "name": "whats-new",
@@ -238,7 +238,7 @@
     },
     "plugins/worktrunk": {
       "name": "worktrunk",
-      "version": "0.7.4",
+      "version": "0.8.0",
     },
   },
   "overrides": {
@@ -703,7 +703,7 @@
 
     "@smithy/util-utf8": ["@smithy/util-utf8@4.2.2", "", { "dependencies": { "@smithy/util-buffer-from": "^4.2.2", "tslib": "^2.6.2" } }, "sha512-75MeYpjdWRe8M5E3AW0O4Cx3UadweS+cwdXjwYGBW5h/gxxnbeZ877sLPX/ZJA9GVTlL/qG0dXP29JWFCD1Ayw=="],
 
-    "@srobroek/harness-kit": ["@srobroek/harness-kit@1.11.0", "", { "peerDependencies": { "@anolilab/multi-semantic-release": "*", "@anthropic-ai/claude-code": "*", "@semantic-release/changelog": "*", "@semantic-release/exec": "*", "@semantic-release/git": "*", "@visulima/yaml": "*", "conventional-changelog-conventionalcommits": "*", "semantic-release": "*" }, "optionalPeers": ["@anolilab/multi-semantic-release", "@anthropic-ai/claude-code", "@semantic-release/changelog", "@semantic-release/exec", "@semantic-release/git", "@visulima/yaml", "conventional-changelog-conventionalcommits", "semantic-release"], "bin": { "harness-kit": "src/cli.ts" } }, "sha512-AZZIJpAcugnvX33E4mfAUwTrF6CFhA8c9BG+Br6j7CstrWyXm4dcU+wAPE0zaa90mN2+7HMs7l3TIRL1LLD0bw=="],
+    "@srobroek/harness-kit": ["@srobroek/harness-kit@1.11.1", "", { "peerDependencies": { "@anolilab/multi-semantic-release": "*", "@anthropic-ai/claude-code": "*", "@semantic-release/changelog": "*", "@semantic-release/exec": "*", "@semantic-release/git": "*", "@visulima/yaml": "*", "conventional-changelog-conventionalcommits": "*", "semantic-release": "*" }, "optionalPeers": ["@anolilab/multi-semantic-release", "@anthropic-ai/claude-code", "@semantic-release/changelog", "@semantic-release/exec", "@semantic-release/git", "@visulima/yaml", "conventional-changelog-conventionalcommits", "semantic-release"], "bin": { "harness-kit": "src/cli.ts" } }, "sha512-IWtTL4MYiKnIW9EBBmM9tcFhTwVPG82ZgM5vOwWkG8SEainENLcbsTDm+JKnnh5zAcx6OIlhecW3QPWPVlR+/g=="],
 
     "@srobroek/opencode-lib": ["@srobroek/opencode-lib@workspace:lib"],
 
@@ -1320,7 +1320,6 @@
     "npm-run-path": ["npm-run-path@6.0.0", "", { "dependencies": { "path-key": "^4.0.0", "unicorn-magic": "^0.3.0" } }, "sha512-9qny7Z9DsQU8Ou39ERsPU4OZQlSTP47ShQzuKZ6PRXpYLtIFgl/DEBYEXKlvcEa+9tHVcK8CF81Y2V72qaZhWA=="],
 
     "object-assign": ["object-assign@4.1.1", "", {}, "sha512-rJgTQnkUnH1sFw8yT6VSU3zD3sWmu6sZhIseY8VX+GRu3P6F7Fu+JNDoXfklElbLJSnc3FUQHVe4cU5hj+BcUg=="],
-
 
     "onetime": ["onetime@6.0.0", "", { "dependencies": { "mimic-fn": "^4.0.0" } }, "sha512-1FlR+gjXK7X+AsAHso35MnyN5KqGwJRi/31ft6x0M194ht7S+rWAvd7PHss9xSKMzE0asv1pyIHaJYq+BbacAQ=="],
 
