@@ -293,13 +293,13 @@ describe("wake delivery", () => {
 })
 
 describe("tool schema", () => {
-  test("ratchet_init offers neither a final holdout nor a pull request", async () => {
+  test("ratchet_init offers the final holdout and the pull request setting", async () => {
     const f = fakePi()
     createRatchet(f.pi as never, deps)
     await f.commands.get("ratchet")?.handler("goal", fakeCtx(repo("schema"), f.entries))
     const init = f.tools.get("ratchet_init") as unknown as { parameters: { properties: Record<string, unknown> } }
-    expect(Object.keys(init.parameters.properties)).not.toContain("final_cases")
-    expect(JSON.stringify(init.parameters.properties.pr)).not.toContain("ready")
-    expect(JSON.stringify(init.parameters.properties.pr)).not.toContain("draft")
+    expect(Object.keys(init.parameters.properties)).toContain("final_cases")
+    expect(JSON.stringify(init.parameters.properties.pr)).toContain("ready")
+    expect(JSON.stringify(init.parameters.properties.pr)).toContain("draft")
   })
 })

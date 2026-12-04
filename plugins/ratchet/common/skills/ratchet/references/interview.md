@@ -9,7 +9,8 @@ Then the user can answer each question with "yes".
 1. Process.: What does the run improve? Which command measures it? The plugin runs the command once
    for each variant, case and rep, in the run worktree. The command follows `references/contract.md`.
 2. Cases.: What inputs does the process take? A script that prints numbers is one case. Its id is
-   `default`. List the ids. A separate final set (`final_cases`) is not supported yet: the plugin rejects it.
+   `default`. List the ids. A separate final set (`final_cases`) is optional: cases that are not in `cases`,
+   measured once at finish on the baseline and the result, as an independent estimate.
 3. Metrics.: Name each metric. Give its direction, `higher` or `lower`. Give its role.
 4. Paths.: Which globs may change? Name them in `change_paths`. Which globs does the plugin freeze? Name them
    in `frozen_paths`. Freeze the harness command, the cases and the grader.
@@ -59,7 +60,8 @@ Map each answer to a config field:
 - `cases`
 - `metrics`
 - `change_paths` and `frozen_paths`
-- `rigor`, `stop` and `pr`
+- `rigor`, `stop` and `pr` (`ready`, the default, `draft` or `off`: the setup packet shows it, and the approval lets finish open it)
+- `final_cases`, only when the user supplied them
 - `prices`
 
 

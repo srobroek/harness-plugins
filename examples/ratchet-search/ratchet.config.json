@@ -1,0 +1,25 @@
+{
+  "run": "search-tuning",
+  "goal": "Do less work per query and run faster, without using much more memory and without changing any answer",
+  "command": "node bench.mjs",
+  "cases": ["w01", "w02", "w03", "w04", "w05", "w06", "w07", "w08", "w09", "w10", "w11", "w12"],
+  "strata": {
+    "w01": "small", "w02": "small", "w11": "small", "w12": "small",
+    "w03": "medium", "w04": "medium", "w07": "medium", "w08": "medium",
+    "w05": "large", "w06": "large", "w09": "large", "w10": "large"
+  },
+  "metrics": [
+    { "name": "ops", "role": "target", "direction": "lower" },
+    { "name": "wall_s", "role": "target", "direction": "lower" },
+    { "name": "mem_units", "role": "guard", "direction": "lower", "budget": "100%" },
+    { "name": "checksum_ok", "role": "gate" }
+  ],
+  "change_paths": ["src/**"],
+  "frozen_paths": ["bench.mjs", "workloads.mjs", "reference.mjs", "expected.json"],
+  "rigor": "full",
+  "overrides": { "reps": 3 },
+  "stop": { "plateau": 3, "max_rounds": 12, "max_wall": "2h" },
+  "timeout_s": 60,
+  "concurrency": 1,
+  "pr": "ready"
+}

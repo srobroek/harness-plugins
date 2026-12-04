@@ -62,7 +62,8 @@ const InitSchema = Type.Object({
   rigor: Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("medium"), Type.Literal("full")])),
   overrides: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
   stop: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
-  pr: Type.Optional(Type.Literal("off", { description: "Only off in this release: the plugin does not open a pull request" })),
+  final_cases: Type.Optional(Type.Array(Type.String(), { description: "Cases measured once at finish, on the baseline and the result; they must not overlap cases" })),
+  pr: Type.Optional(Type.Union([Type.Literal("ready"), Type.Literal("draft"), Type.Literal("off")], { description: "Pull request at finish: ready (default), draft or off" })),
   prices: Type.Optional(Type.Record(Type.String(), Type.Object({ input: Type.Number(), output: Type.Number() }))),
 })
 
@@ -80,6 +81,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     launch: overrides.launch ?? spawnLauncher(),
     useWt: overrides.useWt,
     worktreeRoot: overrides.worktreeRoot,
+    runCmd: overrides.runCmd,
+    forge: overrides.forge,
     // An override, even `undefined`, wins; the default talks to the real Inbox.
     inbox: "inbox" in overrides ? overrides.inbox : execInbox,
     registry:
@@ -190,7 +193,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         (params: { summary: string; reason: string }) => withRun((r) => r.attempt(params), noRun),
       )
       tool("ratchet_status", "Ratchet status", "Return the round table, best variant, budgets, spend and stop-rule state.", Type.Object({}), () => withRun((r) => r.status(), noRun))
-      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report and leave the run branch at the best commit.", Type.Object({}), () => withRun((r) => r.finish(), noRun))
+      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, _c, signal) => withRun((r) => r.finishAndPublish(signal), noRun))
     }
     pi.setActiveTools([...new Set([...names, ...TOOL_NAMES])])
   }
@@ -271,7 +274,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   })
 
   pi.registerCommand("ratchet", {
-    description: "Start or control a ratchet run: <goal>, status, pause, resume, finish",
+    description: "Start or control a ratchet run: <goal>, status, pause, resume, finish, finalize",
     handler: async (args: string, ctx) => {
       // SAFETY: see `Ctx`: a structural subset of pi's context.
       lastCtx = ctx as unknown as Ctx
@@ -280,8 +283,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       const run = active
       if (word === "status" || word === "pause" || word === "resume" || word === "finish" || word === "finalize") {
         if (!run) return void ctx.ui.notify("No ratchet run is active.", "warning")
-        if (word === "finalize") return void ctx.ui.notify("/ratchet finalize is not part of this release.", "warning")
-        const out = word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : run.finish()
+        const out = word === "finalize" ? await run.finalize(ctx) : word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : await run.finishAndPublish()
         widget()
         if (word === "resume" && out.ok) nudge(run)
         return void ctx.ui.notify(out.text, out.ok ? "info" : "error")

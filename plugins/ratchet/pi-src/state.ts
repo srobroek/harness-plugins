@@ -84,6 +84,10 @@ export type RunState = {
   finishRequested: boolean
   /** The gate message not yet delivered to the session. */
   wake: Wake | null
+  /** The branch the run started from: the base of the pull request. */
+  baseBranch?: string
+  /** What finish did after the report: the final holdout measurement and the pull request. */
+  published?: { finalNote: string; pr: { status: "opened" | "off" | "skipped" | "failed"; url?: string; detail: string } }
 }
 
 export const stateDir = (worktree: string, run: string): string => join(worktree, ".ratchet", run)
