@@ -980,6 +980,25 @@ function optionLabel(question, id) {
 }
 var NUMERIC_FIELDS = ["min", "max", "step"];
 var toNumber = (value) => typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)) ? Number(value) : value;
+var CHOICE_SYNONYMS = {
+  confirm: { yes: ["yes", "y", "true"], no: ["no", "n", "false"] },
+  thumbs: { up: ["up", "yes", "true", "\uD83D\uDC4D"], down: ["down", "no", "false", "\uD83D\uDC4E"] }
+};
+function canonicalChoice(kind, value, labels = {}) {
+  const [positive, negative] = kind === "confirm" ? ["yes", "no"] : ["up", "down"];
+  if (typeof value === "boolean")
+    return value ? positive : negative;
+  if (typeof value !== "string")
+    return;
+  const text = value.trim().toLowerCase();
+  const synonyms = CHOICE_SYNONYMS[kind];
+  const label = (raw) => typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
+  if (synonyms[positive]?.includes(text) || text === label(labels.yes))
+    return positive;
+  if (synonyms[negative]?.includes(text) || text === label(labels.no))
+    return negative;
+  return;
+}
 function coerceQuestion(raw) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw))
     return raw;
@@ -989,6 +1008,8 @@ function coerceQuestion(raw) {
       question[field] = toNumber(question[field]);
   if (question.kind === "slider")
     question.recommended = toNumber(question.recommended);
+  if ((question.kind === "confirm" || question.kind === "thumbs") && question.recommended !== undefined)
+    question.recommended = canonicalChoice(question.kind, question.recommended, { yes: question.yes_label, no: question.no_label }) ?? question.recommended;
   if (typeof question.id === "number")
     question.id = String(question.id);
   if (Array.isArray(question.options))

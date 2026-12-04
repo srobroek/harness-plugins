@@ -311,12 +311,41 @@ const NUMERIC_FIELDS = ["min", "max", "step"] as const
 const toNumber = (value: unknown) =>
   typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)) ? Number(value) : value
 
-/** Repairs common model slips before validation: numbers sent as strings, ids sent as numbers. */
+const CHOICE_SYNONYMS = {
+  confirm: { yes: ["yes", "y", "true"], no: ["no", "n", "false"] },
+  thumbs: { up: ["up", "yes", "true", "👍"], down: ["down", "no", "false", "👎"] },
+} as const
+
+/**
+ * The canonical confirm or thumbs choice ("yes"/"no", "up"/"down") a recommendation means, read from
+ * a boolean, any letter case, or the question's own yes_label/no_label; `undefined` when it means neither.
+ */
+export function canonicalChoice(
+  kind: "confirm" | "thumbs",
+  value: unknown,
+  labels: { yes?: unknown; no?: unknown } = {},
+): string | undefined {
+  const [positive, negative] = kind === "confirm" ? (["yes", "no"] as const) : (["up", "down"] as const)
+  if (typeof value === "boolean") return value ? positive : negative
+  if (typeof value !== "string") return undefined
+  const text = value.trim().toLowerCase()
+  const synonyms: Record<string, readonly string[]> = CHOICE_SYNONYMS[kind]
+  const label = (raw: unknown) => (typeof raw === "string" ? raw.trim().toLowerCase() : undefined)
+  if (synonyms[positive]?.includes(text) || text === label(labels.yes)) return positive
+  if (synonyms[negative]?.includes(text) || text === label(labels.no)) return negative
+  return undefined
+}
+
+/** Repairs common model slips before validation: numbers sent as strings, ids sent as numbers, booleans or labels sent as confirm/thumbs choices. */
 export function coerceQuestion(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw
   const question: Record<string, unknown> = { ...(raw as Record<string, unknown>) }
   for (const field of NUMERIC_FIELDS) if (field in question) question[field] = toNumber(question[field])
   if (question.kind === "slider") question.recommended = toNumber(question.recommended)
+  if ((question.kind === "confirm" || question.kind === "thumbs") && question.recommended !== undefined)
+    question.recommended =
+      canonicalChoice(question.kind, question.recommended, { yes: question.yes_label, no: question.no_label }) ??
+      question.recommended
   if (typeof question.id === "number") question.id = String(question.id)
   if (Array.isArray(question.options))
     question.options = question.options.map((option) =>
