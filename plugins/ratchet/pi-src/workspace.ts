@@ -529,6 +529,24 @@ export function hashFrozenPaths(root: string, patterns: readonly string[]): Froz
   return { files: Object.fromEntries(sorted.map((f) => [f, files.get(f) as string])), combined }
 }
 
+/**
+ * Hash the frozen patterns under the worktree, and the named files of the run directory under the key
+ * `run-dir:<file>`. The run config lives in the run directory, outside the tree, and is frozen too.
+ */
+export function hashFrozenInputs(root: string, patterns: readonly string[], dir: string, runFiles: readonly string[]): FrozenHashes {
+  const base = hashFrozenPaths(root, patterns)
+  const files: Record<string, string> = { ...base.files }
+  for (const f of runFiles) files[`run-dir:${f}`] = hashEntry(dir, f)
+  const sorted = Object.keys(files).sort()
+  return { files: Object.fromEntries(sorted.map((f) => [f, files[f] as string])), combined: sha256(sorted.map((f) => `${f}\u0000${files[f]}\n`).join("")) }
+}
+
+/** The tree part of `hashFrozenInputs`: the hashes without the `run-dir:` entries, as `hashFrozenPaths` over the same patterns gives them. */
+export function treeFrozen(h: FrozenHashes): FrozenHashes {
+  const sorted = Object.keys(h.files).filter((f) => !f.startsWith("run-dir:")).sort()
+  return { files: Object.fromEntries(sorted.map((f) => [f, h.files[f] as string])), combined: sha256(sorted.map((f) => `${f}\u0000${h.files[f]}\n`).join("")) }
+}
+
 /** Paths whose hash differs between two hash sets, sorted. A path in only one set counts. */
 export function frozenHashChanges(before: FrozenHashes, after: FrozenHashes): string[] {
   const names = new Set([...Object.keys(before.files), ...Object.keys(after.files)])

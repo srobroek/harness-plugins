@@ -14,7 +14,7 @@ decide whether a round stays.
 ## Rules
 
 - Obey the gate. Never overrule it.
-- Never write `state.json` or `config.json` under `.ratchet/<run>/`. The plugin refuses those writes.
+- Never write in the run directory (`<git-common-dir>/ratchet/<run>/`, shown by `ratchet_init` and `ratchet_status`): config, state, results and reports live there, outside the worktree. The plugin refuses write and edit calls on it, and bash commands that name it.
 - Edit only the worktree that `ratchet_init` returns. Edit only the change paths.
 - Make one idea per round. The analyzer subagent proposes the idea. You apply it.
 - Keep test data out of the analyzer's input. The analyzer sees training data only.
@@ -36,7 +36,7 @@ decide whether a round stays.
    holds no approval: nothing launches and no gate runs until the user approves again. When a message
    says so, call `ratchet_approve`. The user sees the same setup packet and confirms it.
 4. **Rounds.** Follow `references/round.md`. When the gate message names a fired stop rule, stop.
-5. **Finish.** Call `ratchet_finish`. Tell the user where `report.md` and the run branch are. This
+5. **Finish.** Call `ratchet_finish`. Tell the user where `report.md` (in the run directory) and the run branch are. This
    release does not run a final holdout measurement and does not open a pull request; both come in a
    later release.
 
