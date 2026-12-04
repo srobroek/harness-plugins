@@ -7,11 +7,12 @@ import { mdePaired, mdeWelch } from "./power.ts"
 import type { MetricRole, PresetName, RigorKnobs } from "./rigor.ts"
 import { armsPerRound } from "./rigor.ts"
 import type { ResultRow } from "./rows.ts"
-import { mean, variance } from "./stats.ts"
+import { maxMagnitude, mean, variance } from "./stats.ts"
 
 export type PilotMetric = { name: string; role: MetricRole }
 
-export type NoiseStat = { mean: number; sd: number; n: number }
+/** `scale` is the largest magnitude among the measured values; the comparison tolerance scales with it. */
+export type NoiseStat = { mean: number; sd: number; n: number; scale: number }
 
 export type PresetRow = {
   preset: PresetName
@@ -70,7 +71,7 @@ export function noiseSummary(runs: readonly (readonly ResultRow[])[]): Record<st
         ss += variance(group) * (group.length - 1)
         df += group.length - 1
       }
-    out[metric] = { mean: mean(all), sd: df > 0 ? Math.sqrt(ss / df) : Number.NaN, n: all.length }
+    out[metric] = { mean: mean(all), sd: df > 0 ? Math.sqrt(ss / df) : Number.NaN, n: all.length, scale: maxMagnitude(all) }
   }
   return out
 }
@@ -113,12 +114,13 @@ export function pilotTable(input: PilotTableInput): PresetRow[] {
     const threshold: Record<string, number | null> = {}
     for (const t of targets) {
       const sd = noise[t.name]?.sd ?? Number.NaN
+      const scale = noise[t.name]?.scale ?? 0
       if (singleCase) {
-        threshold[t.name] = finite(knobs.interleave ? mdePaired(sd * Math.SQRT2, knobs.reps, alpha, { tests: targets.length }) : mdeWelch(sd, knobs.reps, sd, knobs.reps, alpha, { tests: targets.length }))
+        threshold[t.name] = finite(knobs.interleave ? mdePaired(sd * Math.SQRT2, knobs.reps, scale, alpha, { tests: targets.length }) : mdeWelch(sd, knobs.reps, sd, knobs.reps, scale, alpha, { tests: targets.length }))
       } else {
         // The gate pairs per-case means over the reps, so the per-case difference has variance 2 sd^2 / reps.
         const cases = knobs.split.enabled ? Math.max(2, Math.round(input.caseCount * knobs.split.testFraction)) : input.caseCount
-        threshold[t.name] = finite(mdePaired((sd * Math.SQRT2) / Math.sqrt(knobs.reps), cases, alpha, { tests: targets.length, splits: knobs.split.enabled ? 2 : 1 }))
+        threshold[t.name] = finite(mdePaired((sd * Math.SQRT2) / Math.sqrt(knobs.reps), cases, scale, alpha, { tests: targets.length, splits: knobs.split.enabled ? 2 : 1 }))
       }
     }
     return { ...base, ok: true, kind: "mde", threshold }
