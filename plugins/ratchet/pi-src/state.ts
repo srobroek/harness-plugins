@@ -99,6 +99,8 @@ export type RunState = {
   /** A finish was asked for during a measurement: the final measurement and the pull request run after its gate. */
   publishRequested?: boolean
   published?: { finalNote: string; pr: { status: "opened" | "off" | "skipped" | "failed"; url?: string; detail: string } }
+  /** Analyzer run ids that finished without a recoverable cost. Survives a reload; a max_usd cap refuses launches while it is set. */
+  unknownSpend?: string[]
 }
 
 /** The run directory: `<git-common-dir>/ratchet/<run>/`, outside every worktree. `worktree` may be any checkout of the repository. */

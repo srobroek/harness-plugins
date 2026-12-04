@@ -38,8 +38,8 @@ Python). If an immediate test, typecheck, or dev server fails with missing-modul
 ## Merging
 
 `wt merge <target>` merges the current branch, so run it from the source worktree. A worker-to-epic merge MUST pass
-`--no-squash --no-ff` to keep per-commit history; an epic-to-default merge may be plain or squashing. This plugin
-blocks shell calls that break either rule.
+`--no-squash --no-ff` to keep per-commit history; an epic-to-default merge may be plain or squashing. This is guidance: nothing
+refuses a merge that breaks either rule, so check the target and flags before you run it.
 
 ## Ledger and the canonical checkout
 

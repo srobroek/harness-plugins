@@ -4,8 +4,7 @@
 import { join as join2 } from "path";
 import {
   getAgentDir,
-  isBashToolResult,
-  isToolCallEventType
+  isBashToolResult
 } from "@earendil-works/pi-coding-agent";
 
 // lib/src/git-wrappers.ts
@@ -54,76 +53,12 @@ function loadPiPluginSettings(path, plugin, fallback) {
   return { options: value };
 }
 
-// plugins/trunk-dev/shared/commit-gate.ts
-import { resolve as resolve3 } from "path";
-
-// plugins/trunk-dev/shared/release-repo.ts
-import { existsSync, readdirSync, readFileSync as readFileSync2 } from "fs";
-import { resolve } from "path";
-var GIT_TIMEOUT_MS = 2000;
-function runGit(args, cwd) {
-  try {
-    const result = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", timeout: GIT_TIMEOUT_MS });
-    return result.exitCode === 0 ? result.stdout.toString() : null;
-  } catch {
-    return null;
-  }
-}
-function readText(path) {
-  try {
-    return readFileSync2(path, "utf8");
-  } catch {
-    return null;
-  }
-}
-function diskExists(path) {
-  try {
-    return existsSync(path);
-  } catch {
-    return false;
-  }
-}
-var RELEASE_MARKERS = [
-  ".releaserc",
-  ".releaserc.json",
-  ".releaserc.yml",
-  ".releaserc.yaml",
-  ".releaserc.js",
-  ".releaserc.cjs",
-  ".releaserc.mjs",
-  "release.config.js",
-  "release.config.cjs",
-  "release.config.mjs",
-  "release-please-config.json",
-  ".release-please-manifest.json"
-];
-var COMMITLINT = /^(?:\.commitlintrc.*|commitlint\.config\..+)$/;
-function isReleaseRepository(cwd, options) {
-  try {
-    const rootText = options.git(["rev-parse", "--show-toplevel"], cwd)?.trim();
-    if (!rootText)
-      return false;
-    const root = resolve(rootText);
-    const exists = options.exists ?? diskExists;
-    const read = options.readFile ?? readText;
-    for (const marker of RELEASE_MARKERS)
-      if (exists(resolve(root, marker)))
-        return true;
-    const packageJson = resolve(root, "package.json");
-    if (exists(packageJson)) {
-      const parsed = JSON.parse(read(packageJson) ?? "");
-      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && "release" in parsed)
-        return true;
-    }
-    const list = options.list ?? ((path) => readdirSync(path));
-    return list(root).some((name) => COMMITLINT.test(name) && exists(resolve(root, name)));
-  } catch {
-    return false;
-  }
-}
+// plugins/trunk-dev/shared/flag-cleanup.ts
+import { existsSync, readdirSync, realpathSync, statSync } from "fs";
+import { basename, dirname, join, resolve as resolve2 } from "path";
 
 // plugins/trunk-dev/shared/shell.ts
-import { resolve as resolve2 } from "path";
+import { resolve } from "path";
 
 // lib/src/agent-tools.ts
 var MCP_TOOL_AGENTS = new Set([
@@ -1218,12 +1153,12 @@ function invocations(command, cwd) {
     }
     let here = dir;
     for (const directory of directories)
-      here = resolve2(here, directory);
+      here = resolve(here, directory);
     argv[0] = base(argv[0]);
     if (argv[0] === "cd") {
       const target = argv[1];
       if (argv.length === 2 && target !== undefined && target !== "-" && !expands[1])
-        dir = resolve2(dir, target);
+        dir = resolve(dir, target);
       continue;
     }
     out.push({ argv, expands, cwd: here, environment, hereDocuments: item.hereDocuments });
@@ -1257,12 +1192,12 @@ function gitInvocation(invocation, wrappers = DEFAULT_GIT_WRAPPERS) {
       if (operand === undefined || expands[i + 1])
         return;
       if (value === "-C")
-        cwd = resolve2(cwd, operand);
+        cwd = resolve(cwd, operand);
       i++;
       continue;
     }
     if (value.startsWith("-C") && value.length > 2) {
-      cwd = resolve2(cwd, value.slice(2));
+      cwd = resolve(cwd, value.slice(2));
       continue;
     }
     if (GIT_FLAGS.has(value))
@@ -1279,252 +1214,10 @@ function gitInvocation(invocation, wrappers = DEFAULT_GIT_WRAPPERS) {
   }
   return;
 }
-function overridden(invocation, name, processEnv) {
-  return processEnv[name] === "1" || invocation.environment.get(name) === "1";
-}
-
-// plugins/trunk-dev/shared/commit-gate.ts
-var COMMIT_OVERRIDE = "TRUNK_DEV_ALLOW_NONCONVENTIONAL_COMMIT";
-var PUSH_OVERRIDE = "TRUNK_DEV_ALLOW_MAIN_PUSH";
-var MESSAGES = {
-  commit: `Use a Conventional Commit subject such as \`feat(scope): summary\`, or set ${COMMIT_OVERRIDE}=1 to override.`,
-  push: `Do not push directly to main/master; push to a branch and open an MR (or set ${PUSH_OVERRIDE}=1 to override).`
-};
-var COMMIT_HEADER = /^(?:feat|fix|perf|revert|refactor|chore|docs|test|ci|build|style)(?:\([^)\r\n]+\))?!?: \S.*$/;
-var PUSH_VALUE_OPTIONS = new Set(["--repo", "--receive-pack", "--exec", "--push-option", "-o"]);
-var PUSH_FLAG_OPTIONS = new Set([
-  "-u",
-  "--set-upstream",
-  "--no-set-upstream",
-  "--force",
-  "-f",
-  "--force-with-lease",
-  "--no-force-with-lease",
-  "--force-if-includes",
-  "--no-force-if-includes",
-  "--porcelain",
-  "--quiet",
-  "-q",
-  "--verbose",
-  "-v",
-  "--atomic",
-  "--no-atomic",
-  "--thin",
-  "--no-thin",
-  "--follow-tags",
-  "--no-follow-tags",
-  "--prune",
-  "--no-verify",
-  "--verify",
-  "--recurse-submodules",
-  "--no-recurse-submodules",
-  "--signed",
-  "--no-signed",
-  "--progress",
-  "--no-progress",
-  "-4",
-  "-6",
-  "--ipv4",
-  "--ipv6"
-]);
-function conventional(subject) {
-  return COMMIT_HEADER.test(subject.trim());
-}
-function commitText(parsed, read) {
-  const { args, argExpands } = parsed;
-  let inline;
-  let file;
-  for (let i = 0;i < args.length; i++) {
-    const arg = args[i];
-    if (argExpands[i] && (arg.startsWith("-m") || arg.startsWith("--message") || arg.startsWith("--file")))
-      return { uncertain: true };
-    if (arg === "-m" || arg === "--message") {
-      const value = args[++i];
-      if (value === undefined || argExpands[i])
-        return { uncertain: true };
-      inline ??= value;
-      continue;
-    }
-    if (arg.startsWith("-m") && arg.length > 2 && !arg.startsWith("--")) {
-      inline ??= arg.slice(2);
-      continue;
-    }
-    if (arg.startsWith("--message=")) {
-      inline ??= arg.slice("--message=".length);
-      continue;
-    }
-    if (arg === "-F" || arg === "--file") {
-      const value = args[++i];
-      if (value === undefined || argExpands[i])
-        return { uncertain: true };
-      file = value;
-      continue;
-    }
-    if (arg.startsWith("--file="))
-      file = arg.slice("--file=".length);
-  }
-  if (inline !== undefined)
-    return { text: inline, uncertain: false };
-  if (file === "-") {
-    const document = parsed.hereDocuments[0];
-    if (document === undefined || !document.quoted && /[$`]/.test(document.body))
-      return { uncertain: true };
-    return { text: document.body, uncertain: false };
-  }
-  if (file !== undefined) {
-    const contents = read(resolve3(parsed.cwd, file));
-    return contents === null ? { uncertain: true } : { text: contents, uncertain: false };
-  }
-  return { uncertain: false };
-}
-function subjectOf(text) {
-  for (const line of text.split(/\r?\n/)) {
-    if (/^\s*#/.test(line))
-      continue;
-    if (line.trim())
-      return line.trim();
-  }
-  return;
-}
-function decideCommit(parsed, read) {
-  const message = commitText(parsed, read);
-  if (message.uncertain || message.text === undefined)
-    return;
-  const subject = subjectOf(message.text);
-  if (!subject || /^(?:fixup|squash)!\s/.test(subject) || /^(?:Merge|Revert)\s/.test(subject))
-    return;
-  return conventional(subject) ? undefined : { reason: MESSAGES.commit };
-}
-function parsePush(args, argExpands = []) {
-  const result = {
-    dryRun: false,
-    deleting: false,
-    tagOnly: false,
-    allBranches: false,
-    refspecs: [],
-    certain: true
-  };
-  let remoteSeen = false;
-  for (let i = 0;i < args.length; i++) {
-    const arg = args[i];
-    if (argExpands[i])
-      return { ...result, certain: false };
-    if (arg === "--")
-      continue;
-    if (arg === "--dry-run" || arg === "-n") {
-      result.dryRun = true;
-      continue;
-    }
-    if (arg === "--delete" || arg === "-d") {
-      result.deleting = true;
-      continue;
-    }
-    if (arg === "--tags") {
-      result.tagOnly = true;
-      continue;
-    }
-    if (arg === "--all" || arg === "--branches" || arg === "--mirror") {
-      result.allBranches = true;
-      continue;
-    }
-    if (arg.startsWith("-")) {
-      const name = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
-      if (PUSH_VALUE_OPTIONS.has(name)) {
-        if (!arg.includes("=")) {
-          if (args[i + 1] === undefined)
-            return { ...result, certain: false };
-          i++;
-        }
-        continue;
-      }
-      if (PUSH_FLAG_OPTIONS.has(name))
-        continue;
-      return { ...result, certain: false };
-    }
-    const looksLikeRefspec = arg.includes(":") || arg.startsWith("refs/heads/") || arg.startsWith("refs/tags/");
-    if (!remoteSeen && result.refspecs.length === 0 && !looksLikeRefspec) {
-      remoteSeen = true;
-      continue;
-    }
-    result.refspecs.push(arg);
-  }
-  if (!(result.tagOnly && result.refspecs.length === 0))
-    result.tagOnly = false;
-  return result;
-}
-function destination(refspec) {
-  const spec = refspec.startsWith("+") ? refspec.slice(1) : refspec;
-  if (!spec || spec.startsWith("-") || /[*?[]/.test(spec))
-    return;
-  const colon = spec.indexOf(":");
-  if (colon === 0)
-    return { deleting: true, tag: false };
-  const dst = colon < 0 ? spec : spec.slice(colon + 1);
-  if (!dst)
-    return { deleting: true, tag: false };
-  if (dst.startsWith("refs/tags/"))
-    return { deleting: false, tag: true };
-  return { branch: dst.startsWith("refs/heads/") ? dst.slice("refs/heads/".length) : dst, deleting: false, tag: false };
-}
-function decidePush(parsed, git) {
-  const push = parsePush(parsed.args, parsed.argExpands);
-  if (!push.certain || push.dryRun || push.deleting || push.tagOnly)
-    return;
-  const isMain = (branch) => branch === "main" || branch === "master";
-  const currentBranch = () => git(["branch", "--show-current"], parsed.cwd)?.trim() || undefined;
-  let targetsMain = false;
-  if (push.allBranches)
-    targetsMain = true;
-  else if (push.refspecs.length === 0) {
-    const branch = currentBranch();
-    if (!branch)
-      return;
-    targetsMain = isMain(branch);
-  } else {
-    for (const refspec of push.refspecs) {
-      const dest = destination(refspec);
-      if (!dest)
-        return;
-      if (dest.deleting || dest.tag)
-        continue;
-      const branch = dest.branch === "HEAD" || dest.branch === "@" ? currentBranch() : dest.branch;
-      if (!branch)
-        return;
-      if (isMain(branch))
-        targetsMain = true;
-    }
-  }
-  return targetsMain ? { reason: MESSAGES.push } : undefined;
-}
-function decideCommitGate(command, cwd, options = {}) {
-  try {
-    const git = options.git ?? runGit;
-    const read = options.readFile ?? readText;
-    const env = options.processEnv ?? process.env;
-    for (const invocation of invocations(command, cwd)) {
-      const parsed = gitInvocation(invocation, options.gitWrappers);
-      if (parsed === undefined || parsed.subcommand !== "commit" && parsed.subcommand !== "push")
-        continue;
-      const override = overridden(invocation, parsed.subcommand === "commit" ? COMMIT_OVERRIDE : PUSH_OVERRIDE, env);
-      if (override)
-        continue;
-      if (!isReleaseRepository(parsed.cwd, { git, exists: options.exists, readFile: read, list: options.list }))
-        continue;
-      const refusal = parsed.subcommand === "commit" ? decideCommit(parsed, read) : decidePush(parsed, git);
-      if (refusal !== undefined)
-        return refusal;
-    }
-    return;
-  } catch {
-    return;
-  }
-}
 
 // plugins/trunk-dev/shared/flag-cleanup.ts
-import { existsSync as existsSync2, readdirSync as readdirSync2, realpathSync, statSync } from "fs";
-import { basename, dirname, join, resolve as resolve4 } from "path";
 var READ_TIMEOUT_MS = 5000;
-var GIT_TIMEOUT_MS2 = 2000;
+var GIT_TIMEOUT_MS = 2000;
 var RUNNER_WAIT_MS = 5000;
 var WRITE_WAIT_MS = 30000;
 var FLAG_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -1690,8 +1383,8 @@ function isDirectory(path) {
   }
 }
 function selectedStore(cwd, root, commonDir, env) {
-  const pinned = env.BEADS_DIR ? resolve4(cwd, env.BEADS_DIR) : undefined;
-  const candidates = [pinned, join(dirname(resolve4(cwd, commonDir)), ".beads"), join(root, ".beads")];
+  const pinned = env.BEADS_DIR ? resolve2(cwd, env.BEADS_DIR) : undefined;
+  const candidates = [pinned, join(dirname(resolve2(cwd, commonDir)), ".beads"), join(root, ".beads")];
   const found = candidates.find((path) => path !== undefined && isDirectory(path));
   if (found === undefined)
     return;
@@ -1703,8 +1396,8 @@ function selectedStore(cwd, root, commonDir, env) {
 }
 async function repository(cwd, env, run) {
   const [rootResult, commonResult] = await Promise.all([
-    run(["git", "rev-parse", "--show-toplevel"], cwd, env, GIT_TIMEOUT_MS2),
-    run(["git", "rev-parse", "--git-common-dir"], cwd, env, GIT_TIMEOUT_MS2)
+    run(["git", "rev-parse", "--show-toplevel"], cwd, env, GIT_TIMEOUT_MS),
+    run(["git", "rev-parse", "--git-common-dir"], cwd, env, GIT_TIMEOUT_MS)
   ]);
   if (rootResult?.exitCode !== 0 || commonResult?.exitCode !== 0)
     return;
@@ -1738,7 +1431,7 @@ function bunBinary(env) {
     return onPath;
   if (env.BUN_INSTALL) {
     const candidate = join(env.BUN_INSTALL, "bin", "bun");
-    if (existsSync2(candidate))
+    if (existsSync(candidate))
       return candidate;
   }
   return;
@@ -1750,12 +1443,12 @@ function findRunner(here = import.meta.dir, env = process.env) {
     join(here, "..", "node_modules", "beads-opencode", "dist", `${RUNNER_NAME}.js`),
     join(here, "..", "..", "..", "node_modules", "beads-opencode", "dist", `${RUNNER_NAME}.js`)
   ];
-  let script = candidates.find((path) => existsSync2(path));
+  let script = candidates.find((path) => existsSync(path));
   if (script === undefined) {
-    const parent = resolve4(here, "..", "..");
+    const parent = resolve2(here, "..", "..");
     let entries = [];
     try {
-      entries = readdirSync2(parent);
+      entries = readdirSync(parent);
     } catch {
       entries = [];
     }
@@ -1763,7 +1456,7 @@ function findRunner(here = import.meta.dir, env = process.env) {
       const found = [
         join(parent, entry, "dist", `${RUNNER_NAME}.js`),
         join(parent, entry, "plugins", "beads", "opencode", "dist", `${RUNNER_NAME}.js`)
-      ].find((path) => existsSync2(path));
+      ].find((path) => existsSync(path));
       if (found !== undefined) {
         script = found;
         break;
@@ -1773,7 +1466,7 @@ function findRunner(here = import.meta.dir, env = process.env) {
   if (script === undefined)
     return;
   const interpreter = bunBinary(env);
-  return interpreter === undefined ? undefined : { interpreter, script: resolve4(script) };
+  return interpreter === undefined ? undefined : { interpreter, script: resolve2(script) };
 }
 var productionRuntime = { findRunner: () => findRunner(), run: runCommand };
 function actorOf(env, defaultActor) {
@@ -1852,6 +1545,71 @@ async function flagCleanupFollowUp(merges, env, runtime = productionRuntime, def
   }
   return notes.length === 0 ? undefined : notes.join(`
 `);
+}
+
+// plugins/trunk-dev/shared/release-repo.ts
+import { existsSync as existsSync2, readdirSync as readdirSync2, readFileSync as readFileSync2 } from "fs";
+import { resolve as resolve3 } from "path";
+var GIT_TIMEOUT_MS2 = 2000;
+function runGit(args, cwd) {
+  try {
+    const result = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", timeout: GIT_TIMEOUT_MS2 });
+    return result.exitCode === 0 ? result.stdout.toString() : null;
+  } catch {
+    return null;
+  }
+}
+function readText(path) {
+  try {
+    return readFileSync2(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+function diskExists(path) {
+  try {
+    return existsSync2(path);
+  } catch {
+    return false;
+  }
+}
+var RELEASE_MARKERS = [
+  ".releaserc",
+  ".releaserc.json",
+  ".releaserc.yml",
+  ".releaserc.yaml",
+  ".releaserc.js",
+  ".releaserc.cjs",
+  ".releaserc.mjs",
+  "release.config.js",
+  "release.config.cjs",
+  "release.config.mjs",
+  "release-please-config.json",
+  ".release-please-manifest.json"
+];
+var COMMITLINT = /^(?:\.commitlintrc.*|commitlint\.config\..+)$/;
+function isReleaseRepository(cwd, options) {
+  try {
+    const rootText = options.git(["rev-parse", "--show-toplevel"], cwd)?.trim();
+    if (!rootText)
+      return false;
+    const root = resolve3(rootText);
+    const exists = options.exists ?? diskExists;
+    const read = options.readFile ?? readText;
+    for (const marker of RELEASE_MARKERS)
+      if (exists(resolve3(root, marker)))
+        return true;
+    const packageJson = resolve3(root, "package.json");
+    if (exists(packageJson)) {
+      const parsed = JSON.parse(read(packageJson) ?? "");
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && "release" in parsed)
+        return true;
+    }
+    const list = options.list ?? ((path) => readdirSync2(path));
+    return list(root).some((name) => COMMITLINT.test(name) && exists(resolve3(root, name)));
+  } catch {
+    return false;
+  }
 }
 
 // plugins/trunk-dev/shared/mr-advisory.ts
@@ -2054,17 +1812,6 @@ function skipCiAdvisory(command, cwd = "/", gitWrappers = DEFAULT_GIT_WRAPPERS) 
 
 // plugins/trunk-dev/pi-src/trunk-dev.ts
 var PI_ACTOR = "pi/trunk-dev";
-function commitGateBlock(event, cwd, gate = decideCommitGate) {
-  if (!isToolCallEventType("bash", event))
-    return;
-  let refusal;
-  try {
-    refusal = gate(event.input.command, cwd);
-  } catch {
-    return;
-  }
-  return refusal === undefined ? undefined : { block: true, reason: `trunk-dev: ${refusal.reason}` };
-}
 async function bashResultNotes(event, cwd, overrides = {}, gitWrappers = DEFAULT_GIT_WRAPPERS) {
   if (!isBashToolResult(event) || event.isError)
     return [];
@@ -2104,8 +1851,6 @@ function createExtension(overrides = {}) {
         if (ctx.hasUI)
           ctx.ui.notify(warning, "warning");
       });
-    const gate = overrides.commitGate ?? ((command, cwd) => decideCommitGate(command, cwd, { gitWrappers }));
-    pi.on("tool_call", (event, ctx) => commitGateBlock(event, ctx.cwd, gate));
     pi.on("tool_result", async (event, ctx) => {
       try {
         return appendNotes(event, await bashResultNotes(event, ctx.cwd, overrides, gitWrappers));
@@ -2120,7 +1865,6 @@ export {
   PI_ACTOR,
   appendNotes,
   bashResultNotes,
-  commitGateBlock,
   createExtension,
   trunk_dev_default as default
 };

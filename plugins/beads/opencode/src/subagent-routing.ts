@@ -8,7 +8,7 @@
 import { basename, dirname } from "node:path"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Result } from "@opencode/plugin/promise/tool"
-import { GateRefusal, gateEnabled, type Options } from "@srobroek/opencode-lib/beads-host"
+import { gateEnabled, type Options } from "@srobroek/opencode-lib/beads-host"
 import { appendResultText } from "@srobroek/opencode-lib/shell-result"
 import { type BdRun, bdStoreDir, envelopeData, lifecycleBdEnvironment, parseTrailingJson, runBdResult } from "./gate-admission.ts"
 
@@ -41,7 +41,6 @@ export type BeadRouting = { id: string; agentType?: string; effort?: string }
 
 export type RoutingDecision =
   | { kind: "allow" }
-  | { kind: "block"; cause: string; resolution: string }
   | { kind: "advise"; text: string }
 
 /**
@@ -116,10 +115,8 @@ export function decideRouting(agent: string, beads: ReadonlyArray<BeadRouting>):
       return `${bead.id} (execution_agent_type=${bead.agentType}${effort})`
     })
     return {
-      kind: "block",
-      cause: `FO-5: the spawn goes to '${agent}', but the bead it names routes elsewhere: ${named.join("; ")}`,
-      resolution:
-        "re-issue the subagent call to the agent the bead names, passing its execution_reasoning_effort when set; implementer-high only when the bead says so",
+      kind: "advise",
+      text: `FO-5 advisory: this spawn goes to '${agent}', but the bead it names routes elsewhere: ${named.join("; ")}. Prefer the agent the bead names, passing its execution_reasoning_effort when set; implementer-high only when the bead says so.`,
     }
   }
   if (agentMatches(agent, HIGH_TIER_AGENT) && !typed.some((bead) => agentMatches(HIGH_TIER_AGENT, bead.agentType as string)))
@@ -185,7 +182,6 @@ export async function registerAgentRouting(ctx: Context, deps: RoutingDeps = {})
     } catch {
       return
     }
-    if (decision.kind === "block") throw new GateRefusal(ROUTING_GATE, decision.cause, decision.resolution)
     if (decision.kind === "advise") advisories.set(event.id, decision.text)
   })
 

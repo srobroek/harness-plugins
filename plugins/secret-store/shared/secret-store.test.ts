@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import {
   type Charset,
   commandSecret,
@@ -512,7 +513,7 @@ describe("a stop through the tool call's signal", () => {
   test("a create cancelled midway says the item may exist", async () => {
     const { deps } = fake({}, { "/bin/op": () => ({ kind: "aborted" }) })
     await expect(storeSecret({ name: "A", target: onePassword, generate: hex }, deps)).rejects.toThrow(
-      "op item create was cancelled storing A (a 1Password approval may have been refused or timed out); not retried; the write may have completed",
+      "op item create was cancelled storing A; not retried; the write may have completed",
     )
   })
 
@@ -521,6 +522,149 @@ describe("a stop through the tool call's signal", () => {
     expect(deps.signal).toBeUndefined()
     await storeSecret({ name: "A", target: onePassword, generate: hex }, deps)
     expect(calls.map((call) => call.options.signal)).toEqual([undefined, undefined])
+  })
+})
+
+const MULTILINE = "-----BEGIN KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nQUJDREVGR0hJSktMTU5PUFFS\n-----END KEY-----"
+
+describe("op failures are named by stage, exit status and a fixed reason, never by what op printed", () => {
+  const value = `${SENTINEL}\nsecond-line-of-value\n`
+  const run = (stderr: string, more: Partial<{ exitCode: number }> = {}) => ({
+    "/bin/gh": issued(value),
+    "/bin/op": (): RunResult => ({ kind: "exited", exitCode: more.exitCode ?? 1, stderr: encoder.encode(stderr) }),
+  })
+  const message = async (stderr: string) => {
+    const { deps } = fake({}, run(stderr))
+    return String(await storeSecret({ name: "A", target: onePassword, command: { argv: ["gh"] } }, deps).catch((e: Error) => e))
+  }
+
+  test("names a recognized failure with a fixed message", async () => {
+    expect(await message("[ERROR] 2026/12/04 16:10:07 provide the item category with '--category' flag\n")).toContain(
+      "op item create failed (exit 1) storing A: op rejected the item category or template; not retried",
+    )
+    expect(await message("[ERROR] you are not currently signed in\n")).toContain("storing A: op is not signed in; not retried")
+    expect(await message("[ERROR] authorization prompt dismissed\n")).toContain(
+      "storing A: the 1Password approval was refused or timed out; not retried",
+    )
+  })
+
+  test("says only the stage and exit status for a failure it does not recognize", async () => {
+    expect(await message("something odd\n")).toMatch(/op item create failed \(exit 1\) storing A; not retried$/)
+    expect(await message("")).toMatch(/op item create failed \(exit 1\) storing A; not retried$/)
+  })
+
+  test.each([
+    ["plain", `invalid JSON: ${SENTINEL}\nsecond-line-of-value`],
+    ["JSON-escaped", `invalid JSON: "${SENTINEL}\\nsecond-line-of-value\\n"`],
+    ["split across lines", "invalid JSON: SENTINEL-\ndummy-6ks-\nnot-a-secret\nsecond-\nline-of-value"],
+    ["truncated", "invalid JSON: SENTINEL-dum"],
+    ["a fragment shorter than 8 bytes", "invalid JSON: 6ks-not\nsecond"],
+    ["unicode-escaped", "invalid JSON: \\u0053ENTINEL-dummy-6ks-not-a-secret"],
+  ])("repeats nothing of the value that op printed, %s", async (_name, stderr) => {
+    const text = await message(stderr)
+    expect(text).toContain("op item create failed (exit 1) storing A")
+    for (const fragment of ["SENTINEL", "ENTINEL", "dummy", "6ks", "not-a", "second", "line-of", "invalid"]) {
+      expect(text).not.toContain(fragment)
+    }
+  })
+
+  test("names a relay failure as such", async () => {
+    const { deps } = fake({}, { "/bin/op": (): RunResult => ({ kind: "relay" }) })
+    await expect(storeSecret({ name: "A", target: onePassword, generate: hex }, deps)).rejects.toThrow(
+      "op item create could not be fed its input storing A; not retried",
+    )
+  })
+
+  test("asks for stderr and a real pipe on stdin, and passes the whole environment through", async () => {
+    const { deps, calls } = fake({ env: { PATH: "/bin", HOME: "/home/u", OP_BIOMETRIC_UNLOCK_ENABLED: "true", SSH_AUTH_SOCK: "/s" } })
+    await storeSecret({ name: "A", target: onePassword, generate: hex }, deps)
+    expect(calls[0]?.options).toMatchObject({ pipeStdin: true, env: deps.env })
+    expect(calls[0]?.options.captureStderr).toBeGreaterThan(0)
+    expect(calls[1]?.options.pipeStdin).toBeUndefined()
+  })
+})
+
+describe("runChild against an op that only reads a real pipe", () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(realpathSync(tmpdir()), "secret-store-op-"))
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  /** Models `op item create -`: it reads stdin only when it is a FIFO, as the real op does on macOS. Shell builtins only, so it runs with no PATH. */
+  function fakeOp(body = 'while IFS= read -r line || [ -n "$line" ]; do printf "%s\\n" "$line"; done > "$DIR/stdin"'): string {
+    const path = join(dir, "op")
+    writeExecutable(
+      path,
+      `#!/bin/sh
+DIR="${dir}"
+{ printf '%s\\n' "$@"; echo "HOME=$HOME"; echo "OP_MARK=$OP_MARK"; } > "$DIR/seen"
+if [ ! -p /dev/stdin ]; then echo "provide the item category with '--category' flag" >&2; exit 1; fi
+${body}
+`,
+    )
+    return path
+  }
+  const base = (more: Partial<RunOptions> = {}): RunOptions => ({
+    cwd: dir,
+    env: { PATH: "/usr/bin:/bin", HOME: "/home/u", OP_MARK: "kept" },
+    timeoutMs: 10_000,
+    stdin: encoder.encode("{}"),
+    captureStderr: 4096,
+    ...more,
+  })
+
+  test("without pipeStdin the child's stdin is not a pipe, and its stderr comes back", async () => {
+    const result = await runChild([fakeOp(), "item", "create", "-"], base())
+    expect(result).toMatchObject({ kind: "exited", exitCode: 1 })
+    expect(result.kind === "exited" && decoder.decode(result.stderr)).toContain("provide the item category")
+  })
+
+  test("with pipeStdin a multi-line value arrives intact, argv stays words and the environment passes through", async () => {
+    const target: OnePasswordTarget = { kind: "1password", vault: "My Vault", item: "i", field: "credential", tags: [] }
+    const template = itemTemplate(target, encoder.encode(MULTILINE))
+    const result = await runChild([fakeOp(), "item", "create", "--vault=My Vault", "-"], base({ stdin: template, pipeStdin: true }))
+    expect(result).toMatchObject({ kind: "exited", exitCode: 0 })
+    expect(JSON.parse(readFileSync(join(dir, "stdin"), "utf8")).fields[0].value).toBe(MULTILINE)
+    expect(readFileSync(join(dir, "seen"), "utf8")).toBe("item\ncreate\n--vault=My Vault\n-\nHOME=/home/u\nOP_MARK=kept\n")
+  })
+
+  test("works with no cat on PATH", async () => {
+    const empty = join(dir, "empty")
+    mkdirSync(empty)
+    const result = await runChild([fakeOp(), "x"], base({ env: { PATH: empty, HOME: "/home/u", OP_MARK: "kept" }, pipeStdin: true }))
+    expect(result).toMatchObject({ kind: "exited", exitCode: 0 })
+    expect(readFileSync(join(dir, "stdin"), "utf8")).toBe("{}\n")
+  })
+
+  test("the child's exit code and stderr come back, whether or not it read its input", async () => {
+    const path = join(dir, "fail")
+    writeExecutable(path, "#!/bin/sh\necho nope >&2\nexit 7\n")
+    const result = await runChild([path], base({ pipeStdin: true }))
+    expect(result).toMatchObject({ kind: "exited", exitCode: 7 })
+    expect(result.kind === "exited" && decoder.decode(result.stderr)).toBe("nope\n")
+  })
+
+  test("a relay that fails while the child exits 0 fails the run", async () => {
+    const path = join(dir, "ignores-input")
+    writeExecutable(path, "#!/bin/sh\nexit 0\n")
+    // More than a pipe holds, so the relay is still writing when the child is gone.
+    const result = await runChild([path], base({ pipeStdin: true, stdin: new Uint8Array(4 * 1024 * 1024) }))
+    expect(result).toEqual({ kind: "relay" })
+  })
+
+  test("a child that fails without reading its input reports its own exit code", async () => {
+    const path = join(dir, "fails-early")
+    writeExecutable(path, "#!/bin/sh\nexit 3\n")
+    const result = await runChild([path], base({ pipeStdin: true, stdin: new Uint8Array(4 * 1024 * 1024) }))
+    expect(result).toMatchObject({ kind: "exited", exitCode: 3 })
+  })
+
+  test("the child's stdout reaches the caller", async () => {
+    const path = join(dir, "says")
+    writeExecutable(path, "#!/bin/sh\ncat >/dev/null\nprintf hello\n")
+    const result = await runChild([path], base({ pipeStdin: true, capture: 100 }))
+    expect(result.kind === "exited" && decoder.decode(result.stdout)).toBe("hello")
   })
 })
 

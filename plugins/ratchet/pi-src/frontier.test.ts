@@ -594,9 +594,17 @@ describe("frontier run on a temporary repository", () => {
   async function deferredFinish(name: string, over: Record<string, unknown>) {
     const gh: string[][] = []
     const all: string[][] = []
-    const runCmd: Deps["runCmd"] = (cmd, args) => {
+    const runCmd: Deps["runCmd"] = (cmd, args, cwd) => {
       all.push([cmd, ...args])
       if (cmd === "gh") gh.push(args)
+      // The pinned push reads the branch tip and the worktree HEAD (#295): answer those from the real repository.
+      if (cmd === "git" && args[0] === "rev-parse") {
+        try {
+          return { code: 0, stdout: `${git(cwd ?? ".", ...args)}\n`, stderr: "" }
+        } catch {
+          return { code: 1, stdout: "", stderr: "" }
+        }
+      }
       return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "", stderr: "" }
     }
     const h = await running(name, { frontier: { remeasure_every: 9 }, ...over }, { runCmd })
@@ -835,7 +843,7 @@ describe("frontier run on a temporary repository", () => {
     const ok = await deferredFinish("fd5", { pr: "ready" })
     await ok.h.run.publishIfRequested(undefined, pickCtx("m1"))
     const m1 = ok.h.run.state().frontier?.members.find((x) => x.id === "m1")?.sha as string
-    expect(ok.all.find((c) => c[0] === "git" && c[1] === "push")).toEqual(["git", "push", "-u", "origin", `${m1}:refs/heads/ratchet/fd5`])
+    expect(ok.all.find((c) => c[0] === "git" && c[1] === "push")).toEqual(["git", "push", "origin", `${m1}:refs/heads/ratchet/fd5`])
 
     const moved = await deferredFinish("fd6", { pr: "ready" })
     const s = moved.h.run.state()

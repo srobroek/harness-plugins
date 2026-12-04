@@ -201,8 +201,9 @@ describe("finish: final holdout and pull request", () => {
   type Call = { cmd: string; args: string[] }
   const withFake = (h: Harness) => {
     const calls: Call[] = []
-    h.deps.runCmd = (cmd, args) => {
+    h.deps.runCmd = (cmd, args, cwd) => {
       calls.push({ cmd, args })
+      if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: `${git(cwd, ...args)}\n`, stderr: "" }
       return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "", stderr: "" }
     }
     return calls
@@ -244,7 +245,7 @@ describe("finish: final holdout and pull request", () => {
     expect(gh).not.toContain("--draft")
     expect(gh[gh.indexOf("--head") + 1]).toBe("ratchet/pub1")
     expect(gh[gh.indexOf("--base") + 1]).toBe("main")
-    expect(gh[gh.indexOf("--repo") + 1]).toBe("o/r")
+    expect(gh[gh.indexOf("--repo") + 1]).toBe("github.com/o/r")
     expect(gh[gh.indexOf("--body") + 1]).toContain("Per-round table")
     expect(h.run.state().published?.pr.status).toBe("opened")
     // Finishing again does not open a second pull request.
@@ -287,8 +288,9 @@ describe("finish: review fixes", () => {
   /** A forge runner that answers the remote reads; `push` overrides the push URL. */
   const fakeForge = (h: Harness, push?: string) => {
     const calls: Call[] = []
-    h.deps.runCmd = (cmd, args) => {
+    h.deps.runCmd = (cmd, args, cwd) => {
       calls.push({ cmd, args })
+      if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: `${git(cwd, ...args)}\n`, stderr: "" }
       if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: `${args.includes("--push") ? (push ?? "git@github.com:o/r.git") : "git@github.com:o/r.git"}\n`, stderr: "" }
       return { code: 0, stdout: cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "", stderr: "" }
     }
@@ -314,7 +316,7 @@ describe("finish: review fixes", () => {
   test("the setup packet shows the push URL and the repository the pull request goes to", async () => {
     const { h } = await keptRun("rf1")
     const setup = readFileSync(join(h.run.dir, "setup.md"), "utf8")
-    expect(setup).toContain("opens the pull request in: gh o/r, push git@github.com:o/r.git")
+    expect(setup).toContain("opens the pull request in: gh github.com/o/r, push git@github.com:o/r.git")
   })
   test("a push URL that names another repository than the fetch URL is shown as none and nothing leaves", async () => {
     const { h, calls } = await keptRun("rf2", {}, "git@github.com:someone/fork.git")
@@ -478,6 +480,14 @@ describe("finalize", () => {
     expect(out.ok).toBe(false)
     expect(out.text).toContain("gate exit_ok false")
     expect(out.text).not.toContain("every gate held")
+  })
+
+  test("a case that rewrites a tracked file fails the branch gate", async () => {
+    const h = await finished("fz5", { command: "sh -c 'echo dirty >> src/a.txt; echo METRIC score=10'" })
+    h.run.finish()
+    const out = await h.run.finalize(answer("Create branches"))
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("changed tracked files")
   })
 
   test("a config edited after the approval stops the gate runs", async () => {

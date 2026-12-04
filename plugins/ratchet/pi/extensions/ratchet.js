@@ -2150,6 +2150,13 @@ function makeSplit(cases, strata, testFraction) {
   return { train: train.sort(), test: test.sort() };
 }
 
+// plugins/ratchet/pi-src/engine/verdict.ts
+function targetVerdict(ci, mean, minEffect, scale) {
+  if (ci)
+    return exceeds(ci.lower, 0, scale) ? "up" : exceeds(-ci.upper, 0, scale) ? "down" : "flat";
+  return exceeds(mean, minEffect, scale) ? "up" : exceeds(-mean, minEffect, scale) ? "down" : "flat";
+}
+
 // plugins/ratchet/pi-src/finalize.ts
 import { mkdtempSync, realpathSync as realpathSync4, rmSync as rmSync2 } from "fs";
 import { tmpdir } from "os";
@@ -2926,8 +2933,8 @@ async function createBranches(o) {
 
 // plugins/ratchet/pi-src/finish.ts
 import { spawnSync } from "child_process";
-var execRunner = (cmd, args, cwd) => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000, env: sanitizedEnv() });
+var execRunner = (cmd, args, cwd, env) => {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000, env: { ...sanitizedEnv(), ...env } });
   if (r.error)
     return { code: 127, stdout: "", stderr: String(r.error.message) };
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
@@ -2942,13 +2949,25 @@ function detectForge(remoteUrl) {
 }
 function parseRemote(remoteUrl) {
   const url = remoteUrl.trim();
-  const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/@]*@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(url) ?? /^(?:[^@/\s]+@)?([^/:\s]+):(?!\/\/)(.+)$/.exec(url);
-  if (!m)
+  const m = /^([a-z][a-z0-9+.-]*):\/\/(?:[^/@]*@)?([^/:]+)(?::(\d+))?\/(.+)$/i.exec(url);
+  const scp = m ? null : /^(?:[^@/\s]+@)?([^/:\s]+):(?!\/\/)(.+)$/.exec(url);
+  if (!m && !scp)
     return;
-  const path = m[2].replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
+  const rawPath = m ? m[4] : scp?.[2];
+  const host = m ? m[2] : scp?.[1];
+  const path = rawPath.replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
   if (path.split("/").length < 2 || path.split("/").some((seg) => seg === ""))
     return;
-  return { host: m[1].toLowerCase(), path };
+  return { host: host.toLowerCase(), path, scheme: m ? m[1].toLowerCase() : "ssh", port: m?.[3] };
+}
+function forgeHost(p, forge) {
+  if (p.scheme === "http")
+    return { ok: false, reason: `the remote uses plain http on ${p.host}; the forge CLI host cannot be named unambiguously` };
+  if (p.scheme === "https")
+    return { ok: true, host: p.port ? `${p.host}:${p.port}` : p.host };
+  if (p.port && !(forge === "gh" && p.host === "github.com"))
+    return { ok: false, reason: `the remote ${p.host} uses ssh port ${p.port}, so the web host of the forge cannot be told; use an https remote` };
+  return { ok: true, host: p.host };
 }
 var publicUrl = (remoteUrl) => remoteUrl.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1");
 var describeDestination = (d) => `${d.forge} ${d.repo}, push ${d.pushUrl}`;
@@ -2979,8 +2998,11 @@ function resolveDestination(repo, runner, force = {}) {
   const forge = force.forge ?? detectForge(pushed.stdout);
   if (!forge)
     return { ok: false, reason: `no gh or glab for the remote ${pushUrl}` };
-  const repoSpec = force.repo ?? (forge === "glab" && p.host !== "gitlab.com" ? `${p.host}/${p.path}` : p.path);
-  return { ok: true, destination: { forge, repo: repoSpec, fetchUrl, pushUrl } };
+  const h = forgeHost(p, forge);
+  if (!h.ok)
+    return { ok: false, reason: h.reason };
+  const repoSpec = force.repo ?? `${h.host}/${p.path}`;
+  return { ok: true, destination: { forge, repo: repoSpec, host: force.repo ? undefined : h.host, fetchUrl, pushUrl } };
 }
 var BODY_LIMIT = 60000;
 function prBody(report, limit = BODY_LIMIT) {
@@ -3018,6 +3040,14 @@ ${t}
 
 (the table is cut here: it is longer than the pull request body allows)`);
 }
+function tipMismatch(runner, repo, branch, sha) {
+  for (const [what, ref] of [[`the branch ${branch}`, `refs/heads/${branch}`], ["the run worktree", "HEAD"]]) {
+    const r = runner("git", ["rev-parse", "--verify", ref], repo);
+    if (r.code !== 0 || r.stdout.trim() !== sha)
+      return `${what} is at ${r.stdout.trim().slice(0, 10) || "unknown"}, not the measured commit ${sha.slice(0, 10)}`;
+  }
+  return;
+}
 function openPullRequest(o) {
   if (o.mode === "off")
     return { status: "off", detail: "pr is off in the run config" };
@@ -3028,13 +3058,17 @@ function openPullRequest(o) {
   const now = describeDestination(d);
   if (o.approvedDestination !== now)
     return { status: "skipped", detail: `the destination is ${now}, which is not the one the user approved (${o.approvedDestination ?? "none"}); open the pull request from the run branch` };
-  const pushed = o.runner("git", ["push", "-u", "origin", o.pinSha ? `${o.pinSha}:refs/heads/${o.branch}` : o.branch], o.repo);
+  const moved = o.sha ? tipMismatch(o.runner, o.repo, o.branch, o.sha) : undefined;
+  if (moved)
+    return { status: "skipped", detail: `${moved}; nothing was pushed` };
+  const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo);
   if (pushed.code !== 0)
     return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` };
   const body = prBody(o.report);
   const draft = o.mode === "draft" ? ["--draft"] : [];
   const args = d.forge === "gh" ? ["pr", "create", "--repo", d.repo, "--base", o.base, "--head", o.branch, "--title", o.title, "--body", body, ...draft] : ["mr", "create", "-R", d.repo, "--target-branch", o.base, "--source-branch", o.branch, "--title", o.title, "--description", body, "--yes", ...draft];
-  const made = o.runner(d.forge, args, o.repo);
+  const env = d.host ? { [d.forge === "gh" ? "GH_HOST" : "GITLAB_HOST"]: d.host } : undefined;
+  const made = o.runner(d.forge, args, o.repo, env);
   if (made.code !== 0)
     return { status: "failed", detail: `${d.forge} failed: ${made.stderr.trim() || made.stdout.trim()}` };
   const url = /https?:\/\/\S+/.exec(made.stdout)?.[0];
@@ -4988,6 +5022,9 @@ class Run {
     return { overrides: c.prices, registry: this.deps.registry };
   }
   launchBlocker(s) {
+    const unknown = this.unknownSpendBlock(this.diskConfigOrUndefined());
+    if (unknown)
+      return unknown;
     const a = this.approvedRun();
     if (!a)
       return APPROVAL_LOST;
@@ -5030,6 +5067,30 @@ class Run {
     run.writeStatus();
     return { ok: true, run, config };
   }
+  diskConfigOrUndefined() {
+    try {
+      return this.diskConfig();
+    } catch {
+      return;
+    }
+  }
+  unknownSpendBlock(c) {
+    const ids = this.state().unknownSpend ?? [];
+    if (ids.length === 0 || !c || c.stop.maxUsd === null)
+      return;
+    return `The cost of analyzer run ${ids.join(", ")} could not be determined, so max_usd (${c.stop.maxUsd}) cannot be enforced. Start a new run without the cap, or with the analyzer in a form that reports its cost.`;
+  }
+  hasSpendCap() {
+    const c = this.diskConfigOrUndefined();
+    return c !== undefined && c.stop.maxUsd !== null;
+  }
+  markUnknownSpend(key) {
+    const s = this.state();
+    if ((s.unknownSpend ?? []).includes(key))
+      return;
+    s.unknownSpend = [...s.unknownSpend ?? [], key];
+    this.save(s);
+  }
   async pilot(ctx, signal, channels) {
     const s = this.state();
     if (s.phase === "finished")
@@ -5037,6 +5098,9 @@ class Run {
     if (s.pending)
       return fail("a measurement is running; wait for its gate message");
     const c = this.diskConfig();
+    const unknownSpend = this.unknownSpendBlock(c);
+    if (unknownSpend)
+      return fail(unknownSpend);
     const frozen = this.hashFrozen(s.worktree, c);
     const packet = buildPilotPacket(c, frozen.files, this.baselineIdentity(s));
     const held = this.deps.authority.verify(this.run, "pilot");
@@ -5054,6 +5118,8 @@ class Run {
       return fail("The user declined to run the pilot command. Ask what to change.");
     if (asked.status === "revise")
       return fail(`The user asked for changes: ${asked.feedback || "(no feedback)"}. Call ratchet_init with a new run id and the revised config.`);
+    if (this.state().phase === "finished")
+      return fail("the run finished while the pilot approval was pending; the late answer is ignored");
     if (asked.status !== "current")
       this.deps.authority.record(this.run, { scope: "pilot", config: c, frozen, split: null, budgets: {}, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: asked.key });
     const snap = this.deps.authority.verify(this.run, "pilot");
@@ -5156,6 +5222,9 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     const c = this.diskConfig();
     if (s.phase === "finished")
       return fail("the run is finished");
+    const unknownSpend = this.unknownSpendBlock(c);
+    if (unknownSpend)
+      return fail(unknownSpend);
     if (!s.pilot)
       return fail("run ratchet_pilot first: the setup packet shows its table");
     if (s.pending && !this.needsApproval(s))
@@ -5187,10 +5256,13 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       return fail("The user aborted the setup. Do not start the run; ask what to change.");
     if (result.status === "revise")
       return fail(`The user asked for changes: ${result.feedback || "(no feedback)"}. The config cannot be edited in place: call ratchet_init with a new run id and the revised config, then ratchet_pilot and ratchet_approve.`);
-    const inRun = s.phase === "running" || s.phase === "approved" || s.pending !== null;
-    const restored = inRun && s.approval?.key === result.key;
+    const cur = this.state();
+    if (cur.phase === "finished")
+      return fail("the run finished while the approval was pending; the late answer is ignored");
+    const inRun = cur.phase === "running" || cur.phase === "approved" || cur.pending !== null;
+    const restored = inRun && cur.approval?.key === result.key;
     if (inRun && !restored)
-      return fail(`The setup differs from the one this run was approved with${s.pending ? ", and a measurement is waiting for its gate" : ""}. Restore the config and the frozen files, or call ratchet_init with a new run id${s.pending ? "; ratchet_finish abandons the waiting measurement" : ""}.`);
+      return fail(`The setup differs from the one this run was approved with${cur.pending ? ", and a measurement is waiting for its gate" : ""}. Restore the config and the frozen files, or call ratchet_init with a new run id${cur.pending ? "; ratchet_finish abandons the waiting measurement" : ""}.`);
     if (result.status !== "current") {
       this.deps.authority.record(this.run, { scope: "run", config: c, frozen, split, budgets, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: result.key, destination });
       const fresh = this.state();
@@ -5851,7 +5923,8 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
       const cmp = comparisonFor(m.direction, m.name, cand, base, cases, { singleCase, interleaved: false });
       const ci = k.intervals && hasInterval(cmp) ? confidenceInterval(cmp, k.level) : null;
       const minEffect = k.minEffectFraction * Math.abs(this.mean(base, m.name));
-      const verdict = ci ? ci.lower > 0 ? "up" : ci.upper < 0 ? "down" : "flat" : cmp.mean > minEffect ? "up" : cmp.mean < -minEffect ? "down" : "flat";
+      const scale = Math.max(0, ...[...cand, ...base].filter((r) => cases.includes(r.case)).map((r) => Math.abs(r.metrics[m.name] ?? 0)).filter(Number.isFinite));
+      const verdict = targetVerdict(ci, cmp.mean, minEffect, scale);
       return { name: m.name, verdict, delta: cmp.mean, lower: ci?.lower ?? null, upper: ci?.upper ?? null };
     });
   }
@@ -5890,6 +5963,14 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
     this.writeStatus();
     return out;
   }
+  unknownSpendWarning(s) {
+    const unknown = s.unknownSpend ?? [];
+    return unknown.length > 0 ? `
+## WARNING: unmeasured analyzer spend
+
+WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} could not be determined. The spend above is a lower bound.
+` : "";
+  }
   finalizeInto(s, c) {
     const k = this.knobs(c);
     const ws = this.ws(s);
@@ -5898,7 +5979,8 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
     if (knee)
       s.best = { variant: knee.variant, sha: knee.sha };
     resetToBest(ws, s.best.sha);
-    const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null));
+    const warning = this.unknownSpendWarning(s);
+    const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null)) + warning;
     writeTextAtomic(reportPath(this.worktree, this.run), report);
     s.phase = "finished";
     s.finishedAtMs = this.deps.now();
@@ -6205,7 +6287,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     }
     const cur = this.state();
     const writeReport = (notes) => {
-      const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes }));
+      const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes })) + this.unknownSpendWarning(cur);
       writeTextAtomic(reportPath(this.worktree, this.run), text);
       return text;
     };
@@ -6223,7 +6305,6 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
       pr = openPullRequest({
         repo: s.worktree,
         branch: s.branch,
-        pinSha: s.frontier ? this.state().best.sha : undefined,
         base: s.baseBranch ?? this.defaultBranch(s),
         title: `ratchet: ${c.goal || s.run}`,
         report,
@@ -6231,7 +6312,8 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
         runner: this.deps.runCmd ?? execRunner,
         forge: this.deps.forge,
         forgeRepo: this.deps.forgeRepo,
-        approvedDestination: approved.destination ?? null
+        approvedDestination: approved.destination ?? null,
+        sha: this.state().best.sha
       });
     }
     if (pr.status !== "off")
@@ -6389,19 +6471,29 @@ ${failed.length} branch(es) failed their gates; do not merge them as they are.` 
     const changes = frozenHashChanges(treeFrozen(approved.frozen), hashFrozenPaths(cwd, c.frozenPaths));
     if (changes.length > 0)
       return { ok: false, detail: `frozen path changed in this branch: ${changes.join(", ")}` };
-    const m = await runMeasurement({
-      run: c.run,
-      command: c.command,
-      runDir: join7(this.dir, "gate", branch.replaceAll("/", "_")),
-      arms: [{ variant: "branch", cwd }],
-      cases: c.cases,
-      reps: 1,
-      interleave: false,
-      batch: c.batch,
-      timeoutMs: c.timeoutMs,
-      concurrency: 1
-    });
-    const rows = m.results.branch ?? [];
+    const pin = git4(cwd, ["rev-parse", "HEAD"]);
+    const groups = c.batch ? [c.cases] : c.cases.map((x) => [x]);
+    const rows = [];
+    for (const [i, group] of groups.entries()) {
+      git4(cwd, ["reset", "--hard", "-q", pin]);
+      git4(cwd, ["clean", "-ffdxq"]);
+      const m = await runMeasurement({
+        run: c.run,
+        command: c.command,
+        runDir: join7(this.dir, "gate", branch.replaceAll("/", "_"), String(i)),
+        arms: [{ variant: "branch", cwd }],
+        cases: group,
+        reps: 1,
+        interleave: false,
+        batch: c.batch,
+        timeoutMs: c.timeoutMs,
+        concurrency: 1
+      });
+      rows.push(...m.results.branch ?? []);
+      const dirty = git4(cwd, ["status", "--porcelain", "--untracked-files=no"]);
+      if (dirty !== "" || git4(cwd, ["rev-parse", "HEAD"]) !== pin)
+        return { ok: false, detail: `case ${group.join(", ")} changed tracked files or moved HEAD in the checkout of ${branch}, so later cases would not run on the branch as it is` };
+    }
     const settings = { ...this.settings(s, c, this.knobs(c), false), split: null };
     const bad = [...new Set(gateFailures(rows, settings).map((f) => f.gate))];
     const missing = missingForRows(expected(c.cases, 1), rows).length;
@@ -6539,6 +6631,65 @@ class LoopDriver {
 var TOOL_NAMES = ["ratchet_init", "ratchet_pilot", "ratchet_approve", "ratchet_train_view", "ratchet_attempt", "ratchet_status", "ratchet_finish"];
 var WRITE_TOOLS = new Set(["write", "edit"]);
 var text = (o) => ({ content: [{ type: "text", text: o.text }], details: o.details ?? {}, isError: o.ok ? undefined : true });
+var SUBAGENT_CAP_REASON = "This ratchet run has stop.max_usd, and a subagent's cost cannot be measured, so subagents are blocked. Under a spend cap the analysis runs in this session; remove max_usd to use subagents.";
+var isCost = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+function sumUsageCost(items) {
+  if (!Array.isArray(items))
+    return;
+  let total;
+  const add = (n) => {
+    if (n !== undefined)
+      total = (total ?? 0) + n;
+  };
+  for (const item of items) {
+    if (typeof item !== "object" || item === null)
+      continue;
+    const r = item;
+    if (isCost(r.usage?.cost))
+      add(r.usage.cost);
+    add(sumUsageCost(r.children));
+    add(sumUsageCost(r.steps));
+  }
+  return total;
+}
+function extractCost(payload) {
+  if (typeof payload !== "object" || payload === null)
+    return;
+  const p = payload;
+  const total = p.totalCost;
+  const aggregate = typeof total === "object" && total !== null ? total.costUsd : total;
+  if (isCost(aggregate))
+    return aggregate;
+  return sumUsageCost(p.results);
+}
+function isAnalyzerLaunch(input) {
+  if (typeof input !== "object" || input === null)
+    return false;
+  const i = input;
+  if (!isUnset(i.action))
+    return false;
+  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? i.options : {};
+  if (!isUnset(options.script))
+    return true;
+  return ["agent", "task", "tasks", "chain", "workflow"].some((k) => !isUnset(i[k]));
+}
+var READ_ONLY_ACTIONS = new Set(["status", "list", "guide", "doctor"]);
+var isUnset = (v) => v === "null" || v === undefined || v === null;
+function isReadOnlySubagentCall(input) {
+  if (typeof input !== "object" || input === null)
+    return false;
+  const i = input;
+  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? i.options : {};
+  if (!isUnset(options.script) || !isUnset(options.action))
+    return false;
+  return typeof i.action === "string" && READ_ONLY_ACTIONS.has(i.action.trim());
+}
+function hasCapInput(args) {
+  if (typeof args !== "object" || args === null)
+    return false;
+  const stop = args.stop;
+  return typeof stop === "object" && stop !== null && !isUnset(stop.max_usd);
+}
 var MetricSchema = Type.Object({
   name: Type.String(),
   role: Type.Union([Type.Literal("target"), Type.Literal("guard"), Type.Literal("gate"), Type.Literal("track")]),
@@ -6569,6 +6720,7 @@ var InitSchema = Type.Object({
 function createRatchet(pi, overrides = {}) {
   const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs);
   let active;
+  let capInitPending = false;
   let registered = false;
   let lastCtx;
   const authority = overrides.authority ?? new ApprovalAuthority;
@@ -6651,6 +6803,16 @@ function createRatchet(pi, overrides = {}) {
   };
   const withRun = (fn, none) => active ? fn(active) : none;
   const noRun = { ok: false, text: "No ratchet run is active. Call ratchet_init first." };
+  const initRun = (params, ctx) => {
+    const r = Run.init(params, ctx.cwd, deps(ctx));
+    if (!r.ok)
+      return { ok: false, text: `Invalid config:
+- ${r.errors.join(`
+- `)}` };
+    attach(r.run);
+    const s = r.run.state();
+    return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } };
+  };
   const registerTools = () => {
     const names = new Set(pi.getActiveTools?.() ?? []);
     if (!registered) {
@@ -6669,14 +6831,11 @@ function createRatchet(pi, overrides = {}) {
         }
       });
       tool("ratchet_init", "Ratchet init", "Validate and write the run config, create the run worktree and branch.", InitSchema, (params, ctx) => {
-        const r = Run.init(params, ctx.cwd, deps(ctx));
-        if (!r.ok)
-          return { ok: false, text: `Invalid config:
-- ${r.errors.join(`
-- `)}` };
-        attach(r.run);
-        const s = r.run.state();
-        return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } };
+        try {
+          return initRun(params, ctx);
+        } finally {
+          capInitPending = false;
+        }
       });
       tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.pilot(ctx, signal), noRun));
       tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.approve(ctx, undefined, signal), noRun));
@@ -6688,14 +6847,15 @@ function createRatchet(pi, overrides = {}) {
     pi.setActiveTools([...new Set([...names, ...TOOL_NAMES])]);
   };
   const recorded = (ctx) => {
-    const entries = ctx.sessionManager.getEntries();
+    const entries = ctx.sessionManager.getBranch();
     for (let i = entries.length - 1;i >= 0; i--) {
       const e = entries[i];
       if (e?.type === "custom" && e.customType === "ratchet-run") {
         const d = e.data;
         const run = Run.open(d.worktree, d.run, deps(ctx));
-        if (run && (run.state().phase !== "finished" || run.state().wake !== null))
-          return run;
+        if (!run)
+          continue;
+        return run.state().phase !== "finished" || run.state().wake !== null ? run : undefined;
       }
     }
     return;
@@ -6716,9 +6876,11 @@ function createRatchet(pi, overrides = {}) {
     driver.tick();
   });
   pi.on("message_end", async (event) => {
+    const m = event.message;
+    if (m?.role === "assistant" && Array.isArray(m.content) && m.content.some((c) => c?.type === "toolCall" && c.name === "ratchet_init" && hasCapInput(c.arguments)))
+      capInitPending = true;
     if (!active)
       return;
-    const m = event.message;
     if (m?.role !== "assistant" || !m.usage)
       return;
     try {
@@ -6727,72 +6889,80 @@ function createRatchet(pi, overrides = {}) {
       active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total });
     } catch {}
   });
-  const pendingAnalyzers = new Set;
+  const pendingAnalyzers = new Map;
   const settledAnalyzers = new Set;
-  let pendingFor;
   const pendingBlock = () => {
-    trackRun();
-    if (pendingAnalyzers.size === 0)
+    const mine = [...pendingAnalyzers].filter(([, run]) => run === active).map(([id]) => id);
+    if (mine.length === 0)
       return;
-    return { ok: false, text: `A background analyzer (${[...pendingAnalyzers].join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` };
+    return { ok: false, text: `A background analyzer (${mine.join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` };
   };
-  const costOf = (total) => {
-    const cost = typeof total === "object" && total !== null ? total.costUsd : total;
-    return typeof cost === "number" && Number.isFinite(cost) && cost > 0 ? cost : undefined;
-  };
-  const charge = (key, total) => {
-    const cost = costOf(total);
-    if (cost === undefined || !active)
-      return;
+  const charge = (run, key, cost) => {
     try {
-      if (active.state().phase === "finished")
+      if (run.state().phase === "finished")
         return;
-      active.recordAnalyzerUsage({ costUsd: cost, key });
-    } catch {}
+      if (cost !== undefined && cost > 0)
+        run.recordAnalyzerUsage({ costUsd: cost, key });
+      if (cost === undefined)
+        run.markUnknownSpend(key);
+    } catch {
+      lastCtx?.ui.notify(`Ratchet: analyzer ${key} finished, but its run is no longer available; its cost was not recorded.`, "warning");
+    }
   };
-  function trackRun() {
-    if (pendingFor === active)
-      return;
-    pendingFor = active;
-    pendingAnalyzers.clear();
-    settledAnalyzers.clear();
-  }
   pi.on("tool_result", async (event) => {
     if (!active)
       return;
-    trackRun();
     const e = event;
-    if (e.toolName !== "subagent")
+    if (e.isError === true)
       return;
-    const asyncId = typeof e.details?.asyncId === "string" && e.details.asyncId !== "" ? e.details.asyncId : undefined;
-    if (asyncId && e.details?.totalCost === undefined) {
+    if (e.toolName !== "subagent" || !isAnalyzerLaunch(e.input))
+      return;
+    const details = e.details;
+    const cost = extractCost(details);
+    const asyncId = typeof details?.asyncId === "string" && details.asyncId !== "" ? details.asyncId : undefined;
+    if (asyncId && cost === undefined) {
       if (!settledAnalyzers.has(asyncId))
-        pendingAnalyzers.add(asyncId);
+        pendingAnalyzers.set(asyncId, active);
       return;
     }
-    const key = typeof e.details?.runId === "string" && e.details.runId !== "" ? e.details.runId : e.toolCallId;
+    const runId = typeof details?.runId === "string" && details.runId !== "" ? details.runId : undefined;
+    const key = runId ?? e.toolCallId;
     if (!key)
       return;
-    charge(key, e.details?.totalCost);
+    charge(active, key, cost);
   });
   pi.events?.on("subagent:async-complete", (data) => {
-    if (!active)
-      return;
-    trackRun();
     const d = data ?? {};
+    if (d.awaitedByWorkflow === true)
+      return;
     const key = typeof d.runId === "string" && d.runId !== "" ? d.runId : typeof d.id === "string" && d.id !== "" ? d.id : undefined;
     if (!key)
       return;
-    charge(key, d.totalCost);
+    const owner = pendingAnalyzers.get(key) ?? active;
     pendingAnalyzers.delete(key);
     settledAnalyzers.add(key);
+    if (!owner)
+      return;
+    charge(owner, key, extractCost(d));
   });
   pi.on("session_shutdown", async () => {
     driver.stop();
   });
+  pi.on("turn_end", async () => {
+    capInitPending = false;
+  });
   pi.on("tool_call", async (event, ctx) => {
     const name = event.toolName;
     const input = event.input;
+    if (name === "ratchet_init" && hasCapInput(input))
+      capInitPending = true;
+    if (name === "subagent") {
+      try {
+        if (!isReadOnlySubagentCall(input) && (capInitPending || active && active.state().phase !== "finished" && active.hasSpendCap()))
+          return { block: true, reason: SUBAGENT_CAP_REASON };
+      } catch {}
+      return;
+    }
     const cwd = ctx.cwd;
     const isWrite = WRITE_TOOLS.has(name) && typeof input?.path === "string";
     const isBash = name === "bash" && typeof input?.command === "string";
@@ -6875,5 +7045,8 @@ function ratchet(pi) {
 }
 export {
   createRatchet,
-  ratchet as default
+  ratchet as default,
+  extractCost,
+  isAnalyzerLaunch,
+  isReadOnlySubagentCall
 };

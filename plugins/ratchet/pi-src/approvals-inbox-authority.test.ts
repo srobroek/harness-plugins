@@ -17,7 +17,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
 
 /** A fake `plannotator` that answers every question it is sent with `answer`. */
-function fakeInbox(answer: "Approve" | "Abort") {
+function fakeInbox(answer: "Approve" | "Abort", onRead?: () => void) {
   const sent: string[] = []
   let prompt = ""
   const run = async (args: string[]): Promise<InboxResult> => {
@@ -29,13 +29,14 @@ function fakeInbox(answer: "Approve" | "Abort") {
       prompt = /:::question\n(.*)\n/.exec(payload.body ?? "")?.[1] ?? ""
       return { code: 0, stdout: JSON.stringify({ message_id: "m1", thread_id: "t1", replayed: false, cursor: "c0", questions: [{ key: "q-1", kind: "choice", prompt }] }), stderr: "" }
     }
+    onRead?.()
     const messages = [{ id: "m1", questions: [{ key: "q-1", kind: "choice", prompt, state: "sent", answer: { selected: [answer] }, message_id: "m1" }] }]
     return { code: 0, stdout: JSON.stringify({ thread: { messages }, cursor: "c1" }), stderr: "" }
   }
   return { run, sent }
 }
 
-function setup(name: string, answer: "Approve" | "Abort") {
+function setup(name: string, answer: "Approve" | "Abort", onRead?: () => void) {
   const dir = join(root, name)
   mkdirSync(join(dir, "src"), { recursive: true })
   git(dir, "init", "-q", "-b", "main")
@@ -45,7 +46,7 @@ function setup(name: string, answer: "Approve" | "Abort") {
   writeFileSync(join(dir, "bench.sh"), 'echo "METRIC score=10"\n')
   git(dir, "add", "-A")
   git(dir, "commit", "-q", "-m", "init")
-  const inbox = fakeInbox(answer)
+    const inbox = fakeInbox(answer, onRead)
   const launched: unknown[] = []
   const deps: Deps = { now: () => 1_000_000, authority: new ApprovalAuthority(), launch: (s) => (launched.push(s), {}), useWt: false, worktreeRoot: join(root, `${name}-wt`), inbox: inbox.run }
   const r = Run.init({ run: name, command: "sh bench.sh", change_paths: ["src/**"], frozen_paths: ["bench.sh"], metrics: [{ name: "score", role: "target", direction: "higher" }], rigor: "light" }, dir, deps)
@@ -77,6 +78,22 @@ describe("Inbox approval and the in-memory authority", () => {
     const out = await run.approve(ctx as never)
     expect(out.ok).toBe(false)
     expect(deps.authority.verify("ia2", "run")).toBeUndefined()
+    expect(launched).toHaveLength(0)
+  })
+  test("a late Approve does not reopen a run that finished while the Inbox question was open", async () => {
+    let finish = () => {}
+    const { run, deps, launched } = setup("ia4", "Approve", () => finish())
+    finish = () => {
+      const s = run.state()
+      s.phase = "finished"
+      run.save(s)
+    }
+    const out = await run.approve(ctx as never)
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("finished")
+    expect(run.state().phase).toBe("finished")
+    expect(run.state().approval).toBeFalsy()
+    expect(deps.authority.verify("ia4", "run")).toBeUndefined()
     expect(launched).toHaveLength(0)
   })
   test("after a reload the Inbox is asked again, and its answer restores the approval without a new baseline", async () => {

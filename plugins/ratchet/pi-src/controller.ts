@@ -24,6 +24,7 @@ import type { ModelPrice } from "./engine/spend.ts"
 import { makeSplit } from "./engine/split.ts"
 import { confidenceInterval, hasInterval } from "./engine/stats.ts"
 import { activeElapsedMs, evaluateStop, type StopState } from "./engine/stop.ts"
+import { targetVerdict } from "./engine/verdict.ts"
 import { createBranches, groupByFiles, keptCommitInfo, proposalText } from "./finalize.ts"
 import { type CmdRunner, describeDestination, execRunner, type Forge, openPullRequest, resolveDestination } from "./finish.ts"
 import { addContender, applyRemeasure, chooseParent, type FrontierMember, type FrontierState, memberBranch, memberById, noteFailedChild, pickPacket, pointEstimate, seedFrontier, suggestedMember, syncMemberBranches } from "./frontier.ts"
@@ -165,6 +166,8 @@ export class Run {
   }
   /** Why a launch must not go ahead, or undefined. Checked before every launch. */
   launchBlocker(s: RunState): string | undefined {
+    const unknown = this.unknownSpendBlock(this.diskConfigOrUndefined())
+    if (unknown) return unknown
     const a = this.approvedRun()
     if (!a) return APPROVAL_LOST
     let disk: unknown
@@ -207,12 +210,43 @@ export class Run {
 
   // ------------------------------------------------------------------ pilot
 
+  private diskConfigOrUndefined(): RunConfig | undefined {
+    try {
+      return this.diskConfig()
+    } catch {
+      return undefined
+    }
+  }
+
+  /** With a max_usd cap, an analyzer whose cost is unknown stops every launch: the cap cannot be enforced. */
+  private unknownSpendBlock(c: RunConfig | undefined): string | undefined {
+    const ids = this.state().unknownSpend ?? []
+    if (ids.length === 0 || !c || c.stop.maxUsd === null) return undefined
+    return `The cost of analyzer run ${ids.join(", ")} could not be determined, so max_usd (${c.stop.maxUsd}) cannot be enforced. Start a new run without the cap, or with the analyzer in a form that reports its cost.`
+  }
+
+  /** True when the run's config sets a max_usd cap. */
+  hasSpendCap(): boolean {
+    const c = this.diskConfigOrUndefined()
+    return c !== undefined && c.stop.maxUsd !== null
+  }
+
+  /** Record an analyzer run that finished without a recoverable cost. */
+  markUnknownSpend(key: string): void {
+    const s = this.state()
+    if ((s.unknownSpend ?? []).includes(key)) return
+    s.unknownSpend = [...(s.unknownSpend ?? []), key]
+    this.save(s)
+  }
+
   /** The pilot runs the command, so the user confirms the exact command first. */
   async pilot(ctx: DialogContext, signal?: AbortSignal, channels?: ApprovalChannel[]): Promise<Outcome> {
     const s = this.state()
     if (s.phase === "finished") return fail("the run is finished")
     if (s.pending) return fail("a measurement is running; wait for its gate message")
     const c = this.diskConfig()
+    const unknownSpend = this.unknownSpendBlock(c)
+    if (unknownSpend) return fail(unknownSpend)
     const frozen = this.hashFrozen(s.worktree, c)
     const packet = buildPilotPacket(c, frozen.files, this.baselineIdentity(s))
     const held = this.deps.authority.verify(this.run, "pilot")
@@ -227,6 +261,7 @@ export class Run {
     if (asked.status === "no_ui") return fail("There is no UI to confirm the pilot command. Run the pilot in an interactive or RPC session.")
     if (asked.status === "abort") return fail("The user declined to run the pilot command. Ask what to change.")
     if (asked.status === "revise") return fail(`The user asked for changes: ${asked.feedback || "(no feedback)"}. Call ratchet_init with a new run id and the revised config.`)
+    if (this.state().phase === "finished") return fail("the run finished while the pilot approval was pending; the late answer is ignored")
     // A digest match means the user saw this baseline and worktree: the verified snapshot is kept, not signed again from the current state.
     if (asked.status !== "current") this.deps.authority.record(this.run, { scope: "pilot", config: c, frozen, split: null, budgets: {}, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: asked.key })
     // From here on the pilot runs the confirmed snapshot, not a re-read of the file.
@@ -333,6 +368,8 @@ export class Run {
     const s = this.state()
     const c = this.diskConfig()
     if (s.phase === "finished") return fail("the run is finished")
+    const unknownSpend = this.unknownSpendBlock(c)
+    if (unknownSpend) return fail(unknownSpend)
     if (!s.pilot) return fail("run ratchet_pilot first: the setup packet shows its table")
     // After a reload the user may confirm the setup of a run that has a measurement in flight.
     if (s.pending && !this.needsApproval(s)) return fail("a measurement is running; wait for its gate message")
@@ -359,12 +396,15 @@ export class Run {
     if (result.status === "no_ui") return fail("There is no UI to approve the setup and this session holds no approval for it. Approve in an interactive or RPC session.")
     if (result.status === "abort") return fail("The user aborted the setup. Do not start the run; ask what to change.")
     if (result.status === "revise") return fail(`The user asked for changes: ${result.feedback || "(no feedback)"}. The config cannot be edited in place: call ratchet_init with a new run id and the revised config, then ratchet_pilot and ratchet_approve.`)
-    const inRun = s.phase === "running" || s.phase === "approved" || s.pending !== null
+    // The wait can be long: the run may have finished or moved on meanwhile, so the state is read again.
+    const cur = this.state()
+    if (cur.phase === "finished") return fail("the run finished while the approval was pending; the late answer is ignored")
+    const inRun = cur.phase === "running" || cur.phase === "approved" || cur.pending !== null
     // The setup of a run is never revised in place: measurements under another contract do not compare. Only the packet that an earlier session approved may be confirmed again.
-    const restored = inRun && s.approval?.key === result.key
+    const restored = inRun && cur.approval?.key === result.key
     if (inRun && !restored)
       return fail(
-        `The setup differs from the one this run was approved with${s.pending ? ", and a measurement is waiting for its gate" : ""}. Restore the config and the frozen files, or call ratchet_init with a new run id${s.pending ? "; ratchet_finish abandons the waiting measurement" : ""}.`,
+        `The setup differs from the one this run was approved with${cur.pending ? ", and a measurement is waiting for its gate" : ""}. Restore the config and the frozen files, or call ratchet_init with a new run id${cur.pending ? "; ratchet_finish abandons the waiting measurement" : ""}.`,
       )
     if (result.status !== "current") {
       this.deps.authority.record(this.run, { scope: "run", config: c, frozen, split, budgets, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: result.key, destination })
@@ -1093,7 +1133,9 @@ export class Run {
         const cmp = comparisonFor(m.direction, m.name, cand, base, cases, { singleCase, interleaved: false })
         const ci = k.intervals && hasInterval(cmp) ? confidenceInterval(cmp, k.level) : null
         const minEffect = k.minEffectFraction * Math.abs(this.mean(base, m.name))
-        const verdict: TargetDelta["verdict"] = ci ? (ci.lower > 0 ? "up" : ci.upper < 0 ? "down" : "flat") : cmp.mean > minEffect ? "up" : cmp.mean < -minEffect ? "down" : "flat"
+        // The values differ by rounding only when they sit within the scale-aware tolerance of the measurements that produced them.
+        const scale = Math.max(0, ...[...cand, ...base].filter((r) => cases.includes(r.case)).map((r) => Math.abs(r.metrics[m.name] ?? 0)).filter(Number.isFinite))
+        const verdict = targetVerdict(ci, cmp.mean, minEffect, scale)
         return { name: m.name, verdict, delta: cmp.mean, lower: ci?.lower ?? null, upper: ci?.upper ?? null }
       })
   }
@@ -1135,6 +1177,12 @@ export class Run {
     return out
   }
 
+  /** The report section for analyzer runs whose cost is unknown; empty when every cost was measured. */
+  private unknownSpendWarning(s: RunState): string {
+    const unknown = s.unknownSpend ?? []
+    return unknown.length > 0 ? `\n## WARNING: unmeasured analyzer spend\n\nWARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} could not be determined. The spend above is a lower bound.\n` : ""
+  }
+
   /** Write the report, leave the branch at the best commit and mark the run finished. The caller saves `s`. */
   private finalizeInto(s: RunState, c: RunConfig): Outcome {
     const k = this.knobs(c)
@@ -1144,7 +1192,8 @@ export class Run {
     const knee = s.frontier ? suggestedMember(s.frontier) : undefined
     if (knee) s.best = { variant: knee.variant, sha: knee.sha }
     resetToBest(ws, s.best.sha)
-    const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null))
+    const warning = this.unknownSpendWarning(s)
+    const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null)) + warning
     writeTextAtomic(reportPath(this.worktree, this.run), report)
     s.phase = "finished"
     s.finishedAtMs = this.deps.now()
@@ -1474,7 +1523,7 @@ export class Run {
     }
     const cur = this.state()
     const writeReport = (notes: string[]): string => {
-      const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes }))
+      const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes })) + this.unknownSpendWarning(cur)
       writeTextAtomic(reportPath(this.worktree, this.run), text)
       return text
     }
@@ -1492,7 +1541,6 @@ export class Run {
       pr = openPullRequest({
         repo: s.worktree,
         branch: s.branch,
-        pinSha: s.frontier ? this.state().best.sha : undefined,
         base: s.baseBranch ?? this.defaultBranch(s),
         title: `ratchet: ${c.goal || s.run}`,
         report,
@@ -1501,6 +1549,7 @@ export class Run {
         forge: this.deps.forge,
         forgeRepo: this.deps.forgeRepo,
         approvedDestination: approved.destination ?? null,
+        sha: this.state().best.sha,
       })
     }
     // The report keeps what finish did and could not do, so a skipped or failed step is on record.
@@ -1656,21 +1705,30 @@ export class Run {
     // The frozen files of this checkout must be the approved ones. The run's own config lives outside the tree.
     const changes = frozenHashChanges(treeFrozen(approved.frozen), hashFrozenPaths(cwd, c.frozenPaths))
     if (changes.length > 0) return { ok: false, detail: `frozen path changed in this branch: ${changes.join(", ")}` }
-    const m = await runMeasurement({
-      run: c.run,
-      command: c.command,
-      // Branch gate output stays in the run directory: the temporary checkout is removed afterwards.
-      runDir: join(this.dir, "gate", branch.replaceAll("/", "_")),
-      arms: [{ variant: "branch", cwd }],
-      cases: c.cases,
-      reps: 1,
-      interleave: false,
-      batch: c.batch,
-      timeoutMs: c.timeoutMs,
-      concurrency: 1,
-    })
-    const rows = m.results.branch ?? []
-    // The round gate's own validation: a gate that is false, emitted as false or missing fails.
+    // The checkout is pinned to the certified commit: before every group of cases it is reset and cleaned, and a group that changed a tracked file fails the branch. Otherwise a later case could pass on a change that the branch does not contain.
+    const pin = git(cwd, ["rev-parse", "HEAD"])
+    const groups = c.batch ? [c.cases] : c.cases.map((x) => [x])
+    const rows: ResultRow[] = []
+    for (const [i, group] of groups.entries()) {
+      git(cwd, ["reset", "--hard", "-q", pin])
+      git(cwd, ["clean", "-ffdxq"])
+      const m = await runMeasurement({
+        run: c.run,
+        command: c.command,
+        // Branch gate output stays in the run directory: the temporary checkout is removed afterwards.
+        runDir: join(this.dir, "gate", branch.replaceAll("/", "_"), String(i)),
+        arms: [{ variant: "branch", cwd }],
+        cases: group,
+        reps: 1,
+        interleave: false,
+        batch: c.batch,
+        timeoutMs: c.timeoutMs,
+        concurrency: 1,
+      })
+      rows.push(...(m.results.branch ?? []))
+      const dirty = git(cwd, ["status", "--porcelain", "--untracked-files=no"])
+      if (dirty !== "" || git(cwd, ["rev-parse", "HEAD"]) !== pin) return { ok: false, detail: `case ${group.join(", ")} changed tracked files or moved HEAD in the checkout of ${branch}, so later cases would not run on the branch as it is` }
+    }    // The round gate's own validation: a gate that is false, emitted as false or missing fails.
     const settings: GateSettings = { ...this.settings(s, c, this.knobs(c), false), split: null }
     const bad = [...new Set(gateFailures(rows, settings).map((f) => f.gate))]
     const missing = missingForRows(expected(c.cases, 1), rows).length

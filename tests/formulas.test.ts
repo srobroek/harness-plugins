@@ -35,11 +35,11 @@ describe("beads routing (FO-5) of formula steps", () => {
   })
 
   for (const { plugin, file, step, type } of routed) {
-    test(`${plugin} ${file} ${step.id}: the gate admits ${type} and blocks general`, () => {
+    test(`${plugin} ${file} ${step.id}: routing admits ${type} and advises on general`, () => {
       const bead = [{ id: "repo-mol-abc", agentType: type }]
       expect(decideRouting(type, bead).kind).toBe("allow")
       expect(decideRouting(`${plugin}:${type}`, bead).kind).toBe("allow")
-      expect(decideRouting("general", bead).kind).toBe("block")
+      expect(decideRouting("general", bead).kind).toBe("advise")
     })
   }
 })

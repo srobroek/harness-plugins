@@ -71,8 +71,9 @@ describe("LLM-flow fixture run", () => {
       worktreeRoot: join(tmp, "wts"),
       pollMs: 100,
       inbox: undefined,
-      runCmd: (cmd, args) => {
+      runCmd: (cmd, args, cwd) => {
         prCalls.push(`${cmd} ${args[0]}`)
+        if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: `${git(cwd, ...args)}\n`, stderr: "" }
         return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : "https://github.com/o/r/pull/1\n", stderr: "" }
       },
     })

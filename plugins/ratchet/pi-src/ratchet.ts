@@ -30,7 +30,7 @@ type Ctx = {
     input(title: string, placeholder?: string): Promise<string | undefined>
     custom<T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (r: T) => void) => unknown): Promise<T>
   }
-  sessionManager: { getEntries(): { type: string; customType?: string; data?: unknown; details?: unknown }[] }
+  sessionManager: { getEntries(): { type: string; customType?: string; data?: unknown; details?: unknown }[]; getBranch(): { type: string; customType?: string; data?: unknown; details?: unknown }[] }
   isIdle?(): boolean
   modelRegistry?: {
     find?(provider: string, id: string): { cost?: { input: number; output: number } } | undefined
@@ -42,6 +42,78 @@ const TOOL_NAMES = ["ratchet_init", "ratchet_pilot", "ratchet_approve", "ratchet
 const WRITE_TOOLS = new Set(["write", "edit"])
 
 const text = (o: Outcome) => ({ content: [{ type: "text" as const, text: o.text }], details: o.details ?? {}, isError: o.ok ? undefined : true })
+
+const SUBAGENT_CAP_REASON = "This ratchet run has stop.max_usd, and a subagent's cost cannot be measured, so subagents are blocked. Under a spend cap the analysis runs in this session; remove max_usd to use subagents."
+
+const isCost = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0
+
+/** Sum `usage.cost` over results and their children and steps, as pi-subagents' sumResultsCost does; undefined when none reports one. */
+function sumUsageCost(items: unknown): number | undefined {
+  if (!Array.isArray(items)) return undefined
+  let total: number | undefined
+  const add = (n: number | undefined) => {
+    if (n !== undefined) total = (total ?? 0) + n
+  }
+  for (const item of items) {
+    if (typeof item !== "object" || item === null) continue
+    const r = item as { usage?: { cost?: unknown }; children?: unknown; steps?: unknown }
+    if (isCost(r.usage?.cost)) add(r.usage.cost)
+    add(sumUsageCost(r.children))
+    add(sumUsageCost(r.steps))
+  }
+  return total
+}
+
+/**
+ * The cost in USD of a pi-subagents result (a foreground tool result or an async completion): `totalCost.costUsd`
+ * (or a number), else the sum of `results[].usage.cost`; undefined when the payload reports none (0 is a known cost).
+ */
+export function extractCost(payload: unknown): number | undefined {
+  if (typeof payload !== "object" || payload === null) return undefined
+  const p = payload as { totalCost?: unknown; results?: unknown }
+  const total = p.totalCost
+  const aggregate = typeof total === "object" && total !== null ? (total as { costUsd?: unknown }).costUsd : total
+  if (isCost(aggregate)) return aggregate
+  return sumUsageCost(p.results)
+}
+
+/**
+ * True when the subagent tool INPUT asks to run work: an agent, task, tasks, chain or workflow, or a script in options, and no `action`.
+ * A call with a top-level `action` (status, list, validate, ...) is management and never charges, whatever it carries.
+ */
+export function isAnalyzerLaunch(input: unknown): boolean {
+  if (typeof input !== "object" || input === null) return false
+  const i = input as Record<string, unknown>
+  if (!isUnset(i.action)) return false
+  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? (i.options as Record<string, unknown>) : {}
+  if (!isUnset(options.script)) return true
+  return ["agent", "task", "tasks", "chain", "workflow"].some((k) => !isUnset(i[k]))
+}
+
+/** Management actions that start no work (pi-subagents runs/foreground/subagent-executor.js: guide 6883, doctor 6908, status 6973; agents/agent-management.js:1531 list). */
+const READ_ONLY_ACTIONS = new Set(["status", "list", "guide", "doctor"])
+
+const isUnset = (v: unknown) => v === "null" || v === undefined || v === null
+
+/**
+ * True when a `subagent` call is a read-only management action. The action must be top level: pi-subagents rejects
+ * `options.action` (extension/schemas.js:268-275, subagent-options.js:48-59). The string "null" means a field was
+ * left out (subagent-options.js:13-40), and `options.script` is a workflow launch.
+ */
+export function isReadOnlySubagentCall(input: unknown): boolean {
+  if (typeof input !== "object" || input === null) return false
+  const i = input as Record<string, unknown>
+  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? (i.options as Record<string, unknown>) : {}
+  if (!isUnset(options.script) || !isUnset(options.action)) return false
+  return typeof i.action === "string" && READ_ONLY_ACTIONS.has(i.action.trim())
+}
+
+/** True when ratchet_init arguments ask for a spend cap (`stop.max_usd`). */
+function hasCapInput(args: unknown): boolean {
+  if (typeof args !== "object" || args === null) return false
+  const stop = (args as { stop?: unknown }).stop
+  return typeof stop === "object" && stop !== null && !isUnset((stop as { max_usd?: unknown }).max_usd)
+}
 
 const MetricSchema = Type.Object({
   name: Type.String(),
@@ -75,6 +147,9 @@ const InitSchema = Type.Object({
 export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): void {
   const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs)
   let active: Run | undefined
+  // A capped ratchet_init was preflighted (or seen in the assistant message) and has not executed yet. pi preflights every
+  // sibling tool call before running any, so a launch beside it would clear `tool_call` while no run is active.
+  let capInitPending = false
   let registered = false
   let lastCtx: Ctx | undefined
   // Approvals live in this object only. A reload makes a new extension instance, so a new key, so no approval.
@@ -176,6 +251,14 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   const withRun = <T>(fn: (run: Run) => Promise<T> | T, none: T): Promise<T> | T => (active ? fn(active) : none)
   const noRun: Outcome = { ok: false, text: "No ratchet run is active. Call ratchet_init first." }
 
+  const initRun = (params: never, ctx: Ctx): Outcome => {
+    const r = Run.init(params, ctx.cwd, deps(ctx))
+    if (!r.ok) return { ok: false, text: `Invalid config:\n- ${r.errors.join("\n- ")}` }
+    attach(r.run)
+    const s = r.run.state()
+    return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } }
+  }
+
   const registerTools = (): void => {
     const names = new Set(pi.getActiveTools?.() ?? [])
     if (!registered) {
@@ -197,11 +280,11 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
           },
         })
       tool("ratchet_init", "Ratchet init", "Validate and write the run config, create the run worktree and branch.", InitSchema, (params, ctx) => {
-        const r = Run.init(params, ctx.cwd, deps(ctx))
-        if (!r.ok) return { ok: false, text: `Invalid config:\n- ${r.errors.join("\n- ")}` }
-        attach(r.run)
-        const s = r.run.state()
-        return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } }
+        try {
+          return initRun(params, ctx)
+        } finally {
+          capInitPending = false
+        }
       })
       tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.pilot(ctx, signal), noRun))
       tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.approve(ctx, undefined, signal), noRun))
@@ -221,14 +304,15 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
 
   /** The run recorded in this session, if its state file still exists. */
   const recorded = (ctx: Ctx): Run | undefined => {
-    const entries = ctx.sessionManager.getEntries()
+    const entries = ctx.sessionManager.getBranch()
     for (let i = entries.length - 1; i >= 0; i--) {
       const e = entries[i]
       if (e?.type === "custom" && e.customType === "ratchet-run") {
         const d = e.data as { run: string; worktree: string }
         const run = Run.open(d.worktree, d.run, deps(ctx))
-        // A finished run stays attached while its final gate message has not reached the session.
-        if (run && (run.state().phase !== "finished" || run.state().wake !== null)) return run
+        // The latest recorded run decides: a finished one means no run is active, never an older unfinished run.
+        if (!run) continue
+        return run.state().phase !== "finished" || run.state().wake !== null ? run : undefined
       }
     }
     return undefined
@@ -254,8 +338,10 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   // Every assistant message costs money. message_end fires before the message's tool calls execute, so a
   // response that crosses the cap is on the ledger before its ratchet_attempt can launch.
   pi.on("message_end", async (event) => {
+    const m = (event as { message?: { role?: string; content?: unknown; provider?: string; model?: string; usage?: { input: number; output: number; cost?: { total?: number } } } }).message
+    // The message's tool calls are not preflighted yet: a capped ratchet_init in it blocks launches beside it.
+    if (m?.role === "assistant" && Array.isArray(m.content) && m.content.some((c: { type?: string; name?: string; arguments?: unknown }) => c?.type === "toolCall" && c.name === "ratchet_init" && hasCapInput(c.arguments))) capInitPending = true
     if (!active) return
-    const m = (event as { message?: { role?: string; provider?: string; model?: string; usage?: { input: number; output: number; cost?: { total?: number } } } }).message
     if (m?.role !== "assistant" || !m.usage) return
     try {
       if (active.state().phase === "finished") return
@@ -265,78 +351,85 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     }
   })
 
-  // A background analyzer's cost arrives only with its completion event. Until then its run id is pending, and
-  // no measurement launches: otherwise a run could finish past max_usd unseen.
-  const pendingAnalyzers = new Set<string>()
+  // A background analyzer's cost arrives only with its completion event. Until then its run id is pending for the
+  // ratchet run that saw the receipt, and that run launches nothing: otherwise it could finish past max_usd unseen.
+  const pendingAnalyzers = new Map<string, Run>()
   const settledAnalyzers = new Set<string>()
-  let pendingFor: Run | undefined
 
   const pendingBlock = (): Outcome | undefined => {
-    trackRun()
-    if (pendingAnalyzers.size === 0) return undefined
-    return { ok: false, text: `A background analyzer (${[...pendingAnalyzers].join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` }
+    const mine = [...pendingAnalyzers].filter(([, run]) => run === active).map(([id]) => id)
+    if (mine.length === 0) return undefined
+    return { ok: false, text: `A background analyzer (${mine.join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` }
   }
 
-  // pi-subagents reports { inputTokens, outputTokens, costUsd } (sumResultsCost); older companions a number.
-  const costOf = (total: unknown): number | undefined => {
-    const cost = typeof total === "object" && total !== null ? (total as { costUsd?: unknown }).costUsd : total
-    return typeof cost === "number" && Number.isFinite(cost) && cost > 0 ? cost : undefined
-  }
-
-  const charge = (key: string, total: unknown): void => {
-    const cost = costOf(total)
-    if (cost === undefined || !active) return
+  /** Charge a settled analyzer to the run that observed it. Unknown spend is recorded on that run. */
+  const charge = (run: Run, key: string, cost: number | undefined): void => {
     try {
-      if (active.state().phase === "finished") return
-      active.recordAnalyzerUsage({ costUsd: cost, key })
+      if (run.state().phase === "finished") return
+      if (cost !== undefined && cost > 0) run.recordAnalyzerUsage({ costUsd: cost, key })
+      if (cost === undefined) run.markUnknownSpend(key)
     } catch {
-      // A ledger write must never break the session.
+      // The run is gone or its ledger is unwritable: the caller already told the user. Never break the session.
+      lastCtx?.ui.notify(`Ratchet: analyzer ${key} finished, but its run is no longer available; its cost was not recorded.`, "warning")
     }
-  }
-
-  function trackRun(): void {
-    if (pendingFor === active) return
-    pendingFor = active
-    pendingAnalyzers.clear()
-    settledAnalyzers.clear()
   }
 
   // The delegated analyzer runs in a pi-subagents child: a foreground result carries its cost.
   pi.on("tool_result", async (event) => {
     if (!active) return
-    trackRun()
-    const e = event as { toolName?: string; toolCallId?: string; details?: { runId?: unknown; asyncId?: unknown; totalCost?: unknown } }
-    if (e.toolName !== "subagent") return
-    const asyncId = typeof e.details?.asyncId === "string" && e.details.asyncId !== "" ? e.details.asyncId : undefined
+    const e = event as { toolName?: string; toolCallId?: string; input?: unknown; isError?: boolean; details?: Record<string, unknown> }
+    // A call pi-subagents rejected (or this plugin blocked) launched nothing: it has no spend, known or unknown.
+    if (e.isError === true) return
+    if (e.toolName !== "subagent" || !isAnalyzerLaunch(e.input)) return
+    const details = e.details
+    const cost = extractCost(details)
+    const asyncId = typeof details?.asyncId === "string" && details.asyncId !== "" ? details.asyncId : undefined
     // A background launch receipt has an async id and no cost: park the run id until its completion event.
-    if (asyncId && e.details?.totalCost === undefined) {
-      if (!settledAnalyzers.has(asyncId)) pendingAnalyzers.add(asyncId)
+    if (asyncId && cost === undefined) {
+      if (!settledAnalyzers.has(asyncId)) pendingAnalyzers.set(asyncId, active)
       return
     }
-    const key = typeof e.details?.runId === "string" && e.details.runId !== "" ? e.details.runId : e.toolCallId
+    const runId = typeof details?.runId === "string" && details.runId !== "" ? details.runId : undefined
+    const key = runId ?? e.toolCallId
     if (!key) return
-    charge(key, e.details?.totalCost)
+    charge(active, key, cost)
   })
 
   // The companion's terminal event for a background run: charge what it reports (also after a failure), then release.
   pi.events?.on("subagent:async-complete", (data: unknown) => {
-    if (!active) return
-    trackRun()
-    const d = (data ?? {}) as { runId?: unknown; id?: unknown; totalCost?: unknown }
+    const d = (data ?? {}) as Record<string, unknown>
+    // An awaited child of a workflow: the parent workflow settles its own result.
+    if (d.awaitedByWorkflow === true) return
     const key = typeof d.runId === "string" && d.runId !== "" ? d.runId : typeof d.id === "string" && d.id !== "" ? d.id : undefined
     if (!key) return
-    charge(key, d.totalCost)
+    const owner = pendingAnalyzers.get(key) ?? active
     pendingAnalyzers.delete(key)
     settledAnalyzers.add(key)
+    if (!owner) return
+    charge(owner, key, extractCost(d))
   })
 
   pi.on("session_shutdown", async () => {
     driver.stop()
   })
 
+  pi.on("turn_end", async () => {
+    capInitPending = false
+  })
+
   pi.on("tool_call", async (event, ctx) => {
     const name = (event as { toolName: string }).toolName
     const input = (event as { input?: { path?: string; command?: string } }).input
+    // Under a spend cap a child's cost cannot be measured, so no child starts: the analysis runs in this session.
+    if (name === "ratchet_init" && hasCapInput(input)) capInitPending = true
+    if (name === "subagent") {
+      try {
+        if (!isReadOnlySubagentCall(input) && (capInitPending || (active && active.state().phase !== "finished" && active.hasSpendCap()))) return { block: true, reason: SUBAGENT_CAP_REASON }
+      } catch {
+        // No readable run: nothing to protect.
+      }
+      return undefined
+    }
     const cwd = (ctx as { cwd: string }).cwd
     const isWrite = WRITE_TOOLS.has(name) && typeof input?.path === "string"
     const isBash = name === "bash" && typeof input?.command === "string"
