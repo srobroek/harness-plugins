@@ -96,7 +96,7 @@ export type CreateShape = {
   directory: string | undefined
   /** A short-flag bundle or attached value (`-qlx`, `-lrc.1`, `-fbatch.md`), which the advisory does not parse. */
   bundled: boolean
-  /** A label value holds a double quote or a backslash, which bd's CSV reader may unquote; the advisory does not guess. */
+  /** A label value holds a double quote, a backslash or a character outside printable ASCII (a line break, U+0085), which bd's CSV reader may unquote, cut or trim differently; the advisory does not guess. */
   csvQuoted: boolean
 }
 
@@ -155,7 +155,7 @@ export function readCreateArgs(words: readonly string[]): CreateShape {
     noInheritLabels: booleans.get("--no-inherit-labels") === true,
     type: TYPE_ALIASES[rawType] ?? rawType,
     labels: [...new Set(labelValues.flatMap(splitLabels))],
-    csvQuoted: labelValues.some((value) => /["\\]/.test(value)),
+    csvQuoted: labelValues.some((value) => /["\\]|[^\x20-\x7e]/.test(value)),
     metadata: last("--metadata"),
     graph: last("--graph"),
     file: last("--file"),

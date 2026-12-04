@@ -40,6 +40,9 @@ describe("readCreateArgs", () => {
     expect(shape.csvQuoted).toBe(false)
     expect(readCreateArgs(words(`bd create t -l '"a,b",c'`)).csvQuoted).toBe(true)
     expect(readCreateArgs(words("bd create t -l 'a\\b'")).csvQuoted).toBe(true)
+    // bd reads only the first CSV record and trims Go whitespace (U+0085 included); such values are skipped.
+    expect(readCreateArgs(words("bd create t --labels 'rc.1,release:1.2.3\nrc.2'")).csvQuoted).toBe(true)
+    expect(readCreateArgs(words("bd create t --labels '\u0085rc.1,release:1.2.3'")).csvQuoted).toBe(true)
   })
 
   test("marks short-flag bundles and attached values instead of parsing them", () => {

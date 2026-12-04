@@ -6004,7 +6004,7 @@ function readCreateArgs(words) {
     noInheritLabels: booleans.get("--no-inherit-labels") === true,
     type: TYPE_ALIASES[rawType] ?? rawType,
     labels: [...new Set(labelValues.flatMap(splitLabels))],
-    csvQuoted: labelValues.some((value) => /["\\]/.test(value)),
+    csvQuoted: labelValues.some((value) => /["\\]|[^\x20-\x7e]/.test(value)),
     metadata: last("--metadata"),
     graph: last("--graph"),
     file: last("--file"),
