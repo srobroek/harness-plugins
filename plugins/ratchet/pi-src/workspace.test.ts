@@ -305,7 +305,7 @@ describe("frozen hashes fail closed", () => {
       expect(() => hashFrozenPaths(ws.path, ["locked"])).toThrow()
       expect(() => hashFrozenPaths(ws.path, ["locked/*"])).toThrow()
     } finally {
-      chmodSync(join(ws.path, "locked"), 0o755)
+      chmodSync(join(ws.path, "locked"), 0o755) // check-test-executables: a directory needs its search bit back
     }
   })
   test("symlinks hash by target and are never followed", () => {
