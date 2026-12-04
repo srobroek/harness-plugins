@@ -2557,6 +2557,7 @@ class ParleyPanel {
   #scroll = 0;
   #top = 0;
   #activeRow = -1;
+  #cardRows = 8;
   #paging = false;
   #bodyLength = () => 0;
   #cache;
@@ -2861,7 +2862,8 @@ class ParleyPanel {
     }
   }
   #bodyRows() {
-    return Math.max(6, Math.floor(this.tui.terminal.rows * 0.4));
+    const wanted = Math.max(6, Math.floor(this.tui.terminal.rows * 0.4));
+    return Math.max(1, Math.min(wanted, this.#cardRows - 4));
   }
   #screenRows() {
     return Math.max(1, this.tui.terminal.rows);
@@ -2921,6 +2923,10 @@ class ParleyPanel {
     const border = t.fg("border", "\u2500".repeat(w));
     const titleLines = [];
     wrapInto(titleLines)(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`);
+    const { errors, hints, shortHints } = this.#chrome(wrapInto, single);
+    const { head, tail } = fitChrome(this.#screenRows(), { border, title: titleLines, errors, hints, shortHints }, 8);
+    const room = Math.max(1, this.#screenRows() - head.length - tail.length);
+    this.#cardRows = room >= 3 ? room - 2 : room;
     const body = [];
     this.#activeRow = -1;
     this.#bodyLength = () => body.length;
@@ -2937,13 +2943,10 @@ class ParleyPanel {
       if (focused)
         end = body.length;
     });
-    const { errors, hints, shortHints } = this.#chrome(wrapInto, single);
-    const { head, tail } = fitChrome(this.#screenRows(), { border, title: titleLines, errors, hints, shortHints });
     out.push(...head);
-    const room = this.#screenRows() - head.length - tail.length;
     const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER));
     const cursor = cursorLine >= 0 ? cursorLine : this.#paging ? -1 : this.#activeRow;
-    out.push(...this.#window(body, start, end, Math.max(1, room), cursor), ...tail);
+    out.push(...this.#window(body, start, end, room, cursor), ...tail);
     return this.#store(w, out);
   }
   #chrome(wrapInto, single) {
@@ -3133,13 +3136,16 @@ class ParleyPanel {
         return;
       case "emoji_react": {
         const emojis = rows(q);
-        if (focused)
-          this.#activeRow = this.#bodyLength();
-        push(emojis.map((emoji, index) => {
+        const strip = emojis.map((emoji, index) => {
           const picked = value?.emoji === emoji;
           const cell = `${picked ? "(\u2022)" : "( )"} ${emoji}${q.recommended === emoji ? "\u2605" : ""}`;
           return cursorAt(index) ? t.fg("accent", `\u203A${cell}`) : ` ${cell}`;
-        }).join("  "));
+        }).join("  ");
+        const wrapped = this.kit.wrapTextWithAnsi(strip, Math.max(1, width));
+        const selected = wrapped.findIndex((line) => line.includes("\u203A"));
+        if (focused)
+          this.#activeRow = this.#bodyLength() + Math.max(0, selected);
+        out.push(...wrapped);
         return;
       }
       case "confirm":
