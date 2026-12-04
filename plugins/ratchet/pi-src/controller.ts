@@ -62,7 +62,8 @@ const FINISH_MORE = " Call ratchet_finish to measure final_cases and open the pu
 export type Outcome = { ok: boolean; text: string; details?: Record<string, unknown> }
 
 const fail = (text: string): Outcome => ({ ok: false, text })
-const PUBLICATION_INTERRUPTED = "publication interrupted by reload; run /ratchet finish again"
+const PUBLICATION_INTERRUPTED =
+  "publication interrupted by reload. The run branch holds the best commit: push it (if not yet pushed) and open the pull request by hand, or start a new run"
 const ok = (text: string, details?: Record<string, unknown>): Outcome => ({ ok: true, text, details })
 
 const MAX_RESUME_RERUNS = 2
@@ -1267,6 +1268,11 @@ export class Run {
   private publishAbort: AbortController | undefined
   /** True once this instance itself asked for the outward steps. A reloaded instance never did: its predecessor's publication died with it. */
   private publishOwned = false
+
+  /** Whether a finish with outward steps (holdout, push, pull request) is running. */
+  publishing(): boolean {
+    return this.flight !== undefined
+  }
 
   /** Session shutdown: stop a running publication before its next outward step, and wait for it for at most `ms`. */
   async abortPublication(ms = 5000): Promise<void> {
