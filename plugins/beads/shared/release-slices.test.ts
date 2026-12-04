@@ -184,6 +184,12 @@ describe("cut readiness", () => {
     expect(cutReadiness(snapshot, 3).blockers).toEqual(["no cut bead for rc.3 of 1.0.0"])
   })
 
+  test("an open bead with the slice's labels stays in scope even with malformed cut metadata", () => {
+    const ready = cutReadiness(fixtureSnapshot(CASES.find((found) => found.name === "malformed-cut-in-scope")), 1)
+    expect(ready.ok).toBe(false)
+    expect(ready.blockers).toContain("labelled rc.1 without a cut edge: t-m")
+  })
+
   test("the final cut waits for the last slice in use, even when that slice has no cut, and refuses extra edges", () => {
     const ready = cutReadiness(fixtureSnapshot(CASES.find((found) => found.name === "final-without-last-cut")), "final")
     expect(ready.ok).toBe(false)

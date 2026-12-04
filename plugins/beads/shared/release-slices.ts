@@ -73,12 +73,21 @@ function metadataOf(value: unknown): Record<string, unknown> {
   }
 }
 
-/** The value of `bd config get KEY --json` (bare or `BD_JSON_ENVELOPE=1`), `undefined` when unset or unreadable. */
-export function configValue(value: unknown): string | undefined {
+/** What `bd config get KEY --json` answered: a value, unset (bd 1.3.4 prints `"value": ""`), or an unrecognized shape. */
+export type ConfigRead = { kind: "value"; value: string } | { kind: "unset" } | { kind: "invalid" }
+
+/** Read `bd config get KEY --json` (bare or `BD_JSON_ENVELOPE=1`); only a string `value` field is a valid answer. */
+export function readConfig(value: unknown): ConfigRead {
   const data = envelopeData(value)
-  if (!isDict(data) || typeof data.value !== "string") return undefined
+  if (!isDict(data) || typeof data.value !== "string") return { kind: "invalid" }
   const text = data.value.trim()
-  return text === "" ? undefined : text
+  return text === "" ? { kind: "unset" } : { kind: "value", value: text }
+}
+
+/** The value of `bd config get KEY --json`, `undefined` when unset or unreadable. */
+export function configValue(value: unknown): string | undefined {
+  const read = readConfig(value)
+  return read.kind === "value" ? read.value : undefined
 }
 
 /** A snapshot from `bd list --all --json --limit 0` (bare or enveloped), or an error message. */
@@ -176,34 +185,35 @@ class Ledger {
     return this.snapshot.edges.filter((edge) => edge.from === from && edge.type === "blocks").map((edge) => edge.to)
   }
 
-  /** Non-cut beads labelled `rc.N` plus `release:<release>`, any status. */
+  /**
+   * Beads whose labels literally include `rc.N` and `release:<release>`, any status. Cut metadata
+   * plays no part, so a malformed cut record with those labels still belongs to the scope.
+   */
   labelled(slice: number, release: string): string[] {
     return this.snapshot.issues
-      .filter((issue) => cutValue(issue) === undefined)
-      .filter((issue) => {
-        const state = readSlice(issue.labels).state
-        return state.kind === "sliced" && state.slice === slice && state.release === release
-      })
+      .filter((issue) => issue.labels.includes(`rc.${slice}`) && issue.labels.includes(`release:${release}`))
       .map((issue) => issue.id)
   }
 
-  /** Non-cut beads that belong to `release` but to no rc slice: the final cut's own scope, normally empty. */
+  /** Beads of `release` in no rc slice, valid cut beads aside: the final cut's own scope, normally empty. */
   releaseOnly(release: string): string[] {
     return this.snapshot.issues
-      .filter((issue) => cutValue(issue) === undefined && issue.labels.includes(`release:${release}`))
+      .filter((issue) => validCut(issue) === undefined && issue.labels.includes(`release:${release}`))
       .filter((issue) => !issue.labels.some((label) => sliceNumber(label) !== undefined))
       .map((issue) => issue.id)
   }
 
-  /** Slice numbers of `release` in use: on a non-cut bead's labels or on a valid cut bead. */
+  /** Slice numbers of `release` in use: on any bead's labels, or on a valid cut bead. */
   slicesInUse(release: string): number[] {
     const used = new Set<number>()
     for (const issue of this.snapshot.issues) {
       const cut = validCut(issue)
       if (typeof cut === "number" && issue.labels.includes(`release:${release}`)) used.add(cut)
-      if (cutValue(issue) !== undefined) continue
-      const state = readSlice(issue.labels).state
-      if (state.kind === "sliced" && state.release === release) used.add(state.slice)
+      if (!issue.labels.includes(`release:${release}`)) continue
+      for (const label of issue.labels) {
+        const slice = sliceNumber(label)
+        if (slice !== undefined) used.add(slice)
+      }
     }
     return [...used].sort((a, b) => a - b)
   }

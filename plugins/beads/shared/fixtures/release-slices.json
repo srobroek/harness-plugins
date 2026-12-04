@@ -487,6 +487,134 @@
           "cut-order"
         ]
       ]
+    },
+    {
+      "name": "malformed-cut-in-scope",
+      "config": {
+        "release.model": "rc",
+        "release.current": "1.0.0"
+      },
+      "list": [
+        {
+          "id": "t-a",
+          "issue_type": "task",
+          "status": "closed",
+          "labels": [
+            "rc.1",
+            "release:1.0.0"
+          ]
+        },
+        {
+          "id": "t-m",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "rc.1",
+            "release:1.0.0"
+          ],
+          "metadata": {
+            "release_cut": "rc9"
+          }
+        },
+        {
+          "id": "t-c1",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "release:1.0.0"
+          ],
+          "metadata": {
+            "release_cut": "rc.1"
+          },
+          "dependencies": [
+            {
+              "issue_id": "t-c1",
+              "depends_on_id": "t-a",
+              "type": "blocks"
+            }
+          ]
+        },
+        {
+          "id": "t-cf",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "release:1.0.0"
+          ],
+          "metadata": {
+            "release_cut": "final"
+          },
+          "dependencies": [
+            {
+              "issue_id": "t-cf",
+              "depends_on_id": "t-c1",
+              "type": "blocks"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        [
+          "t-m",
+          "cut"
+        ],
+        [
+          "t-m",
+          "cut"
+        ],
+        [
+          "t-m",
+          "cut-scope"
+        ]
+      ]
+    },
+    {
+      "name": "malformed-slice-labels",
+      "config": {
+        "release.model": "rc",
+        "release.current": "1.0.0"
+      },
+      "list": [
+        {
+          "id": "t-f",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "rc.foo",
+            "release:backlog"
+          ]
+        },
+        {
+          "id": "t-big",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "rc.10000",
+            "release:backlog"
+          ]
+        },
+        {
+          "id": "t-cf",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "release:1.0.0"
+          ],
+          "metadata": {
+            "release_cut": "final"
+          }
+        }
+      ],
+      "expected": [
+        [
+          "t-f",
+          "label-grammar"
+        ],
+        [
+          "t-big",
+          "label-grammar"
+        ]
+      ]
     }
   ]
 }

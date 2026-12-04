@@ -352,5 +352,12 @@ describe("release-slices check", () => {
     expect((await checkReleaseSlices(answered, failing)).status).toBe("fail")
     const garbled = fake(() => commandResult(0, "not json", ""))
     expect((await checkReleaseSlices(answered, garbled)).detail).toBe("bd config get release.model --json returned unparseable JSON")
+    // `{}` is not bd's unset answer (`"value": ""`); an unrecognized shape is a warn, not a skip.
+    const empty = fake(() => commandResult(0, "{}", ""))
+    expect(await checkReleaseSlices(answered, empty)).toEqual({
+      status: "warn",
+      detail: "bd config get release.model --json returned an unrecognized JSON shape, without a string value",
+      fix: "bd config get release.model --json",
+    })
   })
 })

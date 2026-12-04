@@ -3347,17 +3347,18 @@ function boundedFailure(reason) {
 function internalWriteOwner() {
   return `beads-plugin-run-v2-${randomUUID()}`;
 }
-var runBdResult = async (cwd, args, deadline, env) => {
+var runBdResult = (cwd, args, deadline, env) => runBdAs(internalWriteOwner(), cwd, args, deadline, env);
+async function runBdAs(owner, cwd, args, deadline, env) {
   const execute = () => spawnBd(cwd, args, deadline, env);
   let result;
   if (writesStore(invocationFromArgv(args))) {
-    const locked = await withEmbeddedWriteLock(cwd, internalWriteOwner(), execute, env, deadline);
+    const locked = await withEmbeddedWriteLock(cwd, owner, execute, env, deadline);
     result = locked.kind === "failed" ? { failure: boundedFailure(locked.reason) } : locked.value;
   } else {
     result = await execute();
   }
   return Date.now() >= deadline ? { failure: "bd command timed out" } : result;
-};
+}
 async function spawnBd(cwd, args, deadline, env) {
   const remaining = deadline - Date.now();
   if (remaining <= 0)

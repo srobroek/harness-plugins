@@ -8,7 +8,7 @@
 
 import { supervise } from "@srobroek/opencode-lib/subprocess"
 import { RC_MODEL, RELEASE_CURRENT_KEY, RELEASE_MODEL_KEY } from "../opencode/src/release-labels.ts"
-import { analyze, configValue, snapshotFrom } from "./release-slices.ts"
+import { analyze, type ConfigRead, readConfig, snapshotFrom } from "./release-slices.ts"
 
 export const CHECK_IDS = [
   "bd-available",
@@ -148,9 +148,13 @@ export function versionFrom(text: unknown): Version | null {
   return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] ?? null]
 }
 
-function parseJson(text: unknown): unknown {
+/** A value `JSON.parse` can return. */
+type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
+
+function parseJson(text: unknown): JsonValue {
   if (typeof text !== "string") throw new TypeError("command output was not text")
-  return JSON.parse(text.trim())
+  // SAFETY: JSON.parse of a string yields only the shapes JsonValue lists.
+  return JSON.parse(text.trim()) as JsonValue
 }
 
 const isDict = (value: unknown): value is Record<string, unknown> =>
@@ -560,11 +564,14 @@ async function releaseConfig(key: string, state: PreflightState, deps: Preflight
   const failed = storeAnswered ? "fail" : "warn"
   const name = `bd config get ${key} --json`
   if (command.returncode !== 0) return result(failed, `${name} failed: ${detailError(command)}`, name)
+  let read: ConfigRead
   try {
-    return configValue(parseJson(command.stdout))
+    read = readConfig(parseJson(command.stdout))
   } catch {
     return result(failed, `${name} returned unparseable JSON`, name)
   }
+  if (read.kind === "invalid") return result("warn", `${name} returned an unrecognized JSON shape, without a string value`, name)
+  return read.kind === "value" ? read.value : undefined
 }
 
 /** Rules (a)-(e) of the beads-ledger release-slices reference, for a ledger with `release.model rc`. */

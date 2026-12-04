@@ -14,9 +14,8 @@ export const BACKLOG_LABEL = "release:backlog"
 export const CUT_METADATA_KEY = "release_cut"
 export const FINAL_CUT = "final"
 
-const SLICE = /^rc\.([1-9][0-9]*)$/
-// `rc.` and digits that SLICE refuses: `rc.0`, `rc.01`.
-const SLICE_SHAPED = /^rc\.[0-9]+$/
+// A slice number has no leading zero and at most four digits, so it stays exact in a JS number.
+const SLICE = /^rc\.([1-9][0-9]{0,3})$/
 const RELEASE = /^release:([0-9]+\.[0-9]+\.[0-9]+)$/
 const DEPRECATED: readonly RegExp[] = [
   /^rc[0-9]+$/, // rc1
@@ -51,7 +50,7 @@ export function isReleaseLabel(label: string): boolean {
     releaseVersion(label) !== undefined ||
     label === BACKLOG_LABEL ||
     label.startsWith("release:") ||
-    SLICE_SHAPED.test(label) ||
+    label.startsWith("rc.") ||
     isDeprecatedSliceLabel(label)
   )
 }
@@ -59,9 +58,9 @@ export function isReleaseLabel(label: string): boolean {
 /** The grammar problem of one label on its own (deprecated or malformed), or undefined. */
 export function labelProblem(label: string): string | undefined {
   if (isDeprecatedSliceLabel(label)) return `deprecated label ${label}`
-  if (SLICE_SHAPED.test(label) && sliceNumber(label) === undefined) return `malformed slice label ${label}`
   if (label.startsWith("release:") && label !== BACKLOG_LABEL && releaseVersion(label) === undefined)
     return `malformed release label ${label}`
+  if (label.startsWith("rc.") && sliceNumber(label) === undefined) return `malformed slice label ${label}`
   return undefined
 }
 

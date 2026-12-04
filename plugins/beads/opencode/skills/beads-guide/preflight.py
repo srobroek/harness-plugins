@@ -556,10 +556,9 @@ RELEASE_FINDINGS_SHOWN = 3
 # bd 1.3.4 gives a root poured from the beads-feature formula the type "molecule", not "feature".
 FEATURE_ROOT_TYPES = frozenset({"feature", "molecule"})
 SLICED_TYPES = frozenset({"epic", "bug", "task"}) | FEATURE_ROOT_TYPES
-SLICE_LABEL = re.compile(r"rc\.([1-9][0-9]*)")
+# A slice number has no leading zero and at most four digits, as in release-labels.ts.
+SLICE_LABEL = re.compile(r"rc\.([1-9][0-9]{0,3})")
 RELEASE_LABEL = re.compile(r"release:([0-9]+\.[0-9]+\.[0-9]+)")
-# rc. and digits that SLICE_LABEL refuses: rc.0, rc.01.
-SLICE_SHAPED = re.compile(r"rc\.[0-9]+")
 DEPRECATED_LABELS = (
     re.compile(r"rc[0-9]+"),
     re.compile(r"rc\.?[0-9]+-candidate"),
@@ -585,11 +584,11 @@ def is_deprecated_slice_label(label: str) -> bool:
 
 
 def is_release_label(label: str) -> bool:
+    """Whether a label belongs to the release grammar, valid or deprecated. Every rc.* label does."""
     return (
         slice_number(label) is not None
         or release_version(label) is not None
-        or label.startswith("release:")
-        or SLICE_SHAPED.fullmatch(label) is not None
+        or label.startswith(("release:", "rc."))
         or is_deprecated_slice_label(label)
     )
 
@@ -597,10 +596,10 @@ def is_release_label(label: str) -> bool:
 def label_problem(label: str) -> str | None:
     if is_deprecated_slice_label(label):
         return f"deprecated label {label}"
-    if SLICE_SHAPED.fullmatch(label) and slice_number(label) is None:
-        return f"malformed slice label {label}"
     if label.startswith("release:") and label != BACKLOG_LABEL and release_version(label) is None:
         return f"malformed release label {label}"
+    if label.startswith("rc.") and slice_number(label) is None:
+        return f"malformed slice label {label}"
     return None
 
 
@@ -654,11 +653,17 @@ def envelope_data(value: Any) -> Any:
     return value
 
 
-def config_value(value: Any) -> str | None:
+def read_config(value: Any) -> tuple[str, str | None]:
+    """("value", text), ("unset", None) for bd 1.3.4's "value": "", or ("invalid", None) for any other shape."""
     data = envelope_data(value)
     if not isinstance(data, dict) or not isinstance(data.get("value"), str):
-        return None
-    return data["value"].strip() or None
+        return "invalid", None
+    text = data["value"].strip()
+    return ("value", text) if text else ("unset", None)
+
+
+def config_value(value: Any) -> str | None:
+    return read_config(value)[1]
 
 
 def snapshot_from(value: Any, current: str | None = None) -> dict[str, Any] | str:
@@ -766,21 +771,19 @@ class SliceLedger:
         return [edge["to"] for edge in self.snapshot["edges"] if edge["from"] == source and edge["type"] == "blocks"]
 
     def labelled(self, number: int, release: str) -> list[str]:
-        found = []
-        for issue in self.snapshot["issues"]:
-            if cut_value(issue) is not None:
-                continue
-            state, _ = read_slice(issue["labels"])
-            if state["kind"] == "sliced" and state["slice"] == number and state["release"] == release:
-                found.append(issue["id"])
-        return found
-
-    def release_only(self, release: str) -> list[str]:
-        """Non-cut beads of release in no rc slice: the final cut's own scope, normally empty."""
+        """Beads whose labels literally include rc.N and release:<release>; cut metadata plays no part."""
         return [
             issue["id"]
             for issue in self.snapshot["issues"]
-            if cut_value(issue) is None
+            if f"rc.{number}" in issue["labels"] and f"release:{release}" in issue["labels"]
+        ]
+
+    def release_only(self, release: str) -> list[str]:
+        """Beads of release in no rc slice, valid cut beads aside: the final cut's own scope, normally empty."""
+        return [
+            issue["id"]
+            for issue in self.snapshot["issues"]
+            if valid_cut(issue) is None
             and f"release:{release}" in issue["labels"]
             and not any(slice_number(label) is not None for label in issue["labels"])
         ]
@@ -791,11 +794,9 @@ class SliceLedger:
             cut = valid_cut(issue)
             if isinstance(cut, int) and f"release:{release}" in issue["labels"]:
                 used.add(cut)
-            if cut_value(issue) is not None:
+            if f"release:{release}" not in issue["labels"]:
                 continue
-            state, _ = read_slice(issue["labels"])
-            if state["kind"] == "sliced" and state["release"] == release:
-                used.add(state["slice"])
+            used.update(number for label in issue["labels"] if (number := slice_number(label)) is not None)
         return sorted(used)
 
     def previous(self, number: int | str, release: str) -> int | None:
@@ -1023,9 +1024,12 @@ def release_config(key: str, state: dict[str, Any]) -> str | None | dict[str, An
     if command.returncode != 0:
         return result(status, f"{name} failed: {detail_error(command)}", name)
     try:
-        return config_value(parse_json(command.stdout))
+        kind, text = read_config(parse_json(command.stdout))
     except (TypeError, json.JSONDecodeError):
         return result(status, f"{name} returned unparseable JSON", name)
+    if kind == "invalid":
+        return result("warn", f"{name} returned an unrecognized JSON shape, without a string value", name)
+    return text
 
 
 def check_release_slices(state: dict[str, Any]) -> dict[str, Any]:

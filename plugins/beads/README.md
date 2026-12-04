@@ -285,7 +285,8 @@ OpenCode and pi, works on such a ledger and refuses any other:
   and moves its edge between cut beads, one write at a time.
 - `move` refuses a slice later than the bead's epic. With `raiseEpic`, it moves the epic first.
 - `move` asks once for every bead it changes, the epic and the cut beads included. It reads
-  the ledger again after approval and writes nothing when the plan changed.
+  the ledger again after approval, under the embedded write lock that it holds until the last
+  write, and writes nothing when the plan changed.
 - When a write fails, `move` stops. It names the bead whose write failed and returns the
   writes that ran and the commands that repair the rest.
 - `cut` with `slice` (`rc.N` or `final`) reports the slice's blockers. With `tag` and `url`
@@ -295,7 +296,8 @@ OpenCode and pi, works on such a ledger and refuses any other:
   tag and the release.
 
 The tool runs `bd` with the session's store pin and actor, under the embedded write lock.
-OpenCode asks its `beads_slice` permission before a write. The `release-slices` check of the
+OpenCode asks its `beads_slice` permission before a write. Pi asks the user to confirm and
+lists every bead and command; a Pi session with no UI gets the planned commands and no write. The `release-slices` check of the
 `beads-preflight` skill runs the same rules on every host, Claude Code included.
 
 ## Ledger overview

@@ -138,11 +138,24 @@ export function internalWriteOwner(): string {
 }
 
 /** Run bd, under the embedded write lock when the verb writes. */
-export const runBdResult: BdRun = async (cwd, args, deadline, env) => {
+export const runBdResult: BdRun = (cwd, args, deadline, env) => runBdAs(internalWriteOwner(), cwd, args, deadline, env)
+
+/**
+ * {@link runBdResult} with a caller-chosen lock owner. A write under an owner that already holds
+ * the store (inside `withEmbeddedWriteLock` with the same owner) joins that hold instead of
+ * waiting behind it, so one caller can keep the store across a read and several writes.
+ */
+export async function runBdAs(
+  owner: string,
+  cwd: string,
+  args: string[],
+  deadline: number,
+  env: NodeJS.ProcessEnv,
+): Promise<BdRunResult> {
   const execute = (): Promise<BdRunResult> => spawnBd(cwd, args, deadline, env)
   let result: BdRunResult
   if (writesStore(invocationFromArgv(args))) {
-    const locked = await withEmbeddedWriteLock(cwd, internalWriteOwner(), execute, env, deadline)
+    const locked = await withEmbeddedWriteLock(cwd, owner, execute, env, deadline)
     result = locked.kind === "failed" ? { failure: boundedFailure(locked.reason) } : locked.value
   } else {
     result = await execute()

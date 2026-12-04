@@ -278,6 +278,19 @@ class ReleaseSlicesTests(unittest.TestCase):
         self.assertEqual(preflight.label_problem("rc.0"), "malformed slice label rc.0")
         self.assertIsNone(preflight.label_problem("rc.10"))
         self.assertTrue(preflight.is_release_label("rc.01"))
+        self.assertEqual(preflight.label_problem("rc.foo"), "malformed slice label rc.foo")
+        self.assertEqual(preflight.label_problem("rc.10000"), "malformed slice label rc.10000")
+        self.assertEqual(preflight.slice_number("rc.9999"), 9999)
+        self.assertIsNone(preflight.slice_number("rc.9007199254740993"))
+
+    def test_config_reads_tell_unset_from_an_invalid_shape(self) -> None:
+        self.assertEqual(preflight.read_config({"key": "release.model", "value": ""}), ("unset", None))
+        self.assertEqual(preflight.read_config({}), ("invalid", None))
+        empty = preflight.CommandResult(0, "{}", "", command=("bd", "config"))
+        with patch.object(preflight, "run_bd", return_value=empty):
+            outcome = preflight.check_release_slices({})
+        self.assertEqual(outcome["status"], "warn")
+        self.assertIn("unrecognized JSON shape", outcome["detail"])
 
     def test_feature_and_molecule_both_root_a_feature(self) -> None:
         for kind in ("feature", "molecule"):

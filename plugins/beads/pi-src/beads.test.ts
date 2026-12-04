@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { commandResult, type PreflightDeps } from "../shared/preflight.ts"
+import type { SliceDeps } from "../shared/slice.ts"
 import { BEADS_PI_TOOLS, type BeadsPiDeps, keptAlive, setupBeadsPi } from "./beads.ts"
 
 // The real path: the write gate asks the store of the file a write really lands in, and macOS puts tmpdir behind /var -> /private/var.
@@ -472,6 +473,71 @@ describe("beads_slice tool", () => {
     const tool = tools.find((candidate) => candidate.name === "beads_slice")
     const result = await tool?.execute("t-s2", { action: "cut", slice: "rc.1" }, undefined, undefined, ctxFor(ROOT) as never)
     expect(result?.details).toMatchObject({ ok: false, readiness: { blockers: ["no cut bead for rc.1 of 1.0.0"] } })
+  })
+
+  /** A ledger with bead b in rc.2 and its cut c2; `writes` records every bd write. */
+  const movable = (writes: string[][]) => (_cwd: string, _env: NodeJS.ProcessEnv, authorize: SliceDeps["authorize"]): SliceDeps => ({
+    bd: async (args: string[]) => {
+      if (args[0] === "config")
+        return { output: JSON.stringify({ key: args[2], value: args[2] === "release.model" ? "rc" : "1.0.0" }) }
+      if (args[0] === "list")
+        return {
+          output: JSON.stringify([
+            { id: "b", issue_type: "task", status: "open", labels: ["rc.2", "release:1.0.0"] },
+            {
+              id: "c2",
+              issue_type: "task",
+              status: "open",
+              labels: ["release:1.0.0"],
+              metadata: { release_cut: "rc.2" },
+              dependencies: [{ issue_id: "c2", depends_on_id: "b", type: "blocks" }],
+            },
+          ]),
+        }
+      writes.push(args)
+      return { output: "" }
+    },
+    git: async () => ({ output: "" }),
+    ...(authorize === undefined ? {} : { authorize }),
+  })
+  const move = { action: "move", id: "b", to: "backlog" }
+
+  test("without a UI a move is refused with its planned commands and the ledger is unchanged", async () => {
+    const writes: string[][] = []
+    const { tools } = setup({ slice: movable(writes) })
+    const tool = tools.find((candidate) => candidate.name === "beads_slice")
+    const result = await tool?.execute("t-s3", move, undefined, undefined, { ...ctxFor(ROOT), hasUI: false } as never)
+    expect(result?.details).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("no UI to ask"),
+      planned: ["bd label remove b rc.2,release:1.0.0", "bd label add b release:backlog", "bd dep remove c2 b"],
+    })
+    expect(writes).toEqual([])
+  })
+
+  test("a declined confirmation leaves the ledger unchanged; an approved one lists every bead and command, then writes", async () => {
+    for (const answer of [false, true]) {
+      const writes: string[][] = []
+      const asked: string[][] = []
+      const ui = {
+        notify: () => {},
+        confirm: async (title: string, message: string) => {
+          asked.push([title, message])
+          return answer
+        },
+      }
+      const { tools } = setup({ slice: movable(writes) })
+      const tool = tools.find((candidate) => candidate.name === "beads_slice")
+      const result = await tool?.execute("t-s4", move, undefined, undefined, { ...ctxFor(ROOT), hasUI: true, ui } as never)
+      expect(asked).toEqual([
+        [
+          "beads_slice: move changes 2 bead(s)",
+          "Beads: b, c2\nCommands:\n  bd label remove b rc.2,release:1.0.0\n  bd label add b release:backlog\n  bd dep remove c2 b",
+        ],
+      ])
+      expect(result?.details).toMatchObject({ ok: answer })
+      expect(writes).toHaveLength(answer ? 3 : 0)
+    }
   })
 })
 
