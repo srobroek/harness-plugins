@@ -997,62 +997,54 @@ function closeSites(command) {
     return [];
   const out = [];
   for (const invocation of parsedInvocations2(parsed)) {
-    if (!invocation.verb || CLOSE_VERBS[invocation.verb.toLowerCase()] !== true)
+    if (!invocation.verb || !isCloseVerb(invocation.verb))
       continue;
-    const ids = [];
-    const dbArgs = [];
-    const args = invocation.args;
-    let verbSeen = false;
-    for (let i = 0;i < args.length; i++) {
-      const token = args[i];
-      if (token === undefined)
-        continue;
-      if (token.startsWith("-")) {
-        const flag = token.split("=", 1)[0] ?? "";
-        if (DB_VALUE_FLAGS[flag] === true) {
-          dbArgs.push(token);
-          const next = args[i + 1];
-          if (!token.includes("=") && next !== undefined) {
-            dbArgs.push(next);
-            i++;
-          }
-        } else if (token === "--global")
-          dbArgs.push(token);
-        else if (verbSeen && VALUE_FLAGS[flag] === true && !token.includes("=") && args[i + 1] !== undefined)
-          i++;
-        continue;
-      }
-      if (!verbSeen) {
-        if (token.toLowerCase() === invocation.verb.toLowerCase())
-          verbSeen = true;
-        continue;
-      }
-      if (BEAD_ID.test(token))
-        ids.push(token);
-    }
+    const { ids, dbArgs } = closeParts(invocation.args, invocation.verb);
     const beadsDir = leadingAssignments(invocation.position.argv).findLast((word) => word.startsWith("BEADS_DIR="))?.slice("BEADS_DIR=".length);
     const shape = {
       verb: invocation.verb,
-      args: shellArgs(invocation.position.raw, invocation.verb, invocation.globals) ?? args.slice(invocation.globals.length + 1),
+      args: invocation.args.slice(invocation.globals.length + 1),
       globals: invocation.globals
     };
     out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape });
   }
   return out;
 }
-function shellArgs(raw, verb, globals) {
-  const item = scanShell(raw).items.find((entry) => entry.kind === "command");
-  if (item === undefined || item.kind !== "command")
-    return;
-  const words = item.words.map((word) => word.value);
-  const lead = [...globals, verb];
-  for (let at = 0;at < words.length; at++) {
-    if ((words[at]?.split("/").pop() ?? "") !== "bd")
+function isCloseVerb(verb) {
+  return CLOSE_VERBS[verb.toLowerCase()] === true;
+}
+function closeParts(words, verb) {
+  const ids = [];
+  const dbArgs = [];
+  let verbSeen = false;
+  for (let i = 0;i < words.length; i++) {
+    const token = words[i];
+    if (token === undefined)
       continue;
-    if (lead.every((word, offset) => words[at + 1 + offset] === word))
-      return words.slice(at + 1 + lead.length);
+    if (token.startsWith("-")) {
+      const flag = token.split("=", 1)[0] ?? "";
+      if (DB_VALUE_FLAGS[flag] === true) {
+        dbArgs.push(token);
+        const next = words[i + 1];
+        if (!token.includes("=") && next !== undefined) {
+          dbArgs.push(next);
+          i++;
+        }
+      } else if (token === "--global")
+        dbArgs.push(token);
+      else if (verbSeen && VALUE_FLAGS[flag] === true && !token.includes("=") && words[i + 1] !== undefined)
+        i++;
+      continue;
+    }
+    if (!verbSeen) {
+      if (token.toLowerCase() === verb.toLowerCase())
+        verbSeen = true;
+      continue;
+    }
+    if (BEAD_ID.test(token))
+      ids.push(token);
   }
-  return;
+  return { ids, dbArgs };
 }
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 function leadingAssignments(argv) {
@@ -2277,7 +2269,9 @@ var ACCEPTED_SHAPES = "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||`
 var targetKey = (invocation) => [invocation.verb, ...invocation.args, "\x00", ...invocation.globals].join("\x00");
 function resolveBdTargets(command, cwd, env) {
   const targets = new Map;
+  const writes = [];
   const record = (invocation, target) => {
+    writes.push({ invocation: { verb: invocation.verb, args: invocation.args, globals: invocation.globals }, target });
     const key = targetKey(invocation);
     const earlier = targets.get(key);
     const same = earlier === undefined || ("unresolved" in earlier ? "unresolved" in target : !("unresolved" in target) && earlier.store === target.store && earlier.cwd === target.cwd && earlier.beadsDir === target.beadsDir);
@@ -2287,7 +2281,7 @@ function resolveBdTargets(command, cwd, env) {
     observe: ({ invocation, ...target }) => record(invocation, target),
     unresolved: (invocation) => record(invocation, { unresolved: true })
   });
-  return { get: (invocation) => targets.get(targetKey(invocation)), plan };
+  return { get: (invocation) => targets.get(targetKey(invocation)), writes, plan };
 }
 function planEmbeddedWrites(command, cwd, env, options = {}) {
   const { observe, unresolved, unplaced, classify = true } = options;

@@ -21,6 +21,7 @@ import {
 import { EMBEDDED_PIN_ENV } from "@srobroek/opencode-lib/beads-pin"
 import { scanShell } from "@srobroek/opencode-lib/beads-shell"
 import { ambientStore, sessionPinFor } from "@srobroek/opencode-lib/beads-store"
+import { readBounded } from "@srobroek/opencode-lib/bounded-read"
 import { supervise } from "@srobroek/opencode-lib/subprocess"
 
 /** The longest a mutating command waits for its store's gate verification. */
@@ -538,8 +539,7 @@ export async function admitBdMutation(
     if (target === undefined || "unresolved" in target) continue
     // `bd init` and `bd bootstrap` create the database a store's gates live in: before it exists
     // there is nothing to verify, and verifying would refuse the very command that creates it.
-    if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] === true && !hasDatabase(target.store ?? target.beadsDir ?? join(target.cwd, ".beads")))
-      continue
+    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join(target.cwd, ".beads"), env)) continue
     const site = { cwd: target.cwd, env: storeEnvironment(env, target.store ?? target.beadsDir), store: target.store }
     sites.set(`${site.cwd}\0${site.env.BEADS_DIR ?? ""}`, site)
   }
@@ -556,15 +556,36 @@ export async function admitBdMutation(
 /** Verbs that create or adopt a ledger's database. */
 const LEDGER_CREATING_VERBS: Readonly<Record<string, true>> = { init: true, bootstrap: true }
 
-/** Whether a store directory holds a database yet: the embedded `embeddeddolt/` or the server-mode `dolt/`. */
-function hasDatabase(store: string): boolean {
-  return ["embeddeddolt", "dolt"].some((name) => {
-    try {
-      return statSync(join(store, name)).isDirectory()
-    } catch {
-      return false
-    }
-  })
+/** Flags and environment that point `bd` at a Dolt server, whose ledger may already exist without a local directory. */
+const SERVER_FLAG = /^--(?:server|shared-server|proxied-server|external|database)(?:$|[-=])/u
+const SERVER_ENV = /^BEADS_(?:DOLT_SERVER|DOLT_SHARED|PROXIED_SERVER|SHARED_SERVER)/u
+
+/**
+ * Whether `invocation` is a `bd init` or `bd bootstrap` that creates an embedded database in
+ * a store that has none, so there are no gates to verify yet.
+ *
+ * It must be identified positively. The store's `metadata.json` reads and names embedded mode,
+ * `config.yaml` says nothing about a server, the store holds no `embeddeddolt/` or `dolt/`
+ * directory, and neither the command nor the environment selects a Dolt server. A server-mode
+ * ledger can exist with none of these local directories, and anything unreadable counts as
+ * unknown, so every other case is verified as before.
+ */
+function freshEmbeddedCreation(invocation: BdInvocation, store: string, env: NodeJS.ProcessEnv): boolean {
+  if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] !== true) return false
+  if ([...invocation.globals, ...invocation.args].some((word) => SERVER_FLAG.test(word))) return false
+  if (Object.entries(env).some(([name, value]) => SERVER_ENV.test(name) && value !== undefined && value !== "")) return false
+  const metadata = readBounded(join(store, "metadata.json"))
+  if (metadata.kind !== "text") return false
+  let mode: unknown
+  try {
+    mode = (JSON.parse(metadata.text) as { dolt_mode?: unknown }).dolt_mode
+  } catch {
+    return false
+  }
+  if (mode !== "embedded") return false
+  const config = readBounded(join(store, "config.yaml"))
+  if (config.kind === "unreadable" || (config.kind === "text" && /^[^#\n]*server/imu.test(config.text))) return false
+  return !["embeddeddolt", "dolt"].some((name) => existsSync(join(store, name)))
 }
 
 /**

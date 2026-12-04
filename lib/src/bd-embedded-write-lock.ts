@@ -779,6 +779,8 @@ export type BdWriteShape = Pick<BdInvocation, "verb" | "args" | "globals">
 
 export type BdTargets = {
   get(invocation: BdWriteShape): BdTarget | undefined
+  /** Every `bd` write the planner saw, in command order, with the target it resolved (or unresolved). */
+  writes: ReadonlyArray<{ invocation: BdWriteShape; target: BdTarget }>
   /** The lock's plan from the same pass: the runner rewrite uses it, never a second resolution. */
   plan: WritePlan
 }
@@ -788,7 +790,9 @@ const targetKey = (invocation: BdWriteShape): string =>
 
 export function resolveBdTargets(command: string, cwd: string, env: NodeJS.ProcessEnv): BdTargets {
   const targets = new Map<string, BdTarget>()
+  const writes: Array<{ invocation: BdWriteShape; target: BdTarget }> = []
   const record = (invocation: BdInvocation, target: BdTarget): void => {
+    writes.push({ invocation: { verb: invocation.verb, args: invocation.args, globals: invocation.globals }, target })
     const key = targetKey(invocation)
     const earlier = targets.get(key)
     // One write spelled twice at two targets cannot be told apart: treat it as unknown.
@@ -806,7 +810,7 @@ export function resolveBdTargets(command: string, cwd: string, env: NodeJS.Proce
     observe: ({ invocation, ...target }) => record(invocation, target),
     unresolved: (invocation) => record(invocation, { unresolved: true }),
   })
-  return { get: (invocation) => targets.get(targetKey(invocation)), plan }
+  return { get: (invocation) => targets.get(targetKey(invocation)), writes, plan }
 }
 
 /** The part of a command the lock cannot place, and the shape that works instead. */

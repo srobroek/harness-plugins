@@ -386,6 +386,73 @@ describe("decideBdCloseParsed", () => {
       rmSync(repo, { recursive: true, force: true })
     }
   })
+
+  describe("closes are looked up as the write planner reads them", () => {
+    /** Two checkouts with embedded stores, and the `bd show` calls the gate makes. */
+    function twoRepos(): { a: string; b: string; seen: { cwd: string; ids: string[] }[]; done: () => void } {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "close-gate-planner-")))
+      for (const name of ["a", "b"]) {
+        mkdirSync(join(root, name, ".beads"), { recursive: true })
+        writeFileSync(join(root, name, ".beads", "metadata.json"), '{"backend":"dolt","dolt_mode":"embedded"}')
+      }
+      const seen: { cwd: string; ids: string[] }[] = []
+      setBdShowRunForTests((argv, cwd) => {
+        const ids = argv.slice(argv.indexOf("show") + 1).filter((word) => !word.startsWith("--"))
+        seen.push({ cwd, ids })
+        return { exitCode: 0, stdout: JSON.stringify(ids.map((id) => row(id, cwd.endsWith("/b") ? "gate" : "task"))) }
+      })
+      return { a: join(root, "a"), b: join(root, "b"), seen, done: () => rmSync(root, { recursive: true, force: true }) }
+    }
+
+    async function decide(command: string) {
+      const targets = resolveBdTargets(command, "/session/elsewhere", {})
+      return decideBdCloseParsed(parse(command), "/session/elsewhere", undefined, {}, targets)
+    }
+
+    test("arguments after `2>&1` still reach the close's own target", async () => {
+      const { a, seen, done } = twoRepos()
+      try {
+        expect(await decide(`cd ${a} && bd close x-1 2>&1 --reason "done" | tail -1`)).toBeUndefined()
+        expect(seen).toEqual([{ cwd: a, ids: ["x-1"] }])
+      } finally {
+        done()
+      }
+    })
+
+    test("the same id closed in two directories is looked up in both", async () => {
+      const { a, b, seen, done } = twoRepos()
+      try {
+        const decision = await decide(`cd ${a} && bd close x-1 2>&1 --reason one; cd ${b} && bd close x-1 --reason two`)
+        expect(decision).toEqual(expect.objectContaining({ block: true }))
+        expect(seen).toEqual([
+          { cwd: a, ids: ["x-1"] },
+          { cwd: b, ids: ["x-1"] },
+        ])
+      } finally {
+        done()
+      }
+    })
+
+    test("an id-shaped redirection target is not looked up", async () => {
+      const { a, seen, done } = twoRepos()
+      try {
+        expect(await decide(`cd ${a} && bd close x-1 --reason done > log-2`)).toBeUndefined()
+        expect(seen).toEqual([{ cwd: a, ids: ["x-1"] }])
+      } finally {
+        done()
+      }
+    })
+
+    test("a close the planner cannot place is refused when the command can select another store", async () => {
+      const { a, seen, done } = twoRepos()
+      try {
+        await expect(decide(`cd ${a} && env bd close x-1 --reason done`)).rejects.toThrow("gate types remain unverified")
+        expect(seen).toEqual([])
+      } finally {
+        done()
+      }
+    })
+  })
 })
 
 describe("denyReason", () => {

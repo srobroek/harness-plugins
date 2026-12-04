@@ -409,3 +409,52 @@ describe("admitBdMutation for a store without a database", () => {
     }
   })
 })
+
+describe("admitBdMutation exempts only a positively fresh embedded store", () => {
+  type Layout = { metadata?: string; config?: string }
+  function checkout({ metadata = '{"backend":"dolt","dolt_mode":"embedded"}', config }: Layout): string {
+    const root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-admit-mode-")))
+    mkdirSync(join(root, ".beads"))
+    writeFileSync(join(root, ".beads", "metadata.json"), metadata)
+    if (config !== undefined) writeFileSync(join(root, ".beads", "config.yaml"), config)
+    return root
+  }
+
+  async function verified(command: string, layout: Layout, env: NodeJS.ProcessEnv = {}): Promise<boolean> {
+    const root = checkout(layout)
+    const calls: string[] = []
+    const admitter = {
+      admit: async (cwd: string) => {
+        calls.push(cwd)
+        return undefined
+      },
+    } as unknown as GateAdmitter
+    try {
+      await admitBdMutation(command, root, env, admitter, Date.now() + 1_000)
+      return calls.length > 0
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  test("a commented config that never names a server still exempts", async () => {
+    expect(await verified("bd bootstrap --yes", { config: "# sync settings\nsync:\n  remote: x\n" })).toBe(false)
+  })
+
+  test.each([
+    ["server-mode metadata", "bd bootstrap --yes", { metadata: '{"backend":"dolt","dolt_mode":"server"}' }],
+    ["metadata without a mode", "bd bootstrap --yes", { metadata: '{"backend":"dolt"}' }],
+    ["unparseable metadata", "bd bootstrap --yes", { metadata: "{not json" }],
+    ["a config that names a server", "bd bootstrap --yes", { config: "dolt:\n  server-host: db.local\n" }],
+    ["bd init --server", "bd init --server --server-host db.local", {}],
+    ["bd init --shared-server", "bd init --shared-server", {}],
+    ["bd init --database", "bd init --database shared_db", {}],
+  ] as const)("verifies the gates with %s", async (_name, command, layout) => {
+    expect(await verified(command, layout)).toBe(true)
+  })
+
+  test("verifies the gates when the environment selects a Dolt server", async () => {
+    expect(await verified("bd bootstrap --yes", {}, { BEADS_DOLT_SERVER_HOST: "db.local" })).toBe(true)
+    expect(await verified("bd bootstrap --yes", {}, { BEADS_DOLT_SERVER_HOST: "" })).toBe(false)
+  })
+})

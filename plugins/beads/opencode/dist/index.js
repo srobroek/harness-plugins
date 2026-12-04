@@ -973,62 +973,54 @@ function closeSites(command) {
     return [];
   const out = [];
   for (const invocation of parsedInvocations2(parsed)) {
-    if (!invocation.verb || CLOSE_VERBS[invocation.verb.toLowerCase()] !== true)
+    if (!invocation.verb || !isCloseVerb(invocation.verb))
       continue;
-    const ids = [];
-    const dbArgs = [];
-    const args = invocation.args;
-    let verbSeen = false;
-    for (let i = 0;i < args.length; i++) {
-      const token = args[i];
-      if (token === undefined)
-        continue;
-      if (token.startsWith("-")) {
-        const flag = token.split("=", 1)[0] ?? "";
-        if (DB_VALUE_FLAGS[flag] === true) {
-          dbArgs.push(token);
-          const next = args[i + 1];
-          if (!token.includes("=") && next !== undefined) {
-            dbArgs.push(next);
-            i++;
-          }
-        } else if (token === "--global")
-          dbArgs.push(token);
-        else if (verbSeen && VALUE_FLAGS[flag] === true && !token.includes("=") && args[i + 1] !== undefined)
-          i++;
-        continue;
-      }
-      if (!verbSeen) {
-        if (token.toLowerCase() === invocation.verb.toLowerCase())
-          verbSeen = true;
-        continue;
-      }
-      if (BEAD_ID.test(token))
-        ids.push(token);
-    }
+    const { ids, dbArgs } = closeParts(invocation.args, invocation.verb);
     const beadsDir = leadingAssignments(invocation.position.argv).findLast((word) => word.startsWith("BEADS_DIR="))?.slice("BEADS_DIR=".length);
     const shape = {
       verb: invocation.verb,
-      args: shellArgs(invocation.position.raw, invocation.verb, invocation.globals) ?? args.slice(invocation.globals.length + 1),
+      args: invocation.args.slice(invocation.globals.length + 1),
       globals: invocation.globals
     };
     out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape });
   }
   return out;
 }
-function shellArgs(raw, verb, globals) {
-  const item = scanShell(raw).items.find((entry) => entry.kind === "command");
-  if (item === undefined || item.kind !== "command")
-    return;
-  const words = item.words.map((word) => word.value);
-  const lead = [...globals, verb];
-  for (let at = 0;at < words.length; at++) {
-    if ((words[at]?.split("/").pop() ?? "") !== "bd")
+function isCloseVerb(verb) {
+  return CLOSE_VERBS[verb.toLowerCase()] === true;
+}
+function closeParts(words, verb) {
+  const ids = [];
+  const dbArgs = [];
+  let verbSeen = false;
+  for (let i = 0;i < words.length; i++) {
+    const token = words[i];
+    if (token === undefined)
       continue;
-    if (lead.every((word, offset) => words[at + 1 + offset] === word))
-      return words.slice(at + 1 + lead.length);
+    if (token.startsWith("-")) {
+      const flag = token.split("=", 1)[0] ?? "";
+      if (DB_VALUE_FLAGS[flag] === true) {
+        dbArgs.push(token);
+        const next = words[i + 1];
+        if (!token.includes("=") && next !== undefined) {
+          dbArgs.push(next);
+          i++;
+        }
+      } else if (token === "--global")
+        dbArgs.push(token);
+      else if (verbSeen && VALUE_FLAGS[flag] === true && !token.includes("=") && words[i + 1] !== undefined)
+        i++;
+      continue;
+    }
+    if (!verbSeen) {
+      if (token.toLowerCase() === verb.toLowerCase())
+        verbSeen = true;
+      continue;
+    }
+    if (BEAD_ID.test(token))
+      ids.push(token);
   }
-  return;
+  return { ids, dbArgs };
 }
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 function leadingAssignments(argv) {
@@ -2514,7 +2506,9 @@ var ACCEPTED_SHAPES = "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||`
 var targetKey = (invocation) => [invocation.verb, ...invocation.args, "\x00", ...invocation.globals].join("\x00");
 function resolveBdTargets(command, cwd, env) {
   const targets = new Map;
+  const writes = [];
   const record = (invocation, target) => {
+    writes.push({ invocation: { verb: invocation.verb, args: invocation.args, globals: invocation.globals }, target });
     const key = targetKey(invocation);
     const earlier = targets.get(key);
     const same = earlier === undefined || ("unresolved" in earlier ? "unresolved" in target : !("unresolved" in target) && earlier.store === target.store && earlier.cwd === target.cwd && earlier.beadsDir === target.beadsDir);
@@ -2524,7 +2518,7 @@ function resolveBdTargets(command, cwd, env) {
     observe: ({ invocation, ...target }) => record(invocation, target),
     unresolved: (invocation) => record(invocation, { unresolved: true })
   });
-  return { get: (invocation) => targets.get(targetKey(invocation)), plan };
+  return { get: (invocation) => targets.get(targetKey(invocation)), writes, plan };
 }
 function planEmbeddedWrites(command, cwd, env, options = {}) {
   const { observe, unresolved, unplaced, classify = true } = options;
@@ -4062,7 +4056,7 @@ async function admitBdMutation(command, cwd, env, admitter, deadline, targetEnab
       return { block: true, reason: UNPLACED_WRITE };
     if (target === undefined || "unresolved" in target)
       continue;
-    if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] === true && !hasDatabase(target.store ?? target.beadsDir ?? join2(target.cwd, ".beads")))
+    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join2(target.cwd, ".beads"), env))
       continue;
     const site = { cwd: target.cwd, env: storeEnvironment(env, target.store ?? target.beadsDir), store: target.store };
     sites.set(`${site.cwd}\x00${site.env.BEADS_DIR ?? ""}`, site);
@@ -4079,14 +4073,30 @@ async function admitBdMutation(command, cwd, env, admitter, deadline, targetEnab
   return notice;
 }
 var LEDGER_CREATING_VERBS = { init: true, bootstrap: true };
-function hasDatabase(store) {
-  return ["embeddeddolt", "dolt"].some((name) => {
-    try {
-      return statSync3(join2(store, name)).isDirectory();
-    } catch {
-      return false;
-    }
-  });
+var SERVER_FLAG = /^--(?:server|shared-server|proxied-server|external|database)(?:$|[-=])/u;
+var SERVER_ENV = /^BEADS_(?:DOLT_SERVER|DOLT_SHARED|PROXIED_SERVER|SHARED_SERVER)/u;
+function freshEmbeddedCreation(invocation, store, env) {
+  if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] !== true)
+    return false;
+  if ([...invocation.globals, ...invocation.args].some((word) => SERVER_FLAG.test(word)))
+    return false;
+  if (Object.entries(env).some(([name, value]) => SERVER_ENV.test(name) && value !== undefined && value !== ""))
+    return false;
+  const metadata = readBounded(join2(store, "metadata.json"));
+  if (metadata.kind !== "text")
+    return false;
+  let mode;
+  try {
+    mode = JSON.parse(metadata.text).dolt_mode;
+  } catch {
+    return false;
+  }
+  if (mode !== "embedded")
+    return false;
+  const config = readBounded(join2(store, "config.yaml"));
+  if (config.kind === "unreadable" || config.kind === "text" && /^[^#\n]*server/imu.test(config.text))
+    return false;
+  return !["embeddeddolt", "dolt"].some((name) => existsSync3(join2(store, name)));
 }
 function storeExcluded(command, cwd, env) {
   if (env.BEADS_DIR !== undefined && env.BEADS_DIR !== "")
@@ -6098,25 +6108,59 @@ async function gateIdsAmongAsync(ids, dbArgs, cwd, deadline, env) {
 }
 async function decideBdCloseParsed(parsed, cwd = process.cwd(), deadline, env = process.env, targets) {
   const sharedDeadline = deadline ?? Date.now() + TIMEOUT_MS;
+  if (targets !== undefined)
+    return decideWithTargets(parsed, cwd, sharedDeadline, env, targets);
   for (const position of parsed.commands) {
     const invocations = closeSites(position.raw);
     if (invocations.length === 0)
       continue;
     const gates = new Set;
     for (const invocation of invocations) {
-      const site = lookupSite(invocation, cwd, env, targets?.get(invocation.shape));
+      const site = lookupSite(invocation, cwd, env, undefined);
       for (const id of await gateIdsAmongAsync(invocation.ids, invocation.dbArgs, site.cwd, sharedDeadline, site.env))
         gates.add(id);
     }
     if (gates.size > 0)
       return { block: true, reason: denyReason([...gates]) };
   }
+  return decideNested(parsed, cwd, sharedDeadline, env);
+}
+async function decideNested(parsed, cwd, deadline, env) {
   for (const child of parsed.nested) {
-    const decision = await decideBdCloseParsed(child, cwd, sharedDeadline, env);
+    const decision = await decideBdCloseParsed(child, cwd, deadline, env);
     if (decision)
       return decision;
   }
   return;
+}
+var STORE_SELECTOR2 = /BEADS_DIR|(?:^|[\s"'=;&|(])(?:-C|--db|--database|--directory|cd|pushd)(?=$|[\s"'=;&|)])/u;
+async function decideWithTargets(parsed, cwd, deadline, env, targets) {
+  const gates = new Set;
+  const seen = new Set;
+  for (const { invocation, target } of targets.writes) {
+    if (!isCloseVerb(invocation.verb))
+      continue;
+    const { ids, dbArgs } = closeParts([...invocation.globals, invocation.verb, ...invocation.args], invocation.verb);
+    for (const id of ids)
+      seen.add(id);
+    const site = lookupSite({}, cwd, env, target);
+    for (const id of await gateIdsAmongAsync(ids, dbArgs, site.cwd, deadline, site.env))
+      gates.add(id);
+  }
+  for (const position of parsed.commands) {
+    for (const close of closeSites(position.raw)) {
+      if (close.ids.some((id) => seen.has(id)))
+        continue;
+      if (STORE_SELECTOR2.test(parsed.command))
+        throw new Error("the gate cannot tell which ledger this bd close lands in; gate types remain unverified");
+      const site = lookupSite(close, cwd, env, undefined);
+      for (const id of await gateIdsAmongAsync(close.ids, close.dbArgs, site.cwd, deadline, site.env))
+        gates.add(id);
+    }
+  }
+  if (gates.size > 0)
+    return { block: true, reason: denyReason([...gates]) };
+  return decideNested(parsed, cwd, deadline, env);
 }
 function lookupSite(invocation, cwd, env, target) {
   if (target === undefined) {
