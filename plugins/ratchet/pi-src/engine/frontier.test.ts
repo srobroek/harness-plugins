@@ -238,6 +238,14 @@ describe("tied extremes (review P1)", () => {
 })
 
 describe("updateFrontier", () => {
+  test("P0: B and the newer D tie at a crowding distance of 3/5 in exact arithmetic: D is evicted", () => {
+    const frontier = [member("a", 0, [0, 20]), member("B", 1, [1, 17]), member("c", 2, [2, 10]), member("d", 3, [6, 2]), member("e", 4, [20, 0])]
+    const r = updateFrontier(frontier, member("D", 5, [4, 6]), 5)
+    expect(r.joined).toBe(false)
+    expect(ids(r.evicted)).toEqual(["D"])
+    expect(ids(r.members)).toContain("B")
+  })
+
   test("a dominated contender does not join", () => {
     const frontier = [member("a", 0, [2, 2])]
     const r = updateFrontier(frontier, member("c", 1, [1, 2]), 5)

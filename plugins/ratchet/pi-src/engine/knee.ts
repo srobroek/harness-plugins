@@ -3,10 +3,11 @@
  * Each target is min-max normalized across the members to [0, 1] (gain against the baseline differs
  * from the oriented value by a constant per target, so the normalized values are the same).
  * Targets with zero range are omitted. The knee has the smallest Euclidean distance to the ideal
- * point (1 on every target). Ties go to the oldest member. No curvature test runs.
+ * point (1 on every target). Distances within 8 ULP of the smallest are ties, and the oldest member wins. No curvature test runs.
  */
 
 import { axisOf, canonicalSum, type Point } from "./crowding.ts"
+import { toleranceFor } from "./tolerance.ts"
 
 export function kneeMember<T extends Point>(members: readonly T[]): T | undefined {
   const targets = members.reduce((n, m) => Math.max(n, m.values.length), 0)
@@ -22,14 +23,10 @@ export function kneeMember<T extends Point>(members: readonly T[]): T | undefine
   }
   const distance = (m: T) =>
     Math.sqrt(canonicalSum(bounds.map((b) => ((b.hi - (m.values[b.t] ?? 0) / b.scale) / b.range) ** 2)))
-  let best: T | undefined
-  let bestDistance = Infinity
-  for (const m of [...members].sort((a, b) => a.seq - b.seq)) {
-    const d = distance(m)
-    if (best === undefined || d < bestDistance) {
-      best = m
-      bestDistance = d
-    }
-  }
+  // Distances within rounding of the smallest are tied: the oldest of them wins.
+  const scored = [...members].sort((a, b) => a.seq - b.seq).map((m) => ({ m, d: distance(m) }))
+  const least = scored.reduce((x, s) => Math.min(x, s.d), Infinity)
+  const tol = Number.isFinite(least) ? toleranceFor(least) : 0
+  const best = scored.find((s) => s.d <= least + tol)?.m
   return best
 }
