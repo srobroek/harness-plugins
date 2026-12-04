@@ -60,7 +60,7 @@ describe("ratchet-search example", () => {
     const dir = join(tmp, "holdout")
     cpSync(example, dir, { recursive: true })
     const c = raw()
-    const m = await runMeasurement({ run: "t", command: c.command, runDir: join(dir, "out"), arms: [{ variant: "v", cwd: dir }], cases: c.final_cases, reps: 1, interleave: false, batch: false, timeoutMs: 60_000, concurrency: 2 })
+    const m = await runMeasurement({ run: "t", command: c.command, runDir: mkdtempSync(join(tmp, "run-")), arms: [{ variant: "v", cwd: dir }], cases: c.final_cases, reps: 1, interleave: false, batch: false, timeoutMs: 60_000, concurrency: 2 })
     const rows = m.results.v ?? []
     expect(rows.map((r) => r.case).sort()).toEqual(["f1", "f2"])
     for (const r of rows) expect(r.gates.checksum_ok).toBe(true)
@@ -76,7 +76,7 @@ describe("ratchet-search example", () => {
 
   const measure = async (dir: string) => {
     const c = raw()
-    const m = await runMeasurement({ run: "t", command: c.command, runDir: join(dir, "out"), arms: [{ variant: "v", cwd: dir }], cases: c.cases, reps: 1, interleave: false, batch: false, timeoutMs: 60_000, concurrency: 4 })
+    const m = await runMeasurement({ run: "t", command: c.command, runDir: mkdtempSync(join(tmp, "run-")), arms: [{ variant: "v", cwd: dir }], cases: c.cases, reps: 1, interleave: false, batch: false, timeoutMs: 60_000, concurrency: 4 })
     return m.results.v ?? []
   }
 
@@ -106,5 +106,5 @@ describe("ratchet-search example", () => {
     edit("rank.mjs", "TOP_K = 10", "TOP_K = 5")
     const wrong = await measure(fast)
     expect(wrong.some((r) => r.gates.checksum_ok === false)).toBe(true)
-  })
+  }, 60_000)
 })

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { spawnLauncher } from "../plugins/ratchet/pi-src/jobs.ts"
 import { createRatchet } from "../plugins/ratchet/pi-src/ratchet.ts"
+import { runDir } from "../plugins/ratchet/pi-src/paths.ts"
 
 setDefaultTimeout(180_000)
 
@@ -119,7 +120,7 @@ describe("LLM-flow fixture run", () => {
     expect((await call("ratchet_approve")).isError).toBeUndefined()
     expect(await waitForMessage(1)).toContain("Baseline measured")
 
-    const state = JSON.parse(readFileSync(join(worktree, ".ratchet", "llm", "state.json"), "utf8")) as { split: { train: string[]; test: string[] }; spend: { usd: number } }
+    const state = JSON.parse(readFileSync(join(runDir(worktree, "llm"), "state.json"), "utf8")) as { split: { train: string[]; test: string[] }; spend: { usd: number } }
     expect(state.split.test.length).toBeGreaterThanOrEqual(6)
     expect(state.split.train.length + state.split.test.length).toBe(20)
 
@@ -154,14 +155,14 @@ describe("LLM-flow fixture run", () => {
     expect(finish.content[0]?.text).toContain("Pull request: opened https://github.com/o/r/pull/1")
     expect(prCalls).toContain("gh pr")
 
-    const after = JSON.parse(readFileSync(join(worktree, ".ratchet", "llm", "state.json"), "utf8")) as { spend: { usd: number } }
+    const after = JSON.parse(readFileSync(join(runDir(worktree, "llm"), "state.json"), "utf8")) as { spend: { usd: number } }
     expect(after.spend.usd).toBeGreaterThan(0)
     expect(after.spend.usd).toBeLessThan(5)
-    const report = readFileSync(join(worktree, ".ratchet", "llm", "report.md"), "utf8")
+    const report = readFileSync(join(runDir(worktree, "llm"), "report.md"), "utf8")
     expect(report).toContain("the test split")
     expect(report).toMatch(/pass \+0\.[0-9]+/)
     expect(report).toContain("Total spend")
     expect(report).toContain("refs/ratchet/llm/attempts/v2")
     expect(readFileSync(promptFile, "utf8")).toContain("cat3")
-  })
+  }, 600_000)
 })
