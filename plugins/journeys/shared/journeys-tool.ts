@@ -175,6 +175,9 @@ function installRefusal(failure: FormulaFailure, repoRoot: string): string {
       return `ERROR unsafe formula destinations: ${paths}`
     case "divergent":
       return `ERROR refusing to overwrite divergent formula files: ${paths}`
+    case "destination-unreadable":
+    case "destination-unwritable":
+      return `ERROR unsafe formula destinations: ${paths} (${failure.code})`
   }
 }
 

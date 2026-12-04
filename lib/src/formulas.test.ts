@@ -289,3 +289,88 @@ describe("installFormulas with a formulas directory that cannot be searched", ()
     }
   })
 })
+
+describe("installFormulas never throws on filesystem state", () => {
+  const notRoot = process.getuid?.() === 0
+
+  test.skipIf(notRoot)("a later missing source is reported before any destination is looked at, in the default and collect modes", () => {
+    const { root, repo } = fixture()
+    const formulas = join(repo, ".beads", "formulas")
+    try {
+      mkdirSync(formulas, { recursive: true })
+      const missing = join(root, "shipped", "mol-beta.formula.toml")
+      rmSync(missing)
+      chmodSync(formulas, 0)
+      const options = { workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") }
+      expect(installFormulas(options).failure).toEqual({ kind: "source-missing", paths: [missing] })
+      expect(installFormulas({ ...options, refusals: "collect" }).failure).toEqual({ kind: "source-missing", paths: [missing] })
+    } finally {
+      chmodSync(formulas, 0o755)
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(notRoot)("an unsearchable formulas directory is a destination-unreadable refusal in every mode", () => {
+    const { root, repo } = fixture()
+    const formulas = join(repo, ".beads", "formulas")
+    try {
+      mkdirSync(formulas, { recursive: true })
+      chmodSync(formulas, 0)
+      const options = { workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") }
+      const alpha = join(formulas, "alpha.formula.toml")
+      for (const refusals of ["unsafe-first", "first", "collect"] as const) {
+        const result = installFormulas({ ...options, refusals })
+        expect(result.failure).toEqual({ kind: "destination-unreadable", paths: [alpha], code: "EACCES" })
+        expect(result.text).toBe(`cannot read formula destination (EACCES): ${alpha}`)
+      }
+    } finally {
+      chmodSync(formulas, 0o755)
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(notRoot)("an unreadable destination file is a destination-unreadable refusal in every mode", () => {
+    const { root, repo } = fixture()
+    const formulas = join(repo, ".beads", "formulas")
+    try {
+      mkdirSync(formulas, { recursive: true })
+      const alpha = join(formulas, "alpha.formula.toml")
+      writeFileSync(alpha, "formula = \"alpha\"\n")
+      chmodSync(alpha, 0)
+      const options = { workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") }
+      for (const refusals of ["unsafe-first", "first", "collect"] as const)
+        expect(installFormulas({ ...options, refusals }).failure).toEqual({ kind: "destination-unreadable", paths: [alpha], code: "EACCES" })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(notRoot)("an unwritable formulas directory is a destination-unwritable refusal", () => {
+    const { root, repo } = fixture()
+    const formulas = join(repo, ".beads", "formulas")
+    try {
+      mkdirSync(formulas, { recursive: true })
+      chmodSync(formulas, 0o555)
+      const result = installFormulas({ workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") })
+      expect(result.failure).toEqual({ kind: "destination-unwritable", paths: [join(formulas, "alpha.formula.toml")], code: "EACCES" })
+    } finally {
+      chmodSync(formulas, 0o755)
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("a symlink loop in the destination is a refusal, not a throw", () => {
+    const { root, repo } = fixture()
+    const formulas = join(repo, ".beads", "formulas")
+    try {
+      mkdirSync(formulas, { recursive: true })
+      symlinkSync(join(formulas, "alpha.formula.toml"), join(formulas, "alpha.formula.toml"))
+      const result = installFormulas({ workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") })
+      expect(result.ok).toBe(false)
+      expect(result.failure).toMatchObject({ kind: "destination-symlink" })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+

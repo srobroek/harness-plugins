@@ -167,6 +167,10 @@ function installRefusal(failure: FormulaFailure): string {
       return `required formula missing or unsafe: ${paths}`
     case "destination-not-directory":
       return `formula destination is not a directory: ${paths}`
+    case "destination-unreadable":
+      return `cannot read formula destination (${failure.code}): ${paths}`
+    case "destination-unwritable":
+      return `cannot write formula destination (${failure.code}): ${paths}`
     case "no-workspace":
     case "destination-not-file":
     case "destinations-unsafe":

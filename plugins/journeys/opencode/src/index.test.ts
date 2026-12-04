@@ -1,6 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFile } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -211,6 +211,39 @@ describe("installFormulas", () => {
     } finally {
       rmSync(source, { recursive: true, force: true })
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(process.getuid?.() === 0)("a missing second required formula is an ERROR text even when the formulas directory cannot be searched", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-eacces-")
+    const formulas = join(repo, ".beads", "formulas")
+    try {
+      mkdirSync(formulas, { recursive: true })
+      const missing = join(realpathSync(source), "journey-step-human-verification.formula.toml")
+      rmSync(missing)
+      chmodSync(formulas, 0)
+      expect(installFormulas(repo, false, "/", source)).toEqual({ ok: false, text: `ERROR required formula missing or unsafe: ${missing}` })
+    } finally {
+      chmodSync(formulas, 0o755)
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(process.getuid?.() === 0)("an unsearchable formulas directory is an ERROR text, not thrown", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-unreadable-")
+    const formulas = join(repo, ".beads", "formulas")
+    try {
+      mkdirSync(formulas, { recursive: true })
+      chmodSync(formulas, 0)
+      const first = join(realpathSync(repo), ".beads", "formulas", "journey-step-agentic-verification.formula.toml")
+      expect(installFormulas(repo, false, "/", source)).toEqual({ ok: false, text: `ERROR unsafe formula destinations: ${first} (EACCES)` })
+    } finally {
+      chmodSync(formulas, 0o755)
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
     }
   })
 

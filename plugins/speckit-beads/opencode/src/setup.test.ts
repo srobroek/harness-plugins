@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
@@ -169,6 +169,24 @@ describe("installFormulas and symlinks", () => {
     writeFileSync(first as string, "edited\n")
     expect(refusal()).toBe(`refusing divergent formula destination: ${first}`)
     expect(readFileSync(first as string, "utf8")).toBe("edited\n")
+  })
+
+  test.skipIf(process.getuid?.() === 0)("an unsearchable formulas directory throws a readable message, not the raw error", () => {
+    const repo = join(dir, "repo")
+    const formulas = join(repo, ".beads", "formulas")
+    mkdirSync(formulas, { recursive: true })
+    chmodSync(formulas, 0)
+    try {
+      let message = "no refusal"
+      try {
+        installFormulas(repo, src)
+      } catch (error) {
+        message = error instanceof Error ? error.message : String(error)
+      }
+      expect(message).toBe(`cannot read formula destination (EACCES): ${join(formulas, `${FORMULAS[0]}.formula.toml`)}`)
+    } finally {
+      chmodSync(formulas, 0o755)
+    }
   })
 
   test("a symlinked destination is named before a missing source", () => {

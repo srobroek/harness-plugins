@@ -27,6 +27,10 @@ export type FormulaInstall = {
    * - `first`: the first refusal of any kind, in formula order.
    * - `collect`: every symlinked or non-file destination, each with its own reason, ahead of
    *   divergent ones.
+   *
+   * `first` looks at each formula's source and destination together, in formula order. The other
+   * two check every shipped source before they look at any destination, so a destination that
+   * cannot be searched never hides a missing source.
    */
   refusals?: "unsafe-first" | "first" | "collect"
 }
@@ -42,6 +46,8 @@ export type FormulaFailure =
   | { kind: UnsafeDestination | "divergent"; paths: string[] }
   /** Several unsafe destinations (`refusals: "collect"`); `reasons[i]` is why `paths[i]` is unsafe. */
   | { kind: "destinations-unsafe"; paths: string[]; reasons: UnsafeDestination[] }
+  /** A path the install could not inspect, read or write (`EACCES`, `ELOOP`, ...); `code` is the error code. */
+  | { kind: "destination-unreadable" | "destination-unwritable"; paths: [string]; code: string }
 
 export type FormulaInstallResult = {
   ok: boolean
@@ -74,16 +80,30 @@ export function describeFormulaFailure(failure: FormulaFailure): string {
       return `refusing non-file formula destination: ${paths}`
     case "divergent":
       return `refusing to overwrite divergent formulas (pass force=true to replace them): ${paths}`
+    case "destination-unreadable":
+      return `cannot read formula destination (${failure.code}): ${paths}`
+    case "destination-unwritable":
+      return `cannot write formula destination (${failure.code}): ${paths}`
   }
 }
 
-/** `lstat` that treats a path below a non-directory (`ENOTDIR`) as absent, like a missing one. */
-function lstatOrAbsent(path: string): Stats | undefined {
+/** The error code of a thrown filesystem error. */
+function errorCode(error: unknown): string {
+  return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "UNKNOWN"
+}
+
+/**
+ * What `lstat` says about `path`: its stat, `undefined` when nothing is there (a missing path, or
+ * one below a non-directory), or the error code of any other failure such as `EACCES` or `ELOOP`.
+ */
+type Probe = { stat: Stats | undefined } | { code: string }
+
+function probe(path: string): Probe {
   try {
-    return lstatSync(path, { throwIfNoEntry: false })
+    return { stat: lstatSync(path, { throwIfNoEntry: false }) }
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOTDIR") return undefined
-    throw error
+    const code = errorCode(error)
+    return code === "ENOTDIR" ? { stat: undefined } : { code }
   }
 }
 
@@ -94,13 +114,6 @@ function isNonDirectory(path: string): boolean {
   } catch {
     return false
   }
-}
-
-/** The first symlink among `.beads` and `.beads/formulas`, the paths the copy writes through. */
-function symlinkBelow(repo: string): string | null {
-  for (const path of [join(repo, ".beads"), join(repo, ".beads", "formulas")])
-    if (lstatOrAbsent(path)?.isSymbolicLink()) return path
-  return null
 }
 
 /**
@@ -122,32 +135,55 @@ export function installFormulas(options: FormulaInstall): FormulaInstallResult {
     destination,
     failure,
   })
-  const link = symlinkBelow(repo)
-  if (link) return fail({ kind: "symlinked-directory", paths: [link] })
-  const beadsStat = lstatOrAbsent(beads)
+  const beadsProbe = probe(beads)
+  if ("code" in beadsProbe) return fail({ kind: "destination-unreadable", paths: [beads], code: beadsProbe.code })
+  const formulasProbe = probe(destination)
+  if ("code" in formulasProbe) return fail({ kind: "destination-unreadable", paths: [destination], code: formulasProbe.code })
+  const beadsStat = beadsProbe.stat
+  const destStat = formulasProbe.stat
+  if (beadsStat?.isSymbolicLink()) return fail({ kind: "symlinked-directory", paths: [beads] })
+  if (destStat?.isSymbolicLink()) return fail({ kind: "symlinked-directory", paths: [destination] })
   if (requireWorkspace && !beadsStat?.isDirectory()) return fail({ kind: "no-workspace", paths: [repo] })
   // A workspace root that is a file has no `.beads` below it, and none can be made.
   if (!beadsStat && isNonDirectory(repo)) return fail({ kind: "destination-not-directory", paths: [destination] })
   // A `.beads` that is a file has no formulas directory below it, and none can be made.
   if (beadsStat && !beadsStat.isDirectory()) return fail({ kind: "destination-not-directory", paths: [destination] })
-  const destStat = lstatOrAbsent(destination)
   if (destStat && !destStat.isDirectory()) return fail({ kind: "destination-not-directory", paths: [destination] })
+  const sourceOf = (name: string) => join(sourceDir, `${name}.formula.toml`)
+  /** Why the shipped formula cannot be used, or `undefined` when it is a regular file. */
+  const sourceRefusal = (name: string): FormulaFailure | undefined => {
+    const src = sourceOf(name)
+    const found = probe(src)
+    if ("code" in found || !found.stat) return { kind: "source-missing", paths: [src] }
+    if (found.stat.isSymbolicLink()) return { kind: "source-symlink", paths: [src] }
+    return found.stat.isFile() ? undefined : { kind: "source-missing", paths: [src] }
+  }
+  if (refusals !== "first")
+    for (const name of names) {
+      const refusal = sourceRefusal(name)
+      if (refusal) return fail(refusal)
+    }
   const copies: { src: string; dest: string; name: string }[] = []
   const unchanged: string[] = []
   const divergent: string[] = []
   const unsafe: { reason: UnsafeDestination; path: string }[] = []
   for (const name of names) {
-    const src = join(sourceDir, `${name}.formula.toml`)
+    const src = sourceOf(name)
     const dest = join(destination, `${name}.formula.toml`)
-    const srcStat = lstatSync(src, { throwIfNoEntry: false })
-    if (srcStat?.isSymbolicLink()) return fail({ kind: "source-symlink", paths: [src] })
-    // The first-refusal order is the old speckit one: a symlinked destination before a missing
-    // source. The other modes check the source first, so a destination that cannot be searched
-    // never hides a missing source.
-    let st = refusals === "first" ? lstatSync(dest, { throwIfNoEntry: false }) : undefined
-    if (st?.isSymbolicLink()) return fail({ kind: "destination-symlink", paths: [dest] })
-    if (!srcStat?.isFile()) return fail({ kind: "source-missing", paths: [src] })
-    if (refusals !== "first") st = lstatSync(dest, { throwIfNoEntry: false })
+    // The first-refusal order is the old speckit one: a symlinked source or destination before a
+    // missing source.
+    if (refusals === "first") {
+      const sourceProbe = probe(src)
+      if ("stat" in sourceProbe && sourceProbe.stat?.isSymbolicLink()) return fail({ kind: "source-symlink", paths: [src] })
+      const destProbe = probe(dest)
+      if ("code" in destProbe) return fail({ kind: "destination-unreadable", paths: [dest], code: destProbe.code })
+      if (destProbe.stat?.isSymbolicLink()) return fail({ kind: "destination-symlink", paths: [dest] })
+      const refusal = sourceRefusal(name)
+      if (refusal) return fail(refusal)
+    }
+    const found = probe(dest)
+    if ("code" in found) return fail({ kind: "destination-unreadable", paths: [dest], code: found.code })
+    const st = found.stat
     const reason: UnsafeDestination | undefined = st?.isSymbolicLink()
       ? "destination-symlink"
       : st && !st.isFile()
@@ -158,19 +194,41 @@ export function installFormulas(options: FormulaInstall): FormulaInstallResult {
       unsafe.push({ reason, path: dest })
       continue
     }
-    if (st && readFileSync(src).equals(readFileSync(dest))) {
-      unchanged.push(name)
-      continue
+    if (st) {
+      let shipped: Buffer
+      try {
+        shipped = readFileSync(src)
+      } catch {
+        return fail({ kind: "source-missing", paths: [src] })
+      }
+      let installed: Buffer
+      try {
+        installed = readFileSync(dest)
+      } catch (error) {
+        return fail({ kind: "destination-unreadable", paths: [dest], code: errorCode(error) })
+      }
+      if (shipped.equals(installed)) {
+        unchanged.push(name)
+        continue
+      }
+      if (refusals === "first" && !force) return fail({ kind: "divergent", paths: [dest] })
+      divergent.push(dest)
     }
-    if (st && refusals === "first" && !force) return fail({ kind: "divergent", paths: [dest] })
-    if (st) divergent.push(dest)
     copies.push({ src, dest, name })
   }
   if (unsafe.length > 0)
     return fail({ kind: "destinations-unsafe", paths: unsafe.map(({ path }) => path), reasons: unsafe.map(({ reason }) => reason) })
   if (divergent.length > 0 && !force) return fail({ kind: "divergent", paths: divergent })
-  mkdirSync(destination, { recursive: true })
-  for (const { src, dest } of copies) copyFileSync(src, dest)
+  let writing = destination
+  try {
+    mkdirSync(destination, { recursive: true })
+    for (const { src, dest } of copies) {
+      writing = dest
+      copyFileSync(src, dest)
+    }
+  } catch (error) {
+    return fail({ kind: "destination-unwritable", paths: [writing], code: errorCode(error) })
+  }
   const copied = copies.map(({ name }) => name)
   const text = copied.length > 0 ? `copied ${copied.join(", ")} into ${destination}` : `every formula already in ${destination}`
   return { ok: true, text, copied, unchanged, destination }
