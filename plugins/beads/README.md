@@ -485,7 +485,7 @@ For ordinary `bd` calls, precedence is a literal command-local `BEADS_DIR=`,
 then `options.store`, then the server's `BEADS_DIR`, then checkout discovery.
 Explicit database/directory CLI flags retain their existing semantics.
 The configured store supplies `BEADS_DIR` to shell children and every internal
-`bd` command, including admission checks and `bd prime`. This explicit selection
+`bd` command, including `bd prime`. This explicit selection
 also applies when the automatic `beads-dir-pin` gate is disabled. The write
 runner uses the canonical store path, so projects and worktrees sharing a ledger
 use its same `omp-embedded-write.lock` file.

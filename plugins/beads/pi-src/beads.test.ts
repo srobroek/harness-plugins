@@ -44,8 +44,9 @@ function fakePi() {
 
 type Session = { id: string; file?: string; parentSession?: string; cwd?: string }
 
-function ctxFor(session: Session) {
+function ctxFor(session: Session, notes: string[] = []) {
   return {
+    ui: { notify: (message: string) => { notes.push(message) } },
     cwd: session.cwd ?? repo,
     sessionManager: {
       getSessionId: () => session.id,
@@ -142,17 +143,27 @@ describe("tracked foreground handoff", () => {
       { gate: "another-command" }, { acceptance: { level: "verified", verify: [{id:"beads-progress",command:"other"}] } },
     ].entries()) {
       const input = { agent: "worker", async: true, task: "Bead: proj-123", options: { acceptance:{ level:"verified",verify:[] }, ...extra } }
-      expect(await f.emit("tool_call", {toolName:"subagent",toolCallId:`bad-async-${index}`,input}, ctxFor(ROOT))).toMatchObject({block:true})
+      const notes: string[] = []
+      expect(await f.emit("tool_call", {toolName:"subagent",toolCallId:`bad-async-${index}`,input}, ctxFor(ROOT, notes))).toBeUndefined()
+      expect(notes).toHaveLength(1)
     }
   })
 
-  test("ledger-free research passes; unconfigured async and malformed assignments do not launch", async () => {
+  test("an omitted async setting warns and still dispatches", async () => {
     const f = setup()
-    for (const [task, blocked] of [["Investigate proj-123", false], ["Bead: proj-123\nInvestigate", true], ["Bead: ???", true]] as const) {
+    const notes: string[] = []
+    const event = { toolName: "subagent", toolCallId: "ho-no-async", input: { agent: "worker", task: "Bead: proj-123\nDo it" } }
+    expect(await f.emit("tool_call", event, ctxFor(ROOT, notes))).toBeUndefined()
+    expect(notes).toHaveLength(1)
+  })
+
+  test("ledger-free research passes silently; untrackable assignments warn and still dispatch", async () => {
+    const f = setup()
+    for (const [task, warned] of [["Investigate proj-123", false], ["Bead: proj-123\nInvestigate", true], ["Bead: ???", true]] as const) {
       const event = { toolName: "subagent", toolCallId: `ho-${task}`, input: { agent: "researcher", async: true, task } }
-      const result = await f.emit("tool_call", event, ctxFor(ROOT))
-      if (blocked) expect(result).toMatchObject({ block: true })
-      else expect(result).toBeUndefined()
+      const notes: string[] = []
+      expect(await f.emit("tool_call", event, ctxFor(ROOT, notes))).toBeUndefined()
+      expect(notes.length).toBe(warned ? 1 : 0)
     }
   })
 })

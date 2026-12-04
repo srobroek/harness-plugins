@@ -4535,8 +4535,10 @@ function setupBeadsPi(pi, deps = {}) {
         actor: identityOf(ctx).actor,
         now: now()
       }), helper);
-      if (typeof binding === "string")
-        return { block: true, reason: binding };
+      if (typeof binding === "string") {
+        ctx.ui?.notify?.(`Beads handoff not tracked: ${binding}`, "warning");
+        return;
+      }
       if (binding)
         handoffs.set(key, binding);
       return;

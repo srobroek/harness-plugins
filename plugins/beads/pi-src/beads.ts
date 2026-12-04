@@ -174,7 +174,11 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
         store: bdStoreDir(ctx.cwd, pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor)),
         parent: ctx.sessionManager.getSessionFile(), actor: identityOf(ctx).actor, now: now(),
       }), helper)
-      if (typeof binding === "string") return { block: true, reason: binding }
+      if (typeof binding === "string") {
+        // Progress tracking could not be attached: warn and let the native dispatch run untracked.
+        ctx.ui?.notify?.(`Beads handoff not tracked: ${binding}`, "warning")
+        return undefined
+      }
       if (binding) handoffs.set(key, binding)
       return undefined
     }
