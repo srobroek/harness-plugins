@@ -91,17 +91,39 @@ export type Decision = {
 
 const NOT_KEPT = "not kept"
 
-const reason = (code: ReasonCode, text: string, fromTest: boolean): Reason => ({
+const joinNames = (names: readonly string[]) => names.join(", ")
+
+/**
+ * `trainText` is what the train split alone would have said. A test-derived reason shows it, never
+ * the full text, so the redacted reason is a function of train data only and cannot reveal whether
+ * the test split also failed.
+ */
+const reason = (code: ReasonCode, text: string, fromTest: boolean, trainText?: string): Reason => ({
   code,
   text,
   fromTest,
-  redacted: fromTest ? NOT_KEPT : text,
+  redacted: fromTest ? (trainText ?? NOT_KEPT) : text,
 })
+
+/** The first failing check in the policy's order, judged on the non-test splits alone. */
+function trainReasonText(input: PolicyInput): string | undefined {
+  const trainGates = [...new Set(input.failedGates.filter((g) => g.split !== "test").map((g) => g.gate))].sort()
+  if (trainGates.length > 0) return `gate false: ${joinNames(trainGates)}`
+  const guardOptions: GuardOptions = { intervals: input.stats.intervals, level: input.level, requiredSplits: input.requiredSplits }
+  const overTrain = input.guards.flatMap((g) => {
+    const check = checkGuard(g.splits, g.limit, guardOptions)
+    return check.ok && check.splits.some((s) => s.split !== "test" && !s.within) ? [g.name] : []
+  })
+  if (overTrain.length > 0) return `guard over budget: ${joinNames(overTrain)}`
+  const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits })
+  if (!stats.ok) return undefined
+  const down = stats.targets.filter((t) => t.perSplit.train === "down" || t.perSplit.all === "down")
+  return down.length > 0 ? `target worse beyond noise: ${joinNames(down.map((t) => t.name))}` : undefined
+}
 
 /** The reason text to show a reader that must not learn test results. */
 export const redactedReasons = (reasons: readonly Reason[]): string[] => reasons.map((r) => r.redacted)
 
-const joinNames = (names: readonly string[]) => names.join(", ")
 
 /**
  * Decide the fate of a candidate. Checks run in the order of the spec's table; the first row that
@@ -137,7 +159,7 @@ export function decideRatchet(input: PolicyInput): Decision {
     return {
       ...base,
       action: "revert",
-      reasons: [reason("gate_false", `gate false: ${joinNames(names)}`, fromTest)],
+      reasons: [reason("gate_false", `gate false: ${joinNames(names)}`, fromTest, trainReasonText(input))],
     }
   }
 
@@ -168,7 +190,7 @@ export function decideRatchet(input: PolicyInput): Decision {
       ...base,
       guards,
       action: "revert",
-      reasons: [reason("guard_over_budget", `guard over budget: ${joinNames(over.map((o) => o.name))}`, fromTest)],
+      reasons: [reason("guard_over_budget", `guard over budget: ${joinNames(over.map((o) => o.name))}`, fromTest, trainReasonText(input))],
     }
   }
 
@@ -190,7 +212,7 @@ export function decideRatchet(input: PolicyInput): Decision {
     return {
       ...withStats,
       action: "revert",
-      reasons: [reason("target_down", `target worse beyond noise: ${joinNames(down.map((t) => t.name))}`, fromTest)],
+      reasons: [reason("target_down", `target worse beyond noise: ${joinNames(down.map((t) => t.name))}`, fromTest, trainReasonText(input))],
     }
   }
 

@@ -3,6 +3,8 @@
  * and receive values, and no function here reads a file or the clock.
  */
 
+import { stableMean } from "./numeric.ts"
+
 export type Slot = { case: string; rep: number }
 
 export type Usage = { input?: number; output?: number; [key: string]: number | undefined }
@@ -251,23 +253,25 @@ export function withWallSeconds(row: ResultRow, wallSeconds: number): ResultRow 
 /** Mean of each metric over the reps of one case, keyed by case then metric. */
 export type CaseMeans = Record<string, Record<string, number>>
 
-/** A metric absent from a rep is skipped for that rep. */
+/**
+ * A metric absent from a rep is skipped for that rep. Values are summed in ascending order with
+ * compensation, so the mean depends only on the multiset of reps, not on row order.
+ */
 export function perCaseMeans(rows: readonly ResultRow[]): CaseMeans {
-  const sums = dict<Record<string, { sum: number; n: number }>>()
+  const values = dict<Record<string, number[]>>()
   for (const row of rows) {
-    const perCase = sums[row.case] ?? dict<{ sum: number; n: number }>()
-    sums[row.case] = perCase
+    const perCase = values[row.case] ?? dict<number[]>()
+    values[row.case] = perCase
     for (const [name, value] of Object.entries(row.metrics)) {
-      const acc = perCase[name] ?? { sum: 0, n: 0 }
-      perCase[name] = acc
-      acc.sum += value
-      acc.n += 1
+      const list = perCase[name] ?? []
+      perCase[name] = list
+      list.push(value)
     }
   }
   const out: CaseMeans = dict<Record<string, number>>()
-  for (const [c, metrics] of Object.entries(sums)) {
+  for (const [c, metrics] of Object.entries(values)) {
     const means = dict<number>()
-    for (const [name, { sum, n }] of Object.entries(metrics)) means[name] = sum / n
+    for (const [name, list] of Object.entries(metrics)) means[name] = stableMean(list)
     out[c] = means
   }
   return out
