@@ -11,8 +11,8 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { spawnLauncher } from "../plugins/ratchet/pi-src/jobs.ts"
-import { createRatchet } from "../plugins/ratchet/pi-src/ratchet.ts"
 import { runDir } from "../plugins/ratchet/pi-src/paths.ts"
+import { createRatchet } from "../plugins/ratchet/pi-src/ratchet.ts"
 
 setDefaultTimeout(180_000)
 
