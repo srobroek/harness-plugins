@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { ApprovalAuthority } from "./authority.ts"
 import { createRatchet, type RatchetDeps } from "./ratchet.ts"
 import { configPath, newState, readState, statePath, writeState } from "./state.ts"
@@ -325,7 +326,7 @@ describe("the live Inbox is never reached from a test", () => {
     const bin = mkdtempSync(join(tmpdir(), "ratchet-fakebin-"))
     const marker = join(bin, "spawned")
     // A stand-in `plannotator` that records that it was started. The guard must keep it from ever running.
-    writeFileSync(join(bin, "plannotator"), `#!/bin/sh\ntouch ${marker}\necho "plannotator 0.29.17"\n`, { mode: 0o755 })
+    writeExecutable(join(bin, "plannotator"), `#!/bin/sh\ntouch ${marker}\necho "plannotator 0.29.17"\n`)
     const savedPath = process.env.PATH
     try {
       const dir = repo("nolive")
