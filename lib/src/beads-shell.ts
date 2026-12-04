@@ -82,7 +82,15 @@ export function parsedInvocations(parsed: ParsedCommand | ParseFailure, executab
 export type CloseInvocation = { ids: string[]; dbArgs: string[]; beadsDir?: string }
 
 /** A close and the shape that names it among the command's resolved write targets. */
-export type CloseSite = CloseInvocation & { shape: { verb: string; args: string[]; globals: string[] } }
+export type CloseSite = CloseInvocation & {
+  shape: { verb: string; args: string[]; globals: string[] }
+  /**
+   * Whether the `bd` is the command itself, after assignments and a leading `!`, `if`, `then`,
+   * `do` or the like, as the write planner reads it. False behind a launcher such as `env`,
+   * `sudo`, `xargs` or `exec`, whose `bd` the planner does not place.
+   */
+  direct: boolean
+}
 const BEAD_ID = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?:\.\d+)*$/
 const CLOSE_VERBS: Record<string, true> = { close: true, done: true }
 const DB_VALUE_FLAGS: Record<string, true> = { "--db": true, "-C": true, "--directory": true }
@@ -98,7 +106,7 @@ const VALUE_FLAGS: Record<string, true> = {
 
 /** Extract close invocations from the shared parser, including recursively executed children. */
 export function closeInvocations(command: string): CloseInvocation[] {
-  return closeSites(command).map(({ shape: _shape, ...close }) => close)
+  return closeSites(command).map(({ shape: _shape, direct: _direct, ...close }) => close)
 }
 
 /** {@link closeInvocations}, each with the shape that finds its write target. */
@@ -117,9 +125,21 @@ export function closeSites(command: string): CloseSite[] {
       args: invocation.args.slice(invocation.globals.length + 1),
       globals: invocation.globals,
     }
-    out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape })
+    const direct = isDirect(invocation.position.argv)
+    out.push(beadsDir === undefined ? { ids, dbArgs, shape, direct } : { ids, dbArgs, beadsDir, shape, direct })
   }
   return out
+}
+
+/** Words the write planner reads past before a command's name. */
+const PLANNER_PREFIXES: ReadonlySet<string> = new Set(["!", "if", "elif", "while", "until", "then", "else", "do"])
+
+function isDirect(argv: readonly string[]): boolean {
+  for (const word of argv) {
+    if ((word.split("/").pop() ?? word) === "bd") return true
+    if (!ASSIGNMENT.test(word) && !PLANNER_PREFIXES.has(word)) return false
+  }
+  return false
 }
 
 /** Whether a `bd` verb closes beads: `close`, or its alias `done`. */

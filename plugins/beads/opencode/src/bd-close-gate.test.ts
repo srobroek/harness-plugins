@@ -452,6 +452,39 @@ describe("decideBdCloseParsed", () => {
         done()
       }
     })
+
+    test("a launcher close of an id a planned close also names is still checked", async () => {
+      const { a, b, done } = twoRepos()
+      try {
+        const command = `cd ${a} && bd close x-1 --reason one; BEADS_DIR=${b}/.beads env bd close x-1 --reason two`
+        await expect(decide(command)).rejects.toThrow("gate types remain unverified")
+      } finally {
+        done()
+      }
+    })
+
+    test("a launcher close in a command that selects no store is looked up in the session's directory", async () => {
+      const { seen, done } = twoRepos()
+      try {
+        expect(await decide("bd close x-1 --reason one; env bd close y-2 --reason two")).toBeUndefined()
+        expect(seen).toEqual([
+          { cwd: "/session/elsewhere", ids: ["x-1"] },
+          { cwd: "/session/elsewhere", ids: ["y-2"] },
+        ])
+      } finally {
+        done()
+      }
+    })
+
+    test("a planned close without a literal id is not taken for an unplaced one", async () => {
+      const { a, seen, done } = twoRepos()
+      try {
+        expect(await decide(`cd ${a} && bd close "$ID" --reason done`)).toBeUndefined()
+        expect(seen).toEqual([])
+      } finally {
+        done()
+      }
+    })
   })
 })
 

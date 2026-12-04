@@ -430,8 +430,9 @@ describe("admitBdMutation exempts only a positively fresh embedded store", () =>
       },
     } as unknown as GateAdmitter
     try {
-      await admitBdMutation(command, root, env, admitter, Date.now() + 1_000)
-      return calls.length > 0
+      const admission = await admitBdMutation(command, root, env, admitter, Date.now() + 1_000)
+      // Not exempted: either the gates are verified, or the command is refused before that.
+      return calls.length > 0 || admission?.block === true
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -455,6 +456,16 @@ describe("admitBdMutation exempts only a positively fresh embedded store", () =>
 
   test("verifies the gates when the environment selects a Dolt server", async () => {
     expect(await verified("bd bootstrap --yes", {}, { BEADS_DOLT_SERVER_HOST: "db.local" })).toBe(true)
+    expect(await verified("bd bootstrap --yes", {}, { BEADS_DOLT_PROXIED_SERVER: "1" })).toBe(true)
     expect(await verified("bd bootstrap --yes", {}, { BEADS_DOLT_SERVER_HOST: "" })).toBe(false)
+  })
+
+  test.each([
+    "BEADS_DOLT_SERVER_MODE=1 bd init",
+    "export BEADS_DOLT_SERVER_MODE=1; bd init",
+    "BEADS_DOLT_PROXIED_SERVER=1 bd bootstrap --yes",
+    "env BEADS_SHARED_SERVER_DIR=/srv/dolt bd bootstrap --yes",
+  ])("verifies the gates when the command selects a Dolt server: %j", async (command) => {
+    expect(await verified(command, {})).toBe(true)
   })
 })

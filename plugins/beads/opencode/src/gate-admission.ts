@@ -539,7 +539,7 @@ export async function admitBdMutation(
     if (target === undefined || "unresolved" in target) continue
     // `bd init` and `bd bootstrap` create the database a store's gates live in: before it exists
     // there is nothing to verify, and verifying would refuse the very command that creates it.
-    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join(target.cwd, ".beads"), env)) continue
+    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join(target.cwd, ".beads"), command, env)) continue
     const site = { cwd: target.cwd, env: storeEnvironment(env, target.store ?? target.beadsDir), store: target.store }
     sites.set(`${site.cwd}\0${site.env.BEADS_DIR ?? ""}`, site)
   }
@@ -556,9 +556,14 @@ export async function admitBdMutation(
 /** Verbs that create or adopt a ledger's database. */
 const LEDGER_CREATING_VERBS: Readonly<Record<string, true>> = { init: true, bootstrap: true }
 
-/** Flags and environment that point `bd` at a Dolt server, whose ledger may already exist without a local directory. */
+/**
+ * Flags and variables that point `bd` at a Dolt server or its data, whose ledger may already
+ * exist without a local directory (from the variables `bd` 1.3.1 reads).
+ */
 const SERVER_FLAG = /^--(?:server|shared-server|proxied-server|external|database)(?:$|[-=])/u
-const SERVER_ENV = /^BEADS_(?:DOLT_SERVER|DOLT_SHARED|PROXIED_SERVER|SHARED_SERVER)/u
+const SERVER_VARIABLE = "BEADS_(?:DOLT_(?:SERVER|SHARED|PROXIED|DATA_DIR|PORT|AUTO_START|REMOTESAPI)|PROXIED_SERVER|SHARED_SERVER)\\w*"
+const SERVER_ENV = new RegExp(`^${SERVER_VARIABLE}$`, "u")
+const SERVER_IN_COMMAND = new RegExp(`\\b${SERVER_VARIABLE}`, "u")
 
 /**
  * Whether `invocation` is a `bd init` or `bd bootstrap` that creates an embedded database in
@@ -566,13 +571,14 @@ const SERVER_ENV = /^BEADS_(?:DOLT_SERVER|DOLT_SHARED|PROXIED_SERVER|SHARED_SERV
  *
  * It must be identified positively. The store's `metadata.json` reads and names embedded mode,
  * `config.yaml` says nothing about a server, the store holds no `embeddeddolt/` or `dolt/`
- * directory, and neither the command nor the environment selects a Dolt server. A server-mode
- * ledger can exist with none of these local directories, and anything unreadable counts as
- * unknown, so every other case is verified as before.
+ * directory, and neither the command (a flag, a prefix, an `export` anywhere in it) nor the
+ * environment selects a Dolt server. A server-mode ledger can exist with none of these local
+ * directories, and anything unreadable counts as unknown, so every other case is verified.
  */
-function freshEmbeddedCreation(invocation: BdInvocation, store: string, env: NodeJS.ProcessEnv): boolean {
+function freshEmbeddedCreation(invocation: BdInvocation, store: string, command: string, env: NodeJS.ProcessEnv): boolean {
   if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] !== true) return false
   if ([...invocation.globals, ...invocation.args].some((word) => SERVER_FLAG.test(word))) return false
+  if (SERVER_IN_COMMAND.test(command)) return false
   if (Object.entries(env).some(([name, value]) => SERVER_ENV.test(name) && value !== undefined && value !== "")) return false
   const metadata = readBounded(join(store, "metadata.json"))
   if (metadata.kind !== "text") return false

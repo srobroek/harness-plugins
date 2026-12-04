@@ -184,9 +184,10 @@ const STORE_SELECTOR = /BEADS_DIR|(?:^|[\s"'=;&|(])(?:-C|--db|--database|--direc
  *
  * Each close the planner saw is looked up where it lands, with the ids and store flags taken
  * from the words `bd` receives, so a redirection (`2>&1`, `> file`) neither hides its target
- * nor adds an id. A top-level close the planner did not see is looked up in the session's
- * directory only when nothing in the command can select another store; otherwise it is
- * refused, since its gate type cannot be read first.
+ * nor adds an id. Closes are matched by where they stand, never by id: a top-level close
+ * behind a launcher (`env`, `sudo`, `xargs`, ...) is one the planner cannot place, and so is
+ * any direct close beyond the ones the planner saw. Such a close is refused when the command
+ * could select another store, and looked up in the session's directory otherwise.
  */
 async function decideWithTargets(
   parsed: ParsedCommand,
@@ -196,19 +197,20 @@ async function decideWithTargets(
   targets: BdTargets,
 ): Promise<{ block: true; reason: string } | undefined> {
   const gates = new Set<string>()
-  const seen = new Set<string>()
+  let planned = 0
   for (const { invocation, target } of targets.writes) {
     if (!isCloseVerb(invocation.verb)) continue
+    planned++
     const { ids, dbArgs } = closeParts([...invocation.globals, invocation.verb, ...invocation.args], invocation.verb)
-    for (const id of ids) seen.add(id)
     const site = lookupSite({}, cwd, env, target)
     for (const id of await gateIdsAmongAsync(ids, dbArgs, site.cwd, deadline, site.env)) gates.add(id)
   }
-  for (const position of parsed.commands) {
-    for (const close of closeSites(position.raw)) {
-      if (close.ids.some((id) => seen.has(id))) continue
-      if (STORE_SELECTOR.test(parsed.command))
-        throw new Error("the gate cannot tell which ledger this bd close lands in; gate types remain unverified")
+  const closes = parsed.commands.flatMap((position) => closeSites(position.raw))
+  const unplaced = closes.filter((close) => !close.direct)
+  if (unplaced.length > 0 || closes.length - unplaced.length > planned) {
+    if (STORE_SELECTOR.test(parsed.command))
+      throw new Error("the gate cannot tell which ledger this bd close lands in; gate types remain unverified")
+    for (const close of closes.length - unplaced.length > planned ? closes : unplaced) {
       const site = lookupSite(close, cwd, env, undefined)
       for (const id of await gateIdsAmongAsync(close.ids, close.dbArgs, site.cwd, deadline, site.env)) gates.add(id)
     }

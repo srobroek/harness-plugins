@@ -980,9 +980,20 @@ function closeSites(command) {
       args: invocation.args.slice(invocation.globals.length + 1),
       globals: invocation.globals
     };
-    out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape });
+    const direct = isDirect(invocation.position.argv);
+    out.push(beadsDir === undefined ? { ids, dbArgs, shape, direct } : { ids, dbArgs, beadsDir, shape, direct });
   }
   return out;
+}
+var PLANNER_PREFIXES = new Set(["!", "if", "elif", "while", "until", "then", "else", "do"]);
+function isDirect(argv) {
+  for (const word of argv) {
+    if ((word.split("/").pop() ?? word) === "bd")
+      return true;
+    if (!ASSIGNMENT.test(word) && !PLANNER_PREFIXES.has(word))
+      return false;
+  }
+  return false;
 }
 function isCloseVerb(verb) {
   return CLOSE_VERBS[verb.toLowerCase()] === true;
@@ -3744,7 +3755,7 @@ async function admitBdMutation(command, cwd, env, admitter, deadline, targetEnab
       return { block: true, reason: UNPLACED_WRITE };
     if (target === undefined || "unresolved" in target)
       continue;
-    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join2(target.cwd, ".beads"), env))
+    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join2(target.cwd, ".beads"), command, env))
       continue;
     const site = { cwd: target.cwd, env: storeEnvironment(env, target.store ?? target.beadsDir), store: target.store };
     sites.set(`${site.cwd}\x00${site.env.BEADS_DIR ?? ""}`, site);
@@ -3762,11 +3773,15 @@ async function admitBdMutation(command, cwd, env, admitter, deadline, targetEnab
 }
 var LEDGER_CREATING_VERBS = { init: true, bootstrap: true };
 var SERVER_FLAG = /^--(?:server|shared-server|proxied-server|external|database)(?:$|[-=])/u;
-var SERVER_ENV = /^BEADS_(?:DOLT_SERVER|DOLT_SHARED|PROXIED_SERVER|SHARED_SERVER)/u;
-function freshEmbeddedCreation(invocation, store, env) {
+var SERVER_VARIABLE = "BEADS_(?:DOLT_(?:SERVER|SHARED|PROXIED|DATA_DIR|PORT|AUTO_START|REMOTESAPI)|PROXIED_SERVER|SHARED_SERVER)\\w*";
+var SERVER_ENV = new RegExp(`^${SERVER_VARIABLE}$`, "u");
+var SERVER_IN_COMMAND = new RegExp(`\\b${SERVER_VARIABLE}`, "u");
+function freshEmbeddedCreation(invocation, store, command, env) {
   if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] !== true)
     return false;
   if ([...invocation.globals, ...invocation.args].some((word) => SERVER_FLAG.test(word)))
+    return false;
+  if (SERVER_IN_COMMAND.test(command))
     return false;
   if (Object.entries(env).some(([name, value]) => SERVER_ENV.test(name) && value !== undefined && value !== ""))
     return false;
@@ -4145,23 +4160,22 @@ async function decideNested(parsed, cwd, deadline, env) {
 var STORE_SELECTOR2 = /BEADS_DIR|(?:^|[\s"'=;&|(])(?:-C|--db|--database|--directory|cd|pushd)(?=$|[\s"'=;&|)])/u;
 async function decideWithTargets(parsed, cwd, deadline, env, targets) {
   const gates = new Set;
-  const seen = new Set;
+  let planned = 0;
   for (const { invocation, target } of targets.writes) {
     if (!isCloseVerb(invocation.verb))
       continue;
+    planned++;
     const { ids, dbArgs } = closeParts([...invocation.globals, invocation.verb, ...invocation.args], invocation.verb);
-    for (const id of ids)
-      seen.add(id);
     const site = lookupSite({}, cwd, env, target);
     for (const id of await gateIdsAmongAsync(ids, dbArgs, site.cwd, deadline, site.env))
       gates.add(id);
   }
-  for (const position of parsed.commands) {
-    for (const close of closeSites(position.raw)) {
-      if (close.ids.some((id) => seen.has(id)))
-        continue;
-      if (STORE_SELECTOR2.test(parsed.command))
-        throw new Error("the gate cannot tell which ledger this bd close lands in; gate types remain unverified");
+  const closes = parsed.commands.flatMap((position) => closeSites(position.raw));
+  const unplaced = closes.filter((close) => !close.direct);
+  if (unplaced.length > 0 || closes.length - unplaced.length > planned) {
+    if (STORE_SELECTOR2.test(parsed.command))
+      throw new Error("the gate cannot tell which ledger this bd close lands in; gate types remain unverified");
+    for (const close of closes.length - unplaced.length > planned ? closes : unplaced) {
       const site = lookupSite(close, cwd, env, undefined);
       for (const id of await gateIdsAmongAsync(close.ids, close.dbArgs, site.cwd, deadline, site.env))
         gates.add(id);

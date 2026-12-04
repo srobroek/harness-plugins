@@ -989,7 +989,7 @@ var VALUE_FLAGS = {
   "--type": true
 };
 function closeInvocations(command) {
-  return closeSites(command).map(({ shape: _shape, ...close }) => close);
+  return closeSites(command).map(({ shape: _shape, direct: _direct, ...close }) => close);
 }
 function closeSites(command) {
   const parsed = parse(command);
@@ -1006,9 +1006,20 @@ function closeSites(command) {
       args: invocation.args.slice(invocation.globals.length + 1),
       globals: invocation.globals
     };
-    out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape });
+    const direct = isDirect(invocation.position.argv);
+    out.push(beadsDir === undefined ? { ids, dbArgs, shape, direct } : { ids, dbArgs, beadsDir, shape, direct });
   }
   return out;
+}
+var PLANNER_PREFIXES = new Set(["!", "if", "elif", "while", "until", "then", "else", "do"]);
+function isDirect(argv) {
+  for (const word of argv) {
+    if ((word.split("/").pop() ?? word) === "bd")
+      return true;
+    if (!ASSIGNMENT.test(word) && !PLANNER_PREFIXES.has(word))
+      return false;
+  }
+  return false;
 }
 function isCloseVerb(verb) {
   return CLOSE_VERBS[verb.toLowerCase()] === true;
