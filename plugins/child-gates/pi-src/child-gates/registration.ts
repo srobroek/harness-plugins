@@ -42,7 +42,12 @@ export type PackageReader = (name: string) => {
   resolveExtension(extension: string): string | undefined
 } | undefined
 
+/** Packages whose Pi extension was retired (skills only now); listing one is ignored with a migration warning. */
+export const RETIRED_PACKAGES: readonly string[] = ["@srobroek/pi-chezmoi-editor"]
+
 export type RegistrationPlan = {
+  /** Retired package names the configuration still lists; ignored, never fatal. */
+  retiredPackages: string[]
   extensions: Array<{ id: string; path: string }>
   registeredPackages: string[]
   missingPackages: string[]
@@ -76,12 +81,17 @@ export function buildRegistrationPlan(
   const registeredPackages: string[] = []
   const missingPackages: string[] = []
   const brokenPackages: RegistrationPlan["brokenPackages"] = []
+  const retiredPackages: string[] = []
   const seenPackages = new Set<string>()
   const seenPaths = new Set(skipPaths)
 
   for (const name of registrationOrder(packageNames, extraPackages)) {
     if (seenPackages.has(name)) continue
     seenPackages.add(name)
+    if (RETIRED_PACKAGES.includes(name)) {
+      retiredPackages.push(name)
+      continue
+    }
     const installed = readPackage(name)
     if (!installed) {
       missingPackages.push(name)
@@ -114,7 +124,7 @@ export function buildRegistrationPlan(
     if (packageHasExtension) registeredPackages.push(name)
   }
 
-  return { extensions, registeredPackages, missingPackages, brokenPackages }
+  return { extensions, registeredPackages, missingPackages, brokenPackages, retiredPackages }
 }
 
 /** `plan` with the sentinel last, when a package is broken or `problems` keeps the gates out of force. */

@@ -94,6 +94,7 @@ function registrationOrder(packageNames, extras) {
   const leading = LEADING_PACKAGES;
   return [...new Set([...packageNames.filter((name) => leading.includes(name)), ...extras, ...packageNames.filter((name) => !leading.includes(name))])];
 }
+var RETIRED_PACKAGES = ["@srobroek/pi-chezmoi-editor"];
 function isStringArray(value) {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
@@ -107,12 +108,17 @@ function buildRegistrationPlan(readPackage, extraPackages = [], packageNames = D
   const registeredPackages = [];
   const missingPackages = [];
   const brokenPackages = [];
+  const retiredPackages = [];
   const seenPackages = new Set;
   const seenPaths = new Set(skipPaths);
   for (const name of registrationOrder(packageNames, extraPackages)) {
     if (seenPackages.has(name))
       continue;
     seenPackages.add(name);
+    if (RETIRED_PACKAGES.includes(name)) {
+      retiredPackages.push(name);
+      continue;
+    }
     const installed = readPackage(name);
     if (!installed) {
       missingPackages.push(name);
@@ -145,7 +151,7 @@ function buildRegistrationPlan(readPackage, extraPackages = [], packageNames = D
     if (packageHasExtension)
       registeredPackages.push(name);
   }
-  return { extensions, registeredPackages, missingPackages, brokenPackages };
+  return { extensions, registeredPackages, missingPackages, brokenPackages, retiredPackages };
 }
 function resolveInside(root, extension) {
   try {

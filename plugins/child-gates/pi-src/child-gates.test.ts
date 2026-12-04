@@ -156,14 +156,24 @@ describe("child-gates registration plan", () => {
       reason: "pi.extensions[1] './missing.js' does not resolve to an installed file",
     }])
   })
-  test("a skills-only package (no pi.extensions) is neither registered nor marked broken", () => {
-    const plan = buildRegistrationPlan(readerFor({ "@srobroek/pi-chezmoi-editor": { root: "/agent/npm/node_modules/chezmoi" } }), [], [])
-    expect(DEFAULT_PACKAGES).not.toContain("@srobroek/pi-chezmoi-editor")
-    expect(plan.brokenPackages.map((p) => p.name)).not.toContain("@srobroek/pi-chezmoi-editor")
+  test("a retired extension package listed in extraPackages is ignored with a notice, never broken", () => {
+    const chezmoi = "@srobroek/pi-chezmoi-editor"
+    const skillsOnly = { root: "/agent/npm/node_modules/chezmoi" }
+    const plan = buildRegistrationPlan(readerFor({ [chezmoi]: skillsOnly }), [chezmoi, "@acme/pi-gate"])
+    expect(DEFAULT_PACKAGES).not.toContain(chezmoi)
+    expect(plan.retiredPackages).toEqual([chezmoi])
+    expect(plan.brokenPackages).toEqual([])
+    expect(plan.missingPackages).not.toContain(chezmoi)
+    expect(plan.missingPackages).toContain("@acme/pi-gate")
+  })
+
+  test("other skills-only extras stay fail-closed", () => {
+    const plan = buildRegistrationPlan(readerFor({ "@acme/skills": { root: "/x" } }), ["@acme/skills"])
+    expect(plan.brokenPackages).toEqual([{ name: "@acme/skills", reason: "package.json has no pi.extensions entries" }])
   })
 
   test("includes configured extra packages once, after the leading packages", () => {
-    const plan = buildRegistrationPlan(readerFor({}), ["@acme/pi-gate", "cc-safety-net"], [])
+    const plan = buildRegistrationPlan(readerFor({}), ["@acme/pi-gate", "cc-safety-net"])
     expect(DEFAULT_PACKAGES).toEqual([
       "cc-safety-net",
       "@srobroek/pi-safety",
@@ -173,7 +183,7 @@ describe("child-gates registration plan", () => {
       "@srobroek/pi-worktrunk-merge-policy",
       "context-mode",
     ])
-    expect(plan.missingPackages).toEqual(["@acme/pi-gate", "cc-safety-net"])
+    expect(plan.missingPackages).toEqual(["cc-safety-net", "@acme/pi-gate", ...DEFAULT_PACKAGES.filter((name) => name !== "cc-safety-net")])
   })
 })
 
