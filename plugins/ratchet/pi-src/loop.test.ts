@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -160,6 +161,7 @@ describe("LoopDriver", () => {
 describe("pause", () => {
   test("persists across a reload and excludes the paused time", () => {
     const dir = mkdtempSync(join(tmpdir(), "ratchet-loop-"))
+    execFileSync("git", ["init", "-q", dir])
     try {
       const file = statePath(dir, "r1")
       const s = running()

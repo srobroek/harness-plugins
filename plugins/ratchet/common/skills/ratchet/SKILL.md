@@ -14,7 +14,7 @@ decide whether a round stays.
 ## Rules
 
 - Obey the gate. Never overrule it.
-- Never write `state.json` or `config.json` under `.ratchet/<run>/`. The plugin refuses those writes.
+- Never write in the run directory (`<git-common-dir>/ratchet/<run>/`, shown by `ratchet_init` and `ratchet_status`): config, state, results and reports live there, outside the worktree. The plugin refuses write and edit calls on it, and bash commands that name it.
 - Edit only the worktree that `ratchet_init` returns. Edit only the change paths.
 - Make one idea per round. The analyzer subagent proposes the idea. You apply it.
 - Keep test data out of the analyzer's input. The analyzer sees training data only.
@@ -40,7 +40,7 @@ decide whether a round stays.
 4. **Rounds.** Follow `references/round.md`. When the gate message names a fired stop rule, stop.
 5. **Finish.** Call `ratchet_finish`. It writes `report.md`, leaves the run branch at the best commit,
    measures `final_cases` when the config has them, and opens the pull request that the approved setup
-   asked for (`ready` by default, `draft`, or `off`). Tell the user where `report.md` and the run branch
+   asked for (`ready` by default, `draft`, or `off`). Tell the user where `report.md` (in the run directory) and the run branch
    are, and the pull request address. The user can run `/ratchet finalize` to split the kept changes
    into branches that share no file; it asks the user before it creates them.
 

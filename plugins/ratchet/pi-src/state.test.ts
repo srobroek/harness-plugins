@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -8,6 +9,7 @@ import { newState, readState, statePath, writeState } from "./state.ts"
 let root: string
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "ratchet-state-"))
+  for (const d of ["wt", "wt2"]) execFileSync("git", ["init", "-q", join(root, d)])
 })
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
@@ -34,7 +36,7 @@ describe("state.json", () => {
     const next = { ...s, phase: "approved" as const }
     writeState(file, next)
     expect(readState(file)?.phase).toBe("approved")
-    expect(readdirSync(join(root, "wt2", ".ratchet", "r1")).includes("state.json")).toBe(true)
+    expect(readdirSync(join(root, "wt2", ".git", "ratchet", "r1")).includes("state.json")).toBe(true)
   })
   test("a missing file reads as undefined", () => {
     expect(readState(join(root, "none", "state.json"))).toBeUndefined()

@@ -57,5 +57,5 @@ traces.
 ## Rules
 
 - Make the command deterministic in its inputs. Leave only the noise that you want to measure.
-- Do not read or write `.ratchet/`.
+- Do not write in the run directory `<git-common-dir>/ratchet/<run>/` (its path is in the `ratchet_init` result and in `ratchet_status`). Do not name it in a shell command. You may read `status.md` and `report.md` there.
 - Finish each execution inside the configured timeout.

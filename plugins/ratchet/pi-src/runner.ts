@@ -11,7 +11,7 @@
  * execution replaces the rows of the slots it ran.
  */
 
-import { type ChildProcess, spawn } from "node:child_process"
+import { type ChildProcess, execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
@@ -27,6 +27,8 @@ import {
   slotKey,
   withWallSeconds,
 } from "./engine/rows.ts"
+import { isInside } from "./paths.ts"
+import { groupLiveMembers, pidsWithEnv, procAvailable, waitWorktreeIdle, worktreeHolders } from "./proc.ts"
 import { stripGitLocalVars } from "./workspace.ts"
 
 /**
@@ -94,7 +96,7 @@ export type RunnerConfig = {
   run: string
   /** Shell command, run with `sh -c` in each arm's `cwd`. */
   command: string
-  /** Directory for this measurement's per-variant output. */
+  /** Directory for this measurement's per-variant output. Must lie outside every arm's tree: use `RunWorkspace.runDir` (`paths.ts`). */
   runDir: string
   arms: readonly Arm[]
   cases: readonly string[]
@@ -141,6 +143,14 @@ export type RunnerConfig = {
   release?: () => void | Promise<void>
   /** Called at each step of a journaled row publication. A throw simulates a crash there (tests). */
   onPublishStep?: (step: PublishStep) => void
+  /** Writes an in-flight record. Default: an atomic write. A throw simulates a full disk (tests). */
+  writeRecord?: (file: string, text: string) => void
+  /** How long a process outside the harness's group may take to end before the worktree is refused. Default 2000. */
+  idleWaitMs?: number
+  /** Whether a process group has a live member. Default: `/proc` or `kill(-pgid, 0)`. A test replaces it. */
+  groupAlive?: (pgid: number) => boolean
+  /** How long the harness's group may take to disappear after teardown before the execution is refused. Default 5000. */
+  groupGoneMs?: number
 }
 
 /** Points of a journaled row publication where an interruption can be simulated (tests). */
@@ -197,6 +207,8 @@ type Exit = {
   metricText: string
   /** True when a METRIC or GATE line was dropped for size, so the protocol output is incomplete. */
   protocolOverflow: boolean
+  /** The durable record of the process group could not be written: the group was killed and the execution did not count. */
+  recordError?: Error
 }
 
 const KEPT_LINE = /^\s*(?:METRIC|GATE)\s/
@@ -256,8 +268,6 @@ function runProcess(
 ): Promise<Exit> {
   return new Promise((resolveExit) => {
     const child = spawn("sh", ["-c", command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
-    // Synchronous, so no await separates the spawn from the durable record of its process group.
-    if (child.pid !== undefined) onSpawn?.(child.pid)
     const out = captureStream()
     const err = captureStream()
     child.stdout?.on("data", (c: Buffer) => out.write(c))
@@ -266,6 +276,7 @@ function runProcess(
     let aborted = false
     let exitCode: number | undefined
     let done = false
+    let recordError: Error | undefined
     let terminating = false
     let killTimer: ReturnType<typeof setTimeout> | undefined
     let drainTimer: ReturnType<typeof setTimeout> | undefined
@@ -313,6 +324,7 @@ function runProcess(
         stderr: e.log,
         metricText: `${o.kept}${e.kept}`,
         protocolOverflow: o.overflow || e.overflow,
+        ...(recordError ? { recordError } : {}),
       })
     }
     child.on("error", (e) => {
@@ -326,6 +338,17 @@ function runProcess(
       startDrain()
     })
     child.on("close", (code) => finish(code ?? exitCode ?? 1))
+    // The durable record of the process group is written last and synchronously, so no await separates the
+    // spawn from it, and every teardown above is installed first. When the write fails the group is killed
+    // at once and the execution fails: a harness that nobody recorded must not run on.
+    if (child.pid !== undefined) {
+      try {
+        onSpawn?.(child.pid)
+      } catch (e) {
+        recordError = e instanceof Error ? e : new Error(String(e))
+        finish(1)
+      }
+    }
   })
 }
 
@@ -471,11 +494,33 @@ const canonical = (dir: string): string => {
   }
 }
 
+/** The real path of the Git worktree root that holds `dir`; `dir` itself when it is not in a worktree. */
+function worktreeRoot(dir: string): string {
+  try {
+    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      env: stripGitLocalVars(process.env),
+    }).trim()
+    return canonical(top)
+  } catch {
+    return canonical(dir)
+  }
+}
+
 /**
  * A named commit needs a checkout function, and arms that share a real `cwd` read one checkout, so each
  * needs a commit. Returns whether a checkout is shared.
  */
 function checkArms(cfg: RunnerConfig): boolean {
+  // Durable data inside a measured tree is deleted by the harness's own `git clean` and staged by its `git add`.
+  // The tree is the Git worktree root, not the command's cwd: a cwd in a subdirectory still checks out the root.
+  for (const arm of cfg.arms) {
+    const tree = worktreeRoot(arm.cwd)
+    if (isInside(arm.cwd, cfg.runDir) || isInside(tree, cfg.runDir))
+      throw new Error(`run directory ${cfg.runDir} is inside the measured tree ${tree} of ${arm.variant}; keep run data outside every worktree (see paths.ts: runDir)`)
+  }
   for (const arm of cfg.arms)
     if (arm.commit !== undefined && !cfg.checkout)
       throw new Error(`arm ${arm.variant} names commit ${arm.commit}; a checkout function is required to pin it`)
@@ -601,12 +646,6 @@ function rowsOf(file: string, slots: ReadonlySet<string>): object[] {
     }
   }
   return rows
-}
-
-/** Whether `path` is `dir` or below it. */
-const isInside = (dir: string, path: string): boolean => {
-  const rel = relative(dir, path)
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
 }
 
 const subdirs = (dir: string): string[] =>
@@ -835,6 +874,8 @@ const INFLIGHT = ".inflight"
 const ATTEMPT_META = "attempt.json"
 const REAP_CONFIRM_MS = 5000
 const POLL_MS = 25
+/** How long a process that left the harness's group may take to end before the worktree is refused. */
+const IDLE_WAIT_MS = 2000
 
 /** What an attempt directory records before its harness starts: which slots it measures and which may trace. */
 type AttemptMeta = { variant: string; cases: string[]; traceCases: string[]; rep: number }
@@ -879,14 +920,19 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-/** Whether any member of the process group is alive. */
+/**
+ * Whether any live member of the process group exists. A defunct member (exited, not yet reaped) does not
+ * count, so a group of zombies is gone. Without `/proc` a defunct member cannot be told from a live one,
+ * so any member counts.
+ */
 function groupAlive(pgid: number): boolean {
   try {
     process.kill(-pgid, 0)
-    return true
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "EPERM"
   }
+  const live = groupLiveMembers(pgid)
+  return live === undefined || live.length > 0
 }
 
 /** The recorded group is still the original one: its leader is gone, or has the recorded start time. */
@@ -898,9 +944,9 @@ function groupIsRecorded(rec: Inflight): boolean {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
-async function waitGone(pgid: number, ms: number): Promise<boolean> {
+async function waitGone(pgid: number, ms: number, alive: (pgid: number) => boolean = groupAlive): Promise<boolean> {
   for (let waited = 0; ; waited += POLL_MS) {
-    if (!groupAlive(pgid)) return true
+    if (!alive(pgid)) return true
     if (waited >= ms) return false
     await sleep(POLL_MS)
   }
@@ -908,7 +954,11 @@ async function waitGone(pgid: number, ms: number): Promise<boolean> {
 
 /** SIGTERM the recorded group, SIGKILL it after the grace period, and wait until it is confirmed gone. */
 async function reapGroup(rec: Inflight, graceMs: number): Promise<boolean> {
-  if (rec.pid === null || !groupIsRecorded(rec) || !groupAlive(rec.pid)) return true
+  if (rec.pid === null || !groupAlive(rec.pid)) return true
+  // Without /proc a numeric group id proves nothing about identity (pid reuse): do not signal an ambiguous group.
+  if (!procAvailable())
+    throw new Error(`process group ${rec.pid} is alive, but this host has no /proc to prove it is the recorded harness; not signalling it, and refusing to touch the worktree until it is resolved`)
+  if (!groupIsRecorded(rec)) return true
   try {
     process.kill(-rec.pid, "SIGTERM")
   } catch {
@@ -921,6 +971,61 @@ async function reapGroup(rec: Inflight, graceMs: number): Promise<boolean> {
     // Gone between the check and the signal.
   }
   return waitGone(rec.pid, REAP_CONFIRM_MS)
+}
+
+/**
+ * A record with no process group: the runner died, or could not write the group, between the spawn and the
+ * record. Fail closed. Every process of the attempt carries `RATCHET_OUT=<attempt dir>` in its environment, so
+ * on Linux those processes are found and killed whatever their group or session; if none is left the record is
+ * resolved. Without `/proc` nothing can prove the harness is gone, so the worktree stays refused until the
+ * record is removed by hand.
+ */
+async function resolveUnrecorded(rec: Inflight, file: string, graceMs: number): Promise<void> {
+  if (!procAvailable())
+    throw new Error(`in-flight record ${file} names no process group and this host has no /proc to find the harness; refusing to touch the worktree until it is resolved (remove the record once no harness of ${rec.attemptDir} runs)`)
+  await reapMarked(rec, file, graceMs)
+}
+
+/**
+ * Processes of this user that belong to the attempt whatever their group or session: those whose environment
+ * holds `RATCHET_OUT=<attempt dir>`, and those with their working directory or an open file under the attempt
+ * directory (a helper that cleared its environment). Empty without `/proc`.
+ */
+const attemptProcesses = (attemptDir: string): number[] => [
+  ...new Set([...pidsWithEnv(`RATCHET_OUT=${attemptDir}`), ...worktreeHolders(attemptDir).map((h) => h.pid)]),
+]
+
+/**
+ * Kill every process of the attempt that is still alive (SIGTERM, SIGKILL after the grace period) and wait
+ * until none is left; throw when one survives. A harness may have left its process group (`setsid`, a
+ * daemonizing helper) and keep writing to `RATCHET_OUT` after the group is gone, so this runs after a normal
+ * teardown and in recovery, also when the group was recorded. A no-op without `/proc`.
+ */
+async function reapMarked(rec: Inflight, file: string, graceMs: number): Promise<void> {
+  if (!procAvailable()) return
+  const remaining = (): number[] => attemptProcesses(rec.attemptDir)
+  const gone = async (ms: number): Promise<boolean> => {
+    for (let waited = 0; ; waited += POLL_MS) {
+      if (remaining().length === 0) return true
+      if (waited >= ms) return false
+      await sleep(POLL_MS)
+    }
+  }
+  const signalAll = (signal: NodeJS.Signals) => {
+    for (const pid of remaining()) {
+      try {
+        process.kill(pid, signal)
+      } catch {
+        // Gone between the scan and the signal.
+      }
+    }
+  }
+  if (remaining().length === 0) return
+  signalAll("SIGTERM")
+  if (await gone(graceMs)) return
+  signalAll("SIGKILL")
+  if (await gone(REAP_CONFIRM_MS)) return
+  throw new Error(`harness processes ${remaining().join(", ")} of the in-flight execution ${file} are still alive; its record is kept, and nothing is published or restored until they are gone`)
 }
 
 /** Record `finding` in the variant's `traces.jsonl` unless that trace is already recorded. */
@@ -986,8 +1091,11 @@ export async function settleInflight(runDir: string, graceMs = KILL_GRACE_MS): P
     }
     const other = rec.owner.pid !== process.pid && pidAlive(rec.owner.pid) && (rec.owner.start === undefined || processStart(rec.owner.pid) === rec.owner.start)
     if (other) throw new Error(`in-flight execution ${name} belongs to the running process ${rec.owner.pid}; refusing to touch the worktree`)
-    if (!(await reapGroup(rec, graceMs)))
+    if (rec.pid === null) await resolveUnrecorded(rec, file, graceMs)
+    else if (!(await reapGroup(rec, graceMs)))
       throw new Error(`the harness process group ${rec.pid} from an earlier run is still alive; refusing to touch the worktree`)
+    // A recorded group that is gone does not prove the attempt is: a detached helper may still write to RATCHET_OUT.
+    if (rec.pid !== null) await reapMarked(rec, file, graceMs)
     scanAttempt(rec.attemptDir, { variant: rec.variant, cases: rec.cases, traceCases: rec.traceCases ?? [], rep: rec.rep })
     rmSync(file, { force: true })
   }
@@ -1013,6 +1121,8 @@ async function lockWorktree(key: string): Promise<() => void> {
 
 /** Run a measurement: every scheduled unit, at most `concurrency` at a time. */
 export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResult> {
+  // Validate before anything is written: recovery writes into the run directory.
+  const sharedCheckout = checkArms(cfg)
   // A promotion that an earlier process left half done finishes before any stage or live state is read or created.
   recoverPromotions(cfg.runDir)
   const runRoot = resolve(cfg.runDir)
@@ -1021,7 +1131,6 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
   await settleInflight(runRoot)
   scanRetained(runRoot)
   const runDir = cfg.stage === undefined ? resolve(cfg.runDir) : stageDir(cfg.runDir, cfg.stage)
-  const sharedCheckout = checkArms(cfg)
   const scored = new Map<string, Set<string>>()
   const scoredFor = (variant: string): Set<string> => {
     const known = scored.get(variant) ?? scoredSlots(runDir, variant)
@@ -1067,6 +1176,8 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
   )
 
   // One controller stops everything: the caller's abort, or a stop request seen by any worker.
+  /** Process groups that a teardown could not end: the worktree is left as it is. */
+  const liveGroups: number[] = []
   const ctl = new AbortController()
   const onCallerAbort = () => ctl.abort()
   if (cfg.signal?.aborted) ctl.abort()
@@ -1111,6 +1222,8 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     if (cfg.checkout && unit.commit !== undefined) {
       // Never check out under a harness an earlier runner left running.
       await settleInflight(runRoot)
+      // A descendant that left the process group may still hold the worktree: refuse until none does.
+      await waitWorktreeIdle(canonical(unit.cwd), cfg.idleWaitMs ?? IDLE_WAIT_MS)
       // Every execution gets a freshly restored and verified tree: nothing a previous one left is read.
       try {
         await cfg.checkout({ variant: unit.variant, cwd: unit.cwd, commit: unit.commit })
@@ -1161,17 +1274,31 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
         traceCases: unit.cases.filter((c) => trace.has(c)),
         rep: unit.rep,
       }
-      writeAtomic(recPath, JSON.stringify(rec))
+      const writeRecord = cfg.writeRecord ?? writeAtomic
+      writeRecord(recPath, JSON.stringify(rec))
       ownedRecords.add(recPath)
       let leader: number | undefined
       let exit: Exit
       try {
         exit = await runProcess(cfg.command, unit.cwd, env, cfg.timeoutMs, ctl.signal, (pid) => {
           leader = pid
-          writeAtomic(recPath, JSON.stringify({ ...rec, pid, start: processStart(pid) } satisfies Inflight))
+          writeRecord(recPath, JSON.stringify({ ...rec, pid, start: processStart(pid) } satisfies Inflight))
         })
-        // The record goes only once the group is confirmed gone; otherwise recovery must deal with it.
-        if (leader === undefined || (await waitGone(leader, REAP_CONFIRM_MS))) rmSync(recPath, { force: true })
+        // The record goes only once the group is confirmed gone (no live member; defunct ones hold nothing).
+        if (leader !== undefined && !(await waitGone(leader, cfg.groupGoneMs ?? REAP_CONFIRM_MS, cfg.groupAlive))) {
+          // Keep the record, and refuse to publish, check out or restore the branch while a harness process lives.
+          liveGroups.push(leader)
+          throw new Error(`the harness process group ${leader} still has live members after teardown; its in-flight record is kept, and nothing is published or restored until it is gone`)
+        }
+        // A helper that left the group (setsid, a daemon) must be gone too before anything is published.
+        try {
+          await reapMarked(rec, recPath, KILL_GRACE_MS)
+        } catch (e) {
+          liveGroups.push(leader ?? 0)
+          throw e
+        }
+        rmSync(recPath, { force: true })
+        if (exit.recordError) throw new Error(`the harness process group could not be recorded (${exit.recordError.message}); it was stopped and the execution did not count`)
       } finally {
         ownedRecords.delete(recPath)
       }
@@ -1260,7 +1387,11 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     if (poll) clearInterval(poll)
     cfg.signal?.removeEventListener("abort", onCallerAbort)
     try {
-      await cfg.release?.()
+      // Restoring the branch rewrites the tree too: the same refusal applies. A group that is still live blocks it.
+      if (liveGroups.length === 0) {
+        for (const key of leaseKeys) await waitWorktreeIdle(key, cfg.idleWaitMs ?? IDLE_WAIT_MS)
+        await cfg.release?.()
+      }
     } finally {
       for (const unlock of leases.reverse()) unlock()
     }

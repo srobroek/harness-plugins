@@ -7,6 +7,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { RoundRecord, StallClass } from "./engine/report.ts"
+import { runDir } from "./paths.ts"
 import type { FrozenHashes, WorktreeIdentity } from "./workspace.ts"
 
 export type Phase = "init" | "piloted" | "approved" | "running" | "finished"
@@ -96,7 +97,17 @@ export type RunState = {
   published?: { finalNote: string; pr: { status: "opened" | "off" | "skipped" | "failed"; url?: string; detail: string } }
 }
 
-export const stateDir = (worktree: string, run: string): string => join(worktree, ".ratchet", run)
+/** The run directory: `<git-common-dir>/ratchet/<run>/`, outside every worktree. `worktree` may be any checkout of the repository. */
+const dirs = new Map<string, string>()
+export function stateDir(worktree: string, run: string): string {
+  const key = `${worktree}\0${run}`
+  let dir = dirs.get(key)
+  if (dir === undefined) {
+    dir = runDir(worktree, run)
+    dirs.set(key, dir)
+  }
+  return dir
+}
 export const statePath = (worktree: string, run: string): string => join(stateDir(worktree, run), "state.json")
 export const configPath = (worktree: string, run: string): string => join(stateDir(worktree, run), "config.json")
 export const statusPath = (worktree: string, run: string): string => join(stateDir(worktree, run), "status.md")

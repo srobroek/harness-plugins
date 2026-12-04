@@ -166,7 +166,7 @@ type PacketShape = {
   warnings: string[]
 }
 
-/** The packet as markdown, for the dialog and for `.ratchet/<run>/setup.md`. */
+/** The packet as markdown, for the dialog and for `setup.md` in the run directory. */
 export function packetMarkdown(packet: SetupPacket, key: string): string {
   if (packet.stage === "pilot") return pilotMarkdown(packet, key)
   if (!("process" in packet)) return `# Ratchet setup\n\nApproval key: \`${key}\`\n\n\`\`\`json\n${canonicalJson(packet)}\n\`\`\`\n`
