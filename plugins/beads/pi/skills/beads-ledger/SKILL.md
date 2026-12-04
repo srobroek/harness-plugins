@@ -85,6 +85,12 @@ MUST put cross-feature order on task edges.
 MUST read [references/hierarchy.md](references/hierarchy.md) before planning
 features, or when a feature step misbehaves.
 
+# RELEASE SLICES
+When `bd config get release.model` prints `rc`, MUST read
+[references/release-slices.md](references/release-slices.md) before creating,
+moving or closing a bead. In a graph plan, put the release labels in the node's
+`labels`. In any other ledger, add no slice labels.
+
 # GRAPH PLAN SCHEMA
 `bd create --graph` is the only batched path that carries the fields this
 steering requires. Its verified plan shape:
