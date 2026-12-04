@@ -628,7 +628,9 @@ function orient(direction, rawDifference) {
   return direction === "higher" ? rawDifference : -rawDifference;
 }
 var hasInterval = (c) => Number.isFinite(c.se) && Number.isFinite(c.df);
-function pairedComparison(orientedDiffs, scale = 0) {
+function pairedComparison(pairs) {
+  const orientedDiffs = pairs.map((p) => p.diff);
+  const scale = maxMagnitude(pairs.map((p) => p.magnitude));
   const n = orientedDiffs.length;
   const m = mean(orientedDiffs);
   const sd = stableSd(orientedDiffs);
@@ -810,18 +812,13 @@ function resolveBudget(budget, baselineMean) {
 function checkGuard(splits, limit, options) {
   const entries = Object.entries(splits).filter((e) => e[1] !== undefined);
   const absent = (options.requiredSplits ?? []).filter((split) => splits[split] === undefined);
-  if (absent.length > 0)
-    return { ok: false, reason: "insufficient_samples", splits: absent };
-  if (entries.length === 0)
+  if (entries.length === 0 && absent.length === 0)
     return { ok: false, reason: "insufficient_samples", splits: [] };
   const unusable = entries.filter(([, c]) => c.n === 0 || !Number.isFinite(c.mean)).map(([split]) => split);
-  if (unusable.length > 0)
-    return { ok: false, reason: "insufficient_samples", splits: unusable };
-  if (options.intervals) {
-    const short = entries.filter(([, c]) => !hasInterval(c)).map(([split]) => split);
-    if (short.length > 0)
-      return { ok: false, reason: "insufficient_samples", splits: short };
-  }
+  const short = options.intervals ? entries.filter(([split, c]) => !unusable.includes(split) && !hasInterval(c)).map(([split]) => split) : [];
+  const missing = [...new Set([...absent, ...unusable, ...short])];
+  if (missing.length > 0)
+    return { ok: false, reason: "insufficient_samples", splits: missing };
   const checks = entries.map(([split, c]) => {
     const loss = -c.mean;
     const lossUpper = options.intervals ? lossUpperBound(c, options.level) : undefined;
@@ -1413,15 +1410,12 @@ function comparisonFor(direction, metric, candidate, reference, cases, opts) {
     const c = byRep(cand);
     const r = byRep(ref);
     if (opts.interleaved) {
-      const diffs = [...c.keys()].filter((k) => r.has(k)).sort((a, b) => a - b).map((k) => orient(direction, c.get(k) - r.get(k)));
-      const used = [...c.keys()].filter((k) => r.has(k));
-      return pairedComparison(diffs, maxMagnitude([...used.map((k) => c.get(k)), ...used.map((k) => r.get(k))]));
+      const pairs = [...c.keys()].filter((k) => r.has(k)).sort((x, y) => x - y).map((k) => ({ diff: orient(direction, c.get(k) - r.get(k)), magnitude: maxMagnitude([c.get(k), r.get(k)]) }));
+      return pairedComparison(pairs);
     }
     return welchComparison(direction, [...c.values()], [...r.values()]);
   }
-  const diffs = pairedCaseDifferences(direction, metric, perCaseMeans(cand), perCaseMeans(ref)).map((d) => d.diff);
-  const values = (rows) => rows.flatMap((r) => r.metrics[metric] === undefined ? [] : [r.metrics[metric]]);
-  return pairedComparison(diffs, maxMagnitude([...values(cand), ...values(ref)]));
+  return pairedComparison(pairedCaseDifferences(direction, metric, perCaseMeans(cand), perCaseMeans(ref)));
 }
 var allMean = (rows, metric) => mean(rows.flatMap((r) => r.metrics[metric] === undefined ? [] : [r.metrics[metric]]));
 function missingForRows(scheduled, rows) {
@@ -1980,30 +1974,30 @@ function mdeJoint(parts, alpha, options = {}) {
   }
   return minEffect + (lo + hi) / 2 * widest;
 }
-function mdeFromStandardError(se, df, alpha, options = {}) {
-  return mdeJoint(Array.from({ length: options.splits ?? 1 }, () => ({ se, df })), alpha, options);
+function mdeFromStandardError(se, df, scale, alpha, options = {}) {
+  return mdeJoint(Array.from({ length: options.splits ?? 1 }, () => ({ se, df, scale })), alpha, options);
 }
-function pairedPart(sd, n) {
-  return n < 2 ? { se: Number.NaN, df: Number.NaN } : { se: sd / Math.sqrt(n), df: n - 1 };
+function pairedPart(sd, n, scale) {
+  return n < 2 ? { se: Number.NaN, df: Number.NaN, scale } : { se: sd / Math.sqrt(n), df: n - 1, scale };
 }
 var MIN_WELCH_N = 2;
-function welchPart(sdCandidate, nCandidate, sdReference, nReference) {
+function welchPart(sdCandidate, nCandidate, sdReference, nReference, measurementScale) {
   if (nCandidate < MIN_WELCH_N || nReference < MIN_WELCH_N)
-    return { se: Number.NaN, df: Number.NaN };
+    return { se: Number.NaN, df: Number.NaN, scale: measurementScale };
   const df = Math.min(nCandidate, nReference) - 1;
   const scale = Math.max(Math.abs(sdCandidate), Math.abs(sdReference));
   if (scale === 0)
-    return { se: 0, df };
+    return { se: 0, df, scale: measurementScale };
   const se = scale * Math.sqrt((sdCandidate / scale) ** 2 / nCandidate + (sdReference / scale) ** 2 / nReference);
-  return { se, df };
+  return { se, df, scale: measurementScale };
 }
-function mdePaired(sd, n, alpha, options = {}) {
-  const { se, df } = pairedPart(sd, n);
-  return mdeFromStandardError(se, df, alpha, options);
+function mdePaired(sd, n, scale, alpha, options = {}) {
+  const part = pairedPart(sd, n, scale);
+  return mdeFromStandardError(part.se, part.df, scale, alpha, options);
 }
-function mdeWelch(sdCandidate, nCandidate, sdReference, nReference, alpha, options = {}) {
-  const { se, df } = welchPart(sdCandidate, nCandidate, sdReference, nReference);
-  return mdeFromStandardError(se, df, alpha, options);
+function mdeWelch(sdCandidate, nCandidate, sdReference, nReference, scale, alpha, options = {}) {
+  const part = welchPart(sdCandidate, nCandidate, sdReference, nReference, scale);
+  return mdeFromStandardError(part.se, part.df, scale, alpha, options);
 }
 
 // plugins/ratchet/pi-src/engine/pilot.ts
@@ -2032,7 +2026,7 @@ function noiseSummary(runs) {
         ss += variance(group) * (group.length - 1);
         df += group.length - 1;
       }
-    out[metric] = { mean: mean(all), sd: df > 0 ? Math.sqrt(ss / df) : Number.NaN, n: all.length };
+    out[metric] = { mean: mean(all), sd: df > 0 ? Math.sqrt(ss / df) : Number.NaN, n: all.length, scale: maxMagnitude(all) };
   }
   return out;
 }
@@ -2074,11 +2068,12 @@ function pilotTable(input) {
     const threshold = {};
     for (const t of targets) {
       const sd = noise[t.name]?.sd ?? Number.NaN;
+      const scale = noise[t.name]?.scale ?? 0;
       if (singleCase) {
-        threshold[t.name] = finite(knobs.interleave ? mdePaired(sd * Math.SQRT2, knobs.reps, alpha, { tests: targets.length }) : mdeWelch(sd, knobs.reps, sd, knobs.reps, alpha, { tests: targets.length }));
+        threshold[t.name] = finite(knobs.interleave ? mdePaired(sd * Math.SQRT2, knobs.reps, scale, alpha, { tests: targets.length }) : mdeWelch(sd, knobs.reps, sd, knobs.reps, scale, alpha, { tests: targets.length }));
       } else {
         const cases = knobs.split.enabled ? Math.max(2, Math.round(input.caseCount * knobs.split.testFraction)) : input.caseCount;
-        threshold[t.name] = finite(mdePaired(sd * Math.SQRT2 / Math.sqrt(knobs.reps), cases, alpha, { tests: targets.length, splits: knobs.split.enabled ? 2 : 1 }));
+        threshold[t.name] = finite(mdePaired(sd * Math.SQRT2 / Math.sqrt(knobs.reps), cases, scale, alpha, { tests: targets.length, splits: knobs.split.enabled ? 2 : 1 }));
       }
     }
     return { ...base, ok: true, kind: "mde", threshold };
@@ -2761,12 +2756,31 @@ function publishRows(file, slots, fresh) {
 ` : "");
   renameSync2(tmp, file);
 }
-function freshOutDir(parent, alsoAvoid) {
+var ATTEMPTS_FILE = ".attempts";
+function nextAttemptId(runRoot) {
+  const file = join3(runRoot, ATTEMPTS_FILE);
+  let last = -1;
+  try {
+    const n = Number.parseInt(readFileSync4(file, "utf8"), 10);
+    if (Number.isSafeInteger(n) && n >= 0)
+      last = n;
+  } catch {}
+  const id = last + 1;
+  mkdirSync4(runRoot, { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync3(tmp, String(id));
+  renameSync2(tmp, file);
+  return id;
+}
+function freshOutDir(runRoot, base, outRel) {
+  const parent = join3(base, outRel);
   mkdirSync4(parent, { recursive: true });
-  for (let n = 0;; n++) {
-    const dir = join3(parent, String(n));
-    if (alsoAvoid !== undefined && existsSync4(join3(alsoAvoid, String(n))))
+  for (;; ) {
+    const id = String(nextAttemptId(runRoot));
+    const places = [join3(runRoot, outRel, id), ...subdirs(join3(runRoot, ".staging")).map((s) => join3(runRoot, ".staging", s, outRel, id))];
+    if (places.some((p) => existsSync4(p)))
       continue;
+    const dir = join3(parent, id);
     try {
       mkdirSync4(dir);
       return dir;
@@ -2898,7 +2912,18 @@ function rowsOf(file, slots) {
   }
   return rows;
 }
+var isInside = (dir, path) => {
+  const rel = relative(dir, path);
+  return rel === "" || !rel.startsWith("..") && !isAbsolute(rel);
+};
 var subdirs = (dir) => existsSync4(dir) ? readdirSync2(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : [];
+function survivingFindings(file, variantDir, slots, fresh) {
+  const recorded = new Set(fresh.map((r) => resolve2(variantDir, String(r.path ?? ""))));
+  return rowsOf(file, slots).filter((r) => {
+    const path = resolve2(variantDir, String(r.path ?? ""));
+    return existsSync4(path) && !recorded.has(path);
+  });
+}
 function mergeVariant(staged, live, old, scheduled) {
   if (!existsSync4(live)) {
     mkdirSync4(dirname4(live), { recursive: true });
@@ -2927,10 +2952,13 @@ function mergeVariant(staged, live, old, scheduled) {
     const to = join3(live, name);
     if (!existsSync4(from) && !existsSync4(to))
       continue;
-    publishRows(to, slots, rowsOf(from, slots));
+    const fresh = rowsOf(from, slots);
+    if (name === "traces.jsonl")
+      fresh.push(...survivingFindings(to, live, slots, fresh));
+    publishRows(to, slots, fresh);
   }
 }
-function applyCommit(runDir, stage) {
+function applyCommit(runDir, stage, onStep) {
   let record;
   try {
     record = JSON.parse(readFileSync4(commitFile(runDir, stage), "utf8"));
@@ -2949,9 +2977,29 @@ function applyCommit(runDir, stage) {
     const slots = new Set((scheduled[variant] ?? []).map(slotKey));
     mergeVariant(from, join3(resolve2(runDir), variant), join3(old, variant), slots);
   }
+  onStep?.("merged");
+  if (existsSync4(staged))
+    renameSync2(staged, trashPath(runDir, stage));
+  onStep?.("staged-renamed");
   rmSync(old, { recursive: true, force: true });
-  rmSync(staged, { recursive: true, force: true });
+  onStep?.("old-removed");
+  removeTrash(runDir);
+  onStep?.("trash-removed");
   rmSync(commitFile(runDir, stage), { force: true });
+}
+var TRASH_MARK = ".trash-";
+var trashDir = (runDir) => join3(resolve2(runDir), ".commits");
+var trashPath = (runDir, stage) => {
+  mkdirSync4(trashDir(runDir), { recursive: true });
+  return join3(trashDir(runDir), `${stage}${TRASH_MARK}${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+};
+function removeTrash(runDir) {
+  const dir = trashDir(runDir);
+  if (!existsSync4(dir))
+    return;
+  for (const name of readdirSync2(dir))
+    if (name.includes(TRASH_MARK))
+      rmSync(join3(dir, name), { recursive: true, force: true });
 }
 function recoverPromotions(runDir) {
   const dir = join3(resolve2(runDir), ".commits");
@@ -2963,6 +3011,7 @@ function recoverPromotions(runDir) {
       if (STAGE_NAME.test(stage))
         applyCommit(runDir, stage);
     }
+  removeTrash(runDir);
 }
 var worktreeLocks = new Map;
 async function lockWorktree(key) {
@@ -3015,7 +3064,10 @@ async function runMeasurement(cfg) {
   }
   if (cfg.stage !== undefined)
     writeManifest(runDir, schedule);
-  out.traceViolations = loadTraceFindings(runDir, cfg.arms.map((a) => a.variant));
+  const liveRoot = resolve2(cfg.runDir);
+  const variantNames = cfg.arms.map((a) => a.variant);
+  const seenTraces = new Set;
+  out.traceViolations = [...loadTraceFindings(runDir, variantNames), ...cfg.stage === undefined ? [] : loadTraceFindings(liveRoot, variantNames)].filter((f) => !seenTraces.has(f.path) && seenTraces.add(f.path));
   const ctl = new AbortController;
   const onCallerAbort = () => ctl.abort();
   if (cfg.signal?.aborted)
@@ -3028,7 +3080,7 @@ async function runMeasurement(cfg) {
   };
   const runLocked = async (unit) => {
     const outRel = join3(unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0]), String(unit.rep));
-    const outDir = freshOutDir(join3(runDir, outRel), cfg.stage === undefined ? undefined : join3(resolve2(cfg.runDir), outRel));
+    const outDir = freshOutDir(resolve2(cfg.runDir), runDir, outRel);
     const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }));
     const env = stripGitLocalVars({
       ...process.env,
@@ -3079,7 +3131,9 @@ async function runMeasurement(cfg) {
         ...all
       ];
       const variantDir = join3(runDir, unit.variant);
-      publishRows(join3(variantDir, "traces.jsonl"), slotKeys, all.map((f) => ({ ...f, path: relative(variantDir, f.path) })));
+      const liveVariant = join3(liveRoot, unit.variant);
+      const own = cfg.stage === undefined ? all : all.filter((f) => !isInside(liveVariant, f.path));
+      publishRows(join3(variantDir, "traces.jsonl"), slotKeys, own.map((f) => ({ ...f, path: relative(variantDir, f.path) })));
       return all;
     };
     if (!checkoutFailed) {

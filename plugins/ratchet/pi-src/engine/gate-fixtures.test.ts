@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { type Decision, decideRatchet, gateFailures, redactedReasons } from "./policy-ratchet.ts"
 import { missingSlots, parseErrorRows, parseResultRows, perCaseMeans, type ResultRow, type Slot } from "./rows.ts"
-import { type Comparison, maxMagnitude, pairedCaseDifferences, pairedComparison, type SplitName } from "./stats.ts"
+import { type Comparison, pairedCaseDifferences, pairedComparison, type SplitName } from "./stats.ts"
+import { pairedOf } from "./test-helpers.ts"
 
 /**
  * Gate fixtures: recorded `results.jsonl` sets (10 cases, 3 reps; c1 to c6 are train, c7 to c10 are
@@ -48,7 +49,7 @@ function gate(
   const candMeans = perCaseMeans(cand.rows)
   const baseMeans = perCaseMeans(base.rows)
   const splitComparison = (ds: { diff: number; magnitude: number }[]) =>
-    pairedComparison(ds.map((d) => d.diff), maxMagnitude(ds.map((d) => d.magnitude)))
+    pairedComparison(ds)
   const bySplit = (metric: string, direction: "higher" | "lower"): Record<SplitName, Comparison> => {
     const diffs = pairedCaseDifferences(direction, metric, candMeans, baseMeans)
     return {
@@ -194,8 +195,8 @@ describe("false-keep rate of the whole decision in simulation", () => {
           {
             name: "score",
             splits: {
-              train: pairedComparison(Array.from({ length: 6 }, normal)),
-              test: pairedComparison(Array.from({ length: 4 }, normal)),
+              train: pairedOf(Array.from({ length: 6 }, normal)),
+              test: pairedOf(Array.from({ length: 4 }, normal)),
             },
             minEffect: 0,
           },
