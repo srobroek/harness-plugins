@@ -922,6 +922,27 @@
       "piName": "pi-chezmoi-editor"
     },
     {
+      "name": "child-gates",
+      "version": "1.0.0",
+      "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
+      "category": "development",
+      "harnesses": {
+        "pi": {
+          "skills": [],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "child-gates"
+          ],
+          "mcp": []
+        }
+      },
+      "scope": "global"
+    },
+    {
       "name": "claude-compat",
       "version": "0.6.0",
       "description": "Load Claude Code plugin repos at runtime: skills, agents, commands, MCP servers and command hooks, per project.",
@@ -2549,7 +2570,6 @@
           "hooks": [],
           "tools": [],
           "extensions": [
-            "child-gates",
             "safety"
           ],
           "mcp": []

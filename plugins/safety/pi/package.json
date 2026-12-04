@@ -34,7 +34,6 @@
   },
   "pi": {
     "extensions": [
-      "./extensions/child-gates.js",
       "./extensions/safety.js",
       "./_kit/prereqs.ts"
     ]

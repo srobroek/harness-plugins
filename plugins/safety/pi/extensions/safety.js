@@ -2310,6 +2310,28 @@ function writtenPaths(tool, input, cwd) {
     return shellWriteTargets(shell.command, shell.workdir ? lexicalAbs(shell.workdir, cwd) : cwd);
   return [...new Set(writeTargets(tool, input).map((path) => lexicalAbs(path, cwd)))];
 }
+// lib/src/child-gates-presence.ts
+var LAUNCH_TOOLS = ["subagent", "subagent_launch"];
+var FANOUT_CHILD_SOURCE = "<inline:pi-subagents:fanout-child>";
+var PRESENCE_EVENT = "srobroek.child-gates.presence.v1";
+var NO_CHILD_GATES = "safety: child-gates is not running in this session, so the subagents it starts inherit no safety gates, and neither do theirs. Load child-gates in the top-level session.";
+function childGatesAnswers(events) {
+  let answered = false;
+  events?.emit?.(PRESENCE_EVENT, {
+    answer: () => {
+      answered = true;
+    }
+  });
+  return answered;
+}
+function noChildGatesWarning(tools, childGatesPresent) {
+  if (childGatesPresent)
+    return;
+  const launchTools = tools.filter((tool) => LAUNCH_TOOLS.includes(tool.name));
+  const topLevel = launchTools.some((tool) => tool.sourceInfo?.path !== FANOUT_CHILD_SOURCE);
+  return topLevel ? NO_CHILD_GATES : undefined;
+}
+
 // lib/src/fnox-config.ts
 import { existsSync, readdirSync, readFileSync, realpathSync } from "fs";
 import { homedir as homedir2 } from "os";
@@ -6592,30 +6614,6 @@ ${refusal.command}`, level: "info" };
       trusted.clear();
     }
   };
-}
-
-// plugins/safety/pi-src/child-gates/discovery.ts
-var LAUNCH_TOOLS = ["subagent", "subagent_launch"];
-var FANOUT_CHILD_SOURCE = "<inline:pi-subagents:fanout-child>";
-
-// plugins/safety/pi-src/child-gates/presence.ts
-var PRESENCE_EVENT = "srobroek.child-gates.presence.v1";
-var NO_CHILD_GATES = "safety: child-gates is not running in this session, so the subagents it starts inherit no safety gates, and neither do theirs. Load child-gates in the top-level session.";
-function childGatesAnswers(events) {
-  let answered = false;
-  events?.emit?.(PRESENCE_EVENT, {
-    answer: () => {
-      answered = true;
-    }
-  });
-  return answered;
-}
-function noChildGatesWarning(tools, childGatesPresent) {
-  if (childGatesPresent)
-    return;
-  const launchTools = tools.filter((tool) => LAUNCH_TOOLS.includes(tool.name));
-  const topLevel = launchTools.some((tool) => tool.sourceInfo?.path !== FANOUT_CHILD_SOURCE);
-  return topLevel ? NO_CHILD_GATES : undefined;
 }
 
 // plugins/safety/pi-src/system-gates.ts
