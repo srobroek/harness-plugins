@@ -8,7 +8,7 @@
 | agent-mechanic | 0.11.1 | development | global | opencode, omp, pi |
 | agent-researcher | 0.15.1 | development | global | opencode, omp, pi |
 | agent-reviewer | 0.19.1 | development | global | opencode, claude, omp, pi |
-| agent-seance | 0.9.0 | development | global | opencode |
+| agent-seance | 1.0.0 | development | global | opencode |
 | architecture | 0.15.1 | development | global | opencode, claude, omp, pi |
 | ast-grep | 1.4.0 | development | global | opencode, claude |
 | autopilot | 1.4.6 | development | global | opencode, pi |
