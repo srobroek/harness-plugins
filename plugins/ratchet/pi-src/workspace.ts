@@ -213,7 +213,7 @@ export const RUN_FILE = "run.json"
 export function openRunWorkspace(opts: {
   repo: string
   run: string
-  /** The worktree path; default: the worktree that has `ratchet/<run>` checked out. */
+  /** The worktree path; default: the worktree root recorded in `run.json` (it survives a detached HEAD). */
   worktreePath?: string
   keepIgnored?: readonly string[]
 }): RunWorkspace {
@@ -230,7 +230,7 @@ export function openRunWorkspace(opts: {
   }
   if (info.run !== run || info.branch !== branch || typeof info.identity?.gitDir !== "string")
     throw new Error(`${join(dir, RUN_FILE)} names run ${JSON.stringify(info.run)}, not ${run}`)
-  const path = resolve(opts.worktreePath ?? worktreePathFor(repo, branch))
+  const path = resolve(opts.worktreePath ?? info.identity.root)
   const identity = identityOf(path)
   if (identity.gitDir !== info.identity.gitDir || identity.gitDirId !== info.identity.gitDirId)
     throw new Error(`the worktree ${path} is not the one created for run ${run} (git directory ${identity.gitDir} ${identity.gitDirId}, recorded ${info.identity.gitDir} ${info.identity.gitDirId}); refusing to resume`)

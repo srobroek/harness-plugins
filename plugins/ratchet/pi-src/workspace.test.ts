@@ -576,6 +576,14 @@ describe("review round 10: exclusive run directories and path components", () =>
     expect(again.runDir).toBe(ws.runDir)
     expect(again.identity).toEqual(ws.identity)
   })
+  test("resume works while the run worktree is detached", () => {
+    const repo = makeRepo()
+    const ws = open(repo)
+    git(ws.path, "checkout", "--detach")
+    const again = openRunWorkspace({ repo, run: "r1" })
+    expect(again.path).toBe(ws.identity.root)
+    expect(again.identity).toEqual(ws.identity)
+  })
   test("resume refuses a missing run directory and a run directory without run.json", () => {
     const repo = makeRepo()
     expect(() => openRunWorkspace({ repo, run: "nope" })).toThrow(/does not exist/)
