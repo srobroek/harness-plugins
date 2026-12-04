@@ -21,6 +21,8 @@ MODULE_PATH = Path(__file__).with_name("overview.py")
 SPEC = importlib.util.spec_from_file_location("beads_overview", MODULE_PATH)
 assert SPEC and SPEC.loader
 ov = importlib.util.module_from_spec(SPEC)
+# `@dataclass` looks its class's module up in sys.modules (Python 3.14 fails without it).
+sys.modules[SPEC.name] = ov
 SPEC.loader.exec_module(ov)
 
 NOW = dt.datetime(2026, 12, 4, 12, 0, tzinfo=dt.UTC)
