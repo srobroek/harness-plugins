@@ -8,11 +8,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { referenceChecksum } from "../examples/ratchet-search/reference.mjs"
+import { WORKLOADS } from "../examples/ratchet-search/workloads.mjs"
 import { validateConfig } from "../plugins/ratchet/pi-src/config.ts"
 import { resolveRigor } from "../plugins/ratchet/pi-src/engine/rigor.ts"
 import { runMeasurement } from "../plugins/ratchet/pi-src/runner.ts"
-import { referenceChecksum } from "../examples/ratchet-search/reference.mjs"
-import { WORKLOADS } from "../examples/ratchet-search/workloads.mjs"
 
 const example = resolve(import.meta.dir, "..", "examples", "ratchet-search")
 let tmp: string

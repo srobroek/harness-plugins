@@ -386,159 +386,6 @@ import { randomUUID } from "crypto";
 import { existsSync as existsSync6, mkdirSync as mkdirSync5, readdirSync as readdirSync3, readFileSync as readFileSync6, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "fs";
 import { join as join6 } from "path";
 
-// plugins/ratchet/pi-src/finish.ts
-import { spawnSync } from "child_process";
-var execRunner = (cmd, args, cwd) => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
-  if (r.error)
-    return { code: 127, stdout: "", stderr: String(r.error.message) };
-  return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
-};
-function detectForge(remoteUrl) {
-  const url = remoteUrl.trim().toLowerCase();
-  if (/^(?:[a-z+]+:\/\/|[^@/]+@)(?:[^/:]*@)?github\.com[/:]/.test(url))
-    return "gh";
-  if (/^(?:[a-z+]+:\/\/|[^@/]+@)(?:[^/:]*@)?[^/:]*gitlab[^/:]*[/:]/.test(url))
-    return "glab";
-  return;
-}
-function prBody(report, reportLink) {
-  const lines = report.split(`
-`);
-  const out = [];
-  let skipping = false;
-  for (const line of lines) {
-    if (line.startsWith("## "))
-      skipping = line.trim() === "## Status table";
-    if (!skipping)
-      out.push(line);
-  }
-  return `${out.join(`
-`).trimEnd()}
-
-Full report, with the per-round table: ${reportLink}
-`;
-}
-function openPullRequest(o) {
-  if (o.mode === "off")
-    return { status: "off", detail: "pr is off in the run config" };
-  let forge = o.forge;
-  if (!forge) {
-    const remote = o.runner("git", ["remote", "get-url", "origin"], o.repo);
-    if (remote.code !== 0)
-      return { status: "skipped", detail: "the repository has no origin remote; open the pull request from the run branch" };
-    forge = detectForge(remote.stdout);
-    if (!forge)
-      return { status: "skipped", detail: `no gh or glab for the remote ${remote.stdout.trim()}; open the pull request from the run branch` };
-  }
-  const pushed = o.runner("git", ["push", "-u", "origin", o.branch], o.repo);
-  if (pushed.code !== 0)
-    return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` };
-  const body = prBody(o.report, o.reportLink);
-  const draft = o.mode === "draft" ? ["--draft"] : [];
-  const args = forge === "gh" ? ["pr", "create", "--base", o.base, "--head", o.branch, "--title", o.title, "--body", body, ...draft] : ["mr", "create", "--target-branch", o.base, "--source-branch", o.branch, "--title", o.title, "--description", body, "--yes", ...draft];
-  const made = o.runner(forge, args, o.repo);
-  if (made.code !== 0)
-    return { status: "failed", detail: `${forge} failed: ${made.stderr.trim() || made.stdout.trim()}` };
-  const url = /https?:\/\/\S+/.exec(made.stdout)?.[0];
-  return { status: "opened", url, detail: url ?? "opened" };
-}
-
-// plugins/ratchet/pi-src/finalize.ts
-import { execFileSync } from "child_process";
-import { mkdtempSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
-var git = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-function keptCommitInfo(repo, sha) {
-  const files = git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha]).split(`
-`).filter(Boolean);
-  return { sha, summary: git(repo, ["log", "-1", "--format=%s", sha]), files };
-}
-function groupByFiles(commits) {
-  const parent = commits.map((_, i) => i);
-  const find = (i) => {
-    let r = i;
-    while (parent[r] !== r)
-      r = parent[r];
-    return r;
-  };
-  const owner = new Map;
-  commits.forEach((c, i) => {
-    for (const f of c.files) {
-      const o = owner.get(f);
-      if (o === undefined)
-        owner.set(f, i);
-      else
-        parent[find(i)] = find(o);
-    }
-  });
-  const groups = new Map;
-  commits.forEach((c, i) => {
-    const root = find(i);
-    const g = groups.get(root) ?? { commits: [], files: [] };
-    g.commits.push(c);
-    for (const f of c.files)
-      if (!g.files.includes(f))
-        g.files.push(f);
-    groups.set(root, g);
-  });
-  return [...groups.values()].map((g) => ({ ...g, files: [...g.files].sort() })).sort((a, b) => commits.indexOf(a.commits[0]) - commits.indexOf(b.commits[0]));
-}
-var branchName = (run, n) => `ratchet/${run}-f${n}`;
-function proposalText(run, groups) {
-  const lines = [`Split ${groups.reduce((n, g) => n + g.commits.length, 0)} kept change(s) into ${groups.length} branch(es) that share no file:`, ""];
-  groups.forEach((g, i) => {
-    lines.push(`${branchName(run, i + 1)}: ${g.commits.map((c) => c.summary).join("; ")} (${g.files.join(", ")})`);
-  });
-  return lines.join(`
-`);
-}
-async function createBranches(o) {
-  const results = [];
-  for (const [i, g] of o.groups.entries()) {
-    const branch = branchName(o.run, i + 1);
-    const commits = g.commits.map((c) => c.sha);
-    const exists = (() => {
-      try {
-        git(o.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
-        return true;
-      } catch {
-        return false;
-      }
-    })();
-    if (exists) {
-      results.push({ branch, commits, ok: false, detail: `branch ${branch} exists; it was left as it is` });
-      continue;
-    }
-    const dir = mkdtempSync(join(tmpdir(), "ratchet-final-"));
-    const wt = join(dir, "wt");
-    try {
-      git(o.repo, ["worktree", "add", "--detach", wt, o.base]);
-      try {
-        for (const sha of commits)
-          git(wt, ["cherry-pick", "--allow-empty", sha]);
-      } catch (e) {
-        try {
-          git(wt, ["cherry-pick", "--abort"]);
-        } catch {}
-        results.push({ branch, commits, ok: false, detail: `cherry-pick failed: ${e.message.split(`
-`)[0]}` });
-        continue;
-      }
-      git(o.repo, ["branch", branch, git(wt, ["rev-parse", "HEAD"])]);
-      const gate = await o.check(wt, branch).catch((e) => ({ ok: false, detail: `gate check crashed: ${e.message}` }));
-      results.push({ branch, commits, ok: gate.ok, detail: gate.detail });
-    } finally {
-      try {
-        git(o.repo, ["worktree", "remove", "--force", wt]);
-      } catch {}
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-  return results;
-}
-
 // plugins/ratchet/pi-src/engine/stats.ts
 var LANCZOS = [
   676.5203681218851,
@@ -1739,6 +1586,159 @@ function makeSplit(cases, strata, testFraction) {
       train.push(id);
   }
   return { train: train.sort(), test: test.sort() };
+}
+
+// plugins/ratchet/pi-src/finalize.ts
+import { execFileSync } from "child_process";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+var git = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+function keptCommitInfo(repo, sha) {
+  const files = git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha]).split(`
+`).filter(Boolean);
+  return { sha, summary: git(repo, ["log", "-1", "--format=%s", sha]), files };
+}
+function groupByFiles(commits) {
+  const parent = commits.map((_, i) => i);
+  const find = (i) => {
+    let r = i;
+    while (parent[r] !== r)
+      r = parent[r];
+    return r;
+  };
+  const owner = new Map;
+  commits.forEach((c, i) => {
+    for (const f of c.files) {
+      const o = owner.get(f);
+      if (o === undefined)
+        owner.set(f, i);
+      else
+        parent[find(i)] = find(o);
+    }
+  });
+  const groups = new Map;
+  commits.forEach((c, i) => {
+    const root = find(i);
+    const g = groups.get(root) ?? { commits: [], files: [] };
+    g.commits.push(c);
+    for (const f of c.files)
+      if (!g.files.includes(f))
+        g.files.push(f);
+    groups.set(root, g);
+  });
+  return [...groups.values()].map((g) => ({ ...g, files: [...g.files].sort() })).sort((a, b) => commits.indexOf(a.commits[0]) - commits.indexOf(b.commits[0]));
+}
+var branchName = (run, n) => `ratchet/${run}-f${n}`;
+function proposalText(run, groups) {
+  const lines = [`Split ${groups.reduce((n, g) => n + g.commits.length, 0)} kept change(s) into ${groups.length} branch(es) that share no file:`, ""];
+  groups.forEach((g, i) => {
+    lines.push(`${branchName(run, i + 1)}: ${g.commits.map((c) => c.summary).join("; ")} (${g.files.join(", ")})`);
+  });
+  return lines.join(`
+`);
+}
+async function createBranches(o) {
+  const results = [];
+  for (const [i, g] of o.groups.entries()) {
+    const branch = branchName(o.run, i + 1);
+    const commits = g.commits.map((c) => c.sha);
+    const exists = (() => {
+      try {
+        git(o.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    if (exists) {
+      results.push({ branch, commits, ok: false, detail: `branch ${branch} exists; it was left as it is` });
+      continue;
+    }
+    const dir = mkdtempSync(join(tmpdir(), "ratchet-final-"));
+    const wt = join(dir, "wt");
+    try {
+      git(o.repo, ["worktree", "add", "--detach", wt, o.base]);
+      try {
+        for (const sha of commits)
+          git(wt, ["cherry-pick", "--allow-empty", sha]);
+      } catch (e) {
+        try {
+          git(wt, ["cherry-pick", "--abort"]);
+        } catch {}
+        results.push({ branch, commits, ok: false, detail: `cherry-pick failed: ${e.message.split(`
+`)[0]}` });
+        continue;
+      }
+      git(o.repo, ["branch", branch, git(wt, ["rev-parse", "HEAD"])]);
+      const gate = await o.check(wt, branch).catch((e) => ({ ok: false, detail: `gate check crashed: ${e.message}` }));
+      results.push({ branch, commits, ok: gate.ok, detail: gate.detail });
+    } finally {
+      try {
+        git(o.repo, ["worktree", "remove", "--force", wt]);
+      } catch {}
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  return results;
+}
+
+// plugins/ratchet/pi-src/finish.ts
+import { spawnSync } from "child_process";
+var execRunner = (cmd, args, cwd) => {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+  if (r.error)
+    return { code: 127, stdout: "", stderr: String(r.error.message) };
+  return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+};
+function detectForge(remoteUrl) {
+  const url = remoteUrl.trim().toLowerCase();
+  if (/^(?:[a-z+]+:\/\/|[^@/]+@)(?:[^/:]*@)?github\.com[/:]/.test(url))
+    return "gh";
+  if (/^(?:[a-z+]+:\/\/|[^@/]+@)(?:[^/:]*@)?[^/:]*gitlab[^/:]*[/:]/.test(url))
+    return "glab";
+  return;
+}
+function prBody(report, reportLink) {
+  const lines = report.split(`
+`);
+  const out = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (line.startsWith("## "))
+      skipping = line.trim() === "## Status table";
+    if (!skipping)
+      out.push(line);
+  }
+  return `${out.join(`
+`).trimEnd()}
+
+Full report, with the per-round table: ${reportLink}
+`;
+}
+function openPullRequest(o) {
+  if (o.mode === "off")
+    return { status: "off", detail: "pr is off in the run config" };
+  let forge = o.forge;
+  if (!forge) {
+    const remote = o.runner("git", ["remote", "get-url", "origin"], o.repo);
+    if (remote.code !== 0)
+      return { status: "skipped", detail: "the repository has no origin remote; open the pull request from the run branch" };
+    forge = detectForge(remote.stdout);
+    if (!forge)
+      return { status: "skipped", detail: `no gh or glab for the remote ${remote.stdout.trim()}; open the pull request from the run branch` };
+  }
+  const pushed = o.runner("git", ["push", "-u", "origin", o.branch], o.repo);
+  if (pushed.code !== 0)
+    return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` };
+  const body = prBody(o.report, o.reportLink);
+  const draft = o.mode === "draft" ? ["--draft"] : [];
+  const args = forge === "gh" ? ["pr", "create", "--base", o.base, "--head", o.branch, "--title", o.title, "--body", body, ...draft] : ["mr", "create", "--target-branch", o.base, "--source-branch", o.branch, "--title", o.title, "--description", body, "--yes", ...draft];
+  const made = o.runner(forge, args, o.repo);
+  if (made.code !== 0)
+    return { status: "failed", detail: `${forge} failed: ${made.stderr.trim() || made.stdout.trim()}` };
+  const url = /https?:\/\/\S+/.exec(made.stdout)?.[0];
+  return { status: "opened", url, detail: url ?? "opened" };
 }
 
 // plugins/ratchet/pi-src/jobs.ts
