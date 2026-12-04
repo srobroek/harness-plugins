@@ -3478,6 +3478,7 @@ async function decideEmbeddedWrite(parsed, cwd, env, callID, deadline = Date.now
 // plugins/beads/opencode/src/gate-admission.ts
 import { randomUUID } from "crypto";
 import { existsSync as existsSync3, realpathSync as realpathSync3, statSync as statSync3 } from "fs";
+import { homedir } from "os";
 import { dirname as dirname3, join as join2, resolve as resolve4 } from "path";
 
 // lib/src/beads-pin.ts
@@ -4067,7 +4068,7 @@ async function admitBdMutation(command, cwd, env, admitter, deadline, targetEnab
       return { block: true, reason: UNPLACED_WRITE };
     if (target === undefined || "unresolved" in target)
       continue;
-    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join2(target.cwd, ".beads"), command, env))
+    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join2(target.cwd, ".beads"), target.cwd, command, env))
       continue;
     const site = { cwd: target.cwd, env: storeEnvironment(env, target.store ?? target.beadsDir), store: target.store };
     sites.set(`${site.cwd}\x00${site.env.BEADS_DIR ?? ""}`, site);
@@ -4085,10 +4086,33 @@ async function admitBdMutation(command, cwd, env, admitter, deadline, targetEnab
 }
 var LEDGER_CREATING_VERBS = { init: true, bootstrap: true };
 var SERVER_FLAG = /^--(?:server|shared-server|proxied-server|external|database)(?:$|[-=])/u;
-var SERVER_VARIABLE = "BEADS_(?:DOLT_(?:SERVER|SHARED|PROXIED|DATA_DIR|PORT|AUTO_START|REMOTESAPI)|PROXIED_SERVER|SHARED_SERVER)\\w*";
+var SERVER_VARIABLE = "(?:BD|BEADS)_(?:DOLT_(?:MODE|SERVER|SHARED|PROXIED|DATA_DIR|PORT|AUTO_START|REMOTESAPI)|PROXIED_SERVER|SHARED_SERVER)\\w*";
 var SERVER_ENV = new RegExp(`^${SERVER_VARIABLE}$`, "u");
 var SERVER_IN_COMMAND = new RegExp(`\\b${SERVER_VARIABLE}`, "u");
-function freshEmbeddedCreation(invocation, store, command, env) {
+var SERVER_CONFIG = /^[^#\n]*(?:server|proxied)/imu;
+function configCandidates(store, cwd, env) {
+  const home = env.HOME ?? homedir();
+  const files = [
+    join2(home, ".beads", "config.yaml"),
+    join2(home, ".config", "bd", "config.yaml"),
+    join2(home, "Library", "Application Support", "bd", "config.yaml")
+  ];
+  if (env.XDG_CONFIG_HOME)
+    files.push(join2(env.XDG_CONFIG_HOME, "bd", "config.yaml"));
+  const project = [store];
+  for (let dir = resolve4(cwd);; dir = dirname3(dir)) {
+    if (existsSync3(join2(dir, ".beads", "config.yaml"))) {
+      project.push(join2(dir, ".beads"));
+      break;
+    }
+    if (dirname3(dir) === dir)
+      break;
+  }
+  for (const beads of project)
+    files.push(join2(beads, "config.yaml"), join2(beads, "config.local.yaml"));
+  return files;
+}
+function freshEmbeddedCreation(invocation, store, cwd, command, env) {
   if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] !== true)
     return false;
   if ([...invocation.globals, ...invocation.args].some((word) => SERVER_FLAG.test(word)))
@@ -4108,9 +4132,11 @@ function freshEmbeddedCreation(invocation, store, command, env) {
   }
   if (mode !== "embedded")
     return false;
-  const config = readBounded(join2(store, "config.yaml"));
-  if (config.kind === "unreadable" || config.kind === "text" && /^[^#\n]*server/imu.test(config.text))
-    return false;
+  for (const file of configCandidates(store, cwd, env)) {
+    const config = readBounded(file);
+    if (config.kind === "unreadable" || config.kind === "text" && SERVER_CONFIG.test(config.text))
+      return false;
+  }
   return !["embeddeddolt", "dolt"].some((name) => existsSync3(join2(store, name)));
 }
 function storeExcluded(command, cwd, env) {
@@ -6161,7 +6187,7 @@ async function decideWithTargets(parsed, cwd, deadline, env, targets) {
     for (const id of await gateIdsAmongAsync(ids, dbArgs, site.cwd, deadline, site.env))
       gates.add(id);
   }
-  const closes = parsed.commands.flatMap((position) => closeSites(position.raw));
+  const closes = parsed.commands.flatMap((position) => closeSites(position.raw)).filter((close) => writesStore(invocationFromArgv([...close.shape.globals, close.shape.verb, ...close.shape.args])));
   const unplaced = closes.filter((close) => !close.direct);
   if (unplaced.length > 0 || closes.length - unplaced.length > planned) {
     if (STORE_SELECTOR2.test(parsed.command))

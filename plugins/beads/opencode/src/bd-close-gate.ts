@@ -90,7 +90,9 @@ export function denyReason(gateIds: string[]): string {
   )
 }
 
+import { invocationFromArgv } from "@srobroek/opencode-lib/bd-actor-gate"
 import type { BdTarget, BdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
+import { writesStore } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { type CloseSite, closeParts, closeSites, isCloseVerb, type ParsedCommand } from "@srobroek/opencode-lib/beads-shell"
 
 async function asyncShowRun(
@@ -205,7 +207,10 @@ async function decideWithTargets(
     const site = lookupSite({}, cwd, env, target)
     for (const id of await gateIdsAmongAsync(ids, dbArgs, site.cwd, deadline, site.env)) gates.add(id)
   }
-  const closes = parsed.commands.flatMap((position) => closeSites(position.raw))
+  // Only a close that writes counts: `bd close --help` and `bd --readonly close` change nothing.
+  const closes = parsed.commands
+    .flatMap((position) => closeSites(position.raw))
+    .filter((close) => writesStore(invocationFromArgv([...close.shape.globals, close.shape.verb, ...close.shape.args])))
   const unplaced = closes.filter((close) => !close.direct)
   if (unplaced.length > 0 || closes.length - unplaced.length > planned) {
     if (STORE_SELECTOR.test(parsed.command))

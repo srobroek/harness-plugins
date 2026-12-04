@@ -380,7 +380,7 @@ describe("admitBdMutation for a store without a database", () => {
     const root = freshCheckout()
     const calls: string[] = []
     try {
-      expect(await admitBdMutation(command, root, {}, recordingAdmitter(calls), Date.now() + 1_000)).toBeUndefined()
+      expect(await admitBdMutation(command, root, { HOME: root }, recordingAdmitter(calls), Date.now() + 1_000)).toBeUndefined()
       expect(calls).toEqual([])
     } finally {
       rmSync(root, { recursive: true, force: true })
@@ -411,12 +411,17 @@ describe("admitBdMutation for a store without a database", () => {
 })
 
 describe("admitBdMutation exempts only a positively fresh embedded store", () => {
-  type Layout = { metadata?: string; config?: string }
-  function checkout({ metadata = '{"backend":"dolt","dolt_mode":"embedded"}', config }: Layout): string {
+  type Layout = { metadata?: string; config?: string; local?: string; user?: string }
+  function checkout({ metadata = '{"backend":"dolt","dolt_mode":"embedded"}', config, local, user }: Layout): string {
     const root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-admit-mode-")))
     mkdirSync(join(root, ".beads"))
     writeFileSync(join(root, ".beads", "metadata.json"), metadata)
     if (config !== undefined) writeFileSync(join(root, ".beads", "config.yaml"), config)
+    if (local !== undefined) writeFileSync(join(root, ".beads", "config.local.yaml"), local)
+    if (user !== undefined) {
+      mkdirSync(join(root, ".config", "bd"), { recursive: true })
+      writeFileSync(join(root, ".config", "bd", "config.yaml"), user)
+    }
     return root
   }
 
@@ -430,7 +435,7 @@ describe("admitBdMutation exempts only a positively fresh embedded store", () =>
       },
     } as unknown as GateAdmitter
     try {
-      const admission = await admitBdMutation(command, root, env, admitter, Date.now() + 1_000)
+      const admission = await admitBdMutation(command, root, { HOME: root, ...env }, admitter, Date.now() + 1_000)
       // Not exempted: either the gates are verified, or the command is refused before that.
       return calls.length > 0 || admission?.block === true
     } finally {
@@ -447,6 +452,8 @@ describe("admitBdMutation exempts only a positively fresh embedded store", () =>
     ["metadata without a mode", "bd bootstrap --yes", { metadata: '{"backend":"dolt"}' }],
     ["unparseable metadata", "bd bootstrap --yes", { metadata: "{not json" }],
     ["a config that names a server", "bd bootstrap --yes", { config: "dolt:\n  server-host: db.local\n" }],
+    ["a config.local.yaml in server mode", "bd init", { config: "sync:\n  remote: x\n", local: "dolt:\n  mode: server\n" }],
+    ["a user config in server mode", "bd init", { user: "dolt.mode: server\n" }],
     ["bd init --server", "bd init --server --server-host db.local", {}],
     ["bd init --shared-server", "bd init --shared-server", {}],
     ["bd init --database", "bd init --database shared_db", {}],
@@ -455,6 +462,7 @@ describe("admitBdMutation exempts only a positively fresh embedded store", () =>
   })
 
   test("verifies the gates when the environment selects a Dolt server", async () => {
+    expect(await verified("bd bootstrap --yes", {}, { BD_DOLT_MODE: "server" })).toBe(true)
     expect(await verified("bd bootstrap --yes", {}, { BEADS_DOLT_SERVER_HOST: "db.local" })).toBe(true)
     expect(await verified("bd bootstrap --yes", {}, { BEADS_DOLT_PROXIED_SERVER: "1" })).toBe(true)
     expect(await verified("bd bootstrap --yes", {}, { BEADS_DOLT_SERVER_HOST: "" })).toBe(false)

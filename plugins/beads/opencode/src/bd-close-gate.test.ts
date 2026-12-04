@@ -485,6 +485,15 @@ describe("decideBdCloseParsed", () => {
         done()
       }
     })
+    test("a close that writes nothing (--help) is not taken for an unplaced one", async () => {
+      const { seen, done } = twoRepos()
+      try {
+        expect(await decide("bd -C . close --help")).toBeUndefined()
+        expect(seen).toEqual([])
+      } finally {
+        done()
+      }
+    })
   })
 })
 

@@ -9,6 +9,7 @@
 
 import { randomUUID } from "node:crypto"
 import { existsSync, realpathSync, statSync } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { type BdInvocation, bdInvocations, flagEnabled, globalValue, invocationFromArgv } from "@srobroek/opencode-lib/bd-actor-gate"
 import {
@@ -539,7 +540,8 @@ export async function admitBdMutation(
     if (target === undefined || "unresolved" in target) continue
     // `bd init` and `bd bootstrap` create the database a store's gates live in: before it exists
     // there is nothing to verify, and verifying would refuse the very command that creates it.
-    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join(target.cwd, ".beads"), command, env)) continue
+    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join(target.cwd, ".beads"), target.cwd, command, env))
+      continue
     const site = { cwd: target.cwd, env: storeEnvironment(env, target.store ?? target.beadsDir), store: target.store }
     sites.set(`${site.cwd}\0${site.env.BEADS_DIR ?? ""}`, site)
   }
@@ -561,21 +563,56 @@ const LEDGER_CREATING_VERBS: Readonly<Record<string, true>> = { init: true, boot
  * exist without a local directory (from the variables `bd` 1.3.1 reads).
  */
 const SERVER_FLAG = /^--(?:server|shared-server|proxied-server|external|database)(?:$|[-=])/u
-const SERVER_VARIABLE = "BEADS_(?:DOLT_(?:SERVER|SHARED|PROXIED|DATA_DIR|PORT|AUTO_START|REMOTESAPI)|PROXIED_SERVER|SHARED_SERVER)\\w*"
+// `BD_DOLT_MODE` and `BEADS_DOLT_MODE` set the `dolt.mode` config key through bd's environment binding.
+const SERVER_VARIABLE =
+  "(?:BD|BEADS)_(?:DOLT_(?:MODE|SERVER|SHARED|PROXIED|DATA_DIR|PORT|AUTO_START|REMOTESAPI)|PROXIED_SERVER|SHARED_SERVER)\\w*"
 const SERVER_ENV = new RegExp(`^${SERVER_VARIABLE}$`, "u")
 const SERVER_IN_COMMAND = new RegExp(`\\b${SERVER_VARIABLE}`, "u")
+/** A config line, outside a comment, that can select a server or proxied Dolt mode. */
+const SERVER_CONFIG = /^[^#\n]*(?:server|proxied)/imu
+
+/**
+ * Every config file bd 1.3.1 merges for a command whose store is `store` and whose directory
+ * is `cwd`: the user-level files, the first project `.beads/config.yaml` walking up from
+ * `cwd`, the store's own, and the `config.local.yaml` beside each project-level one.
+ */
+function configCandidates(store: string, cwd: string, env: NodeJS.ProcessEnv): string[] {
+  const home = env.HOME ?? homedir()
+  const files = [
+    join(home, ".beads", "config.yaml"),
+    join(home, ".config", "bd", "config.yaml"),
+    join(home, "Library", "Application Support", "bd", "config.yaml"),
+  ]
+  if (env.XDG_CONFIG_HOME) files.push(join(env.XDG_CONFIG_HOME, "bd", "config.yaml"))
+  const project = [store]
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".beads", "config.yaml"))) {
+      project.push(join(dir, ".beads"))
+      break
+    }
+    if (dirname(dir) === dir) break
+  }
+  for (const beads of project) files.push(join(beads, "config.yaml"), join(beads, "config.local.yaml"))
+  return files
+}
 
 /**
  * Whether `invocation` is a `bd init` or `bd bootstrap` that creates an embedded database in
  * a store that has none, so there are no gates to verify yet.
  *
  * It must be identified positively. The store's `metadata.json` reads and names embedded mode,
- * `config.yaml` says nothing about a server, the store holds no `embeddeddolt/` or `dolt/`
- * directory, and neither the command (a flag, a prefix, an `export` anywhere in it) nor the
- * environment selects a Dolt server. A server-mode ledger can exist with none of these local
- * directories, and anything unreadable counts as unknown, so every other case is verified.
+ * no config file bd merges names a server or proxied mode, the store holds no `embeddeddolt/`
+ * or `dolt/` directory, and neither the command (a flag, a prefix, an `export` anywhere in it)
+ * nor the environment selects a Dolt server. A server-mode ledger can exist with none of these
+ * local directories, and anything unreadable counts as unknown, so every other case is verified.
  */
-function freshEmbeddedCreation(invocation: BdInvocation, store: string, command: string, env: NodeJS.ProcessEnv): boolean {
+function freshEmbeddedCreation(
+  invocation: BdInvocation,
+  store: string,
+  cwd: string,
+  command: string,
+  env: NodeJS.ProcessEnv,
+): boolean {
   if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] !== true) return false
   if ([...invocation.globals, ...invocation.args].some((word) => SERVER_FLAG.test(word))) return false
   if (SERVER_IN_COMMAND.test(command)) return false
@@ -589,8 +626,10 @@ function freshEmbeddedCreation(invocation: BdInvocation, store: string, command:
     return false
   }
   if (mode !== "embedded") return false
-  const config = readBounded(join(store, "config.yaml"))
-  if (config.kind === "unreadable" || (config.kind === "text" && /^[^#\n]*server/imu.test(config.text))) return false
+  for (const file of configCandidates(store, cwd, env)) {
+    const config = readBounded(file)
+    if (config.kind === "unreadable" || (config.kind === "text" && SERVER_CONFIG.test(config.text))) return false
+  }
   return !["embeddeddolt", "dolt"].some((name) => existsSync(join(store, name)))
 }
 
