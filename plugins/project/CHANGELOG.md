@@ -1,3 +1,9 @@
+## project [2.0.1](https://github.com/srobroek/harness-plugins/compare/project--v2.0.0...project--v2.0.1) (2026-12-04)
+
+### Bug Fixes
+
+* **ratchet:** close the engine review findings ([20ed4b3](https://github.com/srobroek/harness-plugins/commit/20ed4b394b4ba5b0593762c7710c2766d295fb64))
+
 ## project [2.0.0](https://github.com/srobroek/harness-plugins/compare/project--v1.5.1...project--v2.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES
