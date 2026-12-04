@@ -67,7 +67,7 @@ describe("installed package", () => {
         hasUI: true,
         isIdle: () => true,
         ui: { notify() {}, setWidget() {}, select: async (t: string) => (titles.push(t), "Approve"), input: async () => "", custom: async () => undefined },
-        sessionManager: { getEntries: () => entries },
+        sessionManager: { getEntries: () => entries, getBranch: () => entries },
       }
       // The packaged default launcher starts pi/measure.js with node; only the worktree location is set.
       bundle.createRatchet(pi, { useWt: false, worktreeRoot: join(tmp, "wts"), pollMs: 100 })
