@@ -1,3 +1,9 @@
+## beads [1.11.0](https://github.com/srobroek/harness-plugins/compare/beads--v1.10.0...beads--v1.11.0) (2026-12-04)
+
+### Features
+
+* **beads:** add the beads_overview tool and /beads-overview command ([7986de1](https://github.com/srobroek/harness-plugins/commit/7986de1678f5059233d3100b6790f4d52d4edff0)), closes [#284](https://github.com/srobroek/harness-plugins/issues/284) [#quot](https://github.com/srobroek/harness-plugins/issues/quot)
+
 ## beads [1.10.0](https://github.com/srobroek/harness-plugins/compare/beads--v1.9.0...beads--v1.10.0) (2026-12-03)
 
 ### Features
