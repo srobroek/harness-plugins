@@ -59,6 +59,7 @@ describe("LLM-flow fixture run", () => {
       cwd: repo,
       mode: "rpc",
       hasUI: true,
+      isIdle: () => true,
       ui: { notify() {}, setWidget() {}, select: async () => "Approve", input: async () => "", custom: async () => undefined },
       sessionManager: { getEntries: () => entries },
     }
