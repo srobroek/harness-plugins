@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { resolveBdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { parse } from "@srobroek/opencode-lib/beads-shell"
 import {
   bdCreateSliceAdvisory,
@@ -25,11 +26,26 @@ const problems = (command: string) => createSliceProblems(words(command))
 
 describe("readCreateArgs", () => {
   test("reads every labels form and keeps the last type and parent", () => {
-    const shape = readCreateArgs(words("bd create t -l rc.1 --labels=release:1.0.0 -lfoo -l=a,b -t bug --parent=p-1"))
+    const shape = readCreateArgs(words("bd create t -l rc.1 --labels=release:1.0.0 -l foo -l=a,b -t bug --parent=p-1"))
     expect(shape.labels).toEqual(["rc.1", "release:1.0.0", "foo", "a", "b"])
     expect(shape.type).toBe("bug")
     expect(shape.parent).toBe("p-1")
     expect(shape.noInheritLabels).toBe(false)
+    expect(shape.bundled).toBe(false)
+  })
+
+  test("marks short-flag bundles and attached values instead of parsing them", () => {
+    for (const command of [
+      "bd create t -qlrelease:backlog",
+      "bd create t -qfbatch.md",
+      "bd create t -lrc.1",
+      "bd -qv create t",
+    ]) {
+      const shape = readCreateArgs(words(command))
+      expect(shape.bundled).toBe(true)
+      expect(shape.labels).toEqual([])
+      expect(shape.file).toBeUndefined()
+    }
   })
 
   test("defaults to a task, maps aliases and skips flag values", () => {
@@ -175,17 +191,31 @@ describe("bdCreateSliceAdvisory", () => {
     keys.push(site.key)
     return "rc"
   }
-  const decide = (command: string, lookup: ReleaseModelLookup = rc, env: NodeJS.ProcessEnv = {}) => {
-    const parsed = parse(command)
-    if (parsed.unknown) throw new Error("unparsed")
-    return bdCreateSliceAdvisory(parsed, dir, env, { lookup, deadline: Date.now() + 5_000 })
-  }
+  const store = () => join(dir, ".beads")
+  const decide = (
+    command: string,
+    lookup: ReleaseModelLookup = rc,
+    env: NodeJS.ProcessEnv = { BEADS_DIR: store() },
+  ) => bdCreateSliceAdvisory(command, env, { targets: resolveBdTargets(command, dir, env), lookup, deadline: Date.now() + 5_000 })
 
   test("warns in an rc ledger, names the problem and says it does not block", async () => {
     const advisory = await decide("bd create t")
     expect(advisory).toContain("release.model=rc")
     expect(advisory).toContain("a task without a parent needs its slice")
     expect(advisory).toContain("This advisory does not block the command")
+  })
+
+  test("reads the opt-in at the store the write planner verified, and nowhere else", async () => {
+    keys.length = 0
+    const seen: ReleaseModelSite[] = []
+    await decide("bd create t", async (site) => {
+      seen.push(site)
+      return "rc"
+    })
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.key).toBe(store())
+    expect(seen[0]?.env.BEADS_DIR).toBe(store())
+    expect(seen[0]?.dbArgs).toEqual([])
   })
 
   test("stays silent in an opted-out ledger, or when the read fails or rejects", async () => {
@@ -219,31 +249,62 @@ describe("bdCreateSliceAdvisory", () => {
     })
     expect(await decide("bd create a; bd create b -t epic; bd create c --parent p", lookup)).toBeUndefined()
     expect(await decide("bd create d -l rc1", lookup)).toBeUndefined()
-    expect(await decide("bd create e -C .", lookup)).toBeUndefined()
+    expect(await decide("bd new e -t bug", lookup)).toBeUndefined()
     expect(reads).toBe(1)
   })
 
-  test("judges nested creates and the new alias", async () => {
-    expect(await decide('echo "$(bd create t)"')).toContain("needs its slice")
+  test("reads the new alias and single-quoted or plain double-quoted words", async () => {
     expect(await decide("bd new t -t bug")).toContain("a bug without a parent")
+    expect(await decide(`bd create 'a $title' -l 'rc.1'`)).toContain("rc.1 needs a release:X.Y.Z label")
+    expect(await decide(`bd create "a title" -t "epic"`)).toContain("a epic without a parent")
   })
 
-  test("keys the opt-in by the resolved store, not the spelling of its selectors", async () => {
-    keys.length = 0
-    await decide("bd -C sub create t")
-    await decide("bd create t -C sub")
-    await decide("bd create t --directory=./sub/")
-    await decide("bd -C elsewhere create t -C sub")
-    expect(keys).toHaveLength(4)
-    expect(new Set(keys)).toEqual(new Set([join(dir, "sub", ".beads")]))
+  // Each skip: the create breaks a rule, the ledger is rc, and still no advisory and no read.
+  const skips: Array<[string, string]> = [
+    ["no verified planner target: a nested create", 'echo "$(bd create t)"'],
+    ["no verified planner target: a create behind a launcher", "env bd create t"],
+    ["no verified planner target: --global", "bd --global create t"],
+    ["no verified planner target: --database", "bd --database other create t"],
+    ["a store selector after the verb", "bd create t -C sub"],
+    ["a --db after the verb", "bd create t --db missing/.beads"],
+    ["a short-flag bundle", "bd create t -qlrelease:backlog"],
+    ["a short-flag bundle with a file", "bd create t -qfbatch.md"],
+    ["an attached short value", "bd create t -lrc.1"],
+    ["an unquoted parameter", "bd create $TITLE"],
+    ["a double-quoted parameter", 'bd create "$TITLE" -t epic'],
+    ["a braced parameter", "bd create t -l $" + "{LABELS}"],
+    ["a command substitution", "bd create t -l $(echo rc.1)"],
+    ["a backtick", "bd create t -l `echo rc.1`"],
+    ["a glob", "bd create t -l rc.*"],
+    ["a question-mark glob", "bd create t -l rc.?"],
+    ["a bracket glob", "bd create t -l rc.[12]"],
+    ["a tilde", "bd create ~/t"],
+    ["a brace expansion", "bd create t -l {rc.1,rc.2}"],
+  ]
+  for (const [name, command] of skips)
+    test(`skips ${name}`, async () => {
+      keys.length = 0
+      expect(await decide(command)).toBeUndefined()
+      expect(keys).toEqual([])
+    })
+
+  test("skips a create with no ledger in reach, without discovering one", async () => {
+    const bare = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-create-slice-bare-")))
+    try {
+      keys.length = 0
+      const command = "bd create t"
+      const targets = resolveBdTargets(command, bare, {})
+      expect(await bdCreateSliceAdvisory(command, {}, { targets, lookup: rc, deadline: Date.now() + 5_000 })).toBeUndefined()
+      expect(keys).toEqual([])
+    } finally {
+      rmSync(bare, { recursive: true, force: true })
+    }
   })
 
-  test("skips a create whose store is not exact", async () => {
+  test("gets no planner target without a write plan, so it stays silent", async () => {
     keys.length = 0
-    expect(await decide("bd create t --global")).toBeUndefined()
-    expect(await decide("bd create t --database other")).toBeUndefined()
-    expect(await decide("bd create t --db missing/.beads")).toBeUndefined()
-    expect(await decide("bd create t -C /")).toBeUndefined()
+    const empty = resolveBdTargets("true", dir, { BEADS_DIR: store() })
+    expect(await bdCreateSliceAdvisory("bd create t", { BEADS_DIR: store() }, { targets: empty, lookup: rc, deadline: Date.now() + 5_000 })).toBeUndefined()
     expect(keys).toEqual([])
   })
 })

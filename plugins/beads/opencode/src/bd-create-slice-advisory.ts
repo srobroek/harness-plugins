@@ -11,18 +11,21 @@
  * 3. Release-grammar labels with problems (deprecated, malformed, unpaired, doubled) are flagged
  *    on any create.
  *
- * The advisory reads no file the command names: `--graph FILE`, `--metadata @file` and a
- * markdown batch (`-f`) get no advisory, and the `release-slices` preflight check catches
- * them after creation. `--help`, in any position, and `--dry-run` get none either.
+ * The advisory covers only plain literal `bd create` forms; the `release-slices` preflight check
+ * is the full check. It skips a create with a word the shell could change (`$`, a backtick, a
+ * glob, `~`, braces; single-quoted words are literal), a short-flag bundle, a store selector
+ * after the verb, a file argument (`--graph`, `--metadata @file`, `-f`), `--help` in any
+ * position and `--dry-run`. It never discovers a store: it uses only the store the write planner
+ * resolved and verified for the command, and skips a create the planner did not place.
  *
  * A create is checked first, and reads its store's `release.model` only when it has a problem:
- * once per store and process, within {@link LOOKUP_TIMEOUT_MS}. A store the advisory cannot
- * resolve exactly, a failed or slow read, and any value other than `rc` give no advisory.
+ * once per store and process, within {@link LOOKUP_TIMEOUT_MS}. A failed or slow read and any
+ * value other than `rc` give no advisory.
  */
 
 import { invocationFromArgv } from "@srobroek/opencode-lib/bd-actor-gate"
-import { type BdTarget, type BdTargets, bdStoreFor } from "@srobroek/opencode-lib/bd-embedded-write-lock"
-import { type ParsedCommand, parsedInvocations } from "@srobroek/opencode-lib/beads-shell"
+import { type BdTarget, type BdTargets, scannedBdCalls } from "@srobroek/opencode-lib/bd-embedded-write-lock"
+import type { ShellWord } from "@srobroek/opencode-lib/beads-shell"
 import { supervise } from "@srobroek/opencode-lib/subprocess"
 import { CUT_METADATA_KEY, isReleaseLabel, RC_MODEL, RELEASE_MODEL_KEY, readSlice } from "./release-labels.ts"
 
@@ -89,6 +92,8 @@ export type CreateShape = {
   selectors: string[]
   /** The `-C` / `--directory` value, if any. */
   directory: string | undefined
+  /** A short-flag bundle or attached value (`-qlx`, `-lrc.1`, `-fbatch.md`), which the advisory does not parse. */
+  bundled: boolean
 }
 
 /**
@@ -100,6 +105,7 @@ export function readCreateArgs(words: readonly string[]): CreateShape {
   const values = new Map<string, string[]>()
   const booleans = new Map<string, boolean>()
   const add = (flag: string, value: string) => values.set(flag, [...(values.get(flag) ?? []), value])
+  let bundled = false
   for (let index = 0; index < words.length; index++) {
     const token = words[index] as string
     if (token === "--") break
@@ -113,20 +119,21 @@ export function readCreateArgs(words: readonly string[]): CreateShape {
     }
     if (!/^-[A-Za-z]/.test(token)) continue
     const letters = token.slice(1)
-    // `-h=true`, `-q=false`: a short boolean with an explicit value.
+    // `-h=true`, `-l=x`: one short flag with an explicit value.
     const explicit = /^([A-Za-z])=(.*)$/.exec(letters)
-    const explicitName = explicit === null ? undefined : BOOLEAN_SHORT[explicit[1] as string]
-    if (explicit !== null && explicitName !== undefined) {
-      booleans.set(explicitName, TRUE_VALUES[explicit[2] as string] === true)
+    const letter = explicit === null ? letters : (explicit[1] as string)
+    if (letter.length > 1) {
+      // More than one letter after a single `-` is a bundle; it is not parsed.
+      bundled = true
       continue
     }
-    if ([...letters].every((letter) => BOOLEAN_SHORT[letter] !== undefined)) {
-      for (const letter of letters) booleans.set(BOOLEAN_SHORT[letter] as string, true)
+    const booleanName = BOOLEAN_SHORT[letter]
+    if (booleanName !== undefined) {
+      booleans.set(booleanName, explicit === null || TRUE_VALUES[explicit[2] as string] === true)
       continue
     }
-    const flag = SHORT_VALUE[letters[0] as string] ?? `-${letters[0]}`
-    const inline = letters.slice(1).replace(/^=/, "")
-    if (inline !== "") add(flag, inline)
+    const flag = SHORT_VALUE[letter] ?? `-${letter}`
+    if (explicit !== null) add(flag, explicit[2] as string)
     else if (index + 1 < words.length) add(flag, words[++index] as string)
   }
   const last = (flag: string) => values.get(flag)?.at(-1)
@@ -149,6 +156,7 @@ export function readCreateArgs(words: readonly string[]): CreateShape {
     dryRun: booleans.get("--dry-run") === true,
     selectors,
     directory: last("--directory"),
+    bundled,
   }
 }
 
@@ -207,6 +215,7 @@ function skipsCreate(shape: CreateShape): boolean {
   return (
     shape.help ||
     shape.dryRun ||
+    shape.bundled ||
     shape.file !== undefined ||
     shape.graph !== undefined ||
     shape.metadata?.startsWith("@") === true
@@ -292,27 +301,23 @@ async function bdConfigGet(site: ReleaseModelSite, deadline: number): Promise<st
 export const readReleaseModel: ReleaseModelLookup = cachedReleaseModel(bdConfigGet, modelCache)
 
 /**
- * The site of one create's `release.model` read: the shell directory and `BEADS_DIR` the write
- * planner placed it at (the session's `cwd` and `env` otherwise), with the create's own store
- * selectors. The key is the canonical store those resolve to, as the write lock resolves it;
- * `undefined` when there is no exact store (`--global`, `--database`, a `--db` that does not exist,
- * a write placed only at run time, or no ledger at all).
+ * The site of one create's `release.model` read, from the target the write planner resolved and
+ * verified for it: its shell directory, with its canonical store as `BEADS_DIR`. `undefined`
+ * when the planner gave no verified store, so the advisory never discovers a store itself.
  */
-export function releaseModelSite(
-  target: BdTarget | undefined,
-  selectors: string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-): ReleaseModelSite | undefined {
-  if (target !== undefined && "unresolved" in target) return undefined
-  const siteEnv = { ...env }
-  if (target !== undefined) {
-    if (target.beadsDir === undefined || target.beadsDir === "") delete siteEnv.BEADS_DIR
-    else siteEnv.BEADS_DIR = target.beadsDir
-  }
-  const siteCwd = target?.cwd ?? cwd
-  const key = bdStoreFor(selectors, siteCwd, siteEnv)
-  return key === undefined ? undefined : { key, cwd: siteCwd, env: siteEnv, dbArgs: selectors }
+export function releaseModelSite(target: BdTarget | undefined, env: NodeJS.ProcessEnv): ReleaseModelSite | undefined {
+  if (target === undefined || "unresolved" in target || target.store === undefined) return undefined
+  return { key: target.store, cwd: target.cwd, env: { ...env, BEADS_DIR: target.store }, dbArgs: [] }
+}
+
+/**
+ * Whether a word reaches `bd` exactly as written: no parameter, command or arithmetic
+ * substitution, backtick, glob, tilde or brace expansion. A wholly single-quoted word always does.
+ */
+export function isLiteralWord(word: ShellWord, source: string): boolean {
+  const raw = source.slice(word.start, word.end)
+  if (/^'[^']*'$/.test(raw)) return true
+  return !word.expands && !/[$`]/.test(raw)
 }
 
 /** `lookup`, given up on after {@link LOOKUP_TIMEOUT_MS} or at `deadline`, whichever comes first. */
@@ -334,25 +339,30 @@ async function boundedLookup(
 }
 
 /**
- * The slice-rule advisory for a parsed command, or `undefined`. Each `bd create`, nested ones
- * included, is judged on its own words; a create with a problem then reads its store's opt-in.
+ * The slice-rule advisory for one shell command, or `undefined`. It reads only the top-level
+ * `bd create` calls the write planner placed, and only those it can read with certainty: every
+ * word literal, no short-flag bundle, no store selector after the verb, and a store the planner
+ * resolved. Everything else is skipped; the `release-slices` preflight check is the full check.
  */
 export async function bdCreateSliceAdvisory(
-  parsed: ParsedCommand,
-  cwd: string,
+  command: string,
   env: NodeJS.ProcessEnv,
-  options: { targets?: BdTargets; lookup?: ReleaseModelLookup; deadline: number },
+  options: { targets: BdTargets; lookup?: ReleaseModelLookup; deadline: number },
 ): Promise<string | undefined> {
   const lookup = options.lookup ?? readReleaseModel
   const notes: string[] = []
   const stores = new Map<string, Promise<boolean>>()
-  for (const found of parsedInvocations(parsed)) {
-    const invocation = invocationFromArgv(found.args)
+  for (const call of scannedBdCalls(command) ?? []) {
+    const words = call.argv.map((word) => word.value)
+    const invocation = invocationFromArgv(words)
     if (invocation === undefined || CREATE_VERBS[invocation.verb] !== true) continue
-    const shape = readCreateArgs(found.args)
+    if (!call.argv.every((word) => isLiteralWord(word, command))) continue
+    const shape = readCreateArgs(words)
+    // The planner reads selectors before the verb only; one after it moves the store.
+    if (readCreateArgs(invocation.args).selectors.length > 0) continue
     const problems = problemsOf(shape)
     if (problems.length === 0) continue
-    const site = releaseModelSite(options.targets?.get(invocation), shape.selectors, cwd, env)
+    const site = releaseModelSite(options.targets.get(invocation), env)
     if (site === undefined) continue
     let sliced = stores.get(site.key)
     if (sliced === undefined) {

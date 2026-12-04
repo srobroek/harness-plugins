@@ -45,11 +45,20 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    - a cut bead (metadata `release_cut`) with an `rc.N` label or no `release:X.Y.Z`
    - a malformed or deprecated release label
 
-   The advisory reads no file that the command names. A `--graph` plan, `--metadata @file`
-   and a markdown batch (`-f`) get no warning. The `release-slices` preflight check finds
-   those beads after creation. The advisory reads `release.model` once per store, and only
-   for a create with a problem. It gives up after 2 seconds. A failed read, or a store it
-   cannot resolve exactly (`--global`, `--database`, a missing `--db`), means no warning.
+   The advisory covers only plain literal `bd create` forms. The full check is the
+   `release-slices` preflight check, which runs on beads after creation. The advisory skips
+   every other form and gives no warning for it:
+   - a word that the shell could change: `$`, a backtick, a glob (`*`, `?`, `[`), `~` or
+     braces, unless the word is single-quoted
+   - a short-flag bundle or attached value, such as `-qlrelease:backlog` or `-lrc.1`
+   - a store selector after the verb, such as `bd create t -C dir`
+   - a create that the write planner did not place on a verified store: a nested or wrapped
+     `bd`, `--global`, `--database`, or no ledger in reach
+   - a file that the command names: `--graph`, `--metadata @file`, or a markdown batch (`-f`)
+
+   The advisory never looks for a store itself. It reads `release.model` from the store
+   that the write planner verified, once per store, and only for a create with a problem.
+   It gives up after 2 seconds, and a failed read means no warning.
 5. Every shell call of a subagent session starts with
    `unset BEADS_ACTOR; export BD_ACTOR='opencode/<root-session>/<agent>/<session>'`.
    A main session gets no prefix. The prefix is fixed text, not a parse of the command:

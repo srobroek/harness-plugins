@@ -1937,9 +1937,6 @@ function writesStore(invocation) {
 function storeFor(globals, cwd, env) {
   return canonicalStore(selectedStoreFor(globals, cwd, env));
 }
-function bdStoreFor(selectors, cwd, env) {
-  return storeFor(selectors, cwd, env);
-}
 function selectedStoreFor(globals, cwd, env) {
   if (flagEnabled(globals, ["--global"]))
     return;
@@ -2298,6 +2295,22 @@ function commandName(word) {
 function operatorAt(items, index) {
   const item = items[index];
   return item?.kind === "operator" ? item.operator : undefined;
+}
+function scannedBdCalls(command) {
+  const scan = scanShell(command);
+  if (!scan.complete)
+    return;
+  const calls = [];
+  for (const item of scan.items) {
+    if (item.kind !== "command")
+      continue;
+    const shape = shapeOf(item, command);
+    if (shape.kind === "bd")
+      calls.push({ argv: shape.args, assignments: shape.assignments });
+    else if (shape.kind === "runner")
+      calls.push({ argv: shape.child.slice(1), assignments: shape.assignments });
+  }
+  return calls;
 }
 function shapeOf(command, source) {
   const { words } = command;
@@ -3779,6 +3792,7 @@ function readCreateArgs(words) {
   const values = new Map;
   const booleans = new Map;
   const add = (flag, value) => values.set(flag, [...values.get(flag) ?? [], value]);
+  let bundled = false;
   for (let index = 0;index < words.length; index++) {
     const token = words[index];
     if (token === "--")
@@ -3798,20 +3812,19 @@ function readCreateArgs(words) {
       continue;
     const letters = token.slice(1);
     const explicit = /^([A-Za-z])=(.*)$/.exec(letters);
-    const explicitName = explicit === null ? undefined : BOOLEAN_SHORT[explicit[1]];
-    if (explicit !== null && explicitName !== undefined) {
-      booleans.set(explicitName, TRUE_VALUES[explicit[2]] === true);
+    const letter = explicit === null ? letters : explicit[1];
+    if (letter.length > 1) {
+      bundled = true;
       continue;
     }
-    if ([...letters].every((letter) => BOOLEAN_SHORT[letter] !== undefined)) {
-      for (const letter of letters)
-        booleans.set(BOOLEAN_SHORT[letter], true);
+    const booleanName = BOOLEAN_SHORT[letter];
+    if (booleanName !== undefined) {
+      booleans.set(booleanName, explicit === null || TRUE_VALUES[explicit[2]] === true);
       continue;
     }
-    const flag = SHORT_VALUE[letters[0]] ?? `-${letters[0]}`;
-    const inline = letters.slice(1).replace(/^=/, "");
-    if (inline !== "")
-      add(flag, inline);
+    const flag = SHORT_VALUE[letter] ?? `-${letter}`;
+    if (explicit !== null)
+      add(flag, explicit[2]);
     else if (index + 1 < words.length)
       add(flag, words[++index]);
   }
@@ -3836,7 +3849,8 @@ function readCreateArgs(words) {
     help: booleans.get("--help") === true,
     dryRun: booleans.get("--dry-run") === true,
     selectors,
-    directory: last("--directory")
+    directory: last("--directory"),
+    bundled
   };
 }
 function splitLabels(value) {
@@ -3875,7 +3889,7 @@ function sliceLabelProblems(bead) {
   return [];
 }
 function skipsCreate(shape) {
-  return shape.help || shape.dryRun || shape.file !== undefined || shape.graph !== undefined || shape.metadata?.startsWith("@") === true;
+  return shape.help || shape.dryRun || shape.bundled || shape.file !== undefined || shape.graph !== undefined || shape.metadata?.startsWith("@") === true;
 }
 function problemsOf(shape) {
   if (skipsCreate(shape))
@@ -3929,19 +3943,16 @@ async function bdConfigGet(site, deadline) {
 `, 1)[0]?.trim() ?? "";
 }
 var readReleaseModel = cachedReleaseModel(bdConfigGet, modelCache);
-function releaseModelSite(target, selectors, cwd, env) {
-  if (target !== undefined && "unresolved" in target)
+function releaseModelSite(target, env) {
+  if (target === undefined || "unresolved" in target || target.store === undefined)
     return;
-  const siteEnv = { ...env };
-  if (target !== undefined) {
-    if (target.beadsDir === undefined || target.beadsDir === "")
-      delete siteEnv.BEADS_DIR;
-    else
-      siteEnv.BEADS_DIR = target.beadsDir;
-  }
-  const siteCwd = target?.cwd ?? cwd;
-  const key = bdStoreFor(selectors, siteCwd, siteEnv);
-  return key === undefined ? undefined : { key, cwd: siteCwd, env: siteEnv, dbArgs: selectors };
+  return { key: target.store, cwd: target.cwd, env: { ...env, BEADS_DIR: target.store }, dbArgs: [] };
+}
+function isLiteralWord(word, source) {
+  const raw = source.slice(word.start, word.end);
+  if (/^'[^']*'$/.test(raw))
+    return true;
+  return !word.expands && !/[$`]/.test(raw);
 }
 async function boundedLookup(lookup, site, deadline) {
   const limit = Math.min(deadline, Date.now() + LOOKUP_TIMEOUT_MS);
@@ -3957,19 +3968,24 @@ async function boundedLookup(lookup, site, deadline) {
     clearTimeout(timer);
   }
 }
-async function bdCreateSliceAdvisory(parsed, cwd, env, options) {
+async function bdCreateSliceAdvisory(command, env, options) {
   const lookup = options.lookup ?? readReleaseModel;
   const notes = [];
   const stores = new Map;
-  for (const found of parsedInvocations2(parsed)) {
-    const invocation = invocationFromArgv(found.args);
+  for (const call of scannedBdCalls(command) ?? []) {
+    const words = call.argv.map((word) => word.value);
+    const invocation = invocationFromArgv(words);
     if (invocation === undefined || CREATE_VERBS[invocation.verb] !== true)
       continue;
-    const shape = readCreateArgs(found.args);
+    if (!call.argv.every((word) => isLiteralWord(word, command)))
+      continue;
+    const shape = readCreateArgs(words);
+    if (readCreateArgs(invocation.args).selectors.length > 0)
+      continue;
     const problems = problemsOf(shape);
     if (problems.length === 0)
       continue;
-    const site = releaseModelSite(options.targets?.get(invocation), shape.selectors, cwd, env);
+    const site = releaseModelSite(options.targets.get(invocation), env);
     if (site === undefined)
       continue;
     let sliced = stores.get(site.key);
@@ -4023,6 +4039,7 @@ async function decide(original, cwd, deps) {
     }
   }
   const targets = resolveBdTargets(command, cwd, deps.env);
+  const planned = command;
   const parsed = parse(command);
   if (on("bd-actor-gate") && deps.actor !== undefined && !parsed.unknown) {
     const env = actorEnvironment(deps.env, deps.actor);
@@ -4041,7 +4058,7 @@ async function decide(original, cwd, deps) {
   }
   if (on("bd-create-slice-advisory") && !parsed.unknown) {
     try {
-      const slice = await bdCreateSliceAdvisory(parsed, cwd, deps.env, { targets, lookup: deps.releaseModel, deadline });
+      const slice = await bdCreateSliceAdvisory(planned, deps.env, { targets, lookup: deps.releaseModel, deadline });
       if (slice !== undefined)
         advisories.push(slice);
     } catch {}

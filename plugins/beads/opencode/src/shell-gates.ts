@@ -97,6 +97,8 @@ async function decide(original: string, cwd: string, deps: ShellGateDeps): Promi
 
   // The write plan is resolved once, where the lock runs the write.
   const targets = resolveBdTargets(command, cwd, deps.env)
+  // The command the plan was resolved for, before any runner rewrite.
+  const planned = command
   // A command the parser cannot read is not refused for it; the write planner still sees its text.
   const parsed = parse(command)
 
@@ -132,7 +134,7 @@ async function decide(original: string, cwd: string, deps: ShellGateDeps): Promi
   // command as written, so it cannot change that decision; any error drops the advisory alone.
   if (on("bd-create-slice-advisory") && !parsed.unknown) {
     try {
-      const slice = await bdCreateSliceAdvisory(parsed, cwd, deps.env, { targets, lookup: deps.releaseModel, deadline })
+      const slice = await bdCreateSliceAdvisory(planned, deps.env, { targets, lookup: deps.releaseModel, deadline })
       if (slice !== undefined) advisories.push(slice)
     } catch {
       // No advisory.
