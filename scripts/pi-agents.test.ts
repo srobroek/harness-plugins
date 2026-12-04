@@ -4,10 +4,20 @@
 // `output` option, which saves its final reply.
 
 import { describe, expect, test } from "bun:test"
-import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { resolvePiLaunchToolPlan } from "pi-subagents/child-tool-plan"
-import { CONTEXT_MODE_TOOLS, PI_LENS_TOOLS, PI_WEB_TOOLS, type PiAgent, piAgents } from "./pi-agents.ts"
+import {
+  CONTEXT_MODE_TOOLS,
+  globalPiPackages,
+  PI_LENS_TOOLS,
+  PI_WEB_TOOLS,
+  type PiAgent,
+  packagePlugins,
+  piAgents,
+  unresolvedSkills,
+} from "./pi-agents.ts"
 
 const PLUGINS = path.join(import.meta.dir, "..", "plugins")
 
@@ -179,4 +189,50 @@ test("no two pi packages ship different agents of one name", () => {
   const differing = [...byName].filter(([, files]) => new Set(files.map((file) => readFileSync(path.join(PLUGINS, file), "utf8"))).size > 1)
   expect(differing.map(([name, files]) => `${name}: ${files.join(", ")}`)).toEqual([])
   expect(byName.size).toBeGreaterThan(10)
+})
+
+describe("each skill a Pi agent names is shipped by its own plugin or a global package", () => {
+  const fixture = (files: Record<string, string>) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "pi-skills-"))
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+      writeFileSync(path.join(dir, file), text)
+    }
+    return dir
+  }
+  const agent = (plugin: string, skills: string[]): PiAgent => ({ ...(agents[0] as PiAgent), plugin, id: "a", skills })
+
+  test("the shipped agents resolve every skill", () => {
+    expect(unresolvedSkills(agents, PLUGINS, globalPiPackages())).toEqual([])
+  })
+
+  test("the global list names only packages this repository ships", () => {
+    const known = packagePlugins(PLUGINS, globalPiPackages()).length
+    expect(known).toBe(globalPiPackages().length)
+  })
+
+  test("reports a skill that neither the own plugin nor a global package ships", () => {
+    const dir = fixture({
+      "own/common/skills/mine/SKILL.md": "",
+      "glob/common/skills/shared/SKILL.md": "",
+      "glob/pi/package.json": '{"name":"@x/pi-glob"}',
+      "optin/common/skills/extra/SKILL.md": "",
+      "optin/pi/package.json": '{"name":"@x/pi-optin"}',
+    })
+    try {
+      const found = unresolvedSkills([agent("own", ["mine", "shared", "extra", "ghost"])], dir, ["@x/pi-glob"])
+      expect(found).toEqual(["own/a: extra", "own/a: ghost"])
+    } finally {
+      rmSync(dir, { recursive: true })
+    }
+  })
+
+  test("rejects a malformed global list", () => {
+    const dir = fixture({ "list.json": '{"packages":"nope"}' })
+    try {
+      expect(() => globalPiPackages(path.join(dir, "list.json"))).toThrow('"packages" must be a list')
+    } finally {
+      rmSync(dir, { recursive: true })
+    }
+  })
 })

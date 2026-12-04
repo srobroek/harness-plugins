@@ -334,6 +334,12 @@ No TypeSpec contracts exist in this repository (no `.tsp` files or `tspconfig`).
 
 Known gap: `subagent-worktree`'s lane owner does not read the reports. `running-reports` now lives in `lib/`, so it can import it and read them (bead `harness-plugins-ayy`); that change is not made here.
 
+## Pi agent skills
+
+Every name in the `skills:` list of a pi agent (`common/agents/<id>.pi.md`) must be a skill that the agent's own plugin ships (`common/skills/<name>`) or that a globally installed Pi package ships. `scripts/pi-agents.test.ts` enforces it through `unresolvedSkills` in `scripts/pi-agents.ts`. A name that resolves to neither fails silently in pi-subagents.
+
+`scripts/pi-global-packages.json` is the checked-in list of globally installed Pi packages. It mirrors the chezmoi `pi_packages` table plus the four `pi-lang-*` packages and `pi-aws-guidance` (bead `harness-plugins-a296`). Keep it in step with chezmoi when a package becomes global. Opt-in packages, such as `pi-design`, stay off it, so an agent that needs one of their skills has to word the dependency as conditional.
+
 ## Commands
 
 AGENTS.md Commands lists every script. The `justfile` has one recipe per script, and `just verify` runs every gate CI runs ([decision 0006](decisions/0006-bun-and-just.md)): installs use `bun install --frozen-lockfile` and the lockfile is `bun.lock`, never npm. `bun run check` is `harness-kit check`: `build --check` for the generated files, then validation of each Claude Code tree. It does not run typecheck, lint, tests or the content checks.
