@@ -1,3 +1,20 @@
+## ratchet [1.2.0](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.1.0...ratchet--v1.2.0) (2026-12-04)
+
+### Features
+
+* **ratchet:** Inbox approvals ([dd0bd22](https://github.com/srobroek/harness-plugins/commit/dd0bd22efc9e90542b0e76cd7eae5f404b9e2c6a))
+
+### Bug Fixes
+
+* **ratchet:** accept an Inbox answer sent before the thread was archived, honour cancellation in the dialog fallback, bound polling by the time left ([862405d](https://github.com/srobroek/harness-plugins/commit/862405d879e3c196005db8c2c97bb493d8b14035))
+* **ratchet:** ignore a late Inbox approval for a finished run ([aa8b1e5](https://github.com/srobroek/harness-plugins/commit/aa8b1e52292d2d9b63ed06447995d7d118da4762))
+* **ratchet:** merge feat/ratchet-pi into the Inbox channel ([95d1d4a](https://github.com/srobroek/harness-plugins/commit/95d1d4aaf3dae2675ed3af002152c240550c7415))
+* **ratchet:** merge feat/ratchet-pi lint fix into the Inbox channel ([807e586](https://github.com/srobroek/harness-plugins/commit/807e58640a5697a30912eed4f5e21e74b1bdf363))
+* **ratchet:** read real Inbox 0.29.17 answers, bind them to one fresh attempt, and record the approval channel ([2f8ae36](https://github.com/srobroek/harness-plugins/commit/2f8ae36228cfad37584597604a8a325fac27d131)), closes [#291](https://github.com/srobroek/harness-plugins/issues/291)
+* **ratchet:** refuse to spawn plannotator in tests and cover the real 0.29.17 record shape ([cd7b6e4](https://github.com/srobroek/harness-plugins/commit/cd7b6e40fb3749e470aea71effa56ae53365a99d))
+* **ratchet:** resolve the pi merge conflict in the pilot and approve tools ([181ab50](https://github.com/srobroek/harness-plugins/commit/181ab504e6cd13a50a6072598ca627ddfbd16b94))
+* **ratchet:** write the fake plannotator with writeExecutable ([f996e59](https://github.com/srobroek/harness-plugins/commit/f996e598eb91d3792ebe7aca87ae10f349e9cd07))
+
 ## ratchet [1.1.0](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.0.0...ratchet--v1.1.0) (2026-12-04)
 
 ### Features
