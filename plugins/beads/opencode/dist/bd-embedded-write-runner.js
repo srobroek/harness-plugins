@@ -18,7 +18,7 @@ import {
   writeSync
 } from "fs";
 import { hostname } from "os";
-import { basename as basename3, dirname as dirname2, isAbsolute as isAbsolute3, join, resolve as resolve3 } from "path";
+import { basename as basename3, dirname as dirname2, isAbsolute as isAbsolute3, join, resolve as resolve4 } from "path";
 
 // lib/src/backoff.ts
 var POLL_MS = 20;
@@ -28,8 +28,13 @@ function backoffDelayMs(attempt, random = Math.random) {
   return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
 }
 
+// lib/src/shell-command.ts
+import { resolve } from "path";
+
 // lib/src/shell-tokenizer.ts
 var SEPARATORS = new Set([";", "&", "|", "(", ")", `
+`]);
+var DOUBLE_QUOTE_ESCAPES = new Set(["$", "`", '"', "\\", `
 `]);
 function token(value, startsQuoted = false, sawQuote = false) {
   return { value, startsQuoted, sawQuote };
@@ -58,6 +63,17 @@ function tokenizeShell(command, options = {}) {
     if (quote !== null) {
       if (ch === quote) {
         quote = null;
+        continue;
+      }
+      if (quote === '"' && ch === "\\" && DOUBLE_QUOTE_ESCAPES.has(command[i + 1])) {
+        const next = command[++i];
+        if (next !== `
+`) {
+          if (options.preserveBackslashes)
+            current += ch;
+          current += next;
+        }
+        started = true;
         continue;
       }
       current += ch;
@@ -146,6 +162,8 @@ function shellQuoteBalanced(command) {
     if (quote !== null) {
       if (ch === quote)
         quote = null;
+      else if (quote === '"' && ch === "\\" && DOUBLE_QUOTE_ESCAPES.has(command[i + 1]))
+        i++;
       continue;
     }
     if (ch === '"' || ch === "'")
@@ -304,6 +322,17 @@ function tokenize(segment) {
     value,
     quoted: startsQuoted
   }));
+}
+var LITERAL_CD = /^\s*cd[ \t]+([A-Za-z0-9_@%+=:,./-]+)[ \t]*(?:&&|$)/;
+var STARTS_WITH_CD = /^\s*(?:cd|pushd|popd)(?=\s|$|[;&|<>()])/;
+function leadingCd(command, cwd) {
+  if (!STARTS_WITH_CD.test(command))
+    return { kind: "none" };
+  const match = LITERAL_CD.exec(command);
+  const dir = match?.[1];
+  if (match === null || dir === undefined || dir.startsWith("-") || dir.split("/").includes(".."))
+    return { kind: "rejected" };
+  return { kind: "dir", dir: resolve(cwd, dir), length: match[0].length };
 }
 function scanShell(source, options = {}) {
   const items = [];
@@ -1052,7 +1081,7 @@ function leadingAssignments(argv) {
   return argv.slice(0, end < 0 ? argv.length : end);
 }
 // lib/src/beads-host.ts
-import { isAbsolute, resolve } from "path";
+import { isAbsolute, resolve as resolve2 } from "path";
 function gateEnabled(options, gate) {
   const gates = options?.gates;
   if (gates === null || typeof gates !== "object")
@@ -1109,7 +1138,7 @@ function shellInput(input, directory) {
   if (typeof record.command !== "string")
     return;
   const workdir = typeof record.workdir === "string" && record.workdir !== "" ? record.workdir : undefined;
-  const cwd = workdir === undefined ? directory : isAbsolute(workdir) ? workdir : resolve(directory, workdir);
+  const cwd = workdir === undefined ? directory : isAbsolute(workdir) ? workdir : resolve2(directory, workdir);
   return { command: record.command, cwd };
 }
 
@@ -1745,7 +1774,7 @@ function decideActorParsed(parsed, env = process.env) {
 // lib/src/beads-store.ts
 import { spawnSync } from "child_process";
 import { lstatSync, realpathSync, statSync } from "fs";
-import { basename as basename2, dirname, isAbsolute as isAbsolute2, resolve as resolve2 } from "path";
+import { basename as basename2, dirname, isAbsolute as isAbsolute2, resolve as resolve3 } from "path";
 function configuredStore(options, projectRoot) {
   if (!("store" in options))
     return;
@@ -1754,14 +1783,14 @@ function configuredStore(options, projectRoot) {
   if (typeof value !== "string" || value.trim() === "")
     throw new Error(message);
   try {
-    const store = realpathSync(resolve2(projectRoot, value));
+    const store = realpathSync(resolve3(projectRoot, value));
     if (!statSync(store).isDirectory())
       throw new Error(message);
     let metadata = false;
     try {
-      metadata = statSync(resolve2(store, "metadata.json")).isFile();
+      metadata = statSync(resolve3(store, "metadata.json")).isFile();
     } catch {}
-    if (!metadata && !isDir(resolve2(store, "embeddeddolt")))
+    if (!metadata && !isDir(resolve3(store, "embeddeddolt")))
       throw new Error(message);
     return store;
   } catch (cause) {
@@ -1786,7 +1815,7 @@ function repoIdentity(cwd) {
   }
   const out = String(result.stdout ?? "").trim();
   try {
-    return realpathSync(isAbsolute2(out) ? out : resolve2(cwd, out));
+    return realpathSync(isAbsolute2(out) ? out : resolve3(cwd, out));
   } catch {
     return;
   }
@@ -1800,7 +1829,7 @@ function repositoryState(cwd) {
   }
   for (;; ) {
     try {
-      lstatSync(resolve2(current, ".git"));
+      lstatSync(resolve3(current, ".git"));
       return "present";
     } catch (error) {
       if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT")
@@ -1813,19 +1842,19 @@ function repositoryState(cwd) {
   }
 }
 function sessionPinFor(cwd) {
-  const local = resolve2(cwd, ".beads");
+  const local = resolve3(cwd, ".beads");
   const common = repoIdentity(cwd);
   if (common === undefined)
     return;
   if (common !== cwd && common.endsWith("/.git")) {
-    const primaryRoot = resolve2(common, "..");
+    const primaryRoot = resolve3(common, "..");
     try {
       if (realpathSync(cwd) === primaryRoot && isDir(local))
         return local;
     } catch {
       return;
     }
-    const primary = resolve2(primaryRoot, ".beads");
+    const primary = resolve3(primaryRoot, ".beads");
     if (isDir(primary))
       return primary;
   }
@@ -1834,13 +1863,13 @@ function sessionPinFor(cwd) {
   return;
 }
 function storeFromBeadsDb(value, cwd) {
-  const path = resolve2(cwd, value);
+  const path = resolve3(cwd, value);
   return basename2(path) === ".beads" ? path : dirname(path);
 }
 function ambientStore(cwd, env, walkUp = sessionPinFor) {
   const dir = env.BEADS_DIR;
   if (dir !== undefined && dir !== "")
-    return resolve2(cwd, dir);
+    return resolve3(cwd, dir);
   const found = walkUp(cwd);
   if (found !== undefined)
     return found;
@@ -2102,7 +2131,7 @@ function selectedStoreFor(globals, cwd, env) {
   return ambientStore(cwd, env);
 }
 function absolute(path, cwd) {
-  return isAbsolute3(path) ? path : resolve3(cwd, path);
+  return isAbsolute3(path) ? path : resolve4(cwd, path);
 }
 function isDirectory(path) {
   try {
@@ -2115,7 +2144,7 @@ function canonical(path) {
   try {
     return realpathSync2(path);
   } catch {
-    return resolve3(path);
+    return resolve4(path);
   }
 }
 function canonicalStore(store) {
@@ -2263,7 +2292,7 @@ var ASSIGNING = {
 };
 var UNCERTAIN_AFTER = { "\n": true, "&": true, ";": true, ";;": true, "||": true };
 var RUNNER_SCRIPT2 = /^bd-embedded-write-runner\.(?:js|ts)$/;
-var DYNAMIC_CWD = "This command changes directory to a path only the shell can resolve (a variable, `~`, a glob, `cd -`). Do not use `cd`: pass the shell tool's `workdir` parameter instead. A literal `cd DIR && bd ...` prefix is accepted.";
+var DYNAMIC_CWD = "This command changes directory to a path only the shell can resolve (a variable, `~`, a glob, `cd -`). Use a literal `cd DIR && bd ...` prefix instead, or pass the shell tool's `workdir` parameter where the harness has one.";
 var SOURCE_FIX = "Write each `bd` command directly in this command line instead of inside a string, script or here-document.";
 var ACCEPTED_SHAPES = "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops and redirections; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in such a command, which the lock runs under its serialising runner with a hold of its own.";
 var targetKey = (invocation) => [invocation.verb, ...invocation.args, "\x00", ...invocation.globals].join("\x00");
@@ -3174,7 +3203,7 @@ function embeddedWriteRunnerScript(here) {
     join(here, "..", "dist", `${RUNNER_STEM}.js`)
   ].find((candidate) => existsSync(candidate));
   if (local !== undefined)
-    return { script: resolve3(local) };
+    return { script: resolve4(local) };
   return {
     unavailable: `the runner script ${join(here, RUNNER_STEM)}.ts is missing. If the srobroek.beads plugin was just updated, restart OpenCode so it loads the new version; otherwise reinstall the plugin.`
   };

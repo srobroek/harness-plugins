@@ -16,6 +16,8 @@ export const LEADING_PACKAGES = ["cc-safety-net"] as const
 export const DEFAULT_PACKAGES = [
   ...LEADING_PACKAGES,
   "@srobroek/pi-safety",
+  // child-gates registers its own package too, so a local child's own launches meet the same gate.
+  "@srobroek/pi-child-gates",
   "@srobroek/pi-beads-enforcer",
   "@srobroek/pi-trunk-dev-policy",
   "@srobroek/pi-worktrunk-merge-policy",

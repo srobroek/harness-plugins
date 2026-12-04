@@ -1,3 +1,16 @@
+## safety [4.0.0](https://github.com/srobroek/harness-plugins/compare/safety--v3.4.0...safety--v4.0.0) (2026-12-04)
+
+### ⚠ BREAKING CHANGES
+
+* **beads:** @srobroek/pi-safety no longer ships child-gates or
+child-gates-plan.js. Install @srobroek/pi-child-gates for them.
+
+* chore: update bun.lock for the child-gates workspace
+
+### Bug Fixes
+
+* **beads:** escaped quotes and cd prefix in gates; child-gates as its own package ([21cb2eb](https://github.com/srobroek/harness-plugins/commit/21cb2eb1917d4473e5c250155962e6b9a7441c13))
+
 ## safety [3.4.0](https://github.com/srobroek/harness-plugins/compare/safety--v3.3.3...safety--v3.4.0) (2026-12-03)
 
 ### Features

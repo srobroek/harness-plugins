@@ -69,7 +69,7 @@
     },
     {
       "name": "agent-efficiency",
-      "version": "0.16.0",
+      "version": "1.0.0",
       "description": "Cut agent tokens: run bash calls as the built-in shell tool, narrow explore to search and web tools, and trim read-only subagent prompts.",
       "category": "development",
       "harnesses": {
@@ -334,7 +334,7 @@
     },
     {
       "name": "agent-seance",
-      "version": "0.9.0",
+      "version": "1.0.0",
       "description": "seance subagent and read-only seance_read tool: answer a question from a past session and its subagent transcripts.",
       "category": "development",
       "harnesses": {
@@ -504,7 +504,7 @@
     },
     {
       "name": "autopilot",
-      "version": "1.4.6",
+      "version": "2.0.0",
       "description": "Unattended runs: /autopilot arms a no-questions session with a journal, a 4-minute tick and stop conditions.",
       "category": "development",
       "harnesses": {
@@ -630,7 +630,7 @@
     },
     {
       "name": "beads",
-      "version": "1.11.1",
+      "version": "2.0.0",
       "description": "Beads issue tracking: bd prime session context, shell gates on bd, git and gh commands, store pinning and the Beads skills.",
       "category": "development",
       "harnesses": {
@@ -873,7 +873,7 @@
     },
     {
       "name": "chezmoi",
-      "version": "0.7.2",
+      "version": "1.0.0",
       "description": "Refuse edits and shell writes to chezmoi-managed live files, naming the source to edit, plus the chezmoi-editor skill.",
       "category": "development",
       "harnesses": {
@@ -920,6 +920,27 @@
       },
       "scope": "global",
       "piName": "pi-chezmoi-editor"
+    },
+    {
+      "name": "child-gates",
+      "version": "1.0.0",
+      "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
+      "category": "development",
+      "harnesses": {
+        "pi": {
+          "skills": [],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "child-gates"
+          ],
+          "mcp": []
+        }
+      },
+      "scope": "global"
     },
     {
       "name": "claude-compat",
@@ -1115,7 +1136,7 @@
     },
     {
       "name": "delivery",
-      "version": "0.21.1",
+      "version": "1.0.0",
       "description": "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
       "category": "development",
       "harnesses": {
@@ -1214,7 +1235,7 @@
     },
     {
       "name": "dep-update",
-      "version": "0.8.0",
+      "version": "1.0.0",
       "description": "Classify dependency updates by semver safety and apply confirmed patch and minor bumps.",
       "category": "development",
       "harnesses": {
@@ -1520,7 +1541,7 @@
     },
     {
       "name": "find-tools",
-      "version": "0.6.2",
+      "version": "1.0.0",
       "description": "Discover and vet plugins, skills and MCP servers across local inventory, catalogs and public registries, without installing anything.",
       "category": "development",
       "harnesses": {
@@ -2011,7 +2032,7 @@
     },
     {
       "name": "lsp",
-      "version": "0.5.0",
+      "version": "1.0.0",
       "description": "Append new LSP errors to edit, write and patch results, using the lsp-tools-mcp diagnostics tool.",
       "category": "development",
       "harnesses": {
@@ -2032,7 +2053,7 @@
     },
     {
       "name": "model-roles",
-      "version": "0.13.0",
+      "version": "1.0.0",
       "description": "Give agents a model tier (cheap, standard, strong, reviewer) derived from the model catalog, and resolve each tier to the first available candidate.",
       "category": "development",
       "harnesses": {
@@ -2054,7 +2075,7 @@
     },
     {
       "name": "modes",
-      "version": "1.7.1",
+      "version": "2.0.0",
       "description": "Debug, refactor and concept agents with plan-style mode reminders: root-cause diagnosis in a scratch worktree, behaviour-preserving refactoring, and design iteration.",
       "category": "development",
       "harnesses": {
@@ -2197,7 +2218,7 @@
     },
     {
       "name": "project",
-      "version": "1.5.1",
+      "version": "2.0.0",
       "description": "Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license.",
       "category": "productivity",
       "harnesses": {
@@ -2592,7 +2613,7 @@
     },
     {
       "name": "safety",
-      "version": "3.4.0",
+      "version": "4.0.0",
       "description": "Hard gates and permission checks for destructive, indirect, remote-exec and attributed shell commands, shipped-migration edits and external directory flags, plus close-keyword and package-vetting help and redaction of secret environment values from tool output.",
       "category": "development",
       "harnesses": {
@@ -2616,7 +2637,6 @@
           "hooks": [],
           "tools": [],
           "extensions": [
-            "child-gates",
             "safety"
           ],
           "mcp": []
@@ -2633,7 +2653,7 @@
     },
     {
       "name": "secret-store",
-      "version": "1.0.2",
+      "version": "2.0.0",
       "description": "A tool that stores a new secret in 1Password or a fnox store without a shell, so the value stays out of commands, logs and the transcript.",
       "category": "development",
       "harnesses": {
@@ -2666,7 +2686,7 @@
     },
     {
       "name": "session",
-      "version": "0.4.3",
+      "version": "1.0.0",
       "description": "Read-only handoff from an earlier session: session_resume tool and resume-session skill.",
       "category": "development",
       "harnesses": {
@@ -2689,7 +2709,7 @@
     },
     {
       "name": "speckit-beads",
-      "version": "2.3.1",
+      "version": "3.0.0",
       "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",
       "category": "development",
       "harnesses": {
@@ -2940,7 +2960,7 @@
     },
     {
       "name": "trunk-dev",
-      "version": "1.1.0",
+      "version": "2.0.0",
       "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: Conventional Commit and main-push gates, skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
       "category": "development",
       "harnesses": {
@@ -3016,7 +3036,7 @@
     },
     {
       "name": "whats-new",
-      "version": "0.5.5",
+      "version": "1.0.0",
       "description": "Research breaking changes, deprecations and new features between two versions, report-only.",
       "category": "development",
       "harnesses": {
@@ -3064,7 +3084,7 @@
     },
     {
       "name": "worktrunk",
-      "version": "0.8.0",
+      "version": "1.0.0",
       "description": "Worktrunk (wt) skills: work in linked worktrees and run deterministic preflight checks before an agent run or merge.",
       "category": "development",
       "harnesses": {
