@@ -2,7 +2,6 @@
 name: design-critic
 description: "Read-only critique of rendered surfaces for hierarchy, rhythm and generated-UI tells; spawned at CRITIQUE beside a11y-auditor."
 acceptanceRole: read-only
-tools: read, grep, find, ls, design_impeccable_scan, web_search, fetch_content, get_search_content, source_check, mcp:playwright
 subagentOnlyExtensions: ../extensions/design.js, npm:pi-web-access
 async: true
 skills: ui-review, design-no-slop, design-component-truth, design-evidence, ui-microcopy

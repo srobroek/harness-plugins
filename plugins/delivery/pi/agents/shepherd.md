@@ -4,7 +4,6 @@ description: "Checks read-only that one reviewed PR is ready to land (exact-head
 # Standard tier: pi-subagents takes the model from subagents.agentOverrides.shepherd.model.
 thinking: medium
 acceptanceRole: read-only
-tools: read, grep, find, ls, bash, contact_supervisor
 inheritProjectContext: true
 inheritSkills: false
 skills: delivery-git-workflow

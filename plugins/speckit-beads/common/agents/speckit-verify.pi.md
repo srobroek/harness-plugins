@@ -2,7 +2,6 @@
 name: speckit-verify
 description: "Verifies SpecKit implementations; spawn with mode requirements, tasks or review."
 acceptanceRole: read-only
-tools: read, ls, grep, find, bash
 output: speckit-verify.md
 ---
 

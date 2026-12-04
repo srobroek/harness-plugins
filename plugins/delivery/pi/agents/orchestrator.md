@@ -3,7 +3,6 @@ name: orchestrator
 description: "Epic orchestrator: plans multi-step work, delegates to subagents, integrates results and readies the change for the lead to land."
 # Strong tier: pi-subagents takes the model from subagents.agentOverrides.orchestrator.model.
 thinking: high
-tools: read, grep, find, ls, edit, write, bash, subagent, contact_supervisor, web_search, fetch_content, get_search_content, source_check, mcp:context7
 allowNestedSubagents: true
 allowedAgents: coder, mechanic, researcher, scout, debug, code-reviewer, pr-reviewer, shepherd
 inheritProjectContext: true

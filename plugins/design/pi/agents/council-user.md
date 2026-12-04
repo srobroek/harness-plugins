@@ -2,7 +2,6 @@
 name: council-user
 description: "Council advisor: judges a product or UI decision as the people who will use it, task by task."
 acceptanceRole: read-only
-tools: read, grep, find, ls
 systemPromptMode: replace
 inheritSkills: false
 skills: ui-microcopy

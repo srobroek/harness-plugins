@@ -2,7 +2,6 @@
 name: speckit-sync
 description: "Audits SpecKit artifacts; spawn with scope drift, conflicts, or both."
 acceptanceRole: read-only
-tools: read, ls, grep, find, bash
 output: speckit-sync.md
 ---
 

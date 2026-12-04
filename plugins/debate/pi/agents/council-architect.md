@@ -2,7 +2,6 @@
 name: council-architect
 description: "Council advisor: assesses a decision's structure, contracts, boundaries and reversibility."
 acceptanceRole: read-only
-tools: read, grep, find, ls
 systemPromptMode: replace
 inheritSkills: false
 defaultContext: fresh

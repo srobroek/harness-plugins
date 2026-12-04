@@ -2,7 +2,6 @@
 name: council-ux
 description: "Council advisor: judges a product or UI decision through the design system, interaction design and rendered-surface evidence."
 acceptanceRole: read-only
-tools: read, grep, find, ls
 systemPromptMode: replace
 inheritSkills: false
 skills: design-guide, design-no-slop, design-token-discipline
