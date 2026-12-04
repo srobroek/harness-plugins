@@ -5,10 +5,10 @@ import {
   mdePaired,
   mdeWelch,
   noncentralTSurvival,
-  welchPart,
   normalCdf,
   pairedPart,
   testPower,
+  welchPart,
 } from "./power.ts"
 import { pairedComparison, pImprovement, tQuantile, welchComparison } from "./stats.ts"
 
