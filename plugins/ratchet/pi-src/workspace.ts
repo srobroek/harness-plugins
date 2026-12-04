@@ -7,9 +7,9 @@
 
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, resolve, sep } from "node:path"
-import { ensureRunDir, isSafeRunId } from "./paths.ts"
+import { existingRunDir, isSafeRunId, reserveRunDir } from "./paths.ts"
 import { assertWorktreeIdle } from "./proc.ts"
 
 export type RunWorkspace = {
@@ -172,19 +172,69 @@ export function createRunWorkspace(opts: {
   const repo = resolve(opts.repo)
   const branch = `ratchet/${run}`
   const base = git(repo, ["rev-parse", "--verify", `${opts.base}^{commit}`])
-  let path: string
-  if (opts.useWt ?? wtAvailable()) {
-    execFileSync("wt", ["switch", "-y", "--create", "--no-cd", "--base", base, branch], {
-      cwd: repo,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: cleanEnv(),
-    })
-    path = worktreePathFor(repo, branch)
-  } else {
-    path = resolve(opts.worktreePath ?? join(dirname(repo), `${basename(repo)}.ratchet-${run}`))
-    git(repo, ["worktree", "add", "-b", branch, path, base])
+  // The durable directory is reserved first and exclusively: an id that an earlier run used is refused, so
+  // its results can never mix with this run's.
+  const dir = reserveRunDir(repo, run)
+  try {
+    let path: string
+    if (opts.useWt ?? wtAvailable()) {
+      execFileSync("wt", ["switch", "-y", "--create", "--no-cd", "--base", base, branch], {
+        cwd: repo,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: cleanEnv(),
+      })
+      path = worktreePathFor(repo, branch)
+    } else {
+      path = resolve(opts.worktreePath ?? join(dirname(repo), `${basename(repo)}.ratchet-${run}`))
+      git(repo, ["worktree", "add", "-b", branch, path, base])
+    }
+    const identity = identityOf(path)
+    const info: RunInfo = { run, branch, createdAt: new Date().toISOString(), identity }
+    writeFileSync(join(dir, RUN_FILE), `${JSON.stringify(info, null, 2)}\n`, { flag: "wx" })
+    return { repo, path, run, branch, identity, runDir: dir, keepIgnored: [...(opts.keepIgnored ?? [])] }
+  } catch (e) {
+    // Nothing was created that a failed start must keep: release the reservation so the id can be retried.
+    rmSync(dir, { recursive: true, force: true })
+    throw e
   }
-  return { repo, path, run, branch, identity: identityOf(path), runDir: ensureRunDir(repo, run), keepIgnored: [...(opts.keepIgnored ?? [])] }
+}
+
+/** What `run.json` records when a run is created. */
+export type RunInfo = { run: string; branch: string; createdAt: string; identity: WorktreeIdentity }
+
+/** The run identity file in a run's durable directory. */
+export const RUN_FILE = "run.json"
+
+/**
+ * Resume an existing run. The run directory must exist and its `run.json` must name this run, and the
+ * worktree on `ratchet/<run>` must be the one that was created for it (same git directory identity).
+ * A worktree and branch that were deleted and re-created under the same id are refused.
+ */
+export function openRunWorkspace(opts: {
+  repo: string
+  run: string
+  /** The worktree path; default: the worktree that has `ratchet/<run>` checked out. */
+  worktreePath?: string
+  keepIgnored?: readonly string[]
+}): RunWorkspace {
+  const { run } = opts
+  if (!isSafeRunId(run)) throw new Error(`run id ${JSON.stringify(run)} is not a safe branch name`)
+  const repo = resolve(opts.repo)
+  const branch = `ratchet/${run}`
+  const dir = existingRunDir(repo, run)
+  let info: RunInfo
+  try {
+    info = JSON.parse(readFileSync(join(dir, RUN_FILE), "utf8")) as RunInfo
+  } catch {
+    throw new Error(`run directory ${dir} has no readable ${RUN_FILE}; it is not a run created by createRunWorkspace`)
+  }
+  if (info.run !== run || info.branch !== branch || typeof info.identity?.gitDir !== "string")
+    throw new Error(`${join(dir, RUN_FILE)} names run ${JSON.stringify(info.run)}, not ${run}`)
+  const path = resolve(opts.worktreePath ?? worktreePathFor(repo, branch))
+  const identity = identityOf(path)
+  if (identity.gitDir !== info.identity.gitDir || identity.gitDirId !== info.identity.gitDirId)
+    throw new Error(`the worktree ${path} is not the one created for run ${run} (git directory ${identity.gitDir} ${identity.gitDirId}, recorded ${info.identity.gitDir} ${info.identity.gitDirId}); refusing to resume`)
+  return { repo, path, run, branch, identity: info.identity, runDir: dir, keepIgnored: [...(opts.keepIgnored ?? [])] }
 }
 
 /** The identity of the worktree at `path`, read from the worktree itself. */

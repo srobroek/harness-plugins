@@ -14,6 +14,7 @@ import {
   frozenHashChanges,
   globToRegExp,
   hashFrozenPaths,
+  openRunWorkspace,
   resetToBest,
   restoreBranch,
   saveAttemptRef,
@@ -528,5 +529,57 @@ describe("review fixes: nested worktrees, submodules, embedded double star", () 
     expect(() => checkChangePaths(["graders/current/grade.py"], ["graders/**.py"])).toThrow(/inside a segment/)
     // The whole-segment form keeps working and still refuses the symlink it could cross.
     expect(() => hashFrozenPaths(ws.path, ["graders/**/*.py"])).toThrow(/symlink/)
+  })
+})
+
+describe("review round 10: exclusive run directories and path components", () => {
+  test("isInside compares path components: '..ratchet' is a child sibling, '..' is outside", () => {
+    const base = join(root, "inside-cmp")
+    mkdirSync(join(base, "tree"), { recursive: true })
+    mkdirSync(join(base, "..ratchet"), { recursive: true })
+    expect(isInside(join(base, "tree"), join(base, "tree", "..ratchet"))).toBe(true)
+    expect(isInside(join(base, "tree"), join(base, "..ratchet"))).toBe(false)
+    expect(isInside(join(base, "tree"), base)).toBe(false)
+  })
+  test("isInside follows a symlinked parent of a path that does not exist yet", () => {
+    const base = join(root, "inside-link")
+    mkdirSync(join(base, "tree"), { recursive: true })
+    symlinkSync(join(base, "tree"), join(base, "link"))
+    expect(isInside(join(base, "tree"), join(base, "link", "new", "deeper"))).toBe(true)
+    expect(isInside(join(base, "tree"), join(base, "elsewhere", "new"))).toBe(false)
+  })
+  test("re-creating a run id after its worktree and branch were deleted is refused; the old data stays", () => {
+    const repo = makeRepo()
+    const ws = open(repo)
+    writeFileSync(join(ws.runDir, "marker"), "old")
+    git(repo, "worktree", "remove", "--force", ws.path)
+    git(repo, "branch", "-D", ws.branch)
+    expect(() => open(repo)).toThrow(/already exists/)
+    expect(readFileSync(join(ws.runDir, "marker"), "utf8")).toBe("old")
+    expect(() => openRunWorkspace({ repo, run: "r1" })).toThrow()
+  })
+  test("a failed creation releases the reservation so the id can be used", () => {
+    const repo = makeRepo()
+    expect(() => createRunWorkspace({ repo, run: "r2", base: "no-such-ref", useWt: false })).toThrow()
+    expect(existsSync(runDir(repo, "r2"))).toBe(false)
+    expect(open(repo, "r2").run).toBe("r2")
+  })
+  test("resuming an existing run reopens the same worktree and run directory", () => {
+    const repo = makeRepo()
+    const ws = open(repo)
+    const info = JSON.parse(readFileSync(join(ws.runDir, "run.json"), "utf8"))
+    expect(info.run).toBe("r1")
+    expect(info.identity).toEqual(ws.identity)
+    expect(typeof info.createdAt).toBe("string")
+    const again = openRunWorkspace({ repo, run: "r1" })
+    expect(again.path).toBe(ws.path)
+    expect(again.runDir).toBe(ws.runDir)
+    expect(again.identity).toEqual(ws.identity)
+  })
+  test("resume refuses a missing run directory and a run directory without run.json", () => {
+    const repo = makeRepo()
+    expect(() => openRunWorkspace({ repo, run: "nope" })).toThrow(/does not exist/)
+    mkdirSync(runDir(repo, "bare"), { recursive: true })
+    expect(() => openRunWorkspace({ repo, run: "bare" })).toThrow(/run\.json/)
   })
 })
