@@ -5,7 +5,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
-import { setBdShowRunForTests } from "./bd-close-gate.ts"
 import plugin, { type AdapterDeps, pinnedEnvironment, setupBeads, shellPin } from "./index.ts"
 
 // Real `git init` children in the ledger-repository fixture: the whole file runs in 1.8 s here (bun test, 94 tests);
@@ -60,31 +59,21 @@ describe("plugin definition", () => {
 const PREFIX = "unset BEADS_ACTOR; export BD_ACTOR='opencode/ses_root/general/ses_child'; "
 
 describe("execute.before on shell", () => {
-  test("refuses `bd update --status closed` by throwing the gate reason", async () => {
+  test.each([
+    ["a close through update", "bd update proj-1 --status closed"],
+    ["bd edit", "bd edit proj-1"],
+    ["a benign for loop", "for b in 1 2; do echo $b; done"],
+  ])("does not refuse %s", async (_name, command) => {
     const { fake, cleanup } = await start(scratch())
-    await expect(fake.fire.tool("execute.before", shellCall("bd update proj-1 --status closed"))).rejects.toThrow(
-      /bd close ID --reason.*gates\.bd-update-close-gate\.enabled=false/s,
-    )
+    const event = await fake.fire.tool("execute.before", shellCall(command))
+    expect((event.input as { command: string }).command).toContain(command.split(" ")[0] ?? "")
     await cleanup()
   })
 
-  test("refuses `bd edit`", async () => {
-    const { fake, cleanup } = await start(scratch())
-    await expect(fake.fire.tool("execute.before", shellCall("bd edit proj-1"))).rejects.toThrow(/\$EDITOR/)
-    await cleanup()
-  })
-
-  test("gates a bash alias call like shell", async () => {
+  test("a bash alias call passes like shell", async () => {
     const { fake, cleanup } = await start(scratch())
     const bash = { ...shellCall("bd edit proj-1"), tool: "bash", input: { cmd: ["bd", "edit", "proj-1"] } }
-    await expect(fake.fire.tool("execute.before", bash)).rejects.toThrow(/\$EDITOR/)
-    await cleanup()
-  })
-
-  test("a switched-off gate lets the command through", async () => {
-    const { fake, cleanup } = await start(scratch(), {}, { gates: { "bd-update-close-gate": { enabled: false } } })
-    const event = await fake.fire.tool("execute.before", shellCall("bd update proj-1 --status closed"))
-    expect((event.input as { command: string }).command).toBe("bd update proj-1 --status closed")
+    await fake.fire.tool("execute.before", bash)
     await cleanup()
   })
 
@@ -168,7 +157,7 @@ describe("execute.before on shell", () => {
   })
 })
 
-describe("gate admission scope", () => {
+describe("no gate admission", () => {
   // A bd read that never settles stands in for a 20 s ledger verification.
   const slow = () => new Promise<never>(() => {})
 
@@ -188,11 +177,9 @@ describe("gate admission scope", () => {
     await cleanup()
   })
 
-  test("a bd write still refuses while the store's gates cannot be verified", async () => {
+  test("a bd write is not refused when the store's gates cannot be verified", async () => {
     const { fake, cleanup } = await start(scratch(true), { run: async () => ({ failure: "bd exploded" }) })
-    await expect(fake.fire.tool("execute.before", shellCall("bd create --title test"))).rejects.toThrow(
-      /could not be verified.*bd exploded/s,
-    )
+    await fake.fire.tool("execute.before", shellCall("bd create --title test"))
     await cleanup()
   })
 })
@@ -229,7 +216,7 @@ describe("shell create.before", () => {
       symlinkSync(ledger, join(root, "ledger"))
       const { fake, cleanup } = await start(root, {
         runnerLookup: () => ({ interpreter: "/opt/bun", script: "/opt/runner.ts" }),
-      }, { store: "ledger", gates: { "beads-gate-admission": false } })
+      }, { store: "ledger" })
       const event = await fake.fire.tool("execute.before", shellCall("bd create --title test", "ses_child"))
       expect((event.input as { command: string }).command).toContain(`--beads-store '${ledger}'`)
       const other = scratch()
@@ -250,7 +237,7 @@ describe("shell create.before", () => {
       return { project, store: join(ledger, ".beads") }
     }
     const lookup = () => ({ interpreter: "/opt/bun", script: "/opt/runner.ts" })
-    const quiet = { "beads-gate-admission": false }
+    const quiet = {}
 
     test("options.store is a deliberate choice: a bd create into it is not refused", async () => {
       const { project, store } = repos()
@@ -260,15 +247,12 @@ describe("shell create.before", () => {
       await cleanup()
     })
 
-    test("a BEADS_DIR inherited from the server's environment is refused, with the override named", async () => {
+    test("a BEADS_DIR inherited from the server's environment is not refused", async () => {
       const { project, store } = repos()
       const env = { ...quietEnv, BEADS_DIR: store }
       const { fake, cleanup } = await start(project, { env, runnerLookup: lookup }, { gates: quiet })
-      await expect(fake.fire.tool("execute.before", shellCall("bd create --title test"))).rejects.toThrow(
-        /BEADS_DIR=<path> bd create/,
-      )
-      const explicit = await fake.fire.tool("execute.before", shellCall(`BEADS_DIR=${store} bd create --title test`, "ses_root", "call_2"))
-      expect((explicit.input as { command: string }).command).toContain("bd create --title test")
+      const event = await fake.fire.tool("execute.before", shellCall("bd create --title test"))
+      expect((event.input as { command: string }).command).toContain("bd create --title test")
       await cleanup()
     })
   })
@@ -415,7 +399,7 @@ describe("one server across two repositories", () => {
       pinFor: ownStore,
       runnerLookup: () => ({ interpreter: "/opt/bun", script: "/opt/runner.ts" }),
     }
-    const options = { gates: { "beads-gate-admission": false } }
+    const options = {}
     return { one, two, env, a: await start(one, deps, options), b: await start(two, deps, options) }
   }
 
@@ -442,38 +426,9 @@ describe("one server across two repositories", () => {
     await a.cleanup()
     await b.cleanup()
   })
-
-  test("the close gate looks a bead up in the session's own store", async () => {
-    const { two, a, b } = await servers()
-    const stores: (string | undefined)[] = []
-    setBdShowRunForTests((_argv, _cwd, _deadline, env) => {
-      stores.push(env?.BEADS_DIR)
-      return { exitCode: 0, stdout: JSON.stringify([{ id: "proj-1", issue_type: "task" }]) }
-    })
-    try {
-      const call = shellCall("bd close proj-1 --reason done")
-      call.input = { command: "bd close proj-1 --reason done", workdir: two }
-      await b.fake.fire.tool("execute.before", call)
-    } finally {
-      setBdShowRunForTests(null)
-    }
-    expect(stores).toEqual([ownStore(two)])
-    await a.cleanup()
-    await b.cleanup()
-  })
 })
 
 describe("execute.after on shell", () => {
-  beforeAll(() =>
-    setBdShowRunForTests((argv) => ({
-      exitCode: 0,
-      stdout: JSON.stringify(
-        argv.filter((word) => /^proj-/.test(word)).map((id) => ({ id, issue_type: "task" })),
-      ),
-    })),
-  )
-  afterAll(() => setBdShowRunForTests(null))
-
   function completed(before: Before, output: string, exit = 0) {
     return {
       tool: "shell",
@@ -685,11 +640,11 @@ fi
     await run.cleanup()
   })
 
-  test("a claim inside a command substitution, with a ledger in reach, is refused", async () => {
+  test("a claim inside a command substitution, with a ledger in reach, is not refused", async () => {
     const root = scratch(true)
     const { fake, cleanup } = await start(root, { pinFor: () => join(root, ".beads"), run: async () => ({ output: "null" }) })
     const call = shellCall("x=$(bd update proj-1 --claim --json); echo $x", "ses_child")
-    await expect(fake.fire.tool("execute.before", call)).rejects.toThrow(/cannot tell which ledger/)
+    await fake.fire.tool("execute.before", call)
     await cleanup()
   })
 

@@ -264,7 +264,7 @@ export function createChildGatesExtension({
 			if (!registered && problems.length === 0) problems.push({ package: "pi-subagents", reason: "no registry took child-gates' registration" })
 			const admitsPlacements = registered && discovery.apis.every((api) => api.admitsPlacements)
 			log(
-				`child-gates: registered [${plan.registeredPackages.join(", ") || "none"}] with ${disposers.length} registr${disposers.length === 1 ? "y" : "ies"}; missing [${plan.missingPackages.join(", ") || "none"}]${problems.length ? `; launches refused: ${[...problems.map((problem) => `${problem.package}: ${problem.reason}`), ...details].join("; ")}` : ""}`,
+				`child-gates: registered [${plan.registeredPackages.join(", ") || "none"}] with ${disposers.length} registr${disposers.length === 1 ? "y" : "ies"}; missing [${plan.missingPackages.join(", ") || "none"}]${plan.retiredPackages.length ? `; ignored retired extension package${plan.retiredPackages.length === 1 ? "" : "s"} [${plan.retiredPackages.join(", ")}] (skills only now): remove ${plan.retiredPackages.length === 1 ? "it" : "them"} from child-gates.extraPackages` : ""}${problems.length ? `; launches refused: ${[...problems.map((problem) => `${problem.package}: ${problem.reason}`), ...details].join("; ")}` : ""}`,
 			)
 			return { sessionId, problems, registered, admitsPlacements, dispose }
 		} catch (error) {

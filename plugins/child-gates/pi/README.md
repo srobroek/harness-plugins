@@ -37,8 +37,7 @@ user, in this load order:
 5. `@srobroek/pi-beads-enforcer`
 6. `@srobroek/pi-trunk-dev-policy`
 7. `@srobroek/pi-worktrunk-merge-policy`
-8. `@srobroek/pi-chezmoi-editor`
-9. `context-mode`
+8. `context-mode`
 
 The extra packages load before pi-beads-enforcer. It prefixes every bash command with store exports,
 and a gate that reads the literal command has to see it first. A package that pi did not install is

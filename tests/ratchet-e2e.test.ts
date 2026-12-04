@@ -63,7 +63,7 @@ describe("toy benchmark run", () => {
       hasUI: true,
       isIdle: () => true,
       ui: { notify() {}, setWidget() {}, select: async () => "Approve", input: async () => "", custom: async () => undefined },
-      sessionManager: { getEntries: () => entries },
+      sessionManager: { getEntries: () => entries, getBranch: () => entries },
     }
     createRatchet(pi as never, {
       launch: spawnLauncher(["bun", join(root, "plugins/ratchet/pi-src/measure.ts")]),

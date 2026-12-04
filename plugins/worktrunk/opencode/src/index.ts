@@ -1,12 +1,8 @@
-import { isAbsolute, resolve } from "node:path"
 import { Plugin, Skill, Worktree } from "@opencode/plugin"
-import { shellCall } from "@srobroek/opencode-lib"
-import { decideMergePolicy, type Probes } from "../../shared/merge-gate.js"
 import { withSwitchTimeout } from "../../shared/switch-timeout.js"
 import { type LoadedSkill, loadSkills } from "./skills.ts"
 import { createStrategy, type Runner } from "./worktree.ts"
 
-export { decideMergePolicy, MERGE_POLICY_REFUSAL, parseMergeInvocation } from "../../shared/merge-gate.js"
 export { createStrategy, STRATEGY_ID } from "./worktree.ts"
 
 export type WorktrunkOptions = {
@@ -16,19 +12,6 @@ export type WorktrunkOptions = {
 
 export function readOptions(options: Readonly<Record<string, unknown>> | undefined): WorktrunkOptions {
   return { strategy: options?.strategy !== false }
-}
-
-/** The shell call to check, or `undefined` when the call cannot run a merge. */
-export function mergeGateCall(tool: string, input: unknown): { command: string; workdir?: string } | undefined {
-  const call = shellCall(tool, input)
-  if (!call || !/merge/.test(call.command)) return undefined
-  return call.workdir === undefined ? { command: call.command } : { command: call.command, workdir: call.workdir }
-}
-
-/** The directory a shell call runs in: its `workdir`, resolved against the session's directory. */
-export function shellCwd(workdir: string | undefined, sessionDirectory: string): string {
-  if (workdir === undefined) return sessionDirectory
-  return isAbsolute(workdir) ? workdir : resolve(sessionDirectory, workdir)
 }
 
 export function operationError(message: string, forceRequired?: boolean): Error {
@@ -49,7 +32,7 @@ export function skillInfo(skill: LoadedSkill): Skill.Info {
 }
 
 /** Test seams; the host never passes these. */
-export type Overrides = { run?: Runner; probes?: Probes; skillsDirectory?: string }
+export type Overrides = { run?: Runner; skillsDirectory?: string }
 
 export function createPlugin(overrides: Overrides = {}) {
   return Plugin.define({
@@ -70,15 +53,6 @@ export function createPlugin(overrides: Overrides = {}) {
           await ctx.tool.hook("execute.before", async (event) => {
             const longer = withSwitchTimeout(event.tool, event.input)
             if (longer) event.input = longer
-            const call = mergeGateCall(event.tool, event.input)
-            if (!call) return
-            const sessionDirectory = await ctx.session
-              .get({ sessionID: event.sessionID })
-              .then((session) => session.location.directory as string)
-              .catch(() => ctx.location.directory as string)
-            const cwd = shellCwd(call.workdir, sessionDirectory)
-            const decision = await decideMergePolicy(call.command, cwd, overrides.probes)
-            if (decision) throw new Error(decision.reason)
           }),
         )
 

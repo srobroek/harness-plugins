@@ -527,13 +527,13 @@ var DEFAULT_PACKAGES = [
   "@srobroek/pi-beads-enforcer",
   "@srobroek/pi-trunk-dev-policy",
   "@srobroek/pi-worktrunk-merge-policy",
-  "@srobroek/pi-chezmoi-editor",
   "context-mode"
 ];
 function registrationOrder(packageNames, extras) {
   const leading = LEADING_PACKAGES;
   return [...new Set([...packageNames.filter((name) => leading.includes(name)), ...extras, ...packageNames.filter((name) => !leading.includes(name))])];
 }
+var RETIRED_PACKAGES = ["@srobroek/pi-chezmoi-editor"];
 function isStringArray(value) {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
@@ -547,12 +547,17 @@ function buildRegistrationPlan(readPackage, extraPackages = [], packageNames = D
   const registeredPackages = [];
   const missingPackages = [];
   const brokenPackages = [];
+  const retiredPackages = [];
   const seenPackages = new Set;
   const seenPaths = new Set(skipPaths);
   for (const name of registrationOrder(packageNames, extraPackages)) {
     if (seenPackages.has(name))
       continue;
     seenPackages.add(name);
+    if (RETIRED_PACKAGES.includes(name)) {
+      retiredPackages.push(name);
+      continue;
+    }
     const installed = readPackage(name);
     if (!installed) {
       missingPackages.push(name);
@@ -585,7 +590,7 @@ function buildRegistrationPlan(readPackage, extraPackages = [], packageNames = D
     if (packageHasExtension)
       registeredPackages.push(name);
   }
-  return { extensions, registeredPackages, missingPackages, brokenPackages };
+  return { extensions, registeredPackages, missingPackages, brokenPackages, retiredPackages };
 }
 function withFailureSentinel(plan, sentinelPath, problems = []) {
   if (plan.brokenPackages.length === 0 && problems.length === 0)
@@ -1853,7 +1858,7 @@ function createChildGatesExtension({
       if (!registered && problems.length === 0)
         problems.push({ package: "pi-subagents", reason: "no registry took child-gates' registration" });
       const admitsPlacements = registered && discovery.apis.every((api) => api.admitsPlacements);
-      log(`child-gates: registered [${plan.registeredPackages.join(", ") || "none"}] with ${disposers.length} registr${disposers.length === 1 ? "y" : "ies"}; missing [${plan.missingPackages.join(", ") || "none"}]${problems.length ? `; launches refused: ${[...problems.map((problem) => `${problem.package}: ${problem.reason}`), ...details].join("; ")}` : ""}`);
+      log(`child-gates: registered [${plan.registeredPackages.join(", ") || "none"}] with ${disposers.length} registr${disposers.length === 1 ? "y" : "ies"}; missing [${plan.missingPackages.join(", ") || "none"}]${plan.retiredPackages.length ? `; ignored retired extension package${plan.retiredPackages.length === 1 ? "" : "s"} [${plan.retiredPackages.join(", ")}] (skills only now): remove ${plan.retiredPackages.length === 1 ? "it" : "them"} from child-gates.extraPackages` : ""}${problems.length ? `; launches refused: ${[...problems.map((problem) => `${problem.package}: ${problem.reason}`), ...details].join("; ")}` : ""}`);
       return { sessionId, problems, registered, admitsPlacements, dispose };
     } catch (error) {
       problems.push({ package: "child-gates", reason: "its registration failed" });

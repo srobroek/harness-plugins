@@ -4054,6 +4054,9 @@ class Run {
     return { overrides: c.prices, registry: this.deps.registry };
   }
   launchBlocker(s) {
+    const unknown = this.unknownSpendBlock(this.diskConfigOrUndefined());
+    if (unknown)
+      return unknown;
     const a = this.approvedRun();
     if (!a)
       return APPROVAL_LOST;
@@ -4098,6 +4101,30 @@ class Run {
     run.writeStatus();
     return { ok: true, run, config };
   }
+  diskConfigOrUndefined() {
+    try {
+      return this.diskConfig();
+    } catch {
+      return;
+    }
+  }
+  unknownSpendBlock(c) {
+    const ids = this.state().unknownSpend ?? [];
+    if (ids.length === 0 || !c || c.stop.maxUsd === null)
+      return;
+    return `The cost of analyzer run ${ids.join(", ")} could not be determined, so max_usd (${c.stop.maxUsd}) cannot be enforced. Start a new run without the cap, or with the analyzer in a form that reports its cost.`;
+  }
+  hasSpendCap() {
+    const c = this.diskConfigOrUndefined();
+    return c !== undefined && c.stop.maxUsd !== null;
+  }
+  markUnknownSpend(key) {
+    const s = this.state();
+    if ((s.unknownSpend ?? []).includes(key))
+      return;
+    s.unknownSpend = [...s.unknownSpend ?? [], key];
+    this.save(s);
+  }
   async pilot(ctx, signal, channels) {
     const s = this.state();
     if (s.phase === "finished")
@@ -4105,6 +4132,9 @@ class Run {
     if (s.pending)
       return fail("a measurement is running; wait for its gate message");
     const c = this.diskConfig();
+    const unknownSpend = this.unknownSpendBlock(c);
+    if (unknownSpend)
+      return fail(unknownSpend);
     const frozen = this.hashFrozen(s.worktree, c);
     const packet = buildPilotPacket(c, frozen.files, this.baselineIdentity(s));
     const held = this.deps.authority.verify(this.run, "pilot");
@@ -4218,6 +4248,9 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     const c = this.diskConfig();
     if (s.phase === "finished")
       return fail("the run is finished");
+    const unknownSpend = this.unknownSpendBlock(c);
+    if (unknownSpend)
+      return fail(unknownSpend);
     if (!s.pilot)
       return fail("run ratchet_pilot first: the setup packet shows its table");
     if (s.pending && !this.needsApproval(s))
@@ -4896,7 +4929,13 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
     const ws = this.ws(s);
     this.backToBranch(s);
     resetToBest(ws, s.best.sha);
-    const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null));
+    const unknown = s.unknownSpend ?? [];
+    const warning = unknown.length > 0 ? `
+## WARNING: unmeasured analyzer spend
+
+WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} could not be determined. The spend above is a lower bound.
+` : "";
+    const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null)) + warning;
     writeTextAtomic(reportPath(this.worktree, this.run), report);
     s.phase = "finished";
     s.finishedAtMs = this.deps.now();
@@ -5031,6 +5070,65 @@ class LoopDriver {
 var TOOL_NAMES = ["ratchet_init", "ratchet_pilot", "ratchet_approve", "ratchet_train_view", "ratchet_attempt", "ratchet_status", "ratchet_finish"];
 var WRITE_TOOLS = new Set(["write", "edit"]);
 var text = (o) => ({ content: [{ type: "text", text: o.text }], details: o.details ?? {}, isError: o.ok ? undefined : true });
+var SUBAGENT_CAP_REASON = "This ratchet run has stop.max_usd, and a subagent's cost cannot be measured, so subagents are blocked. Under a spend cap the analysis runs in this session; remove max_usd to use subagents.";
+var isCost = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+function sumUsageCost(items) {
+  if (!Array.isArray(items))
+    return;
+  let total;
+  const add = (n) => {
+    if (n !== undefined)
+      total = (total ?? 0) + n;
+  };
+  for (const item of items) {
+    if (typeof item !== "object" || item === null)
+      continue;
+    const r = item;
+    if (isCost(r.usage?.cost))
+      add(r.usage.cost);
+    add(sumUsageCost(r.children));
+    add(sumUsageCost(r.steps));
+  }
+  return total;
+}
+function extractCost(payload) {
+  if (typeof payload !== "object" || payload === null)
+    return;
+  const p = payload;
+  const total = p.totalCost;
+  const aggregate = typeof total === "object" && total !== null ? total.costUsd : total;
+  if (isCost(aggregate))
+    return aggregate;
+  return sumUsageCost(p.results);
+}
+function isAnalyzerLaunch(input) {
+  if (typeof input !== "object" || input === null)
+    return false;
+  const i = input;
+  if (!isUnset(i.action))
+    return false;
+  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? i.options : {};
+  if (!isUnset(options.script))
+    return true;
+  return ["agent", "task", "tasks", "chain", "workflow"].some((k) => !isUnset(i[k]));
+}
+var READ_ONLY_ACTIONS = new Set(["status", "list", "guide", "doctor"]);
+var isUnset = (v) => v === "null" || v === undefined || v === null;
+function isReadOnlySubagentCall(input) {
+  if (typeof input !== "object" || input === null)
+    return false;
+  const i = input;
+  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? i.options : {};
+  if (!isUnset(options.script) || !isUnset(options.action))
+    return false;
+  return typeof i.action === "string" && READ_ONLY_ACTIONS.has(i.action.trim());
+}
+function hasCapInput(args) {
+  if (typeof args !== "object" || args === null)
+    return false;
+  const stop = args.stop;
+  return typeof stop === "object" && stop !== null && !isUnset(stop.max_usd);
+}
 var MetricSchema = Type.Object({
   name: Type.String(),
   role: Type.Union([Type.Literal("target"), Type.Literal("guard"), Type.Literal("gate"), Type.Literal("track")]),
@@ -5059,6 +5157,7 @@ var InitSchema = Type.Object({
 function createRatchet(pi, overrides = {}) {
   const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs);
   let active;
+  let capInitPending = false;
   let registered = false;
   let lastCtx;
   const authority = overrides.authority ?? new ApprovalAuthority;
@@ -5135,6 +5234,16 @@ function createRatchet(pi, overrides = {}) {
   };
   const withRun = (fn, none) => active ? fn(active) : none;
   const noRun = { ok: false, text: "No ratchet run is active. Call ratchet_init first." };
+  const initRun = (params, ctx) => {
+    const r = Run.init(params, ctx.cwd, deps(ctx));
+    if (!r.ok)
+      return { ok: false, text: `Invalid config:
+- ${r.errors.join(`
+- `)}` };
+    attach(r.run);
+    const s = r.run.state();
+    return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } };
+  };
   const registerTools = () => {
     const names = new Set(pi.getActiveTools?.() ?? []);
     if (!registered) {
@@ -5153,14 +5262,11 @@ function createRatchet(pi, overrides = {}) {
         }
       });
       tool("ratchet_init", "Ratchet init", "Validate and write the run config, create the run worktree and branch.", InitSchema, (params, ctx) => {
-        const r = Run.init(params, ctx.cwd, deps(ctx));
-        if (!r.ok)
-          return { ok: false, text: `Invalid config:
-- ${r.errors.join(`
-- `)}` };
-        attach(r.run);
-        const s = r.run.state();
-        return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } };
+        try {
+          return initRun(params, ctx);
+        } finally {
+          capInitPending = false;
+        }
       });
       tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.pilot(ctx, signal), noRun));
       tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.approve(ctx, undefined, signal), noRun));
@@ -5172,14 +5278,15 @@ function createRatchet(pi, overrides = {}) {
     pi.setActiveTools([...new Set([...names, ...TOOL_NAMES])]);
   };
   const recorded = (ctx) => {
-    const entries = ctx.sessionManager.getEntries();
+    const entries = ctx.sessionManager.getBranch();
     for (let i = entries.length - 1;i >= 0; i--) {
       const e = entries[i];
       if (e?.type === "custom" && e.customType === "ratchet-run") {
         const d = e.data;
         const run = Run.open(d.worktree, d.run, deps(ctx));
-        if (run && (run.state().phase !== "finished" || run.state().wake !== null))
-          return run;
+        if (!run)
+          continue;
+        return run.state().phase !== "finished" || run.state().wake !== null ? run : undefined;
       }
     }
     return;
@@ -5200,9 +5307,11 @@ function createRatchet(pi, overrides = {}) {
     driver.tick();
   });
   pi.on("message_end", async (event) => {
+    const m = event.message;
+    if (m?.role === "assistant" && Array.isArray(m.content) && m.content.some((c) => c?.type === "toolCall" && c.name === "ratchet_init" && hasCapInput(c.arguments)))
+      capInitPending = true;
     if (!active)
       return;
-    const m = event.message;
     if (m?.role !== "assistant" || !m.usage)
       return;
     try {
@@ -5211,72 +5320,80 @@ function createRatchet(pi, overrides = {}) {
       active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total });
     } catch {}
   });
-  const pendingAnalyzers = new Set;
+  const pendingAnalyzers = new Map;
   const settledAnalyzers = new Set;
-  let pendingFor;
   const pendingBlock = () => {
-    trackRun();
-    if (pendingAnalyzers.size === 0)
+    const mine = [...pendingAnalyzers].filter(([, run]) => run === active).map(([id]) => id);
+    if (mine.length === 0)
       return;
-    return { ok: false, text: `A background analyzer (${[...pendingAnalyzers].join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` };
+    return { ok: false, text: `A background analyzer (${mine.join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` };
   };
-  const costOf = (total) => {
-    const cost = typeof total === "object" && total !== null ? total.costUsd : total;
-    return typeof cost === "number" && Number.isFinite(cost) && cost > 0 ? cost : undefined;
-  };
-  const charge = (key, total) => {
-    const cost = costOf(total);
-    if (cost === undefined || !active)
-      return;
+  const charge = (run, key, cost) => {
     try {
-      if (active.state().phase === "finished")
+      if (run.state().phase === "finished")
         return;
-      active.recordAnalyzerUsage({ costUsd: cost, key });
-    } catch {}
+      if (cost !== undefined && cost > 0)
+        run.recordAnalyzerUsage({ costUsd: cost, key });
+      if (cost === undefined)
+        run.markUnknownSpend(key);
+    } catch {
+      lastCtx?.ui.notify(`Ratchet: analyzer ${key} finished, but its run is no longer available; its cost was not recorded.`, "warning");
+    }
   };
-  function trackRun() {
-    if (pendingFor === active)
-      return;
-    pendingFor = active;
-    pendingAnalyzers.clear();
-    settledAnalyzers.clear();
-  }
   pi.on("tool_result", async (event) => {
     if (!active)
       return;
-    trackRun();
     const e = event;
-    if (e.toolName !== "subagent")
+    if (e.isError === true)
       return;
-    const asyncId = typeof e.details?.asyncId === "string" && e.details.asyncId !== "" ? e.details.asyncId : undefined;
-    if (asyncId && e.details?.totalCost === undefined) {
+    if (e.toolName !== "subagent" || !isAnalyzerLaunch(e.input))
+      return;
+    const details = e.details;
+    const cost = extractCost(details);
+    const asyncId = typeof details?.asyncId === "string" && details.asyncId !== "" ? details.asyncId : undefined;
+    if (asyncId && cost === undefined) {
       if (!settledAnalyzers.has(asyncId))
-        pendingAnalyzers.add(asyncId);
+        pendingAnalyzers.set(asyncId, active);
       return;
     }
-    const key = typeof e.details?.runId === "string" && e.details.runId !== "" ? e.details.runId : e.toolCallId;
+    const runId = typeof details?.runId === "string" && details.runId !== "" ? details.runId : undefined;
+    const key = runId ?? e.toolCallId;
     if (!key)
       return;
-    charge(key, e.details?.totalCost);
+    charge(active, key, cost);
   });
   pi.events?.on("subagent:async-complete", (data) => {
-    if (!active)
-      return;
-    trackRun();
     const d = data ?? {};
+    if (d.awaitedByWorkflow === true)
+      return;
     const key = typeof d.runId === "string" && d.runId !== "" ? d.runId : typeof d.id === "string" && d.id !== "" ? d.id : undefined;
     if (!key)
       return;
-    charge(key, d.totalCost);
+    const owner = pendingAnalyzers.get(key) ?? active;
     pendingAnalyzers.delete(key);
     settledAnalyzers.add(key);
+    if (!owner)
+      return;
+    charge(owner, key, extractCost(d));
   });
   pi.on("session_shutdown", async () => {
     driver.stop();
   });
+  pi.on("turn_end", async () => {
+    capInitPending = false;
+  });
   pi.on("tool_call", async (event, ctx) => {
     const name = event.toolName;
     const input = event.input;
+    if (name === "ratchet_init" && hasCapInput(input))
+      capInitPending = true;
+    if (name === "subagent") {
+      try {
+        if (!isReadOnlySubagentCall(input) && (capInitPending || active && active.state().phase !== "finished" && active.hasSpendCap()))
+          return { block: true, reason: SUBAGENT_CAP_REASON };
+      } catch {}
+      return;
+    }
     const cwd = ctx.cwd;
     const isWrite = WRITE_TOOLS.has(name) && typeof input?.path === "string";
     const isBash = name === "bash" && typeof input?.command === "string";
@@ -5361,5 +5478,8 @@ function ratchet(pi) {
 }
 export {
   createRatchet,
-  ratchet as default
+  ratchet as default,
+  extractCost,
+  isAnalyzerLaunch,
+  isReadOnlySubagentCall
 };

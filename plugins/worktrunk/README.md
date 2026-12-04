@@ -4,10 +4,10 @@
 omp-plugins `worktrunk` package. The omp isolation precheck is not ported: OpenCode has no native
 checkout-cloning isolation to refuse.
 
-It does three things:
+It does three things, and refuses no shell call:
 
 - Registers `wt` as OpenCode's worktree strategy.
-- Gates `wt merge` shell calls so worker-to-epic merges keep their history.
+- Raises the timeout of a short `wt switch` call so foreground hooks finish.
 - Ships two skills: `worktrunk-preflight` and `worktrunk-worktrees`.
 
 ## Install
@@ -29,7 +29,7 @@ claude plugin install worktrunk@harness-plugins
 
 ```
 
-Claude Code get the two skills only; the worktree strategy and merge gate are OpenCode code.
+Claude Code get the two skills only; the worktree strategy and the `wt switch` timeout are OpenCode code.
 
 Needs `wt` and `git` on `PATH`. The preflight skill also needs `python3` (3.11 or later).
 
@@ -37,7 +37,7 @@ Needs `wt` and `git` on `PATH`. The preflight skill also needs `python3` (3.11 o
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `strategy` | `true` | `false` keeps OpenCode's bundled Git strategy. The merge gate and the skills stay on. |
+| `strategy` | `true` | `false` keeps OpenCode's bundled Git strategy. The `wt switch` timeout and the skills stay on. |
 
 ```jsonc
 { "plugins": [{ "package": "...", "options": { "strategy": false } }] }
@@ -66,22 +66,11 @@ restores the previous one. Worktrees created before the plugin loaded keep their
   Removing a directory that no longer exists does nothing.
 - `list` reports the main worktree as `root` and every linked worktree as `worktree`.
 
-## Merge policy gate
+## Merge guidance
 
-`execute.before` on the `shell` tool. It refuses:
-
-- `wt merge <target>` to a target other than the default branch without both `--no-squash` and
-  `--no-ff`;
-- such a merge run from the target worktree, or from a detached `HEAD`, because `wt merge`
-  merges the current branch;
-- a merge it cannot check: the default branch cannot be resolved, a probe times out, or the
-  command is unterminated or runs a merge stored in a variable (`cmd="wt merge x"; eval "$cmd"`).
-
-`wt merge` with no target and merges to the default branch pass. The gate reads the default branch
-from `wt config state default-branch`, then `origin/HEAD`, in the call's directory: the shell
-`workdir` (resolved against the session directory), a leading `cd DIR &&`, or `wt -C DIR`. It
-finds merges behind wrappers (`env`, `sudo`, `timeout`, ...), in `$(...)`, backticks, process
-substitutions, `eval` and `sh -c`. `git merge` and `gh pr merge` are not gated.
+The plugin no longer checks `wt merge` calls. The `worktrunk-worktrees` skill carries the rule as
+guidance: a worker-to-epic merge passes `--no-squash --no-ff` to keep per-commit history, and
+`wt merge` runs from the source worktree.
 
 ## Skills
 
@@ -99,19 +88,18 @@ resolve it as `../skills`. A skill with the same id that the host already has wi
 
 ## pi
 
-One extension, `pi/extensions/worktrunk.js` (source `pi-src/worktrunk.ts`). The merge gate and the
-`wt switch` timeout share `shared/merge-gate.ts` and `shared/switch-timeout.ts` with OpenCode.
+One extension, `pi/extensions/worktrunk.js` (source `pi-src/worktrunk.ts`). The
+`wt switch` timeout shares `shared/switch-timeout.ts` with OpenCode.
 
 | Feature | pi hook | Behavior |
 | --- | --- | --- |
-| Merge policy gate | `tool_call` on `bash` | Returns `{ block: true, reason }` for every merge the OpenCode gate refuses, checked in `ctx.cwd`. A handler error blocks the call, as pi treats a throwing `tool_call` handler. |
 | `wt switch` timeout | `tool_call` on `bash` | Raises a `timeout` shorter than 600 s to 600 s on a `wt switch` call, so foreground hooks are not killed mid-provisioning. pi's bash tool has no default timeout, so a call without one is left alone. |
 | `worktrunk_preflight` tool | `registerTool` | The checks of `preflight.py`, ported to TypeScript in `shared/preflight.ts` with the same ids, statuses and `{ ok, summary, checks }` JSON. Parameters: `path` (default: the session directory), `only` (check ids), `apply`. `apply` writes `.config/wt.toml` under pi's file-mutation queue. |
 
 The worktree strategy has no pi counterpart: pi has no worktree-strategy hook. pi-subagents allocates
 its child worktrees itself, running `wt -C <root> switch --create <branch> --base <commit> --no-cd
 --no-hooks --format json` with `spawnSync` from its extension process, not through the bash tool.
-pi fires `tool_call` only for tool calls, so neither gate sees that allocation.
+pi fires `tool_call` only for tool calls, so the timeout hook does not see that allocation.
 
 pi-subagents' foreground children do not load the parent's extensions ([required host extensions](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#required-host-extensions)). List this extension for every child in `~/.pi/agent/settings.json`, with the path where pi installed this repository:
 

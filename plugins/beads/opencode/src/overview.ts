@@ -1,6 +1,6 @@
 /**
  * `beads_overview`: run the read-only ledger overview script (`skills/beads-guide/overview.py`)
- * and return its Markdown. OpenCode and pi register the same handler; Claude Code runs the
+ * and return compact JSON for the agent to summarise, or the Markdown map on request. OpenCode and pi register the same handler; Claude Code runs the
  * script from its `/beads-overview` command.
  */
 
@@ -11,10 +11,11 @@ import { fileURLToPath } from "node:url"
 export const OVERVIEW_TOOL = "beads_overview"
 
 export const OVERVIEW_DESCRIPTION =
-  "Read-only overview of the Beads ledger: needs-you gates, agents at work, blocked beads, a Mermaid map and feature cards.\n" +
-  "Scope: current (default; the epic of this session's claim or branch), epics, all, or a bead id; type or label filters give a flat list. " +
-  "Returns Markdown. A call you make for your own orientation stays in the transcript: post the overview to the Plannotator Inbox " +
-  "only when the user asked for it or ran /beads-overview."
+  "Read-only overview of the Beads ledger: needs-you gates, agents at work, blocked beads and feature cards.\n" +
+  "Returns compact JSON (at most `limit` entries per list; `more` counts the rest): read it and summarise, never paste it. " +
+  "Narrow with scope (current, the default; epics; all; a bead id), type or label before raising limit. " +
+  "format markdown returns the Mermaid map; ask for it only when the user wants the map. " +
+  "Post to the Plannotator Inbox only when the user asked or ran /beads-overview."
 
 export const OVERVIEW_INPUT = {
   type: "object",
@@ -27,7 +28,12 @@ export const OVERVIEW_INPUT = {
     stale_hours: { type: "number", description: "Hours without an update before a claim with no local lease is stale (default 2)" },
     max_nodes: { type: "integer", description: "Largest map before tasks are left out (default 60)" },
     prs: { type: "boolean", description: "Look up open PRs with gh or glab (default true)" },
-    json: { type: "boolean", description: "Return the overview as JSON instead of Markdown" },
+    format: {
+      type: "string",
+      enum: ["compact", "markdown", "json"],
+      description: "compact (default): one-line JSON to summarise; markdown: the rendered overview with the Mermaid map; json: the whole result",
+    },
+    limit: { type: "integer", description: "With compact, entries kept per list (default 10; 0 keeps all)" },
   },
   additionalProperties: false,
 } as const
@@ -50,8 +56,12 @@ export type OverviewParams = {
   stale_hours?: number
   max_nodes?: number
   prs?: boolean
-  json?: boolean
+  format?: OverviewFormat
+  limit?: number
 }
+
+export type OverviewFormat = "compact" | "markdown" | "json"
+const FORMATS: readonly string[] = ["compact", "markdown", "json"]
 
 const BEAD_OR_SCOPE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u
 const WORD = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/u
@@ -81,7 +91,7 @@ export function readOverviewParams(input: unknown): OverviewParams | string {
     if (typeof list === "string") return list
     params[name] = list
   }
-  for (const name of ["steps", "closed", "prs", "json"] as const) {
+  for (const name of ["steps", "closed", "prs"] as const) {
     if (value[name] === undefined) continue
     if (typeof value[name] !== "boolean") return `${name} must be true or false`
     params[name] = value[name] as boolean
@@ -90,6 +100,14 @@ export function readOverviewParams(input: unknown): OverviewParams | string {
     if (typeof value.stale_hours !== "number" || !Number.isFinite(value.stale_hours) || value.stale_hours <= 0)
       return "stale_hours must be a positive number"
     params.stale_hours = value.stale_hours
+  }
+  if (value.format !== undefined) {
+    if (typeof value.format !== "string" || !FORMATS.includes(value.format)) return "format must be compact, markdown or json"
+    params.format = value.format as OverviewFormat
+  }
+  if (value.limit !== undefined) {
+    if (typeof value.limit !== "number" || !Number.isSafeInteger(value.limit) || value.limit < 0) return "limit must be 0 or a positive integer"
+    params.limit = value.limit
   }
   if (value.max_nodes !== undefined) {
     if (typeof value.max_nodes !== "number" || !Number.isSafeInteger(value.max_nodes) || value.max_nodes < 1)
@@ -109,7 +127,13 @@ export function overviewArgs(params: OverviewParams, script = OVERVIEW_SCRIPT): 
   if (params.stale_hours !== undefined) args.push("--stale", String(params.stale_hours))
   if (params.max_nodes !== undefined) args.push("--max-nodes", String(params.max_nodes))
   if (params.prs === false) args.push("--no-prs")
-  if (params.json) args.push("--json")
+  const format = params.format ?? "compact"
+  if (format === "markdown") args.push("--map")
+  else if (format === "json") args.push("--json")
+  else {
+    args.push("--compact")
+    if (params.limit !== undefined) args.push("--limit", String(params.limit))
+  }
   return args
 }
 
@@ -156,15 +180,22 @@ export function overviewOutcome(result: Awaited<ReturnType<OverviewExec>>, abort
 }
 
 export const OVERVIEW_COMMAND = "beads-overview"
-export const OVERVIEW_COMMAND_DESCRIPTION = "Beads ledger overview: [scope] [--type T] [--label L] [--steps] [--closed]"
+export const OVERVIEW_COMMAND_DESCRIPTION = "Beads ledger overview: [scope] [--type T] [--label L] [--steps] [--closed] [--map]"
 
-/** How a `/beads-overview` run shows and posts the overview; the pi and Claude Code command files say the same. */
+/** How a `/beads-overview` run summarises and posts the overview; the pi and Claude Code command files say the same. */
 export const OVERVIEW_POSTING = [
-  "Show the overview to the user as it is: the Markdown, with its Mermaid blocks, unchanged.",
-  "If you have the Plannotator Inbox (a `plannotator_inbox` tool or the `plannotator-inbox` MCP server), also send the overview there with `send_message`, body unchanged:",
+  "Read the compact JSON and write the user a short summary, at most about 30 lines; never paste the JSON:",
+  "- needs_you first: each gate, what it waits on and its `resolve` command;",
+  "- agents at work, marking stale ones;",
+  "- blocked beads and what blocks them;",
+  "- feature cards that are in progress or blocked, with their step;",
+  "- one line for the rest (counts, recently done).",
+  "When `more` shows entries were left out, say so and offer a narrower scope, a type or label filter, or `limit: 0`.",
+  "When the user asked for the map (`--map`), show the Markdown as it is, with its Mermaid blocks, unchanged.",
+  "If you have the Plannotator Inbox (a `plannotator_inbox` tool or the `plannotator-inbox` MCP server), also send what you showed there with `send_message`:",
   "- when this conversation came from an Inbox thread, reply into that thread (`reply_to` its latest message id);",
-  '- otherwise post to the thread named "Beads overview · <repo>", with the repo name from the overview\'s second line.',
-  "If the script exits 3, it found no current epic: show its list of open epics and ask which one to use, or suggest `epics` or `all`.",
+  '- otherwise post to the thread named "Beads overview · <repo>", with the repo name from the overview\'s `repo` field.',
+  "If the tool reports no current epic, show its list of open epics and ask which one to use, or suggest `epics` or `all`.",
 ].join("\n")
 
 /** The prompt `/beads-overview` submits on OpenCode: call the tool with the user's arguments, then show and post. */
@@ -173,7 +204,7 @@ export function overviewCommandPrompt(args: string): string {
   return [
     `Call the \`${OVERVIEW_TOOL}\` tool for a Beads ledger overview.`,
     request
-      ? `Map the user's arguments onto its fields. Take the flags and their values first: \`--type X\` and \`--label X\` add to \`type\` and \`label\`; \`--steps\`, \`--closed\` and \`--json\` set those fields; \`--no-prs\` sets \`prs: false\`; \`--stale H\` and \`--max-nodes N\` set \`stale_hours\` and \`max_nodes\`. The word left over that is not a flag or a flag's value is \`scope\`; with none left, use \`current\`. Arguments: ${request}`
+      ? `Map the user's arguments onto its fields. Take the flags and their values first: \`--type X\` and \`--label X\` add to \`type\` and \`label\`; \`--steps\` and \`--closed\` set those fields; \`--map\` sets \`format: "markdown"\` and \`--json\` sets \`format: "json"\`; \`--no-prs\` sets \`prs: false\`; \`--stale H\`, \`--max-nodes N\` and \`--limit N\` set \`stale_hours\`, \`max_nodes\` and \`limit\`. The word left over that is not a flag or a flag's value is \`scope\`; with none left, use \`current\`. Arguments: ${request}`
       : "The user gave no arguments: use the default scope (current).",
     OVERVIEW_POSTING,
   ].join("\n\n")

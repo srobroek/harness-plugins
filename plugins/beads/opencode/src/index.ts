@@ -31,10 +31,8 @@ import { forkNotice } from "./fork-notice.ts"
 import { registerFormulasTool } from "./formulas-tool.ts"
 import {
   type BdRun,
-  bdStoreDir,
   EMBEDDED_PIN_ENV,
   environmentForCommand,
-  GateAdmitter,
   lifecycleBdEnvironment,
   runBdResult,
   staleSkipNotice,
@@ -114,7 +112,6 @@ export type AdapterDeps = {
   run?: BdRun
   pinFor?: (cwd: string) => string | undefined
   runnerLookup?: ShellGateDeps["runnerLookup"]
-  repositoryControl?: ShellGateDeps["repositoryControl"]
   env?: NodeJS.ProcessEnv
   clock?: HeartbeatClock
   /** The timer behind `BACKGROUND_HOLD_MS`. */
@@ -150,7 +147,6 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     }
   }
   const on = (gate: Parameters<typeof gateEnabled>[1]) => gateEnabled(options, gate)
-  const admitter = new GateAdmitter(deps.run)
   const pinFor = store === undefined ? (deps.pinFor ?? sessionPinFor) : () => store
   const baseEnv = (): NodeJS.ProcessEnv => {
     // A server started from a pinned shell inherits that shell's pin; each session resolves its own.
@@ -237,10 +233,7 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     return chain
   }
 
-  // Start the location's gate verification now, so the first mutation rarely waits.
   const locationEnv = lifecycleBdEnvironment(directory, baseEnv())
-  if (on("beads-gate-admission") && bdStoreDir(directory, locationEnv) !== undefined)
-    admitter.verify(directory, locationEnv)
   const prime = on("beads-prime") ? readPrime(directory, locationEnv, deps.run).catch(() => "") : Promise.resolve("")
 
   const before = await ctx.tool.hook("execute.before", async (event) => {
@@ -279,12 +272,9 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
       options,
       actor,
       env,
-      admitter,
       callID: event.id,
       deadline,
       runnerLookup: deps.runnerLookup,
-      repositoryControl: deps.repositoryControl,
-      configuredStore: store,
     })
     if (decision.kind === "block") throw new GateRefusal(decision.gate, decision.cause, decision.resolution)
     if (decision.command !== call.command) event.input = { ...(event.input as object), command: decision.command }

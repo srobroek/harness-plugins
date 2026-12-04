@@ -1617,6 +1617,22 @@ function readCapped(stream, cap, onOverflow) {
   })();
   return { done, cancel };
 }
+async function readTruncated(stream, cap) {
+  const reader = stream.getReader();
+  const kept = new Uint8Array(cap);
+  let size = 0;
+  try {
+    for (;; ) {
+      const chunk = await reader.read();
+      if (chunk.done)
+        break;
+      const take = Math.min(chunk.value.length, cap - size);
+      kept.set(chunk.value.subarray(0, take), size);
+      size += take;
+    }
+  } catch {}
+  return kept.slice(0, size);
+}
 function within(promise, ms) {
   let timer;
   const late = new Promise((resolve) => {
@@ -1624,20 +1640,29 @@ function within(promise, ms) {
   });
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
+var RELAY_FAILED = 199;
+var RELAY_SCRIPT = `exec 4>&1
+r=$( { { /bin/cat 4>&-; echo "$?" >&3; } | "$0" "$@" >&4 4>&- 3>&-; } 3>&1 )
+s=$?
+if [ "$s" -ne 0 ]; then exit "$s"; fi
+if [ "$r" != 0 ]; then exit ${RELAY_FAILED}; fi
+exit 0`;
 var runChild = async (argv, options) => {
   let child;
+  const spawned = options.stdin && options.pipeStdin ? ["/bin/sh", "-c", RELAY_SCRIPT, ...argv] : argv;
   try {
-    child = Bun.spawn(argv, {
+    child = Bun.spawn(spawned, {
       cwd: options.cwd,
       env: options.env,
       stdin: options.stdin ? "pipe" : "ignore",
       stdout: options.capture !== undefined ? "pipe" : "ignore",
-      stderr: "ignore",
+      stderr: options.captureStderr !== undefined ? "pipe" : "ignore",
       detached: true
     });
   } catch {
     return { kind: "unstarted" };
   }
+  const errors = options.captureStderr !== undefined && child.stderr instanceof ReadableStream ? readTruncated(child.stderr, options.captureStderr) : undefined;
   const capture = options.capture !== undefined && child.stdout instanceof ReadableStream ? readCapped(child.stdout, options.capture, () => killChild(child, true)) : undefined;
   const run = supervise({ pid: child.pid, exited: child.exited, kill: (signal) => child.kill(signal) }, { timeoutMs: options.timeoutMs, group: true, ...options.signal ? { signal: options.signal } : {} });
   if (options.stdin) {
@@ -1652,6 +1677,7 @@ var runChild = async (argv, options) => {
   let captured = capture === undefined ? undefined : await within(capture.done, EXIT_GRACE_MS);
   if (options.reap)
     killChild(child, true);
+  const stderr = errors === undefined ? undefined : await within(errors, EXIT_GRACE_MS);
   if (captured === "late") {
     killChild(child, true);
     capture?.cancel();
@@ -1665,10 +1691,17 @@ var runChild = async (argv, options) => {
     captured = undefined;
     return { kind: outcome.kind };
   }
-  return { kind: "exited", exitCode: outcome.exitCode, ...captured ? { stdout: captured.bytes } : {} };
+  if (options.pipeStdin && options.stdin && outcome.exitCode === RELAY_FAILED)
+    return { kind: "relay" };
+  return {
+    kind: "exited",
+    exitCode: outcome.exitCode,
+    ...captured ? { stdout: captured.bytes } : {},
+    ...stderr && stderr !== "late" ? { stderr } : {}
+  };
 };
 var SECRET_STORE_DESCRIPTION = `Store a new secret in 1Password or a fnox store without a shell: generated, or the stdout of a command you name.
-` + "The value never reaches a command line, an environment, a log, an error or this result. `generate` draws from a " + "CSPRNG. `command` runs argv with no shell after the user allows that run; its stdout, one trailing newline trimmed " + "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -`, then " + "records `fnox set NAME '<item>/<field>'` with the config's 1Password provider. Target `fnox-store` pipes the value " + "to `fnox set NAME --provider <p>` for a value-store provider and replaces an existing value. A failure gives the " + "stage and exit code only and is not retried.";
+` + "The value never reaches a command line, an environment, a log, an error or this result. `generate` draws from a " + "CSPRNG. `command` runs argv with no shell after the user allows that run; its stdout, one trailing newline trimmed " + "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -` then " + "records `fnox set NAME '<item>/<field>'` with the config's 1Password provider. Target `fnox-store` pipes the value " + "to `fnox set NAME --provider <p>` for a value-store provider and replaces an existing value. A failure gives the " + "stage, exit code and, for some op failures, a fixed reason, and is not retried.";
 var SECRET_STORE_INPUT = {
   type: "object",
   properties: {
@@ -1753,7 +1786,21 @@ function outcome(result, stage) {
     return `${stage} was cancelled`;
   if (result.kind === "unstarted")
     return `${stage} could not start`;
+  if (result.kind === "relay")
+    return `${stage} could not be fed its input`;
   return `${stage} ended without an exit status`;
+}
+var STDERR_CAP = 4096;
+var OP_FAILURES = [
+  [/not (currently )?signed in|no accounts? (configured|found)|session expired|sign in/i, "op is not signed in"],
+  [/authori[sz]ation|approv|denied|dismissed|timed out|cancel/i, "the 1Password approval was refused or timed out"],
+  [/category|template|invalid json|unmarshal|parse/i, "op rejected the item category or template"]
+];
+function opFailureReason(stderr) {
+  if (stderr === undefined)
+    return "";
+  const text = new TextDecoder().decode(stderr);
+  return OP_FAILURES.find(([pattern]) => pattern.test(text))?.[1] ?? "";
 }
 function unsure(failure) {
   return failure.endsWith("was cancelled") ? "; the write may have completed, so check the store before retrying" : "";
@@ -1865,9 +1912,18 @@ async function storeSecret(input, deps) {
       return { name, provider, stored: true };
     }
     stdin = itemTemplate(target, value);
-    const created = outcome(await deps.run([op, "item", "create", `--vault=${target.vault}`, "-"], { ...common, stdin, timeoutMs: OP_TIMEOUT_MS }), "op item create");
-    if (created !== undefined)
-      fail(`${created} storing ${name} (a 1Password approval may have been refused or timed out); not retried${unsure(created)}`);
+    const run = await deps.run([op, "item", "create", `--vault=${target.vault}`, "-"], {
+      ...common,
+      stdin,
+      pipeStdin: true,
+      captureStderr: STDERR_CAP,
+      timeoutMs: OP_TIMEOUT_MS
+    });
+    const created = outcome(run, "op item create");
+    if (created !== undefined) {
+      const said = run.kind === "exited" ? opFailureReason(run.stderr) : "";
+      fail(`${created} storing ${name}${said === "" ? "" : `: ${said}`}; not retried${unsure(created)}`);
+    }
     const short = `${target.item}/${target.field}`;
     const reference = after.setting(provider, "vault") === target.vault ? short : `op://${target.vault}/${short}`;
     const recorded = outcome(await deps.run(fnoxSet([name, reference]), { cwd: common.cwd, env: common.env, timeoutMs: FNOX_TIMEOUT_MS }), "fnox set");
