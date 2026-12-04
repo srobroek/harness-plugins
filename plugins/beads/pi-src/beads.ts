@@ -21,6 +21,15 @@ import { type TSchema, Type } from "typebox"
 import { contentionAdvisory } from "../opencode/src/claims.ts"
 import { FORMULAS_DESCRIPTION, FORMULAS_INPUT, FORMULAS_TOOL, runFormulas } from "../opencode/src/formulas.ts"
 import { type BdRun, bdStoreDir, GateAdmitter, lifecycleBdEnvironment, runBdResult } from "../opencode/src/gate-admission.ts"
+import {
+  NO_CURRENT_EPIC,
+  OVERVIEW_DESCRIPTION,
+  OVERVIEW_INPUT,
+  OVERVIEW_TOOL,
+  type OverviewExec,
+  readOverviewParams,
+  runOverview,
+} from "../opencode/src/overview.ts"
 import { actorEnvironment, decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "../opencode/src/shell-gates.ts"
 import { pinnedEnvironment, selectionExports, selectStore, withoutInheritedPin } from "../opencode/src/store-pin.ts"
 import {
@@ -135,6 +144,8 @@ export type BeadsPiDeps = {
   verifyProgress?: VerifyProgress
   /** Replaces `<agentDir>/settings.json`. */
   settingsPath?: string
+  /** Replaces the `beads_overview` script run. */
+  overviewExec?: OverviewExec
 }
 
 type Pending = { command: string; advisories: string[] }
@@ -382,6 +393,25 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
       const content = [{ type: "text" as const, text: JSON.stringify(report) }]
       if (params.apply === true) content.push({ type: "text", text: APPLY_NOTE })
       return { content, details: report }
+    },
+  })
+
+  pi.registerTool({
+    name: OVERVIEW_TOOL,
+    label: "Beads overview",
+    description: OVERVIEW_DESCRIPTION,
+    promptSnippet: "Overview of the Beads ledger: agents at work, blocked beads, a map of epics and features",
+    // SAFETY: OVERVIEW_INPUT is a plain JSON Schema object literal, the shape TSchema describes;
+    // pi reads it as JSON Schema and never calls TypeBox methods on it.
+    parameters: OVERVIEW_INPUT as unknown as TSchema,
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      const read = readOverviewParams(params)
+      if (typeof read === "string") throw new Error(`${OVERVIEW_TOOL}: ${read}`)
+      // The script sees what this session's bash calls see: its store pin and its actor.
+      const env = actorEnvironment(pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor), identityOf(ctx).actor)
+      const outcome = await runOverview(read, ctx.cwd, env, signal, deps.overviewExec)
+      if (!outcome.ok && outcome.exitCode !== NO_CURRENT_EPIC) throw new Error(outcome.text)
+      return { content: [{ type: "text" as const, text: outcome.text }], details: { ok: outcome.ok, exitCode: outcome.exitCode } }
     },
   })
 

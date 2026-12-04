@@ -1,6 +1,6 @@
 ---
 name: beads-guide
-description: "Use for Beads: planning beads or deps, stubs, init, remotes, BEADS_DIR, separate ledger, preflight, hygiene, closing."
+description: "Use for Beads: planning beads or deps, stubs, init, BEADS_DIR, separate ledger, preflight, hygiene, closing, overview."
 ---
 
 # Beads guide
@@ -19,6 +19,8 @@ skill, not from this table.
 | Closing or reviewing a bead: the evidence a close needs | `beads-evidence` |
 | Auditing the ledger: status, stale or closable beads, wrong epic or feature, wrong dependencies, spec drift, ledger hygiene | `beads-hygiene` |
 | `lock busy`, `workspace gate busy` or a failed `bd dolt pull`/`push` | `beads-contention-retry` |
+
+To see what needs the user, which agents work on what, what is blocked, and a map of an epic's features and tasks, call the `beads_overview` tool on OpenCode and pi. On Claude Code, run `python3 <this skill's directory>/overview.py [scope]`. The scope is `current` (the default), `epics`, `all` or a bead id. The overview is read-only. Post it to the user's Plannotator Inbox only when the user asked for it or ran `/beads-overview`.
 
 When a `bd` command is refused, the ledger is busy, a claim lapses or a bead lands in the wrong ledger, read [references/pitfalls.md](references/pitfalls.md).
 

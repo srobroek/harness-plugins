@@ -42,6 +42,7 @@ import {
 import { GoalRpc } from "./goal.ts"
 import { type HeartbeatClock, Heartbeats, heartbeatOnce, leaseEndingIds, nextLeases, readLeases } from "./heartbeat.ts"
 import { BEADS_SOURCE, Lifecycle } from "./lifecycle.ts"
+import { registerOverview } from "./overview-tool.ts"
 import { PRIME_WAIT_MS, readPrime, storedPrime } from "./prime.ts"
 import { plannedStores } from "./reconcile.ts"
 import { type StartDeps, sessionStartAdvisories } from "./session-start.ts"
@@ -481,6 +482,10 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
       )
     : undefined
   const formulas = await registerFormulasTool(ctx, (cwd) => pinnedEnvironment(cwd, baseEnv(), cachedPinFor).BEADS_DIR)
+  // The overview reads what the calling session's shell sees: its store pin, and a subagent's actor.
+  const overview = await registerOverview(ctx, async (cwd, context) =>
+    actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent))),
+  )
 
   const abort = new AbortController()
   const iterator = ctx.event.subscribe({ signal: abort.signal } as never)[Symbol.asyncIterator]()
@@ -505,6 +510,7 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     lifecycle.dispose()
     await skills?.dispose()
     await formulas.dispose()
+    await overview.dispose()
     await idleHook.dispose()
     await forkHook?.dispose()
     await promptHook.dispose()

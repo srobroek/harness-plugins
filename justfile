@@ -65,7 +65,7 @@ test-executables:
 
 # Python unit tests of the shipped scripts.
 python-tests:
-    set -e; for dir in plugins/beads/common/skills/beads-preflight plugins/beads/common/skills/beads-evidence plugins/beads/common/skills/beads-hygiene plugins/worktrunk/common/skills/worktrunk-preflight; do python3 -B -m unittest discover -s "$dir" -p 'test_*.py' -v; done
+    set -e; for dir in plugins/beads/common/skills/beads-preflight plugins/beads/common/skills/beads-evidence plugins/beads/common/skills/beads-hygiene plugins/beads/common/skills/beads-guide plugins/worktrunk/common/skills/worktrunk-preflight; do python3 -B -m unittest discover -s "$dir" -p 'test_*.py' -v; done
 
 # Everything CI runs: the `check` job (harness-kit check, tests, tsc) and the `repo-checks` job.
 verify: typecheck lint test build-check check plugin-table-check steering pitfalls agent-roles descriptions concerns test-executables release-prepare-check python-tests

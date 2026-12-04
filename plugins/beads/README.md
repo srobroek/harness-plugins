@@ -222,6 +222,53 @@ It keeps an identical copy and refuses a divergent one unless `force` is true. I
 refuses symlinked paths. OpenCode asks its `beads_formulas` permission for the workspace
 first. In Claude Code, copy `formulas/beads-feature.formula.toml` from the plugin directory.
 
+## Ledger overview
+
+The `beads_overview` tool, on OpenCode and pi, prints a read-only overview of the ledger as Markdown with Mermaid diagrams. The `/beads-overview` command runs it on OpenCode, pi and Claude Code. On Claude Code the command runs `skills/beads-guide/overview.py` with `python3`.
+
+The overview has these sections, in this order:
+
+1. A header with the repo, the time, the scope and counts by state.
+2. **Needs you**: open human gates whose other blockers are closed, each with its `bd gate resolve` command.
+3. **Agents at work**: in-progress beads by claiming actor. Each row has the molecule step, the time since the last heartbeat, and the agent branch and open PR.
+4. **Blocked**: features and loose beads that wait on a bead outside themselves. The section also lists beads marked blocked, stale claims and deferred beads. It leaves out a feature's own step order and its human gate.
+5. **Map**: a Mermaid flowchart of epics, features and tasks. Solid edges join parent and child. Dashed `blocks` edges join a blocker to the bead it blocks. A feature node shows its current step. `--steps` adds a node per step.
+6. **Features**: one card per feature, grouped by epic. A card shows the step strip, the tasks and the open review findings. It also shows the agent, the blockers and the gates.
+7. **Other open beads**: tasks under no feature.
+8. **Recently done**: beads closed in the last 24 hours.
+
+Closed beads appear only under **Recently done** and in the counts.
+
+Scopes:
+
+| Scope | Covers |
+| --- | --- |
+| `current` (default) | The epic of each bead the session's actor holds in progress. Without a claim under an epic, the epic of the bead that the `<harness>/agent/<bead-id>` branch names. Without either, the top bead of each claim outside any epic. With none of these, the tool lists the open epics and the script exits 3. |
+| `<bead-id>` | That bead and everything under it. |
+| `epics` | Every open epic. |
+| `all` | The whole ledger, including beads with no parent. |
+
+In the `epics` and `all` scopes, only active features get a card. A feature is active when it is in progress or blocked, waits on a gate, has a stale claim or has a step done. The other features of each epic go on one line.
+
+Options, as tool fields and command flags:
+
+| Tool field | Flag | Effect |
+| --- | --- | --- |
+| `type` | `--type T` | Only beads of type `T` (repeatable). The output is a flat table with a parent column. |
+| `label` | `--label L` | Only beads with every given label (repeatable). The output is a flat table. |
+| `steps` | `--steps` | Draw molecule steps as map nodes. |
+| `closed` | `--closed` | Keep closed beads in the tables and the map. |
+| `stale_hours` | `--stale H` | Hours after which a claim without a local lease is stale. The default is 2. |
+| `max_nodes` | `--max-nodes N` | Map cap, default 60. Past it the map drops tasks and says how many. Past it again, it draws one diagram per epic. |
+| `prs` | `--no-prs` | `prs: false` skips the PR lookup. |
+| `json` | `--json` | Return the same data as JSON. |
+
+A claim's freshness comes from its lease when this machine granted the lease (`bd heartbeat --help`). A lease that has expired marks the claim stale. On another machine bd shows only the status and assignee, so the overview uses the bead's last update, marked `~`.
+
+The script reads `bd --readonly export` and git refs. When in-progress beads have agent branches, it also looks up open PRs. It runs one `gh pr list` call for a GitHub `origin`, or `glab mr list` for GitLab, with a 5-second timeout. When the CLI is missing, fails or times out, the overview leaves out PR numbers and says so in a note. The script writes nothing.
+
+An agent's own call returns the Markdown only. A `/beads-overview` run shows the overview. When the session has the Plannotator Inbox, the run also posts it there. The post goes into the Inbox thread the conversation came from, or else into a thread named "Beads overview · <repo>".
+
 ## Options
 
 Every gate is on by default. Switch one off in the plugin options:
@@ -363,7 +410,8 @@ exits 0, so Claude Code carries on without it.
 
 `pi/extensions/beads.js` (source `pi-src/beads.ts`) is a pi extension. It runs the shell gates
 above on every `bash` call with every gate on, and it adds three pi-only gates and the
-`beads_preflight` and `beads_formulas` tools. It injects no context: install
+`beads_preflight`, `beads_formulas` and `beads_overview` tools and the `/beads-overview`
+command. It injects no context: install
 [`npm:pi-beads-companion`](https://www.npmjs.com/package/pi-beads-companion) beside it for
 `bd prime` and the selected issue.
 
