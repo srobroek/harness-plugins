@@ -5,11 +5,17 @@
  *
  * `buildSchedule` and `armsForRound` are pure. `runMeasurement` does the process and file work.
  * Row parsing and the METRIC reader come from the engine, so there is one definition of a row.
+ *
+ * Every execution gets a fresh output directory, so a retry never reads what an earlier execution
+ * left. The variant's `results.jsonl` and `errors.jsonl` hold one current outcome per slot: an
+ * execution replaces the rows of the slots it ran.
  */
 
 import { type ChildProcess, spawn } from "node:child_process"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { StringDecoder } from "node:string_decoder"
 import {
   type ErrorRow,
   parseErrorRows,
@@ -22,11 +28,15 @@ import {
   withWallSeconds,
 } from "./engine/rows.ts"
 
-/** A variant and the directory where the command runs for it (the run worktree at that commit). */
-export type Arm = { variant: string; cwd: string }
+/**
+ * A variant and the directory where the command runs for it. `commit` is the commit the command must
+ * read there. Arms that share a `cwd` must each name a commit, and the runner switches the checkout
+ * to it (`RunnerConfig.checkout`) before each execution.
+ */
+export type Arm = { variant: string; cwd: string; commit?: string }
 
 /** One execution: one rep of one case, or in batch mode one rep of every case. */
-export type Unit = { variant: string; cwd: string; rep: number; cases: string[] }
+export type Unit = { variant: string; cwd: string; commit?: string; rep: number; cases: string[] }
 
 export type ScheduleOptions = {
   arms: readonly Arm[]
@@ -61,6 +71,7 @@ export function buildSchedule(opts: ScheduleOptions): Unit[] {
   const unit = (arm: Arm, rep: number, group: string[]): Unit => ({
     variant: arm.variant,
     cwd: arm.cwd,
+    ...(arm.commit === undefined ? {} : { commit: arm.commit }),
     rep,
     cases: group,
   })
@@ -89,20 +100,28 @@ export type RunnerConfig = {
   interleave: boolean
   batch: boolean
   timeoutMs: number
+  /** Executions side by side. Forced to 1 when `interleave` is set or arms share a `cwd`. */
   concurrency: number
   /** Cases that get `RATCHET_TRACE=1`. */
   traceCases?: readonly string[]
   /** Extra environment for the command. The `RATCHET_*` variables win. */
   env?: Record<string, string>
-  /** Run only these slots (a rerun of missing slots). In batch mode a slot selects its rep. */
+  /** Run only these slots (a rerun of missing slots). In batch mode only their cases run. */
   onlySlots?: readonly Slot[]
-  /** Polled before each launch. When it returns true nothing new starts. */
+  /** Polled before each launch and while an execution runs. When it returns true the runner stops. */
   shouldStop?: () => boolean
   /** Aborting stops new launches and kills the processes this runner started. */
   signal?: AbortSignal
   /** Called after each execution finishes, with the unit that ran. */
   onExecution?: (unit: Unit) => void
+  /** Puts the arm's `cwd` at its `commit`. Required when arms share a `cwd`. */
+  checkout?: (arm: Required<Arm>) => void | Promise<void>
+  /** Called once when the measurement ends, for example to return the worktree to its branch. */
+  release?: () => void | Promise<void>
 }
+
+/** A trace found in the output of a case that must not have one (spec: Traces). */
+export type TraceFinding = { variant: string; case: string; rep: number; path: string }
 
 export type MeasurementResult = {
   /** Scored rows by variant, in completion order. Every arm has an entry. */
@@ -110,6 +129,8 @@ export type MeasurementResult = {
   /** Error rows by variant. A slot with only an error row is never scored. */
   errors: Record<string, ErrorRow[]>
   issues: RowIssue[]
+  /** Traces in the output of cases that are not trace cases. The gate rejects a variant with any. */
+  traceViolations: TraceFinding[]
   /** Executions started. */
   launched: number
   /** True when a stop request or an abort kept the runner from finishing the schedule. */
@@ -117,9 +138,15 @@ export type MeasurementResult = {
 }
 
 const KILL_GRACE_MS = 1000
+/** How long output may keep arriving after the command has exited or been killed. */
+const DRAIN_MS = 500
+const STOP_POLL_MS = 200
 const MAX_CAPTURE_BYTES = 5_000_000
+const MAX_PARTIAL_LINE = 65_536
 
-const safeSegment = (s: string): string => s.replace(/[^A-Za-z0-9._-]/g, "_")
+/** A directory name for a case id: readable, and distinct ids never share one. */
+const caseSegment = (id: string): string =>
+  `${id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 60)}-${createHash("sha256").update(id).digest("hex").slice(0, 12)}`
 
 /** Signal the process group of a child this runner started, never any other process. */
 function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -131,7 +158,45 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-type Exit = { code: number; timedOut: boolean; aborted: boolean; stdout: string; stderr: string }
+type Exit = {
+  code: number
+  timedOut: boolean
+  aborted: boolean
+  stdout: string
+  stderr: string
+  /** Every METRIC and GATE line, kept apart from the capped logs. */
+  metricText: string
+}
+
+const KEPT_LINE = /^\s*(?:METRIC|GATE)\s/
+
+/** Captures a stream: a capped log, plus every complete METRIC/GATE line whatever the log cap. */
+function captureStream() {
+  const decoder = new StringDecoder("utf8")
+  let log = ""
+  let partial = ""
+  let kept = ""
+  const takeLine = (line: string) => {
+    if (KEPT_LINE.test(line) && kept.length < MAX_CAPTURE_BYTES) kept += `${line}\n`
+  }
+  return {
+    write(chunk: Buffer) {
+      const text = decoder.write(chunk)
+      if (log.length < MAX_CAPTURE_BYTES) log += text
+      const lines = (partial + text).split("\n")
+      partial = lines.pop() ?? ""
+      for (const line of lines) takeLine(line)
+      if (partial.length > MAX_PARTIAL_LINE) partial = ""
+    },
+    end() {
+      const rest = decoder.end()
+      if (rest) partial += rest
+      if (partial) takeLine(partial)
+      partial = ""
+      return { log, kept }
+    },
+  }
+}
 
 function runProcess(
   command: string,
@@ -142,22 +207,29 @@ function runProcess(
 ): Promise<Exit> {
   return new Promise((resolveExit) => {
     const child = spawn("sh", ["-c", command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
-    let stdout = ""
-    let stderr = ""
+    const out = captureStream()
+    const err = captureStream()
+    child.stdout?.on("data", (c: Buffer) => out.write(c))
+    child.stderr?.on("data", (c: Buffer) => err.write(c))
     let timedOut = false
     let aborted = false
-    const collect = (chunk: Buffer, current: string): string =>
-      current.length < MAX_CAPTURE_BYTES ? current + chunk.toString("utf8") : current
-    child.stdout?.on("data", (c: Buffer) => {
-      stdout = collect(c, stdout)
-    })
-    child.stderr?.on("data", (c: Buffer) => {
-      stderr = collect(c, stderr)
-    })
+    let exitCode: number | undefined
+    let done = false
+    let terminating = false
     let killTimer: ReturnType<typeof setTimeout> | undefined
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
+    const startDrain = () => {
+      drainTimer ??= setTimeout(() => finish(exitCode ?? 1), DRAIN_MS)
+    }
+    // Single-shot: one SIGTERM, one escalation to SIGKILL, then a bounded wait for the pipes.
     const terminate = () => {
+      if (terminating || done) return
+      terminating = true
       signalGroup(child, "SIGTERM")
-      killTimer = setTimeout(() => signalGroup(child, "SIGKILL"), KILL_GRACE_MS)
+      killTimer = setTimeout(() => {
+        signalGroup(child, "SIGKILL")
+        startDrain()
+      }, KILL_GRACE_MS)
     }
     const timer = setTimeout(() => {
       timedOut = true
@@ -170,18 +242,38 @@ function runProcess(
     if (signal?.aborted) onAbort()
     else signal?.addEventListener("abort", onAbort, { once: true })
     const finish = (code: number) => {
+      if (done) return
+      done = true
       clearTimeout(timer)
       if (killTimer) clearTimeout(killTimer)
+      if (drainTimer) clearTimeout(drainTimer)
       signal?.removeEventListener("abort", onAbort)
-      // Make sure no member of the group outlives the execution.
+      // Make sure no member of the group outlives the execution, and stop waiting on its pipes.
       signalGroup(child, "SIGKILL")
-      resolveExit({ code, timedOut, aborted, stdout, stderr })
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      const o = out.end()
+      const e = err.end()
+      resolveExit({
+        code,
+        timedOut,
+        aborted,
+        stdout: o.log,
+        stderr: e.log,
+        metricText: `${o.kept}${e.kept}`,
+      })
     }
     child.on("error", (e) => {
-      stderr += String(e)
+      err.write(Buffer.from(String(e)))
       finish(127)
     })
-    child.on("close", (code) => finish(code ?? 1))
+    // `exit` fires when the shell ends, `close` when its pipes close. A descendant that keeps a pipe
+    // open must not keep the measurement pending, so output is only awaited for `DRAIN_MS` after `exit`.
+    child.on("exit", (code) => {
+      exitCode = code ?? 1
+      startDrain()
+    })
+    child.on("close", (code) => finish(code ?? exitCode ?? 1))
   })
 }
 
@@ -202,50 +294,125 @@ function collectOutcome(slots: Slot[], batch: boolean, outDir: string, exit: Exi
   const resultsPath = join(outDir, "results.jsonl")
   const errorsPath = join(outDir, "errors.jsonl")
   const hasResultsFile = existsSync(resultsPath)
+  const hasErrorsFile = existsSync(errorsPath)
+  if (!hasResultsFile && !hasErrorsFile) {
+    // No canonical file: the METRIC lines are the harness's only report.
+    if (batch) {
+      failAll(exit.code === 0 ? "no_results" : "exit_nonzero", `exit code ${exit.code}, no results.jsonl`)
+    } else {
+      const slot = slots[0] as Slot
+      const { row, issues: metricIssues } = rowFromMetricLines(exit.metricText, slot, exit.code)
+      issues.push(...metricIssues)
+      if (Object.keys(row.metrics).length > 0) rows = [row]
+      else failAll(exit.code === 0 ? "no_metrics" : "exit_nonzero", `exit code ${exit.code}, no METRIC lines`)
+    }
+    return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues }
+  }
+  // Canonical files win over METRIC lines: an explicit error is never scored from partial output.
   if (hasResultsFile) {
     const parsed = parseResultRows(readFileSync(resultsPath, "utf8"), slots)
     rows = parsed.rows
     issues.push(...parsed.issues)
-  } else if (!batch) {
-    const slot = slots[0] as Slot
-    const { row, issues: metricIssues } = rowFromMetricLines(`${exit.stdout}\n${exit.stderr}`, slot, exit.code)
-    issues.push(...metricIssues)
-    if (Object.keys(row.metrics).length > 0) rows = [row]
-    else failAll(exit.code === 0 ? "no_metrics" : "exit_nonzero", `exit code ${exit.code}, no METRIC lines`)
-  } else {
-    failAll(exit.code === 0 ? "no_results" : "exit_nonzero", `exit code ${exit.code}, no results.jsonl`)
   }
-  if (hasResultsFile || rows.length > 0 || existsSync(errorsPath)) {
-    if (existsSync(errorsPath)) {
-      const parsed = parseErrorRows(readFileSync(errorsPath, "utf8"), slots)
-      errors.push(...parsed.rows)
-      issues.push(...parsed.issues)
-    }
-    const covered = new Set([...rows, ...errors].map(slotKey))
-    for (const s of slots) if (!covered.has(slotKey(s))) errors.push({ ...s, class: "missing_row" })
+  if (hasErrorsFile) {
+    const parsed = parseErrorRows(readFileSync(errorsPath, "utf8"), slots)
+    errors.push(...parsed.rows)
+    issues.push(...parsed.issues)
   }
+  const covered = new Set([...rows, ...errors].map(slotKey))
+  for (const s of slots) if (!covered.has(slotKey(s))) errors.push({ ...s, class: "missing_row" })
   return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues }
+}
+
+/** Replace the rows of `slots` in a JSONL file with `fresh`, keeping every other line. Atomic. */
+function publishRows(file: string, slots: ReadonlySet<string>, fresh: readonly object[]): void {
+  const kept: string[] = []
+  if (existsSync(file)) {
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (line.trim() === "") continue
+      try {
+        const row = JSON.parse(line) as { case?: unknown; rep?: unknown }
+        if (typeof row.case === "string" && typeof row.rep === "number" && slots.has(slotKey(row as Slot))) continue
+      } catch {
+        // Keep a line this runner did not write.
+      }
+      kept.push(line)
+    }
+  }
+  for (const row of fresh) kept.push(JSON.stringify(row))
+  const tmp = `${file}.tmp`
+  writeFileSync(tmp, kept.length > 0 ? `${kept.join("\n")}\n` : "")
+  renameSync(tmp, file)
+}
+
+/** A fresh, empty output directory for one execution: the first unused attempt number. */
+function freshOutDir(parent: string): string {
+  mkdirSync(parent, { recursive: true })
+  for (let n = 0; ; n++) {
+    const dir = join(parent, String(n))
+    try {
+      mkdirSync(dir)
+      return dir
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e
+    }
+  }
+}
+
+/** Arms that share a `cwd` read one checkout, so each needs a commit and a way to switch to it. */
+function checkArms(cfg: RunnerConfig): boolean {
+  const byCwd = new Map<string, Arm[]>()
+  for (const arm of cfg.arms) byCwd.set(resolve(arm.cwd), [...(byCwd.get(resolve(arm.cwd)) ?? []), arm])
+  let shared = false
+  for (const [cwd, group] of byCwd) {
+    if (group.length < 2) continue
+    shared = true
+    if (group.some((a) => a.commit === undefined))
+      throw new Error(`arms ${group.map((a) => a.variant).join(", ")} share ${cwd}; each needs a commit`)
+    if (!cfg.checkout) throw new Error(`arms share ${cwd}; a checkout function is required to switch commits`)
+  }
+  return shared
 }
 
 /** Run a measurement: every scheduled unit, at most `concurrency` at a time. */
 export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResult> {
   const runDir = resolve(cfg.runDir)
+  const sharedCheckout = checkArms(cfg)
   const only = cfg.onlySlots ? new Set(cfg.onlySlots.map(slotKey)) : undefined
-  const onlyReps = cfg.onlySlots ? new Set(cfg.onlySlots.map((s) => s.rep)) : undefined
-  const schedule = buildSchedule(cfg).filter((u) =>
-    only && onlyReps ? (cfg.batch ? onlyReps.has(u.rep) : only.has(slotKey({ case: u.cases[0] as string, rep: u.rep }))) : true,
-  )
+  const schedule = buildSchedule(cfg).flatMap((u): Unit[] => {
+    if (!only) return [u]
+    const cases = u.cases.filter((c) => only.has(slotKey({ case: c, rep: u.rep })))
+    return cases.length > 0 ? [{ ...u, cases }] : []
+  })
   const trace = new Set(cfg.traceCases ?? [])
-  const out: MeasurementResult = { results: {}, errors: {}, issues: [], launched: 0, stopped: false }
+  const out: MeasurementResult = {
+    results: {},
+    errors: {},
+    issues: [],
+    traceViolations: [],
+    launched: 0,
+    stopped: false,
+  }
   for (const arm of cfg.arms) {
     out.results[arm.variant] = []
     out.errors[arm.variant] = []
     mkdirSync(join(runDir, arm.variant), { recursive: true })
   }
 
+  // One controller stops everything: the caller's abort, or a stop request seen by any worker.
+  const ctl = new AbortController()
+  const onCallerAbort = () => ctl.abort()
+  if (cfg.signal?.aborted) ctl.abort()
+  else cfg.signal?.addEventListener("abort", onCallerAbort, { once: true })
+  const stopNow = () => {
+    out.stopped = true
+    ctl.abort()
+  }
+
+  const checkedOut = new Map<string, string>()
   const runUnit = async (unit: Unit): Promise<void> => {
-    const outDir = join(runDir, unit.variant, "out", cfg.batch ? "_batch" : safeSegment(unit.cases[0] as string), String(unit.rep))
-    mkdirSync(outDir, { recursive: true })
+    const outDir = freshOutDir(join(runDir, unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0] as string), String(unit.rep)))
+    const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }))
     const env: Record<string, string> = {
       ...(process.env as Record<string, string>),
       ...cfg.env,
@@ -261,32 +428,58 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
       writeFileSync(file, `${unit.cases.join("\n")}\n`)
       env.RATCHET_CASES_FILE = file
     }
-    const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }))
-    const started = performance.now()
-    const exit = await runProcess(cfg.command, unit.cwd, env, cfg.timeoutMs, cfg.signal)
-    const wallS = (performance.now() - started) / 1000
-    writeFileSync(join(outDir, "stdout.log"), exit.stdout)
-    writeFileSync(join(outDir, "stderr.log"), exit.stderr)
-    if (exit.aborted) {
-      out.stopped = true
-      return
+    let outcome: Outcome = { rows: [], errors: [], issues: [] }
+    let checkoutFailed = false
+    if (cfg.checkout && unit.commit !== undefined && checkedOut.get(resolve(unit.cwd)) !== unit.commit) {
+      try {
+        await cfg.checkout({ variant: unit.variant, cwd: unit.cwd, commit: unit.commit })
+        checkedOut.set(resolve(unit.cwd), unit.commit)
+      } catch (e) {
+        checkoutFailed = true
+        checkedOut.delete(resolve(unit.cwd))
+        outcome = {
+          rows: [],
+          errors: slots.map((s) => ({ ...s, class: "checkout_failed", message: String((e as Error).message ?? e) })),
+          issues: [],
+        }
+      }
     }
-    const outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
-    out.results[unit.variant]?.push(...outcome.rows)
-    out.errors[unit.variant]?.push(...outcome.errors)
-    out.issues.push(...outcome.issues)
+    if (!checkoutFailed) {
+      const started = performance.now()
+      const exit = await runProcess(cfg.command, unit.cwd, env, cfg.timeoutMs, ctl.signal)
+      const wallS = (performance.now() - started) / 1000
+      writeFileSync(join(outDir, "stdout.log"), exit.stdout)
+      writeFileSync(join(outDir, "stderr.log"), exit.stderr)
+      if (exit.aborted) {
+        out.stopped = true
+        return
+      }
+      outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
+      for (const c of unit.cases) {
+        if (trace.has(c)) continue
+        const found = ["trace.json", "trace"].map((n) => join(outDir, n)).find((p) => existsSync(p))
+        if (found) out.traceViolations.push({ variant: unit.variant, case: c, rep: unit.rep, path: found })
+      }
+    }
+    const done = outcome
+    const slotKeys = new Set(slots.map(slotKey))
+    const replace = <T extends Slot>(list: T[] | undefined, fresh: T[]): T[] => [
+      ...(list ?? []).filter((r) => !slotKeys.has(slotKey(r))),
+      ...fresh,
+    ]
+    out.results[unit.variant] = replace(out.results[unit.variant], done.rows)
+    out.errors[unit.variant] = replace(out.errors[unit.variant], done.errors)
+    out.issues.push(...done.issues)
     const dir = join(runDir, unit.variant)
-    if (outcome.rows.length > 0)
-      appendFileSync(join(dir, "results.jsonl"), outcome.rows.map((r) => `${JSON.stringify(r)}\n`).join(""))
-    if (outcome.errors.length > 0)
-      appendFileSync(join(dir, "errors.jsonl"), outcome.errors.map((r) => `${JSON.stringify(r)}\n`).join(""))
+    publishRows(join(dir, "results.jsonl"), slotKeys, done.rows)
+    publishRows(join(dir, "errors.jsonl"), slotKeys, done.errors)
   }
 
   let next = 0
   const worker = async (): Promise<void> => {
     while (next < schedule.length) {
-      if (cfg.signal?.aborted || cfg.shouldStop?.()) {
-        out.stopped = true
+      if (ctl.signal.aborted || cfg.shouldStop?.()) {
+        stopNow()
         return
       }
       const unit = schedule[next++] as Unit
@@ -295,6 +488,19 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
       cfg.onExecution?.(unit)
     }
   }
-  await Promise.all(Array.from({ length: Math.max(1, cfg.concurrency) }, worker))
+  const poll = cfg.shouldStop
+    ? setInterval(() => {
+        if (cfg.shouldStop?.()) stopNow()
+      }, STOP_POLL_MS)
+    : undefined
+  // Interleaving is a balanced serial block, and shared checkouts cannot be read at once.
+  const width = cfg.interleave || sharedCheckout ? 1 : Math.max(1, cfg.concurrency)
+  try {
+    await Promise.all(Array.from({ length: width }, worker))
+  } finally {
+    if (poll) clearInterval(poll)
+    cfg.signal?.removeEventListener("abort", onCallerAbort)
+    await cfg.release?.()
+  }
   return out
 }

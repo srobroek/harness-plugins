@@ -555,6 +555,7 @@ describe("autopilot_merge", () => {
       baseRefName: ok({ state: "OPEN", headRefOid: SHA, baseRefName: "main", author: { login: "bot" } }),
       "mergeCommit,autoMergeRequest": ok({ state: "MERGED", headRefOid: SHA, mergeCommit: { oid: "f".repeat(40) }, autoMergeRequest: null }),
       "pulls/12/reviews": ok([[{ user: { login: "rev" }, state: "APPROVED", commit_id: SHA }]]),
+      "issues/12/comments": ok([[]]),
       "/check-runs": ok([{ check_runs: [{ name: "ci", status: "completed", conclusion: "success" }] }]),
       "/status": ok([{ state: "success", statuses: [] }]),
       "required_status_checks": ok({ contexts: ["ci"] }),
@@ -576,12 +577,22 @@ describe("autopilot_merge", () => {
     expect(journal().at(-1)).toMatchObject({ type: "action", summary: expect.stringContaining("merged #12") })
   })
 
+  test("merges on the author's own VERDICT: APPROVE comment for the head, without a second account", async () => {
+    await armed({ allow: ["merge"] })
+    ready()
+    ghReplies["pulls/12/reviews"] = ok([[]])
+    ghReplies["issues/12/comments"] = ok([[{ user: { login: "bot" }, body: `VERDICT: APPROVE ${SHA}\nreviewed by code-reviewer` }]])
+    expect((await merge()).content).toContain("merged #12")
+    expect(merged()).toHaveLength(1)
+  })
+
   test("reads reviews from the REST list and checks from the commit, not from the PR view", async () => {
     await armed({ allow: ["merge"] })
     ready()
     await merge()
     const gh = calls.filter((call) => call.command === "gh").map((call) => call.args.join(" "))
     expect(gh).toContain("api repos/{owner}/{repo}/pulls/12/reviews --paginate --slurp")
+    expect(gh).toContain("api repos/{owner}/{repo}/issues/12/comments --paginate --slurp")
     expect(gh).toContain(`api repos/{owner}/{repo}/commits/${SHA}/check-runs --paginate --slurp`)
     expect(gh).toContain(`api repos/{owner}/{repo}/commits/${SHA}/status --paginate --slurp`)
   })
@@ -609,7 +620,23 @@ describe("autopilot_merge", () => {
 
   const refused: [string, () => void, string][] = [
     ["the PR head is not the given SHA", () => (ghReplies.baseRefName = ok({ state: "OPEN", headRefOid: "d".repeat(40), baseRefName: "main", author: { login: "bot" } })), "head"],
-    ["the only approval is a verdict comment", () => (ghReplies["pulls/12/reviews"] = ok([[]])), "approval"],
+    ["there is no approval at all", () => (ghReplies["pulls/12/reviews"] = ok([[]])), "approval"],
+    [
+      "the author's verdict comment names another head",
+      () => {
+        ghReplies["pulls/12/reviews"] = ok([[]])
+        ghReplies["issues/12/comments"] = ok([[{ user: { login: "bot" }, body: `VERDICT: APPROVE ${"e".repeat(40)}` }]])
+      },
+      "approval",
+    ],
+    [
+      "the verdict comment is by someone other than the author",
+      () => {
+        ghReplies["pulls/12/reviews"] = ok([[]])
+        ghReplies["issues/12/comments"] = ok([[{ user: { login: "rev" }, body: `VERDICT: APPROVE ${SHA}` }]])
+      },
+      "approval",
+    ],
     ["the only approval is the author's own", () => (ghReplies["pulls/12/reviews"] = ok([[{ user: { login: "bot" }, state: "APPROVED", commit_id: SHA }]])), "approval"],
     ["the approval is for an older commit", () => (ghReplies["pulls/12/reviews"] = ok([[{ user: { login: "rev" }, state: "APPROVED", commit_id: "e".repeat(40) }]])), "approval"],
     ["a check is red", () => (ghReplies["/check-runs"] = ok([{ check_runs: [{ name: "ci", status: "completed", conclusion: "failure" }] }])), "checks"],
@@ -676,7 +703,7 @@ describe("autopilot_merge", () => {
     await armed({ allow: ["merge"] })
     ready()
     // The re-read vouches for what was read before it; reading a rule, review or check afterwards voids it.
-    const evidence = ["state,headRefOid,baseRefName,author", "pulls/12/reviews", "/check-runs", "/status", "required_status_checks", "rules/branches", "repo view"]
+    const evidence = ["state,headRefOid,baseRefName,author", "pulls/12/reviews", "issues/12/comments", "/check-runs", "/status", "required_status_checks", "rules/branches", "repo view"]
     let base: string | undefined
     let fresh = false
     const puts: boolean[] = []
@@ -1513,6 +1540,7 @@ describe("autopilot_review", () => {
       baseRefName: ok({ state: "OPEN", headRefOid: head, baseRefName: "trunk", author: { login: "bot" } }),
       "mergeCommit,autoMergeRequest": ok({ state: "MERGED", headRefOid: head, mergeCommit: { oid: "f".repeat(40) }, autoMergeRequest: null }),
       "pulls/12/reviews": ok([[]]),
+      "issues/12/comments": ok([[]]),
       "/check-runs": ok([{ check_runs: [{ name: "ci", status: "completed", conclusion: "success" }] }]),
       "/status": ok([{ state: "success", statuses: [] }]),
       required_status_checks: ok({ contexts: ["ci"] }),

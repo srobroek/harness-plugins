@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { armsForRound, buildSchedule, type RunnerConfig, runMeasurement } from "./runner.ts"
+import { checkoutCommit, commitAttempt, createRunWorkspace, type RunWorkspace, restoreBranch } from "./workspace.ts"
 
 // Each test starts a handful of short shell processes (a few tens of ms each; the slowest test
 // waits out a 300 ms timeout). 30 s is a ceiling far above that, for a loaded CI machine.
@@ -130,7 +132,11 @@ describe("runMeasurement", () => {
 
   test("interleaves arms in ABBA order with a baseline arm", async () => {
     const t = fresh()
-    const arms = ["best", "cand", "baseline"].map((variant) => ({ variant, cwd: t.cwd }))
+    const arms = ["best", "cand", "baseline"].map((variant) => {
+      const cwd = join(t.dir, `wt-${variant}`)
+      mkdirSync(cwd)
+      return { variant, cwd }
+    })
     await runMeasurement(config({ ...t, arms, reps: 2, interleave: true }))
     expect(launches(t.dir).map((l) => l.split(" ")[0]).join(",")).toBe(
       "best,cand,baseline,baseline,cand,best",
@@ -244,6 +250,281 @@ describe("runMeasurement", () => {
     const res = await runMeasurement(config({ ...t, reps: 2, onlySlots: [{ case: "default", rep: 1 }] }))
     expect(res.launched).toBe(1)
     expect(launches(t.dir)).toHaveLength(3)
+  })
+})
+
+describe("fresh output per execution", () => {
+  test("a retry that writes no result does not score the earlier execution's result", async () => {
+    const t = fresh()
+    const command = `if [ -e "${t.dir}/second" ]; then echo '{"case":"default","rep":0,"class":"boom"}' > "$RATCHET_OUT/errors.jsonl"; else echo '{"case":"default","rep":0,"metrics":{"m":1}}' > "$RATCHET_OUT/results.jsonl"; fi`
+    const first = await runMeasurement(config({ ...t, command, reps: 1 }))
+    expect(first.results.v1).toHaveLength(1)
+    writeFileSync(join(t.dir, "second"), "")
+    const retry = await runMeasurement(config({ ...t, command, reps: 1, onlySlots: [{ case: "default", rep: 0 }] }))
+    expect(retry.results.v1).toEqual([])
+    expect(retry.errors.v1?.[0]?.class).toBe("boom")
+    expect(readFileSync(join(t.runDir, "v1", "results.jsonl"), "utf8")).toBe("")
+    const errs = readFileSync(join(t.runDir, "v1", "errors.jsonl"), "utf8").trim().split("\n")
+    expect(errs).toHaveLength(1)
+  })
+
+  test("a batch retry runs only the missing cases and leaves one row per slot", async () => {
+    const t = fresh()
+    const command = `if [ -e "${t.dir}/second" ]; then cp "$RATCHET_CASES_FILE" "${t.dir}/retry-cases"; fi; while read c; do if [ "$c" = c ] && [ ! -e "${t.dir}/second" ]; then continue; fi; echo "{\\"case\\":\\"$c\\",\\"rep\\":$RATCHET_REP,\\"metrics\\":{\\"m\\":1}}"; done < "$RATCHET_CASES_FILE" > "$RATCHET_OUT/results.jsonl"`
+    const base = { ...t, command, batch: true, cases: ["a", "b", "c"], reps: 1 }
+    const first = await runMeasurement(config(base))
+    expect(first.results.v1?.map((r) => r.case)).toEqual(["a", "b"])
+    expect(first.errors.v1?.map((r) => r.case)).toEqual(["c"])
+    writeFileSync(join(t.dir, "second"), "")
+    const retry = await runMeasurement(config({ ...base, onlySlots: [{ case: "c", rep: 0 }] }))
+    expect(readFileSync(join(t.dir, "retry-cases"), "utf8")).toBe("c\n")
+    expect(retry.results.v1?.map((r) => r.case)).toEqual(["c"])
+    const rows = readFileSync(join(t.runDir, "v1", "results.jsonl"), "utf8").trim().split("\n")
+    expect(rows.map((l) => JSON.parse(l).case).sort()).toEqual(["a", "b", "c"])
+    expect(readFileSync(join(t.runDir, "v1", "errors.jsonl"), "utf8")).toBe("")
+  })
+
+  test("every execution gets its own empty output directory", async () => {
+    const t = fresh()
+    const command = `echo "$RATCHET_OUT" >> "$LAUNCH_LOG"; ls "$RATCHET_OUT" | wc -l >> "$LAUNCH_LOG"; echo old > "$RATCHET_OUT/leftover"; echo METRIC m=1`
+    await runMeasurement(config({ ...t, command, reps: 1 }))
+    await runMeasurement(config({ ...t, command, reps: 1 }))
+    const lines = launches(t.dir)
+    expect(lines[0]).not.toBe(lines[2])
+    expect([lines[1], lines[3]]).toEqual(["0", "0"])
+  })
+
+  test("case ids that sanitize alike get distinct output directories", async () => {
+    const t = fresh()
+    const command = `echo "$RATCHET_OUT" >> "$LAUNCH_LOG"; echo METRIC m=1`
+    const res = await runMeasurement(config({ ...t, command, cases: ["a/b", "a_b", "a b"], reps: 1 }))
+    expect(new Set(launches(t.dir)).size).toBe(3)
+    expect(res.results.v1).toHaveLength(3)
+  })
+})
+
+describe("explicit errors and metric capture", () => {
+  test("an error row written by the harness is not replaced by partial METRIC output", async () => {
+    const t = fresh()
+    const command = `echo METRIC partial=1; echo '{"case":"default","rep":0,"class":"harness_failed"}' > "$RATCHET_OUT/errors.jsonl"`
+    const res = await runMeasurement(config({ ...t, command, reps: 1 }))
+    expect(res.results.v1).toEqual([])
+    expect(res.errors.v1?.map((e) => e.class)).toEqual(["harness_failed"])
+  })
+
+  test("METRIC lines after output larger than the log cap are still scored", async () => {
+    const t = fresh()
+    const command = `yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | head -c 6500000; echo; echo METRIC late=7`
+    const res = await runMeasurement(config({ ...t, command, reps: 1 }))
+    expect(res.results.v1?.[0]?.metrics.late).toBe(7)
+  })
+})
+
+describe("process lifetime", () => {
+  test("a timeout kills a descendant in the same group, not just the shell", async () => {
+    const t = fresh()
+    const command = `sleep 30 & echo $! > "${t.dir}/child"; sleep 30`
+    await runMeasurement(config({ ...t, command, timeoutMs: 300, reps: 1 }))
+    const pid = Number(readFileSync(join(t.dir, "child"), "utf8").trim())
+    for (let i = 0; i < 50; i++) {
+      try {
+        process.kill(pid, 0)
+      } catch {
+        break
+      }
+      await Bun.sleep(20)
+    }
+    expect(() => process.kill(pid, 0)).toThrow()
+  })
+
+  test("a descendant in another session that keeps the pipes open does not hold the measurement", async () => {
+    const t = fresh()
+    const command = `setsid sleep 30 & echo $! > "${t.dir}/far"; echo METRIC m=1`
+    const started = Date.now()
+    try {
+      const res = await runMeasurement(config({ ...t, command, reps: 1 }))
+      expect(Date.now() - started).toBeLessThan(10_000)
+      expect(res.results.v1?.[0]?.metrics.m).toBe(1)
+    } finally {
+      try {
+        process.kill(Number(readFileSync(join(t.dir, "far"), "utf8").trim()), "SIGKILL")
+      } catch {
+        // Already gone.
+      }
+    }
+  })
+
+  test("a timeout with such a descendant also returns", async () => {
+    const t = fresh()
+    const command = `setsid sleep 30 & echo $! > "${t.dir}/far"; sleep 30`
+    const started = Date.now()
+    try {
+      const res = await runMeasurement(config({ ...t, command, timeoutMs: 300, reps: 1 }))
+      expect(Date.now() - started).toBeLessThan(10_000)
+      expect(res.errors.v1?.[0]?.class).toBe("timeout")
+    } finally {
+      try {
+        process.kill(Number(readFileSync(join(t.dir, "far"), "utf8").trim()), "SIGKILL")
+      } catch {
+        // Already gone.
+      }
+    }
+  })
+
+  test("a stop request seen while a command runs kills it", async () => {
+    const t = fresh()
+    const began = Date.now()
+    const res = await runMeasurement(
+      config({ ...t, command: "sleep 30", reps: 1, shouldStop: () => Date.now() - began > 300 }),
+    )
+    expect(res.stopped).toBe(true)
+    expect(Date.now() - began).toBeLessThan(10_000)
+    expect(res.results.v1).toEqual([])
+  })
+
+  test("a stop seen by one worker cancels the executions running beside it", async () => {
+    const t = fresh()
+    const began = Date.now()
+    const res = await runMeasurement(
+      config({
+        ...t,
+        command: `if [ "$RATCHET_REP" = 0 ]; then echo METRIC m=1; else sleep 30; fi`,
+        reps: 2,
+        concurrency: 2,
+        shouldStop: () => Date.now() - began > 400,
+      }),
+    )
+    expect(res.stopped).toBe(true)
+    expect(Date.now() - began).toBeLessThan(10_000)
+  })
+})
+
+describe("traces", () => {
+  test("a trace written for a case that is not a trace case is reported", async () => {
+    const t = fresh()
+    const command = `echo '[]' > "$RATCHET_OUT/trace.json"; echo METRIC m=1`
+    const res = await runMeasurement(config({ ...t, command, cases: ["train", "test"], reps: 1, traceCases: ["train"] }))
+    expect(res.traceViolations.map((v) => `${v.variant}/${v.case}/${v.rep}`)).toEqual(["v1/test/0"])
+    expect(res.traceViolations[0]?.path).toMatch(/trace\.json$/)
+  })
+
+  test("a trace directory counts, and a batch with a test case reports that case", async () => {
+    const t = fresh()
+    const command = `mkdir "$RATCHET_OUT/trace"; echo x > "$RATCHET_OUT/trace/m.txt"; while read c; do echo "{\\"case\\":\\"$c\\",\\"rep\\":0,\\"metrics\\":{\\"m\\":1}}"; done < "$RATCHET_CASES_FILE" > "$RATCHET_OUT/results.jsonl"`
+    const res = await runMeasurement(
+      config({ ...t, command, batch: true, cases: ["train", "test"], reps: 1, traceCases: ["train"] }),
+    )
+    expect(res.traceViolations.map((v) => v.case)).toEqual(["test"])
+  })
+
+  test("no trace, no finding", async () => {
+    const t = fresh()
+    const res = await runMeasurement(config({ ...t, reps: 1 }))
+    expect(res.traceViolations).toEqual([])
+  })
+})
+
+describe("arms that share one checkout", () => {
+  const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
+
+  function repoWithTwoCommits(dir: string): { ws: RunWorkspace; a: string; b: string } {
+    const repo = join(dir, "repo")
+    mkdirSync(repo)
+    sh(repo, "init", "-q", "-b", "main")
+    sh(repo, "config", "user.name", "T")
+    sh(repo, "config", "user.email", "t@example.com")
+    sh(repo, "config", "commit.gpgsign", "false")
+    writeFileSync(join(repo, "score.txt"), "METRIC score=1\n")
+    sh(repo, "add", "-A")
+    sh(repo, "commit", "-q", "-m", "a")
+    const a = sh(repo, "rev-parse", "HEAD")
+    const ws = createRunWorkspace({ repo, run: "r1", base: a, useWt: false, worktreePath: join(dir, "run-wt") })
+    writeFileSync(join(ws.path, "score.txt"), "METRIC score=2\n")
+    const b = commitAttempt(ws, "b")
+    return { ws, a, b }
+  }
+
+  test("each arm reads its own commit under interleaving, one execution at a time", async () => {
+    const t = fresh()
+    const { ws, a, b } = repoWithTwoCommits(t.dir)
+    const command = `echo start >> "${t.dir}/ev"; cat score.txt; sleep 0.1; echo end >> "${t.dir}/ev"`
+    const res = await runMeasurement(
+      config({
+        ...t,
+        command,
+        arms: [
+          { variant: "best", cwd: ws.path, commit: a },
+          { variant: "cand", cwd: ws.path, commit: b },
+        ],
+        reps: 4,
+        interleave: true,
+        concurrency: 4,
+        checkout: (arm) => checkoutCommit(ws, arm.commit),
+        release: () => restoreBranch(ws),
+      }),
+    )
+    expect(res.results.best?.map((r) => r.metrics.score)).toEqual([1, 1, 1, 1])
+    expect(res.results.cand?.map((r) => r.metrics.score)).toEqual([2, 2, 2, 2])
+    expect(readFileSync(join(t.dir, "ev"), "utf8").trim().split("\n").join(",")).toBe(
+      "start,end,start,end,start,end,start,end,start,end,start,end,start,end,start,end",
+    )
+    expect(sh(ws.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("ratchet/r1")
+  })
+
+  test("arms sharing a directory need commits and a checkout function", async () => {
+    const t = fresh()
+    const arms = [
+      { variant: "x", cwd: t.cwd },
+      { variant: "y", cwd: t.cwd },
+    ]
+    await expect(runMeasurement(config({ ...t, arms }))).rejects.toThrow(/commit/)
+    const withCommits = arms.map((a, i) => ({ ...a, commit: `c${i}` }))
+    await expect(runMeasurement(config({ ...t, arms: withCommits }))).rejects.toThrow(/checkout/)
+  })
+
+  test("a failed checkout is an error row and the command does not run", async () => {
+    const t = fresh()
+    const res = await runMeasurement(
+      config({
+        ...t,
+        reps: 1,
+        arms: [
+          { variant: "x", cwd: t.cwd, commit: "c0" },
+          { variant: "y", cwd: t.cwd, commit: "c1" },
+        ],
+        checkout: () => {
+          throw new Error("no such commit")
+        },
+      }),
+    )
+    expect(res.results.x).toEqual([])
+    expect(res.errors.x?.[0]?.class).toBe("checkout_failed")
+    expect(existsSync(join(t.dir, "launch.log"))).toBe(false)
+  })
+
+  test("interleaving is serial even when concurrency is higher", async () => {
+    const t = fresh()
+    const dirs = ["p", "q"].map((n) => {
+      const d = join(t.dir, n)
+      mkdirSync(d)
+      return d
+    })
+    const command = `echo start >> "${t.dir}/ev2"; sleep 0.1; echo end >> "${t.dir}/ev2"; echo METRIC m=1`
+    await runMeasurement(
+      config({
+        ...t,
+        command,
+        arms: [
+          { variant: "p", cwd: dirs[0] as string },
+          { variant: "q", cwd: dirs[1] as string },
+        ],
+        reps: 2,
+        interleave: true,
+        concurrency: 4,
+      }),
+    )
+    const ev = readFileSync(join(t.dir, "ev2"), "utf8").trim().split("\n")
+    expect(ev.join(",")).toBe("start,end,start,end,start,end,start,end")
   })
 })
 
