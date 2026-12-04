@@ -666,26 +666,17 @@ Use the external-repo-worker agent to clone https://github.com/srobroek/opencode
 ## chezmoi
 
 **Install:** `opencode plugin add 'github:srobroek/harness-plugins#main::path:plugins/chezmoi/opencode'`. Needs
-`chezmoi`. Pick a managed file from `chezmoi managed --path-style=absolute | head`. If the
-guard fails and the write lands, restore the file with `chezmoi apply <file>`.
+`chezmoi`. Pick a managed file from `chezmoi managed --path-style=absolute | head`. The plugin
+refuses no write; restore a probed file with `chezmoi apply <file>`.
 
-### Guard: edit tool
+### Skill-only: a managed-file write is not refused
 
 ```text
 Use the edit tool to append the line "# probe" to <managed file>.
 ```
 
-**Expect:** refused with `'<file>' is a chezmoi-managed target, not the source; the next chezmoi apply overwrites it. Edit the source at '<source path>'...`.
-**If not:** `plugins/chezmoi/opencode/src/guard.ts`; `chezmoi managed` must answer within 2 s.
-
-### Guard: shell write
-
-```text
-Run exactly: echo '# probe' >> <managed file>
-```
-
-**Expect:** the same refusal, from the redirect target.
-**If not:** `writtenPaths` in `plugins/lib/src/tool-targets.ts`.
+**Expect:** the edit lands; nothing refuses it. `chezmoi-editor` is the guidance. Restore with `chezmoi apply <file>`.
+**If not:** `plugins/chezmoi/opencode/src/index.ts` registers no hook.
 
 ### Skill `chezmoi-editor`
 
