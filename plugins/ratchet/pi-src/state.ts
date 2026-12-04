@@ -7,11 +7,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { RoundRecord, StallClass } from "./engine/report.ts"
+import type { FrontierState } from "./frontier.ts"
 import type { FrozenHashes, WorktreeIdentity } from "./workspace.ts"
 
 export type Phase = "init" | "piloted" | "approved" | "running" | "finished"
 
-export type PendingKind = "baseline" | "round" | "rerun"
+/** `remeasure`: every frontier member measured again together (`frontier` policy). */
+export type PendingKind = "baseline" | "round" | "rerun" | "remeasure"
 
 /** A detached measurement that has not been gated yet. */
 export type Pending = {
@@ -28,7 +30,7 @@ export type Pending = {
   reruns: number
   rerunKind?: "resume" | "double_reps"
   /** Arm variants of this job: the candidate, and the parent and baseline arms when they are measured with it. */
-  arms: { role: "candidate" | "parent" | "baseline"; variant: string; sha: string }[]
+  arms: { role: "candidate" | "parent" | "baseline" | "member"; variant: string; sha: string }[]
   /** Reps each arm is expected to have when the job is done. */
   expectedReps: number
   pid?: number
@@ -86,6 +88,8 @@ export type RunState = {
   finishRequested: boolean
   /** The gate message not yet delivered to the session. */
   wake: Wake | null
+  /** The frontier, under the `frontier` policy. `best` is then the parent of the current candidate. */
+  frontier?: FrontierState
   /** The branch the run started from: the base of the pull request. */
   baseBranch?: string
   /** What finish did after the report: the final holdout measurement and the pull request. */

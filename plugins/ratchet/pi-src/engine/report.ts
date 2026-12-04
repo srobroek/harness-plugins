@@ -45,6 +45,34 @@ export type ResultSummary = {
   targets: TargetDelta[]
 }
 
+/** One member of the trade-off table: its targets against the baseline, with the intervals when there are any. */
+export type FrontierRow = {
+  id: string
+  variant: string
+  sha: string
+  branch: string
+  round: number
+  targets: TargetDelta[]
+  suggested: boolean
+  picked: boolean
+}
+
+export type FrontierReport = {
+  cap: number
+  parent: string
+  remeasureEvery: number
+  /** Scope of the estimates: the test split, or all cases. */
+  scope: "test" | "all"
+  members: FrontierRow[]
+  retired: { id: string; variant: string; reason: string }[]
+  /** The channel that answered the pick, or null when nobody picked. */
+  pick: { id: string; channel: string } | null
+  /** Why nobody picked, when the user was asked or could not be. */
+  pickNote: string | null
+  /** Why members were not re-measured before finish. */
+  remeasureNote: string | null
+}
+
 export type ReportInput = {
   run: string
   goal: string
@@ -72,6 +100,8 @@ export type ReportInput = {
   spendUsd: number
   paused: boolean
   elapsedMs: number
+  /** Set under the `frontier` policy. */
+  frontier?: FrontierReport
 }
 
 const fmt = (x: number | null, digits = 4): string => (x === null || !Number.isFinite(x) ? "n/a" : Number(x.toPrecision(digits)).toString())
@@ -91,6 +121,30 @@ function roundTable(rounds: readonly RoundRecord[]): string[] {
     return `| ${r.n} | ${r.variant} | ${cell(r.summary)} | ${r.decision}${note} | ${cell(r.targets.map(delta).join("; ") || "none")} | ${cell(guards)} | ${r.spendUsd.toFixed(4)} |`
   })
   return ["| Round | Variant | Change | Decision | Target deltas | Guard budget used | Spend USD |", "| --- | --- | --- | --- | --- | --- | --- |", ...rows]
+}
+
+function frontierRecommendation(f: FrontierReport): string[] {
+  const suggested = f.members.find((m) => m.suggested)
+  const picked = f.members.find((m) => m.picked)
+  const only = f.members.length === 1 && f.members[0]?.id === "m0"
+  if (only) return ["No candidate joined the frontier. The baseline is the only member; do not merge the run branch."]
+  const out = [`The frontier holds ${f.members.length} member${f.members.length === 1 ? "" : "s"}. The suggested member (the knee) is ${suggested?.id ?? "none"}.`]
+  if (picked) out.push(`The user picked ${picked.id} through ${f.pick?.channel ?? "the approval channel"}; the run branch points at it.`)
+  else out.push(`No member was picked${f.pickNote ? ` (${f.pickNote})` : ""}. The run branch points at the suggested member.`)
+  return out
+}
+
+function frontierSection(f: FrontierReport): string[] {
+  const names = f.members[0]?.targets.map((t) => t.name) ?? []
+  const lines = ["## Frontier trade-off", "", `Policy settings: cap ${f.cap}, parent ${f.parent}, re-measure every ${f.remeasureEvery} rounds. Target deltas against the baseline on ${f.scope === "test" ? "the test split" : "all cases"}, from the latest measurement of each member.`, ""]
+  lines.push(`| Member | Variant | Branch | ${names.join(" | ")} | Note |`, `| --- | --- | --- | ${names.map(() => "---").join(" | ")} | --- |`)
+  for (const m of f.members) {
+    const note = [m.suggested ? "knee" : "", m.picked ? "picked" : ""].filter(Boolean).join(", ")
+    lines.push(`| ${m.id} | ${m.variant} | \`${m.branch}\` | ${m.targets.map((t) => cell(delta(t).slice(t.name.length + 1))).join(" | ")} | ${note} |`)
+  }
+  if (f.retired.length > 0) lines.push("", `Left the frontier: ${f.retired.map((r) => `${r.id} (${r.variant}, ${r.reason})`).join("; ")}.`)
+  if (f.remeasureNote) lines.push("", `Members were not re-measured before finish: ${f.remeasureNote}.`)
+  return lines
 }
 
 /** `status.md`: the round table and the state of the run, rewritten after each gate. */
@@ -120,9 +174,12 @@ export function buildReportMd(input: ReportInput): string {
   lines.push("## Status table", "", ...roundTable(input.rounds), "")
 
   lines.push("## Recommended result", "")
-  if (kept.length === 0) lines.push(`No round was kept. The best variant is the baseline (${input.baselineSha.slice(0, 10)}); do not merge the run branch.`)
+  if (input.frontier) lines.push(...frontierRecommendation(input.frontier))
+  else if (kept.length === 0) lines.push(`No round was kept. The best variant is the baseline (${input.baselineSha.slice(0, 10)}); do not merge the run branch.`)
   else lines.push(`The best variant is ${input.bestVariant} (${input.bestSha.slice(0, 10)}) after ${kept.length} kept change${kept.length === 1 ? "" : "s"}.`)
   lines.push("")
+
+  if (input.frontier) lines.push(...frontierSection(input.frontier), "")
 
   lines.push("## Result against the baseline", "")
   if (input.result === null) lines.push("No result was measured against the baseline.")

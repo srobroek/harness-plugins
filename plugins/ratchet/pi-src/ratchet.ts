@@ -58,7 +58,8 @@ const InitSchema = Type.Object({
   metrics: Type.Array(MetricSchema),
   change_paths: Type.Array(Type.String()),
   frozen_paths: Type.Optional(Type.Array(Type.String())),
-  policy: Type.Optional(Type.Literal("ratchet")),
+  policy: Type.Optional(Type.Union([Type.Literal("ratchet"), Type.Literal("frontier")], { description: "ratchet (one best, default) or frontier (several targets on a Pareto front; the user picks at finish)" })),
+  frontier: Type.Optional(Type.Object({ cap: Type.Optional(Type.Integer()), parent: Type.Optional(Type.Union([Type.Literal("least-explored"), Type.Literal("bandit")])), remeasure_every: Type.Optional(Type.Integer()), bandit_min_children: Type.Optional(Type.Integer()) }, { description: "Only with policy frontier" })),
   rigor: Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("medium"), Type.Literal("full")])),
   overrides: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
   stop: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
@@ -193,7 +194,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         (params: { summary: string; reason: string }) => withRun((r) => r.attempt(params), noRun),
       )
       tool("ratchet_status", "Ratchet status", "Return the round table, best variant, budgets, spend and stop-rule state.", Type.Object({}), () => withRun((r) => r.status(), noRun))
-      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, _c, signal) => withRun((r) => r.finishAndPublish(signal), noRun))
+      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, ctx, signal) => withRun((r) => r.finishAndPublish(signal, ctx), noRun))
     }
     pi.setActiveTools([...new Set([...names, ...TOOL_NAMES])])
   }
@@ -284,7 +285,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       const run = active
       if (word === "status" || word === "pause" || word === "resume" || word === "finish" || word === "finalize") {
         if (!run) return void ctx.ui.notify("No ratchet run is active.", "warning")
-        const out = word === "finalize" ? await run.finalize(ctx) : word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : await run.finishAndPublish()
+        const out = word === "finalize" ? await run.finalize(ctx) : word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : await run.finishAndPublish(undefined, ctx)
         widget()
         if (word === "resume" && out.ok) nudge(run)
         return void ctx.ui.notify(out.text, out.ok ? "info" : "error")

@@ -97,6 +97,7 @@ export function versionSupported(text: string): boolean {
 
 /** The one line that becomes the question's prompt: it carries the approval key and the attempt's nonce. */
 export function questionPrompt(req: ApprovalRequest, nonce: string): string {
+  if (req.packet.stage === "pick") return `Pick the ratchet result for run ${String(req.packet.run ?? "")}? Approve takes the suggested member. Approval key: ${req.key} Attempt: ${nonce}`
   return `Approve the ratchet setup for run ${String(req.packet.run ?? "")}? Approval key: ${req.key} Attempt: ${nonce}`
 }
 
@@ -108,7 +109,9 @@ export function questionBody(req: ApprovalRequest, nonce: string): string {
     ":::question",
     questionPrompt(req, nonce),
     "",
-    "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
+    req.packet.stage === "pick"
+      ? "Approve picks the suggested member. Revise or Abort picks none; the run branch stays at the suggested member."
+      : "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
     "",
     ...CHOICES.map((c) => `- [ ] ${c}`),
     ":::",
@@ -212,7 +215,7 @@ export function inboxChannel(opts: InboxOptions): ApprovalChannel {
       const v = await opts.run(["--version"], signal)
       if (v.code !== 0 || !versionSupported(v.stdout)) return viaDialog()
       const send = await call("send_message", {
-        subject: `Ratchet setup: ${String(req.packet.run ?? "")}`,
+        subject: `Ratchet ${req.packet.stage === "pick" ? "pick" : "setup"}: ${String(req.packet.run ?? "")}`,
         ...(opts.thread ? { thread: opts.thread } : {}),
         body: questionBody(req, nonce),
         idempotency_key: `ratchet-approval-${req.key}-${nonce}`,

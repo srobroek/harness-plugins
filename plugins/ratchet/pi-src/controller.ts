@@ -6,17 +6,18 @@
  */
 
 import { execFileSync } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { type ApprovalChannel, buildPacket, buildPilotPacket, canonicalJson, type DialogContext, packetMarkdown, piDialogChannel, requestApproval, type SetupPacket } from "./approvals.ts"
 import { type InboxRun, inboxChannel } from "./approvals-inbox.ts"
 import { type ApprovalAuthority, type ApprovedSnapshot, sameConfig } from "./authority.ts"
-import { type ConfigResult, type RunConfig, validateConfig } from "./config.ts"
+import { type ConfigResult, frontierSettings, type RunConfig, validateConfig } from "./config.ts"
 import { resolveBudget } from "./engine/budget.ts"
 import { buildPolicyInput, comparisonFor, type GateSettings, guardUses, missingForRows, targetDeltas } from "./engine/gate-input.ts"
+import { decideFrontier } from "./engine/policy-frontier.ts"
 import { type Decision, decideRatchet } from "./engine/policy-ratchet.ts"
-import { buildReportMd, buildStatusMd, type ReportInput, type ResultSummary, type RoundRecord, type TargetDelta } from "./engine/report.ts"
+import { buildReportMd, buildStatusMd, type FrontierReport, type ReportInput, type ResultSummary, type RoundRecord, type TargetDelta } from "./engine/report.ts"
 import { type RigorKnobs, remeasuresBaselineInRound, resolveRigor } from "./engine/rigor.ts"
 import type { ResultRow, Slot } from "./engine/rows.ts"
 import { type ModelPrice, totalSpend } from "./engine/spend.ts"
@@ -25,6 +26,7 @@ import { confidenceInterval, hasInterval } from "./engine/stats.ts"
 import { activeElapsedMs, evaluateStop, type StopState } from "./engine/stop.ts"
 import { createBranches, groupByFiles, keptCommitInfo, proposalText } from "./finalize.ts"
 import { type CmdRunner, execRunner, type Forge, openPullRequest } from "./finish.ts"
+import { addContender, applyRemeasure, chooseParent, type FrontierMember, type FrontierState, memberBranch, memberNamed, noteFailedChild, pickPacket, pointEstimate, seedFrontier, suggestedMember, syncMemberBranches } from "./frontier.ts"
 import { failedDone, isAlive, type JobSpec, type Launcher, readDone } from "./jobs.ts"
 import { runPilot } from "./pilot.ts"
 import { caseSegment, loadTraceFindings, runMeasurement } from "./runner.ts"
@@ -399,7 +401,7 @@ export class Run {
     s.pending = {
       id,
       kind: job.kind,
-      variant: job.arms.find((a) => a.role === "candidate")?.variant ?? "baseline",
+      variant: job.kind === "remeasure" ? "remeasure" : (job.arms.find((a) => a.role === "candidate")?.variant ?? "baseline"),
       n: job.n,
       jobFile: spec.jobFile,
       doneFile: spec.doneFile,
@@ -417,12 +419,12 @@ export class Run {
 
   // ------------------------------------------------------------------ rounds
 
-  private stopState(s: RunState, _c: RunConfig, atMs?: number): StopState {
+  private stopState(s: RunState, c: RunConfig, atMs?: number): StopState {
     const elapsed = activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: atMs ?? this.deps.now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs })
     return {
-      mode: "ratchet",
+      mode: c.policy === "frontier" ? "frontier" : "ratchet",
       revertsInRow: s.revertsInRow,
-      roundsWithoutNewMember: 0,
+      roundsWithoutNewMember: s.frontier?.roundsWithoutNewMember ?? 0,
       roundsAttempted: s.rounds.length,
       elapsedMs: elapsed,
       spentUsd: s.spend.usd,
@@ -525,10 +527,10 @@ export class Run {
       }
       return { variant: v, targets: byCase }
     })
-    const bestRows = this.rows(s.best.variant).filter((r) => only.has(r.case))
+    const bestRows = this.rows(this.measuredName(s, s.best.variant)).filter((r) => only.has(r.case))
     const traces: string[] = []
     for (const caseId of train) {
-      const base = join(this.dir, s.best.variant, "out", c.batch ? "_batch" : caseSegment(caseId))
+      const base = join(this.dir, this.measuredName(s, s.best.variant), "out", c.batch ? "_batch" : caseSegment(caseId))
       if (!existsSync(base)) continue
       for (const rep of readdirSync(base)) {
         // The latest execution of a rep holds the output that the gate saw.
@@ -560,11 +562,27 @@ export class Run {
       diffAgainstBaseline: diff.length > DIFF_LIMIT ? `${diff.slice(0, DIFF_LIMIT)}\n... truncated` : diff,
       revertedAttempts: s.rounds.filter((r) => r.decision !== "keep" && r.finishedAtMs > 0).map((r) => ({ n: r.n, summary: r.summary, reasons: r.redacted, ref: r.ref })),
       stalls: s.stalls,
+      // Only ids and variants: the estimates come from the test split, which the analyzer must not see.
+      ...(s.frontier ? { frontier: { parent: s.frontier.parentId, members: s.frontier.members.map((m) => ({ id: m.id, variant: m.variant })) } } : {}),
     }
     return ok(JSON.stringify(view, null, 2), view)
   }
 
   // ------------------------------------------------------------------ gate
+
+  /** Cases whose rows give a member's point estimate: the test split, else all cases. */
+  private evalCases(s: RunState, c: RunConfig): readonly string[] {
+    return s.split?.test ?? c.cases
+  }
+
+  private targetSpecs(c: RunConfig): { name: string; direction: "higher" | "lower" }[] {
+    return c.metrics.filter((m) => m.role === "target").map((m) => ({ name: m.name, direction: m.direction }))
+  }
+
+  /** The variant whose rows hold the latest measurement of `variant`: a frontier member's re-measurement, else itself. */
+  private measuredName(s: RunState, variant: string): string {
+    return s.frontier?.members.find((m) => m.variant === variant)?.measured ?? variant
+  }
 
   private settings(s: RunState, c: RunConfig, k: RigorKnobs, interleaved: boolean, baselineInterleaved = interleaved): GateSettings {
     return {
@@ -677,8 +695,17 @@ export class Run {
       s.baseline.measured = true
       s.phase = "running"
       s.pending = null
+      if (c.policy === "frontier") {
+        s.frontier = seedFrontier(s.baseline.sha, pointEstimate(this.rows("baseline"), this.evalCases(s, c), this.targetSpecs(c)), randomBytes(4).readUInt32LE())
+        syncMemberBranches(s.repo, s.run, s.frontier)
+      }
       const means = Object.fromEntries(c.metrics.filter((m) => m.role !== "gate").map((m) => [m.name, this.mean(this.rows("baseline"), m.name)]))
       return this.finishGate(s, c, `Baseline measured: ${JSON.stringify(means)}. Split: ${s.split ? `${s.split.train.length} train, ${s.split.test.length} test` : "none"}. Start round ${s.nextN}: ratchet_train_view, analyzer, apply, ratchet_attempt.`)
+    }
+
+    if (p.kind === "remeasure") {
+      if (missingArms.length > 0 && p.reruns < MAX_RESUME_RERUNS) return this.retry(s, c, k, p, missingArms, how)
+      return this.finishRemeasure(s, c, p, new Set(missingArms.map((a) => a.variant)))
     }
 
     const round = s.rounds.find((r) => r.n === p.n) as RoundRecord
@@ -689,7 +716,7 @@ export class Run {
     const baseArm = p.arms.find((a) => a.role === "baseline")
     // When the best is the baseline, the parent arm is the baseline measured in this very round.
     const parentIsBaseline = parentArm !== undefined && parentArm.sha === s.baseline.sha
-    const reference = parentArm ? this.rows(parentArm.variant) : this.rows(s.best.variant)
+    const reference = parentArm ? this.rows(parentArm.variant) : this.rows(this.measuredName(s, s.best.variant))
     const freshBaseline = baseArm ?? (parentIsBaseline ? parentArm : undefined)
     const baseline = freshBaseline ? this.rows(freshBaseline.variant) : this.rows("baseline")
     // A rerun of missing slots ran in a separate job, not in the interleaved block, so its rows are not paired.
@@ -704,7 +731,7 @@ export class Run {
     const input = buildPolicyInput(gs, { candidate, reference, baseline, scheduled: slotsOf() }, missing, p.reruns > 0 && rerunKind === "double_reps" || round.reruns > 0 && rerunKind === "double_reps")
     if (leaked.length > 0) {
       decision = { action: "revert", reasons: [{ code: "gate_false", text: `test-case output holds traces: ${leaked.join(", ")}`, fromTest: false, redacted: "traces in test output" }], targets: [], guards: [], missingSlots: [] }
-    } else decision = decideRatchet(input)
+    } else decision = c.policy === "frontier" ? decideFrontier(input).decision : decideRatchet(input)
 
     if (decision.action === "rerun" && decision.rerun === "double_reps") {
       if (p.reruns >= 1) decision = { ...decision, action: "revert" }
@@ -724,7 +751,9 @@ export class Run {
     round.reruns = p.reruns
     round.spendUsd = spend.usd - spentBefore
     round.finishedAtMs = this.deps.now()
-    if (round.decision === "keep") {
+    let left: FrontierMember[] = []
+    if (s.frontier && c.policy === "frontier") left = this.frontierRound(s, c, round, candidate)
+    else if (round.decision === "keep") {
       s.best = { variant: p.variant, sha: round.sha }
       s.revertsInRow = 0
     } else {
@@ -735,7 +764,22 @@ export class Run {
     const stop = evaluateStop(this.stopState(s, c), c.stop)
     s.stopped = stop.fired.map((f) => ({ rule: f.rule, detail: f.detail }))
     s.overshootUsd = stop.overshootUsd
-    return this.finishGate(s, c, this.gateMessage(s, round, input.guards.length > 0))
+    let message = this.gateMessage(s, round, input.guards.length > 0)
+    if (s.frontier) {
+      message += this.frontierLine(s.frontier, left)
+      // Members are measured together every `remeasure_every` rounds. A stop rule or a finish request re-measures at finish instead.
+      if (s.stopped.length === 0 && !s.finishRequested && s.frontier.members.length > 1 && s.frontier.roundsSinceRemeasure >= frontierSettings(c).remeasureEvery) {
+        const err = this.startRemeasure(s, c, k)
+        if (!err) {
+          s.frontier.carry = message
+          this.save(s)
+          this.writeStatus()
+          return null
+        }
+        message += ` Members were not re-measured: ${err}`
+      }
+    }
+    return this.finishGate(s, c, message)
   }
 
   /**
@@ -819,16 +863,16 @@ export class Run {
   /** A stop rule fired during the measurement, or the run was stopped: no new execution launches, and the round is discarded. */
   private discard(s: RunState, c: RunConfig, p: Pending, why?: string): Wake {
     const ws = this.ws(s)
-    if (p.kind !== "baseline") {
-      s.rounds = s.rounds.filter((r) => r.n !== p.n)
-      resetToBest(ws, s.best.sha)
-    }
+    if (p.kind === "round") s.rounds = s.rounds.filter((r) => r.n !== p.n)
+    if (p.kind !== "baseline") resetToBest(ws, s.best.sha)
+    const carried = p.kind === "remeasure" ? s.frontier?.carry : undefined
+    if (s.frontier) s.frontier.carry = undefined
     s.pending = null
     const stop = evaluateStop({ ...this.stopState(s, c), spentUsd: this.runSpend(c).usd }, c.stop)
     s.stopped = stop.fired.map((f) => ({ rule: f.rule, detail: f.detail }))
     s.overshootUsd = stop.overshootUsd
     s.spend.usd = this.runSpend(c).usd
-    return this.finishGate(s, c, `Round ${p.n} was discarded: ${why ?? (`${s.stopped.map((x) => x.rule).join(", ") || "stopped"} fired during the measurement`)}. Call ratchet_finish.`)
+    return this.finishGate(s, c, `${carried ? `${carried} ` : ""}${p.kind === "remeasure" ? "The re-measurement" : `Round ${p.n}`} was discarded: ${why ?? (`${s.stopped.map((x) => x.rule).join(", ") || "stopped"} fired during the measurement`)}. Call ratchet_finish.`)
   }
 
   // ------------------------------------------------------------------ status, pause, finish
@@ -861,6 +905,7 @@ export class Run {
       spendUsd: s.spend.usd,
       paused: s.pausedSinceMs !== null,
       elapsedMs: activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: this.deps.now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs }),
+      ...(s.frontier ? { frontier: this.frontierReport(s, c, k, s.frontier) } : {}),
     }
   }
 
@@ -887,7 +932,7 @@ export class Run {
     const head = [
       `phase: ${s.phase}${s.pausedSinceMs !== null ? " (paused)" : ""}${this.needsApproval(s) ? " (waiting for the user's approval in this session)" : ""}${s.pending ? `, measuring ${s.pending.variant} (${s.pending.kind})` : ""}`,
       `worktree: ${s.worktree}`,
-      `stop rules: plateau ${s.revertsInRow}/${c.stop.plateau}, rounds ${s.rounds.length}/${c.stop.maxRounds}, spend ${s.spend.usd.toFixed(4)}${c.stop.maxUsd === null ? "" : `/${c.stop.maxUsd}`} USD${stop.stop ? `, FIRED: ${stop.fired.map((f) => f.rule).join(", ")}` : ""}`,
+      `stop rules: plateau ${s.frontier ? s.frontier.roundsWithoutNewMember : s.revertsInRow}/${c.stop.plateau}, rounds ${s.rounds.length}/${c.stop.maxRounds}, spend ${s.spend.usd.toFixed(4)}${c.stop.maxUsd === null ? "" : `/${c.stop.maxUsd}`} USD${stop.stop ? `, FIRED: ${stop.fired.map((f) => f.rule).join(", ")}` : ""}`,
       `budgets: ${JSON.stringify(s.budgets)}`,
     ]
     return ok(`${head.join("\n")}\n\n${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stopped })
@@ -939,18 +984,23 @@ export class Run {
   private resultOf(s: RunState, c: RunConfig, k: RigorKnobs, over?: { cases: readonly string[]; cand: ResultRow[]; base: ResultRow[] }): ResultSummary | null {
     if (s.best.variant === "baseline") return null
     const cases = over?.cases ?? s.split?.test ?? c.cases
-    const cand = over?.cand ?? this.rows(s.best.variant)
+    const cand = over?.cand ?? this.rows(this.measuredName(s, s.best.variant))
     const base = over?.base ?? this.rows("baseline")
-    const targets: TargetDelta[] = c.metrics
+    const targets = this.deltasVs(c, k, cand, base, cases, over ? cases.length === 1 : c.cases.length === 1)
+    return { scope: over ? "all" : s.split ? "test" : "all", targets }
+  }
+
+  /** Each target of `cand` against `base` over `cases`, with the interval when the rigor has intervals. */
+  private deltasVs(c: RunConfig, k: RigorKnobs, cand: readonly ResultRow[], base: readonly ResultRow[], cases: readonly string[], singleCase: boolean): TargetDelta[] {
+    return c.metrics
       .filter((m) => m.role === "target")
       .map((m) => {
-        const cmp = comparisonFor(m.direction, m.name, cand, base, cases, { singleCase: over ? cases.length === 1 : c.cases.length === 1, interleaved: false })
+        const cmp = comparisonFor(m.direction, m.name, cand, base, cases, { singleCase, interleaved: false })
         const ci = k.intervals && hasInterval(cmp) ? confidenceInterval(cmp, k.level) : null
         const minEffect = k.minEffectFraction * Math.abs(this.mean(base, m.name))
         const verdict: TargetDelta["verdict"] = ci ? (ci.lower > 0 ? "up" : ci.upper < 0 ? "down" : "flat") : cmp.mean > minEffect ? "up" : cmp.mean < -minEffect ? "down" : "flat"
         return { name: m.name, verdict, delta: cmp.mean, lower: ci?.lower ?? null, upper: ci?.upper ?? null }
       })
-    return { scope: over ? "all" : s.split ? "test" : "all", targets }
   }
 
   finish(): Outcome {
@@ -965,13 +1015,24 @@ export class Run {
       } catch {
         // The job directory is gone: nothing to stop.
       }
-      if (p.kind !== "baseline") s.rounds = s.rounds.filter((r) => r.n !== p.n)
+      if (p.kind === "round") s.rounds = s.rounds.filter((r) => r.n !== p.n)
       s.pending = null
     }
     if (s.pending) {
       s.finishRequested = true
       this.save(s)
       return ok("A measurement is running. The run finishes at its gate; the session wakes with the result and the finish.")
+    }
+    // Under the frontier policy the members are measured together once more before the frontier is final.
+    const f = s.frontier
+    if (f && s.phase === "running" && f.members.length > 1 && f.roundsSinceRemeasure > 0) {
+      const err = this.startRemeasure(s, c, this.knobs(c))
+      if (!err) {
+        s.finishRequested = true
+        this.save(s)
+        return ok(`Re-measuring the ${f.members.length} frontier members before the finish. The run finishes at that gate; the session wakes with the result and the finish.`)
+      }
+      f.remeasureNote = err
     }
     const out = this.finalizeInto(s, c)
     this.save(s)
@@ -984,6 +1045,9 @@ export class Run {
     const k = this.knobs(c)
     const ws = this.ws(s)
     this.backToBranch(s)
+    // The run branch points at the suggested member until the user picks.
+    const knee = s.frontier ? suggestedMember(s.frontier) : undefined
+    if (knee) s.best = { variant: knee.variant, sha: knee.sha }
     resetToBest(ws, s.best.sha)
     const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null))
     writeTextAtomic(reportPath(this.worktree, this.run), report)
@@ -999,15 +1063,187 @@ export class Run {
    * approved command or write to the remote, so they need the approval this session holds. Without it
    * they are skipped and the report says so.
    */
-  async finishAndPublish(signal?: AbortSignal): Promise<Outcome> {
+  async finishAndPublish(signal?: AbortSignal, ctx?: DialogContext, channels?: ApprovalChannel[]): Promise<Outcome> {
     const out = this.finish()
     if (!out.ok) return out
     const s = this.state()
     if (s.phase !== "finished") return out
     if (s.published) return ok(`${out.text}\n${this.publishedText(s)}`)
+    const picked = await this.pickMember(ctx, signal, channels)
     const p = await this.publish(signal)
-    return { ok: p.ok, text: `${out.text.replace(" Call ratchet_finish to measure final_cases and open the pull request.", "")}\n${p.text}`, details: { ...out.details, ...p.details } }
+    return { ok: p.ok, text: `${out.text.replace(" Call ratchet_finish to measure final_cases and open the pull request.", "")}${picked ? `\n${picked}` : ""}\n${p.text}`, details: { ...out.details, ...p.details } }
   }
+
+  // ------------------------------------------------------------------ frontier
+
+  /** The frontier state in one line for the gate message. */
+  private frontierLine(f: FrontierState, left: readonly FrontierMember[]): string {
+    const gone = left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : ""
+    const parent = f.members.find((m) => m.id === f.parentId)
+    return ` Frontier: ${f.members.map((m) => m.id).join(", ")}.${gone} Next parent: ${f.parentId}${parent ? ` (${parent.variant})` : ""}.`
+  }
+
+  /**
+   * The gate of a round under the frontier policy, after the entry test. A contender joins when no member
+   * dominates it; the member branches follow; the next parent is chosen and the worktree moves to it.
+   * Returns the members that left the frontier.
+   */
+  private frontierRound(s: RunState, c: RunConfig, round: RoundRecord, candidate: readonly ResultRow[]): FrontierMember[] {
+    const f = s.frontier as FrontierState
+    const cfg = frontierSettings(c)
+    let left: FrontierMember[] = []
+    let joined = false
+    if (round.decision === "keep") {
+      const j = addContender(f, cfg, { variant: round.variant, sha: round.sha, values: pointEstimate(candidate, this.evalCases(s, c), this.targetSpecs(c)), round: round.n })
+      left = j.left
+      joined = j.joined
+      if (joined) round.reasons.push(j.note)
+      else {
+        round.decision = "revert"
+        round.reasons = [j.note, ...round.reasons]
+        round.redacted = ["not kept"]
+      }
+    } else noteFailedChild(f)
+    if (joined) {
+      f.roundsWithoutNewMember = 0
+      s.revertsInRow = 0
+    } else {
+      f.roundsWithoutNewMember++
+      s.revertsInRow++
+    }
+    f.roundsSinceRemeasure++
+    syncMemberBranches(s.repo, s.run, f, left)
+    this.moveToParent(s, c)
+    return left
+  }
+
+  /** Choose the parent of the next candidate and put the run worktree on it. `best` follows the parent. */
+  private moveToParent(s: RunState, c: RunConfig): void {
+    const f = s.frontier as FrontierState
+    const parent = chooseParent(f, frontierSettings(c))
+    s.best = { variant: parent.variant, sha: parent.sha }
+    resetToBest(this.ws(s), parent.sha)
+  }
+
+  /** Measure every member again, together. Returns an error text, or null when the job runs. */
+  private startRemeasure(s: RunState, c: RunConfig, k: RigorKnobs): string | null {
+    const f = s.frontier as FrontierState
+    const n = s.rounds.length
+    const arms: Pending["arms"] = f.members.map((m) => ({ role: "member", variant: `${m.variant}@r${n}`, sha: m.sha }))
+    return this.launch(s, c, k, { kind: "remeasure", n, arms, reps: k.reps, reruns: 0, interleave: k.interleave })
+  }
+
+  /** The gate of a re-measurement: new estimates, then the rebuild of the frontier and a new parent. */
+  private finishRemeasure(s: RunState, c: RunConfig, p: Pending, missing: ReadonlySet<string>): Wake {
+    const f = s.frontier as FrontierState
+    const cases = this.evalCases(s, c)
+    const fresh = new Map<string, { measured: string; values: number[] }>()
+    for (const m of f.members) {
+      const variant = `${m.variant}@r${p.n}`
+      if (missing.has(variant) || !p.arms.some((a) => a.variant === variant)) continue
+      fresh.set(m.id, { measured: variant, values: pointEstimate(this.rows(variant), cases, this.targetSpecs(c)) })
+    }
+    const left = applyRemeasure(f, frontierSettings(c), fresh)
+    syncMemberBranches(s.repo, s.run, f, left)
+    s.pending = null
+    this.moveToParent(s, c)
+    const stop = evaluateStop(this.stopState(s, c), c.stop)
+    s.stopped = stop.fired.map((x) => ({ rule: x.rule, detail: x.detail }))
+    s.overshootUsd = stop.overshootUsd
+    const carried = f.carry ? `${f.carry} ` : ""
+    f.carry = undefined
+    const skipped = missing.size > 0 ? ` ${missing.size} member(s) kept their older estimate: slots were missing.` : ""
+    const note = `Re-measured ${fresh.size} member(s) together.${skipped} Frontier: ${f.members.map((m) => m.id).join(", ")}.${left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : ""} Next parent: ${f.parentId}.`
+    return this.finishGate(s, c, `${carried}${note}${s.stopped.length > 0 ? ` STOP: ${s.stopped.map((x) => x.rule).join(", ")}. Call ratchet_finish.` : ""}`)
+  }
+
+  private frontierReport(s: RunState, c: RunConfig, k: RigorKnobs, f: FrontierState): FrontierReport {
+    const cfg = frontierSettings(c)
+    const cases = this.evalCases(s, c)
+    const base = this.rows("baseline")
+    const knee = suggestedMember(f)
+    return {
+      cap: cfg.cap,
+      parent: cfg.parent,
+      remeasureEvery: cfg.remeasureEvery,
+      scope: s.split ? "test" : "all",
+      members: f.members.map((m) => ({
+        id: m.id,
+        variant: m.variant,
+        sha: m.sha,
+        branch: memberBranch(s.run, m.id),
+        round: m.round,
+        targets: this.deltasVs(c, k, this.rows(m.measured), base, cases, cases.length === 1),
+        suggested: knee?.id === m.id,
+        picked: f.pick?.id === m.id,
+      })),
+      retired: f.retired.map((r) => ({ id: r.id, variant: r.variant, reason: r.reason })),
+      pick: f.pick ?? null,
+      pickNote: f.pickNote ?? null,
+      remeasureNote: f.remeasureNote ?? null,
+    }
+  }
+
+  /**
+   * The user's pick, through the approval channel of the setup (Inbox first, the pi dialog as its fallback).
+   * Approve takes the suggested member; a revision that names a member (`m2`) takes that one; anything else
+   * leaves the run branch at the suggested member. Returns text for the finish output, or "" when nothing was asked.
+   */
+  private async pickMember(ctx: DialogContext | undefined, signal?: AbortSignal, channels?: ApprovalChannel[]): Promise<string> {
+    const s = this.state()
+    const f = s.frontier
+    if (!f || f.pick || f.members.length < 2) return ""
+    const c = this.config()
+    const knee = suggestedMember(f)
+    if (!knee) return ""
+    const targets = this.targetSpecs(c)
+    const cases = this.evalCases(s, c)
+    const rows = f.members.map((m) => ({
+      id: m.id,
+      variant: m.variant,
+      sha: m.sha,
+      branch: memberBranch(s.run, m.id),
+      round: m.round,
+      estimates: targets.map((t) => this.mean(this.rows(m.measured).filter((r) => cases.includes(r.case)), t.name)),
+      suggested: m.id === knee.id,
+    }))
+    const packet = pickPacket(s.run, targets.map((t) => t.name), rows)
+    let note = "no UI to ask the user"
+    let chosen: { member: FrontierMember; channel: string } | undefined
+    if (ctx) {
+      const result = await requestApproval({
+        ctx,
+        packet,
+        frozen: { files: {}, combined: "" },
+        held: null,
+        channels: channels ?? [this.approvalChannel(ctx, join(this.dir, "pick.md"))],
+        signal,
+      })
+      if (result.status === "approved") chosen = { member: knee, channel: result.channel }
+      else if (result.status === "revise") {
+        const named = memberNamed(f, result.feedback)
+        if (named) chosen = { member: named, channel: result.channel }
+        else note = `the answer through ${result.channel} named no single member`
+      } else if (result.status === "abort") note = `the user declined to pick through ${result.channel}`
+    }
+    const fresh = this.state()
+    const g = fresh.frontier as FrontierState
+    if (chosen) {
+      g.pick = { id: chosen.member.id, channel: chosen.channel }
+      fresh.best = { variant: chosen.member.variant, sha: chosen.member.sha }
+      try {
+        resetToBest(this.ws(fresh), chosen.member.sha)
+      } catch {
+        // The worktree is gone: the member branch still holds the commit.
+      }
+      this.save(fresh)
+      return `Frontier pick: ${chosen.member.id} (${memberBranch(s.run, chosen.member.id)}) through ${chosen.channel}. The run branch ${s.branch} points at it.`
+    }
+    g.pickNote = note
+    this.save(fresh)
+    return `No member was picked (${note}). The run branch ${s.branch} stays at the suggested member ${knee.id}.`
+  }
+
 
   private publishedText(s: RunState): string {
     const p = s.published

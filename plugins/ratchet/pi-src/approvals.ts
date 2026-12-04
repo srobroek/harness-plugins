@@ -88,6 +88,7 @@ export function buildPacket(input: PacketInput): SetupPacket {
     frozen_paths: config.frozenPaths,
     frozen_files: input.frozenFiles,
     policy: config.policy,
+    ...(config.policy === "frontier" && config.frontier ? { frontier: config.frontier } : {}),
     rigor: { preset: config.preset, overrides: config.overrides, knobs },
     pilot: input.pilot?.table ?? null,
     stop: config.stop,
@@ -137,6 +138,7 @@ type PacketShape = {
   frozen_paths: string[]
   frozen_files?: Record<string, string>
   policy: string
+  frontier?: { cap: number; parent: string; remeasureEvery: number; banditMinChildren: number }
   rigor: { preset: string; knobs: RigorKnobs }
   pilot: PresetRow[] | null
   stop: { plateau: number; maxRounds: number; maxWallMs: number; maxUsd: number | null }
@@ -144,9 +146,22 @@ type PacketShape = {
   warnings: string[]
 }
 
+type PickShape = { run: string; targets: string[]; members: { id: string; branch: string; sha: string; estimates: number[]; suggested: boolean }[] }
+
+function pickMarkdown(packet: SetupPacket, key: string): string {
+  // SAFETY: `pickPacket` is the only producer of a packet with stage "pick", and it has this shape.
+  const p = packet as unknown as PickShape
+  const lines = [`# Ratchet frontier pick: ${p.run}`, "", `Approval key: \`${key}\``, "", "Approve picks the suggested member (the knee). To pick another member, revise and name it (for example m2). Abort picks none; the run branch stays at the knee.", ""]
+  lines.push(row(["Member", "Branch", "Commit", ...p.targets, "Note"]), row(["---", "---", "---", ...p.targets.map(() => "---"), "---"]))
+  for (const m of p.members) lines.push(row([m.id, m.branch, m.sha.slice(0, 10), ...m.estimates.map((e) => Number(e.toPrecision(4))), m.suggested ? "knee" : ""]))
+  lines.push("")
+  return lines.join("\n")
+}
+
 /** The packet as markdown, for the dialog and for `.ratchet/<run>/setup.md`. */
 export function packetMarkdown(packet: SetupPacket, key: string): string {
   if (packet.stage === "pilot") return pilotMarkdown(packet, key)
+  if (packet.stage === "pick") return pickMarkdown(packet, key)
   if (!("process" in packet)) return `# Ratchet setup\n\nApproval key: \`${key}\`\n\n\`\`\`json\n${canonicalJson(packet)}\n\`\`\`\n`
   // SAFETY: `buildPacket` is the only producer of a packet with a `process` field, and it has this shape.
   const p = packet as unknown as PacketShape
@@ -160,7 +175,7 @@ export function packetMarkdown(packet: SetupPacket, key: string): string {
   lines.push("", "## Paths", "", `- Change: ${p.change_paths.join(", ")}`, `- Frozen: ${p.frozen_paths.join(", ") || "none"}`)
   for (const [file, hash] of Object.entries(p.frozen_files ?? {})) lines.push(`  - ${file} sha256 ${hash.slice(0, 16)}`)
   lines.push("")
-  lines.push("## Policy and rigor", "", `- Policy: ${p.policy}`, `- Preset: ${p.rigor.preset}, ${p.rigor.knobs.reps} reps, intervals ${p.rigor.knobs.intervals ? "on" : "off"}, interleave ${p.rigor.knobs.interleave ? "on" : "off"}`, "")
+  lines.push("## Policy and rigor", "", `- Policy: ${p.policy}${p.frontier ? ` (cap ${p.frontier.cap}, parent ${p.frontier.parent}, re-measure every ${p.frontier.remeasureEvery} rounds; the pick at finish goes through this channel)` : ""}`, `- Preset: ${p.rigor.preset}, ${p.rigor.knobs.reps} reps, intervals ${p.rigor.knobs.intervals ? "on" : "off"}, interleave ${p.rigor.knobs.interleave ? "on" : "off"}`, "")
   if (p.pilot) {
     lines.push("## Pilot", "", row(["Preset", "MDE or minimum effect", "Round time (s)", "Round USD", "Run time (s)", "Run USD"]), row(["---", "---", "---", "---", "---", "---"]))
     for (const r of p.pilot) {
