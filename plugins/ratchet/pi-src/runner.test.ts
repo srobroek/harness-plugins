@@ -568,6 +568,18 @@ describe("review fixes: pinning, stops, retries and protocol output", () => {
     return { ws, a, b: commitAttempt(ws, "b") }
   }
 
+  test("a runDir inside the worktree root is refused for a cwd in a subdirectory; prior results survive", async () => {
+    const t = fresh()
+    const { ws } = twoCommits(t.dir)
+    const sub = join(ws.path, "packages", "app")
+    mkdirSync(sub, { recursive: true })
+    const inTree = join(ws.path, ".ratchet")
+    mkdirSync(join(inTree, "v1"), { recursive: true })
+    writeFileSync(join(inTree, "v1", "results.jsonl"), "prior\n")
+    await expect(runMeasurement(config({ ...t, runDir: inTree, arms: [{ variant: "v1", cwd: sub }] }))).rejects.toThrow(/inside the measured tree/)
+    expect(readFileSync(join(inTree, "v1", "results.jsonl"), "utf8")).toBe("prior\n")
+  })
+
   test("a single arm that names a commit needs a checkout function", async () => {
     const t = fresh()
     await expect(

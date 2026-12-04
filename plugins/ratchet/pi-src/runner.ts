@@ -11,7 +11,7 @@
  * execution replaces the rows of the slots it ran.
  */
 
-import { type ChildProcess, spawn } from "node:child_process"
+import { type ChildProcess, execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
@@ -494,15 +494,33 @@ const canonical = (dir: string): string => {
   }
 }
 
+/** The real path of the Git worktree root that holds `dir`; `dir` itself when it is not in a worktree. */
+function worktreeRoot(dir: string): string {
+  try {
+    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      env: stripGitLocalVars(process.env),
+    }).trim()
+    return canonical(top)
+  } catch {
+    return canonical(dir)
+  }
+}
+
 /**
  * A named commit needs a checkout function, and arms that share a real `cwd` read one checkout, so each
  * needs a commit. Returns whether a checkout is shared.
  */
 function checkArms(cfg: RunnerConfig): boolean {
   // Durable data inside a measured tree is deleted by the harness's own `git clean` and staged by its `git add`.
-  for (const arm of cfg.arms)
-    if (isInside(arm.cwd, cfg.runDir))
-      throw new Error(`run directory ${cfg.runDir} is inside the measured tree ${arm.cwd} of ${arm.variant}; keep run data outside every worktree (see paths.ts: runDir)`)
+  // The tree is the Git worktree root, not the command's cwd: a cwd in a subdirectory still checks out the root.
+  for (const arm of cfg.arms) {
+    const tree = worktreeRoot(arm.cwd)
+    if (isInside(arm.cwd, cfg.runDir) || isInside(tree, cfg.runDir))
+      throw new Error(`run directory ${cfg.runDir} is inside the measured tree ${tree} of ${arm.variant}; keep run data outside every worktree (see paths.ts: runDir)`)
+  }
   for (const arm of cfg.arms)
     if (arm.commit !== undefined && !cfg.checkout)
       throw new Error(`arm ${arm.variant} names commit ${arm.commit}; a checkout function is required to pin it`)
