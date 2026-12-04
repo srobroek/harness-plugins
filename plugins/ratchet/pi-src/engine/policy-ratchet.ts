@@ -37,6 +37,8 @@ export type PolicyInput = {
   level: number
   /** True once the test-only rerun has happened for this candidate. */
   rerunDone: boolean
+  /** Frontier entry: a target that is `down` against the parent does not revert (default false). */
+  allowDown?: boolean
 }
 
 export type ReasonCode =
@@ -158,7 +160,7 @@ export function decideRatchet(input: PolicyInput): Decision {
   const withStats = { ...base, guards, targets: stats.targets }
 
   const down = stats.targets.filter((t) => t.verdict === "down")
-  if (down.length > 0) {
+  if (down.length > 0 && !input.allowDown) {
     const fromTest = down.some((t) => t.perSplit.test === "down")
     return {
       ...withStats,
