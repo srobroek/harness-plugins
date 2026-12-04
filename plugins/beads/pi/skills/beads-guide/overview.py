@@ -663,10 +663,13 @@ def feature_groups(view: View, visible: list[str], big: bool) -> list[dict[str, 
     ledger = view.ledger
     groups: dict[str, dict[str, Any]] = {}
     for feature in (b for b in visible if ledger.kind(b) == "feature"):
-        card = feature_card(ledger, feature, view.claims, view.waiting_gates, view.branch_for, view.pr_for)
+        card = feature_card(ledger, feature, view.claims, view.waiting_gates, view.branch_for, view.pr_for, view.opts.closed)
         epic = ledger.nearest(feature, ("epic",))
-        group = groups.setdefault(epic or "", {"epic": epic, "title": ledger.rows[epic].get("title", "") if epic else "", "cards": [], "inactive": [], "progress": None})
-        group["inactive" if big and not card["active"] else "cards"].append(card["id"] if big and not card["active"] else card)
+        group = groups.setdefault(epic or "", {"epic": epic, "title": ledger.rows[epic].get("title", "") if epic else "", "cards": [], "inactive": [], "done": [], "progress": None})
+        if not big or card["active"]:
+            group["cards"].append(card)
+        else:
+            group["done" if card["state"] == "closed" else "inactive"].append(card["id"])
     for group in groups.values():
         if group["epic"]:
             kids = [c for c in ledger.children.get(group["epic"], []) if ledger.kind(c) == "feature"]
@@ -748,7 +751,7 @@ def current_step(ledger: Ledger, feature: str) -> str | None:
     return None
 
 
-def feature_card(ledger: Ledger, feature: str, claims: dict[str, dict[str, Any]], waiting_gates: set[str], branch_for, pr_for) -> dict[str, Any]:
+def feature_card(ledger: Ledger, feature: str, claims: dict[str, dict[str, Any]], waiting_gates: set[str], branch_for, pr_for, closed: bool = False) -> dict[str, Any]:
     row = ledger.rows[feature]
     family = [feature, *ledger.descendants(feature)]
     strip = []
@@ -770,7 +773,9 @@ def feature_card(ledger: Ledger, feature: str, claims: dict[str, dict[str, Any]]
     task_ids = list(ledger.children.get(implement, [])) if implement else []
     if not ledger.steps(feature):
         task_ids = [c for c in ledger.children.get(feature, []) if ledger.kind(c) == "task"]
-    tasks = [{"bead": t, "title": ledger.rows[t].get("title", ""), "status": ledger.status(t)} for t in task_ids if ledger.kind(t) == "task"]
+    task_ids = [t for t in task_ids if ledger.kind(t) == "task"]
+    tasks_done = sum(1 for t in task_ids if not ledger.is_open(t))
+    tasks = [{"bead": t, "title": ledger.rows[t].get("title", ""), "status": ledger.status(t)} for t in task_ids if closed or ledger.is_open(t)]
     review = ledger.step_bead(feature, "review")
     findings = [{"bead": f, "title": ledger.rows[f].get("title", "")} for f in (ledger.children.get(review, []) if review else []) if ledger.is_open(f)]
     review_pass = metadata_of(ledger.rows[review]).get("review_pass") if review else None
@@ -804,6 +809,8 @@ def feature_card(ledger: Ledger, feature: str, claims: dict[str, dict[str, Any]]
         "current_step": current_step(ledger, feature),
         "steps": strip,
         "tasks": tasks,
+        "tasks_done": tasks_done,
+        "tasks_total": len(task_ids),
         "findings": findings,
         "review_pass": review_pass,
         "agent": agent,
@@ -1112,7 +1119,7 @@ def render_diagrams(diagrams: list[dict[str, Any]]) -> list[str]:
 def render_features(groups: list[dict[str, Any]]) -> list[str]:
     lines: list[str] = []
     for group in groups:
-        if not group["cards"] and not group["inactive"]:
+        if not group["cards"] and not group["inactive"] and not group["done"]:
             continue
         heading = "## Features · " + (bead_ref(group["epic"], group["title"]) if group["epic"] else "no epic")
         if group["progress"]:
@@ -1125,6 +1132,11 @@ def render_features(groups: list[dict[str, Any]]) -> list[str]:
             shown = group["inactive"][:INACTIVE_SHOWN]
             more = len(group["inactive"]) - len(shown)
             line = f"{len(group['inactive'])} more not started: " + ", ".join(md(b, None) for b in shown)
+            lines += ["", line + (f" and {more} more" if more else "")]
+        if group["done"]:
+            shown = group["done"][:INACTIVE_SHOWN]
+            more = len(group["done"]) - len(shown)
+            line = f"{ICON['closed']} {len(group['done'])} done: " + ", ".join(md(b, None) for b in shown)
             lines += ["", line + (f" and {more} more" if more else "")]
     return lines
 
@@ -1202,8 +1214,8 @@ def render_card(card: dict[str, Any]) -> list[str]:
         if agent["branch"] or agent["pr"]:
             bits.append(branch_cell(agent["branch"], agent["pr"]))
         lines.append("- **Agent:** " + " · ".join(bits))
-    if card["tasks"]:
-        done = sum(1 for t in card["tasks"] if t["status"] == "closed")
+    if card["tasks_total"]:
+        done = card["tasks_done"]
         open_tasks = [t for t in card["tasks"] if t["status"] != "closed"]
         shown = open_tasks[:TASKS_SHOWN]
         parts = [f"{ICON.get(t['status'], ICON['open'])} {bead_ref(short(t['bead'], card['id']), t['title'])}" for t in shown]
@@ -1211,7 +1223,7 @@ def render_card(card: dict[str, Any]) -> list[str]:
             parts.append(f"and {len(open_tasks) - len(shown)} more")
         if done:
             parts.insert(0, f"{ICON['closed']} {done} done")
-        lines.append(f"- **Tasks {done}/{len(card['tasks'])}:** " + " · ".join(parts))
+        lines.append(f"- **Tasks {done}/{card['tasks_total']}:** " + " · ".join(parts))
     if card["findings"]:
         label = f"Review pass {card['review_pass']}, " if card["review_pass"] is not None else ""
         names = " · ".join(bead_ref(short(f["bead"], card["id"]), f["title"]) for f in card["findings"][:TASKS_SHOWN])
@@ -1229,8 +1241,8 @@ def short(bead: str, feature: str) -> str:
     return bead[len(feature) + 1:] if bead.startswith(feature + ".") else bead
 
 
-def render_no_epic(error: NoCurrentEpic) -> str:
-    lines = ["# Beads overview · no current epic", "", md(str(error), None), ""]
+def render_no_epic(error: NoCurrentEpic, repo: str | None = None) -> str:
+    lines = ["# Beads overview · no current epic", md(repo or "", None), "", md(str(error), None), ""]
     if error.epics:
         lines += ["Open epics (pass one as the scope, or `epics` for all):", ""]
         lines += [f"- {bead_ref(e['id'], e['title'])} ({e['status']})" for e in error.epics]
@@ -1294,9 +1306,9 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
         _label, roots = resolve_scope(ledger, opts, git.branch)
     except NoCurrentEpic as error:
         if args.json:
-            print(json.dumps({"error": str(error), "open_epics": error.epics}, indent=2))
+            print(json.dumps({"error": str(error), "repo": git.repo, "open_epics": error.epics}, indent=2))
         else:
-            sys.stdout.write(render_no_epic(error))
+            sys.stdout.write(render_no_epic(error, git.repo))
         return 3
     except ValueError as error:
         print(f"beads overview: {error}", file=sys.stderr)

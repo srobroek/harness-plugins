@@ -199,7 +199,8 @@ class SectionTests(unittest.TestCase):
         cards = {c["id"]: c for g in build()["feature_groups"] for c in g["cards"]}
         render = cards["hp-42.render"]
         self.assertEqual([s["state"] for s in render["steps"]][:2], ["closed", "in_progress"])
-        self.assertEqual([t["status"] for t in render["tasks"]], ["closed", "in_progress", "open"])
+        self.assertEqual([t["status"] for t in render["tasks"]], ["in_progress", "open"])
+        self.assertEqual((render["tasks_done"], render["tasks_total"]), (1, 3))
         self.assertEqual(render["unblocks"], ["hp-42.mermaid.implement.1"])
         self.assertEqual(cards["hp-42.tools"]["findings"][0]["title"], "Missing timeout")
         self.assertEqual(cards["hp-42.cmd"]["state"], "needs_you")
@@ -359,6 +360,30 @@ class ReviewPassThreeTests(unittest.TestCase):
         blocker = next(n for n, label in ids.items() if label.startswith("hp-42.mermaid.implement.1 "))
         self.assertIn("-. blocks .->", diagram)
         self.assertNotRegex(diagram, rf"{blocker} -\. blocks \.-> {closed}\b")
+
+
+class ReviewPassFourTests(unittest.TestCase):
+    """Regressions from code-reviewer pass 4 on PR #284."""
+
+    def test_no_epic_output_keeps_the_repo_line(self) -> None:
+        error = ov.NoCurrentEpic("No current epic.", [])
+        self.assertEqual(ov.render_no_epic(error, "srobroek/harness-plugins").splitlines()[1], "srobroek/harness-plugins")
+
+    def test_closed_features_in_a_big_scope_are_done_not_not_started(self) -> None:
+        rows = fixture()
+        for r in rows:
+            if r["id"] == "hp-42.cmd" or r["id"].startswith("hp-42.cmd."):
+                r["status"] = "closed"
+        result = build(rows, scope="all", closed=True)
+        group = next(g for g in result["feature_groups"] if g["epic"] == "hp-42")
+        self.assertIn("hp-42.cmd", group["done"])
+        self.assertNotIn("hp-42.cmd", group["inactive"])
+        self.assertIn("1 done: hp-42.cmd", ov.render(result))
+
+    def test_cards_list_closed_tasks_only_with_closed(self) -> None:
+        cards = {c["id"]: c for g in build(scope="all", closed=True)["feature_groups"] for c in g["cards"]}
+        self.assertIn("closed", [t["status"] for t in cards["hp-42.render"]["tasks"]])
+        self.assertIn("**Tasks 1/3:**", ov.render(build()))
 
 
 class DiagramTests(unittest.TestCase):
