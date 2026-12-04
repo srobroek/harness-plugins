@@ -1,0 +1,164 @@
+import { describe, expect, test } from "bun:test"
+import { stableMean, stableSd, stableSum } from "./numeric.ts"
+import { decideRatchet, type PolicyInput } from "./policy-ratchet.ts"
+import { mdeJoint, normalCdf } from "./power.ts"
+import { perCaseMeans, type ResultRow } from "./rows.ts"
+import { evaluateTargets, pairedCaseDifferences, pairedComparison, pImprovement, welchComparison } from "./stats.ts"
+
+const row = (c: string, rep: number, score: number): ResultRow => ({
+  case: c,
+  rep,
+  metrics: { score },
+  gates: {},
+  status: "ok",
+})
+
+/** Small deterministic PRNG (mulberry32), so the property test is reproducible. */
+function rng(seed: number): () => number {
+  let a = seed
+  return () => {
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function shuffled<T>(xs: readonly T[], next: () => number): T[] {
+  const out = [...xs]
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(next() * (i + 1))
+    ;[out[i], out[j]] = [out[j] as T, out[i] as T]
+  }
+  return out
+}
+
+const verdictOf = (baseline: ResultRow[], candidate: ResultRow[]) => {
+  const diffs = pairedCaseDifferences("higher", "score", perCaseMeans(candidate), perCaseMeans(baseline))
+  const stats = evaluateTargets(
+    [{ name: "score", splits: { all: pairedComparison(diffs.map((d) => d.diff)) }, minEffect: 0 }],
+    { alpha: 0.05, intervals: true },
+  )
+  if (!stats.ok) throw new Error("refused")
+  return stats.targets[0]?.verdict
+}
+
+describe("order-independent numerics", () => {
+  test("stableSum is compensated and order independent", () => {
+    expect(stableSum([1e16, 1, -1e16])).toBe(1)
+    expect(stableMean([0.1, 0.2, 0.3])).toBe(stableMean([0.3, 0.2, 0.1]))
+    expect(stableMean([])).toBeNaN()
+  })
+
+  test("stableSd survives squares that underflow", () => {
+    expect(stableSd([1e-200, 2e-200]) / 1e-200).toBeCloseTo(Math.SQRT1_2, 12)
+    expect(stableSd([5, 5, 5])).toBe(0)
+  })
+
+  test("P0: reordered identical reps give exactly equal means and a flat verdict", () => {
+    const reps = [0.1, 0.2, 0.3]
+    const make = (order: number[]) =>
+      ["a", "b"].flatMap((c) => order.map((i) => row(c, i, reps[i] as number)))
+    const baseline = make([2, 1, 0])
+    const candidate = make([0, 1, 2])
+    expect(perCaseMeans(baseline)).toEqual(perCaseMeans(candidate))
+    expect(verdictOf(baseline, candidate)).toBe("flat")
+  })
+
+  test("property: identical multisets in any order are flat", () => {
+    const next = rng(12345)
+    for (let trial = 0; trial < 200; trial++) {
+      const cases = 2 + Math.floor(next() * 5)
+      const reps = 1 + Math.floor(next() * 6)
+      const magnitude = 10 ** Math.floor(next() * 12 - 6)
+      const rows: ResultRow[] = []
+      for (let c = 0; c < cases; c++)
+        for (let r = 0; r < reps; r++) rows.push(row(`c${c}`, r, (next() - 0.5) * magnitude))
+      expect(verdictOf(shuffled(rows, next), shuffled(rows, next))).toBe("flat")
+    }
+  })
+
+  test("rounding-size per-case differences snap to zero, real ones do not", () => {
+    const d = pairedCaseDifferences("higher", "score", { a: { score: 1 + 1e-15 } }, { a: { score: 1 } })
+    expect(d[0]?.diff).toBe(0)
+    const e = pairedCaseDifferences("higher", "score", { a: { score: 1 + 1e-6 } }, { a: { score: 1 } })
+    expect(e[0]?.diff).toBeGreaterThan(0)
+  })
+
+  test("Welch with zero spread treats a rounding-size gap as exactly flat", () => {
+    const c = welchComparison("higher", [0.1 + 0.2, 0.1 + 0.2], [0.3, 0.3])
+    expect(c.mean).toBe(0)
+    expect(pImprovement(c, 0)).toBe(1)
+  })
+})
+
+describe("scale-safe spread and power", () => {
+  test("P1: tiny nonzero variance is not read as zero noise", () => {
+    const c = pairedComparison([1e-200, 2e-200])
+    expect(c.se / 1e-200).toBeCloseTo(0.5, 10)
+    const p = pImprovement(c, 0)
+    expect(p).toBeGreaterThan(0.09)
+    expect(p).toBeLessThan(0.11)
+    const scaled = pImprovement(pairedComparison([1, 2]), 0)
+    expect(p).toBeCloseTo(scaled, 10)
+  })
+
+  test("Welch standard error is scale safe", () => {
+    const a = welchComparison("higher", [2e-200, 3e-200, 4e-200], [1e-200, 1.5e-200, 1.2e-200])
+    const b = welchComparison("higher", [2, 3, 4], [1, 1.5, 1.2])
+    expect(a.df).toBeCloseTo(b.df, 8)
+    expect(a.se / 1e-200).toBeCloseTo(b.se, 8)
+  })
+
+  test("normalCdf returns the tail limits for huge arguments", () => {
+    expect(normalCdf(1e200)).toBe(1)
+    expect(normalCdf(-1e200)).toBe(0)
+    expect(normalCdf(Number.POSITIVE_INFINITY)).toBe(1)
+    expect(normalCdf(Number.NaN)).toBeNaN()
+  })
+
+  test("P1: a vastly narrower split does not collapse the joint MDE", () => {
+    const alone = mdeJoint([{ se: 1, df: 4 }], 0.05)
+    const joint = mdeJoint(
+      [
+        { se: 1, df: 4 },
+        { se: 1e-200, df: 4 },
+      ],
+      0.05,
+    )
+    expect(Number.isFinite(joint)).toBe(true)
+    expect(joint).toBeGreaterThan(alone * 0.99)
+    expect(joint).toBeLessThan(alone * 1.5)
+  })
+})
+
+describe("redacted reasons are a function of train data only", () => {
+  const strong = pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8])
+  const input = (failedGates: PolicyInput["failedGates"]): PolicyInput => ({
+    missingSlots: [],
+    failedGates,
+    guards: [],
+    targets: [{ name: "t", splits: { train: strong, test: strong }, minEffect: 0 }],
+    stats: { alpha: 0.05, intervals: true },
+    requiredSplits: ["train", "test"],
+    level: 0.95,
+    rerunDone: false,
+  })
+
+  test("P2: the same train gate failure reads the same whether or not test also fails", () => {
+    const trainOnly = decideRatchet(input([{ gate: "x", split: "train" }]))
+    const both = decideRatchet(
+      input([
+        { gate: "x", split: "train" },
+        { gate: "y", split: "test" },
+      ]),
+    )
+    expect(trainOnly.reasons[0]?.redacted).toBe("gate false: x")
+    expect(both.reasons[0]?.redacted).toBe("gate false: x")
+    expect(both.reasons[0]?.text).toBe("gate false: x, y")
+  })
+
+  test("a test-only gate failure stays redacted", () => {
+    expect(decideRatchet(input([{ gate: "y", split: "test" }])).reasons[0]?.redacted).toBe("not kept")
+  })
+})

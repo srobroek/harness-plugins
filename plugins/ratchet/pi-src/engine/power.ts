@@ -58,6 +58,10 @@ function gammaPQ(a: number, x: number): [number, number] {
 
 /** Standard normal cumulative distribution function. */
 export function normalCdf(x: number): number {
+  if (Number.isNaN(x)) return Number.NaN
+  // Beyond 40 the tails are 0 and 1 in double precision; return them before squaring can overflow.
+  if (x >= 40) return 1
+  if (x <= -40) return 0
   const [p, q] = gammaPQ(0.5, (x * x) / 2)
   return x >= 0 ? 0.5 * (1 + p) : 0.5 * q
 }
@@ -122,15 +126,21 @@ export function mdeJoint(parts: readonly MdePart[], alpha: number, options: MdeO
       (acc, p, i) => acc * (p.se === 0 ? (x > 0 ? 1 : 0) : noncentralTSurvival(crit[i] as number, p.df, x / p.se)),
       1,
     )
+  // A non-finite power is no evidence of passing: the solve declines instead of treating it as a pass.
   let lo = 0
   let hi = 1
-  for (let i = 0; i < 80 && joint(hi) < power; i++) {
+  for (let i = 0; i < 80; i++) {
+    const p = joint(hi)
+    if (!Number.isFinite(p)) return Number.NaN
+    if (p >= power) break
     lo = hi
     hi *= 2
   }
   for (let i = 0; i < 200 && hi - lo > 1e-12 * Math.max(1, hi); i++) {
     const mid = (lo + hi) / 2
-    if (joint(mid) < power) lo = mid
+    const p = joint(mid)
+    if (!Number.isFinite(p)) return Number.NaN
+    if (p < power) lo = mid
     else hi = mid
   }
   return minEffect + ((lo + hi) / 2) * widest
