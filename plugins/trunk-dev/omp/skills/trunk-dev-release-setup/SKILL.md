@@ -103,6 +103,10 @@ Both templates pin the official Beads CLI release binary to `bd` 1.3.1 (minimum 
 
 The job exits non-zero when any branch is stale. That failure is the alert: GitLab emails the schedule owner, and GitHub notifies the user who owns the scheduled workflow. A stale branch therefore shows as a failed scheduled pipeline until it lands or its claim is released. To report without failing, replace the marked sink step. The runner needs `bd` and read access to the repository remote; no webhook or notification token is required.
 
+## 8. Release candidates (repositories with release slices)
+
+When the repository's Beads ledger opts in to release slices (`bd config get release.model` prints `rc`), configure candidate releases as [references/release-candidates.md](references/release-candidates.md) describes.
+
 ## Alternatives
 
 If the project already uses release-please or another release tool, continue with it
