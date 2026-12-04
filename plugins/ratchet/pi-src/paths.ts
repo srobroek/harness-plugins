@@ -7,8 +7,8 @@
  */
 
 import { execFileSync } from "node:child_process"
-import { mkdirSync, realpathSync } from "node:fs"
-import { isAbsolute, join, relative, resolve } from "node:path"
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { stripGitLocalVars } from "./workspace.ts"
 
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -30,31 +30,60 @@ export function commonGitDir(repo: string): string {
 /** `<git-common-dir>/ratchet`, the parent of every run directory of the repository. */
 export const ratchetRoot = (repo: string): string => join(commonGitDir(repo), "ratchet")
 
-/** The durable directory of run `run`. Not created; see `ensureRunDir`. */
+/** The durable directory of run `run`. Not created; see `reserveRunDir`. */
 export function runDir(repo: string, run: string): string {
   if (!isSafeRunId(run)) throw new Error(`run id ${JSON.stringify(run)} is not a safe branch name`)
   return join(ratchetRoot(repo), run)
 }
 
-/** `runDir`, created when missing. */
-export function ensureRunDir(repo: string, run: string): string {
+/**
+ * Reserve the directory of a NEW run. The parent is ensured separately and the leaf is made without
+ * `recursive`, so an existing directory (the data of an earlier run that used this id) is refused, never adopted.
+ */
+export function reserveRunDir(repo: string, run: string): string {
   const dir = runDir(repo, run)
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(dirname(dir), { recursive: true })
+  try {
+    mkdirSync(dir)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST")
+      throw new Error(`run directory ${dir} already exists: run id ${run} was used before. Resume that run with openRunWorkspace, or choose another run id`)
+    throw e
+  }
+  return dir
+}
+
+/** The directory of an existing run; throws when it is missing. Never creates anything. */
+export function existingRunDir(repo: string, run: string): string {
+  const dir = runDir(repo, run)
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`run directory ${dir} does not exist: run ${run} was never created here`)
   return dir
 }
 
 /** The directory of a variant's output below a run directory: `<run dir>/<variant>/out`, parent of every `RATCHET_OUT`. */
 export const outDir = (dir: string, variant: string): string => join(dir, variant, "out")
 
-/** Whether `path` is `dir` or below it, by real path where the path exists. */
-export function isInside(dir: string, path: string): boolean {
-  const real = (p: string): string => {
+/**
+ * The real path of `p`: the nearest existing ancestor is resolved with `realpath` (so a symlinked parent of a
+ * path that does not exist yet is followed), and the missing components are appended.
+ */
+function realish(p: string): string {
+  let cur = resolve(p)
+  const tail: string[] = []
+  for (;;) {
     try {
-      return realpathSync(p)
+      return join(realpathSync(cur), ...tail.reverse())
     } catch {
-      return resolve(p)
+      const parent = dirname(cur)
+      if (parent === cur) return cur
+      tail.push(basename(cur))
+      cur = parent
     }
   }
-  const rel = relative(real(dir), real(path))
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
+}
+
+/** Whether `path` is `dir` or below it, by real path; a child named `..x` is inside, `..` is not. */
+export function isInside(dir: string, path: string): boolean {
+  const rel = relative(realish(dir), realish(path))
+  return rel === "" || (rel.split(sep)[0] !== ".." && !isAbsolute(rel))
 }

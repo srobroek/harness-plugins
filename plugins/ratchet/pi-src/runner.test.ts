@@ -1203,3 +1203,83 @@ await runMeasurement({ run: "r1", command: ${JSON.stringify(command)}, runDir: $
     })
   }
 })
+
+describe("review round 10: path components, detached helpers", () => {
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const waitDead = async (pid: number): Promise<boolean> => {
+    for (let i = 0; i < 100 && alive(pid); i++) await Bun.sleep(20)
+    return !alive(pid)
+  }
+
+  test("a run directory reached through a symlinked parent into the measured tree is refused before anything is written", async () => {
+    const t = fresh()
+    const link = join(t.dir, "link")
+    symlinkSync(t.cwd, link)
+    const runDir = join(link, "newrun") // does not exist yet; its parent resolves into the tree
+    await expect(runMeasurement(config({ ...t, runDir, reps: 1 }))).rejects.toThrow("inside the measured tree")
+    expect(readdirSync(t.cwd)).toEqual([])
+  })
+
+  test("a run directory named like '..ratchet' beside the tree is not inside it", async () => {
+    const t = fresh()
+    const runDir = join(t.dir, "..ratchet")
+    mkdirSync(runDir)
+    const res = await runMeasurement(config({ ...t, runDir, reps: 1 }))
+    expect(res.results.v1?.length).toBe(1)
+  })
+
+  const helperCases: [string, (far: string) => string][] = [
+    ["environment marker", (far) => `(cd "$RATCHET_OUT" && setsid sh -c 'echo $$ > ${far}; sleep 30' >/dev/null 2>&1 &)`],
+    ["working directory only", (far) => `(cd "$RATCHET_OUT" && env -i setsid /bin/sh -c 'echo $$ > ${far}; sleep 30' >/dev/null 2>&1 &)`],
+  ]
+  for (const [name, spawnHelper] of helperCases) {
+    test(`a daemonized helper with its cwd in RATCHET_OUT is stopped before the record goes (${name})`, async () => {
+      const t = fresh()
+      const far = join(t.dir, "far")
+      const command = `${spawnHelper(far)}; sleep 0.3; echo METRIC m=1`
+      let pid = 0
+      try {
+        const res = await runMeasurement(config({ ...t, command, reps: 1 }))
+        pid = Number(readFileSync(far, "utf8").trim())
+        expect(res.results.v1?.[0]?.metrics.m).toBe(1)
+        expect(await waitDead(pid)).toBe(true)
+        expect(existsSync(join(t.runDir, ".inflight")) ? readdirSync(join(t.runDir, ".inflight")) : []).toEqual([])
+      } finally {
+        if (pid) {
+          try {
+            process.kill(pid, "SIGKILL")
+          } catch {
+            // Already gone.
+          }
+        }
+      }
+    })
+  }
+
+  test("recovery stops a marked helper although the recorded group is long gone", async () => {
+    const t = fresh()
+    const attemptDir = join(t.runDir, "v1", "out", "seg", "0", "0")
+    mkdirSync(attemptDir, { recursive: true })
+    writeFileSync(join(attemptDir, "attempt.json"), JSON.stringify({ variant: "v1", cases: ["x"], traceCases: [], rep: 0 }))
+    const gone = Bun.spawn(["true"])
+    await gone.exited
+    const helper = Bun.spawn(["sleep", "30"], { detached: true, cwd: attemptDir, env: { ...process.env, RATCHET_OUT: attemptDir }, stdout: "ignore", stderr: "ignore" })
+    try {
+      mkdirSync(join(t.runDir, ".inflight"), { recursive: true })
+      const rec = { owner: { pid: 2_000_000_000 }, pid: gone.pid, startedAt: new Date().toISOString(), attemptDir, variant: "v1", cases: ["x"], rep: 0 }
+      writeFileSync(join(t.runDir, ".inflight", "0.json"), JSON.stringify(rec))
+      await settleInflight(t.runDir, 200)
+      expect(await waitDead(helper.pid)).toBe(true)
+      expect(readdirSync(join(t.runDir, ".inflight"))).toEqual([])
+    } finally {
+      helper.kill("SIGKILL")
+    }
+  })
+})

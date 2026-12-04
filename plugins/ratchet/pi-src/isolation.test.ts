@@ -103,8 +103,9 @@ describe.if(linux)("a descendant outside the process group holds the worktree", 
     const far = join(dir, "far")
     const cfg: RunnerConfig = {
       run: "r1",
-      // The first execution leaves a descendant in another session; it keeps the worktree as its cwd.
-      command: `[ -e "${far}" ] || { setsid sleep 60 >/dev/null 2>&1 & echo $! > "${far}"; sleep 0.3; }; echo METRIC m=1`,
+      // The first execution leaves a descendant in another session with a clean environment (so the RATCHET_OUT
+      // marker does not find it); it keeps the worktree as its cwd.
+      command: `[ -e "${far}" ] || { env -i setsid /bin/sleep 60 >/dev/null 2>&1 & echo $! > "${far}"; sleep 0.3; }; echo METRIC m=1`,
       runDir: join(dir, "run"),
       arms: [{ variant: "v1", cwd: ws.path, commit: base }],
       cases: ["default"],
