@@ -990,6 +990,8 @@ function canonicalChoice(kind, value, labels = {}) {
   const text = value.trim().toLowerCase();
   const synonyms = CHOICE_SYNONYMS[kind];
   const label = (raw) => typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
+  if (text === positive || text === negative)
+    return text;
   if (synonyms[positive]?.includes(text) || text === label(labels.yes))
     return positive;
   if (synonyms[negative]?.includes(text) || text === label(labels.no))
@@ -2499,6 +2501,7 @@ var PI_FILE_KEYS = {
   ask_file: "e type paths (tab completes)"
 };
 var COMPLETING = new Set(["ask_image", "ask_file", "path", "tags"]);
+var CURSOR_MARKER = "\x1B_pi:c\x07";
 function keyName(parse, data) {
   const key = parse(data);
   return key !== undefined && /^[A-Z]$/.test(key) ? `shift+${key.toLowerCase()}` : key;
@@ -2838,18 +2841,27 @@ class ParleyPanel {
   #screenRows() {
     return Math.max(1, this.tui.terminal.rows);
   }
-  #window(lines, start, end, room) {
+  #window(lines, start, end, room, cursor = -1) {
     if (lines.length <= room) {
       this.#top = 0;
       return lines;
     }
-    const inner = Math.max(1, room - 2);
+    const markers = room >= 3;
+    const inner = markers ? room - 2 : Math.max(1, room);
     if (start < this.#top || end - start > inner)
       this.#top = start;
     else if (end > this.#top + inner)
       this.#top = end - inner;
+    if (cursor >= 0) {
+      if (cursor < this.#top)
+        this.#top = cursor;
+      else if (cursor + 2 > this.#top + inner)
+        this.#top = Math.min(cursor + 2, lines.length) - inner;
+    }
     this.#top = Math.max(0, Math.min(this.#top, lines.length - inner));
     const shown = lines.slice(this.#top, this.#top + inner);
+    if (!markers)
+      return shown;
     const below = lines.length - this.#top - shown.length;
     const dim = (text) => this.theme.fg("dim", text);
     return [
@@ -2859,7 +2871,7 @@ class ParleyPanel {
     ];
   }
   render(width) {
-    if (this.#cache?.width === width)
+    if (this.#cache?.width === width && this.#cache.rows === this.#screenRows())
       return this.#cache.lines;
     const w = Math.max(1, width);
     const out = [];
@@ -2899,27 +2911,41 @@ class ParleyPanel {
       if (focused)
         end = body.length;
     });
-    const tail = [];
-    const tailPush = wrapInto(tail);
-    for (const error of this.#errors)
-      tailPush(t.fg("error", `! ${error}`));
-    tail.push("");
-    if (this.#confirming)
-      tailPush(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss \xB7 any other key keeps it"));
-    else {
-      const editing = this.#editing;
-      const question = this.#current();
-      const hints = panelHints(question, single, editing && question ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 } : undefined);
-      tailPush(t.fg("dim", hints));
+    const { errors, hints } = this.#chrome(wrapInto, single);
+    const border = t.fg("border", "\u2500".repeat(w));
+    let tail = [...errors, "", ...hints, border];
+    const rows = this.#screenRows();
+    const room = () => rows - out.length - tail.length;
+    if (room() < 3) {
+      if (out.at(-1) === "")
+        out.pop();
+      tail = [...errors, ...hints, border];
     }
-    tail.push(t.fg("border", "\u2500".repeat(w)));
-    const room = Math.max(3, this.#screenRows() - out.length - tail.length);
-    out.push(...this.#window(body, start, end, room), ...tail);
+    if (room() < 3)
+      tail = [...errors.slice(-1), ...hints.slice(0, 1), border];
+    const cursor = body.findIndex((line) => line.includes(CURSOR_MARKER));
+    out.push(...this.#window(body, start, end, Math.max(1, room()), cursor), ...tail);
     return this.#store(w, out);
+  }
+  #chrome(wrapInto, single) {
+    const t = this.theme;
+    const errors = [];
+    for (const error of this.#errors)
+      wrapInto(errors)(t.fg("error", `! ${error}`));
+    const hints = [];
+    if (this.#confirming) {
+      wrapInto(hints)(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss \xB7 any other key keeps it"));
+      return { errors, hints };
+    }
+    const editing = this.#editing;
+    const question = this.#current();
+    const text = panelHints(question, single, editing && question ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 } : undefined);
+    wrapInto(hints)(t.fg("dim", text));
+    return { errors, hints };
   }
   #store(width, lines) {
     const fitted = lines.map((line) => this.kit.truncateToWidth(line, width));
-    this.#cache = { width, lines: fitted };
+    this.#cache = { width, rows: this.#screenRows(), lines: fitted };
     return fitted;
   }
   #material(q, width) {

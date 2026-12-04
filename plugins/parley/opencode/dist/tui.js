@@ -999,6 +999,8 @@ function canonicalChoice(kind, value, labels = {}) {
   const text = value.trim().toLowerCase();
   const synonyms = CHOICE_SYNONYMS[kind];
   const label = (raw) => typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
+  if (text === positive || text === negative)
+    return text;
   if (synonyms[positive]?.includes(text) || text === label(labels.yes))
     return positive;
   if (synonyms[negative]?.includes(text) || text === label(labels.no))

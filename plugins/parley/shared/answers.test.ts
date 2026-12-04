@@ -177,6 +177,12 @@ describe("coerceQuestion", () => {
     expect(coerced).toMatchObject({ recommended: "no" })
   })
 
+  test("a label that reads like the other choice does not flip a canonical recommendation", () => {
+    const swapped = { id: "f", title: "F", kind: "confirm", yes_label: "No", no_label: "Yes" }
+    expect(coerceQuestion({ ...swapped, recommended: "no" })).toMatchObject({ recommended: "no" })
+    expect(coerceQuestion({ ...swapped, recommended: "yes" })).toMatchObject({ recommended: "yes" })
+  })
+
   test("turns thumbs recommendations into up or down", () => {
     expect(coerceQuestion({ id: "t", title: "T", kind: "thumbs", recommended: true })).toMatchObject({ recommended: "up" })
     expect(coerceQuestion({ id: "t", title: "T", kind: "thumbs", recommended: "Down" })).toMatchObject({ recommended: "down" })

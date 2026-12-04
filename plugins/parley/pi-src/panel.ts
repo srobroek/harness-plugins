@@ -92,6 +92,9 @@ const COMPLETING = new Set(["ask_image", "ask_file", "path", "tags"])
 /** The pi-tui members the panel uses. `loadPanelSurface` imports them at run time, so a host without them still loads parley. */
 export type TuiKit = Pick<typeof import("@earendil-works/pi-tui"), "Editor" | "parseKey" | "truncateToWidth" | "wrapTextWithAnsi">
 
+/** pi-tui's `CURSOR_MARKER`: where a focused editor puts the hardware cursor. Copied, as pi-tui is imported at run time. */
+const CURSOR_MARKER = "\x1b_pi:c\x07"
+
 /** `parseKey` names shift+letter by the capital letter; the panel's bindings use `shift+<letter>`. */
 export function keyName(parse: TuiKit["parseKey"], data: string): string | undefined {
   const key = parse(data)
@@ -127,7 +130,7 @@ export class ParleyPanel implements Component, Focusable {
   #scroll = 0
   /** The first body line shown when the stacked cards are taller than the panel. */
   #top = 0
-  #cache: { width: number; lines: string[] } | undefined
+  #cache: { width: number; rows: number; lines: string[] } | undefined
   readonly #timer: ReturnType<typeof setInterval>
 
   constructor(
@@ -445,18 +448,27 @@ export class ParleyPanel implements Component, Focusable {
     return Math.max(1, this.tui.terminal.rows)
   }
 
-  /** The window of `lines` that fits `room` rows and keeps the focused card's range [start, end) in view. */
-  #window(lines: string[], start: number, end: number, room: number): string[] {
+  /**
+   * The window of `lines` that fits `room` rows and keeps the focused card's range [start, end) in view. When the
+   * card is taller than the window, the line at `cursor` (the open editor's cursor) and the line under it win.
+   */
+  #window(lines: string[], start: number, end: number, room: number, cursor = -1): string[] {
     if (lines.length <= room) {
       this.#top = 0
       return lines
     }
-    // Leave a row for each scroll marker.
-    const inner = Math.max(1, room - 2)
+    // Leave a row for each scroll marker, when there is room for them.
+    const markers = room >= 3
+    const inner = markers ? room - 2 : Math.max(1, room)
     if (start < this.#top || end - start > inner) this.#top = start
     else if (end > this.#top + inner) this.#top = end - inner
+    if (cursor >= 0) {
+      if (cursor < this.#top) this.#top = cursor
+      else if (cursor + 2 > this.#top + inner) this.#top = Math.min(cursor + 2, lines.length) - inner
+    }
     this.#top = Math.max(0, Math.min(this.#top, lines.length - inner))
     const shown = lines.slice(this.#top, this.#top + inner)
+    if (!markers) return shown
     const below = lines.length - this.#top - shown.length
     const dim = (text: string) => this.theme.fg("dim", text)
     return [
@@ -467,7 +479,7 @@ export class ParleyPanel implements Component, Focusable {
   }
 
   render(width: number): string[] {
-    if (this.#cache?.width === width) return this.#cache.lines
+    if (this.#cache?.width === width && this.#cache.rows === this.#screenRows()) return this.#cache.lines
     const w = Math.max(1, width)
     const out: string[] = []
     const wrapInto = (into: string[]) => (text: string, indent = "") => {
@@ -504,32 +516,48 @@ export class ParleyPanel implements Component, Focusable {
       if (focused) end = body.length
     })
     // The errors, hints and closing border stay on screen; the cards get the rows left over.
-    const tail: string[] = []
-    const tailPush = wrapInto(tail)
-    for (const error of this.#errors) tailPush(t.fg("error", `! ${error}`))
-    tail.push("")
-    if (this.#confirming) tailPush(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss · any other key keeps it"))
-    else {
-      const editing = this.#editing
-      const question = this.#current()
-      const hints = panelHints(
-        question,
-        single,
-        editing && question
-          ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 }
-          : undefined,
-      )
-      tailPush(t.fg("dim", hints))
+    const { errors, hints } = this.#chrome(wrapInto, single)
+    const border = t.fg("border", "─".repeat(w))
+    let tail = [...errors, "", ...hints, border]
+    const rows = this.#screenRows()
+    const room = () => rows - out.length - tail.length
+    // A short terminal gives up the blank rows first, then all but the last error line and the first hint line.
+    if (room() < 3) {
+      if (out.at(-1) === "") out.pop()
+      tail = [...errors, ...hints, border]
     }
-    tail.push(t.fg("border", "─".repeat(w)))
-    const room = Math.max(3, this.#screenRows() - out.length - tail.length)
-    out.push(...this.#window(body, start, end, room), ...tail)
+    if (room() < 3) tail = [...errors.slice(-1), ...hints.slice(0, 1), border]
+    const cursor = body.findIndex((line) => line.includes(CURSOR_MARKER))
+    out.push(...this.#window(body, start, end, Math.max(1, room()), cursor), ...tail)
     return this.#store(w, out)
+  }
+
+  /** The wrapped error lines and the hint (or dismiss-confirmation) lines under the cards. */
+  #chrome(wrapInto: (into: string[]) => (text: string) => void, single: boolean) {
+    const t = this.theme
+    const errors: string[] = []
+    for (const error of this.#errors) wrapInto(errors)(t.fg("error", `! ${error}`))
+    const hints: string[] = []
+    if (this.#confirming) {
+      wrapInto(hints)(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss · any other key keeps it"))
+      return { errors, hints }
+    }
+    const editing = this.#editing
+    const question = this.#current()
+    const text = panelHints(
+      question,
+      single,
+      editing && question
+        ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 }
+        : undefined,
+    )
+    wrapInto(hints)(t.fg("dim", text))
+    return { errors, hints }
   }
 
   #store(width: number, lines: string[]) {
     const fitted = lines.map((line) => this.kit.truncateToWidth(line, width))
-    this.#cache = { width, lines: fitted }
+    this.#cache = { width, rows: this.#screenRows(), lines: fitted }
     return fitted
   }
 

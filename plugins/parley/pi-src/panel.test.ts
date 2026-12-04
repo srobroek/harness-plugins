@@ -54,9 +54,10 @@ async function open(questions: Question[], state: PanelState = newPanelState(), 
   await tick()
   const round = rounds[0] as Round
   let renders = 0
+  const terminal = { rows }
   const panel = new ParleyPanel(
     kit,
-    { requestRender: () => renders++, terminal: { rows } },
+    { requestRender: () => renders++, terminal },
     plain,
     {
       round: () => {
@@ -77,7 +78,7 @@ async function open(questions: Question[], state: PanelState = newPanelState(), 
   }
   const type = (text: string) => press(...text)
   const screen = (width = 80) => panel.render(width).join("\n")
-  return { parley, panel, asked, press, type, screen, events, renders: () => renders }
+  return { parley, panel, asked, press, type, screen, events, terminal, renders: () => renders }
 }
 
 describe("ParleyPanel keyboard", () => {
@@ -209,6 +210,31 @@ describe("ParleyPanel keyboard", () => {
     expect(screen()).toContain("2. Postgres")
     expect(lines.at(-1)).toMatch(/^─+$/)
     for (const width of [30, 80]) expect(panel.render(width).length).toBeLessThanOrEqual(16)
+  })
+
+  test("a terminal that only gets shorter lays the panel out again", async () => {
+    const many = Array.from({ length: 5 }, (_, i): Question => ({ ...db, id: `q${i}`, title: `Pick ${i}` }))
+    const { panel, terminal } = await open(many, newPanelState(), 40)
+    expect(panel.render(80).length).toBeGreaterThan(16)
+    terminal.rows = 16
+    expect(panel.render(80).length).toBeLessThanOrEqual(16)
+  })
+
+  test("a very short, narrow terminal still fits every line, hints and border included", async () => {
+    const many = Array.from({ length: 3 }, (_, i): Question => ({ ...db, id: `q${i}`, title: `Pick ${i}` }))
+    const { panel } = await open(many, newPanelState(), 10)
+    const lines = panel.render(30)
+    expect(lines.length).toBeLessThanOrEqual(10)
+    expect(lines.at(-1)).toMatch(/^─+$/)
+  })
+
+  test("an open editor keeps its cursor row in view on a short terminal", async () => {
+    const essay: Question = { ...name, body: "Say what the service does." }
+    const { panel, press, screen } = await open([essay, db], newPanelState(), 16)
+    panel.focused = true
+    press("e")
+    expect(screen(30)).toContain("\x1b_pi:c\x07")
+    expect(screen(30).split("\n").length).toBeLessThanOrEqual(16)
   })
 
   test("every rendered line fits the width", async () => {
