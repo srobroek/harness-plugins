@@ -3886,6 +3886,10 @@ class Run {
       return;
     return `The cost of analyzer run ${ids.join(", ")} could not be determined, so max_usd (${c.stop.maxUsd}) cannot be enforced. Start a new run without the cap, or with the analyzer in a form that reports its cost.`;
   }
+  hasSpendCap() {
+    const c = this.diskConfigOrUndefined();
+    return c !== undefined && c.stop.maxUsd !== null;
+  }
   markUnknownSpend(key) {
     const s = this.state();
     if ((s.unknownSpend ?? []).includes(key))
@@ -4856,6 +4860,23 @@ function extractCost(payload) {
     return aggregate;
   return sumUsageCost(p.results);
 }
+function isAnalyzerLaunch(input) {
+  if (typeof input !== "object" || input === null)
+    return false;
+  const i = input;
+  if (i.action !== undefined && i.action !== null)
+    return false;
+  return ["agent", "task", "tasks", "chain", "workflow"].some((k) => i[k] !== undefined && i[k] !== null);
+}
+function isWholeRunCost(details) {
+  if (typeof details !== "object" || details === null)
+    return false;
+  const d = details;
+  if (d.mode !== "single" || typeof d.runId !== "string" || d.asyncId !== undefined)
+    return false;
+  const t = d.totalCost;
+  return typeof t === "object" && t !== null && isCost(t.costUsd);
+}
 var MetricSchema = Type.Object({
   name: Type.String(),
   role: Type.Union([Type.Literal("target"), Type.Literal("guard"), Type.Literal("gate"), Type.Literal("track")]),
@@ -5043,14 +5064,14 @@ function createRatchet(pi, overrides = {}) {
       return;
     return { ok: false, text: `A background analyzer (${mine.join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` };
   };
-  const charge = (run, key, cost) => {
+  const charge = (run, key, cost, whole = false) => {
     try {
       if (run.state().phase === "finished")
         return;
-      if (cost === undefined)
-        run.markUnknownSpend(key);
-      else if (cost > 0)
+      if (cost !== undefined && cost > 0)
         run.recordAnalyzerUsage({ costUsd: cost, key });
+      if (cost === undefined || !whole && run.hasSpendCap())
+        run.markUnknownSpend(key);
     } catch {
       lastCtx?.ui.notify(`Ratchet: analyzer ${key} finished, but its run is no longer available; its cost was not recorded.`, "warning");
     }
@@ -5059,7 +5080,7 @@ function createRatchet(pi, overrides = {}) {
     if (!active)
       return;
     const e = event;
-    if (e.toolName !== "subagent")
+    if (e.toolName !== "subagent" || !isAnalyzerLaunch(e.input))
       return;
     const details = e.details;
     const cost = extractCost(details);
@@ -5073,12 +5094,12 @@ function createRatchet(pi, overrides = {}) {
     const key = runId ?? e.toolCallId;
     if (!key)
       return;
-    if (cost === undefined && runId === undefined && !Array.isArray(details?.results))
-      return;
-    charge(active, key, cost);
+    charge(active, key, cost, isWholeRunCost(details));
   });
   pi.events?.on("subagent:async-complete", (data) => {
     const d = data ?? {};
+    if (d.awaitedByWorkflow === true)
+      return;
     const key = typeof d.runId === "string" && d.runId !== "" ? d.runId : typeof d.id === "string" && d.id !== "" ? d.id : undefined;
     if (!key)
       return;
@@ -5180,5 +5201,7 @@ function ratchet(pi) {
 export {
   createRatchet,
   ratchet as default,
-  extractCost
+  extractCost,
+  isAnalyzerLaunch,
+  isWholeRunCost
 };

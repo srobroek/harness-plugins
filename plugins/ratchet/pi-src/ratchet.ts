@@ -74,6 +74,31 @@ export function extractCost(payload: unknown): number | undefined {
   return sumUsageCost(p.results)
 }
 
+/**
+ * True when the subagent tool INPUT asks to run work: an agent, task, tasks, chain or workflow and no `action`.
+ * Calls with an `action` (status, list, steer, ...) never launch, whatever they return.
+ */
+export function isAnalyzerLaunch(input: unknown): boolean {
+  if (typeof input !== "object" || input === null) return false
+  const i = input as Record<string, unknown>
+  if (i.action !== undefined && i.action !== null) return false
+  return ["agent", "task", "tasks", "chain", "workflow"].some((k) => i[k] !== undefined && i[k] !== null)
+}
+
+/**
+ * True only for the one result shape whose number pi-subagents proves to be the whole run, nested delegates included:
+ * a foreground single-agent result, whose `totalCost` is `sumResultsCost([r])` (runs/foreground/subagent-executor.js:4108-4119;
+ * shared/utils.js:385-405 adds every child's `totalCost`). Parallel, chain and workflow results carry no such total, and an
+ * async completion carries direct usage only (executor 6180-6194, result-watcher.js:555-571).
+ */
+export function isWholeRunCost(details: unknown): boolean {
+  if (typeof details !== "object" || details === null) return false
+  const d = details as { mode?: unknown; runId?: unknown; asyncId?: unknown; totalCost?: unknown }
+  if (d.mode !== "single" || typeof d.runId !== "string" || d.asyncId !== undefined) return false
+  const t = d.totalCost
+  return typeof t === "object" && t !== null && isCost((t as { costUsd?: unknown }).costUsd)
+}
+
 const MetricSchema = Type.Object({
   name: Type.String(),
   role: Type.Union([Type.Literal("target"), Type.Literal("guard"), Type.Literal("gate"), Type.Literal("track")]),
@@ -295,11 +320,12 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   }
 
   /** Charge a settled analyzer to the run that observed it. Unknown spend is recorded on that run. */
-  const charge = (run: Run, key: string, cost: number | undefined): void => {
+  const charge = (run: Run, key: string, cost: number | undefined, whole = false): void => {
     try {
       if (run.state().phase === "finished") return
-      if (cost === undefined) run.markUnknownSpend(key)
-      else if (cost > 0) run.recordAnalyzerUsage({ costUsd: cost, key })
+      if (cost !== undefined && cost > 0) run.recordAnalyzerUsage({ costUsd: cost, key })
+      // Under a cap a number that is not proven to be the whole run is a lower bound: the cap cannot be enforced.
+      if (cost === undefined || (!whole && run.hasSpendCap())) run.markUnknownSpend(key)
     } catch {
       // The run is gone or its ledger is unwritable: the caller already told the user. Never break the session.
       lastCtx?.ui.notify(`Ratchet: analyzer ${key} finished, but its run is no longer available; its cost was not recorded.`, "warning")
@@ -309,8 +335,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   // The delegated analyzer runs in a pi-subagents child: a foreground result carries its cost.
   pi.on("tool_result", async (event) => {
     if (!active) return
-    const e = event as { toolName?: string; toolCallId?: string; details?: Record<string, unknown> }
-    if (e.toolName !== "subagent") return
+    const e = event as { toolName?: string; toolCallId?: string; input?: unknown; details?: Record<string, unknown> }
+    if (e.toolName !== "subagent" || !isAnalyzerLaunch(e.input)) return
     const details = e.details
     const cost = extractCost(details)
     const asyncId = typeof details?.asyncId === "string" && details.asyncId !== "" ? details.asyncId : undefined
@@ -322,14 +348,14 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     const runId = typeof details?.runId === "string" && details.runId !== "" ? details.runId : undefined
     const key = runId ?? e.toolCallId
     if (!key) return
-    // Management calls (list, status) carry neither a run id nor results: they are not analyzer runs.
-    if (cost === undefined && runId === undefined && !Array.isArray(details?.results)) return
-    charge(active, key, cost)
+    charge(active, key, cost, isWholeRunCost(details))
   })
 
   // The companion's terminal event for a background run: charge what it reports (also after a failure), then release.
   pi.events?.on("subagent:async-complete", (data: unknown) => {
     const d = (data ?? {}) as Record<string, unknown>
+    // An awaited child of a workflow: the parent workflow settles its own result.
+    if (d.awaitedByWorkflow === true) return
     const key = typeof d.runId === "string" && d.runId !== "" ? d.runId : typeof d.id === "string" && d.id !== "" ? d.id : undefined
     if (!key) return
     const owner = pendingAnalyzers.get(key) ?? active

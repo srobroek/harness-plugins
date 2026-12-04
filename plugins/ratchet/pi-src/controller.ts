@@ -207,6 +207,12 @@ export class Run {
     return `The cost of analyzer run ${ids.join(", ")} could not be determined, so max_usd (${c.stop.maxUsd}) cannot be enforced. Start a new run without the cap, or with the analyzer in a form that reports its cost.`
   }
 
+  /** True when the run's config sets a max_usd cap. */
+  hasSpendCap(): boolean {
+    const c = this.diskConfigOrUndefined()
+    return c !== undefined && c.stop.maxUsd !== null
+  }
+
   /** Record an analyzer run that finished without a recoverable cost. */
   markUnknownSpend(key: string): void {
     const s = this.state()

@@ -22,6 +22,15 @@ Repeat these steps. When the gate message names a fired stop rule, stop.
    deltas with intervals. It also names the guard budget that the change used, and the best variant. After
    a revert, the worktree matches the best commit again.
 
+## Spend under a cap
+
+With `stop.max_usd`, the plugin charges an analyzer's cost only when it can prove the number covers the whole run. Only a
+foreground single-agent call (`async: false`, one `agent` and `task`) qualifies: its `totalCost` includes nested delegates.
+Parallel, chain, workflow and background results carry only direct usage, or none, so the plugin charges what it sees and
+marks the run's spend unknown. The next `ratchet_attempt` is then refused, naming the run id. Management calls (`action`:
+status, list, ...) and awaited-child notices never count. Without a cap, the plugin charges what is reported and the final
+report carries a WARNING for any unknown spend.
+
 ## When the attempt fails
 
 - If the diff touches a file outside the change paths, revert that file. Then attempt again.
