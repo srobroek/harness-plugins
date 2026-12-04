@@ -178,6 +178,23 @@ describe("decideRatchet: the rows of the policy table, in order", () => {
     expect(redactedReasons(withTest.reasons)).toEqual(redactedReasons(without.reasons))
   })
 
+  test("an over-budget train guard keeps its redacted reason with or without a test comparison", () => {
+    const run = (testEvidence: boolean) =>
+      decideRatchet(
+        base({
+          requiredSplits: ["train", "test"],
+          targets: [{ name: "t", splits: { train: strong, test: strong }, minEffect: 0 }],
+          guards: [guard(testEvidence ? { train: loss, test: strong } : { train: loss })],
+        }),
+      )
+    const withTest = run(true)
+    const without = run(false)
+    expect(withTest.action).toBe("revert")
+    expect(without.action).toBe("refused")
+    expect(redactedReasons(withTest.reasons)).toEqual(["guard over budget: g"])
+    expect(redactedReasons(without.reasons)).toEqual(["guard over budget: g"])
+  })
+
   test("a required split missing from a guard, or a guard with no comparison at all, is refused", () => {
     const missingTest = decideRatchet(
       base({

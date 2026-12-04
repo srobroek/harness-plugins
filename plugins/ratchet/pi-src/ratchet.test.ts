@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { ApprovalAuthority } from "./authority.ts"
+import { runDir } from "./paths.ts"
 import { createRatchet, type RatchetDeps } from "./ratchet.ts"
 import { configPath, newState, readState, statePath, writeState } from "./state.ts"
-import { hashFrozenPaths } from "./workspace.ts"
+import { hashFrozenInputs } from "./workspace.ts"
 
 setDefaultTimeout(30_000)
 
@@ -103,7 +104,7 @@ function approved(worktree: string, run: string) {
   const s = readState(file) ?? newState({ run, repo: "", worktree, identity: { root: worktree, gitDir: worktree, gitDirId: "0:0" }, branch: `ratchet/${run}`, baselineSha: git(worktree, "rev-parse", "HEAD"), nowMs: 0 })
   s.phase = "running"
   s.baseline.measured = true
-  s.frozen = hashFrozenPaths(worktree, ["bench.sh", `.ratchet/${run}/config.json`])
+  s.frozen = hashFrozenInputs(worktree, ["bench.sh"], runDir(worktree, run), ["config.json"])
   s.approval = { key: "k", atMs: 1 }
   writeState(file, s)
   // The user's approval lives in the authority, in memory; the state file only records it.
@@ -145,7 +146,14 @@ describe("write guard", () => {
     const call = (toolName: string, path: string) => guard({ type: "tool_call", toolName, toolCallId: "x", input: { path } }, fakeCtx(worktree))
     expect(await call("write", statePath(worktree, "guard1"))).toMatchObject({ block: true })
     expect(await call("edit", configPath(worktree, "guard1"))).toMatchObject({ block: true })
-    expect(await call("write", join(worktree, ".ratchet", "guard1", "../guard1/state.json"))).toMatchObject({ block: true })
+    expect(await call("write", join(runDir(worktree, "guard1"), "../guard1/state.json"))).toMatchObject({ block: true })
+    expect(await call("write", join(runDir(worktree, "guard1"), "pilot", "new.txt"))).toMatchObject({ block: true })
+    symlinkSync(runDir(worktree, "guard1"), join(worktree, "link"))
+    expect(await call("write", join(worktree, "link", "state.json"))).toMatchObject({ block: true })
+    const bash = (command: string) => guard({ type: "tool_call", toolName: "bash", toolCallId: "x", input: { command } }, fakeCtx(worktree))
+    expect(await bash(`echo x > ${statePath(worktree, "guard1")}`)).toMatchObject({ block: true })
+    expect(await bash("echo x > $(git rev-parse --git-common-dir)/ratchet/guard1/state.json; ls .git/ratchet")).toMatchObject({ block: true })
+    expect(await bash("ls src")).toBeUndefined()
     expect(await call("write", join(worktree, "src", "a.txt"))).toBeUndefined()
     expect(await call("read", statePath(worktree, "guard1"))).toBeUndefined()
   })
@@ -201,7 +209,7 @@ describe("ratchet_train_view", () => {
       },
     ]
     writeState(file, s)
-    const base = join(worktree, ".ratchet", "view1", "baseline")
+    const base = join(runDir(worktree, "view1"), "baseline")
     mkdirSync(join(base, "out", "SECRET-TEST-7", "0"), { recursive: true })
     writeFileSync(join(base, "out", "SECRET-TEST-7", "0", "stdout.log"), "leak\n")
     const row = (c: string, v: number) => JSON.stringify({ case: c, rep: 0, metrics: { score: v }, gates: {}, status: "ok" })
@@ -328,6 +336,7 @@ describe("the live Inbox is never reached from a test", () => {
     // A stand-in `plannotator` that records that it was started. The guard must keep it from ever running.
     writeExecutable(join(bin, "plannotator"), `#!/bin/sh\ntouch ${marker}\necho "plannotator 0.29.17"\n`)
     const savedPath = process.env.PATH
+    const savedGuard = process.env.RATCHET_NO_LIVE_INBOX
     try {
       const dir = repo("nolive")
       const { inbox: _none, ...noInbox } = deps
@@ -345,13 +354,31 @@ describe("the live Inbox is never reached from a test", () => {
       s.phase = "piloted"
       writeState(file, s)
       process.env.PATH = `${bin}:${savedPath ?? ""}`
-      expect(process.env.RATCHET_NO_LIVE_INBOX).toBe("1")
+      process.env.RATCHET_NO_LIVE_INBOX = "1"
       const out = await f.tools.get("ratchet_approve")?.execute("2", {}, undefined, undefined, ctx)
       expect(out).toBeDefined()
       expect(existsSync(marker)).toBe(false)
     } finally {
       process.env.PATH = savedPath
+      if (savedGuard === undefined) delete process.env.RATCHET_NO_LIVE_INBOX
+      else process.env.RATCHET_NO_LIVE_INBOX = savedGuard
       rmSync(bin, { recursive: true, force: true })
     }
+  })
+})
+
+describe("review fixes: analyzer spend", () => {
+  test("every assistant turn is recorded in the spend ledger, and other messages are not", async () => {
+    const dir = repo("usage1")
+    const { f, ctx, worktree } = await activate(dir, "usage1")
+    approved(worktree, "usage1")
+    const turn = (message: Record<string, unknown>) => Promise.all((f.handlers.get("turn_end") ?? []).map((h) => h({ type: "turn_end", message }, ctx)))
+    await turn({ role: "assistant", provider: "p", model: "m", usage: { input: 5, output: 7, cost: { total: 0.25 } } })
+    await turn({ role: "toolResult" })
+    const ledger = join(runDir(worktree, "usage1"), "spend.jsonl")
+    const lines = readFileSync(ledger, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    expect(lines).toHaveLength(1)
+    expect(lines[0].cost_usd).toBe(0.25)
+    expect(lines[0].model).toBe("p/m")
   })
 })

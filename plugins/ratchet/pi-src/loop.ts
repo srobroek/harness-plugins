@@ -25,6 +25,8 @@ export type LoopHost = {
   ackWake(id: string): void
   /** `pi.sendMessage(..., { triggerTurn: true })`. The id travels with the message. May throw when the context is stale. */
   send(message: string, id: string): void
+  /** The session is idle, so a message sent now starts a turn instead of waiting in a queue that an abort clears. */
+  isIdle?(): boolean
   state(): RunState | undefined
   /** The run holds no approval in this session: do not ask the agent to continue. */
   needsApproval?(): boolean
@@ -78,13 +80,17 @@ export function compactionSummary(input: { config: string; statusMd: string; sta
 const POLL_MS = 2000
 /** Continuations in a row with no ratchet tool call before the driver stops asking for another turn. */
 const MAX_IDLE_CONTINUES = 3
+/** Idle ticks to wait for a sent wake to appear in the session before it is sent again. */
+const RESEND_AFTER_IDLE_TICKS = 3
 
 export class LoopDriver {
   private host: LoopHost | undefined
   private handle: TimerHandle | undefined
   private idleContinues = 0
-  /** The wake sent by this instance and not yet seen in the session: it is not sent twice. */
+  /** The wake sent by this instance and not yet seen in the session: it is not sent twice, until it is overdue. */
   private sentId: string | undefined
+  /** Idle ticks since `sentId` was sent without the session holding it. */
+  private idleTicksSinceSend = 0
 
   constructor(
     private readonly timers: Timers = realTimers,
@@ -111,11 +117,17 @@ export class LoopDriver {
     if (!host) return
     try {
       const wake = host.takeWake()
-      if (wake === null || wake.id === this.sentId) return
-      // `send` can queue the message while the agent streams, so a send is not a delivery: the host
-      // acknowledges when the session holds the message (`takeWake` sees it). Until then the wake stays saved.
+      if (wake === null) return
+      // A message sent while the agent streams is only queued, and an abort clears the queue. Send only
+      // when the session is idle; the wake stays saved until the session holds the message.
+      if (host.isIdle && !host.isIdle()) return
+      if (wake.id === this.sentId) {
+        // Sent, not seen in the session, and the agent is idle again: the message was lost. Send it again after a few ticks.
+        if (++this.idleTicksSinceSend < RESEND_AFTER_IDLE_TICKS) return
+      }
       host.send(wake.message, wake.id)
       this.sentId = wake.id
+      this.idleTicksSinceSend = 0
     } catch {
       // A stale context or a failed read: the wake stays in the state, and the next session_start sends it.
     }

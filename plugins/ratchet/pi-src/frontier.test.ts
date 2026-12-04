@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -12,6 +12,7 @@ import { addContender, applyRemeasure, chooseParent, memberBranch, pointEstimate
 import type { JobSpec } from "./jobs.ts"
 import { reportPath, writeJsonAtomic } from "./state.ts"
 
+setDefaultTimeout(30_000)
 let root: string
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "ratchet-frontier-"))

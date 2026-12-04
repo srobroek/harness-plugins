@@ -22,12 +22,20 @@ export type RowPrice =
   | { kind: "none"; usd: 0 }
   | { kind: "unpriced"; model: string; reason: "no_price" | "no_usage" | "no_model" }
 
-/** Spend is added in whole nano-USD, so decimal costs add exactly (0.1 + 0.7 is 0.8). */
-const NANO = 1e9
-
-export const toNanoUsd = (usd: number): number => Math.round(usd * NANO)
-
-export const fromNanoUsd = (nano: number): number => nano / NANO
+/**
+ * Spend is the Neumaier-compensated sum of the raw per-row doubles (0.1 + 0.7 is 0.8). Rows are never
+ * rounded: thousands of sub-nano-USD costs would otherwise drift past a cap the true total is under.
+ */
+export function compensatedSum(values: Iterable<number>): number {
+  let sum = 0
+  let c = 0
+  for (const v of values) {
+    const t = sum + v
+    c += Math.abs(sum) >= Math.abs(v) ? sum - t + v : v - t + sum
+    sum = t
+  }
+  return sum + c
+}
 
 const isPrice = (p: ModelPrice | undefined): p is ModelPrice =>
   p !== undefined && Number.isFinite(p.input) && Number.isFinite(p.output) && p.input >= 0 && p.output >= 0
@@ -59,7 +67,10 @@ export function priceRow(
 }
 
 export type SpendTotal = {
+  /** The total rounded to whole nano-USD, for reports only. */
   usd: number
+  /** The unrounded total. Compare this, never `usd`, to a cap. */
+  exactUsd: number
   /** Models that could not be priced, sorted and unique. */
   unpricedModels: string[]
   reported: number
@@ -69,8 +80,8 @@ export type SpendTotal = {
 
 /** Add the spend of rows. Unpriced rows add nothing and are listed by model. */
 export function totalSpend(rows: readonly Pick<ResultRow, "model" | "usage" | "cost_usd">[], book: PriceBook): SpendTotal {
-  const total: SpendTotal = { usd: 0, unpricedModels: [], reported: 0, priced: 0, unpriced: 0 }
-  let nano = 0
+  const total: SpendTotal = { usd: 0, exactUsd: 0, unpricedModels: [], reported: 0, priced: 0, unpriced: 0 }
+  const costs: number[] = []
   const models = new Set<string>()
   for (const row of rows) {
     const p = priceRow(row, book)
@@ -80,9 +91,10 @@ export function totalSpend(rows: readonly Pick<ResultRow, "model" | "usage" | "c
       total.unpriced += 1
       models.add(p.model)
     }
-    if (p.kind !== "unpriced") nano += toNanoUsd(p.usd)
+    if (p.kind !== "unpriced") costs.push(p.usd)
   }
-  total.usd = fromNanoUsd(nano)
+  total.exactUsd = compensatedSum(costs)
+  total.usd = Math.round(total.exactUsd * 1e9) / 1e9
   total.unpricedModels = [...models].sort()
   return total
 }

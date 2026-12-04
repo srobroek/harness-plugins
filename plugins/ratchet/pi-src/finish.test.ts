@@ -58,10 +58,14 @@ describe("detectForge", () => {
 
 describe("openPullRequest with an injected runner", () => {
   const FETCH = "git@github.com:o/r.git"
-  const fake = (over: { fetch?: string; push?: string } = {}) => {
+  const fake = (over: { fetch?: string; push?: string; pushAll?: string[]; fetchAll?: string[] } = {}) => {
     const calls: { cmd: string; args: string[] }[] = []
     const runner: CmdRunner = (cmd, args) => {
       calls.push({ cmd, args })
+      if (cmd === "git" && args[0] === "remote" && args.includes("--all")) {
+        const list = args.includes("--push") ? (over.pushAll ?? over.fetchAll) : over.fetchAll
+        if (list) return { code: 0, stdout: `${list.join("\n")}\n`, stderr: "" }
+      }
       if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: `${args.includes("--push") ? (over.push ?? over.fetch ?? FETCH) : (over.fetch ?? FETCH)}\n`, stderr: "" }
       if (cmd === "gh") return { code: 0, stdout: "https://github.com/o/r/pull/7\n", stderr: "" }
       return { code: 0, stdout: "", stderr: "" }
@@ -122,6 +126,22 @@ describe("openPullRequest with an injected runner", () => {
     const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh o/r, push git@github.com:o/r.git" })
     expect(out.status).toBe("skipped")
     expect(out.detail).toContain("different repositories")
+    expect(calls.some((c) => c.args[0] === "push" || c.cmd === "gh")).toBe(false)
+  })
+
+  test("two push URLs are refused: nothing is pushed and no forge is called", () => {
+    const { calls, runner } = fake({ pushAll: [FETCH, "git@github.com:o/mirror.git"] })
+    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh o/r, push git@github.com:o/r.git" })
+    expect(out.status).toBe("skipped")
+    expect(out.detail).toContain("2 push destinations")
+    expect(calls.some((c) => c.args[0] === "push" || c.cmd === "gh")).toBe(false)
+    expect(calls.some((c) => c.args.includes("--push") && c.args.includes("--all"))).toBe(true)
+  })
+
+  test("with no push URL set, several fetch URLs are the push destinations and are refused", () => {
+    const { calls, runner } = fake({ fetchAll: [FETCH, "git@github.com:o/mirror.git"] })
+    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh o/r, push git@github.com:o/r.git" })
+    expect(out.status).toBe("skipped")
     expect(calls.some((c) => c.args[0] === "push" || c.cmd === "gh")).toBe(false)
   })
 

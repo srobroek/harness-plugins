@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type JobSpec, readDone, spawnLauncher } from "./jobs.ts"
-import { runJob, stopReason } from "./measure.ts"
+import { capReason, runJob, stopReason } from "./measure.ts"
 
 setDefaultTimeout(30_000)
 
@@ -16,7 +16,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 let n = 0
 function job(command: string, over: Partial<JobSpec["limits"]> = {}, cases = ["a", "b", "c"]): JobSpec {
   const dir = join(root, `j${n++}`)
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(join(dir, "wt"), { recursive: true })
   return {
     id: "j",
     jobFile: join(dir, "job.json"),
@@ -24,7 +24,7 @@ function job(command: string, over: Partial<JobSpec["limits"]> = {}, cases = ["a
     stopFile: join(dir, "stop"),
     runDir: join(dir, "run"),
     limits: { deadlineAtMs: null, maxUsd: null, prices: {}, ...over },
-    runners: [{ run: "r", command, runDir: join(dir, "run"), arms: [{ variant: "v", cwd: dir }], cases, reps: 1, interleave: false, batch: false, timeoutMs: 20_000, concurrency: 1 }],
+    runners: [{ run: "r", command, runDir: join(dir, "run"), arms: [{ variant: "v", cwd: join(dir, "wt") }], cases, reps: 1, interleave: false, batch: false, timeoutMs: 20_000, concurrency: 1 }],
   }
 }
 
@@ -32,6 +32,18 @@ const rows = (spec: JobSpec): string[] => {
   const f = join(spec.runDir, "v", "results.jsonl")
   return existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").filter(Boolean) : []
 }
+
+describe("live registry pricing for the in-process holdout cap", () => {
+  test("a model that only the registry prices counts toward the cap instead of stopping the run as unpriced", () => {
+    const spec = job("true", { maxUsd: 1 })
+    mkdirSync(spec.runDir, { recursive: true })
+    writeFileSync(join(spec.runDir, "spend.jsonl"), `${JSON.stringify({ case: "a", rep: 0, metrics: {}, gates: {}, status: "ok", model: "p/new", usage: { input: 10, output: 0 } })}\n`)
+    const caps = { stopFile: spec.stopFile, runDir: spec.runDir, limits: spec.limits }
+    expect(capReason(caps, 0)).toBe("unpriced_model")
+    expect(capReason({ ...caps, registry: () => ({ input: 1_000_000, output: 0 }) }, 0)).toBe("max_usd")
+    expect(capReason({ ...caps, registry: () => ({ input: 1, output: 0 }) }, 0)).toBeUndefined()
+  })
+})
 
 describe("worker caps", () => {
   test("a deadline in the past launches nothing", async () => {

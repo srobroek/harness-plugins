@@ -142,7 +142,7 @@ function sentQuestionKey(send: Parsed, prompt: string): string | undefined {
   return ours.length === 1 ? asString(ours[0]?.key) : undefined
 }
 
-type Reply = { state: string; answer: unknown }
+type Reply = { state: string; answer: unknown; record: Parsed }
 
 type Bound = { messageId: string; questionKey: string; prompt: string }
 
@@ -154,7 +154,7 @@ function findOurs(read: Parsed, bound: Bound): Reply | undefined {
     const msg = asObject(m)
     if (!msg || msg.id !== bound.messageId || !Array.isArray(msg.questions)) continue
     const matches = msg.questions.map(asObject).filter((q): q is Parsed => q !== undefined && q.key === bound.questionKey && q.prompt === bound.prompt && (q.message_id === undefined || q.message_id === bound.messageId))
-    if (matches.length === 1) return { state: String((matches[0] as Parsed).state ?? ""), answer: (matches[0] as Parsed).answer }
+    if (matches.length === 1) return { state: String((matches[0] as Parsed).state ?? ""), answer: (matches[0] as Parsed).answer, record: matches[0] as Parsed }
   }
   return undefined
 }
@@ -171,11 +171,22 @@ function chosenLabel(answer: unknown, choices: readonly string[]): string | unde
   return typeof label === "string" && choices.includes(label) ? label : undefined
 }
 
-/** Map our question to an answer. Only `sent` counts, and only exactly one allowed label. */
+/**
+ * Archiving the thread turns a question's state to `closed` but keeps what was sent. The answer still
+ * counts when the current revision was sent (revision equals sent_revision), with a nonempty reply id,
+ * and the question was not set aside. An unsent draft, whatever it picked, is not an answer.
+ */
+function sentBeforeArchive(record: Parsed): boolean {
+  const { revision, sent_revision: sentRevision, sent_reply_id: replyId, set_aside_at: setAside } = record
+  return typeof revision === "number" && revision > 0 && sentRevision === revision && typeof replyId === "string" && replyId !== "" && (setAside === null || setAside === undefined)
+}
+
+/** Map our question to an answer. Only `sent` counts (or `closed` after a sent answer), and only exactly one allowed label. */
 function decide(reply: Reply, req: ApprovalRequest): ApprovalAnswer | "wait" {
-  if (reply.state === "open" || reply.state === "picked") return "wait"
-  if (reply.state === "skipped") return notApproved("The person skipped the question in the Inbox.")
-  if (reply.state !== "sent") return notApproved(`The Inbox question ended as "${reply.state}" without an answer.`)
+  const state = reply.state === "closed" && sentBeforeArchive(reply.record) ? "sent" : reply.state
+  if (state === "open" || state === "picked") return "wait"
+  if (state === "skipped") return notApproved("The person skipped the question in the Inbox.")
+  if (state !== "sent") return notApproved(`The Inbox question ended as "${reply.state}" without an answer.`)
   const label = chosenLabel(reply.answer, choicesOf(req))
   if (req.packet.stage === "pick") {
     if (label === "Abort") return { kind: "abort", channel: INBOX_CHANNEL }
@@ -209,12 +220,18 @@ export function inboxChannel(opts: InboxOptions): ApprovalChannel {
 
   async function ask(req: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalAnswer> {
     /** One action. `undefined` means the reply is unusable: a refusal, bad usage, or not JSON. A start failure or an abort throws. */
-    const call = async (action: string, args: Record<string, unknown>): Promise<Parsed | undefined> => {
-      const r = await opts.run(["inbox", "call", action, JSON.stringify(args)], signal)
+    const call = async (action: string, args: Record<string, unknown>, limitMs?: number): Promise<Parsed | undefined> => {
+      // A read never outlasts the time that is left: the call is aborted at the deadline.
+      const within = limitMs === undefined ? signal : signal ? AbortSignal.any([signal, AbortSignal.timeout(limitMs)]) : AbortSignal.timeout(limitMs)
+      const r = await opts.run(["inbox", "call", action, JSON.stringify(args)], within)
       return r.code === 0 ? parseJson(r.stdout) : undefined
     }
-    const viaDialog = async (): Promise<ApprovalAnswer> => ({ ...(await opts.fallback.ask(req, signal)), channel: opts.fallback.name })
     const cancelled = (): ApprovalAnswer => notApproved("The approval request was cancelled before the person answered.")
+    const viaDialog = async (): Promise<ApprovalAnswer> => {
+      const answer = await opts.fallback.ask(req, signal)
+      // An answer that arrives after a cancel is not accepted.
+      return signal?.aborted ? cancelled() : { ...answer, channel: opts.fallback.name }
+    }
     if (signal?.aborted) return cancelled()
 
     // A new nonce for every attempt: a restart, or a second call, never reuses an earlier attempt's answer.
@@ -246,10 +263,11 @@ export function inboxChannel(opts: InboxOptions): ApprovalChannel {
     let failures = 0
     for (;;) {
       if (signal?.aborted) return cancelled()
-      if (now() >= deadline) return notApproved("No answer arrived in the Inbox in time.")
+      const before = now()
+      if (before >= deadline) return notApproved("No answer arrived in the Inbox in time.")
       let reply: Reply | undefined
       try {
-        const read = await call("read_thread", { thread_id: bound.threadId, format: "full" })
+        const read = await call("read_thread", { thread_id: bound.threadId, format: "full" }, Math.max(1, deadline - before))
         reply = read ? findOurs(read, bound) : undefined
       } catch {
         if (signal?.aborted) return cancelled()
@@ -257,7 +275,8 @@ export function inboxChannel(opts: InboxOptions): ApprovalChannel {
       }
       // An answer that arrives after the deadline, or after a cancel, is not accepted.
       if (signal?.aborted) return cancelled()
-      if (now() >= deadline) return notApproved("No answer arrived in the Inbox in time.")
+      const after = now()
+      if (after >= deadline) return notApproved("No answer arrived in the Inbox in time.")
       if (reply) {
         failures = 0
         const verdict = decide(reply, req)
@@ -266,7 +285,7 @@ export function inboxChannel(opts: InboxOptions): ApprovalChannel {
         // The question is sent but the Inbox cannot be read: it is unavailable, not open. Ask in the dialog.
         return viaDialog()
       }
-      await sleep(pollMs, signal)
+      await sleep(Math.max(0, Math.min(pollMs, deadline - after)), signal)
     }
   }
 

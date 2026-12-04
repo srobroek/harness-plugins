@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -8,6 +9,7 @@ import { newState, readState, statePath, writeState } from "./state.ts"
 let root: string
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "ratchet-state-"))
+  for (const d of ["wt", "wt2"]) execFileSync("git", ["init", "-q", join(root, d)])
 })
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
@@ -34,7 +36,7 @@ describe("state.json", () => {
     const next = { ...s, phase: "approved" as const }
     writeState(file, next)
     expect(readState(file)?.phase).toBe("approved")
-    expect(readdirSync(join(root, "wt2", ".ratchet", "r1")).includes("state.json")).toBe(true)
+    expect(readdirSync(join(root, "wt2", ".git", "ratchet", "r1")).includes("state.json")).toBe(true)
   })
   test("a missing file reads as undefined", () => {
     expect(readState(join(root, "none", "state.json"))).toBeUndefined()
@@ -116,6 +118,17 @@ describe("report", () => {
     const md = buildReportMd(input({ result: { scope: "test", targets: [{ name: "work", verdict: "flat", delta: 1, lower: -5, upper: 7 }] } }))
     expect(md).toContain("within noise")
     expect(md).toContain("does not recommend merging")
+  })
+  test("a measured regression is reported as a regression, not as noise, and the no-merge warning stays when another target improved", () => {
+    const down = { name: "work", verdict: "down" as const, delta: -4, lower: -6, upper: -2 }
+    const up = { name: "wall", verdict: "up" as const, delta: 3, lower: 1, upper: 5 }
+    const alone = buildReportMd(input({ result: { scope: "test", targets: [down] } }))
+    expect(alone).toContain("regressed on work")
+    expect(alone).not.toContain("within noise")
+    const mixed = buildReportMd(input({ finalResult: { scope: "all", targets: [up, down] } }))
+    expect(mixed).toContain("`final_cases` regressed on work. The report does not recommend merging it.")
+    const better = buildReportMd(input({ result: { scope: "test", targets: [up] } }))
+    expect(better).not.toContain("does not recommend merging")
   })
   test("a run with no keep recommends the baseline", () => {
     const md = buildReportMd(input({ rounds: [round({ n: 1 })], result: null }))

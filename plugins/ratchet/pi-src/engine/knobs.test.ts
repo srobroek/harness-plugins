@@ -234,14 +234,23 @@ describe("stop rules", () => {
 
   test("max_usd fires on decimal spend that sums to the cap", () => {
     const c = { ...DEFAULT_STOP, maxUsd: 0.8 }
-    const spent = totalSpend([{ cost_usd: 0.1 }, { cost_usd: 0.7 }], {}).usd
-    expect(spent).toBe(0.8)
+    const total = totalSpend([{ cost_usd: 0.1 }, { cost_usd: 0.7 }], {})
+    expect(total.usd).toBe(0.8)
+    const spent = total.exactUsd
     expect(evaluateStop({ ...idle, spentUsd: spent }, c).fired.map((f) => f.rule)).toEqual(["max_usd"])
     // A caller that summed floats itself (0.7999999999999999) is still caught.
     expect(0.1 + 0.7).not.toBe(0.8)
     const r = evaluateStop({ ...idle, spentUsd: 0.1 + 0.7 }, c)
     expect(r.fired.map((f) => f.rule)).toEqual(["max_usd"])
     expect(r.overshootUsd).toBe(0)
+  })
+
+  test("many sub-nano-USD rows are summed unrounded: 2,005 x $0.0000049875 does not stop a $0.01 cap", () => {
+    const rows = Array.from({ length: 2005 }, () => ({ cost_usd: 0.0000049875 }))
+    const spent = totalSpend(rows, {}).exactUsd
+    expect(spent).toBeCloseTo(0.0099999375, 15)
+    expect(evaluateStop({ ...idle, spentUsd: spent }, { ...DEFAULT_STOP, maxUsd: 0.01 }).stop).toBe(false)
+    expect(evaluateStop({ ...idle, spentUsd: totalSpend([...rows, ...rows.slice(0, 2)], {}).exactUsd }, { ...DEFAULT_STOP, maxUsd: 0.01 }).stop).toBe(true)
   })
 
   test("max_wall fires at the limit", () => {
@@ -342,6 +351,7 @@ describe("spend pricing", () => {
     ]
     expect(totalSpend(rows, registryOnly)).toEqual({
       usd: 4,
+      exactUsd: 4,
       unpricedModels: ["x/unknown"],
       reported: 1,
       priced: 1,

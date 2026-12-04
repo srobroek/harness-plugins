@@ -6,15 +6,16 @@
  */
 
 import { existsSync, readFileSync } from "node:fs"
-import { isAbsolute, join, resolve } from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 import { execInbox } from "./approvals-inbox.ts"
 import { ApprovalAuthority } from "./authority.ts"
 import { APPROVAL_LOST, type Deps, type Outcome, Run } from "./controller.ts"
+import { commandBlocked, writeBlocked } from "./guard.ts"
 import { spawnLauncher } from "./jobs.ts"
 import { compactionSummary, LoopDriver, realTimers, shouldContinue, type Timers } from "./loop.ts"
-import { statusPath } from "./state.ts"
+import { ratchetRoot } from "./paths.ts"
+import { configPath, statusPath } from "./state.ts"
 
 export type RatchetDeps = Partial<Deps> & { timers?: Timers; pollMs?: number }
 
@@ -30,12 +31,15 @@ type Ctx = {
     custom<T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (r: T) => void) => unknown): Promise<T>
   }
   sessionManager: { getEntries(): { type: string; customType?: string; data?: unknown; details?: unknown }[] }
-  modelRegistry?: { find?(provider: string, id: string): { cost?: { input: number; output: number } } | undefined }
+  isIdle?(): boolean
+  modelRegistry?: {
+    find?(provider: string, id: string): { cost?: { input: number; output: number } } | undefined
+    getAll?(): { provider: string; id: string; cost?: { input: number; output: number } }[]
+  }
 }
 
 const TOOL_NAMES = ["ratchet_init", "ratchet_pilot", "ratchet_approve", "ratchet_train_view", "ratchet_attempt", "ratchet_status", "ratchet_finish"] as const
 const WRITE_TOOLS = new Set(["write", "edit"])
-const PROTECTED = /(^|\/)\.ratchet\/[^/]+\/(state|config)\.json$/
 
 const text = (o: Outcome) => ({ content: [{ type: "text" as const, text: o.text }], details: o.details ?? {}, isError: o.ok ? undefined : true })
 
@@ -86,6 +90,13 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     forge: overrides.forge,
     // An override, even `undefined`, wins; the default talks to the real Inbox.
     inbox: "inbox" in overrides ? overrides.inbox : execInbox,
+    registryPrices:
+      overrides.registryPrices ??
+      (() => {
+        const out: Record<string, { input: number; output: number }> = {}
+        for (const m of ctx.modelRegistry?.getAll?.() ?? []) if (m.cost) out[`${m.provider}/${m.id}`] = { input: m.cost.input, output: m.cost.output }
+        return out
+      }),
     registry:
       overrides.registry ??
       ((model) => {
@@ -140,6 +151,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       ackWake: (id) => run.ackWake(id),
       send: (message, id) => pi.sendMessage({ customType: "ratchet-gate", content: message, display: true, details: { wakeId: id } }, { triggerTurn: true }),
       needsApproval: () => run.needsApproval(),
+      // Without a context the session cannot be known idle, so nothing is sent.
+      isIdle: () => lastCtx?.isIdle?.() ?? false,
     })
   }
 
@@ -188,7 +201,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         if (!r.ok) return { ok: false, text: `Invalid config:\n- ${r.errors.join("\n- ")}` }
         attach(r.run)
         const s = r.run.state()
-        return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } }
+        return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } }
       })
       tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => withRun((r) => r.pilot(ctx, signal), noRun))
       tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => withRun((r) => r.approve(ctx, undefined, signal), noRun))
@@ -233,15 +246,44 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     if (run.needsApproval()) nudge(run)
   })
 
+  // The session just went idle: deliver a wake that waited for it.
+  pi.on("agent_end", async () => {
+    driver.tick()
+  })
+
+  // Every assistant turn that runs while a run is live costs money: record it before the next launch can start.
+  pi.on("turn_end", async (event) => {
+    if (!active) return
+    const m = (event as { message?: { role?: string; provider?: string; model?: string; usage?: { input: number; output: number; cost?: { total?: number } } } }).message
+    if (m?.role !== "assistant" || !m.usage) return
+    try {
+      if (active.state().phase === "finished") return
+      active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total })
+    } catch {
+      // A ledger write must never break the session.
+    }
+  })
+
   pi.on("session_shutdown", async () => {
     driver.stop()
   })
 
   pi.on("tool_call", async (event, ctx) => {
-    const input = (event as { input?: { path?: string } }).input
-    if (!WRITE_TOOLS.has((event as { toolName: string }).toolName) || typeof input?.path !== "string") return undefined
-    const abs = resolve(isAbsolute(input.path) ? "" : (ctx as { cwd: string }).cwd, input.path)
-    if (PROTECTED.test(abs)) return { block: true, reason: "state.json and config.json of a ratchet run are plugin-owned; use the ratchet_* tools" }
+    const name = (event as { toolName: string }).toolName
+    const input = (event as { input?: { path?: string; command?: string } }).input
+    const cwd = (ctx as { cwd: string }).cwd
+    const isWrite = WRITE_TOOLS.has(name) && typeof input?.path === "string"
+    const isBash = name === "bash" && typeof input?.command === "string"
+    if (!isWrite && !isBash) return undefined
+    let root: string
+    try {
+      root = ratchetRoot(active?.state().repo ?? cwd)
+    } catch {
+      return undefined
+    }
+    const reason = `The ratchet run directory (${root}) is plugin-owned; use the ratchet_* tools`
+    if (isWrite && writeBlocked(root, cwd, input?.path as string)) return { block: true, reason }
+    if (isBash && commandBlocked(root, input?.command as string)) return { block: true, reason }
     return undefined
   })
 
@@ -274,7 +316,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       const s = active.state()
       if (s.phase === "finished") return undefined
       const status = statusPath(s.worktree, s.run)
-      const config = readFileSync(join(s.worktree, ".ratchet", s.run, "config.json"), "utf8")
+      const config = readFileSync(configPath(s.worktree, s.run), "utf8")
       const prep = (event as { preparation: { firstKeptEntryId: string; tokensBefore: number } }).preparation
       return { compaction: { summary: compactionSummary({ config, statusMd: existsSync(status) ? readFileSync(status, "utf8") : "", state: s }), firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore } }
     } catch {

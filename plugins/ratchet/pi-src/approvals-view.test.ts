@@ -23,7 +23,7 @@ describe("the TUI view shows the whole command", () => {
   })
   test("the pilot packet names the command and the frozen files it binds", () => {
     const config = { run: "r1", command, batch: false, timeoutMs: 5000, concurrency: 1, cases: ["a"], changePaths: ["src/**"], frozenPaths: ["bench.sh"] } as never
-    const md = packetMarkdown(buildPilotPacket(config, { "bench.sh": "abcdef0123456789ffff" }), "key1")
+    const md = packetMarkdown(buildPilotPacket(config, { "bench.sh": "abcdef0123456789ffff" }, { sha: "d".repeat(40), worktree: { path: "/w", identity: { root: "/w", gitDir: "/g", gitDirId: "1:1" } } }), "key1")
     expect(md).toContain(command)
     expect(md).toContain("bench.sh sha256 abcdef0123456789")
   })

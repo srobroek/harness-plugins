@@ -229,7 +229,43 @@ describe("deadline and cancellation", () => {
     expect(a.kind).toBe("revise")
     expect((a as { feedback: string }).feedback).toContain("cancelled")
     expect(polls).toBe(2)
-    expect(f.signals.every((s) => s === ctl.signal)).toBe(true)
+    // Every process call carries a signal that follows the caller's: the reads add the deadline to it.
+    expect(f.signals.every((s) => s !== undefined)).toBe(true)
+    expect(f.signals[f.signals.length - 1]?.aborted).toBe(true)
+  })
+  test("a dialog fallback that answers after the cancel is not accepted", async () => {
+    const ctl = new AbortController()
+    const f = fake({ read: () => "fail" })
+    const late: ApprovalChannel = {
+      name: "pi-dialog",
+      async ask() {
+        ctl.abort()
+        return { kind: "approve" }
+      },
+    }
+    const a = await channel(f, late, { timeoutMs: 10_000 }).ask(req, ctl.signal)
+    expect(a.kind).toBe("revise")
+    expect((a as { feedback: string }).feedback).toContain("cancelled")
+  })
+  test("a read that never returns is cut off at the deadline, and the sleep is bounded by the time left", async () => {
+    const f = fake({ read: ours("open") })
+    const hang = async (args: string[], signal?: AbortSignal): Promise<InboxResult> => {
+      if (args[2] !== "read_thread") return f.run(args, signal)
+      return new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }))
+    }
+    const started = Date.now()
+    const a = await inboxChannel({ run: hang, fallback: dialog(), pollMs: 60_000, timeoutMs: 80 }).ask(req)
+    expect((a as { feedback: string }).feedback).toContain("in time")
+    expect(Date.now() - started).toBeLessThan(5_000)
+    const sleeps: number[] = []
+    let t = 0
+    const sleep = async (ms: number) => {
+      sleeps.push(ms)
+      t += 60
+    }
+    await inboxChannel({ run: fake({ read: ours("open") }).run, fallback: dialog(), pollMs: 60_000, timeoutMs: 100, now: () => t, sleep }).ask(req)
+    expect(sleeps.every((ms) => ms <= 100)).toBe(true)
+    expect(sleeps.length).toBeGreaterThan(0)
   })
   test("a request that is already cancelled sends nothing", async () => {
     const ctl = new AbortController()
@@ -238,6 +274,34 @@ describe("deadline and cancellation", () => {
     const a = await channel(f, dialog()).ask(req, ctl.signal)
     expect((a as { feedback: string }).feedback).toContain("cancelled")
     expect(f.calls).toEqual([])
+  })
+})
+
+describe("archiving the thread after the person answered", () => {
+  const sentThenArchived = (over: Partial<Q> & Record<string, unknown> = {}) => ours("closed", picked("Approve"), { revision: 2, sent_revision: 2, sent_reply_id: "msg_reply", set_aside_at: null, ...over } as never)
+  test("a sent Approve followed by an archive is still the approval", async () => {
+    const d = dialog({ kind: "abort" })
+    expect(await channel(fake({ read: sentThenArchived() }), d).ask(req)).toEqual({ kind: "approve", channel: "inbox" })
+    expect(d.asked).toBe(0)
+  })
+  test("a sent Abort followed by an archive is still the abort", async () => {
+    const f = fake({ read: ours("closed", picked("Abort"), { revision: 1, sent_revision: 1, sent_reply_id: "r", set_aside_at: null } as never) })
+    expect(await channel(f, dialog()).ask(req)).toEqual({ kind: "abort", channel: "inbox" })
+  })
+  test("an unsent draft followed by an archive is not an approval", async () => {
+    for (const over of [{ sent_revision: 1, sent_reply_id: null }, { sent_revision: 0, sent_reply_id: null }, { sent_revision: null, sent_reply_id: undefined }]) {
+      const a = await channel(fake({ read: sentThenArchived({ revision: 2, ...over } as never) }), dialog()).ask(req)
+      expect(a.kind).toBe("revise")
+    }
+  })
+  test("a stale sent revision, an empty reply id or a set-aside question is not an approval", async () => {
+    for (const over of [{ sent_revision: 1 }, { sent_reply_id: "" }, { set_aside_at: "2026-12-04T10:00:00Z" }]) {
+      expect((await channel(fake({ read: sentThenArchived(over as never) }), dialog()).ask(req)).kind).toBe("revise")
+    }
+  })
+  test("the message id, key and prompt checks still apply to an archived answer", async () => {
+    expect((await channel(fake({ read: sentThenArchived({ key: "q-other" }) }), dialog({ kind: "abort" })).ask(req)).kind).not.toBe("approve")
+    expect((await channel(fake({ read: sentThenArchived({ prompt: `Approve? Approval key: ${KEY}` }) }), dialog({ kind: "abort" })).ask(req)).kind).not.toBe("approve")
   })
 })
 
@@ -318,8 +382,14 @@ describe("relay mode", () => {
 
 describe("the real runner refuses to reach a live Inbox in a test", () => {
   test("execInbox rejects before spawning anything while RATCHET_NO_LIVE_INBOX is set", async () => {
-    expect(process.env.RATCHET_NO_LIVE_INBOX).toBe("1")
-    await expect(execInbox(["--version"])).rejects.toThrow(/Refusing to run plannotator/)
+    const saved = process.env.RATCHET_NO_LIVE_INBOX
+    process.env.RATCHET_NO_LIVE_INBOX = "1"
+    try {
+      await expect(execInbox(["--version"])).rejects.toThrow(/Refusing to run plannotator/)
+    } finally {
+      if (saved === undefined) delete process.env.RATCHET_NO_LIVE_INBOX
+      else process.env.RATCHET_NO_LIVE_INBOX = saved
+    }
   })
   test("liveInboxForbidden follows the variable and NODE_ENV", () => {
     expect(liveInboxForbidden({ RATCHET_NO_LIVE_INBOX: "1" })).toBe(true)
