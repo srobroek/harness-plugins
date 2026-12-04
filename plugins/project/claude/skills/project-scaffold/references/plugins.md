@@ -49,8 +49,7 @@ Loaded in every project by the global configuration. Do not add them per project
 | autopilot | Unattended runs: /autopilot arms a no-questions session with a journal, a 4-minute tick and stop conditions |
 | aws | AWS working guidance as a skill, plus the read-only AWS MCP Server and the AWS Pricing MCP server, added in AWS projects |
 | business-rules | Business rules for any project: where the logic lives, host-code guards and adapters, the CEL adoption standard, rule tests, the rules CI gate, and CEL authoring skills adapted from cel-expr/skills |
-| chezmoi | Refuse edits and shell writes to chezmoi-managed live files, naming the source to edit, plus the chezmoi-editor skill |
-| child-gates | Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force |
+| chezmoi | The chezmoi-editor skill: edit chezmoi-managed files at their source, not the live target |
 | code-challenge | Challenge code for simplification, performance, stability, hand-rolled code and structure: one skill, a /code-challenge command, phase formulas and two read-only challenger agents |
 | debate | Stress-test a decision from both sides or grill a plan in frontier rounds |
 | delivery | Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2 |
@@ -69,7 +68,6 @@ Loaded in every project by the global configuration. Do not add them per project
 | project | Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license |
 | project-secrets | Per-project secrets with fnox and 1Password: store, use, inspect and rotate them with no value in the transcript |
 | quality | Code design and review guidance, a code-quality policy, testing standards with a test audit and its two tools, performance profiling, logic prototyping, and a read-only adversarial-challenger subagent |
-| ratchet | Runs a measurable process through repeated rounds and keeps a change only when it improves the target metrics within the guard budgets |
 | remote-workers | Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup |
 | repomix | Pack a local or remote repo into one file for bulk context with repomix: a repomix_pack tool that returns only the path and metrics, and a recipes skill |
 | safety | Hard gates and permission checks for destructive, indirect, remote-exec and attributed shell commands, shipped-migration edits and external directory flags, plus close-keyword and package-vetting help and redaction of secret environment values from tool output |
@@ -78,7 +76,7 @@ Loaded in every project by the global configuration. Do not add them per project
 | statusline | omp-style status line above the OpenCode session composer |
 | subagent-worktree | Runs opted-in subagents in their own git worktree and merges their branch back with wt merge |
 | toolchain | Toolchain defaults as skills: stack, frontend, infrastructure, languages, observability, shell, Terraform, caches, background jobs and worktree coexistence |
-| trunk-dev | Trunk-based delivery for OpenCode, Claude Code, and pi: Conventional Commit and main-push gates, skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills |
+| trunk-dev | Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills |
 | whats-new | Research breaking changes, deprecations and new features between two versions, report-only |
 
 ### Per-project plugins

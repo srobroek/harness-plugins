@@ -30,7 +30,7 @@ Target host: OpenCode 2.1.4. One row per plugin. "Port" means rewrite against
 | speckit-beads | Port (core) | `plugins/speckit-beads` + skills + 2 subagents | spec-kit skills layout (`--integration codex`); `tasks.md` guard on `execute.before`; taskstoissues blocked on the skill tool; implement redirected via `skill.transform`. Fix the 4 harness-independent bugs first. |
 | supervisor | Drop | refill sentence in instructions | V2 delivers background results to the parent inbox, wakes an idle parent and survives restarts. On omp its wake and settled nudges duplicated native delivery, stall alerts were mostly sleep artifacts, and the stop reminder led to a dispatch in 2 of 20 cases. Build a stall watchdog only if hung children show up. |
 | toolchain | Port (content) | instructions + skills + permissions | tfstate guard to permissions. |
-| trunk-dev | Port | `plugins/trunk-dev` + skill | Commit gate and MR advisory. |
+| trunk-dev | Port | `plugins/trunk-dev` + skill | Skip-CI and MR advisories; refuses no commit. |
 | typescript | Replace | built-in formatter + `plugins/lang-typescript` skills | |
 | whats-new | Port | `plugins/whats-new` + agent | Report-only mode becomes agent permissions. |
 | worktrunk | Port | `plugins/worktrunk` | `wt` as a `ctx.worktree.transform` strategy; merge-policy gate; drop the omp isolation check. |
