@@ -228,9 +228,11 @@ first. In Claude Code, copy `formulas/beads-feature.formula.toml` from the plugi
 
 ## Ledger overview
 
-The `beads_overview` tool, on OpenCode and pi, prints a read-only overview of the ledger as Markdown with Mermaid diagrams. The `/beads-overview` command runs it on OpenCode, pi and Claude Code. On Claude Code the command runs `skills/beads-guide/overview.py` with `python3`.
+The `beads_overview` tool, on OpenCode and pi, returns a read-only overview of the ledger. By default it returns compact one-line JSON for the agent to summarise: no map, no empty fields, and at most 10 entries per list. A `more` field counts what it left out. `format: "markdown"` returns the rendered overview with Mermaid diagrams instead, and `format: "json"` returns the whole result.
 
-The overview has these sections, in this order:
+The `/beads-overview` command runs it on OpenCode, pi and Claude Code, and the agent writes a short summary from the JSON. `--map` shows the Markdown with its diagrams. On Claude Code the command runs `skills/beads-guide/overview.py --compact` with `python3`.
+
+The Markdown overview has these sections, in this order. The compact JSON has the same sections without the map:
 
 1. A header with the repo, the time, the scope and counts by state.
 2. **Needs you**: open human gates whose other blockers are closed, each with its `bd gate resolve` command.
@@ -265,13 +267,14 @@ Options, as tool fields and command flags:
 | `stale_hours` | `--stale H` | Hours after which a claim without a local lease is stale. The default is 2. |
 | `max_nodes` | `--max-nodes N` | Map cap, default 60. Past it the map drops tasks and says how many. Past it again, it draws one diagram per epic. |
 | `prs` | `--no-prs` | `prs: false` skips the PR lookup. |
-| `json` | `--json` | Return the same data as JSON. |
+| `format` | `--map`, `--json` | `compact` (default), `markdown` (the rendered overview with the map) or `json` (the whole result). The script alone defaults to Markdown and takes `--compact`. |
+| `limit` | `--limit N` | With compact output, entries kept per list and per feature group. The default is 10; 0 keeps all. |
 
 A claim's freshness comes from its lease when this machine granted the lease (`bd heartbeat --help`). A lease that has expired marks the claim stale. On another machine bd shows only the status and assignee, so the overview uses the bead's last update, marked `~`.
 
 The script reads `bd --readonly export` and git refs. When in-progress beads have agent branches, it also looks up open PRs. It runs one `gh pr list` call for a GitHub `origin`, or `glab mr list` for GitLab, with a 5-second timeout. When the CLI is missing, fails or times out, the overview leaves out PR numbers and says so in a note. The script writes nothing.
 
-An agent's own call returns the Markdown only. A `/beads-overview` run shows the overview. When the session has the Plannotator Inbox, the run also posts it there. The post goes into the Inbox thread the conversation came from, or else into a thread named "Beads overview · <repo>".
+An agent's own call returns the JSON only, for its own orientation. A `/beads-overview` run shows the user a summary, or the Markdown with `--map`. When the session has the Plannotator Inbox, the run also posts what it showed there. The post goes into the Inbox thread the conversation came from, or else into a thread named "Beads overview · <repo>".
 
 ## Options
 

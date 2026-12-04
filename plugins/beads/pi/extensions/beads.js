@@ -3961,8 +3961,8 @@ import { execFile } from "child_process";
 import { dirname as dirname5, join as join5 } from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 var OVERVIEW_TOOL = "beads_overview";
-var OVERVIEW_DESCRIPTION = `Read-only overview of the Beads ledger: needs-you gates, agents at work, blocked beads, a Mermaid map and feature cards.
-` + "Scope: current (default; the epic of this session's claim or branch), epics, all, or a bead id; type or label filters give a flat list. " + "Returns Markdown. A call you make for your own orientation stays in the transcript: post the overview to the Plannotator Inbox " + "only when the user asked for it or ran /beads-overview.";
+var OVERVIEW_DESCRIPTION = `Read-only overview of the Beads ledger: needs-you gates, agents at work, blocked beads and feature cards.
+` + "Returns compact JSON (at most `limit` entries per list; `more` counts the rest): read it and summarise, never paste it. " + "Narrow with scope (current, the default; epics; all; a bead id), type or label before raising limit. " + "format markdown returns the Mermaid map; ask for it only when the user wants the map. " + "Post to the Plannotator Inbox only when the user asked or ran /beads-overview.";
 var OVERVIEW_INPUT = {
   type: "object",
   properties: {
@@ -3974,7 +3974,12 @@ var OVERVIEW_INPUT = {
     stale_hours: { type: "number", description: "Hours without an update before a claim with no local lease is stale (default 2)" },
     max_nodes: { type: "integer", description: "Largest map before tasks are left out (default 60)" },
     prs: { type: "boolean", description: "Look up open PRs with gh or glab (default true)" },
-    json: { type: "boolean", description: "Return the overview as JSON instead of Markdown" }
+    format: {
+      type: "string",
+      enum: ["compact", "markdown", "json"],
+      description: "compact (default): one-line JSON to summarise; markdown: the rendered overview with the Mermaid map; json: the whole result"
+    },
+    limit: { type: "integer", description: "With compact, entries kept per list (default 10; 0 keeps all)" }
   },
   additionalProperties: false
 };
@@ -3982,6 +3987,7 @@ var OVERVIEW_SCRIPT = join5(dirname5(fileURLToPath2(import.meta.url)), "..", "sk
 var OVERVIEW_TIMEOUT_MS = 150000;
 var MAX_BUFFER = 8 * 1024 * 1024;
 var NO_CURRENT_EPIC = 3;
+var FORMATS = ["compact", "markdown", "json"];
 var BEAD_OR_SCOPE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u;
 var WORD = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/u;
 function strings(value, name) {
@@ -4013,7 +4019,7 @@ function readOverviewParams(input) {
       return list;
     params[name] = list;
   }
-  for (const name of ["steps", "closed", "prs", "json"]) {
+  for (const name of ["steps", "closed", "prs"]) {
     if (value[name] === undefined)
       continue;
     if (typeof value[name] !== "boolean")
@@ -4024,6 +4030,16 @@ function readOverviewParams(input) {
     if (typeof value.stale_hours !== "number" || !Number.isFinite(value.stale_hours) || value.stale_hours <= 0)
       return "stale_hours must be a positive number";
     params.stale_hours = value.stale_hours;
+  }
+  if (value.format !== undefined) {
+    if (typeof value.format !== "string" || !FORMATS.includes(value.format))
+      return "format must be compact, markdown or json";
+    params.format = value.format;
+  }
+  if (value.limit !== undefined) {
+    if (typeof value.limit !== "number" || !Number.isSafeInteger(value.limit) || value.limit < 0)
+      return "limit must be 0 or a positive integer";
+    params.limit = value.limit;
   }
   if (value.max_nodes !== undefined) {
     if (typeof value.max_nodes !== "number" || !Number.isSafeInteger(value.max_nodes) || value.max_nodes < 1)
@@ -4048,8 +4064,16 @@ function overviewArgs(params, script = OVERVIEW_SCRIPT) {
     args.push("--max-nodes", String(params.max_nodes));
   if (params.prs === false)
     args.push("--no-prs");
-  if (params.json)
+  const format = params.format ?? "compact";
+  if (format === "markdown")
+    args.push("--map");
+  else if (format === "json")
     args.push("--json");
+  else {
+    args.push("--compact");
+    if (params.limit !== undefined)
+      args.push("--limit", String(params.limit));
+  }
   return args;
 }
 var exec = (file, args, options) => new Promise((resolve) => {
@@ -4074,11 +4098,18 @@ function overviewOutcome(result, aborted = false) {
   return { ok: false, text: `${OVERVIEW_TOOL}: ${detail}`, exitCode: result.code };
 }
 var OVERVIEW_POSTING = [
-  "Show the overview to the user as it is: the Markdown, with its Mermaid blocks, unchanged.",
-  "If you have the Plannotator Inbox (a `plannotator_inbox` tool or the `plannotator-inbox` MCP server), also send the overview there with `send_message`, body unchanged:",
+  "Read the compact JSON and write the user a short summary, at most about 30 lines; never paste the JSON:",
+  "- needs_you first: each gate, what it waits on and its `resolve` command;",
+  "- agents at work, marking stale ones;",
+  "- blocked beads and what blocks them;",
+  "- feature cards that are in progress or blocked, with their step;",
+  "- one line for the rest (counts, recently done).",
+  "When `more` shows entries were left out, say so and offer a narrower scope, a type or label filter, or `limit: 0`.",
+  "When the user asked for the map (`--map`), show the Markdown as it is, with its Mermaid blocks, unchanged.",
+  "If you have the Plannotator Inbox (a `plannotator_inbox` tool or the `plannotator-inbox` MCP server), also send what you showed there with `send_message`:",
   "- when this conversation came from an Inbox thread, reply into that thread (`reply_to` its latest message id);",
-  `- otherwise post to the thread named "Beads overview \xB7 <repo>", with the repo name from the overview's second line.`,
-  "If the script exits 3, it found no current epic: show its list of open epics and ask which one to use, or suggest `epics` or `all`."
+  '- otherwise post to the thread named "Beads overview \xB7 <repo>", with the repo name from the overview\'s `repo` field.',
+  "If the tool reports no current epic, show its list of open epics and ask which one to use, or suggest `epics` or `all`."
 ].join(`
 `);
 
