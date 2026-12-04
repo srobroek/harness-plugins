@@ -839,6 +839,33 @@ describe("frontier run on a temporary repository", () => {
     expect(git(h.dir, "rev-parse", "ratchet/fd4")).toBe(suggestedMember(s.frontier as never)?.sha as string)
   })
 
+  test("an abort before the pick or during the pick dialog publishes nothing on the frontier path", async () => {
+    const before = await deferredFinish("fd7", { pr: "ready" })
+    const gone = new AbortController()
+    gone.abort()
+    const dialog = pickCtx("m1")
+    const r1 = await before.h.run.publishIfRequested(gone.signal, dialog)
+    expect(r1?.text).toContain("publication interrupted")
+    expect(dialog.asked).toEqual([])
+    expect(before.all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+    expect(before.h.run.state().published).toBeUndefined()
+    expect(before.h.run.state().publishRequested).toBe(false)
+
+    const during = await deferredFinish("fd8", { pr: "ready" })
+    const stop = new AbortController()
+    const ask = pickCtx("m1")
+    const select = ask.ui.select
+    ask.ui.select = async (title: string, options: string[]) => {
+      stop.abort()
+      return select(title, options)
+    }
+    const r2 = await during.h.run.publishIfRequested(stop.signal, ask)
+    expect(r2?.text).toContain("publication interrupted")
+    expect(during.all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+    expect(during.h.run.state().published).toBeUndefined()
+    expect(during.h.run.state().publishRequested).toBe(false)
+  })
+
   test("the push is pinned to the picked commit, and a branch that moved is refused", async () => {
     const ok = await deferredFinish("fd5", { pr: "ready" })
     await ok.h.run.publishIfRequested(undefined, pickCtx("m1"))

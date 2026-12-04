@@ -1323,7 +1323,10 @@ export class Run {
     // Until publication settles the run still spends: the marker is persisted and cleared when `published` is written.
     s.publishRequested = true
     this.save(s)
+    // Aborted (session shutdown) before the pick: nobody is asked and nothing goes out.
+    if (signal?.aborted) return this.interruptedPublication()
     const picked = await this.pickMember(ctx, signal, channels)
+    if (signal?.aborted) return this.interruptedPublication()
     if (!picked.ok) {
       // The run branch is not where the user chose: nothing goes out until that is fixed.
       const stuck = this.state()
@@ -1354,6 +1357,16 @@ export class Run {
   }
 
   // ------------------------------------------------------------------ frontier
+
+  /** The publication was stopped by a shutdown: clear the marker so a rerun starts clean. */
+  private interruptedPublication(): Outcome {
+    const cur = this.state()
+    if (cur.publishRequested) {
+      cur.publishRequested = false
+      this.save(cur)
+    }
+    return fail(PUBLICATION_INTERRUPTED)
+  }
 
   /** The frontier state in one line for the gate message. */
   private frontierLine(f: FrontierState, left: readonly FrontierMember[]): string {

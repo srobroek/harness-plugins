@@ -6094,7 +6094,11 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
 ${this.publishedText(s)}`);
     s.publishRequested = true;
     this.save(s);
+    if (signal?.aborted)
+      return this.interruptedPublication();
     const picked = await this.pickMember(ctx, signal, channels);
+    if (signal?.aborted)
+      return this.interruptedPublication();
     if (!picked.ok) {
       const stuck = this.state();
       stuck.publishRequested = false;
@@ -6126,6 +6130,14 @@ Nothing was published: ${why}. The report is local; pick a member and push its b
     return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked.text ? `
 ${picked.text}` : ""}
 ${p.text}`, details: { ...out.details, ...p.details } };
+  }
+  interruptedPublication() {
+    const cur = this.state();
+    if (cur.publishRequested) {
+      cur.publishRequested = false;
+      this.save(cur);
+    }
+    return fail(PUBLICATION_INTERRUPTED);
   }
   frontierLine(f, left) {
     const gone = left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : "";
