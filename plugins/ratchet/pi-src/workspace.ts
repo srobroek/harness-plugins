@@ -434,6 +434,11 @@ export function changedFiles(ws: RunWorkspace, best: string): string[] {
   return [...new Set([...tracked, ...untracked])]
 }
 
+/** The paths that differ between two commits, renames and deletes listed as both sides. */
+export function committedFiles(ws: RunWorkspace, from: string, to: string): string[] {
+  return git(ws.path, ["diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only", "-z", from, to], { raw: true }).split("\0").filter((f) => f !== "")
+}
+
 /** A glob with `**` inside a segment, such as `graders/**.py`. Only a segment that is exactly `**` is supported. */
 export const hasEmbeddedDoubleStar = (glob: string): boolean => glob.split("/").some((seg) => seg.includes("**") && seg !== "**")
 
@@ -579,6 +584,24 @@ export function hashFrozenPaths(root: string, patterns: readonly string[]): Froz
   return { files: Object.fromEntries(sorted.map((f) => [f, files.get(f) as string])), combined }
 }
 
+/**
+ * Hash the frozen patterns under the worktree, and the named files of the run directory under the key
+ * `run-dir:<file>`. The run config lives in the run directory, outside the tree, and is frozen too.
+ */
+export function hashFrozenInputs(root: string, patterns: readonly string[], dir: string, runFiles: readonly string[]): FrozenHashes {
+  const base = hashFrozenPaths(root, patterns)
+  const files: Record<string, string> = { ...base.files }
+  for (const f of runFiles) files[`run-dir:${f}`] = hashEntry(dir, f)
+  const sorted = Object.keys(files).sort()
+  return { files: Object.fromEntries(sorted.map((f) => [f, files[f] as string])), combined: sha256(sorted.map((f) => `${f}\u0000${files[f]}\n`).join("")) }
+}
+
+/** The tree part of `hashFrozenInputs`: the hashes without the `run-dir:` entries, as `hashFrozenPaths` over the same patterns gives them. */
+export function treeFrozen(h: FrozenHashes): FrozenHashes {
+  const sorted = Object.keys(h.files).filter((f) => !f.startsWith("run-dir:")).sort()
+  return { files: Object.fromEntries(sorted.map((f) => [f, h.files[f] as string])), combined: sha256(sorted.map((f) => `${f}\u0000${h.files[f]}\n`).join("")) }
+}
+
 /** Paths whose hash differs between two hash sets, sorted. A path in only one set counts. */
 export function frozenHashChanges(before: FrozenHashes, after: FrozenHashes): string[] {
   const names = new Set([...Object.keys(before.files), ...Object.keys(after.files)])
@@ -586,3 +609,35 @@ export function frozenHashChanges(before: FrozenHashes, after: FrozenHashes): st
   return [...names].filter((n) => at(before, n) !== at(after, n)).sort()
 }
 
+
+/** What the user approved, checked again after every checkout: the frozen files and the baseline commit. */
+export type ApprovedInputs = {
+  /** The frozen-path patterns and the hashes the user approved. */
+  frozen: { patterns: string[]; hashes: FrozenHashes }
+  /** Every commit a command runs at must descend from this one. */
+  baseline: string
+}
+
+/** True when `ancestor` is `commit` or one of its ancestors. */
+export function isAncestor(ws: RunWorkspace, ancestor: string, commit: string): boolean {
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", ancestor, commit], { cwd: ws.path, stdio: "ignore", env: cleanEnv() })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * `checkoutCommit`, then proof that the approved inputs still hold in the tree that the command will
+ * read: the commit descends from the approved baseline and the frozen files hash as approved. A failure
+ * throws, so the execution does not start.
+ */
+export function checkoutApproved(ws: RunWorkspace, commit: string, approved?: ApprovedInputs): void {
+  checkoutCommit(ws, commit)
+  if (!approved) return
+  const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`])
+  if (!isAncestor(ws, approved.baseline, sha)) throw new Error(`commit ${sha} does not descend from the approved baseline ${approved.baseline}`)
+  const changes = frozenHashChanges(approved.frozen.hashes, hashFrozenPaths(ws.path, approved.frozen.patterns))
+  if (changes.length > 0) throw new Error(`frozen path changed after checking out ${sha}: ${changes.join(", ")}`)
+}

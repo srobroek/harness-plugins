@@ -2451,7 +2451,9 @@
       "category": "development",
       "harnesses": {
         "pi": {
-          "skills": [],
+          "skills": [
+            "ratchet"
+          ],
           "agents": [],
           "commands": [],
           "rules": [],

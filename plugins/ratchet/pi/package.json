@@ -16,7 +16,9 @@
     "LICENSE",
     "README.md",
     "_kit",
-    "extensions"
+    "extensions",
+    "measure.js",
+    "skills"
   ],
   "publishConfig": {
     "access": "public",
@@ -24,7 +26,8 @@
   },
   "peerDependencies": {
     "@plannotator/pi-extension": "*",
-    "pi-subagents": "*"
+    "pi-subagents": "*",
+    "typebox": "*"
   },
   "peerDependenciesMeta": {
     "@plannotator/pi-extension": {
@@ -38,6 +41,9 @@
     "extensions": [
       "./extensions/ratchet.js",
       "./_kit/prereqs.ts"
+    ],
+    "skills": [
+      "./skills"
     ]
   }
 }

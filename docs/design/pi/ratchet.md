@@ -313,7 +313,7 @@ State lives outside every worktree, in `<git-common-dir>/ratchet/<run>/` (`git r
 
 The runner refuses a run directory that lies inside the tree of an arm it measures. Before it publishes rows or restores the branch it waits for the harness's process group to have no live member (a defunct, unreaped member does not count). If a live member remains, it keeps the in-flight record and refuses to publish, check out or restore until the group is gone.
 
-The agent may read these files but must never write `state.json` or `config.json`. The plugin refuses any write tool call on these paths.
+The agent may read these files but must never write in the directory. The plugin refuses write and edit tool calls on its real path (also through a symlink or for a new file) and bash commands that name it; the config in it is a frozen input, hashed from there. `/ratchet status` and `ratchet_init` show the path.
 
 ## Approvals
 
