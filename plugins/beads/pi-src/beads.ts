@@ -33,6 +33,7 @@ import { pinnedEnvironment, selectionExports, selectStore, withoutInheritedPin }
 import { beadsSurfaceFor } from "../opencode/src/surface.ts"
 import { isSubagentChild, piActor, sessionLineage } from "../shared/pi-session.ts"
 import { APPLY_NOTE, optionsError, type PreflightDeps, runPreflight, systemDeps } from "../shared/preflight.ts"
+import { runSlice, SLICE_DESCRIPTION, SLICE_INPUT, SLICE_TOOL, type SliceDeps, systemSliceDeps } from "../shared/slice.ts"
 import { type Assignment, bindHandoff, handoffVerified, type VerifyProgress, verifyWithHelper } from "./handoff.ts"
 
 /** How long a store pin lookup (a `git rev-parse`) is reused. */
@@ -108,10 +109,12 @@ export type BeadsPiDeps = {
   overviewExec?: OverviewExec
   /** The package's `skills/` directory, whose skills leave the prompt without a store. */
   skillsDirectory?: string
+  /** Replaces the real bd and git runners of `beads_slice`. */
+  slice?: (cwd: string, env: NodeJS.ProcessEnv) => SliceDeps
 }
 
 /** The tools this extension registers, all left out of the model's requests without a Beads store. */
-export const BEADS_PI_TOOLS: readonly string[] = ["beads_preflight", OVERVIEW_TOOL, FORMULAS_TOOL]
+export const BEADS_PI_TOOLS: readonly string[] = ["beads_preflight", OVERVIEW_TOOL, FORMULAS_TOOL, SLICE_TOOL]
 
 /** Whether `file` sits inside `directory`, both compared as real paths. */
 function isInside(file: string, directory: string): boolean {
@@ -352,6 +355,25 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
       const store = pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor).BEADS_DIR
       const outcome = await runFormulas(params, ctx.cwd, store)
       if (!outcome.metadata.ok) throw new Error(outcome.content)
+      return { content: [{ type: "text" as const, text: outcome.content }], details: outcome.metadata }
+    },
+  })
+
+  pi.registerTool({
+    name: SLICE_TOOL,
+    label: "Beads: release slices",
+    description: SLICE_DESCRIPTION,
+    promptSnippet: "Check, move or cut release slices (release.model rc)",
+    // SAFETY: SLICE_INPUT is a plain JSON Schema object literal, the shape TSchema describes;
+    // pi reads it as JSON Schema and never calls TypeBox methods on it.
+    parameters: SLICE_INPUT as unknown as TSchema,
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      // The tool reads and writes as this session's bash calls would: its store pin and its actor.
+      const env = actorEnvironment(pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor), identityOf(ctx).actor)
+      const outcome = await runSlice(params, (deps.slice ?? systemSliceDeps)(ctx.cwd, env))
+      // A readiness-only cut answers with its blockers; every other refusal or failed write is an error.
+      const readinessOnly = outcome.metadata.readiness !== undefined && (params as { tag?: unknown }).tag === undefined
+      if (!outcome.metadata.ok && !readinessOnly) throw new Error(outcome.content)
       return { content: [{ type: "text" as const, text: outcome.content }], details: outcome.metadata }
     },
   })

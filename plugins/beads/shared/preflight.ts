@@ -7,6 +7,8 @@
  */
 
 import { supervise } from "@srobroek/opencode-lib/subprocess"
+import { RC_MODEL, RELEASE_CURRENT_KEY, RELEASE_MODEL_KEY } from "../opencode/src/release-labels.ts"
+import { analyze, configValue, snapshotFrom } from "./release-slices.ts"
 
 export const CHECK_IDS = [
   "bd-available",
@@ -17,6 +19,7 @@ export const CHECK_IDS = [
   "ready-work-readable",
   "no-stale-lease-on-open-work",
   "remote-sync-configured",
+  "release-slices",
 ] as const
 
 export type CheckId = (typeof CHECK_IDS)[number]
@@ -543,6 +546,49 @@ export async function checkRemoteSync(state: PreflightState, deps: PreflightDeps
   return result("pass", "Dolt remote configured: yes")
 }
 
+/** How many findings a failed `release-slices` check names. */
+export const RELEASE_FINDINGS_SHOWN = 3
+
+/** The value of `bd config get KEY --json`, or the outcome that stops the check. */
+async function releaseConfig(key: string, state: PreflightState, deps: PreflightDeps): Promise<string | undefined | CheckOutcome> {
+  const command = await runBd(["config", "get", key, "--json"], timeoutFor(state), deps)
+  if (command.timedOut) return timeoutResult(command)
+  if (command.returncode !== 0) return result("skip", `bd config get ${key} --json failed: ${detailError(command)}`)
+  try {
+    return configValue(parseJson(command.stdout))
+  } catch {
+    return result("skip", `bd config get ${key} --json returned unparseable JSON`)
+  }
+}
+
+/** Rules (a)-(e) of the beads-ledger release-slices reference, for a ledger with `release.model rc`. */
+export async function checkReleaseSlices(state: PreflightState, deps: PreflightDeps): Promise<CheckOutcome> {
+  const model = await releaseConfig(RELEASE_MODEL_KEY, state, deps)
+  if (typeof model === "object") return model
+  if (model !== RC_MODEL) return result("skip", `release.model is ${model ?? "unset"}; this ledger does not use release slices`)
+  const current = await releaseConfig(RELEASE_CURRENT_KEY, state, deps)
+  if (typeof current === "object") return current
+  const command = await runBd(["list", "--all", "--json", "--limit", "0"], timeoutFor(state), deps)
+  const name = commandText(command)
+  if (command.timedOut) return timeoutResult(command, { storeReachable: true })
+  if (command.returncode !== 0) return result("fail", `${name} failed: ${detailError(command)}`, name)
+  let value: unknown
+  try {
+    value = parseJson(command.stdout)
+  } catch {
+    return result("fail", `${name} returned unparseable JSON`, name)
+  }
+  const snapshot = snapshotFrom(value, current)
+  if (typeof snapshot === "string") return result("fail", snapshot, name)
+  const findings = analyze(snapshot)
+  if (findings.length === 0) return result("pass", `no release-slice findings among ${snapshot.issues.length} beads`)
+  const shown = findings
+    .slice(0, RELEASE_FINDINGS_SHOWN)
+    .map((finding) => `${finding.beadId} [${finding.rule}] ${finding.message}`)
+    .join("; ")
+  return result("fail", `${findings.length} release-slice finding(s); first: ${shown}`, findings[0]?.fix ?? null)
+}
+
 export const CHECKS: Readonly<Record<CheckId, (state: PreflightState, deps: PreflightDeps) => Promise<CheckOutcome>>> = {
   "bd-available": checkBdAvailable,
   "bd-version-supported": checkBdVersionSupported,
@@ -552,6 +598,7 @@ export const CHECKS: Readonly<Record<CheckId, (state: PreflightState, deps: Pref
   "ready-work-readable": checkReadyWork,
   "no-stale-lease-on-open-work": checkStaleLeases,
   "remote-sync-configured": checkRemoteSync,
+  "release-slices": checkReleaseSlices,
 }
 
 export function summary(checks: readonly CheckOutcome[], elapsedSeconds?: number): string {

@@ -324,7 +324,7 @@ describe("Beads surface without a store", () => {
   writeFileSync(join(skillsDirectory, "beads-guide", "SKILL.md"), "---\nname: beads-guide\n---\n")
   const ownSkill = { name: "beads-guide", filePath: join(skillsDirectory, "beads-guide", "SKILL.md") }
   const otherSkill = { name: "rust", filePath: join(root, "other-skills", "rust", "SKILL.md") }
-  const beadsTools = ["beads_preflight", "beads_overview", "beads_formulas"]
+  const beadsTools = ["beads_preflight", "beads_overview", "beads_formulas", "beads_slice"]
   const startRun = async (f: ReturnType<typeof setup>) => {
     const event = { type: "before_agent_start", systemPromptOptions: { skills: [ownSkill, otherSkill] } }
     await f.emit("before_agent_start", event, ctxFor(ROOT))
@@ -440,6 +440,38 @@ describe("Beads surface without a store", () => {
     expect(await startRun(f)).toEqual(["beads-guide", "rust"])
     expect(declared(f)).toEqual(["read", "bash", ...beadsTools])
     expect((await f.bash("ls")).command).toContain(`export BEADS_DIR='${named}'`)
+  })
+})
+
+describe("beads_slice tool", () => {
+  /** Deps answering a ledger that does not use release slices, recording the actor bd sees. */
+  const sliceDeps = (seen: Array<string | undefined>, model: string) => (_cwd: string, env: NodeJS.ProcessEnv) => ({
+    bd: async (args: string[]) => {
+      seen.push(env.BD_ACTOR)
+      return { output: JSON.stringify({ key: args[2], value: model }) }
+    },
+    git: async () => ({ output: "" }),
+  })
+
+  test("a ledger without release.model rc is a tool error, read with the session's actor", async () => {
+    const seen: Array<string | undefined> = []
+    const { tools } = setup({}, { slice: sliceDeps(seen, "semver") })
+    const tool = tools.find((candidate) => candidate.name === "beads_slice")
+    await expect(tool?.execute("t-s1", { action: "check" }, undefined, undefined, ctxFor(CHILD) as never)).rejects.toThrow(
+      "does not use release slices",
+    )
+    expect(seen[0]).toBe("pi/root/child")
+  })
+
+  test("a readiness-only cut answers with its blockers instead of failing", async () => {
+    const { tools } = setup({}, { slice: (_cwd, _env) => ({
+      bd: async (args: string[]) =>
+        args[0] === "list" ? { output: "[]" } : { output: JSON.stringify({ key: args[2], value: args[2] === "release.model" ? "rc" : "1.0.0" }) },
+      git: async () => ({ output: "" }),
+    }) })
+    const tool = tools.find((candidate) => candidate.name === "beads_slice")
+    const result = await tool?.execute("t-s2", { action: "cut", slice: "rc.1" }, undefined, undefined, ctxFor(ROOT) as never)
+    expect(result?.details).toMatchObject({ ok: false, readiness: { blockers: ["no cut bead for rc.1 of 1.0.0"] } })
   })
 })
 

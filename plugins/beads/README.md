@@ -274,6 +274,26 @@ It keeps an identical copy and refuses a divergent one unless `force` is true. I
 refuses symlinked paths. OpenCode asks its `beads_formulas` permission for the workspace
 first. In Claude Code, copy `formulas/beads-feature.formula.toml` from the plugin directory.
 
+## Release slices
+
+A ledger that runs `bd config set release.model rc` plans each release in slices, `rc.N`
+(the `beads-ledger` skill's `references/release-slices.md`). The `beads_slice` tool, on
+OpenCode and pi, works on such a ledger and refuses any other:
+
+- `check` lists every rule finding as `{ beadId, rule, message, fix }`. It writes nothing.
+- `move` with `id`, `to` (`rc.N` or `backlog`) and an optional `raiseEpic` relabels the bead
+  and moves its edge between cut beads, one write at a time.
+- `move` refuses a slice later than the bead's epic. With `raiseEpic`, it moves the epic first.
+- When a write fails, `move` stops. It returns the writes that ran and the commands that
+  repair the rest.
+- `cut` with `slice` (`rc.N` or `final`) reports the slice's blockers. With `tag` and `url`
+  as well, it confirms the tag on `origin`, records both on the cut bead and closes it. The
+  release tool creates the tag and the release.
+
+The tool runs `bd` with the session's store pin and actor, under the embedded write lock.
+OpenCode asks its `beads_slice` permission before a write. The `release-slices` check of the
+`beads-preflight` skill runs the same rules on every host, Claude Code included.
+
 ## Ledger overview
 
 The `beads_overview` tool, on OpenCode and pi, returns a read-only overview of the ledger. By default it returns compact one-line JSON for the agent to summarise: no map, no empty fields, and at most 10 entries per list. A `more` field counts what it left out. `format: "markdown"` returns the rendered overview with Mermaid diagrams instead, and `format: "json"` returns the whole result.
@@ -464,8 +484,8 @@ exits 0, so Claude Code carries on without it.
 
 `pi/extensions/beads.js` (source `pi-src/beads.ts`) is a pi extension. It runs the shell decision
 above on every `bash` call, and it adds the subagent handoff check and the
-`beads_preflight`, `beads_formulas` and `beads_overview` tools and the `/beads-overview`
-command. In a directory without a Beads store, the model's runs see none of the three tools (see
+`beads_preflight`, `beads_formulas`, `beads_overview` and `beads_slice` tools and the `/beads-overview`
+command. In a directory without a Beads store, the model's runs see none of the four tools (see
 Without a Beads store). It injects no context: install
 [`npm:pi-beads-companion`](https://www.npmjs.com/package/pi-beads-companion) beside it for
 `bd prime` and the selected issue.

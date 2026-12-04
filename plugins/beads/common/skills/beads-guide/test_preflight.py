@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import tempfile
@@ -229,6 +230,74 @@ class BeadsPreflightRegressionTests(unittest.TestCase):
         self.assertEqual(cold["status"], "pass", cold["detail"])
         self.assertEqual(bounded["status"], "warn")
         self.assertIn("timed out after 1 seconds", bounded["detail"])
+
+
+# The fixture shared/release-slices.test.ts reads too: plugins/beads/shared/fixtures/release-slices.json.
+FIXTURE_PATH = Path(__file__).resolve().parents[3] / "shared" / "fixtures" / "release-slices.json"
+
+
+def ledger_answers(config: dict[str, str], rows: list) -> object:
+    """A run_bd stand-in answering config keys from config and the full list from rows."""
+
+    def answer(args: list[str], _timeout: float = 60) -> object:
+        command = ("bd", *args)
+        if args[:2] == ["config", "get"]:
+            body = json.dumps({"key": args[2], "value": config.get(args[2], "")})
+            return preflight.CommandResult(0, body, "", command=command)
+        if args == ["list", "--all", "--json", "--limit", "0"]:
+            return preflight.CommandResult(0, json.dumps(rows), "", command=command)
+        return preflight.CommandResult(1, "", "unexpected", command=command)
+
+    return answer
+
+
+@unittest.skipUnless(FIXTURE_PATH.is_file(), "the shared release-slices fixture ships only in the source tree")
+class ReleaseSlicesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+
+    def test_fixture_findings_match_the_typescript_analysis(self) -> None:
+        snapshot = preflight.snapshot_from(self.fixture["list"], self.fixture["config"]["release.current"])
+        self.assertIsInstance(snapshot, dict)
+        pairs = [[item["beadId"], item["rule"]] for item in preflight.analyze_slices(snapshot)]
+        self.assertEqual(pairs, self.fixture["expected"])
+
+    def test_feature_and_molecule_both_root_a_feature(self) -> None:
+        for kind in ("feature", "molecule"):
+            rows = [
+                {"id": "f", "issue_type": kind, "status": "open", "labels": []},
+                {"id": "s", "issue_type": "task", "status": "open", "labels": ["rc.1", "release:1.0.0"], "parent": "f"},
+                {"id": "s.1", "issue_type": "task", "status": "open", "labels": [], "parent": "s"},
+            ]
+            pairs = [[item["beadId"], item["rule"]] for item in preflight.analyze_slices(preflight.snapshot_from(rows, "1.0.0"))]
+            self.assertIn(["f", "slice"], pairs)
+            self.assertIn(["s", "feature-step"], pairs)
+            self.assertFalse([pair for pair in pairs if pair[0] == "s.1"])
+
+    def test_skips_a_ledger_without_release_slices(self) -> None:
+        with patch.object(preflight, "run_bd", side_effect=ledger_answers({}, [])):
+            outcome = preflight.check_release_slices({})
+        self.assertEqual(outcome["status"], "skip")
+        self.assertEqual(outcome["detail"], "release.model is unset; this ledger does not use release slices")
+
+    def test_fails_with_the_count_and_the_first_findings(self) -> None:
+        with patch.object(preflight, "run_bd", side_effect=ledger_answers(self.fixture["config"], self.fixture["list"])):
+            outcome = preflight.check_release_slices({})
+        self.assertEqual(outcome["status"], "fail")
+        self.assertTrue(
+            outcome["detail"].startswith(f"{len(self.fixture['expected'])} release-slice finding(s); first: t-e1.2 [epic-order] ")
+        )
+        self.assertIn("beads_slice move t-e1.2", outcome["fix"])
+
+    def test_passes_a_clean_ledger(self) -> None:
+        config = {"release.model": "rc", "release.current": "1.0.0"}
+        with patch.object(preflight, "run_bd", side_effect=ledger_answers(config, [])):
+            outcome = preflight.check_release_slices({})
+        self.assertEqual(outcome, {"status": "pass", "detail": "no release-slice findings among 0 beads", "fix": None})
+
+    def test_reads_enveloped_config(self) -> None:
+        self.assertEqual(preflight.config_value({"schema_version": 1, "data": {"value": "rc"}}), "rc")
+        self.assertIsNone(preflight.config_value({"value": ""}))
 
 
 if __name__ == "__main__":

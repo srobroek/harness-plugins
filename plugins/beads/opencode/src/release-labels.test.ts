@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { isDeprecatedSliceLabel, isReleaseLabel, readSlice, releaseVersion, sliceLabels, sliceNumber } from "./release-labels.ts"
+import {
+  compareVersions,
+  isDeprecatedSliceLabel,
+  isReleaseLabel,
+  labelProblem,
+  readSlice,
+  releaseVersion,
+  sliceLabels,
+  sliceNumber,
+} from "./release-labels.ts"
 
 describe("release label grammar", () => {
   test("reads slice numbers and versions", () => {
@@ -62,5 +71,17 @@ describe("release label grammar", () => {
 
   test("builds the label pair", () => {
     expect(sliceLabels(4, "3.0.0")).toEqual(["rc.4", "release:3.0.0"])
+  })
+
+  test("names a label's own grammar problem", () => {
+    expect(labelProblem("rc1")).toBe("deprecated label rc1")
+    expect(labelProblem("release:3.0")).toBe("malformed release label release:3.0")
+    for (const label of ["rc.1", "release:3.0.0", "release:backlog", "area:cli"]) expect(labelProblem(label)).toBeUndefined()
+  })
+
+  test("orders versions numerically", () => {
+    expect(compareVersions("1.10.0", "1.9.0")).toBeGreaterThan(0)
+    expect(compareVersions("1.0.0", "2.0.0")).toBeLessThan(0)
+    expect(compareVersions("3.1.4", "3.1.4")).toBe(0)
   })
 })
