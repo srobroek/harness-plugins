@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, sep } from "node:path"
 import { armsForRound, buildSchedule, dropStage, promoteStage, type RunnerConfig, recoverPromotions, runMeasurement } from "./runner.ts"
 import { checkoutCommit, commitAttempt, createRunWorkspace, type RunWorkspace, restoreBranch } from "./workspace.ts"
 
@@ -854,6 +854,46 @@ describe("review fixes: generations, leases and trace paths", () => {
     recoverPromotions(t.runDir)
     expect(readFileSync(live(t, "v1"), "utf8")).toContain('"m":5')
     expect(existsSync(join(t.runDir, ".staging", "r"))).toBe(false)
+    expect(existsSync(join(t.runDir, ".commits", "r.json"))).toBe(false)
+  })
+
+  test("promoting a partial retry replaces only its slots and keeps the other reps and their artifacts", async () => {
+    const t = fresh()
+    await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 2 }))
+    const outs = (rep: number) => readdirSync(join(t.runDir, "v1", "out"), { recursive: true }).filter((p) => String(p).endsWith(`${sep}${rep}${sep}0`))
+    const rep1Before = outs(1)
+    await runMeasurement(config({ ...t, command: "echo METRIC m=5", reps: 2, stage: "retry", onlySlots: [{ case: "default", rep: 0 }] }))
+    promoteStage(t.runDir, "retry")
+    const rows = readFileSync(live(t, "v1"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { rep: number; metrics: { m: number } })
+    expect(rows.map((r) => [r.rep, r.metrics.m]).sort()).toEqual([[0, 5], [1, 1]])
+    expect(outs(1)).toEqual(rep1Before)
+    expect(outs(0)).toHaveLength(1)
+    // The staged attempt took a number the live one does not use.
+    expect(readdirSync(join(t.runDir, "v1", "out"), { recursive: true }).filter((p) => String(p).endsWith(`${sep}0${sep}1`))).toHaveLength(1)
+  })
+
+  test("a restarted stage first finishes a promotion that died after the variant moved live", async () => {
+    const t = fresh()
+    await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 1 }))
+    await runMeasurement(config({ ...t, command: "echo METRIC m=5", reps: 1, stage: "r" }))
+    mkdirSync(join(t.runDir, ".commits"), { recursive: true })
+    writeFileSync(
+      join(t.runDir, ".commits", "r.json"),
+      JSON.stringify({ variants: ["v1"], slots: { v1: [{ case: "default", rep: 0 }] } }),
+    )
+    recoverPromotions(t.runDir)
+    expect(readFileSync(live(t, "v1"), "utf8")).toContain('"m":5')
+    // Interrupted state: the accepted rows are live, the journal was not cleared, the stage was recreated empty.
+    mkdirSync(join(t.runDir, ".staging", "r", "v1"), { recursive: true })
+    writeFileSync(
+      join(t.runDir, ".commits", "r.json"),
+      JSON.stringify({ variants: ["v1"], slots: { v1: [{ case: "default", rep: 0 }] } }),
+    )
+    let polls = 0
+    await runMeasurement(config({ ...t, command: "echo METRIC m=9", reps: 1, stage: "r", shouldStop: () => polls++ >= 0 }))
+    dropStage(t.runDir, "r")
+    expect(readFileSync(live(t, "v1"), "utf8")).toContain('"m":5')
+    expect(readFileSync(live(t, "v1"), "utf8")).not.toContain('"m":9')
     expect(existsSync(join(t.runDir, ".commits", "r.json"))).toBe(false)
   })
 

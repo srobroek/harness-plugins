@@ -14,7 +14,7 @@
 import { type ChildProcess, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { isAbsolute, join, relative, resolve } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import {
   type ErrorRow,
@@ -388,10 +388,12 @@ function publishRows(file: string, slots: ReadonlySet<string>, fresh: readonly o
 }
 
 /** A fresh, empty output directory for one execution: the first unused attempt number. */
-function freshOutDir(parent: string): string {
+function freshOutDir(parent: string, alsoAvoid?: string): string {
   mkdirSync(parent, { recursive: true })
   for (let n = 0; ; n++) {
     const dir = join(parent, String(n))
+    // A staged attempt must not collide with a live one, so promotion can move it without replacing anything.
+    if (alsoAvoid !== undefined && existsSync(join(alsoAvoid, String(n)))) continue
     try {
       mkdirSync(dir)
       return dir
@@ -525,30 +527,89 @@ function stagedSlots(dir: string): Set<string> {
 const commitFile = (runDir: string, stage: string): string => join(resolve(runDir), ".commits", `${stage}.json`)
 const oldDir = (runDir: string, stage: string): string => join(resolve(runDir), ".commits", `${stage}.old`)
 
+type CommitRecord = { variants: string[]; slots?: Record<string, { case: string; rep: number }[]> }
+
+/** Rows of `file` that belong to `slots`. */
+function rowsOf(file: string, slots: ReadonlySet<string>): object[] {
+  if (!existsSync(file)) return []
+  const rows: object[] = []
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    try {
+      const row = JSON.parse(line) as { case?: unknown; rep?: unknown }
+      if (typeof row.case === "string" && typeof row.rep === "number" && slots.has(slotKey(row as Slot))) rows.push(row)
+    } catch {
+      // Not a row this runner wrote.
+    }
+  }
+  return rows
+}
+
+const subdirs = (dir: string): string[] =>
+  existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []
+
 /**
- * Finish the promotion of a stage whose commit record exists. It is safe to repeat: a variant whose
- * staged directory is gone was already moved. The live directory is set aside before the staged one
- * moves in, so an interrupted call never deletes live rows that were not replaced.
+ * Merge one staged variant into the live one, slot by slot. Each staged attempt directory
+ * (`out/<case>/<rep>/<n>`) moves live with one rename, then the rows of the staged slots replace the
+ * live rows of the same slots, one atomic file replacement per rows file. Nothing else in the live
+ * variant is touched, so slots the stage did not measure keep their rows and artifacts. Repeating it
+ * after an interruption gives the same result: a moved attempt is gone from the stage, and the rows
+ * merge reads the stage's rows again.
+ */
+function mergeVariant(staged: string, live: string, old: string, scheduled: ReadonlySet<string>): void {
+  if (!existsSync(live)) {
+    mkdirSync(dirname(live), { recursive: true })
+    renameSync(staged, live)
+    return
+  }
+  const out = join(staged, "out")
+  for (const seg of subdirs(out))
+    for (const rep of subdirs(join(out, seg)))
+      for (const attempt of subdirs(join(out, seg, rep))) {
+        const from = join(out, seg, rep, attempt)
+        const target = join(live, "out", seg, rep, attempt)
+        mkdirSync(dirname(target), { recursive: true })
+        if (existsSync(target)) {
+          // An attempt number that the live variant already uses: set it aside rather than delete it in place.
+          const aside = join(old, "out", seg, rep, attempt)
+          mkdirSync(dirname(aside), { recursive: true })
+          rmSync(aside, { recursive: true, force: true })
+          renameSync(target, aside)
+        }
+        renameSync(from, target)
+      }
+  // A slot without a staged row is not replaced: an empty staged variant must never erase live rows.
+  const have = stagedSlots(staged)
+  const slots = new Set([...scheduled].filter((k) => have.has(k)))
+  for (const name of ["results.jsonl", "errors.jsonl", "traces.jsonl"]) {
+    const from = join(staged, name)
+    const to = join(live, name)
+    if (!existsSync(from) && !existsSync(to)) continue
+    publishRows(to, slots, rowsOf(from, slots))
+  }
+}
+
+/**
+ * Finish the promotion of a stage whose commit record exists. It is safe to repeat. A staged variant
+ * merges into the live one slot by slot (`mergeVariant`); live slots the stage did not measure are
+ * never replaced, and an interrupted call never deletes live rows that were not replaced.
  */
 function applyCommit(runDir: string, stage: string): void {
-  let record: { variants: string[] }
+  let record: CommitRecord
   try {
-    record = JSON.parse(readFileSync(commitFile(runDir, stage), "utf8")) as { variants: string[] }
+    record = JSON.parse(readFileSync(commitFile(runDir, stage), "utf8")) as CommitRecord
   } catch {
     return
   }
   const staged = stageDir(runDir, stage)
   const old = oldDir(runDir, stage)
+  // A record from before slots were journaled falls back to the stage's manifest.
+  const scheduled = record.slots ?? readManifest(staged)?.variants ?? {}
   for (const variant of record.variants) {
+    if (!STAGE_NAME.test(variant) || variant.includes("..")) continue
     const from = join(staged, variant)
     if (!existsSync(from)) continue
-    const live = join(resolve(runDir), variant)
-    if (existsSync(live)) {
-      mkdirSync(old, { recursive: true })
-      rmSync(join(old, variant), { recursive: true, force: true })
-      renameSync(live, join(old, variant))
-    }
-    renameSync(from, live)
+    const slots = new Set((scheduled[variant] ?? []).map(slotKey))
+    mergeVariant(from, join(resolve(runDir), variant), join(old, variant), slots)
   }
   rmSync(old, { recursive: true, force: true })
   rmSync(staged, { recursive: true, force: true })
@@ -569,8 +630,8 @@ export function recoverPromotions(runDir: string): void {
 /**
  * Make a staged measurement current. Every variant it measured must hold a row for every slot it
  * scheduled, else it throws and nothing changes. The commit record is written once, atomically; from
- * then on the promotion completes even if this process dies (`recoverPromotions`). A variant that the
- * stage did not measure is never touched. Call it only for a measurement that was accepted.
+ * then on the promotion completes even if this process dies (`recoverPromotions`). Only the staged slots
+ * merge into the live variant, each with atomic renames; every other slot and variant is never touched. Call it only for a measurement that was accepted.
  */
 export function promoteStage(runDir: string, stage: string): void {
   recoverPromotions(runDir)
@@ -588,7 +649,7 @@ export function promoteStage(runDir: string, stage: string): void {
   const file = commitFile(runDir, stage)
   mkdirSync(join(resolve(runDir), ".commits"), { recursive: true })
   const tmp = `${file}.tmp`
-  writeFileSync(tmp, JSON.stringify({ variants }))
+  writeFileSync(tmp, JSON.stringify({ variants, slots: manifest.variants } satisfies CommitRecord))
   renameSync(tmp, file)
   applyCommit(runDir, stage)
 }
@@ -619,6 +680,8 @@ async function lockWorktree(key: string): Promise<() => void> {
 
 /** Run a measurement: every scheduled unit, at most `concurrency` at a time. */
 export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResult> {
+  // A promotion that an earlier process left half done finishes before any stage or live state is read or created.
+  recoverPromotions(cfg.runDir)
   const runDir = cfg.stage === undefined ? resolve(cfg.runDir) : stageDir(cfg.runDir, cfg.stage)
   const sharedCheckout = checkArms(cfg)
   const scored = new Map<string, Set<string>>()
@@ -669,7 +732,8 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
   }
 
   const runLocked = async (unit: Unit): Promise<void> => {
-    const outDir = freshOutDir(join(runDir, unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0] as string), String(unit.rep)))
+    const outRel = join(unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0] as string), String(unit.rep))
+    const outDir = freshOutDir(join(runDir, outRel), cfg.stage === undefined ? undefined : join(resolve(cfg.runDir), outRel))
     const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }))
     // The harness never inherits variables that would send git to another repository.
     const env = stripGitLocalVars({
