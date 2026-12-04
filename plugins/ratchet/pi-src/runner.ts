@@ -16,7 +16,6 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
-import { stripGitLocalVars } from "./workspace.ts"
 import {
   type ErrorRow,
   parseErrorRows,
@@ -28,6 +27,7 @@ import {
   slotKey,
   withWallSeconds,
 } from "./engine/rows.ts"
+import { stripGitLocalVars } from "./workspace.ts"
 
 /**
  * A variant and the directory where the command runs for it. `commit` is the commit the command must
