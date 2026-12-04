@@ -2557,6 +2557,7 @@ class ParleyPanel {
   #scroll = 0;
   #top = 0;
   #activeRow = -1;
+  #paging = false;
   #bodyLength = () => 0;
   #cache;
   #timer;
@@ -2733,6 +2734,7 @@ class ParleyPanel {
   }
   handleInput(data) {
     const key = keyName(this.kit.parseKey, data);
+    this.#paging = key === "pageUp" || key === "pageDown";
     if (this.#confirming) {
       this.#confirming = false;
       if (key === "y" || key === "enter") {
@@ -2940,7 +2942,7 @@ class ParleyPanel {
     out.push(...head);
     const room = this.#screenRows() - head.length - tail.length;
     const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER));
-    const cursor = cursorLine >= 0 ? cursorLine : this.#activeRow;
+    const cursor = cursorLine >= 0 ? cursorLine : this.#paging ? -1 : this.#activeRow;
     out.push(...this.#window(body, start, end, Math.max(1, room), cursor), ...tail);
     return this.#store(w, out);
   }
@@ -3131,6 +3133,8 @@ class ParleyPanel {
         return;
       case "emoji_react": {
         const emojis = rows(q);
+        if (focused)
+          this.#activeRow = this.#bodyLength();
         push(emojis.map((emoji, index) => {
           const picked = value?.emoji === emoji;
           const cell = `${picked ? "(\u2022)" : "( )"} ${emoji}${q.recommended === emoji ? "\u2605" : ""}`;
