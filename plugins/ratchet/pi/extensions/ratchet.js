@@ -848,6 +848,36 @@ function checkGuard(splits, limit, options) {
   return { ok: true, limit, within: checks.every((c) => c.within), splits: checks, used };
 }
 
+// plugins/ratchet/pi-src/engine/exact.ts
+var NEAR_TIE = 0.000000001;
+var nearlyEqual = (a, b) => a === b || Math.abs(a - b) <= NEAR_TIE * Math.max(Math.abs(a), Math.abs(b));
+var view = new DataView(new ArrayBuffer(8));
+function ratOf(x) {
+  if (!Number.isFinite(x))
+    return;
+  if (x === 0)
+    return { n: 0n, d: 1n };
+  view.setFloat64(0, x);
+  const bits = view.getBigUint64(0);
+  const negative = bits >> 63n === 1n;
+  const field = Number(bits >> 52n & 0x7ffn);
+  const fraction = bits & (1n << 52n) - 1n;
+  const mantissa = field === 0 ? fraction : fraction | 1n << 52n;
+  const exponent = (field === 0 ? 1 : field) - 1075;
+  const magnitude = exponent >= 0 ? { n: mantissa << BigInt(exponent), d: 1n } : { n: mantissa, d: 1n << BigInt(-exponent) };
+  return negative ? { n: -magnitude.n, d: magnitude.d } : magnitude;
+}
+var ZERO = { n: 0n, d: 1n };
+var add = (a, b) => ({ n: a.n * b.d + b.n * a.d, d: a.d * b.d });
+var sub = (a, b) => ({ n: a.n * b.d - b.n * a.d, d: a.d * b.d });
+var mul = (a, b) => ({ n: a.n * b.n, d: a.d * b.d });
+var div = (a, b) => b.n < 0n ? { n: -a.n * b.d, d: -a.d * b.n } : { n: a.n * b.d, d: a.d * b.n };
+function compare(a, b) {
+  const l = a.n * b.d;
+  const r = b.n * a.d;
+  return l < r ? -1 : l > r ? 1 : 0;
+}
+
 // plugins/ratchet/pi-src/engine/crowding.ts
 var compareTarget = (t) => (a, b) => {
   const x = a.values[t] ?? 0;
@@ -916,6 +946,46 @@ function crowdingDistances(points, options = {}) {
 function canonicalSum(terms) {
   return [...terms].sort((a, b) => a - b).reduce((sum, x) => sum + x, 0);
 }
+var INF = "INF";
+function exactCrowdingDistances(points, options = {}) {
+  const infinite = options.infinite ?? true;
+  const out = new Map(points.map((p) => [p.id, ZERO]));
+  const targets = points.reduce((n, p) => Math.max(n, p.values.length), 0);
+  for (let t = 0;t < targets; t++) {
+    const sorted = sortedByTarget(points, t);
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    if (!first || !last)
+      continue;
+    const lo = ratOf(first.values[t] ?? 0);
+    const hi = ratOf(last.values[t] ?? 0);
+    if (!lo || !hi)
+      return;
+    if (compare(lo, hi) === 0)
+      continue;
+    const range = sub(hi, lo);
+    if (infinite) {
+      out.set(first.id, INF);
+      out.set(last.id, INF);
+    }
+    for (let i = 1;i < sorted.length - 1; i++) {
+      const prev = ratOf(sorted[i - 1]?.values[t] ?? 0);
+      const next = ratOf(sorted[i + 1]?.values[t] ?? 0);
+      const here = sorted[i];
+      const sofar = here ? out.get(here.id) : undefined;
+      if (!prev || !next)
+        return;
+      if (here && sofar !== INF && sofar !== undefined)
+        out.set(here.id, add(sofar, div(sub(next, prev), range)));
+    }
+  }
+  return out;
+}
+function compareExact(a, b) {
+  if (a === INF || b === INF)
+    return a === b ? 0 : a === INF ? 1 : -1;
+  return compare(a, b);
+}
 function evictToCap(points, cap) {
   const kept = [...points];
   const evicted = [];
@@ -926,8 +996,21 @@ function evictToCap(points, cap) {
     const pool = crowded ? kept.filter((p) => extremes.has(p.id)) : kept;
     const scores = pool.map((p) => ({ p, d: distance.get(p.id) ?? 0 }));
     const least = scores.reduce((m, x) => Math.min(m, x.d), Infinity);
-    const tol = Number.isFinite(least) ? toleranceFor(least) : 0;
-    const victim = scores.filter((x) => x.d <= least + tol).reduce((v, x) => v === undefined || x.p.seq > v.seq ? x.p : v, undefined);
+    const near = scores.filter((x) => nearlyEqual(x.d, least));
+    let victim;
+    if (near.length === 1)
+      victim = near[0]?.p;
+    else {
+      const exact = exactCrowdingDistances(kept, { infinite: !crowded });
+      const exactScore = (p) => exact?.get(p.id);
+      const minimum = (x, y) => {
+        const a = exactScore(x.p);
+        const b = exactScore(y.p);
+        const order = a !== undefined && b !== undefined ? compareExact(a, b) : Math.sign(x.d - y.d);
+        return order !== 0 ? order : y.p.seq - x.p.seq;
+      };
+      victim = near.reduce((v, x) => v === undefined || minimum(x, v) < 0 ? x : v, undefined)?.p;
+    }
     if (!victim)
       break;
     kept.splice(kept.indexOf(victim), 1);
@@ -2718,9 +2801,29 @@ function kneeMember(members) {
   const distance = (m) => Math.sqrt(canonicalSum(bounds.map((b) => ((b.hi - (m.values[b.t] ?? 0) / b.scale) / b.range) ** 2)));
   const scored = [...members].sort((a, b) => a.seq - b.seq).map((m) => ({ m, d: distance(m) }));
   const least = scored.reduce((x, s) => Math.min(x, s.d), Infinity);
-  const tol = Number.isFinite(least) ? toleranceFor(least) : 0;
-  const best = scored.find((s) => s.d <= least + tol)?.m;
-  return best;
+  const near = scored.filter((s) => nearlyEqual(s.d, least));
+  if (near.length <= 1)
+    return near[0]?.m;
+  const exact = near.map((s) => ({ s, e: exactSquaredDistance(s.m, members, bounds.map((b) => b.t)) }));
+  return exact.reduce((best, x) => {
+    if (best.e === undefined || x.e === undefined)
+      return x.s.d < best.s.d ? x : best;
+    return compare(x.e, best.e) < 0 ? x : best;
+  }).s.m;
+}
+function exactSquaredDistance(m, members, ts) {
+  let total = ZERO;
+  for (const t of ts) {
+    const xs = members.map((x) => x.values[t] ?? 0);
+    const lo = ratOf(Math.min(...xs));
+    const hi = ratOf(Math.max(...xs));
+    const v = ratOf(m.values[t] ?? 0);
+    if (!lo || !hi || !v)
+      return;
+    const q = div(sub(hi, v), sub(hi, lo));
+    total = add(total, mul(q, q));
+  }
+  return total;
 }
 
 // plugins/ratchet/pi-src/frontier.ts
