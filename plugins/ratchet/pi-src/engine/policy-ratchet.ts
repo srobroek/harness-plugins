@@ -1,0 +1,209 @@
+/**
+ * The `ratchet` policy (spec: Gate > `ratchet` policy). It maps the statistics, the guards, the gates
+ * and the slot coverage of a candidate to one decision, checking the rows of the spec's table in order.
+ */
+
+import { checkGuard, type GuardCheck, type GuardOptions } from "./budget.ts"
+import type { Slot } from "./rows.ts"
+import {
+  type Comparison,
+  evaluateTargets,
+  type GateStatsOptions,
+  type SplitName,
+  type TargetInput,
+  type TargetVerdict,
+} from "./stats.ts"
+
+export type GateFailure = { gate: string; split: SplitName | "all" }
+
+export type GuardInput = {
+  name: string
+  /** Oriented comparison of the candidate against the baseline (positive is better), per split. */
+  splits: Partial<Record<SplitName | "all", Comparison>>
+  /** The resolved budget in the metric's unit (see `resolveBudget`). */
+  limit: number
+}
+
+export type PolicyInput = {
+  /** Scheduled slots without a scored row (errors only, or nothing). */
+  missingSlots: readonly Slot[]
+  /** Gates that are false in a scored slot, with the split of the case. */
+  failedGates: readonly GateFailure[]
+  guards: readonly GuardInput[]
+  /** Targets compared against the reference (the best, or the parent in frontier mode). */
+  targets: readonly TargetInput[]
+  stats: GateStatsOptions
+  /** Level of the guard bound, for example 0.95. Ignored when intervals are off. */
+  level: number
+  /** True once the test-only rerun has happened for this candidate. */
+  rerunDone: boolean
+}
+
+export type ReasonCode =
+  | "missing_slots"
+  | "gate_false"
+  | "guard_over_budget"
+  | "target_down"
+  | "target_up"
+  | "overfit_suspect"
+  | "test_only_gain"
+  | "test_only_gain_persisted"
+  | "no_change"
+  | "insufficient_samples"
+
+/** One reason. `fromTest` marks text that reveals the test split; show `redacted` to the analyzer. */
+export type Reason = { code: ReasonCode; text: string; fromTest: boolean; redacted: string }
+
+export type GuardReport = { name: string; check: GuardCheck }
+
+export type Decision = {
+  action: "keep" | "revert" | "rerun" | "refused"
+  /** For a rerun: `resume` the missing slots, or `double_reps` for the test-only gain. */
+  rerun?: "resume" | "double_reps"
+  reasons: Reason[]
+  targets: TargetVerdict[]
+  guards: GuardReport[]
+  missingSlots: Slot[]
+}
+
+const NOT_KEPT = "not kept"
+
+const reason = (code: ReasonCode, text: string, fromTest: boolean): Reason => ({
+  code,
+  text,
+  fromTest,
+  redacted: fromTest ? NOT_KEPT : text,
+})
+
+/** The reason text to show a reader that must not learn test results. */
+export const redactedReasons = (reasons: readonly Reason[]): string[] => reasons.map((r) => r.redacted)
+
+const joinNames = (names: readonly string[]) => names.join(", ")
+
+/**
+ * Decide the fate of a candidate. Checks run in the order of the spec's table; the first row that
+ * applies decides:
+ *
+ * 1. A slot only has errors: `rerun` (resume the missing slots).
+ * 2. A gate is false in any scored slot: `revert`.
+ * 3. A guard's loss against the baseline exceeds its budget (on train and on test): `revert`.
+ * 4. A target is `down` on train or test: `revert`.
+ * 5. A target is `up` (on both splits when there is one): `keep`.
+ * 6. Split: a target is `up` on train only: `revert` (overfit suspect).
+ * 7. Split: a target is `up` on test only: `rerun` once with doubled reps, then `revert`.
+ * 8. Otherwise `revert`.
+ *
+ * With intervals on and too few samples, the gate is `refused` instead of guessing.
+ */
+export function decideRatchet(input: PolicyInput): Decision {
+  const base = { targets: [] as TargetVerdict[], guards: [] as GuardReport[], missingSlots: [...input.missingSlots] }
+
+  if (input.missingSlots.length > 0) {
+    const n = input.missingSlots.length
+    return {
+      ...base,
+      action: "rerun",
+      rerun: "resume",
+      reasons: [reason("missing_slots", `${n} scheduled slot${n === 1 ? " has" : "s have"} no scored row`, false)],
+    }
+  }
+
+  if (input.failedGates.length > 0) {
+    const names = [...new Set(input.failedGates.map((g) => g.gate))].sort()
+    const fromTest = input.failedGates.some((g) => g.split === "test")
+    return {
+      ...base,
+      action: "revert",
+      reasons: [reason("gate_false", `gate false: ${joinNames(names)}`, fromTest)],
+    }
+  }
+
+  const guardOptions: GuardOptions = { intervals: input.stats.intervals, level: input.level }
+  const guards: GuardReport[] = input.guards.map((g) => ({
+    name: g.name,
+    check: checkGuard(g.splits, g.limit, guardOptions),
+  }))
+  const short = guards.filter((g) => !g.check.ok).map((g) => g.name)
+  if (short.length > 0) {
+    return {
+      ...base,
+      guards,
+      action: "refused",
+      reasons: [reason("insufficient_samples", `too few samples for a guard interval: ${joinNames(short)}`, false)],
+    }
+  }
+  const over = guards.flatMap((g) =>
+    g.check.ok && !g.check.within ? [{ name: g.name, splits: g.check.splits.filter((s) => !s.within) }] : [],
+  )
+  if (over.length > 0) {
+    const fromTest = over.some((o) => o.splits.some((s) => s.split === "test"))
+    return {
+      ...base,
+      guards,
+      action: "revert",
+      reasons: [reason("guard_over_budget", `guard over budget: ${joinNames(over.map((o) => o.name))}`, fromTest)],
+    }
+  }
+
+  const stats = evaluateTargets(input.targets, input.stats)
+  if (!stats.ok) {
+    const names = [...new Set(stats.missing.map((m) => m.target))]
+    return {
+      ...base,
+      guards,
+      action: "refused",
+      reasons: [reason("insufficient_samples", `too few samples for a target interval: ${joinNames(names)}`, false)],
+    }
+  }
+  const withStats = { ...base, guards, targets: stats.targets }
+
+  const down = stats.targets.filter((t) => t.verdict === "down")
+  if (down.length > 0) {
+    const fromTest = down.some((t) => t.perSplit.test === "down")
+    return {
+      ...withStats,
+      action: "revert",
+      reasons: [reason("target_down", `target worse beyond noise: ${joinNames(down.map((t) => t.name))}`, fromTest)],
+    }
+  }
+
+  const up = stats.targets.filter((t) => t.verdict === "up")
+  if (up.length > 0) {
+    return {
+      ...withStats,
+      action: "keep",
+      reasons: [reason("target_up", `target improved: ${joinNames(up.map((t) => t.name))}`, false)],
+    }
+  }
+
+  const trainOnly = stats.targets.filter((t) => t.perSplit.train === "up" && t.perSplit.test !== "up")
+  if (trainOnly.length > 0) {
+    return {
+      ...withStats,
+      action: "revert",
+      reasons: [
+        reason("overfit_suspect", `improved on train only: ${joinNames(trainOnly.map((t) => t.name))}`, true),
+      ],
+    }
+  }
+
+  const testOnly = stats.targets.filter((t) => t.perSplit.test === "up" && t.perSplit.train !== "up")
+  if (testOnly.length > 0) {
+    const names = joinNames(testOnly.map((t) => t.name))
+    if (input.rerunDone) {
+      return {
+        ...withStats,
+        action: "revert",
+        reasons: [reason("test_only_gain_persisted", `improved on test only after a rerun: ${names}`, true)],
+      }
+    }
+    return {
+      ...withStats,
+      action: "rerun",
+      rerun: "double_reps",
+      reasons: [reason("test_only_gain", `improved on test only: ${names}`, true)],
+    }
+  }
+
+  return { ...withStats, action: "revert", reasons: [reason("no_change", "no change outside noise", false)] }
+}
