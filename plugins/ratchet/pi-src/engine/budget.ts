@@ -108,7 +108,7 @@ export function checkGuard(
     const loss = -c.mean
     const lossUpper = options.intervals ? lossUpperBound(c, options.level) : undefined
     const measured = lossUpper ?? loss
-    return { split, loss, ...(lossUpper === undefined ? {} : { lossUpper }), measured, within: atMostWithin(measured, limit) }
+    return { split, loss, ...(lossUpper === undefined ? {} : { lossUpper }), measured, within: atMostWithin(measured, limit, c.scale) }
   })
   const used = checks.reduce((m, c) => {
     const ratio = limit === 0 ? (!c.within ? Number.POSITIVE_INFINITY : 0) : Math.max(0, c.measured) / limit
