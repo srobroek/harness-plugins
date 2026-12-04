@@ -48,7 +48,7 @@ Follow `new-project` for Pi project packages, skills, prompt templates, and MCP 
 
 ## 4. Tracking and workflow (if chosen)
 
-- Beads: load `beads-guide` and read its `references/setup.md` after confirming the repository does not already use another tracker. If its git hooks are managed by another tool, use `bd init --skip-hooks`.
+- Beads: load the beads plugin's `beads-guide` skill and follow its setup reference after confirming the repository does not already use another tracker. If its git hooks are managed by another tool, use `bd init --skip-hooks`.
 - SpecKit: `speckit-setup` (needs `bd`). Journeys: `journey-init`.
 - For GitHub-specific branch protection, merge queues and CI lanes, load `delivery-git-workflow` and read its `repo-setup-parallel-agents.md` reference.
 - Worktrees: `references/worktrees.md` (the `worktrunk` plugin). For Rust, never set a global `CARGO_TARGET_DIR` (`ops-no-global-cargo-target`); caches follow `ops-toolchain-cache-policy`.

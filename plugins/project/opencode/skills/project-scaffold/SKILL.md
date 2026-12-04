@@ -92,7 +92,7 @@ Follow `new-project` for harness configuration, project-local plugins or package
 
 ## 5. Tracking and workflow (if chosen)
 
-- Beads: load `beads-guide` and read its `references/setup.md` after confirming the repository does not already use another tracker.
+- Beads: load the beads plugin's `beads-guide` skill and follow its setup reference after confirming the repository does not already use another tracker.
   If the repository's git hooks are managed by another tool, use `bd init --skip-hooks`.
 - SpecKit: `speckit-setup` (needs `bd`). Journeys: `journey-init`.
 - Release: `trunk-dev-release-setup`; release-please is the GitHub alternative.
