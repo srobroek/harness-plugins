@@ -6,62 +6,35 @@ Ported from the Oh My Pi `beads` plugin in
 
 ## What it does
 
+The plugin refuses no command because of policy. It does not refuse a `bd close`, a
+claim, `bd edit`, an unparseable command, a `for` loop or `gh pr create`; the skills and
+`bd prime` carry that guidance. What it keeps is data safety and bookkeeping.
+
 On every `shell` call (`tool.hook("execute.before")`), in this order, with one
 25-second budget for the whole call:
 
 1. Binary Git hooks: `bd hooks install` is refused and `bd init` gains
-   `--skip-hooks` when an existing hook is a binary executable.
-2. Gate admission: a mutating `bd` command waits for its store's automatic gates
-   to be verified (`bd gate list`, plus `bd gate check` when one could resolve).
-3. An unparseable command is refused.
-4. `bd edit` is refused: it opens `$EDITOR` and hangs the session.
-5. `bd update --status closed|done` is refused in favour of `bd close --reason`.
-6. `bd close` on a gate bead is refused (looked up with `bd show`).
-7. `bd unclaim` without `--if-assignee` is refused.
-8. A subagent command that clears or blanks the injected actor gets an advisory in the
+   `--skip-hooks` when an existing hook is a binary executable. This protects the
+   hook from being overwritten.
+2. A subagent command that clears or blanks the injected actor gets an advisory in the
    tool result. A main session chooses its own actor and gets none.
-9. The plugin refuses a `bd` write (any verb the write lock treats as one, such as `bd create` or `bd heartbeat`) when the ledger belongs to a different git repository
-   than the command's directory. Reads, `bd init` and `bd bootstrap` pass. So does a command
-   that assigns `BEADS_DIR=` itself (`BEADS_DIR=/path bd create ...` or an earlier
-   `export BEADS_DIR=...`), and so does the project's `options.store`. A `BEADS_DIR`
-   that only arrives through the environment is not a choice. One example is a variable
-   inherited from the shell that started a shared OpenCode server. `-C`, `--db`,
-   `--database` and `--global` name their own target and pass. The Claude Code hook has
-   no `options.store`, so a ledger in another repository needs the literal `BEADS_DIR=`
-   there. A `bd` the gate cannot place (behind `exec`, `env`, `xargs`, a shell string or a
-   substitution, quoted or not) is refused too while the default ledger is foreign, because it
-   may be a write. The same holds for a command that defines an `alias` or a shell function.
-   It also holds for a command name spelled with quotes or a backslash (`"b"d`, `\bd`).
-   Run each `bd` as its own simple command. The `bd-embedded-write-lock` gate controls this check. An unquoted `bd` operand of any
-   other command counts as a launch, so the write lock fails closed on `flock X bd create`.
-   A quoted `'bd'` operand names it and passes: `git diff -- 'bd'`.
+3. Each `bd` write to an embedded store is rewritten to run under
+   `bd-embedded-write-runner`, which holds the store's write lock for exactly the
+   life of the `bd` process. Two concurrent writers corrupt the Dolt journal, so this
+   serialisation stays, and it fails closed on a `bd` the planner cannot place (behind
+   `exec`, `env`, `xargs`, a shell string or a substitution), because an unserialised
+   write risks the database. The lock files are shared with the omp plugin. An
+   unparseable command that holds no `bd` write passes untouched.
+4. Every shell call of a subagent session starts with
+   `unset BEADS_ACTOR; export BD_ACTOR='opencode/<root-session>/<agent>/<session>'`.
+   A main session gets no prefix. The prefix is fixed text, not a parse of the command:
+   anything the command sets later wins through shell order and bd's precedence
+   (`--actor`, then `BEADS_ACTOR`, then `BD_ACTOR`). The actor gate only warns when a
+   command ends with no actor. Claim tooling should match an actor on its final
+   `/`-separated segment, the session id; the root session and agent name are context.
 
-   Threat model: this gate stops a ledger inherited by accident, such as a `BEADS_DIR`
-   that leaked from the shell that started the server. It does not stop deliberate shell
-   obfuscation. Out of scope are `eval`, indirect expansion, sourced scripts, aliases
-   defined outside the command and unknown wrapper binaries. The real fix is a clean
-   server environment.
-   Under a foreign ledger, a `bd` that follows a recognised wrapper (`flock`, `taskset`,
-   `timeout`, `sudo`, `xargs` and the like) is refused without parsing the wrapper's
-   arguments. A literal `BEADS_DIR=<path>` on the command line is the override.
-10. `gh pr create` without a `Bead:`, `Closes-Bead:` or `Bead-Id:` trailer is
-   refused in a repository with a live ledger that you can write to. The gate does not
-   decode shell: it reads one exact form (`gh pr create` or `gh pr new` alone, with one
-   `--body` or a relative regular `--body-file`) and refuses any other command that may
-   reach `gh pr create`, such as a chain, a wrapper, `env -S`, a `$'...'` word, a short-flag
-   cluster, `--fill`, or an alias. The refusal prints the accepted form.
-11. Each `bd` write to an embedded store is rewritten to run under
-    `bd-embedded-write-runner`, which holds the store's write lock for exactly the
-    life of the `bd` process. The lock files are shared with the omp plugin.
-12. Every shell call of a subagent session starts with
-    `unset BEADS_ACTOR; export BD_ACTOR='opencode/<root-session>/<agent>/<session>'`.
-    A main session gets no prefix. The prefix is fixed text, not a parse of the command:
-    anything the command sets later wins through shell order and bd's precedence
-    (`--actor`, then `BEADS_ACTOR`, then `BD_ACTOR`). The actor gate only warns when a
-    command ends with no actor. Claim tooling should match an actor on its final
-    `/`-separated segment, the session id; the root session and agent name are context.
-
-A refusal is thrown, so the model sees it as the tool error.
+A refusal from the binary-hook guard or the write lock is thrown, so the model sees it
+as the tool error.
 
 `shell.hook("create.before")` sets `BEADS_DIR` (the checkout's `.beads`, or the
 primary checkout's from a linked worktree) and clears `BEADS_DOLT_SHARED_SERVER`
@@ -76,33 +49,26 @@ marker as well: `unset HARNESS_BEADS_PIN; export BEADS_DIR=/path/.beads`. With
 `beads-dir-pin` off, the hook still drops an inherited pin but sets no new one. Sessions
 started before the upgrade keep the old marker until restarted.
 
-Every gate judges a `bd` write at the store the write lock runs it in. The lock's
-planner follows what the command does before the write:
+The write lock judges a `bd` write at the store the runner runs it in. Its planner
+follows what the command does before the write:
 
 - a `cd`
 - an `export BEADS_DIR=...` or `unset BEADS_DIR`
 - a command-local `BEADS_DIR=`
 
-Gate admission, the close gate's `bd show` lookup and the write lock share one
-resolution of that target, by the store's real path. The close gate reads each close's ids
-and target from the planner's own reading of the command, so a redirection such as `2>&1`
-or `> file` changes neither. A close the planner cannot place, such as one behind `env`
-or `sudo`, is refused when the command could select another store. A close the runner
-rewrote is placed like any other. The runner checks every write's
-store path again just before `bd` starts.
-
-The gates refuse these writes:
+The lock refuses these writes, because the store they land in is not settled:
 
 - A write whose store the shell chooses at run time, such as after
   `export BEADS_DIR=$X`, even when no ledger is in reach.
 - A write after an `export`, `unset` or `BEADS_DIR=` that may not run: behind `&&` or
   `||`, or inside `if`, `case` or a loop.
-- A write that the gates cannot read, such as inside `$(...)`, while a ledger is in reach.
+- A write that the planner cannot read, such as inside `$(...)`.
 - A write whose store changed between the check and the run: a link that moved, or a
   directory replaced by a link to another store. The runner also stops when the store no
   longer resolves. It stops before `bd` starts, and the command needs a second run.
 
-The gates still let reads through in these cases.
+Reads pass in these cases. The runner checks every write's store path again just before
+`bd` starts.
 
 `tool.hook("execute.after")` records successful claims per session in plugin
 storage, confirming each claim from the claim command's own `--json` output (a claim
@@ -115,9 +81,6 @@ text also carries its session-start advisories, once: a binary Git hook that Bea
 modified, the verdict a detached `bd dolt push` left in `.beads/last-push.log`
 (consumed when read), and an inherited `BEADS_DIR` that points at another
 repository's store.
-
-Only mutating `bd` commands wait for gate admission. A `subagent` spawn, a shell command
-that writes no bd store, and every read or edit pass without waiting on the ledger.
 
 ## Session lifecycle
 
@@ -278,15 +241,14 @@ An agent's own call returns the JSON only, for its own orientation. A `/beads-ov
 
 ## Options
 
-Every gate is on by default. Switch one off in the plugin options:
+Every remaining switch is on by default. Turn one off in the plugin options:
 
 ```json
-{ "gates": { "pr-bead-link-gate": { "enabled": false } } }
+{ "gates": { "binary-git-hooks": { "enabled": false } } }
 ```
 
-Gates: `beads-gate-admission`, `binary-git-hooks`, `bd-update-close-gate`,
-`bd-close-gate`, `bd-unclaim-gate`, `bd-actor-gate`, `pr-bead-link-gate`,
-`bd-embedded-write-lock`, `bd-editor-gate`, `beads-dir-pin`, `beads-prime`,
+Switches: `binary-git-hooks`, `bd-actor-gate`,
+`bd-embedded-write-lock`, `beads-dir-pin`, `beads-prime`,
 `beads-claim-tracking`, `beads-stop-nudge` (also the root-session release that
 follows it), `beads-claim-release`, `bd-lease-heartbeat`, `beads-session-advisories`,
 `beads-skills`. The lifecycle and the heartbeat read the claims that
@@ -395,7 +357,7 @@ It ships the skills and the two hooks in `hooks/claude-hooks.json`. Both hooks r
   inherited pin first, so `bd prime`, the advisories and the pin share one store. In a
   directory without a store, it writes `unset BEADS_DIR HARNESS_BEADS_PIN`, so Bash
   leaves the inherited ledger too.
-- `PreToolUse` on `Bash` runs the shell gates above, with every gate on. It skips a
+- `PreToolUse` on `Bash` runs the shell decision above. It skips a
   command that names none of `bd`, `git` and `gh`. A refusal denies the call. A rewrite replaces
   `command`. An advisory becomes context. Every Bash command of a subagent, gated or not,
   starts with
@@ -410,19 +372,19 @@ These parts stay OpenCode-only:
 - subagent routing
 - plugin options
 
-Without `bun`, session start falls back to `bd prime` and no gate runs. A hook that fails
+Without `bun`, session start falls back to `bd prime` and no guard runs. A hook that fails
 exits 0, so Claude Code carries on without it.
 
 ## pi
 
-`pi/extensions/beads.js` (source `pi-src/beads.ts`) is a pi extension. It runs the shell gates
-above on every `bash` call with every gate on, and it adds three pi-only gates and the
+`pi/extensions/beads.js` (source `pi-src/beads.ts`) is a pi extension. It runs the shell decision
+above on every `bash` call, and it adds the subagent handoff check and the
 `beads_preflight`, `beads_formulas` and `beads_overview` tools and the `/beads-overview`
 command. It injects no context: install
 [`npm:pi-beads-companion`](https://www.npmjs.com/package/pi-beads-companion) beside it for
 `bd prime` and the selected issue.
 
-A refusal blocks the call with `<cause>; <fix>. (beads gate <name>)`. A call that passes
+A data-safety refusal blocks the call with `<cause>; <fix>. (beads gate <name>)`. A call that passes
 gets two prefixes:
 
 - The store pin: `export` lines for `BEADS_DIR`, its `HARNESS_BEADS_PIN` marker and an empty
@@ -434,148 +396,6 @@ tell the child's writes from the parent's, but each session's `parentSession` he
 actor lists the session ids from the root down. A `--actor` flag or `BEADS_ACTOR=` in the
 command still wins. An embedded-store write runs under `bd-embedded-write-runner.js` beside
 the extension, which needs `bun` on `PATH`.
-
-### Gates only pi has
-
-The OpenCode plugin and the Claude Code hook do not run these gates.
-
-1. `bd-claim-gate`: these commands need each bead they name to be `in_progress` under this
-   session's actor or under a descendant's:
-
-   - `bd close` and `bd done`
-   - `bd update` that changes `--status`/`-s`, `--assignee`/`-a` or `--defer`, other than a
-     `--claim`
-
-   Other `bd update` flags (notes, title, description, design, acceptance, labels, priority,
-   metadata, parent) and `bd comment`/`bd comments add` edit the bead's record, not its work, so
-   any session may run them: a lead can annotate an epic or a child's bead without claiming it.
-   Redirections such as `>/dev/null` or `2>&1` name no bead.
-
-   `pi/<root>/<child>` descends from `pi/<root>`. A parent can therefore close the bead its
-   child claimed, but the child cannot close the parent's. Name the ids as literal words. The
-   gate reads the claim with `bd show --json` from the store the write lands in. It refuses
-   the command when bd cannot answer.
-
-   To reopen a blocked bead you still own, use this exact form with the full ID and your literal actor:
-   `bd update FULL_ID --status open --if-status blocked --if-assignee ACTOR`.
-   Both guards must still match when `bd` writes. Claim the open bead before doing more work.
-
-   An `in_progress` bead with no assignee belongs to nobody, and bd refuses to `--claim` it.
-   Any session may reopen it with this exact form:
-   `bd update FULL_ID --status open --if-status in_progress --if-assignee ''`.
-   The `''` guard makes `bd` write only while nobody holds the bead. Then run `bd update FULL_ID --claim`.
-2. `bd-close-evidence-gate`: a close needs `--reason` (or `-r`, or a readable `--reason-file`)
-   that names checkable evidence, as `rule://beads-evidence` asks. The gate accepts any of
-   these:
-
-   - a backticked command, or a tool command such as `bun test x.test.ts` (a git command
-     counts when it names git, or a wrapper listed in `gitWrappers`)
-   - a path or a file name
-   - a commit SHA, a PR or issue reference, or a URL
-   - a test count or an exit code
-
-   A reason such as `done` or `N/A` fails this gate.
-
-   pi passes no options to an extension. This gate reads `gitWrappers`, one of the two beads
-   options on pi, from the `beads` key of pi's user settings, `~/.pi/agent/settings.json` (or
-   `settings.json` under `PI_CODING_AGENT_DIR`), for example
-   `{ "beads": { "gitWrappers": ["git", "<wrapper>"] } }`. The gate ignores a project's
-   `.pi/settings.json`, so a repository cannot widen what counts as evidence. The default is
-   `["git"]` and a list replaces it. A `beads` value that is not an object leaves only `git` and
-   warns at session start. So does a `settings.json` that is unreadable or not valid JSON.
-3. `write-claim-gate`: in a pi-subagents child, `edit` and `write` need a claim. The rule
-   covers a file in a checkout with a Beads store: the child must hold at least one
-   `in_progress` claim in that store. The gate asks
-   `bd list --assignee <actor> --status in_progress`. A confirmed claim counts for 30 seconds,
-   and the gate asks again after any `bd` write. The gate leaves the interactive root session
-   and its `/fork` or `/clone` copies alone. A session counts as a child in two cases:
-
-   - it runs in a detached pi-subagents runner (`PI_SUBAGENT_CHILD=1`)
-   - its session file sits under its parent's pi-subagents session directory.
-
-   The gate resolves a tool path the way pi 1.6.1 and 1.7.0 `edit` and `write` do:
-
-   - a leading `@` is dropped
-   - Unicode spaces become plain spaces
-   - `~` expands to the home directory
-   - a `file://` URL becomes a path
-
-   A child's write to a path pi cannot resolve, such as a URL with a remote host, is refused.
-
-   The claim is asked of the store where the written file really sits. The gate takes an
-   existing file's real path from the operating system. A new file is placed under its
-   deepest existing directory's real path. The lookup, its working directory and the
-   30-second cache all use that store. These writes are refused:
-
-   - a write through a dangling link, a link loop or an unreadable directory
-   - a write into a directory whose store discovery fails, since it may hold a store. These
-     count as a failure:
-     - Git not running, or a timeout
-     - a Git failure other than "not a git repository"
-     - malformed Git output, or output that the checkout's own `.git` metadata does not name
-
-   Only a definite absence skips the claim. Absence is looked up again on every write, so a
-   store created meanwhile is gated at once.
-
-   A retired store takes no claims. To let a child write beside one without a bd lookup, list
-   the store in the `beads` key of pi's user settings, next to `gitWrappers`:
-
-   ```json
-   { "beads": { "retiredStores": [{ "repository": "/real/path/repo/.git", "store": "/real/path/repo/.beads" }] } }
-   ```
-
-   - `repository` is the primary checkout's Git common directory and `store` is the `.beads`
-     beside it. Both must be absolute real paths with no symbolic link.
-   - A write skips the claim only when all of these hold:
-     - the store that the written directory and its real path both resolve is that `store`.
-       A linked worktree resolves the primary checkout's store.
-     - the file pi opens is missing, or is a regular file with one link
-     - a hardened `git rev-parse` from the real directory names that `repository`, from a
-       work tree Git registered for it
-     - a linked worktree's `.git` file and its `gitdir` back-pointer are each one line in a
-       regular file of at most 4096 bytes. Each is read without following a link or waiting
-       on a FIFO. The back-pointer names that same `.git` file.
-     - the environment sets no repository selector, such as `GIT_DIR` or `GIT_WORK_TREE`
-     - the store has no `redirect` file
-     - `.beads/RETIRED` is a regular file, read from one descriptor without following a link.
-       It holds at most 4096 bytes and no NUL byte, and may be empty or executable.
-   - Any other answer keeps the claim gate in force. A malformed entry is dropped with a
-     session-start warning.
-   - Only this settings entry grants the opt-out. The gate ignores a committed or new
-     `RETIRED` marker with no entry, a project `.pi/settings.json`, and a borrowed `.git` file
-     or link.
-   - The entry covers only this file-tool gate. Shell gates, the embedded-store write lock
-     and the PR gate do not change, and neither does any store that is not listed.
-
-   A child's `edit` and `write` may not change the user settings file this plugin loaded:
-
-   - When the file exists, the check compares file identity. A symbolic or hard link, or any
-     spelling the file system maps to the file, is refused. A distinct file is allowed.
-   - When the file does not exist yet, a path that would create it is refused. The check
-     compares the missing names without case on every file system.
-   - A target that cannot be looked up is refused.
-
-   So a child cannot grant itself the opt-out through pi's file tools. The root session can
-   still edit the file. These checks guard against mistakes in pi's file tools and do not prove
-   who is asking. A child runs as the same user. Its `bash` can still write files and settings,
-   or start processes, without a claim.
-4. `bd-epic-host-gate` (federated ledger): a claim must name its bead literally. `bd ready
-   --claim`, `bd update --claim` with no id and a computed id are refused. A literal `bd update ID
-   --claim` or `bd claim ID` is refused when `remote_workers_host=<label>` metadata, on the bead or on
-   any ancestor, names another host than this machine's. The gate compares labels without case.
-   Every label on the chain must match, so a nearer bead cannot override its epic. This machine
-   is `BEADS_NODE_ID`, else the short hostname. The actor does not name a host. When neither is
-   known, the host is unknown, and any reservation refuses the claim. The gate follows each
-   bead's parent edge (`parent`, or a `parent-child` dependency) with `bd show --json` to the
-   root, reading at most eight ancestors. It refuses when the walk is incomplete: a failed read,
-   a missing parent, two parents, unreadable metadata, a cycle, or a deeper chain. The epic's
-   owner releases the epic by moving the field:
-   `bd update EPIC --set-metadata remote_workers_host=<label>`.
-5. `bd-reclaim-host-gate`: `bd reclaim --any-replica` is refused unless bd receives a literal,
-   nonempty `--id`, because without one bd reverts the stale leases of every other host, live
-   ones included. The gate reads the words bd receives, so a redirection target or another
-   flag's value spelled `--id` does not count. `bd reclaim --any-replica --id ID` passes, for a
-   host that is gone for good.
 
 ### `beads_preflight`
 
@@ -625,7 +445,7 @@ These parts stay OpenCode-only:
 - claim tracking and lease heartbeats
 - the stop nudge and guarded claim release
 - subagent routing (`bead-agent-routing`) and the fork notice
-- session-start advisories and the plugin options (pi reads only `gitWrappers` and `retiredStores`, above)
+- session-start advisories and the plugin options (pi reads no plugin options)
 
 # Project ledger store
 

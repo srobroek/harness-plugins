@@ -1923,10 +1923,6 @@ function readBounded(path, maxBytes = MAX_LEDGER_FILE_BYTES) {
     return { kind: "absent" };
   return read.kind === "bytes" ? { kind: "text", text: read.bytes.toString("utf8") } : { kind: "unreadable" };
 }
-function readSmallRegularFile(path) {
-  const read = readBounded(path);
-  return read.kind === "text" ? read.text : undefined;
-}
 
 // lib/src/bd-embedded-write-lock.ts
 var LOCK_NAME = "omp-embedded-write.lock";
@@ -2470,45 +2466,6 @@ function commandName(word) {
 function operatorAt(items, index) {
   const item = items[index];
   return item?.kind === "operator" ? item.operator : undefined;
-}
-function scannedBdCalls(command) {
-  const scan = scanShell(command);
-  if (!scan.complete)
-    return;
-  const calls = [];
-  for (const item of scan.items) {
-    if (item.kind !== "command")
-      continue;
-    const shape = shapeOf(item, command);
-    if (shape.kind === "bd")
-      calls.push({ argv: shape.args, assignments: shape.assignments });
-    else if (shape.kind === "runner")
-      calls.push({ argv: shape.child.slice(1), assignments: shape.assignments });
-  }
-  return calls;
-}
-function scannedBdLaunches(command) {
-  const scan = scanShell(command);
-  if (!scan.complete)
-    return;
-  const calls = [];
-  for (const item of scan.items) {
-    if (item.kind !== "command")
-      continue;
-    const shape = shapeOf(item, command);
-    if (shape.kind !== "other" || shape.head === undefined || shape.head.expands)
-      continue;
-    if (NAME_ONLY[commandName(shape.head)] === true)
-      continue;
-    if (commandName(shape.head) === "command" && commandLooksUp(shape.args))
-      continue;
-    const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd");
-    if (at < 0)
-      continue;
-    const assignments = [...shape.assignments, ...shape.args.slice(0, at).filter((word) => ASSIGNMENT3.test(word.value))];
-    calls.push({ argv: shape.args.slice(at + 1), assignments });
-  }
-  return calls;
 }
 function shapeOf(command, source) {
   const { words } = command;

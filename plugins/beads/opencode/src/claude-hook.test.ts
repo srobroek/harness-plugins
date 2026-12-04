@@ -3,7 +3,6 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { type ClaudeDeps, CONTEXT_CAP, claudeDecision, type HookInput, sessionContext, sessionStart } from "./claude-hook.ts"
-import { GateAdmitter } from "./gate-admission.ts"
 
 let root = ""
 beforeAll(() => {
@@ -15,10 +14,8 @@ afterAll(() => {
 
 const deps = (): ClaudeDeps => ({
   env: { PATH: process.env.PATH },
-  admitter: new GateAdmitter(async () => ({ output: "null" })),
   pinFor: () => undefined,
   runnerLookup: () => ({ interpreter: "/opt/bun", script: "/opt/beads/dist/bd-embedded-write-runner.js" }),
-  repositoryControl: () => false,
 })
 
 const bash = (command: string, extra: Partial<HookInput> = {}): HookInput => ({
@@ -33,36 +30,16 @@ const bash = (command: string, extra: Partial<HookInput> = {}): HookInput => ({
 describe("claudeDecision", () => {
   test.each([
     ["a quote-split gh", "g''h pr create --title t --body x"],
-    ["a backslash in gh", "g\\h pr create --title t --body x"],
-    ["a double-quoted g", '"g"h pr create --title t --body x'],
-  ])("a gated repository refuses %s even though the raw command has no gh word", async (_name, command) => {
-    const output = await claudeDecision(bash(command), { ...deps(), repositoryControl: () => ({ kind: "controlled" }) })
-    expect(output?.hookSpecificOutput).toMatchObject({ permissionDecision: "deny" })
-    expect(output?.hookSpecificOutput.permissionDecisionReason).toEndWith("(beads gate pr-bead-link-gate)")
-  })
-
-  test.each([
     ["a variable command word with pr create", "$GH pr create --title t --body x"],
-  ])("a gated repository refuses %s", async (_name, command) => {
-    const output = await claudeDecision(bash(command), { ...deps(), repositoryControl: () => ({ kind: "controlled" }) })
-    expect(output?.hookSpecificOutput).toMatchObject({ permissionDecision: "deny" })
-    expect(output?.hookSpecificOutput.permissionDecisionReason).toEndWith("(beads gate pr-bead-link-gate)")
-  })
-
-  test("a command with no $, backtick, bd, git or gh still skips the gates", async () => {
-    const controlled = { ...deps(), repositoryControl: () => ({ kind: "controlled" as const }) }
-    expect(await claudeDecision(bash("ls -l notes.md"), controlled)).toBeUndefined()
+    ["a plain gh pr create", "gh pr create --title t --body x"],
+    ["a for loop over beads", "for b in 1 2; do bd update proj-$b --claim; done"],
+  ])("%s is not refused", async (_name, command) => {
+    const output = await claudeDecision(bash(command), deps())
+    expect(JSON.stringify(output ?? {})).not.toContain("deny")
   })
 
   test("a command with no bd, git or gh word, even without its quotes, still runs unchanged", async () => {
     expect(await claudeDecision(bash("echo 'hello' && ls \"x\""), deps())).toBeUndefined()
-  })
-
-  test("denies a gate refusal and names the gate", async () => {
-    const output = await claudeDecision(bash("bd edit proj-1"), deps())
-    expect(output?.hookSpecificOutput).toMatchObject({ hookEventName: "PreToolUse", permissionDecision: "deny" })
-    expect(output?.hookSpecificOutput.permissionDecisionReason).toContain("`bd edit` opens $EDITOR")
-    expect(output?.hookSpecificOutput.permissionDecisionReason).toEndWith("(beads gate bd-editor-gate)")
   })
 
   test("a subagent's bd command gets its actor, and the rest of the tool input is kept", async () => {

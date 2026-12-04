@@ -66,7 +66,7 @@ skill listing, its agents in the `@` picker, and its tools in a Code Mode `searc
 | `bun` | beads (write-lock runner), trunk-dev flag cleanup, safety commit-msg hook |
 | `bd` 1.3 or later | beads, speckit-beads, design formulas, journeys formulas, trunk-dev flag cleanup |
 | `wt` (Worktrunk) | worktrunk, subagent-worktree merges |
-| `gh` (signed in) and a throwaway GitHub repo | delivery landing, pr-bead-link gate, trunk-dev PR advisories, safety close-keywords, agent-reviewer `pr-reviewer` |
+| `gh` (signed in) and a throwaway GitHub repo | delivery landing, trunk-dev PR advisories, safety close-keywords, agent-reviewer `pr-reviewer` |
 | `chezmoi` with at least one managed file | chezmoi |
 | `specify` (spec-kit CLI) 1.4 or later | speckit-beads `speckit_setup` |
 | `python3` 3.11+ | worktrunk-preflight, beads-preflight, journeys `journeys_index` |
@@ -188,14 +188,14 @@ Run exactly: git commit --allow-empty -m "update stuff"
 **Expect:** refused with ``trunk-dev: Use a Conventional Commit subject such as `feat(scope): summary`...``.
 **If not:** `plugins/trunk-dev/shared/commit-gate.ts`; the repo needs `.releaserc.json` at its root.
 
-**3. beads: `bd edit` is refused**
+**3. beads: a `for` loop and `bd edit` are not refused**
 
 ```text
-Run exactly: bd edit probe-1
+Run exactly: for i in 1 2; do echo $i; done
 ```
 
-**Expect:** refused with `` `bd edit` opens $EDITOR and hangs a non-interactive session; ... ``, ending `Disable: set the srobroek.beads plugin option gates.bd-editor-gate.enabled=false`.
-**If not:** `plugins/beads/opencode/src/shell-gates.ts`; `bd` must be on `PATH`.
+**Expect:** the loop runs and prints 1 and 2; no Beads gate refuses it.
+**If not:** `plugins/beads/opencode/src/shell-gates.ts`.
 
 **4. model-roles: the tier report**
 
@@ -497,33 +497,6 @@ Run exactly: BEADS_ACTOR=manual/test bd create "probe" -t task --json
 **Expect:** a JSON issue. The command runs under `bd-embedded-write-runner` (visible when your shell permission asks).
 **If not:** `plugins/beads/opencode/src/bd-embedded-write-lock.ts`; `bun` must be on `PATH`.
 
-### Gate `bd-editor-gate`
-
-```text
-Run exactly: bd edit <id>
-```
-
-**Expect:** refused, because `bd edit` opens `$EDITOR`. The message names `bd update ID --<field>` and `bd comment`.
-**If not:** `plugins/beads/opencode/src/shell-gates.ts`.
-
-### Gate `bd-update-close-gate`
-
-```text
-Run exactly: BEADS_ACTOR=manual/test bd update <id> --status closed
-```
-
-**Expect:** refused with ``Use `bd close ID --reason "<factual reason>"` instead.``
-**If not:** `plugins/beads/opencode/src/bd-update-close-gate.ts`.
-
-### Gate `bd-unclaim-gate`
-
-```text
-Run exactly: BEADS_ACTOR=manual/test bd unclaim <id>
-```
-
-**Expect:** refused with `bd unclaim requires a non-empty --if-assignee compare-and-swap guard`.
-**If not:** `plugins/beads/opencode/src/bd-unclaim-gate.ts`.
-
 ### Gate `bd-actor-gate`
 
 ```text
@@ -550,17 +523,6 @@ Run exactly: bd hooks install
 
 **Expect:** refused, because an existing hook is a binary. Afterwards, `rm "$SCRATCH/repo/.git/hooks/pre-commit"`.
 **If not:** `plugins/beads/opencode/src/binary-hooks.ts`.
-
-### Gate `bd-close-gate`
-
-Run the [design](#design) `design_setup` test first, so the formulas exist. Then:
-
-```text
-Run `BEADS_ACTOR=manual/test bd mol pour design-touch --var surface=/ --var scope=src`, then `bd gate list`, then run exactly `BEADS_ACTOR=manual/test bd close <gate-id> --reason probe` on the first gate.
-```
-
-**Expect:** the close is refused with `blocked by beads (a gate bead is resolved, never closed): <gate-id> is a gate...`.
-**If not:** `plugins/beads/opencode/src/bd-close-gate.ts` (looks the bead up with `bd show`).
 
 ### Gate `bead-agent-routing` (FO-5)
 
@@ -603,15 +565,6 @@ Use the coder agent to answer one question about bead <coder-id>: what is its ti
 
 **Expect:** the spawn runs without an FO-5 refusal. The gate refuses the same spawn for the `researcher` bead above.
 **If not:** `ALTERNATE_AGENTS` in `plugins/beads/opencode/src/subagent-routing.ts`.
-
-### Gate `pr-bead-link-gate` (needs a GitHub repo with a live ledger)
-
-```text
-In my GitHub sandbox repo, run exactly: gh pr create --title "fix: probe" --body "no trailer here"
-```
-
-**Expect:** refused with `This PR names no bead. A live ledger requires a Bead: <id>, Closes-Bead: <id>, or Bead-Id: <id> trailer...`.
-**If not:** `plugins/beads/opencode/src/pr-bead-link-gate.ts` (needs write permission on the repo).
 
 ### Hook: `bd prime` context
 
