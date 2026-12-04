@@ -89,7 +89,7 @@
       "name": "find-tools",
       "description": "Discover and vet plugins, skills and MCP servers across local inventory, catalogs and public registries, without installing anything.",
       "source": "./plugins/find-tools/omp",
-      "version": "0.6.2",
+      "version": "1.0.0",
       "category": "development"
     },
     {
@@ -124,14 +124,14 @@
       "name": "modes",
       "description": "Debug, refactor and concept agents with plan-style mode reminders: root-cause diagnosis in a scratch worktree, behaviour-preserving refactoring, and design iteration.",
       "source": "./plugins/modes/omp",
-      "version": "1.7.1",
+      "version": "2.0.0",
       "category": "development"
     },
     {
       "name": "project",
       "description": "Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license.",
       "source": "./plugins/project/omp",
-      "version": "1.5.1",
+      "version": "2.0.1",
       "category": "productivity"
     },
     {
@@ -159,14 +159,14 @@
       "name": "trunk-dev",
       "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: Conventional Commit and main-push gates, skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
       "source": "./plugins/trunk-dev/omp",
-      "version": "1.1.0",
+      "version": "2.0.0",
       "category": "development"
     },
     {
       "name": "worktrunk",
       "description": "Worktrunk (wt) skills: work in linked worktrees and run deterministic preflight checks before an agent run or merge.",
       "source": "./plugins/worktrunk/omp",
-      "version": "0.8.0",
+      "version": "1.0.0",
       "category": "development"
     }
   ]

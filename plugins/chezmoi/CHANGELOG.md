@@ -1,3 +1,16 @@
+## chezmoi [1.0.0](https://github.com/srobroek/harness-plugins/compare/chezmoi--v0.7.2...chezmoi--v1.0.0) (2026-12-04)
+
+### ⚠ BREAKING CHANGES
+
+* **beads:** @srobroek/pi-safety no longer ships child-gates or
+child-gates-plan.js. Install @srobroek/pi-child-gates for them.
+
+* chore: update bun.lock for the child-gates workspace
+
+### Bug Fixes
+
+* **beads:** escaped quotes and cd prefix in gates; child-gates as its own package ([21cb2eb](https://github.com/srobroek/harness-plugins/commit/21cb2eb1917d4473e5c250155962e6b9a7441c13))
+
 ## chezmoi [0.7.2](https://github.com/srobroek/harness-plugins/compare/chezmoi--v0.7.1...chezmoi--v0.7.2) (2026-11-24)
 
 ## chezmoi [0.7.1](https://github.com/srobroek/harness-plugins/compare/chezmoi--v0.7.0...chezmoi--v0.7.1) (2026-11-24)

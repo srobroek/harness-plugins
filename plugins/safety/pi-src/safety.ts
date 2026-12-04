@@ -26,6 +26,7 @@ import {
   type ToolResultEventResult,
 } from "@earendil-works/pi-coding-agent"
 import { leadingCd } from "@srobroek/opencode-lib"
+import { childGatesAnswers, noChildGatesWarning } from "@srobroek/opencode-lib/child-gates-presence"
 import type { ExternalDirectory } from "@srobroek/opencode-lib/external-directories"
 import { type ProviderTypes, readProviderTypes } from "@srobroek/opencode-lib/fnox-config"
 import { readGitWrappers } from "@srobroek/opencode-lib/git-wrappers"
@@ -45,7 +46,6 @@ import { createPackageAdvisor } from "../shared/package-investigate.ts"
 import { type DecisionID, type ReviewOptions, reviewPermission } from "../shared/permission.ts"
 import { createRedactor, type RedactOptions, type Redactor, readRedactOptions } from "../shared/redact.ts"
 import { type ApprovalMode, type Approvals, type Call, COMMAND_DESCRIPTION, createApprovals, readApprovalMode, SUBCOMMANDS } from "./approvals.ts"
-import { childGatesAnswers, noChildGatesWarning } from "./child-gates/presence.ts"
 import { SYSTEM_GATE_IDS, type SystemGateID, type SystemGateOptions, systemGate } from "./system-gates.ts"
 
 export type PiFeatureID =

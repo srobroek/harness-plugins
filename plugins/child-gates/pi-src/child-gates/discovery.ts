@@ -14,13 +14,13 @@
 
 import { readFile, realpath, stat } from "node:fs/promises"
 import path from "node:path"
+import { FANOUT_CHILD_SOURCE, LAUNCH_TOOLS, type ToolInfo } from "@srobroek/opencode-lib/child-gates-presence"
 import { supportsPlacementAdmission } from "./admission.ts"
 
-/** The tools that start a child from a tool call; pi-subagents registers both. */
-export const LAUNCH_TOOLS: readonly string[] = ["subagent", "subagent_launch"]
+export { FANOUT_CHILD_SOURCE, LAUNCH_TOOLS, type ToolInfo }
 
-/** One tool as `pi.getAllTools()` reports it; only the provenance matters here. */
-export type ToolInfo = { name: string; sourceInfo?: { path?: string; baseDir?: string } }
+/** The tools that start a child from a tool call; pi-subagents registers both. */
+
 
 /** A problem that keeps the gates out of force. `package` and `reason` name no host path, so they may travel. */
 export type GateProblem = { package: string; reason: string }
@@ -46,8 +46,6 @@ export type Discovery = {
 }
 
 const PI_SUBAGENTS = "pi-subagents"
-/** The source pi reports for the launch tools pi-subagents gives a child session. */
-export const FANOUT_CHILD_SOURCE = "<inline:pi-subagents:fanout-child>"
 /** Why a child session whose launch tools come from both the child factory and a file is refused. */
 export const MIXED_SOURCES_REASON =
 	"pi reports launch tools from both pi-subagents' child factory and a file, so child-gates cannot tell which gates a launch uses"

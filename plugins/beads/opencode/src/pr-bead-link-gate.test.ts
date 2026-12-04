@@ -147,10 +147,14 @@ describe("a PR for another repository", () => {
     expect(asked).toEqual([])
   })
 
-  test("no ledger at the session directory is never gated, whatever the target", () => {
+  test("another repository is judged by its own ledger even when the session directory has none", () => {
     const none = mkdtempSync(join(tmpdir(), "beads-none-"))
     try {
-      expect(repositoryControlFor("other/repo", none, lookups("me/here", () => ({ kind: "controlled" })).deps)).toBe(false)
+      expect(repositoryControlFor("other/repo", none, lookups("me/here", () => ({ kind: "controlled" })).deps)).toEqual({ kind: "controlled" })
+      expect(repositoryControlFor("other/repo", none, lookups("me/here", () => false).deps)).toBe(false)
+      // The checkout's own repository, or no repository at all, still follows the session directory.
+      expect(repositoryControlFor("me/here", none, lookups("me/here", () => ({ kind: "controlled" })).deps)).toBe(false)
+      expect(repositoryControlFor(null, none, lookups("me/here", () => ({ kind: "controlled" })).deps)).toBe(false)
     } finally {
       rmSync(none, { recursive: true, force: true })
     }
@@ -441,6 +445,51 @@ describe("decidePrBeadLink", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  describe("a literal `cd DIR &&` prefix", () => {
+    test("reads the body file from DIR and passes a form that names a bead", () => {
+      const session = mkdtempSync(join(tmpdir(), "beads-pr-session-"))
+      const repo = mkdtempSync(join(tmpdir(), "beads-pr-repo-"))
+      try {
+        writeFileSync(join(repo, "ok.md"), "Adds a thing.\n\nBead: a-1\n")
+        expect(decide(`cd ${repo} && gh pr create --title t -F ok.md`, controlled, session)).toBeNull()
+        expect(decide(`cd ${repo} && gh pr create --title t -F ok.md`, controlled, repo)).toBeNull()
+      } finally {
+        rmSync(session, { recursive: true, force: true })
+        rmSync(repo, { recursive: true, force: true })
+      }
+    })
+
+    test("asks for control and the ledger note at DIR, not at the session directory", () => {
+      const dirs: string[] = []
+      const deps: PrBeadLinkDeps = {
+        control: (_repo, dir) => {
+          dirs.push(dir)
+          return { kind: "controlled" }
+        },
+        note: (dir) => {
+          dirs.push(`note:${dir}`)
+          return undefined
+        },
+      }
+      expect(decide("cd /work/other && gh pr create --title t --body x", deps, "/work/session")?.block).toBe(true)
+      expect(dirs).toEqual(["/work/other", "note:/work/other"])
+    })
+
+    test("a relative DIR resolves against the session directory", () => {
+      const dirs: string[] = []
+      const control: PrBeadLinkDeps["control"] = (_repo, dir) => {
+        dirs.push(dir)
+        return false
+      }
+      decide("cd sub && gh pr create --title t --body x", { control }, "/work")
+      expect(dirs).toEqual(["/work/sub"])
+    })
+
+    test("anything after the gh pr create form is still refused", () => {
+      expect(decide("cd /work/other && gh pr create --title t --body x | tail -3", controlled, "/work")?.reason).toContain("not the only command")
+    })
   })
 
   test("the repository lookup gets the --repo of the form, or null when the form is refused", () => {
