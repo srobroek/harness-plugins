@@ -2559,8 +2559,8 @@ function checkSpendLimitPriceable(rows, book, maxUsd) {
 // plugins/ratchet/pi-src/runner.ts
 import { execFileSync as execFileSync3, spawn as spawn2 } from "child_process";
 import { createHash as createHash5 } from "crypto";
-import { existsSync as existsSync6, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync5, realpathSync as realpathSync4, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "fs";
-import { basename as basename3, dirname as dirname5, isAbsolute as isAbsolute2, join as join4, relative as relative2, resolve as resolve4 } from "path";
+import { existsSync as existsSync6, lstatSync as lstatSync2, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync5, realpathSync as realpathSync4, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "fs";
+import { basename as basename3, dirname as dirname5, isAbsolute as isAbsolute2, join as join4, relative as relative2, resolve as resolve4, sep as sep4 } from "path";
 import { StringDecoder } from "string_decoder";
 var runsForward = (rep) => rep % 4 === 0 || rep % 4 === 3;
 function buildSchedule(opts) {
@@ -2728,6 +2728,7 @@ function runProcess(command, cwd, env, timeoutMs, signal, onSpawn) {
     });
     child.on("exit", (code) => {
       exitCode = code ?? 1;
+      clearTimeout(timer);
       startDrain();
     });
     child.on("close", (code) => finish(code ?? exitCode ?? 1));
@@ -2873,18 +2874,40 @@ function worktreeRoot(dir) {
     return canonical(dir);
   }
 }
+function symlinkInside(tree, path) {
+  const full = resolve4(path);
+  const parts = full.split(sep4).filter((p) => p !== "");
+  let cur = sep4;
+  for (const part of parts) {
+    cur = join4(cur, part);
+    let link = false;
+    try {
+      link = lstatSync2(cur).isSymbolicLink();
+    } catch {
+      return;
+    }
+    if (link && isInside(tree, dirname5(cur)))
+      return cur;
+  }
+  return;
+}
 function checkArms(cfg) {
   for (const arm of cfg.arms) {
     const tree = worktreeRoot(arm.cwd);
     if (isInside(arm.cwd, cfg.runDir) || isInside(tree, cfg.runDir))
       throw new Error(`run directory ${cfg.runDir} is inside the measured tree ${tree} of ${arm.variant}; keep run data outside every worktree (see paths.ts: runDir)`);
+    const link = symlinkInside(tree, cfg.runDir);
+    if (link !== undefined)
+      throw new Error(`run directory ${cfg.runDir} passes through the symlink ${link} inside the measured tree ${tree} of ${arm.variant}; use a real path outside every worktree`);
   }
   for (const arm of cfg.arms)
     if (arm.commit !== undefined && !cfg.checkout)
       throw new Error(`arm ${arm.variant} names commit ${arm.commit}; a checkout function is required to pin it`);
   const byCwd = new Map;
-  for (const arm of cfg.arms)
-    byCwd.set(canonical(arm.cwd), [...byCwd.get(canonical(arm.cwd)) ?? [], arm]);
+  for (const arm of cfg.arms) {
+    const root = worktreeRoot(arm.cwd);
+    byCwd.set(root, [...byCwd.get(root) ?? [], arm]);
+  }
   let shared = false;
   for (const [cwd, group] of byCwd) {
     if (group.length < 2)
@@ -3387,6 +3410,7 @@ async function runMeasurement(cfg) {
       RATCHET_OUT: outDir,
       RATCHET_TRACE: !cfg.batch && trace.has(unit.cases[0]) ? "1" : "0"
     });
+    env.GIT_CEILING_DIRECTORIES = [env.GIT_CEILING_DIRECTORIES, dirname5(realpathSync4(cfg.runDir))].filter(Boolean).join(":");
     if (cfg.batch) {
       const file = join4(outDir, "cases.txt");
       writeFileSync4(file, `${unit.cases.join(`
@@ -3402,7 +3426,7 @@ async function runMeasurement(cfg) {
     }
     if (cfg.checkout && unit.commit !== undefined) {
       await settleInflight(runRoot);
-      await waitWorktreeIdle(canonical(unit.cwd), cfg.idleWaitMs ?? IDLE_WAIT_MS);
+      await waitWorktreeIdle(worktreeRoot(unit.cwd), cfg.idleWaitMs ?? IDLE_WAIT_MS);
       try {
         await cfg.checkout({ variant: unit.variant, cwd: unit.cwd, commit: unit.commit });
       } catch (e) {
@@ -3527,7 +3551,7 @@ async function runMeasurement(cfg) {
   }, STOP_POLL_MS) : undefined;
   const pinned = cfg.arms.some((a) => a.commit !== undefined);
   const width = cfg.interleave || sharedCheckout || pinned ? 1 : Math.max(1, cfg.concurrency);
-  const leaseKeys = [...new Set(cfg.arms.filter((a) => a.commit !== undefined).map((a) => canonical(a.cwd)))].sort();
+  const leaseKeys = [...new Set(cfg.arms.filter((a) => a.commit !== undefined).map((a) => worktreeRoot(a.cwd)))].sort();
   const leases = [];
   try {
     for (const key of leaseKeys)
