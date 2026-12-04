@@ -452,7 +452,7 @@ describe("review fixes: analyzer spend", () => {
       const lines = readFileSync(join(runDir(worktree, "bg4"), "spend.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l))
       expect(lines).toHaveLength(1)
       expect(lines[0].cost_usd).toBeCloseTo(1.3, 9)
-      expect(readState(statePath(worktree, "bg4"))?.unknownSpend).toEqual(["bg-4"])
+      expect(readState(statePath(worktree, "bg4"))?.unknownSpend ?? []).toEqual([])
       writeFileSync(join(worktree, "src", "a.txt"), "2\n")
       const r = await attempt(f, ctx)
       expect(r?.isError).toBe(true)
@@ -495,6 +495,46 @@ describe("review fixes: analyzer spend", () => {
       expect(() => readFileSync(join(runDir(other, "bg7b"), "spend.jsonl"), "utf8")).toThrow()
     })
   })
+  describe("subagent calls under a cap", () => {
+    const call = (f: ReturnType<typeof fakePi>, ctx: unknown, input: unknown) =>
+      Promise.all((f.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName: "subagent", toolCallId: "tc", input }, ctx)))
+    const blocked = (rs: unknown[]) => rs.some((r) => (r as { block?: boolean } | undefined)?.block === true)
+    const launches: [string, unknown][] = [
+      ["agent and task", { agent: "a", task: "t" }],
+      ["tasks", { tasks: [{ agent: "a", task: "t" }] }],
+      ["chain", { chain: [{ agent: "a", task: "t" }] }],
+      ["workflow", { workflow: "w" }],
+      ["options.script", { options: { script: "export default 1" } }],
+      ["options.script with action status", { action: "status", options: { script: "export default 1" } }],
+      ["null action with an agent", { action: "null", agent: "a", task: "t" }],
+      ["resume", { action: "resume", id: "r" }],
+      ["steer", { action: "steer", id: "r", message: "m" }],
+      ["an unknown agent name", { agent: "no-such-agent", task: "t" }],
+    ]
+    test.each(launches)("a capped run blocks %s and marks no unknown spend", async (_n, input) => {
+      const id = `cb-${launches.findIndex(([n]) => n === _n)}`
+      const { f, ctx, worktree } = await activate(repo(id), id, { stop: { max_usd: 5 } })
+      approved(worktree, id)
+      const rs = await call(f, ctx, input)
+      expect(blocked(rs)).toBe(true)
+      expect((rs[0] as { reason: string }).reason).toContain("max_usd")
+      expect(readState(statePath(worktree, id))?.unknownSpend ?? []).toEqual([])
+    })
+    test.each([{ action: "status" }, { action: "list" }, { action: "guide" }, { action: "doctor" }, { action: "status", options: { view: "x" } }])("a capped run allows %p", async (input) => {
+      const id = `ca-${Math.random().toString(36).slice(2, 8)}`
+      const { f, ctx, worktree } = await activate(repo(id), id, { stop: { max_usd: 5 } })
+      approved(worktree, id)
+      expect(blocked(await call(f, ctx, input))).toBe(false)
+    })
+    test("an uncapped run allows a launch and charges its reported cost", async () => {
+      const { f, ctx, worktree } = await activate(repo("nocap"), "nocap")
+      approved(worktree, "nocap")
+      expect(blocked(await call(f, ctx, { agent: "a", task: "t" }))).toBe(false)
+      await Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "tc", input: { agent: "a", task: "t" }, details: { mode: "single", runId: "u-1", totalCost: { costUsd: 0.2 }, results: [] } }, ctx)))
+      const lines = readFileSync(join(runDir(worktree, "nocap"), "spend.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(lines.map((l) => l.cost_usd)).toEqual([0.2])
+    })
+  })
   describe("fail-closed spend contract", () => {
     const result = (f: ReturnType<typeof fakePi>, ctx: unknown, input: unknown, details: Record<string, unknown>) =>
       Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "tc", input, details }, ctx)))
@@ -519,18 +559,14 @@ describe("review fixes: analyzer spend", () => {
       expect(lines.map((l) => l.cost_usd)).toEqual([0.4])
       expect(readState(statePath(worktree, "fc2"))?.unknownSpend ?? []).toEqual([])
     })
-    test("a workflow with a nested delegate under a cap is charged what is known and marked unknown", async () => {
-      const { f, ctx, worktree } = await activate(repo("fc3"), "fc3", { stop: { max_usd: 1 } })
+    test("without a cap a workflow's reported cost is charged best-effort without a mark", async () => {
+      const { f, ctx, worktree } = await activate(repo("fc3"), "fc3")
       approved(worktree, "fc3")
       await result(f, ctx, { workflow: "w" }, { mode: "workflow", runId: "wf-2", asyncId: "wf-2", results: [] })
       complete(f, { runId: "wf-2", success: true, results: [{ agent: "a", usage: usage(0.4) }] })
-      expect(readState(statePath(worktree, "fc3"))?.unknownSpend).toEqual(["wf-2"])
-      writeFileSync(join(worktree, "src", "a.txt"), "2\n")
-      const before = launched.length
-      const r = await f.tools.get("ratchet_attempt")?.execute("2", { summary: "s", reason: "r" }, undefined, undefined, ctx)
-      expect(r?.isError).toBe(true)
-      expect(r?.content[0]?.text).toContain("wf-2")
-      expect(launched.length).toBe(before)
+      expect(readState(statePath(worktree, "fc3"))?.unknownSpend ?? []).toEqual([])
+      const lines = readFileSync(join(runDir(worktree, "fc3"), "spend.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(lines.map((l) => l.cost_usd)).toEqual([0.4])
     })
     test("a foreground single agent with a verified total cost is charged without a mark", async () => {
       const { f, ctx, worktree } = await activate(repo("fc4"), "fc4", { stop: { max_usd: 1 } })

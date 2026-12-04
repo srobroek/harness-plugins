@@ -4830,6 +4830,7 @@ class LoopDriver {
 var TOOL_NAMES = ["ratchet_init", "ratchet_pilot", "ratchet_approve", "ratchet_train_view", "ratchet_attempt", "ratchet_status", "ratchet_finish"];
 var WRITE_TOOLS = new Set(["write", "edit"]);
 var text = (o) => ({ content: [{ type: "text", text: o.text }], details: o.details ?? {}, isError: o.ok ? undefined : true });
+var SUBAGENT_CAP_REASON = "This ratchet run has stop.max_usd, and a subagent's cost cannot be measured, so subagents are blocked. Under a spend cap the analysis runs in this session; remove max_usd to use subagents.";
 var isCost = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
 function sumUsageCost(items) {
   if (!Array.isArray(items))
@@ -4868,14 +4869,21 @@ function isAnalyzerLaunch(input) {
     return false;
   return ["agent", "task", "tasks", "chain", "workflow"].some((k) => i[k] !== undefined && i[k] !== null);
 }
-function isWholeRunCost(details) {
-  if (typeof details !== "object" || details === null)
+var READ_ONLY_ACTIONS = new Set(["status", "list", "guide", "doctor"]);
+var isUnset = (v) => v === "null" || v === undefined || v === null;
+function isReadOnlySubagentCall(input) {
+  if (typeof input !== "object" || input === null)
     return false;
-  const d = details;
-  if (d.mode !== "single" || typeof d.runId !== "string" || d.asyncId !== undefined)
+  const i = input;
+  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? i.options : {};
+  if (!isUnset(options.script))
     return false;
-  const t = d.totalCost;
-  return typeof t === "object" && t !== null && isCost(t.costUsd);
+  const top = isUnset(i.action) ? undefined : i.action;
+  const nested = isUnset(options.action) ? undefined : options.action;
+  if (top !== undefined && nested !== undefined && top !== nested)
+    return false;
+  const action = top ?? nested;
+  return typeof action === "string" && READ_ONLY_ACTIONS.has(action.trim());
 }
 var MetricSchema = Type.Object({
   name: Type.String(),
@@ -5064,13 +5072,13 @@ function createRatchet(pi, overrides = {}) {
       return;
     return { ok: false, text: `A background analyzer (${mine.join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` };
   };
-  const charge = (run, key, cost, whole = false) => {
+  const charge = (run, key, cost) => {
     try {
       if (run.state().phase === "finished")
         return;
       if (cost !== undefined && cost > 0)
         run.recordAnalyzerUsage({ costUsd: cost, key });
-      if (cost === undefined || !whole && run.hasSpendCap())
+      if (cost === undefined)
         run.markUnknownSpend(key);
     } catch {
       lastCtx?.ui.notify(`Ratchet: analyzer ${key} finished, but its run is no longer available; its cost was not recorded.`, "warning");
@@ -5094,7 +5102,7 @@ function createRatchet(pi, overrides = {}) {
     const key = runId ?? e.toolCallId;
     if (!key)
       return;
-    charge(active, key, cost, isWholeRunCost(details));
+    charge(active, key, cost);
   });
   pi.events?.on("subagent:async-complete", (data) => {
     const d = data ?? {};
@@ -5116,6 +5124,13 @@ function createRatchet(pi, overrides = {}) {
   pi.on("tool_call", async (event, ctx) => {
     const name = event.toolName;
     const input = event.input;
+    if (name === "subagent") {
+      try {
+        if (active && active.state().phase !== "finished" && active.hasSpendCap() && !isReadOnlySubagentCall(input))
+          return { block: true, reason: SUBAGENT_CAP_REASON };
+      } catch {}
+      return;
+    }
     const cwd = ctx.cwd;
     const isWrite = WRITE_TOOLS.has(name) && typeof input?.path === "string";
     const isBash = name === "bash" && typeof input?.command === "string";
@@ -5203,5 +5218,5 @@ export {
   ratchet as default,
   extractCost,
   isAnalyzerLaunch,
-  isWholeRunCost
+  isReadOnlySubagentCall
 };

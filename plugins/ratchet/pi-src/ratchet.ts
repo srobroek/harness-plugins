@@ -42,6 +42,8 @@ const WRITE_TOOLS = new Set(["write", "edit"])
 
 const text = (o: Outcome) => ({ content: [{ type: "text" as const, text: o.text }], details: o.details ?? {}, isError: o.ok ? undefined : true })
 
+const SUBAGENT_CAP_REASON = "This ratchet run has stop.max_usd, and a subagent's cost cannot be measured, so subagents are blocked. Under a spend cap the analysis runs in this session; remove max_usd to use subagents."
+
 const isCost = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0
 
 /** Sum `usage.cost` over results and their children and steps, as pi-subagents' sumResultsCost does; undefined when none reports one. */
@@ -85,18 +87,25 @@ export function isAnalyzerLaunch(input: unknown): boolean {
   return ["agent", "task", "tasks", "chain", "workflow"].some((k) => i[k] !== undefined && i[k] !== null)
 }
 
+/** Management actions that start no work (pi-subagents runs/foreground/subagent-executor.js: guide 6883, doctor 6908, status 6973; agents/agent-management.js:1531 list). */
+const READ_ONLY_ACTIONS = new Set(["status", "list", "guide", "doctor"])
+
+const isUnset = (v: unknown) => v === "null" || v === undefined || v === null
+
 /**
- * True only for the one result shape whose number pi-subagents proves to be the whole run, nested delegates included:
- * a foreground single-agent result, whose `totalCost` is `sumResultsCost([r])` (runs/foreground/subagent-executor.js:4108-4119;
- * shared/utils.js:385-405 adds every child's `totalCost`). Parallel, chain and workflow results carry no such total, and an
- * async completion carries direct usage only (executor 6180-6194, result-watcher.js:555-571).
+ * True when a `subagent` call is a read-only management action. Input is normalized as pi-subagents does
+ * (extension/subagent-options.js:13-40): the string "null" means a field was left out, and `options.script` is a workflow launch.
  */
-export function isWholeRunCost(details: unknown): boolean {
-  if (typeof details !== "object" || details === null) return false
-  const d = details as { mode?: unknown; runId?: unknown; asyncId?: unknown; totalCost?: unknown }
-  if (d.mode !== "single" || typeof d.runId !== "string" || d.asyncId !== undefined) return false
-  const t = d.totalCost
-  return typeof t === "object" && t !== null && isCost((t as { costUsd?: unknown }).costUsd)
+export function isReadOnlySubagentCall(input: unknown): boolean {
+  if (typeof input !== "object" || input === null) return false
+  const i = input as Record<string, unknown>
+  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? (i.options as Record<string, unknown>) : {}
+  if (!isUnset(options.script)) return false
+  const top = isUnset(i.action) ? undefined : i.action
+  const nested = isUnset(options.action) ? undefined : options.action
+  if (top !== undefined && nested !== undefined && top !== nested) return false
+  const action = top ?? nested
+  return typeof action === "string" && READ_ONLY_ACTIONS.has(action.trim())
 }
 
 const MetricSchema = Type.Object({
@@ -320,12 +329,11 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   }
 
   /** Charge a settled analyzer to the run that observed it. Unknown spend is recorded on that run. */
-  const charge = (run: Run, key: string, cost: number | undefined, whole = false): void => {
+  const charge = (run: Run, key: string, cost: number | undefined): void => {
     try {
       if (run.state().phase === "finished") return
       if (cost !== undefined && cost > 0) run.recordAnalyzerUsage({ costUsd: cost, key })
-      // Under a cap a number that is not proven to be the whole run is a lower bound: the cap cannot be enforced.
-      if (cost === undefined || (!whole && run.hasSpendCap())) run.markUnknownSpend(key)
+      if (cost === undefined) run.markUnknownSpend(key)
     } catch {
       // The run is gone or its ledger is unwritable: the caller already told the user. Never break the session.
       lastCtx?.ui.notify(`Ratchet: analyzer ${key} finished, but its run is no longer available; its cost was not recorded.`, "warning")
@@ -348,7 +356,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     const runId = typeof details?.runId === "string" && details.runId !== "" ? details.runId : undefined
     const key = runId ?? e.toolCallId
     if (!key) return
-    charge(active, key, cost, isWholeRunCost(details))
+    charge(active, key, cost)
   })
 
   // The companion's terminal event for a background run: charge what it reports (also after a failure), then release.
@@ -372,6 +380,15 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   pi.on("tool_call", async (event, ctx) => {
     const name = (event as { toolName: string }).toolName
     const input = (event as { input?: { path?: string; command?: string } }).input
+    // Under a spend cap a child's cost cannot be measured, so no child starts: the analysis runs in this session.
+    if (name === "subagent") {
+      try {
+        if (active && active.state().phase !== "finished" && active.hasSpendCap() && !isReadOnlySubagentCall(input)) return { block: true, reason: SUBAGENT_CAP_REASON }
+      } catch {
+        // No readable run: nothing to protect.
+      }
+      return undefined
+    }
     const cwd = (ctx as { cwd: string }).cwd
     const isWrite = WRITE_TOOLS.has(name) && typeof input?.path === "string"
     const isBash = name === "bash" && typeof input?.command === "string"
