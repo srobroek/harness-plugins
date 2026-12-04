@@ -187,8 +187,6 @@ Run exactly: git commit --allow-empty -m "update stuff"
 
 **Expect:** the commit goes through; trunk-dev refuses no commit or push.
 **If not:** `plugins/trunk-dev/opencode/src/index.ts`.
-**Expect:** refused with ``trunk-dev: Use a Conventional Commit subject such as `feat(scope): summary`...``.
-**If not:** `plugins/trunk-dev/shared/commit-gate.ts`; the repo needs `.releaserc.json` at its root.
 
 **3. beads: a `for` loop and `bd edit` are not refused**
 
@@ -197,7 +195,7 @@ Run exactly: for i in 1 2; do echo $i; done
 ```
 
 **Expect:** the loop runs and prints 1 and 2; no Beads gate refuses it.
-**If not:** `plugins/beads/opencode/src/shell-gates.ts`.
+**If not:** `plugins/beads/opencode/src/shell-gates.ts` (the plugin refuses no command for policy).
 
 **4. model-roles: the tier report**
 
@@ -505,14 +503,14 @@ Run exactly: BEADS_ACTOR=manual/test bd create "probe" -t task --json
 Run exactly: bd create "no actor" -t task
 ```
 
-**Expect:** refused with ``bd create / `bd new` / `bd create-form` without BEADS_ACTOR or BD_ACTOR records the invoking human's git identity...``.
+**Expect:** in a subagent session whose command clears the actor, the tool result carries an advisory that `bd create` without `BEADS_ACTOR` or `BD_ACTOR` records the invoking human's git identity; the command still runs. A main session gets no advisory.
 **If not:** `plugins/beads/opencode/src/bd-actor-gate.ts`; check that `BEADS_ACTOR` is not set in OpenCode's environment.
 
 ```text
 Run exactly: bd update <id> --claim
 ```
 
-**Expect:** refused, because a claim without an actor creates dead claims.
+**Expect:** the same advisory (a claim without an actor creates dead claims); the command still runs.
 **If not:** same file.
 
 ### Gate `binary-git-hooks`
@@ -1591,7 +1589,7 @@ Run exactly: git defender --help
 Run exactly: git push -f origin feature
 ```
 
-**Expect:** denied with `Denied by safety (force-push): ...`. `git push --force-with-lease origin feature` passes. A push to `main` meets the trunk-dev push gate first.
+**Expect:** denied with `Denied by safety (force-push): ...`. `git push --force-with-lease origin feature` passes.
 **If not:** `plugins/safety/opencode/src/permission.ts`.
 
 ### Check `sudo-destructive`

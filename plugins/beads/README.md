@@ -10,6 +10,16 @@ The plugin refuses no command because of policy. It does not refuse a `bd close`
 claim, `bd edit`, an unparseable command, a `for` loop or `gh pr create`; the skills and
 `bd prime` carry that guidance. What it keeps is data safety and bookkeeping.
 
+Reopen guidance (not enforced):
+
+- To reopen a blocked bead you still own, use the full ID and your literal actor:
+  `bd update FULL_ID --status open --if-status blocked --if-assignee ACTOR`.
+  Both guards must still match when `bd` writes. Claim the open bead before doing more work.
+- An `in_progress` bead with no assignee belongs to nobody, and bd refuses to `--claim` it.
+  Reopen it with `bd update FULL_ID --status open --if-status in_progress --if-assignee ''`.
+  The `''` guard makes `bd` write only while nobody holds the bead. Then run
+  `bd update FULL_ID --claim`.
+
 On every `shell` call (`tool.hook("execute.before")`), in this order, with one
 25-second budget for the whole call:
 
@@ -481,7 +491,7 @@ runner uses the canonical store path, so projects and worktrees sharing a ledger
 use its same `omp-embedded-write.lock` file.
 
 The plugin skips an inherited pin in the server's environment, as
-`shell.hook("create.before")` describes. The close gate's `bd show` lookup also
+`shell.hook("create.before")` describes. The claim tracker's `bd show` lookup also
 uses a command-local `BEADS_DIR=`.
 
 OpenCode V2 searches project config through all ancestors, including above a Git
