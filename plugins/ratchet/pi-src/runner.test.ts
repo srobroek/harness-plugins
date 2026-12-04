@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { armsForRound, buildSchedule, type RunnerConfig, runMeasurement } from "./runner.ts"
@@ -36,8 +36,7 @@ echo "METRIC score=$((10 + noise))"
 echo "METRIC latency_s=0.5" >&2
 `,
   )
-  chmodSync(path, 0o755)
-  return path
+  return `sh "${path}"`
 }
 
 function config(over: Partial<RunnerConfig> & { dir: string; runDir: string; cwd: string }): RunnerConfig {
