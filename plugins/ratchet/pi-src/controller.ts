@@ -1350,6 +1350,7 @@ export class Run {
   async finalize(ctx: DialogContext): Promise<Outcome> {
     const s = this.state()
     if (s.phase !== "finished") return fail("finalize works on a finished run: call ratchet_finish first")
+    if (s.frontier) return fail("finalize works on ratchet runs: the kept commits of a frontier run sit on different parents. Use the member branches ratchet/<run>-m<N> instead.")
     const commits = this.keptCommits()
     if (commits.length === 0) return fail("No change was kept: there is nothing to split.")
     const groups = groupByFiles(commits)

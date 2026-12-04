@@ -40,6 +40,8 @@ function versionSupported(text) {
   });
 }
 function questionPrompt(req, nonce) {
+  if (req.packet.stage === "pick")
+    return `Pick the ratchet result for run ${String(req.packet.run ?? "")}? Approve takes the suggested member. Approval key: ${req.key} Attempt: ${nonce}`;
   return `Approve the ratchet setup for run ${String(req.packet.run ?? "")}? Approval key: ${req.key} Attempt: ${nonce}`;
 }
 function questionBody(req, nonce) {
@@ -49,7 +51,7 @@ function questionBody(req, nonce) {
     ":::question",
     questionPrompt(req, nonce),
     "",
-    "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
+    req.packet.stage === "pick" ? "Approve picks the suggested member. Revise or Abort picks none; the run branch stays at the suggested member." : "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
     "",
     ...CHOICES.map((c) => `- [ ] ${c}`),
     ":::"
@@ -147,7 +149,7 @@ function inboxChannel(opts) {
       if (v.code !== 0 || !versionSupported(v.stdout))
         return viaDialog();
       const send = await call("send_message", {
-        subject: `Ratchet setup: ${String(req.packet.run ?? "")}`,
+        subject: `Ratchet ${req.packet.stage === "pick" ? "pick" : "setup"}: ${String(req.packet.run ?? "")}`,
         ...opts.thread ? { thread: opts.thread } : {},
         body: questionBody(req, nonce),
         idempotency_key: `ratchet-approval-${req.key}-${nonce}`
@@ -239,6 +241,7 @@ function buildPacket(input) {
     frozen_paths: config.frozenPaths,
     frozen_files: input.frozenFiles,
     policy: config.policy,
+    ...config.policy === "frontier" && config.frontier ? { frontier: config.frontier } : {},
     rigor: { preset: config.preset, overrides: config.overrides, knobs },
     pilot: input.pilot?.table ?? null,
     stop: config.stop,
@@ -274,9 +277,21 @@ function pilotMarkdown(packet, key) {
 `);
 }
 var row = (cells) => `| ${cells.map((c) => String(c ?? "")).join(" | ")} |`;
+function pickMarkdown(packet, key) {
+  const p = packet;
+  const lines = [`# Ratchet frontier pick: ${p.run}`, "", `Approval key: \`${key}\``, "", "Approve picks the suggested member (the knee). To pick another member, revise and name it (for example m2). Abort picks none; the run branch stays at the knee.", ""];
+  lines.push(row(["Member", "Branch", "Commit", ...p.targets, "Note"]), row(["---", "---", "---", ...p.targets.map(() => "---"), "---"]));
+  for (const m of p.members)
+    lines.push(row([m.id, m.branch, m.sha.slice(0, 10), ...m.estimates.map((e) => Number(e.toPrecision(4))), m.suggested ? "knee" : ""]));
+  lines.push("");
+  return lines.join(`
+`);
+}
 function packetMarkdown(packet, key) {
   if (packet.stage === "pilot")
     return pilotMarkdown(packet, key);
+  if (packet.stage === "pick")
+    return pickMarkdown(packet, key);
   if (!("process" in packet))
     return `# Ratchet setup
 
@@ -300,7 +315,7 @@ ${canonicalJson(packet)}
   for (const [file, hash] of Object.entries(p.frozen_files ?? {}))
     lines.push(`  - ${file} sha256 ${hash.slice(0, 16)}`);
   lines.push("");
-  lines.push("## Policy and rigor", "", `- Policy: ${p.policy}`, `- Preset: ${p.rigor.preset}, ${p.rigor.knobs.reps} reps, intervals ${p.rigor.knobs.intervals ? "on" : "off"}, interleave ${p.rigor.knobs.interleave ? "on" : "off"}`, "");
+  lines.push("## Policy and rigor", "", `- Policy: ${p.policy}${p.frontier ? ` (cap ${p.frontier.cap}, parent ${p.frontier.parent}, re-measure every ${p.frontier.remeasureEvery} rounds; the pick at finish goes through this channel)` : ""}`, `- Preset: ${p.rigor.preset}, ${p.rigor.knobs.reps} reps, intervals ${p.rigor.knobs.intervals ? "on" : "off"}, interleave ${p.rigor.knobs.interleave ? "on" : "off"}`, "");
   if (p.pilot) {
     lines.push("## Pilot", "", row(["Preset", "MDE or minimum effect", "Round time (s)", "Round USD", "Run time (s)", "Run USD"]), row(["---", "---", "---", "---", "---", "---"]));
     for (const r of p.pilot) {
@@ -457,8 +472,8 @@ class ApprovalAuthority {
 var sameConfig = (approved, current) => canonicalJson(approved) === canonicalJson(current);
 
 // plugins/ratchet/pi-src/controller.ts
-import { execFileSync as execFileSync3 } from "child_process";
-import { randomUUID as randomUUID2 } from "crypto";
+import { execFileSync as execFileSync4 } from "child_process";
+import { randomBytes as randomBytes2, randomUUID as randomUUID2 } from "crypto";
 import { existsSync as existsSync6, mkdirSync as mkdirSync6, readdirSync as readdirSync3, readFileSync as readFileSync6, writeFileSync as writeFileSync4 } from "fs";
 import { join as join6 } from "path";
 
@@ -477,7 +492,12 @@ function stableSum(xs) {
   return sum + comp;
 }
 function stableMean(xs) {
-  return xs.length === 0 ? Number.NaN : stableSum(xs) / xs.length;
+  if (xs.length === 0)
+    return Number.NaN;
+  const first = xs[0];
+  if (xs.every((x) => x === first))
+    return first;
+  return stableSum(xs) / xs.length;
 }
 function stableSd(xs) {
   if (xs.length < 2)
@@ -492,10 +512,20 @@ function stableSd(xs) {
   const ss = stableSum(devs.map((d) => (d / scale) ** 2));
   return scale * Math.sqrt(ss / (xs.length - 1));
 }
-var RELATIVE_EPSILON = 0.000000000001;
-function snapDifference(a, b) {
-  const d = a - b;
-  return Math.abs(d) <= RELATIVE_EPSILON * Math.max(Math.abs(a), Math.abs(b)) ? 0 : d;
+
+// plugins/ratchet/pi-src/engine/tolerance.ts
+var ULPS = 4;
+var toleranceFor = (a, b) => Number.EPSILON * ULPS * Math.max(Math.abs(a), Math.abs(b));
+function atMostWithin(a, limit) {
+  if (!Number.isFinite(a) || !Number.isFinite(limit))
+    return a <= limit;
+  return a <= limit + toleranceFor(a, limit);
+}
+var exceeds = (a, cutoff) => !atMostWithin(a, cutoff);
+function reaches(a, cap) {
+  if (!Number.isFinite(a) || !Number.isFinite(cap))
+    return a >= cap;
+  return a >= cap - toleranceFor(a, cap);
 }
 
 // plugins/ratchet/pi-src/engine/stats.ts
@@ -601,7 +631,7 @@ function variance(xs) {
   return stableSd(xs) ** 2;
 }
 function orient(direction, rawDifference) {
-  return direction === "higher" ? rawDifference : -rawDifference;
+  return direction === "higher" ? rawDifference : 0 - rawDifference;
 }
 var hasInterval = (c) => Number.isFinite(c.se) && Number.isFinite(c.df);
 function pairedComparison(orientedDiffs) {
@@ -623,9 +653,7 @@ function welchComparison(direction, candidate, reference) {
   const scale = Math.max(seA, seB);
   const n = Math.min(nA, nB);
   if (scale === 0) {
-    const magnitude = Math.max(Math.abs(stableMean(candidate)), Math.abs(stableMean(reference)));
-    const flat = Math.abs(diff) <= RELATIVE_EPSILON * magnitude;
-    return { n, mean: flat ? 0 : diff, sd: 0, se: 0, df: nA + nB - 2 };
+    return { n, mean: diff, sd: 0, se: 0, df: nA + nB - 2 };
   }
   if (!Number.isFinite(scale))
     return { n, mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN };
@@ -642,7 +670,7 @@ function pairedCaseDifferences(direction, metric, candidate, reference) {
     const b = Object.hasOwn(reference, caseId) ? reference[caseId]?.[metric] : undefined;
     if (a === undefined || b === undefined)
       continue;
-    out.push({ caseId, diff: orient(direction, snapDifference(a, b)) });
+    out.push({ caseId, diff: orient(direction, a - b) });
   }
   return out;
 }
@@ -659,7 +687,7 @@ function pImprovement(c, threshold) {
   if (!hasInterval(c))
     return Number.NaN;
   if (c.se === 0)
-    return c.mean > threshold ? 0 : 1;
+    return exceeds(c.mean, threshold) ? 0 : 1;
   return 1 - tCdf((c.mean - threshold) / c.se, c.df);
 }
 function pRegression(c) {
@@ -719,8 +747,8 @@ function evaluateTargets(targets, options) {
         perSplitUp.set(key, rejected[i] === true);
         perSplitDown.set(key, pRegression(c) <= alpha);
       } else {
-        perSplitUp.set(key, c.mean > t.minEffect);
-        perSplitDown.set(key, -c.mean > t.minEffect);
+        perSplitUp.set(key, exceeds(c.mean, t.minEffect));
+        perSplitDown.set(key, exceeds(-c.mean, t.minEffect));
       }
     });
   }
@@ -757,9 +785,10 @@ function parseBudget(input) {
   const text = input.trim();
   const relative = /^(\d+(?:\.\d+)?|\.\d+)\s*%$/.exec(text);
   if (relative) {
-    const fraction = Number(relative[1]) / 100;
+    const percent = Number(relative[1]);
+    const fraction = percent / 100;
     if (Number.isFinite(fraction))
-      return { ok: true, budget: { kind: "relative", fraction } };
+      return { ok: true, budget: { kind: "relative", fraction, percent } };
     return { ok: false, reason: `budget "${input}" is not a finite number` };
   }
   if (/^(\d+(?:\.\d+)?|\.\d+)$/.test(text)) {
@@ -776,7 +805,7 @@ function resolveBudget(budget, baselineMean) {
   if (!Number.isFinite(baselineMean) || baselineMean === 0)
     return { ok: false, reason: "a relative budget needs a baseline mean other than 0; use an absolute budget" };
   const scale = Math.abs(baselineMean);
-  const limit = budget.fraction * scale;
+  const limit = scale * budget.percent / 100;
   if (!Number.isFinite(limit))
     return { ok: false, reason: "the relative budget scaled by the baseline mean is not finite" };
   return { ok: true, limit, scale };
@@ -788,6 +817,9 @@ function checkGuard(splits, limit, options) {
     return { ok: false, reason: "insufficient_samples", splits: absent };
   if (entries.length === 0)
     return { ok: false, reason: "insufficient_samples", splits: [] };
+  const unusable = entries.filter(([, c]) => c.n === 0 || !Number.isFinite(c.mean)).map(([split]) => split);
+  if (unusable.length > 0)
+    return { ok: false, reason: "insufficient_samples", splits: unusable };
   if (options.intervals) {
     const short = entries.filter(([, c]) => !hasInterval(c)).map(([split]) => split);
     if (short.length > 0)
@@ -797,13 +829,358 @@ function checkGuard(splits, limit, options) {
     const loss = -c.mean;
     const lossUpper = options.intervals ? lossUpperBound(c, options.level) : undefined;
     const measured = lossUpper ?? loss;
-    return { split, loss, ...lossUpper === undefined ? {} : { lossUpper }, measured, within: measured <= limit };
+    return { split, loss, ...lossUpper === undefined ? {} : { lossUpper }, measured, within: atMostWithin(measured, limit) };
   });
   const used = checks.reduce((m, c) => {
-    const ratio = limit === 0 ? c.measured > 0 ? Number.POSITIVE_INFINITY : 0 : Math.max(0, c.measured) / limit;
+    const ratio = limit === 0 ? !c.within ? Number.POSITIVE_INFINITY : 0 : Math.max(0, c.measured) / limit;
     return Math.max(m, ratio);
   }, 0);
   return { ok: true, limit, within: checks.every((c) => c.within), splits: checks, used };
+}
+
+// plugins/ratchet/pi-src/engine/crowding.ts
+var compareTarget = (t) => (a, b) => {
+  const x = a.values[t] ?? 0;
+  const y = b.values[t] ?? 0;
+  return x < y ? -1 : x > y ? 1 : a.seq - b.seq;
+};
+function axisOf(lo, hi) {
+  const direct = hi - lo;
+  if (Number.isFinite(direct))
+    return { scale: 1, range: direct };
+  const scale = Math.max(Math.abs(lo), Math.abs(hi));
+  return { scale, range: hi / scale - lo / scale };
+}
+function sortedByTarget(points, t) {
+  const sorted = [...points].sort(compareTarget(t));
+  const top = sorted[sorted.length - 1]?.values[t] ?? 0;
+  let start = sorted.length;
+  while (start > 0 && (sorted[start - 1]?.values[t] ?? 0) === top)
+    start--;
+  return [...sorted.slice(0, start), ...sorted.slice(start).reverse()];
+}
+function extremeIds(points) {
+  const out = new Set;
+  const targets = points.reduce((n, p) => Math.max(n, p.values.length), 0);
+  for (let t = 0;t < targets; t++) {
+    const sorted = sortedByTarget(points, t);
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    if (!first || !last || (first.values[t] ?? 0) === (last.values[t] ?? 0))
+      continue;
+    out.add(first.id);
+    out.add(last.id);
+  }
+  return out;
+}
+function crowdingDistances(points, options = {}) {
+  const infinite = options.infinite ?? true;
+  const terms = new Map(points.map((p) => [p.id, []]));
+  const targets = points.reduce((n, p) => Math.max(n, p.values.length), 0);
+  for (let t = 0;t < targets; t++) {
+    const sorted = sortedByTarget(points, t);
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    if (!first || !last)
+      continue;
+    const lo = first.values[t] ?? 0;
+    const hi = last.values[t] ?? 0;
+    if (lo === hi)
+      continue;
+    const { scale, range } = axisOf(lo, hi);
+    const add = (id, amount) => terms.get(id)?.push(amount);
+    if (infinite) {
+      add(first.id, Infinity);
+      add(last.id, Infinity);
+    }
+    for (let i = 1;i < sorted.length - 1; i++) {
+      const prev = sorted[i - 1];
+      const next = sorted[i + 1];
+      const here = sorted[i];
+      if (prev && next && here)
+        add(here.id, ((next.values[t] ?? 0) / scale - (prev.values[t] ?? 0) / scale) / range);
+    }
+  }
+  return new Map([...terms].map(([id, t]) => [id, canonicalSum(t)]));
+}
+function canonicalSum(terms) {
+  return [...terms].sort((a, b) => a - b).reduce((sum, x) => sum + x, 0);
+}
+function evictToCap(points, cap) {
+  const kept = [...points];
+  const evicted = [];
+  while (kept.length > Math.max(cap, 0)) {
+    const extremes = extremeIds(kept);
+    const crowded = extremes.size > cap;
+    const distance = crowdingDistances(kept, { infinite: !crowded });
+    const pool = crowded ? kept.filter((p) => extremes.has(p.id)) : kept;
+    let victim = pool[0];
+    for (const p of pool) {
+      if (!victim)
+        break;
+      const d = distance.get(p.id) ?? 0;
+      const v = distance.get(victim.id) ?? 0;
+      if (d < v || d === v && p.seq > victim.seq)
+        victim = p;
+    }
+    if (!victim)
+      break;
+    kept.splice(kept.indexOf(victim), 1);
+    evicted.push(victim);
+  }
+  return { kept, evicted };
+}
+
+// plugins/ratchet/pi-src/engine/policy-ratchet.ts
+var NOT_KEPT = "not kept";
+var joinNames = (names) => names.join(", ");
+var reason = (code, text, fromTest, trainText) => ({
+  code,
+  text,
+  fromTest,
+  redacted: fromTest ? trainText ?? NOT_KEPT : text
+});
+function trainReasonText(input) {
+  const trainGates = [...new Set(input.failedGates.filter((g) => g.split !== "test").map((g) => g.gate))].sort();
+  if (trainGates.length > 0)
+    return `gate false: ${joinNames(trainGates)}`;
+  const trainSplits = input.requiredSplits?.filter((s) => s !== "test");
+  const guardOptions = { intervals: input.stats.intervals, level: input.level, requiredSplits: trainSplits };
+  const overTrain = input.guards.flatMap((g) => {
+    const { test: _test, ...nonTest } = g.splits;
+    const check = checkGuard(nonTest, g.limit, guardOptions);
+    return check.ok && check.splits.some((s) => s.split !== "test" && !s.within) ? [g.name] : [];
+  });
+  if (overTrain.length > 0)
+    return `guard over budget: ${joinNames(overTrain)}`;
+  const trainTargets = input.targets.map((t) => {
+    const { test: _test, ...nonTest } = t.splits;
+    return { ...t, splits: nonTest };
+  });
+  const stats = evaluateTargets(trainTargets, { ...input.stats, requiredSplits: trainSplits });
+  if (!stats.ok)
+    return;
+  const down = stats.targets.filter((t) => t.perSplit.train === "down" || t.perSplit.all === "down");
+  return down.length > 0 && !input.allowDown ? `target worse beyond noise: ${joinNames(down.map((t) => t.name))}` : undefined;
+}
+function decideRatchet(input) {
+  const base = { targets: [], guards: [], missingSlots: [...input.missingSlots] };
+  if (input.missingSlots.length > 0) {
+    const n = input.missingSlots.length;
+    return {
+      ...base,
+      action: "rerun",
+      rerun: "resume",
+      reasons: [reason("missing_slots", `${n} scheduled slot${n === 1 ? " has" : "s have"} no scored row`, false)]
+    };
+  }
+  if (input.failedGates.length > 0) {
+    const names = [...new Set(input.failedGates.map((g) => g.gate))].sort();
+    const fromTest = input.failedGates.some((g) => g.split === "test");
+    return {
+      ...base,
+      action: "revert",
+      reasons: [reason("gate_false", `gate false: ${joinNames(names)}`, fromTest, trainReasonText(input))]
+    };
+  }
+  const guardOptions = {
+    intervals: input.stats.intervals,
+    level: input.level,
+    requiredSplits: input.requiredSplits
+  };
+  const guards = input.guards.map((g) => ({
+    name: g.name,
+    check: checkGuard(g.splits, g.limit, guardOptions)
+  }));
+  const short = guards.filter((g) => !g.check.ok).map((g) => g.name);
+  if (short.length > 0) {
+    return {
+      ...base,
+      guards,
+      action: "refused",
+      reasons: [reason("insufficient_samples", `too few samples for a guard interval: ${joinNames(short)}`, false)]
+    };
+  }
+  const over = guards.flatMap((g) => g.check.ok && !g.check.within ? [{ name: g.name, splits: g.check.splits.filter((s) => !s.within) }] : []);
+  if (over.length > 0) {
+    const fromTest = over.some((o) => o.splits.some((s) => s.split === "test"));
+    return {
+      ...base,
+      guards,
+      action: "revert",
+      reasons: [reason("guard_over_budget", `guard over budget: ${joinNames(over.map((o) => o.name))}`, fromTest, trainReasonText(input))]
+    };
+  }
+  const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits });
+  if (!stats.ok) {
+    const names = [...new Set(stats.missing.map((m) => m.target))];
+    return {
+      ...base,
+      guards,
+      action: "refused",
+      reasons: [reason("insufficient_samples", `too few samples for a target interval: ${joinNames(names)}`, false)]
+    };
+  }
+  const withStats = { ...base, guards, targets: stats.targets };
+  const down = stats.targets.filter((t) => t.verdict === "down");
+  if (down.length > 0 && !input.allowDown) {
+    const fromTest = down.some((t) => t.perSplit.test === "down");
+    return {
+      ...withStats,
+      action: "revert",
+      reasons: [reason("target_down", `target worse beyond noise: ${joinNames(down.map((t) => t.name))}`, fromTest, trainReasonText(input))]
+    };
+  }
+  const up = stats.targets.filter((t) => t.verdict === "up");
+  if (up.length > 0) {
+    return {
+      ...withStats,
+      action: "keep",
+      reasons: [reason("target_up", `target improved: ${joinNames(up.map((t) => t.name))}`, false)]
+    };
+  }
+  const trainOnly = stats.targets.filter((t) => t.perSplit.train === "up" && t.perSplit.test !== "up");
+  if (trainOnly.length > 0) {
+    return {
+      ...withStats,
+      action: "revert",
+      reasons: [
+        reason("overfit_suspect", `improved on train only: ${joinNames(trainOnly.map((t) => t.name))}`, true)
+      ]
+    };
+  }
+  const testOnly = stats.targets.filter((t) => t.perSplit.test === "up" && t.perSplit.train !== "up");
+  if (testOnly.length > 0) {
+    const names = joinNames(testOnly.map((t) => t.name));
+    if (input.rerunDone) {
+      return {
+        ...withStats,
+        action: "revert",
+        reasons: [reason("test_only_gain_persisted", `improved on test only after a rerun: ${names}`, true)]
+      };
+    }
+    return {
+      ...withStats,
+      action: "rerun",
+      rerun: "double_reps",
+      reasons: [reason("test_only_gain", `improved on test only: ${names}`, true)]
+    };
+  }
+  return {
+    ...withStats,
+    action: "revert",
+    reasons: [reason("no_change", "no change outside noise", input.requiredSplits.includes("test"))]
+  };
+}
+
+// plugins/ratchet/pi-src/engine/policy-frontier.ts
+function dominates(a, b) {
+  let better = false;
+  const n = Math.max(a.length, b.length);
+  for (let i = 0;i < n; i++) {
+    const x = a[i] ?? 0;
+    const y = b[i] ?? 0;
+    if (x < y)
+      return false;
+    if (x > y)
+      better = true;
+  }
+  return better;
+}
+var nonDominated = (points) => points.filter((p) => !points.some((q) => q !== p && dominates(q.values, p.values)));
+function decideFrontier(input) {
+  const decision = decideRatchet({ ...input, allowDown: true });
+  const action = decision.action === "keep" ? "contend" : decision.action;
+  return { action, decision };
+}
+function updateFrontier(members, contender, cap) {
+  if (members.some((m) => dominates(m.values, contender.values))) {
+    return { members: [...members], joined: false, dominatedOut: [], evicted: [] };
+  }
+  const dominatedOut = members.filter((m) => dominates(contender.values, m.values));
+  const remaining = members.filter((m) => !dominatedOut.includes(m));
+  const { kept, evicted } = evictToCap([...remaining, contender], cap);
+  return { members: kept, joined: kept.includes(contender), dominatedOut, evicted };
+}
+function rebuildFrontier(members, cap) {
+  const front = nonDominated(members);
+  const dominatedOut = members.filter((m) => !front.includes(m));
+  const { kept, evicted } = evictToCap(front, cap);
+  return { members: kept, dominatedOut, evicted };
+}
+function nextUniform(state) {
+  const next = state + 1831565813 >>> 0;
+  let t = next;
+  t = Math.imul(t ^ t >>> 15, t | 1);
+  t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+  return { value: ((t ^ t >>> 14) >>> 0) / 4294967296, state: next };
+}
+var byAge = (a, b) => a.seq - b.seq;
+function leastExplored(members) {
+  const first = [...members].sort((a, b) => a.attempts - b.attempts || byAge(a, b))[0];
+  if (!first)
+    throw new Error("the frontier has no members");
+  return first;
+}
+function selectParentWithState(members, config) {
+  if (config.parent === "least-explored")
+    return { parent: leastExplored(members), rngState: config.rngState };
+  const cold = members.filter((m) => m.attempts < config.banditMinChildren);
+  if (cold.length > 0)
+    return { parent: leastExplored(cold), rngState: config.rngState };
+  let state = config.rngState;
+  let draw = config.draw;
+  if (!draw) {
+    if (state === undefined)
+      throw new Error("the bandit needs an explicit draw function or rngState");
+    const uniform = () => {
+      const step = nextUniform(state);
+      state = step.state;
+      return step.value;
+    };
+    draw = (a, b) => sampleBeta(a, b, uniform);
+  }
+  let best;
+  let bestDraw = -Infinity;
+  for (const m of [...members].sort(byAge)) {
+    const d = draw(1 + m.successes, 1 + m.attempts - m.successes);
+    if (best === undefined || d > bestDraw) {
+      best = m;
+      bestDraw = d;
+    }
+  }
+  if (!best)
+    throw new Error("the frontier has no members");
+  return { parent: best, rngState: state };
+}
+function banditRefusal(maxRounds, cap, minChildren) {
+  const needed = cap * minChildren * 2;
+  return maxRounds < needed ? `bandit needs max_rounds of at least ${needed} (cap ${cap} x bandit_min_children ${minChildren} x 2), got ${maxRounds}` : null;
+}
+var normal = (uniform) => {
+  const u = 1 - uniform();
+  const v = uniform();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+};
+function sampleGamma(shape, uniform) {
+  if (shape < 1)
+    return sampleGamma(shape + 1, uniform) * (1 - uniform()) ** (1 / shape);
+  const d = shape - 1 / 3;
+  const c = 1 / Math.sqrt(9 * d);
+  for (;; ) {
+    const x = normal(uniform);
+    const v = (1 + c * x) ** 3;
+    if (v <= 0)
+      continue;
+    const u = 1 - uniform();
+    if (Math.log(u) < 0.5 * x * x + d - d * v + d * Math.log(v))
+      return d * v;
+  }
+}
+function sampleBeta(a, b, uniform) {
+  const x = sampleGamma(a, uniform);
+  const y = sampleGamma(b, uniform);
+  return x / (x + y);
 }
 
 // plugins/ratchet/pi-src/engine/rigor.ts
@@ -954,13 +1331,13 @@ function evaluateStop(state, config, options = {}) {
   const attemptedBefore = options.roundActive ? state.roundsAttempted - 1 : state.roundsAttempted;
   if (attemptedBefore >= config.maxRounds)
     fired.push({ rule: "max_rounds", detail: `${state.roundsAttempted} of ${config.maxRounds} rounds attempted` });
-  if (state.elapsedMs >= config.maxWallMs)
+  if (reaches(state.elapsedMs, config.maxWallMs))
     fired.push({ rule: "max_wall", detail: `${formatDuration(state.elapsedMs)} of ${formatDuration(config.maxWallMs)} used` });
   let overshootUsd = 0;
   if (config.maxUsd !== null) {
     const spentNano = toNanoUsd(state.spentUsd);
     const limitNano = toNanoUsd(config.maxUsd);
-    if (spentNano >= limitNano) {
+    if (reaches(spentNano, limitNano)) {
       overshootUsd = fromNanoUsd(spentNano - limitNano);
       fired.push({ rule: "max_usd", detail: `spent ${state.spentUsd.toFixed(4)} of ${config.maxUsd} USD` });
     }
@@ -992,6 +1369,8 @@ function formatDuration(ms) {
 }
 
 // plugins/ratchet/pi-src/config.ts
+var DEFAULT_FRONTIER = { cap: 5, parent: "least-explored", remeasureEvery: 5, banditMinChildren: 2 };
+var frontierSettings = (c) => ({ ...DEFAULT_FRONTIER, ...c.frontier });
 var isRecord = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var isStringList = (v) => Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim() !== "");
 var ROLES = ["target", "guard", "gate", "track"];
@@ -1025,10 +1404,35 @@ function validateConfig(raw) {
   else if (isStringList(cases) && finalCases.some((c) => cases.includes(c)))
     errors.push("final_cases must not overlap cases");
   const policy = r.policy === undefined ? "ratchet" : r.policy;
-  if (policy === "frontier")
-    errors.push("the frontier policy is not part of this release; use policy ratchet");
-  else if (policy !== "ratchet")
-    errors.push('policy must be "ratchet"');
+  if (policy !== "ratchet" && policy !== "frontier")
+    errors.push('policy must be "ratchet" or "frontier"');
+  const frontier = { ...DEFAULT_FRONTIER };
+  if (r.frontier !== undefined) {
+    if (policy !== "frontier")
+      errors.push('frontier settings need policy "frontier"');
+    else if (!isRecord(r.frontier))
+      errors.push("frontier must be an object");
+    else {
+      const f = r.frontier;
+      const count = (key, min) => {
+        if (f[key] === undefined)
+          return;
+        if (Number.isInteger(f[key]) && f[key] >= min)
+          return f[key];
+        errors.push(`frontier.${key} must be an integer of at least ${min}`);
+        return;
+      };
+      frontier.cap = count("cap", 2) ?? frontier.cap;
+      frontier.remeasureEvery = count("remeasure_every", 1) ?? frontier.remeasureEvery;
+      frontier.banditMinChildren = count("bandit_min_children", 1) ?? frontier.banditMinChildren;
+      if (f.parent !== undefined) {
+        if (f.parent === "least-explored" || f.parent === "bandit")
+          frontier.parent = f.parent;
+        else
+          errors.push('frontier.parent must be "least-explored" or "bandit"');
+      }
+    }
+  }
   const metrics = [];
   if (!Array.isArray(r.metrics) || r.metrics.length === 0)
     errors.push("metrics must be a non-empty list");
@@ -1127,6 +1531,11 @@ function validateConfig(raw) {
         if (typeof v === "string")
           strata[k] = v;
   }
+  if (policy === "frontier" && frontier.parent === "bandit") {
+    const refusal = banditRefusal(stop.maxRounds, frontier.cap, frontier.banditMinChildren);
+    if (refusal)
+      errors.push(refusal);
+  }
   if (errors.length > 0)
     return { ok: false, errors };
   return {
@@ -1144,7 +1553,8 @@ function validateConfig(raw) {
       metrics,
       changePaths,
       frozenPaths,
-      policy: "ratchet",
+      policy,
+      ...policy === "frontier" ? { frontier } : {},
       preset,
       overrides,
       stop,
@@ -1453,142 +1863,6 @@ function guardUses(decision, limits) {
   return decision.guards.flatMap((g) => g.check.ok ? [{ name: g.name, used: Number.isFinite(g.check.used) ? g.check.used : 9.99, limit: limits[g.name] ?? 0 }] : []);
 }
 
-// plugins/ratchet/pi-src/engine/policy-ratchet.ts
-var NOT_KEPT = "not kept";
-var joinNames = (names) => names.join(", ");
-var reason = (code, text, fromTest, trainText) => ({
-  code,
-  text,
-  fromTest,
-  redacted: fromTest ? trainText ?? NOT_KEPT : text
-});
-function trainReasonText(input) {
-  const trainGates = [...new Set(input.failedGates.filter((g) => g.split !== "test").map((g) => g.gate))].sort();
-  if (trainGates.length > 0)
-    return `gate false: ${joinNames(trainGates)}`;
-  const guardOptions = { intervals: input.stats.intervals, level: input.level, requiredSplits: input.requiredSplits };
-  const overTrain = input.guards.flatMap((g) => {
-    const check = checkGuard(g.splits, g.limit, guardOptions);
-    return check.ok && check.splits.some((s) => s.split !== "test" && !s.within) ? [g.name] : [];
-  });
-  if (overTrain.length > 0)
-    return `guard over budget: ${joinNames(overTrain)}`;
-  const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits });
-  if (!stats.ok)
-    return;
-  const down = stats.targets.filter((t) => t.perSplit.train === "down" || t.perSplit.all === "down");
-  return down.length > 0 ? `target worse beyond noise: ${joinNames(down.map((t) => t.name))}` : undefined;
-}
-function decideRatchet(input) {
-  const base = { targets: [], guards: [], missingSlots: [...input.missingSlots] };
-  if (input.missingSlots.length > 0) {
-    const n = input.missingSlots.length;
-    return {
-      ...base,
-      action: "rerun",
-      rerun: "resume",
-      reasons: [reason("missing_slots", `${n} scheduled slot${n === 1 ? " has" : "s have"} no scored row`, false)]
-    };
-  }
-  if (input.failedGates.length > 0) {
-    const names = [...new Set(input.failedGates.map((g) => g.gate))].sort();
-    const fromTest = input.failedGates.some((g) => g.split === "test");
-    return {
-      ...base,
-      action: "revert",
-      reasons: [reason("gate_false", `gate false: ${joinNames(names)}`, fromTest, trainReasonText(input))]
-    };
-  }
-  const guardOptions = {
-    intervals: input.stats.intervals,
-    level: input.level,
-    requiredSplits: input.requiredSplits
-  };
-  const guards = input.guards.map((g) => ({
-    name: g.name,
-    check: checkGuard(g.splits, g.limit, guardOptions)
-  }));
-  const short = guards.filter((g) => !g.check.ok).map((g) => g.name);
-  if (short.length > 0) {
-    return {
-      ...base,
-      guards,
-      action: "refused",
-      reasons: [reason("insufficient_samples", `too few samples for a guard interval: ${joinNames(short)}`, false)]
-    };
-  }
-  const over = guards.flatMap((g) => g.check.ok && !g.check.within ? [{ name: g.name, splits: g.check.splits.filter((s) => !s.within) }] : []);
-  if (over.length > 0) {
-    const fromTest = over.some((o) => o.splits.some((s) => s.split === "test"));
-    return {
-      ...base,
-      guards,
-      action: "revert",
-      reasons: [reason("guard_over_budget", `guard over budget: ${joinNames(over.map((o) => o.name))}`, fromTest, trainReasonText(input))]
-    };
-  }
-  const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits });
-  if (!stats.ok) {
-    const names = [...new Set(stats.missing.map((m) => m.target))];
-    return {
-      ...base,
-      guards,
-      action: "refused",
-      reasons: [reason("insufficient_samples", `too few samples for a target interval: ${joinNames(names)}`, false)]
-    };
-  }
-  const withStats = { ...base, guards, targets: stats.targets };
-  const down = stats.targets.filter((t) => t.verdict === "down");
-  if (down.length > 0) {
-    const fromTest = down.some((t) => t.perSplit.test === "down");
-    return {
-      ...withStats,
-      action: "revert",
-      reasons: [reason("target_down", `target worse beyond noise: ${joinNames(down.map((t) => t.name))}`, fromTest, trainReasonText(input))]
-    };
-  }
-  const up = stats.targets.filter((t) => t.verdict === "up");
-  if (up.length > 0) {
-    return {
-      ...withStats,
-      action: "keep",
-      reasons: [reason("target_up", `target improved: ${joinNames(up.map((t) => t.name))}`, false)]
-    };
-  }
-  const trainOnly = stats.targets.filter((t) => t.perSplit.train === "up" && t.perSplit.test !== "up");
-  if (trainOnly.length > 0) {
-    return {
-      ...withStats,
-      action: "revert",
-      reasons: [
-        reason("overfit_suspect", `improved on train only: ${joinNames(trainOnly.map((t) => t.name))}`, true)
-      ]
-    };
-  }
-  const testOnly = stats.targets.filter((t) => t.perSplit.test === "up" && t.perSplit.train !== "up");
-  if (testOnly.length > 0) {
-    const names = joinNames(testOnly.map((t) => t.name));
-    if (input.rerunDone) {
-      return {
-        ...withStats,
-        action: "revert",
-        reasons: [reason("test_only_gain_persisted", `improved on test only after a rerun: ${names}`, true)]
-      };
-    }
-    return {
-      ...withStats,
-      action: "rerun",
-      rerun: "double_reps",
-      reasons: [reason("test_only_gain", `improved on test only: ${names}`, true)]
-    };
-  }
-  return {
-    ...withStats,
-    action: "revert",
-    reasons: [reason("no_change", "no change outside noise", input.requiredSplits.includes("test"))]
-  };
-}
-
 // plugins/ratchet/pi-src/engine/report.ts
 var fmt = (x, digits = 4) => x === null || !Number.isFinite(x) ? "n/a" : Number(x.toPrecision(digits)).toString();
 var delta = (t) => {
@@ -1604,6 +1878,33 @@ function roundTable(rounds) {
     return `| ${r.n} | ${r.variant} | ${cell(r.summary)} | ${r.decision}${note} | ${cell(r.targets.map(delta).join("; ") || "none")} | ${cell(guards)} | ${r.spendUsd.toFixed(4)} |`;
   });
   return ["| Round | Variant | Change | Decision | Target deltas | Guard budget used | Spend USD |", "| --- | --- | --- | --- | --- | --- | --- |", ...rows];
+}
+function frontierRecommendation(f) {
+  const suggested = f.members.find((m) => m.suggested);
+  const picked = f.members.find((m) => m.picked);
+  const only = f.members.length === 1 && f.members[0]?.id === "m0";
+  if (only)
+    return ["No candidate joined the frontier. The baseline is the only member; do not merge the run branch."];
+  const out = [`The frontier holds ${f.members.length} member${f.members.length === 1 ? "" : "s"}. The suggested member (the knee) is ${suggested?.id ?? "none"}.`];
+  if (picked)
+    out.push(`The user picked ${picked.id} through ${f.pick?.channel ?? "the approval channel"}; the run branch points at it.`);
+  else
+    out.push(`No member was picked${f.pickNote ? ` (${f.pickNote})` : ""}. The run branch points at the suggested member.`);
+  return out;
+}
+function frontierSection(f) {
+  const names = f.members[0]?.targets.map((t) => t.name) ?? [];
+  const lines = ["## Frontier trade-off", "", `Policy settings: cap ${f.cap}, parent ${f.parent}, re-measure every ${f.remeasureEvery} rounds. Target deltas against the baseline on ${f.scope === "test" ? "the test split" : "all cases"}, from the latest measurement of each member.`, ""];
+  lines.push(`| Member | Variant | Branch | ${names.join(" | ")} | Note |`, `| --- | --- | --- | ${names.map(() => "---").join(" | ")} | --- |`);
+  for (const m of f.members) {
+    const note = [m.suggested ? "knee" : "", m.picked ? "picked" : ""].filter(Boolean).join(", ");
+    lines.push(`| ${m.id} | ${m.variant} | \`${m.branch}\` | ${m.targets.map((t) => cell(delta(t).slice(t.name.length + 1))).join(" | ")} | ${note} |`);
+  }
+  if (f.retired.length > 0)
+    lines.push("", `Left the frontier: ${f.retired.map((r) => `${r.id} (${r.variant}, ${r.reason})`).join("; ")}.`);
+  if (f.remeasureNote)
+    lines.push("", `Members were not re-measured before finish: ${f.remeasureNote}.`);
+  return lines;
 }
 function buildStatusMd(input) {
   const kept = input.rounds.filter((r) => r.decision === "keep").length;
@@ -1628,11 +1929,15 @@ function buildReportMd(input) {
   const lines = [`# Ratchet report: ${input.run}`, "", `Goal: ${input.goal || "(none)"}`, `Branch: ${input.branch}`, ""];
   lines.push("## Status table", "", ...roundTable(input.rounds), "");
   lines.push("## Recommended result", "");
-  if (kept.length === 0)
+  if (input.frontier)
+    lines.push(...frontierRecommendation(input.frontier));
+  else if (kept.length === 0)
     lines.push(`No round was kept. The best variant is the baseline (${input.baselineSha.slice(0, 10)}); do not merge the run branch.`);
   else
     lines.push(`The best variant is ${input.bestVariant} (${input.bestSha.slice(0, 10)}) after ${kept.length} kept change${kept.length === 1 ? "" : "s"}.`);
   lines.push("");
+  if (input.frontier)
+    lines.push(...frontierSection(input.frontier), "");
   lines.push("## Result against the baseline", "");
   if (input.result === null)
     lines.push("No result was measured against the baseline.");
@@ -1867,6 +2172,133 @@ function openPullRequest(o) {
     return { status: "failed", detail: `${forge} failed: ${made.stderr.trim() || made.stdout.trim()}` };
   const url = /https?:\/\/\S+/.exec(made.stdout)?.[0];
   return { status: "opened", url, detail: url ?? "opened" };
+}
+
+// plugins/ratchet/pi-src/frontier.ts
+import { execFileSync as execFileSync2 } from "child_process";
+
+// plugins/ratchet/pi-src/engine/knee.ts
+function kneeMember(members) {
+  const targets = members.reduce((n, m) => Math.max(n, m.values.length), 0);
+  const bounds = [];
+  for (let t = 0;t < targets; t++) {
+    const xs = members.map((m) => m.values[t] ?? 0);
+    const lo = Math.min(...xs);
+    const hi = Math.max(...xs);
+    if (hi === lo)
+      continue;
+    const { scale, range } = axisOf(lo, hi);
+    bounds.push({ t, hi: hi / scale, scale, range });
+  }
+  const distance = (m) => Math.sqrt(canonicalSum(bounds.map((b) => ((b.hi - (m.values[b.t] ?? 0) / b.scale) / b.range) ** 2)));
+  let best;
+  let bestDistance = Infinity;
+  for (const m of [...members].sort((a, b) => a.seq - b.seq)) {
+    const d = distance(m);
+    if (best === undefined || d < bestDistance) {
+      best = m;
+      bestDistance = d;
+    }
+  }
+  return best;
+}
+
+// plugins/ratchet/pi-src/frontier.ts
+var memberBranch = (run, id) => `ratchet/${run}-${id}`;
+var git2 = (cwd, args) => execFileSync2("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+function pointEstimate(rows, cases, targets) {
+  const only = new Set(cases);
+  const used = rows.filter((r) => only.has(r.case));
+  return targets.map((t) => {
+    const v = used.flatMap((r) => r.metrics[t.name] === undefined ? [] : [r.metrics[t.name]]);
+    const mean = v.length === 0 ? Number.NaN : v.reduce((a, b) => a + b, 0) / v.length;
+    return t.direction === "lower" ? -mean : mean;
+  });
+}
+function seedFrontier(baselineSha, values, seed) {
+  return {
+    members: [{ id: "m0", seq: 0, values, attempts: 0, successes: 0, variant: "baseline", sha: baselineSha, measured: "baseline", round: 0 }],
+    nextId: 1,
+    nextSeq: 1,
+    rngState: seed >>> 0,
+    parentId: "m0",
+    roundsWithoutNewMember: 0,
+    roundsSinceRemeasure: 0,
+    retired: []
+  };
+}
+var memberById = (f, id) => f.members.find((m) => m.id === id);
+function addContender(f, cfg, c) {
+  const parent = memberById(f, f.parentId);
+  const contender = { id: `m${f.nextId}`, seq: f.nextSeq, values: c.values, attempts: 0, successes: 0, variant: c.variant, sha: c.sha, measured: c.variant, round: c.round };
+  const before = f.members;
+  const result = updateFrontier(before, contender, cfg.cap);
+  if (parent)
+    parent.attempts++;
+  f.members = result.members;
+  const left = [...result.dominatedOut, ...result.evicted].filter((m) => m !== contender);
+  for (const m of result.dominatedOut)
+    f.retired.push({ id: m.id, variant: m.variant, sha: m.sha, reason: `dominated by ${contender.id}` });
+  for (const m of result.evicted.filter((e) => e !== contender))
+    f.retired.push({ id: m.id, variant: m.variant, sha: m.sha, reason: "evicted by crowding" });
+  if (!result.joined) {
+    const dominator = before.find((m) => dominates(m.values, contender.values));
+    const note = dominator ? `dominated by ${dominator.id}` : "evicted by crowding: the frontier was full and the candidate was the most crowded";
+    return { joined: false, note, left };
+  }
+  if (parent)
+    parent.successes++;
+  f.nextId++;
+  f.nextSeq++;
+  return { joined: true, id: contender.id, note: `joined the frontier as ${contender.id}`, left };
+}
+function noteFailedChild(f) {
+  const parent = memberById(f, f.parentId);
+  if (parent)
+    parent.attempts++;
+}
+function applyRemeasure(f, cfg, fresh) {
+  for (const m of f.members) {
+    const next = fresh.get(m.id);
+    if (next) {
+      m.values = next.values;
+      m.measured = next.measured;
+    }
+  }
+  const rebuilt = rebuildFrontier(f.members, cfg.cap);
+  for (const m of rebuilt.dominatedOut)
+    f.retired.push({ id: m.id, variant: m.variant, sha: m.sha, reason: "dominated after re-measurement" });
+  for (const m of rebuilt.evicted)
+    f.retired.push({ id: m.id, variant: m.variant, sha: m.sha, reason: "evicted by crowding after re-measurement" });
+  f.members = rebuilt.members;
+  f.roundsSinceRemeasure = 0;
+  return [...rebuilt.dominatedOut, ...rebuilt.evicted];
+}
+function chooseParent(f, cfg) {
+  const picked = selectParentWithState(f.members, { parent: cfg.parent, banditMinChildren: cfg.banditMinChildren, rngState: f.rngState });
+  if (picked.rngState !== undefined)
+    f.rngState = picked.rngState;
+  f.parentId = picked.parent.id;
+  return picked.parent;
+}
+var suggestedMember = (f) => kneeMember(f.members);
+function syncMemberBranches(repo, run, f, left = []) {
+  for (const m of f.members)
+    git2(repo, ["branch", "-f", memberBranch(run, m.id), m.sha]);
+  for (const m of left) {
+    if (f.members.some((k) => k.id === m.id))
+      continue;
+    try {
+      git2(repo, ["branch", "-D", memberBranch(run, m.id)]);
+    } catch {}
+  }
+}
+function memberNamed(f, text) {
+  const found = f.members.filter((m) => new RegExp(`(^|[^A-Za-z0-9])${m.id}($|[^A-Za-z0-9])`, "i").test(text));
+  return found.length === 1 ? found[0] : undefined;
+}
+function pickPacket(run, targets, rows) {
+  return { stage: "pick", run, targets, members: rows.map((r) => ({ id: r.id, branch: r.branch, sha: r.sha, estimates: r.estimates, suggested: r.suggested })) };
 }
 
 // plugins/ratchet/pi-src/jobs.ts
@@ -2653,7 +3085,7 @@ async function runMeasurement(cfg) {
 }
 
 // plugins/ratchet/pi-src/workspace.ts
-import { execFileSync as execFileSync2 } from "child_process";
+import { execFileSync as execFileSync3 } from "child_process";
 import { createHash as createHash5 } from "crypto";
 import { appendFileSync, existsSync as existsSync4, lstatSync, mkdirSync as mkdirSync4, readdirSync, readFileSync as readFileSync4, realpathSync as realpathSync2, statSync } from "fs";
 import { basename, dirname as dirname3, join as join4, resolve as resolve2 } from "path";
@@ -2687,7 +3119,7 @@ function cleanEnv() {
   if (!localVarNames) {
     let names = FALLBACK_LOCAL_VARS;
     try {
-      const listed = execFileSync2("git", ["rev-parse", "--local-env-vars"], {
+      const listed = execFileSync3("git", ["rev-parse", "--local-env-vars"], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
         env: without(FALLBACK_LOCAL_VARS)
@@ -2699,9 +3131,9 @@ function cleanEnv() {
   }
   return without(localVarNames);
 }
-function git2(cwd, args, opts = {}) {
+function git3(cwd, args, opts = {}) {
   try {
-    const out = execFileSync2("git", args, {
+    const out = execFileSync3("git", args, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -2717,7 +3149,7 @@ function git2(cwd, args, opts = {}) {
   }
 }
 function registeredWorktrees(repo) {
-  const out = git2(repo, ["worktree", "list", "--porcelain", "-z"], { raw: true });
+  const out = git3(repo, ["worktree", "list", "--porcelain", "-z"], { raw: true });
   const entries = [];
   let current;
   for (const field of out.split("\x00")) {
@@ -2747,14 +3179,14 @@ function worktreePathFor(repo, branch) {
 }
 function wtAvailable() {
   try {
-    execFileSync2("wt", ["--version"], { stdio: "ignore", env: cleanEnv() });
+    execFileSync3("wt", ["--version"], { stdio: "ignore", env: cleanEnv() });
     return true;
   } catch {
     return false;
   }
 }
 function excludeState(wsPath) {
-  const file = resolve2(wsPath, git2(wsPath, ["rev-parse", "--git-path", "info/exclude"]));
+  const file = resolve2(wsPath, git3(wsPath, ["rev-parse", "--git-path", "info/exclude"]));
   mkdirSync4(dirname3(file), { recursive: true });
   const current = existsSync4(file) ? readFileSync4(file, "utf8") : "";
   if (current.split(`
@@ -2771,10 +3203,10 @@ function createRunWorkspace(opts) {
     throw new Error(`run id ${JSON.stringify(run)} is not a safe branch name`);
   const repo = resolve2(opts.repo);
   const branch = `ratchet/${run}`;
-  const base = git2(repo, ["rev-parse", "--verify", `${opts.base}^{commit}`]);
+  const base = git3(repo, ["rev-parse", "--verify", `${opts.base}^{commit}`]);
   let path;
   if (opts.useWt ?? wtAvailable()) {
-    execFileSync2("wt", ["switch", "-y", "--create", "--no-cd", "--base", base, branch], {
+    execFileSync3("wt", ["switch", "-y", "--create", "--no-cd", "--base", base, branch], {
       cwd: repo,
       stdio: ["ignore", "pipe", "pipe"],
       env: cleanEnv()
@@ -2782,25 +3214,25 @@ function createRunWorkspace(opts) {
     path = worktreePathFor(repo, branch);
   } else {
     path = resolve2(opts.worktreePath ?? join4(dirname3(repo), `${basename(repo)}.ratchet-${run}`));
-    git2(repo, ["worktree", "add", "-b", branch, path, base]);
+    git3(repo, ["worktree", "add", "-b", branch, path, base]);
   }
   excludeState(path);
   return { repo, path, run, branch, identity: identityOf(path) };
 }
 function identityOf(path) {
-  const gitDir = realpathSync2(git2(path, ["rev-parse", "--absolute-git-dir"]));
+  const gitDir = realpathSync2(git3(path, ["rev-parse", "--absolute-git-dir"]));
   const st = statSync(gitDir);
   return { root: realpathSync2(path), gitDir, gitDirId: `${st.dev}:${st.ino}` };
 }
 function commitAttempt(ws, message) {
-  git2(ws.path, ["add", "-A"]);
-  const identity = git2(ws.path, ["config", "user.name"], { allowFail: true }) ? [] : ["-c", "user.name=ratchet", "-c", "user.email=ratchet@localhost"];
-  git2(ws.path, [...identity, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message]);
-  return git2(ws.path, ["rev-parse", "HEAD"]);
+  git3(ws.path, ["add", "-A"]);
+  const identity = git3(ws.path, ["config", "user.name"], { allowFail: true }) ? [] : ["-c", "user.name=ratchet", "-c", "user.email=ratchet@localhost"];
+  git3(ws.path, [...identity, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message]);
+  return git3(ws.path, ["rev-parse", "HEAD"]);
 }
 function saveAttemptRef(ws, n, sha) {
   const ref = `refs/ratchet/${ws.run}/attempts/v${n}`;
-  git2(ws.path, ["update-ref", ref, sha]);
+  git3(ws.path, ["update-ref", ref, sha]);
   return ref;
 }
 var real = (p) => realpathSync2(p);
@@ -2815,9 +3247,9 @@ function assertRunWorktree(ws, opts) {
   const path = real(ws.path);
   if (path === real(ws.repo))
     refuse("it is the main checkout");
-  if (real(git2(ws.path, ["rev-parse", "--show-toplevel"])) !== path)
+  if (real(git3(ws.path, ["rev-parse", "--show-toplevel"])) !== path)
     refuse("not a worktree top level");
-  const common = (cwd) => real(resolve2(cwd, git2(cwd, ["rev-parse", "--git-common-dir"])));
+  const common = (cwd) => real(resolve2(cwd, git3(cwd, ["rev-parse", "--git-common-dir"])));
   if (common(ws.path) !== common(ws.repo))
     refuse("a different repository");
   const entries = registeredWorktrees(ws.repo);
@@ -2832,42 +3264,42 @@ function assertRunWorktree(ws, opts) {
   const now = identityOf(ws.path);
   if (now.root !== ws.identity.root || now.gitDir !== ws.identity.gitDir || now.gitDirId !== ws.identity.gitDirId)
     refuse("its identity differs from the worktree created for this run");
-  if (!git2(ws.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${ws.branch}`], { allowFail: true }))
+  if (!git3(ws.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${ws.branch}`], { allowFail: true }))
     refuse(`branch ${ws.branch} no longer exists`);
   if (entries.some((e) => e !== entry && e.branch === `refs/heads/${ws.branch}`))
     refuse(`branch ${ws.branch} is checked out in another worktree`);
 }
 function resetToBest(ws, best) {
   assertRunWorktree(ws, { requireBranch: true });
-  git2(ws.path, ["reset", "--hard", best]);
-  git2(ws.path, ["clean", "-fd"]);
+  git3(ws.path, ["reset", "--hard", best]);
+  git3(ws.path, ["clean", "-fd"]);
 }
 function checkoutCommit(ws, commit) {
   assertRunWorktree(ws, { requireBranch: false });
-  const sha = git2(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`]);
-  git2(ws.path, ["checkout", "--detach", "--force", sha]);
-  git2(ws.path, ["clean", "-fd"]);
+  const sha = git3(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`]);
+  git3(ws.path, ["checkout", "--detach", "--force", sha]);
+  git3(ws.path, ["clean", "-fd"]);
   verifyPinned(ws, sha);
 }
 function verifyPinned(ws, sha) {
   assertRunWorktree(ws, { requireBranch: false });
-  const head = git2(ws.path, ["rev-parse", "--verify", "HEAD^{commit}"]);
-  const want = git2(ws.path, ["rev-parse", "--verify", `${sha}^{commit}`]);
+  const head = git3(ws.path, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  const want = git3(ws.path, ["rev-parse", "--verify", `${sha}^{commit}`]);
   if (head !== want)
     throw new Error(`worktree is at ${head}, not the pinned commit ${want}`);
-  const dirty = git2(ws.path, ["status", "--porcelain=v1", "-z", "--ignore-submodules=none", "--untracked-files=all"], { raw: true });
+  const dirty = git3(ws.path, ["status", "--porcelain=v1", "-z", "--ignore-submodules=none", "--untracked-files=all"], { raw: true });
   if (dirty !== "")
     throw new Error(`worktree is not clean at ${want}: ${dirty.split("\x00").filter(Boolean).slice(0, 5).join(", ")}`);
 }
 function restoreBranch(ws) {
   assertRunWorktree(ws, { requireBranch: false });
-  git2(ws.path, ["checkout", "--force", ws.branch]);
-  git2(ws.path, ["clean", "-fd"]);
+  git3(ws.path, ["checkout", "--force", ws.branch]);
+  git3(ws.path, ["clean", "-fd"]);
 }
 function changedFiles(ws, best) {
   const nul = (out) => out.split("\x00").filter((f) => f !== "");
-  const tracked = nul(git2(ws.path, ["diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only", "-z", best], { raw: true }));
-  const untracked = nul(git2(ws.path, ["ls-files", "--others", "--exclude-standard", "-z"], { raw: true }));
+  const tracked = nul(git3(ws.path, ["diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only", "-z", best], { raw: true }));
+  const untracked = nul(git3(ws.path, ["ls-files", "--others", "--exclude-standard", "-z"], { raw: true }));
   return [...new Set([...tracked, ...untracked])];
 }
 function globToRegExp(glob) {
@@ -2988,7 +3420,7 @@ function frozenHashChanges(before, after) {
 }
 function isAncestor(ws, ancestor, commit) {
   try {
-    execFileSync2("git", ["merge-base", "--is-ancestor", ancestor, commit], { cwd: ws.path, stdio: "ignore", env: cleanEnv() });
+    execFileSync3("git", ["merge-base", "--is-ancestor", ancestor, commit], { cwd: ws.path, stdio: "ignore", env: cleanEnv() });
     return true;
   } catch {
     return false;
@@ -2998,7 +3430,7 @@ function checkoutApproved(ws, commit, approved) {
   checkoutCommit(ws, commit);
   if (!approved)
     return;
-  const sha = git2(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`]);
+  const sha = git3(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`]);
   if (!isAncestor(ws, approved.baseline, sha))
     throw new Error(`commit ${sha} does not descend from the approved baseline ${approved.baseline}`);
   const changes = frozenHashChanges(approved.frozen.hashes, hashFrozenPaths(ws.path, approved.frozen.patterns));
@@ -3158,12 +3590,12 @@ var MAX_RESUME_RERUNS = 2;
 var NO_PID_GRACE_MS = 5000;
 var APPROVAL_LOST = "This session holds no approval for the run (the extension was reloaded or restarted, or the setup changed). The user must approve again: call ratchet_approve.";
 var DIFF_LIMIT = 20000;
-function git3(cwd, args) {
-  return execFileSync3("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+function git4(cwd, args) {
+  return execFileSync4("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 function currentBranch(repo) {
   try {
-    return git3(repo, ["symbolic-ref", "--short", "-q", "HEAD"]) || undefined;
+    return git4(repo, ["symbolic-ref", "--short", "-q", "HEAD"]) || undefined;
   } catch {
     return;
   }
@@ -3256,7 +3688,7 @@ class Run {
     if (!parsed.ok)
       return parsed;
     const config = parsed.config;
-    const repo = git3(repoCwd, ["rev-parse", "--show-toplevel"]);
+    const repo = git4(repoCwd, ["rev-parse", "--show-toplevel"]);
     const ws = createRunWorkspace({
       repo,
       run: config.run,
@@ -3264,7 +3696,7 @@ class Run {
       useWt: deps.useWt,
       worktreePath: deps.worktreeRoot ? join6(deps.worktreeRoot, config.run) : undefined
     });
-    const state = newState({ run: config.run, repo, worktree: ws.path, identity: ws.identity, branch: ws.branch, baselineSha: git3(ws.path, ["rev-parse", "HEAD"]), nowMs: deps.now() });
+    const state = newState({ run: config.run, repo, worktree: ws.path, identity: ws.identity, branch: ws.branch, baselineSha: git4(ws.path, ["rev-parse", "HEAD"]), nowMs: deps.now() });
     state.baseBranch = currentBranch(repo);
     mkdirSync6(stateDir(ws.path, config.run), { recursive: true });
     writeJsonAtomic(configPath(ws.path, config.run), config);
@@ -3478,7 +3910,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     s.pending = {
       id,
       kind: job.kind,
-      variant: job.arms.find((a) => a.role === "candidate")?.variant ?? "baseline",
+      variant: job.kind === "remeasure" ? "remeasure" : job.arms.find((a) => a.role === "candidate")?.variant ?? "baseline",
       n: job.n,
       jobFile: spec.jobFile,
       doneFile: spec.doneFile,
@@ -3493,12 +3925,12 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     this.save(s);
     return null;
   }
-  stopState(s, _c, atMs) {
+  stopState(s, c, atMs) {
     const elapsed = activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: atMs ?? this.deps.now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs });
     return {
-      mode: "ratchet",
+      mode: c.policy === "frontier" ? "frontier" : "ratchet",
       revertsInRow: s.revertsInRow,
-      roundsWithoutNewMember: 0,
+      roundsWithoutNewMember: s.frontier?.roundsWithoutNewMember ?? 0,
       roundsAttempted: s.rounds.length,
       elapsedMs: elapsed,
       spentUsd: s.spend.usd,
@@ -3578,7 +4010,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     let added = 0;
     let removed = 0;
     try {
-      for (const line of git3(s.worktree, ["diff", "--numstat", from, to]).split(`
+      for (const line of git4(s.worktree, ["diff", "--numstat", from, to]).split(`
 `)) {
         const [a, r] = line.split("\t");
         added += Number(a) || 0;
@@ -3606,10 +4038,10 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       }
       return { variant: v, targets: byCase };
     });
-    const bestRows = this.rows(s.best.variant).filter((r) => only.has(r.case));
+    const bestRows = this.rows(this.measuredName(s, s.best.variant)).filter((r) => only.has(r.case));
     const traces = [];
     for (const caseId of train) {
-      const base = join6(this.dir, s.best.variant, "out", c.batch ? "_batch" : caseSegment(caseId));
+      const base = join6(this.dir, this.measuredName(s, s.best.variant), "out", c.batch ? "_batch" : caseSegment(caseId));
       if (!existsSync6(base))
         continue;
       for (const rep of readdirSync3(base)) {
@@ -3624,7 +4056,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     }
     let diff = "";
     try {
-      diff = git3(s.worktree, ["diff", s.baseline.sha, s.best.sha, "--", ...c.changePaths]);
+      diff = git4(s.worktree, ["diff", s.baseline.sha, s.best.sha, "--", ...c.changePaths]);
     } catch {
       diff = "(diff unavailable)";
     }
@@ -3644,9 +4076,19 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       diffAgainstBaseline: diff.length > DIFF_LIMIT ? `${diff.slice(0, DIFF_LIMIT)}
 ... truncated` : diff,
       revertedAttempts: s.rounds.filter((r) => r.decision !== "keep" && r.finishedAtMs > 0).map((r) => ({ n: r.n, summary: r.summary, reasons: r.redacted, ref: r.ref })),
-      stalls: s.stalls
+      stalls: s.stalls,
+      ...s.frontier ? { frontier: { parent: s.frontier.parentId, members: s.frontier.members.map((m) => ({ id: m.id, variant: m.variant })) } } : {}
     };
     return ok(JSON.stringify(view, null, 2), view);
+  }
+  evalCases(s, c) {
+    return s.split?.test ?? c.cases;
+  }
+  targetSpecs(c) {
+    return c.metrics.filter((m) => m.role === "target").map((m) => ({ name: m.name, direction: m.direction }));
+  }
+  measuredName(s, variant) {
+    return s.frontier?.members.find((m) => m.variant === variant)?.measured ?? variant;
   }
   settings(s, c, k, interleaved, baselineInterleaved = interleaved) {
     return {
@@ -3748,8 +4190,17 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       s.baseline.measured = true;
       s.phase = "running";
       s.pending = null;
+      if (c.policy === "frontier") {
+        s.frontier = seedFrontier(s.baseline.sha, pointEstimate(this.rows("baseline"), this.evalCases(s, c), this.targetSpecs(c)), randomBytes2(4).readUInt32LE());
+        syncMemberBranches(s.repo, s.run, s.frontier);
+      }
       const means = Object.fromEntries(c.metrics.filter((m) => m.role !== "gate").map((m) => [m.name, this.mean(this.rows("baseline"), m.name)]));
       return this.finishGate(s, c, `Baseline measured: ${JSON.stringify(means)}. Split: ${s.split ? `${s.split.train.length} train, ${s.split.test.length} test` : "none"}. Start round ${s.nextN}: ratchet_train_view, analyzer, apply, ratchet_attempt.`);
+    }
+    if (p.kind === "remeasure") {
+      if (missingArms.length > 0 && p.reruns < MAX_RESUME_RERUNS)
+        return this.retry(s, c, k, p, missingArms, how);
+      return this.finishRemeasure(s, c, p, new Set(missingArms.map((a) => a.variant)));
     }
     const round = s.rounds.find((r) => r.n === p.n);
     if (missingArms.length > 0 && p.reruns < MAX_RESUME_RERUNS)
@@ -3758,7 +4209,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     const parentArm = p.arms.find((a) => a.role === "parent");
     const baseArm = p.arms.find((a) => a.role === "baseline");
     const parentIsBaseline = parentArm !== undefined && parentArm.sha === s.baseline.sha;
-    const reference = parentArm ? this.rows(parentArm.variant) : this.rows(s.best.variant);
+    const reference = parentArm ? this.rows(parentArm.variant) : this.rows(this.measuredName(s, s.best.variant));
     const freshBaseline = baseArm ?? (parentIsBaseline ? parentArm : undefined);
     const baseline = freshBaseline ? this.rows(freshBaseline.variant) : this.rows("baseline");
     const paired = k.interleave && !(p.reruns > 0 && rerunKind === "resume");
@@ -3774,7 +4225,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     if (leaked.length > 0) {
       decision = { action: "revert", reasons: [{ code: "gate_false", text: `test-case output holds traces: ${leaked.join(", ")}`, fromTest: false, redacted: "traces in test output" }], targets: [], guards: [], missingSlots: [] };
     } else
-      decision = decideRatchet(input);
+      decision = c.policy === "frontier" ? decideFrontier(input).decision : decideRatchet(input);
     if (decision.action === "rerun" && decision.rerun === "double_reps") {
       if (p.reruns >= 1)
         decision = { ...decision, action: "revert" };
@@ -3793,7 +4244,10 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     round.reruns = p.reruns;
     round.spendUsd = spend.usd - spentBefore;
     round.finishedAtMs = this.deps.now();
-    if (round.decision === "keep") {
+    let left = [];
+    if (s.frontier && c.policy === "frontier")
+      left = this.frontierRound(s, c, round, candidate);
+    else if (round.decision === "keep") {
       s.best = { variant: p.variant, sha: round.sha };
       s.revertsInRow = 0;
     } else {
@@ -3804,7 +4258,21 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     const stop = evaluateStop(this.stopState(s, c), c.stop);
     s.stopped = stop.fired.map((f) => ({ rule: f.rule, detail: f.detail }));
     s.overshootUsd = stop.overshootUsd;
-    return this.finishGate(s, c, this.gateMessage(s, round, input.guards.length > 0));
+    let message = this.gateMessage(s, round, input.guards.length > 0);
+    if (s.frontier) {
+      message += this.frontierLine(s.frontier, left);
+      if (s.stopped.length === 0 && !s.finishRequested && s.frontier.members.length > 1 && s.frontier.roundsSinceRemeasure >= frontierSettings(c).remeasureEvery) {
+        const err = this.startRemeasure(s, c, k);
+        if (!err) {
+          s.frontier.carry = message;
+          this.save(s);
+          this.writeStatus();
+          return null;
+        }
+        message += ` Members were not re-measured: ${err}`;
+      }
+    }
+    return this.finishGate(s, c, message);
   }
   finishGate(s, c, message) {
     let text = message;
@@ -3867,16 +4335,19 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
   }
   discard(s, c, p, why) {
     const ws = this.ws(s);
-    if (p.kind !== "baseline") {
+    if (p.kind === "round")
       s.rounds = s.rounds.filter((r) => r.n !== p.n);
+    if (p.kind !== "baseline")
       resetToBest(ws, s.best.sha);
-    }
+    const carried = p.kind === "remeasure" ? s.frontier?.carry : undefined;
+    if (s.frontier)
+      s.frontier.carry = undefined;
     s.pending = null;
     const stop = evaluateStop({ ...this.stopState(s, c), spentUsd: this.runSpend(c).usd }, c.stop);
     s.stopped = stop.fired.map((f) => ({ rule: f.rule, detail: f.detail }));
     s.overshootUsd = stop.overshootUsd;
     s.spend.usd = this.runSpend(c).usd;
-    return this.finishGate(s, c, `Round ${p.n} was discarded: ${why ?? `${s.stopped.map((x) => x.rule).join(", ") || "stopped"} fired during the measurement`}. Call ratchet_finish.`);
+    return this.finishGate(s, c, `${carried ? `${carried} ` : ""}${p.kind === "remeasure" ? "The re-measurement" : `Round ${p.n}`} was discarded: ${why ?? `${s.stopped.map((x) => x.rule).join(", ") || "stopped"} fired during the measurement`}. Call ratchet_finish.`);
   }
   reportInput(s, c, result, finalResult) {
     const k = this.knobs(c);
@@ -3905,7 +4376,8 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       overshootUsd: s.overshootUsd,
       spendUsd: s.spend.usd,
       paused: s.pausedSinceMs !== null,
-      elapsedMs: activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: this.deps.now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs })
+      elapsedMs: activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: this.deps.now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs }),
+      ...s.frontier ? { frontier: this.frontierReport(s, c, k, s.frontier) } : {}
     };
   }
   mdeOf(s, c) {
@@ -3932,7 +4404,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     const head = [
       `phase: ${s.phase}${s.pausedSinceMs !== null ? " (paused)" : ""}${this.needsApproval(s) ? " (waiting for the user's approval in this session)" : ""}${s.pending ? `, measuring ${s.pending.variant} (${s.pending.kind})` : ""}`,
       `worktree: ${s.worktree}`,
-      `stop rules: plateau ${s.revertsInRow}/${c.stop.plateau}, rounds ${s.rounds.length}/${c.stop.maxRounds}, spend ${s.spend.usd.toFixed(4)}${c.stop.maxUsd === null ? "" : `/${c.stop.maxUsd}`} USD${stop.stop ? `, FIRED: ${stop.fired.map((f) => f.rule).join(", ")}` : ""}`,
+      `stop rules: plateau ${s.frontier ? s.frontier.roundsWithoutNewMember : s.revertsInRow}/${c.stop.plateau}, rounds ${s.rounds.length}/${c.stop.maxRounds}, spend ${s.spend.usd.toFixed(4)}${c.stop.maxUsd === null ? "" : `/${c.stop.maxUsd}`} USD${stop.stop ? `, FIRED: ${stop.fired.map((f) => f.rule).join(", ")}` : ""}`,
       `budgets: ${JSON.stringify(s.budgets)}`
     ];
     return ok(`${head.join(`
@@ -3980,16 +4452,19 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
     if (s.best.variant === "baseline")
       return null;
     const cases = over?.cases ?? s.split?.test ?? c.cases;
-    const cand = over?.cand ?? this.rows(s.best.variant);
+    const cand = over?.cand ?? this.rows(this.measuredName(s, s.best.variant));
     const base = over?.base ?? this.rows("baseline");
-    const targets = c.metrics.filter((m) => m.role === "target").map((m) => {
-      const cmp = comparisonFor(m.direction, m.name, cand, base, cases, { singleCase: over ? cases.length === 1 : c.cases.length === 1, interleaved: false });
+    const targets = this.deltasVs(c, k, cand, base, cases, over ? cases.length === 1 : c.cases.length === 1);
+    return { scope: over ? "all" : s.split ? "test" : "all", targets };
+  }
+  deltasVs(c, k, cand, base, cases, singleCase) {
+    return c.metrics.filter((m) => m.role === "target").map((m) => {
+      const cmp = comparisonFor(m.direction, m.name, cand, base, cases, { singleCase, interleaved: false });
       const ci = k.intervals && hasInterval(cmp) ? confidenceInterval(cmp, k.level) : null;
       const minEffect = k.minEffectFraction * Math.abs(this.mean(base, m.name));
       const verdict = ci ? ci.lower > 0 ? "up" : ci.upper < 0 ? "down" : "flat" : cmp.mean > minEffect ? "up" : cmp.mean < -minEffect ? "down" : "flat";
       return { name: m.name, verdict, delta: cmp.mean, lower: ci?.lower ?? null, upper: ci?.upper ?? null };
     });
-    return { scope: over ? "all" : s.split ? "test" : "all", targets };
   }
   finish() {
     const s = this.state();
@@ -4002,7 +4477,7 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
         writeFileSync4(p.stopFile, `abandoned
 `);
       } catch {}
-      if (p.kind !== "baseline")
+      if (p.kind === "round")
         s.rounds = s.rounds.filter((r) => r.n !== p.n);
       s.pending = null;
     }
@@ -4010,6 +4485,16 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
       s.finishRequested = true;
       this.save(s);
       return ok("A measurement is running. The run finishes at its gate; the session wakes with the result and the finish.");
+    }
+    const f = s.frontier;
+    if (f && s.phase === "running" && f.members.length > 1 && f.roundsSinceRemeasure > 0) {
+      const err = this.startRemeasure(s, c, this.knobs(c));
+      if (!err) {
+        s.finishRequested = true;
+        this.save(s);
+        return ok(`Re-measuring the ${f.members.length} frontier members before the finish. The run finishes at that gate; the session wakes with the result and the finish.`);
+      }
+      f.remeasureNote = err;
     }
     const out = this.finalizeInto(s, c);
     this.save(s);
@@ -4020,6 +4505,9 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
     const k = this.knobs(c);
     const ws = this.ws(s);
     this.backToBranch(s);
+    const knee = s.frontier ? suggestedMember(s.frontier) : undefined;
+    if (knee)
+      s.best = { variant: knee.variant, sha: knee.sha };
     resetToBest(ws, s.best.sha);
     const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null));
     writeTextAtomic(reportPath(this.worktree, this.run), report);
@@ -4029,7 +4517,7 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
     const more = c.finalCases.length > 0 || c.pr !== "off" ? " Call ratchet_finish to measure final_cases and open the pull request." : "";
     return ok(`Run finished at ${s.best.variant} (${s.best.sha.slice(0, 10)}) on branch ${s.branch}. Report: ${reportPath(this.worktree, this.run)}.${more}`, { report: reportPath(this.worktree, this.run), branch: s.branch });
   }
-  async finishAndPublish(signal) {
+  async finishAndPublish(signal, ctx, channels) {
     const out = this.finish();
     if (!out.ok)
       return out;
@@ -4039,9 +4527,165 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
     if (s.published)
       return ok(`${out.text}
 ${this.publishedText(s)}`);
+    const picked = await this.pickMember(ctx, signal, channels);
     const p = await this.publish(signal);
-    return { ok: p.ok, text: `${out.text.replace(" Call ratchet_finish to measure final_cases and open the pull request.", "")}
+    return { ok: p.ok, text: `${out.text.replace(" Call ratchet_finish to measure final_cases and open the pull request.", "")}${picked ? `
+${picked}` : ""}
 ${p.text}`, details: { ...out.details, ...p.details } };
+  }
+  frontierLine(f, left) {
+    const gone = left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : "";
+    const parent = f.members.find((m) => m.id === f.parentId);
+    return ` Frontier: ${f.members.map((m) => m.id).join(", ")}.${gone} Next parent: ${f.parentId}${parent ? ` (${parent.variant})` : ""}.`;
+  }
+  frontierRound(s, c, round, candidate) {
+    const f = s.frontier;
+    const cfg = frontierSettings(c);
+    let left = [];
+    let joined = false;
+    if (round.decision === "keep") {
+      const j = addContender(f, cfg, { variant: round.variant, sha: round.sha, values: pointEstimate(candidate, this.evalCases(s, c), this.targetSpecs(c)), round: round.n });
+      left = j.left;
+      joined = j.joined;
+      if (joined)
+        round.reasons.push(j.note);
+      else {
+        round.decision = "revert";
+        round.reasons = [j.note, ...round.reasons];
+        round.redacted = ["not kept"];
+      }
+    } else
+      noteFailedChild(f);
+    if (joined) {
+      f.roundsWithoutNewMember = 0;
+      s.revertsInRow = 0;
+    } else {
+      f.roundsWithoutNewMember++;
+      s.revertsInRow++;
+    }
+    f.roundsSinceRemeasure++;
+    syncMemberBranches(s.repo, s.run, f, left);
+    this.moveToParent(s, c);
+    return left;
+  }
+  moveToParent(s, c) {
+    const f = s.frontier;
+    const parent = chooseParent(f, frontierSettings(c));
+    s.best = { variant: parent.variant, sha: parent.sha };
+    resetToBest(this.ws(s), parent.sha);
+  }
+  startRemeasure(s, c, k) {
+    const f = s.frontier;
+    const n = s.rounds.length;
+    const arms = f.members.map((m) => ({ role: "member", variant: `${m.variant}@r${n}`, sha: m.sha }));
+    return this.launch(s, c, k, { kind: "remeasure", n, arms, reps: k.reps, reruns: 0, interleave: k.interleave });
+  }
+  finishRemeasure(s, c, p, missing) {
+    const f = s.frontier;
+    const cases = this.evalCases(s, c);
+    const fresh = new Map;
+    for (const m of f.members) {
+      const variant = `${m.variant}@r${p.n}`;
+      if (missing.has(variant) || !p.arms.some((a) => a.variant === variant))
+        continue;
+      fresh.set(m.id, { measured: variant, values: pointEstimate(this.rows(variant), cases, this.targetSpecs(c)) });
+    }
+    const left = applyRemeasure(f, frontierSettings(c), fresh);
+    syncMemberBranches(s.repo, s.run, f, left);
+    s.pending = null;
+    this.moveToParent(s, c);
+    const stop = evaluateStop(this.stopState(s, c), c.stop);
+    s.stopped = stop.fired.map((x) => ({ rule: x.rule, detail: x.detail }));
+    s.overshootUsd = stop.overshootUsd;
+    const carried = f.carry ? `${f.carry} ` : "";
+    f.carry = undefined;
+    const skipped = missing.size > 0 ? ` ${missing.size} member(s) kept their older estimate: slots were missing.` : "";
+    const note = `Re-measured ${fresh.size} member(s) together.${skipped} Frontier: ${f.members.map((m) => m.id).join(", ")}.${left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : ""} Next parent: ${f.parentId}.`;
+    return this.finishGate(s, c, `${carried}${note}${s.stopped.length > 0 ? ` STOP: ${s.stopped.map((x) => x.rule).join(", ")}. Call ratchet_finish.` : ""}`);
+  }
+  frontierReport(s, c, k, f) {
+    const cfg = frontierSettings(c);
+    const cases = this.evalCases(s, c);
+    const base = this.rows("baseline");
+    const knee = suggestedMember(f);
+    return {
+      cap: cfg.cap,
+      parent: cfg.parent,
+      remeasureEvery: cfg.remeasureEvery,
+      scope: s.split ? "test" : "all",
+      members: f.members.map((m) => ({
+        id: m.id,
+        variant: m.variant,
+        sha: m.sha,
+        branch: memberBranch(s.run, m.id),
+        round: m.round,
+        targets: this.deltasVs(c, k, this.rows(m.measured), base, cases, cases.length === 1),
+        suggested: knee?.id === m.id,
+        picked: f.pick?.id === m.id
+      })),
+      retired: f.retired.map((r) => ({ id: r.id, variant: r.variant, reason: r.reason })),
+      pick: f.pick ?? null,
+      pickNote: f.pickNote ?? null,
+      remeasureNote: f.remeasureNote ?? null
+    };
+  }
+  async pickMember(ctx, signal, channels) {
+    const s = this.state();
+    const f = s.frontier;
+    if (!f || f.pick || f.members.length < 2)
+      return "";
+    const c = this.config();
+    const knee = suggestedMember(f);
+    if (!knee)
+      return "";
+    const targets = this.targetSpecs(c);
+    const cases = this.evalCases(s, c);
+    const rows = f.members.map((m) => ({
+      id: m.id,
+      variant: m.variant,
+      sha: m.sha,
+      branch: memberBranch(s.run, m.id),
+      round: m.round,
+      estimates: targets.map((t) => this.mean(this.rows(m.measured).filter((r) => cases.includes(r.case)), t.name)),
+      suggested: m.id === knee.id
+    }));
+    const packet = pickPacket(s.run, targets.map((t) => t.name), rows);
+    let note = "no UI to ask the user";
+    let chosen;
+    if (ctx) {
+      const result = await requestApproval({
+        ctx,
+        packet,
+        frozen: { files: {}, combined: "" },
+        held: null,
+        channels: channels ?? [this.approvalChannel(ctx, join6(this.dir, "pick.md"))],
+        signal
+      });
+      if (result.status === "approved")
+        chosen = { member: knee, channel: result.channel };
+      else if (result.status === "revise") {
+        const named = memberNamed(f, result.feedback);
+        if (named)
+          chosen = { member: named, channel: result.channel };
+        else
+          note = `the answer through ${result.channel} named no single member`;
+      } else if (result.status === "abort")
+        note = `the user declined to pick through ${result.channel}`;
+    }
+    const fresh = this.state();
+    const g = fresh.frontier;
+    if (chosen) {
+      g.pick = { id: chosen.member.id, channel: chosen.channel };
+      fresh.best = { variant: chosen.member.variant, sha: chosen.member.sha };
+      try {
+        resetToBest(this.ws(fresh), chosen.member.sha);
+      } catch {}
+      this.save(fresh);
+      return `Frontier pick: ${chosen.member.id} (${memberBranch(s.run, chosen.member.id)}) through ${chosen.channel}. The run branch ${s.branch} points at it.`;
+    }
+    g.pickNote = note;
+    this.save(fresh);
+    return `No member was picked (${note}). The run branch ${s.branch} stays at the suggested member ${knee.id}.`;
   }
   publishedText(s) {
     const p = s.published;
@@ -4098,7 +4742,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
   }
   defaultBranch(s) {
     try {
-      return git3(s.repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).replace(/^origin\//, "");
+      return git4(s.repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).replace(/^origin\//, "");
     } catch {
       return "main";
     }
@@ -4143,6 +4787,8 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     const s = this.state();
     if (s.phase !== "finished")
       return fail("finalize works on a finished run: call ratchet_finish first");
+    if (s.frontier)
+      return fail("finalize works on ratchet runs: the kept commits of a frontier run sit on different parents. Use the member branches ratchet/<run>-m<N> instead.");
     const commits = this.keptCommits();
     if (commits.length === 0)
       return fail("No change was kept: there is nothing to split.");
@@ -4307,7 +4953,8 @@ var InitSchema = Type.Object({
   metrics: Type.Array(MetricSchema),
   change_paths: Type.Array(Type.String()),
   frozen_paths: Type.Optional(Type.Array(Type.String())),
-  policy: Type.Optional(Type.Literal("ratchet")),
+  policy: Type.Optional(Type.Union([Type.Literal("ratchet"), Type.Literal("frontier")], { description: "ratchet (one best, default) or frontier (several targets on a Pareto front; the user picks at finish)" })),
+  frontier: Type.Optional(Type.Object({ cap: Type.Optional(Type.Integer()), parent: Type.Optional(Type.Union([Type.Literal("least-explored"), Type.Literal("bandit")])), remeasure_every: Type.Optional(Type.Integer()), bandit_min_children: Type.Optional(Type.Integer()) }, { description: "Only with policy frontier" })),
   rigor: Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("medium"), Type.Literal("full")])),
   overrides: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
   stop: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
@@ -4420,7 +5067,7 @@ function createRatchet(pi, overrides = {}) {
       tool("ratchet_train_view", "Ratchet train view", "Return the analyzer input for the next round: train rows, history, diff and reverted attempts.", Type.Object({}), () => withRun((r) => r.trainView(), noRun));
       tool("ratchet_attempt", "Ratchet attempt", "Commit the applied change, check paths and hashes, start the measurement and return at once.", Type.Object({ summary: Type.String({ description: "One line: the change" }), reason: Type.String({ description: "Why it should help" }) }), (params) => withRun((r) => r.attempt(params), noRun));
       tool("ratchet_status", "Ratchet status", "Return the round table, best variant, budgets, spend and stop-rule state.", Type.Object({}), () => withRun((r) => r.status(), noRun));
-      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, _c, signal) => withRun((r) => r.finishAndPublish(signal), noRun));
+      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, ctx, signal) => withRun((r) => r.finishAndPublish(signal, ctx), noRun));
     }
     pi.setActiveTools([...new Set([...names, ...TOOL_NAMES])]);
   };
@@ -4507,7 +5154,7 @@ function createRatchet(pi, overrides = {}) {
       if (word === "status" || word === "pause" || word === "resume" || word === "finish" || word === "finalize") {
         if (!run)
           return void ctx.ui.notify("No ratchet run is active.", "warning");
-        const out = word === "finalize" ? await run.finalize(ctx) : word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : await run.finishAndPublish();
+        const out = word === "finalize" ? await run.finalize(ctx) : word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : await run.finishAndPublish(undefined, ctx);
         widget();
         if (word === "resume" && out.ok)
           nudge(run);

@@ -5,7 +5,7 @@ round makes one change. The plugin measures it and keeps it only when a target m
 beyond noise and the guard metrics stay within their budgets. The plugin, not the agent, decides
 whether a round is kept, and it decides from repeated measurements with stated noise.
 
-The design is in [`docs/design/pi/ratchet.md`](../../docs/design/pi/ratchet.md). The `frontier` policy (several targets on a Pareto front) is not wired yet: it arrives with #288 and srb9. This release has the `ratchet` policy only, and a config with `policy: "frontier"` is rejected.
+The design is in [`docs/design/pi/ratchet.md`](../../docs/design/pi/ratchet.md). Two policies exist: `ratchet` (one best variant, the default) and `frontier` (several targets on a Pareto front, with a pick at finish; see [Frontier policy](#frontier-policy)).
 
 ## Quick start
 
@@ -106,7 +106,8 @@ The agent cannot write `state.json` or `config.json` in a run: the plugin refuse
   ],
   "change_paths": ["src/**"],               // globs the agent may change; a change outside fails the attempt
   "frozen_paths": ["bench.mjs", "expected.json"], // hashed into the approval; config.json is frozen too
-  "policy": "ratchet",                      // the only policy in this release
+  "policy": "ratchet",                      // ratchet (default) | frontier
+  "frontier": { "cap": 5, "parent": "least-explored", "remeasure_every": 5, "bandit_min_children": 2 }, // only with policy frontier; every key is optional
   "rigor": "full",                          // light | medium | full
   "overrides": { "reps": 3 },               // any knob: reps, intervals, level, minEffectFraction, testFraction, interleave, baselineRemeasureEvery, concurrency
   "stop": { "plateau": 3, "max_rounds": 12, "max_wall": "2h", "max_usd": 5 },
@@ -122,7 +123,19 @@ The agent cannot write `state.json` or `config.json` in a run: the plugin refuse
 - **Spend.** A row's own `cost_usd` wins. Otherwise the plugin prices `model` and `usage`. A run can end above `max_usd` by the cost of executions already running; the report states the overshoot.
 - **Pull request.** `ready` opens a ready pull request at finish, `draft` opens a draft, `off` opens none. The body is the report without the per-round table, plus the path of the full report. The base is the branch you started from. The plugin pushes the run branch to `origin`, then runs `gh pr create` (GitHub remotes) or `glab mr create` (any host with `gitlab` in its name).
 - **`final_cases`.** An independent estimate. At finish the plugin runs the baseline and the result on these cases once and adds the deltas to the report. The gate never sees them. Without a kept change they are not measured.
-- **`policy`.** Only `ratchet`. `frontier` arrives with #288 and srb9.
+- **`policy`.** `ratchet` keeps one best variant. `frontier` keeps the variants that no other variant beats on every target; see [Frontier policy](#frontier-policy). With `plateau`, a `frontier` run counts rounds in a row without a new member, not reverts.
+
+## Frontier policy
+
+Use `frontier` when the run has two or more targets that trade off, such as speed against size, and you want the trade-off, not one winner. A change that makes one target worse is not reverted for that alone: the candidate contends when it is feasible and at least one target is up against its parent.
+
+- **Feasible and contending.** A candidate must pass every gate and stay within every guard budget against the baseline. It contends when at least one target is `up` against its parent (the same tests as `ratchet`). Anything else is reverted.
+- **Members.** The baseline is the first member, `m0`. A contender joins when no member dominates it (at least as good on every target and better on one, on the latest point estimate of each member, on the test split when there is one). Members it dominates leave. Each member has a branch `ratchet/<run>-m<N>`. Git cannot hold `ratchet/<run>/m<N>` beside `ratchet/<run>`, so the suffix is `-m<N>`. A member that leaves loses its branch; its commit stays at `refs/ratchet/<run>/attempts/vN`.
+- **Cap and eviction.** The frontier holds at most `frontier.cap` members (default 5). Beyond that, the most crowded member is evicted (NSGA-II crowding distance; the extremes of each target stay while they fit; ties go to the newest).
+- **Parent.** `frontier.parent` is `least-explored` (default: the member with the fewest children, ties to the oldest) or `bandit` (Thompson sampling after each member has `bandit_min_children` children, default 2). The plugin refuses `bandit` when `stop.max_rounds` is below `cap × bandit_min_children × 2`. The run worktree sits on the parent, so `ratchet_train_view` shows the change against it.
+- **Re-measurement.** The candidate is measured interleaved with its parent, plus the baseline arm when the rigor re-measures it. Its estimates against the other members use their latest stored measurements. Every `frontier.remeasure_every` rounds (default 5) and before finish, the plugin measures every member together and rebuilds the frontier. The session wakes once per round: after the re-measurement when one is due. A finish with no approval held in this session skips the final re-measurement, and the report says so.
+- **Finish and pick.** The run branch `ratchet/<run>` points at the suggested member, the knee: each target's gain is normalized across members and the member nearest the ideal point wins; ties go to the oldest. `ratchet_finish` then asks you to pick, through the same channel as the setup: the Plannotator Inbox first when `plannotator` is available, the pi dialog otherwise. **Approve** takes the knee. To pick another member, answer **Revise** in the dialog and name it in the feedback (`m2`); the Inbox has no feedback field, so choose **Revise** there and the run keeps the knee. **Abort**, or no UI, picks nothing and the run branch stays at the knee. The report holds the trade-off table with intervals, the knee and the pick, and the pull request body carries it.
+- **Not supported.** `/ratchet finalize` works on `ratchet` runs only: the kept commits of a frontier run sit on different parents, so it refuses. Open the pull request from the picked member's branch instead.
 
 ## Measurement contract for harness authors
 
