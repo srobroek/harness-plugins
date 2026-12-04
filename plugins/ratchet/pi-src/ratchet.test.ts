@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { ApprovalAuthority } from "./authority.ts"
 import { runDir } from "./paths.ts"
 import { createRatchet, extractCost, type RatchetDeps } from "./ratchet.ts"
@@ -80,7 +81,7 @@ function repo(name: string): string {
 
 const launched: unknown[] = []
 const authority = new ApprovalAuthority()
-const deps: RatchetDeps = { authority, launch: (job) => {
+const deps: RatchetDeps = { authority, inbox: undefined, launch: (job) => {
     launched.push(job)
     return {}
   }, useWt: false }
@@ -332,6 +333,44 @@ describe("tool schema", () => {
     expect(Object.keys(init.parameters.properties)).not.toContain("final_cases")
     expect(JSON.stringify(init.parameters.properties.pr)).not.toContain("ready")
     expect(JSON.stringify(init.parameters.properties.pr)).not.toContain("draft")
+  })
+})
+
+describe("the live Inbox is never reached from a test", () => {
+  test("createRatchet without an injected Inbox runner never spawns plannotator: approval falls back to the dialog", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "ratchet-fakebin-"))
+    const marker = join(bin, "spawned")
+    // A stand-in `plannotator` that records that it was started. The guard must keep it from ever running.
+    writeExecutable(join(bin, "plannotator"), `#!/bin/sh\ntouch ${marker}\necho "plannotator 0.29.17"\n`)
+    const savedPath = process.env.PATH
+    const savedGuard = process.env.RATCHET_NO_LIVE_INBOX
+    try {
+      const dir = repo("nolive")
+      const { inbox: _none, ...noInbox } = deps
+      const f = fakePi()
+      createRatchet(f.pi as never, { ...noInbox, worktreeRoot: join(root, "nolive-wt") })
+      const ctx = fakeCtx(dir, f.entries)
+      await f.commands.get("ratchet")?.handler("make score higher", ctx)
+      const init = await f.tools.get("ratchet_init")?.execute("1", initParams("nolive"), undefined, undefined, ctx)
+      if (!init) throw new Error("ratchet_init is not registered")
+      const worktree = (init.details as { worktree: string }).worktree
+      const file = statePath(worktree, "nolive")
+      const s = readState(file)
+      if (!s) throw new Error("no state")
+      s.pilot = { baselineMeans: { score: 10 }, table: [], at: 0 }
+      s.phase = "piloted"
+      writeState(file, s)
+      process.env.PATH = `${bin}:${savedPath ?? ""}`
+      process.env.RATCHET_NO_LIVE_INBOX = "1"
+      const out = await f.tools.get("ratchet_approve")?.execute("2", {}, undefined, undefined, ctx)
+      expect(out).toBeDefined()
+      expect(existsSync(marker)).toBe(false)
+    } finally {
+      process.env.PATH = savedPath
+      if (savedGuard === undefined) delete process.env.RATCHET_NO_LIVE_INBOX
+      else process.env.RATCHET_NO_LIVE_INBOX = savedGuard
+      rmSync(bin, { recursive: true, force: true })
+    }
   })
 })
 

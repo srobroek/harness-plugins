@@ -66,7 +66,7 @@ export type RunState = {
   best: { variant: string; sha: string }
   rounds: RoundRecord[]
   /** The last approved packet key. Informational: a restart needs a new approval, whatever it says. */
-  approval: { key: string; atMs: number } | null
+  approval: { key: string; atMs: number; /** Where the user answered: `pi-dialog` or `inbox`. */ channel?: string } | null
   /** Frozen-path hashes at approval. A change stops the run and asks for a new approval. */
   frozen: FrozenHashes | null
   split: { train: string[]; test: string[] } | null

@@ -18,17 +18,20 @@ import type { FrozenHashes, WorktreeIdentity } from "./workspace.ts"
 
 export type SetupPacket = Record<string, unknown>
 
-export type ApprovalAnswer = { kind: "approve" } | { kind: "revise"; feedback: string } | { kind: "abort" }
+/** The person's answer. `channel` names where it came from; the channel that asked fills it in when it is missing. */
+export type ApprovalAnswer = ({ kind: "approve" } | { kind: "revise"; feedback: string } | { kind: "abort" }) & { channel?: string }
 
 export type ApprovalRequest = { key: string; packet: SetupPacket; markdown: string }
 
 /** A way to ask the user. `ask` resolves with the person's answer, never the agent's. */
-export type ApprovalChannel = { name: string; ask(req: ApprovalRequest): Promise<ApprovalAnswer> }
+export type ApprovalChannel = { name: string; ask(req: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalAnswer> }
 
 export type ApprovalResult =
-  | { status: "approved" | "current"; key: string }
-  | { status: "revise"; key: string; feedback: string }
-  | { status: "abort" | "no_ui"; key: string }
+  | { status: "approved"; key: string; channel: string }
+  | { status: "current"; key: string }
+  | { status: "revise"; key: string; feedback: string; channel: string }
+  | { status: "abort"; key: string; channel: string }
+  | { status: "no_ui"; key: string }
 
 /** JSON with sorted object keys, so equal packets give equal text. */
 export function canonicalJson(value: unknown): string {
@@ -156,7 +159,7 @@ type PacketShape = {
   warnings: string[]
 }
 
-/** The packet as markdown, for the dialog and for `.ratchet/<run>/setup.md`. */
+/** The packet as markdown, for the dialog and for `setup.md` in the run directory. */
 export function packetMarkdown(packet: SetupPacket, key: string): string {
   if (packet.stage === "pilot") return pilotMarkdown(packet, key)
   if (!("process" in packet)) return `# Ratchet setup\n\nApproval key: \`${key}\`\n\n\`\`\`json\n${canonicalJson(packet)}\n\`\`\`\n`
@@ -265,11 +268,38 @@ export function rpcPrompt(req: ApprovalRequest, auditFile: string): string {
   ].join("\n")
 }
 
+/** Resolves with `abort` as soon as the signal fires, whatever the dialog is still doing. */
+function raceAbort(p: Promise<ApprovalAnswer>, signal?: AbortSignal): Promise<ApprovalAnswer> {
+  if (!signal) return p
+  if (signal.aborted) return Promise.resolve({ kind: "abort" })
+  return new Promise<ApprovalAnswer>((resolve, reject) => {
+    const onAbort = () => resolve({ kind: "abort" })
+    signal.addEventListener("abort", onAbort, { once: true })
+    p.then(
+      (a) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(a)
+      },
+      (e) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(e)
+      },
+    )
+  })
+}
+
 /** The pi dialog channel: a custom view in the TUI, the full packet in the confirm text over RPC. */
 export function piDialogChannel(ctx: DialogContext, setupFile: string): ApprovalChannel {
   return {
     name: "pi-dialog",
-    async ask(req) {
+    async ask(req, signal) {
+      const answer = await raceAbort(dialog(req), signal)
+      // An answer that arrives after a cancel is not accepted.
+      return signal?.aborted ? { kind: "abort" } : answer
+    },
+  }
+  async function dialog(req: ApprovalRequest): Promise<ApprovalAnswer> {
+    {
       const kind = dialogKind(ctx)
       if (kind === "custom") {
         const choice = await ctx.ui.custom<"approve" | "revise" | "abort" | undefined>((_tui, _theme, _keys, done) => packetView(req.markdown, done))
@@ -284,7 +314,7 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
       if (choice === APPROVE) return { kind: "approve" }
       if (choice === REVISE) return { kind: "revise", feedback: (await ctx.ui.input("What should change in the setup?")) ?? "" }
       return { kind: "abort" }
-    },
+    }
   }
 }
 
@@ -296,6 +326,8 @@ export type RequestOptions = {
   held: string | null
   /** Channels in order of preference; the first that answers wins. */
   channels: readonly ApprovalChannel[]
+  /** Aborts the wait for the answer. */
+  signal?: AbortSignal
 }
 
 /**
@@ -308,8 +340,9 @@ export async function requestApproval(opts: RequestOptions): Promise<ApprovalRes
   if (opts.held === key) return { status: "current", key }
   if (!opts.ctx.hasUI || opts.channels.length === 0) return { status: "no_ui", key }
   const channel = opts.channels[0] as ApprovalChannel
-  const answer = await channel.ask({ key, packet: opts.packet, markdown: packetMarkdown(opts.packet, key) })
-  if (answer.kind === "approve") return { status: "approved", key }
-  if (answer.kind === "revise") return { status: "revise", key, feedback: answer.feedback }
-  return { status: "abort", key }
+  const answer = await channel.ask({ key, packet: opts.packet, markdown: packetMarkdown(opts.packet, key) }, opts.signal)
+  const via = answer.channel ?? channel.name
+  if (answer.kind === "approve") return { status: "approved", key, channel: via }
+  if (answer.kind === "revise") return { status: "revise", key, feedback: answer.feedback, channel: via }
+  return { status: "abort", key, channel: via }
 }

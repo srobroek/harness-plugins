@@ -4,6 +4,210 @@
 import { existsSync as existsSync9, readFileSync as readFileSync8 } from "fs";
 import { Type } from "typebox";
 
+// plugins/ratchet/pi-src/approvals-inbox.ts
+import { execFile } from "child_process";
+import { randomUUID } from "crypto";
+var SUPPORTED_VERSIONS = ["0.29.17"];
+var CHOICES = ["Approve", "Revise", "Abort"];
+var INBOX_CHANNEL = "inbox";
+var DEFAULT_POLL_MS = 5000;
+var DEFAULT_TIMEOUT_MS = 12 * 60 * 60 * 1000;
+var CALL_TIMEOUT_MS = 60000;
+var MAX_READ_FAILURES = 3;
+var NO_LIVE_INBOX_ENV = "RATCHET_NO_LIVE_INBOX";
+function liveInboxForbidden(env = process.env) {
+  const v = env[NO_LIVE_INBOX_ENV];
+  return v !== undefined && v !== "" && v !== "0" || env.NODE_ENV === "test";
+}
+var execInbox = (args, signal) => new Promise((resolve, reject) => {
+  if (liveInboxForbidden())
+    return reject(new Error(`Refusing to run plannotator: ${NO_LIVE_INBOX_ENV} is set or NODE_ENV is test, so this process must not reach the live Inbox. Inject a fake InboxRun.`));
+  execFile("plannotator", args, { encoding: "utf8", timeout: CALL_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, ...signal ? { signal } : {} }, (err, stdout, stderr) => {
+    if (err) {
+      const code = err.code;
+      if (typeof code !== "number")
+        return reject(err);
+      return resolve({ code, stdout, stderr });
+    }
+    resolve({ code: 0, stdout, stderr });
+  });
+});
+function versionSupported(text) {
+  return text.trim().split(/\s+/).some((token) => {
+    const m = /^v?(\d+\.\d+\.\d+)$/.exec(token);
+    return m !== null && SUPPORTED_VERSIONS.includes(m[1]);
+  });
+}
+function questionPrompt(req, nonce) {
+  return `Approve the ratchet setup for run ${String(req.packet.run ?? "")}? Approval key: ${req.key} Attempt: ${nonce}`;
+}
+function questionBody(req, nonce) {
+  return [
+    req.markdown.trimEnd(),
+    "",
+    ":::question",
+    questionPrompt(req, nonce),
+    "",
+    "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
+    "",
+    ...CHOICES.map((c) => `- [ ] ${c}`),
+    ":::"
+  ].join(`
+`);
+}
+var asObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : undefined;
+var asString = (v) => typeof v === "string" && v !== "" ? v : undefined;
+function parseJson(text) {
+  try {
+    return asObject(JSON.parse(text));
+  } catch {
+    return;
+  }
+}
+function sentQuestionKey(send, prompt) {
+  if (!Array.isArray(send.questions))
+    return;
+  const ours = send.questions.map(asObject).filter((q) => q !== undefined && q.prompt === prompt);
+  return ours.length === 1 ? asString(ours[0]?.key) : undefined;
+}
+function findOurs(read, bound) {
+  const messages = asObject(read.thread)?.messages;
+  if (!Array.isArray(messages))
+    return;
+  for (const m of messages) {
+    const msg = asObject(m);
+    if (!msg || msg.id !== bound.messageId || !Array.isArray(msg.questions))
+      continue;
+    const matches = msg.questions.map(asObject).filter((q) => q !== undefined && q.key === bound.questionKey && q.prompt === bound.prompt && (q.message_id === undefined || q.message_id === bound.messageId));
+    if (matches.length === 1)
+      return { state: String(matches[0].state ?? ""), answer: matches[0].answer, record: matches[0] };
+  }
+  return;
+}
+var notApproved = (why) => ({ kind: "revise", feedback: `${why} The setup is not approved; ask what to change.`, channel: INBOX_CHANNEL });
+function chosenLabel(answer) {
+  const a = asObject(answer);
+  if (!a || !Array.isArray(a.selected) || a.selected.length !== 1)
+    return;
+  if (typeof a.other === "string" && a.other.trim() !== "")
+    return;
+  if (typeof a.text === "string" && a.text.trim() !== "")
+    return;
+  const label = a.selected[0];
+  return typeof label === "string" && CHOICES.includes(label) ? label : undefined;
+}
+function sentBeforeArchive(record) {
+  const { revision, sent_revision: sentRevision, sent_reply_id: replyId, set_aside_at: setAside } = record;
+  return typeof revision === "number" && revision > 0 && sentRevision === revision && typeof replyId === "string" && replyId !== "" && (setAside === null || setAside === undefined);
+}
+function decide(reply) {
+  const state = reply.state === "closed" && sentBeforeArchive(reply.record) ? "sent" : reply.state;
+  if (state === "open" || state === "picked")
+    return "wait";
+  if (state === "skipped")
+    return notApproved("The person skipped the question in the Inbox.");
+  if (state !== "sent")
+    return notApproved(`The Inbox question ended as "${reply.state}" without an answer.`);
+  const label = chosenLabel(reply.answer);
+  if (label === "Approve")
+    return { kind: "approve", channel: INBOX_CHANNEL };
+  if (label === "Abort")
+    return { kind: "abort", channel: INBOX_CHANNEL };
+  if (label === "Revise")
+    return notApproved("The person chose Revise in the Inbox.");
+  return notApproved("The person's Inbox answer was not exactly one of Approve, Revise or Abort.");
+}
+var defaultSleep = (ms, signal) => new Promise((resolve) => {
+  if (signal?.aborted)
+    return resolve();
+  const done = () => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", done);
+    resolve();
+  };
+  const timer = setTimeout(done, ms);
+  signal?.addEventListener("abort", done, { once: true });
+});
+function inboxChannel(opts) {
+  const sleep = opts.sleep ?? defaultSleep;
+  const now = opts.now ?? Date.now;
+  const pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const newNonce = opts.nonce ?? randomUUID;
+  async function ask(req, signal) {
+    const call = async (action, args, limitMs) => {
+      const within = limitMs === undefined ? signal : signal ? AbortSignal.any([signal, AbortSignal.timeout(limitMs)]) : AbortSignal.timeout(limitMs);
+      const r = await opts.run(["inbox", "call", action, JSON.stringify(args)], within);
+      return r.code === 0 ? parseJson(r.stdout) : undefined;
+    };
+    const cancelled = () => notApproved("The approval request was cancelled before the person answered.");
+    const viaDialog = async () => {
+      const answer = await opts.fallback.ask(req, signal);
+      return signal?.aborted ? cancelled() : { ...answer, channel: opts.fallback.name };
+    };
+    if (signal?.aborted)
+      return cancelled();
+    const nonce = newNonce();
+    const prompt = questionPrompt(req, nonce);
+    let bound;
+    try {
+      const v = await opts.run(["--version"], signal);
+      if (v.code !== 0 || !versionSupported(v.stdout))
+        return viaDialog();
+      const send = await call("send_message", {
+        subject: `Ratchet setup: ${String(req.packet.run ?? "")}`,
+        ...opts.thread ? { thread: opts.thread } : {},
+        body: questionBody(req, nonce),
+        idempotency_key: `ratchet-approval-${req.key}-${nonce}`
+      });
+      const messageId = asString(send?.message_id);
+      const threadId = asString(send?.thread_id);
+      const questionKey = send ? sentQuestionKey(send, prompt) : undefined;
+      if (!send || send.replayed === true || !messageId || !threadId || !questionKey)
+        return viaDialog();
+      bound = { messageId, threadId, questionKey, prompt };
+    } catch {
+      if (signal?.aborted)
+        return cancelled();
+      return viaDialog();
+    }
+    opts.record?.({ messageId: bound.messageId, threadId: bound.threadId, key: req.key });
+    const deadline = now() + timeoutMs;
+    let failures = 0;
+    for (;; ) {
+      if (signal?.aborted)
+        return cancelled();
+      const before = now();
+      if (before >= deadline)
+        return notApproved("No answer arrived in the Inbox in time.");
+      let reply;
+      try {
+        const read = await call("read_thread", { thread_id: bound.threadId, format: "full" }, Math.max(1, deadline - before));
+        reply = read ? findOurs(read, bound) : undefined;
+      } catch {
+        if (signal?.aborted)
+          return cancelled();
+        reply = undefined;
+      }
+      if (signal?.aborted)
+        return cancelled();
+      const after = now();
+      if (after >= deadline)
+        return notApproved("No answer arrived in the Inbox in time.");
+      if (reply) {
+        failures = 0;
+        const verdict = decide(reply);
+        if (verdict !== "wait")
+          return verdict;
+      } else if (++failures >= MAX_READ_FAILURES) {
+        return viaDialog();
+      }
+      await sleep(Math.max(0, Math.min(pollMs, deadline - after)), signal);
+    }
+  }
+  return { name: "plannotator-inbox", ask };
+}
+
 // plugins/ratchet/pi-src/authority.ts
 import { createHash as createHash2, createHmac, randomBytes, timingSafeEqual } from "crypto";
 
@@ -196,10 +400,33 @@ function rpcPrompt(req, auditFile) {
   ].join(`
 `);
 }
+function raceAbort(p, signal) {
+  if (!signal)
+    return p;
+  if (signal.aborted)
+    return Promise.resolve({ kind: "abort" });
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve({ kind: "abort" });
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then((a) => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(a);
+    }, (e) => {
+      signal.removeEventListener("abort", onAbort);
+      reject(e);
+    });
+  });
+}
 function piDialogChannel(ctx, setupFile) {
   return {
     name: "pi-dialog",
-    async ask(req) {
+    async ask(req, signal) {
+      const answer = await raceAbort(dialog(req), signal);
+      return signal?.aborted ? { kind: "abort" } : answer;
+    }
+  };
+  async function dialog(req) {
+    {
       const kind = dialogKind(ctx);
       if (kind === "custom") {
         const choice = await ctx.ui.custom((_tui, _theme, _keys, done) => packetView(req.markdown, done));
@@ -218,7 +445,7 @@ function piDialogChannel(ctx, setupFile) {
         return { kind: "revise", feedback: await ctx.ui.input("What should change in the setup?") ?? "" };
       return { kind: "abort" };
     }
-  };
+  }
 }
 async function requestApproval(opts) {
   const key = approvalKey(opts.packet, opts.frozen);
@@ -227,12 +454,13 @@ async function requestApproval(opts) {
   if (!opts.ctx.hasUI || opts.channels.length === 0)
     return { status: "no_ui", key };
   const channel = opts.channels[0];
-  const answer = await channel.ask({ key, packet: opts.packet, markdown: packetMarkdown(opts.packet, key) });
+  const answer = await channel.ask({ key, packet: opts.packet, markdown: packetMarkdown(opts.packet, key) }, opts.signal);
+  const via = answer.channel ?? channel.name;
   if (answer.kind === "approve")
-    return { status: "approved", key };
+    return { status: "approved", key, channel: via };
   if (answer.kind === "revise")
-    return { status: "revise", key, feedback: answer.feedback };
-  return { status: "abort", key };
+    return { status: "revise", key, feedback: answer.feedback, channel: via };
+  return { status: "abort", key, channel: via };
 }
 
 // plugins/ratchet/pi-src/authority.ts
@@ -272,7 +500,7 @@ var sameConfig = (approved, current) => canonicalJson(approved) === canonicalJso
 
 // plugins/ratchet/pi-src/controller.ts
 import { execFileSync as execFileSync4 } from "child_process";
-import { randomUUID } from "crypto";
+import { randomUUID as randomUUID2 } from "crypto";
 import { existsSync as existsSync8, mkdirSync as mkdirSync6, readdirSync as readdirSync5, readFileSync as readFileSync7, writeFileSync as writeFileSync5 } from "fs";
 import { join as join6 } from "path";
 
@@ -3915,7 +4143,8 @@ class Run {
       packet,
       frozen,
       held: held?.packetKey ?? null,
-      channels: channels ?? [piDialogChannel(ctx, join6(this.dir, "pilot-setup.md"))]
+      channels: channels ?? [this.approvalChannel(ctx, join6(this.dir, "pilot-setup.md"))],
+      signal
     });
     if (asked.status === "no_ui")
       return fail("There is no UI to confirm the pilot command. Run the pilot in an interactive or RPC session.");
@@ -3923,6 +4152,8 @@ class Run {
       return fail("The user declined to run the pilot command. Ask what to change.");
     if (asked.status === "revise")
       return fail(`The user asked for changes: ${asked.feedback || "(no feedback)"}. Call ratchet_init with a new run id and the revised config.`);
+    if (this.state().phase === "finished")
+      return fail("the run finished while the pilot approval was pending; the late answer is ignored");
     if (asked.status !== "current")
       this.deps.authority.record(this.run, { scope: "pilot", config: c, frozen, split: null, budgets: {}, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: asked.key });
     const snap = this.deps.authority.verify(this.run, "pilot");
@@ -4007,7 +4238,12 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     });
     return { packet, frozen };
   }
-  async approve(ctx, channels) {
+  approvalChannel(ctx, setup) {
+    const dialog = piDialogChannel(ctx, setup);
+    const run = this.deps.inbox;
+    return run ? inboxChannel({ run, fallback: dialog, thread: `Ratchet: ${this.run}` }) : dialog;
+  }
+  async approve(ctx, channels, signal) {
     const s = this.state();
     const c = this.diskConfig();
     if (s.phase === "finished")
@@ -4037,7 +4273,8 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       packet,
       frozen,
       held: held?.packetKey ?? null,
-      channels: channels ?? [piDialogChannel(ctx, setup)]
+      channels: channels ?? [this.approvalChannel(ctx, setup)],
+      signal
     });
     if (result.status === "no_ui")
       return fail("There is no UI to approve the setup and this session holds no approval for it. Approve in an interactive or RPC session.");
@@ -4045,14 +4282,17 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       return fail("The user aborted the setup. Do not start the run; ask what to change.");
     if (result.status === "revise")
       return fail(`The user asked for changes: ${result.feedback || "(no feedback)"}. The config cannot be edited in place: call ratchet_init with a new run id and the revised config, then ratchet_pilot and ratchet_approve.`);
-    const inRun = s.phase === "running" || s.phase === "approved" || s.pending !== null;
-    const restored = inRun && s.approval?.key === result.key;
+    const cur = this.state();
+    if (cur.phase === "finished")
+      return fail("the run finished while the approval was pending; the late answer is ignored");
+    const inRun = cur.phase === "running" || cur.phase === "approved" || cur.pending !== null;
+    const restored = inRun && cur.approval?.key === result.key;
     if (inRun && !restored)
-      return fail(`The setup differs from the one this run was approved with${s.pending ? ", and a measurement is waiting for its gate" : ""}. Restore the config and the frozen files, or call ratchet_init with a new run id${s.pending ? "; ratchet_finish abandons the waiting measurement" : ""}.`);
+      return fail(`The setup differs from the one this run was approved with${cur.pending ? ", and a measurement is waiting for its gate" : ""}. Restore the config and the frozen files, or call ratchet_init with a new run id${cur.pending ? "; ratchet_finish abandons the waiting measurement" : ""}.`);
     if (result.status !== "current") {
       this.deps.authority.record(this.run, { scope: "run", config: c, frozen, split, budgets, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: result.key });
       const fresh = this.state();
-      fresh.approval = { key: result.key, atMs: this.deps.now() };
+      fresh.approval = { key: result.key, atMs: this.deps.now(), channel: result.status === "approved" ? result.channel : undefined };
       fresh.frozen = frozen;
       fresh.budgets = budgets;
       fresh.split = split;
@@ -4381,7 +4621,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     } catch {}
   }
   setWake(s, message) {
-    s.wake = { id: randomUUID(), message, at: this.deps.now() };
+    s.wake = { id: randomUUID2(), message, at: this.deps.now() };
     return s.wake;
   }
   ackWake(id) {
@@ -4927,6 +5167,7 @@ function createRatchet(pi, overrides = {}) {
     launch: overrides.launch ?? spawnLauncher(),
     useWt: overrides.useWt,
     worktreeRoot: overrides.worktreeRoot,
+    inbox: "inbox" in overrides ? overrides.inbox : execInbox,
     registryPrices: overrides.registryPrices ?? (() => {
       const out = {};
       for (const m of ctx.modelRegistry?.getAll?.() ?? [])
@@ -5028,7 +5269,7 @@ function createRatchet(pi, overrides = {}) {
         }
       });
       tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.pilot(ctx, signal), noRun));
-      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx) => pendingBlock() ?? withRun((r) => r.approve(ctx), noRun));
+      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.approve(ctx, undefined, signal), noRun));
       tool("ratchet_train_view", "Ratchet train view", "Return the analyzer input for the next round: train rows, history, diff and reverted attempts.", Type.Object({}), () => withRun((r) => r.trainView(), noRun));
       tool("ratchet_attempt", "Ratchet attempt", "Commit the applied change, check paths and hashes, start the measurement and return at once.", Type.Object({ summary: Type.String({ description: "One line: the change" }), reason: Type.String({ description: "Why it should help" }) }), (params) => pendingBlock() ?? withRun((r) => r.attempt(params), noRun));
       tool("ratchet_status", "Ratchet status", "Return the round table, best variant, budgets, spend and stop-rule state.", Type.Object({}), () => withRun((r) => r.status(), noRun));

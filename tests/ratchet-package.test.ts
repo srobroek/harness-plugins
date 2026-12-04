@@ -69,8 +69,8 @@ describe("installed package", () => {
         ui: { notify() {}, setWidget() {}, select: async (t: string) => (titles.push(t), "Approve"), input: async () => "", custom: async () => undefined },
         sessionManager: { getEntries: () => entries, getBranch: () => entries },
       }
-      // The packaged default launcher starts pi/measure.js with node; only the worktree location is set.
-      bundle.createRatchet(pi, { useWt: false, worktreeRoot: join(tmp, "wts"), pollMs: 100 })
+      // The packaged default launcher starts pi/measure.js with node. The Inbox is switched off: this test must never contact a real one.
+      bundle.createRatchet(pi, { useWt: false, worktreeRoot: join(tmp, "wts"), pollMs: 100, inbox: undefined })
       const call = async (name: string, params: Record<string, unknown> = {}): Promise<Result> => {
         const t = tools.get(name)
         if (!t) throw new Error(`${name} is not registered`)

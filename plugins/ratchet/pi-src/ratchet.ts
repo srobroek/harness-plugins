@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
+import { execInbox } from "./approvals-inbox.ts"
 import { ApprovalAuthority } from "./authority.ts"
 import { APPROVAL_LOST, type Deps, type Outcome, Run } from "./controller.ts"
 import { commandBlocked, writeBlocked } from "./guard.ts"
@@ -158,6 +159,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     launch: overrides.launch ?? spawnLauncher(),
     useWt: overrides.useWt,
     worktreeRoot: overrides.worktreeRoot,
+    // An override, even `undefined`, wins; the default talks to the real Inbox.
+    inbox: "inbox" in overrides ? overrides.inbox : execInbox,
     registryPrices:
       overrides.registryPrices ??
       (() => {
@@ -273,7 +276,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         }
       })
       tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.pilot(ctx, signal), noRun))
-      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx) => pendingBlock() ?? withRun((r) => r.approve(ctx), noRun))
+      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.approve(ctx, undefined, signal), noRun))
       tool("ratchet_train_view", "Ratchet train view", "Return the analyzer input for the next round: train rows, history, diff and reverted attempts.", Type.Object({}), () => withRun((r) => r.trainView(), noRun))
       tool(
         "ratchet_attempt",

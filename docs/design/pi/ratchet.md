@@ -330,8 +330,8 @@ Its SHA-256 over the canonical JSON, plus the frozen-path content hashes, is the
 
 Channels:
 
-- **pi dialog.** In TUI mode (`ctx.mode === "tui"`), the plugin shows the packet in a `ctx.ui.custom()` view with Approve, Revise (with feedback) and Abort. In RPC mode, where `custom()` returns `undefined` (`extensions.md`, "Mode Behavior"), it writes the packet to `<run dir>/setup.md` and asks with `ctx.ui.select()`.
-- **Plannotator Inbox.** When the Inbox is available, the plugin itself sends the packet as a `:::question` and reads the answer back. It talks to the Inbox's stdio MCP server (`plannotator inbox mcp`). The question carries the approval key. The plugin accepts only an answer to that question, so the approval comes from the person and not from the agent. No Inbox tool answers a question on the person's behalf (`plannotator inbox --help`, "Tools").
+- **pi dialog.** In TUI mode (`ctx.mode === "tui"`), the plugin shows the packet in a `ctx.ui.custom()` view with Approve, Revise (with feedback) and Abort. In RPC mode, where `custom()` returns `undefined` (`extensions.md`, "Mode Behavior"), it writes the packet to `.ratchet/<run>/setup.md` and asks with `ctx.ui.select()`.
+- **Plannotator Inbox.** When the Inbox is available, the plugin itself sends the packet as a `:::question` and reads the answer back. It spawns `plannotator inbox call <action> <json>` once per action (the client the spike chose over a long-lived `plannotator inbox mcp` child), checks the plannotator version at runtime, and falls back to the pi dialog when the Inbox is off or missing. The question carries the approval key. The plugin accepts only an answer to that question, so the approval comes from the person and not from the agent. No Inbox tool answers a question on the person's behalf (`plannotator inbox --help`, "Tools").
 - Without a UI and without the Inbox, the plugin can only continue a run whose approval is current.
 
 The frontier pick at finish uses the same channels.
