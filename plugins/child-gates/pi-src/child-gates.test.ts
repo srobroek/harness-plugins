@@ -19,7 +19,7 @@ import { SENTINEL_SOURCE } from "./child-gates/sentinel-source.ts"
 import { createChildGatesExtension, type SentinelFailure } from "./child-gates.ts"
 
 /** child-gates' own extension file, which children load too. */
-const CHILD_GATES_EXTENSION = "/agent/npm/node_modules/@srobroek/pi-safety/extensions/child-gates.js"
+const CHILD_GATES_EXTENSION = "/agent/npm/node_modules/@srobroek/pi-child-gates/extensions/child-gates.js"
 
 type RegistrationInput = {
   sessionId: string
@@ -161,6 +161,7 @@ describe("child-gates registration plan", () => {
     expect(DEFAULT_PACKAGES).toEqual([
       "cc-safety-net",
       "@srobroek/pi-safety",
+      "@srobroek/pi-child-gates",
       "@srobroek/pi-beads-enforcer",
       "@srobroek/pi-trunk-dev-policy",
       "@srobroek/pi-worktrunk-merge-policy",
@@ -670,16 +671,21 @@ describe("the sentinel", () => {
 
 /** An agent directory with installed gates, the settings that load them, and builtin agents: local, placed, delegating and external. */
 const MACHINE_FILES = {
-  "settings.json": JSON.stringify({ packages: ["npm:cc-safety-net", "npm:@srobroek/pi-safety"] }),
+  "settings.json": JSON.stringify({ packages: ["npm:cc-safety-net", "npm:@srobroek/pi-safety", "npm:@srobroek/pi-child-gates"] }),
   "npm/node_modules/cc-safety-net/package.json": JSON.stringify({ name: "cc-safety-net", version: "2.9.0", pi: { extensions: ["./index.js"] } }),
   "npm/node_modules/cc-safety-net/index.js": "export default () => {}",
   "npm/node_modules/@srobroek/pi-safety/package.json": JSON.stringify({
     name: "@srobroek/pi-safety",
     version: "3.1.0",
-    pi: { extensions: ["./extensions/safety.js", "./extensions/child-gates.js"] },
+    pi: { extensions: ["./extensions/safety.js"] },
   }),
   "npm/node_modules/@srobroek/pi-safety/extensions/safety.js": "export default () => {}",
-  "npm/node_modules/@srobroek/pi-safety/extensions/child-gates.js": "export default () => {}",
+  "npm/node_modules/@srobroek/pi-child-gates/package.json": JSON.stringify({
+    name: "@srobroek/pi-child-gates",
+    version: "1.0.0",
+    pi: { extensions: ["./extensions/child-gates.js"] },
+  }),
+  "npm/node_modules/@srobroek/pi-child-gates/extensions/child-gates.js": "export default () => {}",
   "builtin-agents/coder.md": "---\nname: coder\ntools: read, bash\n---\nbody\n",
   "builtin-agents/remote-coder.md": "---\nname: remote-coder\nmachine: box\n---\nbody\n",
   "builtin-agents/lead.md": "---\nname: lead\ntools: read, subagent\n---\nbody\n",
@@ -735,6 +741,7 @@ describe("the plan command", () => {
       expect(printed.packages.map((entry: { name: string; version?: string }) => [entry.name, entry.version])).toEqual([
         ["cc-safety-net", "2.9.0"],
         ["@srobroek/pi-safety", "3.1.0"],
+        ["@srobroek/pi-child-gates", "1.0.0"],
       ])
       expect(run.stdout.toString()).not.toContain(dir)
     })
@@ -742,7 +749,7 @@ describe("the plan command", () => {
 
   test("a project that filters child-gates off makes the plan say so", async () => {
     await withAgentDirAsync(
-      { ...MACHINE_FILES, "work/.pi/settings.json": JSON.stringify({ packages: [{ source: "npm:@srobroek/pi-safety", extensions: ["!child-gates.js"] }] }) },
+      { ...MACHINE_FILES, "work/.pi/settings.json": JSON.stringify({ packages: [{ source: "npm:@srobroek/pi-child-gates", extensions: ["!child-gates.js"] }] }) },
       async (dir) => {
         const script = path.join(import.meta.dir, "..", "pi", "child-gates-plan.js")
         const cwd = Buffer.from(path.join(dir, "work"), "utf8").toString("base64url")

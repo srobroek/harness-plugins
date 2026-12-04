@@ -1,10 +1,17 @@
 /**
- * Whether child-gates runs in this session, as the safety extension asks it. child-gates answers a probe on pi's event
+ * Whether child-gates runs in this session, as the safety extension asks it. Both plugins use this probe, so it lives in lib. child-gates answers a probe on pi's event
  * bus; pi calls a listener synchronously, so the answer is in before `emit` returns. The safety extension warns when a
  * top-level session has pi-subagents' launch tools and no child-gates answers: its children would then inherit no gates.
  */
 
-import { FANOUT_CHILD_SOURCE, LAUNCH_TOOLS, type ToolInfo } from "./discovery.ts"
+/** The tools pi-subagents launches children with. */
+export const LAUNCH_TOOLS: readonly string[] = ["subagent", "subagent_launch"]
+
+/** One tool as `pi.getAllTools()` reports it; only the provenance matters here. */
+export type ToolInfo = { name: string; sourceInfo?: { path?: string; baseDir?: string } }
+
+/** The source pi reports for the launch tools pi-subagents gives a child session. */
+export const FANOUT_CHILD_SOURCE = "<inline:pi-subagents:fanout-child>"
 
 /** The channel of the probe. */
 export const PRESENCE_EVENT = "srobroek.child-gates.presence.v1"

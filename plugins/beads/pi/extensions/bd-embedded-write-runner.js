@@ -31,6 +31,8 @@ function backoffDelayMs(attempt, random = Math.random) {
 // lib/src/shell-tokenizer.ts
 var SEPARATORS = new Set([";", "&", "|", "(", ")", `
 `]);
+var DOUBLE_QUOTE_ESCAPES = new Set(["$", "`", '"', "\\", `
+`]);
 
 // lib/src/shell-command.ts
 var INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);

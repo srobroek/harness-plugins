@@ -10,6 +10,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { spawnLauncher } from "../plugins/ratchet/pi-src/jobs.ts"
+import { runDir } from "../plugins/ratchet/pi-src/paths.ts"
 import { createRatchet } from "../plugins/ratchet/pi-src/ratchet.ts"
 
 // The whole run takes a few seconds: short node processes per measurement. 120 s is a ceiling.
@@ -124,7 +125,7 @@ describe("toy benchmark run", () => {
 
     const finish = await call("ratchet_finish")
     expect(finish.isError).toBeUndefined()
-    const report = readFileSync(join(worktree, ".ratchet", "toy", "report.md"), "utf8")
+    const report = readFileSync(join(runDir(worktree, "toy"), "report.md"), "utf8")
     expect(report.match(/\| keep/g)?.length).toBe(1)
     expect(report).toContain("refs/ratchet/toy/attempts/v2")
     expect(report).toContain("refs/ratchet/toy/attempts/v3")

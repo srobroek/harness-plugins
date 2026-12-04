@@ -1502,7 +1502,7 @@ function trainReasonText(input) {
   if (!stats.ok)
     return;
   const down = stats.targets.filter((t) => t.perSplit.train === "down" || t.perSplit.all === "down");
-  return down.length > 0 ? `target worse beyond noise: ${joinNames(down.map((t) => t.name))}` : undefined;
+  return down.length > 0 && !input.allowDown ? `target worse beyond noise: ${joinNames(down.map((t) => t.name))}` : undefined;
 }
 function decideRatchet(input) {
   const base = { targets: [], guards: [], missingSlots: [...input.missingSlots] };
@@ -1572,7 +1572,7 @@ function decideRatchet(input) {
   }
   const withStats = { ...base, guards, targets: stats.targets };
   const down = stats.targets.filter((t) => t.verdict === "down");
-  if (down.length > 0) {
+  if (down.length > 0 && !input.allowDown) {
     const fromTest = down.some((t) => t.perSplit.test === "down");
     return {
       ...withStats,

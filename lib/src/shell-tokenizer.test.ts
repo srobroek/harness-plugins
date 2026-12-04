@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { tokenize as tokenizeShellCommand } from "./shell-command.ts"
-import { tokenizeShell } from "./shell-tokenizer.ts"
+import { parse, tokenize as tokenizeShellCommand } from "./shell-command.ts"
+import { shellQuoteBalanced, tokenizeShell } from "./shell-tokenizer.ts"
 
 type Tokenizer = (command: string) => unknown[] | null
 
@@ -86,5 +86,29 @@ describe("shared shell tokenizer corpus", () => {
         "done",
       ])
     }
+  })
+})
+
+describe("backslash inside double quotes", () => {
+  test("an escaped double quote keeps the word open, so the command stays parseable", () => {
+    const command = 'grep -rn "registerTool\\|name: \\"beads_" pi-src | head -30'
+    expect(shellQuoteBalanced(command)).toBe(true)
+    expect(parse(command).unknown).toBe(false)
+    expect(tokenizeShell(command).map((token) => token.value)).toEqual(["grep", "-rn", 'registerTool\\|name: "beads_', "pi-src", "|", "head", "-30"])
+  })
+
+  test("only $, backtick, double quote, backslash and newline are escaped", () => {
+    expect(tokenizeShell('echo "a\\$b \\`c\\` \\\\ \\(d"').map((token) => token.value)).toEqual(["echo", "a$b `c` \\ \\(d"])
+    expect(tokenizeShell('echo "a\\\nb"').map((token) => token.value)).toEqual(["echo", "ab"])
+  })
+
+  test("an unclosed double quote after an escaped one is still unbalanced", () => {
+    expect(shellQuoteBalanced('echo "a \\" b')).toBe(false)
+  })
+
+  test("a backslash inside single quotes escapes nothing", () => {
+    expect(shellQuoteBalanced("echo 'a\\' b")).toBe(true)
+    expect(shellQuoteBalanced("echo 'a\\' b'")).toBe(false)
+    expect(tokenizeShell("echo 'a\\b'").map((token) => token.value)).toEqual(["echo", "a\\b"])
   })
 })

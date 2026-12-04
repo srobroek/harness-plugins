@@ -47,7 +47,7 @@ export const REMOTE_PLAN_COMMAND = [
 	"export PATH",
 	// The remote shell expands this, not JavaScript.
 	// biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion
-	'plan="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/npm/node_modules/@srobroek/pi-safety/child-gates-plan.js"',
+	'plan="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/npm/node_modules/@srobroek/pi-child-gates/child-gates-plan.js"',
 	'[ -f "$plan" ] || exit 3',
 	'exec node "$plan" --json "$@"',
 ].join("; ")
