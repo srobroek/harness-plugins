@@ -570,7 +570,7 @@ async function releaseConfig(key: string, state: PreflightState, deps: Preflight
   } catch {
     return result(failed, `${name} returned unparseable JSON`, name)
   }
-  if (read.kind === "invalid") return result("warn", `${name} returned an unrecognized JSON shape, without a string value`, name)
+  if (read.kind === "invalid") return result(failed, `${name} returned an unrecognized JSON shape, without a string value`, name)
   return read.kind === "value" ? read.value : undefined
 }
 

@@ -194,6 +194,12 @@ describe("cut readiness", () => {
     expect(cutReadiness(snapshot, 3).blockers).toEqual(["no cut bead for rc.3 of 1.0.0"])
   })
 
+  test("a cut task inside a feature is no cut: the final cut is missing and readiness says so", () => {
+    const snapshot = fixtureSnapshot(CASES.find((found) => found.name === "cut-inside-feature"))
+    expect(scope(snapshot, "final").cuts).toEqual([])
+    expect(cutReadiness(snapshot, "final")).toEqual(expect.objectContaining({ ok: false, blockers: ["no cut bead for final of 1.0.0"] }))
+  })
+
   test("an open bead with the slice's labels stays in scope even with malformed cut metadata", () => {
     const ready = cutReadiness(fixtureSnapshot(CASES.find((found) => found.name === "malformed-cut-in-scope")), 1)
     expect(ready.ok).toBe(false)

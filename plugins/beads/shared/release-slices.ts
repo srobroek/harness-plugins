@@ -179,9 +179,14 @@ class Ledger {
     return this.ancestors(id).find((issue) => issue.type === "epic")
   }
 
+  /** The slice a valid cut bead cuts; a bead inside a feature root is never a cut. */
+  cutOf(issue: SliceIssue): number | "final" | undefined {
+    return this.featureRootAbove(issue.id) === undefined ? validCut(issue) : undefined
+  }
+
   /** Valid cut beads of `release` whose `release_cut` is `slice`. */
   cuts(slice: number | "final", release: string): SliceIssue[] {
-    return this.snapshot.issues.filter((issue) => validCut(issue) === slice && issue.labels.includes(`release:${release}`))
+    return this.snapshot.issues.filter((issue) => this.cutOf(issue) === slice && issue.labels.includes(`release:${release}`))
   }
 
   blocks(from: string): string[] {
@@ -201,7 +206,7 @@ class Ledger {
   /** Beads of `release` in no rc slice, valid cut beads aside: the final cut's own scope, normally empty. */
   releaseOnly(release: string): string[] {
     return this.snapshot.issues
-      .filter((issue) => validCut(issue) === undefined && issue.labels.includes(`release:${release}`))
+      .filter((issue) => this.cutOf(issue) === undefined && issue.labels.includes(`release:${release}`))
       .filter((issue) => !issue.labels.some((label) => sliceNumber(label) !== undefined))
       .map((issue) => issue.id)
   }
@@ -210,7 +215,7 @@ class Ledger {
   slicesInUse(release: string): number[] {
     const used = new Set<number>()
     for (const issue of this.snapshot.issues) {
-      const cut = validCut(issue)
+      const cut = this.cutOf(issue)
       if (typeof cut === "number" && issue.labels.includes(`release:${release}`)) used.add(cut)
       if (!issue.labels.includes(`release:${release}`)) continue
       for (const label of issue.labels) {
@@ -324,16 +329,7 @@ function beadFindings(ledger: Ledger, issue: SliceIssue, current: string | undef
     })
   }
   const cut = cutValue(issue)
-  if (cut !== undefined) {
-    for (const problem of cutProblems(issue).filter((text) => !grammar.has(text)))
-      out.push({
-        beadId: issue.id,
-        rule: "cut",
-        message: `invalid cut bead: ${problem}`,
-        fix: `a cut bead is a task with ${CUT_METADATA_KEY}=rc.N or ${FINAL_CUT} and the release:X.Y.Z label alone; repair it or bd update ${issue.id} --unset-metadata ${CUT_METADATA_KEY}`,
-      })
-    return
-  }
+  // Ancestry first: a bead inside a feature root carries no release label and is never a cut.
   const root = ledger.featureRootAbove(issue.id)
   if (root !== undefined) {
     const labels = issue.labels.filter((label) => isReleaseLabel(label) && labelProblem(label) === undefined)
@@ -343,6 +339,23 @@ function beadFindings(ledger: Ledger, issue: SliceIssue, current: string | undef
         rule: "feature-step",
         message: `inside feature ${root.id}, so it carries no release label: ${labels.join(", ")}`,
         fix: `bd label remove ${issue.id} ${labels.join(",")}`,
+      })
+    if (cut !== undefined)
+      out.push({
+        beadId: issue.id,
+        rule: "cut",
+        message: `invalid cut bead: inside feature ${root.id}, a bead is never a cut bead`,
+        fix: `bd update ${issue.id} --unset-metadata ${CUT_METADATA_KEY}; a cut bead is a task outside every feature`,
+      })
+    return
+  }
+  if (cut !== undefined) {
+    for (const problem of cutProblems(issue).filter((text) => !grammar.has(text)))
+      out.push({
+        beadId: issue.id,
+        rule: "cut",
+        message: `invalid cut bead: ${problem}`,
+        fix: `a cut bead is a task with ${CUT_METADATA_KEY}=rc.N or ${FINAL_CUT} and the release:X.Y.Z label alone; repair it or bd update ${issue.id} --unset-metadata ${CUT_METADATA_KEY}`,
       })
     return
   }
@@ -495,7 +508,7 @@ export function cutReadiness(snapshot: LedgerSnapshot, slice: number | "final"):
   for (const earlier of ledger.slicesInUse(snapshot.current).filter((number) => slice === "final" || number < slice))
     for (const id of ledger.labelled(earlier, snapshot.current)) {
       const bead = ledger.byId.get(id)
-      if (bead !== undefined && !closed(bead) && validCut(bead) === undefined) blockers.push(`open bead ${id} is still in the earlier slice rc.${earlier}`)
+      if (bead !== undefined && !closed(bead) && ledger.cutOf(bead) === undefined) blockers.push(`open bead ${id} is still in the earlier slice rc.${earlier}`)
     }
   return { ...base, ok: blockers.length === 0, blockers }
 }

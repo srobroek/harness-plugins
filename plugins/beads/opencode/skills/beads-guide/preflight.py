@@ -766,8 +766,12 @@ class SliceLedger:
     def nearest_epic(self, issue_id: str) -> dict[str, Any] | None:
         return next((issue for issue in self.ancestors(issue_id) if issue["type"] == "epic"), None)
 
+    def cut_of(self, issue: dict[str, Any]) -> int | str | None:
+        """The slice a valid cut bead cuts; a bead inside a feature root is never a cut."""
+        return valid_cut(issue) if self.feature_root_above(issue["id"]) is None else None
+
     def cuts(self, number: int | str, release: str) -> list[dict[str, Any]]:
-        return [issue for issue in self.snapshot["issues"] if valid_cut(issue) == number and f"release:{release}" in issue["labels"]]
+        return [issue for issue in self.snapshot["issues"] if self.cut_of(issue) == number and f"release:{release}" in issue["labels"]]
 
     def released_cut(self, number: int, release: str) -> str | None:
         """The closed cut bead of rc.N of release, when that slice is released."""
@@ -790,7 +794,7 @@ class SliceLedger:
         return [
             issue["id"]
             for issue in self.snapshot["issues"]
-            if valid_cut(issue) is None
+            if self.cut_of(issue) is None
             and f"release:{release}" in issue["labels"]
             and not any(slice_number(label) is not None for label in issue["labels"])
         ]
@@ -798,7 +802,7 @@ class SliceLedger:
     def slices_in_use(self, release: str) -> list[int]:
         used: set[int] = set()
         for issue in self.snapshot["issues"]:
-            cut = valid_cut(issue)
+            cut = self.cut_of(issue)
             if isinstance(cut, int) and f"release:{release}" in issue["labels"]:
                 used.add(cut)
             if f"release:{release}" not in issue["labels"]:
@@ -861,18 +865,7 @@ def bead_findings(ledger: SliceLedger, issue: dict[str, Any], current: str | Non
         )
         out.append(finding(issue_id, "release-current", f"open bead in release {stale}, not release.current {current}", fix))
     cut = cut_value(issue)
-    if cut is not None:
-        for problem in cut_problems(issue):
-            if problem not in grammar:
-                out.append(
-                    finding(
-                        issue_id,
-                        "cut",
-                        f"invalid cut bead: {problem}",
-                        f"a cut bead is a task with {CUT_METADATA_KEY}=rc.N or {FINAL_CUT} and the release:X.Y.Z label alone; repair it or bd update {issue_id} --unset-metadata {CUT_METADATA_KEY}",
-                    )
-                )
-        return
+    # Ancestry first: a bead inside a feature root carries no release label and is never a cut.
     root = ledger.feature_root_above(issue_id)
     if root is not None:
         labels = [label for label in issue["labels"] if is_release_label(label) and label_problem(label) is None]
@@ -885,6 +878,27 @@ def bead_findings(ledger: SliceLedger, issue: dict[str, Any], current: str | Non
                     f"bd label remove {issue_id} {','.join(labels)}",
                 )
             )
+        if cut is not None:
+            out.append(
+                finding(
+                    issue_id,
+                    "cut",
+                    f"invalid cut bead: inside feature {root['id']}, a bead is never a cut bead",
+                    f"bd update {issue_id} --unset-metadata {CUT_METADATA_KEY}; a cut bead is a task outside every feature",
+                )
+            )
+        return
+    if cut is not None:
+        for problem in cut_problems(issue):
+            if problem not in grammar:
+                out.append(
+                    finding(
+                        issue_id,
+                        "cut",
+                        f"invalid cut bead: {problem}",
+                        f"a cut bead is a task with {CUT_METADATA_KEY}=rc.N or {FINAL_CUT} and the release:X.Y.Z label alone; repair it or bd update {issue_id} --unset-metadata {CUT_METADATA_KEY}",
+                    )
+                )
         return
     state, problems = read_slice(issue["labels"])
     structural = [problem for problem in problems if problem not in grammar]
@@ -1047,7 +1061,7 @@ def release_config(key: str, state: dict[str, Any]) -> str | None | dict[str, An
     except (TypeError, json.JSONDecodeError):
         return result(status, f"{name} returned unparseable JSON", name)
     if kind == "invalid":
-        return result("warn", f"{name} returned an unrecognized JSON shape, without a string value", name)
+        return result(status, f"{name} returned an unrecognized JSON shape, without a string value", name)
     return text
 
 

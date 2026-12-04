@@ -849,6 +849,56 @@
           "label-grammar"
         ]
       ]
+    },
+    {
+      "name": "cut-inside-feature",
+      "config": {
+        "release.model": "rc",
+        "release.current": "1.0.0"
+      },
+      "list": [
+        {
+          "id": "t-feat",
+          "issue_type": "feature",
+          "status": "open",
+          "labels": [
+            "release:backlog"
+          ]
+        },
+        {
+          "id": "t-step",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [],
+          "parent": "t-feat"
+        },
+        {
+          "id": "t-fc",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "release:1.0.0"
+          ],
+          "metadata": {
+            "release_cut": "final"
+          },
+          "parent": "t-step"
+        }
+      ],
+      "expected": [
+        [
+          "t-fc",
+          "feature-step"
+        ],
+        [
+          "t-fc",
+          "cut"
+        ],
+        [
+          "cut:final",
+          "cut"
+        ]
+      ]
     }
   ]
 }

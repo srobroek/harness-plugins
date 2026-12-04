@@ -352,12 +352,22 @@ describe("release-slices check", () => {
     expect((await checkReleaseSlices(answered, failing)).status).toBe("fail")
     const garbled = fake(() => commandResult(0, "not json", ""))
     expect((await checkReleaseSlices(answered, garbled)).detail).toBe("bd config get release.model --json returned unparseable JSON")
-    // `{}` is not bd's unset answer (`"value": ""`); an unrecognized shape is a warn, not a skip.
+    // `{}` is not bd's unset answer (`"value": ""`); an unrecognized shape fails once the store answered, never skips.
     const empty = fake(() => commandResult(0, "{}", ""))
     expect(await checkReleaseSlices(answered, empty)).toEqual({
-      status: "warn",
+      status: "fail",
       detail: "bd config get release.model --json returned an unrecognized JSON shape, without a string value",
       fix: "bd config get release.model --json",
+    })
+    expect((await checkReleaseSlices({}, empty)).status).toBe("warn")
+    // The same holds for release.current after release.model reads rc.
+    const currentEmpty = fake((command) =>
+      command.join(" ") === "bd config get release.model --json" ? commandResult(0, '{"value":"rc"}', "") : commandResult(0, "{}", ""),
+    )
+    expect(await checkReleaseSlices(answered, currentEmpty)).toEqual({
+      status: "fail",
+      detail: "bd config get release.current --json returned an unrecognized JSON shape, without a string value",
+      fix: "bd config get release.current --json",
     })
   })
 })

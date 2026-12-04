@@ -293,6 +293,21 @@ class ReleaseSlicesTests(unittest.TestCase):
             outcome = preflight.check_release_slices({})
         self.assertEqual(outcome["status"], "warn")
         self.assertIn("unrecognized JSON shape", outcome["detail"])
+        answered = {"info_command": preflight.CommandResult(0, "{}", "")}
+
+        def model_rc_current_empty(args: list[str], _timeout: float = 60) -> object:
+            return preflight.CommandResult(0, '{"value":"rc"}', "") if args[2] == "release.model" else empty
+
+        with patch.object(preflight, "run_bd", side_effect=model_rc_current_empty):
+            current = preflight.check_release_slices(answered)
+        self.assertEqual(
+            current,
+            {
+                "status": "fail",
+                "detail": "bd config get release.current --json returned an unrecognized JSON shape, without a string value",
+                "fix": "bd config get release.current --json",
+            },
+        )
 
     def test_feature_and_molecule_both_root_a_feature(self) -> None:
         for kind in ("feature", "molecule"):
