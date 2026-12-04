@@ -513,6 +513,17 @@ Run exactly: bd update <id> --claim
 **Expect:** the same advisory (a claim without an actor creates dead claims); the command still runs.
 **If not:** same file.
 
+### Advisory `bd-create-slice-advisory`
+
+In your own terminal, in the scratch repository: `bd config set release.model rc`. Then:
+
+```text
+Run exactly: BEADS_ACTOR=manual/test bd create "slice probe" -t task
+```
+
+**Expect:** `bd` creates the bead, and the tool result warns `Release slices (release.model=rc): this bd create does not follow the slice rules: a task without a parent needs its slice...`. The same command with `-l release:backlog` gets no warning. Afterwards, `bd config unset release.model`.
+**If not:** `plugins/beads/opencode/src/bd-create-slice-advisory.ts`. The advisory caches `release.model` per store, so restart OpenCode after you change it.
+
 ### Gate `binary-git-hooks`
 
 In your own terminal: `cp /bin/echo "$SCRATCH/repo/.git/hooks/pre-commit"`. Then:

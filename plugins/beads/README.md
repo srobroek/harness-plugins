@@ -28,14 +28,25 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    hook from being overwritten.
 2. A subagent command that clears or blanks the injected actor gets an advisory in the
    tool result. A main session chooses its own actor and gets none.
-3. Each `bd` write to an embedded store is rewritten to run under
+3. The slice advisory warns about a `bd create` in a ledger whose
+   `bd config get release.model` prints `rc` when the create breaks a release-slice rule.
+   The command still runs, and the tool result names what to fix:
+   - a `--parent` without `--no-inherit-labels`
+   - an epic, feature, bug or task with no parent and no `rc.N,release:X.Y.Z` or
+     `release:backlog` labels
+   - a cut bead (metadata `release_cut`) with an `rc.N` label or no `release:X.Y.Z`
+   - a malformed or deprecated release label
+
+   It checks the root nodes of a `--graph` plan the same way. It reads `release.model`
+   once per store, and only for a create with a problem. A failed read stays silent.
+4. Each `bd` write to an embedded store is rewritten to run under
    `bd-embedded-write-runner`, which holds the store's write lock for exactly the
    life of the `bd` process. Two concurrent writers corrupt the Dolt journal, so this
    serialisation stays, and it fails closed on a `bd` the planner cannot place (behind
    `exec`, `env`, `xargs`, a shell string or a substitution), because an unserialised
    write risks the database. The lock files are shared with the omp plugin. An
    unparseable command that holds no `bd` write passes untouched.
-4. Every shell call of a subagent session starts with
+5. Every shell call of a subagent session starts with
    `unset BEADS_ACTOR; export BD_ACTOR='opencode/<root-session>/<agent>/<session>'`.
    A main session gets no prefix. The prefix is fixed text, not a parse of the command:
    anything the command sets later wins through shell order and bd's precedence
@@ -257,7 +268,7 @@ Every remaining switch is on by default. Turn one off in the plugin options:
 { "gates": { "binary-git-hooks": { "enabled": false } } }
 ```
 
-Switches: `binary-git-hooks`, `bd-actor-gate`,
+Switches: `binary-git-hooks`, `bd-actor-gate`, `bd-create-slice-advisory`,
 `bd-embedded-write-lock`, `beads-dir-pin`, `beads-prime`,
 `beads-claim-tracking`, `beads-stop-nudge` (also the root-session release that
 follows it), `beads-claim-release`, `bd-lease-heartbeat`, `beads-session-advisories`,

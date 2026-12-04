@@ -3,7 +3,7 @@
  * A ledger opts in with `bd config set release.model rc`. A bead that carries a slice has one
  * `rc.N` label and one `release:X.Y.Z` label; an unscheduled bead has `release:backlog` alone.
  * A cut bead (metadata `release_cut`) has `release:X.Y.Z` and no `rc.N` label.
- * Pure functions only: the shell gate, the `beads_slice` tool and preflight share them.
+ * Pure functions only: the create-slice advisory, the `beads_slice` tool and preflight share them.
  */
 
 export const RELEASE_MODEL_KEY = "release.model"

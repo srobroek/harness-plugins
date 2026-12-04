@@ -3,7 +3,7 @@
  * remain protect data, namely the binary-hook guard and the embedded-write runner that
  * serialises writers to an embedded store.
  *
- * Order: binary-hook guard, actor advisory, embedded-write runner rewrite, subagent actor
+ * Order: binary-hook guard, actor advisory, create-slice advisory, embedded-write runner rewrite, subagent actor
  * prefix. The store pin is not a command rewrite on OpenCode: `shell.create.before`
  * sets `BEADS_DIR` in the child's environment.
  */
@@ -18,6 +18,7 @@ import {
 } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { type Gate, gateEnabled, type Options } from "@srobroek/opencode-lib/beads-host"
 import { parse } from "@srobroek/opencode-lib/beads-shell"
+import { bdCreateSliceAdvisory, type ReleaseModelLookup } from "./bd-create-slice-advisory.ts"
 import { protectBinaryHookCommands } from "./binary-hooks.ts"
 
 /**
@@ -39,6 +40,8 @@ export type ShellGateDeps = {
   callID: string
   deadline: number
   runnerLookup?: () => EmbeddedWriteRunnerLookup
+  /** Reads a store's `release.model` for the create-slice advisory; the default runs `bd config get` and caches per store. */
+  releaseModel?: ReleaseModelLookup
 }
 
 const BINARY_HOOKS_NOTE = "# Beads hooks skipped to keep the existing (binary) Git hooks intact."
@@ -107,6 +110,12 @@ async function decide(original: string, cwd: string, deps: ShellGateDeps): Promi
     // attribution, not against deliberate evasion, so it only warns.
     if (decision.kind === "block") advisories.push(decision.reason)
     else if (decision.kind === "advisory") advisories.push(decision.text)
+  }
+
+  // Release-slice rules are guidance: a create that breaks them runs, with a note on how to fix it.
+  if (on("bd-create-slice-advisory") && !parsed.unknown) {
+    const slice = await bdCreateSliceAdvisory(parsed, cwd, deps.env, { targets, lookup: deps.releaseModel, deadline })
+    if (slice !== undefined) advisories.push(slice)
   }
 
   // Serialising writers to an embedded store is data safety, not policy: it stays.
