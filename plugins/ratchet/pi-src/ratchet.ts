@@ -146,7 +146,8 @@ const InitSchema = Type.Object({
 export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): void {
   const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs)
   let active: Run | undefined
-  // A capped ratchet_init was preflighted (or seen in the assistant message) and has not executed yet. pi preflights every
+  // Runs whose deferred publication was started here; each is stopped at shutdown even after `active` moved on.
+  const publishers = new Set<Run>()  // A capped ratchet_init was preflighted (or seen in the assistant message) and has not executed yet. pi preflights every
   // sibling tool call before running any, so a launch beside it would clear `tool_call` while no run is active.
   let capInitPending = false
   let registered = false
@@ -209,12 +210,17 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         const w = run.poll()
         widget()
         // A finish asked for during a measurement runs its final measurement and pull request after the gate, once.
+        // The run stays in `publishers` until it settles, so a replaced run is still stopped at shutdown.
+        publishers.add(run)
         void run
           .publishIfRequested()
           .then((out) => {
             if (out) pi.sendMessage({ customType: "ratchet-gate", content: out.text, display: true }, { triggerTurn: true })
           })
           .catch(() => {})
+          .finally(() => {
+            if (!run.publishing()) publishers.delete(run)
+          })
         if (w && delivered(w.id)) {
           // The session already has this message: an earlier send was not acknowledged before the restart.
           run.ackWake(w.id)
@@ -251,6 +257,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   const noRun: Outcome = { ok: false, text: "No ratchet run is active. Call ratchet_init first." }
 
   const initRun = (params: never, ctx: Ctx): Outcome => {
+    const busy = [...publishers, ...(active ? [active] : [])].find((r) => r.publishing())
+    if (busy) return { ok: false, text: `run ${busy.run} is publishing; wait for it or /reload to interrupt it.` }
     const r = Run.init(params, ctx.cwd, deps(ctx))
     if (!r.ok) return { ok: false, text: `Invalid config:\n- ${r.errors.join("\n- ")}` }
     attach(r.run)
@@ -447,7 +455,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   pi.on("session_shutdown", async () => {
     driver.stop()
     // A deferred publication must not outlive the session: it would push after the reload cleared its guard.
-    await active?.abortPublication()
+    await Promise.all([...new Set([...publishers, ...(active ? [active] : [])])].map((r) => r.abortPublication()))
   })
 
   pi.on("turn_end", async () => {

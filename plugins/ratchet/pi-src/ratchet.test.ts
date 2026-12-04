@@ -842,3 +842,40 @@ describe("review fixes: analyzer spend", () => {
     })
   })
 })
+
+describe("a live publication", () => {
+  test("blocks ratchet_init, and a shutdown stops it before any push or forge call", async () => {
+    const calls: string[][] = []
+    const runCmd: RatchetDeps["runCmd"] = (cmd, args) => {
+      calls.push([cmd, ...args])
+      return { code: 0, stdout: cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "git@github.com:o/r.git\n", stderr: "" }
+    }
+    const f = fakePi()
+    createRatchet(f.pi as never, { ...deps, runCmd, worktreeRoot: join(root, "pubhold-wt") })
+    const dir = repo("pubhold")
+    const ctx = fakeCtx(dir, f.entries)
+    await f.commands.get("ratchet")?.handler("make score higher", ctx)
+    const init = await f.tools.get("ratchet_init")?.execute("1", { ...initParams("pubhold"), final_cases: ["f1"] }, undefined, undefined, ctx)
+    if (!init) throw new Error("ratchet_init is not registered")
+    const worktree = (init.details as { worktree: string }).worktree
+    approved(worktree, "pubhold")
+    // A kept change: the holdout has something to measure, and its launch never completes, so it stays open.
+    writeFileSync(join(worktree, "src", "a.txt"), "2\n")
+    git(worktree, "commit", "-q", "-am", "v1")
+    const file = statePath(worktree, "pubhold")
+    const s = readState(file)
+    if (!s) throw new Error("no state")
+    s.best = { variant: "v1", sha: git(worktree, "rev-parse", "HEAD") }
+    writeState(file, s)
+    const finish = f.tools.get("ratchet_finish")?.execute("2", {}, undefined, undefined, ctx)
+    await new Promise((r) => setTimeout(r, 100))
+    const refused = await f.tools.get("ratchet_init")?.execute("3", initParams("pubhold2"), undefined, undefined, ctx)
+    expect(refused?.isError).toBe(true)
+    expect(refused?.content[0]?.text).toContain("run pubhold is publishing; wait for it or /reload to interrupt it")
+    const before = calls.length
+    await Promise.all((f.handlers.get("session_shutdown") ?? []).map((h) => h({ type: "session_shutdown" }, ctx)))
+    await finish
+    expect(calls.slice(before).filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+    expect(calls.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+  })
+})

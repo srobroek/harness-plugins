@@ -4335,7 +4335,7 @@ async function runPilot(opts) {
 // plugins/ratchet/pi-src/controller.ts
 var FINISH_MORE = " Call ratchet_finish to measure final_cases and open the pull request.";
 var fail = (text) => ({ ok: false, text });
-var PUBLICATION_INTERRUPTED = "publication interrupted by reload; run /ratchet finish again";
+var PUBLICATION_INTERRUPTED = "publication interrupted by reload. The run branch holds the best commit: push it (if not yet pushed) and open the pull request by hand, or start a new run";
 var ok = (text, details) => ({ ok: true, text, details });
 var MAX_RESUME_RERUNS = 2;
 var NO_PID_GRACE_MS = 5000;
@@ -5370,6 +5370,9 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
   flight;
   publishAbort;
   publishOwned = false;
+  publishing() {
+    return this.flight !== undefined;
+  }
   async abortPublication(ms = 5000) {
     this.publishAbort?.abort();
     const flight = this.flight;
@@ -5893,6 +5896,7 @@ var InitSchema = Type.Object({
 function createRatchet(pi, overrides = {}) {
   const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs);
   let active;
+  const publishers = new Set;
   let capInitPending = false;
   let registered = false;
   let lastCtx;
@@ -5945,10 +5949,14 @@ function createRatchet(pi, overrides = {}) {
       takeWake: () => {
         const w = run.poll();
         widget();
+        publishers.add(run);
         run.publishIfRequested().then((out) => {
           if (out)
             pi.sendMessage({ customType: "ratchet-gate", content: out.text, display: true }, { triggerTurn: true });
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => {
+          if (!run.publishing())
+            publishers.delete(run);
+        });
         if (w && delivered(w.id)) {
           run.ackWake(w.id);
           return null;
@@ -5977,6 +5985,9 @@ function createRatchet(pi, overrides = {}) {
   const withRun = (fn, none) => active ? fn(active) : none;
   const noRun = { ok: false, text: "No ratchet run is active. Call ratchet_init first." };
   const initRun = (params, ctx) => {
+    const busy = [...publishers, ...active ? [active] : []].find((r) => r.publishing());
+    if (busy)
+      return { ok: false, text: `run ${busy.run} is publishing; wait for it or /reload to interrupt it.` };
     const r = Run.init(params, ctx.cwd, deps(ctx));
     if (!r.ok)
       return { ok: false, text: `Invalid config:
@@ -6145,7 +6156,7 @@ function createRatchet(pi, overrides = {}) {
   });
   pi.on("session_shutdown", async () => {
     driver.stop();
-    await active?.abortPublication();
+    await Promise.all([...new Set([...publishers, ...active ? [active] : []])].map((r) => r.abortPublication()));
   });
   pi.on("turn_end", async () => {
     capInitPending = false;
