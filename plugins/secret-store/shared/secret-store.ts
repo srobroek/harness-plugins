@@ -5,8 +5,8 @@
  * to `fnox set NAME --provider <store>`. It never reaches an argv, an environment, a log, an error or the
  * result, and its buffers are zeroed once the store is done.
  *
- * Child output is never reported: a failure names the stage and the exit code only. Nothing is retried,
- * so a 1Password approval that fails or times out stops the call.
+ * A failure names the stage, the exit code and, for `op`, one of a few fixed messages for a failure it
+ * recognizes; child output is never reported. Nothing is retried, so a 1Password approval that fails or times out stops the call.
  */
 
 import { realpathSync } from "node:fs"
@@ -307,6 +307,15 @@ export type RunOptions = {
   stdin?: Uint8Array
   /** Capture stdout up to this many bytes; more stops the child. Without it stdout is discarded. */
   capture?: number
+  /** Capture up to this many bytes of stderr, truncated beyond it, to recognize a failure. Without it stderr is discarded. */
+  captureStderr?: number
+  /**
+   * Give the child a true pipe on stdin. `op` reads a piped template only from a FIFO/pipe, and Bun's own
+   * stdin pipe is a socketpair on macOS, so `op` ignores it; `/bin/cat |` in `/bin/sh` supplies a real one.
+   * Neither is looked up on PATH. The run fails as `relay` when the relay fails and the child's own exit is 0.
+   * The shell raises SHLVL by one for the child; nothing else in the environment changes.
+   */
+  pipeStdin?: boolean
   /** Kill what is left of the child's process group once the child exits. */
   reap?: boolean
   timeoutMs: number
@@ -314,10 +323,10 @@ export type RunOptions = {
 }
 
 export type RunResult =
-  | { kind: "exited"; exitCode: number; stdout?: Uint8Array }
-  | { kind: "overflow" | "timeout" | "aborted" | "lost" | "unstarted" }
+  | { kind: "exited"; exitCode: number; stdout?: Uint8Array; stderr?: Uint8Array }
+  | { kind: "overflow" | "timeout" | "aborted" | "lost" | "unstarted" | "relay" }
 
-/** Runs `argv` with no shell; stderr is always discarded. */
+/** Runs `argv` with no shell; stderr is discarded unless `captureStderr` is set. */
 export type Runner = (argv: string[], options: RunOptions) => Promise<RunResult>
 
 type Capture = { done: Promise<{ bytes: Uint8Array; overflow: boolean; cancelled: boolean }>; cancel: () => void }
@@ -364,6 +373,25 @@ function readCapped(stream: ReadableStream<Uint8Array>, cap: number, onOverflow:
   return { done, cancel }
 }
 
+/** Read `stream` to its end, keeping the first `cap` bytes. */
+async function readTruncated(stream: ReadableStream<Uint8Array>, cap: number): Promise<Uint8Array> {
+  const reader = stream.getReader()
+  const kept = new Uint8Array(cap)
+  let size = 0
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      const take = Math.min(chunk.value.length, cap - size)
+      kept.set(chunk.value.subarray(0, take), size)
+      size += take
+    }
+  } catch {
+    // A broken pipe ends the read with what was kept.
+  }
+  return kept.slice(0, size)
+}
+
 /** Resolves `"late"` once `ms` pass, unless `promise` settles first. */
 function within<T>(promise: Promise<T>, ms: number): Promise<T | "late"> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -373,6 +401,22 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T | "late"> {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer))
 }
 
+/** What the relay shell exits with when the relay failed and the child itself exited 0. */
+const RELAY_FAILED = 199
+
+/**
+ * `/bin/sh -c` script that gives the child (`$0`, its argv as the words `$@`; the shell sees no value and
+ * expands nothing) a real pipe on stdin. `/bin/cat` is absolute, so PATH is not consulted. The relay's
+ * status is sent through fd 3 into the `$(...)` capture and checked apart from the child's, whose own
+ * status wins when it is not 0. fd 4 is the real stdout, closed in the relay and the child.
+ */
+const RELAY_SCRIPT = `exec 4>&1
+r=$( { { /bin/cat 4>&-; echo "$?" >&3; } | "$0" "$@" >&4 4>&- 3>&-; } 3>&1 )
+s=$?
+if [ "$s" -ne 0 ]; then exit "$s"; fi
+if [ "$r" != 0 ]; then exit ${RELAY_FAILED}; fi
+exit 0`
+
 /**
  * The child leads its own process group, so a timeout or an overflow ends its descendants too. Its
  * stdout must close within a grace period after it exits: a descendant that keeps the pipe open ends
@@ -380,18 +424,23 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T | "late"> {
  */
 export const runChild: Runner = async (argv, options) => {
   let child: ReturnType<typeof Bun.spawn>
+  const spawned = options.stdin && options.pipeStdin ? ["/bin/sh", "-c", RELAY_SCRIPT, ...argv] : argv
   try {
-    child = Bun.spawn(argv, {
+    child = Bun.spawn(spawned, {
       cwd: options.cwd,
       env: options.env,
       stdin: options.stdin ? "pipe" : "ignore",
       stdout: options.capture !== undefined ? "pipe" : "ignore",
-      stderr: "ignore",
+      stderr: options.captureStderr !== undefined ? "pipe" : "ignore",
       detached: true,
     })
   } catch {
     return { kind: "unstarted" }
   }
+  const errors =
+    options.captureStderr !== undefined && child.stderr instanceof ReadableStream
+      ? readTruncated(child.stderr as ReadableStream<Uint8Array>, options.captureStderr)
+      : undefined
   const capture =
     options.capture !== undefined && child.stdout instanceof ReadableStream
       ? readCapped(child.stdout as ReadableStream<Uint8Array>, options.capture, () => killChild(child, true))
@@ -414,6 +463,7 @@ export const runChild: Runner = async (argv, options) => {
   const outcome = await run
   let captured = capture === undefined ? undefined : await within(capture.done, EXIT_GRACE_MS)
   if (options.reap) killChild(child, true)
+  const stderr = errors === undefined ? undefined : await within(errors, EXIT_GRACE_MS)
   if (captured === "late") {
     killChild(child, true)
     capture?.cancel()
@@ -426,7 +476,13 @@ export const runChild: Runner = async (argv, options) => {
     captured = undefined
     return { kind: outcome.kind }
   }
-  return { kind: "exited", exitCode: outcome.exitCode, ...(captured ? { stdout: captured.bytes } : {}) }
+  if (options.pipeStdin && options.stdin && outcome.exitCode === RELAY_FAILED) return { kind: "relay" }
+  return {
+    kind: "exited",
+    exitCode: outcome.exitCode,
+    ...(captured ? { stdout: captured.bytes } : {}),
+    ...(stderr && stderr !== "late" ? { stderr } : {}),
+  }
 }
 
 /** Where the value goes: the canonical config file fnox writes and the provider it uses. */
@@ -463,10 +519,10 @@ export const SECRET_STORE_DESCRIPTION =
   "Store a new secret in 1Password or a fnox store without a shell: generated, or the stdout of a command you name.\n" +
   "The value never reaches a command line, an environment, a log, an error or this result. `generate` draws from a " +
   "CSPRNG. `command` runs argv with no shell after the user allows that run; its stdout, one trailing newline trimmed " +
-  "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -`, then " +
+  "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -` then " +
   "records `fnox set NAME '<item>/<field>'` with the config's 1Password provider. Target `fnox-store` pipes the value " +
   "to `fnox set NAME --provider <p>` for a value-store provider and replaces an existing value. A failure gives the " +
-  "stage and exit code only and is not retried."
+  "stage, exit code and, for some op failures, a fixed reason, and is not retried."
 
 /** The model-facing schema of `safety_secret_store`; `parseRequest` checks every field again. */
 export const SECRET_STORE_INPUT = {
@@ -572,7 +628,24 @@ function outcome(result: RunResult, stage: string): string | undefined {
   if (result.kind === "timeout") return `${stage} timed out`
   if (result.kind === "aborted") return `${stage} was cancelled`
   if (result.kind === "unstarted") return `${stage} could not start`
+  if (result.kind === "relay") return `${stage} could not be fed its input`
   return `${stage} ended without an exit status`
+}
+
+const STDERR_CAP = 4096
+
+/** Fixed reasons for the `op` failures worth naming; what `op` printed is matched, never repeated. */
+const OP_FAILURES: readonly (readonly [RegExp, string])[] = [
+  [/not (currently )?signed in|no accounts? (configured|found)|session expired|sign in/i, "op is not signed in"],
+  [/authori[sz]ation|approv|denied|dismissed|timed out|cancel/i, "the 1Password approval was refused or timed out"],
+  [/category|template|invalid json|unmarshal|parse/i, "op rejected the item category or template"],
+]
+
+/** A fixed reason for a failed `op` run, or `""` when its stderr is not recognized or was not captured. */
+export function opFailureReason(stderr: Uint8Array | undefined): string {
+  if (stderr === undefined) return ""
+  const text = new TextDecoder().decode(stderr)
+  return OP_FAILURES.find(([pattern]) => pattern.test(text))?.[1] ?? ""
 }
 
 /** A stop can land mid-write, so a cancelled write may or may not have stored the value. */
@@ -696,11 +769,18 @@ export async function storeSecret(input: unknown, deps: StoreDeps): Promise<Stor
       return { name, provider, stored: true }
     }
     stdin = itemTemplate(target, value)
-    const created = outcome(
-      await deps.run([op as string, "item", "create", `--vault=${target.vault}`, "-"], { ...common, stdin, timeoutMs: OP_TIMEOUT_MS }),
-      "op item create",
-    )
-    if (created !== undefined) fail(`${created} storing ${name} (a 1Password approval may have been refused or timed out); not retried${unsure(created)}`)
+    const run = await deps.run([op as string, "item", "create", `--vault=${target.vault}`, "-"], {
+      ...common,
+      stdin,
+      pipeStdin: true,
+      captureStderr: STDERR_CAP,
+      timeoutMs: OP_TIMEOUT_MS,
+    })
+    const created = outcome(run, "op item create")
+    if (created !== undefined) {
+      const said = run.kind === "exited" ? opFailureReason(run.stderr) : ""
+      fail(`${created} storing ${name}${said === "" ? "" : `: ${said}`}; not retried${unsure(created)}`)
+    }
     // `item/field` resolves in the provider's vault; a full op:// reference names the vault the item went to.
     const short = `${target.item}/${target.field}`
     const reference = after.setting(provider, "vault") === target.vault ? short : `op://${target.vault}/${short}`

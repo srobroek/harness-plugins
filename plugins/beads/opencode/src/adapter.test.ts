@@ -185,10 +185,10 @@ describe("contention advisory", () => {
 
 describe("host", () => {
   test("gates default on and switch off by either spelling", () => {
-    expect(gateEnabled(undefined, "bd-close-gate")).toBe(true)
-    expect(gateEnabled({ gates: { "bd-close-gate": false } }, "bd-close-gate")).toBe(false)
-    expect(gateEnabled({ gates: { "bd-close-gate": { enabled: false } } }, "bd-close-gate")).toBe(false)
-    expect(gateEnabled({ gates: { "bd-close-gate": { enabled: true } } }, "bd-close-gate")).toBe(true)
+    expect(gateEnabled(undefined, "bd-actor-gate")).toBe(true)
+    expect(gateEnabled({ gates: { "bd-actor-gate": false } }, "bd-actor-gate")).toBe(false)
+    expect(gateEnabled({ gates: { "bd-actor-gate": { enabled: false } } }, "bd-actor-gate")).toBe(false)
+    expect(gateEnabled({ gates: { "bd-actor-gate": { enabled: true } } }, "bd-actor-gate")).toBe(true)
   })
 
   test("blockReason names the plugin option", () => {

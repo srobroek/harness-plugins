@@ -1,9 +1,8 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { BACKGROUND_HOLD_MS, type HoldTimer } from "@srobroek/opencode-lib/idle-background"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
-import { setBdShowRunForTests } from "./bd-close-gate.ts"
 import type { BdRun } from "./gate-admission.ts"
 import { GOAL_SOURCE, isGoalActive } from "./goal.ts"
 import { HEARTBEAT_INTERVAL_MS, type HeartbeatClock } from "./heartbeat.ts"
@@ -653,14 +652,6 @@ describe("subagent claim release", () => {
 })
 
 describe("lease heartbeat", () => {
-  beforeAll(() =>
-    setBdShowRunForTests((argv) => ({
-      exitCode: 0,
-      stdout: JSON.stringify(argv.filter((word) => /^proj-/.test(word)).map((id) => ({ id, issue_type: "task" }))),
-    })),
-  )
-  afterAll(() => setBdShowRunForTests(null))
-
   test("renews while executing, pauses between executions, stops on close", async () => {
     const root = sid("root")
     const bd = ledger({ "proj-1": { status: "in_progress", assignee: "me/main" } })
@@ -699,14 +690,6 @@ describe("lease heartbeat", () => {
 })
 
 describe("lease heartbeat", () => {
-  beforeAll(() =>
-    setBdShowRunForTests((argv) => ({
-      exitCode: 0,
-      stdout: JSON.stringify(argv.filter((word) => /^proj-/.test(word)).map((id) => ({ id, issue_type: "task" }))),
-    })),
-  )
-  afterAll(() => setBdShowRunForTests(null))
-
   test("renews while executing, pauses between executions, stops on close", async () => {
     const root = sid("root")
     const bd = ledger({ "proj-1": { status: "in_progress", assignee: "me/main" } })

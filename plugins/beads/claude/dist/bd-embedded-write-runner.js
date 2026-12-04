@@ -18,7 +18,7 @@ import {
   writeSync
 } from "fs";
 import { hostname } from "os";
-import { basename as basename3, dirname as dirname2, isAbsolute as isAbsolute2, join, resolve as resolve3 } from "path";
+import { basename as basename3, dirname as dirname2, isAbsolute as isAbsolute2, join, resolve as resolve2 } from "path";
 
 // lib/src/backoff.ts
 var POLL_MS = 20;
@@ -27,9 +27,6 @@ function backoffDelayMs(attempt, random = Math.random) {
   const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
   return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
 }
-
-// lib/src/shell-command.ts
-import { resolve } from "path";
 
 // lib/src/shell-tokenizer.ts
 var SEPARATORS = new Set([";", "&", "|", "(", ")", `
@@ -322,17 +319,6 @@ function tokenize(segment) {
     value,
     quoted: startsQuoted
   }));
-}
-var LITERAL_CD = /^\s*cd[ \t]+([A-Za-z0-9_@%+=:,./-]+)[ \t]*(?:&&|$)/;
-var STARTS_WITH_CD = /^\s*(?:cd|pushd|popd)(?=\s|$|[;&|<>()])/;
-function leadingCd(command, cwd) {
-  if (!STARTS_WITH_CD.test(command))
-    return { kind: "none" };
-  const match = LITERAL_CD.exec(command);
-  const dir = match?.[1];
-  if (match === null || dir === undefined || dir.startsWith("-") || dir.split("/").includes(".."))
-    return { kind: "rejected" };
-  return { kind: "dir", dir: resolve(cwd, dir), length: match[0].length };
 }
 function scanShell(source, options = {}) {
   const items = [];
@@ -1005,78 +991,6 @@ function parsedInvocations2(parsed, executable = "bd") {
     found.push(...parsedInvocations2(child, executable));
   return found;
 }
-var BEAD_ID = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?:\.\d+)*$/;
-var CLOSE_VERBS = { close: true, done: true };
-var DB_VALUE_FLAGS = { "--db": true, "-C": true, "--directory": true };
-var VALUE_FLAGS = {
-  "--reason": true,
-  "-r": true,
-  "--message": true,
-  "--session": true,
-  "--assignee": true,
-  "--status": true,
-  "--type": true
-};
-function closeSites(command) {
-  const parsed = parse(command);
-  if (parsed.unknown)
-    return [];
-  const out = [];
-  for (const invocation of parsedInvocations2(parsed)) {
-    if (!invocation.verb || !isCloseVerb(invocation.verb))
-      continue;
-    const { ids, dbArgs } = closeParts(invocation.args, invocation.verb);
-    const beadsDir = leadingAssignments(invocation.position.argv).findLast((word) => word.startsWith("BEADS_DIR="))?.slice("BEADS_DIR=".length);
-    const shape = {
-      verb: invocation.verb,
-      args: invocation.args.slice(invocation.globals.length + 1),
-      globals: invocation.globals
-    };
-    out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape });
-  }
-  return out;
-}
-function isCloseVerb(verb) {
-  return CLOSE_VERBS[verb.toLowerCase()] === true;
-}
-function closeParts(words, verb) {
-  const ids = [];
-  const dbArgs = [];
-  let verbSeen = false;
-  for (let i = 0;i < words.length; i++) {
-    const token = words[i];
-    if (token === undefined)
-      continue;
-    if (token.startsWith("-")) {
-      const flag = token.split("=", 1)[0] ?? "";
-      if (DB_VALUE_FLAGS[flag] === true) {
-        dbArgs.push(token);
-        const next = words[i + 1];
-        if (!token.includes("=") && next !== undefined) {
-          dbArgs.push(next);
-          i++;
-        }
-      } else if (token === "--global")
-        dbArgs.push(token);
-      else if (verbSeen && VALUE_FLAGS[flag] === true && !token.includes("=") && words[i + 1] !== undefined)
-        i++;
-      continue;
-    }
-    if (!verbSeen) {
-      if (token.toLowerCase() === verb.toLowerCase())
-        verbSeen = true;
-      continue;
-    }
-    if (BEAD_ID.test(token))
-      ids.push(token);
-  }
-  return { ids, dbArgs };
-}
-var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-function leadingAssignments(argv) {
-  const end = argv.findIndex((word) => !ASSIGNMENT.test(word));
-  return argv.slice(0, end < 0 ? argv.length : end);
-}
 // lib/src/beads-host.ts
 function gateEnabled(options, gate) {
   const gates = options?.gates;
@@ -1092,7 +1006,7 @@ function gateEnabled(options, gate) {
 
 // lib/src/bd-actor-gate.ts
 var ACTOR_VARS = ["BEADS_ACTOR", "BD_ACTOR"];
-var VALUE_FLAGS2 = new Set([
+var VALUE_FLAGS = new Set([
   "--actor",
   "--database",
   "--db",
@@ -1139,7 +1053,7 @@ var OPENERS = new Set(["if", "while", "until", "for", "select", "case"]);
 var HEADER_ONLY = new Set(["for", "select", "case"]);
 var CLOSERS = new Set(["fi", "done", "esac"]);
 var BRANCHES = new Set(["else", "elif"]);
-var ASSIGNMENT2 = /^[A-Za-z_]\w*=/;
+var ASSIGNMENT = /^[A-Za-z_]\w*=/;
 var BOTH = { BEADS_ACTOR: true, BD_ACTOR: true };
 var VARIABLE_BUILTINS = {
   eval: true,
@@ -1286,7 +1200,7 @@ function actorTouched(parsed) {
       continue;
     const values = item.words.map((word) => word.value);
     let first = 0;
-    while (first < values.length && ASSIGNMENT2.test(values[first] ?? ""))
+    while (first < values.length && ASSIGNMENT.test(values[first] ?? ""))
       first++;
     if (resolveBd(values.slice(first), values.slice(0, first)) !== undefined)
       continue;
@@ -1302,9 +1216,6 @@ function isParsed(value) {
     return false;
   const candidate = value;
   return typeof candidate.command === "string" && Array.isArray(candidate.nested);
-}
-function bdInvocations(command) {
-  return readShell(command, { nested: false, touched: actorTouched(parse(command)) });
 }
 function readShell(command, context) {
   const out = [];
@@ -1378,7 +1289,7 @@ function readShell(command, context) {
     if (skip)
       continue;
     let a = k;
-    while (a < words.length && ASSIGNMENT2.test(command.slice(words[a]?.start, words[a]?.end)))
+    while (a < words.length && ASSIGNMENT.test(command.slice(words[a]?.start, words[a]?.end)))
       a++;
     const assigned = words.slice(k, a).map((word) => word.value);
     const values = words.slice(a).map((word) => word.value);
@@ -1453,7 +1364,7 @@ function resolveBd(values, assigned) {
       continue;
     }
     while (true) {
-      while (ASSIGNMENT2.test(values[i] ?? "")) {
+      while (ASSIGNMENT.test(values[i] ?? "")) {
         const assignment = values[i];
         prefix.push(assignment);
         const variable = assignment.slice(0, assignment.indexOf("="));
@@ -1505,7 +1416,7 @@ function scanGlobals(tokens, from) {
     i++;
     if (flag.includes("="))
       continue;
-    if (!VALUE_FLAGS2.has(flag))
+    if (!VALUE_FLAGS.has(flag))
       continue;
     const value = tokens[i];
     if (value !== undefined)
@@ -1710,7 +1621,7 @@ function decideActorParsed(parsed, env = process.env) {
 // lib/src/beads-store.ts
 import { spawnSync } from "child_process";
 import { lstatSync, realpathSync, statSync } from "fs";
-import { basename as basename2, dirname, isAbsolute, resolve as resolve2 } from "path";
+import { basename as basename2, dirname, isAbsolute, resolve } from "path";
 function repoIdentity(cwd) {
   if (cwd.includes("\x00"))
     return;
@@ -1729,7 +1640,7 @@ function repoIdentity(cwd) {
   }
   const out = String(result.stdout ?? "").trim();
   try {
-    return realpathSync(isAbsolute(out) ? out : resolve2(cwd, out));
+    return realpathSync(isAbsolute(out) ? out : resolve(cwd, out));
   } catch {
     return;
   }
@@ -1743,7 +1654,7 @@ function repositoryState(cwd) {
   }
   for (;; ) {
     try {
-      lstatSync(resolve2(current, ".git"));
+      lstatSync(resolve(current, ".git"));
       return "present";
     } catch (error) {
       if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT")
@@ -1756,19 +1667,19 @@ function repositoryState(cwd) {
   }
 }
 function sessionPinFor(cwd) {
-  const local = resolve2(cwd, ".beads");
+  const local = resolve(cwd, ".beads");
   const common = repoIdentity(cwd);
   if (common === undefined)
     return;
   if (common !== cwd && common.endsWith("/.git")) {
-    const primaryRoot = resolve2(common, "..");
+    const primaryRoot = resolve(common, "..");
     try {
       if (realpathSync(cwd) === primaryRoot && isDir(local))
         return local;
     } catch {
       return;
     }
-    const primary = resolve2(primaryRoot, ".beads");
+    const primary = resolve(primaryRoot, ".beads");
     if (isDir(primary))
       return primary;
   }
@@ -1777,13 +1688,13 @@ function sessionPinFor(cwd) {
   return;
 }
 function storeFromBeadsDb(value, cwd) {
-  const path = resolve2(cwd, value);
+  const path = resolve(cwd, value);
   return basename2(path) === ".beads" ? path : dirname(path);
 }
 function ambientStore(cwd, env, walkUp = sessionPinFor) {
   const dir = env.BEADS_DIR;
   if (dir !== undefined && dir !== "")
-    return resolve2(cwd, dir);
+    return resolve(cwd, dir);
   const found = walkUp(cwd);
   if (found !== undefined)
     return found;
@@ -1836,10 +1747,6 @@ function readBounded(path, maxBytes = MAX_LEDGER_FILE_BYTES) {
   if (read.kind === "absent")
     return { kind: "absent" };
   return read.kind === "bytes" ? { kind: "text", text: read.bytes.toString("utf8") } : { kind: "unreadable" };
-}
-function readSmallRegularFile(path) {
-  const read = readBounded(path);
-  return read.kind === "text" ? read.text : undefined;
 }
 
 // lib/src/bd-embedded-write-lock.ts
@@ -1990,7 +1897,7 @@ var WRITE_FLAGS = {
   preflight: ["--fix"],
   ready: ["--claim"]
 };
-var BEAD_ID2 = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?:\.\d+)*$/;
+var BEAD_ID = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?:\.\d+)*$/;
 var COMMENT_LISTING_FLAGS = { "--json": true, "--local-time": true };
 function writesStore(invocation) {
   if (invocation === undefined)
@@ -2004,7 +1911,7 @@ function writesStore(invocation) {
     return true;
   if (verb === "comments") {
     const positional = args.filter((arg) => COMMENT_LISTING_FLAGS[arg] !== true);
-    return positional.length !== 1 || !BEAD_ID2.test(positional[0] ?? "");
+    return positional.length !== 1 || !BEAD_ID.test(positional[0] ?? "");
   }
   const rule = READS[verb];
   if (rule === undefined)
@@ -2045,7 +1952,7 @@ function selectedStoreFor(globals, cwd, env) {
   return ambientStore(cwd, env);
 }
 function absolute(path, cwd) {
-  return isAbsolute2(path) ? path : resolve3(cwd, path);
+  return isAbsolute2(path) ? path : resolve2(cwd, path);
 }
 function isDirectory(path) {
   try {
@@ -2058,7 +1965,7 @@ function canonical(path) {
   try {
     return realpathSync2(path);
   } catch {
-    return resolve3(path);
+    return resolve2(path);
   }
 }
 function canonicalStore(store) {
@@ -2082,7 +1989,7 @@ var BD_WORD = /(?<![\w.-])bd(?![\w-]|\.\w)/;
 function mentionsBd(source) {
   return BD_WORD.test(source) || BD_WORD.test(source.replace(/["'\\]/g, ""));
 }
-var ASSIGNMENT3 = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+var ASSIGNMENT2 = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 var DB_VARIABLE = /BEADS_DB|BD_DB/;
 var SKIPS_STORE_INIT = new Set([
   "bash",
@@ -2385,45 +2292,6 @@ function operatorAt(items, index) {
   const item = items[index];
   return item?.kind === "operator" ? item.operator : undefined;
 }
-function scannedBdCalls(command) {
-  const scan = scanShell(command);
-  if (!scan.complete)
-    return;
-  const calls = [];
-  for (const item of scan.items) {
-    if (item.kind !== "command")
-      continue;
-    const shape = shapeOf(item, command);
-    if (shape.kind === "bd")
-      calls.push({ argv: shape.args, assignments: shape.assignments });
-    else if (shape.kind === "runner")
-      calls.push({ argv: shape.child.slice(1), assignments: shape.assignments });
-  }
-  return calls;
-}
-function scannedBdLaunches(command) {
-  const scan = scanShell(command);
-  if (!scan.complete)
-    return;
-  const calls = [];
-  for (const item of scan.items) {
-    if (item.kind !== "command")
-      continue;
-    const shape = shapeOf(item, command);
-    if (shape.kind !== "other" || shape.head === undefined || shape.head.expands)
-      continue;
-    if (NAME_ONLY[commandName(shape.head)] === true)
-      continue;
-    if (commandName(shape.head) === "command" && commandLooksUp(shape.args))
-      continue;
-    const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd");
-    if (at < 0)
-      continue;
-    const assignments = [...shape.assignments, ...shape.args.slice(0, at).filter((word) => ASSIGNMENT3.test(word.value))];
-    calls.push({ argv: shape.args.slice(at + 1), assignments });
-  }
-  return calls;
-}
 function shapeOf(command, source) {
   const { words } = command;
   let i = 0;
@@ -2436,7 +2304,7 @@ function shapeOf(command, source) {
     i += word.value === "time" && words[i + 1]?.value === "-p" ? 2 : 1;
   }
   const first = i;
-  while (words[i] !== undefined && ASSIGNMENT3.test(source.slice(words[i]?.start, words[i]?.end)))
+  while (words[i] !== undefined && ASSIGNMENT2.test(source.slice(words[i]?.start, words[i]?.end)))
     i++;
   const assignments = words.slice(first, i);
   const head = words[i];
@@ -3117,7 +2985,7 @@ function embeddedWriteRunnerScript(here) {
     join(here, "..", "dist", `${RUNNER_STEM}.js`)
   ].find((candidate) => existsSync(candidate));
   if (local !== undefined)
-    return { script: resolve3(local) };
+    return { script: resolve2(local) };
   return {
     unavailable: `the runner script ${join(here, RUNNER_STEM)}.ts is missing. If the srobroek.beads plugin was just updated, restart OpenCode so it loads the new version; otherwise reinstall the plugin.`
   };

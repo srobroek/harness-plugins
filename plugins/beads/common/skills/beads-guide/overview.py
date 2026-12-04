@@ -4,7 +4,12 @@ what, what is blocked, a Mermaid map of epics, features and tasks, and one card 
 feature.
 
 Usage: overview.py [SCOPE] [--type T] [--label L ...] [--steps] [--closed]
-                   [--stale HOURS] [--max-nodes N] [--no-prs] [--actor A] [--json]
+                   [--stale HOURS] [--max-nodes N] [--no-prs] [--actor A]
+                   [--json | --compact [--limit N] | --map]
+
+The default output is Markdown with the Mermaid map (`--map` forces it). `--json` prints
+the whole result; `--compact` prints one-line JSON for an agent to summarise: no map,
+no empty fields, at most `--limit` entries per list, with `more` counting the rest.
 
 SCOPE is `current` (default), `epics`, `all` or a bead id. `current` is the epic of
 the bead this actor holds in progress, else the bead named by a `<harness>/agent/<id>`
@@ -1262,6 +1267,119 @@ def default_actor() -> str | None:
     return None
 
 
+def _prune(value: Any) -> Any:
+    """Drop None, False, empty lists and empty dicts, recursively; keep 0 and other falsy numbers."""
+    if isinstance(value, dict):
+        pruned = {key: _prune(item) for key, item in value.items()}
+        return {key: item for key, item in pruned.items() if item is not None and item is not False and item != [] and item != {}}
+    if isinstance(value, list):
+        return [_prune(item) for item in value]
+    return value
+
+
+def compact(value: Any) -> Any:
+    """`value` without None, False, empty lists and empty dicts, at any depth."""
+    return _prune(value)
+
+
+def _compact_agent(agent: dict[str, Any]) -> dict[str, Any]:
+    freshness = agent.get("freshness") or {}
+    return {
+        "actor": agent.get("actor"),
+        "bead": agent.get("bead"),
+        "title": agent.get("title"),
+        "step": agent.get("step"),
+        "age": freshness.get("age"),
+        "stale": freshness.get("stale"),
+        "branch": agent.get("branch"),
+        "pr": agent.get("pr"),
+    }
+
+
+def _compact_row(row: dict[str, Any]) -> dict[str, Any]:
+    kept = {key: row.get(key) for key in ("bead", "title", "type", "status", "until", "parent", "assignee", "priority", "updated", "stale", "labels")}
+    return kept
+
+
+def _compact_card(card: dict[str, Any]) -> dict[str, Any]:
+    steps = card.get("steps") or []
+    closed = sum(1 for step in steps if step.get("state") == "closed")
+    current = card.get("current_step")
+    agent = card.get("agent")
+    return {
+        "id": card.get("id"),
+        "title": card.get("title"),
+        "state": card.get("state"),
+        "stale": card.get("stale"),
+        "step": f"{current} {closed}/{len(steps)}" if current and steps else current,
+        "tasks": card.get("tasks"),
+        "tasks_done": card.get("tasks_done") if card.get("tasks_total") else None,
+        "tasks_total": card.get("tasks_total") or None,
+        "findings": card.get("findings"),
+        "review_pass": card.get("review_pass"),
+        "agent": _compact_agent(agent) if isinstance(agent, dict) else None,
+        "blocked_by": card.get("blocked_by"),
+        "unblocks": card.get("unblocks"),
+        "gates": card.get("gates"),
+    }
+
+
+def _compact_blocked(item: dict[str, Any]) -> dict[str, Any]:
+    freshness = item.get("freshness") or {}
+    kept = {key: value for key, value in item.items() if key != "freshness"}
+    if freshness:
+        kept["age"] = freshness.get("age")
+        kept["stale"] = freshness.get("stale")
+    return kept
+
+
+COMPACT_LIMIT = 10
+_LIMITED = ("needs_you", "agents", "blocked", "other", "recently_done")
+
+
+def _apply_limit(out: dict[str, Any], limit: int) -> dict[str, int]:
+    """Cut each list and each group's cards to `limit` entries, in place; return what was left out."""
+    more: dict[str, int] = {}
+    for section in _LIMITED:
+        items = out.get(section)
+        if isinstance(items, list) and len(items) > limit:
+            more[section] = len(items) - limit
+            out[section] = items[:limit]
+    for group in out.get("feature_groups") or []:
+        cards = group.get("cards") or []
+        if len(cards) > limit:
+            more[f"cards:{group.get('epic') or '-'}"] = len(cards) - limit
+            group["cards"] = cards[:limit]
+    return more
+
+
+_SHAPERS = {
+    "agents": _compact_agent,
+    "blocked": _compact_blocked,
+    "other": _compact_row,
+}
+
+
+def compact_overview(result: dict[str, Any], limit: int = 0) -> dict[str, Any]:
+    """The overview for an agent to read: no Mermaid map, no prose freshness text, no empty fields.
+
+    A positive `limit` keeps the first `limit` entries of each list and of each feature group's cards;
+    `more` counts what it left out, per section, so the reader knows to narrow the scope.
+    """
+    out = {key: value for key, value in result.items() if key != "diagrams"}
+    for section, shape in _SHAPERS.items():
+        if section in result:
+            out[section] = [shape(item) for item in result.get(section) or []]
+    if "feature_groups" in result:
+        out["feature_groups"] = [
+            {**group, "cards": [_compact_card(card) for card in group.get("cards") or []]} for group in result.get("feature_groups") or []
+        ]
+    more = _apply_limit(out, limit) if limit > 0 else {}
+    if more:
+        out["more"] = more
+    return compact(out)
+
+
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Read-only overview of a Beads ledger.")
     parser.add_argument("scope", nargs="?", default="current", help="current (default), epics, all, or a bead id")
@@ -1274,11 +1392,18 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--no-prs", action="store_true", help="Skip the gh/glab PR lookup")
     parser.add_argument("--actor", default=None, help="Actor whose claims pick the current epic (default $BEADS_ACTOR, then $BD_ACTOR)")
     parser.add_argument("--json", action="store_true", help="Print the overview as JSON")
+    parser.add_argument("--compact", action="store_true", help="Print compact one-line JSON for an agent: no map, no empty fields")
+    parser.add_argument("--limit", type=int, default=COMPACT_LIMIT, help="With --compact, entries kept per list (default 10; 0 keeps all)")
+    parser.add_argument("--map", action="store_true", help="Print the Markdown overview with its Mermaid map, overriding --compact and --json")
     args = parser.parse_args(argv)
     if args.stale <= 0:
         parser.error("--stale must be positive")
     if args.max_nodes < 1:
         parser.error("--max-nodes must be at least 1")
+    if args.limit < 0:
+        parser.error("--limit must be 0 or more")
+    if args.map:
+        args.compact = args.json = False
     return args
 
 
@@ -1305,7 +1430,9 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
     try:
         _label, roots = resolve_scope(ledger, opts, git.branch)
     except NoCurrentEpic as error:
-        if args.json:
+        if args.compact:
+            print(json.dumps(compact({"error": str(error), "repo": git.repo, "open_epics": error.epics}), separators=(",", ":"), default=str))
+        elif args.json:
             print(json.dumps({"error": str(error), "repo": git.repo, "open_epics": error.epics}, indent=2))
         else:
             sys.stdout.write(render_no_epic(error, git.repo))
@@ -1323,7 +1450,9 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
     }
     prs = lookup_prs(git.remote_url, wanted, not args.no_prs)
     result = build(ledger, opts, git, prs, now)
-    if args.json:
+    if args.compact:
+        print(json.dumps(compact_overview(result, args.limit), separators=(",", ":"), default=str))
+    elif args.json:
         print(json.dumps(result, indent=2, default=str))
     else:
         sys.stdout.write(render(result))

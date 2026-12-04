@@ -9,11 +9,9 @@ Use this skill when a task changes files managed by chezmoi. Resolve the managed
 source first; do not edit the rendered live target of a continuously managed file as
 the durable fix (live-owned targets: see Rules).
 
-In OpenCode, the chezmoi plugin refuses `edit`, `write` and `patch` calls that
-target a managed file, and common literal shell writes (`>`/`>>` redirects, `tee`,
-`cp`/`mv`, `sed -i`, `perl -i`). The refusal names the source path to edit. It reads
-literal words only: writes through `sh -c`, the shell eval builtin, scripts, variables other than
-`$HOME`, or other tools pass unchecked, so resolve the source yourself.
+Nothing refuses a write to a managed file: an edit of the live target works, and the next
+`chezmoi apply` overwrites it. This skill is the guidance, so resolve the source yourself
+before you write.
 
 ## Workflow
 
@@ -51,7 +49,7 @@ literal words only: writes through `sh -c`, the shell eval builtin, scripts, var
   keep converging on every apply.
 - Continuously managed files and templates are not live-owned. A host-specific change to
   one still goes in the source (use the template's host conditionals); a live edit is
-  refused by the OpenCode guard and overwritten by the next `chezmoi apply`.
+  overwritten by the next `chezmoi apply`.
 - Temporary runtime experiments are allowed only when the user explicitly asks
   for them; record how to promote the result into source.
 - Resolve locations only through `chezmoi source-path` and `chezmoi managed`.
