@@ -355,6 +355,23 @@ describe("process lifetime", () => {
     }
   })
 
+  test("a shell that exits before the deadline is scored even when a helper holds stdout past it", async () => {
+    const t = fresh()
+    const command = `sleep 30 & echo $! > "${t.dir}/held"; echo '{"case":"default","rep":0,"metrics":{"m":1}}' > "$RATCHET_OUT/results.jsonl"`
+    const res = await runMeasurement(config({ ...t, command, timeoutMs: 200, reps: 1 }))
+    expect(res.results.v1?.[0]?.metrics.m).toBe(1)
+    const pid = Number(readFileSync(join(t.dir, "held"), "utf8").trim())
+    for (let i = 0; i < 50; i++) {
+      try {
+        process.kill(pid, 0)
+      } catch {
+        break
+      }
+      await Bun.sleep(20)
+    }
+    expect(() => process.kill(pid, 0)).toThrow()
+  })
+
   test("a timeout with such a descendant also returns", async () => {
     const t = fresh()
     const command = `setsid sleep 30 & echo $! > "${t.dir}/far"; sleep 30`

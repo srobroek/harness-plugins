@@ -330,6 +330,8 @@ function runProcess(
     // open must not keep the measurement pending, so output is only awaited for `DRAIN_MS` after `exit`.
     child.on("exit", (code) => {
       exitCode = code ?? 1
+      // The shell finished within its deadline; only the bounded drain below may still delay the result.
+      clearTimeout(timer)
       startDrain()
     })
     child.on("close", (code) => finish(code ?? exitCode ?? 1))
