@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { basename, dirname, join, resolve, sep } from "node:path"
+import { assertWorktreeIdle } from "./proc.ts"
 
 export type RunWorkspace = {
   /** The repository the worktree belongs to. */
@@ -202,16 +203,45 @@ function identityOf(path: string): WorktreeIdentity {
   return { root: realpathSync(path), gitDir, gitDirId: `${st.dev}:${st.ino}` }
 }
 
-/** Stage everything and commit. An attempt with no change still gets an (empty) commit and a ref. */
+/**
+ * `.ratchet/` holds the run's live state and results. Git gives a tracked or un-ignored file precedence over
+ * `info/exclude`, so an attempt that edits `.gitignore` could otherwise commit it, and the next hard reset
+ * would delete it. It is never staged, and a commit that tracks it is never checked out or reset to.
+ */
+const STATE_DIR = ".ratchet"
+
+/** Throw when `commit` tracks `.ratchet/`. */
+function assertNoTrackedState(ws: RunWorkspace, commit: string): void {
+  const tracked = git(ws.path, ["ls-tree", "--name-only", `${commit}^{tree}`, "--", STATE_DIR], { raw: true }).trim()
+  if (tracked !== "") throw new Error(`commit ${commit.slice(0, 10)} tracks ${STATE_DIR}/, which is reserved for run state; refusing to reset or check it out`)
+}
+
+/**
+ * v1 measures a complete checkout. Git leaves skip-worktree files out of `status`, so a sparse worktree
+ * would pass the clean check while the harness reads a different set of files. Refuse both the setting
+ * and the entries.
+ */
+function assertFullCheckout(ws: RunWorkspace): void {
+  if (git(ws.path, ["config", "--get", "core.sparseCheckout"], { allowFail: true }).toLowerCase() === "true")
+    throw new Error("the run worktree uses sparse-checkout (core.sparseCheckout); v1 measures a complete checkout, so run `git sparse-checkout disable` or use another worktree")
+  const skipped = git(ws.path, ["ls-files", "-v", "-z"], { raw: true })
+    .split("\0")
+    .filter((e) => e.startsWith("S "))
+  if (skipped.length > 0) throw new Error(`the run worktree has skip-worktree entries (${skipped.slice(0, 3).map((e) => e.slice(2)).join(", ")}); v1 measures a complete checkout, so clear them with \`git update-index --no-skip-worktree\``)
+}
+
+/** Stage everything except `.ratchet/` and commit. An attempt with no change still gets an (empty) commit and a ref. */
 export function commitAttempt(ws: RunWorkspace, message: string): string {
   // A stale path to the main checkout or another worktree must never have its pending edits committed.
   assertRunWorktree(ws, { requireBranch: true })
-  git(ws.path, ["add", "-A"])
+  git(ws.path, ["add", "-A", "--", ".", `:(exclude)${STATE_DIR}`])
   const identity = git(ws.path, ["config", "user.name"], { allowFail: true })
     ? []
     : ["-c", "user.name=ratchet", "-c", "user.email=ratchet@localhost"]
   git(ws.path, [...identity, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message])
-  return git(ws.path, ["rev-parse", "HEAD"])
+  const sha = git(ws.path, ["rev-parse", "HEAD"])
+  assertNoTrackedState(ws, sha)
+  return sha
 }
 
 /** Save `refs/ratchet/<run>/attempts/vN`, so a reverted idea stays inspectable. */
@@ -320,6 +350,9 @@ function leftoverIgnored(ws: RunWorkspace): string[] {
  */
 export function resetToBest(ws: RunWorkspace, best: string): void {
   assertRunWorktree(ws, { requireBranch: true })
+  assertNoTrackedState(ws, best)
+  assertFullCheckout(ws)
+  assertWorktreeIdle(ws.path)
   git(ws.path, ["reset", "--hard", best])
   cleanTree(ws)
 }
@@ -331,6 +364,9 @@ export function resetToBest(ws: RunWorkspace, best: string): void {
 export function checkoutCommit(ws: RunWorkspace, commit: string): void {
   assertRunWorktree(ws, { requireBranch: false })
   const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`])
+  assertNoTrackedState(ws, sha)
+  assertFullCheckout(ws)
+  assertWorktreeIdle(ws.path)
   git(ws.path, ["checkout", "--detach", "--force", sha])
   cleanTree(ws)
   verifyPinned(ws, sha)
@@ -343,6 +379,7 @@ export function checkoutCommit(ws: RunWorkspace, commit: string): void {
  */
 export function verifyPinned(ws: RunWorkspace, sha: string): void {
   assertRunWorktree(ws, { requireBranch: false })
+  assertFullCheckout(ws)
   const head = git(ws.path, ["rev-parse", "--verify", "HEAD^{commit}"])
   const want = git(ws.path, ["rev-parse", "--verify", `${sha}^{commit}`])
   if (head !== want) throw new Error(`worktree is at ${head}, not the pinned commit ${want}`)
@@ -355,6 +392,9 @@ export function verifyPinned(ws: RunWorkspace, sha: string): void {
 /** Return the run worktree to the run branch after `checkoutCommit`. */
 export function restoreBranch(ws: RunWorkspace): void {
   assertRunWorktree(ws, { requireBranch: false })
+  assertNoTrackedState(ws, ws.branch)
+  assertFullCheckout(ws)
+  assertWorktreeIdle(ws.path)
   git(ws.path, ["checkout", "--force", ws.branch])
   cleanTree(ws)
 }

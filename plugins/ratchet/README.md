@@ -61,6 +61,8 @@ Each reason has a `redacted` form. Reasons that reveal test-split results read `
   - A trace in a case that is not a trace case stays a finding while its file exists, including when the execution was stopped.
   - A timeout, abort or stop request ends the process group once, and output is awaited for a bounded time afterwards, so a descendant that holds a pipe cannot stall a measurement.
   - Traces found in the output of a case that is not a trace case come back in `traceViolations`, for the gate to reject.
+  - A harness descendant can leave the process group (`setsid`, a daemonizing helper). On Linux the runner and every checkout, reset and restore scan `/proc` for any process of the same user whose working directory or open file is under the run worktree, and refuse, naming the pids, until none remains (the runner waits up to 2 s for them to end by themselves). On a host without `/proc` only the process group is tracked, and an in-flight record that names no group cannot be resolved there: the worktree stays refused until that record is removed by hand.
+  - The process group is recorded in `.inflight/` before the harness result counts. Teardown is installed before the record is written; when the write fails the group is killed and the execution fails. A record with no group (`pid: null`) is never treated as settled: recovery finds the attempt's processes by `RATCHET_OUT=<attempt dir>` in their environment and kills them, or refuses the worktree.
 
 Rows are parsed by the engine's `rows.ts`, so one definition of a row serves both.
 
@@ -72,6 +74,8 @@ Rows are parsed by the engine's `rows.ts`, so one definition of a row serves bot
 - `commitAttempt` commits an attempt and `saveAttemptRef` keeps a ref to it, so reverted attempts stay reachable.
 - `commitAttempt` and `saveAttemptRef` first prove ownership as well. `resetToBest` resets the run worktree to the best commit. `checkoutCommit` and `restoreBranch` switch it to a commit and back. Every destructive command first proves that the path is the registered linked worktree of the repository, on the right branch, and git runs without the repository-local `GIT_*` variables.
 - Every checkout, reset and restore runs from a clean tree: `git clean -ffdx`, which also removes ignored build outputs, so one execution cannot read what another built. `.ratchet/` and the `keepIgnored` globs of `createRunWorkspace` (root-relative, for example `node_modules`) are kept. `verifyPinned` fails when any other ignored file remains.
+- `.ratchet/` is never staged (`commitAttempt` excludes it from `git add`), and a commit that tracks `.ratchet/` is refused before any reset or checkout, because a tracked or un-ignored `.ratchet/` would be deleted by the next hard reset.
+- v1 measures a complete checkout: `core.sparseCheckout` and skip-worktree entries (`git ls-files -v` lines starting with `S`) are refused, because `git status` does not report the files they omit.
 - `changedFiles` and `checkChangePaths` compare the files changed since the best commit (renames count as a deletion and an addition) with the allowed change globs and list those outside them.
 - `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes. A symlink in a frozen path, in any ancestor of it, or at a place a frozen glob could match (a wildcard segment included) is refused, and so is an unreadable path.
 
