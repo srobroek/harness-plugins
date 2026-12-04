@@ -873,7 +873,7 @@
     },
     {
       "name": "chezmoi",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "The chezmoi-editor skill: edit chezmoi-managed files at their source, not the live target.",
       "category": "development",
       "harnesses": {
