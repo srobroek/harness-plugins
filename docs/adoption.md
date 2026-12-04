@@ -10,9 +10,9 @@ Target host: OpenCode 2.1.4. One row per plugin. "Port" means rewrite against
 | architecture | Port (content) | `architect` subagent + 3 skills | Rules become skills; `@plan` model role becomes an explicit model. |
 | authoring | Drop | — | Teaches the omp extension API. Rewrite for V2 only if needed. |
 | aws | Port (config) | `mcp.servers` + instructions | `aws-guidance` to instructions; drop `aws-skill-first`. |
-| beads | Port (core) | `plugins/beads` | Shell gates on `execute.before`/`after`, per-call `BEADS_DIR`, actor from session parentID, lease heartbeat on `session.execution.*` events, stop nudge via `session.synthetic`, `bd prime` via `context` hook. |
+| beads | Port (core) | `plugins/beads` | Per-call `BEADS_DIR`, actor from session parentID, lease heartbeat on `session.execution.*` events, stop nudge via `session.synthetic`, `bd prime` via `context` hook. |
 | build | Port (content) | `external-repo-worker` subagent | Frontmatter only. |
-| chezmoi | Port | `plugins/chezmoi` + skill | Managed-file guard on edit and shell writes. |
+| chezmoi | Port | `plugins/chezmoi` + skill | Guidance only; refuses no write. |
 | debate | As-is | skills | `debate`, `grilling`. Borrow octto question types. |
 | delivery | Port | `plugins/delivery` + 5 subagents | `delivery_land` and `delivery_cleanup` (382 and 156 calls on omp), receipts, forge adapter; fix fetch-before-read; exact-head approval check moves into `delivery_land`. Drop `hygiene_report` and `worktree-reaper`; shrink `shepherd`. Verdict line + JSON parsed into metadata. See [0002-delivery-port.md](decisions/0002-delivery-port.md). |
 | dep-update | Port | `plugins/dep-update` + skill | `dep_apply` confirmation via `ctx.permission.assert`. |
@@ -30,10 +30,10 @@ Target host: OpenCode 2.1.4. One row per plugin. "Port" means rewrite against
 | speckit-beads | Port (core) | `plugins/speckit-beads` + skills + 2 subagents | spec-kit skills layout (`--integration codex`); `tasks.md` guard on `execute.before`; taskstoissues blocked on the skill tool; implement redirected via `skill.transform`. Fix the 4 harness-independent bugs first. |
 | supervisor | Drop | refill sentence in instructions | V2 delivers background results to the parent inbox, wakes an idle parent and survives restarts. On omp its wake and settled nudges duplicated native delivery, stall alerts were mostly sleep artifacts, and the stop reminder led to a dispatch in 2 of 20 cases. Build a stall watchdog only if hung children show up. |
 | toolchain | Port (content) | instructions + skills + permissions | tfstate guard to permissions. |
-| trunk-dev | Port | `plugins/trunk-dev` + skill | Skip-CI and MR advisories; refuses no commit. |
+| trunk-dev | Port | `plugins/trunk-dev` + skill | Skip-CI and MR advisories; refuses no commit or push. |
 | typescript | Replace | built-in formatter + `plugins/lang-typescript` skills | |
 | whats-new | Port | `plugins/whats-new` + agent | Report-only mode becomes agent permissions. |
-| worktrunk | Port | `plugins/worktrunk` | `wt` as a `ctx.worktree.transform` strategy; merge-policy gate; drop the omp isolation check. |
+| worktrunk | Port | `plugins/worktrunk` | `wt` as a `ctx.worktree.transform` strategy; merge guidance in the skill; drop the omp isolation check. |
 
 ## 2. New plugins (ours)
 
