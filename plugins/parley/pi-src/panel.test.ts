@@ -318,6 +318,30 @@ describe("ParleyPanel keyboard", () => {
     expect(seen.size).toBe(24)
   })
 
+  test("on a 30×12 terminal a confirm with a long rationale still shows its title and prompt", async () => {
+    const ship: Question = {
+      id: "ship",
+      title: "Ship?",
+      kind: "confirm",
+      body: "Release today?",
+      recommended: "no",
+      rationale: "CI is red on main and two reviewers asked for one more day of soak time first.",
+    }
+    const { screen } = await open([ship, name], newPanelState(), 12)
+    for (const text of ["Ship?", "Release today?", "Yes", "No", "Why:"]) expect(screen(30)).toContain(text)
+    expect(screen(30).split("\n").length).toBeLessThanOrEqual(12)
+  })
+
+  test("a panel that lost focus to a newer dialog draws nothing until it gets the focus back", async () => {
+    const { panel, screen } = await open([db, name])
+    panel.focused = true
+    expect(screen()).toContain("Q1 Database")
+    panel.focused = false
+    expect(panel.render(80)).toEqual([])
+    panel.focused = true
+    expect(screen()).toContain("Q1 Database")
+  })
+
   test("a long round title cannot push the panel past a short terminal", async () => {
     const { panel } = await open([db, name], newPanelState(), 10, "T".repeat(150))
     const lines = panel.render(30)

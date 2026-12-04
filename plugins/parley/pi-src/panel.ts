@@ -95,6 +95,9 @@ export type TuiKit = Pick<typeof import("@earendil-works/pi-tui"), "Editor" | "p
 /** pi-tui's `CURSOR_MARKER`: where a focused editor puts the hardware cursor. Copied, as pi-tui is imported at run time. */
 const CURSOR_MARKER = "\x1b_pi:c\x07"
 
+/** Kinds whose answer rows mark the recommendation with ★, so a compact card can leave out the “Recommended” line. */
+const STARRED_KINDS: ReadonlySet<string> = new Set(["pick_one", "show_options", "pick_many", "confirm", "thumbs", "review", "show_diff", "emoji_react"])
+
 /** The rows around the cards: the top border, the title, errors, key hints and the bottom border. */
 export interface Chrome {
   readonly border: string
@@ -150,6 +153,13 @@ const codeLines = (code: string) => code.split("\n").map((line) => `  ${line}`)
 
 export class ParleyPanel implements Component, Focusable {
   #focused = false
+  /**
+   * Whether pi has focused the panel since it opened. A panel that had focus and lost it to a newer dialog draws
+   * nothing, so its full-width overlay does not cover that dialog; pi gives the focus back when the dialog closes.
+   */
+  #everFocused = false
+  /** While rendering: the focused card is taller than its window, so it drops its optional lines. */
+  #compact = false
   #editing: { readonly id: string; readonly field: Field } | undefined
   #editor: Editor | undefined
   #errors: readonly string[] = []
@@ -190,6 +200,8 @@ export class ParleyPanel implements Component, Focusable {
   }
 
   set focused(value: boolean) {
+    if (value) this.#everFocused = true
+    if (value !== this.#focused) this.#cache = undefined
     this.#focused = value
     if (this.#editor) this.#editor.focused = value
   }
@@ -525,6 +537,7 @@ export class ParleyPanel implements Component, Focusable {
 
   render(width: number): string[] {
     if (this.#cache?.width === width && this.#cache.rows === this.#screenRows()) return this.#cache.lines
+    if (this.#everFocused && !this.#focused) return this.#store(Math.max(1, width), [])
     const w = Math.max(1, width)
     const out: string[] = []
     const wrapInto = (into: string[]) => (text: string, indent = "") => {
@@ -558,12 +571,19 @@ export class ParleyPanel implements Component, Focusable {
       return this.#cards(questions, wrapInto, w)
     }
     const scroll = this.#scroll
+    this.#compact = false
     let fit = fitChrome(rows, chrome, 8)
     let cards = lay(roomFor(fit))
     const focusedRows = cards.end - cards.start + (cards.body.length > cards.end - cards.start ? 2 : 0)
     const roomier = fitChrome(rows, chrome, Math.max(8, Math.min(focusedRows, Math.floor(rows * 0.75))))
     if (roomFor(roomier) !== roomFor(fit)) {
       fit = roomier
+      this.#scroll = scroll
+      cards = lay(roomFor(fit))
+    }
+    // Still too tall: the focused card drops its optional lines so its heading and prompt stay with the answers.
+    if (cards.end - cards.start > this.#cardRows) {
+      this.#compact = true
       this.#scroll = scroll
       cards = lay(roomFor(fit))
     }
@@ -674,12 +694,17 @@ export class ParleyPanel implements Component, Focusable {
       out.push(...material)
     }
     const recommended = this.#recommended(q)
-    if (recommended !== undefined) push(t.fg("success", `★ Recommended: ${recommended}`))
+    // A compact card leaves out what its answer rows already show (★) and keeps the rationale to one line.
+    const compact = focused && this.#compact
+    if (recommended !== undefined && !(compact && STARRED_KINDS.has(q.kind))) push(t.fg("success", `★ Recommended: ${recommended}`))
     if (q.kind === "ask_code" && typeof q.recommended === "string" && editText(q, draft) !== q.recommended) {
       push(t.fg("success", "★ Recommended:"))
       for (const line of codeLines(q.recommended)) push(t.fg("muted", line))
     }
-    if (q.rationale) push(t.fg("muted", `Why: ${q.rationale}`))
+    if (q.rationale) {
+      if (compact) out.push(this.kit.truncateToWidth(t.fg("muted", `Why: ${q.rationale.replace(/\s+/g, " ")}`), Math.max(1, width)))
+      else push(t.fg("muted", `Why: ${q.rationale}`))
+    }
     out.push("")
     this.#body(q, draft, focused, push, out, width)
     if (this.#editing?.id === q.id && this.#editing.field === "note") {

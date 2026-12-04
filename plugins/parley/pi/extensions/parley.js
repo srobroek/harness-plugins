@@ -2510,6 +2510,7 @@ var PI_FILE_KEYS = {
 };
 var COMPLETING = new Set(["ask_image", "ask_file", "path", "tags"]);
 var CURSOR_MARKER = "\x1B_pi:c\x07";
+var STARRED_KINDS = new Set(["pick_one", "show_options", "pick_many", "confirm", "thumbs", "review", "show_diff", "emoji_react"]);
 function fitChrome(rows, chrome, minBody = 3) {
   const { border, title, errors, hints, shortHints } = chrome;
   const firstTitle = title.slice(0, 1);
@@ -2548,6 +2549,8 @@ class ParleyPanel {
   host;
   state;
   #focused = false;
+  #everFocused = false;
+  #compact = false;
   #editing;
   #editor;
   #errors = [];
@@ -2579,6 +2582,10 @@ class ParleyPanel {
     return this.#focused;
   }
   set focused(value) {
+    if (value)
+      this.#everFocused = true;
+    if (value !== this.#focused)
+      this.#cache = undefined;
     this.#focused = value;
     if (this.#editor)
       this.#editor.focused = value;
@@ -2900,6 +2907,8 @@ class ParleyPanel {
   render(width) {
     if (this.#cache?.width === width && this.#cache.rows === this.#screenRows())
       return this.#cache.lines;
+    if (this.#everFocused && !this.#focused)
+      return this.#store(Math.max(1, width), []);
     const w = Math.max(1, width);
     const out = [];
     const wrapInto = (into) => (text, indent = "") => {
@@ -2932,12 +2941,18 @@ class ParleyPanel {
       return this.#cards(questions, wrapInto, w);
     };
     const scroll = this.#scroll;
+    this.#compact = false;
     let fit = fitChrome(rows, chrome, 8);
     let cards = lay(roomFor(fit));
     const focusedRows = cards.end - cards.start + (cards.body.length > cards.end - cards.start ? 2 : 0);
     const roomier = fitChrome(rows, chrome, Math.max(8, Math.min(focusedRows, Math.floor(rows * 0.75))));
     if (roomFor(roomier) !== roomFor(fit)) {
       fit = roomier;
+      this.#scroll = scroll;
+      cards = lay(roomFor(fit));
+    }
+    if (cards.end - cards.start > this.#cardRows) {
+      this.#compact = true;
       this.#scroll = scroll;
       cards = lay(roomFor(fit));
     }
@@ -3044,15 +3059,20 @@ class ParleyPanel {
       out.push(...material);
     }
     const recommended = this.#recommended(q);
-    if (recommended !== undefined)
+    const compact = focused && this.#compact;
+    if (recommended !== undefined && !(compact && STARRED_KINDS.has(q.kind)))
       push(t.fg("success", `\u2605 Recommended: ${recommended}`));
     if (q.kind === "ask_code" && typeof q.recommended === "string" && editText(q, draft) !== q.recommended) {
       push(t.fg("success", "\u2605 Recommended:"));
       for (const line of codeLines(q.recommended))
         push(t.fg("muted", line));
     }
-    if (q.rationale)
-      push(t.fg("muted", `Why: ${q.rationale}`));
+    if (q.rationale) {
+      if (compact)
+        out.push(this.kit.truncateToWidth(t.fg("muted", `Why: ${q.rationale.replace(/\s+/g, " ")}`), Math.max(1, width)));
+      else
+        push(t.fg("muted", `Why: ${q.rationale}`));
+    }
     out.push("");
     this.#body(q, draft, focused, push, out, width);
     if (this.#editing?.id === q.id && this.#editing.field === "note") {
