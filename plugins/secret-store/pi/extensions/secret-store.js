@@ -1546,9 +1546,19 @@ function edgeWhitespace(bytes) {
     last--;
   return whitespace(pointAt(bytes, 0)) || whitespace(pointAt(bytes, last));
 }
+var OPENSSH_HEADER = new TextEncoder().encode("-----BEGIN OPENSSH PRIVATE KEY-----");
+var SSH_KEY_FIELD = "private key";
+function isOpenSshKey(value) {
+  return OPENSSH_HEADER.every((byte, i) => value[i] === byte);
+}
+function itemField(target, value) {
+  return isOpenSshKey(value) ? `${SSH_KEY_FIELD}?ssh-format=openssh` : target.field;
+}
 function itemTemplate(target, value) {
   const encoder = new TextEncoder;
-  const head = encoder.encode(`{"title":${JSON.stringify(target.item)},"category":"API_CREDENTIAL","tags":${JSON.stringify(target.tags)},"fields":[{"id":${JSON.stringify(target.field)},"label":${JSON.stringify(target.field)},"type":"CONCEALED","value":"`);
+  const ssh = isOpenSshKey(value);
+  const field = ssh ? `{"id":"private_key","label":${JSON.stringify(SSH_KEY_FIELD)},"type":"SSHKEY","value":"` : `{"id":${JSON.stringify(target.field)},"label":${JSON.stringify(target.field)},"type":"CONCEALED","value":"`;
+  const head = encoder.encode(`{"title":${JSON.stringify(target.item)},"category":"${ssh ? "SSH_KEY" : "API_CREDENTIAL"}","tags":${JSON.stringify(target.tags)},"fields":[${field}`);
   const tail = encoder.encode(`"}]}`);
   let size = head.length + tail.length;
   for (const byte of value)
@@ -1615,6 +1625,22 @@ function readCapped(stream, cap, onOverflow) {
   })();
   return { done, cancel };
 }
+async function readTruncated(stream, cap) {
+  const reader = stream.getReader();
+  const kept = new Uint8Array(cap);
+  let size = 0;
+  try {
+    for (;; ) {
+      const chunk = await reader.read();
+      if (chunk.done)
+        break;
+      const take = Math.min(chunk.value.length, cap - size);
+      kept.set(chunk.value.subarray(0, take), size);
+      size += take;
+    }
+  } catch {}
+  return kept.slice(0, size);
+}
 function within(promise, ms) {
   let timer;
   const late = new Promise((resolve) => {
@@ -1624,18 +1650,20 @@ function within(promise, ms) {
 }
 var runChild = async (argv, options) => {
   let child;
+  const spawned = options.stdin && options.pipeStdin ? ["/bin/sh", "-c", 'cat | exec "$0" "$@"', ...argv] : argv;
   try {
-    child = Bun.spawn(argv, {
+    child = Bun.spawn(spawned, {
       cwd: options.cwd,
       env: options.env,
       stdin: options.stdin ? "pipe" : "ignore",
       stdout: options.capture !== undefined ? "pipe" : "ignore",
-      stderr: "ignore",
+      stderr: options.captureStderr !== undefined ? "pipe" : "ignore",
       detached: true
     });
   } catch {
     return { kind: "unstarted" };
   }
+  const errors = options.captureStderr !== undefined && child.stderr instanceof ReadableStream ? readTruncated(child.stderr, options.captureStderr) : undefined;
   const capture = options.capture !== undefined && child.stdout instanceof ReadableStream ? readCapped(child.stdout, options.capture, () => killChild(child, true)) : undefined;
   const run = supervise({ pid: child.pid, exited: child.exited, kill: (signal) => child.kill(signal) }, { timeoutMs: options.timeoutMs, group: true, ...options.signal ? { signal: options.signal } : {} });
   if (options.stdin) {
@@ -1650,6 +1678,7 @@ var runChild = async (argv, options) => {
   let captured = capture === undefined ? undefined : await within(capture.done, EXIT_GRACE_MS);
   if (options.reap)
     killChild(child, true);
+  const stderr = errors === undefined ? undefined : await within(errors, EXIT_GRACE_MS);
   if (captured === "late") {
     killChild(child, true);
     capture?.cancel();
@@ -1663,10 +1692,15 @@ var runChild = async (argv, options) => {
     captured = undefined;
     return { kind: outcome.kind };
   }
-  return { kind: "exited", exitCode: outcome.exitCode, ...captured ? { stdout: captured.bytes } : {} };
+  return {
+    kind: "exited",
+    exitCode: outcome.exitCode,
+    ...captured ? { stdout: captured.bytes } : {},
+    ...stderr && stderr !== "late" ? { stderr } : {}
+  };
 };
 var SECRET_STORE_DESCRIPTION = `Store a new secret in 1Password or a fnox store without a shell: generated, or the stdout of a command you name.
-` + "The value never reaches a command line, an environment, a log, an error or this result. `generate` draws from a " + "CSPRNG. `command` runs argv with no shell after the user allows that run; its stdout, one trailing newline trimmed " + "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -`, then " + "records `fnox set NAME '<item>/<field>'` with the config's 1Password provider. Target `fnox-store` pipes the value " + "to `fnox set NAME --provider <p>` for a value-store provider and replaces an existing value. A failure gives the " + "stage and exit code only and is not retried.";
+` + "The value never reaches a command line, an environment, a log, an error or this result. `generate` draws from a " + "CSPRNG. `command` runs argv with no shell after the user allows that run; its stdout, one trailing newline trimmed " + "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -` (an OpenSSH private key becomes an SSH Key item, referenced as `<item>/private key?ssh-format=openssh`), then " + "records `fnox set NAME '<item>/<field>'` with the config's 1Password provider. Target `fnox-store` pipes the value " + "to `fnox set NAME --provider <p>` for a value-store provider and replaces an existing value. A failure gives the " + "stage, exit code and op's redacted stderr, and is not retried.";
 var SECRET_STORE_INPUT = {
   type: "object",
   properties: {
@@ -1752,6 +1786,39 @@ function outcome(result, stage) {
   if (result.kind === "unstarted")
     return `${stage} could not start`;
   return `${stage} ended without an exit status`;
+}
+var STDERR_CAP = 4096;
+var STDERR_SHOWN = 300;
+function occursAt(hay, needle, at) {
+  for (let i = 0;i < needle.length; i++)
+    if (hay[at + i] !== needle[i])
+      return false;
+  return true;
+}
+function redactedStderr(stderr, value) {
+  if (stderr === undefined || stderr.length === 0)
+    return "";
+  const secrets = [value];
+  for (let start = 0, i = 0;i <= value.length; i++) {
+    if (i === value.length || value[i] === 10) {
+      if (i - start >= 8)
+        secrets.push(value.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  const kept = [];
+  const mark = new TextEncoder().encode("[redacted]");
+  for (let at = 0;at < stderr.length; ) {
+    const hit = secrets.find((secret) => secret.length > 0 && occursAt(stderr, secret, at));
+    if (hit) {
+      kept.push(...mark);
+      at += hit.length;
+    } else {
+      kept.push(stderr[at++]);
+    }
+  }
+  const text = new TextDecoder().decode(new Uint8Array(kept)).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  return text.length > STDERR_SHOWN ? `${text.slice(0, STDERR_SHOWN)}...` : text;
 }
 function unsure(failure) {
   return failure.endsWith("was cancelled") ? "; the write may have completed, so check the store before retrying" : "";
@@ -1863,10 +1930,19 @@ async function storeSecret(input, deps) {
       return { name, provider, stored: true };
     }
     stdin = itemTemplate(target, value);
-    const created = outcome(await deps.run([op, "item", "create", `--vault=${target.vault}`, "-"], { ...common, stdin, timeoutMs: OP_TIMEOUT_MS }), "op item create");
-    if (created !== undefined)
-      fail(`${created} storing ${name} (a 1Password approval may have been refused or timed out); not retried${unsure(created)}`);
-    const short = `${target.item}/${target.field}`;
+    const run = await deps.run([op, "item", "create", `--vault=${target.vault}`, "-"], {
+      ...common,
+      stdin,
+      pipeStdin: true,
+      captureStderr: STDERR_CAP,
+      timeoutMs: OP_TIMEOUT_MS
+    });
+    const created = outcome(run, "op item create");
+    if (created !== undefined) {
+      const said = run.kind === "exited" ? redactedStderr(run.stderr, value) : "";
+      fail(`${created} storing ${name}${said === "" ? "" : `: ${said}`}; not retried${unsure(created)}`);
+    }
+    const short = `${target.item}/${itemField(target, value)}`;
     const reference = after.setting(provider, "vault") === target.vault ? short : `op://${target.vault}/${short}`;
     const recorded = outcome(await deps.run(fnoxSet([name, reference]), { cwd: common.cwd, env: common.env, timeoutMs: FNOX_TIMEOUT_MS }), "fnox set");
     if (recorded !== undefined) {

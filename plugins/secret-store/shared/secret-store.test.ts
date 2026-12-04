@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import {
   type Charset,
   commandSecret,
@@ -11,6 +12,7 @@ import {
   parseRequest,
   type RunOptions,
   type RunResult,
+  redactedStderr,
   runChild,
   STDOUT_CAP,
   type StoreDeps,
@@ -512,7 +514,7 @@ describe("a stop through the tool call's signal", () => {
   test("a create cancelled midway says the item may exist", async () => {
     const { deps } = fake({}, { "/bin/op": () => ({ kind: "aborted" }) })
     await expect(storeSecret({ name: "A", target: onePassword, generate: hex }, deps)).rejects.toThrow(
-      "op item create was cancelled storing A (a 1Password approval may have been refused or timed out); not retried; the write may have completed",
+      "op item create was cancelled storing A; not retried; the write may have completed",
     )
   })
 
@@ -521,6 +523,120 @@ describe("a stop through the tool call's signal", () => {
     expect(deps.signal).toBeUndefined()
     await storeSecret({ name: "A", target: onePassword, generate: hex }, deps)
     expect(calls.map((call) => call.options.signal)).toEqual([undefined, undefined])
+  })
+})
+
+const SSH_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nQUJDREVGR0hJSktMTU5PUFFS\n-----END OPENSSH PRIVATE KEY-----"
+
+describe("an OpenSSH private key", () => {
+  const target: OnePasswordTarget = { kind: "1password", vault: "V", item: "gh key", field: "credential", tags: [] }
+
+  test("becomes an SSH Key item with the private key field", () => {
+    expect(JSON.parse(decoder.decode(itemTemplate(target, encoder.encode(SSH_KEY))))).toEqual({
+      title: "gh key",
+      category: "SSH_KEY",
+      tags: [],
+      fields: [{ id: "private_key", label: "private key", type: "SSHKEY", value: SSH_KEY }],
+    })
+  })
+
+  test("is recorded as <item>/private key?ssh-format=openssh", async () => {
+    const { deps, calls } = fake({}, { "/bin/gh": issued(`${SSH_KEY}\n`) })
+    const result = await storeSecret({ name: "A", target: onePassword, command: { argv: ["gh"] } }, deps)
+    expect(result).toMatchObject({ reference: "proj api/private key?ssh-format=openssh" })
+    expect(calls[2]?.argv.at(-1)).toBe("proj api/private key?ssh-format=openssh")
+  })
+})
+
+describe("op failures say why, without the value", () => {
+  const failing = (stderr: string) => ({
+    "/bin/gh": issued(`${SENTINEL}\nsecond-line-of-value\n`),
+    "/bin/op": (): RunResult => ({ kind: "exited", exitCode: 1, stderr: encoder.encode(stderr) }),
+  })
+  const message = async (stderr: string) => {
+    const { deps } = fake({}, failing(stderr))
+    return String(await storeSecret({ name: "A", target: onePassword, command: { argv: ["gh"] } }, deps).catch((e: Error) => e))
+  }
+
+  test("includes op's stderr", async () => {
+    expect(await message("[ERROR] 2026/12/04 16:10:07 provide the item category with '--category' flag\n")).toContain(
+      "op item create failed (exit 1) storing A: [ERROR] 2026/12/04 16:10:07 provide the item category with '--category' flag; not retried",
+    )
+  })
+
+  test("redacts the value, each long line of it and control characters, and cuts at 300 characters", async () => {
+    const text = await message(`bad ${SENTINEL} and second-line-of-value \u001b[31mred\u0000${"x".repeat(400)}`)
+    expect(text).not.toContain(SENTINEL)
+    expect(text).not.toContain("second-line-of-value")
+    expect(text).toContain("[redacted]")
+    expect(text).not.toContain("\u001b")
+    expect(text).toContain("...")
+  })
+
+  test("says nothing extra when op printed nothing", async () => {
+    expect(redactedStderr(undefined, encoder.encode("v"))).toBe("")
+    expect(redactedStderr(new Uint8Array(), encoder.encode("v"))).toBe("")
+  })
+
+  test("asks for stderr and a real pipe on stdin, and passes the whole environment through", async () => {
+    const { deps, calls } = fake({ env: { PATH: "/bin", HOME: "/home/u", OP_BIOMETRIC_UNLOCK_ENABLED: "true", SSH_AUTH_SOCK: "/s" } })
+    await storeSecret({ name: "A", target: onePassword, generate: hex }, deps)
+    expect(calls[0]?.options).toMatchObject({ pipeStdin: true, env: deps.env })
+    expect(calls[0]?.options.captureStderr).toBeGreaterThan(0)
+    expect(calls[1]?.options.pipeStdin).toBeUndefined()
+  })
+})
+
+describe("runChild against an op that only reads a real pipe", () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(realpathSync(tmpdir()), "secret-store-op-"))
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  /** Models `op item create -`: it reads stdin only when it is a FIFO, as the real op does on macOS. */
+  function fakeOp(): string {
+    const path = join(dir, "op")
+    writeExecutable(
+      path,
+      `#!/bin/sh
+{ printf '%s\\n' "$@"; echo "HOME=$HOME"; echo "OP_MARK=$OP_MARK"; } > "${dir}/seen"
+if [ ! -p /dev/stdin ]; then echo "provide the item category with '--category' flag" >&2; exit 1; fi
+cat > "${dir}/stdin"
+`,
+    )
+    return path
+  }
+  const base = (more: Partial<RunOptions> = {}): RunOptions => ({
+    cwd: dir,
+    env: { PATH: "/usr/bin:/bin", HOME: "/home/u", OP_MARK: "kept" },
+    timeoutMs: 10_000,
+    stdin: encoder.encode("{}"),
+    captureStderr: 4096,
+    ...more,
+  })
+
+  test("without pipeStdin the child's stdin is not a pipe, and its stderr comes back", async () => {
+    const result = await runChild([fakeOp(), "item", "create", "-"], base())
+    expect(result).toMatchObject({ kind: "exited", exitCode: 1 })
+    expect(result.kind === "exited" && decoder.decode(result.stderr)).toContain("provide the item category")
+  })
+
+  test("with pipeStdin a multi-line value arrives intact, argv stays words and the environment passes through", async () => {
+    const target: OnePasswordTarget = { kind: "1password", vault: "My Vault", item: "i", field: "credential", tags: [] }
+    const template = itemTemplate(target, encoder.encode(SSH_KEY))
+    const result = await runChild([fakeOp(), "item", "create", "--vault=My Vault", "-"], base({ stdin: template, pipeStdin: true }))
+    expect(result).toMatchObject({ kind: "exited", exitCode: 0 })
+    expect(JSON.parse(readFileSync(join(dir, "stdin"), "utf8")).fields[0].value).toBe(SSH_KEY)
+    expect(readFileSync(join(dir, "seen"), "utf8")).toBe("item\ncreate\n--vault=My Vault\n-\nHOME=/home/u\nOP_MARK=kept\n")
+  })
+
+  test("the exit code is the child's", async () => {
+    const path = join(dir, "fail")
+    writeExecutable(path, "#!/bin/sh\ncat >/dev/null\necho nope >&2\nexit 7\n")
+    const result = await runChild([path], base({ pipeStdin: true }))
+    expect(result).toMatchObject({ kind: "exited", exitCode: 7 })
+    expect(result.kind === "exited" && decoder.decode(result.stderr)).toBe("nope\n")
   })
 })
 

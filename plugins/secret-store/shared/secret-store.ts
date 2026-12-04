@@ -5,8 +5,8 @@
  * to `fnox set NAME --provider <store>`. It never reaches an argv, an environment, a log, an error or the
  * result, and its buffers are zeroed once the store is done.
  *
- * Child output is never reported: a failure names the stage and the exit code only. Nothing is retried,
- * so a 1Password approval that fails or times out stops the call.
+ * A failure names the stage, the exit code and, for `op`, its stderr with the value redacted and control
+ * characters removed. Nothing is retried, so a 1Password approval that fails or times out stops the call.
  */
 
 import { realpathSync } from "node:fs"
@@ -272,11 +272,32 @@ function edgeWhitespace(bytes: Uint8Array): boolean {
   return whitespace(pointAt(bytes, 0)) || whitespace(pointAt(bytes, last))
 }
 
-/** The JSON template `op item create -` reads: the value is escaped byte by byte, never held as a string. */
+const OPENSSH_HEADER = new TextEncoder().encode("-----BEGIN OPENSSH PRIVATE KEY-----")
+/** The label of the SSH Key item's private key field; the reference adds `?ssh-format=openssh`. */
+export const SSH_KEY_FIELD = "private key"
+
+/** Whether `value` is an OpenSSH private key, which is stored as a 1Password SSH Key item. */
+export function isOpenSshKey(value: Uint8Array): boolean {
+  return OPENSSH_HEADER.every((byte, i) => value[i] === byte)
+}
+
+/** The field the item keeps the value in, as fnox names it: `item/<this>`. */
+export function itemField(target: OnePasswordTarget, value: Uint8Array): string {
+  return isOpenSshKey(value) ? `${SSH_KEY_FIELD}?ssh-format=openssh` : target.field
+}
+
+/**
+ * The JSON template `op item create -` reads: the value is escaped byte by byte, never held as a string.
+ * An OpenSSH private key becomes an SSH Key item (category SSH_KEY, field `private key`, type SSHKEY).
+ */
 export function itemTemplate(target: OnePasswordTarget, value: Uint8Array): Uint8Array {
   const encoder = new TextEncoder()
+  const ssh = isOpenSshKey(value)
+  const field = ssh
+    ? `{"id":"private_key","label":${JSON.stringify(SSH_KEY_FIELD)},"type":"SSHKEY","value":"`
+    : `{"id":${JSON.stringify(target.field)},"label":${JSON.stringify(target.field)},"type":"CONCEALED","value":"`
   const head = encoder.encode(
-    `{"title":${JSON.stringify(target.item)},"category":"API_CREDENTIAL","tags":${JSON.stringify(target.tags)},"fields":[{"id":${JSON.stringify(target.field)},"label":${JSON.stringify(target.field)},"type":"CONCEALED","value":"`,
+    `{"title":${JSON.stringify(target.item)},"category":"${ssh ? "SSH_KEY" : "API_CREDENTIAL"}","tags":${JSON.stringify(target.tags)},"fields":[${field}`,
   )
   const tail = encoder.encode(`"}]}`)
   let size = head.length + tail.length
@@ -307,6 +328,13 @@ export type RunOptions = {
   stdin?: Uint8Array
   /** Capture stdout up to this many bytes; more stops the child. Without it stdout is discarded. */
   capture?: number
+  /** Capture up to this many bytes of stderr, truncated beyond it. Without it stderr is discarded. */
+  captureStderr?: number
+  /**
+   * Give the child a true pipe on stdin. `op` reads a piped template only from a FIFO/pipe, and Bun's own
+   * stdin pipe is a socketpair on macOS, so `op` ignores it; a `cat |` in a shell supplies a real one.
+   */
+  pipeStdin?: boolean
   /** Kill what is left of the child's process group once the child exits. */
   reap?: boolean
   timeoutMs: number
@@ -314,10 +342,10 @@ export type RunOptions = {
 }
 
 export type RunResult =
-  | { kind: "exited"; exitCode: number; stdout?: Uint8Array }
+  | { kind: "exited"; exitCode: number; stdout?: Uint8Array; stderr?: Uint8Array }
   | { kind: "overflow" | "timeout" | "aborted" | "lost" | "unstarted" }
 
-/** Runs `argv` with no shell; stderr is always discarded. */
+/** Runs `argv` with no shell; stderr is discarded unless `captureStderr` is set. */
 export type Runner = (argv: string[], options: RunOptions) => Promise<RunResult>
 
 type Capture = { done: Promise<{ bytes: Uint8Array; overflow: boolean; cancelled: boolean }>; cancel: () => void }
@@ -364,6 +392,25 @@ function readCapped(stream: ReadableStream<Uint8Array>, cap: number, onOverflow:
   return { done, cancel }
 }
 
+/** Read `stream` to its end, keeping the first `cap` bytes. */
+async function readTruncated(stream: ReadableStream<Uint8Array>, cap: number): Promise<Uint8Array> {
+  const reader = stream.getReader()
+  const kept = new Uint8Array(cap)
+  let size = 0
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      const take = Math.min(chunk.value.length, cap - size)
+      kept.set(chunk.value.subarray(0, take), size)
+      size += take
+    }
+  } catch {
+    // A broken pipe ends the read with what was kept.
+  }
+  return kept.slice(0, size)
+}
+
 /** Resolves `"late"` once `ms` pass, unless `promise` settles first. */
 function within<T>(promise: Promise<T>, ms: number): Promise<T | "late"> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -380,18 +427,24 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T | "late"> {
  */
 export const runChild: Runner = async (argv, options) => {
   let child: ReturnType<typeof Bun.spawn>
+  // `"$0" "$@"` carries argv as words; the shell sees no value and expands nothing.
+  const spawned = options.stdin && options.pipeStdin ? ["/bin/sh", "-c", 'cat | exec "$0" "$@"', ...argv] : argv
   try {
-    child = Bun.spawn(argv, {
+    child = Bun.spawn(spawned, {
       cwd: options.cwd,
       env: options.env,
       stdin: options.stdin ? "pipe" : "ignore",
       stdout: options.capture !== undefined ? "pipe" : "ignore",
-      stderr: "ignore",
+      stderr: options.captureStderr !== undefined ? "pipe" : "ignore",
       detached: true,
     })
   } catch {
     return { kind: "unstarted" }
   }
+  const errors =
+    options.captureStderr !== undefined && child.stderr instanceof ReadableStream
+      ? readTruncated(child.stderr as ReadableStream<Uint8Array>, options.captureStderr)
+      : undefined
   const capture =
     options.capture !== undefined && child.stdout instanceof ReadableStream
       ? readCapped(child.stdout as ReadableStream<Uint8Array>, options.capture, () => killChild(child, true))
@@ -414,6 +467,7 @@ export const runChild: Runner = async (argv, options) => {
   const outcome = await run
   let captured = capture === undefined ? undefined : await within(capture.done, EXIT_GRACE_MS)
   if (options.reap) killChild(child, true)
+  const stderr = errors === undefined ? undefined : await within(errors, EXIT_GRACE_MS)
   if (captured === "late") {
     killChild(child, true)
     capture?.cancel()
@@ -426,7 +480,12 @@ export const runChild: Runner = async (argv, options) => {
     captured = undefined
     return { kind: outcome.kind }
   }
-  return { kind: "exited", exitCode: outcome.exitCode, ...(captured ? { stdout: captured.bytes } : {}) }
+  return {
+    kind: "exited",
+    exitCode: outcome.exitCode,
+    ...(captured ? { stdout: captured.bytes } : {}),
+    ...(stderr && stderr !== "late" ? { stderr } : {}),
+  }
 }
 
 /** Where the value goes: the canonical config file fnox writes and the provider it uses. */
@@ -463,10 +522,10 @@ export const SECRET_STORE_DESCRIPTION =
   "Store a new secret in 1Password or a fnox store without a shell: generated, or the stdout of a command you name.\n" +
   "The value never reaches a command line, an environment, a log, an error or this result. `generate` draws from a " +
   "CSPRNG. `command` runs argv with no shell after the user allows that run; its stdout, one trailing newline trimmed " +
-  "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -`, then " +
+  "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -` (an OpenSSH private key becomes an SSH Key item, referenced as `<item>/private key?ssh-format=openssh`), then " +
   "records `fnox set NAME '<item>/<field>'` with the config's 1Password provider. Target `fnox-store` pipes the value " +
   "to `fnox set NAME --provider <p>` for a value-store provider and replaces an existing value. A failure gives the " +
-  "stage and exit code only and is not retried."
+  "stage, exit code and op's redacted stderr, and is not retried."
 
 /** The model-facing schema of `safety_secret_store`; `parseRequest` checks every field again. */
 export const SECRET_STORE_INPUT = {
@@ -573,6 +632,44 @@ function outcome(result: RunResult, stage: string): string | undefined {
   if (result.kind === "aborted") return `${stage} was cancelled`
   if (result.kind === "unstarted") return `${stage} could not start`
   return `${stage} ended without an exit status`
+}
+
+const STDERR_CAP = 4096
+const STDERR_SHOWN = 300
+
+/** Whether `needle` occurs in `hay` at `at`. */
+function occursAt(hay: Uint8Array, needle: Uint8Array, at: number): boolean {
+  for (let i = 0; i < needle.length; i++) if (hay[at + i] !== needle[i]) return false
+  return true
+}
+
+/**
+ * What a child said on stderr, safe to show: the value and each of its lines of 8 bytes or more are
+ * replaced with `[redacted]`, control characters become spaces and the text is cut at 300 characters.
+ */
+export function redactedStderr(stderr: Uint8Array | undefined, value: Uint8Array): string {
+  if (stderr === undefined || stderr.length === 0) return ""
+  const secrets: Uint8Array[] = [value]
+  for (let start = 0, i = 0; i <= value.length; i++) {
+    if (i === value.length || value[i] === 0x0a) {
+      if (i - start >= 8) secrets.push(value.subarray(start, i))
+      start = i + 1
+    }
+  }
+  const kept: number[] = []
+  const mark = new TextEncoder().encode("[redacted]")
+  for (let at = 0; at < stderr.length; ) {
+    const hit = secrets.find((secret) => secret.length > 0 && occursAt(stderr, secret, at))
+    if (hit) {
+      kept.push(...mark)
+      at += hit.length
+    } else {
+      kept.push(stderr[at++] as number)
+    }
+  }
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the point is to drop control characters.
+  const text = new TextDecoder().decode(new Uint8Array(kept)).replace(/[\u0000-\u001f\u007f]+/g, " ").trim()
+  return text.length > STDERR_SHOWN ? `${text.slice(0, STDERR_SHOWN)}...` : text
 }
 
 /** A stop can land mid-write, so a cancelled write may or may not have stored the value. */
@@ -696,13 +793,20 @@ export async function storeSecret(input: unknown, deps: StoreDeps): Promise<Stor
       return { name, provider, stored: true }
     }
     stdin = itemTemplate(target, value)
-    const created = outcome(
-      await deps.run([op as string, "item", "create", `--vault=${target.vault}`, "-"], { ...common, stdin, timeoutMs: OP_TIMEOUT_MS }),
-      "op item create",
-    )
-    if (created !== undefined) fail(`${created} storing ${name} (a 1Password approval may have been refused or timed out); not retried${unsure(created)}`)
+    const run = await deps.run([op as string, "item", "create", `--vault=${target.vault}`, "-"], {
+      ...common,
+      stdin,
+      pipeStdin: true,
+      captureStderr: STDERR_CAP,
+      timeoutMs: OP_TIMEOUT_MS,
+    })
+    const created = outcome(run, "op item create")
+    if (created !== undefined) {
+      const said = run.kind === "exited" ? redactedStderr(run.stderr, value) : ""
+      fail(`${created} storing ${name}${said === "" ? "" : `: ${said}`}; not retried${unsure(created)}`)
+    }
     // `item/field` resolves in the provider's vault; a full op:// reference names the vault the item went to.
-    const short = `${target.item}/${target.field}`
+    const short = `${target.item}/${itemField(target, value)}`
     const reference = after.setting(provider, "vault") === target.vault ? short : `op://${target.vault}/${short}`
     // Critical section: the item exists, so recording its reference ignores the signal; a stop
     // here would leave an item nothing points to. The stop is honored once this returns.
