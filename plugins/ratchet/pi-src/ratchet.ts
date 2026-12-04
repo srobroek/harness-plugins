@@ -29,7 +29,7 @@ type Ctx = {
     input(title: string, placeholder?: string): Promise<string | undefined>
     custom<T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (r: T) => void) => unknown): Promise<T>
   }
-  sessionManager: { getEntries(): { type: string; customType?: string; data?: unknown; details?: unknown }[] }
+  sessionManager: { getEntries(): { type: string; customType?: string; data?: unknown; details?: unknown }[]; getBranch(): { type: string; customType?: string; data?: unknown; details?: unknown }[] }
   isIdle?(): boolean
   modelRegistry?: {
     find?(provider: string, id: string): { cost?: { input: number; output: number } } | undefined
@@ -77,16 +77,15 @@ export function extractCost(payload: unknown): number | undefined {
 }
 
 /**
- * True when the subagent tool INPUT asks to run work: an agent, task, tasks, chain or workflow and no `action`.
- * Calls with an `action` (status, list, steer, ...) never launch, whatever they return.
+ * True when the subagent tool INPUT asks to run work: an agent, task, tasks, chain or workflow, or a script in options, and no `action`.
+ * A call with a top-level `action` (status, list, validate, ...) is management and never charges, whatever it carries.
  */
 export function isAnalyzerLaunch(input: unknown): boolean {
   if (typeof input !== "object" || input === null) return false
   const i = input as Record<string, unknown>
-  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? (i.options as Record<string, unknown>) : {}
-  // A workflow script in options is a launch even beside an action (pi-subagents runs the script).
-  if (!isUnset(options.script)) return true
   if (!isUnset(i.action)) return false
+  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? (i.options as Record<string, unknown>) : {}
+  if (!isUnset(options.script)) return true
   return ["agent", "task", "tasks", "chain", "workflow"].some((k) => !isUnset(i[k]))
 }
 
@@ -291,7 +290,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
 
   /** The run recorded in this session, if its state file still exists. */
   const recorded = (ctx: Ctx): Run | undefined => {
-    const entries = ctx.sessionManager.getEntries()
+    const entries = ctx.sessionManager.getBranch()
     for (let i = entries.length - 1; i >= 0; i--) {
       const e = entries[i]
       if (e?.type === "custom" && e.customType === "ratchet-run") {

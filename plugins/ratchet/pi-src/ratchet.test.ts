@@ -47,13 +47,13 @@ function fakePi() {
   return { pi, tools, commands, handlers, busHandlers, sentMessages, userMessages, entries }
 }
 
-const fakeCtx = (cwd: string, entries: unknown[] = []) => ({
+const fakeCtx = (cwd: string, entries: unknown[] = [], branch: unknown[] = entries) => ({
   cwd,
   mode: "rpc",
   hasUI: true,
   isIdle: () => true,
   ui: { notify() {}, setWidget() {}, setStatus() {}, select: async () => "Approve", input: async () => "", custom: async () => undefined },
-  sessionManager: { getEntries: () => entries },
+  sessionManager: { getEntries: () => entries, getBranch: () => branch },
   modelRegistry: {},
 })
 
@@ -598,6 +598,29 @@ describe("review fixes: analyzer spend", () => {
       for (const h of g.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, c)
       const rs = await Promise.all((g.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName: "subagent", toolCallId: "x", input: { agent: "a", task: "t" } }, c)))
       expect(blocked(rs)).toBe(false)
+    })
+    test("a reload recovers the capped run on the current branch, not the latest run of an abandoned branch", async () => {
+      const a = await activate(repo("cr3"), "cr3", { stop: { max_usd: 5 } })
+      approved(a.worktree, "cr3")
+      const b = await activate(repo("cr4"), "cr4")
+      const s = readState(statePath(b.worktree, "cr4"))
+      if (!s) throw new Error("no state")
+      s.phase = "finished"
+      writeState(statePath(b.worktree, "cr4"), s)
+      const entA = { type: "custom", customType: "ratchet-run", data: { run: "cr3", worktree: a.worktree } }
+      const entB = { type: "custom", customType: "ratchet-run", data: { run: "cr4", worktree: b.worktree } }
+      const g = fakePi()
+      createRatchet(g.pi as never, { ...deps, pollMs: 1_000_000 })
+      const c = fakeCtx(a.worktree, [entA, entB], [entA])
+      for (const h of g.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, c)
+      const rs = await Promise.all((g.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName: "subagent", toolCallId: "x", input: { agent: "a", task: "t" } }, c)))
+      expect(blocked(rs)).toBe(true)
+    })
+    test("a successful validate (top-level action with options.script) is not charged", async () => {
+      const { f, ctx, worktree } = await activate(repo("cv1"), "cv1")
+      approved(worktree, "cv1")
+      await Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "v1", input: { action: "validate", options: { script: "export default 1" } }, details: {} }, ctx)))
+      expect(readState(statePath(worktree, "cv1"))?.unknownSpend ?? []).toEqual([])
     })
     test.each([{ action: "status" }, { action: "list" }, { action: "guide" }, { action: "doctor" }, { action: "status", options: { view: "x" } }])("a capped run allows %p", async (input) => {
       const id = `ca-${Math.random().toString(36).slice(2, 8)}`

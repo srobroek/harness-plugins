@@ -4865,11 +4865,11 @@ function isAnalyzerLaunch(input) {
   if (typeof input !== "object" || input === null)
     return false;
   const i = input;
+  if (!isUnset(i.action))
+    return false;
   const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? i.options : {};
   if (!isUnset(options.script))
     return true;
-  if (!isUnset(i.action))
-    return false;
   return ["agent", "task", "tasks", "chain", "workflow"].some((k) => !isUnset(i[k]));
 }
 var READ_ONLY_ACTIONS = new Set(["status", "list", "guide", "doctor"]);
@@ -5037,7 +5037,7 @@ function createRatchet(pi, overrides = {}) {
     pi.setActiveTools([...new Set([...names, ...TOOL_NAMES])]);
   };
   const recorded = (ctx) => {
-    const entries = ctx.sessionManager.getEntries();
+    const entries = ctx.sessionManager.getBranch();
     for (let i = entries.length - 1;i >= 0; i--) {
       const e = entries[i];
       if (e?.type === "custom" && e.customType === "ratchet-run") {
