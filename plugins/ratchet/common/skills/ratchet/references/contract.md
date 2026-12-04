@@ -58,4 +58,5 @@ traces.
 
 - Make the command deterministic in its inputs. Leave only the noise that you want to measure.
 - Do not write in the run directory `<git-common-dir>/ratchet/<run>/` (its path is in the `ratchet_init` result and in `ratchet_status`). Do not name it in a shell command. You may read `status.md` and `report.md` there.
+- `$RATCHET_OUT` is not inside any git repository, and the harness env sets `GIT_CEILING_DIRECTORIES` to the ratchet directory. Run `git` there with `git -C <worktree>`, not by relying on the current directory.
 - Finish each execution inside the configured timeout.

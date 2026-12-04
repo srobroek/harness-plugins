@@ -13,8 +13,8 @@
 
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import {
   type ErrorRow,
@@ -335,6 +335,8 @@ function runProcess(
     // open must not keep the measurement pending, so output is only awaited for `DRAIN_MS` after `exit`.
     child.on("exit", (code) => {
       exitCode = code ?? 1
+      // The shell finished within its deadline; only the bounded drain below may still delay the result.
+      clearTimeout(timer)
       startDrain()
     })
     child.on("close", (code) => finish(code ?? exitCode ?? 1))
@@ -509,6 +511,24 @@ function worktreeRoot(dir: string): string {
   }
 }
 
+/** The first existing component of `path` that is a symlink located inside `tree`, or undefined. */
+function symlinkInside(tree: string, path: string): string | undefined {
+  const full = resolve(path)
+  const parts = full.split(sep).filter((p) => p !== "")
+  let cur: string = sep
+  for (const part of parts) {
+    cur = join(cur, part)
+    let link = false
+    try {
+      link = lstatSync(cur).isSymbolicLink()
+    } catch {
+      return undefined
+    }
+    if (link && isInside(tree, dirname(cur))) return cur
+  }
+  return undefined
+}
+
 /**
  * A named commit needs a checkout function, and arms that share a real `cwd` read one checkout, so each
  * needs a commit. Returns whether a checkout is shared.
@@ -520,12 +540,20 @@ function checkArms(cfg: RunnerConfig): boolean {
     const tree = worktreeRoot(arm.cwd)
     if (isInside(arm.cwd, cfg.runDir) || isInside(tree, cfg.runDir))
       throw new Error(`run directory ${cfg.runDir} is inside the measured tree ${tree} of ${arm.variant}; keep run data outside every worktree (see paths.ts: runDir)`)
+    // A symlink that lives in the tree is removed by a checkout even when it points outside: refuse any such component.
+    const link = symlinkInside(tree, cfg.runDir)
+    if (link !== undefined)
+      throw new Error(`run directory ${cfg.runDir} passes through the symlink ${link} inside the measured tree ${tree} of ${arm.variant}; use a real path outside every worktree`)
   }
   for (const arm of cfg.arms)
     if (arm.commit !== undefined && !cfg.checkout)
       throw new Error(`arm ${arm.variant} names commit ${arm.commit}; a checkout function is required to pin it`)
+  // Arms are grouped by Git worktree root: arms in sibling subdirectories read, and check out, one tree.
   const byCwd = new Map<string, Arm[]>()
-  for (const arm of cfg.arms) byCwd.set(canonical(arm.cwd), [...(byCwd.get(canonical(arm.cwd)) ?? []), arm])
+  for (const arm of cfg.arms) {
+    const root = worktreeRoot(arm.cwd)
+    byCwd.set(root, [...(byCwd.get(root) ?? []), arm])
+  }
   let shared = false
   for (const [cwd, group] of byCwd) {
     if (group.length < 2) continue
@@ -1207,6 +1235,8 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
       RATCHET_OUT: outDir,
       RATCHET_TRACE: !cfg.batch && trace.has(unit.cases[0] as string) ? "1" : "0",
     }) as Record<string, string>
+    // `RATCHET_OUT` lies under the main `.git`: without a ceiling, git run from there finds the main checkout's HEAD.
+    env.GIT_CEILING_DIRECTORIES = [env.GIT_CEILING_DIRECTORIES, dirname(realpathSync(cfg.runDir))].filter(Boolean).join(":")
     if (cfg.batch) {
       const file = join(outDir, "cases.txt")
       writeFileSync(file, `${unit.cases.join("\n")}\n`)
@@ -1223,7 +1253,7 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
       // Never check out under a harness an earlier runner left running.
       await settleInflight(runRoot)
       // A descendant that left the process group may still hold the worktree: refuse until none does.
-      await waitWorktreeIdle(canonical(unit.cwd), cfg.idleWaitMs ?? IDLE_WAIT_MS)
+      await waitWorktreeIdle(worktreeRoot(unit.cwd), cfg.idleWaitMs ?? IDLE_WAIT_MS)
       // Every execution gets a freshly restored and verified tree: nothing a previous one left is read.
       try {
         await cfg.checkout({ variant: unit.variant, cwd: unit.cwd, commit: unit.commit })
@@ -1367,7 +1397,7 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
   const width = cfg.interleave || sharedCheckout || pinned ? 1 : Math.max(1, cfg.concurrency)
   // The lease on each pinned worktree lasts until the workspace is released, so another measurement never
   // checks out or starts its harness while this one restores the branch. Keys are taken in sorted order.
-  const leaseKeys = [...new Set(cfg.arms.filter((a) => a.commit !== undefined).map((a) => canonical(a.cwd)))].sort()
+  const leaseKeys = [...new Set(cfg.arms.filter((a) => a.commit !== undefined).map((a) => worktreeRoot(a.cwd)))].sort()
   const leases: (() => void)[] = []
   try {
     for (const key of leaseKeys) leases.push(await lockWorktree(key))
