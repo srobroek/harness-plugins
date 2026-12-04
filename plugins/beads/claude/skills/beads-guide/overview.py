@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -56,12 +57,34 @@ ICON = {
 # --------------------------------------------------------------------------- io
 
 
+_CHILD: subprocess.Popen[str] | None = None
+
+
 def run(args: list[str], timeout: float) -> subprocess.CompletedProcess[str] | None:
     """Run a read command; None when the binary is missing or the call times out."""
+    global _CHILD
     try:
-        return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, check=False)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+        child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
+    except FileNotFoundError:
         return None
+    _CHILD = child
+    try:
+        stdout, stderr = child.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.communicate()
+        return None
+    finally:
+        _CHILD = None
+    return subprocess.CompletedProcess(args, child.returncode, stdout, stderr)
+
+
+def terminate(signum: int, _frame: Any) -> None:
+    """On SIGTERM (a cancelled tool call), end the running `bd` or forge call too, then exit."""
+    child = _CHILD
+    if child is not None and child.poll() is None:
+        child.kill()
+    raise SystemExit(128 + signum)
 
 
 def load_export(timeout: float = BD_TIMEOUT) -> list[dict[str, Any]]:
@@ -492,7 +515,9 @@ def freshness(row: dict[str, Any], now: dt.datetime, stale_hours: float) -> dict
 
 
 def gate_waiting(ledger: Ledger, gate: str) -> bool:
-    """A human gate waits on the user once everything else its dependents wait on is done."""
+    """A human gate waits on the user once its own blockers and everything else its dependents wait on are done."""
+    if ledger.open_blockers(gate):
+        return False
     for dependent in ledger.blocking.get(gate, []):
         if not ledger.is_open(dependent):
             continue
@@ -586,7 +611,7 @@ def dependency_blocks(ledger: Ledger, visible: list[str]) -> list[dict[str, Any]
     """One row per feature (or loose bead) that waits on a bead outside it."""
     waiting: dict[str, dict[str, set[str]]] = {}
     for bead in visible:
-        if not ledger.is_open(bead) or ledger.kind(bead) in ("gate", "step"):
+        if not ledger.is_open(bead) or ledger.kind(bead) == "gate":
             continue
         home = ledger.nearest(bead, ("feature",))
         outside = [dst for dst in ledger.external_blockers(bead) if home is None or ledger.nearest(dst, ("feature",)) != home]
@@ -801,11 +826,12 @@ def flat_list(ledger: Ledger, visible: list[str], opts: Options, claims: dict[st
     for bead in visible:
         kind = ledger.kind(bead)
         issue_type = ledger.rows[bead].get("issue_type")
-        if opts.types and not any(t in (kind, issue_type) for t in opts.types):
+        # A step's issue_type is task, so `--type task` matches tasks by kind only.
+        if opts.types and not any(t == kind or (kind not in ("step", "gate") and t == issue_type) for t in opts.types):
             continue
         if opts.labels and not set(opts.labels) <= set(ledger.labels(bead)):
             continue
-        if not opts.types and kind in ("step", "gate"):
+        if not opts.types and not opts.labels and kind in ("step", "gate"):
             continue
         rows.append(row_view(ledger, bead, claims, now))
     return rows
@@ -847,13 +873,14 @@ def tree_order(ledger: Ledger, beads: set[str]) -> list[str]:
     seen: set[str] = set()
 
     def visit(bead: str) -> None:
+        # A hidden parent, such as a closed step, is walked through but not listed.
         if bead in seen:
             return
         seen.add(bead)
-        order.append(bead)
+        if bead in beads:
+            order.append(bead)
         for child in ledger.children.get(bead, []):
-            if child in beads:
-                visit(child)
+            visit(child)
 
     tops = [b for b in beads if not any(a in beads for a in ledger.ancestors(b))]
     for top in sorted(tops, key=lambda b: (ledger.kind(b) != "epic", natural_key(b))):
@@ -1042,7 +1069,7 @@ def blocked_cells(item: dict[str, Any]) -> tuple[str, str]:
     text = why
     if item.get("waiting"):
         count = len(item["waiting"])
-        text += f" ({count} {'task waits' if count == 1 else 'tasks wait'})"
+        text += f" ({count} waiting)"
     return text, ", ".join(md(b, None) for b in item["by"]) or "—"
 
 
@@ -1240,6 +1267,7 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
         actor=args.actor or default_actor(),
     )
     now = now or dt.datetime.now(dt.UTC)
+    signal.signal(signal.SIGTERM, terminate)
     try:
         ledger = Ledger(load_export())
     except RuntimeError as error:

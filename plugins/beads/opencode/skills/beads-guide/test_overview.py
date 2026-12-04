@@ -8,6 +8,9 @@ import datetime as dt
 import importlib.util
 import io
 import json
+import signal
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from typing import Any
@@ -231,6 +234,57 @@ class SectionTests(unittest.TestCase):
         self.assertNotIn("hp-42.render.implement.1", {r["bead"] for r in tasks})
         tasks = build(scope="all", types=["task"], closed=True)["filtered"]
         self.assertIn("hp-42.render.implement.1", {r["bead"] for r in tasks})
+
+
+class ReviewPassOneTests(unittest.TestCase):
+    """Regressions from code-reviewer pass 1 on PR #284."""
+
+    def test_a_step_blocked_from_another_feature_makes_its_feature_blocked(self) -> None:
+        rows = fixture()
+        review = next(r for r in rows if r["id"] == "hp-42.tools.review")
+        review["dependencies"].append({"issue_id": "hp-42.tools.review", "depends_on_id": "hp-42.render.implement.3", "type": "blocks"})
+        blocked = {b["bead"]: b for b in build(rows)["blocked"] if b["why"] == "blocking dependency"}
+        self.assertEqual(blocked["hp-42.tools"]["by"], ["hp-42.render.implement.3"])
+        self.assertEqual(blocked["hp-42.tools"]["waiting"], ["hp-42.tools.review"])
+        self.assertNotIn("hp-42.cmd", blocked)
+
+    def test_map_keeps_open_tasks_under_a_closed_step(self) -> None:
+        rows = fixture() + [row("hp-42.cmd.implement.7", "task", "open", parent="hp-42.cmd.implement", title="Late task")]
+        diagram = build(rows)["diagrams"][0]["mermaid"]
+        self.assertIn("hp-42.cmd.implement.7 · task", diagram)
+        self.assertNotIn("hp-42.cmd.implement<br/>", diagram)
+
+    def test_a_gate_with_an_open_prerequisite_does_not_need_you(self) -> None:
+        rows = fixture()
+        gate = next(r for r in rows if r["id"] == "hp-42.cmd.gate-signoff")
+        gate["dependencies"].append({"issue_id": "hp-42.cmd.gate-signoff", "depends_on_id": "hp-61", "type": "blocks"})
+        self.assertEqual(build(rows)["needs_you"], [])
+
+    def test_label_alone_matches_steps_and_type_task_does_not(self) -> None:
+        steps = {r["bead"] for r in build(scope="all", labels=["feature:implement"])["filtered"]}
+        self.assertEqual(steps, {"hp-42.render.implement", "hp-42.mermaid.implement"})
+        tasks = {r["bead"] for r in build(scope="all", types=["task"])["filtered"]}
+        self.assertNotIn("hp-42.render.implement", tasks)
+        typed = {r["bead"] for r in build(scope="all", types=["step"])["filtered"]}
+        self.assertIn("hp-42.render.implement", typed)
+
+    def test_sigterm_kills_the_running_child(self) -> None:
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            with mock.patch.object(ov, "_CHILD", child), self.assertRaises(SystemExit) as caught:
+                ov.terminate(signal.SIGTERM, None)
+            self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
+            self.assertIsNotNone(child.wait(timeout=5))
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+    def test_run_clears_the_child_and_reports_a_timeout(self) -> None:
+        done = ov.run([sys.executable, "-c", "print('hi')"], 10)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "hi"))
+        self.assertIsNone(ov._CHILD)
+        self.assertIsNone(ov.run([sys.executable, "-c", "import time; time.sleep(5)"], 0.2))
+        self.assertIsNone(ov.run(["no-such-binary-for-overview"], 1))
 
 
 class DiagramTests(unittest.TestCase):
