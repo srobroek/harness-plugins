@@ -286,6 +286,7 @@ describe("frontier decision", () => {
     targets: Object.entries(means).map(([name, m]) => ({ name, splits: { all: cmp(m) }, minEffect: 0 })),
     stats: { alpha: 0.05, intervals: true },
     level: 0.95,
+    requiredSplits: ["all"],
     rerunDone: false,
     ...extra,
   })
