@@ -220,6 +220,8 @@ export class ParleyPanel implements Component, Focusable {
   #cardRows = 8
   /** Whether the last key paged the card's material: the window then follows the material, not the answer row. */
   #paging = false
+  /** Whether the last key was pgup at the material's start: the window then shows the card from its heading. */
+  #headTop = false
   #bodyLength: () => number = () => 0
   #cache: { width: number; rows: number; lines: string[] } | undefined
   readonly #timer: ReturnType<typeof setInterval>
@@ -417,6 +419,7 @@ export class ParleyPanel implements Component, Focusable {
     const key = keyName(this.kit.parseKey, data)
     // pgup/pgdn read the card's material; any other key goes back to following the answer row.
     this.#paging = key === "pageUp" || key === "pageDown"
+    this.#headTop = false
     if (this.#confirming) {
       this.#confirming = false
       if (key === "y" || key === "enter") {
@@ -518,6 +521,8 @@ export class ParleyPanel implements Component, Focusable {
         this.#confirming = true
         return true
       case "pageUp":
+        // Already at the material's start: pgup scrolls the card window up to the card's heading.
+        if (this.#scroll === 0) this.#headTop = true
         this.#scroll = Math.max(0, this.#scroll - this.#bodyRows())
         return true
       case "pageDown":
@@ -630,7 +635,13 @@ export class ParleyPanel implements Component, Focusable {
     // the row the arrow keys are on, must stay on screen.
     const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER))
     const [anchor, span] =
-      cursorLine >= 0 ? [cursorLine, 2] : this.#paging && this.#materialRow >= 0 ? [this.#materialRow, this.#bodyRows()] : [this.#activeRow, 1]
+      cursorLine >= 0
+        ? [cursorLine, 2]
+        : this.#headTop
+          ? [start, 1]
+          : this.#paging && this.#materialRow >= 0
+            ? [this.#materialRow, this.#bodyRows()]
+            : [this.#activeRow, 1]
     out.push(...this.#window(body, start, end, roomFor(fit), anchor, span), ...tail)
     return this.#store(w, out)
   }
@@ -946,6 +957,7 @@ export const OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100
  * newer dialog draws nothing, so that dialog shows.
  */
 export class PanelPlaceholder implements Component, Focusable {
+  #disposed = false
   constructor(
     readonly panel: ParleyPanel,
     readonly overlay: { hide(): void },
@@ -964,7 +976,10 @@ export class PanelPlaceholder implements Component, Focusable {
     this.panel.handleInput(data)
   }
   invalidate() {}
+  /** Takes the overlay down and stops the panel; safe to call again. */
   dispose() {
+    if (this.#disposed) return
+    this.#disposed = true
     this.overlay.hide()
     this.panel.dispose()
   }
@@ -992,12 +1007,18 @@ export function piSurface(kit: TuiKit): PanelSurface {
         shown = (custom as Custom).call(
           ui,
           (tui, theme, _keybindings, done) => {
-            finish = () => done(undefined)
-            panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: () => done(undefined) }, request.state)
-            const overlay = tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true })
+            let placeholder: PanelPlaceholder | undefined
+            // Every close takes the overlay down itself: pi disposes only a placeholder it already mounted.
+            const end = () => {
+              placeholder?.dispose()
+              done(undefined)
+            }
+            finish = end
+            panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: end }, request.state)
+            placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }))
             // Closed before the host built the panel: finish as soon as it shows.
-            if (closing) queueMicrotask(() => done(undefined))
-            return new PanelPlaceholder(panel, overlay)
+            if (closing) queueMicrotask(end)
+            return placeholder
           },
           { blocked: { kind: "question", message: request.label } },
         )

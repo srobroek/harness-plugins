@@ -341,6 +341,22 @@ describe("ParleyPanel keyboard", () => {
     }
   })
 
+  test("pgup at the material's start scrolls the card up to its clipped heading", async () => {
+    const del: Question = {
+      id: "del",
+      title: "Delete the archived user data held at the old endpoint after migration?",
+      kind: "confirm",
+      body: "One.\nTwo.\nThree.\nFour.",
+      recommended: "no",
+      rationale: "Wait.",
+    }
+    const { press, screen } = await open([del, name], newPanelState(), 12)
+    expect(screen(30)).not.toContain("Q1 Delete")
+    press("\x1b[5~")
+    expect(screen(30)).toContain("Q1 Delete")
+    expect(screen(30).split("\n").length).toBeLessThanOrEqual(12)
+  })
+
   test("a panel that lost focus to a newer dialog draws nothing until it gets the focus back", async () => {
     const { panel, screen } = await open([db, name])
     panel.focused = true
@@ -490,6 +506,21 @@ describe("panel surface", () => {
     expect(keys).toEqual([])
     expect((placeholder() as unknown as { panel: { focused: boolean; render(width: number): string[] } }).panel.focused).toBe(false)
     expect((placeholder() as unknown as { panel: { render(width: number): string[] } }).panel.render(80)).toEqual([])
+  })
+
+  test("closing before pi mounts the placeholder still takes the overlay down", async () => {
+    const hidden: string[] = []
+    const ui = {
+      custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: undefined) => void) => unknown) =>
+        new Promise((resolve) => {
+          // pi builds the component, but it is closed before pi mounts it, so pi never disposes it.
+          factory({ requestRender: () => {}, terminal: { rows: 40 }, showOverlay: () => ({ hide: () => hidden.push("overlay") }) }, plain, {}, resolve)
+        }),
+    }
+    const open = surfaceFrom(piTui)?.open(ui, request([]))
+    open?.close()
+    await tick()
+    expect(hidden).toEqual(["overlay"])
   })
 
   test("reports a built panel gone once it closes", async () => {

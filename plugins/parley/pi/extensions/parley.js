@@ -2593,6 +2593,7 @@ class ParleyPanel {
   #materialRow = -1;
   #cardRows = 8;
   #paging = false;
+  #headTop = false;
   #bodyLength = () => 0;
   #cache;
   #timer;
@@ -2774,6 +2775,7 @@ class ParleyPanel {
   handleInput(data) {
     const key = keyName(this.kit.parseKey, data);
     this.#paging = key === "pageUp" || key === "pageDown";
+    this.#headTop = false;
     if (this.#confirming) {
       this.#confirming = false;
       if (key === "y" || key === "enter") {
@@ -2886,6 +2888,8 @@ class ParleyPanel {
         this.#confirming = true;
         return true;
       case "pageUp":
+        if (this.#scroll === 0)
+          this.#headTop = true;
         this.#scroll = Math.max(0, this.#scroll - this.#bodyRows());
         return true;
       case "pageDown":
@@ -2981,7 +2985,7 @@ class ParleyPanel {
     const { body, start, end } = cards;
     out.push(...head);
     const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER));
-    const [anchor, span] = cursorLine >= 0 ? [cursorLine, 2] : this.#paging && this.#materialRow >= 0 ? [this.#materialRow, this.#bodyRows()] : [this.#activeRow, 1];
+    const [anchor, span] = cursorLine >= 0 ? [cursorLine, 2] : this.#headTop ? [start, 1] : this.#paging && this.#materialRow >= 0 ? [this.#materialRow, this.#bodyRows()] : [this.#activeRow, 1];
     out.push(...this.#window(body, start, end, roomFor(fit), anchor, span), ...tail);
     return this.#store(w, out);
   }
@@ -3270,6 +3274,7 @@ var OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" };
 class PanelPlaceholder {
   panel;
   overlay;
+  #disposed = false;
   constructor(panel, overlay) {
     this.panel = panel;
     this.overlay = overlay;
@@ -3289,6 +3294,9 @@ class PanelPlaceholder {
   }
   invalidate() {}
   dispose() {
+    if (this.#disposed)
+      return;
+    this.#disposed = true;
     this.overlay.hide();
     this.panel.dispose();
   }
@@ -3313,12 +3321,17 @@ function piSurface(kit) {
       let shown;
       try {
         shown = custom.call(ui, (tui, theme, _keybindings, done) => {
-          finish = () => done(undefined);
-          panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: () => done(undefined) }, request.state);
-          const overlay = tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true });
+          let placeholder;
+          const end = () => {
+            placeholder?.dispose();
+            done(undefined);
+          };
+          finish = end;
+          panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: end }, request.state);
+          placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }));
           if (closing)
-            queueMicrotask(() => done(undefined));
-          return new PanelPlaceholder(panel, overlay);
+            queueMicrotask(end);
+          return placeholder;
         }, { blocked: { kind: "question", message: request.label } });
       } catch {
         return;
