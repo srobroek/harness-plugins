@@ -972,50 +972,6 @@ function parsedInvocations2(parsed, executable = "bd") {
     found.push(...parsedInvocations2(child, executable));
   return found;
 }
-var BEAD_ID = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?:\.\d+)*$/;
-var DB_VALUE_FLAGS = { "--db": true, "-C": true, "--directory": true };
-var VALUE_FLAGS = {
-  "--reason": true,
-  "-r": true,
-  "--message": true,
-  "--session": true,
-  "--assignee": true,
-  "--status": true,
-  "--type": true
-};
-function closeParts(words, verb) {
-  const ids = [];
-  const dbArgs = [];
-  let verbSeen = false;
-  for (let i = 0;i < words.length; i++) {
-    const token = words[i];
-    if (token === undefined)
-      continue;
-    if (token.startsWith("-")) {
-      const flag = token.split("=", 1)[0] ?? "";
-      if (DB_VALUE_FLAGS[flag] === true) {
-        dbArgs.push(token);
-        const next = words[i + 1];
-        if (!token.includes("=") && next !== undefined) {
-          dbArgs.push(next);
-          i++;
-        }
-      } else if (token === "--global")
-        dbArgs.push(token);
-      else if (verbSeen && VALUE_FLAGS[flag] === true && !token.includes("=") && words[i + 1] !== undefined)
-        i++;
-      continue;
-    }
-    if (!verbSeen) {
-      if (token.toLowerCase() === verb.toLowerCase())
-        verbSeen = true;
-      continue;
-    }
-    if (BEAD_ID.test(token))
-      ids.push(token);
-  }
-  return { ids, dbArgs };
-}
 // lib/src/beads-host.ts
 function gateEnabled(options, gate) {
   const gates = options?.gates;
@@ -1031,7 +987,7 @@ function gateEnabled(options, gate) {
 
 // lib/src/bd-actor-gate.ts
 var ACTOR_VARS = ["BEADS_ACTOR", "BD_ACTOR"];
-var VALUE_FLAGS2 = new Set([
+var VALUE_FLAGS = new Set([
   "--actor",
   "--database",
   "--db",
@@ -1441,7 +1397,7 @@ function scanGlobals(tokens, from) {
     i++;
     if (flag.includes("="))
       continue;
-    if (!VALUE_FLAGS2.has(flag))
+    if (!VALUE_FLAGS.has(flag))
       continue;
     const value = tokens[i];
     if (value !== undefined)
@@ -1945,7 +1901,7 @@ var WRITE_FLAGS = {
   preflight: ["--fix"],
   ready: ["--claim"]
 };
-var BEAD_ID2 = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?:\.\d+)*$/;
+var BEAD_ID = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?:\.\d+)*$/;
 var COMMENT_LISTING_FLAGS = { "--json": true, "--local-time": true };
 function writesStore(invocation) {
   if (invocation === undefined)
@@ -1959,7 +1915,7 @@ function writesStore(invocation) {
     return true;
   if (verb === "comments") {
     const positional = args.filter((arg) => COMMENT_LISTING_FLAGS[arg] !== true);
-    return positional.length !== 1 || !BEAD_ID2.test(positional[0] ?? "");
+    return positional.length !== 1 || !BEAD_ID.test(positional[0] ?? "");
   }
   const rule = READS[verb];
   if (rule === undefined)
@@ -1980,6 +1936,9 @@ function writesStore(invocation) {
 }
 function storeFor(globals, cwd, env) {
   return canonicalStore(selectedStoreFor(globals, cwd, env));
+}
+function bdStoreFor(selectors, cwd, env) {
+  return storeFor(selectors, cwd, env);
 }
 function selectedStoreFor(globals, cwd, env) {
   if (flagEnabled(globals, ["--global"]))
@@ -3703,8 +3662,8 @@ function sessionStartAdvisories(directory, deps) {
 }
 
 // plugins/beads/opencode/src/bd-create-slice-advisory.ts
-import { existsSync as existsSync5, readFileSync as readFileSync4 } from "fs";
-import { dirname as dirname5, isAbsolute as isAbsolute4, join as join5, resolve as resolve6 } from "path";
+import { closeSync as closeSync4, constants as constants3, fstatSync as fstatSync2, openSync as openSync4, readSync as readSync3 } from "fs";
+import { isAbsolute as isAbsolute4, resolve as resolve6 } from "path";
 
 // plugins/beads/opencode/src/release-labels.ts
 var RELEASE_MODEL_KEY = "release.model";
@@ -3733,7 +3692,7 @@ function isDeprecatedSliceLabel(label) {
   return DEPRECATED.some((pattern) => pattern.test(label));
 }
 function isReleaseLabel(label) {
-  return sliceNumber(label) !== undefined || releaseVersion(label) !== undefined || label === BACKLOG_LABEL || label.startsWith("release:") || isDeprecatedSliceLabel(label);
+  return sliceNumber(label) !== undefined || releaseVersion(label) !== undefined || label === BACKLOG_LABEL || label.startsWith("release:") || label.startsWith("rc.") || isDeprecatedSliceLabel(label);
 }
 function readSlice(labels, isCut = false) {
   const problems = [];
@@ -3745,6 +3704,8 @@ function readSlice(labels, isCut = false) {
       problems.push(`deprecated label ${label}`);
     else if (label.startsWith("release:") && label !== BACKLOG_LABEL && releaseVersion(label) === undefined)
       problems.push(`malformed release label ${label}`);
+    else if (label.startsWith("rc.") && sliceNumber(label) === undefined)
+      problems.push(`malformed slice label ${label}`);
   }
   if (slices.length > 1)
     problems.push(`more than one slice label: ${slices.join(", ")}`);
@@ -3838,6 +3799,12 @@ function readCreateArgs(args) {
     if (!/^-[A-Za-z]/.test(token))
       continue;
     const letters = token.slice(1);
+    const explicit = /^([A-Za-z])=(.*)$/.exec(letters);
+    const explicitName = explicit === null ? undefined : BOOLEAN_SHORT[explicit[1]];
+    if (explicit !== null && explicitName !== undefined) {
+      booleans.set(explicitName, TRUE_VALUES[explicit[2]] === true);
+      continue;
+    }
     if ([...letters].every((letter) => BOOLEAN_SHORT[letter] !== undefined)) {
       for (const letter of letters)
         booleans.set(BOOLEAN_SHORT[letter], true);
@@ -3859,6 +3826,7 @@ function readCreateArgs(args) {
     labels: (values.get("--labels") ?? []).flatMap(splitLabels),
     metadata: last("--metadata"),
     graph: last("--graph") || undefined,
+    file: last("--file") || undefined,
     help: booleans.get("--help") === true,
     dryRun: booleans.get("--dry-run") === true
   };
@@ -3934,9 +3902,15 @@ function graphPlanProblems(plan) {
   }
   return problems;
 }
+function createReadsFile(shape) {
+  return shape.graph !== undefined || shape.metadata?.startsWith("@") === true;
+}
+function skipsCreate(shape) {
+  return shape.help || shape.dryRun || shape.file !== undefined;
+}
 function createSliceProblems(args, read) {
   const shape = readCreateArgs(args);
-  if (shape.help || shape.dryRun)
+  if (skipsCreate(shape))
     return [];
   if (shape.graph !== undefined) {
     if (shape.graph === "-")
@@ -3965,11 +3939,80 @@ function createSliceProblems(args, read) {
   problems.push(...sliceLabelProblems({ type: shape.type, labels: shape.labels, isCut, parented: shape.parent !== undefined }));
   return problems;
 }
+var MAX_READ_BYTES = 1024 * 1024;
+function readSmallRegularFile(path) {
+  let fd;
+  try {
+    fd = openSync4(path, constants3.O_RDONLY | (constants3.O_NONBLOCK ?? 0));
+    const stat = fstatSync2(fd);
+    if (!stat.isFile() || stat.size > MAX_READ_BYTES)
+      return;
+    const buffer = Buffer.alloc(MAX_READ_BYTES + 1);
+    let length = 0;
+    for (;; ) {
+      const read = readSync3(fd, buffer, length, buffer.length - length, length);
+      if (read === 0)
+        break;
+      length += read;
+      if (length > MAX_READ_BYTES)
+        return;
+    }
+    return buffer.subarray(0, length).toString("utf8");
+  } catch {
+    return;
+  } finally {
+    if (fd !== undefined)
+      closeSync4(fd);
+  }
+}
+function fileReader(base) {
+  return (path) => readSmallRegularFile(isAbsolute4(path) ? path : resolve6(base, path));
+}
+function storeSelectors(words) {
+  const values = new Map;
+  let global = false;
+  for (let index = 0;index < words.length; index++) {
+    const token = words[index];
+    if (token === "--")
+      break;
+    const equals = token.indexOf("=");
+    const flag = equals < 0 ? token : token.slice(0, equals);
+    if (flag === "--global") {
+      global = equals < 0 || TRUE_VALUES[token.slice(equals + 1)] === true;
+      continue;
+    }
+    const name = flag === "-C" ? "--directory" : flag;
+    if (name === "--directory" || name === "--db" || name === "--database") {
+      const value = equals >= 0 ? token.slice(equals + 1) : words[++index];
+      if (value !== undefined)
+        values.set(name, value);
+    } else if (/^-C./.test(token))
+      values.set("--directory", token.slice(2));
+  }
+  const selectors = [...values].flat();
+  if (global)
+    selectors.push("--global");
+  const directory = values.get("--directory");
+  return directory === undefined ? { selectors } : { directory, selectors };
+}
+function cachedReleaseModel(read, cache = new Map) {
+  return (site, deadline) => {
+    const hit = cache.get(site.key);
+    if (hit !== undefined)
+      return hit;
+    const pending = read(site, deadline).catch(() => {
+      return;
+    }).then((value) => {
+      if (value === undefined && cache.get(site.key) === pending)
+        cache.delete(site.key);
+      return value;
+    });
+    cache.set(site.key, pending);
+    return pending;
+  };
+}
 var modelCache = new Map;
-var readReleaseModel = async (site, deadline) => {
-  const cached = modelCache.get(site.key);
-  if (cached !== undefined)
-    return cached;
+async function bdConfigGet(site, deadline) {
   const remaining = deadline - Date.now();
   if (remaining <= 0)
     return;
@@ -3988,74 +4031,60 @@ var readReleaseModel = async (site, deadline) => {
   const run = await supervise(proc, { timeoutMs: remaining });
   if (run.kind !== "exited" || run.exitCode !== 0)
     return;
-  const value = run.stdout.trim().split(`
+  return run.stdout.trim().split(`
 `, 1)[0]?.trim() ?? "";
-  modelCache.set(site.key, value);
-  return value;
-};
-function releaseModelSite(target, dbArgs, cwd, env) {
+}
+var readReleaseModel = cachedReleaseModel(bdConfigGet, modelCache);
+function releaseModelSite(target, words, cwd, env) {
   const placed = target !== undefined && !("unresolved" in target) ? target : undefined;
   const siteEnv = { ...env };
-  const store = placed === undefined ? undefined : placed.store ?? placed.beadsDir;
   if (placed !== undefined) {
-    if (store === undefined || store === "")
+    if (placed.beadsDir === undefined || placed.beadsDir === "")
       delete siteEnv.BEADS_DIR;
     else
-      siteEnv.BEADS_DIR = store;
+      siteEnv.BEADS_DIR = placed.beadsDir;
   }
   const siteCwd = placed?.cwd ?? cwd;
-  const beadsDir = siteEnv.BEADS_DIR;
-  const key = (beadsDir !== undefined && beadsDir !== "" ? resolve6(siteCwd, beadsDir) : nearestStore(siteCwd)) ?? `cwd:${siteCwd}`;
-  return { cwd: siteCwd, env: siteEnv, dbArgs, key: [key, ...dbArgs].join("\x00") };
-}
-function nearestStore(from) {
-  let current = resolve6(from);
-  for (;; ) {
-    const store = join5(current, ".beads");
-    if (existsSync5(store))
-      return store;
-    const parent = dirname5(current);
-    if (parent === current)
-      return;
-    current = parent;
-  }
-}
-function fileReader(base) {
-  return (path) => {
-    try {
-      return readFileSync4(isAbsolute4(path) ? path : resolve6(base, path), "utf8");
-    } catch {
-      return;
-    }
-  };
+  const { directory, selectors } = storeSelectors(words);
+  const effective = resolve6(siteCwd, directory ?? ".");
+  const key = bdStoreFor(selectors, siteCwd, siteEnv) ?? `dir:${effective}`;
+  return { key, cwd: siteCwd, env: siteEnv, dbArgs: selectors, directory: effective };
 }
 async function bdCreateSliceAdvisory(parsed, cwd, env, options) {
   const lookup = options.lookup ?? readReleaseModel;
   const notes = [];
   const stores = new Map;
+  const sliced = (site) => {
+    let pending = stores.get(site.key);
+    if (pending === undefined) {
+      pending = lookup(site, options.deadline).then((model) => model === RC_MODEL);
+      stores.set(site.key, pending);
+    }
+    return pending;
+  };
   for (const found of parsedInvocations2(parsed)) {
     const invocation = invocationFromArgv(found.args);
     if (invocation === undefined || CREATE_VERBS[invocation.verb] !== true)
       continue;
-    const target = options.targets?.get(invocation);
-    const placed = target !== undefined && !("unresolved" in target) ? target : undefined;
-    const directory = globalValue(invocation.globals, ["-C", "--directory"]);
-    const base = resolve6(placed?.cwd ?? cwd, directory ?? ".");
-    const problems = createSliceProblems(invocation.args, fileReader(base));
-    if (problems.length === 0)
+    const shape = readCreateArgs(invocation.args);
+    if (skipsCreate(shape))
       continue;
-    const site = releaseModelSite(target, closeParts(found.args, invocation.verb).dbArgs, cwd, env);
-    let sliced = stores.get(site.key);
-    if (sliced === undefined) {
-      sliced = await lookup(site, options.deadline) === RC_MODEL;
-      stores.set(site.key, sliced);
+    const site = releaseModelSite(options.targets?.get(invocation), found.args, cwd, env);
+    if (createReadsFile(shape)) {
+      if (!await sliced(site))
+        continue;
+      notes.push(...createSliceProblems(invocation.args, fileReader(site.directory)));
+      continue;
     }
-    if (sliced)
+    const problems = createSliceProblems(invocation.args, () => {
+      return;
+    });
+    if (problems.length > 0 && await sliced(site))
       notes.push(...problems);
   }
   if (notes.length === 0)
     return;
-  return `Release slices (${RELEASE_MODEL_KEY}=${RC_MODEL}): this bd create does not follow the slice rules: ${notes.join("; ")}. ` + "The command ran as written. Fix the bead with `bd label add|remove ID ...` as the beads-ledger skill's references/release-slices.md describes.";
+  return `Release slices (${RELEASE_MODEL_KEY}=${RC_MODEL}): this bd create does not follow the slice rules: ${notes.join("; ")}. ` + "This advisory does not block the command. Fix the bead with `bd label add|remove ID ...` as the beads-ledger skill's references/release-slices.md describes.";
 }
 
 // plugins/beads/opencode/src/shell-gates.ts

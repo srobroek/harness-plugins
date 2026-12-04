@@ -11,17 +11,19 @@
  * 3. Release-grammar labels with problems (deprecated, unpaired, doubled) are flagged on any create.
  * 4. `bd create --graph FILE` applies rules 2 and 3 to the plan's root nodes.
  *
- * The label checks are pure and run first; only a create with a problem reads the store's
- * `release.model`, once per store and process. A read failure, or any value other than `rc`,
- * stays silent. Parent beads are never read. `--help` and `--dry-run` stay silent, and so does
- * a metadata or graph file the advisory cannot read.
+ * A create that reads no file is checked first and reads the store's `release.model` only
+ * when it has a problem. A create that names a graph plan or `@file` metadata reads the
+ * opt-in first, then the file: a regular file of at most 1 MiB, opened without waiting.
+ * `release.model` is read once per store and process. A read failure, or any value other
+ * than `rc`, stays silent. Parent beads are never read. `--help`, `--dry-run`, a markdown
+ * batch (`-f`) and a file the advisory cannot read stay silent too.
  */
 
-import { existsSync, readFileSync } from "node:fs"
-import { dirname, isAbsolute, join, resolve } from "node:path"
-import { globalValue, invocationFromArgv } from "@srobroek/opencode-lib/bd-actor-gate"
-import type { BdTarget, BdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
-import { closeParts, type ParsedCommand, parsedInvocations } from "@srobroek/opencode-lib/beads-shell"
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs"
+import { isAbsolute, resolve } from "node:path"
+import { invocationFromArgv } from "@srobroek/opencode-lib/bd-actor-gate"
+import { type BdTarget, type BdTargets, bdStoreFor } from "@srobroek/opencode-lib/bd-embedded-write-lock"
+import { type ParsedCommand, parsedInvocations } from "@srobroek/opencode-lib/beads-shell"
 import { supervise } from "@srobroek/opencode-lib/subprocess"
 import { CUT_METADATA_KEY, isReleaseLabel, RC_MODEL, RELEASE_MODEL_KEY, readSlice } from "./release-labels.ts"
 
@@ -75,6 +77,8 @@ export type CreateShape = {
   labels: string[]
   metadata: string | undefined
   graph: string | undefined
+  /** A markdown batch (`-f` / `--file`): one bead per heading, which this advisory does not read. */
+  file: string | undefined
   help: boolean
   dryRun: boolean
 }
@@ -97,6 +101,13 @@ export function readCreateArgs(args: readonly string[]): CreateShape {
     }
     if (!/^-[A-Za-z]/.test(token)) continue
     const letters = token.slice(1)
+    // `-h=true`, `-q=false`: a short boolean with an explicit value.
+    const explicit = /^([A-Za-z])=(.*)$/.exec(letters)
+    const explicitName = explicit === null ? undefined : BOOLEAN_SHORT[explicit[1] as string]
+    if (explicit !== null && explicitName !== undefined) {
+      booleans.set(explicitName, TRUE_VALUES[explicit[2] as string] === true)
+      continue
+    }
     if ([...letters].every((letter) => BOOLEAN_SHORT[letter] !== undefined)) {
       for (const letter of letters) booleans.set(BOOLEAN_SHORT[letter] as string, true)
       continue
@@ -115,6 +126,7 @@ export function readCreateArgs(args: readonly string[]): CreateShape {
     labels: (values.get("--labels") ?? []).flatMap(splitLabels),
     metadata: last("--metadata"),
     graph: last("--graph") || undefined,
+    file: last("--file") || undefined,
     help: booleans.get("--help") === true,
     dryRun: booleans.get("--dry-run") === true,
   }
@@ -209,10 +221,20 @@ export function graphPlanProblems(plan: unknown): string[] {
 /** Reads a file the command names, relative to where `bd` runs; `undefined` when unreadable. */
 export type ReadText = (path: string) => string | undefined
 
+/** Whether a create's check reads a file: a graph plan or `@file` metadata. */
+export function createReadsFile(shape: CreateShape): boolean {
+  return shape.graph !== undefined || shape.metadata?.startsWith("@") === true
+}
+
+/** Whether the advisory skips a create unread: help, a dry run, or a markdown batch. */
+function skipsCreate(shape: CreateShape): boolean {
+  return shape.help || shape.dryRun || shape.file !== undefined
+}
+
 /** Every slice-rule problem of one `bd create`, given the words after its verb. Pure but for `read`. */
 export function createSliceProblems(args: readonly string[], read: ReadText): string[] {
   const shape = readCreateArgs(args)
-  if (shape.help || shape.dryRun) return []
+  if (skipsCreate(shape)) return []
   if (shape.graph !== undefined) {
     if (shape.graph === "-") return []
     const text = read(shape.graph)
@@ -241,23 +263,104 @@ export function createSliceProblems(args: readonly string[], read: ReadText): st
   return problems
 }
 
-/** Where one `bd config get` runs: the store's directory and environment, and the flags that select it. */
+/** The largest graph plan or metadata file the advisory reads. */
+export const MAX_READ_BYTES = 1024 * 1024
+
+/**
+ * Read a regular file of at most {@link MAX_READ_BYTES}, or `undefined`. The open never waits
+ * (`O_NONBLOCK`), and the type and size come from the opened descriptor, so a named pipe, a device
+ * or a file swapped in after a check is never read.
+ */
+export function readSmallRegularFile(path: string): string | undefined {
+  let fd: number | undefined
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > MAX_READ_BYTES) return undefined
+    const buffer = Buffer.alloc(MAX_READ_BYTES + 1)
+    let length = 0
+    for (;;) {
+      const read = readSync(fd, buffer, length, buffer.length - length, length)
+      if (read === 0) break
+      length += read
+      if (length > MAX_READ_BYTES) return undefined
+    }
+    return buffer.subarray(0, length).toString("utf8")
+  } catch {
+    return undefined
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+function fileReader(base: string): ReadText {
+  return (path) => readSmallRegularFile(isAbsolute(path) ? path : resolve(base, path))
+}
+
+/**
+ * The store selectors of one `bd` invocation, from its words before and after the verb. As bd's
+ * flag parser reads them, the last value of each flag wins.
+ */
+export function storeSelectors(words: readonly string[]): { directory?: string; selectors: string[] } {
+  const values = new Map<string, string>()
+  let global = false
+  for (let index = 0; index < words.length; index++) {
+    const token = words[index] as string
+    if (token === "--") break
+    const equals = token.indexOf("=")
+    const flag = equals < 0 ? token : token.slice(0, equals)
+    if (flag === "--global") {
+      global = equals < 0 || TRUE_VALUES[token.slice(equals + 1)] === true
+      continue
+    }
+    const name = flag === "-C" ? "--directory" : flag
+    if (name === "--directory" || name === "--db" || name === "--database") {
+      const value = equals >= 0 ? token.slice(equals + 1) : words[++index]
+      if (value !== undefined) values.set(name, value)
+    } else if (/^-C./.test(token)) values.set("--directory", token.slice(2))
+  }
+  const selectors: string[] = [...values].flat()
+  if (global) selectors.push("--global")
+  const directory = values.get("--directory")
+  return directory === undefined ? { selectors } : { directory, selectors }
+}
+
+/** Where one `bd config get` runs: the store it reads (`key`), its directory and environment, and the flags that select it. */
 export type ReleaseModelSite = { key: string; cwd: string; env: NodeJS.ProcessEnv; dbArgs: string[] }
 
 /** Reads a store's `release.model`; `undefined` when the read fails. */
 export type ReleaseModelLookup = (site: ReleaseModelSite, deadline: number) => Promise<string | undefined>
 
-const modelCache = new Map<string, string>()
+/**
+ * Share one read per store: the cache holds the promise, so concurrent calls wait on one `bd`.
+ * A failed read is dropped, so a later call tries again.
+ */
+export function cachedReleaseModel(
+  read: ReleaseModelLookup,
+  cache: Map<string, Promise<string | undefined>> = new Map(),
+): ReleaseModelLookup {
+  return (site, deadline) => {
+    const hit = cache.get(site.key)
+    if (hit !== undefined) return hit
+    const pending = read(site, deadline)
+      .catch(() => undefined)
+      .then((value) => {
+        if (value === undefined && cache.get(site.key) === pending) cache.delete(site.key)
+        return value
+      })
+    cache.set(site.key, pending)
+    return pending
+  }
+}
+
+const modelCache = new Map<string, Promise<string | undefined>>()
 
 /** Forget every cached `release.model`, for tests. */
 export function clearReleaseModelCacheForTests(): void {
   modelCache.clear()
 }
 
-/** The real lookup: `bd config get release.model`, cached per store for the process once it succeeds. */
-export const readReleaseModel: ReleaseModelLookup = async (site, deadline) => {
-  const cached = modelCache.get(site.key)
-  if (cached !== undefined) return cached
+async function bdConfigGet(site: ReleaseModelSite, deadline: number): Promise<string | undefined> {
   const remaining = deadline - Date.now()
   if (remaining <= 0) return undefined
   let proc: Bun.Subprocess<"ignore", "pipe", "pipe">
@@ -274,59 +377,40 @@ export const readReleaseModel: ReleaseModelLookup = async (site, deadline) => {
   }
   const run = await supervise(proc, { timeoutMs: remaining })
   if (run.kind !== "exited" || run.exitCode !== 0) return undefined
-  const value = run.stdout.trim().split("\n", 1)[0]?.trim() ?? ""
-  modelCache.set(site.key, value)
-  return value
+  return run.stdout.trim().split("\n", 1)[0]?.trim() ?? ""
 }
 
-/** The site of one create's `release.model` read: where its write lands, or `cwd` and `env` when the planner could not place it. */
+/** The real lookup: `bd config get release.model`, one read per store for the process once it succeeds. */
+export const readReleaseModel: ReleaseModelLookup = cachedReleaseModel(bdConfigGet, modelCache)
+
+/**
+ * The site of one create's `release.model` read: the shell directory and `BEADS_DIR` the write
+ * planner placed it at (the session's `cwd` and `env` otherwise), with its own store selectors.
+ * The key is the store those resolve to, as the write lock resolves it.
+ */
 export function releaseModelSite(
   target: BdTarget | undefined,
-  dbArgs: string[],
+  words: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
-): ReleaseModelSite {
+): ReleaseModelSite & { directory: string } {
   const placed = target !== undefined && !("unresolved" in target) ? target : undefined
   const siteEnv = { ...env }
-  // A placed write runs in its shell directory with its canonical store as BEADS_DIR.
-  const store = placed === undefined ? undefined : (placed.store ?? placed.beadsDir)
   if (placed !== undefined) {
-    if (store === undefined || store === "") delete siteEnv.BEADS_DIR
-    else siteEnv.BEADS_DIR = store
+    if (placed.beadsDir === undefined || placed.beadsDir === "") delete siteEnv.BEADS_DIR
+    else siteEnv.BEADS_DIR = placed.beadsDir
   }
   const siteCwd = placed?.cwd ?? cwd
-  const beadsDir = siteEnv.BEADS_DIR
-  const key =
-    (beadsDir !== undefined && beadsDir !== "" ? resolve(siteCwd, beadsDir) : nearestStore(siteCwd)) ?? `cwd:${siteCwd}`
-  return { cwd: siteCwd, env: siteEnv, dbArgs, key: [key, ...dbArgs].join("\0") }
-}
-
-/** The nearest `.beads` directory at or above `from`: the store bd discovers without `BEADS_DIR`. */
-function nearestStore(from: string): string | undefined {
-  let current = resolve(from)
-  for (;;) {
-    const store = join(current, ".beads")
-    if (existsSync(store)) return store
-    const parent = dirname(current)
-    if (parent === current) return undefined
-    current = parent
-  }
-}
-
-function fileReader(base: string): ReadText {
-  return (path) => {
-    try {
-      return readFileSync(isAbsolute(path) ? path : resolve(base, path), "utf8")
-    } catch {
-      return undefined
-    }
-  }
+  const { directory, selectors } = storeSelectors(words)
+  const effective = resolve(siteCwd, directory ?? ".")
+  const key = bdStoreFor(selectors, siteCwd, siteEnv) ?? `dir:${effective}`
+  return { key, cwd: siteCwd, env: siteEnv, dbArgs: selectors, directory: effective }
 }
 
 /**
  * The slice-rule advisory for a parsed command, or `undefined`. Each `bd create`, nested ones
- * included, is judged on its own words; its store comes from the write planner's `targets`
- * where the planner placed it, and from `cwd` and `env` otherwise. The command always runs.
+ * included, is judged on its own words. A create that reads a file checks the ledger's opt-in
+ * first; any other create is checked first and reads the opt-in only when it has a problem.
  */
 export async function bdCreateSliceAdvisory(
   parsed: ParsedCommand,
@@ -336,27 +420,32 @@ export async function bdCreateSliceAdvisory(
 ): Promise<string | undefined> {
   const lookup = options.lookup ?? readReleaseModel
   const notes: string[] = []
-  const stores = new Map<string, boolean>()
+  const stores = new Map<string, Promise<boolean>>()
+  const sliced = (site: ReleaseModelSite): Promise<boolean> => {
+    let pending = stores.get(site.key)
+    if (pending === undefined) {
+      pending = lookup(site, options.deadline).then((model) => model === RC_MODEL)
+      stores.set(site.key, pending)
+    }
+    return pending
+  }
   for (const found of parsedInvocations(parsed)) {
     const invocation = invocationFromArgv(found.args)
     if (invocation === undefined || CREATE_VERBS[invocation.verb] !== true) continue
-    const target = options.targets?.get(invocation)
-    const placed = target !== undefined && !("unresolved" in target) ? target : undefined
-    const directory = globalValue(invocation.globals, ["-C", "--directory"])
-    const base = resolve(placed?.cwd ?? cwd, directory ?? ".")
-    const problems = createSliceProblems(invocation.args, fileReader(base))
-    if (problems.length === 0) continue
-    const site = releaseModelSite(target, closeParts(found.args, invocation.verb).dbArgs, cwd, env)
-    let sliced = stores.get(site.key)
-    if (sliced === undefined) {
-      sliced = (await lookup(site, options.deadline)) === RC_MODEL
-      stores.set(site.key, sliced)
+    const shape = readCreateArgs(invocation.args)
+    if (skipsCreate(shape)) continue
+    const site = releaseModelSite(options.targets?.get(invocation), found.args, cwd, env)
+    if (createReadsFile(shape)) {
+      if (!(await sliced(site))) continue
+      notes.push(...createSliceProblems(invocation.args, fileReader(site.directory)))
+      continue
     }
-    if (sliced) notes.push(...problems)
+    const problems = createSliceProblems(invocation.args, () => undefined)
+    if (problems.length > 0 && (await sliced(site))) notes.push(...problems)
   }
   if (notes.length === 0) return undefined
   return (
     `Release slices (${RELEASE_MODEL_KEY}=${RC_MODEL}): this bd create does not follow the slice rules: ${notes.join("; ")}. ` +
-    "The command ran as written. Fix the bead with `bd label add|remove ID ...` as the beads-ledger skill's references/release-slices.md describes."
+    "This advisory does not block the command. Fix the bead with `bd label add|remove ID ...` as the beads-ledger skill's references/release-slices.md describes."
   )
 }

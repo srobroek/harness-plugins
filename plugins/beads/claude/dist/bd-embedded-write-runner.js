@@ -991,50 +991,6 @@ function parsedInvocations2(parsed, executable = "bd") {
     found.push(...parsedInvocations2(child, executable));
   return found;
 }
-var BEAD_ID = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?:\.\d+)*$/;
-var DB_VALUE_FLAGS = { "--db": true, "-C": true, "--directory": true };
-var VALUE_FLAGS = {
-  "--reason": true,
-  "-r": true,
-  "--message": true,
-  "--session": true,
-  "--assignee": true,
-  "--status": true,
-  "--type": true
-};
-function closeParts(words, verb) {
-  const ids = [];
-  const dbArgs = [];
-  let verbSeen = false;
-  for (let i = 0;i < words.length; i++) {
-    const token = words[i];
-    if (token === undefined)
-      continue;
-    if (token.startsWith("-")) {
-      const flag = token.split("=", 1)[0] ?? "";
-      if (DB_VALUE_FLAGS[flag] === true) {
-        dbArgs.push(token);
-        const next = words[i + 1];
-        if (!token.includes("=") && next !== undefined) {
-          dbArgs.push(next);
-          i++;
-        }
-      } else if (token === "--global")
-        dbArgs.push(token);
-      else if (verbSeen && VALUE_FLAGS[flag] === true && !token.includes("=") && words[i + 1] !== undefined)
-        i++;
-      continue;
-    }
-    if (!verbSeen) {
-      if (token.toLowerCase() === verb.toLowerCase())
-        verbSeen = true;
-      continue;
-    }
-    if (BEAD_ID.test(token))
-      ids.push(token);
-  }
-  return { ids, dbArgs };
-}
 // lib/src/beads-host.ts
 function gateEnabled(options, gate) {
   const gates = options?.gates;
@@ -1050,7 +1006,7 @@ function gateEnabled(options, gate) {
 
 // lib/src/bd-actor-gate.ts
 var ACTOR_VARS = ["BEADS_ACTOR", "BD_ACTOR"];
-var VALUE_FLAGS2 = new Set([
+var VALUE_FLAGS = new Set([
   "--actor",
   "--database",
   "--db",
@@ -1460,7 +1416,7 @@ function scanGlobals(tokens, from) {
     i++;
     if (flag.includes("="))
       continue;
-    if (!VALUE_FLAGS2.has(flag))
+    if (!VALUE_FLAGS.has(flag))
       continue;
     const value = tokens[i];
     if (value !== undefined)
@@ -1941,7 +1897,7 @@ var WRITE_FLAGS = {
   preflight: ["--fix"],
   ready: ["--claim"]
 };
-var BEAD_ID2 = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?:\.\d+)*$/;
+var BEAD_ID = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?:\.\d+)*$/;
 var COMMENT_LISTING_FLAGS = { "--json": true, "--local-time": true };
 function writesStore(invocation) {
   if (invocation === undefined)
@@ -1955,7 +1911,7 @@ function writesStore(invocation) {
     return true;
   if (verb === "comments") {
     const positional = args.filter((arg) => COMMENT_LISTING_FLAGS[arg] !== true);
-    return positional.length !== 1 || !BEAD_ID2.test(positional[0] ?? "");
+    return positional.length !== 1 || !BEAD_ID.test(positional[0] ?? "");
   }
   const rule = READS[verb];
   if (rule === undefined)
@@ -1976,6 +1932,9 @@ function writesStore(invocation) {
 }
 function storeFor(globals, cwd, env) {
   return canonicalStore(selectedStoreFor(globals, cwd, env));
+}
+function bdStoreFor(selectors, cwd, env) {
+  return storeFor(selectors, cwd, env);
 }
 function selectedStoreFor(globals, cwd, env) {
   if (flagEnabled(globals, ["--global"]))

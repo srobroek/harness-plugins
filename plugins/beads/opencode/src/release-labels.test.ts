@@ -21,6 +21,16 @@ describe("release label grammar", () => {
     expect(isReleaseLabel("release:soon")).toBe(true)
   })
 
+  test("treats every rc.* label as grammar and reports the malformed ones", () => {
+    for (const label of ["rc.0", "rc.01", "rc.x", "rc."]) {
+      expect(isReleaseLabel(label)).toBe(true)
+      expect(readSlice([label, "release:1.0.0"]).problems).toContain(`malformed slice label ${label}`)
+    }
+    // A deprecated spelling is reported once, as deprecated.
+    expect(readSlice(["rc.1-blocker"]).problems).toEqual(["deprecated label rc.1-blocker"])
+    expect(isReleaseLabel("rcx")).toBe(false)
+  })
+
   test("reads a sliced bead", () => {
     expect(readSlice(["area:cli", "rc.2", "release:3.0.0"])).toEqual({
       state: { kind: "sliced", slice: 2, release: "3.0.0" },

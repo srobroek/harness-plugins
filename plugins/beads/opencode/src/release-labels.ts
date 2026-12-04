@@ -42,13 +42,14 @@ export function isDeprecatedSliceLabel(label: string): boolean {
   return DEPRECATED.some((pattern) => pattern.test(label))
 }
 
-/** Whether a label belongs to the release grammar, valid or deprecated. */
+/** Whether a label belongs to the release grammar, valid or deprecated. Every `rc.*` label does. */
 export function isReleaseLabel(label: string): boolean {
   return (
     sliceNumber(label) !== undefined ||
     releaseVersion(label) !== undefined ||
     label === BACKLOG_LABEL ||
     label.startsWith("release:") ||
+    label.startsWith("rc.") ||
     isDeprecatedSliceLabel(label)
   )
 }
@@ -74,6 +75,7 @@ export function readSlice(labels: readonly string[], isCut = false): SliceReadin
     if (isDeprecatedSliceLabel(label)) problems.push(`deprecated label ${label}`)
     else if (label.startsWith("release:") && label !== BACKLOG_LABEL && releaseVersion(label) === undefined)
       problems.push(`malformed release label ${label}`)
+    else if (label.startsWith("rc.") && sliceNumber(label) === undefined) problems.push(`malformed slice label ${label}`)
   }
   if (slices.length > 1) problems.push(`more than one slice label: ${slices.join(", ")}`)
   if (releases.length > 1) problems.push(`more than one release label: ${releases.join(", ")}`)

@@ -2094,6 +2094,9 @@ function writesStore(invocation) {
 function storeFor(globals, cwd, env) {
   return canonicalStore(selectedStoreFor(globals, cwd, env));
 }
+function bdStoreFor(selectors, cwd, env) {
+  return storeFor(selectors, cwd, env);
+}
 function selectedStoreFor(globals, cwd, env) {
   if (flagEnabled(globals, ["--global"]))
     return;

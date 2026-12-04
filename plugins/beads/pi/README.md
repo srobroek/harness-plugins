@@ -38,7 +38,10 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    - a malformed or deprecated release label
 
    It checks the root nodes of a `--graph` plan the same way. It reads `release.model`
-   once per store, and only for a create with a problem. A failed read stays silent.
+   once per store, before it reads a file or when a create has a problem. A failed read
+   stays silent.
+   A graph plan or `@file` metadata is read only in an opted-in ledger, and only as a
+   regular file of at most 1 MiB. A markdown batch (`-f`) gets no check.
 4. Each `bd` write to an embedded store is rewritten to run under
    `bd-embedded-write-runner`, which holds the store's write lock for exactly the
    life of the `bd` process. Two concurrent writers corrupt the Dolt journal, so this

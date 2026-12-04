@@ -464,6 +464,14 @@ function storeFor(globals: string[], cwd: string, env: NodeJS.ProcessEnv): strin
   return canonicalStore(selectedStoreFor(globals, cwd, env))
 }
 
+/**
+ * The canonical store a `bd` with these selector flags (`-C`, `--directory`, `--db`, `--database`,
+ * `--global`) lands in from `cwd` and `env`, as the write lock resolves it; `undefined` when none.
+ */
+export function bdStoreFor(selectors: string[], cwd: string, env: NodeJS.ProcessEnv): string | undefined {
+  return storeFor(selectors, cwd, env)
+}
+
 /** {@link storeFor} as the command names it, before symlinks are resolved. */
 function selectedStoreFor(globals: string[], cwd: string, env: NodeJS.ProcessEnv): string | undefined {
   if (flagEnabled(globals, ["--global"])) return undefined
