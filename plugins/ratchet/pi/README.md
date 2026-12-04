@@ -8,8 +8,7 @@ The design is in [`docs/design/pi/ratchet.md`](../../docs/design/pi/ratchet.md).
 
 ## Status
 
-Only the engine exists: pure decision logic in `pi-src/engine/` (rows, statistics, budgets, the
-`ratchet` policy, rigor presets, stop rules and spend pricing). The pi adapter in
+The engine, the runner and the git workspace exist. The engine is pure decision logic in `pi-src/engine/`. The pi adapter in
 `pi-src/ratchet.ts` is a stub.
 
 ## Engine
@@ -43,6 +42,26 @@ The engine in `pi-src/engine/` has no I/O. Every module takes plain values and r
 `requiredSplits` lists the splits the run needs evidence from: `all` without a split, else `train` and `test`. When a target or guard has no comparison for one of them, or intervals are on and the samples are too few, the decision is `refused`. The engine does not guess.
 
 Each reason has a `redacted` form. Reasons that reveal test-split results read `not kept` there, so the analyzer never learns them.
+
+## Runner
+
+`pi-src/runner.ts` measures a variant. It has no pi imports.
+
+- `buildSchedule` orders the executions. Interleaved rounds run the arms in one balanced block per case and rep (ABBA, then BAAB). Serial rounds finish one arm before the next starts. Batch mode runs one execution per variant and rep, and the case list travels in a file.
+- `armsForRound` picks the arms of a round: the parent, the candidate, and the baseline when the round re-measures it. It drops the baseline arm when the parent is the baseline.
+- `runMeasurement` starts the approved command for each unit, enforces timeouts and concurrency, and captures stdout and stderr. It writes `results.jsonl` and `errors.jsonl` for each variant.
+
+Rows are parsed by the engine's `rows.ts`, so one definition of a row serves both.
+
+## Workspace
+
+`pi-src/workspace.ts` holds the git work of a run. Git runs through `execFileSync` with an argument array, so no value passes through a shell.
+
+- `createRunWorkspace` makes the run worktree and the `ratchet/<run>` branch. Run ids must match `[A-Za-z0-9][A-Za-z0-9._-]*`.
+- `commitAttempt` commits an attempt and `saveAttemptRef` keeps a ref to it, so reverted attempts stay reachable.
+- `resetToBest` resets the run worktree to the best commit. It never runs outside that worktree.
+- `changedFiles` and `checkChangePaths` compare the files changed since the best commit with the allowed change globs and list those outside them.
+- `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes.
 
 ## Prerequisites
 
