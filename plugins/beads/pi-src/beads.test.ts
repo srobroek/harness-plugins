@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { commandResult, type PreflightDeps } from "../shared/preflight.ts"
-import { type BeadsPiDeps, keptAlive, setupBeadsPi } from "./beads.ts"
+import { BEADS_PI_TOOLS, type BeadsPiDeps, keptAlive, setupBeadsPi } from "./beads.ts"
 
 // The real path: the write gate asks the store of the file a write really lands in, and macOS puts tmpdir behind /var -> /private/var.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "beads-pi-")))
@@ -26,9 +26,17 @@ type Handler = (event: unknown, ctx: unknown) => unknown
 function fakePi() {
   const handlers = new Map<string, Handler[]>()
   const tools: ToolDefinition[] = []
+  let active: string[] = ["read", "bash"]
   const pi = {
     on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
-    registerTool: (tool: ToolDefinition) => tools.push(tool),
+    registerTool: (tool: ToolDefinition) => {
+      tools.push(tool)
+      active = [...active, tool.name]
+    },
+    getActiveTools: () => [...active],
+    setActiveTools: (names: string[]) => {
+      active = [...names]
+    },
   } as unknown as ExtensionAPI
   /** Run every handler for `name` in order, as pi does; the first block wins. */
   const emit = async (name: string, event: unknown, ctx: unknown): Promise<unknown> => {
@@ -39,7 +47,7 @@ function fakePi() {
     }
     return last
   }
-  return { pi, tools, emit }
+  return { pi, tools, emit, active: () => active }
 }
 
 type Session = { id: string; file?: string; parentSession?: string; cwd?: string }
@@ -312,6 +320,56 @@ describe("beads_formulas tool", () => {
     await expect(
       tool?.execute("t-f2", { workspace: join(root, "missing") }, undefined, undefined, ctxFor(ROOT) as never),
     ).rejects.toThrow("not a beads workspace")
+  })
+})
+
+describe("Beads surface without a store", () => {
+  const skillsDirectory = join(root, "package-skills")
+  mkdirSync(join(skillsDirectory, "beads-guide"), { recursive: true })
+  writeFileSync(join(skillsDirectory, "beads-guide", "SKILL.md"), "---\nname: beads-guide\n---\n")
+  const ownSkill = { name: "beads-guide", filePath: join(skillsDirectory, "beads-guide", "SKILL.md") }
+  const otherSkill = { name: "rust", filePath: join(root, "other-skills", "rust", "SKILL.md") }
+  const beadsTools = ["beads_preflight", "beads_overview", "beads_formulas"]
+  const startRun = async (f: ReturnType<typeof setup>) => {
+    const event = { type: "before_agent_start", systemPromptOptions: { skills: [ownSkill, otherSkill] } }
+    await f.emit("before_agent_start", event, ctxFor(ROOT))
+    return event.systemPromptOptions.skills.map((skill) => skill.name)
+  }
+
+  test("no store: the tools go inactive at session start and the skill leaves the prompt", async () => {
+    const f = setup({ skillsDirectory })
+    expect(BEADS_PI_TOOLS).toEqual(beadsTools)
+    await f.emit("session_start", { type: "session_start", reason: "startup" }, ctxFor(ROOT))
+    expect(f.active()).toEqual(["read", "bash"])
+    expect(await startRun(f)).toEqual(["rust"])
+    // The shell gates still run: the bash call gets its actor prefix.
+    expect((await f.bash("ls")).command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/root'; ls")
+  })
+
+  test("a store: the tools stay active and the skill stays listed", async () => {
+    const f = setup({ skillsDirectory, pinFor: () => join(root, "ledger-store", ".beads") })
+    await f.emit("session_start", { type: "session_start", reason: "startup" }, ctxFor(ROOT))
+    expect(f.active()).toEqual(["read", "bash", ...beadsTools])
+    expect(await startRun(f)).toEqual(["beads-guide", "rust"])
+  })
+
+  test("a BEADS_DIR pin counts as a store", async () => {
+    const f = setup({ skillsDirectory, env: { BEADS_DIR: join(root, "pinned", ".beads") } })
+    await f.emit("session_start", { type: "session_start", reason: "startup" }, ctxFor(ROOT))
+    expect(f.active()).toEqual(["read", "bash", ...beadsTools])
+  })
+
+  test("a store created later brings back only the tools the plugin hid, from the next run on", async () => {
+    let store: string | undefined
+    let clock = 0
+    const f = setup({ skillsDirectory, pinFor: () => store, now: () => clock })
+    f.pi.setActiveTools(f.active().filter((name) => name !== "beads_formulas"))
+    await f.emit("session_start", { type: "session_start", reason: "startup" }, ctxFor(ROOT))
+    expect(f.active()).toEqual(["read", "bash"])
+    store = join(root, "initialised", ".beads")
+    clock += 10_000
+    expect(await startRun(f)).toEqual(["beads-guide", "rust"])
+    expect(f.active()).toEqual(["read", "bash", "beads_preflight", "beads_overview"])
   })
 })
 

@@ -47,6 +47,7 @@ import { type StartDeps, sessionStartAdvisories } from "./session-start.ts"
 import { actorEnvironment, decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "./shell-gates.ts"
 import { dropInheritedPin, pinnedEnvironment, pinShell, pinVariables, withoutInheritedPin } from "./store-pin.ts"
 import { registerAgentRouting } from "./subagent-routing.ts"
+import { beadsSurfaceFor } from "./surface.ts"
 
 export { decideShell } from "./shell-gates.ts"
 
@@ -235,6 +236,9 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
 
   const locationEnv = lifecycleBdEnvironment(directory, baseEnv())
   const prime = on("beads-prime") ? readPrime(directory, locationEnv, deps.run).catch(() => "") : Promise.resolve("")
+  // OpenCode registers tools and skills per plugin instance, not per session, so the surface is
+  // decided once for the instance's directory; a store created later shows after a restart.
+  const surface = beadsSurfaceFor(directory, baseEnv(), pinFor)
 
   const before = await ctx.tool.hook("execute.before", async (event) => {
     const deadline = Date.now() + TOOL_CALL_BUDGET_MS
@@ -465,17 +469,21 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
         .catch(() => undefined)
     : undefined
 
-  const skills = on("beads-skills")
+  const skills = on("beads-skills") && surface.skill
     ? await registerSkills(
         ctx.skill,
         SKILL_NAMES.map((name) => join(deps.skillsDirectory ?? SKILLS_DIRECTORY, name, "SKILL.md")),
       )
     : undefined
-  const formulas = await registerFormulasTool(ctx, (cwd) => pinnedEnvironment(cwd, baseEnv(), cachedPinFor).BEADS_DIR)
+  const formulas = surface.tools
+    ? await registerFormulasTool(ctx, (cwd) => pinnedEnvironment(cwd, baseEnv(), cachedPinFor).BEADS_DIR)
+    : undefined
   // The overview reads what the calling session's shell sees: its store pin, and a subagent's actor.
-  const overview = await registerOverview(ctx, async (cwd, context) =>
-    actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent))),
-  )
+  const overview = surface.tools
+    ? await registerOverview(ctx, async (cwd, context) =>
+        actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent))),
+      )
+    : undefined
 
   const abort = new AbortController()
   const iterator = ctx.event.subscribe({ signal: abort.signal } as never)[Symbol.asyncIterator]()
@@ -499,8 +507,8 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     heartbeats.dispose()
     lifecycle.dispose()
     await skills?.dispose()
-    await formulas.dispose()
-    await overview.dispose()
+    await formulas?.dispose()
+    await overview?.dispose()
     await idleHook.dispose()
     await forkHook?.dispose()
     await promptHook.dispose()

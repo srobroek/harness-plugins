@@ -8,7 +8,8 @@
  * process environment, so the prefix is the only per-session place for them.
  */
 
-import { dirname, join } from "node:path"
+import { realpathSync } from "node:fs"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { ExtensionAPI, ExtensionContext, ToolCallEventResult } from "@earendil-works/pi-coding-agent"
 import { embeddedWriteRunner } from "@srobroek/opencode-lib/bd-embedded-write-lock"
@@ -29,6 +30,7 @@ import {
 } from "../opencode/src/overview.ts"
 import { actorEnvironment, decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "../opencode/src/shell-gates.ts"
 import { pinnedEnvironment, selectionExports, selectStore, withoutInheritedPin } from "../opencode/src/store-pin.ts"
+import { beadsSurfaceFor } from "../opencode/src/surface.ts"
 import { isSubagentChild, piActor, sessionLineage } from "../shared/pi-session.ts"
 import { APPLY_NOTE, optionsError, type PreflightDeps, runPreflight, systemDeps } from "../shared/preflight.ts"
 import { type Assignment, bindHandoff, handoffVerified, type VerifyProgress, verifyWithHelper } from "./handoff.ts"
@@ -101,6 +103,24 @@ export type BeadsPiDeps = {
   verifyProgress?: VerifyProgress
   /** Replaces the `beads_overview` script run. */
   overviewExec?: OverviewExec
+  /** The package's `skills/` directory, whose skills leave the prompt without a store. */
+  skillsDirectory?: string
+}
+
+/** The tools this extension registers, all inactive in a directory without a Beads store. */
+export const BEADS_PI_TOOLS: readonly string[] = ["beads_preflight", OVERVIEW_TOOL, FORMULAS_TOOL]
+
+/** Whether `file` sits inside `directory`, both compared as real paths. */
+function isInside(file: string, directory: string): boolean {
+  const real = (path: string): string => {
+    try {
+      return realpathSync(path)
+    } catch {
+      return resolve(path)
+    }
+  }
+  const relation = relative(real(directory), real(file))
+  return relation !== "" && !relation.startsWith("..") && !isAbsolute(relation)
 }
 
 type Pending = { advisories: string[] }
@@ -129,6 +149,39 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     pins.set(cwd, { at: now(), pin })
     return pin
   }
+
+  // Tools this instance deactivated for want of a store; only these come back when one appears,
+  // so a tool the user turned off stays off.
+  const hiddenTools = new Set<string>()
+  const skillsDirectory = deps.skillsDirectory ?? join(EXTENSION_DIR, "../skills")
+  /** Activate or deactivate the Beads tools for `cwd`, and return its surface. */
+  const applySurface = (cwd: string) => {
+    const surface = beadsSurfaceFor(cwd, baseEnv(), cachedPinFor)
+    const active = pi.getActiveTools()
+    if (!surface.tools) {
+      const off = active.filter((name) => BEADS_PI_TOOLS.includes(name))
+      for (const name of off) hiddenTools.add(name)
+      if (off.length > 0) pi.setActiveTools(active.filter((name) => !BEADS_PI_TOOLS.includes(name)))
+    } else if (hiddenTools.size > 0) {
+      pi.setActiveTools([...new Set([...active, ...hiddenTools])])
+      hiddenTools.clear()
+    }
+    return surface
+  }
+
+  pi.on("session_start", (_event, ctx) => {
+    applySurface(ctx.cwd)
+  })
+  // Each run looks again, so a store `bd init` created shows from the next prompt on.
+  pi.on("before_agent_start", (event, ctx) => {
+    if (applySurface(ctx.cwd).skill) return undefined
+    const skills = event.systemPromptOptions.skills
+    for (let index = skills.length - 1; index >= 0; index--) {
+      const skill = skills[index]
+      if (skill !== undefined && isInside(skill.filePath, skillsDirectory)) skills.splice(index, 1)
+    }
+    return undefined
+  })
 
   const identityOf = (ctx: ExtensionContext): SessionIdentity => {
     const manager = ctx.sessionManager
