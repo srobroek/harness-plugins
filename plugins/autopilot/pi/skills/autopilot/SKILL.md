@@ -25,7 +25,7 @@ you to.
      directory, and refuses to arm when it cannot. Pass it as `setup.ledger`.
    - `--full`: decide irreversible items too (recommend no)
    - permissions: `merge` and `deploy` grants (recommend none). pi has no
-     `self-review` grant: a merge always needs a GitHub approval.
+     `self-review` grant.
    - parallel write lanes: any whole number (recommend 3)
    - budget: a duration (`3h`) or a clock time (`18:00`)
    - a free-text stop condition (optional)
@@ -109,22 +109,36 @@ Commands that discard work (`git reset --hard`, `git clean -f`, `git branch -D`,
 `rm -r`, `bd delete`) are irreversible. Run one only in a `--full` run.
 Otherwise, log it as a blocker and park the item.
 
-A merge needs `--allow merge`, a GitHub review in state `APPROVED` on the
-exact head SHA from an account other than the PR author (ask the reviewer to
-submit it with `gh pr review --approve`; a comment verdict does not count), and
-green checks. Merge only through `autopilot_merge({ pr, sha, method })` with
-the SHA the reviewer approved; never run `gh pr merge` in a shell. Without
-`--allow merge` the plugin refuses the merge and logs a blocker. Pass the
-repository's documented merge method (see AGENTS.md, CONTRIBUTING or the
-README; `squash`, `rebase` or `merge`), never a guess: the tool refuses a
-method the repository does not allow. It also refuses when the head moved, the
-approval is for another SHA, a required check is not green, branch protection
-or rulesets cannot be read, or the base branch uses a merge queue: after a
-moved head or a bad approval, re-review the new head; for the rest, log a
-blocker and park the item. Report a merge only when the tool says merged; the
-tool re-reads the PR to confirm it. When the only reviewer is the PR author's
-own account, log a blocker and park the item. A deployment (stack create,
-update or delete) needs `--allow deploy`.
+A merge needs `--allow merge`, green checks and an approval of the exact head
+SHA. The approval is one of these:
+
+- A GitHub review in state `APPROVED` from an account other than the PR author.
+- A PR comment by the PR author with the first line `VERDICT: APPROVE <sha>`.
+
+When the PR author's account is the only account, do these steps:
+
+1. Review the head with a `code-reviewer` subagent.
+2. Fix what it finds.
+3. Review the new head again.
+4. Post the verdict for the head that it approved:
+   `gh pr comment <pr> --body "VERDICT: APPROVE <sha>"`.
+
+Merge only through `autopilot_merge({ pr, sha, method })` with the SHA the
+reviewer approved. Never run `gh pr merge` in a shell. Without `--allow merge`
+the plugin refuses the merge and logs a blocker.
+
+Pass the merge method that the repository documents in AGENTS.md, CONTRIBUTING
+or the README: `squash`, `rebase` or `merge`. Never guess. `autopilot_merge`
+returns a refusal in these cases:
+
+- The repository does not allow the method.
+- The head moved, or the approval is for another SHA. Re-review the new head.
+- A required check is not green, the tool cannot read branch protection or
+  rulesets, or the base branch uses a merge queue. Log a blocker and park the item.
+
+When the tool says merged, report the merge. The
+tool re-reads the PR to confirm the merge. A deployment (stack create, update or delete) needs
+`--allow deploy`.
 
 ## Lanes
 

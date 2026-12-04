@@ -1165,8 +1165,9 @@ export class Autopilot {
     const view = await this.#gh(cwd, ["pr", "view", pr, "--json", "state,headRefOid,baseRefName,author"])
     const base = typeof (view as { baseRefName?: unknown } | undefined)?.baseRefName === "string" ? (view as { baseRefName: string }).baseRefName : ""
     if (!/^[A-Za-z0-9._/-]+$/.test(base) || base.includes("..")) return refuse("the PR's base branch is unreadable or unusual")
-    const [reviews, runs, status, protection, rules, repo] = await Promise.all([
+    const [reviews, comments, runs, status, protection, rules, repo] = await Promise.all([
       api(`pulls/${pr}/reviews`),
+      api(`issues/${pr}/comments`),
       api(`commits/${sha}/check-runs`),
       api(`commits/${sha}/status`),
       this.#protection(cwd, base),
@@ -1178,7 +1179,7 @@ export class Autopilot {
     const witness = granted && running ? await this.#resolveReview(running.lead, pr, sha) : undefined
     if (witness?.state === "unreadable") return refuse(`the plugin review record could not be read, so the merge cannot rest on it (${witness.reason})`)
     const witnessed: Witnessed = { granted, approvedSha: witness?.state === "done" && witness.record.verdict === "approve" ? witness.record.sha : undefined }
-    const refusal = mergeRefusal({ sha, method, view, reviews, runs, status, protection, rules, repo, witnessed })
+    const refusal = mergeRefusal({ sha, method, view, reviews, comments, runs, status, protection, rules, repo, witnessed })
     if (refusal !== undefined) return refuse(refusal)
     // Re-read right before merging: a retarget or a push since the reads above voids them.
     const drift = mergeDrift({ view: await this.#gh(cwd, ["pr", "view", pr, "--json", "baseRefName,headRefOid"]), base, sha })

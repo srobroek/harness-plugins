@@ -19,7 +19,7 @@ The engine in `pi-src/engine/` has no I/O. Every module takes plain values and r
 | --- | --- |
 | `rows.ts` | The result row of one measured case, and the slots a round schedules. |
 | `stats.ts` | Paired comparison of a candidate with a reference, per split, with optional intervals. |
-| `power.ts` | Minimum detectable effect at 80% power. The joint power over splits assumes the splits are independent. The Welch effect is declined below 5 samples per arm. |
+| `power.ts` | Minimum detectable effect at 80% power. The joint power over splits assumes the splits are independent. The Welch effect is conservative: it solves with df = min(n) - 1, a lower bound on the Welch-Satterthwaite df, so power is at least 80% for every df the gate can realise. It is declined below 2 samples per arm. |
 | `budget.ts` | Parses guard budgets (`relative` or `absolute`), resolves them against the baseline mean and checks a guard. |
 | `policy-ratchet.ts` | `decideRatchet` maps statistics, guards, gates and slot coverage to one decision. |
 | `rigor.ts` | The `light`, `medium` and `full` presets, with overrides, resolved to concrete knobs. |

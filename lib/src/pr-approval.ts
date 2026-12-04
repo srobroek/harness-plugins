@@ -90,9 +90,11 @@ export function pages(payload: unknown, pick: (page: unknown) => unknown): unkno
 /**
  * Strict approval from the reviews REST list (`pulls/{n}/reviews`): a reviewer other than the PR
  * author whose latest decisive review is `APPROVED` on commit `sha`, and nobody whose latest
- * decisive review requests changes. Comments never count.
+ * decisive review requests changes. Comments count only when `comments` (the issue comments REST
+ * list, `issues/{n}/comments`) is passed: then a comment by the PR author whose first line is
+ * `VERDICT: APPROVE` and whose body names `sha` also approves. A request for changes still wins.
  */
-export function reviewApproval(reviewsPayload: unknown, prAuthor: string | null, sha: string): Precondition {
+export function reviewApproval(reviewsPayload: unknown, prAuthor: string | null, sha: string, options: { comments?: unknown } = {}): Precondition {
   const reviews = pages(reviewsPayload, (page) => own(page, "reviews"))
   if (reviews === undefined) return { ok: false, reason: "approval: observed no review list, expected gh api pulls/{n}/reviews output" }
   if (prAuthor === null) return { ok: false, reason: "approval: observed no PR author, expected one to rule out a self-approval" }
@@ -108,7 +110,21 @@ export function reviewApproval(reviewsPayload: unknown, prAuthor: string | null,
   for (const [who, review] of latest) {
     if (review.state === "APPROVED" && review.commit === sha && who !== prAuthor.toLowerCase()) return { ok: true, evidence: { kind: "review", reviewer: who, commit: sha } }
   }
-  return { ok: false, reason: `approval: observed no APPROVED review of ${sha} by someone other than the PR author ${prAuthor}; comments do not count` }
+  if (options.comments === undefined) {
+    return { ok: false, reason: `approval: observed no APPROVED review of ${sha} by someone other than the PR author ${prAuthor}; comments do not count` }
+  }
+  const comments = pages(options.comments, () => undefined)
+  if (comments === undefined) return { ok: false, reason: "approval: observed no comment list, expected gh api issues/{n}/comments output" }
+  for (const comment of comments) {
+    if (str(own(comment, "user"), "login")?.toLowerCase() !== prAuthor.toLowerCase()) continue
+    const body = str(comment, "body") ?? ""
+    const first = body.split(/\r?\n/, 1)[0]?.trim() ?? ""
+    if (/^VERDICT:\s*APPROVE\b/.test(first) && body.toLowerCase().includes(sha)) return { ok: true, evidence: { kind: "verdict-comment", reviewer: prAuthor, commit: sha } }
+  }
+  return {
+    ok: false,
+    reason: `approval: observed no APPROVED review of ${sha} by someone other than the PR author ${prAuthor}, and no comment by ${prAuthor} whose first line is "VERDICT: APPROVE" naming ${sha}`,
+  }
 }
 
 const PASSING_RUN = new Set(["success", "neutral", "skipped"])

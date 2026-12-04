@@ -266,6 +266,17 @@ describe("decideRatchet: the rows of the policy table, in order", () => {
     expect(d.reasons[0]).toMatchObject({ code: "no_change", fromTest: false })
   })
 
+  test("8. in a split run the no-change revert is redacted, so it cannot be told from a test-only revert", () => {
+    const d = decideRatchet(
+      base({
+        requiredSplits: ["train", "test"],
+        targets: [{ name: "t", splits: { train: noise, test: noise }, minEffect: 0 }],
+      }),
+    )
+    expect(d.action).toBe("revert")
+    expect(d.reasons[0]).toMatchObject({ code: "no_change", fromTest: true, redacted: "not kept" })
+  })
+
   test("a train-only target outranks a test-only target (row 6 before row 7)", () => {
     const d = decideRatchet(
       base({
