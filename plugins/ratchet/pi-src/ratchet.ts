@@ -83,8 +83,11 @@ export function extractCost(payload: unknown): number | undefined {
 export function isAnalyzerLaunch(input: unknown): boolean {
   if (typeof input !== "object" || input === null) return false
   const i = input as Record<string, unknown>
-  if (i.action !== undefined && i.action !== null) return false
-  return ["agent", "task", "tasks", "chain", "workflow"].some((k) => i[k] !== undefined && i[k] !== null)
+  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? (i.options as Record<string, unknown>) : {}
+  // A workflow script in options is a launch even beside an action (pi-subagents runs the script).
+  if (!isUnset(options.script)) return true
+  if (!isUnset(i.action)) return false
+  return ["agent", "task", "tasks", "chain", "workflow"].some((k) => !isUnset(i[k]))
 }
 
 /** Management actions that start no work (pi-subagents runs/foreground/subagent-executor.js: guide 6883, doctor 6908, status 6973; agents/agent-management.js:1531 list). */
@@ -93,19 +96,23 @@ const READ_ONLY_ACTIONS = new Set(["status", "list", "guide", "doctor"])
 const isUnset = (v: unknown) => v === "null" || v === undefined || v === null
 
 /**
- * True when a `subagent` call is a read-only management action. Input is normalized as pi-subagents does
- * (extension/subagent-options.js:13-40): the string "null" means a field was left out, and `options.script` is a workflow launch.
+ * True when a `subagent` call is a read-only management action. The action must be top level: pi-subagents rejects
+ * `options.action` (extension/schemas.js:268-275, subagent-options.js:48-59). The string "null" means a field was
+ * left out (subagent-options.js:13-40), and `options.script` is a workflow launch.
  */
 export function isReadOnlySubagentCall(input: unknown): boolean {
   if (typeof input !== "object" || input === null) return false
   const i = input as Record<string, unknown>
   const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? (i.options as Record<string, unknown>) : {}
-  if (!isUnset(options.script)) return false
-  const top = isUnset(i.action) ? undefined : i.action
-  const nested = isUnset(options.action) ? undefined : options.action
-  if (top !== undefined && nested !== undefined && top !== nested) return false
-  const action = top ?? nested
-  return typeof action === "string" && READ_ONLY_ACTIONS.has(action.trim())
+  if (!isUnset(options.script) || !isUnset(options.action)) return false
+  return typeof i.action === "string" && READ_ONLY_ACTIONS.has(i.action.trim())
+}
+
+/** True when ratchet_init arguments ask for a spend cap (`stop.max_usd`). */
+function hasCapInput(args: unknown): boolean {
+  if (typeof args !== "object" || args === null) return false
+  const stop = (args as { stop?: unknown }).stop
+  return typeof stop === "object" && stop !== null && !isUnset((stop as { max_usd?: unknown }).max_usd)
 }
 
 const MetricSchema = Type.Object({
@@ -138,6 +145,9 @@ const InitSchema = Type.Object({
 export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): void {
   const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs)
   let active: Run | undefined
+  // A capped ratchet_init was preflighted (or seen in the assistant message) and has not executed yet. pi preflights every
+  // sibling tool call before running any, so a launch beside it would clear `tool_call` while no run is active.
+  let capInitPending = false
   let registered = false
   let lastCtx: Ctx | undefined
   // Approvals live in this object only. A reload makes a new extension instance, so a new key, so no approval.
@@ -228,6 +238,14 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   const withRun = <T>(fn: (run: Run) => Promise<T> | T, none: T): Promise<T> | T => (active ? fn(active) : none)
   const noRun: Outcome = { ok: false, text: "No ratchet run is active. Call ratchet_init first." }
 
+  const initRun = (params: never, ctx: Ctx): Outcome => {
+    const r = Run.init(params, ctx.cwd, deps(ctx))
+    if (!r.ok) return { ok: false, text: `Invalid config:\n- ${r.errors.join("\n- ")}` }
+    attach(r.run)
+    const s = r.run.state()
+    return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } }
+  }
+
   const registerTools = (): void => {
     const names = new Set(pi.getActiveTools?.() ?? [])
     if (!registered) {
@@ -249,11 +267,11 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
           },
         })
       tool("ratchet_init", "Ratchet init", "Validate and write the run config, create the run worktree and branch.", InitSchema, (params, ctx) => {
-        const r = Run.init(params, ctx.cwd, deps(ctx))
-        if (!r.ok) return { ok: false, text: `Invalid config:\n- ${r.errors.join("\n- ")}` }
-        attach(r.run)
-        const s = r.run.state()
-        return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } }
+        try {
+          return initRun(params, ctx)
+        } finally {
+          capInitPending = false
+        }
       })
       tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.pilot(ctx, signal), noRun))
       tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx) => pendingBlock() ?? withRun((r) => r.approve(ctx), noRun))
@@ -279,8 +297,9 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       if (e?.type === "custom" && e.customType === "ratchet-run") {
         const d = e.data as { run: string; worktree: string }
         const run = Run.open(d.worktree, d.run, deps(ctx))
-        // A finished run stays attached while its final gate message has not reached the session.
-        if (run && (run.state().phase !== "finished" || run.state().wake !== null)) return run
+        // The latest recorded run decides: a finished one means no run is active, never an older unfinished run.
+        if (!run) continue
+        return run.state().phase !== "finished" || run.state().wake !== null ? run : undefined
       }
     }
     return undefined
@@ -306,8 +325,10 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   // Every assistant message costs money. message_end fires before the message's tool calls execute, so a
   // response that crosses the cap is on the ledger before its ratchet_attempt can launch.
   pi.on("message_end", async (event) => {
+    const m = (event as { message?: { role?: string; content?: unknown; provider?: string; model?: string; usage?: { input: number; output: number; cost?: { total?: number } } } }).message
+    // The message's tool calls are not preflighted yet: a capped ratchet_init in it blocks launches beside it.
+    if (m?.role === "assistant" && Array.isArray(m.content) && m.content.some((c: { type?: string; name?: string; arguments?: unknown }) => c?.type === "toolCall" && c.name === "ratchet_init" && hasCapInput(c.arguments))) capInitPending = true
     if (!active) return
-    const m = (event as { message?: { role?: string; provider?: string; model?: string; usage?: { input: number; output: number; cost?: { total?: number } } } }).message
     if (m?.role !== "assistant" || !m.usage) return
     try {
       if (active.state().phase === "finished") return
@@ -343,7 +364,9 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   // The delegated analyzer runs in a pi-subagents child: a foreground result carries its cost.
   pi.on("tool_result", async (event) => {
     if (!active) return
-    const e = event as { toolName?: string; toolCallId?: string; input?: unknown; details?: Record<string, unknown> }
+    const e = event as { toolName?: string; toolCallId?: string; input?: unknown; isError?: boolean; details?: Record<string, unknown> }
+    // A call pi-subagents rejected (or this plugin blocked) launched nothing: it has no spend, known or unknown.
+    if (e.isError === true) return
     if (e.toolName !== "subagent" || !isAnalyzerLaunch(e.input)) return
     const details = e.details
     const cost = extractCost(details)
@@ -377,13 +400,18 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     driver.stop()
   })
 
+  pi.on("turn_end", async () => {
+    capInitPending = false
+  })
+
   pi.on("tool_call", async (event, ctx) => {
     const name = (event as { toolName: string }).toolName
     const input = (event as { input?: { path?: string; command?: string } }).input
     // Under a spend cap a child's cost cannot be measured, so no child starts: the analysis runs in this session.
+    if (name === "ratchet_init" && hasCapInput(input)) capInitPending = true
     if (name === "subagent") {
       try {
-        if (active && active.state().phase !== "finished" && active.hasSpendCap() && !isReadOnlySubagentCall(input)) return { block: true, reason: SUBAGENT_CAP_REASON }
+        if (!isReadOnlySubagentCall(input) && (capInitPending || (active && active.state().phase !== "finished" && active.hasSpendCap()))) return { block: true, reason: SUBAGENT_CAP_REASON }
       } catch {
         // No readable run: nothing to protect.
       }

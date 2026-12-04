@@ -520,6 +520,85 @@ describe("review fixes: analyzer spend", () => {
       expect((rs[0] as { reason: string }).reason).toContain("max_usd")
       expect(readState(statePath(worktree, id))?.unknownSpend ?? []).toEqual([])
     })
+    test("options.action is rejected by pi-subagents, so a capped run does not allow it", async () => {
+      const { f, ctx, worktree } = await activate(repo("cn1"), "cn1", { stop: { max_usd: 5 } })
+      approved(worktree, "cn1")
+      expect(blocked(await call(f, ctx, { agent: "reviewer", options: { action: "status" } }))).toBe(true)
+      expect(blocked(await call(f, ctx, { options: { action: "list" } }))).toBe(true)
+    })
+    test("an error result marks no unknown spend, and a successful launch without a cost does", async () => {
+      const { f, ctx, worktree } = await activate(repo("cn2"), "cn2", { stop: { max_usd: 5 } })
+      approved(worktree, "cn2")
+      const res = (extra: Record<string, unknown>) => Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "tc", input: { agent: "a", task: "t" }, details: {}, ...extra }, ctx)))
+      await res({ isError: true })
+      expect(readState(statePath(worktree, "cn2"))?.unknownSpend ?? []).toEqual([])
+      await res({ isError: false })
+      expect(readState(statePath(worktree, "cn2"))?.unknownSpend ?? []).toEqual(["tc"])
+    })
+    test("an uncapped options.script workflow is charged its aggregate, else marked for the WARNING", async () => {
+      const { f, ctx, worktree } = await activate(repo("cn3"), "cn3")
+      approved(worktree, "cn3")
+      const res = (toolCallId: string, details: Record<string, unknown>) => Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId, input: { options: { script: "export default 1" } }, details }, ctx)))
+      await res("s1", { mode: "workflow", runId: "wf-s1", totalCost: { costUsd: 0.3 } })
+      await res("s2", { mode: "workflow", runId: "wf-s2" })
+      const lines = readFileSync(join(runDir(worktree, "cn3"), "spend.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(lines.map((l) => l.cost_usd)).toEqual([0.3])
+      expect(readState(statePath(worktree, "cn3"))?.unknownSpend).toEqual(["wf-s2"])
+    })
+    test("a launch preflighted beside a capped ratchet_init is blocked, in either order, until init executes", async () => {
+      const dir = repo("cn4")
+      const f = fakePi()
+      createRatchet(f.pi as never, { ...deps, worktreeRoot: join(root, "cn4-wt") })
+      const ctx = fakeCtx(dir, f.entries)
+      await f.commands.get("ratchet")?.handler("goal", ctx)
+      const preflight = (toolName: string, input: unknown) => Promise.all((f.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName, toolCallId: toolName, input }, ctx)))
+      const init = { ...initParams("cn4"), stop: { max_usd: 5 } }
+      // Order 1: init preflight, subagent preflight, init execute.
+      expect(blocked(await preflight("ratchet_init", init))).toBe(false)
+      expect(blocked(await preflight("subagent", { agent: "a", task: "t" }))).toBe(true)
+      expect(blocked(await preflight("subagent", { action: "status" }))).toBe(false)
+      await f.tools.get("ratchet_init")?.execute("1", init, undefined, undefined, ctx)
+      // Order 2: the assistant message lists the launch first, so only message_end sees the init.
+      const g = fakePi()
+      createRatchet(g.pi as never, { ...deps, worktreeRoot: join(root, "cn4b-wt") })
+      const ctx2 = fakeCtx(repo("cn4b"), g.entries)
+      await g.commands.get("ratchet")?.handler("goal", ctx2)
+      for (const h of g.handlers.get("message_end") ?? []) await h({ type: "message_end", message: { role: "assistant", content: [{ type: "toolCall", name: "subagent", arguments: {} }, { type: "toolCall", name: "ratchet_init", arguments: { ...initParams("cn4b"), stop: { max_usd: 5 } } }] } }, ctx2)
+      const rs = await Promise.all((g.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName: "subagent", toolCallId: "x", input: { agent: "a", task: "t" } }, ctx2)))
+      expect(blocked(rs)).toBe(true)
+      // The next turn ends: nothing stays blocked when init never ran.
+      for (const h of g.handlers.get("turn_end") ?? []) await h({ type: "turn_end" }, ctx2)
+      const rs2 = await Promise.all((g.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName: "subagent", toolCallId: "x", input: { agent: "a", task: "t" } }, ctx2)))
+      expect(blocked(rs2)).toBe(false)
+    })
+    test("an uncapped ratchet_init beside a launch does not block it", async () => {
+      const f = fakePi()
+      createRatchet(f.pi as never, { ...deps, worktreeRoot: join(root, "cn5-wt") })
+      const ctx = fakeCtx(repo("cn5"), f.entries)
+      await f.commands.get("ratchet")?.handler("goal", ctx)
+      const preflight = (toolName: string, input: unknown) => Promise.all((f.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName, toolCallId: toolName, input }, ctx)))
+      await preflight("ratchet_init", initParams("cn5"))
+      expect(blocked(await preflight("subagent", { agent: "a", task: "t" }))).toBe(false)
+    })
+    test("a reload does not reattach a superseded capped run once the latest run finished", async () => {
+      const a = await activate(repo("cr1"), "cr1", { stop: { max_usd: 5 } })
+      approved(a.worktree, "cr1")
+      const b = await activate(repo("cr2"), "cr2")
+      const s = readState(statePath(b.worktree, "cr2"))
+      if (!s) throw new Error("no state")
+      s.phase = "finished"
+      writeState(statePath(b.worktree, "cr2"), s)
+      const entries = [
+        { type: "custom", customType: "ratchet-run", data: { run: "cr1", worktree: a.worktree } },
+        { type: "custom", customType: "ratchet-run", data: { run: "cr2", worktree: b.worktree } },
+      ]
+      const g = fakePi()
+      createRatchet(g.pi as never, { ...deps, pollMs: 1_000_000 })
+      const c = fakeCtx(a.worktree, entries)
+      for (const h of g.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, c)
+      const rs = await Promise.all((g.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName: "subagent", toolCallId: "x", input: { agent: "a", task: "t" } }, c)))
+      expect(blocked(rs)).toBe(false)
+    })
     test.each([{ action: "status" }, { action: "list" }, { action: "guide" }, { action: "doctor" }, { action: "status", options: { view: "x" } }])("a capped run allows %p", async (input) => {
       const id = `ca-${Math.random().toString(36).slice(2, 8)}`
       const { f, ctx, worktree } = await activate(repo(id), id, { stop: { max_usd: 5 } })

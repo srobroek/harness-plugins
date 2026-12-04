@@ -4865,9 +4865,12 @@ function isAnalyzerLaunch(input) {
   if (typeof input !== "object" || input === null)
     return false;
   const i = input;
-  if (i.action !== undefined && i.action !== null)
+  const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? i.options : {};
+  if (!isUnset(options.script))
+    return true;
+  if (!isUnset(i.action))
     return false;
-  return ["agent", "task", "tasks", "chain", "workflow"].some((k) => i[k] !== undefined && i[k] !== null);
+  return ["agent", "task", "tasks", "chain", "workflow"].some((k) => !isUnset(i[k]));
 }
 var READ_ONLY_ACTIONS = new Set(["status", "list", "guide", "doctor"]);
 var isUnset = (v) => v === "null" || v === undefined || v === null;
@@ -4876,14 +4879,15 @@ function isReadOnlySubagentCall(input) {
     return false;
   const i = input;
   const options = typeof i.options === "object" && i.options !== null && !Array.isArray(i.options) ? i.options : {};
-  if (!isUnset(options.script))
+  if (!isUnset(options.script) || !isUnset(options.action))
     return false;
-  const top = isUnset(i.action) ? undefined : i.action;
-  const nested = isUnset(options.action) ? undefined : options.action;
-  if (top !== undefined && nested !== undefined && top !== nested)
+  return typeof i.action === "string" && READ_ONLY_ACTIONS.has(i.action.trim());
+}
+function hasCapInput(args) {
+  if (typeof args !== "object" || args === null)
     return false;
-  const action = top ?? nested;
-  return typeof action === "string" && READ_ONLY_ACTIONS.has(action.trim());
+  const stop = args.stop;
+  return typeof stop === "object" && stop !== null && !isUnset(stop.max_usd);
 }
 var MetricSchema = Type.Object({
   name: Type.String(),
@@ -4913,6 +4917,7 @@ var InitSchema = Type.Object({
 function createRatchet(pi, overrides = {}) {
   const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs);
   let active;
+  let capInitPending = false;
   let registered = false;
   let lastCtx;
   const authority = overrides.authority ?? new ApprovalAuthority;
@@ -4988,6 +4993,16 @@ function createRatchet(pi, overrides = {}) {
   };
   const withRun = (fn, none) => active ? fn(active) : none;
   const noRun = { ok: false, text: "No ratchet run is active. Call ratchet_init first." };
+  const initRun = (params, ctx) => {
+    const r = Run.init(params, ctx.cwd, deps(ctx));
+    if (!r.ok)
+      return { ok: false, text: `Invalid config:
+- ${r.errors.join(`
+- `)}` };
+    attach(r.run);
+    const s = r.run.state();
+    return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } };
+  };
   const registerTools = () => {
     const names = new Set(pi.getActiveTools?.() ?? []);
     if (!registered) {
@@ -5006,14 +5021,11 @@ function createRatchet(pi, overrides = {}) {
         }
       });
       tool("ratchet_init", "Ratchet init", "Validate and write the run config, create the run worktree and branch.", InitSchema, (params, ctx) => {
-        const r = Run.init(params, ctx.cwd, deps(ctx));
-        if (!r.ok)
-          return { ok: false, text: `Invalid config:
-- ${r.errors.join(`
-- `)}` };
-        attach(r.run);
-        const s = r.run.state();
-        return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } };
+        try {
+          return initRun(params, ctx);
+        } finally {
+          capInitPending = false;
+        }
       });
       tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.pilot(ctx, signal), noRun));
       tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx) => pendingBlock() ?? withRun((r) => r.approve(ctx), noRun));
@@ -5031,8 +5043,9 @@ function createRatchet(pi, overrides = {}) {
       if (e?.type === "custom" && e.customType === "ratchet-run") {
         const d = e.data;
         const run = Run.open(d.worktree, d.run, deps(ctx));
-        if (run && (run.state().phase !== "finished" || run.state().wake !== null))
-          return run;
+        if (!run)
+          continue;
+        return run.state().phase !== "finished" || run.state().wake !== null ? run : undefined;
       }
     }
     return;
@@ -5053,9 +5066,11 @@ function createRatchet(pi, overrides = {}) {
     driver.tick();
   });
   pi.on("message_end", async (event) => {
+    const m = event.message;
+    if (m?.role === "assistant" && Array.isArray(m.content) && m.content.some((c) => c?.type === "toolCall" && c.name === "ratchet_init" && hasCapInput(c.arguments)))
+      capInitPending = true;
     if (!active)
       return;
-    const m = event.message;
     if (m?.role !== "assistant" || !m.usage)
       return;
     try {
@@ -5088,6 +5103,8 @@ function createRatchet(pi, overrides = {}) {
     if (!active)
       return;
     const e = event;
+    if (e.isError === true)
+      return;
     if (e.toolName !== "subagent" || !isAnalyzerLaunch(e.input))
       return;
     const details = e.details;
@@ -5121,12 +5138,17 @@ function createRatchet(pi, overrides = {}) {
   pi.on("session_shutdown", async () => {
     driver.stop();
   });
+  pi.on("turn_end", async () => {
+    capInitPending = false;
+  });
   pi.on("tool_call", async (event, ctx) => {
     const name = event.toolName;
     const input = event.input;
+    if (name === "ratchet_init" && hasCapInput(input))
+      capInitPending = true;
     if (name === "subagent") {
       try {
-        if (active && active.state().phase !== "finished" && active.hasSpendCap() && !isReadOnlySubagentCall(input))
+        if (!isReadOnlySubagentCall(input) && (capInitPending || active && active.state().phase !== "finished" && active.hasSpendCap()))
           return { block: true, reason: SUBAGENT_CAP_REASON };
       } catch {}
       return;
