@@ -1,3 +1,9 @@
+## beads [1.11.1](https://github.com/srobroek/harness-plugins/compare/beads--v1.11.0...beads--v1.11.1) (2026-12-04)
+
+### Bug Fixes
+
+* **beads:** look a redirected or wrapped bd close up where the write planner places it ([6b4c548](https://github.com/srobroek/harness-plugins/commit/6b4c54841076b184f63d0a853b1f97cdd0f9ad9d)), closes [#285](https://github.com/srobroek/harness-plugins/issues/285) [#285](https://github.com/srobroek/harness-plugins/issues/285) [#285](https://github.com/srobroek/harness-plugins/issues/285) [#285](https://github.com/srobroek/harness-plugins/issues/285) [#285](https://github.com/srobroek/harness-plugins/issues/285) [#285](https://github.com/srobroek/harness-plugins/issues/285)
+
 ## beads [1.11.0](https://github.com/srobroek/harness-plugins/compare/beads--v1.10.0...beads--v1.11.0) (2026-12-04)
 
 ### Features
