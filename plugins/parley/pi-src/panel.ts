@@ -161,6 +161,8 @@ export class ParleyPanel implements Component, Focusable {
   #top = 0
   /** While rendering: the body line of the focused card's active answer row, and how to read the body's length. */
   #activeRow = -1
+  /** While rendering: the body line where the focused card's material page starts, the anchor while paging. */
+  #materialRow = -1
   /** The rows of the card window in the last layout; the focused card's material page fits inside it. */
   #cardRows = 8
   /** Whether the last key paged the card's material: the window then follows the material, not the answer row. */
@@ -491,9 +493,10 @@ export class ParleyPanel implements Component, Focusable {
 
   /**
    * The window of `lines` that fits `room` rows and keeps the focused card's range [start, end) in view. When the
-   * card is taller than the window, the line at `cursor` (the open editor's cursor) and the line under it win.
+   * card is taller than the window, the `span` rows from `cursor` win: the open editor's cursor row and its border,
+   * or the active answer row.
    */
-  #window(lines: string[], start: number, end: number, room: number, cursor = -1): string[] {
+  #window(lines: string[], start: number, end: number, room: number, cursor = -1, span = 1): string[] {
     if (lines.length <= room) {
       this.#top = 0
       return lines
@@ -504,7 +507,7 @@ export class ParleyPanel implements Component, Focusable {
     if (start < this.#top || end - start > inner) this.#top = start
     else if (end > this.#top + inner) this.#top = end - inner
     if (cursor >= 0) {
-      if (cursor + 2 > this.#top + inner) this.#top = Math.min(cursor + 2, lines.length) - inner
+      if (cursor + span > this.#top + inner) this.#top = Math.min(cursor + span, lines.length) - inner
       // The cursor row itself wins over the row under it when the window has room for only one.
       this.#top = Math.min(this.#top, cursor)
     }
@@ -545,15 +548,42 @@ export class ParleyPanel implements Component, Focusable {
     const border = t.fg("border", "─".repeat(w))
     const titleLines: string[] = []
     wrapInto(titleLines)(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`)
-    // The header, errors, hints and borders stay on screen; the cards get the rows left over, at least eight when
-    // compacting the chrome can give them that. The card window is known before the cards are laid out.
-    const { errors, hints, shortHints } = this.#chrome(wrapInto, single)
-    const { head, tail } = fitChrome(this.#screenRows(), { border, title: titleLines, errors, hints, shortHints }, 8)
-    const room = Math.max(1, this.#screenRows() - head.length - tail.length)
-    this.#cardRows = room >= 3 ? room - 2 : room
-    // Every visible card, stacked like the OpenCode panel, so the user sees the whole round before submitting.
+    // The header, errors, hints and borders stay on screen; the cards get the rows left over. The chrome compacts
+    // until the cards get eight rows, or the focused card's full height up to three quarters of the terminal.
+    const chrome = { border, title: titleLines, ...this.#chrome(wrapInto, single) }
+    const rows = this.#screenRows()
+    const roomFor = ({ head, tail }: { head: string[]; tail: string[] }) => Math.max(1, rows - head.length - tail.length)
+    const lay = (room: number) => {
+      this.#cardRows = room >= 3 ? room - 2 : room
+      return this.#cards(questions, wrapInto, w)
+    }
+    const scroll = this.#scroll
+    let fit = fitChrome(rows, chrome, 8)
+    let cards = lay(roomFor(fit))
+    const focusedRows = cards.end - cards.start + (cards.body.length > cards.end - cards.start ? 2 : 0)
+    const roomier = fitChrome(rows, chrome, Math.max(8, Math.min(focusedRows, Math.floor(rows * 0.75))))
+    if (roomFor(roomier) !== roomFor(fit)) {
+      fit = roomier
+      this.#scroll = scroll
+      cards = lay(roomFor(fit))
+    }
+    const { head, tail } = fit
+    const { body, start, end } = cards
+    out.push(...head)
+    // The open editor's cursor and the row under it (the editor's border), else while paging the material page, else
+    // the row the arrow keys are on, must stay on screen.
+    const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER))
+    const [anchor, span] =
+      cursorLine >= 0 ? [cursorLine, 2] : this.#paging && this.#materialRow >= 0 ? [this.#materialRow, this.#bodyRows()] : [this.#activeRow, 1]
+    out.push(...this.#window(body, start, end, roomFor(fit), anchor, span), ...tail)
+    return this.#store(w, out)
+  }
+
+  /** Every visible card, stacked like the OpenCode panel, so the user sees the whole round before submitting. */
+  #cards(questions: readonly Question[], wrapInto: (into: string[]) => (text: string, indent?: string) => void, w: number) {
     const body: string[] = []
     this.#activeRow = -1
+    this.#materialRow = -1
     this.#bodyLength = () => body.length
     const bodyPush = wrapInto(body)
     let start = 0
@@ -565,12 +595,7 @@ export class ParleyPanel implements Component, Focusable {
       this.#card(question, index, focused, bodyPush, body, w)
       if (focused) end = body.length
     })
-    out.push(...head)
-    // The open editor's cursor, else the row the arrow keys are on, must stay on screen.
-    const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER))
-    const cursor = cursorLine >= 0 ? cursorLine : this.#paging ? -1 : this.#activeRow
-    out.push(...this.#window(body, start, end, room, cursor), ...tail)
-    return this.#store(w, out)
+    return { body, start, end }
   }
 
   /** The wrapped error lines, the hint (or dismiss-confirmation) lines, and a one-line form of them for short terminals. */
@@ -640,6 +665,7 @@ export class ParleyPanel implements Component, Focusable {
       const scroll = focused ? Math.min(this.#scroll, material.length - room) : 0
       if (focused) this.#scroll = scroll
       if (scroll > 0) push(t.fg("dim", `↑ ${plural(scroll, "more line")} (pgup)`))
+      if (focused) this.#materialRow = this.#bodyLength()
       out.push(...material.slice(scroll, scroll + room))
       const below = material.length - scroll - room
       if (below > 0) push(t.fg("dim", focused ? `↓ ${plural(below, "more line")} (pgdn)` : `… ${plural(below, "more line")} (tab to read)`))

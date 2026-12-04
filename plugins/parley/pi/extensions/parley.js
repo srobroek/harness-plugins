@@ -2557,6 +2557,7 @@ class ParleyPanel {
   #scroll = 0;
   #top = 0;
   #activeRow = -1;
+  #materialRow = -1;
   #cardRows = 8;
   #paging = false;
   #bodyLength = () => 0;
@@ -2868,7 +2869,7 @@ class ParleyPanel {
   #screenRows() {
     return Math.max(1, this.tui.terminal.rows);
   }
-  #window(lines, start, end, room, cursor = -1) {
+  #window(lines, start, end, room, cursor = -1, span = 1) {
     if (lines.length <= room) {
       this.#top = 0;
       return lines;
@@ -2880,8 +2881,8 @@ class ParleyPanel {
     else if (end > this.#top + inner)
       this.#top = end - inner;
     if (cursor >= 0) {
-      if (cursor + 2 > this.#top + inner)
-        this.#top = Math.min(cursor + 2, lines.length) - inner;
+      if (cursor + span > this.#top + inner)
+        this.#top = Math.min(cursor + span, lines.length) - inner;
       this.#top = Math.min(this.#top, cursor);
     }
     this.#top = Math.max(0, Math.min(this.#top, lines.length - inner));
@@ -2923,12 +2924,35 @@ class ParleyPanel {
     const border = t.fg("border", "\u2500".repeat(w));
     const titleLines = [];
     wrapInto(titleLines)(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`);
-    const { errors, hints, shortHints } = this.#chrome(wrapInto, single);
-    const { head, tail } = fitChrome(this.#screenRows(), { border, title: titleLines, errors, hints, shortHints }, 8);
-    const room = Math.max(1, this.#screenRows() - head.length - tail.length);
-    this.#cardRows = room >= 3 ? room - 2 : room;
+    const chrome = { border, title: titleLines, ...this.#chrome(wrapInto, single) };
+    const rows = this.#screenRows();
+    const roomFor = ({ head, tail }) => Math.max(1, rows - head.length - tail.length);
+    const lay = (room) => {
+      this.#cardRows = room >= 3 ? room - 2 : room;
+      return this.#cards(questions, wrapInto, w);
+    };
+    const scroll = this.#scroll;
+    let fit = fitChrome(rows, chrome, 8);
+    let cards = lay(roomFor(fit));
+    const focusedRows = cards.end - cards.start + (cards.body.length > cards.end - cards.start ? 2 : 0);
+    const roomier = fitChrome(rows, chrome, Math.max(8, Math.min(focusedRows, Math.floor(rows * 0.75))));
+    if (roomFor(roomier) !== roomFor(fit)) {
+      fit = roomier;
+      this.#scroll = scroll;
+      cards = lay(roomFor(fit));
+    }
+    const { head, tail } = fit;
+    const { body, start, end } = cards;
+    out.push(...head);
+    const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER));
+    const [anchor, span] = cursorLine >= 0 ? [cursorLine, 2] : this.#paging && this.#materialRow >= 0 ? [this.#materialRow, this.#bodyRows()] : [this.#activeRow, 1];
+    out.push(...this.#window(body, start, end, roomFor(fit), anchor, span), ...tail);
+    return this.#store(w, out);
+  }
+  #cards(questions, wrapInto, w) {
     const body = [];
     this.#activeRow = -1;
+    this.#materialRow = -1;
     this.#bodyLength = () => body.length;
     const bodyPush = wrapInto(body);
     let start = 0;
@@ -2943,11 +2967,7 @@ class ParleyPanel {
       if (focused)
         end = body.length;
     });
-    out.push(...head);
-    const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER));
-    const cursor = cursorLine >= 0 ? cursorLine : this.#paging ? -1 : this.#activeRow;
-    out.push(...this.#window(body, start, end, room, cursor), ...tail);
-    return this.#store(w, out);
+    return { body, start, end };
   }
   #chrome(wrapInto, single) {
     const t = this.theme;
@@ -3012,6 +3032,8 @@ class ParleyPanel {
         this.#scroll = scroll;
       if (scroll > 0)
         push(t.fg("dim", `\u2191 ${plural(scroll, "more line")} (pgup)`));
+      if (focused)
+        this.#materialRow = this.#bodyLength();
       out.push(...material.slice(scroll, scroll + room));
       const below = material.length - scroll - room;
       if (below > 0)

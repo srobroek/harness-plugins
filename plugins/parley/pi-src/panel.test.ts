@@ -299,6 +299,25 @@ describe("ParleyPanel keyboard", () => {
     expect(screen(30).split("\n").length).toBeLessThanOrEqual(12)
   })
 
+  test("on a 12-row terminal a recommended confirm keeps its title and prompt next to the answers", async () => {
+    const ship: Question = { id: "ship", title: "Ship now?", kind: "confirm", body: "Release today?", recommended: "no", rationale: "CI is red." }
+    const { screen } = await open([ship, name], newPanelState(), 12)
+    for (const text of ["Ship now?", "Release today?", "Yes", "No"]) expect(screen()).toContain(text)
+    expect(screen().split("\n").length).toBeLessThanOrEqual(12)
+  })
+
+  test("pgdn reaches every line of a long review even when its heading wraps on a narrow terminal", async () => {
+    const body = Array.from({ length: 24 }, (_, i) => `L${i + 1}.`).join("\n")
+    const review: Question = { id: "plan", title: "A rather long review title that wraps over several rows", kind: "review", body }
+    const { press, screen } = await open([review, name], newPanelState(), 12)
+    const seen = new Set<string>()
+    for (let page = 0; page < 40; page++) {
+      for (const match of screen(30).matchAll(/L(\d+)\./g)) seen.add(match[1] as string)
+      press("\x1b[6~")
+    }
+    expect(seen.size).toBe(24)
+  })
+
   test("a long round title cannot push the panel past a short terminal", async () => {
     const { panel } = await open([db, name], newPanelState(), 10, "T".repeat(150))
     const lines = panel.render(30)
