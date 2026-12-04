@@ -15,7 +15,7 @@ skill). Slices are cumulative: candidate N ships every slice from `rc.1` to `rc.
 | --- | --- | --- |
 | `release.model` | `rc` | The ledger uses release slices. |
 | `release.current` | `X.Y.Z` | The release that new beads target by default. |
-| `release.gate` | `ci` or `tool` | `ci`: the release CI job reads the ledger and checks for open scope beads. `tool`: the cut step in this ledger checks. |
+| `release.gate` | `ci` or `tool` | `ci`: the release CI job checks scope before a cut. `tool`: the person or agent who cuts checks it. The setting installs neither check. |
 
 Read them with `bd config get <key>`. Only the maintainer changes them.
 
@@ -31,10 +31,11 @@ of its release, at creation:
 
 MUST label work that no release plans yet `release:backlog`, with no `rc.N` label.
 
-NEVER label these beads with `rc.N`:
+NEVER label these beads with `rc.N` or `release:*`:
 
 - a workflow step of a feature, or a task under one of its steps, such as a speckit
-  task. It follows the slice of its feature.
+  task. It follows the slice of its feature root. To find that root, walk the
+  parent links up to the first bead with an `rc.N` label.
 - a cut bead. It carries `release_cut` metadata instead (see "Cut beads").
 
 N is a positive integer with no leading zero. These spellings are deprecated, and
@@ -53,9 +54,10 @@ you MUST NOT write them:
 - An epic carries the slice that it finishes in: the latest slice of its children.
 - A child carries its own slice. NEVER give a child a slice later than its epic's.
   To move work past its epic's slice, move the epic first, as a decision of its own.
-- `bd create --parent` copies the parent's labels to the child. After you create a
-  child with its own slice, run `bd show ID --json`. When it shows two `rc.*`
-  labels, remove the inherited one with `bd label remove ID rc.M`.
+- By default, `bd create --parent` copies the parent's labels to the child. When you
+  give a child its own release labels, add `--no-inherit-labels`. After a create
+  with a parent, run `bd show ID --json`. Remove any `rc.*`, `release:*` or
+  `release:backlog` label that the child must not carry.
 
 ## Cut beads
 
@@ -69,32 +71,49 @@ you MUST NOT write them:
   `release:X.Y.Z` label. It depends on the last candidate's cut bead and owns the
   promotion to stable.
 
+## Find a cut bead
+
+Run `bd list --label release:X.Y.Z --json` and select the task whose metadata has
+`release_cut=rc.N`. Exactly one task must match. When no task or more than one task
+matches, stop and tell the maintainer.
+
 ## Move a bead to another slice
 
-Change the label and the edge in one step, so they never disagree:
+A move is four writes. Run them in sequence, with no other write between them:
 
-```sh
-bd label remove ID rc.A
-bd label add ID rc.B
-bd dep remove CUT_A ID
-bd dep add CUT_B ID
-```
+1. Find the cut beads `CUT_A` and `CUT_B` of slices `rc.A` and `rc.B`.
+2. Confirm that `rc.B` is not later than the slice of the bead's epic. When it is
+   later, stop. Moving the epic is a decision of its own.
+3. Run these commands:
 
-`CUT_A` and `CUT_B` are the cut beads of slices `rc.A` and `rc.B`. For a bead with
-`release:backlog`, remove `release:backlog` in the first command, and skip the
-`bd dep remove` command.
+   ```sh
+   bd label remove ID rc.A
+   bd label add ID rc.B
+   bd dep remove CUT_A ID
+   bd dep add CUT_B ID
+   ```
+
+4. When a command fails, stop. Before any cut, read the bead with `bd show ID --json`
+   and `bd dep list ID --direction up --json`, and repair the label or the edge.
+
+For a bead with `release:backlog`, replace the first two commands with
+`bd label remove ID release:backlog` and `bd label add ID rc.B,release:X.Y.Z`, and
+skip `bd dep remove`.
 
 ## Cut a slice
 
-1. Run `bd dep list CUT --json` to list the scope beads of the cut bead. Each one
-   must have the status `closed`. NEVER cut a candidate while one is open.
-2. The maintainer or the release tool cuts the candidate. The release docs of the
+1. Run `bd dep list CUT --type blocks --json`. Remove the previous cut bead from the
+   list. The other beads are the scope of the slice.
+2. Run `bd list --label rc.N,release:X.Y.Z --all --json`. Its beads must be the
+   same set as the scope. When the two sets differ, stop and repair them as "Move a
+   bead to another slice" describes.
+3. Each scope bead must have the status `closed`. When one is open, move it to a
+   later slice or wait for it. NEVER cut a candidate while a scope bead is open.
+4. The maintainer or the release tool cuts the candidate. The release docs of the
    repository name the method: a merged release PR (release-please), a merge to the
    prerelease branch (semantic-release) or a pushed tag.
-3. When the tag `vX.Y.Z-rc.N` exists and its prerelease is public, close the cut
+5. When the tag `vX.Y.Z-rc.N` exists and its prerelease is public, close the cut
    bead. Record the tag and the release URL in the cut bead's metadata.
-4. Open beads that miss the cut move to a later slice, as "Move a bead to another
-   slice" describes. NEVER close a cut bead around an open scope bead.
 
 ## Changes after the first candidate
 

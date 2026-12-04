@@ -88,10 +88,8 @@ features, or when a feature step misbehaves.
 # RELEASE SLICES
 When `bd config get release.model` prints `rc`, MUST read
 [references/release-slices.md](references/release-slices.md) before creating,
-moving or closing a bead. Each epic, feature, bug and task outside a feature then
-carries one `rc.N` label and its `release:X.Y.Z` label, or `release:backlog` alone;
-in a graph plan they go in the node's `labels`. In any other ledger, add no slice
-labels.
+moving or closing a bead. In a graph plan, put the release labels in the node's
+`labels`. In any other ledger, add no slice labels.
 
 # GRAPH PLAN SCHEMA
 `bd create --graph` is the only batched path that carries the fields this

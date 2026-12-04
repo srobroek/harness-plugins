@@ -124,9 +124,12 @@ When `bd config get release.model` prints `rc`, the ledger plans each release as
 slices. Read the beads plugin's `beads-ledger` skill, `references/release-slices.md`,
 first. For a spec, that means:
 
-- At `/speckit.plan`, give the spec's feature epic the slice that the spec finishes
-  in: `bd label add <epic-id> rc.N,release:X.Y.Z`. Give the run root the same
-  labels, or its own earlier slice. When the slice is not known, ask the maintainer.
+- Create the spec's feature epic and run root with `release:backlog` when no slice
+  is known yet. When the slice is not known, ask the maintainer.
+- At `/speckit.plan`, schedule the epic into the slice that the spec finishes in.
+  Schedule the run root into the same slice or an earlier one. Use the procedure in
+  "Move a bead to another slice" of the reference, so the label and the cut edge
+  change together.
 - Give tasks in `tasks.graph.json` no slice labels. They follow their feature.
 - A story feature bonded under the implement step carries its own slice, never later
   than its epic's.
