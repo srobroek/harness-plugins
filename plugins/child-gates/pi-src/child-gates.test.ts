@@ -167,14 +167,26 @@ describe("child-gates registration plan", () => {
     expect(plan.missingPackages).toContain("@acme/pi-gate")
   })
 
-  test("a configured or still-installed pi-safety never blocks a launch: it is ignored with a notice", () => {
+  describe("retired pi-safety", () => {
     const safety = "@srobroek/pi-safety"
-    const plan = buildRegistrationPlan(readerFor({ [safety]: { root: "/agent/npm/node_modules/safety" } }), [safety])
-    expect(DEFAULT_PACKAGES).not.toContain(safety)
-    expect(plan.retiredPackages).toEqual([safety])
-    expect(plan.brokenPackages).toEqual([])
-    expect(plan.registeredPackages).not.toContain(safety)
-    expect(plan.missingPackages).not.toContain(safety)
+    const installed = { [safety]: { root: "/agent/npm/node_modules/safety", extensions: ["./index.js"], files: { "./index.js": "/safety/index.js" } } }
+    const expectNoticeOnly = (plan: ReturnType<typeof buildRegistrationPlan>) => {
+      expect(DEFAULT_PACKAGES).not.toContain(safety)
+      expect(plan.retiredPackages).toEqual([safety])
+      expect(plan.brokenPackages).toEqual([])
+      expect(plan.registeredPackages).not.toContain(safety)
+      expect(plan.extensions.map((extension) => extension.path)).not.toContain("/safety/index.js")
+      expect(plan.missingPackages).not.toContain(safety)
+    }
+    test("installed but not listed: noticed, never registered or blocking", () => {
+      expectNoticeOnly(buildRegistrationPlan(readerFor(installed), []))
+    })
+    test("listed but not installed: noticed, never missing", () => {
+      expectNoticeOnly(buildRegistrationPlan(readerFor({}), [safety]))
+    })
+    test("installed and listed: noticed once", () => {
+      expectNoticeOnly(buildRegistrationPlan(readerFor(installed), [safety]))
+    })
   })
 
   test("other skills-only extras stay fail-closed", () => {

@@ -150,6 +150,10 @@ function buildRegistrationPlan(readPackage, extraPackages = [], packageNames = D
     if (packageHasExtension)
       registeredPackages.push(name);
   }
+  for (const name of RETIRED_PACKAGES) {
+    if (!seenPackages.has(name) && readPackage(name))
+      retiredPackages.push(name);
+  }
   return { extensions, registeredPackages, missingPackages, brokenPackages, retiredPackages };
 }
 function resolveInside(root, extension) {

@@ -45,7 +45,7 @@ export type PackageReader = (name: string) => {
 export const RETIRED_PACKAGES: readonly string[] = ["@srobroek/pi-chezmoi-editor", "@srobroek/pi-safety"]
 
 export type RegistrationPlan = {
-  /** Retired package names the configuration still lists; ignored, never fatal. */
+  /** Retired package names the configuration lists or pi still has installed; ignored, never fatal. */
   retiredPackages: string[]
   extensions: Array<{ id: string; path: string }>
   registeredPackages: string[]
@@ -121,6 +121,11 @@ export function buildRegistrationPlan(
       extensions.push({ id: extensionId(name, index), path: extensionPath })
     }
     if (packageHasExtension) registeredPackages.push(name)
+  }
+
+  // An installed retired package is noticed even when the configuration never lists it; it is never registered.
+  for (const name of RETIRED_PACKAGES) {
+    if (!seenPackages.has(name) && readPackage(name)) retiredPackages.push(name)
   }
 
   return { extensions, registeredPackages, missingPackages, brokenPackages, retiredPackages }

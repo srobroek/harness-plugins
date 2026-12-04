@@ -20,7 +20,7 @@ ignores a listed or installed `@srobroek/pi-safety` with a notice and never bloc
 ## How it works
 
 pi-subagents' foreground children load no ambient extensions. A child runs without cc-safety-net and
-without the safety extension unless both are required child extensions. This package's pi
+the Beads gates unless they are required child extensions. This package's pi
 extension, `pi/extensions/child-gates.js` (from `pi-src/child-gates.ts`), registers them through
 pi-subagents' API
 ([Required host extensions](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#required-host-extensions)).
@@ -244,9 +244,8 @@ These limits come from pi-subagents 0.90.0:
   extensions that it saved at its own launch. Launches stay refused for any other
   source: no source, a file outside pi-subagents, or another inline name.
 - A child that inherited no gates starts its own children with no gates, the same as its parent.
-  That happens only when the top-level session runs without child-gates. The safety extension
-  warns about that at session start and in `/safety`. The fix is to load child-gates in the
-  top-level session.
+  That happens only when the top-level session runs without child-gates. The fix is to load
+  child-gates in the top-level session.
 - child-gates trusts the label. pi builds the inline source from the name of the factory. A
   trusted SDK host can name its own factory `pi-subagents:fanout-child`, and then it gets the
   child behavior. Pi treats such a host as trusted code.

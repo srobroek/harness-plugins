@@ -129,7 +129,7 @@ packages that differ are listed in `fix.projectDrift`; trust the clone and run
 ### The gate plan (advisory)
 
 The `child-gates` check reads a gate plan from a `child-gates-plan --json` command when a
-machine has one. No plugin in this repository ships that command any more, so the check is
+machine has one on PATH. The child-gates package ships `child-gates-plan.js` but exposes no CLI binary, and no plugin in this repository ships that command, so the check is
 usually `skip`. Its shape is an assumption, read only
 through one adapter (`parseGatePlan` in `pi-src/plan.ts`). The probe reports three distinct
 states: `unavailable` (no command), `invalid` (it exited nonzero, or its output is not a

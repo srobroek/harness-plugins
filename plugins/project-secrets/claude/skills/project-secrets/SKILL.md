@@ -19,7 +19,7 @@ for values the user has (`references/store.md`).
   - `fnox get`, `fnox export`, `fnox env`, `fnox list --values`
   - `op read`, `cat .env`, `echo $KEY`
 - Run `op` directly, except the forms in
-  `references/store.md` and an approved `op vault create`. The op-guard refuses the rest:
+  `references/store.md` and an approved `op vault create`. Never run these:
   - `--reveal`
   - `op item get`
   - `op read`
