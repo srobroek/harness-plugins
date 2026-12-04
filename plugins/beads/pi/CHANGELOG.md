@@ -1,3 +1,9 @@
+## beads [2.1.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.0.1...beads--v2.1.0) (2026-12-04)
+
+### Features
+
+* **beads:** return compact JSON from beads_overview by default ([54b2daa](https://github.com/srobroek/harness-plugins/commit/54b2daaa6ca3d2143a3b8a24a53823ac9ac2ae5c))
+
 ## beads [2.0.1](https://github.com/srobroek/harness-plugins/compare/beads--v2.0.0...beads--v2.0.1) (2026-12-04)
 
 ## beads [2.0.0](https://github.com/srobroek/harness-plugins/compare/beads--v1.11.1...beads--v2.0.0) (2026-12-04)
