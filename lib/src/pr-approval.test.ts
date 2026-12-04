@@ -29,6 +29,27 @@ describe("reviewApproval (strict, review-only)", () => {
   })
 })
 
+describe("reviewApproval with comments: the author's verdict comment", () => {
+  const comment = (user: string, body: string) => ({ user: { login: user }, body })
+  test.each([
+    ["the author's verdict naming the sha", [], [[comment("bot", `VERDICT: APPROVE ${SHA}`)]], true],
+    ["the sha on a later line", [], [[comment("bot", `VERDICT: APPROVE\nreviewed ${SHA}`)]], true],
+    ["the author login in another case", [], [[comment("Bot", `VERDICT: APPROVE ${SHA}`)]], true],
+    ["a verdict naming an older sha", [], [[comment("bot", `VERDICT: APPROVE ${OLD}`)]], false],
+    ["a verdict by someone else", [], [[comment("rev", `VERDICT: APPROVE ${SHA}`)]], false],
+    ["a verdict that is not the first line", [], [[comment("bot", `looks fine\nVERDICT: APPROVE ${SHA}`)]], false],
+    ["a request-changes verdict", [], [[comment("bot", `VERDICT: REQUEST_CHANGES ${SHA}`)]], false],
+    ["a verdict while a reviewer requests changes", [review("rev", "CHANGES_REQUESTED")], [[comment("bot", `VERDICT: APPROVE ${SHA}`)]], false],
+    ["an unreadable comment list", [], { message: "Not Found" }, false],
+  ])("%s", (_name, reviews, comments, ok) => {
+    expect(reviewApproval(reviews, "bot", SHA, { comments }).ok).toBe(ok)
+  })
+
+  test("without comments the same verdict does not count", () => {
+    expect(reviewApproval([], "bot", SHA).ok).toBe(false)
+  })
+})
+
 describe("githubApproval comment verdicts are an option", () => {
   const payload = {
     author: { login: "bot" },
