@@ -142,45 +142,53 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const helper = join(EXTENSION_DIR, "../skills/beads-evidence/work_check.py")
   const verify = deps.verifyProgress ?? verifyWithHelper(helper)
 
-  const cachedPinFor = (cwd: string): string | undefined => {
-    const hit = pins.get(cwd)
-    if (hit !== undefined && now() - hit.at < PIN_CACHE_MS) return hit.pin
+  const freshPinFor = (cwd: string): string | undefined => {
     const pin = pinFor(cwd)
     pins.set(cwd, { at: now(), pin })
     return pin
   }
-
-  // Tools this instance deactivated for want of a store; only these come back when one appears,
-  // so a tool the user turned off stays off.
-  const hiddenTools = new Set<string>()
-  const skillsDirectory = deps.skillsDirectory ?? join(EXTENSION_DIR, "../skills")
-  /** Activate or deactivate the Beads tools for `cwd`, and return its surface. */
-  const applySurface = (cwd: string) => {
-    const surface = beadsSurfaceFor(cwd, baseEnv(), cachedPinFor)
-    const active = pi.getActiveTools()
-    if (!surface.tools) {
-      const off = active.filter((name) => BEADS_PI_TOOLS.includes(name))
-      for (const name of off) hiddenTools.add(name)
-      if (off.length > 0) pi.setActiveTools(active.filter((name) => !BEADS_PI_TOOLS.includes(name)))
-    } else if (hiddenTools.size > 0) {
-      pi.setActiveTools([...new Set([...active, ...hiddenTools])])
-      hiddenTools.clear()
-    }
-    return surface
+  const cachedPinFor = (cwd: string): string | undefined => {
+    const hit = pins.get(cwd)
+    if (hit !== undefined && now() - hit.at < PIN_CACHE_MS) return hit.pin
+    return freshPinFor(cwd)
   }
 
-  pi.on("session_start", (_event, ctx) => {
-    applySurface(ctx.cwd)
-  })
-  // Each run looks again, so a store `bd init` created shows from the next prompt on.
+  // Without a store the Beads tools leave the active list for one run only, so between runs the
+  // list is the user's own loadout: a loadout they pick there is never second-guessed.
+  let hiddenRun: { loadout: string[]; filtered: string[] } | undefined
+  const hideToolsForRun = () => {
+    if (hiddenRun !== undefined) return
+    const loadout = pi.getActiveTools()
+    const filtered = loadout.filter((name) => !BEADS_PI_TOOLS.includes(name))
+    if (filtered.length === loadout.length) return
+    pi.setActiveTools(filtered)
+    hiddenRun = { loadout, filtered }
+  }
+  const restoreToolsAfterRun = () => {
+    if (hiddenRun === undefined) return
+    const { loadout, filtered } = hiddenRun
+    hiddenRun = undefined
+    // A change made during the run (a tool search, a loadout the user picked) applies on top.
+    const current = pi.getActiveTools()
+    const removed = new Set(filtered.filter((name) => !current.includes(name)))
+    const added = current.filter((name) => !filtered.includes(name))
+    pi.setActiveTools([...new Set([...loadout.filter((name) => !removed.has(name)), ...added])])
+  }
+  const skillsDirectory = deps.skillsDirectory ?? join(EXTENSION_DIR, "../skills")
+
+  // Each run looks the store up afresh, so a store `bd init` just created shows on the next prompt.
   pi.on("before_agent_start", (event, ctx) => {
-    if (applySurface(ctx.cwd).skill) return undefined
+    if (beadsSurfaceFor(ctx.cwd, baseEnv(), freshPinFor).skill) return undefined
+    hideToolsForRun()
     const skills = event.systemPromptOptions.skills
     for (let index = skills.length - 1; index >= 0; index--) {
       const skill = skills[index]
       if (skill !== undefined && isInside(skill.filePath, skillsDirectory)) skills.splice(index, 1)
     }
     return undefined
+  })
+  pi.on("agent_settled", () => {
+    restoreToolsAfterRun()
   })
 
   const identityOf = (ctx: ExtensionContext): SessionIdentity => {

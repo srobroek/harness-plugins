@@ -336,40 +336,71 @@ describe("Beads surface without a store", () => {
     return event.systemPromptOptions.skills.map((skill) => skill.name)
   }
 
-  test("no store: the tools go inactive at session start and the skill leaves the prompt", async () => {
+  const settle = (f: ReturnType<typeof setup>) => f.emit("agent_settled", { type: "agent_settled" }, ctxFor(ROOT))
+
+  test("no store: the tools leave the active list for the run, the skill leaves the prompt, the loadout returns after", async () => {
     const f = setup({ skillsDirectory })
     expect(BEADS_PI_TOOLS).toEqual(beadsTools)
-    await f.emit("session_start", { type: "session_start", reason: "startup" }, ctxFor(ROOT))
-    expect(f.active()).toEqual(["read", "bash"])
     expect(await startRun(f)).toEqual(["rust"])
+    expect(f.active()).toEqual(["read", "bash"])
     // The shell gates still run: the bash call gets its actor prefix.
     expect((await f.bash("ls")).command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/root'; ls")
+    await settle(f)
+    expect(f.active()).toEqual(["read", "bash", ...beadsTools])
   })
 
   test("a store: the tools stay active and the skill stays listed", async () => {
     const f = setup({ skillsDirectory, pinFor: () => join(root, "ledger-store", ".beads") })
-    await f.emit("session_start", { type: "session_start", reason: "startup" }, ctxFor(ROOT))
-    expect(f.active()).toEqual(["read", "bash", ...beadsTools])
     expect(await startRun(f)).toEqual(["beads-guide", "rust"])
+    expect(f.active()).toEqual(["read", "bash", ...beadsTools])
   })
 
   test("a BEADS_DIR pin counts as a store", async () => {
     const f = setup({ skillsDirectory, env: { BEADS_DIR: join(root, "pinned", ".beads") } })
-    await f.emit("session_start", { type: "session_start", reason: "startup" }, ctxFor(ROOT))
+    expect(await startRun(f)).toEqual(["beads-guide", "rust"])
     expect(f.active()).toEqual(["read", "bash", ...beadsTools])
   })
 
-  test("a store created later brings back only the tools the plugin hid, from the next run on", async () => {
+  test("a tool the user turns off after Beads hid the tools stays off once a store appears", async () => {
     let store: string | undefined
-    let clock = 0
-    const f = setup({ skillsDirectory, pinFor: () => store, now: () => clock })
+    const f = setup({ skillsDirectory, pinFor: () => store })
+    expect(await startRun(f)).toEqual(["rust"])
+    await settle(f)
     f.pi.setActiveTools(f.active().filter((name) => name !== "beads_formulas"))
-    await f.emit("session_start", { type: "session_start", reason: "startup" }, ctxFor(ROOT))
-    expect(f.active()).toEqual(["read", "bash"])
     store = join(root, "initialised", ".beads")
-    clock += 10_000
     expect(await startRun(f)).toEqual(["beads-guide", "rust"])
     expect(f.active()).toEqual(["read", "bash", "beads_preflight", "beads_overview"])
+  })
+
+  test("a tool the user turned off before Beads hid the tools stays off", async () => {
+    const f = setup({ skillsDirectory })
+    f.pi.setActiveTools(f.active().filter((name) => name !== "beads_formulas"))
+    await startRun(f)
+    expect(f.active()).toEqual(["read", "bash"])
+    await settle(f)
+    expect(f.active()).toEqual(["read", "bash", "beads_preflight", "beads_overview"])
+  })
+
+  test("a loadout change made during the hidden run applies on top of the user's loadout", async () => {
+    const f = setup({ skillsDirectory })
+    await startRun(f)
+    f.pi.setActiveTools(["bash", "grep"])
+    await settle(f)
+    expect(f.active()).toEqual(["bash", ...beadsTools, "grep"])
+  })
+
+  test("a store created inside the pin cache window shows on the next run", async () => {
+    let store: string | undefined
+    const f = setup({ skillsDirectory, pinFor: () => store, now: () => 0 })
+    // A bash call and a run both look the store up and see none; the clock never moves.
+    await f.bash("bd init")
+    expect(await startRun(f)).toEqual(["rust"])
+    await settle(f)
+    store = join(root, "fresh", ".beads")
+    expect(await startRun(f)).toEqual(["beads-guide", "rust"])
+    expect(f.active()).toEqual(["read", "bash", ...beadsTools])
+    // The run's fresh lookup also refreshes the pin the bash gate uses.
+    expect((await f.bash("ls")).command).toContain(`export BEADS_DIR='${store}'`)
   })
 })
 

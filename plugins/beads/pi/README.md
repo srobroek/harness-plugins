@@ -176,8 +176,10 @@ plugin's write lock and prime context.
 ## Without a Beads store
 
 In a directory without a Beads store, OpenCode and pi leave out the Beads tools and skills.
-There they would only add text to every request. A directory has a store in either case:
+There they would only add text to every request. A directory has a store in any of these
+cases:
 
+- On OpenCode, the plugin options name a store (`options.store`, see Project ledger store).
 - The environment sets `BEADS_DIR`. A pin that this plugin set and the process inherited
   from a pinned shell does not count.
 - The checkout resolves a `.beads` the way the store pin does: its own, or the primary
@@ -192,10 +194,12 @@ The shell gates, the store pin and the session hooks run either way. `beadsSurfa
   store it registers no skills, no `beads_overview` or `beads_formulas` tool, and no
   `/beads-overview` command, which exists only to call `beads_overview`. A store created
   later shows after OpenCode restarts.
-- **pi** turns off `beads_preflight`, `beads_overview` and `beads_formulas` with
-  `pi.setActiveTools()` at session start. Before each run it also drops the package's own
-  skills from the prompt's skill list. Each run checks again, so a store made with `bd init`
-  shows from the next prompt on. Only the tools that the plugin turned off come back.
+- **pi** looks the store up afresh before each run, so a store made with `bd init` shows on
+  the next prompt. Without one, it turns off the three Beads tools with `pi.setActiveTools()`
+  for that run only. It also drops the package's own skills from the prompt's skill list.
+  When the run settles, the plugin puts back the loadout it found, plus any change made
+  during the run. Between runs the active list is the user's own, so a tool the user turns
+  off stays off.
 - **Claude Code** has no runtime API to hide a tool or a skill, so nothing changes there.
 
 The plugin hides `beads_preflight` as well, so a directory without Beads gets no Beads tool
@@ -422,8 +426,8 @@ exits 0, so Claude Code carries on without it.
 `pi/extensions/beads.js` (source `pi-src/beads.ts`) is a pi extension. It runs the shell decision
 above on every `bash` call, and it adds the subagent handoff check and the
 `beads_preflight`, `beads_formulas` and `beads_overview` tools and the `/beads-overview`
-command. The three tools are inactive in a directory without a Beads store (see Without a
-Beads store). It injects no context: install
+command. In a directory without a Beads store, the model's runs see none of the three tools (see
+Without a Beads store). It injects no context: install
 [`npm:pi-beads-companion`](https://www.npmjs.com/package/pi-beads-companion) beside it for
 `bd prime` and the selected issue.
 
