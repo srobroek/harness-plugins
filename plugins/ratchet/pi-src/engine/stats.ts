@@ -7,6 +7,7 @@
  * beta by continued fraction), so tests can compare them with reference values.
  */
 
+import { RELATIVE_EPSILON, snapDifference, stableMean, stableSd } from "./numeric.ts"
 import type { CaseMeans } from "./rows.ts"
 
 export type Direction = "higher" | "lower"
@@ -103,19 +104,12 @@ export function tQuantile(p: number, df: number): number {
 // ---------------------------------------------------------------- samples and comparisons
 
 export function mean(xs: readonly number[]): number {
-  if (xs.length === 0) return Number.NaN
-  let s = 0
-  for (const x of xs) s += x
-  return s / xs.length
+  return stableMean(xs)
 }
 
 /** Sample variance (n - 1 denominator); NaN below 2 samples. */
 export function variance(xs: readonly number[]): number {
-  if (xs.length < 2) return Number.NaN
-  const m = mean(xs)
-  let s = 0
-  for (const x of xs) s += (x - m) ** 2
-  return s / (xs.length - 1)
+  return stableSd(xs) ** 2
 }
 
 /** Orient a raw difference (candidate minus reference) so that positive is better. */
@@ -130,7 +124,7 @@ export const hasInterval = (c: Comparison): boolean => Number.isFinite(c.se) && 
 export function pairedComparison(orientedDiffs: readonly number[]): Comparison {
   const n = orientedDiffs.length
   const m = mean(orientedDiffs)
-  const sd = Math.sqrt(variance(orientedDiffs))
+  const sd = stableSd(orientedDiffs)
   if (n < 2) return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN }
   return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1 }
 }
@@ -147,13 +141,25 @@ export function welchComparison(
 ): Comparison {
   const nA = candidate.length
   const nB = reference.length
-  const diff = orient(direction, mean(candidate) - mean(reference))
+  const diff = orient(direction, stableMean(candidate) - stableMean(reference))
   if (nA < 2 || nB < 2) return { n: Math.min(nA, nB), mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN }
-  const qA = variance(candidate) / nA
-  const qB = variance(reference) / nB
-  const se = Math.sqrt(qA + qB)
-  const df = qA + qB === 0 ? nA + nB - 2 : (qA + qB) ** 2 / (qA ** 2 / (nA - 1) + qB ** 2 / (nB - 1))
-  return { n: Math.min(nA, nB), mean: diff, sd: se, se, df }
+  // Standard errors of the arms, then everything relative to the larger one: no squaring underflows.
+  const seA = stableSd(candidate) / Math.sqrt(nA)
+  const seB = stableSd(reference) / Math.sqrt(nB)
+  const scale = Math.max(seA, seB)
+  const n = Math.min(nA, nB)
+  if (scale === 0) {
+    // No spread: a difference at rounding size is exactly no difference.
+    const magnitude = Math.max(Math.abs(stableMean(candidate)), Math.abs(stableMean(reference)))
+    const flat = Math.abs(diff) <= RELATIVE_EPSILON * magnitude
+    return { n, mean: flat ? 0 : diff, sd: 0, se: 0, df: nA + nB - 2 }
+  }
+  if (!Number.isFinite(scale)) return { n, mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN }
+  const qA = (seA / scale) ** 2
+  const qB = (seB / scale) ** 2
+  const se = scale * Math.sqrt(qA + qB)
+  const df = (qA + qB) ** 2 / (qA ** 2 / (nA - 1) + qB ** 2 / (nB - 1))
+  return { n, mean: diff, sd: se, se, df }
 }
 
 /**
@@ -171,7 +177,7 @@ export function pairedCaseDifferences(
     const a = Object.hasOwn(candidate, caseId) ? candidate[caseId]?.[metric] : undefined
     const b = Object.hasOwn(reference, caseId) ? reference[caseId]?.[metric] : undefined
     if (a === undefined || b === undefined) continue
-    out.push({ caseId, diff: orient(direction, a - b) })
+    out.push({ caseId, diff: orient(direction, snapDifference(a, b)) })
   }
   return out
 }
