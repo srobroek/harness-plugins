@@ -325,14 +325,14 @@ describe("wake delivery", () => {
 })
 
 describe("tool schema", () => {
-  test("ratchet_init offers neither a final holdout nor a pull request", async () => {
+  test("ratchet_init offers the final holdout and the pull request setting", async () => {
     const f = fakePi()
     createRatchet(f.pi as never, deps)
     await f.commands.get("ratchet")?.handler("goal", fakeCtx(repo("schema"), f.entries))
     const init = f.tools.get("ratchet_init") as unknown as { parameters: { properties: Record<string, unknown> } }
-    expect(Object.keys(init.parameters.properties)).not.toContain("final_cases")
-    expect(JSON.stringify(init.parameters.properties.pr)).not.toContain("ready")
-    expect(JSON.stringify(init.parameters.properties.pr)).not.toContain("draft")
+    expect(Object.keys(init.parameters.properties)).toContain("final_cases")
+    expect(JSON.stringify(init.parameters.properties.pr)).toContain("ready")
+    expect(JSON.stringify(init.parameters.properties.pr)).toContain("draft")
   })
 })
 
@@ -435,6 +435,108 @@ describe("review fixes: analyzer spend", () => {
     expect(r?.isError).toBe(true)
     expect(r?.content[0]?.text).toContain("max_usd")
     expect(launched.length).toBe(before)
+  })
+  test("a capped deferred finish keeps blocking subagents and charging turns until publication settles", async () => {
+    const { f, ctx, worktree } = await activate(repo("pubcap"), "pubcap", { stop: { max_usd: 5 } })
+    approved(worktree, "pubcap")
+    const file = statePath(worktree, "pubcap")
+    // The deferred finish wrote the report and marked the run finished; the holdout and the pull request are still to run.
+    const s = readState(file)
+    if (!s) throw new Error("no state")
+    s.phase = "finished"
+    s.publishRequested = true
+    writeState(file, s)
+    const launch = () => Promise.all((f.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName: "subagent", toolCallId: "tc", input: { agent: "a", task: "t" } }, ctx)))
+    const turn = () => Promise.all((f.handlers.get("message_end") ?? []).map((h) => h({ type: "message_end", message: { role: "assistant", provider: "p", model: "m", usage: { input: 1, output: 1, cost: { total: 0.5 } } } }, ctx)))
+    const isBlocked = (rs: unknown[]) => rs.some((r) => (r as { block?: boolean } | undefined)?.block === true)
+    const ledger = () => {
+      try {
+        return readFileSync(join(runDir(worktree, "pubcap"), "spend.jsonl"), "utf8").trim().split("\n").filter(Boolean).length
+      } catch {
+        return 0
+      }
+    }
+    expect(isBlocked(await launch())).toBe(true)
+    await turn()
+    expect(ledger()).toBe(1)
+    // Publication settles: `published` is written and the marker cleared.
+    const done = readState(file)
+    if (!done) throw new Error("no state")
+    done.published = { finalNote: "n", pr: { status: "off", detail: "d" } }
+    done.publishRequested = false
+    writeState(file, done)
+    expect(isBlocked(await launch())).toBe(false)
+    await turn()
+    expect(ledger()).toBe(1)
+  })
+  test("a turn that started while publication was pending is charged although publication settled mid-turn", async () => {
+    const { f, ctx, worktree } = await activate(repo("pubturn"), "pubturn", { stop: { max_usd: 5 } })
+    approved(worktree, "pubturn")
+    const file = statePath(worktree, "pubturn")
+    const s = readState(file)
+    if (!s) throw new Error("no state")
+    s.phase = "finished"
+    s.publishRequested = true
+    writeState(file, s)
+    const fire = (name: string, ev: Record<string, unknown>) => Promise.all((f.handlers.get(name) ?? []).map((h) => h(ev, ctx)))
+    await fire("turn_start", { type: "turn_start" })
+    const done = readState(file)
+    if (!done) throw new Error("no state")
+    done.published = { finalNote: "n", pr: { status: "off", detail: "d" } }
+    done.publishRequested = false
+    writeState(file, done)
+    await fire("message_end", { type: "message_end", message: { role: "assistant", provider: "p", model: "m", usage: { input: 1, output: 1, cost: { total: 0.5 } } } })
+    expect(readFileSync(join(runDir(worktree, "pubturn"), "spend.jsonl"), "utf8").trim().split("\n")).toHaveLength(1)
+    // The next turn starts after settlement: it is not charged.
+    await fire("turn_end", { type: "turn_end" })
+    await fire("turn_start", { type: "turn_start" })
+    await fire("message_end", { type: "message_end", message: { role: "assistant", provider: "p", model: "m", usage: { input: 1, output: 1, cost: { total: 0.5 } } } })
+    expect(readFileSync(join(runDir(worktree, "pubturn"), "spend.jsonl"), "utf8").trim().split("\n")).toHaveLength(1)
+  })
+  test("a pending analyzer receipt survives a reload and is recorded as unknown spend at finish", async () => {
+    const { f, ctx, worktree } = await activate(repo("pendrl"), "pendrl")
+    approved(worktree, "pendrl")
+    await Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "t", input: { agent: "x", task: "t" }, details: { mode: "single", runId: "bg-r", asyncId: "bg-r", results: [] } }, ctx)))
+    expect(readState(statePath(worktree, "pendrl"))?.pendingAnalyzers).toEqual(["bg-r"])
+    const g = fakePi()
+    createRatchet(g.pi as never, { ...deps, pollMs: 1_000_000 })
+    const c2 = fakeCtx(worktree, [{ type: "custom", customType: "ratchet-run", data: { run: "pendrl", worktree } }])
+    for (const h of g.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, c2)
+    const fin = await g.tools.get("ratchet_finish")?.execute("3", {}, undefined, undefined, c2)
+    expect(readFileSync((fin?.details as { report: string } | undefined)?.report ?? "", "utf8")).toContain("WARNING: the cost of analyzer run bg-r")
+    expect(readState(statePath(worktree, "pendrl"))?.unknownSpend).toEqual(["bg-r"])
+    // Its completion settles the persisted id.
+    for (const h of g.busHandlers.get("subagent:async-complete") ?? []) h({ runId: "bg-r", totalCost: { inputTokens: 1, outputTokens: 1, costUsd: 0.4 } })
+    expect(readState(statePath(worktree, "pendrl"))?.pendingAnalyzers ?? []).toEqual([])
+    expect(readFileSync(join(runDir(worktree, "pendrl"), "spend.jsonl"), "utf8")).toContain("0.4")
+  })
+  test("a finished run accepts no new analyzer receipt and no unowned completion", async () => {
+    const { f, ctx, worktree } = await activate(repo("pendfn"), "pendfn")
+    approved(worktree, "pendfn")
+    const file = statePath(worktree, "pendfn")
+    const s = readState(file)
+    if (!s) throw new Error("no state")
+    s.phase = "finished"
+    s.published = { finalNote: "n", pr: { status: "off", detail: "d" } }
+    writeState(file, s)
+    const tr = (details: Record<string, unknown>) => Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "t", input: { agent: "x", task: "t" }, details }, ctx)))
+    await tr({ mode: "single", runId: "bg-x", asyncId: "bg-x", results: [] })
+    await tr({ runId: "fg-x", totalCost: 0.4 })
+    for (const h of f.busHandlers.get("subagent:async-complete") ?? []) h({ runId: "bg-y", totalCost: { inputTokens: 1, outputTokens: 1, costUsd: 0.4 } })
+    expect(readState(file)?.pendingAnalyzers ?? []).toEqual([])
+    expect(existsSync(join(runDir(worktree, "pendfn"), "spend.jsonl"))).toBe(false)
+  })
+  test("a background analyzer pending at finish is recorded as unknown spend, and its late cost still reaches the ledger", async () => {
+    const { f, ctx, worktree } = await activate(repo("pendfin"), "pendfin")
+    approved(worktree, "pendfin")
+    await Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "t", input: { agent: "x", task: "t" }, details: { mode: "single", runId: "bg-f", asyncId: "bg-f", results: [] } }, ctx)))
+    const fin = await f.tools.get("ratchet_finish")?.execute("3", {}, undefined, undefined, ctx)
+    const report = readFileSync((fin?.details as { report: string } | undefined)?.report ?? "", "utf8")
+    expect(report).toContain("WARNING: the cost of analyzer run bg-f")
+    for (const h of f.busHandlers.get("subagent:async-complete") ?? []) h({ runId: "bg-f", totalCost: { inputTokens: 1, outputTokens: 1, costUsd: 0.4 } })
+    const lines = readFileSync(join(runDir(worktree, "pendfin"), "spend.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    expect(lines.map((l) => l.cost_usd)).toEqual([0.4])
+    expect(readState(statePath(worktree, "pendfin"))?.unknownSpend).toEqual(["bg-f"])
   })
   describe("background analyzer", () => {
     const receipt = (f: ReturnType<typeof fakePi>, ctx: unknown, id: string) =>
@@ -738,5 +840,42 @@ describe("review fixes: analyzer spend", () => {
       expect(extractCost({ success: false })).toBeUndefined()
       expect(extractCost({ totalCost: { costUsd: 0 } })).toBe(0)
     })
+  })
+})
+
+describe("a live publication", () => {
+  test("blocks ratchet_init, and a shutdown stops it before any push or forge call", async () => {
+    const calls: string[][] = []
+    const runCmd: RatchetDeps["runCmd"] = (cmd, args) => {
+      calls.push([cmd, ...args])
+      return { code: 0, stdout: cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "git@github.com:o/r.git\n", stderr: "" }
+    }
+    const f = fakePi()
+    createRatchet(f.pi as never, { ...deps, runCmd, worktreeRoot: join(root, "pubhold-wt") })
+    const dir = repo("pubhold")
+    const ctx = fakeCtx(dir, f.entries)
+    await f.commands.get("ratchet")?.handler("make score higher", ctx)
+    const init = await f.tools.get("ratchet_init")?.execute("1", { ...initParams("pubhold"), final_cases: ["f1"] }, undefined, undefined, ctx)
+    if (!init) throw new Error("ratchet_init is not registered")
+    const worktree = (init.details as { worktree: string }).worktree
+    approved(worktree, "pubhold")
+    // A kept change: the holdout has something to measure, and its launch never completes, so it stays open.
+    writeFileSync(join(worktree, "src", "a.txt"), "2\n")
+    git(worktree, "commit", "-q", "-am", "v1")
+    const file = statePath(worktree, "pubhold")
+    const s = readState(file)
+    if (!s) throw new Error("no state")
+    s.best = { variant: "v1", sha: git(worktree, "rev-parse", "HEAD") }
+    writeState(file, s)
+    const finish = f.tools.get("ratchet_finish")?.execute("2", {}, undefined, undefined, ctx)
+    await new Promise((r) => setTimeout(r, 100))
+    const refused = await f.tools.get("ratchet_init")?.execute("3", initParams("pubhold2"), undefined, undefined, ctx)
+    expect(refused?.isError).toBe(true)
+    expect(refused?.content[0]?.text).toContain("run pubhold is publishing; wait for it or /reload to interrupt it")
+    const before = calls.length
+    await Promise.all((f.handlers.get("session_shutdown") ?? []).map((h) => h({ type: "session_shutdown" }, ctx)))
+    await finish
+    expect(calls.slice(before).filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+    expect(calls.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
   })
 })

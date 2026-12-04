@@ -6,6 +6,7 @@
  */
 
 import { existsSync, readFileSync } from "node:fs"
+import type { ModelPrice } from "./engine/spend.ts"
 import type { JobDone, JobSpec, StopReason } from "./jobs.ts"
 import { runMeasurement } from "./runner.ts"
 import { appendSpend, runSpend } from "./spend-scan.ts"
@@ -14,18 +15,24 @@ import { checkoutApproved, restoreBranch } from "./workspace.ts"
 
 const CHECK_MS = 200
 
-/** Why the job must stop now, or undefined. Pure over the clock and the files. */
-export function stopReason(spec: JobSpec, nowMs: number): StopReason | undefined {
-  if (existsSync(spec.stopFile)) return "stop_file"
-  const { deadlineAtMs, maxUsd, prices } = spec.limits
+/** The caps of a job or of a measurement that runs in the plugin process. */
+export type Caps = { stopFile: string; runDir: string; limits: JobSpec["limits"]; /** Live registry lookup for a model that no configured price covers. */ registry?: (model: string) => ModelPrice | undefined }
+
+/** Why a measurement must stop now, or undefined. Pure over the clock and the files. */
+export function capReason(caps: Caps, nowMs: number): StopReason | undefined {
+  if (existsSync(caps.stopFile)) return "stop_file"
+  const { deadlineAtMs, maxUsd, prices } = caps.limits
   if (deadlineAtMs !== null && nowMs >= deadlineAtMs) return "max_wall"
   if (maxUsd !== null) {
-    const spend = runSpend(spec.runDir, { overrides: prices })
+    const spend = runSpend(caps.runDir, { overrides: prices, registry: caps.registry })
     if (spend.usd >= maxUsd) return "max_usd"
     if (spend.unpriced.length > 0) return "unpriced_model"
   }
   return undefined
 }
+
+/** Why the job must stop now, or undefined. */
+export const stopReason = (spec: JobSpec, nowMs: number): StopReason | undefined => capReason(spec, nowMs)
 
 export async function runJob(spec: JobSpec, now: () => number = Date.now): Promise<JobDone> {
   const base = { id: spec.id, finishedAtMs: 0 }

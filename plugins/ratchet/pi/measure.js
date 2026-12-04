@@ -1854,6 +1854,7 @@ function runSpend(runDir, book) {
 // plugins/ratchet/pi-src/state.ts
 import { existsSync as existsSync6, mkdirSync as mkdirSync4, readFileSync as readFileSync5, renameSync as renameSync2, writeFileSync as writeFileSync3 } from "fs";
 import { dirname as dirname4, join as join5 } from "path";
+var dirs = new Map;
 function writeJsonAtomic(file, data) {
   mkdirSync4(dirname4(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
@@ -1864,14 +1865,14 @@ function writeJsonAtomic(file, data) {
 
 // plugins/ratchet/pi-src/measure.ts
 var CHECK_MS = 200;
-function stopReason(spec, nowMs) {
-  if (existsSync7(spec.stopFile))
+function capReason(caps, nowMs) {
+  if (existsSync7(caps.stopFile))
     return "stop_file";
-  const { deadlineAtMs, maxUsd, prices } = spec.limits;
+  const { deadlineAtMs, maxUsd, prices } = caps.limits;
   if (deadlineAtMs !== null && nowMs >= deadlineAtMs)
     return "max_wall";
   if (maxUsd !== null) {
-    const spend = runSpend(spec.runDir, { overrides: prices });
+    const spend = runSpend(caps.runDir, { overrides: prices, registry: caps.registry });
     if (spend.usd >= maxUsd)
       return "max_usd";
     if (spend.unpriced.length > 0)
@@ -1879,6 +1880,7 @@ function stopReason(spec, nowMs) {
   }
   return;
 }
+var stopReason = (spec, nowMs) => capReason(spec, nowMs);
 async function runJob(spec, now = Date.now) {
   const base = { id: spec.id, finishedAtMs: 0 };
   const abort = new AbortController;
@@ -1929,6 +1931,7 @@ async function main() {
 if (/measure\.(js|ts)$/.test(process.argv[1] ?? ""))
   await main();
 export {
+  capReason,
   runJob,
   stopReason
 };
