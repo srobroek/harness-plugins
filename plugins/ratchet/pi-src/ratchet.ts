@@ -5,4 +5,10 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 
-export default function ratchet(_pi: ExtensionAPI): void {}
+export type RatchetDeps = Record<string, unknown>
+
+export function createRatchet(_pi: ExtensionAPI, _deps: RatchetDeps = {}): void {}
+
+export default function ratchet(pi: ExtensionAPI): void {
+  createRatchet(pi)
+}

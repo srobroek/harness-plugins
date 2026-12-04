@@ -1,0 +1,125 @@
+/**
+ * Pilot table (spec: Pilot). Pure: from two baseline measurements it reports the noise of each metric and,
+ * per preset, the minimum detectable effect (after Holm), the time and the spend of one round and of a run.
+ */
+
+import type { MetricRole, PresetName, RigorKnobs } from "./rigor.ts"
+import { armsPerRound } from "./rigor.ts"
+import type { ResultRow } from "./rows.ts"
+import { mdePaired, mdeWelch, mean, variance } from "./stats.ts"
+
+export type PilotMetric = { name: string; role: MetricRole }
+
+export type NoiseStat = { mean: number; sd: number; n: number }
+
+export type PresetRow = {
+  preset: PresetName
+  ok: boolean
+  /** Why the preset cannot form an interval, when `ok` is false. */
+  refusal?: string
+  reps: number
+  interleave: boolean
+  executionsPerRound: number
+  /** `mde`: the smallest change the gate detects with 80% power. `min_effect`: the point-estimate threshold of light. */
+  kind: "mde" | "min_effect"
+  /** Per target metric. NaN becomes null. */
+  threshold: Record<string, number | null>
+  roundSeconds: number
+  roundUsd: number
+  runSeconds: number
+  runUsd: number
+}
+
+export type PilotTableInput = {
+  /** The baseline measured twice: one array of rows per measurement. */
+  runs: readonly (readonly ResultRow[])[]
+  metrics: readonly PilotMetric[]
+  caseCount: number
+  /** Cases the held-out test split would hold for each preset that splits (0 when none). */
+  presets: readonly { name: PresetName; knobs: RigorKnobs }[]
+  maxRounds: number
+  concurrency: number
+  wallPerExecutionS: number
+  usdPerExecution: number
+}
+
+/** Within-case spread of each metric, pooled over the cases and the two measurements. */
+export function noiseSummary(runs: readonly (readonly ResultRow[])[]): Record<string, NoiseStat> {
+  const byKey = new Map<string, number[]>()
+  for (const rows of runs)
+    for (const row of rows)
+      for (const [metric, value] of Object.entries(row.metrics)) {
+        const key = `${metric}\u0000${row.case}`
+        byKey.set(key, [...(byKey.get(key) ?? []), value])
+      }
+  const perMetric = new Map<string, { values: number[][] }>()
+  for (const [key, values] of byKey) {
+    const metric = key.split("\u0000")[0] as string
+    const entry = perMetric.get(metric) ?? { values: [] }
+    entry.values.push(values)
+    perMetric.set(metric, entry)
+  }
+  const out: Record<string, NoiseStat> = {}
+  for (const [metric, { values }] of perMetric) {
+    const all = values.flat()
+    let ss = 0
+    let df = 0
+    for (const group of values)
+      if (group.length > 1) {
+        ss += variance(group) * (group.length - 1)
+        df += group.length - 1
+      }
+    out[metric] = { mean: mean(all), sd: df > 0 ? Math.sqrt(ss / df) : Number.NaN, n: all.length }
+  }
+  return out
+}
+
+const finite = (x: number): number | null => (Number.isFinite(x) ? x : null)
+
+export function pilotTable(input: PilotTableInput): PresetRow[] {
+  const noise = noiseSummary(input.runs)
+  const targets = input.metrics.filter((m) => m.role === "target")
+  return input.presets.map(({ name, knobs }): PresetRow => {
+    const arms = armsPerRound({ interleave: knobs.interleave, remeasureBaseline: knobs.baselineRemeasureEvery !== null, parentIsBaseline: false })
+    const executions = knobs.reps * input.caseCount * arms
+    const roundSeconds = (executions * input.wallPerExecutionS) / Math.max(1, knobs.concurrency)
+    const base = {
+      preset: name,
+      reps: knobs.reps,
+      interleave: knobs.interleave,
+      executionsPerRound: executions,
+      roundSeconds,
+      roundUsd: executions * input.usdPerExecution,
+      runSeconds: roundSeconds * input.maxRounds,
+      runUsd: executions * input.usdPerExecution * input.maxRounds,
+    }
+    if (!knobs.intervals) {
+      const threshold: Record<string, number | null> = {}
+      for (const t of targets) threshold[t.name] = finite(Math.abs(noise[t.name]?.mean ?? Number.NaN) * knobs.minEffectFraction)
+      return { ...base, ok: true, kind: "min_effect", threshold }
+    }
+    const singleCase = input.caseCount === 1
+    const samples = singleCase ? knobs.reps : input.caseCount
+    if (samples < 2)
+      return {
+        ...base,
+        ok: false,
+        refusal: singleCase ? `${knobs.reps} rep cannot form an interval for one case` : "fewer than 2 cases cannot form an interval",
+        kind: "mde",
+        threshold: Object.fromEntries(targets.map((t) => [t.name, null])),
+      }
+    const alpha = 1 - knobs.level
+    const threshold: Record<string, number | null> = {}
+    for (const t of targets) {
+      const sd = noise[t.name]?.sd ?? Number.NaN
+      if (singleCase) {
+        threshold[t.name] = finite(knobs.interleave ? mdePaired(sd * Math.SQRT2, knobs.reps, alpha, targets.length) : mdeWelch(sd, knobs.reps, sd, knobs.reps, alpha, targets.length))
+      } else {
+        // The gate pairs per-case means over the reps, so the per-case difference has variance 2 sd^2 / reps.
+        const cases = knobs.split.enabled ? Math.max(2, Math.round(input.caseCount * knobs.split.testFraction)) : input.caseCount
+        threshold[t.name] = finite(mdePaired((sd * Math.SQRT2) / Math.sqrt(knobs.reps), cases, alpha, targets.length))
+      }
+    }
+    return { ...base, ok: true, kind: "mde", threshold }
+  })
+}
