@@ -9,7 +9,6 @@
 
 import { randomUUID } from "node:crypto"
 import { existsSync, realpathSync, statSync } from "node:fs"
-import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { type BdInvocation, bdInvocations, flagEnabled, globalValue, invocationFromArgv } from "@srobroek/opencode-lib/bd-actor-gate"
 import {
@@ -22,7 +21,6 @@ import {
 import { EMBEDDED_PIN_ENV } from "@srobroek/opencode-lib/beads-pin"
 import { scanShell } from "@srobroek/opencode-lib/beads-shell"
 import { ambientStore, sessionPinFor } from "@srobroek/opencode-lib/beads-store"
-import { readBounded } from "@srobroek/opencode-lib/bounded-read"
 import { supervise } from "@srobroek/opencode-lib/subprocess"
 
 /** The longest a mutating command waits for its store's gate verification. */
@@ -538,10 +536,6 @@ export async function admitBdMutation(
     if (target === undefined ? !storeExcluded(command, cwd, env) : "unresolved" in target)
       return { block: true, reason: UNPLACED_WRITE }
     if (target === undefined || "unresolved" in target) continue
-    // `bd init` and `bd bootstrap` create the database a store's gates live in: before it exists
-    // there is nothing to verify, and verifying would refuse the very command that creates it.
-    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join(target.cwd, ".beads"), target.cwd, command, env))
-      continue
     const site = { cwd: target.cwd, env: storeEnvironment(env, target.store ?? target.beadsDir), store: target.store }
     sites.set(`${site.cwd}\0${site.env.BEADS_DIR ?? ""}`, site)
   }
@@ -553,110 +547,6 @@ export async function admitBdMutation(
     notice = admission?.notice === undefined ? (notice ?? admission) : admission
   }
   return notice
-}
-
-/** Verbs that create or adopt a ledger's database. */
-const LEDGER_CREATING_VERBS: Readonly<Record<string, true>> = { init: true, bootstrap: true }
-
-/**
- * Flags and variables that point `bd` at a Dolt server or its data, whose ledger may already
- * exist without a local directory (from the variables `bd` 1.3.1 reads).
- */
-const SERVER_FLAG = /^--(?:server|shared-server|proxied-server|external|database)(?:$|[-=])/u
-// `BD_DOLT_MODE` and `BEADS_DOLT_MODE` set the `dolt.mode` config key through bd's environment binding.
-const SERVER_VARIABLE =
-  "(?:BD|BEADS)_(?:DOLT_(?:MODE|SERVER|SHARED|PROXIED|DATA_DIR|PORT|AUTO_START|REMOTESAPI)|PROXIED_SERVER|SHARED_SERVER)\\w*"
-const SERVER_ENV = new RegExp(`^${SERVER_VARIABLE}$`, "u")
-const SERVER_IN_COMMAND = new RegExp(`\\b${SERVER_VARIABLE}`, "u")
-const CONFIG_ROOT_IN_COMMAND = /\b(?:HOME|XDG_CONFIG_HOME)\b/u
-/**
- * Config text that can select a server or proxied Dolt mode, read as raw text so that no
- * decoding can hide it: the words anywhere, comments included (a `#` inside a quoted value
- * would end a naive comment strip), and any backslash escape or `!` tag, through which a
- * double-quoted `"\u0073erver"` or a `!!binary` value decodes to `server` without spelling it.
- */
-const SERVER_CONFIG = /server|proxied|\\|!/iu
-
-/**
- * Every config file bd 1.3.1 merges for a command whose store is `store` and whose directory
- * is `cwd`: the user-level files, the first project `.beads/config.yaml` walking up from
- * `cwd`, the store's own, and the `config.local.yaml` beside each project-level one.
- */
-function configCandidates(store: string, cwd: string, env: NodeJS.ProcessEnv): string[] {
-  const home = env.HOME ?? homedir()
-  const files = [
-    join(home, ".beads", "config.yaml"),
-    join(home, ".config", "bd", "config.yaml"),
-    join(home, "Library", "Application Support", "bd", "config.yaml"),
-  ]
-  if (env.XDG_CONFIG_HOME) files.push(join(env.XDG_CONFIG_HOME, "bd", "config.yaml"))
-  const project = [store]
-  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-    if (existsSync(join(dir, ".beads", "config.yaml"))) {
-      project.push(join(dir, ".beads"))
-      break
-    }
-    if (dirname(dir) === dir) break
-  }
-  for (const beads of project) files.push(join(beads, "config.yaml"), join(beads, "config.local.yaml"))
-  return files
-}
-
-/**
- * Whether text read as UTF-8 is what bd decodes too: no replacement character (invalid UTF-8,
- * such as UTF-16 with a BOM), no byte-order mark, and no NUL (UTF-16 or UTF-32 without one).
- * bd's YAML reader accepts those encodings, so a setting in them would be invisible here.
- */
-function plainUtf8(text: string): boolean {
-  return !text.includes("\uFFFD") && !text.includes("\uFEFF") && !text.includes(String.fromCharCode(0))
-}
-
-/**
- * Whether `metadata.json` names embedded mode for bd as well as for this check. bd decodes it
- * into a Go struct, whose JSON keys match case-insensitively with the last one winning, so the
- * text must hold exactly one key spelled `dolt_mode` in any case, no escape that could spell
- * another, and that key must read `embedded`.
- */
-function embeddedMetadata(text: string): boolean {
-  if (!plainUtf8(text) || text.includes("\\") || (text.match(/dolt_mode/giu) ?? []).length !== 1) return false
-  try {
-    return (JSON.parse(text) as { dolt_mode?: unknown }).dolt_mode === "embedded"
-  } catch {
-    return false
-  }
-}
-
-/**
- * Whether `invocation` is a `bd init` or `bd bootstrap` that creates an embedded database in
- * a store that has none, so there are no gates to verify yet.
- *
- * It must be identified positively. The store's `metadata.json` reads and names embedded mode,
- * no config file bd merges names a server or proxied mode, the store holds no `embeddeddolt/`
- * or `dolt/` directory, and neither the command (a flag, a prefix, an `export` anywhere in it)
- * nor the environment selects a Dolt server. A server-mode ledger can exist with none of these
- * local directories, and anything unreadable counts as unknown, so every other case is verified.
- */
-function freshEmbeddedCreation(
-  invocation: BdInvocation,
-  store: string,
-  cwd: string,
-  command: string,
-  env: NodeJS.ProcessEnv,
-): boolean {
-  if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] !== true) return false
-  if ([...invocation.globals, ...invocation.args].some((word) => SERVER_FLAG.test(word))) return false
-  if (SERVER_IN_COMMAND.test(command)) return false
-  // A command that sets `HOME` or `XDG_CONFIG_HOME` can make bd load a user config this check never reads.
-  if (CONFIG_ROOT_IN_COMMAND.test(command)) return false
-  if (Object.entries(env).some(([name, value]) => SERVER_ENV.test(name) && value !== undefined && value !== "")) return false
-  const metadata = readBounded(join(store, "metadata.json"))
-  if (metadata.kind !== "text" || !embeddedMetadata(metadata.text)) return false
-  for (const file of configCandidates(store, cwd, env)) {
-    const config = readBounded(file)
-    if (config.kind === "unreadable") return false
-    if (config.kind === "text" && (!plainUtf8(config.text) || SERVER_CONFIG.test(config.text))) return false
-  }
-  return !["embeddeddolt", "dolt"].some((name) => existsSync(join(store, name)))
 }
 
 /**

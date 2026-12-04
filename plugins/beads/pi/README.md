@@ -13,12 +13,6 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    `--skip-hooks` when an existing hook is a binary executable.
 2. Gate admission: a mutating `bd` command waits for its store's automatic gates
    to be verified (`bd gate list`, plus `bd gate check` when one could resolve).
-   `bd init` and `bd bootstrap` skip this only for a store positively identified as fresh
-   and embedded. Its `metadata.json` says `dolt_mode: embedded`, no config file `bd` merges
-   (user, project, `config.local.yaml`) names a server, holds an escape or tag that could
-   decode to one, or is not plain UTF-8, it has no `embeddeddolt/` or `dolt/`
-   directory, and neither the command nor the environment selects a Dolt server or moves
-   `HOME`. Such a store has no gates to verify yet.
 3. An unparseable command is refused.
 4. `bd edit` is refused: it opens `$EDITOR` and hangs the session.
 5. `bd update --status closed|done` is refused in favour of `bd close --reason`.

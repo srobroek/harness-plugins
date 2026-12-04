@@ -3515,7 +3515,6 @@ async function decideEmbeddedWrite(parsed, cwd, env, callID, deadline = Date.now
 // plugins/beads/opencode/src/gate-admission.ts
 import { randomUUID } from "crypto";
 import { existsSync as existsSync3, realpathSync as realpathSync3, statSync as statSync3 } from "fs";
-import { homedir } from "os";
 import { dirname as dirname3, join as join2, resolve as resolve4 } from "path";
 
 // lib/src/beads-pin.ts
@@ -4105,8 +4104,6 @@ async function admitBdMutation(command, cwd, env, admitter, deadline, targetEnab
       return { block: true, reason: UNPLACED_WRITE };
     if (target === undefined || "unresolved" in target)
       continue;
-    if (freshEmbeddedCreation(invocation, target.store ?? target.beadsDir ?? join2(target.cwd, ".beads"), target.cwd, command, env))
-      continue;
     const site = { cwd: target.cwd, env: storeEnvironment(env, target.store ?? target.beadsDir), store: target.store };
     sites.set(`${site.cwd}\x00${site.env.BEADS_DIR ?? ""}`, site);
   }
@@ -4120,70 +4117,6 @@ async function admitBdMutation(command, cwd, env, admitter, deadline, targetEnab
     notice = admission?.notice === undefined ? notice ?? admission : admission;
   }
   return notice;
-}
-var LEDGER_CREATING_VERBS = { init: true, bootstrap: true };
-var SERVER_FLAG = /^--(?:server|shared-server|proxied-server|external|database)(?:$|[-=])/u;
-var SERVER_VARIABLE = "(?:BD|BEADS)_(?:DOLT_(?:MODE|SERVER|SHARED|PROXIED|DATA_DIR|PORT|AUTO_START|REMOTESAPI)|PROXIED_SERVER|SHARED_SERVER)\\w*";
-var SERVER_ENV = new RegExp(`^${SERVER_VARIABLE}$`, "u");
-var SERVER_IN_COMMAND = new RegExp(`\\b${SERVER_VARIABLE}`, "u");
-var CONFIG_ROOT_IN_COMMAND = /\b(?:HOME|XDG_CONFIG_HOME)\b/u;
-var SERVER_CONFIG = /server|proxied|\\|!/iu;
-function configCandidates(store, cwd, env) {
-  const home = env.HOME ?? homedir();
-  const files = [
-    join2(home, ".beads", "config.yaml"),
-    join2(home, ".config", "bd", "config.yaml"),
-    join2(home, "Library", "Application Support", "bd", "config.yaml")
-  ];
-  if (env.XDG_CONFIG_HOME)
-    files.push(join2(env.XDG_CONFIG_HOME, "bd", "config.yaml"));
-  const project = [store];
-  for (let dir = resolve4(cwd);; dir = dirname3(dir)) {
-    if (existsSync3(join2(dir, ".beads", "config.yaml"))) {
-      project.push(join2(dir, ".beads"));
-      break;
-    }
-    if (dirname3(dir) === dir)
-      break;
-  }
-  for (const beads of project)
-    files.push(join2(beads, "config.yaml"), join2(beads, "config.local.yaml"));
-  return files;
-}
-function plainUtf8(text) {
-  return !text.includes("\uFFFD") && !text.includes("\uFEFF") && !text.includes(String.fromCharCode(0));
-}
-function embeddedMetadata(text) {
-  if (!plainUtf8(text) || text.includes("\\") || (text.match(/dolt_mode/giu) ?? []).length !== 1)
-    return false;
-  try {
-    return JSON.parse(text).dolt_mode === "embedded";
-  } catch {
-    return false;
-  }
-}
-function freshEmbeddedCreation(invocation, store, cwd, command, env) {
-  if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] !== true)
-    return false;
-  if ([...invocation.globals, ...invocation.args].some((word) => SERVER_FLAG.test(word)))
-    return false;
-  if (SERVER_IN_COMMAND.test(command))
-    return false;
-  if (CONFIG_ROOT_IN_COMMAND.test(command))
-    return false;
-  if (Object.entries(env).some(([name, value]) => SERVER_ENV.test(name) && value !== undefined && value !== ""))
-    return false;
-  const metadata = readBounded(join2(store, "metadata.json"));
-  if (metadata.kind !== "text" || !embeddedMetadata(metadata.text))
-    return false;
-  for (const file of configCandidates(store, cwd, env)) {
-    const config = readBounded(file);
-    if (config.kind === "unreadable")
-      return false;
-    if (config.kind === "text" && (!plainUtf8(config.text) || SERVER_CONFIG.test(config.text)))
-      return false;
-  }
-  return !["embeddeddolt", "dolt"].some((name) => existsSync3(join2(store, name)));
 }
 function storeExcluded(command, cwd, env) {
   if (env.BEADS_DIR !== undefined && env.BEADS_DIR !== "")
@@ -7118,7 +7051,7 @@ function actorEnvironment(env, actor) {
   return { ...rest, BD_ACTOR: actor };
 }
 var TARGET_SELECTORS = ["-C", "--directory", "--db", "--database"];
-var LEDGER_CREATING_VERBS2 = { init: true, bootstrap: true };
+var LEDGER_CREATING_VERBS = { init: true, bootstrap: true };
 function ledgerWriteRefusal(command, cwd, env, options = {}) {
   const { configuredStore, identity = repoIdentity } = options;
   let refusal;
@@ -7129,7 +7062,7 @@ function ledgerWriteRefusal(command, cwd, env, options = {}) {
       unplaced ??= reason;
     },
     observe: ({ invocation, store, cwd: dir, beadsDir, beadsDirAssigned }) => {
-      if (refusal !== undefined || LEDGER_CREATING_VERBS2[invocation.verb] === true)
+      if (refusal !== undefined || LEDGER_CREATING_VERBS[invocation.verb] === true)
         return;
       if (beadsDirAssigned)
         return;
