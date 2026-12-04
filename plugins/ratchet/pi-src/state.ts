@@ -97,6 +97,8 @@ export type RunState = {
   baseBranch?: string
   /** What finish did after the report: the final holdout measurement and the pull request. */
   /** A finish was asked for during a measurement: the final measurement and the pull request run after its gate. */
+  /** The deferred finish was cancelled before its gate: the gate publishes nothing. Cleared when a fresh finish starts. */
+  finishCancelled?: boolean
   publishRequested?: boolean
   published?: { finalNote: string; pr: { status: "opened" | "off" | "skipped" | "failed"; url?: string; detail: string } }
   /** Analyzer run ids that finished without a recoverable cost. Survives a reload; a max_usd cap refuses launches while it is set. */

@@ -807,6 +807,82 @@ describe("frontier run on a temporary repository", () => {
     expect(calls.filter((c) => (c[0] === "git" && c[1] === "push") || c[0] === "gh")).toEqual([])
   })
 
+  test("a finish canceled during the re-measurement stays canceled after a reload, re-approval and resume: no pick, no push; a fresh finish works", async () => {
+    const calls: string[][] = []
+    const runCmd: Deps["runCmd"] = (cmd, args, cwd) => {
+      calls.push([cmd, ...args])
+      if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: `${git(cwd ?? ".", ...args)}\n`, stderr: "" }
+      return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "", stderr: "" }
+    }
+    const h = await running("fr-c3", { pr: "ready" }, { runCmd })
+    round(h, m(20, 150), BASE)
+    const abort = new AbortController()
+    const first = await h.run.finishAndPublish(abort.signal, pickCtx("m0"))
+    expect(first.text).toContain("Re-measuring")
+    abort.abort()
+    expect(h.run.state().finishCancelled).toBe(true)
+    // A new controller with a new authority: the old approval died with the old session.
+    const deps2: Deps = { ...h.deps, authority: new ApprovalAuthority() }
+    const run2 = Run.open(h.run.worktree, "fr-c3", deps2) as Run
+    expect(run2.state().finishCancelled).toBe(true)
+    expect((await run2.approve(ctx())).ok).toBe(true)
+    run2.resume()
+    const p = run2.state().pending
+    for (const arm of p?.arms ?? []) writeRows(run2, arm.variant, arm.variant.startsWith("v1") ? m(21, 150) : BASE)
+    finishJob(h, h.specs[h.specs.length - 1] as JobSpec)
+    const wake = run2.poll()
+    expect(wake?.message).toContain("cancelled")
+    const s = run2.state()
+    expect(s.phase).toBe("finished")
+    expect(s.finishRequested).toBe(false)
+    expect(s.publishRequested).toBeFalsy()
+    const dialog = pickCtx("m0")
+    expect(await run2.publishIfRequested(undefined, dialog)).toBeNull()
+    expect(dialog.asked).toHaveLength(0)
+    expect(calls.filter((c) => (c[0] === "git" && c[1] === "push") || c[0] === "gh")).toEqual([])
+    // A fresh, non-aborted finish clears the flag and publishes normally.
+    const again = pickCtx("m0")
+    const out = await run2.finishAndPublish(undefined, again)
+    expect(run2.state().finishCancelled).toBeFalsy()
+    expect(again.asked).toHaveLength(1)
+    expect(out.text).toContain("Frontier pick: m0")
+  })
+
+  test("the originating finish signal reaches the deferred pick: aborting it while the pick is open publishes nothing", async () => {
+    const all: string[][] = []
+    const runCmd: Deps["runCmd"] = (cmd, args, cwd) => {
+      all.push([cmd, ...args])
+      if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: `${git(cwd ?? ".", ...args)}\n`, stderr: "" }
+      return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "", stderr: "" }
+    }
+    const h = await running("fr-c4", { pr: "ready" }, { runCmd })
+    round(h, m(20, 150), BASE)
+    const abort = new AbortController()
+    expect((await h.run.finishAndPublish(abort.signal, pickCtx("m0"))).text).toContain("Re-measuring")
+    const wake = remeasured(h, { baseline: BASE, v1: m(21, 150) })
+    expect(wake).not.toContain("cancelled")
+    expect(h.run.state().publishRequested).toBe(true)
+    let release: (v: string) => void = () => {}
+    let asked = 0
+    const hold = { mode: "rpc", hasUI: true, ui: { select: () => {
+      asked++
+      return new Promise<string>((r) => {
+        release = r
+      })
+    }, input: async () => "", custom: async () => undefined as never } }
+    const pending = h.run.publishIfRequested(undefined, hold)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(asked).toBe(1)
+    abort.abort()
+    release("m1")
+    const out = await pending
+    expect(out?.ok).toBe(false)
+    expect(out?.text).toContain("publication interrupted")
+    expect(h.run.state().publishRequested).toBe(false)
+    expect(h.run.state().published).toBeUndefined()
+    expect(all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+  })
+
   test("a pick that throws clears the publication request, stops the spend guard and says nothing was published", async () => {
     const h = await running("fr-p1", { pr: "ready" })
     round(h, m(20, 150), BASE)

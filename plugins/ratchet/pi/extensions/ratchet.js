@@ -5757,8 +5757,9 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     if (s.finishRequested && s.phase !== "finished") {
       const done = this.finalizeInto(s, c);
       const pick = this.pickDue(s);
-      const cancelled = this.deferredAbort?.signal.aborted === true;
-      this.deferredAbort = undefined;
+      const cancelled = s.finishCancelled === true || this.deferredAbort?.signal.aborted === true;
+      if (cancelled)
+        this.deferredAbort = undefined;
       if (!cancelled && (done.text.includes(FINISH_MORE) || pick)) {
         s.publishRequested = true;
         this.publishOwned = true;
@@ -5966,6 +5967,10 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
   finish() {
     const s = this.state();
     const c = this.config();
+    if (s.finishCancelled) {
+      s.finishCancelled = false;
+      this.save(s);
+    }
     if (s.phase === "finished")
       return ok(`The run is already finished. Report: ${reportPath(this.worktree, this.run)}`);
     if (s.pending && this.needsApproval(s)) {
@@ -6046,6 +6051,15 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
   flight;
   publishAbort;
   deferredAbort;
+  persistFinishCancelled() {
+    try {
+      const s = this.state();
+      if (s.finishRequested && s.phase !== "finished") {
+        s.finishCancelled = true;
+        this.save(s);
+      }
+    } catch {}
+  }
   publishOwned = false;
   publishing() {
     return this.flight !== undefined;
@@ -6088,7 +6102,10 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
       this.save(s);
       return fail(PUBLICATION_INTERRUPTED);
     }
-    return this.finishAndPublish(signal, ctx, channels);
+    const origin = this.deferredAbort?.signal;
+    this.deferredAbort = undefined;
+    const joined = origin && signal ? AbortSignal.any([origin, signal]) : origin ?? signal;
+    return this.finishAndPublish(joined, ctx, channels);
   }
   pickDue(s) {
     const f = s.frontier;
@@ -6103,6 +6120,7 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
     const s = this.state();
     if (s.phase !== "finished") {
       this.deferredAbort = this.publishAbort;
+      signal?.addEventListener("abort", () => this.persistFinishCancelled(), { once: true });
       return out;
     }
     if (s.published)

@@ -880,14 +880,14 @@ describe("a live publication", () => {
     expect(calls.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
   })
 
-  test("a frontier publication waiting on the pick blocks ratchet_init, and a shutdown stops it: no push, no forge call", async () => {
+  test("a deferred frontier publication (finish asked during the re-measurement) waiting on the pick blocks ratchet_init, and a shutdown stops it: no push, no forge call", async () => {
     const calls: string[][] = []
     const runCmd: RatchetDeps["runCmd"] = (cmd, args) => {
       calls.push([cmd, ...args])
       return { code: 0, stdout: cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "git@github.com:o/r.git\n", stderr: "" }
     }
     const f = fakePi()
-    createRatchet(f.pi as never, { ...deps, runCmd, worktreeRoot: join(root, "pickhold-wt") })
+    createRatchet(f.pi as never, { ...deps, runCmd, pollMs: 20, worktreeRoot: join(root, "pickhold-wt") })
     const dir = repo("pickhold")
     let asked = 0
     const ctx = { ...fakeCtx(dir, f.entries), ui: { ...fakeCtx(dir).ui, select: () => {
@@ -905,19 +905,28 @@ describe("a live publication", () => {
     if (!s) throw new Error("no state")
     const frontier = seedFrontier(s.baseline.sha, [10, -100], 1)
     addContender(frontier, { cap: 5, parent: "least-explored", remeasureEvery: 5, banditMinChildren: 2 }, { variant: "v1", sha: s.baseline.sha, values: [20, -150], round: 1 })
+    frontier.roundsSinceRemeasure = 1
     s.frontier = frontier
-    s.phase = "finished"
-    s.finishedAtMs = 1
     writeState(file, s)
-    const finish = f.tools.get("ratchet_finish")?.execute("2", {}, undefined, undefined, ctx)
-    await new Promise((r) => setTimeout(r, 100))
+    // The finish waits for the re-measurement: the publication starts from the adapter's wake poll, through `publishers`.
+    const before = launched.length
+    const finish = await f.tools.get("ratchet_finish")?.execute("2", {}, undefined, undefined, ctx)
+    expect(finish?.content[0]?.text).toContain("Re-measuring")
+    const spec = launched[before] as { doneFile: string; id: string }
+    for (const arm of readState(file)?.pending?.arms ?? []) {
+      const rows = [0, 1, 2].map((rep) => ({ case: "default", rep, metrics: arm.variant.startsWith("baseline") ? { score: 10, size: 100 } : { score: 20, size: 150 }, gates: {}, status: "ok" }))
+      mkdirSync(join(runDir(worktree, "pickhold"), arm.variant), { recursive: true })
+      writeFileSync(join(runDir(worktree, "pickhold"), arm.variant, "results.jsonl"), rows.map((x) => `${JSON.stringify(x)}
+`).join(""))
+    }
+    writeFileSync(spec.doneFile, JSON.stringify({ id: spec.id, ok: true, launched: 1, stopped: false, issues: [], finishedAtMs: Date.now() }))
+    for (let i = 0; i < 100 && asked === 0; i++) await new Promise((r) => setTimeout(r, 50))
     expect(asked).toBe(1)
     const refused = await f.tools.get("ratchet_init")?.execute("3", initParams("pickhold2"), undefined, undefined, ctx)
     expect(refused?.isError).toBe(true)
     expect(refused?.content[0]?.text).toContain("run pickhold is publishing")
     await Promise.all((f.handlers.get("session_shutdown") ?? []).map((h) => h({ type: "session_shutdown" }, ctx)))
-    const done = await finish
-    expect(done?.isError).toBe(true)
+    await new Promise((r) => setTimeout(r, 200))
     expect(calls.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
     expect(readState(file)?.published).toBeUndefined()
     expect(readState(file)?.publishRequested).toBeFalsy()

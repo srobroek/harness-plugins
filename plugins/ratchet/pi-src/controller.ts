@@ -952,8 +952,9 @@ export class Run {
       // The outward steps run after this gate, once, without another command.
       const pick = this.pickDue(s)
       // The finish was cancelled while the measurement ran: the report stays local and nothing is picked or pushed.
-      const cancelled = this.deferredAbort?.signal.aborted === true
-      this.deferredAbort = undefined
+      const cancelled = s.finishCancelled === true || this.deferredAbort?.signal.aborted === true
+      // A live finish keeps its signal until the deferred publication takes it over.
+      if (cancelled) this.deferredAbort = undefined
       if (!cancelled && (done.text.includes(FINISH_MORE) || pick)) {
         s.publishRequested = true
         this.publishOwned = true
@@ -1190,6 +1191,11 @@ export class Run {
   finish(): Outcome {
     const s = this.state()
     const c = this.config()
+    // A fresh finish replaces an earlier cancelled one.
+    if (s.finishCancelled) {
+      s.finishCancelled = false
+      this.save(s)
+    }
     if (s.phase === "finished") return ok(`The run is already finished. Report: ${reportPath(this.worktree, this.run)}`)
     if (s.pending && this.needsApproval(s)) {
       // Nothing can gate the measurement without an approval: abandon it, so a stale pending job never blocks the run.
@@ -1276,6 +1282,18 @@ export class Run {
   private publishAbort: AbortController | undefined
   /** The cancellation of a finish that is waiting for a measurement's gate: the gate starts no publication once it fired. */
   private deferredAbort: AbortController | undefined
+  private persistFinishCancelled(): void {
+    try {
+      const s = this.state()
+      if (s.finishRequested && s.phase !== "finished") {
+        s.finishCancelled = true
+        this.save(s)
+      }
+    } catch {
+      // The run state is gone: nothing to persist.
+    }
+  }
+
   /** True once this instance itself asked for the outward steps. A reloaded instance never did: its predecessor's publication died with it. */
   private publishOwned = false
 
@@ -1322,7 +1340,11 @@ export class Run {
       this.save(s)
       return fail(PUBLICATION_INTERRUPTED)
     }
-    return this.finishAndPublish(signal, ctx, channels)
+    // The finish that asked for this publication may still be live: its cancellation reaches the pick and the push.
+    const origin = this.deferredAbort?.signal
+    this.deferredAbort = undefined
+    const joined = origin && signal ? AbortSignal.any([origin, signal]) : (origin ?? signal)
+    return this.finishAndPublish(joined, ctx, channels)
   }
 
   /** A frontier with two or more members and no pick yet: the user is still to be asked. */
@@ -1340,6 +1362,8 @@ export class Run {
     if (s.phase !== "finished") {
       // The finish waits for a gate: a cancellation from here on must reach that gate.
       this.deferredAbort = this.publishAbort
+      // The cancellation must survive a reload: persist it when this finish is aborted before its gate.
+      signal?.addEventListener("abort", () => this.persistFinishCancelled(), { once: true })
       return out
     }
     if (s.published) return ok(`${out.text}\n${this.publishedText(s)}`)
