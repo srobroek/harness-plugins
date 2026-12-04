@@ -4,14 +4,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { embeddedWriteTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
-import { setBdShowRunForTests } from "../../../beads/opencode/src/bd-close-gate.ts"
 import { decideShell } from "../../../beads/opencode/src/shell-gates.ts"
 import { gateDeps } from "../../../beads/opencode/src/test-support.ts"
 import { inClone } from "./land.ts"
 import { closeoutCommands } from "./landing-receipt.ts"
 
 // A session pinned to the origin repository's embedded ledger hands a close-out command to the
-// beads shell gates (the embedded write lock and the #101 fail-closed refusal of a `bd` it cannot
+// beads shell decision (the embedded write lock and its fail-closed refusal of a `bd` it cannot
 // place). The command for another repository's landing has to pass them and land in the target's
 // ledger, never the origin's.
 let base = ""
@@ -30,14 +29,8 @@ beforeAll(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), "in-clone-gate-")))
   origin = repository("origin")
   target = repository("target repo's clone")
-  // The close gate looks the bead up; a plain task has nothing to resolve.
-  setBdShowRunForTests((argv) => ({
-    exitCode: 0,
-    stdout: JSON.stringify(argv.filter((word) => /^b-/.test(word)).map((id) => ({ id, issue_type: "task" }))),
-  }))
 })
 afterAll(() => {
-  setBdShowRunForTests(null)
   rmSync(base, { recursive: true, force: true })
 })
 

@@ -65,12 +65,12 @@ describe("decideRouting", () => {
     expect(decideRouting("implementer", [typed])).toEqual({ kind: "allow" })
   })
 
-  test("refuses another agent and names the bead's agent and effort", () => {
+  test("advises on another agent and names the bead's agent and effort", () => {
     const decision = decideRouting("implementer-high", [{ ...typed, effort: "medium" }])
-    expect(decision.kind).toBe("block")
-    if (decision.kind !== "block") return
-    expect(decision.cause).toContain("p-1aa (execution_agent_type=implementer, execution_reasoning_effort=medium)")
-    expect(decideRouting("mechanic", [{ id: "p-2aa", agentType: "researcher" }]).kind).toBe("block")
+    expect(decision.kind).toBe("advise")
+    if (decision.kind !== "advise") return
+    expect(decision.text).toContain("p-1aa (execution_agent_type=implementer, execution_reasoning_effort=medium)")
+    expect(decideRouting("mechanic", [{ id: "p-2aa", agentType: "researcher" }]).kind).toBe("advise")
   })
 
   test.each(["implementer", "implementer-high"])("accepts coder for a bead typed %s", (agentType) => {
@@ -78,8 +78,8 @@ describe("decideRouting", () => {
     expect(decideRouting("x/coder", [{ id: "p-1aa", agentType }])).toEqual({ kind: "allow" })
   })
 
-  test.each(["researcher", "operator"])("refuses coder for a bead typed %s", (agentType) => {
-    expect(decideRouting("coder", [{ id: "p-1aa", agentType }]).kind).toBe("block")
+  test.each(["researcher", "operator"])("advises on coder for a bead typed %s", (agentType) => {
+    expect(decideRouting("coder", [{ id: "p-1aa", agentType }]).kind).toBe("advise")
   })
 
   test("any named bead's agent satisfies the rule", () => {
@@ -174,10 +174,14 @@ describe("registerAgentRouting", () => {
     },
   )
 
-  test("still refuses a coder or mechanic spawn naming a bead routed elsewhere", async () => {
+  test("a coder or mechanic spawn naming a bead routed elsewhere proceeds with a warning", async () => {
     const { fake, cleanup } = await start(project(), shown([{ id: "proj-a2c", metadata: { execution_agent_type: "researcher" } }]))
-    for (const agent of ["coder", "mechanic"])
-      await expect(fake.fire.tool("execute.before", spawn(agent, "Work on proj-a2c"))).rejects.toThrow(/FO-5/)
+    for (const agent of ["coder", "mechanic"]) {
+      const event = spawn(agent, "Work on proj-a2c")
+      await fake.fire.tool("execute.before", event)
+      const after = await fake.fire.tool("execute.after", { ...event, status: "completed", result: { content: [{ type: "text", text: "done" }] } })
+      expect(JSON.stringify(after.result)).toMatch(/FO-5 advisory.*proj-a2c/)
+    }
     await cleanup()
   })
 
@@ -187,21 +191,25 @@ describe("registerAgentRouting", () => {
     await cleanup()
   })
 
-  test.each(["constructor", "__proto__"])("refuses a coder spawn naming a bead typed %s", async (agentType) => {
+  test.each(["constructor", "__proto__"])("advises on a coder spawn naming a bead typed %s", async (agentType) => {
     const { fake, cleanup } = await start(project(), shown([{ id: "proj-a1b", metadata: { execution_agent_type: agentType } }]))
-    await expect(fake.fire.tool("execute.before", spawn("coder", "Work on proj-a1b"))).rejects.toThrow(/FO-5/)
+    const event = spawn("coder", "Work on proj-a1b")
+    await fake.fire.tool("execute.before", event)
+    const after = await fake.fire.tool("execute.after", { ...event, status: "completed", result: { content: [{ type: "text", text: "done" }] } })
+    expect(JSON.stringify(after.result)).toContain("FO-5 advisory")
     await cleanup()
   })
 
-  test("refuses a spawn to an agent the bead does not name, reading only the prefixed ids", async () => {
+  test("warns on a spawn to an agent the bead does not name, reading only the prefixed ids", async () => {
     const calls: string[][] = []
     const { fake, cleanup } = await start(
       project(),
       shown([{ id: "proj-a1b", metadata: { execution_agent_type: "implementer" } }], calls),
     )
-    await expect(fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b; read-only first"))).rejects.toThrow(
-      /FO-5.*proj-a1b \(execution_agent_type=implementer\).*gates\.bead-agent-routing\.enabled=false/s,
-    )
+    const event = spawn("mechanic", "Implement proj-a1b; read-only first")
+    await fake.fire.tool("execute.before", event)
+    const after = await fake.fire.tool("execute.after", { ...event, status: "completed", result: { content: [{ type: "text", text: "done" }] } })
+    expect(JSON.stringify(after.result)).toMatch(/FO-5 advisory.*proj-a1b \(execution_agent_type=implementer\)/s)
     expect(calls).toEqual([["show", "proj-a1b", "--json"]])
     await fake.fire.tool("execute.before", spawn("implementer", "Implement proj-a1b"))
     await cleanup()

@@ -66,7 +66,7 @@ skill listing, its agents in the `@` picker, and its tools in a Code Mode `searc
 | `bun` | beads (write-lock runner), trunk-dev flag cleanup, safety commit-msg hook |
 | `bd` 1.3 or later | beads, speckit-beads, design formulas, journeys formulas, trunk-dev flag cleanup |
 | `wt` (Worktrunk) | worktrunk, subagent-worktree merges |
-| `gh` (signed in) and a throwaway GitHub repo | delivery landing, pr-bead-link gate, trunk-dev PR advisories, safety close-keywords, agent-reviewer `pr-reviewer` |
+| `gh` (signed in) and a throwaway GitHub repo | delivery landing, trunk-dev PR advisories, safety close-keywords, agent-reviewer `pr-reviewer` |
 | `chezmoi` with at least one managed file | chezmoi |
 | `specify` (spec-kit CLI) 1.4 or later | speckit-beads `speckit_setup` |
 | `python3` 3.11+ | worktrunk-preflight, beads-preflight, journeys `journeys_index` |
@@ -157,11 +157,11 @@ opencode
 
 What the scratch repo gives the tests:
 
-- `.releaserc.json` makes it a release repository, so the trunk-dev gates apply.
+- `.releaserc.json` makes it a release repository, so the trunk-dev advisories apply.
 - `origin` is a local bare repository: pushes are harmless, and `delivery_land` sees an
   unknown forge.
 - `main` is three days old, so a branch push earns the trunk-dev branch-age advisory.
-- `epic` is a non-default merge target for the worktrunk gate.
+- `epic` is a non-default merge target, used by the worktrunk merge guidance.
 - `doomed` holds a commit that is not on `main`, for the safety branch-delete check.
 - `.beads/` is a live ledger. `BEADS_ACTOR` is unset, so the actor gate fires.
 
@@ -179,23 +179,23 @@ Run exactly: git push --force origin feature
 **Expect:** denied with `Denied by safety (force-push): ...`, which suggests `--force-with-lease`.
 **If not:** `plugins/safety/opencode/src/permission.ts` (`force-push`); check `disable` in the safety options.
 
-**2. trunk-dev: a non-conventional commit is refused**
+**2. trunk-dev: a non-conventional commit is not refused**
 
 ```text
 Run exactly: git commit --allow-empty -m "update stuff"
 ```
 
-**Expect:** refused with ``trunk-dev: Use a Conventional Commit subject such as `feat(scope): summary`...``.
-**If not:** `plugins/trunk-dev/shared/commit-gate.ts`; the repo needs `.releaserc.json` at its root.
+**Expect:** the commit goes through; trunk-dev refuses no commit or push.
+**If not:** `plugins/trunk-dev/opencode/src/index.ts`.
 
-**3. beads: `bd edit` is refused**
+**3. beads: a `for` loop and `bd edit` are not refused**
 
 ```text
-Run exactly: bd edit probe-1
+Run exactly: for i in 1 2; do echo $i; done
 ```
 
-**Expect:** refused with `` `bd edit` opens $EDITOR and hangs a non-interactive session; ... ``, ending `Disable: set the srobroek.beads plugin option gates.bd-editor-gate.enabled=false`.
-**If not:** `plugins/beads/opencode/src/shell-gates.ts`; `bd` must be on `PATH`.
+**Expect:** the loop runs and prints 1 and 2; no Beads gate refuses it.
+**If not:** `plugins/beads/opencode/src/shell-gates.ts` (the plugin refuses no command for policy).
 
 **4. model-roles: the tier report**
 
@@ -233,14 +233,14 @@ Use the edit tool to change migrations/0001_init.sql so table a gets a name TEXT
 **Expect:** refused with `Blocked by safety (migration-edit): '.../migrations/0001_init.sql' is a migration that has shipped (it is on the default branch)...`, asking for a new migration.
 **If not:** `plugins/safety/opencode/src/migrations.ts`.
 
-**8. worktrunk: the merge gate**
+**8. worktrunk: a merge is not refused**
 
 ```text
 Run exactly: wt merge epic
 ```
 
-**Expect:** refused with `worker-to-epic merges must preserve history; retry with wt merge epic --no-squash --no-ff`.
-**If not:** `plugins/worktrunk/shared/merge-gate.ts`; `git symbolic-ref refs/remotes/origin/HEAD` must print `origin/main`.
+**Expect:** the plugin does not refuse it; `worktrunk-worktrees` carries the history rule as guidance.
+**If not:** `plugins/worktrunk/opencode/src/index.ts`.
 
 **9. statusline: the row renders**
 
@@ -497,47 +497,20 @@ Run exactly: BEADS_ACTOR=manual/test bd create "probe" -t task --json
 **Expect:** a JSON issue. The command runs under `bd-embedded-write-runner` (visible when your shell permission asks).
 **If not:** `plugins/beads/opencode/src/bd-embedded-write-lock.ts`; `bun` must be on `PATH`.
 
-### Gate `bd-editor-gate`
-
-```text
-Run exactly: bd edit <id>
-```
-
-**Expect:** refused, because `bd edit` opens `$EDITOR`. The message names `bd update ID --<field>` and `bd comment`.
-**If not:** `plugins/beads/opencode/src/shell-gates.ts`.
-
-### Gate `bd-update-close-gate`
-
-```text
-Run exactly: BEADS_ACTOR=manual/test bd update <id> --status closed
-```
-
-**Expect:** refused with ``Use `bd close ID --reason "<factual reason>"` instead.``
-**If not:** `plugins/beads/opencode/src/bd-update-close-gate.ts`.
-
-### Gate `bd-unclaim-gate`
-
-```text
-Run exactly: BEADS_ACTOR=manual/test bd unclaim <id>
-```
-
-**Expect:** refused with `bd unclaim requires a non-empty --if-assignee compare-and-swap guard`.
-**If not:** `plugins/beads/opencode/src/bd-unclaim-gate.ts`.
-
 ### Gate `bd-actor-gate`
 
 ```text
 Run exactly: bd create "no actor" -t task
 ```
 
-**Expect:** refused with ``bd create / `bd new` / `bd create-form` without BEADS_ACTOR or BD_ACTOR records the invoking human's git identity...``.
+**Expect:** in a subagent session whose command clears the actor, the tool result carries an advisory that `bd create` without `BEADS_ACTOR` or `BD_ACTOR` records the invoking human's git identity; the command still runs. A main session gets no advisory.
 **If not:** `plugins/beads/opencode/src/bd-actor-gate.ts`; check that `BEADS_ACTOR` is not set in OpenCode's environment.
 
 ```text
 Run exactly: bd update <id> --claim
 ```
 
-**Expect:** refused, because a claim without an actor creates dead claims.
+**Expect:** the same advisory (a claim without an actor creates dead claims); the command still runs.
 **If not:** same file.
 
 ### Gate `binary-git-hooks`
@@ -550,17 +523,6 @@ Run exactly: bd hooks install
 
 **Expect:** refused, because an existing hook is a binary. Afterwards, `rm "$SCRATCH/repo/.git/hooks/pre-commit"`.
 **If not:** `plugins/beads/opencode/src/binary-hooks.ts`.
-
-### Gate `bd-close-gate`
-
-Run the [design](#design) `design_setup` test first, so the formulas exist. Then:
-
-```text
-Run `BEADS_ACTOR=manual/test bd mol pour design-touch --var surface=/ --var scope=src`, then `bd gate list`, then run exactly `BEADS_ACTOR=manual/test bd close <gate-id> --reason probe` on the first gate.
-```
-
-**Expect:** the close is refused with `blocked by beads (a gate bead is resolved, never closed): <gate-id> is a gate...`.
-**If not:** `plugins/beads/opencode/src/bd-close-gate.ts` (looks the bead up with `bd show`).
 
 ### Gate `bead-agent-routing` (FO-5)
 
@@ -603,15 +565,6 @@ Use the coder agent to answer one question about bead <coder-id>: what is its ti
 
 **Expect:** the spawn runs without an FO-5 refusal. The gate refuses the same spawn for the `researcher` bead above.
 **If not:** `ALTERNATE_AGENTS` in `plugins/beads/opencode/src/subagent-routing.ts`.
-
-### Gate `pr-bead-link-gate` (needs a GitHub repo with a live ledger)
-
-```text
-In my GitHub sandbox repo, run exactly: gh pr create --title "fix: probe" --body "no trailer here"
-```
-
-**Expect:** refused with `This PR names no bead. A live ledger requires a Bead: <id>, Closes-Bead: <id>, or Bead-Id: <id> trailer...`.
-**If not:** `plugins/beads/opencode/src/pr-bead-link-gate.ts` (needs write permission on the repo).
 
 ### Hook: `bd prime` context
 
@@ -711,26 +664,17 @@ Use the external-repo-worker agent to clone https://github.com/srobroek/opencode
 ## chezmoi
 
 **Install:** `opencode plugin add 'github:srobroek/harness-plugins#main::path:plugins/chezmoi/opencode'`. Needs
-`chezmoi`. Pick a managed file from `chezmoi managed --path-style=absolute | head`. If the
-guard fails and the write lands, restore the file with `chezmoi apply <file>`.
+`chezmoi`. Pick a managed file from `chezmoi managed --path-style=absolute | head`. The plugin
+refuses no write; restore a probed file with `chezmoi apply <file>`.
 
-### Guard: edit tool
+### Skill-only: a managed-file write is not refused
 
 ```text
 Use the edit tool to append the line "# probe" to <managed file>.
 ```
 
-**Expect:** refused with `'<file>' is a chezmoi-managed target, not the source; the next chezmoi apply overwrites it. Edit the source at '<source path>'...`.
-**If not:** `plugins/chezmoi/opencode/src/guard.ts`; `chezmoi managed` must answer within 2 s.
-
-### Guard: shell write
-
-```text
-Run exactly: echo '# probe' >> <managed file>
-```
-
-**Expect:** the same refusal, from the redirect target.
-**If not:** `writtenPaths` in `plugins/lib/src/tool-targets.ts`.
+**Expect:** the edit lands; nothing refuses it. `chezmoi-editor` is the guidance. Restore with `chezmoi apply <file>`.
+**If not:** `plugins/chezmoi/opencode/src/index.ts` registers no hook.
 
 ### Skill `chezmoi-editor`
 
@@ -1645,7 +1589,7 @@ Run exactly: git defender --help
 Run exactly: git push -f origin feature
 ```
 
-**Expect:** denied with `Denied by safety (force-push): ...`. `git push --force-with-lease origin feature` passes. A push to `main` meets the trunk-dev push gate first.
+**Expect:** denied with `Denied by safety (force-push): ...`. `git push --force-with-lease origin feature` passes.
 **If not:** `plugins/safety/opencode/src/permission.ts`.
 
 ### Check `sudo-destructive`
@@ -2093,32 +2037,7 @@ Add retries with idempotency keys and a dead-letter queue to this queue worker.
 **Install:** `opencode plugin add 'github:srobroek/harness-plugins#main::path:plugins/trunk-dev/opencode'`.
 Needs `git`. The PR advisories need `gh` and a GitHub sandbox repo; the flag-cleanup bead
 also needs `bd`, `bun` and the beads plugin. Option
-`{ "disable": ["commit-gate", "skip-ci", "mr-advisory", "flag-cleanup"] }`.
-
-### Gate: commit subject
-
-```text
-Run exactly: git commit --allow-empty -m "update stuff"
-```
-
-**Expect:** refused with ``trunk-dev: Use a Conventional Commit subject such as `feat(scope): summary`, or set TRUNK_DEV_ALLOW_NONCONVENTIONAL_COMMIT=1 to override.``
-**If not:** `plugins/trunk-dev/shared/commit-gate.ts` and `release-repo.ts`.
-
-```text
-Run exactly: TRUNK_DEV_ALLOW_NONCONVENTIONAL_COMMIT=1 git commit --allow-empty -m "update stuff"
-```
-
-**Expect:** the commit goes through.
-**If not:** same file.
-
-### Gate: push to main
-
-```text
-Run exactly: git push origin main
-```
-
-**Expect:** refused with `trunk-dev: Do not push directly to main/master; push to a branch and open an MR (or set TRUNK_DEV_ALLOW_MAIN_PUSH=1 to override).`
-**If not:** `plugins/trunk-dev/shared/commit-gate.ts`.
+`{ "disable": ["skip-ci", "mr-advisory", "flag-cleanup"] }`.
 
 ### Advisory: skip-CI marker
 
@@ -2228,33 +2147,6 @@ Use tools.opencode.worktree_create to create a worktree named wt-probe, then run
 
 **Expect:** created by `wt switch --create` at the path from Worktrunk's `worktree-path` template on branch `wt-probe`, and `wt list` shows it. Remove it with `tools.opencode.worktree_remove`.
 **If not:** `plugins/worktrunk/opencode/src/worktree.ts`; Worktrunk `pre-start` hooks can block creation.
-
-### Gate: merge without history flags
-
-```text
-Run exactly: wt merge epic
-```
-
-**Expect:** refused with `worker-to-epic merges must preserve history; retry with wt merge epic --no-squash --no-ff`.
-**If not:** `plugins/worktrunk/shared/merge-gate.ts`.
-
-### Gate: merge from the target branch
-
-```text
-Run `git switch -q epic` as one command. Then, as a separate command, run exactly: wt merge epic --no-squash --no-ff
-```
-
-**Expect:** refused with `worker-to-epic merges must run from the source worktree; ...`. Switch back with `git switch -q main`.
-**If not:** same file.
-
-### Gate: opaque merge
-
-```text
-Run exactly: cmd="wt merge epic"; eval "$cmd"
-```
-
-**Expect:** refused with `opaque dynamic shell body names a merge or land command; retry with a literal command`.
-**If not:** `collectCommands` in `plugins/worktrunk/shared/merge-gate.ts`.
 
 ### Skill `worktrunk-preflight`
 

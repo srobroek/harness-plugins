@@ -4,18 +4,11 @@
  *   bun dist/claude-hook.js session-start  # SessionStart: `bd prime` and the session-start
  *                                          # advisories as context, BEADS_DIR for later shells
  *   bun dist/claude-hook.js pre-tool-use   # PreToolUse on Bash: the shell gates
- *   bun dist/claude-hook.js verify <store>  # detached by pre-tool-use: verifies one store's gates
  *
- * The gates are the ones the OpenCode plugin runs on `shell` (`decideShell`), with every
- * gate on: a refusal becomes `permissionDecision: "deny"`, a rewrite becomes
- * `updatedInput`, and advisories become `additionalContext`. Claims, lease heartbeats,
- * the stop nudge, subagent routing and goal handling stay OpenCode-only.
- *
- * Each hook is a new process cut off by its budget, so it never verifies gates itself:
- * `bd gate check` writes under the embedded store's lock, which must outlive the call. One
- * detached `verify` worker per store does it and stores the verdict in a short-lived on-disk
- * cache (`gate-verdict-cache.ts`) that the hook and its retries wait on. Without a stored
- * verified verdict the gates still refuse.
+ * The decision is the one the OpenCode plugin runs on `shell` (`decideShell`): a data-safety
+ * refusal becomes `permissionDecision: "deny"`, a rewrite becomes `updatedInput`, and
+ * advisories become `additionalContext`. Claims, lease heartbeats, the stop nudge, subagent
+ * routing and goal handling stay OpenCode-only.
  *
  * Every failure of the hook itself is non-blocking: it writes to stderr and exits 0, so
  * Claude Code goes on as if the plugin were absent.
@@ -23,15 +16,7 @@
 
 import { randomUUID } from "node:crypto"
 import { appendFileSync } from "node:fs"
-import {
-  type BdRun,
-  GateAdmitter,
-  type GateVerdict,
-  lifecycleBdEnvironment,
-  runBdResult,
-  verifyGates,
-} from "./gate-admission.ts"
-import { delegatedVerifier, FileVerdictCache } from "./gate-verdict-cache.ts"
+import { type BdRun, lifecycleBdEnvironment, runBdResult } from "./gate-admission.ts"
 import { readPrime } from "./prime.ts"
 import { type StartDeps, sessionStartAdvisories } from "./session-start.ts"
 import { decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS, withActorPrefix } from "./shell-gates.ts"
@@ -84,12 +69,10 @@ export function claudeActor(input: HookInput): string | undefined {
 
 export type ClaudeDeps = {
   env: NodeJS.ProcessEnv
-  admitter: GateAdmitter
   /** Overrides the time the gates may take; defaults to `TOOL_CALL_BUDGET_MS`. */
   budgetMs?: number
   pinFor?: (cwd: string) => string | undefined
   runnerLookup?: ShellGateDeps["runnerLookup"]
-  repositoryControl?: ShellGateDeps["repositoryControl"]
 }
 
 /** The PreToolUse answer for one Bash call, or `undefined` to leave it to Claude Code. */
@@ -118,11 +101,9 @@ export async function claudeDecision(input: HookInput, deps: ClaudeDeps): Promis
     options: undefined,
     actor,
     env,
-    admitter: deps.admitter,
     callID: input.tool_use_id ?? randomUUID(),
     deadline: Date.now() + (deps.budgetMs ?? TOOL_CALL_BUDGET_MS),
     runnerLookup: deps.runnerLookup,
-    repositoryControl: deps.repositoryControl,
   })
   if (decision.kind === "block")
     return {
@@ -188,61 +169,12 @@ export function hookBudgetMs(env: NodeJS.ProcessEnv): number | undefined {
   return Number.isFinite(asked) && asked > 0 && asked < TOOL_CALL_BUDGET_MS ? asked : undefined
 }
 
-const verdictCache = () => new FileVerdictCache(process.env.BEADS_GATE_VERDICT_DIR)
-
-/**
- * An admitter that never runs `bd gate` in the hook process: one detached `verify` worker per
- * store does, and the hook waits for its verdict in `cache` within its budget.
- */
-export function hookAdmitter(cache: FileVerdictCache = verdictCache(), script: string = process.argv[1] ?? ""): GateAdmitter {
-  return new GateAdmitter(undefined, {
-    verifier: delegatedVerifier(cache, (cwd, env, storeDir) => {
-      if (script === "") return undefined
-      const worker = Bun.spawn([process.execPath, script, "verify", storeDir], {
-        cwd,
-        env,
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-        detached: true,
-      })
-      worker.unref()
-      return worker.pid
-    }),
-  })
-}
-
-/**
- * The `verify` worker: verify the store's gates and store the verdict. It owns the embedded
- * write lock and every bd child, and it exits only once `verifyGates` has returned: each bd
- * child has exited, or was killed at bd's own ceiling. Then it gives up its claim.
- */
-async function verify(storeDir: string | undefined): Promise<void> {
-  if (storeDir === undefined || storeDir === "") return
-  const cache = verdictCache()
-  // bd reads are unreferenced so they cannot hold an OpenCode host open; this keeps the worker alive.
-  const keepAlive = setInterval(() => {}, 1_000)
-  try {
-    const verdict = await verifyGates(process.cwd(), process.env).catch(
-      (error: unknown): GateVerdict => ({
-        verified: false,
-        notice: `Beads gates could not be verified: ${error instanceof Error ? error.message : String(error)}`,
-      }),
-    )
-    cache.write(storeDir, verdict)
-  } finally {
-    cache.release(storeDir, process.pid)
-    clearInterval(keepAlive)
-  }
-}
-
 async function main(argv: string[]): Promise<void> {
   const subcommand = argv[0]
   try {
-    if (subcommand === "verify") return await verify(argv[1])
     const input = JSON.parse(await Bun.stdin.text()) as HookInput
     if (subcommand === "pre-tool-use") {
-      const output = await claudeDecision(input, { env: process.env, admitter: hookAdmitter(), budgetMs: hookBudgetMs(process.env) })
+      const output = await claudeDecision(input, { env: process.env, budgetMs: hookBudgetMs(process.env) })
       if (output !== undefined) await Bun.write(Bun.stdout, JSON.stringify(output))
     } else if (subcommand === "session-start") {
       const { output, exports } = await sessionStart(input, { env: process.env })
@@ -257,9 +189,7 @@ async function main(argv: string[]): Promise<void> {
   }
 }
 
-// Exit right away: the wait for a worker's verdict must not hold the hook open. The hook
-// process runs no bd write and holds no lock, so ending it cannot cut one short. The verify
-// worker reaches this line only after its verification has returned.
+// Exit right away: the hook process runs no bd write and holds no lock, so ending it cannot cut one short.
 if (import.meta.main) await main(process.argv.slice(2)).finally(() => process.exit(0))
 
 export default main

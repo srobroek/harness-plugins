@@ -874,7 +874,7 @@
     {
       "name": "chezmoi",
       "version": "1.0.0",
-      "description": "Refuse edits and shell writes to chezmoi-managed live files, naming the source to edit, plus the chezmoi-editor skill.",
+      "description": "The chezmoi-editor skill: edit chezmoi-managed files at their source, not the live target.",
       "category": "development",
       "harnesses": {
         "opencode": {
@@ -912,9 +912,7 @@
           "rules": [],
           "hooks": [],
           "tools": [],
-          "extensions": [
-            "chezmoi"
-          ],
+          "extensions": [],
           "mcp": []
         }
       },
@@ -2961,7 +2959,7 @@
     {
       "name": "trunk-dev",
       "version": "2.0.1",
-      "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: Conventional Commit and main-push gates, skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
+      "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
       "category": "development",
       "harnesses": {
         "opencode": {
