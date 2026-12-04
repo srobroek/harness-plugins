@@ -486,7 +486,8 @@ export class Run {
     const variant = `v${n}`
     const sha = commitAttempt(ws, `ratchet ${variant}: ${input.summary}`)
     // Commit hooks can add files: the committed tree, not the worktree scan, is what gets measured and kept.
-    const committed = checkChangePaths(committedFiles(ws, s.best.sha, sha), c.changePaths)
+    const committedList = committedFiles(ws, s.best.sha, sha)
+    const committed = checkChangePaths(committedList, c.changePaths)
     if (!committed.ok) {
       resetToBest(ws, s.best.sha)
       return fail(`Attempt refused: the commit touches files outside the change paths: ${committed.outside.join(", ")}. Change paths: ${c.changePaths.join(", ")}. The best commit was restored and nothing was measured.`)
@@ -507,7 +508,7 @@ export class Run {
       guards: [],
       spendUsd: 0,
       reruns: 0,
-      diffFiles: files,
+      diffFiles: committedList,
       ...this.diffLines(s, s.best.sha, sha),
       finishedAtMs: 0,
     })
@@ -827,7 +828,8 @@ export class Run {
       if (g) g.variants.push(a.variant)
       else groups.set(sig, { variants: [a.variant], onlySlots: slots })
     }
-    return [...groups.values()]
+    // Name the variant on every slot: the runner skips a slot that already has a row unless it is named.
+    return [...groups.values()].map((g) => ({ variants: g.variants, onlySlots: g.variants.flatMap((v) => g.onlySlots.map((m) => ({ ...m, variant: v }))) }))
   }
 
   /**
