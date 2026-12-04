@@ -4730,7 +4730,8 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     const n = s.nextN;
     const variant = `v${n}`;
     const sha = commitAttempt(ws, `ratchet ${variant}: ${input.summary}`);
-    const committed = checkChangePaths(committedFiles(ws, s.best.sha, sha), c.changePaths);
+    const committedList = committedFiles(ws, s.best.sha, sha);
+    const committed = checkChangePaths(committedList, c.changePaths);
     if (!committed.ok) {
       resetToBest(ws, s.best.sha);
       return fail(`Attempt refused: the commit touches files outside the change paths: ${committed.outside.join(", ")}. Change paths: ${c.changePaths.join(", ")}. The best commit was restored and nothing was measured.`);
@@ -4751,7 +4752,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       guards: [],
       spendUsd: 0,
       reruns: 0,
-      diffFiles: files,
+      diffFiles: committedList,
       ...this.diffLines(s, s.best.sha, sha),
       finishedAtMs: 0
     });
@@ -5046,7 +5047,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       else
         groups.set(sig, { variants: [a.variant], onlySlots: slots });
     }
-    return [...groups.values()];
+    return [...groups.values()].map((g) => ({ variants: g.variants, onlySlots: g.variants.flatMap((v) => g.onlySlots.map((m) => ({ ...m, variant: v }))) }));
   }
   retry(s, c, k, p, missingArms, how) {
     if (p.reruns >= MAX_RESUME_RERUNS) {
@@ -5825,7 +5826,8 @@ function createRatchet(pi, overrides = {}) {
     const e = event;
     if (e.toolName !== "subagent")
       return;
-    const cost = e.details?.totalCost;
+    const total = e.details?.totalCost;
+    const cost = typeof total === "object" && total !== null ? total.costUsd : total;
     if (typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0)
       return;
     const key = typeof e.details?.runId === "string" && e.details.runId !== "" ? e.details.runId : e.toolCallId;

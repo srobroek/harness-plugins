@@ -7,7 +7,7 @@ import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { ApprovalAuthority } from "./authority.ts"
 import { APPROVAL_LOST, type Deps, Run } from "./controller.ts"
 import type { ResultRow } from "./engine/rows.ts"
-import type { JobSpec } from "./jobs.ts"
+import { type JobSpec, spawnLauncher } from "./jobs.ts"
 import { runDir } from "./paths.ts"
 import { newState, readState, statePath, writeJsonAtomic, writeState } from "./state.ts"
 
@@ -515,7 +515,7 @@ describe("baseline retry", () => {
     expect(p?.reruns).toBe(1)
     const retry = h.specs[1] as JobSpec
     expect(retry.runners).toHaveLength(1)
-    expect(retry.runners[0]?.onlySlots).toEqual([{ case: "default", rep: 1 }, { case: "default", rep: 2 }])
+    expect(retry.runners[0]?.onlySlots).toEqual([{ case: "default", rep: 1, variant: "baseline" }, { case: "default", rep: 2, variant: "baseline" }])
     reps("baseline", h, h.run, metrics(10), [1, 2])
     finishJob(h, retry)
     const wake = h.run.poll()
@@ -555,7 +555,7 @@ describe("round retry", () => {
     expect(p?.arms.map((a) => a.variant)).toEqual(["baseline@1", "v1"])
     const retry = h.specs[h.specs.length - 1] as JobSpec
     expect(retry.runners.map((r) => r.arms.map((a) => a.variant))).toEqual([["baseline@1"]])
-    expect(retry.runners[0]?.onlySlots).toEqual([{ case: "default", rep: 2 }])
+    expect(retry.runners[0]?.onlySlots).toEqual([{ case: "default", rep: 2, variant: "baseline@1" }])
     reps("baseline@1", h, h.run, metrics(10), [2])
     finishJob(h, retry)
     const wake = h.run.poll()
@@ -573,8 +573,8 @@ describe("round retry", () => {
     h.run.poll()
     const retry = h.specs[h.specs.length - 1] as JobSpec
     expect(retry.runners.map((r) => [r.arms.map((a) => a.variant), r.onlySlots])).toEqual([
-      [["baseline@1"], [{ case: "default", rep: 1 }]],
-      [["v1"], [{ case: "default", rep: 2 }]],
+      [["baseline@1"], [{ case: "default", rep: 1, variant: "baseline@1" }]],
+      [["v1"], [{ case: "default", rep: 2, variant: "v1" }]],
     ])
   })
   test("a slot still missing in the control after the reruns refuses the round instead of pairing on fewer", async () => {
@@ -1008,4 +1008,51 @@ describe("review round 4: spend, metric values, committed paths", () => {
     expect(out.text).toContain("max_usd")
     expect(h.specs.length).toBe(before)
   })
+})
+
+describe("review round 5: retry of an incomplete metric row", () => {
+  test("a real worker reruns a slot whose metric was missing, and the round completes with a decision", async () => {
+    const name = "r5w"
+    const flag = join(root, `${name}.flag`)
+    const dir = repo(name)
+    const specs: JobSpec[] = []
+    const mode = { real: false }
+    const launch = spawnLauncher(["bun", join(import.meta.dir, "measure.ts")])
+    const authority = new ApprovalAuthority()
+    const deps: Deps = {
+      now: () => Date.now(),
+      authority,
+      launch: (spec) => {
+        specs.push(spec)
+        return mode.real ? launch(spec) : {}
+      },
+      useWt: false,
+      worktreeRoot: join(root, `${name}-wt`),
+    }
+    // The first execution lacks the mem guard; every later one reports it.
+    const command = `if [ -e ${flag} ]; then echo "METRIC mem=5"; else touch ${flag}; fi; echo "METRIC score=20"`
+    const r = Run.init(baseParams(name, { command, metrics: [{ name: "score", role: "target", direction: "higher" }, { name: "mem", role: "guard", direction: "lower", budget: 0.5 }], overrides: { intervals: false, interleave: false, baselineRemeasureEvery: 1000, reps: 3, minEffectFraction: 0.01 } }), dir, deps)
+    if (!r.ok) throw new Error(r.errors.join("; "))
+    const h: Harness = { run: r.run, specs, clock: { t: Date.now() }, deps, authority, launcher: { next: () => ({}) } }
+    await approveRun(h)
+    reps("baseline", h, h.run, { score: 10, mem: 5 })
+    finishJob(h, specs[0] as JobSpec)
+    expect(h.run.poll()?.message).toContain("Baseline measured")
+    h.run.ackWake(h.run.state().wake?.id ?? "")
+    mode.real = true
+    writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
+    expect(h.run.attempt({ summary: "change", reason: "r" }).ok).toBe(true)
+    let wake = null as ReturnType<Run["poll"]>
+    for (let i = 0; i < 400 && !wake; i++) {
+      const last = specs[specs.length - 1] as JobSpec
+      if (existsSync(last.doneFile)) wake = h.run.poll()
+      if (!wake) await new Promise((res) => setTimeout(res, 50))
+    }
+    expect(wake?.message).toContain("Round 1 (v1)")
+    expect(wake?.message).not.toContain("REFUSED")
+    expect(specs.length).toBeGreaterThan(2)
+    const retry = specs[specs.length - 1] as JobSpec
+    expect(retry.runners[0]?.onlySlots?.every((s) => s.variant === "v1")).toBe(true)
+    expect(h.run.state().rounds[0]?.decision).toBe("keep")
+  }, 60_000)
 })
