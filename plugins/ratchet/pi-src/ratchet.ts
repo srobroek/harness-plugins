@@ -125,7 +125,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         widget()
         // A finish asked for during a measurement runs its final measurement and pull request after the gate, once.
         void run
-          .publishIfRequested()
+          .publishIfRequested(undefined, lastCtx)
           .then((out) => {
             if (out) pi.sendMessage({ customType: "ratchet-gate", content: out.text, display: true }, { triggerTurn: true })
           })

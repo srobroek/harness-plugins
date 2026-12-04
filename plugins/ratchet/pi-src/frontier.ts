@@ -2,8 +2,8 @@
  * The adapter side of the `frontier` policy (spec: Gate > `frontier` policy; bead harness-plugins-srb9).
  * The pure engine (`engine/policy-frontier.ts`, `crowding.ts`, `knee.ts`) decides entry, dominance,
  * eviction, parent selection and the knee. This module keeps the frontier in the run state, turns rows
- * into oriented point estimates, names and moves the member branches `ratchet/<run>-m<N>`, and builds
- * the pick packet. It has no pi imports; its only side effect is `git branch`.
+ * into oriented point estimates, names and moves the member refs `refs/ratchet/<run>/members/m<N>`, and builds
+ * the pick packet. It has no pi imports; its only side effect is `git update-ref`.
  */
 
 import { execFileSync } from "node:child_process"
@@ -40,6 +40,10 @@ export type FrontierState = {
   carry?: string
   /** Why members were not re-measured before finish, when that happened. */
   remeasureNote?: string
+  /** The member refs this run created, with the commit each holds. The run touches no other ref. */
+  refs?: Record<string, string>
+  /** What the last ref sync refused to do, so the gate message can say it. */
+  refNotes?: string[]
   /** Members that left the frontier, with the reason. */
   retired: { id: string; variant: string; sha: string; reason: string }[]
   /** The member the user picked, and the channel that answered. */
@@ -48,7 +52,11 @@ export type FrontierState = {
   pickNote?: string
 }
 
-export const memberBranch = (run: string, id: string): string => `ratchet/${run}-${id}`
+/**
+ * The ref of a member. It is not a branch: a run id has no `/`, so `refs/ratchet/<run>/members/<id>` cannot
+ * collide with another run's ref or with a branch, and git has no directory/file conflict with `ratchet/<run>`.
+ */
+export const memberBranch = (run: string, id: string): string => `refs/ratchet/${run}/members/${id}`
 
 const git = (cwd: string, args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
 
@@ -85,8 +93,18 @@ export type JoinOutcome = { joined: boolean; id?: string; note: string; left: Fr
  * A contender that passed the entry test: the frontier update and its eviction. The parent counts one
  * completed child, and one success when the contender joined and survived. Mutates `f`.
  */
-export function addContender(f: FrontierState, cfg: FrontierConfig, c: { variant: string; sha: string; values: number[]; round: number }): JoinOutcome {
+export function addContender(
+  f: FrontierState,
+  cfg: FrontierConfig,
+  c: { variant: string; sha: string; values: number[]; round: number },
+  /** A valid estimate of the parent from this round's interleaved block. It replaces the stored one in the comparison. */
+  parentFresh?: { values: number[]; measured: string },
+): JoinOutcome {
   const parent = memberById(f, f.parentId)
+  if (parent && parentFresh && parentFresh.values.length === parent.values.length && parentFresh.values.every(Number.isFinite)) {
+    parent.values = parentFresh.values
+    parent.measured = parentFresh.measured
+  }
   const contender: FrontierMember = { id: `m${f.nextId}`, seq: f.nextSeq, values: c.values, attempts: 0, successes: 0, variant: c.variant, sha: c.sha, measured: c.variant, round: c.round }
   const before = f.members
   const result = updateFrontier(before, contender, cfg.cap)
@@ -116,7 +134,25 @@ export function noteFailedChild(f: FrontierState): void {
  * New estimates for some members (by id) after a re-measurement, then the rebuild: members that another
  * member now dominates leave, and the cap applies again. Mutates `f`; returns the members that left.
  */
-export function applyRemeasure(f: FrontierState, cfg: FrontierConfig, fresh: ReadonlyMap<string, { measured: string; values: number[] }>): FrontierMember[] {
+export function applyRemeasure(
+  f: FrontierState,
+  cfg: FrontierConfig,
+  fresh: ReadonlyMap<string, { measured: string; values: number[] }>,
+  /** Members (by id) whose re-measurement fails a gate, a guard budget or lacks target data, with why. They never dominate. */
+  infeasible: ReadonlyMap<string, string> = new Map(),
+): FrontierMember[] {
+  // An infeasible member leaves before the rebuild, so it cannot dominate a valid one. When none would stay, they all stay.
+  const out: FrontierMember[] = []
+  if (f.members.some((m) => !infeasible.has(m.id))) {
+    for (const m of f.members) {
+      const why = infeasible.get(m.id)
+      if (why === undefined) continue
+      f.retired.push({ id: m.id, variant: m.variant, sha: m.sha, reason: `infeasible after re-measurement: ${why}` })
+      out.push(m)
+    }
+    f.members = f.members.filter((m) => !infeasible.has(m.id))
+    if (!f.members.some((m) => m.id === f.parentId)) f.parentId = (f.members[0] as FrontierMember).id
+  }
   for (const m of f.members) {
     const next = fresh.get(m.id)
     if (next) {
@@ -129,7 +165,7 @@ export function applyRemeasure(f: FrontierState, cfg: FrontierConfig, fresh: Rea
   for (const m of rebuilt.evicted as FrontierMember[]) f.retired.push({ id: m.id, variant: m.variant, sha: m.sha, reason: "evicted by crowding after re-measurement" })
   f.members = rebuilt.members as FrontierMember[]
   f.roundsSinceRemeasure = 0
-  return [...rebuilt.dominatedOut, ...rebuilt.evicted] as FrontierMember[]
+  return [...out, ...rebuilt.dominatedOut, ...rebuilt.evicted] as FrontierMember[]
 }
 
 /** Choose the parent of the next candidate and remember it. The bandit's random state advances. */
@@ -144,25 +180,57 @@ export function chooseParent(f: FrontierState, cfg: FrontierConfig): FrontierMem
 export const suggestedMember = (f: FrontierState): FrontierMember | undefined => kneeMember(f.members) as FrontierMember | undefined
 
 /**
- * Make the member branches match the frontier: a branch per member at its commit, none for a member that
- * left. The attempt refs keep the commits of members that left.
+ * Make the member refs match the frontier: a ref per member at its commit, none for a member that left.
+ * The run only updates or deletes a ref that it recorded as its own, and only from the commit it recorded;
+ * a ref that exists without that record is left alone and reported. Returns what it refused to do.
+ * The attempt refs keep the commits of members that left.
  */
-export function syncMemberBranches(repo: string, run: string, f: FrontierState, left: readonly FrontierMember[] = []): void {
-  for (const m of f.members) git(repo, ["branch", "-f", memberBranch(run, m.id), m.sha])
-  for (const m of left) {
-    if (f.members.some((k) => k.id === m.id)) continue
+export function syncMemberBranches(repo: string, run: string, f: FrontierState, left: readonly FrontierMember[] = []): string[] {
+  f.refs ??= {}
+  const owned = f.refs
+  const problems: string[] = []
+  const rev = (ref: string): string | undefined => {
     try {
-      git(repo, ["branch", "-D", memberBranch(run, m.id)])
+      return git(repo, ["rev-parse", "--verify", "-q", ref])
     } catch {
-      // Already gone.
+      return undefined
     }
   }
-}
-
-/** The member that a pick answer names: an id such as `m2` in the text, as a whole word. */
-export function memberNamed(f: FrontierState, text: string): FrontierMember | undefined {
-  const found = f.members.filter((m) => new RegExp(`(^|[^A-Za-z0-9])${m.id}($|[^A-Za-z0-9])`, "i").test(text))
-  return found.length === 1 ? found[0] : undefined
+  for (const m of f.members) {
+    const ref = memberBranch(run, m.id)
+    const recorded = owned[ref]
+    try {
+      if (recorded === undefined) {
+        const have = rev(ref)
+        if (have !== undefined && have !== m.sha) {
+          problems.push(`${ref} exists and is not owned by this run; left alone`)
+          continue
+        }
+        git(repo, ["update-ref", ref, m.sha, have ?? ""])
+      } else if (recorded !== m.sha) git(repo, ["update-ref", ref, m.sha, recorded])
+      else if (rev(ref) !== m.sha) git(repo, ["update-ref", ref, m.sha])
+      owned[ref] = m.sha
+    } catch (e) {
+      problems.push(`${ref} was changed outside this run; left alone (${(e as Error).message.split("\n")[0]})`)
+    }
+  }
+  for (const m of left) {
+    if (f.members.some((k) => k.id === m.id)) continue
+    const ref = memberBranch(run, m.id)
+    const recorded = owned[ref]
+    if (recorded === undefined) continue
+    try {
+      git(repo, ["update-ref", "-d", ref, recorded])
+    } catch {
+      if (rev(ref) !== undefined) {
+        problems.push(`${ref} was changed outside this run; not deleted`)
+        continue
+      }
+    }
+    delete owned[ref]
+  }
+  f.refNotes = problems
+  return problems
 }
 
 export type TradeoffRow = {

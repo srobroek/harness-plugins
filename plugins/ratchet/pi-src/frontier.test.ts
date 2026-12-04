@@ -3,11 +3,12 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { inboxChannel } from "./approvals-inbox.ts"
 import { ApprovalAuthority } from "./authority.ts"
 import { validateConfig } from "./config.ts"
 import { type Deps, Run } from "./controller.ts"
 import type { ResultRow } from "./engine/rows.ts"
-import { addContender, applyRemeasure, chooseParent, memberBranch, memberNamed, pointEstimate, seedFrontier, suggestedMember } from "./frontier.ts"
+import { addContender, applyRemeasure, chooseParent, memberBranch, pointEstimate, seedFrontier, suggestedMember, syncMemberBranches } from "./frontier.ts"
 import type { JobSpec } from "./jobs.ts"
 import { reportPath, writeJsonAtomic } from "./state.ts"
 
@@ -66,14 +67,11 @@ describe("frontier state (pure parts of the adapter)", () => {
     expect(f.roundsSinceRemeasure).toBe(0)
   })
 
-  test("the knee is the suggested member, and a pick names one member as a whole word", () => {
+  test("the knee is the suggested member", () => {
     const f = seedFrontier("base", [0, 10], 1)
     addContender(f, cfg, { variant: "v1", sha: "s1", values: [10, 0], round: 1 })
     addContender(f, cfg, { variant: "v2", sha: "s2", values: [6, 6], round: 2 })
     expect(suggestedMember(f)?.id).toBe("m2")
-    expect(memberNamed(f, "take m1 please")?.id).toBe("m1")
-    expect(memberNamed(f, "m1 or m2")).toBeUndefined()
-    expect(memberNamed(f, "m11")).toBeUndefined()
   })
 
   test("least-explored parent selection and the bandit's state are kept in the frontier", () => {
@@ -85,7 +83,76 @@ describe("frontier state (pure parts of the adapter)", () => {
     const before = f.rngState
     chooseParent(f, bandit)
     expect(f.rngState).not.toBe(before)
-    expect(memberBranch("r", "m3")).toBe("ratchet/r-m3")
+    expect(memberBranch("r", "m3")).toBe("refs/ratchet/r/members/m3")
+  })
+})
+
+describe("member refs", () => {
+  const repo = (name: string) => {
+    const dir = join(root, name)
+    mkdirSync(dir, { recursive: true })
+    git(dir, "init", "-q", "-b", "main")
+    git(dir, "config", "user.email", "t@t")
+    git(dir, "config", "user.name", "t")
+    writeFileSync(join(dir, "a"), "1\n")
+    git(dir, "add", "-A")
+    git(dir, "commit", "-q", "-m", "init")
+    return dir
+  }
+
+  test("the run `speed` and a run `speed-m1` cannot touch each other's refs or branches", () => {
+    const dir = repo("refs1")
+    const sha = git(dir, "rev-parse", "HEAD")
+    git(dir, "branch", "ratchet/speed-m1", sha)
+    const f = seedFrontier(sha, [1], 1)
+    expect(syncMemberBranches(dir, "speed", f)).toEqual([])
+    expect(git(dir, "rev-parse", "ratchet/speed-m1")).toBe(sha)
+    expect(git(dir, "rev-parse", "refs/ratchet/speed/members/m0")).toBe(sha)
+    expect(git(dir, "for-each-ref", "refs/ratchet/speed-m1")).toBe("")
+  })
+
+  test("a ref that exists with another commit and no record is left alone and reported; deletes need the record", () => {
+    const dir = repo("refs2")
+    const sha = git(dir, "rev-parse", "HEAD")
+    writeFileSync(join(dir, "a"), "2\n")
+    git(dir, "commit", "-qam", "two")
+    const other = git(dir, "rev-parse", "HEAD")
+    git(dir, "update-ref", "refs/ratchet/r/members/m0", other)
+    const f = seedFrontier(sha, [1], 1)
+    const problems = syncMemberBranches(dir, "r", f)
+    expect(problems.join()).toContain("not owned by this run")
+    expect(git(dir, "rev-parse", "refs/ratchet/r/members/m0")).toBe(other)
+    // Not recorded, so a member that leaves does not delete it either.
+    syncMemberBranches(dir, "r", { ...f, members: [] }, f.members as never)
+    expect(git(dir, "rev-parse", "refs/ratchet/r/members/m0")).toBe(other)
+    // A ref the run owns is moved and deleted, but not when someone else changed it since.
+    const g = seedFrontier(sha, [1], 1)
+    expect(syncMemberBranches(dir, "r2", g)).toEqual([])
+    git(dir, "update-ref", "refs/ratchet/r2/members/m0", other)
+    expect(syncMemberBranches(dir, "r2", { ...g, members: [], refs: g.refs }, g.members as never).join()).toContain("not deleted")
+    expect(git(dir, "rev-parse", "refs/ratchet/r2/members/m0")).toBe(other)
+  })
+
+  test("a fresh parent estimate decides the comparison, not the stored one", () => {
+    const f = seedFrontier("base", [10, 10], 1)
+    const stale = addContender(seedFrontier("base", [10, 10], 1), cfg, { variant: "v1", sha: "s1", values: [9, 9], round: 1 })
+    expect(stale.joined).toBe(false)
+    const fresh = addContender(f, cfg, { variant: "v1", sha: "s1", values: [9, 9], round: 1 }, { values: [8, 8], measured: "baseline@p1" })
+    expect(fresh.joined).toBe(true)
+    expect(f.members.map((m) => m.id)).toEqual(["m1"])
+    expect(f.retired[0]?.reason).toBe("dominated by m1")
+  })
+
+  test("an infeasible member never dominates and leaves with its reason, unless nobody would stay", () => {
+    const f = seedFrontier("base", [10, 10], 1)
+    addContender(f, cfg, { variant: "v1", sha: "s1", values: [20, 1], round: 1 })
+    addContender(f, cfg, { variant: "v2", sha: "s2", values: [5, 15], round: 2 })
+    const left = applyRemeasure(f, cfg, new Map([["m2", { measured: "v2@r2", values: [5, 15] }]]), new Map([["m1", "a gate failed"]]))
+    expect(left.map((m) => m.id)).toEqual(["m1"])
+    expect(f.retired.at(-1)?.reason).toBe("infeasible after re-measurement: a gate failed")
+    const g = seedFrontier("base", [10, 10], 1)
+    expect(applyRemeasure(g, cfg, new Map(), new Map([["m0", "guard over budget: wall_s"]]))).toEqual([])
+    expect(g.members.map((m) => m.id)).toEqual(["m0"])
   })
 })
 
@@ -134,6 +201,24 @@ const ctx = (answer = "Approve", feedback = "") => ({
   hasUI: true,
   ui: { select: async () => answer, input: async () => feedback, custom: async () => undefined as never },
 })
+
+/** A pi dialog that records what it was asked and answers a select with `answer`; input is free text and must never pick. */
+const pickCtx = (answer: string, feedback = "") => {
+  const asked: { title: string; options: string[] }[] = []
+  return {
+    asked,
+    mode: "rpc",
+    hasUI: true,
+    ui: {
+      select: async (title: string, options: string[]) => {
+        asked.push({ title, options })
+        return answer
+      },
+      input: async () => feedback,
+      custom: async () => undefined as never,
+    },
+  }
+}
 
 type Harness = { run: Run; specs: JobSpec[]; clock: { t: number }; deps: Deps; dir: string }
 
@@ -233,19 +318,22 @@ function remeasured(h: Harness, byVariant: Record<string, Record<string, number>
   return wake?.message ?? ""
 }
 
-const branches = (h: Harness, name: string) => git(h.dir, "branch", "--list", `ratchet/${name}*`, "--format=%(refname:short)").split("\n").filter(Boolean).sort()
+const branches = (h: Harness, name: string) => [
+  ...git(h.dir, "branch", "--list", `ratchet/${name}*`, "--format=%(refname:short)").split("\n").filter(Boolean),
+  ...git(h.dir, "for-each-ref", `refs/ratchet/${name}/members`, "--format=%(refname)").split("\n").filter(Boolean),
+].sort()
 
 describe("frontier run on a temporary repository", () => {
   test("member branches exist, never collide with the run branch, and the baseline is m0", async () => {
     const h = await running("fr1")
-    expect(branches(h, "fr1")).toEqual(["ratchet/fr1", "ratchet/fr1-m0"])
+    expect(branches(h, "fr1")).toEqual(["ratchet/fr1", "refs/ratchet/fr1/members/m0"])
     const msg = round(h, m(20, 150), BASE)
     expect(msg).toContain("Round 1")
-    expect(branches(h, "fr1")).toEqual(["ratchet/fr1", "ratchet/fr1-m0", "ratchet/fr1-m1"])
+    expect(branches(h, "fr1")).toEqual(["ratchet/fr1", "refs/ratchet/fr1/members/m0", "refs/ratchet/fr1/members/m1"])
     const s = h.run.state()
     expect(s.rounds[0]?.decision).toBe("keep")
-    expect(git(h.dir, "rev-parse", "ratchet/fr1-m1")).toBe(s.rounds[0]?.sha as string)
-    expect(git(h.dir, "rev-parse", "ratchet/fr1-m0")).toBe(s.baseline.sha)
+    expect(git(h.dir, "rev-parse", "refs/ratchet/fr1/members/m1")).toBe(s.rounds[0]?.sha as string)
+    expect(git(h.dir, "rev-parse", "refs/ratchet/fr1/members/m0")).toBe(s.baseline.sha)
     expect(msg).toContain("Frontier: m0, m1")
   })
 
@@ -269,7 +357,7 @@ describe("frontier run on a temporary repository", () => {
     expect(s.rounds[1]?.decision).toBe("revert")
     expect(s.rounds[1]?.reasons[0]).toContain("dominated by m0")
     expect(s.rounds[1]?.redacted).toEqual(["not kept"])
-    expect(branches(h, "fr3")).toEqual(["ratchet/fr3", "ratchet/fr3-m0", "ratchet/fr3-m1"])
+    expect(branches(h, "fr3")).toEqual(["ratchet/fr3", "refs/ratchet/fr3/members/m0", "refs/ratchet/fr3/members/m1"])
     expect(msg).toContain("REVERT")
   })
 
@@ -294,7 +382,7 @@ describe("frontier run on a temporary repository", () => {
     expect(s.frontier?.roundsSinceRemeasure).toBe(0)
     expect(msg).toContain("Round 2")
     expect(msg).toContain("Re-measured 3 member(s)")
-    expect(branches(h, "fr4")).toEqual(["ratchet/fr4", "ratchet/fr4-m0", "ratchet/fr4-m1"])
+    expect(branches(h, "fr4")).toEqual(["ratchet/fr4", "refs/ratchet/fr4/members/m0", "refs/ratchet/fr4/members/m1"])
     expect(s.frontier?.members[1]?.measured).toBe("v1@r2")
   })
 
@@ -311,34 +399,39 @@ describe("frontier run on a temporary repository", () => {
     expect(s.frontier?.members[1]?.values).toEqual([21, -150])
     const report = readFileSync(reportPath(s.worktree, "fr5"), "utf8")
     expect(report).toContain("## Frontier trade-off")
-    expect(report).toContain("| m1 | v1 | `ratchet/fr5-m1`")
+    expect(report).toContain("| m1 | v1 | `refs/ratchet/fr5/members/m1`")
     // The run branch is at the suggested member (the knee of two members: the older one on a tie) until the pick.
     const knee = s.frontier?.members.find((x) => x.id === (report.match(/\| (m\d) \|[^\n]*knee/)?.[1] as string))
     expect(git(h.dir, "rev-parse", "ratchet/fr5")).toBe(knee?.sha as string)
-    const done = await h.run.finishAndPublish(undefined, ctx("Revise (with feedback)", "m0 please"))
+    const done = await h.run.finishAndPublish(undefined, pickCtx("m0"))
     expect(done.text).toContain("Frontier pick: m0")
     const after = h.run.state()
     expect(after.frontier?.pick).toEqual({ id: "m0", channel: "pi-dialog" })
+    expect(git(after.worktree, "rev-parse", "HEAD")).toBe(after.baseline.sha)
     expect(git(h.dir, "rev-parse", "ratchet/fr5")).toBe(after.baseline.sha)
     expect(readFileSync(reportPath(after.worktree, "fr5"), "utf8")).toContain("The user picked m0")
   })
 
-  test("approving the pick takes the suggested member; abort and an unnamed revision pick none", async () => {
+  test("the dialog is a select of member ids; choosing the suggested id picks it; Abort, Approve, a revision and feedback pick none", async () => {
     const approve = await running("fr6")
     round(approve, m(20, 150), BASE)
     approve.run.finish()
     remeasured(approve, { baseline: BASE, v1: m(20, 150) })
-    const out = await approve.run.finishAndPublish(undefined, ctx("Approve"))
+    const knee = suggestedMember(approve.run.state().frontier as never)?.id as string
+    const dialog = pickCtx(knee)
+    const out = await approve.run.finishAndPublish(undefined, dialog)
+    expect(dialog.asked[0]?.options).toEqual(["m0", "m1", "Abort"])
     const picked = approve.run.state().frontier?.pick?.id as string
+    expect(picked).toBe(knee)
     expect(out.text).toContain(`Frontier pick: ${picked}`)
     expect(git(approve.dir, "rev-parse", "ratchet/fr6")).toBe(approve.run.state().frontier?.members.find((x) => x.id === picked)?.sha as string)
 
-    for (const [name, answer] of [["fr7", "Abort"], ["fr8", "Revise (with feedback)"]] as const) {
+    for (const [name, answer, feedback] of [["fr7", "Abort", ""], ["fr8", "Revise (with feedback)", "do not pick m1"], ["fr8b", "Approve", ""], ["fr8c", "m1 please", ""]] as const) {
       const h = await running(name)
       round(h, m(20, 150), BASE)
       h.run.finish()
       remeasured(h, { baseline: BASE, v1: m(20, 150) })
-      const res = await h.run.finishAndPublish(undefined, ctx(answer, "something else"))
+      const res = await h.run.finishAndPublish(undefined, pickCtx(answer, feedback))
       expect(res.text).toContain("No member was picked")
       expect(h.run.state().frontier?.pick).toBeUndefined()
       expect(readFileSync(reportPath(h.run.worktree, name), "utf8")).toContain("No member was picked")
@@ -364,7 +457,7 @@ describe("frontier run on a temporary repository", () => {
     round(h, m(20, 150), BASE)
     h.run.finish()
     remeasured(h, { baseline: BASE, v1: m(20, 150) })
-    const res = await h.run.finishAndPublish(undefined, ctx("Approve"))
+    const res = await h.run.finishAndPublish(undefined, pickCtx("m0"))
     expect(calls[0]).toEqual(["--version"])
     expect(res.text).toContain("Frontier pick")
     expect(h.run.state().frontier?.pick?.channel).toBe("pi-dialog")
@@ -380,6 +473,122 @@ describe("frontier run on a temporary repository", () => {
     expect(s.frontier?.members.map((x) => x.id)).toEqual(["m0"])
     expect(existsSync(reportPath(s.worktree, "fr11"))).toBe(true)
     expect(readFileSync(reportPath(s.worktree, "fr11"), "utf8")).toContain("No candidate joined the frontier")
+  })
+
+  test("a re-measurement that fails a guard budget removes the member and it never dominates", async () => {
+    const h = await running("fr14")
+    round(h, m(20, 150), BASE)
+    h.run.finish()
+    // v1 would dominate everything on its targets, but its guard is far over budget.
+    const msg = remeasured(h, { baseline: BASE, v1: { score: 30, size: 10, wall_s: 5 } })
+    const s = h.run.state()
+    expect(s.frontier?.members.map((x) => x.id)).toEqual(["m0"])
+    expect(s.frontier?.retired.map((r) => r.reason)).toEqual(["infeasible after re-measurement: guard over budget: wall_s"])
+    expect(msg).toContain("never dominate")
+    expect(git(h.dir, "for-each-ref", "refs/ratchet/fr14/members", "--format=%(refname)")).toBe("refs/ratchet/fr14/members/m0")
+  })
+
+  test("a member ref that another party made is left alone and the gate message says so", async () => {
+    const h = await running("fr15")
+    git(h.dir, "update-ref", "refs/ratchet/fr15/members/m1", h.run.state().baseline.sha)
+    const msg = round(h, m(20, 150), BASE)
+    expect(msg).toContain("not owned by this run")
+    expect(git(h.dir, "rev-parse", "refs/ratchet/fr15/members/m1")).toBe(h.run.state().baseline.sha)
+    expect(h.run.state().frontier?.members.map((x) => x.id)).toEqual(["m0", "m1"])
+  })
+
+  test("the Inbox pick offers the member ids and Abort, and only an exact id picks", async () => {
+    for (const [name, label, want] of [["fr16", "m0", "m0"], ["fr17", "Approve", undefined], ["fr18", "Abort", undefined]] as const) {
+      const h = await running(name)
+      round(h, m(20, 150), BASE)
+      h.run.finish()
+      remeasured(h, { baseline: BASE, v1: m(20, 150) })
+      const bodies: string[] = []
+      let prompt = ""
+      const inbox = async (args: string[]) => {
+        if (args[0] === "--version") return { code: 0, stdout: "plannotator 0.29.17\n", stderr: "" }
+        const body = JSON.parse(args[3] as string) as { body?: string }
+        if (args[2] === "send_message") prompt = (body.body ?? "").split(":::question\n")[1]?.split("\n")[0] ?? ""
+        const reply = args[2] === "send_message" ? { message_id: "M", thread_id: "T", questions: [{ prompt, key: "K" }] } : { thread: { messages: [{ id: "M", questions: [{ key: "K", prompt, message_id: "M", state: "sent", answer: { selected: [label] } }] }] } }
+        if (args[2] === "send_message") bodies.push(body.body ?? "")
+        return { code: 0, stdout: JSON.stringify(reply), stderr: "" }
+      }
+      const never = { name: "never", ask: async () => ({ kind: "abort" as const }) }
+      const channel = inboxChannel({ run: inbox, fallback: never, nonce: () => "n", sleep: async () => {}, pollMs: 0 })
+      await h.run.finishAndPublish(undefined, pickCtx("m1"), [channel])
+      expect(bodies[0]).toContain("- [ ] m0")
+      expect(bodies[0]).toContain("- [ ] Abort")
+      expect(bodies[0]).not.toContain("- [ ] Approve")
+      expect(h.run.state().frontier?.pick?.id).toBe(want)
+      if (want) expect(h.run.state().frontier?.pick?.channel).toBe("inbox")
+    }
+  })
+
+  /** A finish asked for during a round's measurement, then the production wake: gate, re-measurement, pick, publish. */
+  async function deferredFinish(name: string, over: Record<string, unknown>) {
+    const gh: string[][] = []
+    const runCmd: Deps["runCmd"] = (cmd, args) => {
+      if (cmd === "gh") gh.push(args)
+      return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "", stderr: "" }
+    }
+    const h = await running(name, { frontier: { remeasure_every: 9 }, ...over }, { runCmd })
+    round(h, m(20, 150), BASE)
+    writeFileSync(join(h.run.state().worktree, "src", "a.txt"), "deferred\n")
+    expect(h.run.attempt({ summary: "c", reason: "r" }).ok).toBe(true)
+    expect(h.run.finish().text).toContain("A measurement is running")
+    for (const arm of h.run.state().pending?.arms ?? []) writeRows(h.run, arm.variant, arm.role === "candidate" ? m(18, 140) : arm.role === "parent" ? m(20, 150) : BASE)
+    finishJob(h, h.specs[h.specs.length - 1] as JobSpec)
+    // The round gate does not finish: the members are measured together first.
+    expect(h.run.poll()).toBeNull()
+    expect(h.run.state().phase).not.toBe("finished")
+    expect(h.run.state().finishRequested).toBe(true)
+    const wake = remeasured(h, { baseline: BASE, v1: m(20, 150), v2: m(18, 140) })
+    expect(wake).toContain("Run finished")
+    expect(wake).toContain("Round 2")
+    return { h, gh }
+  }
+
+  test("deferred finish with the pull request off: the pick is asked with the session context", async () => {
+    const { h, gh } = await deferredFinish("fd1", { pr: "off" })
+    expect(h.run.state().publishRequested).toBe(true)
+    expect(h.run.state().frontier?.members.map((x) => x.id)).toEqual(["m0", "m1", "m2"])
+    // The extension's poll loop: no context, no pick; with the session context, the pick.
+    const dialog = pickCtx("m0")
+    const out = await h.run.publishIfRequested(undefined, dialog)
+    expect(dialog.asked).toHaveLength(1)
+    expect(out?.text).toContain("Frontier pick: m0")
+    const s = h.run.state()
+    expect(s.frontier?.pick?.id).toBe("m0")
+    expect(git(h.dir, "rev-parse", "ratchet/fd1")).toBe(s.baseline.sha)
+    expect(s.published).toBeDefined()
+    expect(s.publishRequested).toBe(false)
+    expect(gh).toEqual([])
+    expect(await h.run.publishIfRequested(undefined, pickCtx("m1"))).toBeNull()
+  })
+
+  test("deferred finish with the pull request on: the pick comes before the pull request", async () => {
+    const { h, gh } = await deferredFinish("fd2", { pr: "ready" })
+    let ghAtAsk = -1
+    const dialog = pickCtx("m1")
+    const select = dialog.ui.select
+    dialog.ui.select = async (title: string, options: string[]) => {
+      ghAtAsk = gh.length
+      return select(title, options)
+    }
+    const out = await h.run.publishIfRequested(undefined, dialog)
+    expect(ghAtAsk).toBe(0)
+    expect(gh).toHaveLength(1)
+    expect(out?.text).toContain("Frontier pick: m1")
+    const s = h.run.state()
+    expect(git(h.dir, "rev-parse", "ratchet/fd2")).toBe(s.frontier?.members.find((x) => x.id === "m1")?.sha as string)
+    expect(s.published?.pr.status).toBe("opened")
+  })
+
+  test("deferred finish without a session context records why nobody was asked", async () => {
+    const { h } = await deferredFinish("fd3", { pr: "off" })
+    const out = await h.run.publishIfRequested(undefined, undefined)
+    expect(out?.text).toContain("no UI to ask the user")
+    expect(h.run.state().frontier?.pick).toBeUndefined()
   })
 
   test("finalize refuses a frontier run", async () => {

@@ -19,7 +19,7 @@ import type { FrozenHashes } from "./workspace.ts"
 export type SetupPacket = Record<string, unknown>
 
 /** The person's answer. `channel` names where it came from; the channel that asked fills it in when it is missing. */
-export type ApprovalAnswer = ({ kind: "approve" } | { kind: "revise"; feedback: string } | { kind: "abort" }) & { channel?: string }
+export type ApprovalAnswer = ({ kind: "approve" } | { kind: "revise"; feedback: string } | { kind: "abort" } | { kind: "choose"; member: string }) & { channel?: string }
 
 export type ApprovalRequest = { key: string; packet: SetupPacket; markdown: string }
 
@@ -30,6 +30,7 @@ export type ApprovalResult =
   | { status: "approved"; key: string; channel: string }
   | { status: "current"; key: string }
   | { status: "revise"; key: string; feedback: string; channel: string }
+  | { status: "chosen"; key: string; member: string; channel: string }
   | { status: "abort"; key: string; channel: string }
   | { status: "no_ui"; key: string }
 
@@ -158,7 +159,7 @@ type PickShape = { run: string; targets: string[]; members: { id: string; branch
 function pickMarkdown(packet: SetupPacket, key: string): string {
   // SAFETY: `pickPacket` is the only producer of a packet with stage "pick", and it has this shape.
   const p = packet as unknown as PickShape
-  const lines = [`# Ratchet frontier pick: ${p.run}`, "", `Approval key: \`${key}\``, "", "Approve picks the suggested member (the knee). To pick another member, revise and name it (for example m2). Abort picks none; the run branch stays at the knee.", ""]
+  const lines = [`# Ratchet frontier pick: ${p.run}`, "", `Approval key: \`${key}\``, "", "Choose one member by its id. Abort picks none; the run branch stays at the knee. Only a chosen id picks: free text never does.", ""]
   lines.push(row(["Member", "Branch", "Commit", ...p.targets, "Note"]), row(["---", "---", "---", ...p.targets.map(() => "---"), "---"]))
   for (const m of p.members) lines.push(row([m.id, m.branch, m.sha.slice(0, 10), ...m.estimates.map((e) => Number(e.toPrecision(4))), m.suggested ? "knee" : ""]))
   lines.push("")
@@ -202,6 +203,12 @@ export type DialogKind = "custom" | "select" | "none"
 export function dialogKind(ctx: { mode: string; hasUI: boolean }): DialogKind {
   if (!ctx.hasUI) return "none"
   return ctx.mode === "tui" ? "custom" : "select"
+}
+
+/** The member ids of a pick packet, in table order. */
+export function pickMemberIds(packet: SetupPacket): string[] {
+  const members = packet.members
+  return Array.isArray(members) ? members.flatMap((m) => (typeof (m as { id?: unknown }).id === "string" ? [(m as { id: string }).id] : [])) : []
 }
 
 const APPROVE = "Approve"
@@ -280,6 +287,14 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
   return {
     name: "pi-dialog",
     async ask(req) {
+      if (req.packet.stage === "pick") {
+        // A pick is a structured choice: a select of member ids. Nothing typed ever selects a member.
+        const ids = pickMemberIds(req.packet)
+        mkdirSync(dirname(setupFile), { recursive: true })
+        writeFileSync(setupFile, req.markdown)
+        const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [...ids, ABORT])
+        return choice !== undefined && ids.includes(choice) ? { kind: "choose", member: choice } : { kind: "abort" }
+      }
       const kind = dialogKind(ctx)
       if (kind === "custom") {
         const choice = await ctx.ui.custom<"approve" | "revise" | "abort" | undefined>((_tui, _theme, _keys, done) => packetView(req.markdown, done))
@@ -324,5 +339,6 @@ export async function requestApproval(opts: RequestOptions): Promise<ApprovalRes
   const via = answer.channel ?? channel.name
   if (answer.kind === "approve") return { status: "approved", key, channel: via }
   if (answer.kind === "revise") return { status: "revise", key, feedback: answer.feedback, channel: via }
+  if (answer.kind === "choose") return { status: "chosen", key, member: answer.member, channel: via }
   return { status: "abort", key, channel: via }
 }

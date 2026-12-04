@@ -26,7 +26,7 @@ import { confidenceInterval, hasInterval } from "./engine/stats.ts"
 import { activeElapsedMs, evaluateStop, type StopState } from "./engine/stop.ts"
 import { createBranches, groupByFiles, keptCommitInfo, proposalText } from "./finalize.ts"
 import { type CmdRunner, describeDestination, execRunner, type Forge, openPullRequest, resolveDestination } from "./finish.ts"
-import { addContender, applyRemeasure, chooseParent, type FrontierMember, type FrontierState, memberBranch, memberNamed, noteFailedChild, pickPacket, pointEstimate, seedFrontier, suggestedMember, syncMemberBranches } from "./frontier.ts"
+import { addContender, applyRemeasure, chooseParent, type FrontierMember, type FrontierState, memberBranch, memberById, noteFailedChild, pickPacket, pointEstimate, seedFrontier, suggestedMember, syncMemberBranches } from "./frontier.ts"
 import { failedDone, isAlive, type JobSpec, type Launcher, readDone } from "./jobs.ts"
 import { type Caps, capReason } from "./measure.ts"
 import { runPilot } from "./pilot.ts"
@@ -766,7 +766,12 @@ export class Run {
     round.spendUsd = spend.usd - spentBefore
     round.finishedAtMs = this.deps.now()
     let left: FrontierMember[] = []
-    if (s.frontier && c.policy === "frontier") left = this.frontierRound(s, c, round, candidate)
+    // A parent measured in this round's interleaved block, with every slot, is a fresher estimate than the stored one.
+    const parentFresh =
+      parentArm !== undefined && paired && (missingBy.get(parentArm.variant) ?? []).length === 0
+        ? { values: pointEstimate(this.rows(parentArm.variant), this.evalCases(s, c), this.targetSpecs(c)), measured: parentArm.variant }
+        : undefined
+    if (s.frontier && c.policy === "frontier") left = this.frontierRound(s, c, round, candidate, parentFresh)
     else if (round.decision === "keep") {
       s.best = { variant: p.variant, sha: round.sha }
       s.revertsInRow = 0
@@ -781,8 +786,10 @@ export class Run {
     let message = this.gateMessage(s, round, input.guards.length > 0)
     if (s.frontier) {
       message += this.frontierLine(s.frontier, left)
-      // Members are measured together every `remeasure_every` rounds. A stop rule or a finish request re-measures at finish instead.
-      if (s.stopped.length === 0 && !s.finishRequested && s.frontier.members.length > 1 && s.frontier.roundsSinceRemeasure >= frontierSettings(c).remeasureEvery) {
+      // Members are measured together every `remeasure_every` rounds, and once more before a finish that was asked for
+      // during this measurement. A stop rule alone re-measures when the agent calls finish.
+      const due = s.stopped.length === 0 && s.frontier.roundsSinceRemeasure >= frontierSettings(c).remeasureEvery
+      if (s.frontier.members.length > 1 && s.frontier.roundsSinceRemeasure > 0 && (due || s.finishRequested)) {
         const err = this.startRemeasure(s, c, k)
         if (!err) {
           s.frontier.carry = message
@@ -791,6 +798,7 @@ export class Run {
           return null
         }
         message += ` Members were not re-measured: ${err}`
+        if (s.finishRequested) s.frontier.remeasureNote = err
       }
     }
     return this.finishGate(s, c, message)
@@ -805,8 +813,10 @@ export class Run {
     if (s.finishRequested && s.phase !== "finished") {
       const done = this.finalizeInto(s, c)
       // The outward steps run after this gate, once, without another command.
-      if (done.text.includes(FINISH_MORE)) s.publishRequested = true
-      text = `${message} ${done.text.replace(FINISH_MORE, " The final measurement and the pull request run next; the session wakes again with their result.")}`
+      const pick = this.pickDue(s)
+      if (done.text.includes(FINISH_MORE) || pick) s.publishRequested = true
+      const more = done.text.includes(FINISH_MORE) ? " The final measurement and the pull request run next; the session wakes again with their result." : pick ? " The pick is asked next; the session wakes again with the result." : ""
+      text = `${message} ${done.text.replace(FINISH_MORE, more)}${done.text.includes(FINISH_MORE) || !pick ? "" : more}`
     }
     const wake = this.setWake(s, text)
     this.save(s)
@@ -1096,7 +1106,7 @@ export class Run {
    * The outward steps of a finish that was asked for during a measurement, once its gate has written the
    * report. Null when nothing is waiting or a finish is already running.
    */
-  async publishIfRequested(signal?: AbortSignal): Promise<Outcome | null> {
+  async publishIfRequested(signal?: AbortSignal, ctx?: DialogContext, channels?: ApprovalChannel[]): Promise<Outcome | null> {
     if (this.flight) return null
     let s: RunState
     try {
@@ -1110,7 +1120,13 @@ export class Run {
       this.save(s)
       return null
     }
-    return this.finishAndPublish(signal)
+    return this.finishAndPublish(signal, ctx, channels)
+  }
+
+  /** A frontier with two or more members and no pick yet: the user is still to be asked. */
+  private pickDue(s: RunState): boolean {
+    const f = s.frontier
+    return f !== undefined && !f.pick && f.members.length > 1
   }
 
   private async finishThenPublish(signal?: AbortSignal, ctx?: DialogContext, channels?: ApprovalChannel[]): Promise<Outcome> {
@@ -1120,8 +1136,15 @@ export class Run {
     if (s.phase !== "finished") return out
     if (s.published) return ok(`${out.text}\n${this.publishedText(s)}`)
     const picked = await this.pickMember(ctx, signal, channels)
+    if (!picked.ok) {
+      // The run branch is not where the user chose: nothing goes out until that is fixed.
+      const stuck = this.state()
+      stuck.publishRequested = false
+      this.save(stuck)
+      return { ok: false, text: `${out.text.replace(FINISH_MORE, "")}\n${picked.text}\nNothing was published.`, details: out.details }
+    }
     const p = await this.publish(signal)
-    return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked ? `\n${picked}` : ""}\n${p.text}`, details: { ...out.details, ...p.details } }
+    return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked.text ? `\n${picked.text}` : ""}\n${p.text}`, details: { ...out.details, ...p.details } }
   }
 
   // ------------------------------------------------------------------ frontier
@@ -1130,7 +1153,8 @@ export class Run {
   private frontierLine(f: FrontierState, left: readonly FrontierMember[]): string {
     const gone = left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : ""
     const parent = f.members.find((m) => m.id === f.parentId)
-    return ` Frontier: ${f.members.map((m) => m.id).join(", ")}.${gone} Next parent: ${f.parentId}${parent ? ` (${parent.variant})` : ""}.`
+    const refs = f.refNotes && f.refNotes.length > 0 ? ` Refs: ${f.refNotes.join("; ")}.` : ""
+    return ` Frontier: ${f.members.map((m) => m.id).join(", ")}.${gone}${refs} Next parent: ${f.parentId}${parent ? ` (${parent.variant})` : ""}.`
   }
 
   /**
@@ -1138,13 +1162,13 @@ export class Run {
    * dominates it; the member branches follow; the next parent is chosen and the worktree moves to it.
    * Returns the members that left the frontier.
    */
-  private frontierRound(s: RunState, c: RunConfig, round: RoundRecord, candidate: readonly ResultRow[]): FrontierMember[] {
+  private frontierRound(s: RunState, c: RunConfig, round: RoundRecord, candidate: readonly ResultRow[], parentFresh?: { values: number[]; measured: string }): FrontierMember[] {
     const f = s.frontier as FrontierState
     const cfg = frontierSettings(c)
     let left: FrontierMember[] = []
     let joined = false
     if (round.decision === "keep") {
-      const j = addContender(f, cfg, { variant: round.variant, sha: round.sha, values: pointEstimate(candidate, this.evalCases(s, c), this.targetSpecs(c)), round: round.n })
+      const j = addContender(f, cfg, { variant: round.variant, sha: round.sha, values: pointEstimate(candidate, this.evalCases(s, c), this.targetSpecs(c)), round: round.n }, parentFresh)
       left = j.left
       joined = j.joined
       if (joined) round.reasons.push(j.note)
@@ -1188,13 +1212,21 @@ export class Run {
     const f = s.frontier as FrontierState
     const cases = this.evalCases(s, c)
     const fresh = new Map<string, { measured: string; values: number[] }>()
+    const infeasible = new Map<string, string>()
+    const gs = this.settings(s, c, this.knobs(c), true)
+    const baseArm = p.arms.find((a) => a.variant === `baseline@r${p.n}`)
+    const baseRows = this.rows(baseArm && !missing.has(baseArm.variant) ? baseArm.variant : "baseline")
     for (const m of f.members) {
       const variant = `${m.variant}@r${p.n}`
       if (missing.has(variant) || !p.arms.some((a) => a.variant === variant)) continue
-      fresh.set(m.id, { measured: variant, values: pointEstimate(this.rows(variant), cases, this.targetSpecs(c)) })
+      const rows = this.rows(variant)
+      const values = pointEstimate(rows, cases, this.targetSpecs(c))
+      const why = this.remeasureProblem(gs, rows, baseRows, values, p)
+      if (why) infeasible.set(m.id, why)
+      else fresh.set(m.id, { measured: variant, values })
     }
-    const left = applyRemeasure(f, frontierSettings(c), fresh)
-    syncMemberBranches(s.repo, s.run, f, left)
+    const left = applyRemeasure(f, frontierSettings(c), fresh, infeasible)
+    const problems = syncMemberBranches(s.repo, s.run, f, left)
     s.pending = null
     this.moveToParent(s, c)
     const stop = evaluateStop(this.stopState(s, c), c.stop)
@@ -1203,8 +1235,19 @@ export class Run {
     const carried = f.carry ? `${f.carry} ` : ""
     f.carry = undefined
     const skipped = missing.size > 0 ? ` ${missing.size} member(s) kept their older estimate: slots were missing.` : ""
-    const note = `Re-measured ${fresh.size} member(s) together.${skipped} Frontier: ${f.members.map((m) => m.id).join(", ")}.${left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : ""} Next parent: ${f.parentId}.`
+    const bad = infeasible.size > 0 ? ` Not feasible or incomplete after re-measurement, so they never dominate: ${[...infeasible].map(([id, why]) => `${id} (${why})`).join("; ")}.` : ""
+    const refs = problems.length > 0 ? ` Refs: ${problems.join("; ")}.` : ""
+    const note = `Re-measured ${fresh.size} member(s) together.${skipped}${bad} Frontier: ${f.members.map((m) => m.id).join(", ")}.${left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : ""}${refs} Next parent: ${f.parentId}.`
     return this.finishGate(s, c, `${carried}${note}${s.stopped.length > 0 ? ` STOP: ${s.stopped.map((x) => x.rule).join(", ")}. Call ratchet_finish.` : ""}`)
+  }
+
+  /** Why a re-measured member cannot count: a gate fails, a guard is over its budget, or a target has no data. Undefined when it can. */
+  private remeasureProblem(gs: GateSettings, rows: readonly ResultRow[], baseRows: readonly ResultRow[], values: readonly number[], p: Pending): string | undefined {
+    if (values.some((v) => !Number.isFinite(v))) return "target data missing"
+    if (gateFailures(rows, gs).length > 0) return "a gate failed"
+    const input = buildPolicyInput(gs, { candidate: rows, reference: baseRows, baseline: baseRows, scheduled: expected(gs.cases, p.expectedReps) }, [], true)
+    const over = decideFrontier(input).decision.guards.filter((g) => !g.check.ok || !g.check.within).map((g) => g.name)
+    return over.length > 0 ? `guard over budget: ${over.join(", ")}` : undefined
   }
 
   private frontierReport(s: RunState, c: RunConfig, k: RigorKnobs, f: FrontierState): FrontierReport {
@@ -1236,16 +1279,17 @@ export class Run {
 
   /**
    * The user's pick, through the approval channel of the setup (Inbox first, the pi dialog as its fallback).
-   * Approve takes the suggested member; a revision that names a member (`m2`) takes that one; anything else
-   * leaves the run branch at the suggested member. Returns text for the finish output, or "" when nothing was asked.
+   * Only a structured choice of a member id picks: the Inbox options are the ids, and the dialog is a select of
+   * ids. Approve, revision text, Abort or no UI pick nothing and the run branch stays at the suggested member.
+   * The pick is recorded only after the run branch tip equals the member's commit. `ok` is false when the move failed.
    */
-  private async pickMember(ctx: DialogContext | undefined, signal?: AbortSignal, channels?: ApprovalChannel[]): Promise<string> {
+  private async pickMember(ctx: DialogContext | undefined, signal?: AbortSignal, channels?: ApprovalChannel[]): Promise<{ ok: boolean; text: string }> {
     const s = this.state()
     const f = s.frontier
-    if (!f || f.pick || f.members.length < 2) return ""
+    if (!f || f.pick || f.members.length < 2) return { ok: true, text: "" }
     const c = this.config()
     const knee = suggestedMember(f)
-    if (!knee) return ""
+    if (!knee) return { ok: true, text: "" }
     const targets = this.targetSpecs(c)
     const cases = this.evalCases(s, c)
     const rows = f.members.map((m) => ({
@@ -1269,31 +1313,42 @@ export class Run {
         channels: channels ?? [this.approvalChannel(ctx, join(this.dir, "pick.md"))],
         signal,
       })
-      if (result.status === "approved") chosen = { member: knee, channel: result.channel }
-      else if (result.status === "revise") {
-        const named = memberNamed(f, result.feedback)
-        if (named) chosen = { member: named, channel: result.channel }
-        else note = `the answer through ${result.channel} named no single member`
+      if (result.status === "chosen") {
+        const member = memberById(f, result.member)
+        if (member) chosen = { member, channel: result.channel }
+        else note = `the answer through ${result.channel} named no member of the frontier`
       } else if (result.status === "abort") note = `the user declined to pick through ${result.channel}`
+      else note = `the answer${"channel" in result ? ` through ${result.channel}` : ""} was not a choice of one member`
     }
     const fresh = this.state()
     const g = fresh.frontier as FrontierState
     if (chosen) {
+      const moved = this.moveBranchTo(fresh, chosen.member.sha)
+      if (moved !== undefined) {
+        g.pickNote = `the run branch could not be moved to ${chosen.member.id}: ${moved}`
+        this.save(fresh)
+        return { ok: false, text: `The pick of ${chosen.member.id} was not recorded: ${g.pickNote}.` }
+      }
       g.pick = { id: chosen.member.id, channel: chosen.channel }
       fresh.best = { variant: chosen.member.variant, sha: chosen.member.sha }
-      try {
-        resetToBest(this.ws(fresh), chosen.member.sha)
-      } catch {
-        // The worktree is gone: the member branch still holds the commit.
-      }
       this.save(fresh)
-      return `Frontier pick: ${chosen.member.id} (${memberBranch(s.run, chosen.member.id)}) through ${chosen.channel}. The run branch ${s.branch} points at it.`
+      return { ok: true, text: `Frontier pick: ${chosen.member.id} (${memberBranch(s.run, chosen.member.id)}) through ${chosen.channel}. The run branch ${s.branch} points at it.` }
     }
     g.pickNote = note
     this.save(fresh)
-    return `No member was picked (${note}). The run branch ${s.branch} stays at the suggested member ${knee.id}.`
+    return { ok: true, text: `No member was picked (${note}). The run branch ${s.branch} stays at the suggested member ${knee.id}.` }
   }
 
+  /** Reset the run branch to `sha` and check its tip. Returns why it failed, or undefined. */
+  private moveBranchTo(s: RunState, sha: string): string | undefined {
+    try {
+      resetToBest(this.ws(s), sha)
+      const tip = git(s.repo, ["rev-parse", "--verify", `refs/heads/${s.branch}^{commit}`])
+      return tip === sha ? undefined : `the branch is at ${tip.slice(0, 10)}`
+    } catch (e) {
+      return (e as Error).message.split("\n")[0]
+    }
+  }
 
   private publishedText(s: RunState): string {
     const p = s.published

@@ -8,8 +8,260 @@ import { Type } from "typebox";
 // plugins/ratchet/pi-src/approvals-inbox.ts
 import { execFile } from "child_process";
 import { randomUUID } from "crypto";
+
+// plugins/ratchet/pi-src/approvals.ts
+import { createHash } from "crypto";
+import { mkdirSync, writeFileSync } from "fs";
+import { dirname } from "path";
+function canonicalJson(value) {
+  const sort = (v) => {
+    if (Array.isArray(v))
+      return v.map(sort);
+    if (typeof v === "object" && v !== null)
+      return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, x]) => [k, sort(x)]));
+    return v;
+  };
+  return JSON.stringify(sort(value));
+}
+function approvalKey(packet, frozen) {
+  return createHash("sha256").update(canonicalJson({ packet, frozen: frozen.files })).digest("hex");
+}
+function buildPacket(input) {
+  const { config, knobs } = input;
+  return {
+    run: config.run,
+    goal: config.goal,
+    process: { command: config.command, batch: config.batch, timeout_s: config.timeoutMs / 1000 },
+    cases: { count: config.cases.length, ids: config.cases.slice(0, 50), final: config.finalCases.length },
+    concurrency: config.concurrency,
+    split: input.split ? { train: input.split.train.length, test: input.split.test.length, test_ids: input.split.test } : null,
+    metrics: config.metrics.map((m) => ({
+      name: m.name,
+      role: m.role,
+      direction: m.direction,
+      budget: m.budgetText ?? null,
+      limit: input.budgets[m.name] ?? null,
+      scale: input.pilot?.baselineMeans[m.name] ?? null
+    })),
+    change_paths: config.changePaths,
+    frozen_paths: config.frozenPaths,
+    frozen_files: input.frozenFiles,
+    policy: config.policy,
+    ...config.policy === "frontier" && config.frontier ? { frontier: config.frontier } : {},
+    rigor: { preset: config.preset, overrides: config.overrides, knobs },
+    pilot: input.pilot?.table ?? null,
+    stop: config.stop,
+    pr: config.pr,
+    destination: config.pr === "off" ? null : input.destination ?? null,
+    warnings: knobs.intervals ? [] : ["Intervals are off: a kept change may be noise. Each attempt runs once with a minimum effect."]
+  };
+}
+function buildPilotPacket(config, frozenFiles) {
+  return {
+    stage: "pilot",
+    run: config.run,
+    command: config.command,
+    batch: config.batch,
+    timeout_s: config.timeoutMs / 1000,
+    concurrency: config.concurrency,
+    cases: config.cases,
+    change_paths: config.changePaths,
+    frozen_paths: config.frozenPaths,
+    frozen_files: frozenFiles,
+    cost_note: "The pilot runs the command twice for every case. It can spend money if the command calls a model."
+  };
+}
+function pilotMarkdown(packet, key) {
+  const p = packet;
+  const lines = [`# Ratchet pilot: ${p.run}`, "", `Approval key: \`${key}\``, "", "The pilot will run this command in the run worktree:", "", `    ${p.command}`, ""];
+  lines.push(`- Timeout: ${p.timeout_s}s per execution${p.batch ? ", batch mode" : ""}, concurrency ${p.concurrency}`);
+  lines.push(`- ${p.cases.length} case${p.cases.length === 1 ? "" : "s"}: ${p.cases.join(", ")}`);
+  lines.push(`- Change: ${p.change_paths.join(", ")}`, `- Frozen: ${p.frozen_paths.join(", ") || "none"}`);
+  for (const [file, hash] of Object.entries(p.frozen_files))
+    lines.push(`  - ${file} sha256 ${hash.slice(0, 16)}`);
+  lines.push("", p.cost_note, "");
+  return lines.join(`
+`);
+}
+var row = (cells) => `| ${cells.map((c) => String(c ?? "")).join(" | ")} |`;
+function pickMarkdown(packet, key) {
+  const p = packet;
+  const lines = [`# Ratchet frontier pick: ${p.run}`, "", `Approval key: \`${key}\``, "", "Choose one member by its id. Abort picks none; the run branch stays at the knee. Only a chosen id picks: free text never does.", ""];
+  lines.push(row(["Member", "Branch", "Commit", ...p.targets, "Note"]), row(["---", "---", "---", ...p.targets.map(() => "---"), "---"]));
+  for (const m of p.members)
+    lines.push(row([m.id, m.branch, m.sha.slice(0, 10), ...m.estimates.map((e) => Number(e.toPrecision(4))), m.suggested ? "knee" : ""]));
+  lines.push("");
+  return lines.join(`
+`);
+}
+function packetMarkdown(packet, key) {
+  if (packet.stage === "pilot")
+    return pilotMarkdown(packet, key);
+  if (packet.stage === "pick")
+    return pickMarkdown(packet, key);
+  if (!("process" in packet))
+    return `# Ratchet setup
+
+Approval key: \`${key}\`
+
+\`\`\`json
+${canonicalJson(packet)}
+\`\`\`
+`;
+  const p = packet;
+  const lines = [`# Ratchet setup: ${p.run}`, "", `Approval key: \`${key}\``, ""];
+  if (p.goal)
+    lines.push(`Goal: ${p.goal}`, "");
+  lines.push("## Process", "", `- Command: \`${p.process.command}\``, `- Timeout: ${p.process.timeout_s}s per execution${p.process.batch ? ", batch mode" : ""}`, "");
+  lines.push("## Cases", "", `- ${p.cases.count} case${p.cases.count === 1 ? "" : "s"}: ${p.cases.ids.join(", ")}${p.cases.count > p.cases.ids.length ? `, and ${p.cases.count - p.cases.ids.length} more` : ""}`);
+  lines.push(p.split ? `- Split: ${p.split.train} train, ${p.split.test} test` : "- Split: none (all cases decide)", "");
+  lines.push("## Metrics", "", row(["Name", "Role", "Direction", "Budget", "Limit", "Baseline scale"]), row(["---", "---", "---", "---", "---", "---"]));
+  for (const m of p.metrics)
+    lines.push(row([m.name, m.role, m.direction, m.budget, m.limit, m.scale]));
+  lines.push("", "## Paths", "", `- Change: ${p.change_paths.join(", ")}`, `- Frozen: ${p.frozen_paths.join(", ") || "none"}`);
+  for (const [file, hash] of Object.entries(p.frozen_files ?? {}))
+    lines.push(`  - ${file} sha256 ${hash.slice(0, 16)}`);
+  lines.push("");
+  lines.push("## Policy and rigor", "", `- Policy: ${p.policy}${p.frontier ? ` (cap ${p.frontier.cap}, parent ${p.frontier.parent}, re-measure every ${p.frontier.remeasureEvery} rounds; the pick at finish goes through this channel)` : ""}`, `- Preset: ${p.rigor.preset}, ${p.rigor.knobs.reps} reps, intervals ${p.rigor.knobs.intervals ? "on" : "off"}, interleave ${p.rigor.knobs.interleave ? "on" : "off"}`, "");
+  if (p.pilot) {
+    lines.push("## Pilot", "", row(["Preset", "MDE or minimum effect", "Round time (s)", "Round USD", "Run time (s)", "Run USD"]), row(["---", "---", "---", "---", "---", "---"]));
+    for (const r of p.pilot) {
+      const thr = r.ok ? Object.entries(r.threshold).map(([k, v]) => `${k} ${v === null ? "n/a" : Number(v.toPrecision(3))}`).join(", ") : `refused: ${r.refusal}`;
+      lines.push(row([r.preset, thr, Math.round(r.roundSeconds), r.roundUsd.toFixed(4), Math.round(r.runSeconds), r.runUsd.toFixed(4)]));
+    }
+    lines.push("");
+  }
+  lines.push("## Stop rules and finish", "", `- Plateau ${p.stop.plateau}, max rounds ${p.stop.maxRounds}, max wall ${Math.round(p.stop.maxWallMs / 60000)} min, max USD ${p.stop.maxUsd ?? "none"}`, `- Pull request: ${p.pr}`, ...p.pr === "off" ? [] : [`- Finish pushes the run branch to, and opens the pull request in: ${p.destination ?? "unknown"}`], "");
+  for (const w of p.warnings)
+    lines.push(`**Warning:** ${w}`, "");
+  return lines.join(`
+`);
+}
+function dialogKind(ctx) {
+  if (!ctx.hasUI)
+    return "none";
+  return ctx.mode === "tui" ? "custom" : "select";
+}
+function pickMemberIds(packet) {
+  const members = packet.members;
+  return Array.isArray(members) ? members.flatMap((m) => typeof m.id === "string" ? [m.id] : []) : [];
+}
+var APPROVE = "Approve";
+var REVISE = "Revise (with feedback)";
+var ABORT = "Abort";
+function wrapLines(lines, width) {
+  const w = Math.max(10, width);
+  return lines.flatMap((l) => {
+    if (l.length <= w)
+      return [l];
+    const out = [];
+    for (let i = 0;i < l.length; i += w)
+      out.push(l.slice(i, i + w));
+    return out;
+  });
+}
+var VIEW_ROWS = 30;
+function packetView(markdown, done) {
+  let top = 0;
+  let lastTotal = 0;
+  const all = markdown.split(`
+`);
+  return {
+    render(width) {
+      const wrapped = wrapLines(all, width);
+      lastTotal = wrapped.length;
+      top = Math.min(top, Math.max(0, wrapped.length - VIEW_ROWS));
+      const body = wrapped.slice(top, top + VIEW_ROWS);
+      return [...body, "", `lines ${top + 1}-${Math.min(wrapped.length, top + VIEW_ROWS)} of ${wrapped.length}`, "[a] approve   [r] revise with feedback   [q] abort   [up/down/pgup/pgdn] scroll"];
+    },
+    handleInput(data) {
+      const max = Math.max(0, (lastTotal || all.length) - VIEW_ROWS);
+      if (data === "a" || data === "A")
+        done("approve");
+      else if (data === "r" || data === "R")
+        done("revise");
+      else if (data === "q" || data === "Q" || data === "\x1B")
+        done("abort");
+      else if (data === "\x1B[B" || data === "j")
+        top = Math.min(max, top + 1);
+      else if (data === "\x1B[A" || data === "k")
+        top = Math.max(0, top - 1);
+      else if (data === "\x1B[6~")
+        top = Math.min(max, top + VIEW_ROWS - 2);
+      else if (data === "\x1B[5~")
+        top = Math.max(0, top - (VIEW_ROWS - 2));
+    },
+    invalidate() {}
+  };
+}
+function rpcPrompt(req, auditFile) {
+  const frozen = req.packet.frozen_files ?? {};
+  const lines = Object.entries(frozen).map(([f, h]) => `  ${f} sha256 ${h}`);
+  return [
+    `Ratchet ${String(req.packet.stage ?? "setup")} ${String(req.packet.run)}: approve or not`,
+    `Approval digest: ${req.key}`,
+    "",
+    req.markdown,
+    ...lines.length > 0 ? ["Frozen files (full hashes):", ...lines, ""] : [],
+    `Audit copy (not what is approved): ${auditFile}`
+  ].join(`
+`);
+}
+function piDialogChannel(ctx, setupFile) {
+  return {
+    name: "pi-dialog",
+    async ask(req) {
+      if (req.packet.stage === "pick") {
+        const ids = pickMemberIds(req.packet);
+        mkdirSync(dirname(setupFile), { recursive: true });
+        writeFileSync(setupFile, req.markdown);
+        const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [...ids, ABORT]);
+        return choice !== undefined && ids.includes(choice) ? { kind: "choose", member: choice } : { kind: "abort" };
+      }
+      const kind = dialogKind(ctx);
+      if (kind === "custom") {
+        const choice = await ctx.ui.custom((_tui, _theme, _keys, done) => packetView(req.markdown, done));
+        if (choice === "approve")
+          return { kind: "approve" };
+        if (choice === "revise")
+          return { kind: "revise", feedback: await ctx.ui.input("What should change in the setup?") ?? "" };
+        return { kind: "abort" };
+      }
+      mkdirSync(dirname(setupFile), { recursive: true });
+      writeFileSync(setupFile, req.markdown);
+      const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [APPROVE, REVISE, ABORT]);
+      if (choice === APPROVE)
+        return { kind: "approve" };
+      if (choice === REVISE)
+        return { kind: "revise", feedback: await ctx.ui.input("What should change in the setup?") ?? "" };
+      return { kind: "abort" };
+    }
+  };
+}
+async function requestApproval(opts) {
+  const key = approvalKey(opts.packet, opts.frozen);
+  if (opts.held === key)
+    return { status: "current", key };
+  if (!opts.ctx.hasUI || opts.channels.length === 0)
+    return { status: "no_ui", key };
+  const channel = opts.channels[0];
+  const answer = await channel.ask({ key, packet: opts.packet, markdown: packetMarkdown(opts.packet, key) }, opts.signal);
+  const via = answer.channel ?? channel.name;
+  if (answer.kind === "approve")
+    return { status: "approved", key, channel: via };
+  if (answer.kind === "revise")
+    return { status: "revise", key, feedback: answer.feedback, channel: via };
+  if (answer.kind === "choose")
+    return { status: "chosen", key, member: answer.member, channel: via };
+  return { status: "abort", key, channel: via };
+}
+
+// plugins/ratchet/pi-src/approvals-inbox.ts
 var SUPPORTED_VERSIONS = ["0.29.17"];
 var CHOICES = ["Approve", "Revise", "Abort"];
+function choicesOf(req) {
+  return req.packet.stage === "pick" ? [...pickMemberIds(req.packet), "Abort"] : CHOICES;
+}
 var INBOX_CHANNEL = "inbox";
 var DEFAULT_POLL_MS = 5000;
 var DEFAULT_TIMEOUT_MS = 12 * 60 * 60 * 1000;
@@ -41,7 +293,7 @@ function versionSupported(text) {
 }
 function questionPrompt(req, nonce) {
   if (req.packet.stage === "pick")
-    return `Pick the ratchet result for run ${String(req.packet.run ?? "")}? Approve takes the suggested member. Approval key: ${req.key} Attempt: ${nonce}`;
+    return `Pick the ratchet result for run ${String(req.packet.run ?? "")}? Choose a member id, or Abort. Approval key: ${req.key} Attempt: ${nonce}`;
   return `Approve the ratchet setup for run ${String(req.packet.run ?? "")}? Approval key: ${req.key} Attempt: ${nonce}`;
 }
 function questionBody(req, nonce) {
@@ -51,9 +303,9 @@ function questionBody(req, nonce) {
     ":::question",
     questionPrompt(req, nonce),
     "",
-    req.packet.stage === "pick" ? "Approve picks the suggested member. Revise or Abort picks none; the run branch stays at the suggested member." : "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
+    req.packet.stage === "pick" ? "Choose one member id to pick it. Abort picks none; the run branch stays at the suggested member." : "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
     "",
-    ...CHOICES.map((c) => `- [ ] ${c}`),
+    ...choicesOf(req).map((c) => `- [ ] ${c}`),
     ":::"
   ].join(`
 `);
@@ -88,7 +340,7 @@ function findOurs(read, bound) {
   return;
 }
 var notApproved = (why) => ({ kind: "revise", feedback: `${why} The setup is not approved; ask what to change.`, channel: INBOX_CHANNEL });
-function chosenLabel(answer) {
+function chosenLabel(answer, choices) {
   const a = asObject(answer);
   if (!a || !Array.isArray(a.selected) || a.selected.length !== 1)
     return;
@@ -97,16 +349,23 @@ function chosenLabel(answer) {
   if (typeof a.text === "string" && a.text.trim() !== "")
     return;
   const label = a.selected[0];
-  return typeof label === "string" && CHOICES.includes(label) ? label : undefined;
+  return typeof label === "string" && choices.includes(label) ? label : undefined;
 }
-function decide(reply) {
+function decide(reply, req) {
   if (reply.state === "open" || reply.state === "picked")
     return "wait";
   if (reply.state === "skipped")
     return notApproved("The person skipped the question in the Inbox.");
   if (reply.state !== "sent")
     return notApproved(`The Inbox question ended as "${reply.state}" without an answer.`);
-  const label = chosenLabel(reply.answer);
+  const label = chosenLabel(reply.answer, choicesOf(req));
+  if (req.packet.stage === "pick") {
+    if (label === "Abort")
+      return { kind: "abort", channel: INBOX_CHANNEL };
+    if (label !== undefined)
+      return { kind: "choose", member: label, channel: INBOX_CHANNEL };
+    return notApproved("The person's Inbox answer was not exactly one member id or Abort.");
+  }
   if (label === "Approve")
     return { kind: "approve", channel: INBOX_CHANNEL };
   if (label === "Abort")
@@ -188,7 +447,7 @@ function inboxChannel(opts) {
         return notApproved("No answer arrived in the Inbox in time.");
       if (reply) {
         failures = 0;
-        const verdict = decide(reply);
+        const verdict = decide(reply, req);
         if (verdict !== "wait")
           return verdict;
       } else if (++failures >= MAX_READ_FAILURES) {
@@ -202,242 +461,6 @@ function inboxChannel(opts) {
 
 // plugins/ratchet/pi-src/authority.ts
 import { createHash as createHash2, createHmac, randomBytes, timingSafeEqual } from "crypto";
-
-// plugins/ratchet/pi-src/approvals.ts
-import { createHash } from "crypto";
-import { mkdirSync, writeFileSync } from "fs";
-import { dirname } from "path";
-function canonicalJson(value) {
-  const sort = (v) => {
-    if (Array.isArray(v))
-      return v.map(sort);
-    if (typeof v === "object" && v !== null)
-      return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, x]) => [k, sort(x)]));
-    return v;
-  };
-  return JSON.stringify(sort(value));
-}
-function approvalKey(packet, frozen) {
-  return createHash("sha256").update(canonicalJson({ packet, frozen: frozen.files })).digest("hex");
-}
-function buildPacket(input) {
-  const { config, knobs } = input;
-  return {
-    run: config.run,
-    goal: config.goal,
-    process: { command: config.command, batch: config.batch, timeout_s: config.timeoutMs / 1000 },
-    cases: { count: config.cases.length, ids: config.cases.slice(0, 50), final: config.finalCases.length },
-    concurrency: config.concurrency,
-    split: input.split ? { train: input.split.train.length, test: input.split.test.length, test_ids: input.split.test } : null,
-    metrics: config.metrics.map((m) => ({
-      name: m.name,
-      role: m.role,
-      direction: m.direction,
-      budget: m.budgetText ?? null,
-      limit: input.budgets[m.name] ?? null,
-      scale: input.pilot?.baselineMeans[m.name] ?? null
-    })),
-    change_paths: config.changePaths,
-    frozen_paths: config.frozenPaths,
-    frozen_files: input.frozenFiles,
-    policy: config.policy,
-    ...config.policy === "frontier" && config.frontier ? { frontier: config.frontier } : {},
-    rigor: { preset: config.preset, overrides: config.overrides, knobs },
-    pilot: input.pilot?.table ?? null,
-    stop: config.stop,
-    pr: config.pr,
-    destination: config.pr === "off" ? null : input.destination ?? null,
-    warnings: knobs.intervals ? [] : ["Intervals are off: a kept change may be noise. Each attempt runs once with a minimum effect."]
-  };
-}
-function buildPilotPacket(config, frozenFiles) {
-  return {
-    stage: "pilot",
-    run: config.run,
-    command: config.command,
-    batch: config.batch,
-    timeout_s: config.timeoutMs / 1000,
-    concurrency: config.concurrency,
-    cases: config.cases,
-    change_paths: config.changePaths,
-    frozen_paths: config.frozenPaths,
-    frozen_files: frozenFiles,
-    cost_note: "The pilot runs the command twice for every case. It can spend money if the command calls a model."
-  };
-}
-function pilotMarkdown(packet, key) {
-  const p = packet;
-  const lines = [`# Ratchet pilot: ${p.run}`, "", `Approval key: \`${key}\``, "", "The pilot will run this command in the run worktree:", "", `    ${p.command}`, ""];
-  lines.push(`- Timeout: ${p.timeout_s}s per execution${p.batch ? ", batch mode" : ""}, concurrency ${p.concurrency}`);
-  lines.push(`- ${p.cases.length} case${p.cases.length === 1 ? "" : "s"}: ${p.cases.join(", ")}`);
-  lines.push(`- Change: ${p.change_paths.join(", ")}`, `- Frozen: ${p.frozen_paths.join(", ") || "none"}`);
-  for (const [file, hash] of Object.entries(p.frozen_files))
-    lines.push(`  - ${file} sha256 ${hash.slice(0, 16)}`);
-  lines.push("", p.cost_note, "");
-  return lines.join(`
-`);
-}
-var row = (cells) => `| ${cells.map((c) => String(c ?? "")).join(" | ")} |`;
-function pickMarkdown(packet, key) {
-  const p = packet;
-  const lines = [`# Ratchet frontier pick: ${p.run}`, "", `Approval key: \`${key}\``, "", "Approve picks the suggested member (the knee). To pick another member, revise and name it (for example m2). Abort picks none; the run branch stays at the knee.", ""];
-  lines.push(row(["Member", "Branch", "Commit", ...p.targets, "Note"]), row(["---", "---", "---", ...p.targets.map(() => "---"), "---"]));
-  for (const m of p.members)
-    lines.push(row([m.id, m.branch, m.sha.slice(0, 10), ...m.estimates.map((e) => Number(e.toPrecision(4))), m.suggested ? "knee" : ""]));
-  lines.push("");
-  return lines.join(`
-`);
-}
-function packetMarkdown(packet, key) {
-  if (packet.stage === "pilot")
-    return pilotMarkdown(packet, key);
-  if (packet.stage === "pick")
-    return pickMarkdown(packet, key);
-  if (!("process" in packet))
-    return `# Ratchet setup
-
-Approval key: \`${key}\`
-
-\`\`\`json
-${canonicalJson(packet)}
-\`\`\`
-`;
-  const p = packet;
-  const lines = [`# Ratchet setup: ${p.run}`, "", `Approval key: \`${key}\``, ""];
-  if (p.goal)
-    lines.push(`Goal: ${p.goal}`, "");
-  lines.push("## Process", "", `- Command: \`${p.process.command}\``, `- Timeout: ${p.process.timeout_s}s per execution${p.process.batch ? ", batch mode" : ""}`, "");
-  lines.push("## Cases", "", `- ${p.cases.count} case${p.cases.count === 1 ? "" : "s"}: ${p.cases.ids.join(", ")}${p.cases.count > p.cases.ids.length ? `, and ${p.cases.count - p.cases.ids.length} more` : ""}`);
-  lines.push(p.split ? `- Split: ${p.split.train} train, ${p.split.test} test` : "- Split: none (all cases decide)", "");
-  lines.push("## Metrics", "", row(["Name", "Role", "Direction", "Budget", "Limit", "Baseline scale"]), row(["---", "---", "---", "---", "---", "---"]));
-  for (const m of p.metrics)
-    lines.push(row([m.name, m.role, m.direction, m.budget, m.limit, m.scale]));
-  lines.push("", "## Paths", "", `- Change: ${p.change_paths.join(", ")}`, `- Frozen: ${p.frozen_paths.join(", ") || "none"}`);
-  for (const [file, hash] of Object.entries(p.frozen_files ?? {}))
-    lines.push(`  - ${file} sha256 ${hash.slice(0, 16)}`);
-  lines.push("");
-  lines.push("## Policy and rigor", "", `- Policy: ${p.policy}${p.frontier ? ` (cap ${p.frontier.cap}, parent ${p.frontier.parent}, re-measure every ${p.frontier.remeasureEvery} rounds; the pick at finish goes through this channel)` : ""}`, `- Preset: ${p.rigor.preset}, ${p.rigor.knobs.reps} reps, intervals ${p.rigor.knobs.intervals ? "on" : "off"}, interleave ${p.rigor.knobs.interleave ? "on" : "off"}`, "");
-  if (p.pilot) {
-    lines.push("## Pilot", "", row(["Preset", "MDE or minimum effect", "Round time (s)", "Round USD", "Run time (s)", "Run USD"]), row(["---", "---", "---", "---", "---", "---"]));
-    for (const r of p.pilot) {
-      const thr = r.ok ? Object.entries(r.threshold).map(([k, v]) => `${k} ${v === null ? "n/a" : Number(v.toPrecision(3))}`).join(", ") : `refused: ${r.refusal}`;
-      lines.push(row([r.preset, thr, Math.round(r.roundSeconds), r.roundUsd.toFixed(4), Math.round(r.runSeconds), r.runUsd.toFixed(4)]));
-    }
-    lines.push("");
-  }
-  lines.push("## Stop rules and finish", "", `- Plateau ${p.stop.plateau}, max rounds ${p.stop.maxRounds}, max wall ${Math.round(p.stop.maxWallMs / 60000)} min, max USD ${p.stop.maxUsd ?? "none"}`, `- Pull request: ${p.pr}`, ...p.pr === "off" ? [] : [`- Finish pushes the run branch to, and opens the pull request in: ${p.destination ?? "unknown"}`], "");
-  for (const w of p.warnings)
-    lines.push(`**Warning:** ${w}`, "");
-  return lines.join(`
-`);
-}
-function dialogKind(ctx) {
-  if (!ctx.hasUI)
-    return "none";
-  return ctx.mode === "tui" ? "custom" : "select";
-}
-var APPROVE = "Approve";
-var REVISE = "Revise (with feedback)";
-var ABORT = "Abort";
-function wrapLines(lines, width) {
-  const w = Math.max(10, width);
-  return lines.flatMap((l) => {
-    if (l.length <= w)
-      return [l];
-    const out = [];
-    for (let i = 0;i < l.length; i += w)
-      out.push(l.slice(i, i + w));
-    return out;
-  });
-}
-var VIEW_ROWS = 30;
-function packetView(markdown, done) {
-  let top = 0;
-  let lastTotal = 0;
-  const all = markdown.split(`
-`);
-  return {
-    render(width) {
-      const wrapped = wrapLines(all, width);
-      lastTotal = wrapped.length;
-      top = Math.min(top, Math.max(0, wrapped.length - VIEW_ROWS));
-      const body = wrapped.slice(top, top + VIEW_ROWS);
-      return [...body, "", `lines ${top + 1}-${Math.min(wrapped.length, top + VIEW_ROWS)} of ${wrapped.length}`, "[a] approve   [r] revise with feedback   [q] abort   [up/down/pgup/pgdn] scroll"];
-    },
-    handleInput(data) {
-      const max = Math.max(0, (lastTotal || all.length) - VIEW_ROWS);
-      if (data === "a" || data === "A")
-        done("approve");
-      else if (data === "r" || data === "R")
-        done("revise");
-      else if (data === "q" || data === "Q" || data === "\x1B")
-        done("abort");
-      else if (data === "\x1B[B" || data === "j")
-        top = Math.min(max, top + 1);
-      else if (data === "\x1B[A" || data === "k")
-        top = Math.max(0, top - 1);
-      else if (data === "\x1B[6~")
-        top = Math.min(max, top + VIEW_ROWS - 2);
-      else if (data === "\x1B[5~")
-        top = Math.max(0, top - (VIEW_ROWS - 2));
-    },
-    invalidate() {}
-  };
-}
-function rpcPrompt(req, auditFile) {
-  const frozen = req.packet.frozen_files ?? {};
-  const lines = Object.entries(frozen).map(([f, h]) => `  ${f} sha256 ${h}`);
-  return [
-    `Ratchet ${String(req.packet.stage ?? "setup")} ${String(req.packet.run)}: approve or not`,
-    `Approval digest: ${req.key}`,
-    "",
-    req.markdown,
-    ...lines.length > 0 ? ["Frozen files (full hashes):", ...lines, ""] : [],
-    `Audit copy (not what is approved): ${auditFile}`
-  ].join(`
-`);
-}
-function piDialogChannel(ctx, setupFile) {
-  return {
-    name: "pi-dialog",
-    async ask(req) {
-      const kind = dialogKind(ctx);
-      if (kind === "custom") {
-        const choice = await ctx.ui.custom((_tui, _theme, _keys, done) => packetView(req.markdown, done));
-        if (choice === "approve")
-          return { kind: "approve" };
-        if (choice === "revise")
-          return { kind: "revise", feedback: await ctx.ui.input("What should change in the setup?") ?? "" };
-        return { kind: "abort" };
-      }
-      mkdirSync(dirname(setupFile), { recursive: true });
-      writeFileSync(setupFile, req.markdown);
-      const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [APPROVE, REVISE, ABORT]);
-      if (choice === APPROVE)
-        return { kind: "approve" };
-      if (choice === REVISE)
-        return { kind: "revise", feedback: await ctx.ui.input("What should change in the setup?") ?? "" };
-      return { kind: "abort" };
-    }
-  };
-}
-async function requestApproval(opts) {
-  const key = approvalKey(opts.packet, opts.frozen);
-  if (opts.held === key)
-    return { status: "current", key };
-  if (!opts.ctx.hasUI || opts.channels.length === 0)
-    return { status: "no_ui", key };
-  const channel = opts.channels[0];
-  const answer = await channel.ask({ key, packet: opts.packet, markdown: packetMarkdown(opts.packet, key) }, opts.signal);
-  const via = answer.channel ?? channel.name;
-  if (answer.kind === "approve")
-    return { status: "approved", key, channel: via };
-  if (answer.kind === "revise")
-    return { status: "revise", key, feedback: answer.feedback, channel: via };
-  return { status: "abort", key, channel: via };
-}
-
-// plugins/ratchet/pi-src/authority.ts
 var deepFreeze = (v) => {
   if (typeof v === "object" && v !== null && !Object.isFrozen(v)) {
     Object.freeze(v);
@@ -1989,7 +2012,7 @@ function frontierRecommendation(f) {
 }
 function frontierSection(f) {
   const names = f.members[0]?.targets.map((t) => t.name) ?? [];
-  const lines = ["## Frontier trade-off", "", `Policy settings: cap ${f.cap}, parent ${f.parent}, re-measure every ${f.remeasureEvery} rounds. Target deltas against the baseline on ${f.scope === "test" ? "the test split" : "all cases"}, from the latest measurement of each member.`, ""];
+  const lines = ["## Frontier trade-off", "", `Policy settings: cap ${f.cap}, parent ${f.parent}, re-measure every ${f.remeasureEvery} rounds. Target deltas against the initial baseline measurement (a member that was re-measured shows its change since then) on ${f.scope === "test" ? "the test split" : "all cases"}, from the latest measurement of each member.`, ""];
   lines.push(`| Member | Variant | Branch | ${names.join(" | ")} | Note |`, `| --- | --- | --- | ${names.map(() => "---").join(" | ")} | --- |`);
   for (const m of f.members) {
     const note = [m.suggested ? "knee" : "", m.picked ? "picked" : ""].filter(Boolean).join(", ");
@@ -2827,7 +2850,7 @@ function exactSquaredDistance(m, members, ts) {
 }
 
 // plugins/ratchet/pi-src/frontier.ts
-var memberBranch = (run, id) => `ratchet/${run}-${id}`;
+var memberBranch = (run, id) => `refs/ratchet/${run}/members/${id}`;
 var git3 = (cwd, args) => execFileSync2("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 function pointEstimate(rows, cases, targets) {
   const only = new Set(cases);
@@ -2851,8 +2874,12 @@ function seedFrontier(baselineSha, values, seed) {
   };
 }
 var memberById = (f, id) => f.members.find((m) => m.id === id);
-function addContender(f, cfg, c) {
+function addContender(f, cfg, c, parentFresh) {
   const parent = memberById(f, f.parentId);
+  if (parent && parentFresh && parentFresh.values.length === parent.values.length && parentFresh.values.every(Number.isFinite)) {
+    parent.values = parentFresh.values;
+    parent.measured = parentFresh.measured;
+  }
   const contender = { id: `m${f.nextId}`, seq: f.nextSeq, values: c.values, attempts: 0, successes: 0, variant: c.variant, sha: c.sha, measured: c.variant, round: c.round };
   const before = f.members;
   const result = updateFrontier(before, contender, cfg.cap);
@@ -2880,7 +2907,20 @@ function noteFailedChild(f) {
   if (parent)
     parent.attempts++;
 }
-function applyRemeasure(f, cfg, fresh) {
+function applyRemeasure(f, cfg, fresh, infeasible = new Map) {
+  const out = [];
+  if (f.members.some((m) => !infeasible.has(m.id))) {
+    for (const m of f.members) {
+      const why = infeasible.get(m.id);
+      if (why === undefined)
+        continue;
+      f.retired.push({ id: m.id, variant: m.variant, sha: m.sha, reason: `infeasible after re-measurement: ${why}` });
+      out.push(m);
+    }
+    f.members = f.members.filter((m) => !infeasible.has(m.id));
+    if (!f.members.some((m) => m.id === f.parentId))
+      f.parentId = f.members[0].id;
+  }
   for (const m of f.members) {
     const next = fresh.get(m.id);
     if (next) {
@@ -2895,7 +2935,7 @@ function applyRemeasure(f, cfg, fresh) {
     f.retired.push({ id: m.id, variant: m.variant, sha: m.sha, reason: "evicted by crowding after re-measurement" });
   f.members = rebuilt.members;
   f.roundsSinceRemeasure = 0;
-  return [...rebuilt.dominatedOut, ...rebuilt.evicted];
+  return [...out, ...rebuilt.dominatedOut, ...rebuilt.evicted];
 }
 function chooseParent(f, cfg) {
   const picked = selectParentWithState(f.members, { parent: cfg.parent, banditMinChildren: cfg.banditMinChildren, rngState: f.rngState });
@@ -2906,19 +2946,56 @@ function chooseParent(f, cfg) {
 }
 var suggestedMember = (f) => kneeMember(f.members);
 function syncMemberBranches(repo, run, f, left = []) {
-  for (const m of f.members)
-    git3(repo, ["branch", "-f", memberBranch(run, m.id), m.sha]);
+  f.refs ??= {};
+  const owned = f.refs;
+  const problems = [];
+  const rev = (ref) => {
+    try {
+      return git3(repo, ["rev-parse", "--verify", "-q", ref]);
+    } catch {
+      return;
+    }
+  };
+  for (const m of f.members) {
+    const ref = memberBranch(run, m.id);
+    const recorded = owned[ref];
+    try {
+      if (recorded === undefined) {
+        const have = rev(ref);
+        if (have !== undefined && have !== m.sha) {
+          problems.push(`${ref} exists and is not owned by this run; left alone`);
+          continue;
+        }
+        git3(repo, ["update-ref", ref, m.sha, have ?? ""]);
+      } else if (recorded !== m.sha)
+        git3(repo, ["update-ref", ref, m.sha, recorded]);
+      else if (rev(ref) !== m.sha)
+        git3(repo, ["update-ref", ref, m.sha]);
+      owned[ref] = m.sha;
+    } catch (e) {
+      problems.push(`${ref} was changed outside this run; left alone (${e.message.split(`
+`)[0]})`);
+    }
+  }
   for (const m of left) {
     if (f.members.some((k) => k.id === m.id))
       continue;
+    const ref = memberBranch(run, m.id);
+    const recorded = owned[ref];
+    if (recorded === undefined)
+      continue;
     try {
-      git3(repo, ["branch", "-D", memberBranch(run, m.id)]);
-    } catch {}
+      git3(repo, ["update-ref", "-d", ref, recorded]);
+    } catch {
+      if (rev(ref) !== undefined) {
+        problems.push(`${ref} was changed outside this run; not deleted`);
+        continue;
+      }
+    }
+    delete owned[ref];
   }
-}
-function memberNamed(f, text) {
-  const found = f.members.filter((m) => new RegExp(`(^|[^A-Za-z0-9])${m.id}($|[^A-Za-z0-9])`, "i").test(text));
-  return found.length === 1 ? found[0] : undefined;
+  f.refNotes = problems;
+  return problems;
 }
 function pickPacket(run, targets, rows) {
   return { stage: "pick", run, targets, members: rows.map((r) => ({ id: r.id, branch: r.branch, sha: r.sha, estimates: r.estimates, suggested: r.suggested })) };
@@ -4846,8 +4923,9 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     round.spendUsd = spend.usd - spentBefore;
     round.finishedAtMs = this.deps.now();
     let left = [];
+    const parentFresh = parentArm !== undefined && paired && (missingBy.get(parentArm.variant) ?? []).length === 0 ? { values: pointEstimate(this.rows(parentArm.variant), this.evalCases(s, c), this.targetSpecs(c)), measured: parentArm.variant } : undefined;
     if (s.frontier && c.policy === "frontier")
-      left = this.frontierRound(s, c, round, candidate);
+      left = this.frontierRound(s, c, round, candidate, parentFresh);
     else if (round.decision === "keep") {
       s.best = { variant: p.variant, sha: round.sha };
       s.revertsInRow = 0;
@@ -4862,7 +4940,8 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     let message = this.gateMessage(s, round, input.guards.length > 0);
     if (s.frontier) {
       message += this.frontierLine(s.frontier, left);
-      if (s.stopped.length === 0 && !s.finishRequested && s.frontier.members.length > 1 && s.frontier.roundsSinceRemeasure >= frontierSettings(c).remeasureEvery) {
+      const due = s.stopped.length === 0 && s.frontier.roundsSinceRemeasure >= frontierSettings(c).remeasureEvery;
+      if (s.frontier.members.length > 1 && s.frontier.roundsSinceRemeasure > 0 && (due || s.finishRequested)) {
         const err = this.startRemeasure(s, c, k);
         if (!err) {
           s.frontier.carry = message;
@@ -4871,6 +4950,8 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
           return null;
         }
         message += ` Members were not re-measured: ${err}`;
+        if (s.finishRequested)
+          s.frontier.remeasureNote = err;
       }
     }
     return this.finishGate(s, c, message);
@@ -4879,9 +4960,11 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     let text = message;
     if (s.finishRequested && s.phase !== "finished") {
       const done = this.finalizeInto(s, c);
-      if (done.text.includes(FINISH_MORE))
+      const pick = this.pickDue(s);
+      if (done.text.includes(FINISH_MORE) || pick)
         s.publishRequested = true;
-      text = `${message} ${done.text.replace(FINISH_MORE, " The final measurement and the pull request run next; the session wakes again with their result.")}`;
+      const more = done.text.includes(FINISH_MORE) ? " The final measurement and the pull request run next; the session wakes again with their result." : pick ? " The pick is asked next; the session wakes again with the result." : "";
+      text = `${message} ${done.text.replace(FINISH_MORE, more)}${done.text.includes(FINISH_MORE) || !pick ? "" : more}`;
     }
     const wake = this.setWake(s, text);
     this.save(s);
@@ -5131,7 +5214,7 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
     return flight;
   }
   flight;
-  async publishIfRequested(signal) {
+  async publishIfRequested(signal, ctx, channels) {
     if (this.flight)
       return null;
     let s;
@@ -5147,7 +5230,11 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
       this.save(s);
       return null;
     }
-    return this.finishAndPublish(signal);
+    return this.finishAndPublish(signal, ctx, channels);
+  }
+  pickDue(s) {
+    const f = s.frontier;
+    return f !== undefined && !f.pick && f.members.length > 1;
   }
   async finishThenPublish(signal, ctx, channels) {
     const out = this.finish();
@@ -5160,23 +5247,32 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
       return ok(`${out.text}
 ${this.publishedText(s)}`);
     const picked = await this.pickMember(ctx, signal, channels);
+    if (!picked.ok) {
+      const stuck = this.state();
+      stuck.publishRequested = false;
+      this.save(stuck);
+      return { ok: false, text: `${out.text.replace(FINISH_MORE, "")}
+${picked.text}
+Nothing was published.`, details: out.details };
+    }
     const p = await this.publish(signal);
-    return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked ? `
-${picked}` : ""}
+    return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked.text ? `
+${picked.text}` : ""}
 ${p.text}`, details: { ...out.details, ...p.details } };
   }
   frontierLine(f, left) {
     const gone = left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : "";
     const parent = f.members.find((m) => m.id === f.parentId);
-    return ` Frontier: ${f.members.map((m) => m.id).join(", ")}.${gone} Next parent: ${f.parentId}${parent ? ` (${parent.variant})` : ""}.`;
+    const refs = f.refNotes && f.refNotes.length > 0 ? ` Refs: ${f.refNotes.join("; ")}.` : "";
+    return ` Frontier: ${f.members.map((m) => m.id).join(", ")}.${gone}${refs} Next parent: ${f.parentId}${parent ? ` (${parent.variant})` : ""}.`;
   }
-  frontierRound(s, c, round, candidate) {
+  frontierRound(s, c, round, candidate, parentFresh) {
     const f = s.frontier;
     const cfg = frontierSettings(c);
     let left = [];
     let joined = false;
     if (round.decision === "keep") {
-      const j = addContender(f, cfg, { variant: round.variant, sha: round.sha, values: pointEstimate(candidate, this.evalCases(s, c), this.targetSpecs(c)), round: round.n });
+      const j = addContender(f, cfg, { variant: round.variant, sha: round.sha, values: pointEstimate(candidate, this.evalCases(s, c), this.targetSpecs(c)), round: round.n }, parentFresh);
       left = j.left;
       joined = j.joined;
       if (joined)
@@ -5216,14 +5312,24 @@ ${p.text}`, details: { ...out.details, ...p.details } };
     const f = s.frontier;
     const cases = this.evalCases(s, c);
     const fresh = new Map;
+    const infeasible = new Map;
+    const gs = this.settings(s, c, this.knobs(c), true);
+    const baseArm = p.arms.find((a) => a.variant === `baseline@r${p.n}`);
+    const baseRows = this.rows(baseArm && !missing.has(baseArm.variant) ? baseArm.variant : "baseline");
     for (const m of f.members) {
       const variant = `${m.variant}@r${p.n}`;
       if (missing.has(variant) || !p.arms.some((a) => a.variant === variant))
         continue;
-      fresh.set(m.id, { measured: variant, values: pointEstimate(this.rows(variant), cases, this.targetSpecs(c)) });
+      const rows = this.rows(variant);
+      const values = pointEstimate(rows, cases, this.targetSpecs(c));
+      const why = this.remeasureProblem(gs, rows, baseRows, values, p);
+      if (why)
+        infeasible.set(m.id, why);
+      else
+        fresh.set(m.id, { measured: variant, values });
     }
-    const left = applyRemeasure(f, frontierSettings(c), fresh);
-    syncMemberBranches(s.repo, s.run, f, left);
+    const left = applyRemeasure(f, frontierSettings(c), fresh, infeasible);
+    const problems = syncMemberBranches(s.repo, s.run, f, left);
     s.pending = null;
     this.moveToParent(s, c);
     const stop = evaluateStop(this.stopState(s, c), c.stop);
@@ -5232,8 +5338,19 @@ ${p.text}`, details: { ...out.details, ...p.details } };
     const carried = f.carry ? `${f.carry} ` : "";
     f.carry = undefined;
     const skipped = missing.size > 0 ? ` ${missing.size} member(s) kept their older estimate: slots were missing.` : "";
-    const note = `Re-measured ${fresh.size} member(s) together.${skipped} Frontier: ${f.members.map((m) => m.id).join(", ")}.${left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : ""} Next parent: ${f.parentId}.`;
+    const bad = infeasible.size > 0 ? ` Not feasible or incomplete after re-measurement, so they never dominate: ${[...infeasible].map(([id, why]) => `${id} (${why})`).join("; ")}.` : "";
+    const refs = problems.length > 0 ? ` Refs: ${problems.join("; ")}.` : "";
+    const note = `Re-measured ${fresh.size} member(s) together.${skipped}${bad} Frontier: ${f.members.map((m) => m.id).join(", ")}.${left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : ""}${refs} Next parent: ${f.parentId}.`;
     return this.finishGate(s, c, `${carried}${note}${s.stopped.length > 0 ? ` STOP: ${s.stopped.map((x) => x.rule).join(", ")}. Call ratchet_finish.` : ""}`);
+  }
+  remeasureProblem(gs, rows, baseRows, values, p) {
+    if (values.some((v) => !Number.isFinite(v)))
+      return "target data missing";
+    if (gateFailures(rows, gs).length > 0)
+      return "a gate failed";
+    const input = buildPolicyInput(gs, { candidate: rows, reference: baseRows, baseline: baseRows, scheduled: expected(gs.cases, p.expectedReps) }, [], true);
+    const over = decideFrontier(input).decision.guards.filter((g) => !g.check.ok || !g.check.within).map((g) => g.name);
+    return over.length > 0 ? `guard over budget: ${over.join(", ")}` : undefined;
   }
   frontierReport(s, c, k, f) {
     const cfg = frontierSettings(c);
@@ -5265,11 +5382,11 @@ ${p.text}`, details: { ...out.details, ...p.details } };
     const s = this.state();
     const f = s.frontier;
     if (!f || f.pick || f.members.length < 2)
-      return "";
+      return { ok: true, text: "" };
     const c = this.config();
     const knee = suggestedMember(f);
     if (!knee)
-      return "";
+      return { ok: true, text: "" };
     const targets = this.targetSpecs(c);
     const cases = this.evalCases(s, c);
     const rows = f.members.map((m) => ({
@@ -5293,31 +5410,44 @@ ${p.text}`, details: { ...out.details, ...p.details } };
         channels: channels ?? [this.approvalChannel(ctx, join6(this.dir, "pick.md"))],
         signal
       });
-      if (result.status === "approved")
-        chosen = { member: knee, channel: result.channel };
-      else if (result.status === "revise") {
-        const named = memberNamed(f, result.feedback);
-        if (named)
-          chosen = { member: named, channel: result.channel };
+      if (result.status === "chosen") {
+        const member = memberById(f, result.member);
+        if (member)
+          chosen = { member, channel: result.channel };
         else
-          note = `the answer through ${result.channel} named no single member`;
+          note = `the answer through ${result.channel} named no member of the frontier`;
       } else if (result.status === "abort")
         note = `the user declined to pick through ${result.channel}`;
+      else
+        note = `the answer${"channel" in result ? ` through ${result.channel}` : ""} was not a choice of one member`;
     }
     const fresh = this.state();
     const g = fresh.frontier;
     if (chosen) {
+      const moved = this.moveBranchTo(fresh, chosen.member.sha);
+      if (moved !== undefined) {
+        g.pickNote = `the run branch could not be moved to ${chosen.member.id}: ${moved}`;
+        this.save(fresh);
+        return { ok: false, text: `The pick of ${chosen.member.id} was not recorded: ${g.pickNote}.` };
+      }
       g.pick = { id: chosen.member.id, channel: chosen.channel };
       fresh.best = { variant: chosen.member.variant, sha: chosen.member.sha };
-      try {
-        resetToBest(this.ws(fresh), chosen.member.sha);
-      } catch {}
       this.save(fresh);
-      return `Frontier pick: ${chosen.member.id} (${memberBranch(s.run, chosen.member.id)}) through ${chosen.channel}. The run branch ${s.branch} points at it.`;
+      return { ok: true, text: `Frontier pick: ${chosen.member.id} (${memberBranch(s.run, chosen.member.id)}) through ${chosen.channel}. The run branch ${s.branch} points at it.` };
     }
     g.pickNote = note;
     this.save(fresh);
-    return `No member was picked (${note}). The run branch ${s.branch} stays at the suggested member ${knee.id}.`;
+    return { ok: true, text: `No member was picked (${note}). The run branch ${s.branch} stays at the suggested member ${knee.id}.` };
+  }
+  moveBranchTo(s, sha) {
+    try {
+      resetToBest(this.ws(s), sha);
+      const tip = git4(s.repo, ["rev-parse", "--verify", `refs/heads/${s.branch}^{commit}`]);
+      return tip === sha ? undefined : `the branch is at ${tip.slice(0, 10)}`;
+    } catch (e) {
+      return e.message.split(`
+`)[0];
+    }
   }
   publishedText(s) {
     const p = s.published;
@@ -5708,7 +5838,7 @@ function createRatchet(pi, overrides = {}) {
       takeWake: () => {
         const w = run.poll();
         widget();
-        run.publishIfRequested().then((out) => {
+        run.publishIfRequested(undefined, lastCtx).then((out) => {
           if (out)
             pi.sendMessage({ customType: "ratchet-gate", content: out.text, display: true }, { triggerTurn: true });
         }).catch(() => {});

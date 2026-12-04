@@ -140,7 +140,7 @@ function frontierRecommendation(f: FrontierReport): string[] {
 
 function frontierSection(f: FrontierReport): string[] {
   const names = f.members[0]?.targets.map((t) => t.name) ?? []
-  const lines = ["## Frontier trade-off", "", `Policy settings: cap ${f.cap}, parent ${f.parent}, re-measure every ${f.remeasureEvery} rounds. Target deltas against the baseline on ${f.scope === "test" ? "the test split" : "all cases"}, from the latest measurement of each member.`, ""]
+  const lines = ["## Frontier trade-off", "", `Policy settings: cap ${f.cap}, parent ${f.parent}, re-measure every ${f.remeasureEvery} rounds. Target deltas against the initial baseline measurement (a member that was re-measured shows its change since then) on ${f.scope === "test" ? "the test split" : "all cases"}, from the latest measurement of each member.`, ""]
   lines.push(`| Member | Variant | Branch | ${names.join(" | ")} | Note |`, `| --- | --- | --- | ${names.map(() => "---").join(" | ")} | --- |`)
   for (const m of f.members) {
     const note = [m.suggested ? "knee" : "", m.picked ? "picked" : ""].filter(Boolean).join(", ")
