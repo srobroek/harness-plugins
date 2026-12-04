@@ -313,6 +313,26 @@ describe("finish: review fixes", () => {
     return { h, calls }
   }
 
+  test("a still-pending analyzer at finish is recorded as unknown spend, in the report and the pull request body", async () => {
+    const { h, calls } = await keptRun("rf-pend")
+    h.run.pendingAnalyzerIds = () => ["bg-pend"]
+    await h.run.finishAndPublish()
+    expect(h.run.state().unknownSpend).toEqual(["bg-pend"])
+    const report = readFileSync(join(h.run.dir, "report.md"), "utf8")
+    expect(report).toContain("WARNING: the cost of analyzer run bg-pend")
+    const gh = calls.find((c) => c.cmd === "gh")?.args ?? []
+    expect(gh[gh.indexOf("--body") + 1]).toContain("WARNING: the cost of analyzer run bg-pend")
+  })
+  test("the run spends until publication settles", async () => {
+    const { h } = await keptRun("rf-spend", { final_cases: ["f1"] })
+    expect(h.run.spending()).toBe(true)
+    const p = h.run.finishAndPublish()
+    expect(h.run.state().phase).toBe("finished")
+    expect(h.run.spending()).toBe(true)
+    await p
+    expect(h.run.state().published).toBeDefined()
+    expect(h.run.spending()).toBe(false)
+  })
   test("the setup packet shows the push URL and the repository the pull request goes to", async () => {
     const { h } = await keptRun("rf1")
     const setup = readFileSync(join(h.run.dir, "setup.md"), "utf8")

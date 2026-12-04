@@ -197,6 +197,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
 
   const attach = (run: Run): void => {
     active = run
+    run.pendingAnalyzerIds = () => [...pendingAnalyzers].filter(([, r]) => r === run).map(([id]) => id)
     pi.appendEntry("ratchet-run", { run: run.run, worktree: run.worktree })
     driver.start({
       state: () => {
@@ -312,7 +313,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         const run = Run.open(d.worktree, d.run, deps(ctx))
         // The latest recorded run decides: a finished one means no run is active, never an older unfinished run.
         if (!run) continue
-        return run.state().phase !== "finished" || run.state().wake !== null ? run : undefined
+        return run.state().phase !== "finished" || run.state().wake !== null || run.spending() ? run : undefined
       }
     }
     return undefined
@@ -344,7 +345,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     if (!active) return
     if (m?.role !== "assistant" || !m.usage) return
     try {
-      if (active.state().phase === "finished") return
+      if (!active.spending()) return
       active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total })
     } catch {
       // A ledger write must never break the session.
@@ -365,7 +366,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   /** Charge a settled analyzer to the run that observed it. Unknown spend is recorded on that run. */
   const charge = (run: Run, key: string, cost: number | undefined): void => {
     try {
-      if (run.state().phase === "finished") return
+      // A finished run's report is written: a late cost still lands on the ledger, and an unknown one is already marked at finish.
       if (cost !== undefined && cost > 0) run.recordAnalyzerUsage({ costUsd: cost, key })
       if (cost === undefined) run.markUnknownSpend(key)
     } catch {
@@ -424,7 +425,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     if (name === "ratchet_init" && hasCapInput(input)) capInitPending = true
     if (name === "subagent") {
       try {
-        if (!isReadOnlySubagentCall(input) && (capInitPending || (active && active.state().phase !== "finished" && active.hasSpendCap()))) return { block: true, reason: SUBAGENT_CAP_REASON }
+        if (!isReadOnlySubagentCall(input) && (capInitPending || (active?.spending() && active.hasSpendCap()))) return { block: true, reason: SUBAGENT_CAP_REASON }
       } catch {
         // No readable run: nothing to protect.
       }

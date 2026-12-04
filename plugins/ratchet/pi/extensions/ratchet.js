@@ -5084,6 +5084,11 @@ class Run {
     const c = this.diskConfigOrUndefined();
     return c !== undefined && c.stop.maxUsd !== null;
   }
+  pendingAnalyzerIds = () => [];
+  spending() {
+    const s = this.state();
+    return s.phase !== "finished" || s.publishRequested === true && !s.published;
+  }
   markUnknownSpend(key) {
     const s = this.state();
     if ((s.unknownSpend ?? []).includes(key))
@@ -5979,6 +5984,9 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
     if (knee)
       s.best = { variant: knee.variant, sha: knee.sha };
     resetToBest(ws, s.best.sha);
+    for (const id of this.pendingAnalyzerIds())
+      if (!(s.unknownSpend ?? []).includes(id))
+        s.unknownSpend = [...s.unknownSpend ?? [], id];
     const warning = this.unknownSpendWarning(s);
     const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null)) + warning;
     writeTextAtomic(reportPath(this.worktree, this.run), report);
@@ -6030,6 +6038,8 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
     if (s.published)
       return ok(`${out.text}
 ${this.publishedText(s)}`);
+    s.publishRequested = true;
+    this.save(s);
     const picked = await this.pickMember(ctx, signal, channels);
     if (!picked.ok) {
       const stuck = this.state();
@@ -6049,7 +6059,16 @@ Nothing was published.`, details: out.details };
 ${picked.text}` : ""}
 Nothing was published: ${why}. The report is local; pick a member and push its branch yourself.`, out.details);
     }
-    const p = await this.publish(signal);
+    let p;
+    try {
+      p = await this.publish(signal);
+    } finally {
+      const cur = this.state();
+      if (cur.publishRequested) {
+        cur.publishRequested = false;
+        this.save(cur);
+      }
+    }
     return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked.text ? `
 ${picked.text}` : ""}
 ${p.text}`, details: { ...out.details, ...p.details } };
@@ -6760,6 +6779,7 @@ function createRatchet(pi, overrides = {}) {
   };
   const attach = (run) => {
     active = run;
+    run.pendingAnalyzerIds = () => [...pendingAnalyzers].filter(([, r]) => r === run).map(([id]) => id);
     pi.appendEntry("ratchet-run", { run: run.run, worktree: run.worktree });
     driver.start({
       state: () => {
@@ -6855,7 +6875,7 @@ function createRatchet(pi, overrides = {}) {
         const run = Run.open(d.worktree, d.run, deps(ctx));
         if (!run)
           continue;
-        return run.state().phase !== "finished" || run.state().wake !== null ? run : undefined;
+        return run.state().phase !== "finished" || run.state().wake !== null || run.spending() ? run : undefined;
       }
     }
     return;
@@ -6884,7 +6904,7 @@ function createRatchet(pi, overrides = {}) {
     if (m?.role !== "assistant" || !m.usage)
       return;
     try {
-      if (active.state().phase === "finished")
+      if (!active.spending())
         return;
       active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total });
     } catch {}
@@ -6899,8 +6919,6 @@ function createRatchet(pi, overrides = {}) {
   };
   const charge = (run, key, cost) => {
     try {
-      if (run.state().phase === "finished")
-        return;
       if (cost !== undefined && cost > 0)
         run.recordAnalyzerUsage({ costUsd: cost, key });
       if (cost === undefined)
@@ -6958,7 +6976,7 @@ function createRatchet(pi, overrides = {}) {
       capInitPending = true;
     if (name === "subagent") {
       try {
-        if (!isReadOnlySubagentCall(input) && (capInitPending || active && active.state().phase !== "finished" && active.hasSpendCap()))
+        if (!isReadOnlySubagentCall(input) && (capInitPending || active?.spending() && active.hasSpendCap()))
           return { block: true, reason: SUBAGENT_CAP_REASON };
       } catch {}
       return;
