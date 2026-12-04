@@ -927,15 +927,10 @@ function evictToCap(points, cap) {
     const crowded = extremes.size > cap;
     const distance = crowdingDistances(kept, { infinite: !crowded });
     const pool = crowded ? kept.filter((p) => extremes.has(p.id)) : kept;
-    let victim = pool[0];
-    for (const p of pool) {
-      if (!victim)
-        break;
-      const d = distance.get(p.id) ?? 0;
-      const v = distance.get(victim.id) ?? 0;
-      if (d < v || d === v && p.seq > victim.seq)
-        victim = p;
-    }
+    const scores = pool.map((p) => ({ p, d: distance.get(p.id) ?? 0 }));
+    const least = scores.reduce((m, x) => Math.min(m, x.d), Infinity);
+    const tol = Number.isFinite(least) ? toleranceFor(least) : 0;
+    const victim = scores.filter((x) => x.d <= least + tol).reduce((v, x) => v === undefined || x.p.seq > v.seq ? x.p : v, undefined);
     if (!victim)
       break;
     kept.splice(kept.indexOf(victim), 1);
@@ -2727,15 +2722,10 @@ function kneeMember(members) {
     bounds.push({ t, hi: hi / scale, scale, range });
   }
   const distance = (m) => Math.sqrt(canonicalSum(bounds.map((b) => ((b.hi - (m.values[b.t] ?? 0) / b.scale) / b.range) ** 2)));
-  let best;
-  let bestDistance = Infinity;
-  for (const m of [...members].sort((a, b) => a.seq - b.seq)) {
-    const d = distance(m);
-    if (best === undefined || d < bestDistance) {
-      best = m;
-      bestDistance = d;
-    }
-  }
+  const scored = [...members].sort((a, b) => a.seq - b.seq).map((m) => ({ m, d: distance(m) }));
+  const least = scored.reduce((x, s) => Math.min(x, s.d), Infinity);
+  const tol = Number.isFinite(least) ? toleranceFor(least) : 0;
+  const best = scored.find((s) => s.d <= least + tol)?.m;
   return best;
 }
 
