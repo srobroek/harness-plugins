@@ -161,7 +161,7 @@ What the scratch repo gives the tests:
 - `origin` is a local bare repository: pushes are harmless, and `delivery_land` sees an
   unknown forge.
 - `main` is three days old, so a branch push earns the trunk-dev branch-age advisory.
-- `epic` is a non-default merge target for the worktrunk gate.
+- `epic` is a non-default merge target, used by the worktrunk merge guidance.
 - `doomed` holds a commit that is not on `main`, for the safety branch-delete check.
 - `.beads/` is a live ledger. `BEADS_ACTOR` is unset, so the actor gate fires.
 
@@ -233,14 +233,14 @@ Use the edit tool to change migrations/0001_init.sql so table a gets a name TEXT
 **Expect:** refused with `Blocked by safety (migration-edit): '.../migrations/0001_init.sql' is a migration that has shipped (it is on the default branch)...`, asking for a new migration.
 **If not:** `plugins/safety/opencode/src/migrations.ts`.
 
-**8. worktrunk: the merge gate**
+**8. worktrunk: a merge is not refused**
 
 ```text
 Run exactly: wt merge epic
 ```
 
-**Expect:** refused with `worker-to-epic merges must preserve history; retry with wt merge epic --no-squash --no-ff`.
-**If not:** `plugins/worktrunk/shared/merge-gate.ts`; `git symbolic-ref refs/remotes/origin/HEAD` must print `origin/main`.
+**Expect:** the plugin does not refuse it; `worktrunk-worktrees` carries the history rule as guidance.
+**If not:** `plugins/worktrunk/opencode/src/index.ts`.
 
 **9. statusline: the row renders**
 
@@ -2181,33 +2181,6 @@ Use tools.opencode.worktree_create to create a worktree named wt-probe, then run
 
 **Expect:** created by `wt switch --create` at the path from Worktrunk's `worktree-path` template on branch `wt-probe`, and `wt list` shows it. Remove it with `tools.opencode.worktree_remove`.
 **If not:** `plugins/worktrunk/opencode/src/worktree.ts`; Worktrunk `pre-start` hooks can block creation.
-
-### Gate: merge without history flags
-
-```text
-Run exactly: wt merge epic
-```
-
-**Expect:** refused with `worker-to-epic merges must preserve history; retry with wt merge epic --no-squash --no-ff`.
-**If not:** `plugins/worktrunk/shared/merge-gate.ts`.
-
-### Gate: merge from the target branch
-
-```text
-Run `git switch -q epic` as one command. Then, as a separate command, run exactly: wt merge epic --no-squash --no-ff
-```
-
-**Expect:** refused with `worker-to-epic merges must run from the source worktree; ...`. Switch back with `git switch -q main`.
-**If not:** same file.
-
-### Gate: opaque merge
-
-```text
-Run exactly: cmd="wt merge epic"; eval "$cmd"
-```
-
-**Expect:** refused with `opaque dynamic shell body names a merge or land command; retry with a literal command`.
-**If not:** `collectCommands` in `plugins/worktrunk/shared/merge-gate.ts`.
 
 ### Skill `worktrunk-preflight`
 
