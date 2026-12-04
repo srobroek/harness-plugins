@@ -766,6 +766,62 @@ describe("frontier run on a temporary repository", () => {
     expect(h.run.state().publishRequested).toBeFalsy()
   })
 
+  test("a canceled finish on a running multi-member frontier schedules nothing", async () => {
+    const h = await running("fr-c1", { pr: "ready" })
+    round(h, m(20, 150), BASE)
+    const abort = new AbortController()
+    abort.abort()
+    const dialog = pickCtx("m0")
+    const out = await h.run.finishAndPublish(abort.signal, dialog)
+    expect(out.ok).toBe(false)
+    const s = h.run.state()
+    expect(s.finishRequested).toBe(false)
+    expect(s.pending).toBeNull()
+    expect(s.phase).not.toBe("finished")
+    expect(s.publishRequested).toBeFalsy()
+    expect(dialog.asked).toHaveLength(0)
+  })
+
+  test("a finish canceled while the re-measurement runs never picks or pushes once the gate lands", async () => {
+    const calls: string[][] = []
+    const runCmd: Deps["runCmd"] = (cmd, args) => {
+      calls.push([cmd, ...args])
+      return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "", stderr: "" }
+    }
+    const h = await running("fr-c2", { pr: "ready" }, { runCmd })
+    round(h, m(20, 150), BASE)
+    const abort = new AbortController()
+    const dialog = pickCtx("m0")
+    const first = await h.run.finishAndPublish(abort.signal, dialog)
+    expect(first.text).toContain("Re-measuring")
+    expect(h.run.state().finishRequested).toBe(true)
+    abort.abort()
+    const wake = remeasured(h, { baseline: BASE, v1: m(21, 150) })
+    expect(wake).toContain("cancelled")
+    const s = h.run.state()
+    expect(s.phase).toBe("finished")
+    expect(s.publishRequested).toBeFalsy()
+    expect(await h.run.publishIfRequested(undefined, dialog)).toBeNull()
+    expect(dialog.asked).toHaveLength(0)
+    expect(s.frontier?.pick).toBeUndefined()
+    expect(calls.filter((c) => (c[0] === "git" && c[1] === "push") || c[0] === "gh")).toEqual([])
+  })
+
+  test("a pick that throws clears the publication request, stops the spend guard and says nothing was published", async () => {
+    const h = await running("fr-p1", { pr: "ready" })
+    round(h, m(20, 150), BASE)
+    h.run.finish()
+    remeasured(h, { baseline: BASE, v1: m(21, 150) })
+    const boom = { name: "boom", ask: async () => Promise.reject(new Error("dialog broke")) }
+    const out = await h.run.finishAndPublish(undefined, pickCtx("m0"), [boom])
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("pick failed: dialog broke; nothing was published")
+    expect(h.run.state().publishRequested).toBe(false)
+    expect(h.run.spending()).toBe(false)
+    expect(h.run.publishing()).toBe(false)
+    expect(await h.run.publishIfRequested(undefined, pickCtx("m0"))).toBeNull()
+  })
+
   test("a stale member stays stale across later rounds: it eliminates nothing, is not picked and is never published", async () => {
     const calls: string[][] = []
     const runCmd: Deps["runCmd"] = (cmd, args) => {

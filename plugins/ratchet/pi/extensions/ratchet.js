@@ -5757,13 +5757,20 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     if (s.finishRequested && s.phase !== "finished") {
       const done = this.finalizeInto(s, c);
       const pick = this.pickDue(s);
-      if (done.text.includes(FINISH_MORE) || pick) {
+      const cancelled = this.deferredAbort?.signal.aborted === true;
+      this.deferredAbort = undefined;
+      if (!cancelled && (done.text.includes(FINISH_MORE) || pick)) {
         s.publishRequested = true;
         this.publishOwned = true;
       }
+      if (cancelled)
+        return this.finishGateWake(s, `${message} ${done.text.replace(FINISH_MORE, "")} The finish was cancelled: nothing will be picked or published.`);
       const more = done.text.includes(FINISH_MORE) ? " The final measurement and the pull request run next; the session wakes again with their result." : pick ? " The pick is asked next; the session wakes again with the result." : "";
       text = `${message} ${done.text.replace(FINISH_MORE, more)}${done.text.includes(FINISH_MORE) || !pick ? "" : more}`;
     }
+    return this.finishGateWake(s, text);
+  }
+  finishGateWake(s, text) {
     const wake = this.setWake(s, text);
     this.save(s);
     this.writeStatus();
@@ -6038,12 +6045,14 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
   }
   flight;
   publishAbort;
+  deferredAbort;
   publishOwned = false;
   publishing() {
     return this.flight !== undefined;
   }
   async abortPublication(ms = 5000) {
     this.publishAbort?.abort();
+    this.deferredAbort?.abort();
     const flight = this.flight;
     if (!flight)
       return;
@@ -6086,12 +6095,16 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
     return f !== undefined && !f.pick && f.members.length > 1;
   }
   async finishThenPublish(signal, ctx, channels) {
+    if (signal?.aborted)
+      return this.interruptedPublication();
     const out = this.finish();
     if (!out.ok)
       return out;
     const s = this.state();
-    if (s.phase !== "finished")
+    if (s.phase !== "finished") {
+      this.deferredAbort = this.publishAbort;
       return out;
+    }
     if (s.published)
       return ok(`${out.text}
 ${this.publishedText(s)}`);
@@ -6099,7 +6112,15 @@ ${this.publishedText(s)}`);
     this.save(s);
     if (signal?.aborted)
       return this.interruptedPublication();
-    const picked = await this.pickMember(ctx, signal, channels);
+    let picked;
+    try {
+      picked = await this.pickMember(ctx, signal, channels);
+    } catch (e) {
+      const cur = this.state();
+      cur.publishRequested = false;
+      this.save(cur);
+      return { ok: false, text: `pick failed: ${e instanceof Error ? e.message : String(e)}; nothing was published`, details: out.details };
+    }
     if (signal?.aborted)
       return this.interruptedPublication();
     if (!picked.ok) {

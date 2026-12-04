@@ -951,13 +951,21 @@ export class Run {
       const done = this.finalizeInto(s, c)
       // The outward steps run after this gate, once, without another command.
       const pick = this.pickDue(s)
-      if (done.text.includes(FINISH_MORE) || pick) {
+      // The finish was cancelled while the measurement ran: the report stays local and nothing is picked or pushed.
+      const cancelled = this.deferredAbort?.signal.aborted === true
+      this.deferredAbort = undefined
+      if (!cancelled && (done.text.includes(FINISH_MORE) || pick)) {
         s.publishRequested = true
         this.publishOwned = true
       }
+      if (cancelled) return this.finishGateWake(s, `${message} ${done.text.replace(FINISH_MORE, "")} The finish was cancelled: nothing will be picked or published.`)
       const more = done.text.includes(FINISH_MORE) ? " The final measurement and the pull request run next; the session wakes again with their result." : pick ? " The pick is asked next; the session wakes again with the result." : ""
       text = `${message} ${done.text.replace(FINISH_MORE, more)}${done.text.includes(FINISH_MORE) || !pick ? "" : more}`
     }
+    return this.finishGateWake(s, text)
+  }
+
+  private finishGateWake(s: RunState, text: string): Wake {
     const wake = this.setWake(s, text)
     this.save(s)
     this.writeStatus()
@@ -1266,6 +1274,8 @@ export class Run {
 
   private flight: Promise<Outcome> | undefined
   private publishAbort: AbortController | undefined
+  /** The cancellation of a finish that is waiting for a measurement's gate: the gate starts no publication once it fired. */
+  private deferredAbort: AbortController | undefined
   /** True once this instance itself asked for the outward steps. A reloaded instance never did: its predecessor's publication died with it. */
   private publishOwned = false
 
@@ -1277,6 +1287,7 @@ export class Run {
   /** Session shutdown: stop a running publication before its next outward step, and wait for it for at most `ms`. */
   async abortPublication(ms = 5000): Promise<void> {
     this.publishAbort?.abort()
+    this.deferredAbort?.abort()
     const flight = this.flight
     if (!flight) return
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -1321,17 +1332,32 @@ export class Run {
   }
 
   private async finishThenPublish(signal?: AbortSignal, ctx?: DialogContext, channels?: ApprovalChannel[]): Promise<Outcome> {
+    // A canceled call schedules nothing: no re-measurement, no finish request, no pick.
+    if (signal?.aborted) return this.interruptedPublication()
     const out = this.finish()
     if (!out.ok) return out
     const s = this.state()
-    if (s.phase !== "finished") return out
+    if (s.phase !== "finished") {
+      // The finish waits for a gate: a cancellation from here on must reach that gate.
+      this.deferredAbort = this.publishAbort
+      return out
+    }
     if (s.published) return ok(`${out.text}\n${this.publishedText(s)}`)
     // Until publication settles the run still spends: the marker is persisted and cleared when `published` is written.
     s.publishRequested = true
     this.save(s)
     // Aborted (session shutdown) before the pick: nobody is asked and nothing goes out.
     if (signal?.aborted) return this.interruptedPublication()
-    const picked = await this.pickMember(ctx, signal, channels)
+    let picked: Outcome
+    try {
+      picked = await this.pickMember(ctx, signal, channels)
+    } catch (e) {
+      // A rejected dialog or a pick file that cannot be written: the run must not keep spending or be retried forever.
+      const cur = this.state()
+      cur.publishRequested = false
+      this.save(cur)
+      return { ok: false, text: `pick failed: ${e instanceof Error ? e.message : String(e)}; nothing was published`, details: out.details }
+    }
     if (signal?.aborted) return this.interruptedPublication()
     if (!picked.ok) {
       // The run branch is not where the user chose: nothing goes out until that is fixed.
