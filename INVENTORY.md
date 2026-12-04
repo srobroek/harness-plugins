@@ -35,7 +35,7 @@
 | lang-typescript | 0.14.0 | development | global | opencode, claude, omp, pi |
 | lsp | 1.0.0 | development | project | opencode |
 | model-roles | 1.0.0 | development | global | opencode |
-| modes | 1.7.1 | development | global | opencode, omp, pi |
+| modes | 2.0.0 | development | global | opencode, omp, pi |
 | parley | 0.5.2 | development | global | opencode, pi |
 | plugin-audit | 0.2.0 | development | project | opencode |
 | project | 1.5.1 | productivity | global | opencode, claude, omp, pi |
