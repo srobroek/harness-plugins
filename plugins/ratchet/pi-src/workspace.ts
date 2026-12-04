@@ -8,7 +8,7 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
-import { basename, dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve, sep } from "node:path"
 
 export type RunWorkspace = {
   /** The repository the worktree belongs to. */
@@ -254,6 +254,15 @@ export function assertRunWorktree(ws: RunWorkspace, opts: { requireBranch: boole
   const now = identityOf(ws.path)
   if (now.root !== ws.identity.root || now.gitDir !== ws.identity.gitDir || now.gitDirId !== ws.identity.gitDirId)
     refuse("its identity differs from the worktree created for this run")
+  // `git clean -ffdx` removes nested repositories, so a registered worktree under this one would lose its edits.
+  const nested = entries.filter((e) => e !== entry && existsSync(e.path) && real(e.path).startsWith(`${path}${sep}`))
+  if (nested.length > 0) refuse(`the registered worktree ${nested[0]?.path} is nested under it`)
+  // A submodule keeps its own ignored files, which the top-level clean and the pin check do not reach.
+  const submodules = git(ws.path, ["submodule", "status"], { allowFail: true })
+    .split("\n")
+    .filter((line) => line !== "" && !line.startsWith("-"))
+  if (submodules.length > 0)
+    refuse(`it has initialized submodules (${submodules.length}); repositories with initialized submodules are not supported in v1`)
   // The run branch must still exist and must not be checked out in another worktree.
   if (!git(ws.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${ws.branch}`], { allowFail: true }))
     refuse(`branch ${ws.branch} no longer exists`)
@@ -341,6 +350,9 @@ export function changedFiles(ws: RunWorkspace, best: string): string[] {
   return [...new Set([...tracked, ...untracked])]
 }
 
+/** A glob with `**` inside a segment, such as `graders/**.py`. Only a segment that is exactly `**` is supported. */
+export const hasEmbeddedDoubleStar = (glob: string): boolean => glob.split("/").some((seg) => seg.includes("**") && seg !== "**")
+
 // `*` stays inside a path segment, a double star crosses segments (and `a/<double star>/b` also matches `a/b`), `?` is one character.
 export function globToRegExp(glob: string): RegExp {
   let re = ""
@@ -365,6 +377,8 @@ export function globToRegExp(glob: string): RegExp {
 
 /** Every changed file must match a change-path glob. */
 export function checkChangePaths(files: readonly string[], globs: readonly string[]): { ok: boolean; outside: string[] } {
+  const embedded = globs.find(hasEmbeddedDoubleStar)
+  if (embedded !== undefined) throw new Error(`change path ${embedded} has ** inside a segment; use a/**/b.py, not a/**.py`)
   const res = globs.map(globToRegExp)
   const outside = files.filter((f) => !res.some((r) => r.test(f)))
   return { ok: outside.length === 0, outside }
@@ -463,6 +477,7 @@ export function hashFrozenPaths(root: string, patterns: readonly string[]): Froz
       } else files.set(rel, hashEntry(root, rel))
       continue
     }
+    if (hasEmbeddedDoubleStar(pattern)) throw new Error(`frozen pattern ${pattern} has ** inside a segment, which cannot be checked for symlinks; use a/**/b.py, not a/**.py`)
     const prefix = pattern.split("/").findIndex((seg) => /[*?]/.test(seg))
     const baseDir = pattern.split("/").slice(0, prefix).join("/")
     assertNoSymlinks(root, baseDir)

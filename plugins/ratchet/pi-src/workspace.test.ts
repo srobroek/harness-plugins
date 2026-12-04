@@ -408,7 +408,9 @@ describe("change detection edge cases", () => {
     git(ws.path, "config", "-f", ".gitmodules", "submodule.vendor.ignore", "all")
     git(ws.path, "config", "submodule.vendor.ignore", "all")
     git(ws.path, "add", "-A")
-    const best = commitAttempt(ws, "add submodule")
+    // `commitAttempt` refuses a worktree with an initialized submodule, so commit with git itself.
+    git(ws.path, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "add submodule")
+    const best = git(ws.path, "rev-parse", "HEAD")
     writeFileSync(join(ws.path, "vendor", "src", "a.ts"), "export const a = 7\n")
     git(join(ws.path, "vendor"), "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "inner")
     expect(changedFiles(ws, best)).toContain("vendor")
@@ -481,5 +483,38 @@ describe("review fixes: ownership, clean checkout, wildcard symlinks", () => {
     writeFileSync(join(ws.path, "fixtures", "real", "cases.jsonl"), "{}\n")
     symlinkSync(join(ws.path, "bench.sh"), join(ws.path, "fixtures", "real", "alias.txt"))
     expect(() => hashFrozenPaths(ws.path, ["fixtures/*/cases.jsonl"])).not.toThrow()
+  })
+})
+
+describe("review fixes: nested worktrees, submodules, embedded double star", () => {
+  test("a registered worktree nested under the run worktree stops every destructive operation", () => {
+    const ws = open(makeRepo())
+    const nested = join(ws.path, "inner")
+    git(ws.path, "worktree", "add", "-q", "-b", "other", nested)
+    writeFileSync(join(nested, "pending.txt"), "uncommitted work")
+    expect(() => resetToBest(ws, git(ws.path, "rev-parse", "HEAD"))).toThrow(/nested under it/)
+    expect(() => checkoutCommit(ws, git(ws.path, "rev-parse", "HEAD"))).toThrow(/nested under it/)
+    expect(readFileSync(join(nested, "pending.txt"), "utf8")).toBe("uncommitted work")
+  })
+
+  test("an initialized submodule is refused: repositories with submodules are unsupported in v1", () => {
+    const sub = makeRepo()
+    const ws = open(makeRepo())
+    git(ws.path, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "vendor")
+    git(ws.path, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "add submodule")
+    const head = git(ws.path, "rev-parse", "HEAD")
+    expect(() => checkoutCommit(ws, head)).toThrow(/initialized submodules/)
+    expect(() => resetToBest(ws, head)).toThrow(/initialized submodules/)
+    expect(() => commitAttempt(ws, "x")).toThrow(/initialized submodules/)
+  })
+
+  test("a double star inside a segment is refused in frozen paths and change paths", () => {
+    const ws = open(makeRepo())
+    mkdirSync(join(ws.path, "graders"), { recursive: true })
+    symlinkSync(join(ws.path, "src"), join(ws.path, "graders", "current"))
+    expect(() => hashFrozenPaths(ws.path, ["graders/**.py"])).toThrow(/inside a segment/)
+    expect(() => checkChangePaths(["graders/current/grade.py"], ["graders/**.py"])).toThrow(/inside a segment/)
+    // The whole-segment form keeps working and still refuses the symlink it could cross.
+    expect(() => hashFrozenPaths(ws.path, ["graders/**/*.py"])).toThrow(/symlink/)
   })
 })

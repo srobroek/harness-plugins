@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { armsForRound, buildSchedule, dropStage, promoteStage, type RunnerConfig, runMeasurement } from "./runner.ts"
+import { armsForRound, buildSchedule, dropStage, promoteStage, type RunnerConfig, recoverPromotions, runMeasurement } from "./runner.ts"
 import { checkoutCommit, commitAttempt, createRunWorkspace, type RunWorkspace, restoreBranch } from "./workspace.ts"
 
 // Each test starts a handful of short shell processes (a few tens of ms each; the slowest test
@@ -809,5 +809,101 @@ describe("review fixes: pinning, stops, retries and protocol output", () => {
     const res = await runMeasurement(config({ ...t, command, reps: 1 }))
     expect(res.results.v1).toEqual([])
     expect(res.errors.v1?.[0]?.class).toBe("protocol_overflow")
+  })
+})
+
+describe("review fixes: generations, leases and trace paths", () => {
+  const live = (t: { runDir: string }, variant: string) => join(t.runDir, variant, "results.jsonl")
+
+  test("a staged measurement holds only the variants it measured, so promotion keeps the live rows of the others", async () => {
+    const t = fresh()
+    const cwd2 = join(t.dir, "wt2")
+    mkdirSync(cwd2)
+    const two = [
+      { variant: "v1", cwd: t.cwd },
+      { variant: "v2", cwd: cwd2 },
+    ]
+    await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 1, arms: two }))
+    await runMeasurement(config({ ...t, command: "echo METRIC m=2", reps: 1, arms: [two[1] as never] }))
+    const v1 = readFileSync(live(t, "v1"), "utf8")
+    await runMeasurement(config({ ...t, command: "echo METRIC m=7", reps: 1, stage: "s", arms: two, onlySlots: [{ case: "default", rep: 0, variant: "v2" }] }))
+    expect(existsSync(join(t.runDir, ".staging", "s", "v1"))).toBe(false)
+    promoteStage(t.runDir, "s")
+    expect(readFileSync(live(t, "v1"), "utf8")).toBe(v1)
+    expect(readFileSync(live(t, "v2"), "utf8")).toContain('"m":7')
+  })
+
+  test("promotion refuses a stage that lacks scheduled slots and changes nothing", async () => {
+    const t = fresh()
+    await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 2 }))
+    const before = readFileSync(live(t, "v1"), "utf8")
+    let polls = 0
+    await runMeasurement(config({ ...t, command: "echo METRIC m=5", reps: 2, stage: "part", shouldStop: () => polls++ > 0 }))
+    expect(() => promoteStage(t.runDir, "part")).toThrow(/incomplete/)
+    expect(readFileSync(live(t, "v1"), "utf8")).toBe(before)
+    expect(existsSync(join(t.runDir, ".staging", "part"))).toBe(true)
+  })
+
+  test("a promotion that died after its commit record is finished by recovery, without losing rows", async () => {
+    const t = fresh()
+    await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 1 }))
+    await runMeasurement(config({ ...t, command: "echo METRIC m=5", reps: 1, stage: "r" }))
+    mkdirSync(join(t.runDir, ".commits"), { recursive: true })
+    writeFileSync(join(t.runDir, ".commits", "r.json"), JSON.stringify({ variants: ["v1"] }))
+    recoverPromotions(t.runDir)
+    recoverPromotions(t.runDir)
+    expect(readFileSync(live(t, "v1"), "utf8")).toContain('"m":5')
+    expect(existsSync(join(t.runDir, ".staging", "r"))).toBe(false)
+    expect(existsSync(join(t.runDir, ".commits", "r.json"))).toBe(false)
+  })
+
+  test("a trace found in a staged measurement is still found after promotion", async () => {
+    const t = fresh()
+    const command = 'echo "{}" > "$RATCHET_OUT/trace.json"; echo METRIC m=1'
+    const first = await runMeasurement(config({ ...t, command, reps: 1, stage: "tr" }))
+    expect(first.traceViolations).toHaveLength(1)
+    promoteStage(t.runDir, "tr")
+    const after = await runMeasurement(config({ ...t, command, reps: 1, onlySlots: [] }))
+    expect(after.traceViolations).toHaveLength(1)
+    expect(existsSync(after.traceViolations[0]?.path ?? "")).toBe(true)
+  })
+
+  test("the lease on a pinned worktree lasts until release: a second measurement waits for it", async () => {
+    const t = fresh()
+    const log: string[] = []
+    const run = (name: string, extra: Partial<RunnerConfig> = {}) =>
+      runMeasurement(
+        config({
+          ...t,
+          command: "echo METRIC m=1",
+          reps: 1,
+          arms: [{ variant: name, cwd: t.cwd, commit: "abc" }],
+          checkout: () => void log.push(`${name} checkout`),
+          release: async () => {
+            await new Promise((r) => setTimeout(r, 80))
+            log.push(`${name} release`)
+          },
+          ...extra,
+        }),
+      )
+    await Promise.all([run("a"), run("b")])
+    expect(log).toEqual(["a checkout", "a release", "b checkout", "b release"])
+  })
+
+  test("a measurement that is told to stop while it waits for the lease checks nothing out and launches nothing", async () => {
+    const t = fresh()
+    let checkouts = 0
+    let stop = false
+    const slow = runMeasurement(
+      config({ ...t, command: "sleep 0.2; echo METRIC m=1", reps: 1, arms: [{ variant: "a", cwd: t.cwd, commit: "abc" }], checkout: () => void checkouts++ }),
+    )
+    const waiting = runMeasurement(
+      config({ ...t, command: "echo METRIC m=1", reps: 1, arms: [{ variant: "b", cwd: t.cwd, commit: "abc" }], checkout: () => void checkouts++, shouldStop: () => stop }),
+    )
+    stop = true
+    const [, res] = await Promise.all([slow, waiting])
+    expect(res.launched).toBe(0)
+    expect(res.stopped).toBe(true)
+    expect(checkouts).toBe(1)
   })
 })

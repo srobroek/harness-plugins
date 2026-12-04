@@ -14,7 +14,7 @@
 import { type ChildProcess, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { isAbsolute, join, relative, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import {
   type ErrorRow,
@@ -455,8 +455,10 @@ function loadTraceFindings(runDir: string, variants: readonly string[]): TraceFi
     for (const line of readFileSync(file, "utf8").split("\n")) {
       try {
         const f = JSON.parse(line) as TraceFinding
-        if (typeof f.case === "string" && typeof f.rep === "number" && typeof f.path === "string" && existsSync(f.path))
-          found.push({ ...f, variant })
+        if (typeof f.case !== "string" || typeof f.rep !== "number" || typeof f.path !== "string") continue
+        // A stored path is relative to the variant's directory, so it stays valid when a staged measurement is promoted.
+        const path = isAbsolute(f.path) ? f.path : join(runDir, variant, f.path)
+        if (existsSync(path)) found.push({ ...f, variant, path })
       } catch {
         // Skip a line that is not a finding.
       }
@@ -466,39 +468,134 @@ function loadTraceFindings(runDir: string, variants: readonly string[]): TraceFi
 }
 
 const STAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
-const STAGED_FILES = ["results.jsonl", "errors.jsonl", "traces.jsonl"] as const
 
 function stageDir(runDir: string, stage: string): string {
   if (!STAGE_NAME.test(stage) || stage.includes("..")) throw new Error(`stage ${JSON.stringify(stage)} is not a safe name`)
   return join(resolve(runDir), ".staging", stage)
 }
 
-/**
- * Make a staged measurement current: for each variant it measured, its staged rows, errors and traces
- * replace the variant's own files, and its logs move beside them. Call it only for a measurement that
- * was accepted. The staged directory is removed.
- */
-export function promoteStage(runDir: string, stage: string): void {
-  const staged = stageDir(runDir, stage)
-  if (!existsSync(staged)) return
-  for (const variant of readdirSync(staged)) {
-    const from = join(staged, variant)
-    const to = join(resolve(runDir), variant)
-    mkdirSync(to, { recursive: true })
-    for (const name of STAGED_FILES) {
-      if (existsSync(join(from, name))) renameSync(join(from, name), join(to, name))
-      else rmSync(join(to, name), { force: true })
-    }
-    if (existsSync(join(from, "out"))) {
-      rmSync(join(to, "out"), { recursive: true, force: true })
-      renameSync(join(from, "out"), join(to, "out"))
+/** Slots of each variant that a staged measurement scheduled, kept in `manifest.json` beside the variants. */
+type Manifest = { variants: Record<string, { case: string; rep: number }[]> }
+
+const MANIFEST = "manifest.json"
+
+function readManifest(staged: string): Manifest | undefined {
+  try {
+    return JSON.parse(readFileSync(join(staged, MANIFEST), "utf8")) as Manifest
+  } catch {
+    return undefined
+  }
+}
+
+/** Record what this call scheduled, joined with what earlier calls of the same stage scheduled. */
+function writeManifest(staged: string, schedule: readonly Unit[]): void {
+  const merged = new Map<string, Map<string, { case: string; rep: number }>>()
+  for (const [variant, slots] of Object.entries(readManifest(staged)?.variants ?? {}))
+    merged.set(variant, new Map(slots.map((s) => [slotKey(s), s])))
+  for (const u of schedule) {
+    const slots = merged.get(u.variant) ?? new Map()
+    for (const c of u.cases) slots.set(slotKey({ case: c, rep: u.rep }), { case: c, rep: u.rep })
+    merged.set(u.variant, slots)
+  }
+  const manifest: Manifest = { variants: Object.fromEntries([...merged].map(([v, slots]) => [v, [...slots.values()]])) }
+  const tmp = join(staged, `${MANIFEST}.tmp`)
+  mkdirSync(staged, { recursive: true })
+  writeFileSync(tmp, JSON.stringify(manifest))
+  renameSync(tmp, join(staged, MANIFEST))
+}
+
+/** Slot keys that have a row, scored or error, in a staged variant. */
+function stagedSlots(dir: string): Set<string> {
+  const keys = new Set<string>()
+  for (const name of ["results.jsonl", "errors.jsonl"]) {
+    const file = join(dir, name)
+    if (!existsSync(file)) continue
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      try {
+        const row = JSON.parse(line) as { case?: unknown; rep?: unknown }
+        if (typeof row.case === "string" && typeof row.rep === "number") keys.add(slotKey(row as Slot))
+      } catch {
+        // Not a row this runner wrote.
+      }
     }
   }
+  return keys
+}
+
+const commitFile = (runDir: string, stage: string): string => join(resolve(runDir), ".commits", `${stage}.json`)
+const oldDir = (runDir: string, stage: string): string => join(resolve(runDir), ".commits", `${stage}.old`)
+
+/**
+ * Finish the promotion of a stage whose commit record exists. It is safe to repeat: a variant whose
+ * staged directory is gone was already moved. The live directory is set aside before the staged one
+ * moves in, so an interrupted call never deletes live rows that were not replaced.
+ */
+function applyCommit(runDir: string, stage: string): void {
+  let record: { variants: string[] }
+  try {
+    record = JSON.parse(readFileSync(commitFile(runDir, stage), "utf8")) as { variants: string[] }
+  } catch {
+    return
+  }
+  const staged = stageDir(runDir, stage)
+  const old = oldDir(runDir, stage)
+  for (const variant of record.variants) {
+    const from = join(staged, variant)
+    if (!existsSync(from)) continue
+    const live = join(resolve(runDir), variant)
+    if (existsSync(live)) {
+      mkdirSync(old, { recursive: true })
+      rmSync(join(old, variant), { recursive: true, force: true })
+      renameSync(live, join(old, variant))
+    }
+    renameSync(from, live)
+  }
+  rmSync(old, { recursive: true, force: true })
   rmSync(staged, { recursive: true, force: true })
+  rmSync(commitFile(runDir, stage), { force: true })
+}
+
+/** Complete every promotion that an earlier process started and did not finish. */
+export function recoverPromotions(runDir: string): void {
+  const dir = join(resolve(runDir), ".commits")
+  if (!existsSync(dir)) return
+  for (const name of readdirSync(dir))
+    if (name.endsWith(".json")) {
+      const stage = name.slice(0, -".json".length)
+      if (STAGE_NAME.test(stage)) applyCommit(runDir, stage)
+    }
+}
+
+/**
+ * Make a staged measurement current. Every variant it measured must hold a row for every slot it
+ * scheduled, else it throws and nothing changes. The commit record is written once, atomically; from
+ * then on the promotion completes even if this process dies (`recoverPromotions`). A variant that the
+ * stage did not measure is never touched. Call it only for a measurement that was accepted.
+ */
+export function promoteStage(runDir: string, stage: string): void {
+  recoverPromotions(runDir)
+  const staged = stageDir(runDir, stage)
+  if (!existsSync(staged)) return
+  const manifest = readManifest(staged)
+  if (!manifest) throw new Error(`stage ${stage} has no manifest: it was not written by runMeasurement; refusing to promote`)
+  const variants = Object.keys(manifest.variants)
+  for (const variant of variants) {
+    if (!STAGE_NAME.test(variant) || variant.includes("..")) throw new Error(`stage ${stage} names the unsafe variant ${JSON.stringify(variant)}`)
+    const have = stagedSlots(join(staged, variant))
+    const lacking = (manifest.variants[variant] ?? []).filter((s) => !have.has(slotKey(s)))
+    if (lacking.length > 0) throw new Error(`stage ${stage} is incomplete: ${variant} lacks ${lacking.length} scheduled slot(s); finish the measurement or drop the stage`)
+  }
+  const file = commitFile(runDir, stage)
+  mkdirSync(join(resolve(runDir), ".commits"), { recursive: true })
+  const tmp = `${file}.tmp`
+  writeFileSync(tmp, JSON.stringify({ variants }))
+  renameSync(tmp, file)
+  applyCommit(runDir, stage)
 }
 
 /** Throw away a staged measurement. The variants' own results stay as they were. */
 export function dropStage(runDir: string, stage: string): void {
+  recoverPromotions(runDir)
   rmSync(stageDir(runDir, stage), { recursive: true, force: true })
 }
 
@@ -550,11 +647,15 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     launched: 0,
     stopped: false,
   }
+  // A staged measurement holds only the variants it measures: an empty staged directory for an arm that
+  // `onlySlots` skipped would replace that arm's live rows at promotion.
+  const measured = new Set(schedule.map((u) => u.variant))
   for (const arm of cfg.arms) {
     out.results[arm.variant] = []
     out.errors[arm.variant] = []
-    mkdirSync(join(runDir, arm.variant), { recursive: true })
+    if (cfg.stage === undefined || measured.has(arm.variant)) mkdirSync(join(runDir, arm.variant), { recursive: true })
   }
+  if (cfg.stage !== undefined) writeManifest(runDir, schedule)
   out.traceViolations = loadTraceFindings(runDir, cfg.arms.map((a) => a.variant))
 
   // One controller stops everything: the caller's abort, or a stop request seen by any worker.
@@ -588,6 +689,11 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     }
     let outcome: Outcome = { rows: [], errors: [], issues: [] }
     let checkoutFailed = false
+    // A stop that arrived while the unit waited must not even check out.
+    if (ctl.signal.aborted || cfg.shouldStop?.()) {
+      stopNow()
+      return
+    }
     if (cfg.checkout && unit.commit !== undefined) {
       // Every execution gets a freshly restored and verified tree: nothing a previous one left is read.
       try {
@@ -618,10 +724,12 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
         ...out.traceViolations.filter((t) => !(t.variant === unit.variant && slotKeys.has(slotKey(t)))),
         ...all,
       ]
-      publishRows(join(runDir, unit.variant, "traces.jsonl"), slotKeys, all)
+      const variantDir = join(runDir, unit.variant)
+      publishRows(join(variantDir, "traces.jsonl"), slotKeys, all.map((f) => ({ ...f, path: relative(variantDir, f.path) })))
       return all
     }
     if (!checkoutFailed) {
+      out.launched++
       const started = performance.now()
       const exit = await runProcess(cfg.command, unit.cwd, env, cfg.timeoutMs, ctl.signal)
       const wallS = (performance.now() - started) / 1000
@@ -654,16 +762,6 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     publishRows(join(dir, "errors.jsonl"), slotKeys, done.errors)
   }
 
-  const runUnit = async (unit: Unit): Promise<void> => {
-    if (unit.commit === undefined) return runLocked(unit)
-    const unlock = await lockWorktree(canonical(unit.cwd))
-    try {
-      await runLocked(unit)
-    } finally {
-      unlock()
-    }
-  }
-
   let next = 0
   const worker = async (): Promise<void> => {
     while (next < schedule.length) {
@@ -672,8 +770,7 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
         return
       }
       const unit = schedule[next++] as Unit
-      out.launched++
-      await runUnit(unit)
+      await runLocked(unit)
       cfg.onExecution?.(unit)
     }
   }
@@ -683,8 +780,17 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
       }, STOP_POLL_MS)
     : undefined
   // Interleaving is a balanced serial block, and shared checkouts cannot be read at once.
-  const width = cfg.interleave || sharedCheckout ? 1 : Math.max(1, cfg.concurrency)
+  // A pinned worktree is read by one execution at a time, from checkout until the process is gone.
+  const pinned = cfg.arms.some((a) => a.commit !== undefined)
+  const width = cfg.interleave || sharedCheckout || pinned ? 1 : Math.max(1, cfg.concurrency)
+  // The lease on each pinned worktree lasts until the workspace is released, so another measurement never
+  // checks out or starts its harness while this one restores the branch. Keys are taken in sorted order.
+  const leaseKeys = [...new Set(cfg.arms.filter((a) => a.commit !== undefined).map((a) => canonical(a.cwd)))].sort()
+  const leases: (() => void)[] = []
   try {
+    for (const key of leaseKeys) leases.push(await lockWorktree(key))
+    // A stop that arrived while this call waited for the lease.
+    if (cfg.shouldStop?.() || ctl.signal.aborted) stopNow()
     // A failing worker aborts its siblings, and every worker is awaited before the workspace is released.
     const workers = Array.from({ length: width }, () =>
       worker().catch((e) => {
@@ -698,7 +804,11 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
   } finally {
     if (poll) clearInterval(poll)
     cfg.signal?.removeEventListener("abort", onCallerAbort)
-    await cfg.release?.()
+    try {
+      await cfg.release?.()
+    } finally {
+      for (const unlock of leases.reverse()) unlock()
+    }
   }
   return out
 }
