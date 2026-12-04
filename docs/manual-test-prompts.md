@@ -69,7 +69,7 @@ skill listing, its agents in the `@` picker, and its tools in a Code Mode `searc
 | `gh` (signed in) and a throwaway GitHub repo | delivery landing, pr-bead-link gate, trunk-dev PR advisories, safety close-keywords, agent-reviewer `pr-reviewer` |
 | `chezmoi` with at least one managed file | chezmoi |
 | `specify` (spec-kit CLI) 1.4 or later | speckit-beads `speckit_setup` |
-| `python3` 3.11+ | worktrunk-preflight, beads-preflight, journeys `journeys_index` |
+| `python3` 3.11+ | worktrunk-preflight, beads-guide `preflight.py`, journeys `journeys_index` |
 | lsp-tools-mcp as MCP server `lsp`, plus `typescript-language-server` | lsp |
 | `uv` / `uvx` and the AWS MCP servers in config | aws (optional) |
 | `npx` and network access | design `design_impeccable_scan`, dep-update, find-tools |
@@ -641,58 +641,58 @@ Then stop and do nothing else.
 **Expect:** after the turn ends, a queued message lists the claim with its guarded release command, and the session resumes. If it stops again still holding the claim, a later message reports the claim released.
 **If not:** `plugins/beads/opencode/src/lifecycle.ts` and the `beads-stop-nudge` gate. Goal mode suppresses the nudge.
 
-### Skill `beads-guide` (router) → `beads-setup`
+### Skill `beads-guide` → `references/setup.md`
 
 ```text
 bd says "no beads database found" in a fresh clone. How do I set up the ledger and its Dolt remote?
 ```
 
-**Expect:** loads `beads-guide`, then `beads-setup`.
+**Expect:** loads `beads-guide`, then reads `references/setup.md`.
 **If not:** the router table in `plugins/beads/common/skills/beads-guide/SKILL.md`.
 
-### → `beads-preflight`
+### → `references/preflight.md`
 
 ```text
 Run a beads preflight on this repo before I start ledger work.
 ```
 
-**Expect:** loads `beads-preflight` and runs its read-only `preflight.py`.
-**If not:** `plugins/beads/common/skills/beads-preflight/preflight.py`; needs `python3`.
+**Expect:** loads `beads-guide`, reads `references/preflight.md` and runs the read-only `preflight.py` (or the `beads_preflight` tool on pi).
+**If not:** `plugins/beads/common/skills/beads-guide/preflight.py`; needs `python3`.
 
-### → `beads-hygiene`
+### → `references/hygiene.md`
 
 ```text
 Audit this repo's beads ledger: what is stale, what should close, and is everything under the right epic? Report only.
 ```
 
-**Expect:** loads `beads-guide`, then `beads-hygiene`; asks one intake round (lenses, scope, filters, mode) with defaults; runs `hygiene.py scan`, spawns one `ledger-auditor*` per lens with candidates, runs `hygiene.py merge` and shows `report.md` without writing to the ledger.
-**If not:** `plugins/beads/common/skills/beads-hygiene/hygiene.py` (needs `python3` and `bd`); a `store` path that is not this repo's `.beads` means `BEADS_DIR` points elsewhere (the skill's `references/pitfalls.md`). The scored eval is `plugins/beads/evals/beads-hygiene/README.md`.
+**Expect:** loads `beads-guide`, then reads `references/hygiene.md`; asks one intake round (lenses, scope, filters, mode) with defaults; runs `hygiene.py scan`, spawns one `ledger-auditor*` per lens with candidates, runs `hygiene.py merge` and shows `report.md` without writing to the ledger.
+**If not:** `plugins/beads/common/skills/beads-guide/hygiene.py` (needs `python3` and `bd`); a `store` path that is not this repo's `.beads` means `BEADS_DIR` points elsewhere (`references/pitfalls.md`). The scored eval is `plugins/beads/evals/beads-hygiene/README.md`.
 
-### → `beads-ledger`
+### → `references/ledger.md`
 
 ```text
 Plan three beads for adding a sub function: acceptance criteria, metadata and dependencies.
 ```
 
-**Expect:** loads `beads-ledger` before it proposes any `bd create`.
+**Expect:** reads `references/ledger.md` before it proposes any `bd create`.
 **If not:** same router table.
 
-### → `beads-evidence`
+### → `references/evidence.md`
 
 ```text
 What evidence do I need before I close bead <id>?
 ```
 
-**Expect:** loads `beads-evidence`.
+**Expect:** reads `references/evidence.md`.
 **If not:** same router table.
 
-### → `beads-contention-retry`
+### → `references/contention-retry.md`
 
 ```text
 bd dolt push failed with "lock busy". What now?
 ```
 
-**Expect:** loads `beads-contention-retry`.
+**Expect:** reads `references/contention-retry.md`.
 **If not:** same router table.
 
 ## build
