@@ -11,7 +11,8 @@ Repeat these steps. When the gate message names a fired stop rule, stop.
    A reason that comes from the test split reads `not kept`.
 2. **Spawn the analyzer.** Start a new analyzer subagent for this round. Give it the brief in
    `references/analyzer-brief.md` and the view from step 1. Add nothing else. Never add a test case id, a
-   test row or a test output.
+   test row or a test output. Run it in the foreground (`async: false`): a background analyzer's cost
+   reaches the ledger only when it completes, and `ratchet_attempt` refuses while one is outstanding.
 3. **Apply.** Apply the one change of the analyzer in the run worktree. Touch the change paths only.
    Never touch a frozen path.
 4. **Attempt.** Call `ratchet_attempt` with a one-line summary and the reason. The plugin commits the
