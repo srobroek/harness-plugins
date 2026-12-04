@@ -161,6 +161,8 @@ export class ParleyPanel implements Component, Focusable {
   #top = 0
   /** While rendering: the body line of the focused card's active answer row, and how to read the body's length. */
   #activeRow = -1
+  /** The rows of the card window in the last layout; the focused card's material page fits inside it. */
+  #cardRows = 8
   /** Whether the last key paged the card's material: the window then follows the material, not the answer row. */
   #paging = false
   #bodyLength: () => number = () => 0
@@ -475,8 +477,11 @@ export class ParleyPanel implements Component, Focusable {
 
   // Rendering
 
+  /** How many lines of the focused card's material show at once, and how far pgup/pgdn move: they fit the card window. */
   #bodyRows() {
-    return Math.max(6, Math.floor(this.tui.terminal.rows * 0.4))
+    const wanted = Math.max(6, Math.floor(this.tui.terminal.rows * 0.4))
+    // Leave the card window room for the heading, both material markers and an answer row.
+    return Math.max(1, Math.min(wanted, this.#cardRows - 4))
   }
 
   /** The terminal rows the panel may fill: it shows as a bottom overlay, so pi's widgets and footer do not take any. */
@@ -540,6 +545,12 @@ export class ParleyPanel implements Component, Focusable {
     const border = t.fg("border", "─".repeat(w))
     const titleLines: string[] = []
     wrapInto(titleLines)(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`)
+    // The header, errors, hints and borders stay on screen; the cards get the rows left over, at least eight when
+    // compacting the chrome can give them that. The card window is known before the cards are laid out.
+    const { errors, hints, shortHints } = this.#chrome(wrapInto, single)
+    const { head, tail } = fitChrome(this.#screenRows(), { border, title: titleLines, errors, hints, shortHints }, 8)
+    const room = Math.max(1, this.#screenRows() - head.length - tail.length)
+    this.#cardRows = room >= 3 ? room - 2 : room
     // Every visible card, stacked like the OpenCode panel, so the user sees the whole round before submitting.
     const body: string[] = []
     this.#activeRow = -1
@@ -554,15 +565,11 @@ export class ParleyPanel implements Component, Focusable {
       this.#card(question, index, focused, bodyPush, body, w)
       if (focused) end = body.length
     })
-    // The header, errors, hints and borders stay on screen; the cards get the rows left over.
-    const { errors, hints, shortHints } = this.#chrome(wrapInto, single)
-    const { head, tail } = fitChrome(this.#screenRows(), { border, title: titleLines, errors, hints, shortHints })
     out.push(...head)
-    const room = this.#screenRows() - head.length - tail.length
     // The open editor's cursor, else the row the arrow keys are on, must stay on screen.
     const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER))
     const cursor = cursorLine >= 0 ? cursorLine : this.#paging ? -1 : this.#activeRow
-    out.push(...this.#window(body, start, end, Math.max(1, room), cursor), ...tail)
+    out.push(...this.#window(body, start, end, room, cursor), ...tail)
     return this.#store(w, out)
   }
 
@@ -736,16 +743,18 @@ export class ParleyPanel implements Component, Focusable {
         return
       case "emoji_react": {
         const emojis = rows(q)
-        if (focused) this.#activeRow = this.#bodyLength()
-        push(
-          emojis
-            .map((emoji, index) => {
-              const picked = value?.emoji === emoji
-              const cell = `${picked ? "(•)" : "( )"} ${emoji}${q.recommended === emoji ? "★" : ""}`
-              return cursorAt(index) ? t.fg("accent", `›${cell}`) : ` ${cell}`
-            })
-            .join("  "),
-        )
+        const strip = emojis
+          .map((emoji, index) => {
+            const picked = value?.emoji === emoji
+            const cell = `${picked ? "(•)" : "( )"} ${emoji}${q.recommended === emoji ? "★" : ""}`
+            return cursorAt(index) ? t.fg("accent", `›${cell}`) : ` ${cell}`
+          })
+          .join("  ")
+        // Wrapped here, so the window can follow the wrapped line that holds the arrow keys' emoji.
+        const wrapped = this.kit.wrapTextWithAnsi(strip, Math.max(1, width))
+        const selected = wrapped.findIndex((line) => line.includes("›"))
+        if (focused) this.#activeRow = this.#bodyLength() + Math.max(0, selected)
+        out.push(...wrapped)
         return
       }
       case "confirm":

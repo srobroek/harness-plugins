@@ -220,12 +220,12 @@ describe("ParleyPanel keyboard", () => {
     expect(panel.render(80).length).toBeLessThanOrEqual(16)
   })
 
-  test("a very short, narrow terminal still fits every line, hints and border included", async () => {
+  test("a very short, narrow terminal still fits every line and keeps the key hints", async () => {
     const many = Array.from({ length: 3 }, (_, i): Question => ({ ...db, id: `q${i}`, title: `Pick ${i}` }))
     const { panel } = await open(many, newPanelState(), 10)
     const lines = panel.render(30)
     expect(lines.length).toBeLessThanOrEqual(10)
-    expect(lines.at(-1)).toMatch(/^─+$/)
+    expect(lines.at(-1)).toContain("choice")
   })
 
   test("an open editor keeps its cursor row in view on a short terminal", async () => {
@@ -259,7 +259,6 @@ describe("ParleyPanel keyboard", () => {
     const body = Array.from({ length: 14 }, (_, i) => `Plan line ${i + 1}`).join("\n")
     const review: Question = { id: "plan", title: "Plan", kind: "review", body }
     const { press, screen } = await open([review, name], newPanelState(), 12)
-    expect(screen()).not.toMatch(/Plan line \d+/)
     press("\x1b[6~")
     expect(screen()).toMatch(/Plan line \d+/)
     expect(screen().split("\n").length).toBeLessThanOrEqual(12)
@@ -270,6 +269,33 @@ describe("ParleyPanel keyboard", () => {
     const { press, screen } = await open([react, name], newPanelState(), 12)
     press(KEY.right)
     expect(screen(30)).toContain("›( )")
+    expect(screen(30).split("\n").length).toBeLessThanOrEqual(12)
+  })
+
+  test("on a 12-row terminal a confirm card shows its title, prompt and both answers", async () => {
+    const ship: Question = { id: "ship", title: "Ship now", kind: "confirm", body: "Release today?" }
+    const { screen } = await open([ship, name], newPanelState(), 12)
+    for (const text of ["Q1 Ship now", "Release today?", "Yes", "No"]) expect(screen()).toContain(text)
+    expect(screen().split("\n").length).toBeLessThanOrEqual(12)
+  })
+
+  test("pgdn on a 12-row terminal reaches every line of a long review", async () => {
+    const body = Array.from({ length: 24 }, (_, i) => `Plan line ${i + 1}.`).join("\n")
+    const review: Question = { id: "plan", title: "Plan", kind: "review", body }
+    const { press, screen } = await open([review, name], newPanelState(), 12)
+    const seen = new Set<string>()
+    for (let page = 0; page < 30; page++) {
+      for (const match of screen().matchAll(/Plan line (\d+)\./g)) seen.add(match[1] as string)
+      press("\x1b[6~")
+    }
+    expect(seen.size).toBe(24)
+  })
+
+  test("the selected emoji's wrapped row stays on a 30×12 terminal", async () => {
+    const react: Question = { id: "mood", title: "Mood", kind: "emoji_react", body: "How was it?\nBe honest." }
+    const { press, screen } = await open([react, name], newPanelState(), 12)
+    press(KEY.right, KEY.right, KEY.right, KEY.right, KEY.right)
+    expect(screen(30)).toContain("›( ) 🚀")
     expect(screen(30).split("\n").length).toBeLessThanOrEqual(12)
   })
 
