@@ -4,6 +4,7 @@
  */
 
 import { fromNanoUsd, toNanoUsd } from "./spend.ts"
+import { reaches } from "./tolerance.ts"
 
 export type StopConfig = {
   /** N reverts in a row (`ratchet`) or N rounds in a row without a new member (`frontier`). */
@@ -67,13 +68,13 @@ export function evaluateStop(
   const attemptedBefore = options.roundActive ? state.roundsAttempted - 1 : state.roundsAttempted
   if (attemptedBefore >= config.maxRounds)
     fired.push({ rule: "max_rounds", detail: `${state.roundsAttempted} of ${config.maxRounds} rounds attempted` })
-  if (state.elapsedMs >= config.maxWallMs)
+  if (reaches(state.elapsedMs, config.maxWallMs))
     fired.push({ rule: "max_wall", detail: `${formatDuration(state.elapsedMs)} of ${formatDuration(config.maxWallMs)} used` })
   let overshootUsd = 0
   if (config.maxUsd !== null) {
     const spentNano = toNanoUsd(state.spentUsd)
     const limitNano = toNanoUsd(config.maxUsd)
-    if (spentNano >= limitNano) {
+    if (reaches(spentNano, limitNano)) {
       overshootUsd = fromNanoUsd(spentNano - limitNano)
       fired.push({ rule: "max_usd", detail: `spent ${state.spentUsd.toFixed(4)} of ${config.maxUsd} USD` })
     }
