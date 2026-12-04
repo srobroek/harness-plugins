@@ -20,7 +20,7 @@ Use this procedure for changes that will land in a repository with CI or automat
 
 ## Enforce it on the forge
 
-The trunk-dev plugin's commit gate and advisories are best-effort, early local guardrails for the shell command forms they parse, not a guarantee that every non-conventional commit or direct push is blocked. Enforce the invariants at the server boundary:
+The trunk-dev plugin's advisories are best-effort local hints for the shell command forms they parse; nothing locally refuses a non-conventional commit or a direct push. Enforce the invariants at the server boundary:
 
 - Protect the default branch. Developers and maintainers cannot push directly; changes merge only through an MR/PR with a required passing pipeline (`Pipelines must succeed` on GitLab or required status checks on GitHub). Require squash merge, or at minimum strongly encourage it and validate the squash title. The semantic-release token's bot identity must be the only identity permitted to push the release commit and tags; otherwise branch or tag protection will block the automated release.
 - Fail the MR/PR pipeline when its title (the future squash subject) is not a Conventional Commit. For example, run commitlint against `$CI_MERGE_REQUEST_TITLE` on GitLab or the pull-request title on GitHub.

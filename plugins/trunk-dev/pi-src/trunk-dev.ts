@@ -3,15 +3,11 @@ import {
   type ExtensionAPI,
   getAgentDir,
   isBashToolResult,
-  isToolCallEventType,
-  type ToolCallEvent,
-  type ToolCallEventResult,
   type ToolResultEvent,
   type ToolResultEventResult,
 } from "@earendil-works/pi-coding-agent"
 import { DEFAULT_GIT_WRAPPERS, readGitWrappers } from "@srobroek/opencode-lib/git-wrappers"
 import { loadPiPluginSettings, PI_SETTINGS_FILE } from "@srobroek/opencode-lib/pi-settings"
-import { decideCommitGate, type Refusal } from "../shared/commit-gate.js"
 import { flagCleanupFollowUp, type MergeRequest, shellMerges } from "../shared/flag-cleanup.js"
 import { decideMrAdvisory } from "../shared/mr-advisory.js"
 import { skipCiAdvisory } from "../shared/skip-ci.js"
@@ -19,34 +15,12 @@ import { skipCiAdvisory } from "../shared/skip-ci.js"
 /** The actor cleanup beads are written as when the environment names none. */
 export const PI_ACTOR = "pi/trunk-dev"
 
-export type CommitGate = (command: string, cwd: string) => Refusal | undefined
-
 /** Test seams; pi never passes these. */
 export type Overrides = {
-  commitGate?: CommitGate
   advise?: (command: string, cwd: string) => string[]
   followUp?: (merges: readonly MergeRequest[]) => Promise<string | undefined>
   /** Replaces `<agentDir>/settings.json`. */
   settingsPath?: string
-}
-
-/**
- * The block for a bash call whose commit or push breaks the policy. A gate that throws
- * allows the call, as the OpenCode adapter does.
- */
-export function commitGateBlock(
-  event: ToolCallEvent,
-  cwd: string,
-  gate: CommitGate = decideCommitGate,
-): ToolCallEventResult | undefined {
-  if (!isToolCallEventType("bash", event)) return undefined
-  let refusal: Refusal | undefined
-  try {
-    refusal = gate(event.input.command, cwd)
-  } catch {
-    return undefined
-  }
-  return refusal === undefined ? undefined : { block: true, reason: `trunk-dev: ${refusal.reason}` }
 }
 
 /**
@@ -98,8 +72,6 @@ export function createExtension(overrides: Overrides = {}): (pi: ExtensionAPI) =
       pi.on("session_start", (_event, ctx) => {
         if (ctx.hasUI) ctx.ui.notify(warning, "warning")
       })
-    const gate = overrides.commitGate ?? ((command: string, cwd: string) => decideCommitGate(command, cwd, { gitWrappers }))
-    pi.on("tool_call", (event, ctx) => commitGateBlock(event, ctx.cwd, gate))
     pi.on("tool_result", async (event, ctx) => {
       try {
         return appendNotes(event, await bashResultNotes(event, ctx.cwd, overrides, gitWrappers))
