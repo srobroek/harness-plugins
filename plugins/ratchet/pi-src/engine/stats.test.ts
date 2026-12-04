@@ -140,8 +140,8 @@ describe("samples and comparisons", () => {
     const cand = { b: { t: 8 }, a: { t: 10 }, c: { t: 1 } }
     const ref = { a: { t: 12 }, b: { t: 7 }, d: { t: 1 } }
     expect(pairedCaseDifferences("lower", "t", cand, ref)).toEqual([
-      { caseId: "a", diff: 2 },
-      { caseId: "b", diff: -1 },
+      { caseId: "a", diff: 2, magnitude: 12 },
+      { caseId: "b", diff: -1, magnitude: 8 },
     ])
     expect(pairedCaseDifferences("higher", "missing", cand, ref)).toEqual([])
   })
