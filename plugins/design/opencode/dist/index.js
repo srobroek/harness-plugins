@@ -703,11 +703,13 @@ function installFormulas(options) {
     const srcStat = lstatSync(src, { throwIfNoEntry: false });
     if (srcStat?.isSymbolicLink())
       return fail({ kind: "source-symlink", paths: [src] });
-    const st = lstatSync(dest, { throwIfNoEntry: false });
-    if (refusals === "first" && st?.isSymbolicLink())
+    let st = refusals === "first" ? lstatSync(dest, { throwIfNoEntry: false }) : undefined;
+    if (st?.isSymbolicLink())
       return fail({ kind: "destination-symlink", paths: [dest] });
     if (!srcStat?.isFile())
       return fail({ kind: "source-missing", paths: [src] });
+    if (refusals !== "first")
+      st = lstatSync(dest, { throwIfNoEntry: false });
     const reason = st?.isSymbolicLink() ? "destination-symlink" : st && !st.isFile() ? "destination-not-file" : undefined;
     if (reason !== undefined) {
       if (refusals !== "collect")

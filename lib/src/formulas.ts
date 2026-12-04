@@ -141,10 +141,13 @@ export function installFormulas(options: FormulaInstall): FormulaInstallResult {
     const dest = join(destination, `${name}.formula.toml`)
     const srcStat = lstatSync(src, { throwIfNoEntry: false })
     if (srcStat?.isSymbolicLink()) return fail({ kind: "source-symlink", paths: [src] })
-    const st = lstatSync(dest, { throwIfNoEntry: false })
-    // The first-refusal order is the old speckit one: a symlinked destination before a missing source.
-    if (refusals === "first" && st?.isSymbolicLink()) return fail({ kind: "destination-symlink", paths: [dest] })
+    // The first-refusal order is the old speckit one: a symlinked destination before a missing
+    // source. The other modes check the source first, so a destination that cannot be searched
+    // never hides a missing source.
+    let st = refusals === "first" ? lstatSync(dest, { throwIfNoEntry: false }) : undefined
+    if (st?.isSymbolicLink()) return fail({ kind: "destination-symlink", paths: [dest] })
     if (!srcStat?.isFile()) return fail({ kind: "source-missing", paths: [src] })
+    if (refusals !== "first") st = lstatSync(dest, { throwIfNoEntry: false })
     const reason: UnsafeDestination | undefined = st?.isSymbolicLink()
       ? "destination-symlink"
       : st && !st.isFile()

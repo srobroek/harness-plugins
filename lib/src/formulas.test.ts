@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describeFormulaFailure, installFormulas } from "./formulas.ts"
@@ -266,6 +266,25 @@ describe("installFormulas first-refusal order", () => {
       expect(installFormulas({ ...options, refusals: "first" }).failure).toEqual({ kind: "destination-symlink", paths: [link] })
       expect(installFormulas(options).failure).toEqual({ kind: "source-missing", paths: [join(root, "shipped", "alpha.formula.toml")] })
     } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("installFormulas with a formulas directory that cannot be searched", () => {
+  test.skipIf(process.getuid?.() === 0)("a missing shipped formula is still a source-missing refusal in the default and collect modes", () => {
+    const { root, repo } = fixture()
+    const formulas = join(repo, ".beads", "formulas")
+    try {
+      mkdirSync(formulas, { recursive: true })
+      const missing = join(root, "shipped", "alpha.formula.toml")
+      rmSync(missing)
+      chmodSync(formulas, 0)
+      const options = { workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") }
+      expect(installFormulas(options).failure).toEqual({ kind: "source-missing", paths: [missing] })
+      expect(installFormulas({ ...options, refusals: "collect" }).failure).toEqual({ kind: "source-missing", paths: [missing] })
+    } finally {
+      chmodSync(formulas, 0o755)
       rmSync(root, { recursive: true, force: true })
     }
   })
