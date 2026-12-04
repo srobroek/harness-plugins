@@ -569,8 +569,13 @@ const SERVER_VARIABLE =
 const SERVER_ENV = new RegExp(`^${SERVER_VARIABLE}$`, "u")
 const SERVER_IN_COMMAND = new RegExp(`\\b${SERVER_VARIABLE}`, "u")
 const CONFIG_ROOT_IN_COMMAND = /\b(?:HOME|XDG_CONFIG_HOME)\b/u
-/** A config line, outside a comment, that can select a server or proxied Dolt mode. */
-const SERVER_CONFIG = /^[^#\n]*(?:server|proxied)/imu
+/**
+ * Config text that can select a server or proxied Dolt mode, read as raw text so that no
+ * decoding can hide it: the words anywhere, comments included (a `#` inside a quoted value
+ * would end a naive comment strip), and any backslash escape or `!` tag, through which a
+ * double-quoted `"\u0073erver"` or a `!!binary` value decodes to `server` without spelling it.
+ */
+const SERVER_CONFIG = /server|proxied|\\|!/iu
 
 /**
  * Every config file bd 1.3.1 merges for a command whose store is `store` and whose directory

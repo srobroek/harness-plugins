@@ -2462,6 +2462,8 @@ function scannedBdLaunches(command) {
       continue;
     if (NAME_ONLY[commandName(shape.head)] === true)
       continue;
+    if (commandName(shape.head) === "command" && /^-[vV]$/.test(shape.args[0]?.value ?? ""))
+      continue;
     const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd");
     if (at < 0)
       continue;

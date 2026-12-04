@@ -490,6 +490,7 @@ describe("decideBdCloseParsed", () => {
       try {
         expect(await decide("bd -C . close --help")).toBeUndefined()
         expect(await decide("bd -C . close 2>&1 --help")).toBeUndefined()
+        expect(await decide("cd . && command -v bd close")).toBeUndefined()
         expect(seen).toEqual([])
       } finally {
         done()

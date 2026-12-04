@@ -1075,6 +1075,8 @@ export function scannedBdLaunches(command: string): ScannedBdCall[] | undefined 
     const shape = shapeOf(item, command)
     if (shape.kind !== "other" || shape.head === undefined || shape.head.expands) continue
     if (NAME_ONLY[commandName(shape.head)] === true) continue
+    // `command -v bd` and `command -V bd` only look the name up, as the planner's launcher check reads them.
+    if (commandName(shape.head) === "command" && /^-[vV]$/.test(shape.args[0]?.value ?? "")) continue
     const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd")
     if (at < 0) continue
     const assignments = [...shape.assignments, ...shape.args.slice(0, at).filter((word) => ASSIGNMENT.test(word.value))]

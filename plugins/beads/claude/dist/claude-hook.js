@@ -2381,6 +2381,8 @@ function scannedBdLaunches(command) {
       continue;
     if (NAME_ONLY[commandName(shape.head)] === true)
       continue;
+    if (commandName(shape.head) === "command" && /^-[vV]$/.test(shape.args[0]?.value ?? ""))
+      continue;
     const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd");
     if (at < 0)
       continue;
@@ -3730,7 +3732,7 @@ var SERVER_VARIABLE = "(?:BD|BEADS)_(?:DOLT_(?:MODE|SERVER|SHARED|PROXIED|DATA_D
 var SERVER_ENV = new RegExp(`^${SERVER_VARIABLE}$`, "u");
 var SERVER_IN_COMMAND = new RegExp(`\\b${SERVER_VARIABLE}`, "u");
 var CONFIG_ROOT_IN_COMMAND = /\b(?:HOME|XDG_CONFIG_HOME)\b/u;
-var SERVER_CONFIG = /^[^#\n]*(?:server|proxied)/imu;
+var SERVER_CONFIG = /server|proxied|\\|!/iu;
 function configCandidates(store, cwd, env) {
   const home = env.HOME ?? homedir();
   const files = [
