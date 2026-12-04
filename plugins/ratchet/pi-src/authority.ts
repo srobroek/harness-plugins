@@ -27,6 +27,8 @@ export type ApprovedSnapshot = {
   worktree: { path: string; identity: WorktreeIdentity }
   /** The approval key (digest of the packet and the frozen hashes) the user saw. */
   packetKey: string
+  /** Where finish pushes and opens the pull request, as the user saw it. Null: none, or `pr` is off. */
+  destination?: string | null
 }
 
 const deepFreeze = <T>(v: T): T => {

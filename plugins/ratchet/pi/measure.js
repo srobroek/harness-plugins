@@ -1035,14 +1035,14 @@ function checkoutApproved(ws, commit, approved) {
 
 // plugins/ratchet/pi-src/measure.ts
 var CHECK_MS = 200;
-function stopReason(spec, nowMs) {
-  if (existsSync5(spec.stopFile))
+function capReason(caps, nowMs) {
+  if (existsSync5(caps.stopFile))
     return "stop_file";
-  const { deadlineAtMs, maxUsd, prices } = spec.limits;
+  const { deadlineAtMs, maxUsd, prices } = caps.limits;
   if (deadlineAtMs !== null && nowMs >= deadlineAtMs)
     return "max_wall";
   if (maxUsd !== null) {
-    const spend = runSpend(spec.runDir, { overrides: prices });
+    const spend = runSpend(caps.runDir, { overrides: prices });
     if (spend.usd >= maxUsd)
       return "max_usd";
     if (spend.unpriced.length > 0)
@@ -1050,6 +1050,7 @@ function stopReason(spec, nowMs) {
   }
   return;
 }
+var stopReason = (spec, nowMs) => capReason(spec, nowMs);
 async function runJob(spec, now = Date.now) {
   const base = { id: spec.id, finishedAtMs: 0 };
   const abort = new AbortController;
@@ -1100,6 +1101,7 @@ async function main() {
 if (/measure\.(js|ts)$/.test(process.argv[1] ?? ""))
   await main();
 export {
+  capReason,
   runJob,
   stopReason
 };

@@ -83,6 +83,14 @@ function cleanEnv(): NodeJS.ProcessEnv {
   return without(localVarNames)
 }
 
+/** The environment for any git or forge command that must act on the repository of its `cwd` only. */
+export const sanitizedEnv = cleanEnv
+
+/** Git in `cwd` with the repository-local variables removed from the environment. Throws with git's stderr. */
+export function runGit(cwd: string, args: readonly string[], opts: { allowFail?: boolean; raw?: boolean } = {}): string {
+  return git(cwd, args, opts)
+}
+
 function git(cwd: string, args: readonly string[], opts: { allowFail?: boolean; raw?: boolean } = {}): string {
   try {
     const out = execFileSync("git", args, {

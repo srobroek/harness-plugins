@@ -1,18 +1,23 @@
 /**
  * Finish outputs (spec: Finish outputs). Opens the pull request from the run branch with the forge CLI of
  * the repository remote. The runner is injected, so a test never reaches a real forge.
+ *
+ * The destination is resolved before anything leaves the machine: the push URL of `origin` and the
+ * repository the pull request goes to must name the same repository. The setup packet shows both, the
+ * approval binds them, and the forge CLI gets the repository explicitly (`--repo` or `-R`).
  */
 
 import { spawnSync } from "node:child_process"
 import type { PrSetting } from "./config.ts"
+import { sanitizedEnv } from "./workspace.ts"
 
 export type CmdResult = { code: number; stdout: string; stderr: string }
 export type CmdRunner = (cmd: string, args: string[], cwd: string) => CmdResult
 export type Forge = "gh" | "glab"
 
-/** The production runner: a child process, never a shell. A missing program is code 127. */
+/** The production runner: a child process, never a shell, with no inherited repository-local git variable. A missing program is code 127. */
 export const execRunner: CmdRunner = (cmd, args, cwd) => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 })
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000, env: sanitizedEnv() })
   if (r.error) return { code: 127, stdout: "", stderr: String(r.error.message) }
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }
 }
@@ -25,16 +30,76 @@ export function detectForge(remoteUrl: string): Forge | undefined {
   return undefined
 }
 
-/** The report without its per-round table, plus where the full report is. */
-export function prBody(report: string, reportLink: string): string {
+/** Host and repository path of a remote URL (`https://h/o/r.git`, `ssh://git@h:22/o/r`, `git@h:o/r.git`). */
+export function parseRemote(remoteUrl: string): { host: string; path: string } | undefined {
+  const url = remoteUrl.trim()
+  const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/@]*@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(url) ?? /^(?:[^@/\s]+@)?([^/:\s]+):(?!\/\/)(.+)$/.exec(url)
+  if (!m) return undefined
+  const path = (m[2] as string).replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "")
+  if (path.split("/").length < 2 || path.split("/").some((seg) => seg === "")) return undefined
+  return { host: (m[1] as string).toLowerCase(), path }
+}
+
+/** The URL without credentials, safe to show and to store. */
+export const publicUrl = (remoteUrl: string): string => remoteUrl.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1")
+
+export type Destination = {
+  forge: Forge
+  /** What the CLI is given: `OWNER/REPO`, or `HOST/OWNER/REPO` for a GitLab host other than gitlab.com. */
+  repo: string
+  fetchUrl: string
+  pushUrl: string
+}
+export type DestinationResult = { ok: true; destination: Destination } | { ok: false; reason: string }
+
+/** One line that names the destination in the approval packet and in the stored approval. */
+export const describeDestination = (d: Destination): string => `${d.forge} ${d.repo}, push ${d.pushUrl}`
+
+/**
+ * Where `git push origin` writes and where the pull request goes. The push URL and the fetch URL of
+ * `origin` must name one repository on one forge host; a mismatch is refused. `force` overrides the
+ * forge and the repository, for a test or a setup the URL cannot express.
+ */
+export function resolveDestination(repo: string, runner: CmdRunner, force: { forge?: Forge; repo?: string } = {}): DestinationResult {
+  const fetched = runner("git", ["remote", "get-url", "origin"], repo)
+  if (fetched.code !== 0) return { ok: false, reason: "the repository has no origin remote" }
+  const pushed = runner("git", ["remote", "get-url", "--push", "origin"], repo)
+  if (pushed.code !== 0) return { ok: false, reason: "the push URL of origin cannot be read" }
+  const fetchUrl = publicUrl(fetched.stdout)
+  const pushUrl = publicUrl(pushed.stdout)
+  if (force.forge && force.repo) return { ok: true, destination: { forge: force.forge, repo: force.repo, fetchUrl, pushUrl } }
+  const f = parseRemote(fetched.stdout)
+  const p = parseRemote(pushed.stdout)
+  if (!f || !p) return { ok: false, reason: `the origin URLs name no repository on a forge host (fetch ${fetchUrl}, push ${pushUrl})` }
+  if (f.host !== p.host || f.path.toLowerCase() !== p.path.toLowerCase()) return { ok: false, reason: `the push URL and the fetch URL of origin name different repositories (push ${pushUrl}, fetch ${fetchUrl})` }
+  const forge = force.forge ?? detectForge(pushed.stdout)
+  if (!forge) return { ok: false, reason: `no gh or glab for the remote ${pushUrl}` }
+  const repoSpec = force.repo ?? (forge === "glab" && p.host !== "gitlab.com" ? `${p.host}/${p.path}` : p.path)
+  return { ok: true, destination: { forge, repo: repoSpec, fetchUrl, pushUrl } }
+}
+
+const BODY_LIMIT = 60_000
+
+/**
+ * The pull request body: the report with its per-round table folded into a section, so a reviewer reads
+ * the whole report in the pull request. Over the platform limit the table is cut, not the report.
+ */
+export function prBody(report: string, limit = BODY_LIMIT): string {
   const lines = report.split("\n")
-  const out: string[] = []
-  let skipping = false
+  const main: string[] = []
+  const table: string[] = []
+  let inTable = false
   for (const line of lines) {
-    if (line.startsWith("## ")) skipping = line.trim() === "## Status table"
-    if (!skipping) out.push(line)
+    if (line.startsWith("## ")) inTable = line.trim() === "## Status table"
+    if (inTable && !line.startsWith("## ")) table.push(line)
+    else if (!inTable) main.push(line)
   }
-  return `${out.join("\n").trimEnd()}\n\nFull report, with the per-round table: ${reportLink}\n`
+  const head = main.join("\n").trimEnd()
+  const rows = table.join("\n").trim()
+  if (rows === "") return `${head}\n`
+  const wrap = (t: string) => `${head}\n\n<details>\n<summary>Per-round table</summary>\n\n${t}\n\n</details>\n`
+  const room = limit - wrap("").length - 120
+  return wrap(rows.length <= room ? rows : `${rows.slice(0, Math.max(0, room))}\n\n(the table is cut here: it is longer than the pull request body allows)`)
 }
 
 export type PrOutcome = { status: "opened" | "off" | "skipped" | "failed"; url?: string; detail: string }
@@ -45,32 +110,33 @@ export type PrOptions = {
   base: string
   title: string
   report: string
-  reportLink: string
   mode: PrSetting
   runner: CmdRunner
   /** Forced forge, else the one the `origin` remote implies. */
   forge?: Forge
+  /** Forced repository for the forge CLI, else the one the `origin` URL implies. */
+  forgeRepo?: string
+  /** The destination line the user approved (`describeDestination`). The pull request opens only when it still holds. */
+  approvedDestination: string | null
 }
 
 export function openPullRequest(o: PrOptions): PrOutcome {
   if (o.mode === "off") return { status: "off", detail: "pr is off in the run config" }
-  let forge = o.forge
-  if (!forge) {
-    const remote = o.runner("git", ["remote", "get-url", "origin"], o.repo)
-    if (remote.code !== 0) return { status: "skipped", detail: "the repository has no origin remote; open the pull request from the run branch" }
-    forge = detectForge(remote.stdout)
-    if (!forge) return { status: "skipped", detail: `no gh or glab for the remote ${remote.stdout.trim()}; open the pull request from the run branch` }
-  }
+  const resolved = resolveDestination(o.repo, o.runner, { forge: o.forge, repo: o.forgeRepo })
+  if (!resolved.ok) return { status: "skipped", detail: `${resolved.reason}; open the pull request from the run branch` }
+  const d = resolved.destination
+  const now = describeDestination(d)
+  if (o.approvedDestination !== now) return { status: "skipped", detail: `the destination is ${now}, which is not the one the user approved (${o.approvedDestination ?? "none"}); open the pull request from the run branch` }
   const pushed = o.runner("git", ["push", "-u", "origin", o.branch], o.repo)
   if (pushed.code !== 0) return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` }
-  const body = prBody(o.report, o.reportLink)
+  const body = prBody(o.report)
   const draft = o.mode === "draft" ? ["--draft"] : []
   const args =
-    forge === "gh"
-      ? ["pr", "create", "--base", o.base, "--head", o.branch, "--title", o.title, "--body", body, ...draft]
-      : ["mr", "create", "--target-branch", o.base, "--source-branch", o.branch, "--title", o.title, "--description", body, "--yes", ...draft]
-  const made = o.runner(forge, args, o.repo)
-  if (made.code !== 0) return { status: "failed", detail: `${forge} failed: ${made.stderr.trim() || made.stdout.trim()}` }
+    d.forge === "gh"
+      ? ["pr", "create", "--repo", d.repo, "--base", o.base, "--head", o.branch, "--title", o.title, "--body", body, ...draft]
+      : ["mr", "create", "-R", d.repo, "--target-branch", o.base, "--source-branch", o.branch, "--title", o.title, "--description", body, "--yes", ...draft]
+  const made = o.runner(d.forge, args, o.repo)
+  if (made.code !== 0) return { status: "failed", detail: `${d.forge} failed: ${made.stderr.trim() || made.stdout.trim()}` }
   const url = /https?:\/\/\S+/.exec(made.stdout)?.[0]
   return { status: "opened", url, detail: url ?? "opened" }
 }

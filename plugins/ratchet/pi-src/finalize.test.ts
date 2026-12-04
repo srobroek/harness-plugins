@@ -79,6 +79,29 @@ describe("createBranches on a temporary repo", () => {
     expect(seen).toEqual(["0", "1"])
   })
 
+  test("inherited git variables cannot redirect the replay to another repository", async () => {
+    const { dir, base, shas } = repoWithCommits("r3", [{ "a.txt": "1" }])
+    const other = repoWithCommits("r3-other", [{ "z.txt": "1" }])
+    const before = git(other.dir, "for-each-ref", "--format=%(refname)")
+    const groups = groupByFiles(shas.map((s) => keptCommitInfo(dir, s)))
+    const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE }
+    process.env.GIT_DIR = join(other.dir, ".git")
+    process.env.GIT_WORK_TREE = other.dir
+    process.env.GIT_INDEX_FILE = join(other.dir, ".git", "index")
+    try {
+      const results = await createBranches({ repo: dir, base, run: "r3", groups, check: async () => ({ ok: true, detail: "ok" }) })
+      expect(results.map((r) => r.ok)).toEqual([true])
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) Reflect.deleteProperty(process.env, k)
+        else process.env[k] = v
+      }
+    }
+    expect(git(other.dir, "for-each-ref", "--format=%(refname)")).toBe(before)
+    expect(git(other.dir, "status", "--porcelain")).toBe("")
+    expect(git(dir, "rev-parse", "--verify", "ratchet/r3-f1")).toMatch(/^[0-9a-f]{40}$/)
+  })
+
   test("a branch whose gate fails is reported and the others still run", async () => {
     const { dir, base, shas } = repoWithCommits("r2", [{ "a.txt": "1" }, { "b.txt": "1" }])
     const groups = groupByFiles(shas.map((s) => keptCommitInfo(dir, s)))

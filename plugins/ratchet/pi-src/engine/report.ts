@@ -66,6 +66,10 @@ export type ReportInput = {
   rounds: RoundRecord[]
   result: ResultSummary | null
   finalResult: ResultSummary | null
+  /** What happened to the independent `final_cases` estimate. Absent when none were configured. */
+  finalStatus?: { state: "measured" | "inconclusive" | "skipped"; note: string }
+  /** What finish did or could not do outwardly: the pull request, a skipped or failed step. */
+  notes?: string[]
   stalls: { classification: StallClass; atRound: number }[]
   stopped: { rule: string; detail: string }[]
   overshootUsd: number
@@ -135,7 +139,13 @@ export function buildReportMd(input: ReportInput): string {
   if (input.finalResult) {
     lines.push("", "Independent estimate on `final_cases`:", "")
     for (const t of input.finalResult.targets) lines.push(`- ${delta(t)}`)
+    const finalNoise = input.finalResult.targets.length > 0 && input.finalResult.targets.every((t) => t.verdict !== "up")
+    if (finalNoise) lines.push("", "The independent estimate on `final_cases` is within noise. The report does not recommend merging it.")
+  } else if (input.finalStatus && input.finalStatus.state !== "measured") {
+    lines.push("", `Independent estimate on \`final_cases\`: ${input.finalStatus.state}. ${input.finalStatus.note}`)
+    if (input.finalStatus.state === "inconclusive") lines.push("", "The independent estimate is inconclusive. The report does not recommend merging until it is measured completely.")
   }
+  if (input.notes && input.notes.length > 0) lines.push("", "## Finish notes", "", ...input.notes.map((n) => `- ${n}`))
   lines.push("")
 
   lines.push("## Measurement settings and limits", "")

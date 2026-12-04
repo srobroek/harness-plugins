@@ -89,6 +89,8 @@ export type RunState = {
   /** The branch the run started from: the base of the pull request. */
   baseBranch?: string
   /** What finish did after the report: the final holdout measurement and the pull request. */
+  /** A finish was asked for during a measurement: the final measurement and the pull request run after its gate. */
+  publishRequested?: boolean
   published?: { finalNote: string; pr: { status: "opened" | "off" | "skipped" | "failed"; url?: string; detail: string } }
 }
 
