@@ -9,6 +9,7 @@
 
 import { stableMean, stableSd } from "./numeric.ts"
 import type { CaseMeans } from "./rows.ts"
+import { exceeds } from "./tolerance.ts"
 
 export type Direction = "higher" | "lower"
 
@@ -199,7 +200,7 @@ export function lossUpperBound(c: Comparison, level: number): number {
  */
 export function pImprovement(c: Comparison, threshold: number): number {
   if (!hasInterval(c)) return Number.NaN
-  if (c.se === 0) return c.mean > threshold ? 0 : 1
+  if (c.se === 0) return exceeds(c.mean, threshold) ? 0 : 1
   return 1 - tCdf((c.mean - threshold) / c.se, c.df)
 }
 
@@ -321,8 +322,8 @@ export function evaluateTargets(targets: readonly TargetInput[], options: GateSt
         perSplitUp.set(key, rejected[i] === true)
         perSplitDown.set(key, pRegression(c) <= alpha)
       } else {
-        perSplitUp.set(key, c.mean > t.minEffect)
-        perSplitDown.set(key, -c.mean > t.minEffect)
+        perSplitUp.set(key, exceeds(c.mean, t.minEffect))
+        perSplitDown.set(key, exceeds(-c.mean, t.minEffect))
       }
     })
   }

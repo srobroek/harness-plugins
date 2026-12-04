@@ -27,8 +27,8 @@ const guard = (splits: GuardInput["splits"], limit = 5): GuardInput => ({ name: 
 
 describe("parseBudget and resolveBudget", () => {
   test("parses relative and absolute budgets", () => {
-    expect(parseBudget("5%")).toEqual({ ok: true, budget: { kind: "relative", fraction: 0.05 } })
-    expect(parseBudget(" 0.5 % ")).toEqual({ ok: true, budget: { kind: "relative", fraction: 0.005 } })
+    expect(parseBudget("5%")).toEqual({ ok: true, budget: { kind: "relative", fraction: 0.05, percent: 5 } })
+    expect(parseBudget(" 0.5 % ")).toEqual({ ok: true, budget: { kind: "relative", fraction: 0.005, percent: 0.5 } })
     expect(parseBudget("0.2")).toEqual({ ok: true, budget: { kind: "absolute", amount: 0.2 } })
     expect(parseBudget(3)).toEqual({ ok: true, budget: { kind: "absolute", amount: 3 } })
   })
@@ -53,15 +53,15 @@ describe("parseBudget and resolveBudget", () => {
   })
 
   test("a relative budget scales by the absolute baseline mean", () => {
-    expect(resolveBudget({ kind: "relative", fraction: 0.05 }, 200)).toEqual({ ok: true, limit: 10, scale: 200 })
-    expect(resolveBudget({ kind: "relative", fraction: 0.05 }, -200)).toEqual({ ok: true, limit: 10, scale: 200 })
+    expect(resolveBudget({ kind: "relative", fraction: 0.05, percent: 5 }, 200)).toEqual({ ok: true, limit: 10, scale: 200 })
+    expect(resolveBudget({ kind: "relative", fraction: 0.05, percent: 5 }, -200)).toEqual({ ok: true, limit: 10, scale: 200 })
     expect(resolveBudget({ kind: "absolute", amount: 0.2 }, 0)).toEqual({ ok: true, limit: 0.2 })
   })
 
   test("a zero baseline mean refuses a relative budget", () => {
-    const r = resolveBudget({ kind: "relative", fraction: 0.05 }, 0)
+    const r = resolveBudget({ kind: "relative", fraction: 0.05, percent: 5 }, 0)
     expect(r.ok).toBe(false)
-    expect(resolveBudget({ kind: "relative", fraction: 0.05 }, Number.NaN).ok).toBe(false)
+    expect(resolveBudget({ kind: "relative", fraction: 0.05, percent: 5 }, Number.NaN).ok).toBe(false)
   })
 })
 
@@ -70,7 +70,7 @@ describe("checkGuard", () => {
   const off = { intervals: false, level: 0.95 }
 
   test("ten kept rounds that each lose 0.5% use the whole 5% budget", () => {
-    const limit = resolveBudget({ kind: "relative", fraction: 0.05 }, 100)
+    const limit = resolveBudget({ kind: "relative", fraction: 0.05, percent: 5 }, 100)
     expect(limit.ok && limit.limit).toBe(5)
     let current = 100
     for (let round = 1; round <= 10; round++) {
