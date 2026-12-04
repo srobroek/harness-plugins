@@ -31,6 +31,8 @@ export type PilotOptions = {
   approved?: ApprovedInputs
   /** Receives the rows of every execution, so the pilot's spend counts toward the run's. */
   onSpend?: (rows: Row[]) => void
+  /** The run's wall and spend caps: checked before every execution launches, like the worker does. */
+  shouldStop?: () => boolean
 }
 
 export type PilotResult =
@@ -90,11 +92,13 @@ export async function runPilot(opts: PilotOptions): Promise<PilotResult> {
     timeoutMs: config.timeoutMs,
     concurrency: config.concurrency,
     signal: opts.signal,
+    shouldStop: opts.shouldStop,
   })
   const runs = [measured.results.pilot1 ?? [], measured.results.pilot2 ?? []]
   const rows: ResultRow[] = runs.flat()
   const issues = measured.issues.map((i) => `line ${i.line}: ${i.code} ${i.detail}`)
   const failed = [...(measured.errors.pilot1 ?? []), ...(measured.errors.pilot2 ?? [])]
+  if (measured.stopped) errors.push("the pilot was stopped before every execution ran")
   if (rows.length === 0) errors.push("the pilot produced no scored row")
   if (failed.length > 0) errors.push(`${failed.length} pilot execution${failed.length === 1 ? "" : "s"} failed: ${[...new Set(failed.map((f) => f.class))].join(", ")}`)
   if (measured.issues.length > 0) errors.push(`row validation: ${issues.slice(0, 5).join("; ")}`)

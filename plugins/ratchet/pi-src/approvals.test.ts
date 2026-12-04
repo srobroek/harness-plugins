@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type ApprovalChannel, approvalKey, buildPilotPacket, canonicalJson, dialogKind, isApprovalCurrent, packetMarkdown, piDialogChannel, requestApproval, rpcPrompt } from "./approvals.ts"
 
+const BASE = { sha: "b".repeat(40), worktree: { path: "/w/r1", identity: { root: "/w/r1", gitDir: "/g/r1", gitDirId: "1:2" } } }
 const packet = { run: "r1", metrics: [{ name: "score", role: "target" }], stop: { plateau: 3 } }
 const frozen = { files: { "bench.sh": "aaa" }, combined: "c1" }
 
@@ -78,7 +79,7 @@ describe("piDialogChannel", () => {
     const dir = mkdtempSync(join(tmpdir(), "ratchet-appr-"))
     try {
       const hash = "ab".repeat(32)
-      const pilot = buildPilotPacket({ run: "r1", command: "sh bench.sh --real", batch: false, timeoutMs: 5000, concurrency: 1, cases: ["a"], changePaths: ["src/**"], frozenPaths: ["bench.sh"] } as never, { "bench.sh": hash })
+      const pilot = buildPilotPacket({ run: "r1", command: "sh bench.sh --real", batch: false, timeoutMs: 5000, concurrency: 1, cases: ["a"], changePaths: ["src/**"], frozenPaths: ["bench.sh"] } as never, { "bench.sh": hash }, BASE)
       const key = approvalKey(pilot, { files: { "bench.sh": hash }, combined: "c" })
       const titles: string[] = []
       const ctx = { mode: "rpc", hasUI: true, ui: { select: async (t: string) => (titles.push(t), "Approve"), input: async () => "", custom: async () => undefined as never } }
@@ -93,6 +94,18 @@ describe("piDialogChannel", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+  test("the pilot packet shows the baseline and worktree identity and hashes them", () => {
+    const config = { run: "r1", command: "sh b.sh", batch: false, timeoutMs: 5000, concurrency: 1, cases: ["a"], changePaths: ["src/**"], frozenPaths: [] } as never
+    const frozen = { files: {}, combined: "c" }
+    const a = buildPilotPacket(config, {}, BASE)
+    const other = buildPilotPacket(config, {}, { ...BASE, sha: "c".repeat(40) })
+    const md = packetMarkdown(a, "k")
+    expect(md).toContain(BASE.sha)
+    expect(md).toContain("/g/r1")
+    expect(approvalKey(a, frozen)).not.toBe(approvalKey(other, frozen))
+    const moved = buildPilotPacket(config, {}, { ...BASE, worktree: { ...BASE.worktree, identity: { ...BASE.worktree.identity, gitDirId: "9:9" } } })
+    expect(approvalKey(a, frozen)).not.toBe(approvalKey(moved, frozen))
   })
   test("rpc revise asks for feedback", async () => {
     const ctx = { mode: "rpc", hasUI: true, ui: { select: async () => "Revise (with feedback)", input: async () => "use medium", custom: async () => undefined as never } }

@@ -329,7 +329,13 @@ function runProcess(
   })
 }
 
-type Outcome = { rows: ResultRow[]; errors: ErrorRow[]; issues: RowIssue[] }
+type Outcome = {
+  rows: ResultRow[]
+  errors: ErrorRow[]
+  issues: RowIssue[]
+  /** Valid cost-bearing rows of an execution that is not scored (a timeout): charged, never published. */
+  chargeOnly?: ResultRow[]
+}
 
 /** Turn one finished execution into rows. Pure over its inputs apart from reading the output files. */
 function collectOutcome(slots: Slot[], batch: boolean, outDir: string, exit: Exit, wallS: number): Outcome {
@@ -341,7 +347,17 @@ function collectOutcome(slots: Slot[], batch: boolean, outDir: string, exit: Exi
   }
   if (exit.timedOut) {
     failAll("timeout", "execution exceeded its time limit")
-    return { rows, errors, issues }
+    // A harness that wrote its result and then hung still spent the money: charge those rows, keep the slot timed out.
+    const written = join(outDir, "results.jsonl")
+    let chargeOnly: ResultRow[] = []
+    if (existsSync(written)) {
+      try {
+        chargeOnly = parseResultRows(readFileSync(written, "utf8"), slots).rows
+      } catch {
+        // An unreadable file has no cost to charge.
+      }
+    }
+    return { rows, errors, issues, chargeOnly }
   }
   const resultsPath = join(outDir, "results.jsonl")
   const errorsPath = join(outDir, "errors.jsonl")
@@ -1164,7 +1180,8 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
       writeFileSync(join(outDir, "stderr.log"), exit.stderr)
       outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
       // Whatever the execution reported cost money, even when its rows are not kept.
-      if (outcome.rows.length > 0) cfg.onSpend?.(outcome.rows)
+      const charged = [...outcome.rows, ...(outcome.chargeOnly ?? [])]
+      if (charged.length > 0) cfg.onSpend?.(charged)
       // A trace in a case that must not have one counts even when the execution was cut short.
       for (const c of unit.cases) {
         if (trace.has(c)) continue

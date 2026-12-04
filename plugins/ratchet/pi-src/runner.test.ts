@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, sep } from "node:path"
+import type { ResultRow } from "./engine/rows.ts"
 import { armsForRound, buildSchedule, dropStage, promoteStage, type RunnerConfig, recoverPromotions, runMeasurement, settleInflight } from "./runner.ts"
 import { checkoutCommit, commitAttempt, createRunWorkspace, type RunWorkspace, restoreBranch } from "./workspace.ts"
 
@@ -150,6 +151,17 @@ describe("runMeasurement", () => {
     expect(res.errors.v1?.[0]?.class).toBe("timeout")
     const errs = readFileSync(join(t.runDir, "v1", "errors.jsonl"), "utf8")
     expect(JSON.parse(errs.trim()).class).toBe("timeout")
+  })
+
+  test("a timeout still charges the cost-bearing row the harness wrote, and scores nothing", async () => {
+    const t = fresh()
+    const command = `echo '{"case":"default","rep":0,"metrics":{"m":1},"cost_usd":0.5}' > "$RATCHET_OUT/results.jsonl"; sleep 30`
+    const charged: ResultRow[] = []
+    const res = await runMeasurement(config({ ...t, command, timeoutMs: 400, reps: 1, onSpend: (rows) => charged.push(...rows) }))
+    expect(res.results.v1).toEqual([])
+    expect(res.errors.v1?.[0]?.class).toBe("timeout")
+    expect(charged).toHaveLength(1)
+    expect(charged[0]?.cost_usd).toBe(0.5)
   })
 
   test("an execution with neither rows nor METRIC lines is an error row", async () => {
