@@ -8,8 +8,7 @@ The design is in [`docs/design/pi/ratchet.md`](../../docs/design/pi/ratchet.md).
 
 ## Status
 
-Only the engine exists: pure decision logic in `pi-src/engine/` (rows, statistics, budgets, the
-`ratchet` policy, rigor presets, stop rules and spend pricing). The pi adapter in
+The engine, the runner and the git workspace exist. The engine is pure decision logic in `pi-src/engine/`. The pi adapter in
 `pi-src/ratchet.ts` is a stub.
 
 ## Engine
@@ -45,6 +44,42 @@ The engine in `pi-src/engine/` has no I/O. Every module takes plain values and r
 Measurements are binary floating point; a change whose effect equals a budget or minimum effect exactly in decimal may fall on either side of it. The gate compares with a rounding tolerance that scales with the original measurements, which covers one-ULP artifacts, not every decimal tie.
 
 Each reason has a `redacted` form. Reasons that reveal test-split results read `not kept` there, so the analyzer never learns them.
+
+## Runner
+
+`pi-src/runner.ts` measures a variant. It has no pi imports.
+
+- `buildSchedule` orders the executions. Interleaved rounds run the arms in one balanced block per case and rep (ABBA, then BAAB). Serial rounds finish one arm before the next starts. Batch mode runs one execution per variant and rep, and the case list travels in a file.
+- `armsForRound` picks the arms of a round: the parent, the candidate, and the baseline when the round re-measures it. It drops the baseline arm when the parent is the baseline.
+- `runMeasurement` starts the approved command for each unit, enforces timeouts and concurrency, and captures stdout and stderr. It writes `results.jsonl` and `errors.jsonl` for each variant, with one current outcome per `(case, rep)`.
+  - Each execution gets a fresh output directory, so a retry never reads an earlier execution's files. A batch retry runs only the missing cases.
+  - Canonical files (`results.jsonl`, `errors.jsonl`) win over `METRIC` lines. Lines are parsed whatever the log cap.
+  - An arm names a `commit`. Arms that share a `cwd` must, and the `checkout` function switches to it before each execution. Interleaved rounds and shared checkouts run one execution at a time, whatever `concurrency` says. Executions of one pinned worktree are also serialized by a lock held from the checkout until the process group is gone, so reps of a single arm never share a tree at once.
+  - The harness environment never carries repository-local `GIT_*` variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest of `git rev-parse --local-env-vars`), even when the config sets them.
+  - A single-case command that succeeds without printing `METRIC` lines is scored on `wall_s` and the `exit_ok` gate. A failed one is not scored.
+  - `stage` writes a measurement under `<runDir>/.staging/<stage>`. A stopped or failed re-measurement leaves the prior results alone, and `promoteStage` swaps in the staged results only once the caller accepts them (`dropStage` discards them).
+  - A trace in a case that is not a trace case stays a finding while its file exists, including when the execution was stopped.
+  - A timeout, abort or stop request ends the process group once, and output is awaited for a bounded time afterwards, so a descendant that holds a pipe cannot stall a measurement.
+  - Traces found in the output of a case that is not a trace case come back in `traceViolations`, for the gate to reject.
+  - A harness descendant can leave the process group (`setsid`, a daemonizing helper). On Linux the runner and every checkout, reset and restore scan `/proc` for any process of the same user whose working directory or open file is under the run worktree, and refuse, naming the pids, until none remains (the runner waits up to 2 s for them to end by themselves). On a host without `/proc` only the process group is tracked, and an in-flight record that names no group cannot be resolved there: the worktree stays refused until that record is removed by hand.
+  - The process group is recorded in `.inflight/` before the harness result counts. Teardown is installed before the record is written; when the write fails the group is killed and the execution fails. A record with no group (`pid: null`) is never treated as settled: recovery finds the attempt's processes by `RATCHET_OUT=<attempt dir>` in their environment and kills them, or refuses the worktree.
+
+Rows are parsed by the engine's `rows.ts`, so one definition of a row serves both.
+
+## Workspace
+
+`pi-src/workspace.ts` holds the git work of a run. Git runs through `execFileSync` with an argument array, so no value passes through a shell.
+
+- `createRunWorkspace` makes the run worktree and the `ratchet/<run>` branch. Run ids must match `[A-Za-z0-9][A-Za-z0-9._-]*`.
+- `commitAttempt` commits an attempt and `saveAttemptRef` keeps a ref to it, so reverted attempts stay reachable.
+- `commitAttempt` and `saveAttemptRef` first prove ownership as well. `resetToBest` resets the run worktree to the best commit. `checkoutCommit` and `restoreBranch` switch it to a commit and back. Every destructive command first proves that the path is the registered linked worktree of the repository, on the right branch, and git runs without the repository-local `GIT_*` variables.
+- Every checkout, reset and restore runs from a clean tree: `git clean -ffdx`, which also removes ignored build outputs, so one execution cannot read what another built. The `keepIgnored` globs of `createRunWorkspace` (root-relative, for example `node_modules`) are kept. `verifyPinned` fails when any other ignored file remains.
+- Run data (results, errors, traces, journals, in-flight records, stages, the attempt counter and every `RATCHET_OUT`) lives in `<git-common-dir>/ratchet/<run>/`, outside every worktree (`paths.ts`: `runDir`, `reserveRunDir`; `RunWorkspace.runDir`). `createRunWorkspace` reserves a new run directory exclusively and refuses an id that an earlier run used; `openRunWorkspace` resumes an existing run, checking `run.json` (run id, creation time, worktree identity). After each execution the runner stops any process still marked `RATCHET_OUT=<attempt dir>` (or with its cwd or an open file there) on Linux, and keeps the in-flight record while one remains. A harness that runs `git clean -xfd` or `git add -A` in the measured checkout can neither delete nor stage it. `runMeasurement` refuses a `runDir` inside the tree of a measured arm.
+- `$RATCHET_OUT` is not inside any repository: the runner sets `GIT_CEILING_DIRECTORIES` (appended to an existing value with `:`) to the real path of `<git-common-dir>/ratchet`, so git discovery from the run directory stops before the main `.git`. A harness that needs git must use `git -C <its start directory>` (the measured arm's cwd), never `cd "$RATCHET_OUT" && git ...`, which would otherwise read the main checkout's HEAD instead of the pinned commit.
+- After teardown the runner waits for the harness's process group to have no live member; a defunct (unreaped) member does not count. While one is live the in-flight record stays, and the runner publishes nothing, and does not restore the branch.
+- v1 measures a complete checkout: `core.sparseCheckout` and skip-worktree entries (`git ls-files -v` lines starting with `S`) are refused, because `git status` does not report the files they omit.
+- `changedFiles` and `checkChangePaths` compare the files changed since the best commit (renames count as a deletion and an addition) with the allowed change globs and list those outside them.
+- `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes. A symlink in a frozen path, in any ancestor of it, or at a place a frozen glob could match (a wildcard segment included) is refused, and so is an unreadable path.
 
 ## Prerequisites
 
