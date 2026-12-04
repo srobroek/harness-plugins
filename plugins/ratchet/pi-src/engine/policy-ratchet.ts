@@ -232,5 +232,10 @@ export function decideRatchet(input: PolicyInput): Decision {
     }
   }
 
-  return { ...withStats, action: "revert", reasons: [reason("no_change", "no change outside noise", false)] }
+  // In a split run this revert is itself test-derived: a test-only gain never reaches it.
+  return {
+    ...withStats,
+    action: "revert",
+    reasons: [reason("no_change", "no change outside noise", input.requiredSplits.includes("test"))],
+  }
 }

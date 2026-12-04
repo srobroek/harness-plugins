@@ -1,3 +1,9 @@
+## autopilot [1.4.6](https://github.com/srobroek/harness-plugins/compare/autopilot--v1.4.5...autopilot--v1.4.6) (2026-12-04)
+
+### Bug Fixes
+
+* **autopilot:** let autopilot_merge rest on the author's VERDICT: APPROVE comment ([91bf4f4](https://github.com/srobroek/harness-plugins/commit/91bf4f437180a8f9b41c9c3771975bdfb52cef0e))
+
 ## autopilot [1.4.5](https://github.com/srobroek/harness-plugins/compare/autopilot--v1.4.4...autopilot--v1.4.5) (2026-12-03)
 
 ### Bug Fixes
