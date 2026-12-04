@@ -1,3 +1,9 @@
+## delivery [1.0.1](https://github.com/srobroek/harness-plugins/compare/delivery--v1.0.0...delivery--v1.0.1) (2026-12-04)
+
+### Bug Fixes
+
+* retire beads, worktrunk, trunk-dev and chezmoi gates (guidance only) ([#294](https://github.com/srobroek/harness-plugins/issues/294)) ([19eab97](https://github.com/srobroek/harness-plugins/commit/19eab97fee1e3eb8719838e4ba2a9a8d87c3ea9e))
+
 ## delivery [1.0.0](https://github.com/srobroek/harness-plugins/compare/delivery--v0.21.1...delivery--v1.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES
