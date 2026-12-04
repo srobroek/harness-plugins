@@ -497,6 +497,23 @@ describe("review fixes: nested worktrees, submodules, embedded double star", () 
     expect(readFileSync(join(nested, "pending.txt"), "utf8")).toBe("uncommitted work")
   })
 
+  test("a worktree of another repository, or any nested .git, under the run worktree stops every destructive operation", () => {
+    const ws = open(makeRepo())
+    const other = makeRepo()
+    const foreign = join(ws.path, "foreign")
+    git(other, "worktree", "add", "-q", "-b", "elsewhere", foreign)
+    writeFileSync(join(foreign, "pending.txt"), "uncommitted work")
+    const head = git(ws.path, "rev-parse", "HEAD")
+    expect(() => resetToBest(ws, head)).toThrow(/nested Git repository or worktree/)
+    expect(() => checkoutCommit(ws, head)).toThrow(/nested Git repository or worktree/)
+    expect(readFileSync(join(foreign, "pending.txt"), "utf8")).toBe("uncommitted work")
+    const ws2 = open(makeRepo())
+    mkdirSync(join(ws2.path, "deep", "clone"), { recursive: true })
+    git(join(ws2.path, "deep", "clone"), "init", "-q")
+    expect(() => resetToBest(ws2, git(ws2.path, "rev-parse", "HEAD"))).toThrow(/nested Git repository or worktree/)
+    expect(existsSync(join(ws2.path, "deep", "clone", ".git"))).toBe(true)
+  })
+
   test("an initialized submodule is refused: repositories with submodules are unsupported in v1", () => {
     const sub = makeRepo()
     const ws = open(makeRepo())
