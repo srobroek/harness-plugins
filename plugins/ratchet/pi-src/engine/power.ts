@@ -19,6 +19,7 @@
  */
 
 import { logGamma, tQuantile } from "./stats.ts"
+import { exceeds } from "./tolerance.ts"
 
 /** Regularized incomplete gamma, returning `[P, Q]` for shape `a` and `x >= 0`. */
 function gammaPQ(a: number, x: number): [number, number] {
@@ -104,7 +105,7 @@ export function noncentralTSurvival(crit: number, df: number, ncp: number): numb
 /** Probability that one split's one-sided test passes when the true gain is `gain`. */
 export function testPower(part: MdePart, alpha: number, gain: number, options: MdeOptions = {}): number {
   const { tests = 1, minEffect = 0 } = options
-  if (part.se === 0) return gain > minEffect ? 1 : 0
+  if (part.se === 0) return exceeds(gain, minEffect) ? 1 : 0
   const crit = tQuantile(1 - alpha / tests, part.df)
   return noncentralTSurvival(crit, part.df, (gain - minEffect) / part.se)
 }

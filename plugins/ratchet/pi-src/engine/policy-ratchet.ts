@@ -183,11 +183,21 @@ export function decideRatchet(input: PolicyInput): Decision {
   }))
   const short = guards.filter((g) => !g.check.ok).map((g) => g.name)
   if (short.length > 0) {
+    // Missing test evidence is test-derived: the redacted text names only guards short on a non-test split.
+    const shortOnTrain = guards.flatMap((g) => (!g.check.ok && (g.check.splits.length === 0 || g.check.splits.some((s) => s !== "test")) ? [g.name] : []))
+    const fromTest = guards.some((g) => !g.check.ok && g.check.splits.includes("test"))
     return {
       ...base,
       guards,
       action: "refused",
-      reasons: [reason("insufficient_samples", `too few samples for a guard interval: ${joinNames(short)}`, false)],
+      reasons: [
+        reason(
+          "insufficient_samples",
+          `too few samples for a guard interval: ${joinNames(short)}`,
+          fromTest,
+          shortOnTrain.length > 0 ? `too few samples for a guard interval: ${joinNames(shortOnTrain)}` : undefined,
+        ),
+      ],
     }
   }
   const over = guards.flatMap((g) =>
@@ -206,11 +216,20 @@ export function decideRatchet(input: PolicyInput): Decision {
   const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits })
   if (!stats.ok) {
     const names = [...new Set(stats.missing.map((m) => m.target))]
+    const trainNames = [...new Set(stats.missing.filter((m) => m.split !== "test").map((m) => m.target))]
+    const fromTest = stats.missing.some((m) => m.split === "test")
     return {
       ...base,
       guards,
       action: "refused",
-      reasons: [reason("insufficient_samples", `too few samples for a target interval: ${joinNames(names)}`, false)],
+      reasons: [
+        reason(
+          "insufficient_samples",
+          `too few samples for a target interval: ${joinNames(names)}`,
+          fromTest,
+          trainNames.length > 0 ? `too few samples for a target interval: ${joinNames(trainNames)}` : undefined,
+        ),
+      ],
     }
   }
   const withStats = { ...base, guards, targets: stats.targets }

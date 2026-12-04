@@ -157,6 +157,8 @@ describe("decideRatchet: the rows of the policy table, in order", () => {
     )
     expect(d.action).toBe("refused")
     expect(d.reasons[0]?.code).toBe("insufficient_samples")
+    expect(d.reasons[0]?.fromTest).toBe(true)
+    expect(redactedReasons(d.reasons)).toEqual(["not kept"])
   })
 
   test("a required split missing from a guard, or a guard with no comparison at all, is refused", () => {
@@ -168,6 +170,8 @@ describe("decideRatchet: the rows of the policy table, in order", () => {
       }),
     )
     expect(missingTest.action).toBe("refused")
+    expect(missingTest.reasons[0]?.text).toContain("guard")
+    expect(redactedReasons(missingTest.reasons)).toEqual(["not kept"])
     expect(decideRatchet(base({ guards: [guard({})] })).action).toBe("refused")
     expect(decideRatchet(base({ stats: { alpha: 0.05, intervals: false }, guards: [guard({})] })).action).toBe("refused")
   })
