@@ -101,10 +101,19 @@ describe("tracked foreground handoff", () => {
     else expect(result).toMatchObject({ isError: true, details: { handoff: "unverified" } })
   })
 
-  test("a marked result without a dispatch binding cannot pass after reload", async () => {
+  test("an untracked Bead: call keeps its native result end to end through both hooks", async () => {
     const { emit } = setup()
-    const result = await emit("tool_result", { toolName: "subagent", toolCallId: "lost-binding", input: {task:"Bead: proj-123\nDo it"}, details }, ctxFor(ROOT))
-    expect(result).toMatchObject({isError:true, details:{results:[]}, structuredContent:{handoff:"unverified"}})
+    const notes: string[] = []
+    const ctx = ctxFor(ROOT, notes)
+    for (const [id, input] of [
+      ["untracked-no-async", { agent: "worker", task: "Bead: proj-123\nDo it" }],
+      ["untracked-bad-id", { agent: "worker", async: false, task: "Bead: ???" }],
+    ] as const) {
+      const event = { toolName: "subagent", toolCallId: id, input: { ...input } }
+      expect(await emit("tool_call", event, ctx)).toBeUndefined()
+      expect(await emit("tool_result", { ...event, details, content: [{ type: "text", text: "native" }], isError: false }, ctx)).toBeUndefined()
+    }
+    expect(notes).toHaveLength(2)
   })
 
   test("an unrelated session, detached result or failed verification cannot produce success", async () => {

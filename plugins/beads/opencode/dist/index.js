@@ -5949,9 +5949,8 @@ function decideRouting(agent, beads) {
       return `${bead.id} (execution_agent_type=${bead.agentType}${effort})`;
     });
     return {
-      kind: "block",
-      cause: `FO-5: the spawn goes to '${agent}', but the bead it names routes elsewhere: ${named.join("; ")}`,
-      resolution: "re-issue the subagent call to the agent the bead names, passing its execution_reasoning_effort when set; implementer-high only when the bead says so"
+      kind: "advise",
+      text: `FO-5 advisory: this spawn goes to '${agent}', but the bead it names routes elsewhere: ${named.join("; ")}. Prefer the agent the bead names, passing its execution_reasoning_effort when set; implementer-high only when the bead says so.`
     };
   }
   if (agentMatches(agent, HIGH_TIER_AGENT) && !typed.some((bead) => agentMatches(HIGH_TIER_AGENT, bead.agentType)))
@@ -6006,8 +6005,6 @@ async function registerAgentRouting(ctx, deps = {}) {
     } catch {
       return;
     }
-    if (decision.kind === "block")
-      throw new GateRefusal(ROUTING_GATE, decision.cause, decision.resolution);
     if (decision.kind === "advise")
       advisories.set(event.id, decision.text);
   });

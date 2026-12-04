@@ -196,16 +196,16 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
       const key = `${ctx.sessionManager.getSessionId()}\0${event.toolCallId}`
       const binding = handoffs.get(key)
       if (event.isError) return undefined
-      const task = (event.input as { task?: unknown } | undefined)?.task
-      if (!binding && !(typeof task === "string" && task.split("\n", 1)[0]?.trim().startsWith("Bead:"))) return undefined
+      // A call left untracked at dispatch (the call hook warned) keeps its native result.
+      if (!binding) return undefined
       if (binding?.background) {
         const receipt = event.details as { mode?: string; asyncId?: string; runId?: string; results?: unknown[] } | undefined
         if (receipt?.mode === "single" && receipt.asyncId && receipt.asyncId === receipt.runId && Array.isArray(receipt.results) && receipt.results.length === 0) {
           return { content: event.content, details: receipt, structuredContent: { handoff: "pending", runId: receipt.asyncId, bead: binding.bead } }
         }
       } else if (binding && await handoffVerified(binding, event.details, readHeader, verify, baseEnv())) return undefined
-      const failure: Record<string, string> = binding ? { handoff: "unverified", bead: binding.bead, event: binding.event } : { handoff: "unverified" }
-      const why = binding ? `for ${binding.bead} (event ${binding.event})` : "because the dispatch binding is missing"
+      const failure: Record<string, string> = { handoff: "unverified", bead: binding.bead, event: binding.event }
+      const why = `for ${binding.bead} (event ${binding.event})`
       return { isError: true, details: { ...failure, results: [] }, structuredContent: failure, content: [{ type: "text" as const,
         text: `Handoff unverified ${why}. Do not mark it complete. Inspect the worker session and bead comments; recover the checkpoint before retrying.`,
       }] }

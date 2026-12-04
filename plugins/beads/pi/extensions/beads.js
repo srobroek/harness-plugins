@@ -4560,9 +4560,7 @@ function setupBeadsPi(pi, deps = {}) {
       const binding = handoffs.get(key);
       if (event.isError)
         return;
-      const task = event.input?.task;
-      if (!binding && !(typeof task === "string" && task.split(`
-`, 1)[0]?.trim().startsWith("Bead:")))
+      if (!binding)
         return;
       if (binding?.background) {
         const receipt = event.details;
@@ -4571,8 +4569,8 @@ function setupBeadsPi(pi, deps = {}) {
         }
       } else if (binding && await handoffVerified(binding, event.details, readHeader, verify, baseEnv()))
         return;
-      const failure = binding ? { handoff: "unverified", bead: binding.bead, event: binding.event } : { handoff: "unverified" };
-      const why = binding ? `for ${binding.bead} (event ${binding.event})` : "because the dispatch binding is missing";
+      const failure = { handoff: "unverified", bead: binding.bead, event: binding.event };
+      const why = `for ${binding.bead} (event ${binding.event})`;
       return { isError: true, details: { ...failure, results: [] }, structuredContent: failure, content: [{
         type: "text",
         text: `Handoff unverified ${why}. Do not mark it complete. Inspect the worker session and bead comments; recover the checkpoint before retrying.`
