@@ -12,6 +12,34 @@ const compareTarget = (t: number) => (a: Point, b: Point) => {
 }
 
 /**
+ * The axis of one target: its range, with a `scale` to divide values by. Subtract first: when the
+ * range is finite the scale is 1, so ordinary values are never rescaled and ties break as the spec
+ * says. Only when `hi - lo` overflows are the values divided by the largest magnitude first, which
+ * keeps every scaled value in [-1, 1].
+ */
+export function axisOf(lo: number, hi: number): { scale: number; range: number } {
+  const direct = hi - lo
+  if (Number.isFinite(direct)) return { scale: 1, range: direct }
+  const scale = Math.max(Math.abs(lo), Math.abs(hi))
+  return { scale, range: hi / scale - lo / scale }
+}
+
+/** Ids of the members at an extreme (lowest or highest, the older winning ties) of a target with a range. */
+export function extremeIds(points: readonly Point[]): Set<string> {
+  const out = new Set<string>()
+  const targets = points.reduce((n, p) => Math.max(n, p.values.length), 0)
+  for (let t = 0; t < targets; t++) {
+    const sorted = [...points].sort(compareTarget(t))
+    const first = sorted[0]
+    const last = sorted[sorted.length - 1]
+    if (!first || !last || (first.values[t] ?? 0) === (last.values[t] ?? 0)) continue
+    out.add(first.id)
+    out.add(last.id)
+  }
+  return out
+}
+
+/**
  * Crowding distance by id. For each target, the gap between a member's two neighbors divided by the
  * target's range, summed over targets. Targets with zero range are skipped. With `infinite` (the
  * default) the two extremes of each target get infinite distance; without it they add nothing for
@@ -29,10 +57,7 @@ export function crowdingDistances(points: readonly Point[], options: { infinite?
     const lo = first.values[t] ?? 0
     const hi = last.values[t] ?? 0
     if (lo === hi) continue
-    // Divide by the largest magnitude before subtracting, so finite values near the float limits
-    // cannot overflow the range or a gap. Every scaled value lies in [-1, 1].
-    const scale = Math.max(Math.abs(lo), Math.abs(hi))
-    const range = hi / scale - lo / scale
+    const { scale, range } = axisOf(lo, hi)
     const add = (id: string, amount: number) => distance.set(id, (distance.get(id) ?? 0) + amount)
     if (infinite) {
       add(first.id, Infinity)
@@ -50,17 +75,20 @@ export function crowdingDistances(points: readonly Point[], options: { infinite?
 
 /**
  * Evict members until at most `cap` remain. Each step removes the member with the smallest crowding
- * distance; ties go to the newest member. When only extremes are left (every distance is infinite),
- * the step recomputes the distances without the infinity.
+ * distance; ties go to the newest member. The extremes of each target are protected while they fit in
+ * the cap. When the extremes alone exceed the cap, the victim is chosen among them by their finite
+ * crowding distance, computed without the infinity.
  */
 export function evictToCap<T extends Point>(points: readonly T[], cap: number): { kept: T[]; evicted: T[] } {
   const kept = [...points]
   const evicted: T[] = []
   while (kept.length > Math.max(cap, 0)) {
-    let distance = crowdingDistances(kept)
-    if (kept.every((p) => distance.get(p.id) === Infinity)) distance = crowdingDistances(kept, { infinite: false })
-    let victim = kept[0]
-    for (const p of kept) {
+    const extremes = extremeIds(kept)
+    const crowded = extremes.size > cap
+    const distance = crowdingDistances(kept, { infinite: !crowded })
+    const pool = crowded ? kept.filter((p) => extremes.has(p.id)) : kept
+    let victim = pool[0]
+    for (const p of pool) {
       if (!victim) break
       const d = distance.get(p.id) ?? 0
       const v = distance.get(victim.id) ?? 0

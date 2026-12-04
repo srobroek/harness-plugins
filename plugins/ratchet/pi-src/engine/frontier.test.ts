@@ -178,6 +178,36 @@ describe("eviction", () => {
   })
 })
 
+describe("review follow-ups: subtract first, extremes beyond the cap", () => {
+  const H = 3 * 2 ** 51
+  // b and c tie on both scores at cap 3, so the older c stays and the newer b goes (spec: ties go to the newest).
+  const tie = (): Point[] => [pt("a", 0, H - 5, 5), pt("c", 1, H - 1, 1), pt("b", 2, H - 4, 4), pt("d", 3, H, 0)]
+
+  test("a finite range is not rescaled, so ties keep their spec outcome", () => {
+    const d = crowdingDistances(tie())
+    expect(d.get("b")).toBe(d.get("c"))
+    expect(ids(evictToCap(tie(), 3).evicted)).toEqual(["b"])
+  })
+
+  test("the knee of tied members is the oldest, with no rescaling error", () => {
+    const members = [pt("a", 0, H - 5, 5), pt("c", 1, H - 1, 1), pt("b", 2, H - 4, 4), pt("d", 3, H, 0)]
+    expect(kneeMember(members)?.id).toBe("c")
+  })
+
+  test("ranges that overflow are still scaled", () => {
+    const d = crowdingDistances([pt("a", 0, -1e308), pt("b", 1, 0), pt("c", 2, 1e308)])
+    expect(d.get("b")).toBe(1)
+    expect(kneeMember([pt("a", 0, -1e308), pt("c", 1, 1e308)])?.id).toBe("c")
+  })
+
+  test("when the extremes exceed the cap the victim is one of them, by finite distance", () => {
+    const points = [pt("p1", 0, 0, 6, 0), pt("p2", 1, 6, 0, 1), pt("p3", 2, 1, 1, 6), pt("mid", 3, 3, 3, 2)]
+    const r = evictToCap(points, 2)
+    expect(ids(r.evicted)[0]).not.toBe("mid")
+    expect(r.kept).toHaveLength(2)
+  })
+})
+
 describe("updateFrontier", () => {
   test("a dominated contender does not join", () => {
     const frontier = [member("a", 0, [2, 2])]
@@ -198,8 +228,9 @@ describe("updateFrontier", () => {
     const frontier = [member("a", 0, [0, 10]), member("b", 1, [5, 5]), member("d", 2, [10, 0])]
     const r = updateFrontier(frontier, member("c", 3, [5.1, 4.9]), 3)
     expect(r.members).toHaveLength(3)
-    expect(r.joined).toBe(!ids(r.evicted).includes("c"))
-    expect(r.evicted).toHaveLength(1)
+    expect(ids(r.evicted)).toEqual(["c"])
+    expect(r.joined).toBe(false)
+    expect(ids(r.members)).toEqual(["a", "b", "d"])
   })
 
   test("property: no member dominates another after any update or rebuild", () => {

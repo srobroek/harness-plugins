@@ -6,7 +6,7 @@
  * point (1 on every target). Ties go to the oldest member. No curvature test runs.
  */
 
-import type { Point } from "./crowding.ts"
+import { axisOf, type Point } from "./crowding.ts"
 
 export function kneeMember<T extends Point>(members: readonly T[]): T | undefined {
   const targets = members.reduce((n, m) => Math.max(n, m.values.length), 0)
@@ -16,10 +16,9 @@ export function kneeMember<T extends Point>(members: readonly T[]): T | undefine
     const lo = Math.min(...xs)
     const hi = Math.max(...xs)
     if (hi === lo) continue
-    // Scale by the largest magnitude before subtracting, so finite values near the float limits
-    // cannot overflow the range.
-    const scale = Math.max(Math.abs(lo), Math.abs(hi))
-    bounds.push({ t, lo: lo / scale, scale, range: hi / scale - lo / scale })
+    // Subtract first; scale only when the range overflows (see `axisOf`).
+    const { scale, range } = axisOf(lo, hi)
+    bounds.push({ t, lo: lo / scale, scale, range })
   }
   const distance = (m: T) =>
     Math.sqrt(bounds.reduce((sum, b) => sum + (1 - ((m.values[b.t] ?? 0) / b.scale - b.lo) / b.range) ** 2, 0))
