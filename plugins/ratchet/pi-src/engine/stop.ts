@@ -3,6 +3,8 @@
  * Pure: the caller passes the counters and the clock reading.
  */
 
+import { fromNanoUsd, toNanoUsd } from "./spend.ts"
+
 export type StopConfig = {
   /** N reverts in a row (`ratchet`) or N rounds in a row without a new member (`frontier`). */
   plateau: number
@@ -38,12 +40,19 @@ export type StopResult = {
   overshootUsd: number
 }
 
+
 /**
- * Evaluate the rules. Call it after each gate and before each execution launches. A rule fires when
+ * Evaluate the rules. Before a new round starts, `roundsAttempted` is the rounds already run. During
+ * a round (`roundActive`) it includes the active one, which `max_rounds` lets finish. Call it after
+ * each gate and before each execution launches. A rule fires when
  * its counter reaches the limit. `unpriced_model` fires only when `maxUsd` is set: spend then cannot
  * be limited, so the run stops.
  */
-export function evaluateStop(state: StopState, config: StopConfig): StopResult {
+export function evaluateStop(
+  state: StopState,
+  config: StopConfig,
+  options: { roundActive?: boolean } = {},
+): StopResult {
   const fired: StopFired[] = []
   const streak = state.mode === "frontier" ? state.roundsWithoutNewMember : state.revertsInRow
   if (streak >= config.plateau)
@@ -54,14 +63,18 @@ export function evaluateStop(state: StopState, config: StopConfig): StopResult {
           ? `${streak} rounds in a row without a new frontier member`
           : `${streak} reverts in a row`,
     })
-  if (state.roundsAttempted >= config.maxRounds)
+  // With a round active, `roundsAttempted` includes it: round N may finish, round N + 1 may not start.
+  const attemptedBefore = options.roundActive ? state.roundsAttempted - 1 : state.roundsAttempted
+  if (attemptedBefore >= config.maxRounds)
     fired.push({ rule: "max_rounds", detail: `${state.roundsAttempted} of ${config.maxRounds} rounds attempted` })
   if (state.elapsedMs >= config.maxWallMs)
     fired.push({ rule: "max_wall", detail: `${formatDuration(state.elapsedMs)} of ${formatDuration(config.maxWallMs)} used` })
   let overshootUsd = 0
   if (config.maxUsd !== null) {
-    if (state.spentUsd >= config.maxUsd) {
-      overshootUsd = state.spentUsd - config.maxUsd
+    const spentNano = toNanoUsd(state.spentUsd)
+    const limitNano = toNanoUsd(config.maxUsd)
+    if (spentNano >= limitNano) {
+      overshootUsd = fromNanoUsd(spentNano - limitNano)
       fired.push({ rule: "max_usd", detail: `spent ${state.spentUsd.toFixed(4)} of ${config.maxUsd} USD` })
     }
     if (state.unpricedModels.length > 0)

@@ -43,6 +43,15 @@ export type ParsedRows<T> = { rows: T[]; issues: RowIssue[] }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
 
+/** A dictionary with no prototype, so arbitrary names (`constructor`, `__proto__`) are plain keys. */
+export const dict = <T>(): Record<string, T> => Object.create(null) as Record<string, T>
+
+const dictFrom = <T>(entries: Iterable<[string, T]>): Record<string, T> => {
+  const out = dict<T>()
+  for (const [k, v] of entries) out[k] = v
+  return out
+}
+
 const isFiniteNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)
 
 export const slotKey = (s: Slot): string => `${s.case}\u0000${s.rep}`
@@ -76,13 +85,13 @@ function readResultRow(obj: Record<string, unknown>, line: number): ResultRow | 
   const slot = readSlot(obj, line)
   if (isIssue(slot)) return slot
   if (!isRecord(obj.metrics)) return { line, code: "bad_metrics", detail: "metrics must be an object" }
-  const metrics: Record<string, number> = {}
+  const metrics = dict<number>()
   for (const [name, value] of Object.entries(obj.metrics)) {
     if (!isFiniteNumber(value))
       return { line, code: "non_numeric_metric", detail: `metric ${name} must be a finite number` }
     metrics[name] = value
   }
-  const gates: Record<string, boolean> = {}
+  const gates = dict<boolean>()
   if (obj.gates !== undefined) {
     if (!isRecord(obj.gates)) return { line, code: "bad_gates", detail: "gates must be an object" }
     for (const [name, value] of Object.entries(obj.gates)) {
@@ -100,7 +109,7 @@ function readResultRow(obj: Record<string, unknown>, line: number): ResultRow | 
   }
   if (obj.usage !== undefined && obj.usage !== null) {
     if (!isRecord(obj.usage)) return { line, code: "bad_usage", detail: "usage must be an object" }
-    const usage: Usage = {}
+    const usage: Usage = dict<number | undefined>()
     for (const [k, v] of Object.entries(obj.usage)) {
       if (!isFiniteNumber(v) || v < 0)
         return { line, code: "bad_usage", detail: `usage.${k} must be a non-negative number` }
@@ -210,8 +219,8 @@ export function rowFromMetricLines(
   slot: Slot,
   exitCode: number,
 ): { row: ResultRow; issues: RowIssue[] } {
-  const metrics: Record<string, number> = {}
-  const gates: Record<string, boolean> = {}
+  const metrics = dict<number>()
+  const gates = dict<boolean>()
   const issues: RowIssue[] = []
   output.split("\n").forEach((raw, i) => {
     const line = raw.replace(/\r$/, "")
@@ -236,7 +245,7 @@ export function rowFromMetricLines(
 /** Add the runner's own `wall_s` unless the command reported a metric under that name. */
 export function withWallSeconds(row: ResultRow, wallSeconds: number): ResultRow {
   if (Object.hasOwn(row.metrics, "wall_s")) return row
-  return { ...row, metrics: { ...row.metrics, wall_s: wallSeconds } }
+  return { ...row, metrics: dictFrom([...Object.entries(row.metrics), ["wall_s", wallSeconds]]) }
 }
 
 /** Mean of each metric over the reps of one case, keyed by case then metric. */
@@ -244,9 +253,9 @@ export type CaseMeans = Record<string, Record<string, number>>
 
 /** A metric absent from a rep is skipped for that rep. */
 export function perCaseMeans(rows: readonly ResultRow[]): CaseMeans {
-  const sums: Record<string, Record<string, { sum: number; n: number }>> = {}
+  const sums = dict<Record<string, { sum: number; n: number }>>()
   for (const row of rows) {
-    const perCase = sums[row.case] ?? {}
+    const perCase = sums[row.case] ?? dict<{ sum: number; n: number }>()
     sums[row.case] = perCase
     for (const [name, value] of Object.entries(row.metrics)) {
       const acc = perCase[name] ?? { sum: 0, n: 0 }
@@ -255,18 +264,24 @@ export function perCaseMeans(rows: readonly ResultRow[]): CaseMeans {
       acc.n += 1
     }
   }
-  const out: CaseMeans = {}
+  const out: CaseMeans = dict<Record<string, number>>()
   for (const [c, metrics] of Object.entries(sums)) {
-    const means: Record<string, number> = {}
+    const means = dict<number>()
     for (const [name, { sum, n }] of Object.entries(metrics)) means[name] = sum / n
     out[c] = means
   }
   return out
 }
 
-/** Names of the gates that are false in at least one scored row, sorted. Zero tolerance. */
-export function failedGates(rows: readonly ResultRow[]): string[] {
+/**
+ * Names of the gates that fail in at least one scored row, sorted. Zero tolerance. A gate fails when
+ * it is `false` or, for a configured gate in `required`, absent from the row.
+ */
+export function failedGates(rows: readonly ResultRow[], required: readonly string[] = []): string[] {
   const failed = new Set<string>()
-  for (const row of rows) for (const [name, ok] of Object.entries(row.gates)) if (!ok) failed.add(name)
+  for (const row of rows) {
+    for (const [name, ok] of Object.entries(row.gates)) if (!ok) failed.add(name)
+    for (const name of required) if (!Object.hasOwn(row.gates, name)) failed.add(name)
+  }
   return [...failed].sort()
 }

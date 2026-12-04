@@ -22,6 +22,13 @@ export type RowPrice =
   | { kind: "none"; usd: 0 }
   | { kind: "unpriced"; model: string; reason: "no_price" | "no_usage" | "no_model" }
 
+/** Spend is added in whole nano-USD, so decimal costs add exactly (0.1 + 0.7 is 0.8). */
+const NANO = 1e9
+
+export const toNanoUsd = (usd: number): number => Math.round(usd * NANO)
+
+export const fromNanoUsd = (nano: number): number => nano / NANO
+
 const isPrice = (p: ModelPrice | undefined): p is ModelPrice =>
   p !== undefined && Number.isFinite(p.input) && Number.isFinite(p.output) && p.input >= 0 && p.output >= 0
 
@@ -44,7 +51,8 @@ export function priceRow(
     return row.usage === undefined ? { kind: "none", usd: 0 } : { kind: "unpriced", model: "(none)", reason: "no_model" }
   }
   if (row.usage === undefined) return { kind: "unpriced", model, reason: "no_usage" }
-  const price = book.overrides?.[model] ?? book.registry?.(model)
+  const own = book.overrides !== undefined && Object.hasOwn(book.overrides, model) ? book.overrides[model] : undefined
+  const price = own ?? book.registry?.(model)
   if (!isPrice(price)) return { kind: "unpriced", model, reason: "no_price" }
   const usd = ((row.usage.input ?? 0) * price.input + (row.usage.output ?? 0) * price.output) / 1_000_000
   return { kind: "priced", usd, model }
@@ -62,6 +70,7 @@ export type SpendTotal = {
 /** Add the spend of rows. Unpriced rows add nothing and are listed by model. */
 export function totalSpend(rows: readonly Pick<ResultRow, "model" | "usage" | "cost_usd">[], book: PriceBook): SpendTotal {
   const total: SpendTotal = { usd: 0, unpricedModels: [], reported: 0, priced: 0, unpriced: 0 }
+  let nano = 0
   const models = new Set<string>()
   for (const row of rows) {
     const p = priceRow(row, book)
@@ -71,8 +80,9 @@ export function totalSpend(rows: readonly Pick<ResultRow, "model" | "usage" | "c
       total.unpriced += 1
       models.add(p.model)
     }
-    if (p.kind !== "unpriced") total.usd += p.usd
+    if (p.kind !== "unpriced") nano += toNanoUsd(p.usd)
   }
+  total.usd = fromNanoUsd(nano)
   total.unpricedModels = [...models].sort()
   return total
 }

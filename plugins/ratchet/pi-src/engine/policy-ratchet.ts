@@ -4,7 +4,7 @@
  */
 
 import { checkGuard, type GuardCheck, type GuardOptions } from "./budget.ts"
-import type { Slot } from "./rows.ts"
+import type { ResultRow, Slot } from "./rows.ts"
 import {
   type Comparison,
   evaluateTargets,
@@ -15,6 +15,22 @@ import {
 } from "./stats.ts"
 
 export type GateFailure = { gate: string; split: SplitName | "all" }
+
+/**
+ * Gate failures of the scored rows, each tagged with its split. A configured gate that a scored row
+ * omits fails like a `false` one: the spec needs it `true` in every scored slot.
+ */
+export function gateFailures(
+  scored: readonly { split: SplitName | "all"; row: Pick<ResultRow, "gates"> }[],
+  required: readonly string[],
+): GateFailure[] {
+  const out: GateFailure[] = []
+  for (const { split, row } of scored) {
+    for (const [gate, ok] of Object.entries(row.gates)) if (!ok) out.push({ gate, split })
+    for (const gate of required) if (!Object.hasOwn(row.gates, gate)) out.push({ gate, split })
+  }
+  return out
+}
 
 export type GuardInput = {
   name: string
@@ -33,6 +49,11 @@ export type PolicyInput = {
   /** Targets compared against the reference (the best, or the parent in frontier mode). */
   targets: readonly TargetInput[]
   stats: GateStatsOptions
+  /**
+   * Splits the run needs evidence from: `all` without a split, else `train` and `test`. Every target
+   * and guard must have a comparison for each, or the gate is `refused`.
+   */
+  requiredSplits: readonly (SplitName | "all")[]
   /** Level of the guard bound, for example 0.95. Ignored when intervals are off. */
   level: number
   /** True once the test-only rerun has happened for this candidate. */
@@ -120,7 +141,11 @@ export function decideRatchet(input: PolicyInput): Decision {
     }
   }
 
-  const guardOptions: GuardOptions = { intervals: input.stats.intervals, level: input.level }
+  const guardOptions: GuardOptions = {
+    intervals: input.stats.intervals,
+    level: input.level,
+    requiredSplits: input.requiredSplits,
+  }
   const guards: GuardReport[] = input.guards.map((g) => ({
     name: g.name,
     check: checkGuard(g.splits, g.limit, guardOptions),
@@ -147,7 +172,7 @@ export function decideRatchet(input: PolicyInput): Decision {
     }
   }
 
-  const stats = evaluateTargets(input.targets, input.stats)
+  const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits })
   if (!stats.ok) {
     const names = [...new Set(stats.missing.map((m) => m.target))]
     return {
