@@ -2426,6 +2426,15 @@ function refusal(problem, store) {
     return problem.exact;
   return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES}`;
 }
+function commandLooksUp(args) {
+  for (const word of args) {
+    if (word.expands || !/^-[A-Za-z]+$/u.test(word.value))
+      return false;
+    if (/[vV]/u.test(word.value))
+      return true;
+  }
+  return false;
+}
 function commandName(word) {
   return word.value.split("/").pop() ?? word.value;
 }
@@ -2462,7 +2471,7 @@ function scannedBdLaunches(command) {
       continue;
     if (NAME_ONLY[commandName(shape.head)] === true)
       continue;
-    if (commandName(shape.head) === "command" && /^-[vV]$/.test(shape.args[0]?.value ?? ""))
+    if (commandName(shape.head) === "command" && commandLooksUp(shape.args))
       continue;
     const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd");
     if (at < 0)
@@ -2622,7 +2631,7 @@ function launchOf(shape, command, source) {
     };
   }
   const name = commandName(head);
-  if (NAME_ONLY[name] === true || name === "command" && /^-[vV]$/.test(args[0]?.value ?? ""))
+  if (NAME_ONLY[name] === true || name === "command" && commandLooksUp(args))
     return;
   if (!args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd"))
     return;

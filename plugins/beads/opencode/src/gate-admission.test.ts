@@ -445,6 +445,7 @@ describe("admitBdMutation exempts only a positively fresh embedded store", () =>
 
   test("a commented config that never names a server still exempts", async () => {
     expect(await verified("bd bootstrap --yes", { config: "# sync settings\nsync:\n  remote: x\n" })).toBe(false)
+    expect(await verified("bd bootstrap --yes", { config: "# - github.token  \u2192 use GITHUB_TOKEN\nsync:\n  remote: x\n" })).toBe(false)
   })
 
   test.each([
@@ -457,6 +458,10 @@ describe("admitBdMutation exempts only a positively fresh embedded store", () =>
     ["a Unicode-escaped server mode", "bd init", { config: 'dolt:\n  mode: "\\u0073erver"\n' }],
     ["a !!binary server mode", "bd init", { config: "dolt:\n  mode: !!binary c2VydmVy\n" }],
     ["a server mode after a quoted #", "bd init", { config: '{note: "#", dolt: {mode: server}}\n' }],
+    ["a UTF-16 config with a BOM", "bd init", { config: "\uFFFD\uFFFDd\u0000o\u0000" }],
+    ["a config with a NUL", "bd init", { config: `sync:${String.fromCharCode(0)}\n` }],
+    ["case-variant mode keys in metadata", "bd init", { metadata: '{"dolt_mode":"embedded","DOLT_MODE":"server"}' }],
+    ["an escaped mode key in metadata", "bd init", { metadata: '{"dolt_mode":"embedded","dolt\\u005fMode":"server"}' }],
     ["bd init --server", "bd init --server --server-host db.local", {}],
     ["bd init --shared-server", "bd init --shared-server", {}],
     ["bd init --database", "bd init --database shared_db", {}],

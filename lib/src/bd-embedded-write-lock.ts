@@ -1029,6 +1029,18 @@ function refusal(problem: Problem, store: string): string {
   return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES}`
 }
 
+/**
+ * Whether `command`'s options make it look names up instead of running one: a `-v` or `-V`
+ * anywhere among its leading options, alone or combined (`-pv`, `-p -V`), before `--`.
+ */
+function commandLooksUp(args: readonly ShellWord[]): boolean {
+  for (const word of args) {
+    if (word.expands || !/^-[A-Za-z]+$/u.test(word.value)) return false
+    if (/[vV]/u.test(word.value)) return true
+  }
+  return false
+}
+
 function commandName(word: ShellWord): string {
   return word.value.split("/").pop() ?? word.value
 }
@@ -1075,8 +1087,8 @@ export function scannedBdLaunches(command: string): ScannedBdCall[] | undefined 
     const shape = shapeOf(item, command)
     if (shape.kind !== "other" || shape.head === undefined || shape.head.expands) continue
     if (NAME_ONLY[commandName(shape.head)] === true) continue
-    // `command -v bd` and `command -V bd` only look the name up, as the planner's launcher check reads them.
-    if (commandName(shape.head) === "command" && /^-[vV]$/.test(shape.args[0]?.value ?? "")) continue
+    // `command -v bd`, `command -pV bd` and the like only look the name up, as the planner's launcher check reads them.
+    if (commandName(shape.head) === "command" && commandLooksUp(shape.args)) continue
     const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd")
     if (at < 0) continue
     const assignments = [...shape.assignments, ...shape.args.slice(0, at).filter((word) => ASSIGNMENT.test(word.value))]
@@ -1245,7 +1257,7 @@ function launchOf(shape: OtherShape, command: SimpleCommand, source: string): Pr
     }
   }
   const name = commandName(head)
-  if (NAME_ONLY[name] === true || (name === "command" && /^-[vV]$/.test(args[0]?.value ?? ""))) return undefined
+  if (NAME_ONLY[name] === true || (name === "command" && commandLooksUp(args))) return undefined
   // Any unquoted `bd` operand counts, so `flock X bd create` and `taskset 0x1 bd create` fail closed
   // without modelling a wrapper's arity. A quoted word (`git diff -- 'bd'`) merely names it; the
   // foreign-ledger gate reads those through {@link wrapperNamesBd}.

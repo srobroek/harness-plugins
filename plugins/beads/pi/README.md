@@ -15,8 +15,8 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    to be verified (`bd gate list`, plus `bd gate check` when one could resolve).
    `bd init` and `bd bootstrap` skip this only for a store positively identified as fresh
    and embedded. Its `metadata.json` says `dolt_mode: embedded`, no config file `bd` merges
-   (user, project, `config.local.yaml`) names a server or holds an escape or tag that could
-   decode to one, it has no `embeddeddolt/` or `dolt/`
+   (user, project, `config.local.yaml`) names a server, holds an escape or tag that could
+   decode to one, or is not plain UTF-8, it has no `embeddeddolt/` or `dolt/`
    directory, and neither the command nor the environment selects a Dolt server or moves
    `HOME`. Such a store has no gates to verify yet.
 3. An unparseable command is refused.

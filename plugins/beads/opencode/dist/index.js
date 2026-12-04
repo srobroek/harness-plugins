@@ -2663,6 +2663,15 @@ function refusal(problem, store) {
     return problem.exact;
   return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES}`;
 }
+function commandLooksUp(args) {
+  for (const word of args) {
+    if (word.expands || !/^-[A-Za-z]+$/u.test(word.value))
+      return false;
+    if (/[vV]/u.test(word.value))
+      return true;
+  }
+  return false;
+}
 function commandName(word) {
   return word.value.split("/").pop() ?? word.value;
 }
@@ -2699,7 +2708,7 @@ function scannedBdLaunches(command) {
       continue;
     if (NAME_ONLY[commandName(shape.head)] === true)
       continue;
-    if (commandName(shape.head) === "command" && /^-[vV]$/.test(shape.args[0]?.value ?? ""))
+    if (commandName(shape.head) === "command" && commandLooksUp(shape.args))
       continue;
     const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd");
     if (at < 0)
@@ -2859,7 +2868,7 @@ function launchOf(shape, command, source) {
     };
   }
   const name = commandName(head);
-  if (NAME_ONLY[name] === true || name === "command" && /^-[vV]$/.test(args[0]?.value ?? ""))
+  if (NAME_ONLY[name] === true || name === "command" && commandLooksUp(args))
     return;
   if (!args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd"))
     return;
@@ -4141,6 +4150,18 @@ function configCandidates(store, cwd, env) {
     files.push(join2(beads, "config.yaml"), join2(beads, "config.local.yaml"));
   return files;
 }
+function plainUtf8(text) {
+  return !text.includes("\uFFFD") && !text.includes("\uFEFF") && !text.includes(String.fromCharCode(0));
+}
+function embeddedMetadata(text) {
+  if (!plainUtf8(text) || text.includes("\\") || (text.match(/dolt_mode/giu) ?? []).length !== 1)
+    return false;
+  try {
+    return JSON.parse(text).dolt_mode === "embedded";
+  } catch {
+    return false;
+  }
+}
 function freshEmbeddedCreation(invocation, store, cwd, command, env) {
   if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] !== true)
     return false;
@@ -4153,19 +4174,13 @@ function freshEmbeddedCreation(invocation, store, cwd, command, env) {
   if (Object.entries(env).some(([name, value]) => SERVER_ENV.test(name) && value !== undefined && value !== ""))
     return false;
   const metadata = readBounded(join2(store, "metadata.json"));
-  if (metadata.kind !== "text")
-    return false;
-  let mode;
-  try {
-    mode = JSON.parse(metadata.text).dolt_mode;
-  } catch {
-    return false;
-  }
-  if (mode !== "embedded")
+  if (metadata.kind !== "text" || !embeddedMetadata(metadata.text))
     return false;
   for (const file of configCandidates(store, cwd, env)) {
     const config = readBounded(file);
-    if (config.kind === "unreadable" || config.kind === "text" && SERVER_CONFIG.test(config.text))
+    if (config.kind === "unreadable")
+      return false;
+    if (config.kind === "text" && (!plainUtf8(config.text) || SERVER_CONFIG.test(config.text)))
       return false;
   }
   return !["embeddeddolt", "dolt"].some((name) => existsSync3(join2(store, name)));

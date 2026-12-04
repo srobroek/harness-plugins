@@ -603,6 +603,30 @@ function configCandidates(store: string, cwd: string, env: NodeJS.ProcessEnv): s
 }
 
 /**
+ * Whether text read as UTF-8 is what bd decodes too: no replacement character (invalid UTF-8,
+ * such as UTF-16 with a BOM), no byte-order mark, and no NUL (UTF-16 or UTF-32 without one).
+ * bd's YAML reader accepts those encodings, so a setting in them would be invisible here.
+ */
+function plainUtf8(text: string): boolean {
+  return !text.includes("\uFFFD") && !text.includes("\uFEFF") && !text.includes(String.fromCharCode(0))
+}
+
+/**
+ * Whether `metadata.json` names embedded mode for bd as well as for this check. bd decodes it
+ * into a Go struct, whose JSON keys match case-insensitively with the last one winning, so the
+ * text must hold exactly one key spelled `dolt_mode` in any case, no escape that could spell
+ * another, and that key must read `embedded`.
+ */
+function embeddedMetadata(text: string): boolean {
+  if (!plainUtf8(text) || text.includes("\\") || (text.match(/dolt_mode/giu) ?? []).length !== 1) return false
+  try {
+    return (JSON.parse(text) as { dolt_mode?: unknown }).dolt_mode === "embedded"
+  } catch {
+    return false
+  }
+}
+
+/**
  * Whether `invocation` is a `bd init` or `bd bootstrap` that creates an embedded database in
  * a store that has none, so there are no gates to verify yet.
  *
@@ -626,17 +650,11 @@ function freshEmbeddedCreation(
   if (CONFIG_ROOT_IN_COMMAND.test(command)) return false
   if (Object.entries(env).some(([name, value]) => SERVER_ENV.test(name) && value !== undefined && value !== "")) return false
   const metadata = readBounded(join(store, "metadata.json"))
-  if (metadata.kind !== "text") return false
-  let mode: unknown
-  try {
-    mode = (JSON.parse(metadata.text) as { dolt_mode?: unknown }).dolt_mode
-  } catch {
-    return false
-  }
-  if (mode !== "embedded") return false
+  if (metadata.kind !== "text" || !embeddedMetadata(metadata.text)) return false
   for (const file of configCandidates(store, cwd, env)) {
     const config = readBounded(file)
-    if (config.kind === "unreadable" || (config.kind === "text" && SERVER_CONFIG.test(config.text))) return false
+    if (config.kind === "unreadable") return false
+    if (config.kind === "text" && (!plainUtf8(config.text) || SERVER_CONFIG.test(config.text))) return false
   }
   return !["embeddeddolt", "dolt"].some((name) => existsSync(join(store, name)))
 }
