@@ -18,17 +18,20 @@ import type { FrozenHashes } from "./workspace.ts"
 
 export type SetupPacket = Record<string, unknown>
 
-export type ApprovalAnswer = { kind: "approve" } | { kind: "revise"; feedback: string } | { kind: "abort" }
+/** The person's answer. `channel` names where it came from; the channel that asked fills it in when it is missing. */
+export type ApprovalAnswer = ({ kind: "approve" } | { kind: "revise"; feedback: string } | { kind: "abort" }) & { channel?: string }
 
 export type ApprovalRequest = { key: string; packet: SetupPacket; markdown: string }
 
 /** A way to ask the user. `ask` resolves with the person's answer, never the agent's. */
-export type ApprovalChannel = { name: string; ask(req: ApprovalRequest): Promise<ApprovalAnswer> }
+export type ApprovalChannel = { name: string; ask(req: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalAnswer> }
 
 export type ApprovalResult =
-  | { status: "approved" | "current"; key: string }
-  | { status: "revise"; key: string; feedback: string }
-  | { status: "abort" | "no_ui"; key: string }
+  | { status: "approved"; key: string; channel: string }
+  | { status: "current"; key: string }
+  | { status: "revise"; key: string; feedback: string; channel: string }
+  | { status: "abort"; key: string; channel: string }
+  | { status: "no_ui"; key: string }
 
 /** JSON with sorted object keys, so equal packets give equal text. */
 export function canonicalJson(value: unknown): string {
@@ -233,7 +236,24 @@ export function packetView(markdown: string, done: (answer: "approve" | "revise"
   }
 }
 
-/** The pi dialog channel: a custom view in the TUI, `setup.md` plus a select in RPC. */
+/**
+ * The text of the RPC confirm: the command, the config summary, the frozen-file hashes, the budgets and
+ * the approval digest, in full, whatever the file on disk says later.
+ */
+export function rpcPrompt(req: ApprovalRequest, auditFile: string): string {
+  const frozen = (req.packet.frozen_files ?? {}) as Record<string, string>
+  const lines = Object.entries(frozen).map(([f, h]) => `  ${f} sha256 ${h}`)
+  return [
+    `Ratchet ${String(req.packet.stage ?? "setup")} ${String(req.packet.run)}: approve or not`,
+    `Approval digest: ${req.key}`,
+    "",
+    req.markdown,
+    ...(lines.length > 0 ? ["Frozen files (full hashes):", ...lines, ""] : []),
+    `Audit copy (not what is approved): ${auditFile}`,
+  ].join("\n")
+}
+
+/** The pi dialog channel: a custom view in the TUI, the full packet in the confirm text over RPC. */
 export function piDialogChannel(ctx: DialogContext, setupFile: string): ApprovalChannel {
   return {
     name: "pi-dialog",
@@ -245,9 +265,10 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
         if (choice === "revise") return { kind: "revise", feedback: (await ctx.ui.input("What should change in the setup?")) ?? "" }
         return { kind: "abort" }
       }
+      // The confirm text carries everything the user decides on, so what is approved is what is shown. The file is an audit copy only.
       mkdirSync(dirname(setupFile), { recursive: true })
       writeFileSync(setupFile, req.markdown)
-      const choice = await ctx.ui.select(`Ratchet setup ${String(req.packet.run)}: read ${setupFile}, then choose`, [APPROVE, REVISE, ABORT])
+      const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [APPROVE, REVISE, ABORT])
       if (choice === APPROVE) return { kind: "approve" }
       if (choice === REVISE) return { kind: "revise", feedback: (await ctx.ui.input("What should change in the setup?")) ?? "" }
       return { kind: "abort" }
@@ -263,6 +284,8 @@ export type RequestOptions = {
   held: string | null
   /** Channels in order of preference; the first that answers wins. */
   channels: readonly ApprovalChannel[]
+  /** Aborts the wait for the answer. */
+  signal?: AbortSignal
 }
 
 /**
@@ -275,8 +298,9 @@ export async function requestApproval(opts: RequestOptions): Promise<ApprovalRes
   if (opts.held === key) return { status: "current", key }
   if (!opts.ctx.hasUI || opts.channels.length === 0) return { status: "no_ui", key }
   const channel = opts.channels[0] as ApprovalChannel
-  const answer = await channel.ask({ key, packet: opts.packet, markdown: packetMarkdown(opts.packet, key) })
-  if (answer.kind === "approve") return { status: "approved", key }
-  if (answer.kind === "revise") return { status: "revise", key, feedback: answer.feedback }
-  return { status: "abort", key }
+  const answer = await channel.ask({ key, packet: opts.packet, markdown: packetMarkdown(opts.packet, key) }, opts.signal)
+  const via = answer.channel ?? channel.name
+  if (answer.kind === "approve") return { status: "approved", key, channel: via }
+  if (answer.kind === "revise") return { status: "revise", key, feedback: answer.feedback, channel: via }
+  return { status: "abort", key, channel: via }
 }

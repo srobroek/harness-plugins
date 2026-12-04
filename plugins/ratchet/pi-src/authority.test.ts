@@ -8,6 +8,8 @@ const snap = (over: Record<string, unknown> = {}) =>
     frozen: { files: { "bench.sh": "h1" }, combined: "c" },
     split: null,
     budgets: { wall_s: 0.5 },
+    baselineSha: "b1",
+    worktree: { path: "/w", identity: { root: "/w", gitDir: "/w/.git", gitDirId: "1:1" } },
     packetKey: "k1",
     ...over,
   }) as Parameters<ApprovalAuthority["record"]>[1]

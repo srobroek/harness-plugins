@@ -1,39 +1,70 @@
-// These tests never touch the real Plannotator Inbox: the process runner is injected and answered by a fake.
+// These tests never touch the real Plannotator Inbox: the process runner is injected and answered by a fake
+// whose reply shapes follow Plannotator 0.29.17 (send_message: questions[] with key and prompt; read_thread
+// with format "full": thread.messages[].questions[] with key, prompt, state and answer { selected: [...] }).
 import { describe, expect, test } from "bun:test"
 import type { ApprovalAnswer, ApprovalChannel, ApprovalRequest } from "./approvals.ts"
-import { type InboxResult, inboxChannel, relayChannel } from "./approvals-inbox.ts"
+import { type InboxResult, inboxChannel, questionPrompt, relayChannel, versionSupported } from "./approvals-inbox.ts"
 
 const KEY = "a".repeat(64)
 const req: ApprovalRequest = { key: KEY, packet: { run: "r1" }, markdown: `# Ratchet setup: r1\n\nApproval key: \`${KEY}\`\n` }
 const OFF = "The Plannotator Inbox is off on this computer. Ask them in the chat instead."
 
-type Q = { key: string; q: string; state: string; answer?: string }
+type Answer = { selected: string[]; other?: string; text?: string } | null
+type Q = { key: string; kind: string; prompt: string; state: string; answer: Answer; message_id: string }
 type Msg = { id: string; questions: Q[] }
 
+/** What a person's reply to our question looks like in a full read. `prompt` defaults to the question we sent. */
+type Reader = (ctx: { messageId: string; questionKey: string; prompt: string }) => Msg[] | "fail"
+
+type Fake = {
+  run: (args: string[], signal?: AbortSignal) => Promise<InboxResult>
+  calls: { action: string; args: Record<string, unknown> }[]
+  signals: (AbortSignal | undefined)[]
+  sent: { id: string; prompt: string; key: string }[]
+}
+
 /** A fake `plannotator`: records every call, answers `--version`, `send_message` and `read_thread`. */
-function fake(opts: { version?: string; off?: boolean; spawnError?: boolean; reads: Msg[][] }) {
-  const calls: { action: string; args: Record<string, unknown> }[] = []
+function fake(opts: { version?: string; off?: boolean; spawnError?: boolean; replayed?: boolean; noQuestions?: boolean; read: Reader | Reader[] }): Fake {
+  const f: Fake = { run: async () => ({ code: 0, stdout: "", stderr: "" }), calls: [], signals: [], sent: [] }
   let reads = 0
   const json = (v: unknown): InboxResult => ({ code: 0, stdout: JSON.stringify(v), stderr: "" })
-  const run = async (args: string[]): Promise<InboxResult> => {
+  f.run = async (args, signal) => {
+    f.signals.push(signal)
     if (opts.spawnError) throw new Error("spawn plannotator ENOENT")
     if (args[0] === "--version") return { code: 0, stdout: `plannotator ${opts.version ?? "0.29.17"}\n`, stderr: "" }
     expect(args.slice(0, 2)).toEqual(["inbox", "call"])
     const action = args[2] as string
     const body = JSON.parse(args[3] as string) as Record<string, unknown>
-    calls.push({ action, args: body })
+    f.calls.push({ action, args: body })
     if (opts.off) return { code: 1, stdout: "", stderr: OFF }
-    if (action === "send_message") return json({ message_id: "msg_1", thread_id: "t1", cursor: "c0" })
+    if (action === "send_message") {
+      const text = String(body.body)
+      const prompt = /:::question\n(.*)\n/.exec(text)?.[1] ?? ""
+      const id = `msg_${f.sent.length + 1}`
+      const key = `q-${f.sent.length + 1}`
+      f.sent.push({ id, prompt, key })
+      return json({ message_id: id, thread_id: "t1", new_thread: true, replayed: opts.replayed ?? false, cursor: "c0", questions: opts.noQuestions ? [] : [{ key, kind: "choice", prompt }] })
+    }
     if (action === "read_thread") {
-      const messages = opts.reads[Math.min(reads++, opts.reads.length - 1)] ?? []
+      const readers = Array.isArray(opts.read) ? opts.read : [opts.read]
+      const reader = readers[Math.min(reads++, readers.length - 1)] as Reader
+      const last = f.sent[f.sent.length - 1] as { id: string; prompt: string; key: string }
+      const messages = reader({ messageId: last.id, questionKey: last.key, prompt: last.prompt })
+      if (messages === "fail") return { code: 1, stdout: "", stderr: "inbox unavailable" }
       return json({ thread: { messages }, cursor: `c${reads}` })
     }
     return { code: 2, stdout: "", stderr: "usage" }
   }
-  return { run, calls }
+  return f
 }
 
-const ours = (state: string, answer?: string): Msg => ({ id: "msg_1", questions: [{ key: "q-1", q: `Approve the setup? Approval key: ${KEY}`, state, answer }] })
+/** Our question as the full read returns it, in the given state and with the given answer. */
+const ours =
+  (state: string, answer: Answer = null, over: Partial<Q> = {}): Reader =>
+  ({ messageId, questionKey, prompt }) => [{ id: messageId, questions: [{ key: questionKey, kind: "choice", prompt, state, answer, message_id: messageId, ...over }] }]
+
+const picked = (label: string): Answer => ({ selected: [label] })
+
 const dialog = (answer: ApprovalAnswer = { kind: "approve" }): ApprovalChannel & { asked: number } => {
   const c = {
     name: "pi-dialog",
@@ -45,111 +76,223 @@ const dialog = (answer: ApprovalAnswer = { kind: "approve" }): ApprovalChannel &
   }
   return c
 }
-const channel = (f: ReturnType<typeof fake>, fallback: ApprovalChannel, extra: object = {}) => {
+const channel = (f: Fake, fallback: ApprovalChannel, extra: Record<string, unknown> = {}) => {
   let t = 0
   return inboxChannel({ run: f.run, fallback, pollMs: 1, timeoutMs: 50, sleep: async () => {}, now: () => (t += 10), ...extra })
 }
 
 describe("sending the question", () => {
-  test("the :::question holds the approval key and the three plain choices, with no Recommended line", async () => {
-    const f = fake({ reads: [[ours("sent", "Approve")]] })
-    await channel(f, dialog()).ask(req)
+  test("the :::question holds the approval key, a nonce and the three plain choices, with no Recommended line", async () => {
+    const f = fake({ read: ours("sent", picked("Approve")) })
+    await channel(f, dialog(), { nonce: () => "n-1" }).ask(req)
     const send = f.calls.find((c) => c.action === "send_message")
     const body = String(send?.args.body)
     expect(body).toContain("\n:::question\n")
-    expect(body).toContain(KEY)
+    expect(body).toContain(`Approval key: ${KEY} Attempt: n-1`)
     for (const label of ["Approve", "Revise", "Abort"]) expect(body).toContain(`- [ ] ${label}`)
     expect(body).not.toContain("Recommended")
+    expect(questionPrompt(req, "n-1")).toBe(f.sent[0]?.prompt as string)
   })
   test("records the message id and thread", async () => {
-    const f = fake({ reads: [[ours("sent", "Approve")]] })
+    const f = fake({ read: ours("sent", picked("Approve")) })
     const seen: unknown[] = []
     await channel(f, dialog(), { record: (s: unknown) => seen.push(s) }).ask(req)
     expect(seen).toEqual([{ messageId: "msg_1", threadId: "t1", key: KEY }])
   })
-  test("reads the thread in full format after the send cursor", async () => {
-    const f = fake({ reads: [[ours("open")], [ours("sent", "Approve")]] })
+  test("reads the whole thread in full format until the answer arrives", async () => {
+    const f = fake({ read: [ours("open"), ours("sent", picked("Approve"))] })
     await channel(f, dialog()).ask(req)
     const reads = f.calls.filter((c) => c.action === "read_thread")
-    expect(reads[0]?.args).toMatchObject({ thread_id: "t1", format: "full", after: "c0" })
+    expect(reads[0]?.args).toEqual({ thread_id: "t1", format: "full" })
     expect(reads.length).toBe(2)
   })
 })
 
+describe("a fresh attempt every time", () => {
+  test("each approval attempt sends its own nonce, idempotency key and question", async () => {
+    const f = fake({ read: ours("sent", picked("Approve")) })
+    const c = channel(f, dialog())
+    await c.ask(req)
+    await c.ask(req)
+    const sends = f.calls.filter((x) => x.action === "send_message")
+    expect(sends).toHaveLength(2)
+    expect(sends[0]?.args.idempotency_key).not.toBe(sends[1]?.args.idempotency_key)
+    expect(f.sent[0]?.prompt).not.toBe(f.sent[1]?.prompt)
+  })
+  test("an old attempt's approved question is not read as the new attempt's answer", async () => {
+    // The Inbox still holds the first attempt's answered question; the second attempt's question is open.
+    const oldAnswer: Reader = ({ messageId, questionKey, prompt }) => [
+      { id: "msg_1", questions: [{ key: "q-1", kind: "choice", prompt: prompt.replace(/Attempt: .*/, "Attempt: old"), state: "sent", answer: picked("Approve"), message_id: "msg_1" }] },
+      { id: messageId, questions: [{ key: questionKey, kind: "choice", prompt, state: "open", answer: null, message_id: messageId }] },
+    ]
+    const f = fake({ read: oldAnswer })
+    expect((await channel(f, dialog()).ask(req)).kind).not.toBe("approve")
+  })
+  test("a send that the Inbox replayed from an earlier message falls back instead of reading it", async () => {
+    const d = dialog({ kind: "abort" })
+    const f = fake({ replayed: true, read: ours("sent", picked("Approve")) })
+    expect((await channel(f, d).ask(req)).kind).toBe("abort")
+    expect(d.asked).toBe(1)
+    expect(f.calls.some((c) => c.action === "read_thread")).toBe(false)
+  })
+})
+
 describe("reading the answer", () => {
-  test("an answer to the keyed question approves", async () => {
-    const f = fake({ reads: [[ours("open")], [ours("sent", "Approve")]] })
-    expect(await channel(f, dialog({ kind: "abort" })).ask(req)).toEqual({ kind: "approve" })
+  test("an answer to the keyed question approves, and says it came from the inbox", async () => {
+    const f = fake({ read: [ours("open"), ours("sent", picked("Approve"))] })
+    expect(await channel(f, dialog({ kind: "abort" })).ask(req)).toEqual({ kind: "approve", channel: "inbox" })
   })
   test("Abort aborts", async () => {
-    const f = fake({ reads: [[ours("sent", "Abort")]] })
-    expect(await channel(f, dialog()).ask(req)).toEqual({ kind: "abort" })
+    const f = fake({ read: ours("sent", picked("Abort")) })
+    expect(await channel(f, dialog()).ask(req)).toEqual({ kind: "abort", channel: "inbox" })
   })
   test("Revise asks for changes", async () => {
-    const f = fake({ reads: [[ours("sent", "Revise")]] })
+    const f = fake({ read: ours("sent", picked("Revise")) })
     expect((await channel(f, dialog()).ask(req)).kind).toBe("revise")
   })
-  test("another question's answer does not approve", async () => {
-    const other: Msg = { id: "msg_2", questions: [{ key: "q-9", q: `Which queue? Approval key: ${"b".repeat(64)}`, state: "sent", answer: "Approve" }] }
-    const f = fake({ reads: [[other, ours("open")]] })
+  test.each([
+    ["two labels", { selected: ["Approve", "Abort"] }],
+    ["no label", { selected: [] }],
+    ["free text beside the label", { selected: ["Approve"], other: "only if cheap" }],
+    ["a text answer", { selected: [], text: "Approve" }],
+    ["a label that is not offered", { selected: ["Approve (Recommended)"] }],
+    ["a lower-case label", { selected: ["approve"] }],
+    ["no answer object", null],
+    ["a plain string answer", "Approve" as unknown as Answer],
+  ])("%s is not an approval", async (_name, answer) => {
+    const f = fake({ read: ours("sent", answer as Answer) })
     expect((await channel(f, dialog()).ask(req)).kind).not.toBe("approve")
   })
-  test("an answered question with our key text but another message id does not approve", async () => {
-    const spoof: Msg = { id: "msg_7", questions: [{ key: "q-2", q: `Approval key: ${KEY}`, state: "sent", answer: "Approve" }] }
-    const f = fake({ reads: [[spoof, ours("open")]] })
+  test.each(["skipped", "picked", "open", "closed", "superseded", "answered_in_reply"])("state %s does not approve", async (state) => {
+    const f = fake({ read: ours(state, picked("Approve")) })
     expect((await channel(f, dialog()).ask(req)).kind).not.toBe("approve")
   })
-  test("our message id without the approval key in the question does not approve", async () => {
-    const f = fake({ reads: [[{ id: "msg_1", questions: [{ key: "q-1", q: "Approve?", state: "sent", answer: "Approve" }] }]] })
+  test("a question with our key text but another message id does not approve", async () => {
+    const spoof: Reader = ({ questionKey, prompt }) => [{ id: "msg_7", questions: [{ key: questionKey, kind: "choice", prompt, state: "sent", answer: picked("Approve"), message_id: "msg_7" }] }]
+    const f = fake({ read: [spoof, ours("open")] })
     expect((await channel(f, dialog()).ask(req)).kind).not.toBe("approve")
   })
-  test.each(["skipped", "picked", "open", "closed"])("state %s does not approve", async (state) => {
-    const f = fake({ reads: [[ours(state, "Approve")]] })
+  test("our message with another question key does not approve", async () => {
+    const f = fake({ read: ours("sent", picked("Approve"), { key: "q-other" }) })
     expect((await channel(f, dialog()).ask(req)).kind).not.toBe("approve")
   })
-  test.each(["approve", "Approve it", "Other: yes, go", "Approve (Recommended)", "Skipped"])("free text %p is not an approval", async (answer) => {
-    const f = fake({ reads: [[ours("sent", answer)]] })
+  test("our key and message with a different prompt does not approve", async () => {
+    const f = fake({ read: ours("sent", picked("Approve"), { prompt: `Approve? Approval key: ${KEY}` }) })
     expect((await channel(f, dialog()).ask(req)).kind).not.toBe("approve")
+  })
+  test("the old record shape (question.q, a string answer) is not understood as an approval", async () => {
+    const legacy: Reader = ({ messageId, prompt }) => [{ id: messageId, questions: [{ key: "q-1", q: prompt, state: "sent", answer: "Approve" } as never] }]
+    const d = dialog({ kind: "abort" })
+    expect((await channel(fake({ read: legacy }), d).ask(req)).kind).not.toBe("approve")
   })
   test("no answer before the timeout is not an approval and does not open the dialog", async () => {
-    const f = fake({ reads: [[ours("open")]] })
+    const f = fake({ read: ours("open") })
     const d = dialog()
     const a = await channel(f, d).ask(req)
     expect(a.kind).toBe("revise")
     expect(d.asked).toBe(0)
   })
-  test("a missing thread is no approval", async () => {
-    const f = fake({ reads: [[]] })
-    expect((await channel(f, dialog()).ask(req)).kind).not.toBe("approve")
+})
+
+describe("deadline and cancellation", () => {
+  test("an answer that is read after the deadline is not accepted", async () => {
+    let t = 0
+    const f = fake({ read: ours("sent", picked("Approve")) })
+    // The clock jumps past the deadline while the read is in flight.
+    const slow = {
+      ...f,
+      run: async (a: string[], s?: AbortSignal) => {
+        t += a[2] === "read_thread" ? 1000 : 1
+        return f.run(a, s)
+      },
+    }
+    const c = inboxChannel({ run: slow.run, fallback: dialog(), pollMs: 1, timeoutMs: 500, sleep: async () => {}, now: () => t })
+    const a = await c.ask(req)
+    expect(a.kind).toBe("revise")
+    expect((a as { feedback: string }).feedback).toContain("in time")
+  })
+  test("aborting while the question waits stops the polling and passes the signal to the process", async () => {
+    const ctl = new AbortController()
+    const f = fake({ read: ours("open") })
+    let polls = 0
+    const c = inboxChannel({
+      run: f.run,
+      fallback: dialog(),
+      pollMs: 1,
+      timeoutMs: 1_000_000,
+      now: () => 0,
+      sleep: async () => {
+        if (++polls === 2) ctl.abort()
+      },
+    })
+    const a = await c.ask(req, ctl.signal)
+    expect(a.kind).toBe("revise")
+    expect((a as { feedback: string }).feedback).toContain("cancelled")
+    expect(polls).toBe(2)
+    expect(f.signals.every((s) => s === ctl.signal)).toBe(true)
+  })
+  test("a request that is already cancelled sends nothing", async () => {
+    const ctl = new AbortController()
+    ctl.abort()
+    const f = fake({ read: ours("open") })
+    const a = await channel(f, dialog()).ask(req, ctl.signal)
+    expect((a as { feedback: string }).feedback).toContain("cancelled")
+    expect(f.calls).toEqual([])
+  })
+})
+
+describe("open versus unavailable", () => {
+  test("a read that fails once and then works still reaches the answer", async () => {
+    const f = fake({ read: [() => "fail", ours("sent", picked("Approve"))] })
+    const d = dialog({ kind: "abort" })
+    expect(await channel(f, d).ask(req)).toEqual({ kind: "approve", channel: "inbox" })
+    expect(d.asked).toBe(0)
+  })
+  test("reads that keep failing after the send fall back to the pi dialog, marked as that channel", async () => {
+    const f = fake({ read: () => "fail" })
+    const d = dialog({ kind: "approve" })
+    expect(await channel(f, d, { timeoutMs: 10_000 }).ask(req)).toEqual({ kind: "approve", channel: "pi-dialog" })
+    expect(d.asked).toBe(1)
+  })
+  test("a thread that does not hold our question counts as unavailable", async () => {
+    const f = fake({ read: () => [] })
+    const d = dialog({ kind: "abort" })
+    expect((await channel(f, d, { timeoutMs: 10_000 }).ask(req)).kind).toBe("abort")
+    expect(d.asked).toBe(1)
   })
 })
 
 describe("channel unavailable falls back to the pi dialog", () => {
   test("Inbox off", async () => {
-    const f = fake({ off: true, reads: [] })
+    const f = fake({ off: true, read: () => [] })
     const d = dialog({ kind: "abort" })
-    expect(await channel(f, d).ask(req)).toEqual({ kind: "abort" })
+    expect(await channel(f, d).ask(req)).toEqual({ kind: "abort", channel: "pi-dialog" })
     expect(d.asked).toBe(1)
   })
   test("missing binary", async () => {
     const d = dialog()
-    expect(await channel(fake({ spawnError: true, reads: [] }), d).ask(req)).toEqual({ kind: "approve" })
+    expect(await channel(fake({ spawnError: true, read: () => [] }), d).ask(req)).toEqual({ kind: "approve", channel: "pi-dialog" })
     expect(d.asked).toBe(1)
   })
-  test("unsupported version falls back without sending anything", async () => {
-    for (const version of ["0.28.9", "0.30.0", "1.0.0", "garbage"]) {
-      const f = fake({ version, reads: [] })
+  test("a version that was not checked falls back without sending anything", async () => {
+    for (const version of ["0.28.9", "0.29.16", "0.29.17-rc.1", "0.29.17+build", "0.29.18", "0.29.20", "0.30.0", "1.0.0", "garbage"]) {
+      const f = fake({ version, read: () => [] })
       const d = dialog()
       await channel(f, d).ask(req)
       expect(d.asked).toBe(1)
       expect(f.calls).toEqual([])
     }
   })
-  test("a newer patch release is accepted", async () => {
-    const f = fake({ version: "0.29.20", reads: [[ours("sent", "Approve")]] })
-    const d = dialog({ kind: "abort" })
-    expect(await channel(f, d).ask(req)).toEqual({ kind: "approve" })
-    expect(d.asked).toBe(0)
+  test("only the stable release the fixtures cover is supported", () => {
+    expect(versionSupported("plannotator 0.29.17\n")).toBe(true)
+    expect(versionSupported("0.29.17")).toBe(true)
+    expect(versionSupported("plannotator 0.29.17-rc.1")).toBe(false)
+    expect(versionSupported("plannotator 0.29.170")).toBe(false)
+  })
+  test("a send result without our question falls back", async () => {
+    const d = dialog()
+    await channel(fake({ noQuestions: true, read: () => [] }), d).ask(req)
+    expect(d.asked).toBe(1)
   })
   test("an unreadable send result falls back", async () => {
     const run = async (args: string[]): Promise<InboxResult> => (args[0] === "--version" ? { code: 0, stdout: "plannotator 0.29.17", stderr: "" } : { code: 0, stdout: "not json", stderr: "" })

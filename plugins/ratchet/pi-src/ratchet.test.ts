@@ -99,14 +99,14 @@ async function activate(dir: string, run: string) {
 
 function approved(worktree: string, run: string) {
   const file = statePath(worktree, run)
-  const s = readState(file) ?? newState({ run, repo: "", worktree, branch: `ratchet/${run}`, baselineSha: git(worktree, "rev-parse", "HEAD"), nowMs: 0 })
+  const s = readState(file) ?? newState({ run, repo: "", worktree, identity: { root: worktree, gitDir: worktree, gitDirId: "0:0" }, branch: `ratchet/${run}`, baselineSha: git(worktree, "rev-parse", "HEAD"), nowMs: 0 })
   s.phase = "running"
   s.baseline.measured = true
   s.frozen = hashFrozenPaths(worktree, ["bench.sh", `.ratchet/${run}/config.json`])
   s.approval = { key: "k", atMs: 1 }
   writeState(file, s)
   // The user's approval lives in the authority, in memory; the state file only records it.
-  authority.record(run, { scope: "run", config: JSON.parse(readFileSync(configPath(worktree, run), "utf8")), frozen: s.frozen, split: null, budgets: {}, packetKey: "k" })
+  authority.record(run, { scope: "run", config: JSON.parse(readFileSync(configPath(worktree, run), "utf8")), frozen: s.frozen, split: null, budgets: {}, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: "k" })
 }
 describe("tool registration", () => {
   test("no ratchet tool exists until a run is active, then all seven appear", async () => {
@@ -263,7 +263,7 @@ describe("wake delivery", () => {
     s.wake = { id: "w-1", message: "Round 1 KEEP", at: 1 }
     writeState(statePath(worktree, run), s)
   }
-  test("an undelivered wake is sent with its id, once, and cleared", async () => {
+  test("an undelivered wake is sent with its id, once, and kept until the session holds it", async () => {
     const { f, worktree } = await activate(repo("wake2"), "wake2")
     approved(worktree, "wake2")
     wakeState(worktree, "wake2")
@@ -273,8 +273,24 @@ describe("wake delivery", () => {
     for (const h of g.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, fakeCtx(worktree, entries))
     expect(g.sentMessages).toHaveLength(1)
     expect((g.sentMessages[0] as { details: { wakeId: string } }).details.wakeId).toBe("w-1")
-    expect(readState(statePath(worktree, "wake2"))?.wake).toBeNull()
+    // Queued while the agent streams, the message may not be delivered yet: the wake stays saved.
+    expect(readState(statePath(worktree, "wake2"))?.wake?.id).toBe("w-1")
     expect(f).toBeDefined()
+  })
+  test("the final wake of a finished run is still delivered after a restart", async () => {
+    const { worktree } = await activate(repo("wake4"), "wake4")
+    approved(worktree, "wake4")
+    wakeState(worktree, "wake4")
+    const s = readState(statePath(worktree, "wake4"))
+    if (!s) throw new Error("no state")
+    s.phase = "finished"
+    writeState(statePath(worktree, "wake4"), s)
+    const g = fakePi()
+    createRatchet(g.pi as never, { ...deps, pollMs: 1_000_000 })
+    const entries = [{ type: "custom", customType: "ratchet-run", data: { run: "wake4", worktree } }]
+    for (const h of g.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, fakeCtx(worktree, entries))
+    expect(g.sentMessages).toHaveLength(1)
+    expect((g.sentMessages[0] as { details: { wakeId: string } }).details.wakeId).toBe("w-1")
   })
   test("a wake that the session history already holds is acknowledged, not sent again", async () => {
     const { worktree } = await activate(repo("wake3"), "wake3")

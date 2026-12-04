@@ -14,13 +14,17 @@ import type { RowIssue } from "./engine/rows.ts"
 import type { ModelPrice } from "./engine/spend.ts"
 import type { RunnerConfig } from "./runner.ts"
 import { writeJsonAtomic } from "./state.ts"
-import type { RunWorkspace } from "./workspace.ts"
+import type { ApprovedInputs, RunWorkspace } from "./workspace.ts"
 
 /**
  * The part of the runner config that can travel through a pipe. `workspace` stands for the checkout
  * and release functions: the worker builds them, so arms that share the run worktree switch commits.
  */
-export type JobRunner = Omit<RunnerConfig, "shouldStop" | "signal" | "onExecution" | "checkout" | "release"> & { workspace?: RunWorkspace }
+export type JobRunner = Omit<RunnerConfig, "shouldStop" | "signal" | "onExecution" | "onSpend" | "checkout" | "release"> & {
+  workspace?: RunWorkspace
+  /** The approved frozen hashes and baseline. The worker checks them after every checkout, before the command starts. */
+  approved?: ApprovedInputs
+}
 
 /** Caps the worker enforces by itself. They come from the approved config. */
 export type JobLimits = {

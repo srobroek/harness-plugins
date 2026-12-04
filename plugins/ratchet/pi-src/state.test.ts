@@ -13,7 +13,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 describe("state.json", () => {
   const sample = () => {
-    const s = newState({ run: "r1", repo: "/repo", worktree: join(root, "wt"), branch: "ratchet/r1", baselineSha: "abc123", nowMs: 1000 })
+    const s = newState({ run: "r1", repo: "/repo", worktree: join(root, "wt"), identity: { root: "/w", gitDir: "/w/.git", gitDirId: "1:1" }, branch: "ratchet/r1", baselineSha: "abc123", nowMs: 1000 })
     s.split = { train: ["a", "b"], test: ["c"] }
     s.budgets = { latency_s: 0.2 }
     return s

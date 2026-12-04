@@ -3,7 +3,7 @@
  * and the detached worker (which enforces the spend cap before each launch). No pi imports.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import type { ResultRow } from "./engine/rows.ts"
 import { type PriceBook, totalSpend } from "./engine/spend.ts"
@@ -42,7 +42,24 @@ export function allRunRows(runDir: string): ResultRow[] {
   return all
 }
 
+const LEDGER = "spend.jsonl"
+
+/**
+ * Record rows that cost money in the run's spend ledger. The ledger is append-only: a rerun, a
+ * remeasurement or an aborted execution never removes what an earlier execution spent.
+ */
+export function appendSpend(runDir: string, rows: readonly ResultRow[]): void {
+  if (rows.length === 0) return
+  mkdirSync(runDir, { recursive: true })
+  appendFileSync(join(runDir, LEDGER), rows.map((r) => `${JSON.stringify(r)}\n`).join(""))
+}
+
+/**
+ * The run's spend: the larger of the ledger and of the rows now on disk. The ledger holds every
+ * execution, so it is never less than the files; the files only count when a writer did not use it.
+ */
 export function runSpend(runDir: string, book: PriceBook): { usd: number; unpriced: string[] } {
-  const t = totalSpend(allRunRows(runDir), book)
-  return { usd: t.usd, unpriced: t.unpricedModels }
+  const ledger = totalSpend(readRows(join(runDir, LEDGER), false), book)
+  const files = totalSpend(allRunRows(runDir), book)
+  return { usd: Math.max(ledger.usd, files.usd), unpriced: [...new Set([...ledger.unpricedModels, ...files.unpricedModels])] }
 }
