@@ -10,7 +10,7 @@
  */
 
 import type { RoundRecord } from "./engine/report.ts"
-import type { RunState } from "./state.ts"
+import type { RunState, Wake } from "./state.ts"
 
 export type TimerHandle = number | ReturnType<typeof setInterval>
 
@@ -19,13 +19,15 @@ export type Timers = { set(fn: () => void, ms: number): TimerHandle; clear(handl
 export const realTimers: Timers = { set: (fn, ms) => setInterval(fn, ms), clear: (h) => clearInterval(h) }
 
 export type LoopHost = {
-  /** Process a finished measurement, if any, and return the gate message to wake the session with. */
-  takeWake(): string | null
-  /** Called after a wake message was delivered, so it is not sent again. */
-  ackWake(): void
-  /** `pi.sendMessage(..., { triggerTurn: true })`. May throw when the context is stale. */
-  send(message: string): void
+  /** Process a finished measurement, if any, and return the gate wake (id and message) to wake the session with. */
+  takeWake(): Wake | null
+  /** Called after a wake was delivered, so it is not sent again. */
+  ackWake(id: string): void
+  /** `pi.sendMessage(..., { triggerTurn: true })`. The id travels with the message. May throw when the context is stale. */
+  send(message: string, id: string): void
   state(): RunState | undefined
+  /** The run holds no approval in this session: do not ask the agent to continue. */
+  needsApproval?(): boolean
 }
 
 /** The run may go on: approved, not finished, not paused, no stop rule fired and no measurement running. */
@@ -87,7 +89,7 @@ export class LoopDriver {
     private readonly pollMs: number = POLL_MS,
   ) {}
 
-  /** Start polling and deliver a wake message that an earlier instance left behind. */
+  /** Start polling and deliver a wake that an earlier instance left behind. */
   start(host: LoopHost): void {
     this.stop()
     this.host = host
@@ -106,18 +108,19 @@ export class LoopDriver {
     const host = this.host
     if (!host) return
     try {
-      const message = host.takeWake()
-      if (message === null) return
-      host.send(message)
-      host.ackWake()
+      const wake = host.takeWake()
+      if (wake === null) return
+      host.send(wake.message, wake.id)
+      host.ackWake(wake.id)
     } catch {
-      // A stale context or a failed read: the wake file stays, and the next session_start sends it.
+      // A stale context or a failed read: the wake stays in the state, and the next session_start sends it.
     }
   }
 
   /** `agent_before_settle`: continue only while the run may go on and the agent keeps using ratchet tools. */
   beforeSettle(): { continue: boolean; message?: string } | undefined {
     if (!shouldContinue(this.host?.state())) return undefined
+    if (this.host?.needsApproval?.()) return undefined
     if (this.idleContinues >= MAX_IDLE_CONTINUES) return undefined
     this.idleContinues++
     return { continue: true, message: "Ratchet run is active and idle. Continue with the next round, or call ratchet_status." }

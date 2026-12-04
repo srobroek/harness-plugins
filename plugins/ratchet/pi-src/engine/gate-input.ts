@@ -9,7 +9,7 @@
 import type { Decision, GateFailure, GuardInput, PolicyInput } from "./policy-ratchet.ts"
 import type { GuardUse, TargetDelta } from "./report.ts"
 import type { Direction, MetricRole } from "./rigor.ts"
-import { missingSlots, perCaseMeans, type ResultRow, type Slot } from "./rows.ts"
+import { failedGates as failedGateNames, missingSlots, perCaseMeans, type ResultRow, type Slot } from "./rows.ts"
 import { type Comparison, confidenceInterval, hasInterval, mean, orient, pairedCaseDifferences, pairedComparison, type SplitName, type TargetInput, welchComparison } from "./stats.ts"
 
 export type MetricSpec = { name: string; role: MetricRole; direction: Direction }
@@ -21,7 +21,10 @@ export type GateSettings = {
   intervals: boolean
   level: number
   minEffectFraction: number
+  /** The candidate and its reference ran interleaved, so their reps pair. */
   interleaved: boolean
+  /** The candidate and the baseline rows ran interleaved in this round. Default: `interleaved`. */
+  baselineInterleaved?: boolean
   /** Resolved guard limits in the metric's unit. */
   budgets: Readonly<Record<string, number>>
 }
@@ -74,18 +77,29 @@ export function missingForRows(scheduled: readonly Slot[], rows: readonly Result
   return missingSlots(scheduled, rows)
 }
 
+/**
+ * Gate failures of the scored candidate rows. Every configured gate must be `true` in every row: a
+ * `false` value and a missing or non-boolean value both fail (spec: Gate). `failedGates` of the engine
+ * names the gates; the rows give the split of each failure.
+ */
 export function gateFailures(rows: readonly ResultRow[], s: GateSettings): GateFailure[] {
   const testSet = new Set(s.split?.test ?? [])
+  const required = s.metrics.filter((m) => m.role === "gate").map((m) => m.name)
   const out: GateFailure[] = []
-  for (const row of rows)
-    for (const [gate, ok] of Object.entries(row.gates))
-      if (!ok) out.push({ gate, split: s.split ? (testSet.has(row.case) ? "test" : "train") : "all" })
+  for (const row of rows) {
+    const split = s.split ? (testSet.has(row.case) ? "test" : "train") : "all"
+    const failed = new Set(failedGateNames([row], required))
+    // `failedGates` treats a non-true value of an unlisted gate as a failure too; a configured gate must be exactly `true`.
+    for (const name of required) if (row.gates[name] !== true) failed.add(name)
+    for (const gate of failed) out.push({ gate, split })
+  }
   return out
 }
 
 export function buildPolicyInput(s: GateSettings, rows: GateRows, missing: readonly Slot[], rerunDone: boolean): PolicyInput {
   const singleCase = s.cases.length === 1
   const opts = { singleCase, interleaved: s.interleaved }
+  const baselineOpts = { singleCase, interleaved: s.baselineInterleaved ?? s.interleaved }
   const targets: TargetInput[] = s.metrics
     .filter((m) => m.role === "target")
     .map((m) => {
@@ -98,7 +112,7 @@ export function buildPolicyInput(s: GateSettings, rows: GateRows, missing: reado
     .filter((m) => m.role === "guard")
     .map((m) => {
       const splits: GuardInput["splits"] = {}
-      for (const [key, cases] of splitCases(s)) splits[key] = comparisonFor(m.direction, m.name, rows.candidate, rows.baseline, cases, opts)
+      for (const [key, cases] of splitCases(s)) splits[key] = comparisonFor(m.direction, m.name, rows.candidate, rows.baseline, cases, baselineOpts)
       return { name: m.name, splits, limit: s.budgets[m.name] ?? Number.POSITIVE_INFINITY }
     })
   return {

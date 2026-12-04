@@ -29,11 +29,14 @@ class FakeTimers implements Timers {
 
 function host(over: Partial<LoopHost> & { wakes?: (string | null)[] } = {}) {
   const sent: string[] = []
-  const acked: number[] = []
+  const acked: string[] = []
   const wakes = over.wakes ?? []
   const h: LoopHost = {
-    takeWake: () => wakes.shift() ?? null,
-    ackWake: () => void acked.push(1),
+    takeWake: () => {
+      const m = wakes.shift()
+      return m === undefined || m === null ? null : { id: `id-${m}`, message: m, at: 0 }
+    },
+    ackWake: (id) => void acked.push(id),
     send: (m) => void sent.push(m),
     state: () => running(),
     ...over,
@@ -67,7 +70,7 @@ describe("LoopDriver", () => {
     timers.fire()
     timers.fire()
     expect(sent).toEqual(["round 1: keep"])
-    expect(acked.length).toBe(1)
+    expect(acked).toEqual(["id-round 1: keep"])
   })
   test("a stale context that throws on send keeps the wake file unacknowledged", () => {
     const timers = new FakeTimers()
@@ -81,6 +84,19 @@ describe("LoopDriver", () => {
     d.start(h)
     expect(() => timers.fire()).not.toThrow()
     expect(acked.length).toBe(0)
+  })
+  test("the wake id travels with the message and is the one acknowledged", () => {
+    const timers = new FakeTimers()
+    const ids: string[] = []
+    const { h, acked } = host({ wakes: ["m"], send: (_m, id) => void ids.push(id) })
+    new LoopDriver(timers).start(h)
+    expect(ids).toEqual(["id-m"])
+    expect(acked).toEqual(["id-m"])
+  })
+  test("beforeSettle does not continue a run that holds no approval", () => {
+    const d = new LoopDriver(new FakeTimers())
+    d.start(host({ needsApproval: () => true }).h)
+    expect(d.beforeSettle()).toBeUndefined()
   })
   test("stop clears the timer", () => {
     const timers = new FakeTimers()

@@ -9,8 +9,7 @@ Then the user can answer each question with "yes".
 1. Process.: What does the run improve? Which command measures it? The plugin runs the command once
    for each variant, case and rep, in the run worktree. The command follows `references/contract.md`.
 2. Cases.: What inputs does the process take? A script that prints numbers is one case. Its id is
-   `default`. List the ids. If the user has a separate set, ask for `final_cases`. The plugin measures
-   that set at finish only.
+   `default`. List the ids. A separate final set (`final_cases`) is not supported yet: the plugin rejects it.
 3. Metrics.: Name each metric. Give its direction, `higher` or `lower`. Give its role.
 4. Paths.: Which globs may change? Name them in `change_paths`. Which globs does the plugin freeze? Name them
    in `frozen_paths`. Freeze the harness command, the cases and the grader.
@@ -21,7 +20,7 @@ Then the user can answer each question with "yes".
    - `max_rounds` (default 20)
    - `max_wall` (default 8h)
    - `max_usd` (default none)
-8. Pull request.: Ask for `ready` (default), `draft` or `off`.
+8. Pull request.: The plugin does not open one yet. Use `off`; the user opens it from the run branch.
 
 ## Metric roles
 
@@ -57,7 +56,7 @@ With `light`, a kept change can be noise. Tell the user.
 Map each answer to a config field:
 
 - `run`, `goal` and `command`
-- `cases` and `final_cases`
+- `cases`
 - `metrics`
 - `change_paths` and `frozen_paths`
 - `rigor`, `stop` and `pr`

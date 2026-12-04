@@ -40,18 +40,18 @@ describe("requestApproval", () => {
     ask: async () => (answer === "approve" ? { kind: "approve" } : { kind: "abort" }),
   })
   test("refuses without a UI when the approval is not current", async () => {
-    const r = await requestApproval({ ctx: { mode: "print", hasUI: false }, packet, frozen, stored: null, channels: [channel("approve")] })
+    const r = await requestApproval({ ctx: { mode: "print", hasUI: false }, packet, frozen, held: null, channels: [channel("approve")] })
     expect(r.status).toBe("no_ui")
   })
   test("continues without a UI when the approval is current", async () => {
     const stored = approvalKey(packet, frozen)
-    const r = await requestApproval({ ctx: { mode: "print", hasUI: false }, packet, frozen, stored, channels: [] })
+    const r = await requestApproval({ ctx: { mode: "print", hasUI: false }, packet, frozen, held: stored, channels: [] })
     expect(r.status).toBe("current")
   })
   test("asks the channel and returns its answer with the key", async () => {
-    const r = await requestApproval({ ctx: { mode: "rpc", hasUI: true }, packet, frozen, stored: null, channels: [channel("approve")] })
+    const r = await requestApproval({ ctx: { mode: "rpc", hasUI: true }, packet, frozen, held: null, channels: [channel("approve")] })
     expect(r).toEqual({ status: "approved", key: approvalKey(packet, frozen) })
-    const a = await requestApproval({ ctx: { mode: "rpc", hasUI: true }, packet, frozen, stored: null, channels: [channel("abort")] })
+    const a = await requestApproval({ ctx: { mode: "rpc", hasUI: true }, packet, frozen, held: null, channels: [channel("abort")] })
     expect(a.status).toBe("abort")
   })
 })

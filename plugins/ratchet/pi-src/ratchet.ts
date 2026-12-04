@@ -9,9 +9,10 @@ import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
-import { type Deps, type Outcome, Run } from "./controller.ts"
+import { ApprovalAuthority } from "./authority.ts"
+import { APPROVAL_LOST, type Deps, type Outcome, Run } from "./controller.ts"
 import { spawnLauncher } from "./jobs.ts"
-import { compactionSummary, LoopDriver, pauseRun, realTimers, type Timers } from "./loop.ts"
+import { compactionSummary, LoopDriver, realTimers, shouldContinue, type Timers } from "./loop.ts"
 import { statusPath } from "./state.ts"
 
 export type RatchetDeps = Partial<Deps> & { timers?: Timers; pollMs?: number }
@@ -27,7 +28,7 @@ type Ctx = {
     input(title: string, placeholder?: string): Promise<string | undefined>
     custom<T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (r: T) => void) => unknown): Promise<T>
   }
-  sessionManager: { getEntries(): { type: string; customType?: string; data?: unknown }[] }
+  sessionManager: { getEntries(): { type: string; customType?: string; data?: unknown; details?: unknown }[] }
   modelRegistry?: { find?(provider: string, id: string): { cost?: { input: number; output: number } } | undefined }
 }
 
@@ -53,7 +54,6 @@ const InitSchema = Type.Object({
   concurrency: Type.Optional(Type.Integer()),
   cases: Type.Optional(Type.Array(Type.String())),
   strata: Type.Optional(Type.Record(Type.String(), Type.String())),
-  final_cases: Type.Optional(Type.Array(Type.String())),
   metrics: Type.Array(MetricSchema),
   change_paths: Type.Array(Type.String()),
   frozen_paths: Type.Optional(Type.Array(Type.String())),
@@ -61,7 +61,7 @@ const InitSchema = Type.Object({
   rigor: Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("medium"), Type.Literal("full")])),
   overrides: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
   stop: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
-  pr: Type.Optional(Type.Union([Type.Literal("ready"), Type.Literal("draft"), Type.Literal("off")])),
+  pr: Type.Optional(Type.Literal("off", { description: "Only off in this release: the plugin does not open a pull request" })),
   prices: Type.Optional(Type.Record(Type.String(), Type.Object({ input: Type.Number(), output: Type.Number() }))),
 })
 
@@ -70,8 +70,11 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   let active: Run | undefined
   let registered = false
   let lastCtx: Ctx | undefined
+  // Approvals live in this object only. A reload makes a new extension instance, so a new key, so no approval.
+  const authority = overrides.authority ?? new ApprovalAuthority()
 
   const deps = (ctx: Ctx): Deps => ({
+    authority,
     now: overrides.now ?? Date.now,
     launch: overrides.launch ?? spawnLauncher(),
     useWt: overrides.useWt,
@@ -111,13 +114,36 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         }
       },
       takeWake: () => {
-        const m = run.poll()
+        const w = run.poll()
         widget()
-        return m
+        if (w && delivered(w.id)) {
+          // The session already has this message: an earlier send was not acknowledged before the restart.
+          run.ackWake(w.id)
+          return null
+        }
+        return w
       },
-      ackWake: () => run.ackWake(),
-      send: (message) => pi.sendMessage({ customType: "ratchet-gate", content: message, display: true }, { triggerTurn: true }),
+      ackWake: (id) => run.ackWake(id),
+      send: (message, id) => pi.sendMessage({ customType: "ratchet-gate", content: message, display: true, details: { wakeId: id } }, { triggerTurn: true }),
+      needsApproval: () => run.needsApproval(),
     })
+  }
+
+  /** Whether the session history holds the gate message with this wake id. */
+  const delivered = (id: string): boolean =>
+    (lastCtx?.sessionManager.getEntries() ?? []).some((e) => e.type === "custom_message" && e.customType === "ratchet-gate" && (e.details as { wakeId?: string } | undefined)?.wakeId === id)
+
+  /** After a resume or a reload: tell the agent what the run needs next, in one turn. */
+  const nudge = (run: Run): void => {
+    const s = run.state()
+    if (run.needsApproval(s)) {
+      lastCtx?.ui.notify("Ratchet needs your approval again before it continues.", "warning")
+      pi.sendMessage({ customType: "ratchet-gate", content: `${APPROVAL_LOST} Nothing runs until the user approves.`, display: true }, { triggerTurn: true })
+      return
+    }
+    if (!shouldContinue(s)) return
+    const next = s.phase === "approved" && !s.baseline.measured ? "The baseline is not measured: call ratchet_approve." : `Continue with round ${s.nextN}: ratchet_train_view, analyzer, apply, ratchet_attempt.`
+    pi.sendMessage({ customType: "ratchet-gate", content: `Ratchet run ${s.run} resumed. ${next}`, display: true }, { triggerTurn: true })
   }
 
   const withRun = <T>(fn: (run: Run) => Promise<T> | T, none: T): Promise<T> | T => (active ? fn(active) : none)
@@ -150,7 +176,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         const s = r.run.state()
         return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } }
       })
-      tool("ratchet_pilot", "Ratchet pilot", "Run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, _c, signal) => withRun((r) => r.pilot(signal), noRun))
+      tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => withRun((r) => r.pilot(ctx, signal), noRun))
       tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx) => withRun((r) => r.approve(ctx), noRun))
       tool("ratchet_train_view", "Ratchet train view", "Return the analyzer input for the next round: train rows, history, diff and reverted attempts.", Type.Object({}), () => withRun((r) => r.trainView(), noRun))
       tool(
@@ -188,6 +214,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     registerTools()
     attach(run)
     widget()
+    // Approval authority lives in memory only: after a reload the user must approve again.
+    if (run.needsApproval()) nudge(run)
   })
 
   pi.on("session_shutdown", async () => {
@@ -216,8 +244,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     try {
       const s = active.state()
       if (s.phase === "approved" || s.phase === "running") {
-        pauseRun(s, (overrides.now ?? Date.now)())
-        active.save(s)
+        active.pause()
         lastCtx?.ui.notify("Ratchet run paused. /ratchet resume continues it.", "info")
         widget()
       }
@@ -253,6 +280,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         if (word === "finalize") return void ctx.ui.notify("/ratchet finalize is not part of this release.", "warning")
         const out = word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : run.finish()
         widget()
+        if (word === "resume" && out.ok) nudge(run)
         return void ctx.ui.notify(out.text, out.ok ? "info" : "error")
       }
       registerTools()

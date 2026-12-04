@@ -6,10 +6,12 @@
  */
 
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { type ApprovalChannel, buildPacket, type DialogContext, packetMarkdown, piDialogChannel, requestApproval, type SetupPacket } from "./approvals.ts"
+import { type ApprovalChannel, buildPacket, buildPilotPacket, type DialogContext, packetMarkdown, piDialogChannel, requestApproval, type SetupPacket } from "./approvals.ts"
 import { ensureArm, removeArms } from "./arms.ts"
+import { type ApprovalAuthority, type ApprovedSnapshot, sameConfig } from "./authority.ts"
 import { type ConfigResult, type RunConfig, validateConfig } from "./config.ts"
 import { resolveBudget } from "./engine/budget.ts"
 import { buildPolicyInput, comparisonFor, type GateSettings, guardUses, missingForRows, targetDeltas } from "./engine/gate-input.ts"
@@ -17,13 +19,14 @@ import { type Decision, decideRatchet } from "./engine/policy-ratchet.ts"
 import { buildReportMd, buildStatusMd, type ReportInput, type ResultSummary, type RoundRecord, type TargetDelta } from "./engine/report.ts"
 import { type RigorKnobs, remeasuresBaselineInRound, resolveRigor } from "./engine/rigor.ts"
 import type { ResultRow, Slot } from "./engine/rows.ts"
-import { type ModelPrice, totalSpend } from "./engine/spend.ts"
+import type { ModelPrice } from "./engine/spend.ts"
 import { makeSplit } from "./engine/split.ts"
 import { confidenceInterval, hasInterval } from "./engine/stats.ts"
 import { activeElapsedMs, evaluateStop, type StopState } from "./engine/stop.ts"
-import { isAlive, type JobSpec, type Launcher, readDone } from "./jobs.ts"
+import { failedDone, isAlive, type JobSpec, type Launcher, readDone } from "./jobs.ts"
 import { runPilot } from "./pilot.ts"
-import { configPath, newState, type Pending, type PendingKind, type RunState, readState, reportPath, stateDir, statePath, statusPath, writeJsonAtomic, writeState, writeTextAtomic } from "./state.ts"
+import { allRunRows, readRows, runSpend as scanRunSpend } from "./spend-scan.ts"
+import { configPath, newState, type Pending, type PendingKind, type RunState, readState, reportPath, stateDir, statePath, statusPath, type Wake, writeJsonAtomic, writeState, writeTextAtomic } from "./state.ts"
 import { changedFiles, checkChangePaths, commitAttempt, createRunWorkspace, frozenHashChanges, hashFrozenPaths, type RunWorkspace, resetToBest, saveAttemptRef } from "./workspace.ts"
 
 export type Deps = {
@@ -31,6 +34,8 @@ export type Deps = {
   launch: Launcher
   registry?: (model: string) => ModelPrice | undefined
   useWt?: boolean
+  /** Where approvals live: in memory, keyed, never on disk. */
+  authority: ApprovalAuthority
   /** Parent directory of new run worktrees. Default: a sibling of the repository. */
   worktreeRoot?: string
 }
@@ -41,28 +46,23 @@ const fail = (text: string): Outcome => ({ ok: false, text })
 const ok = (text: string, details?: Record<string, unknown>): Outcome => ({ ok: true, text, details })
 
 const MAX_RESUME_RERUNS = 2
+/** A job without a process id that has no completion after this long is lost. */
+const NO_PID_GRACE_MS = 5000
+
+export const APPROVAL_LOST =
+  "This session holds no approval for the run (the extension was reloaded or restarted, or the setup changed). The user must approve again: call ratchet_approve."
+
+const UNSUPPORTED_CONFIG = (raw: unknown): string[] => {
+  const r = (raw ?? {}) as { final_cases?: unknown; pr?: unknown }
+  const errors: string[] = []
+  if (Array.isArray(r.final_cases) && r.final_cases.length > 0) errors.push("final_cases are not supported in this release: the final holdout measurement is not implemented yet. Remove final_cases.")
+  if (r.pr !== undefined && r.pr !== "off") errors.push('pr must be "off" in this release: the plugin does not open a pull request yet. Open it from the run branch.')
+  return errors
+}
 const DIFF_LIMIT = 20_000
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
-}
-
-/** Rows of a results file; the latest row of a slot wins, so a rerun can replace a slot. */
-function readRows(file: string, dedupe = true): ResultRow[] {
-  if (!existsSync(file)) return []
-  const rows: ResultRow[] = []
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (line.trim() === "") continue
-    try {
-      rows.push(JSON.parse(line) as ResultRow)
-    } catch {
-      // A partial last line from a killed worker is ignored.
-    }
-  }
-  if (!dedupe) return rows
-  const bySlot = new Map<string, ResultRow>()
-  for (const r of rows) bySlot.set(`${r.case}\u0000${r.rep}`, r)
-  return [...bySlot.values()]
 }
 
 const expected = (cases: readonly string[], reps: number, fromRep = 0): Slot[] =>
@@ -84,16 +84,38 @@ export class Run {
   get dir(): string {
     return stateDir(this.worktree, this.run)
   }
+  /**
+   * The state. While this session holds an approval, the split, budgets and frozen hashes are the approved
+   * ones, whatever the file says; the file is only a record.
+   */
   state(): RunState {
     const s = readState(statePath(this.worktree, this.run))
     if (!s) throw new Error(`no state for run ${this.run}`)
+    const a = this.approvedRun()
+    if (a) {
+      s.split = a.split
+      s.budgets = a.budgets
+      s.frozen = a.frozen
+    }
     return s
+  }
+  approvedRun(): ApprovedSnapshot | undefined {
+    return this.deps.authority.verify(this.run, "run")
+  }
+  /** The run needs the user's approval in this session before anything launches or gates. */
+  needsApproval(s: RunState = this.state()): boolean {
+    return (s.phase === "approved" || s.phase === "running") && !this.approvedRun()
   }
   save(s: RunState): void {
     writeState(statePath(this.worktree, this.run), s)
   }
-  config(): RunConfig {
+  /** The config file as it is now. It is a proposal until the user approves it. */
+  diskConfig(): RunConfig {
     return JSON.parse(readFileSync(configPath(this.worktree, this.run), "utf8")) as RunConfig
+  }
+  /** The approved config when this session holds an approval, else the file. */
+  config(): RunConfig {
+    return this.approvedRun()?.config ?? this.diskConfig()
   }
   ws(s: RunState): RunWorkspace {
     return { repo: s.repo, path: s.worktree, run: s.run, branch: s.branch }
@@ -112,11 +134,28 @@ export class Run {
   private book(c: RunConfig) {
     return { overrides: c.prices, registry: this.deps.registry }
   }
+  /** Why a launch must not go ahead, or undefined. Checked before every launch. */
+  launchBlocker(s: RunState): string | undefined {
+    const a = this.approvedRun()
+    if (!a) return APPROVAL_LOST
+    let disk: unknown
+    try {
+      disk = this.diskConfig()
+    } catch {
+      return "config.json is unreadable: the approved setup cannot be checked. Call ratchet_approve."
+    }
+    if (!sameConfig(a.config, disk)) return "config.json changed after the approval. Restore it, or call ratchet_approve for a new approval."
+    const changes = frozenHashChanges(a.frozen, hashFrozenPaths(s.worktree, this.frozenPatterns(a.config)))
+    if (changes.length > 0) return `Frozen path changed: ${changes.join(", ")}. Revert it, or call ratchet_approve for a new approval.`
+    return undefined
+  }
 
   // ------------------------------------------------------------------ init
 
   static init(raw: unknown, repoCwd: string, deps: Deps): { ok: true; run: Run; config: RunConfig } | { ok: false; errors: string[] } {
-    const parsed: ConfigResult = validateConfig(raw)
+    const unsupported = UNSUPPORTED_CONFIG(raw)
+    if (unsupported.length > 0) return { ok: false, errors: unsupported }
+    const parsed: ConfigResult = validateConfig({ ...(raw as object), pr: "off" })
     if (!parsed.ok) return parsed
     const config = parsed.config
     const repo = git(repoCwd, ["rev-parse", "--show-toplevel"])
@@ -138,16 +177,36 @@ export class Run {
 
   // ------------------------------------------------------------------ pilot
 
-  async pilot(signal?: AbortSignal): Promise<Outcome> {
+  /** The pilot runs the command, so the user confirms the exact command first. */
+  async pilot(ctx: DialogContext, signal?: AbortSignal, channels?: ApprovalChannel[]): Promise<Outcome> {
     const s = this.state()
-    const c = this.config()
     if (s.phase === "finished") return fail("the run is finished")
     if (s.pending) return fail("a measurement is running; wait for its gate message")
-    const result = await runPilot({ config: c, cwd: s.worktree, runDir: join(this.dir, "pilot"), registry: this.deps.registry, signal })
+    const c = this.diskConfig()
+    const frozen = hashFrozenPaths(s.worktree, this.frozenPatterns(c))
+    const packet = buildPilotPacket(c, frozen.files)
+    const held = this.deps.authority.verify(this.run, "pilot")
+    const asked = await requestApproval({
+      ctx,
+      packet,
+      frozen,
+      held: held?.packetKey ?? null,
+      channels: channels ?? [piDialogChannel(ctx, join(this.dir, "pilot-setup.md"))],
+    })
+    if (asked.status === "no_ui") return fail("There is no UI to confirm the pilot command. Run the pilot in an interactive or RPC session.")
+    if (asked.status === "abort") return fail("The user declined to run the pilot command. Ask what to change.")
+    if (asked.status === "revise") return fail(`The user asked for changes: ${asked.feedback || "(no feedback)"}. Call ratchet_init with a new run id and the revised config.`)
+    this.deps.authority.record(this.run, { scope: "pilot", config: c, frozen, split: null, budgets: {}, packetKey: asked.key })
+    // From here on the pilot runs the confirmed snapshot, not a re-read of the file.
+    const snap = this.deps.authority.verify(this.run, "pilot")
+    if (!snap) return fail(APPROVAL_LOST)
+    if (!sameConfig(snap.config, this.diskConfig())) return fail("config.json changed while the user confirmed the pilot. Call ratchet_pilot again.")
+    const result = await runPilot({ config: snap.config, cwd: s.worktree, runDir: join(this.dir, "pilot"), registry: this.deps.registry, signal })
     if (!result.ok) return fail(`Pilot failed:\n- ${result.errors.join("\n- ")}`)
-    s.pilot = { baselineMeans: result.baselineMeans, table: result.table, at: this.deps.now() }
-    if (s.phase === "init") s.phase = "piloted"
-    this.save(s)
+    const fresh = this.state()
+    fresh.pilot = { baselineMeans: result.baselineMeans, table: result.table, at: this.deps.now() }
+    if (fresh.phase === "init") fresh.phase = "piloted"
+    this.save(fresh)
     const lines = result.table.map((r) =>
       r.ok
         ? `${r.preset}: ${r.kind === "mde" ? "MDE" : "minimum effect"} ${Object.entries(r.threshold).map(([k, v]) => `${k} ${v === null ? "n/a" : Number(v.toPrecision(3))}`).join(", ")}; round ${Math.round(r.roundSeconds)}s ${r.roundUsd.toFixed(4)} USD; run ${Math.round(r.runSeconds)}s ${r.runUsd.toFixed(4)} USD`
@@ -174,10 +233,11 @@ export class Run {
 
   async approve(ctx: DialogContext, channels?: ApprovalChannel[]): Promise<Outcome> {
     const s = this.state()
-    const c = this.config()
+    const c = this.diskConfig()
     if (s.phase === "finished") return fail("the run is finished")
     if (!s.pilot) return fail("run ratchet_pilot first: the setup packet shows its table")
-    if (s.pending) return fail("a measurement is running; wait for its gate message")
+    // After a reload the user may confirm the setup of a run that has a measurement in flight.
+    if (s.pending && !this.needsApproval(s)) return fail("a measurement is running; wait for its gate message")
     const k = this.knobs(c)
     const budgets: Record<string, number> = {}
     for (const m of c.metrics)
@@ -186,33 +246,37 @@ export class Run {
         if (!r.ok) return fail(`guard ${m.name}: ${r.reason}`)
         budgets[m.name] = r.limit
       }
-    const split = s.split ?? (k.split.enabled ? makeSplit(c.cases, c.strata, k.split.testFraction) : null)
+    const held = this.approvedRun()
+    const split = held?.split ?? s.split ?? (k.split.enabled ? makeSplit(c.cases, c.strata, k.split.testFraction) : null)
     const { packet, frozen } = this.packet(s, c, k, split, budgets)
     const setup = join(this.dir, "setup.md")
     const result = await requestApproval({
       ctx,
       packet,
       frozen,
-      stored: s.approval?.key ?? null,
+      held: held?.packetKey ?? null,
       channels: channels ?? [piDialogChannel(ctx, setup)],
     })
-    if (result.status === "no_ui") return fail("There is no UI to approve the setup and the approval is not current. Approve in an interactive or RPC session.")
+    if (result.status === "no_ui") return fail("There is no UI to approve the setup and this session holds no approval for it. Approve in an interactive or RPC session.")
     if (result.status === "abort") return fail("The user aborted the setup. Do not start the run; ask what to change.")
-    if (result.status === "revise") return fail(`The user asked for changes: ${result.feedback || "(no feedback)"}. Revise the config and call ratchet_approve again.`)
-    const reapproval = s.phase === "running" || s.phase === "approved"
-    s.approval = { key: result.key, atMs: this.deps.now() }
-    s.frozen = frozen
-    s.budgets = budgets
-    s.split = split
-    if (!reapproval) s.phase = "approved"
-    if (result.status === "current" && reapproval) {
-      this.save(s)
-      return ok("The approval is current. Nothing to do.")
-    }
+    if (result.status === "revise") return fail(`The user asked for changes: ${result.feedback || "(no feedback)"}. The config cannot be edited in place: call ratchet_init with a new run id and the revised config, then ratchet_pilot and ratchet_approve.`)
+    const inRun = s.phase === "running" || s.phase === "approved"
+    // The same packet that an earlier session approved: the user confirmed it again after a reload, so nothing is remeasured.
+    const restored = result.status === "approved" && inRun && s.approval?.key === result.key
+    const reapproval = inRun && !restored
+    if (s.pending && reapproval) return fail("The setup changed while a measurement is running. Wait for its gate message, then call ratchet_approve.")
+    this.deps.authority.record(this.run, { scope: "run", config: c, frozen, split, budgets, packetKey: result.key })
+    const fresh = this.state()
+    fresh.approval = { key: result.key, atMs: this.deps.now() }
+    fresh.frozen = frozen
+    fresh.budgets = budgets
+    fresh.split = split
+    if (!inRun) fresh.phase = "approved"
     writeFileSync(setup, packetMarkdown(packet, result.key))
-    this.save(s)
-    if (!s.baseline.measured || reapproval) return this.startBaseline(reapproval)
-    return ok("Approved.")
+    this.save(fresh)
+    const needsBaseline = fresh.phase === "approved" && !fresh.baseline.measured && !fresh.pending
+    if (reapproval || needsBaseline) return this.startBaseline(reapproval)
+    return ok(restored ? "Approval restored for this session. The run continues." : "The approval is current. Nothing to do.")
   }
 
   /** Measure the baseline at the approved rigor. After a re-approval it also re-measures the best. */
@@ -220,8 +284,9 @@ export class Run {
     const s = this.state()
     const c = this.config()
     const k = this.knobs(c)
-    const ws = this.ws(s)
     const arms: Pending["arms"] = [{ role: "baseline", variant: "baseline", sha: s.baseline.sha }]
+    const blocked = this.launchBlocker(s)
+    if (blocked) return fail(blocked)
     if (reapproval) {
       // Measurements under the old contract do not compare with new ones: archive them first.
       const stamp = this.deps.now()
@@ -234,8 +299,8 @@ export class Run {
       if (s.best.variant !== "baseline") arms.push({ role: "parent", variant: s.best.variant, sha: s.best.sha })
       s.baseline.measured = false
     }
-    void ws
-    this.launch(s, c, k, { kind: "baseline", n: 0, arms, reps: k.reps, reruns: 0, interleave: false })
+    const err = this.launch(s, c, k, { kind: "baseline", n: 0, arms, reps: k.reps, reruns: 0, interleave: false })
+    if (err) return fail(err)
     return ok(`Approved. Measuring the baseline (${k.reps} reps over ${c.cases.length} case${c.cases.length === 1 ? "" : "s"}). The session wakes with the baseline result.`)
   }
 
@@ -245,26 +310,52 @@ export class Run {
     return arm.role === "candidate" || arm.sha === git(s.worktree, ["rev-parse", "HEAD"]) ? s.worktree : ensureArm(this.ws(s), arm.sha)
   }
 
+  /** Prices the worker needs to count spend: the config's, and the registry's for every model seen so far. */
+  private priceTable(c: RunConfig): Record<string, ModelPrice> {
+    const out: Record<string, ModelPrice> = {}
+    for (const row of allRunRows(this.dir)) {
+      const m = row.model
+      if (m === undefined || out[m] !== undefined) continue
+      const price = this.deps.registry?.(m)
+      if (price) out[m] = price
+    }
+    return { ...out, ...c.prices }
+  }
+
+  /**
+   * Start a worker from the approved snapshot. `plan` lists the runners: by default one over every arm; a
+   * retry has one per distinct set of missing slots. Returns an error text, or null when the job runs.
+   */
   private launch(
     s: RunState,
-    c: RunConfig,
+    _c: RunConfig,
     k: RigorKnobs,
-    job: { kind: PendingKind; n: number; arms: Pending["arms"]; reps: number; reruns: number; interleave: boolean; onlySlots?: Slot[]; rerunKind?: "resume" | "double_reps" },
-  ): void {
+    job: { kind: PendingKind; n: number; arms: Pending["arms"]; reps: number; reruns: number; interleave: boolean; plan?: { variants: string[]; onlySlots?: Slot[] }[]; rerunKind?: "resume" | "double_reps" },
+  ): string | null {
+    const blocked = this.launchBlocker(s)
+    if (blocked) return blocked
+    // SAFETY: `launchBlocker` returned undefined, so the approval is held.
+    const snap = this.approvedRun() as ApprovedSnapshot
+    const c = snap.config
     const id = `${job.kind}-${job.n}-${job.reruns}-${this.deps.now()}`
     const dir = join(this.dir, "jobs")
     mkdirSync(dir, { recursive: true })
-    const train = s.split?.train ?? c.cases
+    const train = snap.split?.train ?? c.cases
+    const armOf = (variant: string) => job.arms.find((a) => a.variant === variant) as Pending["arms"][number]
+    const plan = job.plan ?? [{ variants: job.arms.map((a) => a.variant) }]
+    const elapsed = activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: this.deps.now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs })
     const spec: JobSpec = {
       id,
       jobFile: join(dir, `${id}.job.json`),
       doneFile: join(dir, `${id}.done.json`),
       stopFile: join(dir, `${id}.stop`),
-      runner: {
+      runDir: this.dir,
+      limits: { deadlineAtMs: this.deps.now() + Math.max(0, c.stop.maxWallMs - elapsed), maxUsd: c.stop.maxUsd, prices: this.priceTable(c) },
+      runners: plan.map((g) => ({
         run: c.run,
         command: c.command,
         runDir: this.dir,
-        arms: job.arms.map((a) => ({ variant: a.variant, cwd: this.cwdFor(s, a) })),
+        arms: g.variants.map((v) => ({ variant: v, cwd: this.cwdFor(s, armOf(v)) })),
         cases: c.cases,
         reps: job.reps,
         interleave: job.interleave,
@@ -272,10 +363,12 @@ export class Run {
         timeoutMs: c.timeoutMs,
         concurrency: k.concurrency,
         traceCases: train,
-        onlySlots: job.onlySlots,
-      },
+        onlySlots: g.onlySlots,
+      })),
     }
-    const { pid } = this.deps.launch(spec)
+    const { pid, error } = this.deps.launch(spec)
+    // A worker that never started leaves no completion: write one, so the poller reports it and a retry can follow.
+    if (error !== undefined && !existsSync(spec.doneFile)) writeJsonAtomic(spec.doneFile, failedDone(spec, `the worker did not start: ${error}`, this.deps.now()))
     s.pending = {
       id,
       kind: job.kind,
@@ -292,12 +385,13 @@ export class Run {
       pid,
     }
     this.save(s)
+    return null
   }
 
   // ------------------------------------------------------------------ rounds
 
-  private stopState(s: RunState, _c: RunConfig): StopState {
-    const elapsed = activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: this.deps.now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs })
+  private stopState(s: RunState, _c: RunConfig, atMs?: number): StopState {
+    const elapsed = activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: atMs ?? this.deps.now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs })
     return {
       mode: "ratchet",
       revertsInRow: s.revertsInRow,
@@ -311,6 +405,10 @@ export class Run {
 
   attempt(input: { summary: string; reason: string }): Outcome {
     const s = this.state()
+    if (s.phase === "approved" || s.phase === "running") {
+      const blocked = this.launchBlocker(s)
+      if (blocked) return fail(blocked)
+    }
     const c = this.config()
     const k = this.knobs(c)
     if (s.phase !== "running") return fail(s.phase === "approved" ? "the baseline is still being measured; wait for its gate message" : `the run is ${s.phase}; ratchet_attempt needs an approved run`)
@@ -319,8 +417,6 @@ export class Run {
     const stop = evaluateStop(this.stopState(s, c), c.stop)
     if (stop.stop || s.stopped.length > 0) return fail(`A stop rule fired: ${[...s.stopped, ...stop.fired].map((f) => f.rule).join(", ")}. Call ratchet_finish.`)
     if (s.finishRequested) return fail("finish was requested; call ratchet_finish")
-    const changes = frozenHashChanges(s.frozen ?? { files: {}, combined: "" }, hashFrozenPaths(s.worktree, this.frozenPatterns(c)))
-    if (changes.length > 0) return fail(`Frozen path changed: ${changes.join(", ")}. Revert it, or call ratchet_approve for a new approval.`)
     const ws = this.ws(s)
     const files = changedFiles(ws, s.best.sha)
     if (files.length === 0) return fail("no change to attempt: the worktree matches the best commit")
@@ -355,7 +451,16 @@ export class Run {
     if (k.interleave) arms.push({ role: "parent", variant: `${s.best.variant}@${n}`, sha: s.best.sha })
     arms.push({ role: "candidate", variant, sha })
     if (remeasuresBaselineInRound(k, n) && !parentIsBaseline) arms.push({ role: "baseline", variant: `baseline@${n}`, sha: s.baseline.sha })
-    this.launch(s, c, k, { kind: "round", n, arms, reps: k.reps, reruns: 0, interleave: k.interleave })
+    const err = this.launch(s, c, k, { kind: "round", n, arms, reps: k.reps, reruns: 0, interleave: k.interleave })
+    if (err) {
+      // Nothing launched: the attempt is withdrawn, so the run is not stuck on a round that never started.
+      const back = this.state()
+      back.rounds = back.rounds.filter((r) => r.n !== n)
+      back.nextN = n
+      this.save(back)
+      resetToBest(ws, s.best.sha)
+      return fail(`${err} The attempt ${variant} was withdrawn; apply the change again after the approval.`)
+    }
     this.writeStatus()
     return ok(`Attempt ${variant} committed (${sha.slice(0, 10)}), ref ${ref}. Measuring ${arms.length} arm${arms.length === 1 ? "" : "s"} in the background. The session wakes with the gate result; do not call tools until then.`, { variant, ref })
   }
@@ -429,7 +534,7 @@ export class Run {
 
   // ------------------------------------------------------------------ gate
 
-  private settings(s: RunState, c: RunConfig, k: RigorKnobs, interleaved: boolean): GateSettings {
+  private settings(s: RunState, c: RunConfig, k: RigorKnobs, interleaved: boolean, baselineInterleaved = interleaved): GateSettings {
     return {
       metrics: c.metrics.map((m) => ({ name: m.name, role: m.role, direction: m.direction })),
       cases: c.cases,
@@ -438,46 +543,43 @@ export class Run {
       level: k.level,
       minEffectFraction: k.minEffectFraction,
       interleaved,
+      baselineInterleaved,
       budgets: s.budgets,
     }
   }
 
   private runSpend(c: RunConfig): { usd: number; unpriced: string[] } {
-    const all: ResultRow[] = []
-    const scan = (dir: string) => {
-      if (!existsSync(dir)) return
-      for (const name of readdirSync(dir)) {
-        const sub = join(dir, name)
-        if (name === "arms" || name === "jobs" || !statSync(sub).isDirectory()) continue
-        all.push(...readRows(join(sub, "results.jsonl"), false))
-      }
-    }
-    scan(this.dir)
-    scan(join(this.dir, "pilot"))
-    const t = totalSpend(all, this.book(c))
-    return { usd: t.usd, unpriced: t.unpricedModels }
+    return scanRunSpend(this.dir, this.book(c))
   }
 
-  /** Tick: enforce wall and spend limits on a running measurement, and gate a finished one. */
-  poll(): string | null {
-    const dirWake = join(this.dir, "wake.json")
+  /**
+   * Tick: gate a finished measurement and return the wake that reports it. A gate waits while the run is
+   * paused or holds no approval. The worker enforces the wall and spend caps itself; this only writes the
+   * stop file as well and notices a lost worker.
+   */
+  poll(): Wake | null {
     let s: RunState
     try {
       s = this.state()
     } catch {
       return null
     }
-    if (s.pausedSinceMs !== null) return null
-    if (existsSync(dirWake)) {
-      try {
-        return (JSON.parse(readFileSync(dirWake, "utf8")) as { message: string }).message
-      } catch {
-        rmSync(dirWake, { force: true })
-      }
-    }
+    if (s.wake) return s.wake
     const p = s.pending
+    const stoppedForPause = (): boolean => {
+      if (!p?.suspend || p.suspended || !readDone(p.doneFile)?.stopped) return false
+      p.suspended = true
+      this.save(s)
+      return true
+    }
+    if (s.pausedSinceMs !== null) {
+      stoppedForPause()
+      return null
+    }
     if (!p) return null
+    if (this.needsApproval(s)) return null
     const c = this.config()
+    if (p.suspended || stoppedForPause()) return this.relaunchSuspended(s, c)
     const done = readDone(p.doneFile)
     if (!done) {
       const stop = evaluateStop({ ...this.stopState(s, c), spentUsd: this.runSpend(c).usd }, c.stop)
@@ -486,62 +588,76 @@ export class Run {
         p.stopRequested = true
         this.save(s)
       }
-      if (p.pid !== undefined && !isAlive(p.pid) && this.deps.now() - p.startedAtMs > 1000) {
+      const age = this.deps.now() - p.startedAtMs
+      if (p.pid !== undefined && !isAlive(p.pid) && age > 1000) {
         // The worker died without a completion file. Gate what it wrote; missing slots rerun.
-        return this.complete(s, c, { stopped: false, lost: true })
+        return this.complete(s, c, { stopped: false, lost: true, error: "the worker exited without a result" })
       }
+      if (p.pid === undefined && age > NO_PID_GRACE_MS) return this.complete(s, c, { stopped: false, lost: true, error: "the worker never started (no process id)" })
       return null
     }
-    return this.complete(s, c, { stopped: done.stopped, lost: !done.ok })
+    return this.complete(s, c, { stopped: done.stopped, lost: !done.ok, error: done.error, atMs: done.finishedAtMs > 0 ? done.finishedAtMs : undefined })
   }
 
-  private wake(message: string): string {
-    writeJsonAtomic(join(this.dir, "wake.json"), { message, at: this.deps.now() })
-    return message
+  /** Save `message` with the transition in `s` (the caller saves), so a crash cannot strand or lose it. */
+  private setWake(s: RunState, message: string): Wake {
+    s.wake = { id: randomUUID(), message, at: this.deps.now() }
+    return s.wake
   }
 
-  ackWake(): void {
-    rmSync(join(this.dir, "wake.json"), { force: true })
+  /** The session has the wake: forget it. A stale id is ignored. */
+  ackWake(id: string): void {
+    const s = this.state()
+    if (s.wake?.id !== id) return
+    s.wake = null
+    this.save(s)
   }
 
-  private complete(s: RunState, c: RunConfig, how: { stopped: boolean; lost: boolean }): string | null {
+  private complete(s: RunState, c: RunConfig, how: { stopped: boolean; lost: boolean; error?: string; atMs?: number }): Wake | null {
     const p = s.pending as Pending
     const k = this.knobs(c)
     const spend = this.runSpend(c)
     const spentBefore = s.spend.usd
     s.spend = { usd: spend.usd, unpricedModels: spend.unpriced }
 
-    if (how.stopped) return this.discard(s, c, p)
+    // A round that ran past a cap is discarded, whether or not the worker noticed in time.
+    const capped = evaluateStop({ ...this.stopState(s, c, how.atMs), spentUsd: spend.usd }, c.stop).fired.some((f) => f.rule === "max_wall" || f.rule === "max_usd" || f.rule === "unpriced_model")
+    if (how.stopped || capped) return this.discard(s, c, p)
 
     const reps = p.expectedReps
-    const slotsOf = (_arm: Pending["arms"][number]) => expected(c.cases, reps)
-    const missingArms = p.arms.filter((a) => missingForRows(slotsOf(a), this.rows(a.variant)).length > 0)
+    const slotsOf = () => expected(c.cases, reps)
+    const missingBy = new Map(p.arms.map((a) => [a.variant, missingForRows(slotsOf(), this.rows(a.variant))] as const))
+    const missingArms = p.arms.filter((a) => (missingBy.get(a.variant) ?? []).length > 0)
     const rerunKind = p.rerunKind
 
     if (p.kind === "baseline") {
-      if (missingArms.length > 0) return this.rerunOrFail(s, c, k, p, missingArms, how)
+      if (missingArms.length > 0) return this.retry(s, c, k, p, missingArms, how)
       s.baseline.measured = true
       s.phase = "running"
       s.pending = null
-      this.save(s)
-      this.writeStatus()
       const means = Object.fromEntries(c.metrics.filter((m) => m.role !== "gate").map((m) => [m.name, this.mean(this.rows("baseline"), m.name)]))
-      return this.wake(`Baseline measured: ${JSON.stringify(means)}. Split: ${s.split ? `${s.split.train.length} train, ${s.split.test.length} test` : "none"}. Start round ${s.nextN}: ratchet_train_view, analyzer, apply, ratchet_attempt.`)
+      return this.finishGate(s, c, `Baseline measured: ${JSON.stringify(means)}. Split: ${s.split ? `${s.split.train.length} train, ${s.split.test.length} test` : "none"}. Start round ${s.nextN}: ratchet_train_view, analyzer, apply, ratchet_attempt.`)
     }
 
     const round = s.rounds.find((r) => r.n === p.n) as RoundRecord
-    if (missingArms.length > 0 && p.reruns < MAX_RESUME_RERUNS) return this.rerunOrFail(s, c, k, p, missingArms, how)
+    if (missingArms.length > 0 && p.reruns < MAX_RESUME_RERUNS) return this.retry(s, c, k, p, missingArms, how)
 
     const candidate = this.rows(p.variant)
     const parentArm = p.arms.find((a) => a.role === "parent")
     const baseArm = p.arms.find((a) => a.role === "baseline")
+    // When the best is the baseline, the parent arm is the baseline measured in this very round.
+    const parentIsBaseline = parentArm !== undefined && parentArm.sha === s.baseline.sha
     const reference = parentArm ? this.rows(parentArm.variant) : this.rows(s.best.variant)
-    const baseline = baseArm ? this.rows(baseArm.variant) : this.rows("baseline")
-    const gs = this.settings(s, c, k, k.interleave)
-    const missing = missingForRows(slotsOf(p.arms[0] as Pending["arms"][number]), candidate)
+    const freshBaseline = baseArm ?? (parentIsBaseline ? parentArm : undefined)
+    const baseline = freshBaseline ? this.rows(freshBaseline.variant) : this.rows("baseline")
+    const gs = this.settings(s, c, k, parentArm !== undefined && k.interleave, freshBaseline !== undefined && k.interleave)
+    // A slot that any arm lacks cannot be compared: the reference and the baseline count as well as the candidate.
+    const missingSet = new Map<string, Slot>()
+    for (const slots of missingBy.values()) for (const m of slots) missingSet.set(`${m.case}\u0000${m.rep}`, m)
+    const missing = [...missingSet.values()]
     const leaked = this.testTraces(s, p.variant)
     let decision: Decision
-    const input = buildPolicyInput(gs, { candidate, reference, baseline, scheduled: expected(c.cases, reps) }, missing, p.reruns > 0 && rerunKind === "double_reps" || round.reruns > 0 && rerunKind === "double_reps")
+    const input = buildPolicyInput(gs, { candidate, reference, baseline, scheduled: slotsOf() }, missing, p.reruns > 0 && rerunKind === "double_reps" || round.reruns > 0 && rerunKind === "double_reps")
     if (leaked.length > 0) {
       decision = { action: "revert", reasons: [{ code: "gate_false", text: `test-case output holds traces: ${leaked.join(", ")}`, fromTest: false, redacted: "traces in test output" }], targets: [], guards: [], missingSlots: [] }
     } else decision = decideRatchet(input)
@@ -552,7 +668,7 @@ export class Run {
     }
     if (decision.action === "rerun") {
       // Missing slots persist after the allowed resume reruns: the candidate cannot be scored.
-      decision = { ...decision, action: "refused", reasons: [{ code: "missing_slots", text: `slots still missing after ${p.reruns} reruns`, fromTest: false, redacted: "measurement incomplete" }] }
+      decision = { ...decision, action: "refused", reasons: [{ code: "missing_slots", text: `slots still missing after ${p.reruns} reruns${how.error ? ` (${how.error})` : ""}`, fromTest: false, redacted: "measurement incomplete" }] }
     }
 
     const ws = this.ws(s)
@@ -575,9 +691,23 @@ export class Run {
     const stop = evaluateStop(this.stopState(s, c), c.stop)
     s.stopped = stop.fired.map((f) => ({ rule: f.rule, detail: f.detail }))
     s.overshootUsd = stop.overshootUsd
+    return this.finishGate(s, c, this.gateMessage(s, round, input.guards.length > 0))
+  }
+
+  /**
+   * End of a gate transition. A finish asked for during the measurement runs now, before the single write
+   * that also holds the wake, so the transition, the finish and the message land together.
+   */
+  private finishGate(s: RunState, c: RunConfig, message: string): Wake {
+    let text = message
+    if (s.finishRequested && s.phase !== "finished") {
+      const done = this.finalizeInto(s, c)
+      text = `${message} ${done.text}`
+    }
+    const wake = this.setWake(s, text)
     this.save(s)
     this.writeStatus()
-    return this.wake(this.gateMessage(s, round, input.guards.length > 0))
+    return wake
   }
 
   private mean(rows: readonly ResultRow[], metric: string): number {
@@ -604,28 +734,50 @@ export class Run {
     return `Round ${r.n} (${r.variant}) ${r.decision.toUpperCase()}${r.reruns > 0 ? ` after ${r.reruns} rerun${r.reruns === 1 ? "" : "s"}` : ""}: ${r.reasons.join("; ")}. Targets: ${deltas || "n/a"}.${guards} Best: ${s.best.variant}.${stop}`
   }
 
-  private rerunOrFail(s: RunState, c: RunConfig, k: RigorKnobs, p: Pending, missingArms: Pending["arms"], how: { lost: boolean }): string | null {
-    if (p.reruns >= MAX_RESUME_RERUNS) {
-      // The baseline cannot be scored: tell the agent instead of looping.
-      s.pending = null
-      this.save(s)
-      return this.wake(`The ${p.kind} measurement could not be completed after ${p.reruns} reruns${how.lost ? " (the worker was lost)" : ""}: slots are still missing in ${missingArms.map((a) => a.variant).join(", ")}. Check the harness in ${join(this.dir, p.variant, "out")}, then call ratchet_approve again.`)
+  /** One runner per distinct set of missing slots, so each arm reruns only its own. */
+  private missingPlan(c: RunConfig, p: Pending, missingArms: Pending["arms"]): { variants: string[]; onlySlots: Slot[] }[] {
+    const groups = new Map<string, { variants: string[]; onlySlots: Slot[] }>()
+    for (const a of missingArms) {
+      const slots = missingForRows(expected(c.cases, p.expectedReps), this.rows(a.variant))
+      const sig = slots.map((m) => `${m.case}\u0000${m.rep}`).sort().join("|")
+      const g = groups.get(sig)
+      if (g) g.variants.push(a.variant)
+      else groups.set(sig, { variants: [a.variant], onlySlots: slots })
     }
-    const slots = new Map<string, Slot>()
-    for (const a of missingArms) for (const m of missingForRows(expected(c.cases, p.expectedReps), this.rows(a.variant))) slots.set(`${m.case}\u0000${m.rep}`, m)
-    this.launch(s, c, k, { kind: "rerun", n: p.n, arms: missingArms, reps: p.expectedReps, reruns: p.reruns + 1, interleave: k.interleave, onlySlots: [...slots.values()], rerunKind: "resume" })
+    return [...groups.values()]
+  }
+
+  /**
+   * Run the slots some arm lacks. The job keeps its kind, its candidate and its arms, so the gate still
+   * compares the original arms; each arm reruns only its own missing slots.
+   */
+  private retry(s: RunState, c: RunConfig, k: RigorKnobs, p: Pending, missingArms: Pending["arms"], how: { lost: boolean; error?: string }): Wake | null {
+    if (p.reruns >= MAX_RESUME_RERUNS) {
+      // The measurement cannot be scored: tell the agent instead of looping.
+      s.pending = null
+      return this.finishGate(s, c, `The ${p.kind} measurement could not be completed after ${p.reruns} reruns${how.lost ? " (the worker was lost)" : ""}${how.error ? `: ${how.error}` : ""}. Slots are still missing in ${missingArms.map((a) => a.variant).join(", ")}. Check the harness in ${join(this.dir, p.variant, "out")}, then call ratchet_approve again.`)
+    }
+    const err = this.launch(s, c, k, { kind: p.kind, n: p.n, arms: p.arms, reps: p.expectedReps, reruns: p.reruns + 1, interleave: k.interleave, plan: this.missingPlan(c, p, missingArms), rerunKind: "resume" })
+    if (err) {
+      s.pending = null
+      return this.finishGate(s, c, `The ${p.kind} measurement could not be restarted: ${err}`)
+    }
     return null
   }
 
-  private doubleReps(s: RunState, c: RunConfig, k: RigorKnobs, p: Pending, round: RoundRecord): string | null {
+  private doubleReps(s: RunState, c: RunConfig, k: RigorKnobs, p: Pending, round: RoundRecord): Wake | null {
     round.reruns = p.reruns + 1
     const reps = p.expectedReps * 2
-    this.launch(s, c, k, { kind: "rerun", n: p.n, arms: p.arms, reps, reruns: p.reruns + 1, interleave: k.interleave, onlySlots: expected(c.cases, reps, p.expectedReps), rerunKind: "double_reps" })
+    const err = this.launch(s, c, k, { kind: p.kind, n: p.n, arms: p.arms, reps, reruns: p.reruns + 1, interleave: k.interleave, plan: [{ variants: p.arms.map((a) => a.variant), onlySlots: expected(c.cases, reps, p.expectedReps) }], rerunKind: "double_reps" })
+    if (err) {
+      s.pending = null
+      return this.discard(s, c, p, `could not restart the measurement: ${err}`)
+    }
     return null
   }
 
-  /** A stop rule fired during the measurement: no new execution launches, and the round is discarded. */
-  private discard(s: RunState, c: RunConfig, p: Pending): string {
+  /** A stop rule fired during the measurement, or the run was stopped: no new execution launches, and the round is discarded. */
+  private discard(s: RunState, c: RunConfig, p: Pending, why?: string): Wake {
     const ws = this.ws(s)
     if (p.kind !== "baseline") {
       s.rounds = s.rounds.filter((r) => r.n !== p.n)
@@ -636,9 +788,7 @@ export class Run {
     s.stopped = stop.fired.map((f) => ({ rule: f.rule, detail: f.detail }))
     s.overshootUsd = stop.overshootUsd
     s.spend.usd = this.runSpend(c).usd
-    this.save(s)
-    this.writeStatus()
-    return this.wake(`Round ${p.n} was discarded: ${s.stopped.map((x) => x.rule).join(", ") || "stopped"} fired during the measurement. Call ratchet_finish.`)
+    return this.finishGate(s, c, `Round ${p.n} was discarded: ${why ?? (`${s.stopped.map((x) => x.rule).join(", ") || "stopped"} fired during the measurement`)}. Call ratchet_finish.`)
   }
 
   // ------------------------------------------------------------------ status, pause, finish
@@ -695,7 +845,7 @@ export class Run {
     const stop = evaluateStop(this.stopState(s, c), c.stop)
     const md = buildStatusMd(this.reportInput(s, c, null, null))
     const head = [
-      `phase: ${s.phase}${s.pausedSinceMs !== null ? " (paused)" : ""}${s.pending ? `, measuring ${s.pending.variant} (${s.pending.kind})` : ""}`,
+      `phase: ${s.phase}${s.pausedSinceMs !== null ? " (paused)" : ""}${this.needsApproval(s) ? " (waiting for the user's approval in this session)" : ""}${s.pending ? `, measuring ${s.pending.variant} (${s.pending.kind})` : ""}`,
       `worktree: ${s.worktree}`,
       `stop rules: plateau ${s.revertsInRow}/${c.stop.plateau}, rounds ${s.rounds.length}/${c.stop.maxRounds}, spend ${s.spend.usd.toFixed(4)}${c.stop.maxUsd === null ? "" : `/${c.stop.maxUsd}`} USD${stop.stop ? `, FIRED: ${stop.fired.map((f) => f.rule).join(", ")}` : ""}`,
       `budgets: ${JSON.stringify(s.budgets)}`,
@@ -706,8 +856,14 @@ export class Run {
   pause(): Outcome {
     const s = this.state()
     if (s.pausedSinceMs === null) s.pausedSinceMs = this.deps.now()
+    const p = s.pending
+    if (p && !p.suspended && !readDone(p.doneFile)) {
+      // The worker stops launching and aborts what runs, so nothing is measured while the run is paused.
+      writeFileSync(p.stopFile, "pause\n")
+      p.suspend = true
+    }
     this.save(s)
-    return ok(`Run ${s.run} paused. A running measurement keeps going; its gate waits for /ratchet resume.`)
+    return ok(`Run ${s.run} paused.${p ? " The running measurement stops; /ratchet resume runs its missing slots." : ""}`)
   }
 
   resume(): Outcome {
@@ -717,7 +873,26 @@ export class Run {
       s.pausedSinceMs = null
     }
     this.save(s)
-    return ok(`Run ${s.run} resumed.`)
+    // A suspended measurement restarts from the next poll, once the run holds an approval.
+    return ok(`Run ${s.run} resumed.${this.needsApproval(s) ? ` ${APPROVAL_LOST}` : ""}`)
+  }
+
+  /** Restart the measurement that `/ratchet pause` stopped: the missing slots of each arm, the same job. */
+  private relaunchSuspended(s: RunState, c: RunConfig): Wake | null {
+    const p = s.pending as Pending
+    const k = this.knobs(c)
+    const missingArms = p.arms.filter((a) => missingForRows(expected(c.cases, p.expectedReps), this.rows(a.variant)).length > 0)
+    if (missingArms.length === 0) {
+      // The worker had finished every slot: nothing to run, gate it.
+      return this.complete(s, c, { stopped: false, lost: false })
+    }
+    // The pause is not a failure: the rerun count stays.
+    const err = this.launch(s, c, k, { kind: p.kind, n: p.n, arms: p.arms, reps: p.expectedReps, reruns: p.reruns, interleave: k.interleave, plan: this.missingPlan(c, p, missingArms), rerunKind: p.rerunKind })
+    if (err) {
+      s.pending = null
+      return this.finishGate(s, c, `The ${p.kind} measurement could not be restarted after the pause: ${err}`)
+    }
+    return null
   }
 
   /** Compare the best variant with the baseline on the test split (or all cases). */
@@ -745,8 +920,16 @@ export class Run {
     if (s.pending) {
       s.finishRequested = true
       this.save(s)
-      return ok("A measurement is running. The run finishes at the next gate; the session wakes with its result.")
+      return ok("A measurement is running. The run finishes at its gate; the session wakes with the result and the finish.")
     }
+    const out = this.finalizeInto(s, c)
+    this.save(s)
+    this.writeStatus()
+    return out
+  }
+
+  /** Write the report, leave the branch at the best commit and mark the run finished. The caller saves `s`. */
+  private finalizeInto(s: RunState, c: RunConfig): Outcome {
     const k = this.knobs(c)
     const ws = this.ws(s)
     resetToBest(ws, s.best.sha)
@@ -756,9 +939,6 @@ export class Run {
     s.phase = "finished"
     s.finishedAtMs = this.deps.now()
     s.finishRequested = false
-    this.save(s)
-    this.writeStatus()
-    const pr = c.pr === "off" ? "PR: off in the run config." : "PR: not opened by this release; open it from the run branch."
-    return ok(`Run finished at ${s.best.variant} (${s.best.sha.slice(0, 10)}) on branch ${s.branch}. Report: ${reportPath(this.worktree, this.run)}. ${pr}`, { report: reportPath(this.worktree, this.run), branch: s.branch })
+    return ok(`Run finished at ${s.best.variant} (${s.best.sha.slice(0, 10)}) on branch ${s.branch}. Report: ${reportPath(this.worktree, this.run)}. No pull request is opened by this release; open it from the run branch.`, { report: reportPath(this.worktree, this.run), branch: s.branch })
   }
 }
