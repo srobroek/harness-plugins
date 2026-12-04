@@ -8,6 +8,7 @@ import datetime as dt
 import importlib.util
 import io
 import json
+import re
 import signal
 import subprocess
 import sys
@@ -320,6 +321,42 @@ class ReviewPassTwoTests(unittest.TestCase):
     def test_markdown_escapes_tildes_and_mermaid_keeps_literal_entities(self) -> None:
         self.assertEqual(ov.md("~~gone~~"), "\\~\\~gone\\~\\~")
         self.assertEqual(ov.mermaid_text("say #quot; not"), "say #35;quot; not")
+
+
+class ReviewPassThreeTests(unittest.TestCase):
+    """Regressions from code-reviewer pass 3 on PR #284."""
+
+    def test_a_dependency_missing_from_the_export_stays_open(self) -> None:
+        rows = fixture()
+        gate = next(r for r in rows if r["id"] == "hp-42.cmd.gate-signoff")
+        gate["dependencies"].append({"issue_id": gate["id"], "depends_on_id": "external:other:ship", "type": "blocks"})
+        task = next(r for r in rows if r["id"] == "hp-42.tools.review.1")
+        task["dependencies"].append({"issue_id": task["id"], "depends_on_id": "external:other:ship", "type": "blocks"})
+        result = build(rows)
+        self.assertEqual(result["needs_you"], [])
+        tools = next(b for b in result["blocked"] if b["bead"] == "hp-42.tools")
+        self.assertEqual((tools["by"], tools["unknown"]), (["external:other:ship"], ["external:other:ship"]))
+        self.assertIn("external:other:ship (not in this ledger)", ov.render(result))
+
+    def test_marked_blocked_shows_with_an_open_sibling_prerequisite(self) -> None:
+        rows = fixture() + [row("hp-42.tools.review.2", "task", "open", parent="hp-42.tools.review", title="Second finding")]
+        task = next(r for r in rows if r["id"] == "hp-42.tools.review.1")
+        task["status"] = "blocked"
+        task["dependencies"].append({"issue_id": task["id"], "depends_on_id": "hp-42.tools.review.2", "type": "blocks"})
+        whys = {(b["bead"], b["why"]) for b in build(rows)["blocked"]}
+        self.assertIn(("hp-42.tools.review.1", "marked blocked"), whys)
+        self.assertNotIn(("hp-62", "blocking dependency"), whys)
+
+    def test_closed_beads_get_no_blocks_edge(self) -> None:
+        rows = fixture()
+        done = next(r for r in rows if r["id"] == "hp-42.render.implement.1")
+        done["dependencies"].append({"issue_id": done["id"], "depends_on_id": "hp-42.mermaid.implement.1", "type": "blocks"})
+        diagram = build(rows, closed=True, steps=True)["diagrams"][0]["mermaid"]
+        ids = dict(re.findall(r'  (n\d+)\["([^<"]+)', diagram))
+        closed = next(n for n, label in ids.items() if label.startswith("hp-42.render.implement.1 "))
+        blocker = next(n for n, label in ids.items() if label.startswith("hp-42.mermaid.implement.1 "))
+        self.assertIn("-. blocks .->", diagram)
+        self.assertNotRegex(diagram, rf"{blocker} -\. blocks \.-> {closed}\b")
 
 
 class DiagramTests(unittest.TestCase):

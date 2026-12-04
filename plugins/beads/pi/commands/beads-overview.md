@@ -6,7 +6,8 @@ Call the `beads_overview` tool for a Beads ledger overview.
 
 Map the user's arguments onto its fields:
 
-- The first word that is not a flag is `scope`. With no arguments, use the default scope, `current`.
+- Take the flags and their values first: `--type X`, `--label X`, `--stale H` and `--max-nodes N` each use the word after them.
+- The word left over that is not a flag or a flag's value is `scope`. With none left, use the default scope, `current`.
 - `--type X` and `--label X` add `X` to `type` and `label`.
 - `--steps`, `--closed` and `--json` set those fields to true.
 - `--no-prs` sets `prs` to false.

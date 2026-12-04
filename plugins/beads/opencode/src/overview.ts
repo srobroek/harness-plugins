@@ -173,7 +173,7 @@ export function overviewCommandPrompt(args: string): string {
   return [
     `Call the \`${OVERVIEW_TOOL}\` tool for a Beads ledger overview.`,
     request
-      ? `Map the user's arguments onto its fields: the first word that is not a flag is \`scope\`; \`--type X\` and \`--label X\` add to \`type\` and \`label\`; \`--steps\`, \`--closed\` and \`--json\` set those fields; \`--no-prs\` sets \`prs: false\`; \`--stale H\` and \`--max-nodes N\` set \`stale_hours\` and \`max_nodes\`. Arguments: ${request}`
+      ? `Map the user's arguments onto its fields. Take the flags and their values first: \`--type X\` and \`--label X\` add to \`type\` and \`label\`; \`--steps\`, \`--closed\` and \`--json\` set those fields; \`--no-prs\` sets \`prs: false\`; \`--stale H\` and \`--max-nodes N\` set \`stale_hours\` and \`max_nodes\`. The word left over that is not a flag or a flag's value is \`scope\`; with none left, use \`current\`. Arguments: ${request}`
       : "The user gave no arguments: use the default scope (current).",
     OVERVIEW_POSTING,
   ].join("\n\n")

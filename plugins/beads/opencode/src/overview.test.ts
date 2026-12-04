@@ -107,6 +107,13 @@ describe("overviewCommandPrompt", () => {
   test("with no arguments uses the current scope", () => {
     expect(overviewCommandPrompt("  ")).toContain("default scope (current)")
   })
+
+  test("takes flag values before the scope, so `--type task` is not read as scope `task`", () => {
+    const prompt = overviewCommandPrompt("--type task")
+    expect(prompt).toContain("Take the flags and their values first")
+    expect(prompt).toContain("not a flag or a flag's value is `scope`; with none left, use `current`")
+    expect(prompt).not.toContain("first word that is not a flag")
+  })
 })
 
 test("the shipped script sits where the bundles look for it", () => {

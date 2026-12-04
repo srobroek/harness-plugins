@@ -405,7 +405,8 @@ class Ledger:
         return None
 
     def open_blockers(self, bead: str) -> list[str]:
-        return [dst for dst in self.blockers.get(bead, []) if self.is_open(dst)]
+        """Blockers not closed; one the export does not hold, such as an `external:` ref, counts as open."""
+        return [dst for dst in self.blockers.get(bead, []) if dst not in self.rows or self.is_open(dst)]
 
     def external_blockers(self, bead: str) -> list[str]:
         """Open blockers that are not the bead's own molecule pipeline or its own feature's gate."""
@@ -632,21 +633,22 @@ def dependency_blocks(ledger: Ledger, visible: list[str]) -> list[dict[str, Any]
             "title": ledger.rows[owner].get("title", ""),
             "why": "blocking dependency",
             "by": sorted(waiting[owner]["by"], key=natural_key),
+            "unknown": sorted((b for b in waiting[owner]["by"] if b not in ledger.rows), key=natural_key),
             "waiting": sorted((b for b in waiting[owner]["beads"] if b != owner), key=natural_key),
         }
         for owner in sorted(waiting, key=natural_key)
     ]
 
 
-def status_blocks(view: View, visible: list[str]) -> list[dict[str, Any]]:
-    """Beads marked blocked with no open blocker, stale claims and deferred beads."""
+def status_blocks(view: View, visible: list[str], listed: set[str]) -> list[dict[str, Any]]:
+    """Beads marked blocked that the dependency rows do not list, stale claims and deferred beads."""
     ledger, items = view.ledger, []
     for bead in visible:
         if not ledger.is_open(bead) or ledger.kind(bead) == "gate":
             continue
         row = ledger.rows[bead]
         base = {"bead": bead, "title": row.get("title", ""), "by": []}
-        if row.get("status") == "blocked" and not ledger.open_blockers(bead):
+        if row.get("status") == "blocked" and bead not in listed:
             items.append({**base, "why": "marked blocked"})
         if bead in view.claims and view.claims[bead]["stale"]:
             items.append({**base, "why": "stale claim", "actor": row.get("assignee"), "freshness": view.claims[bead]})
@@ -709,7 +711,9 @@ def build(ledger: Ledger, opts: Options, git: GitView, prs: PrLookup, now: dt.da
     view = View(ledger, opts, git, prs, now)
     collect_claims(view, visible)
     needs_you = needs_you_items(view, scoped)
-    blocked = dependency_blocks(ledger, visible) + status_blocks(view, visible)
+    dependencies = dependency_blocks(ledger, visible)
+    listed = {b for item in dependencies for b in [item["bead"], *item["waiting"]]}
+    blocked = dependencies + status_blocks(view, visible, listed)
     result: dict[str, Any] = {
         "repo": git.repo,
         "generated_at": now.strftime("%Y-%m-%d %H:%MZ"),
@@ -982,7 +986,7 @@ def mermaid(ledger: Ledger, nodes: list[str], visible: set[str], claims: dict[st
         if parent is not None and (parent, bead, "p") not in seen:
             seen.add((parent, bead, "p"))
             edges.append(f"  {ids[parent]} --> {ids[bead]}")
-    for src in sorted(visible, key=natural_key):
+    for src in sorted((b for b in visible if ledger.is_open(b)), key=natural_key):
         for dst in ledger.external_blockers(src):
             a, b = rep(dst), rep(src)
             if a is None or b is None or a == b or (a, b, "b") in seen:
@@ -1081,7 +1085,8 @@ def blocked_cells(item: dict[str, Any]) -> tuple[str, str]:
     if item.get("waiting"):
         count = len(item["waiting"])
         text += f" ({count} waiting)"
-    return text, ", ".join(md(b, None) for b in item["by"]) or "—"
+    unknown = set(item.get("unknown", []))
+    return text, ", ".join(md(b, None) + (" (not in this ledger)" if b in unknown else "") for b in item["by"]) or "—"
 
 
 def render_blocked(items: list[dict[str, Any]]) -> list[str]:
