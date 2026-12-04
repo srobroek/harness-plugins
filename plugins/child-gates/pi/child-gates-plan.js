@@ -93,7 +93,8 @@ function registrationOrder(packageNames, extras) {
   const leading = LEADING_PACKAGES;
   return [...new Set([...packageNames.filter((name) => leading.includes(name)), ...extras, ...packageNames.filter((name) => !leading.includes(name))])];
 }
-var RETIRED_PACKAGES = ["@srobroek/pi-chezmoi-editor", "@srobroek/pi-safety"];
+var DELETED_PACKAGE = "@srobroek/pi-safety";
+var RETIRED_PACKAGES = ["@srobroek/pi-chezmoi-editor", DELETED_PACKAGE];
 function isStringArray(value) {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
@@ -108,6 +109,7 @@ function buildRegistrationPlan(readPackage, extraPackages = [], packageNames = D
   const missingPackages = [];
   const brokenPackages = [];
   const retiredPackages = [];
+  const retiredState = { listed: [], installed: [] };
   const seenPackages = new Set;
   const seenPaths = new Set(skipPaths);
   for (const name of registrationOrder(packageNames, extraPackages)) {
@@ -116,6 +118,7 @@ function buildRegistrationPlan(readPackage, extraPackages = [], packageNames = D
     seenPackages.add(name);
     if (RETIRED_PACKAGES.includes(name)) {
       retiredPackages.push(name);
+      retiredState.listed.push(name);
       continue;
     }
     const installed = readPackage(name);
@@ -151,10 +154,13 @@ function buildRegistrationPlan(readPackage, extraPackages = [], packageNames = D
       registeredPackages.push(name);
   }
   for (const name of RETIRED_PACKAGES) {
-    if (!seenPackages.has(name) && readPackage(name))
+    if (!readPackage(name))
+      continue;
+    retiredState.installed.push(name);
+    if (!seenPackages.has(name))
       retiredPackages.push(name);
   }
-  return { extensions, registeredPackages, missingPackages, brokenPackages, retiredPackages };
+  return { extensions, registeredPackages, missingPackages, brokenPackages, retiredPackages, retiredState };
 }
 function resolveInside(root, extension) {
   try {

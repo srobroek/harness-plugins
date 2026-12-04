@@ -532,7 +532,23 @@ function registrationOrder(packageNames, extras) {
   const leading = LEADING_PACKAGES;
   return [...new Set([...packageNames.filter((name) => leading.includes(name)), ...extras, ...packageNames.filter((name) => !leading.includes(name))])];
 }
-var RETIRED_PACKAGES = ["@srobroek/pi-chezmoi-editor", "@srobroek/pi-safety"];
+var DELETED_PACKAGE = "@srobroek/pi-safety";
+var RETIRED_PACKAGES = ["@srobroek/pi-chezmoi-editor", DELETED_PACKAGE];
+function retiredNotice(state) {
+  const names = [...new Set([...state.listed, ...state.installed.filter((name) => name === DELETED_PACKAGE)])];
+  if (names.length === 0)
+    return;
+  const parts = names.map((name) => {
+    const listed = state.listed.includes(name);
+    const installed = name === DELETED_PACKAGE && state.installed.includes(name);
+    const actions = [
+      ...listed ? ["remove it from child-gates.extraPackages"] : [],
+      ...installed ? ["uninstall it with `pi remove npm:" + name + "` (or delete it from the settings packages)"] : []
+    ];
+    return `${name}: ${actions.join(" and ")}`;
+  });
+  return `ignored retired package${names.length === 1 ? "" : "s"} (never registered): ${parts.join("; ")}`;
+}
 function isStringArray(value) {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
@@ -547,6 +563,7 @@ function buildRegistrationPlan(readPackage, extraPackages = [], packageNames = D
   const missingPackages = [];
   const brokenPackages = [];
   const retiredPackages = [];
+  const retiredState = { listed: [], installed: [] };
   const seenPackages = new Set;
   const seenPaths = new Set(skipPaths);
   for (const name of registrationOrder(packageNames, extraPackages)) {
@@ -555,6 +572,7 @@ function buildRegistrationPlan(readPackage, extraPackages = [], packageNames = D
     seenPackages.add(name);
     if (RETIRED_PACKAGES.includes(name)) {
       retiredPackages.push(name);
+      retiredState.listed.push(name);
       continue;
     }
     const installed = readPackage(name);
@@ -590,10 +608,13 @@ function buildRegistrationPlan(readPackage, extraPackages = [], packageNames = D
       registeredPackages.push(name);
   }
   for (const name of RETIRED_PACKAGES) {
-    if (!seenPackages.has(name) && readPackage(name))
+    if (!readPackage(name))
+      continue;
+    retiredState.installed.push(name);
+    if (!seenPackages.has(name))
       retiredPackages.push(name);
   }
-  return { extensions, registeredPackages, missingPackages, brokenPackages, retiredPackages };
+  return { extensions, registeredPackages, missingPackages, brokenPackages, retiredPackages, retiredState };
 }
 function withFailureSentinel(plan, sentinelPath, problems = []) {
   if (plan.brokenPackages.length === 0 && problems.length === 0)
@@ -1861,7 +1882,7 @@ function createChildGatesExtension({
       if (!registered && problems.length === 0)
         problems.push({ package: "pi-subagents", reason: "no registry took child-gates' registration" });
       const admitsPlacements = registered && discovery.apis.every((api) => api.admitsPlacements);
-      log(`child-gates: registered [${plan.registeredPackages.join(", ") || "none"}] with ${disposers.length} registr${disposers.length === 1 ? "y" : "ies"}; missing [${plan.missingPackages.join(", ") || "none"}]${plan.retiredPackages.length ? `; ignored retired extension package${plan.retiredPackages.length === 1 ? "" : "s"} [${plan.retiredPackages.join(", ")}] (skills only now): remove ${plan.retiredPackages.length === 1 ? "it" : "them"} from child-gates.extraPackages` : ""}${problems.length ? `; launches refused: ${[...problems.map((problem) => `${problem.package}: ${problem.reason}`), ...details].join("; ")}` : ""}`);
+      log(`child-gates: registered [${plan.registeredPackages.join(", ") || "none"}] with ${disposers.length} registr${disposers.length === 1 ? "y" : "ies"}; missing [${plan.missingPackages.join(", ") || "none"}]${retiredNotice(plan.retiredState) ? `; ${retiredNotice(plan.retiredState)}` : ""}${problems.length ? `; launches refused: ${[...problems.map((problem) => `${problem.package}: ${problem.reason}`), ...details].join("; ")}` : ""}`);
       return { sessionId, problems, registered, admitsPlacements, dispose };
     } catch (error) {
       problems.push({ package: "child-gates", reason: "its registration failed" });
