@@ -434,6 +434,11 @@ export function changedFiles(ws: RunWorkspace, best: string): string[] {
   return [...new Set([...tracked, ...untracked])]
 }
 
+/** The paths that differ between two commits, renames and deletes listed as both sides. */
+export function committedFiles(ws: RunWorkspace, from: string, to: string): string[] {
+  return git(ws.path, ["diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only", "-z", from, to], { raw: true }).split("\0").filter((f) => f !== "")
+}
+
 /** A glob with `**` inside a segment, such as `graders/**.py`. Only a segment that is exactly `**` is supported. */
 export const hasEmbeddedDoubleStar = (glob: string): boolean => glob.split("/").some((seg) => seg.includes("**") && seg !== "**")
 

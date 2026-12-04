@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { ApprovalAuthority } from "./authority.ts"
 import { APPROVAL_LOST, type Deps, Run } from "./controller.ts"
 import type { ResultRow } from "./engine/rows.ts"
@@ -657,5 +658,60 @@ describe("review fixes: baseline binding, pilot caps, analyzer spend, resumed bl
     expect(h.run.poll()).toBeNull()
     expect(h.run.state().pending?.resumed).toBe(true)
     expect(h.specs.length).toBeGreaterThan(2)
+  })
+})
+
+describe("review round 4: spend, metric values, committed paths", () => {
+  test("a missing guard value on one case of the candidate is never a keep", async () => {
+    const h = harness("r4m", { cases: ["c1", "c2", "c3"] })
+    await approveRun(h)
+    const all = (m: Record<string, number>, omit?: { c: string; r: number }) => ["c1", "c2", "c3"].flatMap((c) => [0, 1, 2].map((r) => row(c, r, omit && omit.c === c && omit.r === r ? { score: m.score as number } : m)))
+    writeRows(h.run, "baseline", all(metrics(10)))
+    finishJob(h, h.specs[0] as JobSpec)
+    expect(h.run.poll()?.message).toContain("Baseline measured")
+    h.run.ackWake(h.run.state().wake?.id ?? "")
+    let spec = attempt(h, "2\n")
+    writeRows(h.run, "v1", all(metrics(20), { c: "c2", r: 1 }))
+    writeRows(h.run, "baseline@1", all(metrics(10)))
+    let wake = null as ReturnType<Run["poll"]>
+    for (let i = 0; i < 4 && !wake; i++) {
+      finishJob(h, spec)
+      wake = h.run.poll()
+      spec = h.specs[h.specs.length - 1] as JobSpec
+    }
+    expect(wake?.message).not.toContain("KEEP")
+    expect(wake?.message).toContain("REFUSED")
+    expect(h.run.state().best.variant).toBe("baseline")
+  })
+  test("a change that a commit hook widens past the change paths is refused, restored and not measured", async () => {
+    const h = await running("r4p")
+    const hook = join(git(h.run.worktree, "rev-parse", "--git-common-dir").startsWith("/") ? git(h.run.worktree, "rev-parse", "--git-common-dir") : join(h.run.worktree, git(h.run.worktree, "rev-parse", "--git-common-dir")), "hooks", "pre-commit")
+    mkdirSync(dirname(hook), { recursive: true })
+    writeExecutable(hook, "#!/bin/sh\necho extra > outside.txt\ngit add outside.txt\n")
+    const best = h.run.state().best.sha
+    writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
+    const before = h.specs.length
+    const out = h.run.attempt({ summary: "s", reason: "r" })
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("outside.txt")
+    expect(out.text).toContain("refused")
+    expect(h.specs.length).toBe(before)
+    expect(git(h.run.worktree, "rev-parse", "HEAD")).toBe(best)
+    expect(existsSync(join(h.run.worktree, "outside.txt"))).toBe(false)
+    expect(h.run.state().rounds).toHaveLength(0)
+    expect(h.run.state().pending).toBeNull()
+  })
+  test("a subagent child's cost is charged once per run id and blocks the next attempt at the cap", async () => {
+    const h = await running("r4s", { stop: { max_usd: 1 } })
+    h.run.recordAnalyzerUsage({ costUsd: 0.6, key: "child1" })
+    h.run.recordAnalyzerUsage({ costUsd: 0.6, key: "child1" })
+    expect(readFileSync(join(h.run.dir, "spend.jsonl"), "utf8").trim().split("\n")).toHaveLength(1)
+    h.run.recordAnalyzerUsage({ costUsd: 0.6, key: "child2" })
+    writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
+    const before = h.specs.length
+    const out = h.run.attempt({ summary: "s", reason: "r" })
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("max_usd")
+    expect(h.specs.length).toBe(before)
   })
 })

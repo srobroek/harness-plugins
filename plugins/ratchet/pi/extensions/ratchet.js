@@ -1409,8 +1409,13 @@ function comparisonFor(direction, metric, candidate, reference, cases, opts) {
   return pairedComparison(pairedCaseDifferences(direction, metric, perCaseMeans(cand), perCaseMeans(ref)));
 }
 var allMean = (rows, metric) => mean(rows.flatMap((r) => r.metrics[metric] === undefined ? [] : [r.metrics[metric]]));
-function missingForRows(scheduled, rows) {
-  return missingSlots(scheduled, rows);
+function missingForRows(scheduled, rows, metrics = []) {
+  const missing = missingSlots(scheduled, rows);
+  if (metrics.length === 0)
+    return missing;
+  const incomplete = new Set(rows.filter((r) => metrics.some((m) => typeof r.metrics[m] !== "number" || !Number.isFinite(r.metrics[m]))).map((r) => `${r.case}\x00${r.rep}`));
+  const seen = new Set(missing.map((m) => `${m.case}\x00${m.rep}`));
+  return [...missing, ...scheduled.filter((m) => incomplete.has(`${m.case}\x00${m.rep}`) && !seen.has(`${m.case}\x00${m.rep}`))];
 }
 function gateFailures(rows, s) {
   const testSet = new Set(s.split?.test ?? []);
@@ -2182,6 +2187,9 @@ function changedFiles(ws, best) {
   const tracked = nul(git(ws.path, ["diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only", "-z", best], { raw: true }));
   const untracked = nul(git(ws.path, ["ls-files", "--others", "--exclude-standard", "-z"], { raw: true }));
   return [...new Set([...tracked, ...untracked])];
+}
+function committedFiles(ws, from, to) {
+  return git(ws.path, ["diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only", "-z", from, to], { raw: true }).split("\x00").filter((f) => f !== "");
 }
 var hasEmbeddedDoubleStar = (glob) => glob.split("/").some((seg) => seg.includes("**") && seg !== "**");
 function globToRegExp(glob) {
@@ -4163,11 +4171,14 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     return fired.length > 0 ? fired.map((f) => `${f.rule} (${f.detail})`).join("; ") : undefined;
   }
   recordAnalyzerUsage(u) {
+    const label = u.key ? `(analyzer:${u.key})` : "(analyzer)";
+    if (u.key && readRows(join6(this.dir, "spend.jsonl"), false).some((r) => r.case === label))
+      return;
     const reported = typeof u.costUsd === "number" && Number.isFinite(u.costUsd);
     if (!reported && !(u.model && u.usage))
       return;
     const row = {
-      case: "(analyzer)",
+      case: label,
       rep: 0,
       metrics: {},
       gates: {},
@@ -4384,6 +4395,11 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     const n = s.nextN;
     const variant = `v${n}`;
     const sha = commitAttempt(ws, `ratchet ${variant}: ${input.summary}`);
+    const committed = checkChangePaths(committedFiles(ws, s.best.sha, sha), c.changePaths);
+    if (!committed.ok) {
+      resetToBest(ws, s.best.sha);
+      return fail(`Attempt refused: the commit touches files outside the change paths: ${committed.outside.join(", ")}. Change paths: ${c.changePaths.join(", ")}. The best commit was restored and nothing was measured.`);
+    }
     const ref = saveAttemptRef(ws, n, sha);
     s.nextN = n + 1;
     s.rounds.push({
@@ -4588,7 +4604,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       return this.discard(s, c, p);
     const reps = p.expectedReps;
     const slotsOf = () => expected(c.cases, reps);
-    const missingBy = new Map(p.arms.map((a) => [a.variant, missingForRows(slotsOf(), this.rows(a.variant))]));
+    const missingBy = new Map(p.arms.map((a) => [a.variant, missingForRows(slotsOf(), this.rows(a.variant), this.scoredMetrics(c))]));
     const missingArms = p.arms.filter((a) => (missingBy.get(a.variant) ?? []).length > 0);
     const rerunKind = p.rerunKind;
     if (p.kind === "baseline") {
@@ -4666,6 +4682,9 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     this.writeStatus();
     return wake;
   }
+  scoredMetrics(c) {
+    return c.metrics.filter((m) => m.role === "target" || m.role === "guard").map((m) => m.name);
+  }
   mean(rows, metric) {
     const v = rows.flatMap((r) => r.metrics[metric] === undefined ? [] : [r.metrics[metric]]);
     return v.length === 0 ? Number.NaN : v.reduce((a, b) => a + b, 0) / v.length;
@@ -4682,7 +4701,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
   missingPlan(c, p, missingArms) {
     const groups = new Map;
     for (const a of missingArms) {
-      const slots = missingForRows(expected(c.cases, p.expectedReps), this.rows(a.variant));
+      const slots = missingForRows(expected(c.cases, p.expectedReps), this.rows(a.variant), this.scoredMetrics(c));
       const sig = slots.map((m) => `${m.case}\x00${m.rep}`).sort().join("|");
       const g = groups.get(sig);
       if (g)
@@ -4815,7 +4834,7 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
   relaunchSuspended(s, c) {
     const p = s.pending;
     const k = this.knobs(c);
-    const missingArms = p.arms.filter((a) => missingForRows(expected(c.cases, p.expectedReps), this.rows(a.variant)).length > 0);
+    const missingArms = p.arms.filter((a) => missingForRows(expected(c.cases, p.expectedReps), this.rows(a.variant), this.scoredMetrics(c)).length > 0);
     if (missingArms.length === 0) {
       return this.complete(s, c, { stopped: false, lost: false });
     }
@@ -5174,7 +5193,7 @@ function createRatchet(pi, overrides = {}) {
   pi.on("agent_end", async () => {
     driver.tick();
   });
-  pi.on("turn_end", async (event) => {
+  pi.on("message_end", async (event) => {
     if (!active)
       return;
     const m = event.message;
@@ -5184,6 +5203,24 @@ function createRatchet(pi, overrides = {}) {
       if (active.state().phase === "finished")
         return;
       active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total });
+    } catch {}
+  });
+  pi.on("tool_result", async (event) => {
+    if (!active)
+      return;
+    const e = event;
+    if (e.toolName !== "subagent")
+      return;
+    const cost = e.details?.totalCost;
+    if (typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0)
+      return;
+    const key = typeof e.details?.runId === "string" && e.details.runId !== "" ? e.details.runId : e.toolCallId;
+    if (!key)
+      return;
+    try {
+      if (active.state().phase === "finished")
+        return;
+      active.recordAnalyzerUsage({ costUsd: cost, key });
     } catch {}
   });
   pi.on("session_shutdown", async () => {

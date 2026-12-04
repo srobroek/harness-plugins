@@ -75,8 +75,13 @@ export type GateRows = {
 }
 
 /** Slots that were scheduled but have no scored row in any of the arms' rows given. */
-export function missingForRows(scheduled: readonly Slot[], rows: readonly ResultRow[]): Slot[] {
-  return missingSlots(scheduled, rows)
+export function missingForRows(scheduled: readonly Slot[], rows: readonly ResultRow[], metrics: readonly string[] = []): Slot[] {
+  const missing = missingSlots(scheduled, rows)
+  if (metrics.length === 0) return missing
+  // A scored row that lacks a configured target or guard value leaves its slot unmeasured too.
+  const incomplete = new Set(rows.filter((r) => metrics.some((m) => typeof r.metrics[m] !== "number" || !Number.isFinite(r.metrics[m]))).map((r) => `${r.case}\u0000${r.rep}`))
+  const seen = new Set(missing.map((m) => `${m.case}\u0000${m.rep}`))
+  return [...missing, ...scheduled.filter((m) => incomplete.has(`${m.case}\u0000${m.rep}`) && !seen.has(`${m.case}\u0000${m.rep}`))]
 }
 
 /**

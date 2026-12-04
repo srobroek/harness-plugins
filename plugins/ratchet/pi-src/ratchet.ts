@@ -240,14 +240,32 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     driver.tick()
   })
 
-  // Every assistant turn that runs while a run is live costs money: record it before the next launch can start.
-  pi.on("turn_end", async (event) => {
+  // Every assistant message costs money. message_end fires before the message's tool calls execute, so a
+  // response that crosses the cap is on the ledger before its ratchet_attempt can launch.
+  pi.on("message_end", async (event) => {
     if (!active) return
     const m = (event as { message?: { role?: string; provider?: string; model?: string; usage?: { input: number; output: number; cost?: { total?: number } } } }).message
     if (m?.role !== "assistant" || !m.usage) return
     try {
       if (active.state().phase === "finished") return
       active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total })
+    } catch {
+      // A ledger write must never break the session.
+    }
+  })
+
+  // The delegated analyzer runs in a pi-subagents child: its cost is only in the completion result.
+  pi.on("tool_result", async (event) => {
+    if (!active) return
+    const e = event as { toolName?: string; toolCallId?: string; details?: { runId?: unknown; totalCost?: unknown } }
+    if (e.toolName !== "subagent") return
+    const cost = e.details?.totalCost
+    if (typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0) return
+    const key = typeof e.details?.runId === "string" && e.details.runId !== "" ? e.details.runId : e.toolCallId
+    if (!key) return
+    try {
+      if (active.state().phase === "finished") return
+      active.recordAnalyzerUsage({ costUsd: cost, key })
     } catch {
       // A ledger write must never break the session.
     }
