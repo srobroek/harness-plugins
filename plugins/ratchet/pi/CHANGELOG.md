@@ -1,3 +1,20 @@
+## ratchet [1.3.0](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.2.0...ratchet--v1.3.0) (2026-12-04)
+
+### Features
+
+* **ratchet:** finish — pull request, finalize, final holdout, LLM-flow and search examples ([d6f1ffd](https://github.com/srobroek/harness-plugins/commit/d6f1ffd5f318e92f77ecdf29b3f3ad2b173e496c))
+
+### Bug Fixes
+
+* **ratchet:** bind the forge host and the measured commit when finishing ([21cf65a](https://github.com/srobroek/harness-plugins/commit/21cf65afcc7765caab92bf83a545f247f8e4fa3f))
+* **ratchet:** keep spend accounting active until publication settles ([83e2c12](https://github.com/srobroek/harness-plugins/commit/83e2c12f073159875923186725a8a5f1f629a277))
+* **ratchet:** keep the branch gates and the finish holdout data in the run directory ([c96dc7e](https://github.com/srobroek/harness-plugins/commit/c96dc7ef8248abd22fb071b79cb34dae5097b048))
+* **ratchet:** keep the unmeasured-spend warning in the finish report ([308fd3c](https://github.com/srobroek/harness-plugins/commit/308fd3c3bada91b71bf8a86055b625c0e8f07e8c))
+* **ratchet:** pin the finish destination, recheck the approved setup, validate the holdout and publish once ([c1093e6](https://github.com/srobroek/harness-plugins/commit/c1093e618d5837908ef6102140502d67e497d8d1))
+* **ratchet:** refuse run replacement while a publication is live, stop every publisher at shutdown, correct the interruption advice ([838a6e7](https://github.com/srobroek/harness-plugins/commit/838a6e76c90f72350b3e76bcdd2b9bab80f0042d))
+* **ratchet:** refuse several push destinations, recheck approval before pushing, require holdout intervals, report regressions, correct the manual ([3d33a89](https://github.com/srobroek/harness-plugins/commit/3d33a89ec491b14f2ea877ffcf25d8c61a91f898))
+* **ratchet:** stop deferred publication on reload, charge gate turns, persist pending analyzer receipts ([e67ecaa](https://github.com/srobroek/harness-plugins/commit/e67ecaae32ff80ebb9cd29d22c9c48d8e0b10f9c))
+
 ## ratchet [1.2.0](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.1.0...ratchet--v1.2.0) (2026-12-04)
 
 ### Features
