@@ -84,7 +84,7 @@ The `pr-reviewer` agent uses OMP's `github` tool. OMP disables that tool by defa
 
 The Pi agents load these required companion packages in their child sessions:
 
-- `code-reviewer`: `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, `pi_lens_activate_tools`, `quality_test_summarize`, `quality_test_compare`, `repomix_pack`, `dep_scan`, `version_gap_scan`, and `mcp:context7`. Its `bash` reads the patch and runs the project's tests. Its skills include `quality-test-audit`.
+- `code-reviewer`: `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, `pi_lens_activate_tools`, `quality_test_summarize`, `quality_test_compare`, `repomix_pack`, `dep_scan`, `version_gap_scan`. Its `bash` reads the patch and runs the project's tests. Its skills include `quality-test-audit`.
 - `pr-reviewer`: the child inherits the parent's tools, and it reads untrusted pull request content, so this plugin's Pi extension enforces the evidence boundary in the child:
   - `bash` runs one command per call, and only these two:
     - `gh pr view <number> --repo <owner>/<name> --json <fields>`
@@ -92,10 +92,10 @@ The Pi agents load these required companion packages in their child sessions:
   - `read` opens only the skill files that pi-subagents lists for it.
   - The extension refuses any other `bash` command or `read`, and every other tool: `edit`, `write`, search tools, web tools and inherited MCP tools. Only `contact_supervisor`, which messages the parent, also passes.
   - The agent inherits no skill catalog. It lists the `quality-*` skills, `review-security` and the `lang-*` routers.
-- `security-auditor`: `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, `pi_lens_activate_tools`, `quality_test_summarize`, `quality_test_compare`, `dep_scan`, `version_gap_scan`, and `mcp:context7`. It also has `bash`, to run the project's tests. It has no web tools on any harness. It traces source to sink in the code and looks up no advisories.
+- `security-auditor`: `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, `pi_lens_activate_tools`, `quality_test_summarize`, `quality_test_compare`, `dep_scan`, `version_gap_scan`. It also has `bash`, to run the project's tests. It has no web tools on any harness. It traces source to sink in the code and looks up no advisories.
 - `adversarial-challenger`: `web_search`, `fetch_content`, `get_search_content` and `source_check` from `pi-web-access`, and `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics` and `pi_lens_activate_tools` from `pi-lens`.
 
-Install the required Pi packages: `pi-lens`, `pi-web-access`, `@srobroek/pi-code-quality`, `@srobroek/pi-repomix`, `@srobroek/pi-dep-update`, and `@srobroek/pi-whats-new`. Configure the `context7` Pi MCP server in `~/.pi/agent/mcp.json` for `mcp:context7`.
+Install the required Pi packages: `pi-lens`, `pi-web-access`, `@srobroek/pi-code-quality`, `@srobroek/pi-repomix`, `@srobroek/pi-dep-update`, and `@srobroek/pi-whats-new`. Configure the `context7` Pi MCP server in `~/.pi/agent/mcp.json`.
 
 Pi-lens keeps `ast_grep_search` and `ast_grep_outline` inactive until `pi_lens_activate_tools` runs; activation takes effect on the next turn. Agents carry no `tools` allowlist, so children inherit the parent's tools; ambient MCP servers reach only runner-launched (background) children, and `mcp:context7` is no longer selected (harness-plugins-pous.6).
 
