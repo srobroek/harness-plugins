@@ -7,10 +7,9 @@
 import type { RunConfig } from "./config.ts"
 import { type PresetRow, pilotTable } from "./engine/pilot.ts"
 import { PRESET_NAMES, type PresetName, type RigorKnobs, resolveRigor } from "./engine/rigor.ts"
-import type { ResultRow } from "./engine/rows.ts"
+import type { ResultRow, ResultRow as Row } from "./engine/rows.ts"
 import { checkSpendLimitPriceable, type ModelPrice, totalSpend } from "./engine/spend.ts"
 import { runMeasurement } from "./runner.ts"
-import type { ResultRow as Row } from "./engine/rows.ts"
 import { type ApprovedInputs, checkoutApproved, type RunWorkspace, restoreBranch } from "./workspace.ts"
 
 export const PILOT_MAX_CASES = 5
