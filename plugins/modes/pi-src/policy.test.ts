@@ -64,10 +64,6 @@ describe("pi rules and tools stay in step with the agents", () => {
       .map(piSpelling)
     expect(MODE_RULES[id]).toEqual(rules)
   })
-
-  test.each(AGENT_IDS.map((id) => [id]))("%s.pi.md carries no tools allowlist", (id) => {
-    expect(frontmatter(join(PLUGIN, "common", "agents", `${id}.pi.md`)).tools).toBeUndefined()
-  })
 })
 
 describe("the tool allowlist", () => {

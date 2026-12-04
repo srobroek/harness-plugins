@@ -2,7 +2,7 @@
 // offers with the shipped arguments, as recorded in playwright-tools.json.
 
 import { expect, test } from "bun:test"
-import { readdirSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import {
   BROWSER_ENV,
   CHROME_PATHS,
@@ -162,12 +162,4 @@ test("Google Chrome is used where it is installed, Playwright's Chromium where i
 test("a Linux ARM server without a display gets headless Chromium; a Mac with Chrome gets headed Chrome", () => {
   expect(hostBrowserMode({}, "linux", () => false)).toEqual({ browser: "chromium", headless: true })
   expect(hostBrowserMode({}, "darwin", () => true)).toEqual({ browser: "chrome", headless: false })
-})
-
-test("the design agents carry no tools allowlist, so they and their helpers inherit the MCP servers", () => {
-  const agents = new URL("../common/agents/", import.meta.url)
-  const files = readdirSync(agents).filter((file) => file.endsWith(".pi.md"))
-  expect(files.length).toBeGreaterThan(0)
-  const withTools = files.filter((file) => /^tools:/m.test(readFileSync(new URL(file, agents), "utf8")))
-  expect(withTools).toEqual([])
 })

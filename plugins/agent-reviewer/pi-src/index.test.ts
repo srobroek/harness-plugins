@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import agentReviewer from "./index.ts"
-import { COMMAND_REASON, prReviewerBlockReason, READ_REASON, skillDirectories } from "./pr-reviewer-gate.ts"
+import { COMMAND_REASON, prReviewerBlockReason, READ_REASON, skillDirectories, TOOL_REASON } from "./pr-reviewer-gate.ts"
 
 const SKILLS = "/pkgs/quality/skills"
 const prompt = [
@@ -95,7 +95,18 @@ describe("pr-reviewer pi gate", () => {
     expect(skillDirectories(`<location>${SKILLS}/x/SKILL.md</location>`)).toEqual([])
   })
 
-  test("leaves other tools to the agent's tools list", () => {
+  test("refuses write, edit and any other inherited tool, MCP included", () => {
+    for (const toolName of ["write", "edit", "grep", "find", "ls", "mcp", "context7_query-docs", "web_search", "fetch_content", "unknown_tool"])
+      expect({ toolName, reason: prReviewerBlockReason({ toolName, input: { path: "/repo/x" } }, prompt, "/repo") }).toEqual({
+        toolName,
+        reason: TOOL_REASON,
+      })
+  })
+
+  test("still admits the two gh reads, skill reads and contact_supervisor", () => {
+    expect(bash("gh pr diff 7 --repo o/r")).toBeUndefined()
+    expect(bash("gh pr view 7 --repo o/r --json title")).toBeUndefined()
+    expect(read(`${SKILLS}/quality-code-design/SKILL.md`)).toBeUndefined()
     expect(prReviewerBlockReason({ toolName: "contact_supervisor", input: {} }, prompt, "/repo")).toBeUndefined()
   })
 })
@@ -123,6 +134,13 @@ describe("agent-reviewer pi extension", () => {
     expect(register("pr-reviewer: review")({ toolName: "bash", input: { command: "cat .env" } }, ctx(prompt, "/p.jsonl"))).toEqual({
       block: true,
       reason: COMMAND_REASON,
+    })
+  })
+
+  test("blocks a pr-reviewer child's write call through the registered handler", () => {
+    expect(register("pr-reviewer: review")({ toolName: "write", input: { path: "/repo/x" } }, ctx(prompt, "/p.jsonl"))).toEqual({
+      block: true,
+      reason: TOOL_REASON,
     })
   })
 

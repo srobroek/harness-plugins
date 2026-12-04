@@ -1,8 +1,9 @@
 // The Pi pr-reviewer reads untrusted pull request content, so this gate holds its `bash` and `read`
 // calls to the two `gh` reads its prompt names, one command per call, and to the skill files
 // pi-subagents gives the child. Every other bash command and every other read is refused. The agent
-// carries no `tools` allowlist, so other tools are not restricted: the prompt asks the child to use
-// only the two reads as guidance. The gate acts only in a pr-reviewer child session.
+// carries no `tools` allowlist, so the child inherits the parent's tools and MCP servers; this gate
+// is therefore the evidence boundary and refuses every tool except `bash`, `read` (both gated) and
+// `contact_supervisor`. The gate acts only in a pr-reviewer child session.
 
 import { realpathSync } from "node:fs"
 import { homedir } from "node:os"
@@ -25,6 +26,17 @@ const FORGE_READS: readonly RegExp[] = [
 export const COMMAND_REASON =
   "blocked by agent-reviewer: pr-reviewer runs only `gh pr view <number> --repo <owner>/<name> --json <fields>` " +
   "and `gh pr diff <number> --repo <owner>/<name>`, one command per call. Report anything else as an evidence gap."
+
+export const TOOL_REASON =
+  "blocked by agent-reviewer: pr-reviewer may use only its two gh reads (bash) and skill-file reads. " +
+  "Edit, write, search, MCP and every other inherited tool are refused. Report the gap as missing evidence."
+
+/**
+ * The one tool besides `bash` and `read` the child may call. `contact_supervisor` only messages the
+ * parent session: it touches no file, runs no command and reaches no network service, and the child
+ * needs it to report a blocker. Anything else, including inherited MCP tools, is denied by name.
+ */
+const ALLOWED_OTHER_TOOLS: ReadonlySet<string> = new Set(["contact_supervisor"])
 
 export const READ_REASON =
   "blocked by agent-reviewer: pr-reviewer reads only the skill files listed in its prompt, never repository " +
@@ -87,7 +99,7 @@ export function prReviewerBlockReason(
     }
     return skillDirectories(systemPrompt).some((dir) => within(target, dir, realpath)) ? undefined : READ_REASON
   }
-  return undefined
+  return ALLOWED_OTHER_TOOLS.has(event.toolName) ? undefined : TOOL_REASON
 }
 
 /**

@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
+import { resolvePiLaunchToolPlan } from "pi-subagents/child-tool-plan"
 import { CONTEXT_MODE_TOOLS, PI_LENS_TOOLS, PI_WEB_TOOLS, type PiAgent, piAgents } from "./pi-agents.ts"
 
 const PLUGINS = path.join(import.meta.dir, "..", "plugins")
@@ -81,6 +82,17 @@ describe("no shipped Pi agent carries a tools allowlist, so a child inherits eve
 
   test.each(agents.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
     expect({ tools: agent.tools, hasToolsKey: agent.hasToolsKey }).toEqual({ tools: [], hasToolsKey: false })
+    // pi-subagents' own launch planner: no explicit allowlist, so no inherited tool or MCP server is cut.
+    const plan = resolvePiLaunchToolPlan({
+      agentName: agent.id,
+      ...(agent.hasToolsKey ? { tools: agent.tools } : {}),
+      allowNestedSubagents: agent.allowNestedSubagents,
+    })
+    expect({ explicit: plan.explicitToolAllowlist, allowlist: plan.effectiveToolAllowlist, warnings: plan.warnings }).toEqual({
+      explicit: false,
+      allowlist: [],
+      warnings: [],
+    })
   })
 
   test("the read-only reviewer keeps its read-only behaviour as prompt guidance", () => {

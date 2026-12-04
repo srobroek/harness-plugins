@@ -85,12 +85,12 @@ The `pr-reviewer` agent uses OMP's `github` tool. OMP disables that tool by defa
 The Pi agents load these required companion packages in their child sessions:
 
 - `code-reviewer`: `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, `pi_lens_activate_tools`, `quality_test_summarize`, `quality_test_compare`, `repomix_pack`, `dep_scan`, `version_gap_scan`, and `mcp:context7`. Its `bash` reads the patch and runs the project's tests. Its skills include `quality-test-audit`.
-- `pr-reviewer`: the prompt asks for two `gh` reads only, as guidance. The child inherits every tool, so the prompt is not a tool restriction. This plugin's Pi extension still refuses a `bash` or `read` call outside the prompt:
+- `pr-reviewer`: the child inherits the parent's tools and MCP servers, and it reads untrusted pull request content, so this plugin's Pi extension enforces the evidence boundary in the child:
   - `bash` runs one command per call, and only these two:
     - `gh pr view <number> --repo <owner>/<name> --json <fields>`
     - `gh pr diff <number> --repo <owner>/<name>`
   - `read` opens only the skill files that pi-subagents lists for it.
-  - The extension refuses any other `bash` command or `read`. It does not restrict other tools.
+  - The extension refuses any other `bash` command or `read`, and every other tool: `edit`, `write`, search tools, web tools and inherited MCP tools. Only `contact_supervisor`, which messages the parent, also passes.
   - The agent inherits no skill catalog. It lists the `quality-*` skills, `review-security` and the `lang-*` routers.
 - `security-auditor`: `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, `pi_lens_activate_tools`, `quality_test_summarize`, `quality_test_compare`, `dep_scan`, `version_gap_scan`, and `mcp:context7`. It also has `bash`, to run the project's tests. It has no web tools on any harness. It traces source to sink in the code and looks up no advisories.
 - `adversarial-challenger`: `web_search`, `fetch_content`, `get_search_content` and `source_check` from `pi-web-access`, and `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics` and `pi_lens_activate_tools` from `pi-lens`.
