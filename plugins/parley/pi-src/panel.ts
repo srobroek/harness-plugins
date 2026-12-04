@@ -1,6 +1,6 @@
 /**
  * The parley round panel for pi, and the only module that touches the host's terminal UI: a pi-tui
- * component that `ctx.ui.custom()` shows in place of the editor. The adapter sees it only through
+ * component that `ctx.ui.custom()` shows as a bottom overlay over the editor and widgets. The adapter sees it only through
  * `PanelSurface` and `loadPanelSurface`, so a host with another UI replaces this one module. pi-tui
  * is imported at run time (types only here), so a host without it still loads parley and answers
  * `unavailable`. Card state, keys and answer values come from the shared card state machine
@@ -440,20 +440,19 @@ export class ParleyPanel implements Component, Focusable {
     return Math.max(6, Math.floor(this.tui.terminal.rows * 0.4))
   }
 
-  /** How many lines of stacked cards the panel shows at once; the rest scroll with the focused card. */
-  #viewRows() {
-    return Math.max(8, this.tui.terminal.rows - 8)
+  /** The terminal rows the panel may fill: it shows as a bottom overlay, so pi's widgets and footer do not take any. */
+  #screenRows() {
+    return Math.max(1, this.tui.terminal.rows)
   }
 
-  /** The window of `lines` to show so the focused card's range [start, end) stays in view. */
-  #window(lines: string[], start: number, end: number): string[] {
-    const room = this.#viewRows()
+  /** The window of `lines` that fits `room` rows and keeps the focused card's range [start, end) in view. */
+  #window(lines: string[], start: number, end: number, room: number): string[] {
     if (lines.length <= room) {
       this.#top = 0
       return lines
     }
     // Leave a row for each scroll marker.
-    const inner = room - 2
+    const inner = Math.max(1, room - 2)
     if (start < this.#top || end - start > inner) this.#top = start
     else if (end > this.#top + inner) this.#top = end - inner
     this.#top = Math.max(0, Math.min(this.#top, lines.length - inner))
@@ -471,9 +470,10 @@ export class ParleyPanel implements Component, Focusable {
     if (this.#cache?.width === width) return this.#cache.lines
     const w = Math.max(1, width)
     const out: string[] = []
-    const push = (text: string, indent = "") => {
-      for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length))) out.push(`${indent}${line}`)
+    const wrapInto = (into: string[]) => (text: string, indent = "") => {
+      for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length))) into.push(`${indent}${line}`)
     }
+    const push = wrapInto(out)
     const t = this.theme
     const view = this.host.round()
     if (!view) {
@@ -493,9 +493,7 @@ export class ParleyPanel implements Component, Focusable {
     out.push("")
     // Every visible card, stacked like the OpenCode panel, so the user sees the whole round before submitting.
     const body: string[] = []
-    const bodyPush = (text: string, indent = "") => {
-      for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length))) body.push(`${indent}${line}`)
-    }
+    const bodyPush = wrapInto(body)
     let start = 0
     let end = 0
     questions.forEach((question, index) => {
@@ -505,10 +503,12 @@ export class ParleyPanel implements Component, Focusable {
       this.#card(question, index, focused, bodyPush, body, w)
       if (focused) end = body.length
     })
-    out.push(...this.#window(body, start, end))
-    for (const error of this.#errors) push(t.fg("error", `! ${error}`))
-    out.push("")
-    if (this.#confirming) push(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss · any other key keeps it"))
+    // The errors, hints and closing border stay on screen; the cards get the rows left over.
+    const tail: string[] = []
+    const tailPush = wrapInto(tail)
+    for (const error of this.#errors) tailPush(t.fg("error", `! ${error}`))
+    tail.push("")
+    if (this.#confirming) tailPush(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss · any other key keeps it"))
     else {
       const editing = this.#editing
       const question = this.#current()
@@ -519,9 +519,11 @@ export class ParleyPanel implements Component, Focusable {
           ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 }
           : undefined,
       )
-      push(t.fg("dim", hints))
+      tailPush(t.fg("dim", hints))
     }
-    out.push(t.fg("border", "─".repeat(w)))
+    tail.push(t.fg("border", "─".repeat(w)))
+    const room = Math.max(3, this.#screenRows() - out.length - tail.length)
+    out.push(...this.#window(body, start, end, room), ...tail)
     return this.#store(w, out)
   }
 
@@ -762,8 +764,15 @@ export interface PanelSurface {
 
 type Custom = (
   factory: (tui: PanelTui, theme: PanelTheme, keybindings: unknown, done: (result: undefined) => void) => Component,
-  options: { blocked: { kind: "question"; message: string } },
+  options: { overlay: true; overlayOptions: typeof OVERLAY; blocked: { kind: "question"; message: string } },
 ) => unknown
+
+/**
+ * The panel shows as a full-width overlay at the bottom of the screen. Inline, it would share pi's input dock with
+ * widgets and the footer, and pi's layout cuts a component that is too tall from the bottom: the focused question
+ * and the key hints disappeared behind the widgets.
+ */
+export const OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" } as const
 
 const isThenable = (value: unknown): value is PromiseLike<unknown> => typeof (value as { then?: unknown } | null)?.then === "function"
 
@@ -793,7 +802,7 @@ export function piSurface(kit: TuiKit): PanelSurface {
             if (closing) queueMicrotask(() => done(undefined))
             return panel
           },
-          { blocked: { kind: "question", message: request.label } },
+          { overlay: true, overlayOptions: OVERLAY, blocked: { kind: "question", message: request.label } },
         )
       } catch {
         return undefined

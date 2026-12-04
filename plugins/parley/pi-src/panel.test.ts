@@ -199,6 +199,18 @@ describe("ParleyPanel keyboard", () => {
     expect(screen().split("\n").length).toBeLessThanOrEqual(20)
   })
 
+  test("the focused bottom card, its hints and the border fit a short terminal", async () => {
+    const many = Array.from({ length: 5 }, (_, i): Question => ({ ...db, id: `q${i}`, title: `Pick ${i}` }))
+    const { panel, press, screen } = await open(many, newPanelState(), 16)
+    press(KEY.tab, KEY.tab, KEY.tab, KEY.tab)
+    const lines = screen().split("\n")
+    expect(lines.length).toBeLessThanOrEqual(16)
+    expect(screen()).toContain("▶ Q5 Pick 4")
+    expect(screen()).toContain("2. Postgres")
+    expect(lines.at(-1)).toMatch(/^─+$/)
+    for (const width of [30, 80]) expect(panel.render(width).length).toBeLessThanOrEqual(16)
+  })
+
   test("every rendered line fits the width", async () => {
     const long: Question = { ...db, body: "A ".repeat(200), options: [{ id: "a", label: "x".repeat(120) }, { id: "b", label: "B" }], recommended: "a" }
     const { panel } = await open([long, name])
@@ -234,6 +246,24 @@ describe("panel surface", () => {
     expect(surface?.open({ custom: () => Promise.resolve(undefined) }, request(gone))).toBeDefined()
     await tick()
     expect(gone).toEqual([false])
+  })
+
+  test("shows the panel as a full-height bottom overlay, above pi's widgets", async () => {
+    const seen: unknown[] = []
+    const ui = {
+      custom: (_factory: unknown, options: unknown) => {
+        seen.push(options)
+        return new Promise(() => {})
+      },
+    }
+    surfaceFrom(piTui)?.open(ui, request([]))
+    expect(seen).toEqual([
+      {
+        overlay: true,
+        overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: "100%" },
+        blocked: { kind: "question", message: "Parley round 1" },
+      },
+    ])
   })
 
   test("reports a built panel gone once it closes", async () => {

@@ -2835,16 +2835,15 @@ class ParleyPanel {
   #bodyRows() {
     return Math.max(6, Math.floor(this.tui.terminal.rows * 0.4));
   }
-  #viewRows() {
-    return Math.max(8, this.tui.terminal.rows - 8);
+  #screenRows() {
+    return Math.max(1, this.tui.terminal.rows);
   }
-  #window(lines, start, end) {
-    const room = this.#viewRows();
+  #window(lines, start, end, room) {
     if (lines.length <= room) {
       this.#top = 0;
       return lines;
     }
-    const inner = room - 2;
+    const inner = Math.max(1, room - 2);
     if (start < this.#top || end - start > inner)
       this.#top = start;
     else if (end > this.#top + inner)
@@ -2864,10 +2863,11 @@ class ParleyPanel {
       return this.#cache.lines;
     const w = Math.max(1, width);
     const out = [];
-    const push = (text, indent = "") => {
+    const wrapInto = (into) => (text, indent = "") => {
       for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length)))
-        out.push(`${indent}${line}`);
+        into.push(`${indent}${line}`);
     };
+    const push = wrapInto(out);
     const t = this.theme;
     const view = this.host.round();
     if (!view) {
@@ -2886,10 +2886,7 @@ class ParleyPanel {
     push(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`);
     out.push("");
     const body = [];
-    const bodyPush = (text, indent = "") => {
-      for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length)))
-        body.push(`${indent}${line}`);
-    };
+    const bodyPush = wrapInto(body);
     let start = 0;
     let end = 0;
     questions.forEach((question, index) => {
@@ -2902,19 +2899,22 @@ class ParleyPanel {
       if (focused)
         end = body.length;
     });
-    out.push(...this.#window(body, start, end));
+    const tail = [];
+    const tailPush = wrapInto(tail);
     for (const error of this.#errors)
-      push(t.fg("error", `! ${error}`));
-    out.push("");
+      tailPush(t.fg("error", `! ${error}`));
+    tail.push("");
     if (this.#confirming)
-      push(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss \xB7 any other key keeps it"));
+      tailPush(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss \xB7 any other key keeps it"));
     else {
       const editing = this.#editing;
       const question = this.#current();
       const hints = panelHints(question, single, editing && question ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 } : undefined);
-      push(t.fg("dim", hints));
+      tailPush(t.fg("dim", hints));
     }
-    out.push(t.fg("border", "\u2500".repeat(w)));
+    tail.push(t.fg("border", "\u2500".repeat(w)));
+    const room = Math.max(3, this.#screenRows() - out.length - tail.length);
+    out.push(...this.#window(body, start, end, room), ...tail);
     return this.#store(w, out);
   }
   #store(width, lines) {
@@ -3144,6 +3144,7 @@ class ParleyPanel {
     }
   }
 }
+var OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" };
 var isThenable = (value) => typeof value?.then === "function";
 function piSurface(kit) {
   return {
@@ -3169,7 +3170,7 @@ function piSurface(kit) {
           if (closing)
             queueMicrotask(() => done(undefined));
           return panel;
-        }, { blocked: { kind: "question", message: request.label } });
+        }, { overlay: true, overlayOptions: OVERLAY, blocked: { kind: "question", message: request.label } });
       } catch {
         return;
       }

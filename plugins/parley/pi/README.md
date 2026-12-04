@@ -360,8 +360,10 @@ unchanged. It leaves pi's own question tools alone. Load it with
 `pi -e plugins/parley/pi/extensions/parley.js`, or copy the file to
 `~/.pi/agent/extensions/`.
 
-- **Panel.** In pi's interactive TUI a round shows in place of the editor
-  (`ctx.ui.custom()`). It takes the keys of [TUI panel](#tui-panel), except
+- **Panel.** In pi's interactive TUI a round shows as a full-width overlay at
+  the bottom of the screen, over the editor and widgets (`ctx.ui.custom()`).
+  It fits the terminal height and keeps the focused question and the key hints
+  in view. It takes the keys of [TUI panel](#tui-panel), except
   `f`, `y`, `ctrl+v` and `alt+p`. Every question kind works. In a path field,
   `tab` completes from the session directory. A one-question round submits on
   `enter`, like the OpenCode inline card.
