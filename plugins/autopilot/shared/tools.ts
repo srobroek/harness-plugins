@@ -22,7 +22,7 @@ export const LOG_DESCRIPTION = "Append one validated entry (decision, blocker, i
 
 export const MERGE_DESCRIPTION =
   "Merge one PR at one reviewed head, under --allow merge.\n" +
-  "Requires an approval for the exact SHA and green checks; merges only if the head is still that SHA."
+  "Requires green checks and an approval for the exact SHA: an APPROVED review by another account, or a PR comment by the author whose first line is 'VERDICT: APPROVE' and that names the SHA. Merges only if the head is still that SHA."
 
 export const EXPORT_REVIEW_DESCRIPTION =
   "Export a review round for reviewers that cannot run git while the run is armed.\n" +
