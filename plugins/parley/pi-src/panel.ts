@@ -159,6 +159,9 @@ export class ParleyPanel implements Component, Focusable {
   #scroll = 0
   /** The first body line shown when the stacked cards are taller than the panel. */
   #top = 0
+  /** While rendering: the body line of the focused card's active answer row, and how to read the body's length. */
+  #activeRow = -1
+  #bodyLength: () => number = () => 0
   #cache: { width: number; rows: number; lines: string[] } | undefined
   readonly #timer: ReturnType<typeof setInterval>
 
@@ -535,6 +538,8 @@ export class ParleyPanel implements Component, Focusable {
     wrapInto(titleLines)(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`)
     // Every visible card, stacked like the OpenCode panel, so the user sees the whole round before submitting.
     const body: string[] = []
+    this.#activeRow = -1
+    this.#bodyLength = () => body.length
     const bodyPush = wrapInto(body)
     let start = 0
     let end = 0
@@ -550,7 +555,9 @@ export class ParleyPanel implements Component, Focusable {
     const { head, tail } = fitChrome(this.#screenRows(), { border, title: titleLines, errors, hints, shortHints })
     out.push(...head)
     const room = this.#screenRows() - head.length - tail.length
-    const cursor = body.findIndex((line) => line.includes(CURSOR_MARKER))
+    // The open editor's cursor, else the row the arrow keys are on, must stay on screen.
+    const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER))
+    const cursor = cursorLine >= 0 ? cursorLine : this.#activeRow
     out.push(...this.#window(body, start, end, Math.max(1, room), cursor), ...tail)
     return this.#store(w, out)
   }
@@ -663,6 +670,7 @@ export class ParleyPanel implements Component, Focusable {
     const head = `${cursor ? t.fg("accent", "›") : " "} ${marker}${marker === "" ? "" : " "}${cursor ? t.bold(label) : label}`
     const star = extra?.recommended ? ` ${t.fg("success", "★")}` : ""
     const description = extra?.description ? `  ${t.fg("dim", extra.description)}` : ""
+    if (cursor) this.#activeRow = this.#bodyLength()
     push(`${head}${star}${description}`)
   }
 

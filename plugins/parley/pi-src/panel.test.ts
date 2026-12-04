@@ -247,11 +247,19 @@ describe("ParleyPanel keyboard", () => {
     expect(screen(30).split("\n").length).toBeLessThanOrEqual(10)
   })
 
+  test("on a short terminal the arrow keys' row stays on screen", async () => {
+    const { press, screen } = await open([db, name], newPanelState(), 12)
+    expect(screen()).toContain("SQLite")
+    press(KEY.down)
+    expect(screen()).toContain("› ( ) 2. Postgres")
+    expect(screen().split("\n").length).toBeLessThanOrEqual(12)
+  })
+
   test("a long round title cannot push the panel past a short terminal", async () => {
     const { panel } = await open([db, name], newPanelState(), 10, "T".repeat(150))
     const lines = panel.render(30)
     expect(lines.length).toBeLessThanOrEqual(10)
-    expect(lines.join("\n")).toContain("Q1 Database")
+    expect(lines.join("\n")).toContain("› (•) 1. SQLite")
   })
 
   test("the dismiss prompt keeps both keys on a short terminal", async () => {

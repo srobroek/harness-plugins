@@ -2556,6 +2556,8 @@ class ParleyPanel {
   #selected = 0;
   #scroll = 0;
   #top = 0;
+  #activeRow = -1;
+  #bodyLength = () => 0;
   #cache;
   #timer;
   constructor(kit, tui, theme, host, state = newPanelState()) {
@@ -2918,6 +2920,8 @@ class ParleyPanel {
     const titleLines = [];
     wrapInto(titleLines)(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`);
     const body = [];
+    this.#activeRow = -1;
+    this.#bodyLength = () => body.length;
     const bodyPush = wrapInto(body);
     let start = 0;
     let end = 0;
@@ -2935,7 +2939,8 @@ class ParleyPanel {
     const { head, tail } = fitChrome(this.#screenRows(), { border, title: titleLines, errors, hints, shortHints });
     out.push(...head);
     const room = this.#screenRows() - head.length - tail.length;
-    const cursor = body.findIndex((line) => line.includes(CURSOR_MARKER));
+    const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER));
+    const cursor = cursorLine >= 0 ? cursorLine : this.#activeRow;
     out.push(...this.#window(body, start, end, Math.max(1, room), cursor), ...tail);
     return this.#store(w, out);
   }
@@ -3052,6 +3057,8 @@ class ParleyPanel {
     const head = `${cursor ? t.fg("accent", "\u203A") : " "} ${marker}${marker === "" ? "" : " "}${cursor ? t.bold(label) : label}`;
     const star = extra?.recommended ? ` ${t.fg("success", "\u2605")}` : "";
     const description = extra?.description ? `  ${t.fg("dim", extra.description)}` : "";
+    if (cursor)
+      this.#activeRow = this.#bodyLength();
     push(`${head}${star}${description}`);
   }
   #field(q, draft, label, placeholder, out, push, width) {
