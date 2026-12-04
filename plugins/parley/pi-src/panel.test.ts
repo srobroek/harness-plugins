@@ -255,6 +255,24 @@ describe("ParleyPanel keyboard", () => {
     expect(screen().split("\n").length).toBeLessThanOrEqual(12)
   })
 
+  test("pgdn on a short terminal shows the card's material, not just its buttons", async () => {
+    const body = Array.from({ length: 14 }, (_, i) => `Plan line ${i + 1}`).join("\n")
+    const review: Question = { id: "plan", title: "Plan", kind: "review", body }
+    const { press, screen } = await open([review, name], newPanelState(), 12)
+    expect(screen()).not.toMatch(/Plan line \d+/)
+    press("\x1b[6~")
+    expect(screen()).toMatch(/Plan line \d+/)
+    expect(screen().split("\n").length).toBeLessThanOrEqual(12)
+  })
+
+  test("an emoji strip stays on screen on a short terminal", async () => {
+    const react: Question = { id: "mood", title: "Mood", kind: "emoji_react", body: "One\nTwo\nThree" }
+    const { press, screen } = await open([react, name], newPanelState(), 12)
+    press(KEY.right)
+    expect(screen(30)).toContain("›( )")
+    expect(screen(30).split("\n").length).toBeLessThanOrEqual(12)
+  })
+
   test("a long round title cannot push the panel past a short terminal", async () => {
     const { panel } = await open([db, name], newPanelState(), 10, "T".repeat(150))
     const lines = panel.render(30)

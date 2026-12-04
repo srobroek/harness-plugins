@@ -161,6 +161,8 @@ export class ParleyPanel implements Component, Focusable {
   #top = 0
   /** While rendering: the body line of the focused card's active answer row, and how to read the body's length. */
   #activeRow = -1
+  /** Whether the last key paged the card's material: the window then follows the material, not the answer row. */
+  #paging = false
   #bodyLength: () => number = () => 0
   #cache: { width: number; rows: number; lines: string[] } | undefined
   readonly #timer: ReturnType<typeof setInterval>
@@ -354,6 +356,8 @@ export class ParleyPanel implements Component, Focusable {
 
   handleInput(data: string): void {
     const key = keyName(this.kit.parseKey, data)
+    // pgup/pgdn read the card's material; any other key goes back to following the answer row.
+    this.#paging = key === "pageUp" || key === "pageDown"
     if (this.#confirming) {
       this.#confirming = false
       if (key === "y" || key === "enter") {
@@ -557,7 +561,7 @@ export class ParleyPanel implements Component, Focusable {
     const room = this.#screenRows() - head.length - tail.length
     // The open editor's cursor, else the row the arrow keys are on, must stay on screen.
     const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER))
-    const cursor = cursorLine >= 0 ? cursorLine : this.#activeRow
+    const cursor = cursorLine >= 0 ? cursorLine : this.#paging ? -1 : this.#activeRow
     out.push(...this.#window(body, start, end, Math.max(1, room), cursor), ...tail)
     return this.#store(w, out)
   }
@@ -732,6 +736,7 @@ export class ParleyPanel implements Component, Focusable {
         return
       case "emoji_react": {
         const emojis = rows(q)
+        if (focused) this.#activeRow = this.#bodyLength()
         push(
           emojis
             .map((emoji, index) => {
