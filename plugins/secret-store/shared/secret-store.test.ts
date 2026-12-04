@@ -662,7 +662,7 @@ ${body}
 
   test("the child's stdout reaches the caller", async () => {
     const path = join(dir, "says")
-    writeExecutable(path, "#!/bin/sh\nprintf hello\n")
+    writeExecutable(path, "#!/bin/sh\ncat >/dev/null\nprintf hello\n")
     const result = await runChild([path], base({ pipeStdin: true, capture: 100 }))
     expect(result.kind === "exited" && decoder.decode(result.stdout)).toBe("hello")
   })
