@@ -24,12 +24,25 @@ export function axisOf(lo: number, hi: number): { scale: number; range: number }
   return { scale, range: hi / scale - lo / scale }
 }
 
+/**
+ * The members ordered by one target, ascending. Ties go oldest-first, except within the highest
+ * value, which is oldest-last: both endpoints then hold the oldest member of their value, and the
+ * distance and eviction code reads the same endpoints.
+ */
+function sortedByTarget(points: readonly Point[], t: number): Point[] {
+  const sorted = [...points].sort(compareTarget(t))
+  const top = sorted[sorted.length - 1]?.values[t] ?? 0
+  let start = sorted.length
+  while (start > 0 && (sorted[start - 1]?.values[t] ?? 0) === top) start--
+  return [...sorted.slice(0, start), ...sorted.slice(start).reverse()]
+}
+
 /** Ids of the members at an extreme (lowest or highest, the older winning ties) of a target with a range. */
 export function extremeIds(points: readonly Point[]): Set<string> {
   const out = new Set<string>()
   const targets = points.reduce((n, p) => Math.max(n, p.values.length), 0)
   for (let t = 0; t < targets; t++) {
-    const sorted = [...points].sort(compareTarget(t))
+    const sorted = sortedByTarget(points, t)
     const first = sorted[0]
     const last = sorted[sorted.length - 1]
     if (!first || !last || (first.values[t] ?? 0) === (last.values[t] ?? 0)) continue
@@ -50,7 +63,7 @@ export function crowdingDistances(points: readonly Point[], options: { infinite?
   const distance = new Map<string, number>(points.map((p) => [p.id, 0]))
   const targets = points.reduce((n, p) => Math.max(n, p.values.length), 0)
   for (let t = 0; t < targets; t++) {
-    const sorted = [...points].sort(compareTarget(t))
+    const sorted = sortedByTarget(points, t)
     const first = sorted[0]
     const last = sorted[sorted.length - 1]
     if (!first || !last) continue

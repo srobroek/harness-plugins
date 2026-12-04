@@ -121,7 +121,8 @@ function trainReasonText(input: PolicyInput): string | undefined {
   const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits })
   if (!stats.ok) return undefined
   const down = stats.targets.filter((t) => t.perSplit.train === "down" || t.perSplit.all === "down")
-  return down.length > 0 ? `target worse beyond noise: ${joinNames(down.map((t) => t.name))}` : undefined
+  // A frontier entry allows a trade-off, so a down target is not the reason it was rejected.
+  return down.length > 0 && !input.allowDown ? `target worse beyond noise: ${joinNames(down.map((t) => t.name))}` : undefined
 }
 
 /** The reason text to show a reader that must not learn test results. */

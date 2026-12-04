@@ -167,7 +167,9 @@ describe("eviction", () => {
       for (let t = 0; t < targets; t++) {
         const sorted = [...points].sort((x, y) => (x.values[t] ?? 0) - (y.values[t] ?? 0) || x.seq - y.seq)
         const lo = sorted[0]
-        const hi = sorted[sorted.length - 1]
+        const top = sorted[sorted.length - 1]?.values[t]
+        // The oldest member holds a tied maximum, as it holds a tied minimum.
+        const hi = sorted.find((x) => x.values[t] === top)
         // The spec skips a target with zero range, so its endpoints are not protected.
         if (!lo || !hi || lo.values[t] === hi.values[t]) continue
         extremes.add(lo.id)
@@ -205,6 +207,33 @@ describe("review follow-ups: subtract first, extremes beyond the cap", () => {
     const r = evictToCap(points, 2)
     expect(ids(r.evicted)[0]).not.toBe("mid")
     expect(r.kept).toHaveLength(2)
+  })
+})
+
+describe("tied extremes (review P1)", () => {
+  test("the oldest member represents a tied maximum, so eviction keeps both distinct trade-offs", () => {
+    const points = [pt("a", 0, 0, 10), pt("b", 1, 10, 0), pt("c", 2, 10, 0)]
+    const r = evictToCap(points, 2)
+    expect(ids(r.evicted)).toEqual(["c"])
+    expect(ids(r.kept).sort()).toEqual(["a", "b"])
+  })
+
+  test("crowding distances give the infinite endpoints to the oldest of tied values", () => {
+    const d = crowdingDistances([pt("a", 0, 0, 10), pt("b", 1, 10, 0), pt("c", 2, 10, 0)])
+    expect(d.get("a")).toBe(Infinity)
+    expect(d.get("b")).toBe(Infinity)
+    expect(d.get("c")).toBe(2)
+  })
+
+  test("the knee deficit is computed directly: distinct distances near the ideal do not tie", () => {
+    const big = 2 ** 56
+    const ms = [
+      member("e1", 0, [-big, 4]),
+      member("e2", 1, [4, -2 * big]),
+      member("old", 2, [2, 3]),
+      member("new", 3, [3, 2]),
+    ]
+    expect(kneeMember(ms)?.id).toBe("new")
   })
 })
 
@@ -424,5 +453,23 @@ describe("frontier decision", () => {
 
   test("missing slots ask for a rerun", () => {
     expect(decideFrontier(input({ speed: 0.5 }, { missingSlots: [{ case: "c1", rep: 0 }] })).action).toBe("rerun")
+  })
+})
+
+describe("frontier redaction (review P2)", () => {
+  test("a test-only gate failure with a train target down reads as not kept", () => {
+    const cmp = (mean: number): Comparison => ({ n: 30, mean, sd: 0.1, se: 0.1 / Math.sqrt(30), df: 29 })
+    const d = decideFrontier({
+      missingSlots: [],
+      failedGates: [{ gate: "g", split: "test" }],
+      guards: [],
+      targets: [{ name: "q", splits: { train: cmp(-0.5), test: cmp(0.5) }, minEffect: 0 }],
+      stats: { alpha: 0.05, intervals: true },
+      level: 0.95,
+      requiredSplits: ["train", "test"],
+      rerunDone: false,
+    })
+    expect(d.action).toBe("revert")
+    expect(d.decision.reasons[0]?.redacted).toBe("not kept")
   })
 })
