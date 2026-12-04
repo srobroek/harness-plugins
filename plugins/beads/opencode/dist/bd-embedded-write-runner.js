@@ -3,7 +3,7 @@
 // lib/src/bd-embedded-write-runner.ts
 import { randomUUID } from "crypto";
 import { realpathSync as realpathSync3, unlinkSync as unlinkSync2, writeFileSync } from "fs";
-import { join as join2 } from "path";
+import { join as join3 } from "path";
 
 // lib/src/bd-embedded-write-lock.ts
 import { spawnSync as spawnSync2 } from "child_process";
@@ -12,13 +12,12 @@ import {
   existsSync,
   openSync as openSync2,
   readFileSync,
-  realpathSync as realpathSync2,
-  statSync as statSync2,
+  statSync as statSync3,
   unlinkSync,
   writeSync
 } from "fs";
 import { hostname } from "os";
-import { basename as basename3, dirname as dirname2, isAbsolute as isAbsolute3, join, resolve as resolve4 } from "path";
+import { basename as basename3, dirname as dirname2, isAbsolute as isAbsolute4, join as join2, resolve as resolve5 } from "path";
 
 // lib/src/backoff.ts
 var POLL_MS = 20;
@@ -1771,126 +1770,17 @@ function decideActorParsed(parsed, env = process.env) {
   return decideInvocations(invocations, env);
 }
 
-// lib/src/beads-store.ts
-import { spawnSync } from "child_process";
-import { lstatSync, realpathSync, statSync } from "fs";
-import { basename as basename2, dirname, isAbsolute as isAbsolute2, resolve as resolve3 } from "path";
-function configuredStore(options, projectRoot) {
-  if (!("store" in options))
-    return;
-  const value = options.store;
-  const message = "Invalid beads store option: expected a path to a directory containing metadata.json or embeddeddolt/; fix or remove options.store in the project OpenCode config";
-  if (typeof value !== "string" || value.trim() === "")
-    throw new Error(message);
-  try {
-    const store = realpathSync(resolve3(projectRoot, value));
-    if (!statSync(store).isDirectory())
-      throw new Error(message);
-    let metadata = false;
-    try {
-      metadata = statSync(resolve3(store, "metadata.json")).isFile();
-    } catch {}
-    if (!metadata && !isDir(resolve3(store, "embeddeddolt")))
-      throw new Error(message);
-    return store;
-  } catch (cause) {
-    throw new Error(`${message} (configured path: ${JSON.stringify(value)})`, { cause });
-  }
-}
-function repoIdentity(cwd) {
-  if (cwd.includes("\x00"))
-    return;
-  const result = spawnSync("git", ["-C", cwd, "rev-parse", "--git-common-dir"], {
-    encoding: "utf8",
-    timeout: 2000,
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-  if (result.error || result.signal !== null)
-    return;
-  if (result.status !== 0) {
-    const stderr = String(result.stderr ?? "");
-    if (/not a git repository/i.test(stderr) && repositoryState(cwd) === "absent")
-      return cwd;
-    return;
-  }
-  const out = String(result.stdout ?? "").trim();
-  try {
-    return realpathSync(isAbsolute2(out) ? out : resolve3(cwd, out));
-  } catch {
-    return;
-  }
-}
-function repositoryState(cwd) {
-  let current;
-  try {
-    current = realpathSync(cwd);
-  } catch {
-    return "unknown";
-  }
-  for (;; ) {
-    try {
-      lstatSync(resolve3(current, ".git"));
-      return "present";
-    } catch (error) {
-      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT")
-        return "unknown";
-    }
-    const parent = dirname(current);
-    if (parent === current)
-      return "absent";
-    current = parent;
-  }
-}
-function sessionPinFor(cwd) {
-  const local = resolve3(cwd, ".beads");
-  const common = repoIdentity(cwd);
-  if (common === undefined)
-    return;
-  if (common !== cwd && common.endsWith("/.git")) {
-    const primaryRoot = resolve3(common, "..");
-    try {
-      if (realpathSync(cwd) === primaryRoot && isDir(local))
-        return local;
-    } catch {
-      return;
-    }
-    const primary = resolve3(primaryRoot, ".beads");
-    if (isDir(primary))
-      return primary;
-  }
-  if (isDir(local))
-    return local;
-  return;
-}
-function storeFromBeadsDb(value, cwd) {
-  const path = resolve3(cwd, value);
-  return basename2(path) === ".beads" ? path : dirname(path);
-}
-function ambientStore(cwd, env, walkUp = sessionPinFor) {
-  const dir = env.BEADS_DIR;
-  if (dir !== undefined && dir !== "")
-    return resolve3(cwd, dir);
-  const found = walkUp(cwd);
-  if (found !== undefined)
-    return found;
-  const db = env.BEADS_DB;
-  return db !== undefined && db !== "" ? storeFromBeadsDb(db, cwd) : undefined;
-}
-function isDir(path) {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
+// lib/src/beads-ledger.ts
+import { realpathSync, statSync } from "fs";
+import { isAbsolute as isAbsolute2, join, resolve as resolve3 } from "path";
 
 // lib/src/bounded-read.ts
-import { closeSync, constants, fstatSync, lstatSync as lstatSync2, openSync, readSync } from "fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "fs";
 var MAX_LEDGER_FILE_BYTES = 64 * 1024;
 function readBoundedBytes(path, maxBytes) {
   let fd;
   try {
-    if (!lstatSync2(path).isFile())
+    if (!lstatSync(path).isFile())
       return { kind: "unreadable", reason: "not-regular" };
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const info = fstatSync(fd);
@@ -1926,6 +1816,128 @@ function readBounded(path, maxBytes = MAX_LEDGER_FILE_BYTES) {
 function readSmallRegularFile(path) {
   const read = readBounded(path);
   return read.kind === "text" ? read.text : undefined;
+}
+
+// lib/src/beads-ledger.ts
+function isDirectory(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function canonicalPath(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve3(path);
+  }
+}
+
+// lib/src/beads-store.ts
+import { spawnSync } from "child_process";
+import { lstatSync as lstatSync2, realpathSync as realpathSync2, statSync as statSync2 } from "fs";
+import { basename as basename2, dirname, isAbsolute as isAbsolute3, resolve as resolve4 } from "path";
+function configuredStore(options, projectRoot) {
+  if (!("store" in options))
+    return;
+  const value = options.store;
+  const message = "Invalid beads store option: expected a path to a directory containing metadata.json or embeddeddolt/; fix or remove options.store in the project OpenCode config";
+  if (typeof value !== "string" || value.trim() === "")
+    throw new Error(message);
+  try {
+    const store = realpathSync2(resolve4(projectRoot, value));
+    if (!statSync2(store).isDirectory())
+      throw new Error(message);
+    let metadata = false;
+    try {
+      metadata = statSync2(resolve4(store, "metadata.json")).isFile();
+    } catch {}
+    if (!metadata && !isDirectory(resolve4(store, "embeddeddolt")))
+      throw new Error(message);
+    return store;
+  } catch (cause) {
+    throw new Error(`${message} (configured path: ${JSON.stringify(value)})`, { cause });
+  }
+}
+function repoIdentity(cwd) {
+  if (cwd.includes("\x00"))
+    return;
+  const result = spawnSync("git", ["-C", cwd, "rev-parse", "--git-common-dir"], {
+    encoding: "utf8",
+    timeout: 2000,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (result.error || result.signal !== null)
+    return;
+  if (result.status !== 0) {
+    const stderr = String(result.stderr ?? "");
+    if (/not a git repository/i.test(stderr) && repositoryState(cwd) === "absent")
+      return cwd;
+    return;
+  }
+  const out = String(result.stdout ?? "").trim();
+  try {
+    return realpathSync2(isAbsolute3(out) ? out : resolve4(cwd, out));
+  } catch {
+    return;
+  }
+}
+function repositoryState(cwd) {
+  let current;
+  try {
+    current = realpathSync2(cwd);
+  } catch {
+    return "unknown";
+  }
+  for (;; ) {
+    try {
+      lstatSync2(resolve4(current, ".git"));
+      return "present";
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT")
+        return "unknown";
+    }
+    const parent = dirname(current);
+    if (parent === current)
+      return "absent";
+    current = parent;
+  }
+}
+function sessionPinFor(cwd) {
+  const local = resolve4(cwd, ".beads");
+  const common = repoIdentity(cwd);
+  if (common === undefined)
+    return;
+  if (common !== cwd && common.endsWith("/.git")) {
+    const primaryRoot = resolve4(common, "..");
+    try {
+      if (realpathSync2(cwd) === primaryRoot && isDirectory(local))
+        return local;
+    } catch {
+      return;
+    }
+    const primary = resolve4(primaryRoot, ".beads");
+    if (isDirectory(primary))
+      return primary;
+  }
+  if (isDirectory(local))
+    return local;
+  return;
+}
+function storeFromBeadsDb(value, cwd) {
+  const path = resolve4(cwd, value);
+  return basename2(path) === ".beads" ? path : dirname(path);
+}
+function ambientStore(cwd, env, walkUp = sessionPinFor) {
+  const dir = env.BEADS_DIR;
+  if (dir !== undefined && dir !== "")
+    return resolve4(cwd, dir);
+  const found = walkUp(cwd);
+  if (found !== undefined)
+    return found;
+  const db = env.BEADS_DB;
+  return db !== undefined && db !== "" ? storeFromBeadsDb(db, cwd) : undefined;
 }
 
 // lib/src/bd-embedded-write-lock.ts
@@ -2124,39 +2136,25 @@ function selectedStoreFor(globals, cwd, env) {
     const target = absolute(db, base);
     if (!existsSync(target))
       return;
-    return isDirectory(target) ? target : join(target, "..");
+    return isDirectory(target) ? target : join2(target, "..");
   }
   if (directory !== undefined)
     return sessionPinFor(base);
   return ambientStore(cwd, env);
 }
 function absolute(path, cwd) {
-  return isAbsolute3(path) ? path : resolve4(cwd, path);
-}
-function isDirectory(path) {
-  try {
-    return statSync2(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
-function canonical(path) {
-  try {
-    return realpathSync2(path);
-  } catch {
-    return resolve4(path);
-  }
+  return isAbsolute4(path) ? path : resolve5(cwd, path);
 }
 function canonicalStore(store) {
-  return store === undefined ? undefined : canonical(store);
+  return store === undefined ? undefined : canonicalPath(store);
 }
 function embedded(store) {
   for (const file of ["metadata.json", "config.yaml"]) {
-    const read = readBounded(join(store, file));
+    const read = readBounded(join2(store, file));
     if (read.kind === "unreadable" || read.kind === "text" && read.text !== "")
       return true;
   }
-  return isDirectory(join(store, "embeddeddolt"));
+  return isDirectory(join2(store, "embeddeddolt"));
 }
 function embeddedStoreFor(cwd, env = process.env) {
   const store = storeFor([], cwd, env);
@@ -2401,7 +2399,7 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
         unresolvedWrite = true;
         unresolved?.(child);
         refuse(resolved.problem);
-      } else if (resolved.store !== undefined && embeddedStore(resolved.store) && resolved.store !== canonical(shape.store)) {
+      } else if (resolved.store !== undefined && embeddedStore(resolved.store) && resolved.store !== canonicalPath(shape.store)) {
         refuse({
           part: `a runner command holds \`${shape.store}\` while its \`bd ${child.verb}\` writes \`${resolved.store}\``,
           fix: "Write the plain `bd` command and let the lock generate the runner form."
@@ -2794,7 +2792,7 @@ function resolveWrite(invocation, assignments, state, env, source) {
   }
   if (state.cwd.kind === "dynamic")
     return { problem: state.cwd.problem };
-  const relative = db !== undefined ? !isAbsolute3(db) && (directory === undefined || !isAbsolute3(directory)) : directory !== undefined && !isAbsolute3(directory);
+  const relative = db !== undefined ? !isAbsolute4(db) && (directory === undefined || !isAbsolute4(directory)) : directory !== undefined && !isAbsolute4(directory);
   if (relative && !state.cwd.certain) {
     return {
       problem: {
@@ -2834,7 +2832,7 @@ function namedStore(command, cwd, env) {
 }
 function ageOf(path) {
   try {
-    return Date.now() - statSync2(path).mtimeMs;
+    return Date.now() - statSync3(path).mtimeMs;
   } catch {
     return 0;
   }
@@ -2953,7 +2951,7 @@ function wakeHead(lock) {
   registry().queues.get(lock)?.[0]?.wake?.();
 }
 async function hold(store, owner, waitMs = WAIT_MS, signal) {
-  const lock = join(store, LOCK_NAME);
+  const lock = join2(store, LOCK_NAME);
   const { owned, queues } = registry();
   const deadline = Date.now() + waitMs;
   let attempt = 0;
@@ -2999,7 +2997,7 @@ async function hold(store, owner, waitMs = WAIT_MS, signal) {
               reason: `Beads embedded write lock could not be taken at ${lock} (${code ?? "unknown error"}). The write was refused rather than risk a second writer on the embedded Dolt journal.`
             };
           }
-          const steal = join(store, STEAL_NAME);
+          const steal = join2(store, STEAL_NAME);
           const unsafe = unsafeRecord(lock) ? lock : unsafeRecord(steal) ? steal : undefined;
           if (unsafe !== undefined) {
             return {
@@ -3044,7 +3042,7 @@ async function hold(store, owner, waitMs = WAIT_MS, signal) {
   }
 }
 function withOwnership(storeLock, token, change) {
-  const steal = join(dirname2(storeLock), STEAL_NAME);
+  const steal = join2(dirname2(storeLock), STEAL_NAME);
   let fd;
   try {
     fd = openSync2(steal, "wx");
@@ -3066,7 +3064,7 @@ function withOwnership(storeLock, token, change) {
   }
 }
 function release(store, owner) {
-  const lock = join(store, LOCK_NAME);
+  const lock = join2(store, LOCK_NAME);
   const owned = registry().owned;
   const held = owned.get(lock);
   if (held === undefined)
@@ -3092,7 +3090,7 @@ function release(store, owner) {
   wakeHead(lock);
 }
 async function releasePreflight(store, owner, deadline) {
-  const lock = join(store, LOCK_NAME);
+  const lock = join2(store, LOCK_NAME);
   const token = registry().owned.get(lock)?.token;
   if (token === undefined) {
     return {
@@ -3117,7 +3115,7 @@ async function releasePreflight(store, owner, deadline) {
     if (Date.now() >= deadline) {
       return {
         kind: "failed",
-        reason: `Beads embedded write lock at ${lock} could not release its preflight token because ${join(store, STEAL_NAME)} stayed held. The write was refused before the serialising runner started.`
+        reason: `Beads embedded write lock at ${lock} could not release its preflight token because ${join2(store, STEAL_NAME)} stayed held. The write was refused before the serialising runner started.`
       };
     }
     await pause(ticket, Math.min(POLL_MS, deadline - Date.now()), undefined);
@@ -3152,7 +3150,7 @@ function renewLease(lock, owner, token) {
   } catch {}
 }
 async function attachWriter(store, owner, pid, waitMs = DEFAULT_WRITE_WAIT_MS) {
-  const lock = join(store, LOCK_NAME);
+  const lock = join2(store, LOCK_NAME);
   const held = registry().owned.get(lock);
   if (held === undefined || !held.holders.has(owner))
     return false;
@@ -3197,15 +3195,15 @@ var RUNNER_SELECTED_FLAG = "--beads-store-selected";
 var RUNNER_WAIT_FLAG = "--beads-wait-ms";
 function embeddedWriteRunnerScript(here) {
   const local = [
-    join(here, `${RUNNER_STEM}.ts`),
-    join(here, `${RUNNER_STEM}.js`),
-    join(here, "..", "src", `${RUNNER_STEM}.ts`),
-    join(here, "..", "dist", `${RUNNER_STEM}.js`)
+    join2(here, `${RUNNER_STEM}.ts`),
+    join2(here, `${RUNNER_STEM}.js`),
+    join2(here, "..", "src", `${RUNNER_STEM}.ts`),
+    join2(here, "..", "dist", `${RUNNER_STEM}.js`)
   ].find((candidate) => existsSync(candidate));
   if (local !== undefined)
-    return { script: resolve4(local) };
+    return { script: resolve5(local) };
   return {
-    unavailable: `the runner script ${join(here, RUNNER_STEM)}.ts is missing. If the srobroek.beads plugin was just updated, restart OpenCode so it loads the new version; otherwise reinstall the plugin.`
+    unavailable: `the runner script ${join2(here, RUNNER_STEM)}.ts is missing. If the srobroek.beads plugin was just updated, restart OpenCode so it loads the new version; otherwise reinstall the plugin.`
   };
 }
 function embeddedWriteRunner(here = import.meta.dir, interpreterLookup = bunBinary) {
@@ -3247,7 +3245,7 @@ function resolveBunBinary(options = {}) {
     return onPath;
   const install = options.environment?.BUN_INSTALL;
   if (install !== undefined && install !== "") {
-    const guess = join(install, "bin", "bun");
+    const guess = join2(install, "bin", "bun");
     if (existsSync(guess))
       return guess;
   }
@@ -3577,7 +3575,7 @@ async function run(request) {
 `);
         return NOT_RUN;
       }
-      const startGate = join2(request.store, `.omp-embedded-write-start-${process.pid}-${randomUUID()}`);
+      const startGate = join3(request.store, `.omp-embedded-write-start-${process.pid}-${randomUUID()}`);
       const launch = 'while [ ! -e "$1" ]; do kill -0 "$2" 2>/dev/null || exit 120; sleep 0.02; done; shift 2; exec "$@"';
       child = Bun.spawn(["/bin/sh", "-c", launch, "bd-write-gate", startGate, String(process.pid), ...request.argv], {
         stdin: "inherit",

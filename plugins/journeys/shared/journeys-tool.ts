@@ -3,10 +3,11 @@
  */
 
 import { execFile } from "node:child_process"
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs"
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { existsSync, readdirSync, realpathSync } from "node:fs"
+import { basename, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { type FormulaFailure, installFormulas as installShipped } from "@srobroek/opencode-lib/formulas"
 
 const execFileAsync = promisify(execFile)
 export const TIMEOUT_MS = 600_000
@@ -144,26 +145,37 @@ export function managedRoot(dir: string, base: string): string | null {
   }
 }
 
-/** Refuse symlinks below a resolved managed root and reject paths outside it. */
-function safePath(path: string, base: string): void {
-  const absolute = resolve(isAbsolute(path) ? path : join(base, path))
-  const inside = relative(base, absolute)
-  if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside))
-    throw new Error(`outside the managed root: ${absolute}`)
-  let current = base
-  if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`unsafe symlink: ${current}`)
-  for (const part of inside.split(sep === "\\" ? /[\\/]/ : "/").filter(Boolean)) {
-    current = join(current, part)
-    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`unsafe symlink: ${current}`)
-  }
-}
-
 export function formulaSources(dir: string): string[] {
   if (!existsSync(dir)) return []
   return readdirSync(dir).filter((name) => name.endsWith(".formula.toml")).sort().map((name) => join(dir, name))
 }
 
 export type InstallResult = { ok: boolean; text: string; copied?: number; unchanged?: number }
+
+const FORMULA_SUFFIX = ".formula.toml"
+
+/** The journeys wording of a refusal from the shared formula install. */
+function installRefusal(failure: FormulaFailure, repoRoot: string): string {
+  const paths = failure.paths.join(", ")
+  switch (failure.kind) {
+    case "symlinked-directory":
+      return `ERROR unsafe symlink: ${paths}`
+    case "no-workspace":
+      return `ERROR not a Beads workspace: ${repoRoot}`
+    case "destination-not-directory":
+      return `ERROR unsafe formula destination: ${paths}`
+    case "source-symlink":
+    case "source-missing": {
+      const required = REQUIRED_FORMULAS.some((name) => basename(paths) === `${name}${FORMULA_SUFFIX}`)
+      return required ? `ERROR required formula missing or unsafe: ${paths}` : `ERROR unsafe formula source: ${paths}`
+    }
+    case "destination-symlink":
+    case "destination-not-file":
+      return `ERROR unsafe formula destinations: ${paths}`
+    case "divergent":
+      return `ERROR refusing to overwrite divergent formula files: ${paths}`
+  }
+}
 
 export function installFormulas(
   rawRepoRoot: string,
@@ -175,46 +187,11 @@ export function installFormulas(
   const sourcesDir = managedRoot(rawSourcesDir, base)
   if (repoRoot === null) return { ok: false, text: `ERROR not a Beads workspace: ${rawRepoRoot}` }
   if (sourcesDir === null) return { ok: false, text: `ERROR no formula sources: ${rawSourcesDir}` }
-  try {
-    safePath(repoRoot, repoRoot)
-    safePath(sourcesDir, sourcesDir)
-    safePath(join(repoRoot, ".beads", "formulas"), repoRoot)
-  } catch (error) {
-    return { ok: false, text: `ERROR ${error instanceof Error ? error.message : String(error)}` }
-  }
-  const beadsDir = join(repoRoot, ".beads")
-  if (!lstatSync(beadsDir, { throwIfNoEntry: false })?.isDirectory()) return { ok: false, text: `ERROR not a Beads workspace: ${repoRoot}` }
-  const destinationDir = join(beadsDir, "formulas")
-  const destinationStat = lstatSync(destinationDir, { throwIfNoEntry: false })
-  if (destinationStat && (destinationStat.isSymbolicLink() || !destinationStat.isDirectory()))
-    return { ok: false, text: `ERROR unsafe formula destination: ${destinationDir}` }
-  for (const name of REQUIRED_FORMULAS) {
-    const source = join(sourcesDir, `${name}.formula.toml`)
-    const st = lstatSync(source, { throwIfNoEntry: false })
-    if (!st?.isFile() || st.isSymbolicLink()) return { ok: false, text: `ERROR required formula missing or unsafe: ${source}` }
-  }
-  const sources = formulaSources(sourcesDir)
-  const unchanged = new Set<string>()
-  const unsafe: string[] = []
-  const conflicts: string[] = []
-  for (const source of sources) {
-    const sourceStat = lstatSync(source)
-    if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) return { ok: false, text: `ERROR unsafe formula source: ${source}` }
-    const destination = join(destinationDir, basename(source))
-    const st = lstatSync(destination, { throwIfNoEntry: false })
-    if (!st) continue
-    if (st.isSymbolicLink() || !st.isFile()) unsafe.push(destination)
-    else if (readFileSync(destination).equals(readFileSync(source))) unchanged.add(source)
-    else conflicts.push(destination)
-  }
-  if (unsafe.length) return { ok: false, text: `ERROR unsafe formula destinations: ${unsafe.join(", ")}` }
-  if (conflicts.length && !force) return { ok: false, text: `ERROR refusing to overwrite divergent formula files: ${conflicts.join(", ")}` }
-  mkdirSync(destinationDir, { recursive: true })
-  let copied = 0
-  for (const source of sources) {
-    if (unchanged.has(source)) continue
-    copyFileSync(source, join(destinationDir, basename(source)))
-    copied += 1
-  }
-  return { ok: true, text: `formulas: ${copied} copied, ${unchanged.size} unchanged`, copied, unchanged: unchanged.size }
+  const shipped = formulaSources(sourcesDir).map((source) => basename(source, FORMULA_SUFFIX))
+  const names = [...new Set([...REQUIRED_FORMULAS, ...shipped])]
+  const result = installShipped({ workspace: repoRoot, cwd: repoRoot, names, sourceDir: sourcesDir, force })
+  if (result.failure !== undefined) return { ok: false, text: installRefusal(result.failure, repoRoot) }
+  const copied = result.copied.length
+  const unchanged = result.unchanged.length
+  return { ok: true, text: `formulas: ${copied} copied, ${unchanged} unchanged`, copied, unchanged }
 }

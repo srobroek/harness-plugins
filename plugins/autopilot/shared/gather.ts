@@ -1,6 +1,6 @@
 /** Reading the world for one tick: beads, git and child sessions. */
 
-import { ledgerEnv } from "./ledger.ts"
+import { ledgerEnv } from "@srobroek/opencode-lib/beads-ledger"
 import type { RootIdentity } from "./policy.ts"
 import type { Run } from "./rundir.ts"
 import { type Bead, type Child, inScope, isWorkBead } from "./state.ts"

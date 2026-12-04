@@ -625,6 +625,25 @@ import { fileURLToPath as fileURLToPath3 } from "url";
 // lib/src/formulas.ts
 import { copyFileSync, lstatSync, mkdirSync, readFileSync as readFileSync5 } from "fs";
 import { isAbsolute, join as join4, resolve } from "path";
+function describeFormulaFailure(failure) {
+  const paths = failure.paths.join(", ");
+  switch (failure.kind) {
+    case "symlinked-directory":
+      return `refusing symlinked path: ${paths}`;
+    case "no-workspace":
+      return `not a beads workspace: ${paths} has no .beads/ (run bd init there first)`;
+    case "destination-not-directory":
+      return `formula destination is not a directory: ${paths}`;
+    case "source-symlink":
+    case "source-missing":
+      return `shipped formula missing or unsafe: ${paths}`;
+    case "destination-symlink":
+    case "destination-not-file":
+      return `refusing non-file formula destination: ${paths}`;
+    case "divergent":
+      return `refusing to overwrite divergent formulas (pass force=true to replace them): ${paths}`;
+  }
+}
 function symlinkBelow(repo) {
   for (const path of [join4(repo, ".beads"), join4(repo, ".beads", "formulas")])
     if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
@@ -632,31 +651,47 @@ function symlinkBelow(repo) {
   return null;
 }
 function installFormulas(options) {
-  const { workspace, cwd, names, sourceDir, force = false } = options;
+  const { workspace, cwd, names, sourceDir, force = false, requireWorkspace = true } = options;
   const repo = isAbsolute(workspace) ? workspace : resolve(cwd, workspace);
   const beads = join4(repo, ".beads");
   const destination = join4(beads, "formulas");
-  const fail = (text) => ({ ok: false, text, copied: [], unchanged: [], destination });
+  const fail = (failure) => ({
+    ok: false,
+    text: describeFormulaFailure(failure),
+    copied: [],
+    unchanged: [],
+    destination,
+    failure
+  });
   const link = symlinkBelow(repo);
   if (link)
-    return fail(`refusing symlinked path: ${link}`);
-  if (!lstatSync(beads, { throwIfNoEntry: false })?.isDirectory())
-    return fail(`not a beads workspace: ${repo} has no .beads/ (run bd init there first)`);
+    return fail({ kind: "symlinked-directory", paths: [link] });
+  if (requireWorkspace && !lstatSync(beads, { throwIfNoEntry: false })?.isDirectory())
+    return fail({ kind: "no-workspace", paths: [repo] });
   const destStat = lstatSync(destination, { throwIfNoEntry: false });
   if (destStat && !destStat.isDirectory())
-    return fail(`formula destination is not a directory: ${destination}`);
+    return fail({ kind: "destination-not-directory", paths: [destination] });
   const copies = [];
   const unchanged = [];
   const divergent = [];
+  const unsafe = [];
   for (const name of names) {
     const src = join4(sourceDir, `${name}.formula.toml`);
     const dest = join4(destination, `${name}.formula.toml`);
     const srcStat = lstatSync(src, { throwIfNoEntry: false });
-    if (!srcStat?.isFile() || srcStat.isSymbolicLink())
-      return fail(`shipped formula missing or unsafe: ${src}`);
+    if (srcStat?.isSymbolicLink())
+      return fail({ kind: "source-symlink", paths: [src] });
+    if (!srcStat?.isFile())
+      return fail({ kind: "source-missing", paths: [src] });
     const st = lstatSync(dest, { throwIfNoEntry: false });
-    if (st && (st.isSymbolicLink() || !st.isFile()))
-      return fail(`refusing non-file formula destination: ${dest}`);
+    if (st?.isSymbolicLink()) {
+      unsafe.push({ kind: "destination-symlink", path: dest });
+      continue;
+    }
+    if (st && !st.isFile()) {
+      unsafe.push({ kind: "destination-not-file", path: dest });
+      continue;
+    }
     if (st && readFileSync5(src).equals(readFileSync5(dest))) {
       unchanged.push(name);
       continue;
@@ -665,8 +700,11 @@ function installFormulas(options) {
       divergent.push(dest);
     copies.push({ src, dest, name });
   }
+  const [firstUnsafe] = unsafe;
+  if (firstUnsafe)
+    return fail({ kind: firstUnsafe.kind, paths: unsafe.map(({ path }) => path) });
   if (divergent.length > 0 && !force)
-    return fail(`refusing to overwrite divergent formulas (pass force=true to replace them): ${divergent.join(", ")}`);
+    return fail({ kind: "divergent", paths: divergent });
   mkdirSync(destination, { recursive: true });
   for (const { src, dest } of copies)
     copyFileSync(src, dest);

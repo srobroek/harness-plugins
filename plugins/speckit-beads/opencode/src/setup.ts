@@ -1,6 +1,7 @@
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
+import { type FormulaFailure, installFormulas as installShipped } from "@srobroek/opencode-lib/formulas"
 import { whereArgv } from "./beads.ts"
 
 /**
@@ -154,27 +155,29 @@ function safePath(path: string, base: string): void {
   }
 }
 
-export function installFormulas(repo: string, srcDir: string): string[] {
-  const destDir = join(repo, ".beads", "formulas")
-  safePath(destDir, repo)
-  const copies: { src: string; dest: string; name: string }[] = []
-  for (const name of FORMULAS) {
-    const src = join(srcDir, `${name}.formula.toml`)
-    const dest = join(destDir, `${name}.formula.toml`)
-    safePath(src, srcDir)
-    safePath(dest, repo)
-    if (!lstatSync(src, { throwIfNoEntry: false })?.isFile()) {
-      throw new Error(`required formula missing or unsafe: ${src}`)
-    }
-    const st = lstatSync(dest, { throwIfNoEntry: false })
-    if (st && (!st.isFile() || !readFileSync(src).equals(readFileSync(dest)))) {
-      throw new Error(`refusing divergent formula destination: ${dest}`)
-    }
-    if (!st) copies.push({ src, dest, name })
+/** The setup wording of a refusal from the shared formula install. */
+function installRefusal(failure: FormulaFailure): string {
+  const paths = failure.paths.join(", ")
+  switch (failure.kind) {
+    case "symlinked-directory":
+    case "source-symlink":
+    case "destination-symlink":
+      return `unsafe symlink: ${paths}`
+    case "source-missing":
+      return `required formula missing or unsafe: ${paths}`
+    case "destination-not-directory":
+      return `formula destination is not a directory: ${paths}`
+    case "no-workspace":
+    case "destination-not-file":
+    case "divergent":
+      return `refusing divergent formula destination: ${paths}`
   }
-  mkdirSync(destDir, { recursive: true })
-  for (const { src, dest } of copies) copyFileSync(src, dest)
-  return copies.map(({ name }) => `copied ${name}`)
+}
+
+export function installFormulas(repo: string, srcDir: string): string[] {
+  const result = installShipped({ workspace: repo, cwd: process.cwd(), names: FORMULAS, sourceDir: srcDir, requireWorkspace: false })
+  if (result.failure !== undefined) throw new Error(installRefusal(result.failure))
+  return result.copied.map((name) => `copied ${name}`)
 }
 
 /**

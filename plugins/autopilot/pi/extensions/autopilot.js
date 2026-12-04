@@ -35,8 +35,8 @@ function headerView(value) {
 
 // plugins/autopilot/shared/autopilot.ts
 import { randomUUID as randomUUID5 } from "crypto";
-import { lstatSync as lstatSync5, realpathSync as realpathSync4 } from "fs";
-import { join as join6 } from "path";
+import { lstatSync as lstatSync5, realpathSync as realpathSync3 } from "fs";
+import { join as join7 } from "path";
 
 // lib/src/bd-embedded-write-lock.ts
 import { spawnSync as spawnSync2 } from "child_process";
@@ -45,13 +45,12 @@ import {
   existsSync,
   openSync as openSync3,
   readFileSync,
-  realpathSync as realpathSync2,
-  statSync as statSync2,
+  statSync as statSync3,
   unlinkSync,
   writeSync
 } from "fs";
 import { hostname } from "os";
-import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute2, join, resolve as resolve2 } from "path";
+import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute3, join as join2, resolve as resolve3 } from "path";
 
 // lib/src/backoff.ts
 var POLL_MS = 20;
@@ -365,104 +364,17 @@ function flagEnabled(tokens, names) {
 }
 var TRUTHY = { "": true, "1": true, t: true, T: true, TRUE: true, true: true, True: true };
 
-// lib/src/beads-store.ts
-import { spawnSync } from "child_process";
-import { lstatSync as lstatSync2, realpathSync, statSync } from "fs";
-import { basename, dirname, isAbsolute, resolve } from "path";
-function repoIdentity(cwd) {
-  if (cwd.includes("\x00"))
-    return;
-  const result = spawnSync("git", ["-C", cwd, "rev-parse", "--git-common-dir"], {
-    encoding: "utf8",
-    timeout: 2000,
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-  if (result.error || result.signal !== null)
-    return;
-  if (result.status !== 0) {
-    const stderr = String(result.stderr ?? "");
-    if (/not a git repository/i.test(stderr) && repositoryState(cwd) === "absent")
-      return cwd;
-    return;
-  }
-  const out = String(result.stdout ?? "").trim();
-  try {
-    return realpathSync(isAbsolute(out) ? out : resolve(cwd, out));
-  } catch {
-    return;
-  }
-}
-function repositoryState(cwd) {
-  let current;
-  try {
-    current = realpathSync(cwd);
-  } catch {
-    return "unknown";
-  }
-  for (;; ) {
-    try {
-      lstatSync2(resolve(current, ".git"));
-      return "present";
-    } catch (error) {
-      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT")
-        return "unknown";
-    }
-    const parent = dirname(current);
-    if (parent === current)
-      return "absent";
-    current = parent;
-  }
-}
-function sessionPinFor(cwd) {
-  const local = resolve(cwd, ".beads");
-  const common = repoIdentity(cwd);
-  if (common === undefined)
-    return;
-  if (common !== cwd && common.endsWith("/.git")) {
-    const primaryRoot = resolve(common, "..");
-    try {
-      if (realpathSync(cwd) === primaryRoot && isDir(local))
-        return local;
-    } catch {
-      return;
-    }
-    const primary = resolve(primaryRoot, ".beads");
-    if (isDir(primary))
-      return primary;
-  }
-  if (isDir(local))
-    return local;
-  return;
-}
-function storeFromBeadsDb(value, cwd) {
-  const path = resolve(cwd, value);
-  return basename(path) === ".beads" ? path : dirname(path);
-}
-function ambientStore(cwd, env, walkUp = sessionPinFor) {
-  const dir = env.BEADS_DIR;
-  if (dir !== undefined && dir !== "")
-    return resolve(cwd, dir);
-  const found = walkUp(cwd);
-  if (found !== undefined)
-    return found;
-  const db = env.BEADS_DB;
-  return db !== undefined && db !== "" ? storeFromBeadsDb(db, cwd) : undefined;
-}
-function isDir(path) {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
+// lib/src/beads-ledger.ts
+import { realpathSync, statSync } from "fs";
+import { isAbsolute, join, resolve } from "path";
 
 // lib/src/bounded-read.ts
-import { closeSync as closeSync2, constants, fstatSync, lstatSync as lstatSync3, openSync as openSync2, readSync as readSync2 } from "fs";
+import { closeSync as closeSync2, constants, fstatSync, lstatSync as lstatSync2, openSync as openSync2, readSync as readSync2 } from "fs";
 var MAX_LEDGER_FILE_BYTES = 64 * 1024;
 function readBoundedBytes(path, maxBytes) {
   let fd;
   try {
-    if (!lstatSync3(path).isFile())
+    if (!lstatSync2(path).isFile())
       return { kind: "unreadable", reason: "not-regular" };
     fd = openSync2(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const info = fstatSync(fd);
@@ -494,6 +406,116 @@ function readBounded(path, maxBytes = MAX_LEDGER_FILE_BYTES) {
   if (read.kind === "absent")
     return { kind: "absent" };
   return read.kind === "bytes" ? { kind: "text", text: read.bytes.toString("utf8") } : { kind: "unreadable" };
+}
+
+// lib/src/beads-ledger.ts
+function isDirectory(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function canonicalPath(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+function isLedgerDirectory(path) {
+  if (!isAbsolute(path) || !isDirectory(path))
+    return false;
+  if (isDirectory(join(path, "embeddeddolt")))
+    return true;
+  return ["metadata.json", "config.yaml", "redirect"].some((file) => readBounded(join(path, file)).kind === "text");
+}
+function ledgerEnv(ledger) {
+  return { BEADS_DIR: ledger };
+}
+
+// lib/src/beads-store.ts
+import { spawnSync } from "child_process";
+import { lstatSync as lstatSync3, realpathSync as realpathSync2, statSync as statSync2 } from "fs";
+import { basename, dirname, isAbsolute as isAbsolute2, resolve as resolve2 } from "path";
+function repoIdentity(cwd) {
+  if (cwd.includes("\x00"))
+    return;
+  const result = spawnSync("git", ["-C", cwd, "rev-parse", "--git-common-dir"], {
+    encoding: "utf8",
+    timeout: 2000,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (result.error || result.signal !== null)
+    return;
+  if (result.status !== 0) {
+    const stderr = String(result.stderr ?? "");
+    if (/not a git repository/i.test(stderr) && repositoryState(cwd) === "absent")
+      return cwd;
+    return;
+  }
+  const out = String(result.stdout ?? "").trim();
+  try {
+    return realpathSync2(isAbsolute2(out) ? out : resolve2(cwd, out));
+  } catch {
+    return;
+  }
+}
+function repositoryState(cwd) {
+  let current;
+  try {
+    current = realpathSync2(cwd);
+  } catch {
+    return "unknown";
+  }
+  for (;; ) {
+    try {
+      lstatSync3(resolve2(current, ".git"));
+      return "present";
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT")
+        return "unknown";
+    }
+    const parent = dirname(current);
+    if (parent === current)
+      return "absent";
+    current = parent;
+  }
+}
+function sessionPinFor(cwd) {
+  const local = resolve2(cwd, ".beads");
+  const common = repoIdentity(cwd);
+  if (common === undefined)
+    return;
+  if (common !== cwd && common.endsWith("/.git")) {
+    const primaryRoot = resolve2(common, "..");
+    try {
+      if (realpathSync2(cwd) === primaryRoot && isDirectory(local))
+        return local;
+    } catch {
+      return;
+    }
+    const primary = resolve2(primaryRoot, ".beads");
+    if (isDirectory(primary))
+      return primary;
+  }
+  if (isDirectory(local))
+    return local;
+  return;
+}
+function storeFromBeadsDb(value, cwd) {
+  const path = resolve2(cwd, value);
+  return basename(path) === ".beads" ? path : dirname(path);
+}
+function ambientStore(cwd, env, walkUp = sessionPinFor) {
+  const dir = env.BEADS_DIR;
+  if (dir !== undefined && dir !== "")
+    return resolve2(cwd, dir);
+  const found = walkUp(cwd);
+  if (found !== undefined)
+    return found;
+  const db = env.BEADS_DB;
+  return db !== undefined && db !== "" ? storeFromBeadsDb(db, cwd) : undefined;
 }
 
 // lib/src/bd-embedded-write-lock.ts
@@ -587,39 +609,25 @@ function selectedStoreFor(globals, cwd, env) {
     const target = absolute(db, base);
     if (!existsSync(target))
       return;
-    return isDirectory(target) ? target : join(target, "..");
+    return isDirectory(target) ? target : join2(target, "..");
   }
   if (directory !== undefined)
     return sessionPinFor(base);
   return ambientStore(cwd, env);
 }
 function absolute(path, cwd) {
-  return isAbsolute2(path) ? path : resolve2(cwd, path);
-}
-function isDirectory(path) {
-  try {
-    return statSync2(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
-function canonical(path) {
-  try {
-    return realpathSync2(path);
-  } catch {
-    return resolve2(path);
-  }
+  return isAbsolute3(path) ? path : resolve3(cwd, path);
 }
 function canonicalStore(store) {
-  return store === undefined ? undefined : canonical(store);
+  return store === undefined ? undefined : canonicalPath(store);
 }
 function embedded(store) {
   for (const file of ["metadata.json", "config.yaml"]) {
-    const read = readBounded(join(store, file));
+    const read = readBounded(join2(store, file));
     if (read.kind === "unreadable" || read.kind === "text" && read.text !== "")
       return true;
   }
-  return isDirectory(join(store, "embeddeddolt"));
+  return isDirectory(join2(store, "embeddeddolt"));
 }
 function embeddedStoreFor(cwd, env = process.env) {
   const store = storeFor([], cwd, env);
@@ -669,7 +677,7 @@ var MIGRATE_SKIPS_STORE_INIT = new Set([
 var LIST_PREFIXES = new Set(["then", "else", "do"]);
 function ageOf(path) {
   try {
-    return Date.now() - statSync2(path).mtimeMs;
+    return Date.now() - statSync3(path).mtimeMs;
   } catch {
     return 0;
   }
@@ -788,7 +796,7 @@ function wakeHead(lock) {
   registry().queues.get(lock)?.[0]?.wake?.();
 }
 async function hold(store, owner, waitMs = WAIT_MS, signal) {
-  const lock = join(store, LOCK_NAME);
+  const lock = join2(store, LOCK_NAME);
   const { owned, queues } = registry();
   const deadline = Date.now() + waitMs;
   let attempt = 0;
@@ -834,7 +842,7 @@ async function hold(store, owner, waitMs = WAIT_MS, signal) {
               reason: `Beads embedded write lock could not be taken at ${lock} (${code ?? "unknown error"}). The write was refused rather than risk a second writer on the embedded Dolt journal.`
             };
           }
-          const steal = join(store, STEAL_NAME);
+          const steal = join2(store, STEAL_NAME);
           const unsafe = unsafeRecord(lock) ? lock : unsafeRecord(steal) ? steal : undefined;
           if (unsafe !== undefined) {
             return {
@@ -879,7 +887,7 @@ async function hold(store, owner, waitMs = WAIT_MS, signal) {
   }
 }
 function withOwnership(storeLock, token, change) {
-  const steal = join(dirname2(storeLock), STEAL_NAME);
+  const steal = join2(dirname2(storeLock), STEAL_NAME);
   let fd;
   try {
     fd = openSync3(steal, "wx");
@@ -901,7 +909,7 @@ function withOwnership(storeLock, token, change) {
   }
 }
 function release(store, owner) {
-  const lock = join(store, LOCK_NAME);
+  const lock = join2(store, LOCK_NAME);
   const owned = registry().owned;
   const held = owned.get(lock);
   if (held === undefined)
@@ -965,7 +973,7 @@ async function withEmbeddedWriteLock(cwd, owner, write, env = process.env, deadl
 // lib/src/lease-lock.ts
 import { AsyncLocalStorage } from "async_hooks";
 import { randomUUID } from "crypto";
-import { closeSync as closeSync4, openSync as openSync4, statSync as statSync3, unlinkSync as unlinkSync2, writeSync as writeSync2 } from "fs";
+import { closeSync as closeSync4, openSync as openSync4, statSync as statSync4, unlinkSync as unlinkSync2, writeSync as writeSync2 } from "fs";
 import { hostname as hostname2 } from "os";
 
 // lib/src/subprocess.ts
@@ -1003,7 +1011,7 @@ var insideLock = new AsyncLocalStorage;
 var stealPathFor = (lock) => `${lock}.steal`;
 var ageOf2 = (path, now) => {
   try {
-    return now - statSync3(path).mtimeMs;
+    return now - statSync4(path).mtimeMs;
   } catch {
     return 0;
   }
@@ -1993,106 +2001,6 @@ function automationRequest(runId, deadline, binding) {
   };
 }
 
-// plugins/autopilot/shared/ledger.ts
-import { realpathSync as realpathSync3, statSync as statSync4 } from "fs";
-import { dirname as dirname3, isAbsolute as isAbsolute3, join as join2, resolve as resolve3 } from "path";
-function parseRoutes(text) {
-  const routes = new Map;
-  for (const line of text.split(`
-`)) {
-    let value;
-    try {
-      value = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const { prefix, path } = value ?? {};
-    if (typeof prefix === "string" && prefix.endsWith("-") && typeof path === "string" && path !== "")
-      routes.set(prefix, path);
-  }
-  return routes;
-}
-var unreadable = (file, ledger) => ({ ok: false, error: `${file} in ${ledger} cannot be read safely (a symlink, a special file or too large), so routing cannot be checked; fix it or pass setup.ledger` });
-function followRedirect(ledger, host) {
-  const read = host.readRedirect(ledger);
-  if (read.kind === "absent")
-    return { ok: true, ledger };
-  if (read.kind === "unreadable")
-    return unreadable("redirect", ledger);
-  const line = read.text.split(`
-`).map((entry) => entry.trim()).find((entry) => entry !== "" && !entry.startsWith("#"));
-  if (line === undefined)
-    return { ok: true, ledger };
-  const target = host.canonical(isAbsolute3(line) ? line : resolve3(dirname3(ledger), line));
-  return { ok: true, ledger: host.isLedger(target) ? target : ledger };
-}
-function routedLedger(ledger, id, host) {
-  const read = host.readRoutes(ledger);
-  if (read.kind === "absent")
-    return { ok: true, ledger: null };
-  if (read.kind === "unreadable")
-    return unreadable("routes.jsonl", ledger);
-  let best;
-  for (const [prefix, path] of parseRoutes(read.text))
-    if (id.startsWith(prefix) && (best === undefined || prefix.length > best.prefix.length))
-      best = { prefix, path };
-  if (best === undefined)
-    return { ok: true, ledger: null };
-  const target = host.canonical(join2(resolve3(dirname3(ledger), best.path), ".beads"));
-  if (!host.isLedger(target))
-    return { ok: false, error: `the route for ${id} in ${ledger} leads to no ledger (${target})` };
-  const followed = followRedirect(target, host);
-  return followed;
-}
-function resolveLedger(input, host) {
-  if (input.explicit !== undefined && input.explicit.trim() !== "") {
-    const path = resolve3(input.directory, input.explicit.trim());
-    for (const candidate of [path, join2(path, ".beads")])
-      if (host.isLedger(candidate))
-        return followRedirect(host.canonical(candidate), host);
-    return { ok: false, error: `setup.ledger ${input.explicit} is not a beads ledger (a .beads directory, or the checkout that holds one)` };
-  }
-  const session = host.sessionLedger(input.directory);
-  if (session === undefined)
-    return { ok: false, error: `no beads ledger found for ${input.directory}; pass setup.ledger` };
-  const resolved = followRedirect(host.canonical(session), host);
-  if (!resolved.ok || input.scope.kind !== "bead")
-    return resolved;
-  const routed = routedLedger(resolved.ledger, input.scope.id, host);
-  if (!routed.ok)
-    return routed;
-  return { ok: true, ledger: routed.ledger ?? resolved.ledger };
-}
-function foreignBead(ledger, beadId, host) {
-  const routed = routedLedger(ledger, beadId, host);
-  if (!routed.ok)
-    return routed.error;
-  if (routed.ledger === null || routed.ledger === ledger)
-    return;
-  return `${beadId} belongs to ${routed.ledger}, not this run's ledger ${ledger}`;
-}
-var ledgerEnv = (ledger) => ({ BEADS_DIR: ledger });
-var isDir2 = (path) => {
-  try {
-    return statSync4(path).isDirectory();
-  } catch {
-    return false;
-  }
-};
-var fsLedgerHost = {
-  sessionLedger: (directory) => sessionPinFor(directory),
-  isLedger: (path) => isAbsolute3(path) && isDir2(path) && (isDir2(join2(path, "embeddeddolt")) || readBounded(join2(path, "metadata.json")).kind === "text" || readBounded(join2(path, "config.yaml")).kind === "text" || readBounded(join2(path, "redirect")).kind === "text"),
-  canonical: (path) => {
-    try {
-      return realpathSync3(path);
-    } catch {
-      return resolve3(path);
-    }
-  },
-  readRoutes: (ledger) => readBounded(join2(ledger, "routes.jsonl")),
-  readRedirect: (ledger) => readBounded(join2(ledger, "redirect"))
-};
-
 // plugins/autopilot/shared/gather.ts
 function parseArray(text) {
   const start = text.indexOf("[");
@@ -2255,10 +2163,95 @@ class Activity {
   }
 }
 
+// plugins/autopilot/shared/ledger.ts
+import { dirname as dirname3, isAbsolute as isAbsolute4, join as join3, resolve as resolve4 } from "path";
+function parseRoutes(text) {
+  const routes = new Map;
+  for (const line of text.split(`
+`)) {
+    let value;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const { prefix, path } = value ?? {};
+    if (typeof prefix === "string" && prefix.endsWith("-") && typeof path === "string" && path !== "")
+      routes.set(prefix, path);
+  }
+  return routes;
+}
+var unreadable = (file, ledger) => ({ ok: false, error: `${file} in ${ledger} cannot be read safely (a symlink, a special file or too large), so routing cannot be checked; fix it or pass setup.ledger` });
+function followRedirect(ledger, host) {
+  const read = host.readRedirect(ledger);
+  if (read.kind === "absent")
+    return { ok: true, ledger };
+  if (read.kind === "unreadable")
+    return unreadable("redirect", ledger);
+  const line = read.text.split(`
+`).map((entry) => entry.trim()).find((entry) => entry !== "" && !entry.startsWith("#"));
+  if (line === undefined)
+    return { ok: true, ledger };
+  const target = host.canonical(isAbsolute4(line) ? line : resolve4(dirname3(ledger), line));
+  return { ok: true, ledger: host.isLedger(target) ? target : ledger };
+}
+function routedLedger(ledger, id, host) {
+  const read = host.readRoutes(ledger);
+  if (read.kind === "absent")
+    return { ok: true, ledger: null };
+  if (read.kind === "unreadable")
+    return unreadable("routes.jsonl", ledger);
+  let best;
+  for (const [prefix, path] of parseRoutes(read.text))
+    if (id.startsWith(prefix) && (best === undefined || prefix.length > best.prefix.length))
+      best = { prefix, path };
+  if (best === undefined)
+    return { ok: true, ledger: null };
+  const target = host.canonical(join3(resolve4(dirname3(ledger), best.path), ".beads"));
+  if (!host.isLedger(target))
+    return { ok: false, error: `the route for ${id} in ${ledger} leads to no ledger (${target})` };
+  const followed = followRedirect(target, host);
+  return followed;
+}
+function resolveLedger(input, host) {
+  if (input.explicit !== undefined && input.explicit.trim() !== "") {
+    const path = resolve4(input.directory, input.explicit.trim());
+    for (const candidate of [path, join3(path, ".beads")])
+      if (host.isLedger(candidate))
+        return followRedirect(host.canonical(candidate), host);
+    return { ok: false, error: `setup.ledger ${input.explicit} is not a beads ledger (a .beads directory, or the checkout that holds one)` };
+  }
+  const session = host.sessionLedger(input.directory);
+  if (session === undefined)
+    return { ok: false, error: `no beads ledger found for ${input.directory}; pass setup.ledger` };
+  const resolved = followRedirect(host.canonical(session), host);
+  if (!resolved.ok || input.scope.kind !== "bead")
+    return resolved;
+  const routed = routedLedger(resolved.ledger, input.scope.id, host);
+  if (!routed.ok)
+    return routed;
+  return { ok: true, ledger: routed.ledger ?? resolved.ledger };
+}
+function foreignBead(ledger, beadId, host) {
+  const routed = routedLedger(ledger, beadId, host);
+  if (!routed.ok)
+    return routed.error;
+  if (routed.ledger === null || routed.ledger === ledger)
+    return;
+  return `${beadId} belongs to ${routed.ledger}, not this run's ledger ${ledger}`;
+}
+var fsLedgerHost = {
+  sessionLedger: (directory) => sessionPinFor(directory),
+  isLedger: isLedgerDirectory,
+  canonical: canonicalPath,
+  readRoutes: (ledger) => readBounded(join3(ledger, "routes.jsonl")),
+  readRedirect: (ledger) => readBounded(join3(ledger, "redirect"))
+};
+
 // plugins/autopilot/shared/review-claim.ts
 import { randomUUID as randomUUID2 } from "crypto";
 import { closeSync as closeSync5, linkSync, mkdirSync, openSync as openSync5, rmSync, writeSync as writeSync3 } from "fs";
-import { join as join3 } from "path";
+import { join as join4 } from "path";
 
 // lib/src/write-all.ts
 class WriteStalledError extends Error {
@@ -2299,7 +2292,7 @@ function describeClaimFailure(result) {
   return [messageOf(result.error), ...result.cleanup.map((failure) => `${failure.target}: ${messageOf(failure.error)}`)].join("; ");
 }
 function takeClaims(root, names, owner, fs = realFs) {
-  const dir = join3(root, CLAIM_DIR);
+  const dir = join4(root, CLAIM_DIR);
   const held = [];
   const cleanup = [];
   const remove = (path, target) => {
@@ -2315,7 +2308,7 @@ function takeClaims(root, names, owner, fs = realFs) {
     return { ok: false, error, cleanup };
   }
   for (const name of names) {
-    const temporary = join3(dir, `.tmp-${randomUUID2()}`);
+    const temporary = join4(dir, `.tmp-${randomUUID2()}`);
     let created = false;
     let failure;
     try {
@@ -2336,7 +2329,7 @@ function takeClaims(root, names, owner, fs = realFs) {
       }
       if (!failure) {
         try {
-          fs.linkSync(temporary, join3(dir, name));
+          fs.linkSync(temporary, join4(dir, name));
           held.push(name);
         } catch (error) {
           failure = error.code === "EEXIST" ? { error, taken: name } : { error };
@@ -2350,7 +2343,7 @@ function takeClaims(root, names, owner, fs = realFs) {
     if (failure === undefined && cleanup.length === 0)
       continue;
     for (const claimed of held)
-      remove(join3(dir, claimed), `claim ${claimed} not released`);
+      remove(join4(dir, claimed), `claim ${claimed} not released`);
     if (failure?.taken !== undefined && cleanup.length === 0)
       return { ok: false, taken: failure.taken };
     return { ok: false, error: failure ? failure.error : new Error("claim cleanup failed"), cleanup };
@@ -2359,13 +2352,13 @@ function takeClaims(root, names, owner, fs = realFs) {
 }
 function releaseClaims(root, names) {
   for (const name of names)
-    rmSync(join3(root, CLAIM_DIR, name), { force: true });
+    rmSync(join4(root, CLAIM_DIR, name), { force: true });
 }
 
 // plugins/autopilot/shared/review-export.ts
 import { createHash, randomUUID as randomUUID3 } from "crypto";
 import { lstatSync as lstatSync4, mkdirSync as mkdirSync2, readdirSync, renameSync, rmSync as rmSync2, writeFileSync } from "fs";
-import { basename as basename3, dirname as dirname4, join as join4, sep } from "path";
+import { basename as basename3, dirname as dirname4, join as join5, sep } from "path";
 var REVIEW_DIR = "review";
 var MANIFEST = "manifest.json";
 var DEFAULT_LIMITS = { files: 300, diffBytes: 4 * 1024 * 1024, fileBytes: 512 * 1024, totalBytes: 8 * 1024 * 1024 };
@@ -2377,7 +2370,7 @@ var sha256 = (data) => createHash("sha256").update(data).digest("hex");
 var reviewManifestKey = (pr, head) => `review/${pr}@${head}`;
 var reviewCurrentKey = (runId) => `review-current/${runId}`;
 function exportDirFor(runDir, head, manifestHash) {
-  return FULL_OBJECT_ID.test(head) && SHA256.test(manifestHash) ? join4(runDir, REVIEW_DIR, head, manifestHash) : undefined;
+  return FULL_OBJECT_ID.test(head) && SHA256.test(manifestHash) ? join5(runDir, REVIEW_DIR, head, manifestHash) : undefined;
 }
 function revRefusal(name, rev) {
   if (typeof rev !== "string")
@@ -2514,11 +2507,11 @@ async function exportReview(input) {
   const manifestHash = sha256(manifestText);
   let dir;
   try {
-    dir = publish(join4(input.runDir, REVIEW_DIR), head.sha, manifestHash, { manifestText, diff: diff.stdout, stat: stat.stdout, contents });
+    dir = publish(join5(input.runDir, REVIEW_DIR), head.sha, manifestHash, { manifestText, diff: diff.stdout, stat: stat.stdout, contents });
   } catch (error) {
     return refuse(`could not write the export: ${error instanceof Error ? error.message : String(error)}`);
   }
-  return { ok: true, dir, base: base.sha, head: head.sha, mergeBase, diff: join4(dir, "round.diff"), diffstat: join4(dir, "diffstat.txt"), manifest: join4(dir, MANIFEST), manifestHash, files, skipped };
+  return { ok: true, dir, base: base.sha, head: head.sha, mergeBase, diff: join5(dir, "round.diff"), diffstat: join5(dir, "diffstat.txt"), manifest: join5(dir, MANIFEST), manifestHash, files, skipped };
 }
 var lstatOrUndefined = (path) => {
   try {
@@ -2537,19 +2530,19 @@ function ensureDirectory(path) {
 function publish(reviewRoot, head, manifestHash, parts) {
   mkdirSync2(dirname4(reviewRoot), { recursive: true });
   ensureDirectory(reviewRoot);
-  const headDir = join4(reviewRoot, head);
+  const headDir = join5(reviewRoot, head);
   ensureDirectory(headDir);
-  const target = join4(headDir, manifestHash);
-  const temporary = join4(headDir, `.tmp-${randomUUID3()}`);
+  const target = join5(headDir, manifestHash);
+  const temporary = join5(headDir, `.tmp-${randomUUID3()}`);
   mkdirSync2(temporary);
   try {
-    writeFileSync(join4(temporary, MANIFEST), parts.manifestText, { flag: "wx" });
-    writeFileSync(join4(temporary, "round.diff"), parts.diff, { flag: "wx" });
-    writeFileSync(join4(temporary, "diffstat.txt"), parts.stat, { flag: "wx" });
-    const filesDir = join4(temporary, "files");
+    writeFileSync(join5(temporary, MANIFEST), parts.manifestText, { flag: "wx" });
+    writeFileSync(join5(temporary, "round.diff"), parts.diff, { flag: "wx" });
+    writeFileSync(join5(temporary, "diffstat.txt"), parts.stat, { flag: "wx" });
+    const filesDir = join5(temporary, "files");
     mkdirSync2(filesDir);
     for (const file of parts.contents) {
-      const path = join4(filesDir, file.path);
+      const path = join5(filesDir, file.path);
       if (!path.startsWith(`${filesDir}${sep}`))
         throw new Error(`${file.path} would leave the export directory`);
       mkdirSync2(dirname4(path), { recursive: true });
@@ -2560,7 +2553,7 @@ function publish(reviewRoot, head, manifestHash, parts) {
         rmSync2(temporary, { recursive: true, force: true });
         return target;
       }
-      renameSync(target, join4(headDir, `.rejected-${randomUUID3()}`));
+      renameSync(target, join5(headDir, `.rejected-${randomUUID3()}`));
     }
     renameSync(temporary, target);
     return target;
@@ -2610,7 +2603,7 @@ function verifyExport(dir, recordedHash) {
     return refuse(`${dir} does not exist`);
   if (!root.isDirectory())
     return refuse(`${dir} is not a plain directory (a symlink or a file)`);
-  const manifestRead = readExact(join4(dir, MANIFEST), MANIFEST, MAX_MANIFEST_BYTES);
+  const manifestRead = readExact(join5(dir, MANIFEST), MANIFEST, MAX_MANIFEST_BYTES);
   if (!manifestRead.ok)
     return manifestRead;
   const manifestBytes = manifestRead.bytes;
@@ -2640,30 +2633,30 @@ function verifyExport(dir, recordedHash) {
     if (!top.has(name))
       return refuse(`unexpected entry ${name}`);
   for (const name of top)
-    if (lstatOrUndefined(join4(dir, name)) === undefined)
+    if (lstatOrUndefined(join5(dir, name)) === undefined)
       return refuse(`${name} is missing`);
   for (const [name, recorded] of [["round.diff", manifest.diff], ["diffstat.txt", manifest.diffstat]]) {
-    const read = readExact(join4(dir, name), name, recorded.bytes);
+    const read = readExact(join5(dir, name), name, recorded.bytes);
     if (!read.ok)
       return read;
     const { bytes } = read;
     if (bytes.length !== recorded.bytes || sha256(bytes) !== recorded.sha256)
       return refuse(`${name} differs from its recorded SHA-256`);
   }
-  const filesRoot = join4(dir, "files");
+  const filesRoot = join5(dir, "files");
   if (!lstatOrUndefined(filesRoot)?.isDirectory())
     return refuse("files is not a plain directory");
   const found = new Set;
   const walk = (absolute, relative) => {
     for (const name of readdirSync(absolute)) {
       const path = relative === "" ? name : `${relative}/${name}`;
-      const stat = lstatSync4(join4(absolute, name));
+      const stat = lstatSync4(join5(absolute, name));
       if (stat.isSymbolicLink())
         return refuse(`${path} is a symlink`);
       if (stat.isDirectory()) {
         if (!expectedDirs.has(path))
           return refuse(`unexpected directory ${path}`);
-        const inner = walk(join4(absolute, name), path);
+        const inner = walk(join5(absolute, name), path);
         if (inner)
           return inner;
       } else if (stat.isFile()) {
@@ -2681,7 +2674,7 @@ function verifyExport(dir, recordedHash) {
   for (const file of manifest.files) {
     if (!found.has(file.path))
       return refuse(`missing file ${file.path}`);
-    const read = readExact(join4(filesRoot, file.path), file.path, file.bytes);
+    const read = readExact(join5(filesRoot, file.path), file.path, file.bytes);
     if (!read.ok)
       return read;
     const { bytes } = read;
@@ -2886,7 +2879,7 @@ import {
   writeFileSync as writeFileSync2,
   writeSync as writeSync4
 } from "fs";
-import { isAbsolute as isAbsolute4, join as join5, resolve as resolve4 } from "path";
+import { isAbsolute as isAbsolute5, join as join6, resolve as resolve5 } from "path";
 
 // plugins/autopilot/shared/state-schema.ts
 var fail = (path, expected) => ({ ok: false, reason: `${path || "state"}: expected ${expected}` });
@@ -3027,7 +3020,7 @@ async function autopilotRoot(directory, run = runCommand) {
   if (!result.ok)
     return;
   const common = result.stdout.trim();
-  return join5(isAbsolute4(common) ? common : resolve4(directory, common), "opencode-scratch", "autopilot");
+  return join6(isAbsolute5(common) ? common : resolve5(directory, common), "opencode-scratch", "autopilot");
 }
 
 class RunFileError extends Error {
@@ -3062,28 +3055,28 @@ class RunDir {
     this.runId = runId;
   }
   get path() {
-    return join5(this.root, this.runId);
+    return join6(this.root, this.runId);
   }
   get statePath() {
-    return join5(this.path, "state.json");
+    return join6(this.path, "state.json");
   }
   get journalPath() {
-    return join5(this.path, "journal.jsonl");
+    return join6(this.path, "journal.jsonl");
   }
   get summaryPath() {
-    return join5(this.path, "summary.md");
+    return join6(this.path, "summary.md");
   }
   get lockPath() {
-    return join5(this.path, "run.lock");
+    return join6(this.path, "run.lock");
   }
   generationPath(generation) {
-    return join5(this.path, `state.${generation}.json`);
+    return join6(this.path, `state.${generation}.json`);
   }
   create() {
     mkdirSync3(this.path, { recursive: true });
     if (!existsSync2(this.journalPath))
       writeFileSync2(this.journalPath, "");
-    const link = join5(this.root, "latest");
+    const link = join6(this.root, "latest");
     rmSync3(link, { force: true });
     symlinkSync(this.runId, link);
   }
@@ -3242,11 +3235,11 @@ function findRun(root, runId) {
   let id = runId;
   if (id === undefined) {
     try {
-      id = readlinkSync(join5(root, "latest"));
+      id = readlinkSync(join6(root, "latest"));
     } catch (error) {
       if (missing(error))
         return;
-      throw new RunFileError("io", join5(root, "latest"), describe(error), error);
+      throw new RunFileError("io", join6(root, "latest"), describe(error), error);
     }
   }
   if (!/^[\w.-]+$/.test(id))
@@ -3390,7 +3383,7 @@ class RunLockBusy extends Error {
 }
 var realPath = (path) => {
   try {
-    return realpathSync4(path);
+    return realpathSync3(path);
   } catch {
     return;
   }
@@ -3404,7 +3397,7 @@ var lstatProbe = (path) => {
   }
 };
 var hasGitFile = (directory) => {
-  const marker = lstatProbe(join6(directory, ".git"));
+  const marker = lstatProbe(join7(directory, ".git"));
   return marker !== undefined && !marker.isDirectory && !marker.isSymbolicLink;
 };
 var GH_TIMEOUT_MS = 60000;
@@ -4412,7 +4405,7 @@ class Autopilot {
       return `refused: the export does not match its recorded hash (${checked.reason})`;
     if (checked.manifest.diff.bytes === 0)
       return `refused: the diff is empty, so there is nothing to review (GitHub reports ${changedFiles} changed files)`;
-    const read = readBoundedBytes(join6(exported.dir, "round.diff"), MAX_REVIEW_DIFF_BYTES);
+    const read = readBoundedBytes(join7(exported.dir, "round.diff"), MAX_REVIEW_DIFF_BYTES);
     if (read.kind === "unreadable" && read.reason === "too-large")
       return `refused: the diff is larger than the ${MAX_REVIEW_DIFF_BYTES} bytes a review prompt carries; narrow the round`;
     if (read.kind !== "bytes" || hashText(read.bytes) !== checked.manifest.diff.sha256)
@@ -4622,18 +4615,18 @@ var EXPORT_REVIEW_INPUT = {
 import { randomUUID as randomUUID6 } from "crypto";
 import { mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, rmSync as rmSync4, writeFileSync as writeFileSync3 } from "fs";
 import { homedir } from "os";
-import { join as join7 } from "path";
+import { join as join8 } from "path";
 var SUFFIX = ".json";
 var missing2 = (error) => error?.code === "ENOENT";
 function agentDir(env = process.env, home = homedir()) {
   const dir = env.PI_CODING_AGENT_DIR;
   if (!dir)
-    return join7(home, ".pi", "agent");
+    return join8(home, ".pi", "agent");
   if (dir === "~")
     return home;
-  return dir.startsWith("~/") ? join7(home, dir.slice(2)) : dir;
+  return dir.startsWith("~/") ? join8(home, dir.slice(2)) : dir;
 }
-var storageDir = (env) => join7(agentDir(env), "autopilot", "storage");
+var storageDir = (env) => join8(agentDir(env), "autopilot", "storage");
 var fileOf = (key) => `${encodeURIComponent(key).replaceAll("*", "%2A")}${SUFFIX}`;
 var keyOf = (name) => {
   if (!name.endsWith(SUFFIX))
@@ -4648,7 +4641,7 @@ function fileStorage(dir) {
   const read = (key) => {
     let text;
     try {
-      text = readFileSync3(join7(dir, fileOf(key)), "utf8");
+      text = readFileSync3(join8(dir, fileOf(key)), "utf8");
     } catch (error) {
       if (missing2(error))
         return;
@@ -4664,7 +4657,7 @@ function fileStorage(dir) {
     get: async (key) => read(key),
     set: async (key, value) => {
       mkdirSync4(dir, { recursive: true });
-      const target = join7(dir, fileOf(key));
+      const target = join8(dir, fileOf(key));
       const temporary = `${target}.${process.pid}.${randomUUID6()}.tmp`;
       writeFileSync3(temporary, JSON.stringify(value), { flag: "wx" });
       try {
@@ -4675,7 +4668,7 @@ function fileStorage(dir) {
       }
     },
     remove: async (key) => {
-      rmSync4(join7(dir, fileOf(key)), { force: true });
+      rmSync4(join8(dir, fileOf(key)), { force: true });
     },
     scan: async ({ prefix, limit, after }) => {
       let names;

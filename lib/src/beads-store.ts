@@ -11,6 +11,7 @@
 import { spawnSync } from "node:child_process"
 import { lstatSync, realpathSync, statSync } from "node:fs"
 import { basename, dirname, isAbsolute, resolve } from "node:path"
+import { isDirectory } from "./beads-ledger.ts"
 
 export function configuredStore(options: Readonly<Record<string, unknown>>, projectRoot: string): string | undefined {
   if (!("store" in options)) return undefined
@@ -24,7 +25,7 @@ export function configuredStore(options: Readonly<Record<string, unknown>>, proj
     try {
       metadata = statSync(resolve(store, "metadata.json")).isFile()
     } catch {}
-    if (!metadata && !isDir(resolve(store, "embeddeddolt"))) throw new Error(message)
+    if (!metadata && !isDirectory(resolve(store, "embeddeddolt"))) throw new Error(message)
     return store
   } catch (cause) {
     throw new Error(`${message} (configured path: ${JSON.stringify(value)})`, { cause })
@@ -87,14 +88,14 @@ export function sessionPinFor(cwd: string): string | undefined {
   if (common !== cwd && common.endsWith("/.git")) {
     const primaryRoot = resolve(common, "..")
     try {
-      if (realpathSync(cwd) === primaryRoot && isDir(local)) return local
+      if (realpathSync(cwd) === primaryRoot && isDirectory(local)) return local
     } catch {
       return undefined
     }
     const primary = resolve(primaryRoot, ".beads")
-    if (isDir(primary)) return primary
+    if (isDirectory(primary)) return primary
   }
-  if (isDir(local)) return local
+  if (isDirectory(local)) return local
   return undefined
 }
 
@@ -123,12 +124,4 @@ export function ambientStore(
   if (found !== undefined) return found
   const db = env.BEADS_DB
   return db !== undefined && db !== "" ? storeFromBeadsDb(db, cwd) : undefined
-}
-
-function isDir(path: string): boolean {
-  try {
-    return statSync(path).isDirectory()
-  } catch {
-    return false
-  }
 }
