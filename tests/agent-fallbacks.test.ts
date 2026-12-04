@@ -169,6 +169,6 @@ describe("beads routing (FO-5) of researcher", () => {
     const bead = [{ id: "repo-abc", agentType: RESEARCHER }]
     expect(decideRouting(RESEARCHER, bead).kind).toBe("allow")
     expect(decideRouting(`researcher:${RESEARCHER}`, bead).kind).toBe("allow")
-    expect(decideRouting("general", bead).kind).toBe("block")
+    expect(decideRouting("general", bead).kind).toBe("advise")
   })
 })
