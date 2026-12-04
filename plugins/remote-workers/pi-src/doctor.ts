@@ -41,7 +41,7 @@ export type Probe = {
   /** `<source>\t<relative path>` of each child-gates extension file to its sha256. */
   extensions: Map<string, string>
   childGatesSettings: boolean
-  /** The gate plan from the safety plugin's `child-gates-plan`; only a valid plan can pass the gate. */
+  /** The gate plan from a `child-gates-plan` command, when the machine has one; only a valid plan can pass, and the check is advisory. */
   gatePlan: GatePlanState
   /** The probe's own approximation of the plan, for diagnostics only; it never satisfies the gate. */
   approximation: GatePlan
@@ -191,13 +191,15 @@ function planProblem(side: "home" | "machine", state: GatePlanState): string | u
 }
 
 /**
- * The gate-plan comparison: what the machine's child-gates plan lacks against home's. Only two valid
- * plans can pass; an unavailable or invalid plan on either side fails, with the probe's approximation
- * added as a diagnostic.
+ * The gate-plan comparison: what the machine's child-gates plan lacks against home's. It is advisory
+ * and never fails: drift, or an unavailable or invalid plan on either side, is a `warn` (the
+ * approximation is added as a diagnostic), and no plan command on both sides is a `skip`.
  */
 export function childGatesCheck(home: Probe, remote: Probe): Check {
   const plans = validPlans(home, remote)
   if (plans === undefined) {
+    if (home.gatePlan.state === "unavailable" && remote.gatePlan.state === "unavailable")
+      return check("child-gates", "skip", "no child-gates-plan command on either side; gate drift is advisory only")
     const problems = [planProblem("home", home.gatePlan), planProblem("machine", remote.gatePlan)].filter(
       (entry): entry is string => entry !== undefined,
     )
@@ -206,12 +208,12 @@ export function childGatesCheck(home: Probe, remote: Probe): Check {
       approximated.length === 0
         ? "approximation (diagnostic only): no differences"
         : `approximation (diagnostic only): ${approximated.map(describeDifference).join("; ")}`
-    return check("child-gates", "fail", `the gate plan cannot be verified: ${problems.join("; ")}; ${note}`)
+    return check("child-gates", "warn", `the gate plan cannot be verified: ${problems.join("; ")}; ${note}`)
   }
   const differences = diffPlans(plans.home, plans.remote)
   if (differences.length === 0)
     return check("child-gates", "pass", `plan: ${plans.home.packages.length} packages, ${plans.home.extensions.length} files match`)
-  return check("child-gates", "fail", `plan: ${differences.map(describeDifference).join("; ")}`)
+  return check("child-gates", "warn", `plan: ${differences.map(describeDifference).join("; ")}`)
 }
 
 /** The differences between two valid plans; none when either side has no valid plan. */
@@ -515,7 +517,7 @@ export async function doctor(
   if (homeProbe === undefined) {
     const checks = compareProbes(remoteProbe, remoteProbe, options).map((entry) =>
       (COMPARED as readonly string[]).includes(entry.name)
-        ? check(entry.name, "fail", `the home probe did not run: ${probeError(here)}`)
+        ? check(entry.name, entry.name === "child-gates" ? "warn" : "fail", `the home probe did not run: ${probeError(here)}`)
         : entry,
     )
     return report(machine, path, [...checks, settings])

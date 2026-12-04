@@ -1027,15 +1027,17 @@ function planProblem(side, state) {
 function childGatesCheck(home, remote) {
   const plans = validPlans(home, remote);
   if (plans === undefined) {
+    if (home.gatePlan.state === "unavailable" && remote.gatePlan.state === "unavailable")
+      return check("child-gates", "skip", "no child-gates-plan command on either side; gate drift is advisory only");
     const problems = [planProblem("home", home.gatePlan), planProblem("machine", remote.gatePlan)].filter((entry) => entry !== undefined);
     const approximated = diffPlans(home.approximation, remote.approximation);
     const note = approximated.length === 0 ? "approximation (diagnostic only): no differences" : `approximation (diagnostic only): ${approximated.map(describeDifference).join("; ")}`;
-    return check("child-gates", "fail", `the gate plan cannot be verified: ${problems.join("; ")}; ${note}`);
+    return check("child-gates", "warn", `the gate plan cannot be verified: ${problems.join("; ")}; ${note}`);
   }
   const differences = diffPlans(plans.home, plans.remote);
   if (differences.length === 0)
     return check("child-gates", "pass", `plan: ${plans.home.packages.length} packages, ${plans.home.extensions.length} files match`);
-  return check("child-gates", "fail", `plan: ${differences.map(describeDifference).join("; ")}`);
+  return check("child-gates", "warn", `plan: ${differences.map(describeDifference).join("; ")}`);
 }
 function planDifferences(home, remote) {
   const plans = validPlans(home, remote);
@@ -1242,7 +1244,7 @@ async function doctor(options, remote, home, deps = {}) {
   const homeRead = readProbe(here);
   const homeProbe = "probe" in homeRead ? homeRead.probe : undefined;
   if (homeProbe === undefined) {
-    const checks = compareProbes(remoteProbe, remoteProbe, options).map((entry) => COMPARED.includes(entry.name) ? check(entry.name, "fail", `the home probe did not run: ${probeError(here)}`) : entry);
+    const checks = compareProbes(remoteProbe, remoteProbe, options).map((entry) => COMPARED.includes(entry.name) ? check(entry.name, entry.name === "child-gates" ? "warn" : "fail", `the home probe did not run: ${probeError(here)}`) : entry);
     return report(machine, path, [...checks, settings]);
   }
   let fix;

@@ -136,12 +136,15 @@ describe("gate plan (STUB adapter)", () => {
     })
   })
 
-  test("doctor fails the gate when either side's plan is unavailable or invalid", async () => {
+  test("doctor only warns when either side's plan is unavailable or invalid, and skips when neither side has the command", async () => {
     for (const planState of ["unavailable", "failed"]) {
       const report = await doctor({ machine: "builder" }, machineFake([{}]), homeFake({ planState }))
-      expect(report.ok).toBe(false)
-      expect(report.checks.find((entry) => entry.name === "child-gates")?.status).toBe("fail")
+      expect(report.ok).toBe(true)
+      expect(report.checks.find((entry) => entry.name === "child-gates")?.status).toBe("warn")
     }
+    const none = await doctor({ machine: "builder" }, machineFake([{ planState: "unavailable" }]), homeFake({ planState: "unavailable" }))
+    expect(none.ok).toBe(true)
+    expect(none.checks.find((entry) => entry.name === "child-gates")?.status).toBe("skip")
     const invalid = await doctor({ machine: "builder" }, machineFake([{ plan: "{" }]), homeFake())
     expect(invalid.checks.find((entry) => entry.name === "child-gates")?.detail).toContain("machine: child-gates-plan output is not a gate plan")
   })
@@ -192,7 +195,7 @@ describe("probe completion", () => {
       machine: "builder",
       run: async () => {
         calls += 1
-        return ok(calls === 1 ? probeText({ hash: "h0" }) : cut)
+        return ok(calls === 1 ? probeText({ version: "1.9.0" }) : cut)
       },
     }
     const report = await doctor({ machine: "builder", fix: true }, remote, homeFake(), { update: recorder().update })
@@ -228,9 +231,9 @@ describe("project package drift", () => {
 describe("home identity", () => {
   test("a saved machine that is the home host, or of unknown identity, is never updated", async () => {
     for (const [shape, error] of [
-      [{ hash: "h0", host: "home", id: "id-home" }, "identity.home:"],
-      [{ hash: "h0", id: "id-home" }, "identity.home:"],
-      [{ hash: "h0", id: "" }, "identity.unknown:"],
+      [{ version: "1.9.0", host: "home", id: "id-home" }, "identity.home:"],
+      [{ version: "1.9.0", id: "id-home" }, "identity.home:"],
+      [{ version: "1.9.0", id: "" }, "identity.unknown:"],
     ] as const) {
       const updates = recorder()
       const report = await doctor({ machine: "builder", fix: true }, machineFake([shape]), homeFake(), { update: updates.update })
@@ -239,7 +242,7 @@ describe("home identity", () => {
       expect(report.ok).toBe(false)
     }
     const updates = recorder()
-    const unknownHome = await doctor({ machine: "builder", fix: true }, machineFake([{ hash: "h0" }]), homeFake({ id: "" }), {
+    const unknownHome = await doctor({ machine: "builder", fix: true }, machineFake([{ version: "1.9.0" }]), homeFake({ id: "" }), {
       update: updates.update,
     })
     expect(updates.calls).toEqual([])
@@ -248,7 +251,7 @@ describe("home identity", () => {
 
   test("the provision gate step refuses the same way", async () => {
     const updates = recorder()
-    const step = await gateStep(machineFake([{ hash: "h0", id: "id-home" }]), homeFake(), "/p", undefined, updates.update)
+    const step = await gateStep(machineFake([{ version: "1.9.0", id: "id-home" }]), homeFake(), "/p", undefined, updates.update)
     expect(updates.calls).toEqual([])
     expect(step.ok).toBe(false)
     expect(step.fix?.error).toStartWith("identity.home:")
@@ -276,19 +279,28 @@ describe("doctor --fix", () => {
     expect(report.fix?.stillBehind).toBeUndefined()
   })
 
+  test("gate drift alone is advisory: ok, warned, and fix does not update", async () => {
+    const updates = recorder()
+    const report = await doctor({ machine: "builder", fix: true }, machineFake([{ hash: "h0" }]), homeFake(), { update: updates.update })
+    expect(updates.calls).toEqual([])
+    expect(report.ok).toBe(true)
+    expect(report.fix).toEqual({ updated: [], changed: [] })
+    expect(report.checks.find((entry) => entry.name === "child-gates")?.status).toBe("warn")
+  })
+
   test("a machine still behind after the update is reported and fails", async () => {
     const updates = recorder()
-    const remote = machineFake([{ hash: "h0" }, { hash: "h0" }])
+    const remote = machineFake([{ version: "1.9.0" }, { version: "1.9.0" }])
     const report = await doctor({ machine: "builder", fix: true }, remote, homeFake(), { update: updates.update })
     expect(updates.calls).toEqual([false])
     expect(report.ok).toBe(false)
     expect(report.fix).toMatchObject({ updated: ["extensions"], changed: [], stillBehind: true })
-    expect(report.checks.find((entry) => entry.name === "child-gates")?.status).toBe("fail")
+    expect(report.checks.find((entry) => entry.name === "packages")?.status).toBe("fail")
   })
 
   test("a failed update keeps the first probe and reports the error", async () => {
     const updates = recorder({ ok: false, machine: "builder", error: "pi.extensions: pi update --extensions failed" })
-    const report = await doctor({ machine: "builder", fix: true }, machineFake([{ hash: "h0" }]), homeFake(), { update: updates.update })
+    const report = await doctor({ machine: "builder", fix: true }, machineFake([{ version: "1.9.0" }]), homeFake(), { update: updates.update })
     expect(report.fix?.error).toBe("pi.extensions: pi update --extensions failed")
     expect(report.ok).toBe(false)
   })
@@ -306,17 +318,17 @@ describe("doctor --fix", () => {
 
   test("without fix nothing is updated", async () => {
     const updates = recorder()
-    const report = await doctor({ machine: "builder" }, machineFake([{ hash: "h0" }]), homeFake(), { update: updates.update })
+    const report = await doctor({ machine: "builder" }, machineFake([{ version: "1.9.0" }]), homeFake(), { update: updates.update })
     expect(updates.calls).toEqual([])
     expect(report.fix).toBeUndefined()
   })
 
   test("the provision gate step runs the same update", async () => {
     const updates = recorder()
-    const step = await gateStep(machineFake([{ hash: "h0" }, {}]), homeFake(), "/p", undefined, updates.update)
+    const step = await gateStep(machineFake([{ version: "1.9.0" }, {}]), homeFake(), "/p", undefined, updates.update)
     expect(updates.calls).toEqual([false])
     expect(step.ok).toBe(true)
-    expect(step.fix?.changed.map((entry) => entry.name)).toEqual(["child-gates"])
+    expect(step.fix?.changed.map((entry) => entry.name)).toEqual(["packages", "child-gates"])
   })
 
   test("placed lanes count against the load limit", async () => {
