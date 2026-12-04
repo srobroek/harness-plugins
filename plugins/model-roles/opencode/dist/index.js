@@ -5151,6 +5151,8 @@ var MCP_EXCLUDED_AGENTS = new Set([
 // lib/src/shell-tokenizer.ts
 var SEPARATORS = new Set([";", "&", "|", "(", ")", `
 `]);
+var DOUBLE_QUOTE_ESCAPES = new Set(["$", "`", '"', "\\", `
+`]);
 function token(value, startsQuoted = false, sawQuote = false) {
   return { value, startsQuoted, sawQuote };
 }
@@ -5178,6 +5180,17 @@ function tokenizeShell(command, options = {}) {
     if (quote !== null) {
       if (ch === quote) {
         quote = null;
+        continue;
+      }
+      if (quote === '"' && ch === "\\" && DOUBLE_QUOTE_ESCAPES.has(command[i + 1])) {
+        const next = command[++i];
+        if (next !== `
+`) {
+          if (options.preserveBackslashes)
+            current += ch;
+          current += next;
+        }
+        started = true;
         continue;
       }
       current += ch;
@@ -5266,6 +5279,8 @@ function shellQuoteBalanced(command) {
     if (quote !== null) {
       if (ch === quote)
         quote = null;
+      else if (quote === '"' && ch === "\\" && DOUBLE_QUOTE_ESCAPES.has(command[i + 1]))
+        i++;
       continue;
     }
     if (ch === '"' || ch === "'")

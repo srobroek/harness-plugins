@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { createEventBus } from "@earendil-works/pi-coding-agent"
+import { answerPresence, FANOUT_CHILD_SOURCE, NO_CHILD_GATES } from "@srobroek/opencode-lib/child-gates-presence"
 import { piAgentDir, withPiAgentDir } from "@srobroek/opencode-lib/testing"
 import { MESSAGES } from "../shared/guards.ts"
 import { OP_MESSAGE } from "../shared/op-guard.ts"
@@ -12,9 +13,6 @@ import { FORCE_PUSH_MESSAGE, SUDO_MESSAGE } from "../shared/permission.ts"
 import { createRedactor } from "../shared/redact.ts"
 import { UNKNOWN_DIRECTORY_REMOVAL } from "../shared/worktree-detached.ts"
 import { createApprovals, NO_UI_COMMAND, NOTHING_TO_ALLOW, PERMIT_MS } from "./approvals.ts"
-import { FANOUT_CHILD_SOURCE } from "./child-gates/discovery.ts"
-import { NO_CHILD_GATES } from "./child-gates/presence.ts"
-import { createChildGatesExtension } from "./child-gates.ts"
 import {
   type Asker,
   allowHint,
@@ -909,7 +907,7 @@ describe("the warning for a top-level session without child-gates", () => {
   const topLevel = [{ name: "subagent", sourceInfo: { path: "/agent/npm/node_modules/pi-subagents/bundle/index.js" } }]
   const child = [{ name: "subagent", sourceInfo: { path: FANOUT_CHILD_SOURCE } }]
 
-  /** The safety extension, and child-gates when `withChildGates`, on one pi with a real event bus. */
+  /** The safety extension, and a child-gates presence answer when `withChildGates`, on one pi with a real event bus. */
   function session(tools: readonly unknown[], withChildGates: boolean) {
     const handlers = new Map<string, Handler[]>()
     const commands = new Map<string, Command>()
@@ -920,7 +918,8 @@ describe("the warning for a top-level session without child-gates", () => {
       registerTool: () => {},
       registerCommand: (name: string, command: Command) => commands.set(name, command),
     }
-    if (withChildGates) createChildGatesExtension({ log: () => {} })(pi as never)
+    // child-gates ships in its own package; its only part this check sees is the presence answer.
+    if (withChildGates) answerPresence(pi.events)
     createSafetyExtension({ settingsPath: join(root, "missing", "settings.json"), env: {} })(pi as unknown as ExtensionAPI)
     const safetyStart = (handlers.get("session_start") ?? []).at(-1) as Handler
     return { start: (ctx: unknown) => safetyStart({}, ctx), status: (ctx: unknown) => (commands.get("safety") as Command).handler("", ctx) }

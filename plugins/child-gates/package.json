@@ -1,0 +1,22 @@
+{
+  "name": "child-gates",
+  "version": "1.0.0",
+  "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
+  "private": true,
+  "type": "module",
+  "agent-plugins": {
+    "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
+    "category": "development",
+    "harnesses": [
+      "pi"
+    ],
+    "scope": "global",
+    "entries": {},
+    "piEntries": {
+      "child-gates": "child-gates"
+    },
+    "piScripts": {
+      "child-gates-plan": "child-gates-plan"
+    }
+  }
+}
