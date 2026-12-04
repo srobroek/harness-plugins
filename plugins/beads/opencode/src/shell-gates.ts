@@ -3,7 +3,7 @@
  * remain protect data, namely the binary-hook guard and the embedded-write runner that
  * serialises writers to an embedded store.
  *
- * Order: binary-hook guard, actor advisory, create-slice advisory, embedded-write runner rewrite, subagent actor
+ * Order: binary-hook guard, actor advisory, embedded-write runner rewrite, create-slice advisory, subagent actor
  * prefix. The store pin is not a command rewrite on OpenCode: `shell.create.before`
  * sets `BEADS_DIR` in the child's environment.
  */
@@ -112,12 +112,6 @@ async function decide(original: string, cwd: string, deps: ShellGateDeps): Promi
     else if (decision.kind === "advisory") advisories.push(decision.text)
   }
 
-  // Release-slice rules are guidance: a create that breaks them runs, with a note on how to fix it.
-  if (on("bd-create-slice-advisory") && !parsed.unknown) {
-    const slice = await bdCreateSliceAdvisory(parsed, cwd, deps.env, { targets, lookup: deps.releaseModel, deadline })
-    if (slice !== undefined) advisories.push(slice)
-  }
-
   // Serialising writers to an embedded store is data safety, not policy: it stays.
   if (on("bd-embedded-write-lock")) {
     const embedded = await decideEmbeddedWrite(
@@ -132,6 +126,17 @@ async function decide(original: string, cwd: string, deps: ShellGateDeps): Promi
     )
     if (embedded?.kind === "block") return block("bd-embedded-write-lock", embedded.reason)
     if (embedded?.kind === "rewrite") command = embedded.command
+  }
+
+  // Release-slice rules are guidance. The advisory runs after the write lock has decided, on the
+  // command as written, so it cannot change that decision; any error drops the advisory alone.
+  if (on("bd-create-slice-advisory") && !parsed.unknown) {
+    try {
+      const slice = await bdCreateSliceAdvisory(parsed, cwd, deps.env, { targets, lookup: deps.releaseModel, deadline })
+      if (slice !== undefined) advisories.push(slice)
+    } catch {
+      // No advisory.
+    }
   }
 
   // The actor prefix goes on after the runner rewrite so the executed command keeps it.

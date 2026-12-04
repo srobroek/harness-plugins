@@ -3573,10 +3573,6 @@ var OVERVIEW_POSTING = [
 ].join(`
 `);
 
-// plugins/beads/opencode/src/bd-create-slice-advisory.ts
-import { closeSync as closeSync4, constants as constants3, fstatSync as fstatSync2, openSync as openSync4, readSync as readSync3 } from "fs";
-import { isAbsolute as isAbsolute4, resolve as resolve6 } from "path";
-
 // plugins/beads/opencode/src/release-labels.ts
 var RELEASE_MODEL_KEY = "release.model";
 var RC_MODEL = "rc";
@@ -3651,6 +3647,7 @@ function readSlice(labels, isCut = false) {
 }
 
 // plugins/beads/opencode/src/bd-create-slice-advisory.ts
+var LOOKUP_TIMEOUT_MS = 2000;
 var CREATE_VERBS = { create: true, new: true };
 var SLICED_TYPES = { epic: true, feature: true, bug: true, task: true };
 var TYPE_ALIASES = { enhancement: "feature", feat: "feature" };
@@ -3689,12 +3686,13 @@ var SHORT_VALUE = {
   t: "--type",
   C: "--directory"
 };
-function readCreateArgs(args) {
+var SELECTORS = ["--directory", "--db", "--database"];
+function readCreateArgs(words) {
   const values = new Map;
   const booleans = new Map;
   const add = (flag, value) => values.set(flag, [...values.get(flag) ?? [], value]);
-  for (let index = 0;index < args.length; index++) {
-    const token = args[index];
+  for (let index = 0;index < words.length; index++) {
+    const token = words[index];
     if (token === "--")
       break;
     if (token.startsWith("--")) {
@@ -3704,8 +3702,8 @@ function readCreateArgs(args) {
         booleans.set(flag, equals < 0 || TRUE_VALUES[token.slice(equals + 1)] === true);
       else if (equals >= 0)
         add(flag, token.slice(equals + 1));
-      else if (index + 1 < args.length)
-        add(flag, args[++index]);
+      else if (index + 1 < words.length)
+        add(flag, words[++index]);
       continue;
     }
     if (!/^-[A-Za-z]/.test(token))
@@ -3726,21 +3724,31 @@ function readCreateArgs(args) {
     const inline = letters.slice(1).replace(/^=/, "");
     if (inline !== "")
       add(flag, inline);
-    else if (index + 1 < args.length)
-      add(flag, args[++index]);
+    else if (index + 1 < words.length)
+      add(flag, words[++index]);
   }
   const last = (flag) => values.get(flag)?.at(-1);
   const rawType = (last("--type") ?? DEFAULT_TYPE).toLowerCase();
+  const selectors = [];
+  for (const flag of SELECTORS) {
+    const value = last(flag);
+    if (value !== undefined)
+      selectors.push(flag, value);
+  }
+  if (booleans.get("--global") === true)
+    selectors.push("--global");
   return {
     parent: last("--parent") || undefined,
     noInheritLabels: booleans.get("--no-inherit-labels") === true,
     type: TYPE_ALIASES[rawType] ?? rawType,
     labels: (values.get("--labels") ?? []).flatMap(splitLabels),
     metadata: last("--metadata"),
-    graph: last("--graph") || undefined,
-    file: last("--file") || undefined,
+    graph: last("--graph"),
+    file: last("--file"),
     help: booleans.get("--help") === true,
-    dryRun: booleans.get("--dry-run") === true
+    dryRun: booleans.get("--dry-run") === true,
+    selectors,
+    directory: last("--directory")
   };
 }
 function splitLabels(value) {
@@ -3778,71 +3786,13 @@ function sliceLabelProblems(bead) {
     return [`release labels: ${reading.problems.join(", ")}`];
   return [];
 }
-function graphPlanProblems(plan) {
-  if (plan === null || typeof plan !== "object")
-    return [];
-  const { nodes, edges } = plan;
-  if (!Array.isArray(nodes))
-    return [];
-  const children = new Set;
-  if (Array.isArray(edges)) {
-    for (const edge of edges) {
-      if (edge === null || typeof edge !== "object")
-        continue;
-      const { type, from_key: fromKey } = edge;
-      if (type === "parent-child" && typeof fromKey === "string")
-        children.add(fromKey);
-    }
-  }
-  const problems = [];
-  for (const node of nodes) {
-    if (node === null || typeof node !== "object")
-      continue;
-    const fields = node;
-    const key = typeof fields.key === "string" ? fields.key : "?";
-    const parented = typeof fields.parent_key === "string" && fields.parent_key !== "" || typeof fields.parent_id === "string" && fields.parent_id !== "" || children.has(key);
-    if (parented)
-      continue;
-    const isCut = metadataIsCut(fields.metadata);
-    if (isCut === undefined)
-      continue;
-    const labels = Array.isArray(fields.labels) ? fields.labels.filter((label) => typeof label === "string") : typeof fields.labels === "string" ? splitLabels(fields.labels) : [];
-    const rawType = typeof fields.type === "string" && fields.type !== "" ? fields.type.toLowerCase() : DEFAULT_TYPE;
-    const type = TYPE_ALIASES[rawType] ?? rawType;
-    for (const problem of sliceLabelProblems({ type, labels, isCut, parented: false }))
-      problems.push(`graph node ${key}: ${problem}`);
-  }
-  return problems;
-}
-function createReadsFile(shape) {
-  return shape.graph !== undefined || shape.metadata?.startsWith("@") === true;
-}
 function skipsCreate(shape) {
-  return shape.help || shape.dryRun || shape.file !== undefined;
+  return shape.help || shape.dryRun || shape.file !== undefined || shape.graph !== undefined || shape.metadata?.startsWith("@") === true;
 }
-function createSliceProblems(args, read) {
-  const shape = readCreateArgs(args);
+function problemsOf(shape) {
   if (skipsCreate(shape))
     return [];
-  if (shape.graph !== undefined) {
-    if (shape.graph === "-")
-      return [];
-    const text = read(shape.graph);
-    if (text === undefined)
-      return [];
-    try {
-      return graphPlanProblems(JSON.parse(text));
-    } catch {
-      return [];
-    }
-  }
-  let metadata = shape.metadata;
-  if (shape.metadata?.startsWith("@") === true) {
-    metadata = read(shape.metadata.slice(1));
-    if (metadata === undefined)
-      return [];
-  }
-  const isCut = metadataIsCut(metadata);
+  const isCut = metadataIsCut(shape.metadata);
   if (isCut === undefined)
     return [];
   const problems = [];
@@ -3850,62 +3800,6 @@ function createSliceProblems(args, read) {
     problems.push("`bd create --parent` copies the parent's labels, slice labels included; add --no-inherit-labels, and give the child its own rc.N,release:X.Y.Z or release:backlog labels only when it needs a slice of its own");
   problems.push(...sliceLabelProblems({ type: shape.type, labels: shape.labels, isCut, parented: shape.parent !== undefined }));
   return problems;
-}
-var MAX_READ_BYTES = 1024 * 1024;
-function readSmallRegularFile(path) {
-  let fd;
-  try {
-    fd = openSync4(path, constants3.O_RDONLY | (constants3.O_NONBLOCK ?? 0));
-    const stat = fstatSync2(fd);
-    if (!stat.isFile() || stat.size > MAX_READ_BYTES)
-      return;
-    const buffer = Buffer.alloc(MAX_READ_BYTES + 1);
-    let length = 0;
-    for (;; ) {
-      const read = readSync3(fd, buffer, length, buffer.length - length, length);
-      if (read === 0)
-        break;
-      length += read;
-      if (length > MAX_READ_BYTES)
-        return;
-    }
-    return buffer.subarray(0, length).toString("utf8");
-  } catch {
-    return;
-  } finally {
-    if (fd !== undefined)
-      closeSync4(fd);
-  }
-}
-function fileReader(base) {
-  return (path) => readSmallRegularFile(isAbsolute4(path) ? path : resolve6(base, path));
-}
-function storeSelectors(words) {
-  const values = new Map;
-  let global = false;
-  for (let index = 0;index < words.length; index++) {
-    const token = words[index];
-    if (token === "--")
-      break;
-    const equals = token.indexOf("=");
-    const flag = equals < 0 ? token : token.slice(0, equals);
-    if (flag === "--global") {
-      global = equals < 0 || TRUE_VALUES[token.slice(equals + 1)] === true;
-      continue;
-    }
-    const name = flag === "-C" ? "--directory" : flag;
-    if (name === "--directory" || name === "--db" || name === "--database") {
-      const value = equals >= 0 ? token.slice(equals + 1) : words[++index];
-      if (value !== undefined)
-        values.set(name, value);
-    } else if (/^-C./.test(token))
-      values.set("--directory", token.slice(2));
-  }
-  const selectors = [...values].flat();
-  if (global)
-    selectors.push("--global");
-  const directory = values.get("--directory");
-  return directory === undefined ? { selectors } : { directory, selectors };
 }
 function cachedReleaseModel(read, cache = new Map) {
   return (site, deadline) => {
@@ -3947,51 +3841,55 @@ async function bdConfigGet(site, deadline) {
 `, 1)[0]?.trim() ?? "";
 }
 var readReleaseModel = cachedReleaseModel(bdConfigGet, modelCache);
-function releaseModelSite(target, words, cwd, env) {
-  const placed = target !== undefined && !("unresolved" in target) ? target : undefined;
+function releaseModelSite(target, selectors, cwd, env) {
+  if (target !== undefined && "unresolved" in target)
+    return;
   const siteEnv = { ...env };
-  if (placed !== undefined) {
-    if (placed.beadsDir === undefined || placed.beadsDir === "")
+  if (target !== undefined) {
+    if (target.beadsDir === undefined || target.beadsDir === "")
       delete siteEnv.BEADS_DIR;
     else
-      siteEnv.BEADS_DIR = placed.beadsDir;
+      siteEnv.BEADS_DIR = target.beadsDir;
   }
-  const siteCwd = placed?.cwd ?? cwd;
-  const { directory, selectors } = storeSelectors(words);
-  const effective = resolve6(siteCwd, directory ?? ".");
-  const key = bdStoreFor(selectors, siteCwd, siteEnv) ?? `dir:${effective}`;
-  return { key, cwd: siteCwd, env: siteEnv, dbArgs: selectors, directory: effective };
+  const siteCwd = target?.cwd ?? cwd;
+  const key = bdStoreFor(selectors, siteCwd, siteEnv);
+  return key === undefined ? undefined : { key, cwd: siteCwd, env: siteEnv, dbArgs: selectors };
+}
+async function boundedLookup(lookup, site, deadline) {
+  const limit = Math.min(deadline, Date.now() + LOOKUP_TIMEOUT_MS);
+  let timer;
+  const timeout = new Promise((done) => {
+    timer = setTimeout(() => done(undefined), Math.max(0, limit - Date.now()));
+  });
+  try {
+    return await Promise.race([lookup(site, limit).catch(() => {
+      return;
+    }), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 async function bdCreateSliceAdvisory(parsed, cwd, env, options) {
   const lookup = options.lookup ?? readReleaseModel;
   const notes = [];
   const stores = new Map;
-  const sliced = (site) => {
-    let pending = stores.get(site.key);
-    if (pending === undefined) {
-      pending = lookup(site, options.deadline).then((model) => model === RC_MODEL);
-      stores.set(site.key, pending);
-    }
-    return pending;
-  };
   for (const found of parsedInvocations2(parsed)) {
     const invocation = invocationFromArgv(found.args);
     if (invocation === undefined || CREATE_VERBS[invocation.verb] !== true)
       continue;
-    const shape = readCreateArgs(invocation.args);
-    if (skipsCreate(shape))
+    const shape = readCreateArgs(found.args);
+    const problems = problemsOf(shape);
+    if (problems.length === 0)
       continue;
-    const site = releaseModelSite(options.targets?.get(invocation), found.args, cwd, env);
-    if (createReadsFile(shape)) {
-      if (!await sliced(site))
-        continue;
-      notes.push(...createSliceProblems(invocation.args, fileReader(site.directory)));
+    const site = releaseModelSite(options.targets?.get(invocation), shape.selectors, cwd, env);
+    if (site === undefined)
       continue;
+    let sliced = stores.get(site.key);
+    if (sliced === undefined) {
+      sliced = boundedLookup(lookup, site, options.deadline).then((model) => model === RC_MODEL);
+      stores.set(site.key, sliced);
     }
-    const problems = createSliceProblems(invocation.args, () => {
-      return;
-    });
-    if (problems.length > 0 && await sliced(site))
+    if (await sliced)
       notes.push(...problems);
   }
   if (notes.length === 0)
@@ -4001,8 +3899,8 @@ async function bdCreateSliceAdvisory(parsed, cwd, env, options) {
 
 // plugins/beads/opencode/src/binary-hooks.ts
 import { spawnSync as spawnSync3 } from "child_process";
-import { closeSync as closeSync5, existsSync as existsSync3, openSync as openSync5, readdirSync, readFileSync as readFileSync3, readSync as readSync4, realpathSync as realpathSync4, statSync as statSync4 } from "fs";
-import { isAbsolute as isAbsolute5, join as join6, resolve as resolve7, sep } from "path";
+import { closeSync as closeSync4, existsSync as existsSync3, openSync as openSync4, readdirSync, readFileSync as readFileSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync4 } from "fs";
+import { isAbsolute as isAbsolute4, join as join6, resolve as resolve6, sep } from "path";
 var BINARY_MAGICS = [
   [254, 237, 250, 206],
   [206, 250, 237, 254],
@@ -4034,25 +3932,25 @@ function runGit(cwd, args) {
 function hooksDirectory(cwd, git) {
   const result = git(cwd, ["rev-parse", "--git-path", "hooks"]);
   if (result.status === 0 && result.stdout !== "")
-    return isAbsolute5(result.stdout) ? result.stdout : resolve7(cwd, result.stdout);
+    return isAbsolute4(result.stdout) ? result.stdout : resolve6(cwd, result.stdout);
   const configured = git(cwd, ["config", "--path", "--get", "core.hooksPath"]);
   if (configured.status === 0 && configured.stdout !== "") {
-    return isAbsolute5(configured.stdout) ? configured.stdout : resolve7(cwd, configured.stdout);
+    return isAbsolute4(configured.stdout) ? configured.stdout : resolve6(cwd, configured.stdout);
   }
   const conventional = join6(cwd, ".git", "hooks");
   return existsSync3(conventional) ? conventional : undefined;
 }
 function fileHasMarker(path, magicsOnly = false) {
-  const fd = openSync5(path, "r");
+  const fd = openSync4(path, "r");
   try {
     const bytes = Buffer.alloc(SAMPLE_BYTES);
-    const count = readSync4(fd, bytes, 0, bytes.length, 0);
+    const count = readSync3(fd, bytes, 0, bytes.length, 0);
     const sample = bytes.subarray(0, count);
     if (!magicsOnly && sample.includes(0))
       return true;
     return BINARY_MAGICS.some((magic) => sample.length >= magic.length && magic.every((byte, index) => sample[index] === byte));
   } finally {
-    closeSync5(fd);
+    closeSync4(fd);
   }
 }
 function hasBinaryHooks(cwd, git = runGit) {
@@ -4202,17 +4100,19 @@ async function decide(original, cwd, deps) {
     else if (decision.kind === "advisory")
       advisories.push(decision.text);
   }
-  if (on("bd-create-slice-advisory") && !parsed.unknown) {
-    const slice = await bdCreateSliceAdvisory(parsed, cwd, deps.env, { targets, lookup: deps.releaseModel, deadline });
-    if (slice !== undefined)
-      advisories.push(slice);
-  }
   if (on("bd-embedded-write-lock")) {
     const embedded = await decideEmbeddedWrite(parsed, cwd, deps.env, deps.callID, deadline, deps.runnerLookup ?? embeddedWriteRunner, writeWaitFromOptions(options), targets.plan);
     if (embedded?.kind === "block")
       return block("bd-embedded-write-lock", embedded.reason);
     if (embedded?.kind === "rewrite")
       command = embedded.command;
+  }
+  if (on("bd-create-slice-advisory") && !parsed.unknown) {
+    try {
+      const slice = await bdCreateSliceAdvisory(parsed, cwd, deps.env, { targets, lookup: deps.releaseModel, deadline });
+      if (slice !== undefined)
+        advisories.push(slice);
+    } catch {}
   }
   if (deps.actor !== undefined)
     command = withActorPrefix(command, deps.actor);
@@ -4224,7 +4124,7 @@ ${command}`;
   return { kind: "allow", command, advisories };
 }
 // plugins/beads/shared/pi-session.ts
-import { basename as basename4, dirname as dirname6, isAbsolute as isAbsolute6, join as join7, relative, resolve as resolve8 } from "path";
+import { basename as basename4, dirname as dirname6, isAbsolute as isAbsolute5, join as join7, relative, resolve as resolve7 } from "path";
 var SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 var MAX_LINEAGE_DEPTH = 16;
 function sessionLineage(session, readHeader = readSessionHeader, maxDepth = MAX_LINEAGE_DEPTH) {
@@ -4252,9 +4152,9 @@ function isSubagentChild(input) {
     return false;
   if (input.sessionFile === undefined || input.sessionFile === "")
     return true;
-  const childRoot = resolve8(join7(dirname6(parent), basename4(parent, ".jsonl")));
-  const path = relative(childRoot, resolve8(input.sessionFile));
-  return path !== "" && !path.startsWith("..") && !isAbsolute6(path);
+  const childRoot = resolve7(join7(dirname6(parent), basename4(parent, ".jsonl")));
+  const path = relative(childRoot, resolve7(input.sessionFile));
+  return path !== "" && !path.startsWith("..") && !isAbsolute5(path);
 }
 
 // plugins/beads/shared/preflight.ts

@@ -28,27 +28,28 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    hook from being overwritten.
 2. A subagent command that clears or blanks the injected actor gets an advisory in the
    tool result. A main session chooses its own actor and gets none.
-3. The slice advisory warns about a `bd create` in a ledger whose
-   `bd config get release.model` prints `rc` when the create breaks a release-slice rule.
-   The command still runs, and the tool result names what to fix:
-   - a `--parent` without `--no-inherit-labels`
-   - an epic, feature, bug or task with no parent and no `rc.N,release:X.Y.Z` or
-     `release:backlog` labels
-   - a cut bead (metadata `release_cut`) with an `rc.N` label or no `release:X.Y.Z`
-   - a malformed or deprecated release label
-
-   It checks the root nodes of a `--graph` plan the same way. It reads `release.model`
-   once per store, before it reads a file or when a create has a problem. A failed read
-   stays silent.
-   A graph plan or `@file` metadata is read only in an opted-in ledger, and only as a
-   regular file of at most 1 MiB. A markdown batch (`-f`) gets no check.
-4. Each `bd` write to an embedded store is rewritten to run under
+3. Each `bd` write to an embedded store is rewritten to run under
    `bd-embedded-write-runner`, which holds the store's write lock for exactly the
    life of the `bd` process. Two concurrent writers corrupt the Dolt journal, so this
    serialisation stays, and it fails closed on a `bd` the planner cannot place (behind
    `exec`, `env`, `xargs`, a shell string or a substitution), because an unserialised
    write risks the database. The lock files are shared with the omp plugin. An
    unparseable command that holds no `bd` write passes untouched.
+4. The slice advisory runs after the write lock. It warns about a `bd create` that breaks a
+   release-slice rule in a ledger whose `bd config get release.model` prints `rc`. It never
+   changes the lock's decision, and any error in it only drops the warning. The command
+   still runs, and the tool result names what to fix:
+   - a `--parent` without `--no-inherit-labels`
+   - an epic, feature, bug or task with no parent and no `rc.N,release:X.Y.Z` or
+     `release:backlog` labels
+   - a cut bead (metadata `release_cut`) with an `rc.N` label or no `release:X.Y.Z`
+   - a malformed or deprecated release label
+
+   The advisory reads no file that the command names. A `--graph` plan, `--metadata @file`
+   and a markdown batch (`-f`) get no warning. The `release-slices` preflight check finds
+   those beads after creation. The advisory reads `release.model` once per store, and only
+   for a create with a problem. It gives up after 2 seconds. A failed read, or a store it
+   cannot resolve exactly (`--global`, `--database`, a missing `--db`), means no warning.
 5. Every shell call of a subagent session starts with
    `unset BEADS_ACTOR; export BD_ACTOR='opencode/<root-session>/<agent>/<session>'`.
    A main session gets no prefix. The prefix is fixed text, not a parse of the command:
