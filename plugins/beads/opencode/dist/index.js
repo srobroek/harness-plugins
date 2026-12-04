@@ -4311,7 +4311,7 @@ import { dirname as dirname4, join as join5, resolve as resolve8 } from "path";
 import { fileURLToPath } from "url";
 
 // lib/src/formulas.ts
-import { copyFileSync, lstatSync as lstatSync3, mkdirSync, readFileSync as readFileSync3 } from "fs";
+import { copyFileSync, lstatSync as lstatSync3, mkdirSync, readFileSync as readFileSync3, statSync as statSync5 } from "fs";
 import { isAbsolute as isAbsolute5, join as join4, resolve as resolve7 } from "path";
 function describeFormulaFailure(failure) {
   const paths = failure.paths.join(", ");
@@ -4342,6 +4342,13 @@ function lstatOrAbsent(path) {
     throw error;
   }
 }
+function isNonDirectory(path) {
+  try {
+    return !statSync5(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
 function symlinkBelow(repo) {
   for (const path of [join4(repo, ".beads"), join4(repo, ".beads", "formulas")])
     if (lstatOrAbsent(path)?.isSymbolicLink())
@@ -4364,12 +4371,14 @@ function installFormulas(options) {
   const link = symlinkBelow(repo);
   if (link)
     return fail({ kind: "symlinked-directory", paths: [link] });
-  const beadsStat = lstatSync3(beads, { throwIfNoEntry: false });
+  const beadsStat = lstatOrAbsent(beads);
   if (requireWorkspace && !beadsStat?.isDirectory())
     return fail({ kind: "no-workspace", paths: [repo] });
+  if (!beadsStat && isNonDirectory(repo))
+    return fail({ kind: "destination-not-directory", paths: [destination] });
   if (beadsStat && !beadsStat.isDirectory())
     return fail({ kind: "destination-not-directory", paths: [destination] });
-  const destStat = lstatSync3(destination, { throwIfNoEntry: false });
+  const destStat = lstatOrAbsent(destination);
   if (destStat && !destStat.isDirectory())
     return fail({ kind: "destination-not-directory", paths: [destination] });
   const copies = [];
@@ -4382,9 +4391,11 @@ function installFormulas(options) {
     const srcStat = lstatSync3(src, { throwIfNoEntry: false });
     if (srcStat?.isSymbolicLink())
       return fail({ kind: "source-symlink", paths: [src] });
+    const st = lstatSync3(dest, { throwIfNoEntry: false });
+    if (refusals === "first" && st?.isSymbolicLink())
+      return fail({ kind: "destination-symlink", paths: [dest] });
     if (!srcStat?.isFile())
       return fail({ kind: "source-missing", paths: [src] });
-    const st = lstatSync3(dest, { throwIfNoEntry: false });
     const reason = st?.isSymbolicLink() ? "destination-symlink" : st && !st.isFile() ? "destination-not-file" : undefined;
     if (reason !== undefined) {
       if (refusals !== "collect")
@@ -5595,7 +5606,7 @@ import { dirname as dirname9, join as join8, resolve as resolve10 } from "path";
 
 // plugins/beads/opencode/src/binary-hooks.ts
 import { spawnSync as spawnSync3 } from "child_process";
-import { closeSync as closeSync3, existsSync as existsSync6, openSync as openSync3, readdirSync as readdirSync2, readFileSync as readFileSync4, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync5 } from "fs";
+import { closeSync as closeSync3, existsSync as existsSync6, openSync as openSync3, readdirSync as readdirSync2, readFileSync as readFileSync4, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "fs";
 import { isAbsolute as isAbsolute6, join as join7, resolve as resolve9, sep } from "path";
 var BINARY_MAGICS = [
   [254, 237, 250, 206],
@@ -5656,7 +5667,7 @@ function hasBinaryHooks(cwd, git = runGit) {
       return false;
     for (const entry of readdirSync2(directory)) {
       const path = join7(directory, entry);
-      if (statSync5(path).isFile() && fileHasMarker(path))
+      if (statSync6(path).isFile() && fileHasMarker(path))
         return true;
     }
     return false;
@@ -5786,7 +5797,7 @@ function binaryHooksRepairAdvisory(cwd, git = runGit) {
       const backupPath = join7(directory, entry.name);
       const hookPath = join7(directory, entry.name.slice(0, -".backup".length));
       try {
-        if (!statSync5(hookPath).isFile() || !fileHasMarker(backupPath, true))
+        if (!statSync6(hookPath).isFile() || !fileHasMarker(backupPath, true))
           continue;
         if (!readFileSync4(backupPath).equals(readFileSync4(hookPath))) {
           return "Beads appears to have modified a binary Git hook. Repair it manually with `git config --local --unset core.hooksPath` to restore the system/global hooks; then delete the copied bundle with `rm -r .beads/hooks` and add `.beads/hooks/` to `.gitignore`. Optionally run `bd hooks uninstall` first to remove the Beads-managed hooks. No repair was run automatically.";

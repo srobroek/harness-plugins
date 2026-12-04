@@ -1219,7 +1219,7 @@ import { dirname as dirname3, isAbsolute as isAbsolute3, join as join5, relative
 import { fileURLToPath } from "url";
 
 // lib/src/formulas.ts
-import { copyFileSync, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync3 } from "fs";
+import { copyFileSync, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync3, statSync as statSync2 } from "fs";
 import { isAbsolute as isAbsolute2, join as join4, resolve as resolve3 } from "path";
 function describeFormulaFailure(failure) {
   const paths = failure.paths.join(", ");
@@ -1250,6 +1250,13 @@ function lstatOrAbsent(path) {
     throw error;
   }
 }
+function isNonDirectory(path) {
+  try {
+    return !statSync2(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
 function symlinkBelow(repo) {
   for (const path of [join4(repo, ".beads"), join4(repo, ".beads", "formulas")])
     if (lstatOrAbsent(path)?.isSymbolicLink())
@@ -1272,12 +1279,14 @@ function installFormulas(options) {
   const link = symlinkBelow(repo);
   if (link)
     return fail({ kind: "symlinked-directory", paths: [link] });
-  const beadsStat = lstatSync2(beads, { throwIfNoEntry: false });
+  const beadsStat = lstatOrAbsent(beads);
   if (requireWorkspace && !beadsStat?.isDirectory())
     return fail({ kind: "no-workspace", paths: [repo] });
+  if (!beadsStat && isNonDirectory(repo))
+    return fail({ kind: "destination-not-directory", paths: [destination] });
   if (beadsStat && !beadsStat.isDirectory())
     return fail({ kind: "destination-not-directory", paths: [destination] });
-  const destStat = lstatSync2(destination, { throwIfNoEntry: false });
+  const destStat = lstatOrAbsent(destination);
   if (destStat && !destStat.isDirectory())
     return fail({ kind: "destination-not-directory", paths: [destination] });
   const copies = [];
@@ -1290,9 +1299,11 @@ function installFormulas(options) {
     const srcStat = lstatSync2(src, { throwIfNoEntry: false });
     if (srcStat?.isSymbolicLink())
       return fail({ kind: "source-symlink", paths: [src] });
+    const st = lstatSync2(dest, { throwIfNoEntry: false });
+    if (refusals === "first" && st?.isSymbolicLink())
+      return fail({ kind: "destination-symlink", paths: [dest] });
     if (!srcStat?.isFile())
       return fail({ kind: "source-missing", paths: [src] });
-    const st = lstatSync2(dest, { throwIfNoEntry: false });
     const reason = st?.isSymbolicLink() ? "destination-symlink" : st && !st.isFile() ? "destination-not-file" : undefined;
     if (reason !== undefined) {
       if (refusals !== "collect")
@@ -2350,7 +2361,7 @@ import {
   existsSync as existsSync5,
   openSync as openSync3,
   readFileSync as readFileSync5,
-  statSync as statSync4,
+  statSync as statSync5,
   unlinkSync,
   writeSync
 } from "fs";
@@ -2409,7 +2420,7 @@ function flagEnabled(tokens, names) {
 var TRUTHY = { "": true, "1": true, t: true, T: true, TRUE: true, true: true, True: true };
 
 // lib/src/beads-ledger.ts
-import { realpathSync as realpathSync2, statSync as statSync2 } from "fs";
+import { realpathSync as realpathSync2, statSync as statSync3 } from "fs";
 import { isAbsolute as isAbsolute6, join as join7, resolve as resolve6 } from "path";
 
 // lib/src/bounded-read.ts
@@ -2455,7 +2466,7 @@ function readBounded(path, maxBytes = MAX_LEDGER_FILE_BYTES) {
 // lib/src/beads-ledger.ts
 function isDirectory2(path) {
   try {
-    return statSync2(path).isDirectory();
+    return statSync3(path).isDirectory();
   } catch {
     return false;
   }
@@ -2470,7 +2481,7 @@ function canonicalPath(path) {
 
 // lib/src/beads-store.ts
 import { spawnSync } from "child_process";
-import { lstatSync as lstatSync5, realpathSync as realpathSync3, statSync as statSync3 } from "fs";
+import { lstatSync as lstatSync5, realpathSync as realpathSync3, statSync as statSync4 } from "fs";
 import { basename as basename3, dirname as dirname5, isAbsolute as isAbsolute7, resolve as resolve7 } from "path";
 function repoIdentity(cwd) {
   if (cwd.includes("\x00"))
@@ -2711,7 +2722,7 @@ var MIGRATE_SKIPS_STORE_INIT = new Set([
 var LIST_PREFIXES = new Set(["then", "else", "do"]);
 function ageOf(path) {
   try {
-    return Date.now() - statSync4(path).mtimeMs;
+    return Date.now() - statSync5(path).mtimeMs;
   } catch {
     return 0;
   }

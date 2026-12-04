@@ -3,7 +3,7 @@
  * `bd formula list`, `bd mol pour` and `bd mol bond` find them.
  */
 
-import { copyFileSync, lstatSync, mkdirSync, readFileSync, type Stats } from "node:fs"
+import { copyFileSync, lstatSync, mkdirSync, readFileSync, type Stats, statSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 
 export type FormulaInstall = {
@@ -87,6 +87,15 @@ function lstatOrAbsent(path: string): Stats | undefined {
   }
 }
 
+/** Whether `path` exists (a symlink is followed) and is not a directory. */
+function isNonDirectory(path: string): boolean {
+  try {
+    return !statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 /** The first symlink among `.beads` and `.beads/formulas`, the paths the copy writes through. */
 function symlinkBelow(repo: string): string | null {
   for (const path of [join(repo, ".beads"), join(repo, ".beads", "formulas")])
@@ -115,11 +124,13 @@ export function installFormulas(options: FormulaInstall): FormulaInstallResult {
   })
   const link = symlinkBelow(repo)
   if (link) return fail({ kind: "symlinked-directory", paths: [link] })
-  const beadsStat = lstatSync(beads, { throwIfNoEntry: false })
+  const beadsStat = lstatOrAbsent(beads)
   if (requireWorkspace && !beadsStat?.isDirectory()) return fail({ kind: "no-workspace", paths: [repo] })
+  // A workspace root that is a file has no `.beads` below it, and none can be made.
+  if (!beadsStat && isNonDirectory(repo)) return fail({ kind: "destination-not-directory", paths: [destination] })
   // A `.beads` that is a file has no formulas directory below it, and none can be made.
   if (beadsStat && !beadsStat.isDirectory()) return fail({ kind: "destination-not-directory", paths: [destination] })
-  const destStat = lstatSync(destination, { throwIfNoEntry: false })
+  const destStat = lstatOrAbsent(destination)
   if (destStat && !destStat.isDirectory()) return fail({ kind: "destination-not-directory", paths: [destination] })
   const copies: { src: string; dest: string; name: string }[] = []
   const unchanged: string[] = []
@@ -130,8 +141,10 @@ export function installFormulas(options: FormulaInstall): FormulaInstallResult {
     const dest = join(destination, `${name}.formula.toml`)
     const srcStat = lstatSync(src, { throwIfNoEntry: false })
     if (srcStat?.isSymbolicLink()) return fail({ kind: "source-symlink", paths: [src] })
-    if (!srcStat?.isFile()) return fail({ kind: "source-missing", paths: [src] })
     const st = lstatSync(dest, { throwIfNoEntry: false })
+    // The first-refusal order is the old speckit one: a symlinked destination before a missing source.
+    if (refusals === "first" && st?.isSymbolicLink()) return fail({ kind: "destination-symlink", paths: [dest] })
+    if (!srcStat?.isFile()) return fail({ kind: "source-missing", paths: [src] })
     const reason: UnsafeDestination | undefined = st?.isSymbolicLink()
       ? "destination-symlink"
       : st && !st.isFile()

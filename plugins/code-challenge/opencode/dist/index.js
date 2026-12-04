@@ -1536,7 +1536,7 @@ import { dirname, join as join4, resolve as resolve2 } from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 
 // lib/src/formulas.ts
-import { copyFileSync, lstatSync, mkdirSync, readFileSync as readFileSync3 } from "fs";
+import { copyFileSync, lstatSync, mkdirSync, readFileSync as readFileSync3, statSync } from "fs";
 import { isAbsolute, join as join3, resolve } from "path";
 function describeFormulaFailure(failure) {
   const paths = failure.paths.join(", ");
@@ -1567,6 +1567,13 @@ function lstatOrAbsent(path) {
     throw error;
   }
 }
+function isNonDirectory(path) {
+  try {
+    return !statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
 function symlinkBelow(repo) {
   for (const path of [join3(repo, ".beads"), join3(repo, ".beads", "formulas")])
     if (lstatOrAbsent(path)?.isSymbolicLink())
@@ -1589,12 +1596,14 @@ function installFormulas(options) {
   const link = symlinkBelow(repo);
   if (link)
     return fail({ kind: "symlinked-directory", paths: [link] });
-  const beadsStat = lstatSync(beads, { throwIfNoEntry: false });
+  const beadsStat = lstatOrAbsent(beads);
   if (requireWorkspace && !beadsStat?.isDirectory())
     return fail({ kind: "no-workspace", paths: [repo] });
+  if (!beadsStat && isNonDirectory(repo))
+    return fail({ kind: "destination-not-directory", paths: [destination] });
   if (beadsStat && !beadsStat.isDirectory())
     return fail({ kind: "destination-not-directory", paths: [destination] });
-  const destStat = lstatSync(destination, { throwIfNoEntry: false });
+  const destStat = lstatOrAbsent(destination);
   if (destStat && !destStat.isDirectory())
     return fail({ kind: "destination-not-directory", paths: [destination] });
   const copies = [];
@@ -1607,9 +1616,11 @@ function installFormulas(options) {
     const srcStat = lstatSync(src, { throwIfNoEntry: false });
     if (srcStat?.isSymbolicLink())
       return fail({ kind: "source-symlink", paths: [src] });
+    const st = lstatSync(dest, { throwIfNoEntry: false });
+    if (refusals === "first" && st?.isSymbolicLink())
+      return fail({ kind: "destination-symlink", paths: [dest] });
     if (!srcStat?.isFile())
       return fail({ kind: "source-missing", paths: [src] });
-    const st = lstatSync(dest, { throwIfNoEntry: false });
     const reason = st?.isSymbolicLink() ? "destination-symlink" : st && !st.isFile() ? "destination-not-file" : undefined;
     if (reason !== undefined) {
       if (refusals !== "collect")
@@ -1692,7 +1703,7 @@ import { execFile } from "child_process";
 
 // plugins/code-challenge/opencode/src/lib-facts/cache.ts
 import { createHash } from "crypto";
-import { mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync4, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "fs";
+import { mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync4, renameSync, statSync as statSync2, unlinkSync, utimesSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join as join5 } from "path";
 var CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -1732,7 +1743,7 @@ class DiskCache {
   get(key, valid = () => true) {
     const file = join5(this.dir, cacheFileName(key));
     try {
-      if (statSync(file).size > MAX_ENTRY_BYTES)
+      if (statSync2(file).size > MAX_ENTRY_BYTES)
         throw new Error("oversized");
       const entry = JSON.parse(readFileSync4(file, "utf8"));
       if (isEntry(entry) && this.now() - entry.at < this.ttlMs && valid(entry.body))
@@ -1763,7 +1774,7 @@ class DiskCache {
     for (const name of readdirSync3(this.dir)) {
       const file = join5(this.dir, name);
       try {
-        const at = statSync(file).mtimeMs;
+        const at = statSync2(file).mtimeMs;
         const otherSchema = name.endsWith(".json") && !name.startsWith(`${CACHE_SCHEMA}-`);
         if (otherSchema || this.now() - at >= this.ttlMs)
           remove(file);
@@ -2464,7 +2475,7 @@ async function sessionDirectory(ctx, sessionID, tool) {
 }
 
 // plugins/code-challenge/opencode/src/scan/run.ts
-import { existsSync as existsSync3, mkdtempSync, realpathSync as realpathSync4, rmSync, statSync as statSync3 } from "fs";
+import { existsSync as existsSync3, mkdtempSync, realpathSync as realpathSync4, rmSync, statSync as statSync4 } from "fs";
 import { tmpdir } from "os";
 import { extname as extname2, join as join12, resolve as resolve5 } from "path";
 
@@ -2751,7 +2762,7 @@ var spawnTool = async (argv, options) => {
 };
 
 // plugins/code-challenge/opencode/src/scan/files.ts
-import { lstatSync as lstatSync3, readdirSync as readdirSync4, realpathSync as realpathSync3, statSync as statSync2 } from "fs";
+import { lstatSync as lstatSync3, readdirSync as readdirSync4, realpathSync as realpathSync3, statSync as statSync3 } from "fs";
 import { extname, isAbsolute as isAbsolute2, join as join7, relative, resolve as resolve3, sep } from "path";
 
 // lib/src/bounded-read.ts
@@ -2877,7 +2888,7 @@ function expandFiles(root, patterns) {
         continue;
       if (!inside(root, real))
         throw outside(pattern);
-      if (statSync2(real).isDirectory())
+      if (statSync3(real).isDirectory())
         walk(real, root, found);
       else
         found.add(relative(root, real));
@@ -3806,7 +3817,7 @@ var firstLine = (text) => text.trim().split(`
 var slug = (id) => id.replace(/[^\w.-]/g, "_");
 async function prepare(input, deps, signal) {
   const root = realpathSync4(resolve5(input.root ?? process.cwd()));
-  if (!statSync3(root).isDirectory())
+  if (!statSync4(root).isDirectory())
     throw new Error(`challenge_scan: root is not a directory: ${root}`);
   const exec = deps.exec ?? spawnTool;
   const which = deps.which ?? ((b) => Bun.which(b));

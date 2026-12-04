@@ -231,3 +231,42 @@ describe("installFormulas with .beads a regular file", () => {
     }
   })
 })
+
+describe("installFormulas with the workspace root a regular file", () => {
+  test("returns a structured failure in both workspace modes", () => {
+    const root = mkdtempSync(join(tmpdir(), "lib-formulas-"))
+    try {
+      mkdirSync(join(root, "shipped"))
+      for (const name of NAMES) writeFileSync(join(root, "shipped", `${name}.formula.toml`), "x\n")
+      const file = join(root, "workspace")
+      writeFileSync(file, "not a directory\n")
+      const options = { workspace: file, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") }
+      expect(installFormulas(options).failure).toEqual({ kind: "no-workspace", paths: [file] })
+      expect(installFormulas({ ...options, requireWorkspace: false }).failure).toEqual({
+        kind: "destination-not-directory",
+        paths: [join(file, ".beads", "formulas")],
+      })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("installFormulas first-refusal order", () => {
+  test("a symlinked destination is reported before a missing source, as speckit-beads did", () => {
+    const { root, repo } = fixture()
+    try {
+      const formulas = join(repo, ".beads", "formulas")
+      mkdirSync(formulas, { recursive: true })
+      writeFileSync(join(root, "real.toml"), "x\n")
+      const link = join(formulas, "alpha.formula.toml")
+      symlinkSync(join(root, "real.toml"), link)
+      rmSync(join(root, "shipped", "alpha.formula.toml"))
+      const options = { workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") }
+      expect(installFormulas({ ...options, refusals: "first" }).failure).toEqual({ kind: "destination-symlink", paths: [link] })
+      expect(installFormulas(options).failure).toEqual({ kind: "source-missing", paths: [join(root, "shipped", "alpha.formula.toml")] })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

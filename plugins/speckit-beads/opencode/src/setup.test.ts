@@ -171,6 +171,23 @@ describe("installFormulas and symlinks", () => {
     expect(readFileSync(first as string, "utf8")).toBe("edited\n")
   })
 
+  test("a symlinked destination is named before a missing source", () => {
+    const repo = join(dir, "repo")
+    const formulas = join(repo, ".beads", "formulas")
+    mkdirSync(formulas, { recursive: true })
+    const name = `${FORMULAS[0]}.formula.toml`
+    writeFileSync(join(dir, "elsewhere.toml"), "formula = true\n")
+    symlinkSync(join(dir, "elsewhere.toml"), join(formulas, name))
+    rmSync(join(src, name))
+    let message = "no refusal"
+    try {
+      installFormulas(repo, src)
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error)
+    }
+    expect(message).toBe(`unsafe symlink: ${join(formulas, name)}`)
+  })
+
   test("a .beads that is a regular file is refused with a message, not ENOTDIR", () => {
     const repo = join(dir, "repo")
     mkdirSync(repo)

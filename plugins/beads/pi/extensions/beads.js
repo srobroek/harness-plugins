@@ -3311,7 +3311,7 @@ import { dirname as dirname4, join as join5, resolve as resolve6 } from "path";
 import { fileURLToPath } from "url";
 
 // lib/src/formulas.ts
-import { copyFileSync, lstatSync as lstatSync4, mkdirSync, readFileSync as readFileSync2 } from "fs";
+import { copyFileSync, lstatSync as lstatSync4, mkdirSync, readFileSync as readFileSync2, statSync as statSync5 } from "fs";
 import { isAbsolute as isAbsolute4, join as join4, resolve as resolve5 } from "path";
 function describeFormulaFailure(failure) {
   const paths = failure.paths.join(", ");
@@ -3342,6 +3342,13 @@ function lstatOrAbsent(path) {
     throw error;
   }
 }
+function isNonDirectory(path) {
+  try {
+    return !statSync5(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
 function symlinkBelow(repo) {
   for (const path of [join4(repo, ".beads"), join4(repo, ".beads", "formulas")])
     if (lstatOrAbsent(path)?.isSymbolicLink())
@@ -3364,12 +3371,14 @@ function installFormulas(options) {
   const link = symlinkBelow(repo);
   if (link)
     return fail({ kind: "symlinked-directory", paths: [link] });
-  const beadsStat = lstatSync4(beads, { throwIfNoEntry: false });
+  const beadsStat = lstatOrAbsent(beads);
   if (requireWorkspace && !beadsStat?.isDirectory())
     return fail({ kind: "no-workspace", paths: [repo] });
+  if (!beadsStat && isNonDirectory(repo))
+    return fail({ kind: "destination-not-directory", paths: [destination] });
   if (beadsStat && !beadsStat.isDirectory())
     return fail({ kind: "destination-not-directory", paths: [destination] });
-  const destStat = lstatSync4(destination, { throwIfNoEntry: false });
+  const destStat = lstatOrAbsent(destination);
   if (destStat && !destStat.isDirectory())
     return fail({ kind: "destination-not-directory", paths: [destination] });
   const copies = [];
@@ -3382,9 +3391,11 @@ function installFormulas(options) {
     const srcStat = lstatSync4(src, { throwIfNoEntry: false });
     if (srcStat?.isSymbolicLink())
       return fail({ kind: "source-symlink", paths: [src] });
+    const st = lstatSync4(dest, { throwIfNoEntry: false });
+    if (refusals === "first" && st?.isSymbolicLink())
+      return fail({ kind: "destination-symlink", paths: [dest] });
     if (!srcStat?.isFile())
       return fail({ kind: "source-missing", paths: [src] });
-    const st = lstatSync4(dest, { throwIfNoEntry: false });
     const reason = st?.isSymbolicLink() ? "destination-symlink" : st && !st.isFile() ? "destination-not-file" : undefined;
     if (reason !== undefined) {
       if (refusals !== "collect")
@@ -3621,7 +3632,7 @@ var OVERVIEW_POSTING = [
 
 // plugins/beads/opencode/src/binary-hooks.ts
 import { spawnSync as spawnSync3 } from "child_process";
-import { closeSync as closeSync4, existsSync as existsSync3, openSync as openSync4, readdirSync, readFileSync as readFileSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync5 } from "fs";
+import { closeSync as closeSync4, existsSync as existsSync3, openSync as openSync4, readdirSync, readFileSync as readFileSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync6 } from "fs";
 import { isAbsolute as isAbsolute5, join as join7, resolve as resolve7, sep } from "path";
 var BINARY_MAGICS = [
   [254, 237, 250, 206],
@@ -3682,7 +3693,7 @@ function hasBinaryHooks(cwd, git = runGit) {
       return false;
     for (const entry of readdirSync(directory)) {
       const path = join7(directory, entry);
-      if (statSync5(path).isFile() && fileHasMarker(path))
+      if (statSync6(path).isFile() && fileHasMarker(path))
         return true;
     }
     return false;

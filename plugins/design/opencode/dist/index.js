@@ -623,7 +623,7 @@ import { dirname, join as join5 } from "path";
 import { fileURLToPath as fileURLToPath3 } from "url";
 
 // lib/src/formulas.ts
-import { copyFileSync, lstatSync, mkdirSync, readFileSync as readFileSync5 } from "fs";
+import { copyFileSync, lstatSync, mkdirSync, readFileSync as readFileSync5, statSync as statSync2 } from "fs";
 import { isAbsolute, join as join4, resolve } from "path";
 function describeFormulaFailure(failure) {
   const paths = failure.paths.join(", ");
@@ -654,6 +654,13 @@ function lstatOrAbsent(path) {
     throw error;
   }
 }
+function isNonDirectory(path) {
+  try {
+    return !statSync2(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
 function symlinkBelow(repo) {
   for (const path of [join4(repo, ".beads"), join4(repo, ".beads", "formulas")])
     if (lstatOrAbsent(path)?.isSymbolicLink())
@@ -676,12 +683,14 @@ function installFormulas(options) {
   const link = symlinkBelow(repo);
   if (link)
     return fail({ kind: "symlinked-directory", paths: [link] });
-  const beadsStat = lstatSync(beads, { throwIfNoEntry: false });
+  const beadsStat = lstatOrAbsent(beads);
   if (requireWorkspace && !beadsStat?.isDirectory())
     return fail({ kind: "no-workspace", paths: [repo] });
+  if (!beadsStat && isNonDirectory(repo))
+    return fail({ kind: "destination-not-directory", paths: [destination] });
   if (beadsStat && !beadsStat.isDirectory())
     return fail({ kind: "destination-not-directory", paths: [destination] });
-  const destStat = lstatSync(destination, { throwIfNoEntry: false });
+  const destStat = lstatOrAbsent(destination);
   if (destStat && !destStat.isDirectory())
     return fail({ kind: "destination-not-directory", paths: [destination] });
   const copies = [];
@@ -694,9 +703,11 @@ function installFormulas(options) {
     const srcStat = lstatSync(src, { throwIfNoEntry: false });
     if (srcStat?.isSymbolicLink())
       return fail({ kind: "source-symlink", paths: [src] });
+    const st = lstatSync(dest, { throwIfNoEntry: false });
+    if (refusals === "first" && st?.isSymbolicLink())
+      return fail({ kind: "destination-symlink", paths: [dest] });
     if (!srcStat?.isFile())
       return fail({ kind: "source-missing", paths: [src] });
-    const st = lstatSync(dest, { throwIfNoEntry: false });
     const reason = st?.isSymbolicLink() ? "destination-symlink" : st && !st.isFile() ? "destination-not-file" : undefined;
     if (reason !== undefined) {
       if (refusals !== "collect")
