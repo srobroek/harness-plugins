@@ -116,7 +116,12 @@ function trainReasonText(input: PolicyInput): string | undefined {
     return check.ok && check.splits.some((s) => s.split !== "test" && !s.within) ? [g.name] : []
   })
   if (overTrain.length > 0) return `guard over budget: ${joinNames(overTrain)}`
-  const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits })
+  // Train data only, as for the guards: a test comparison or a required test split must not change this text.
+  const trainTargets = input.targets.map((t) => {
+    const { test: _test, ...nonTest } = t.splits
+    return { ...t, splits: nonTest }
+  })
+  const stats = evaluateTargets(trainTargets, { ...input.stats, requiredSplits: trainSplits })
   if (!stats.ok) return undefined
   const down = stats.targets.filter((t) => t.perSplit.train === "down" || t.perSplit.all === "down")
   return down.length > 0 ? `target worse beyond noise: ${joinNames(down.map((t) => t.name))}` : undefined

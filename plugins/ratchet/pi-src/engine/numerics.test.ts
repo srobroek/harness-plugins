@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { checkGuard } from "./budget.ts"
+import { checkGuard, parseBudget, resolveBudget } from "./budget.ts"
 import { stableMean, stableSd, stableSum } from "./numeric.ts"
 import { decideRatchet, type PolicyInput } from "./policy-ratchet.ts"
 import { mdeJoint, normalCdf } from "./power.ts"
 import { perCaseMeans, type ResultRow } from "./rows.ts"
 import { evaluateTargets, pairedCaseDifferences, pairedComparison, pImprovement, welchComparison } from "./stats.ts"
+import { atMostWithin, exceeds, reaches } from "./tolerance.ts"
 
 const row = (c: string, rep: number, score: number): ResultRow => ({
   case: c,
@@ -225,5 +226,77 @@ describe("redacted reasons are a function of train data only", () => {
       }).reasons[0]?.redacted
     expect(run(over)).toBe("guard over budget: g")
     expect(run(undefined)).toBe("guard over budget: g")
+  })
+})
+
+describe("rounding tolerance at a budget or a minimum effect", () => {
+  const limitOf = (text: string, base: number): number => {
+    const b = parseBudget(text)
+    if (!b.ok) throw new Error(b.reason)
+    const r = resolveBudget(b.budget, base)
+    if (!r.ok) throw new Error(r.reason)
+    return r.limit
+  }
+  test("P0: 100 to 129 requests is within a 29% budget", () => {
+    const limit = limitOf("29%", 100)
+    expect(limit).toBe(29)
+    const c = checkGuard({ all: welchComparison("lower", [129, 129, 129], [100, 100, 100]) }, limit, { intervals: false, level: 0.95 })
+    expect(c.ok && c.within).toBe(true)
+    const over = checkGuard({ all: welchComparison("lower", [129.01, 129.01, 129.01], [100, 100, 100]) }, limit, { intervals: false, level: 0.95 })
+    expect(over.ok && over.within).toBe(false)
+  })
+
+  test("P0: 1.00 s to 1.05 s is within an absolute 0.05 s budget", () => {
+    const c = checkGuard({ all: welchComparison("lower", [1.05, 1.05, 1.05], [1, 1, 1]) }, 0.05, { intervals: false, level: 0.95 })
+    expect(c.ok && c.within).toBe(true)
+    const over = checkGuard({ all: welchComparison("lower", [1.0501, 1.0501, 1.0501], [1, 1, 1]) }, 0.05, { intervals: false, level: 0.95 })
+    expect(over.ok && over.within).toBe(false)
+  })
+
+  test("P0: one byte at 2^40 still exceeds a zero budget", () => {
+    const big = 1_099_511_627_776
+    const c = checkGuard({ all: welchComparison("lower", [big + 1, big + 1, big + 1], [big, big, big]) }, 0, { intervals: false, level: 0.95 })
+    expect(c.ok && c.within).toBe(false)
+  })
+
+  test("P0: 1.00 to 1.01 is flat at a 1% minimum effect, and 1.00 to 1.0101 is up", () => {
+    const verdict = (candidate: number) => {
+      const cmp = welchComparison("higher", [candidate, candidate, candidate], [1, 1, 1])
+      const r = evaluateTargets([{ name: "t", splits: { all: cmp }, minEffect: 0.01 * 1 }], { alpha: 0.05, intervals: false })
+      return r.ok ? r.targets[0]?.verdict : "refused"
+    }
+    expect(verdict(1.01)).toBe("flat")
+    expect(verdict(1.0101)).toBe("up")
+    expect(verdict(0.99)).toBe("flat")
+    expect(verdict(0.9899)).toBe("down")
+  })
+
+  test("the helpers: within up to 4 ULP of the larger operand, and no wider", () => {
+    expect(atMostWithin(28.999999999999996, 29)).toBe(true)
+    expect(exceeds(0.010000000000000009, 0.01)).toBe(false)
+    expect(exceeds(0.0101, 0.01)).toBe(true)
+    expect(exceeds(1, 0)).toBe(true)
+    expect(exceeds(1_099_511_627_777, 1_099_511_627_776)).toBe(true)
+    expect(atMostWithin(Number.POSITIVE_INFINITY, 5)).toBe(false)
+    expect(reaches(29.999999999999996, 30)).toBe(true)
+    expect(reaches(29.9, 30)).toBe(false)
+  })
+
+  test("P2: the redacted target reason does not change when the test comparison is omitted", () => {
+    const worse = pairedComparison([-5, -6, -5.5, -6.5, -5.2, -5.8])
+    const strong = pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8])
+    const run = (testCmp: typeof strong | undefined) =>
+      decideRatchet({
+        missingSlots: [],
+        failedGates: [{ gate: "y", split: "test" }],
+        guards: [],
+        targets: [{ name: "t", splits: { train: worse, ...(testCmp ? { test: testCmp } : {}) }, minEffect: 0 }],
+        stats: { alpha: 0.05, intervals: true },
+        requiredSplits: ["train", "test"],
+        level: 0.95,
+        rerunDone: false,
+      }).reasons[0]?.redacted
+    expect(run(strong)).toBe("target worse beyond noise: t")
+    expect(run(undefined)).toBe("target worse beyond noise: t")
   })
 })
