@@ -414,7 +414,7 @@ describe("finish: review fixes", () => {
     expect(out(calls)).toEqual([])
   })
   test("a config that changes during the holdout is caught just before the push", async () => {
-    const command = `echo METRIC score=10; if [ "$RATCHET_VARIANT" = best ] && [ "$RATCHET_REP" = 2 ]; then sed -E -i 's/"batch": ?false/"batch": true/' .ratchet/rf11/config.json; fi`
+    const command = `echo METRIC score=10; if [ "$RATCHET_VARIANT" = best ] && [ "$RATCHET_REP" = 2 ]; then sed -E -i 's/"batch": ?false/"batch": true/' "$(git rev-parse --path-format=absolute --git-common-dir)/ratchet/rf11/config.json"; fi`
     const { h, calls } = await keptRun("rf11", { final_cases: ["f1"], command })
     await h.run.finishAndPublish()
     expect(readFileSync(join(runDir(h.run.worktree, "rf11"), "config.json"), "utf8")).toContain('"batch": true')
