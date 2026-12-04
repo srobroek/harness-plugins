@@ -146,7 +146,9 @@ export async function runOverview(
 /** Map a script run to the tool result: exit 0 and exit 3 (no current epic) are answers, the rest failures. */
 export function overviewOutcome(result: Awaited<ReturnType<OverviewExec>>, aborted = false): OverviewOutcome {
   if (aborted) return { ok: false, text: `${OVERVIEW_TOOL}: cancelled`, exitCode: null }
-  if (result.killed && result.code === null)
+  // execFile kills a timed-out child with SIGTERM; the script handles it and exits 143, so
+  // `killed` marks the timeout whatever the exit code.
+  if (result.killed)
     return { ok: false, text: `${OVERVIEW_TOOL}: overview.py did not finish within ${OVERVIEW_TIMEOUT_MS / 1000} s`, exitCode: null }
   if (result.code === 0 || result.code === NO_CURRENT_EPIC) return { ok: result.code === 0, text: result.stdout, exitCode: result.code }
   const detail = (result.stderr || result.stdout).trim() || `overview.py exited ${result.code ?? "without an exit code"}`

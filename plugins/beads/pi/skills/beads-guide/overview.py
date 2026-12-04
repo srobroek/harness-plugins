@@ -33,6 +33,8 @@ STEP_ORDER = ("design", "tests", "implement", "docs", "review", "signoff", "deli
 STEP_LABEL = re.compile(r"^feature:([a-z][a-z0-9-]*)$")
 AGENT_BRANCH = re.compile(r"(?:^|/)agent/(?P<id>[A-Za-z0-9][A-Za-z0-9._-]*)$")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+MERMAID_ENTITY = {"&": "#amp;", '"': "#quot;", "<": "#lt;", ">": "#gt;", "|": "#124;", "`": "#96;", "#": "#35;"}
+MERMAID_UNSAFE = re.compile("[" + re.escape("".join(MERMAID_ENTITY)) + "]")
 DEFAULT_STALE_HOURS = 2.0
 DEFAULT_MAX_NODES = 60
 RECENT_HOURS = 24
@@ -267,7 +269,7 @@ def md(text: Any, limit: int | None = TITLE_MAX) -> str:
     value = clean(text, limit)
     value = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     value = value.replace("\\", "\\\\").replace("|", "\\|")
-    value = re.sub(r"([`*\[\]])", r"\\\1", value)
+    value = re.sub(r"([`*\[\]~])", r"\\\1", value)
     return re.sub(r"(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])", r"\\_", value)
 
 
@@ -278,13 +280,8 @@ def code(text: Any) -> str:
 
 def mermaid_text(text: Any, limit: int | None = TITLE_MAX) -> str:
     """Text safe inside a quoted Mermaid node label."""
-    value = clean(text, limit)
-    for char, entity in (("&", "#amp;"), ('"', "#quot;"), ("<", "#lt;"), (">", "#gt;"), ("|", "#124;"), ("`", "#96;"), ("#", "#35;")):
-        if char == "#":
-            value = re.sub(r"#(?!(?:amp|quot|lt|gt|124|96|35);)", "#35;", value)
-        else:
-            value = value.replace(char, entity)
-    return value
+    # One pass, so a literal `#quot;` in a title stays literal: its `#` is encoded too.
+    return MERMAID_UNSAFE.sub(lambda match: MERMAID_ENTITY[match.group()], clean(text, limit))
 
 
 # ----------------------------------------------------------------------- ledger
@@ -411,10 +408,10 @@ class Ledger:
         return [dst for dst in self.blockers.get(bead, []) if self.is_open(dst)]
 
     def external_blockers(self, bead: str) -> list[str]:
-        """Open blockers that are not the bead's own molecule pipeline or a gate."""
+        """Open blockers that are not the bead's own molecule pipeline or its own feature's gate."""
         found = []
         for dst in self.open_blockers(bead):
-            if self.kind(dst) == "gate":
+            if self.kind(dst) == "gate" and self.nearest(dst, ("feature",)) == self.nearest(bead, ("feature",)):
                 continue
             if self.kind(bead) == "step" and self.kind(dst) == "step" and self.parent.get(bead) == self.parent.get(dst):
                 continue
@@ -451,6 +448,27 @@ class NoCurrentEpic(Exception):
         self.epics = epics
 
 
+def current_roots(ledger: Ledger, actor: str | None, branch: str | None) -> list[str]:
+    """A claim under an epic wins, then the branch's epic, then a claim outside any epic; empty when none."""
+    claimed: list[str] = []
+    loose: list[str] = []
+    for bead, row in ledger.rows.items():
+        if actor is None or row.get("status") != "in_progress" or row.get("assignee") != actor:
+            continue
+        epic = ledger.nearest(bead, ("epic",))
+        found, root = (claimed, epic) if epic is not None else (loose, [bead, *ledger.ancestors(bead)][-1])
+        if root not in found:
+            found.append(root)
+    named = branch_bead(branch)
+    from_branch = []
+    if named is not None and named in ledger.rows:
+        from_branch = [ledger.nearest(named, ("epic",)) or [named, *ledger.ancestors(named)][-1]]
+    for roots in (claimed, from_branch, loose):
+        if roots:
+            return sorted(roots, key=natural_key)
+    return []
+
+
 def resolve_scope(ledger: Ledger, opts: Options, branch: str | None) -> tuple[str, list[str] | None]:
     """The scope label and its root beads; None roots means the whole ledger."""
     scope = opts.scope
@@ -462,28 +480,17 @@ def resolve_scope(ledger: Ledger, opts: Options, branch: str | None) -> tuple[st
         if scope not in ledger.rows:
             raise ValueError(f"no bead {scope} in this ledger")
         return scope, [scope]
-    roots: list[str] = []
-    if opts.actor:
-        for bead, row in ledger.rows.items():
-            if row.get("status") == "in_progress" and row.get("assignee") == opts.actor:
-                root = ledger.nearest(bead, ("epic",)) or ([bead, *ledger.ancestors(bead)][-1])
-                if root not in roots:
-                    roots.append(root)
+    roots = current_roots(ledger, opts.actor, branch)
     if roots:
-        roots.sort(key=natural_key)
         return "current: " + ", ".join(roots), roots
-    named = branch_bead(branch)
-    if named is not None and named in ledger.rows:
-        root = ledger.nearest(named, ("epic",)) or ([named, *ledger.ancestors(named)][-1])
-        return f"current: {root}", [root]
-    epics = [
+    open_epics = [
         {"id": b, "title": ledger.rows[b].get("title", ""), "status": ledger.status(b)}
         for b in sorted(ledger.rows, key=natural_key)
         if ledger.kind(b) == "epic" and ledger.is_open(b)
     ]
     who = f"actor {opts.actor} holds no bead in progress" if opts.actor else "no actor is set"
     where = f"branch {branch} names no bead" if branch else "HEAD is on no branch"
-    raise NoCurrentEpic(f"No current epic: {who}, and {where}.", epics)
+    raise NoCurrentEpic(f"No current epic: {who}, and {where}.", open_epics)
 
 
 def in_scope(ledger: Ledger, roots: list[str] | None) -> list[str]:
@@ -769,7 +776,7 @@ def feature_card(ledger: Ledger, feature: str, claims: dict[str, dict[str, Any]]
     if claim_bead is not None:
         branch = branch_for(claim_bead)
         agent = {"actor": ledger.rows[claim_bead].get("assignee"), "bead": claim_bead, "freshness": claims[claim_bead], "branch": branch, "pr": pr_for(branch)}
-    blocked_by = sorted({dst for b in family for dst in ledger.external_blockers(b) if dst not in family}, key=natural_key)
+    blocked_by = sorted({dst for b in family if ledger.is_open(b) for dst in ledger.external_blockers(b) if dst not in family}, key=natural_key)
     unblocks = sorted({src for b in family for src in ledger.blocking.get(b, []) if src not in family and ledger.is_open(src) and ledger.kind(src) != "gate"}, key=natural_key)
     gates = [g for g in family if g in waiting_gates]
     stale = any(claims[b]["stale"] for b in held)
@@ -847,7 +854,11 @@ def diagrams_for(ledger: Ledger, visible: set[str], opts: Options, claims: dict[
     if len(nodes) <= opts.max_nodes:
         return [mermaid(ledger, nodes, visible, claims, waiting_gates, opts)], notes
     trimmed = [b for b in nodes if ledger.kind(b) in ("epic", "feature")]
-    notes.append(f"The map leaves out tasks{' and steps' if opts.steps else ''}: {len(nodes)} nodes is over the {opts.max_nodes}-node cap. The tables keep them.")
+    left_out = len(nodes) - len(trimmed)
+    notes.append(
+        f"The map leaves out {left_out} tasks{' and steps' if opts.steps else ''}: {len(nodes)} nodes is over the {opts.max_nodes}-node cap. "
+        "Feature cards list the tasks under each implement step; scope to a bead id, or pass --type task, for the rest."
+    )
     if len(trimmed) <= opts.max_nodes:
         return [mermaid(ledger, trimmed, visible, claims, waiting_gates, opts)], notes
     by_epic: dict[str, list[str]] = {}
@@ -910,7 +921,7 @@ def node_state(ledger: Ledger, bead: str, claims: dict[str, dict[str, Any]], wai
         return "gate"
     if ledger.status(bead) == "deferred":
         return "deferred"
-    externally = [dst for b in family for dst in ledger.external_blockers(b) if dst not in family]
+    externally = [dst for b in family if ledger.is_open(b) for dst in ledger.external_blockers(b) if dst not in family]
     if externally or ledger.status(bead) == "blocked":
         return "blocked"
     if any(ledger.status(b) == "in_progress" for b in family):

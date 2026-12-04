@@ -70,6 +70,14 @@ describe("overviewOutcome", () => {
     expect(overviewOutcome({ ...base, code: null, killed: true }).text).toContain("did not finish within 150 s")
     expect(overviewOutcome({ ...base, code: null, killed: true }, true).text).toBe("beads_overview: cancelled")
   })
+
+  test("a timed-out script that handled SIGTERM and exited 143 is still a timeout", () => {
+    expect(overviewOutcome({ stdout: "", stderr: "", code: 143, killed: true })).toEqual({
+      ok: false,
+      text: "beads_overview: overview.py did not finish within 150 s",
+      exitCode: null,
+    })
+  })
 })
 
 describe("runOverview", () => {

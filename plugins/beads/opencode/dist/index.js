@@ -5635,7 +5635,7 @@ async function runOverview(params, cwd, env, signal, run = exec, script = OVERVI
 function overviewOutcome(result, aborted = false) {
   if (aborted)
     return { ok: false, text: `${OVERVIEW_TOOL}: cancelled`, exitCode: null };
-  if (result.killed && result.code === null)
+  if (result.killed)
     return { ok: false, text: `${OVERVIEW_TOOL}: overview.py did not finish within ${OVERVIEW_TIMEOUT_MS / 1000} s`, exitCode: null };
   if (result.code === 0 || result.code === NO_CURRENT_EPIC)
     return { ok: result.code === 0, text: result.stdout, exitCode: result.code };

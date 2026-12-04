@@ -243,7 +243,7 @@ Scopes:
 
 | Scope | Covers |
 | --- | --- |
-| `current` (default) | The epic of each bead the session's actor holds in progress. Without a claim, the epic of the bead that the `<harness>/agent/<bead-id>` branch names. Without either, the tool lists the open epics and the script exits 3. |
+| `current` (default) | The epic of each bead the session's actor holds in progress. Without a claim under an epic, the epic of the bead that the `<harness>/agent/<bead-id>` branch names. Without either, the top bead of each claim outside any epic. With none of these, the tool lists the open epics and the script exits 3. |
 | `<bead-id>` | That bead and everything under it. |
 | `epics` | Every open epic. |
 | `all` | The whole ledger, including beads with no parent. |
@@ -259,7 +259,7 @@ Options, as tool fields and command flags:
 | `steps` | `--steps` | Draw molecule steps as map nodes. |
 | `closed` | `--closed` | Keep closed beads in the tables and the map. |
 | `stale_hours` | `--stale H` | Hours after which a claim without a local lease is stale. The default is 2. |
-| `max_nodes` | `--max-nodes N` | Map cap, default 60. Past it the map drops tasks. Past it again, it draws one diagram per epic. |
+| `max_nodes` | `--max-nodes N` | Map cap, default 60. Past it the map drops tasks and says how many. Past it again, it draws one diagram per epic. |
 | `prs` | `--no-prs` | `prs: false` skips the PR lookup. |
 | `json` | `--json` | Return the same data as JSON. |
 

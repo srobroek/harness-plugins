@@ -287,6 +287,41 @@ class ReviewPassOneTests(unittest.TestCase):
         self.assertIsNone(ov.run(["no-such-binary-for-overview"], 1))
 
 
+class ReviewPassTwoTests(unittest.TestCase):
+    """Regressions from code-reviewer pass 2 on PR #284."""
+
+    def test_another_features_gate_is_a_blocker(self) -> None:
+        rows = fixture()
+        task = next(r for r in rows if r["id"] == "hp-42.mermaid.implement.1")
+        task["dependencies"].append({"issue_id": task["id"], "depends_on_id": "hp-42.cmd.gate-signoff", "type": "blocks"})
+        blocked = {b["bead"]: b for b in build(rows, scope="hp-42.mermaid")["blocked"]}
+        self.assertIn("hp-42.cmd.gate-signoff", blocked["hp-42.mermaid"]["by"])
+        ledger = ov.Ledger(rows)
+        self.assertEqual(ledger.external_blockers("hp-42.cmd.signoff"), [])
+
+    def test_a_closed_tasks_dependency_does_not_block_its_feature(self) -> None:
+        rows = fixture()
+        done = next(r for r in rows if r["id"] == "hp-42.render.implement.1")
+        done["dependencies"].append({"issue_id": done["id"], "depends_on_id": "hp-61", "type": "blocks"})
+        result = build(rows)
+        render = next(c for g in result["feature_groups"] for c in g["cards"] if c["id"] == "hp-42.render")
+        self.assertEqual(render["blocked_by"], [])
+        self.assertEqual(render["state"], "in_progress")
+        self.assertEqual(ov.node_state(ov.Ledger(rows), "hp-42.render", {}, set()), "wip")
+
+    def test_a_claim_outside_any_epic_does_not_shadow_the_branch(self) -> None:
+        rows = fixture() + [row("hp-90", "task", "in_progress", title="Loose", assignee="pi/z")]
+        ledger = ov.Ledger(rows)
+        _, roots = ov.resolve_scope(ledger, ov.Options(actor="pi/z"), "pi/agent/hp-42.mermaid")
+        self.assertEqual(roots, ["hp-42"])
+        _, roots = ov.resolve_scope(ledger, ov.Options(actor="pi/z"), "main")
+        self.assertEqual(roots, ["hp-90"])
+
+    def test_markdown_escapes_tildes_and_mermaid_keeps_literal_entities(self) -> None:
+        self.assertEqual(ov.md("~~gone~~"), "\\~\\~gone\\~\\~")
+        self.assertEqual(ov.mermaid_text("say #quot; not"), "say #35;quot; not")
+
+
 class DiagramTests(unittest.TestCase):
     def test_map_draws_hierarchy_and_dashed_blocking_edges(self) -> None:
         diagram = build()["diagrams"][0]["mermaid"]
@@ -308,7 +343,7 @@ class DiagramTests(unittest.TestCase):
         result = build(rows, scope="all", max_nodes=10)
         self.assertEqual(len(result["diagrams"]), 1)
         self.assertEqual(result["diagrams"][0]["nodes"], 8)
-        self.assertTrue(any("leaves out tasks" in n for n in result["notes"]))
+        self.assertTrue(any("leaves out 30 tasks" in n for n in result["notes"]))
         split = build(rows, scope="all", max_nodes=5)
         self.assertEqual([d["epic"] for d in split["diagrams"]], ["e1", "e2"])
         self.assertTrue(all(d["nodes"] == 4 for d in split["diagrams"]))
