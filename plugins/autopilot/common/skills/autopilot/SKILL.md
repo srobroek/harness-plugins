@@ -128,11 +128,24 @@ Commands that discard work (`git reset --hard`, `git clean -f`, `git branch -D`,
 `rm -r`, `bd delete`) are irreversible. Run one only in a `--full` run.
 Otherwise, log it as a blocker and park the item.
 
-A merge needs `--allow merge`, a GitHub review in state `APPROVED` on the
-exact head SHA from an account other than the PR author (ask `code-reviewer`
-to submit it with `gh pr review --approve`; a comment verdict does not count),
-and green checks. Merge only through `autopilot_merge({ pr, sha, method })`
-with the SHA the reviewer approved; never run `gh pr merge` in a shell,
+A merge needs `--allow merge`, green checks and an approval of the exact head
+SHA. The approval is one of these:
+
+- A GitHub review in state `APPROVED` from an account other than the PR author.
+- A PR comment by the PR author with the first line `VERDICT: APPROVE <sha>`.
+- Under `--allow self-review`, a plugin-run review (described after this list of
+  merge rules).
+
+When the PR author's account is the only account, do these steps:
+
+1. Ask `code-reviewer` to review the head.
+2. Fix what it finds.
+3. Review the new head again.
+4. Post the verdict for the head that it approved:
+   `gh pr comment <pr> --body "VERDICT: APPROVE <sha>"`.
+
+Merge only through `autopilot_merge({ pr, sha, method })`
+with the SHA the reviewer approved. Never run `gh pr merge` in a shell,
 because the plugin denies that ask. Pass the repository's documented merge
 method (see AGENTS.md, CONTRIBUTING or the README; `squash`, `rebase` or
 `merge`), never a guess: the tool refuses a method the repository does not
@@ -140,8 +153,7 @@ allow. It also refuses when the head moved, the approval is for another SHA, a
 required check is not green, branch protection or rulesets cannot be read, or the
 base branch uses a merge queue: after a moved head or a bad approval, re-review
 the new head; for the rest, log a blocker and park the item. Report a merge only
-when the tool says merged; the tool re-reads the PR to confirm it. When the only
-reviewer is the PR author's own account, log a blocker and park the item. A
+when the tool says merged; the tool re-reads the PR to confirm it. A
 deployment (stack create, update or delete) needs `--allow deploy`; that grant
 decides what you do and never approves a permission prompt.
 

@@ -142,17 +142,21 @@ export function witnessedApproval(witnessed: Witnessed | undefined, sha: string)
 
 /**
  * Why a PR may not be merged at `sha` with `method`, or `undefined` when it may. `view` is `gh pr
- * view --json state,headRefOid,baseRefName,author`; `reviews`, `runs` and `status` are the REST
- * payloads for the PR's reviews and the commit's check runs and status; `protection` and `rules` are
+ * view --json state,headRefOid,baseRefName,author`; `reviews`, `comments`, `runs` and `status` are
+ * the REST payloads for the PR's reviews, its issue comments and the commit's check runs and status; `protection` and `rules` are
  * the base branch's required-status-checks protection and rulesets, `undefined` when unreadable (which refuses). Approval is a review by someone other than the
- * author, on exactly `sha`; comments never count. A `witnessed` review under the `self-review` grant
- * replaces that approval and nothing else. Anything unreadable refuses.
+ * author on exactly `sha`, or the author's own `VERDICT: APPROVE` comment naming `sha`: the tool
+ * runs only under the user's `merge` grant, so that grant, not a second account, authorizes the
+ * merge, and the comment records which head was reviewed. A request for changes still refuses. A
+ * `witnessed` review under the `self-review` grant replaces that approval and nothing else.
+ * Anything unreadable refuses.
  */
 export function mergeRefusal(input: {
   sha: string
   method: string
   view: unknown
   reviews: unknown
+  comments: unknown
   runs: unknown
   status: unknown
   protection: unknown
@@ -170,7 +174,7 @@ export function mergeRefusal(input: {
   if (method !== undefined) return method
   // The only requirement a witnessed review replaces is the forge's approval; everything else still applies.
   if (!witnessedApproval(input.witnessed, sha)) {
-    const approval = reviewApproval(input.reviews, text(own(input.view, "author"), "login") ?? null, sha)
+    const approval = reviewApproval(input.reviews, text(own(input.view, "author"), "login") ?? null, sha, { comments: input.comments })
     if (!approval.ok) return approval.reason
   }
   if (usesMergeQueue(input.rules)) return "the base branch uses a merge queue; merge queues unsupported"

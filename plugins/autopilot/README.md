@@ -184,9 +184,18 @@ action `autopilot_merge` on `<pr>@<sha>`, which the hook allows only under
 these hold:
 
 - The PR is open and its head is `sha`.
-- A GitHub review in state `APPROVED` on commit `sha` exists from an account
-  other than the PR author, and no reviewer's latest review requests changes.
-  A comment never counts.
+- The PR has an approval for commit `sha`, and no reviewer's latest review
+  requests changes. An approval is either of these:
+  - A GitHub review in state `APPROVED` on commit `sha` from an account other
+    than the PR author.
+  - A PR comment by the PR author with a first line that starts with
+    `VERDICT: APPROVE` and a body that names `sha`. The tool runs only under
+    `--allow merge`, so the user's grant authorizes the merge. The comment
+    records which head the agent reviewed. With it, a solo maintainer can
+    merge unattended without a second GitHub account. The model that asks for
+    the merge can write this comment, so it is a record, not an independent
+    check. Branch protection that requires approving reviews still refuses
+    the merge.
 - Every check run and status on `sha` is success, neutral or skipped, and at
   least one exists. Each context that branch protection or a ruleset requires
   is also present and passing. If either source cannot be read, the tool
@@ -403,8 +412,10 @@ parent, agent, metadata, a single prompt with a known hash, and the outcome.
 It also interrupts a reviewer that runs past its deadline. pi has no host
 session API for any of that. A pi-subagents reviewer's answer would live only
 in the extension's memory and in files that the model can write. On pi,
-`/autopilot --allow self-review` and an arm with `self-review` are refused, and
-every merge needs a GitHub approval.
+`/autopilot --allow self-review` and an arm with `self-review` are refused.
+
+On pi, a merge rests on a GitHub review from another account or on the PR
+author's `VERDICT: APPROVE <sha>` comment.
 
 The pi tree ships `SKILL.pi.md` as its skill. It describes the timer tick, the
 missing child view and the merge rules above.
