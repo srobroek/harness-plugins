@@ -19,18 +19,17 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 /** A fake `plannotator` that answers every question it is sent with `answer`. */
 function fakeInbox(answer: "Approve" | "Abort") {
   const sent: string[] = []
-  let body = ""
+  let prompt = ""
   const run = async (args: string[]): Promise<InboxResult> => {
     if (args[0] === "--version") return { code: 0, stdout: "plannotator 0.29.17\n", stderr: "" }
     const action = args[2]
     const payload = JSON.parse(args[3] as string) as { body?: string }
     if (action === "send_message") {
-      body = payload.body ?? ""
-      sent.push(body)
-      return { code: 0, stdout: JSON.stringify({ message_id: "m1", thread_id: "t1", cursor: "c0" }), stderr: "" }
+      sent.push(payload.body ?? "")
+      prompt = /:::question\n(.*)\n/.exec(payload.body ?? "")?.[1] ?? ""
+      return { code: 0, stdout: JSON.stringify({ message_id: "m1", thread_id: "t1", replayed: false, cursor: "c0", questions: [{ key: "q-1", kind: "choice", prompt }] }), stderr: "" }
     }
-    const key = /[0-9a-f]{64}/.exec(body)?.[0] ?? ""
-    const messages = [{ id: "m1", questions: [{ key: "q1", q: `Approve the setup? Approval key: ${key}`, state: "sent", answer }] }]
+    const messages = [{ id: "m1", questions: [{ key: "q-1", kind: "choice", prompt, state: "sent", answer: { selected: [answer] }, message_id: "m1" }] }]
     return { code: 0, stdout: JSON.stringify({ thread: { messages }, cursor: "c1" }), stderr: "" }
   }
   return { run, sent }
@@ -69,6 +68,8 @@ describe("Inbox approval and the in-memory authority", () => {
     expect(out.ok).toBe(true)
     expect(inbox.sent.length).toBe(1)
     expect(deps.authority.verify("ia1", "run")?.packetKey).toMatch(/^[0-9a-f]{64}$/)
+    // The record says the approval rests on the Inbox.
+    expect(run.state().approval?.channel).toBe("inbox")
     expect(launched).toHaveLength(1)
   })
   test("an Inbox answer of Abort records nothing and launches nothing", async () => {

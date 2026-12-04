@@ -183,7 +183,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } }
       })
       tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => withRun((r) => r.pilot(ctx, signal), noRun))
-      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx) => withRun((r) => r.approve(ctx), noRun))
+      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => withRun((r) => r.approve(ctx, undefined, signal), noRun))
       tool("ratchet_train_view", "Ratchet train view", "Return the analyzer input for the next round: train rows, history, diff and reverted attempts.", Type.Object({}), () => withRun((r) => r.trainView(), noRun))
       tool(
         "ratchet_attempt",
@@ -206,7 +206,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       if (e?.type === "custom" && e.customType === "ratchet-run") {
         const d = e.data as { run: string; worktree: string }
         const run = Run.open(d.worktree, d.run, deps(ctx))
-        if (run && run.state().phase !== "finished") return run
+        // A finished run stays attached while its final gate message has not reached the session.
+        if (run && (run.state().phase !== "finished" || run.state().wake !== null)) return run
       }
     }
     return undefined
@@ -217,7 +218,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     lastCtx = ctx as unknown as Ctx
     const run = recorded(lastCtx)
     if (!run) return
-    registerTools()
+    if (run.state().phase !== "finished") registerTools()
     attach(run)
     widget()
     // Approval authority lives in memory only: after a reload the user must approve again.

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ApprovalAuthority } from "./authority.ts"
@@ -99,14 +99,14 @@ async function activate(dir: string, run: string) {
 
 function approved(worktree: string, run: string) {
   const file = statePath(worktree, run)
-  const s = readState(file) ?? newState({ run, repo: "", worktree, branch: `ratchet/${run}`, baselineSha: git(worktree, "rev-parse", "HEAD"), nowMs: 0 })
+  const s = readState(file) ?? newState({ run, repo: "", worktree, identity: { root: worktree, gitDir: worktree, gitDirId: "0:0" }, branch: `ratchet/${run}`, baselineSha: git(worktree, "rev-parse", "HEAD"), nowMs: 0 })
   s.phase = "running"
   s.baseline.measured = true
   s.frozen = hashFrozenPaths(worktree, ["bench.sh", `.ratchet/${run}/config.json`])
   s.approval = { key: "k", atMs: 1 }
   writeState(file, s)
   // The user's approval lives in the authority, in memory; the state file only records it.
-  authority.record(run, { scope: "run", config: JSON.parse(readFileSync(configPath(worktree, run), "utf8")), frozen: s.frozen, split: null, budgets: {}, packetKey: "k" })
+  authority.record(run, { scope: "run", config: JSON.parse(readFileSync(configPath(worktree, run), "utf8")), frozen: s.frozen, split: null, budgets: {}, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: "k" })
 }
 describe("tool registration", () => {
   test("no ratchet tool exists until a run is active, then all seven appear", async () => {
@@ -263,7 +263,7 @@ describe("wake delivery", () => {
     s.wake = { id: "w-1", message: "Round 1 KEEP", at: 1 }
     writeState(statePath(worktree, run), s)
   }
-  test("an undelivered wake is sent with its id, once, and cleared", async () => {
+  test("an undelivered wake is sent with its id, once, and kept until the session holds it", async () => {
     const { f, worktree } = await activate(repo("wake2"), "wake2")
     approved(worktree, "wake2")
     wakeState(worktree, "wake2")
@@ -273,8 +273,24 @@ describe("wake delivery", () => {
     for (const h of g.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, fakeCtx(worktree, entries))
     expect(g.sentMessages).toHaveLength(1)
     expect((g.sentMessages[0] as { details: { wakeId: string } }).details.wakeId).toBe("w-1")
-    expect(readState(statePath(worktree, "wake2"))?.wake).toBeNull()
+    // Queued while the agent streams, the message may not be delivered yet: the wake stays saved.
+    expect(readState(statePath(worktree, "wake2"))?.wake?.id).toBe("w-1")
     expect(f).toBeDefined()
+  })
+  test("the final wake of a finished run is still delivered after a restart", async () => {
+    const { worktree } = await activate(repo("wake4"), "wake4")
+    approved(worktree, "wake4")
+    wakeState(worktree, "wake4")
+    const s = readState(statePath(worktree, "wake4"))
+    if (!s) throw new Error("no state")
+    s.phase = "finished"
+    writeState(statePath(worktree, "wake4"), s)
+    const g = fakePi()
+    createRatchet(g.pi as never, { ...deps, pollMs: 1_000_000 })
+    const entries = [{ type: "custom", customType: "ratchet-run", data: { run: "wake4", worktree } }]
+    for (const h of g.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, fakeCtx(worktree, entries))
+    expect(g.sentMessages).toHaveLength(1)
+    expect((g.sentMessages[0] as { details: { wakeId: string } }).details.wakeId).toBe("w-1")
   })
   test("a wake that the session history already holds is acknowledged, not sent again", async () => {
     const { worktree } = await activate(repo("wake3"), "wake3")
@@ -301,5 +317,40 @@ describe("tool schema", () => {
     expect(Object.keys(init.parameters.properties)).toContain("final_cases")
     expect(JSON.stringify(init.parameters.properties.pr)).toContain("ready")
     expect(JSON.stringify(init.parameters.properties.pr)).toContain("draft")
+  })
+})
+
+describe("the live Inbox is never reached from a test", () => {
+  test("createRatchet without an injected Inbox runner never spawns plannotator: approval falls back to the dialog", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "ratchet-fakebin-"))
+    const marker = join(bin, "spawned")
+    // A stand-in `plannotator` that records that it was started. The guard must keep it from ever running.
+    writeFileSync(join(bin, "plannotator"), `#!/bin/sh\ntouch ${marker}\necho "plannotator 0.29.17"\n`, { mode: 0o755 })
+    const savedPath = process.env.PATH
+    try {
+      const dir = repo("nolive")
+      const { inbox: _none, ...noInbox } = deps
+      const f = fakePi()
+      createRatchet(f.pi as never, { ...noInbox, worktreeRoot: join(root, "nolive-wt") })
+      const ctx = fakeCtx(dir, f.entries)
+      await f.commands.get("ratchet")?.handler("make score higher", ctx)
+      const init = await f.tools.get("ratchet_init")?.execute("1", initParams("nolive"), undefined, undefined, ctx)
+      if (!init) throw new Error("ratchet_init is not registered")
+      const worktree = (init.details as { worktree: string }).worktree
+      const file = statePath(worktree, "nolive")
+      const s = readState(file)
+      if (!s) throw new Error("no state")
+      s.pilot = { baselineMeans: { score: 10 }, table: [], at: 0 }
+      s.phase = "piloted"
+      writeState(file, s)
+      process.env.PATH = `${bin}:${savedPath ?? ""}`
+      expect(process.env.RATCHET_NO_LIVE_INBOX).toBe("1")
+      const out = await f.tools.get("ratchet_approve")?.execute("2", {}, undefined, undefined, ctx)
+      expect(out).toBeDefined()
+      expect(existsSync(marker)).toBe(false)
+    } finally {
+      process.env.PATH = savedPath
+      rmSync(bin, { recursive: true, force: true })
+    }
   })
 })

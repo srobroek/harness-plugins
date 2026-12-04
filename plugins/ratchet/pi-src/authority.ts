@@ -10,7 +10,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { canonicalJson } from "./approvals.ts"
 import type { RunConfig } from "./config.ts"
-import type { FrozenHashes } from "./workspace.ts"
+import type { FrozenHashes, WorktreeIdentity } from "./workspace.ts"
 
 export type ApprovalScope = "pilot" | "run"
 
@@ -22,6 +22,9 @@ export type ApprovedSnapshot = {
   frozen: FrozenHashes
   split: { train: string[]; test: string[] } | null
   budgets: Record<string, number>
+  /** The baseline commit and the run worktree the approval was given for. */
+  baselineSha: string
+  worktree: { path: string; identity: WorktreeIdentity }
   /** The approval key (digest of the packet and the frozen hashes) the user saw. */
   packetKey: string
 }

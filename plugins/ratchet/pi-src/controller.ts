@@ -7,9 +7,9 @@
 
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { type ApprovalChannel, buildPacket, buildPilotPacket, type DialogContext, packetMarkdown, piDialogChannel, requestApproval, type SetupPacket } from "./approvals.ts"
+import { type ApprovalChannel, buildPacket, buildPilotPacket, canonicalJson, type DialogContext, packetMarkdown, piDialogChannel, requestApproval, type SetupPacket } from "./approvals.ts"
 import { type InboxRun, inboxChannel } from "./approvals-inbox.ts"
 import { type ApprovalAuthority, type ApprovedSnapshot, sameConfig } from "./authority.ts"
 import { type ConfigResult, type RunConfig, validateConfig } from "./config.ts"
@@ -27,8 +27,8 @@ import { createBranches, groupByFiles, keptCommitInfo, proposalText } from "./fi
 import { type CmdRunner, execRunner, type Forge, openPullRequest } from "./finish.ts"
 import { failedDone, isAlive, type JobSpec, type Launcher, readDone } from "./jobs.ts"
 import { runPilot } from "./pilot.ts"
-import { runMeasurement } from "./runner.ts"
-import { allRunRows, readRows, runSpend as scanRunSpend } from "./spend-scan.ts"
+import { caseSegment, loadTraceFindings, runMeasurement } from "./runner.ts"
+import { allRunRows, appendSpend, readRows, runSpend as scanRunSpend } from "./spend-scan.ts"
 import { configPath, newState, type Pending, type PendingKind, type RunState, readState, reportPath, stateDir, statePath, statusPath, type Wake, writeJsonAtomic, writeState, writeTextAtomic } from "./state.ts"
 import { changedFiles, checkChangePaths, checkoutCommit, commitAttempt, createRunWorkspace, frozenHashChanges, hashFrozenPaths, type RunWorkspace, resetToBest, restoreBranch, saveAttemptRef } from "./workspace.ts"
 
@@ -115,7 +115,8 @@ export class Run {
   }
   /** The run needs the user's approval in this session before anything launches or gates. */
   needsApproval(s: RunState = this.state()): boolean {
-    return (s.phase === "approved" || s.phase === "running") && !this.approvedRun()
+    // A measurement in flight needs the approval too: its gate is a decision the approval covers.
+    return (s.phase === "approved" || s.phase === "running" || s.pending !== null) && !this.approvedRun()
   }
   save(s: RunState): void {
     writeState(statePath(this.worktree, this.run), s)
@@ -129,7 +130,7 @@ export class Run {
     return this.approvedRun()?.config ?? this.diskConfig()
   }
   ws(s: RunState): RunWorkspace {
-    return { repo: s.repo, path: s.worktree, run: s.run, branch: s.branch }
+    return { repo: s.repo, path: s.worktree, run: s.run, branch: s.branch, identity: s.identity }
   }
   knobs(c: RunConfig): RigorKnobs {
     const r = resolveRigor(c.preset, c.overrides, { metrics: c.metrics, caseCount: c.cases.length, hasFinalCases: c.finalCases.length > 0, concurrency: c.concurrency })
@@ -156,6 +157,8 @@ export class Run {
       return "config.json is unreadable: the approved setup cannot be checked. Call ratchet_approve."
     }
     if (!sameConfig(a.config, disk)) return "config.json changed after the approval. Restore it, or call ratchet_approve for a new approval."
+    if (a.baselineSha !== s.baseline.sha) return "The baseline commit differs from the approved one. Restore it, or call ratchet_approve for a new approval."
+    if (a.worktree.path !== s.worktree || canonicalJson(a.worktree.identity) !== canonicalJson(s.identity)) return "The run worktree differs from the approved one. Restore it, or call ratchet_approve for a new approval."
     const changes = frozenHashChanges(a.frozen, hashFrozenPaths(s.worktree, this.frozenPatterns(a.config)))
     if (changes.length > 0) return `Frozen path changed: ${changes.join(", ")}. Revert it, or call ratchet_approve for a new approval.`
     return undefined
@@ -175,7 +178,7 @@ export class Run {
       useWt: deps.useWt,
       worktreePath: deps.worktreeRoot ? join(deps.worktreeRoot, config.run) : undefined,
     })
-    const state = newState({ run: config.run, repo, worktree: ws.path, branch: ws.branch, baselineSha: git(ws.path, ["rev-parse", "HEAD"]), nowMs: deps.now() })
+    const state = newState({ run: config.run, repo, worktree: ws.path, identity: ws.identity, branch: ws.branch, baselineSha: git(ws.path, ["rev-parse", "HEAD"]), nowMs: deps.now() })
     state.baseBranch = currentBranch(repo)
     mkdirSync(stateDir(ws.path, config.run), { recursive: true })
     writeJsonAtomic(configPath(ws.path, config.run), config)
@@ -202,16 +205,31 @@ export class Run {
       frozen,
       held: held?.packetKey ?? null,
       channels: channels ?? [this.approvalChannel(ctx, join(this.dir, "pilot-setup.md"))],
+      signal,
     })
     if (asked.status === "no_ui") return fail("There is no UI to confirm the pilot command. Run the pilot in an interactive or RPC session.")
     if (asked.status === "abort") return fail("The user declined to run the pilot command. Ask what to change.")
     if (asked.status === "revise") return fail(`The user asked for changes: ${asked.feedback || "(no feedback)"}. Call ratchet_init with a new run id and the revised config.`)
-    this.deps.authority.record(this.run, { scope: "pilot", config: c, frozen, split: null, budgets: {}, packetKey: asked.key })
+    this.deps.authority.record(this.run, { scope: "pilot", config: c, frozen, split: null, budgets: {}, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: asked.key })
     // From here on the pilot runs the confirmed snapshot, not a re-read of the file.
     const snap = this.deps.authority.verify(this.run, "pilot")
     if (!snap) return fail(APPROVAL_LOST)
     if (!sameConfig(snap.config, this.diskConfig())) return fail("config.json changed while the user confirmed the pilot. Call ratchet_pilot again.")
-    const result = await runPilot({ config: snap.config, cwd: s.worktree, runDir: join(this.dir, "pilot"), registry: this.deps.registry, signal, commit: s.baseline.sha, workspace: this.ws(s) })
+    const now = this.state()
+    if (now.baseline.sha !== snap.baselineSha || now.worktree !== snap.worktree.path || canonicalJson(now.identity) !== canonicalJson(snap.worktree.identity)) return fail("The baseline or the run worktree changed while the user confirmed the pilot. Call ratchet_pilot again.")
+    const drift = frozenHashChanges(snap.frozen, hashFrozenPaths(now.worktree, this.frozenPatterns(snap.config)))
+    if (drift.length > 0) return fail(`Frozen path changed while the user confirmed the pilot: ${drift.join(", ")}. Call ratchet_pilot again.`)
+    const result = await runPilot({
+      config: snap.config,
+      cwd: s.worktree,
+      runDir: join(this.dir, "pilot"),
+      registry: this.deps.registry,
+      signal,
+      commit: snap.baselineSha,
+      workspace: this.ws(s),
+      approved: { frozen: { patterns: this.frozenPatterns(snap.config), hashes: snap.frozen }, baseline: snap.baselineSha },
+      onSpend: (rows) => appendSpend(this.dir, rows),
+    })
     if (!result.ok) return fail(`Pilot failed:\n- ${result.errors.join("\n- ")}`)
     const fresh = this.state()
     fresh.pilot = { baselineMeans: result.baselineMeans, table: result.table, at: this.deps.now() }
@@ -248,7 +266,7 @@ export class Run {
     return run ? inboxChannel({ run, fallback: dialog, thread: `Ratchet: ${this.run}` }) : dialog
   }
 
-  async approve(ctx: DialogContext, channels?: ApprovalChannel[]): Promise<Outcome> {
+  async approve(ctx: DialogContext, channels?: ApprovalChannel[], signal?: AbortSignal): Promise<Outcome> {
     const s = this.state()
     const c = this.diskConfig()
     if (s.phase === "finished") return fail("the run is finished")
@@ -273,49 +291,42 @@ export class Run {
       frozen,
       held: held?.packetKey ?? null,
       channels: channels ?? [this.approvalChannel(ctx, setup)],
+      signal,
     })
     if (result.status === "no_ui") return fail("There is no UI to approve the setup and this session holds no approval for it. Approve in an interactive or RPC session.")
     if (result.status === "abort") return fail("The user aborted the setup. Do not start the run; ask what to change.")
     if (result.status === "revise") return fail(`The user asked for changes: ${result.feedback || "(no feedback)"}. The config cannot be edited in place: call ratchet_init with a new run id and the revised config, then ratchet_pilot and ratchet_approve.`)
-    const inRun = s.phase === "running" || s.phase === "approved"
-    // The same packet that an earlier session approved: the user confirmed it again after a reload, so nothing is remeasured.
-    const restored = result.status === "approved" && inRun && s.approval?.key === result.key
-    const reapproval = inRun && !restored
-    if (s.pending && reapproval) return fail("The setup changed while a measurement is running. Wait for its gate message, then call ratchet_approve.")
-    this.deps.authority.record(this.run, { scope: "run", config: c, frozen, split, budgets, packetKey: result.key })
-    const fresh = this.state()
-    fresh.approval = { key: result.key, atMs: this.deps.now() }
-    fresh.frozen = frozen
-    fresh.budgets = budgets
-    fresh.split = split
-    if (!inRun) fresh.phase = "approved"
-    writeFileSync(setup, packetMarkdown(packet, result.key))
-    this.save(fresh)
-    const needsBaseline = fresh.phase === "approved" && !fresh.baseline.measured && !fresh.pending
-    if (reapproval || needsBaseline) return this.startBaseline(reapproval)
-    return ok(restored ? "Approval restored for this session. The run continues." : "The approval is current. Nothing to do.")
+    const inRun = s.phase === "running" || s.phase === "approved" || s.pending !== null
+    // The setup of a run is never revised in place: measurements under another contract do not compare. Only the packet that an earlier session approved may be confirmed again.
+    const restored = inRun && s.approval?.key === result.key
+    if (inRun && !restored)
+      return fail(
+        `The setup differs from the one this run was approved with${s.pending ? ", and a measurement is waiting for its gate" : ""}. Restore the config and the frozen files, or call ratchet_init with a new run id${s.pending ? "; ratchet_finish abandons the waiting measurement" : ""}.`,
+      )
+    if (result.status !== "current") {
+      this.deps.authority.record(this.run, { scope: "run", config: c, frozen, split, budgets, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: result.key })
+      const fresh = this.state()
+      fresh.approval = { key: result.key, atMs: this.deps.now(), channel: result.status === "approved" ? result.channel : undefined }
+      fresh.frozen = frozen
+      fresh.budgets = budgets
+      fresh.split = split
+      if (!inRun) fresh.phase = "approved"
+      writeFileSync(setup, packetMarkdown(packet, result.key))
+      this.save(fresh)
+    }
+    const after = this.state()
+    if (after.phase === "approved" && !after.baseline.measured && !after.pending) return this.startBaseline()
+    return ok(result.status === "current" ? "The approval is current. Nothing to do." : "Approval restored for this session. The run continues.")
   }
 
-  /** Measure the baseline at the approved rigor. After a re-approval it also re-measures the best. */
-  private startBaseline(reapproval: boolean): Outcome {
+  /** Measure the baseline at the approved rigor. */
+  private startBaseline(): Outcome {
     const s = this.state()
     const c = this.config()
     const k = this.knobs(c)
     const arms: Pending["arms"] = [{ role: "baseline", variant: "baseline", sha: s.baseline.sha }]
     const blocked = this.launchBlocker(s)
     if (blocked) return fail(blocked)
-    if (reapproval) {
-      // Measurements under the old contract do not compare with new ones: archive them first.
-      const stamp = this.deps.now()
-      for (const v of ["baseline", ...(s.best.variant !== "baseline" ? [s.best.variant] : [])]) {
-        const d = join(this.dir, v)
-        if (existsSync(d)) writeFileSync(join(this.dir, `${v}.archived-${stamp}.txt`), `Measured under an earlier approval. Files: ${readdirSync(d).join(", ")}\n`)
-        rmSync(join(d, "results.jsonl"), { force: true })
-        rmSync(join(d, "errors.jsonl"), { force: true })
-      }
-      if (s.best.variant !== "baseline") arms.push({ role: "parent", variant: s.best.variant, sha: s.best.sha })
-      s.baseline.measured = false
-    }
     const err = this.launch(s, c, k, { kind: "baseline", n: 0, arms, reps: k.reps, reruns: 0, interleave: false })
     if (err) return fail(err)
     return ok(`Approved. Measuring the baseline (${k.reps} reps over ${c.cases.length} case${c.cases.length === 1 ? "" : "s"}). The session wakes with the baseline result.`)
@@ -371,6 +382,7 @@ export class Run {
         // Every arm runs in the run worktree, pinned to its commit; the worker switches the checkout between executions.
         arms: g.variants.map((v) => ({ variant: v, cwd: s.worktree, commit: armOf(v).sha })),
         workspace: this.ws(s),
+        approved: { frozen: { patterns: this.frozenPatterns(c), hashes: snap.frozen }, baseline: snap.baselineSha },
         cases: c.cases,
         reps: job.reps,
         interleave: job.interleave,
@@ -465,7 +477,8 @@ export class Run {
     const parentIsBaseline = s.best.sha === s.baseline.sha
     if (k.interleave) arms.push({ role: "parent", variant: `${s.best.variant}@${n}`, sha: s.best.sha })
     arms.push({ role: "candidate", variant, sha })
-    if (remeasuresBaselineInRound(k, n) && !parentIsBaseline) arms.push({ role: "baseline", variant: `baseline@${n}`, sha: s.baseline.sha })
+    // The scheduled baseline refresh is skipped only when a fresh parent arm (the baseline measured in this round) stands in for it.
+    if (remeasuresBaselineInRound(k, n) && !(parentIsBaseline && k.interleave)) arms.push({ role: "baseline", variant: `baseline@${n}`, sha: s.baseline.sha })
     const err = this.launch(s, c, k, { kind: "round", n, arms, reps: k.reps, reruns: 0, interleave: k.interleave })
     if (err) {
       // Nothing launched: the attempt is withdrawn, so the run is not stuck on a round that never started.
@@ -515,10 +528,14 @@ export class Run {
     const bestRows = this.rows(s.best.variant).filter((r) => only.has(r.case))
     const traces: string[] = []
     for (const caseId of train) {
-      const base = join(this.dir, s.best.variant, "out", caseId.replace(/[^A-Za-z0-9._-]/g, "_"))
+      const base = join(this.dir, s.best.variant, "out", c.batch ? "_batch" : caseSegment(caseId))
       if (!existsSync(base)) continue
       for (const rep of readdirSync(base)) {
-        for (const name of ["trace.json", "trace"]) if (existsSync(join(base, rep, name))) traces.push(join(base, rep, name))
+        // The latest execution of a rep holds the output that the gate saw.
+        const attempts = readdirSync(join(base, rep)).filter((n) => /^\d+$/.test(n)).sort((x, y) => Number(x) - Number(y))
+        const last = attempts[attempts.length - 1]
+        if (last === undefined) continue
+        for (const name of ["trace.json", "trace"]) if (existsSync(join(base, rep, last, name))) traces.push(join(base, rep, last, name))
       }
     }
     let diff = ""
@@ -675,12 +692,14 @@ export class Run {
     const reference = parentArm ? this.rows(parentArm.variant) : this.rows(s.best.variant)
     const freshBaseline = baseArm ?? (parentIsBaseline ? parentArm : undefined)
     const baseline = freshBaseline ? this.rows(freshBaseline.variant) : this.rows("baseline")
-    const gs = this.settings(s, c, k, parentArm !== undefined && k.interleave, freshBaseline !== undefined && k.interleave)
+    // A rerun of missing slots ran in a separate job, not in the interleaved block, so its rows are not paired.
+    const paired = k.interleave && !(p.reruns > 0 && rerunKind === "resume")
+    const gs = this.settings(s, c, k, parentArm !== undefined && paired, freshBaseline !== undefined && paired)
     // A slot that any arm lacks cannot be compared: the reference and the baseline count as well as the candidate.
     const missingSet = new Map<string, Slot>()
     for (const slots of missingBy.values()) for (const m of slots) missingSet.set(`${m.case}\u0000${m.rep}`, m)
     const missing = [...missingSet.values()]
-    const leaked = this.testTraces(s, p.variant)
+    const leaked = this.testTraces(p.variant)
     let decision: Decision
     const input = buildPolicyInput(gs, { candidate, reference, baseline, scheduled: slotsOf() }, missing, p.reruns > 0 && rerunKind === "double_reps" || round.reruns > 0 && rerunKind === "double_reps")
     if (leaked.length > 0) {
@@ -740,16 +759,12 @@ export class Run {
     return v.length === 0 ? Number.NaN : v.reduce((a, b) => a + b, 0) / v.length
   }
 
-  /** Test-case output directories that hold traces: the gate rejects such a variant. */
-  private testTraces(s: RunState, variant: string): string[] {
-    const found: string[] = []
-    for (const caseId of s.split?.test ?? []) {
-      const base = join(this.dir, variant, "out", caseId.replace(/[^A-Za-z0-9._-]/g, "_"))
-      if (!existsSync(base)) continue
-      for (const rep of readdirSync(base))
-        for (const name of ["trace.json", "trace"]) if (existsSync(join(base, rep, name))) found.push(`${caseId}/${rep}/${name}`)
-    }
-    return found
+  /**
+   * Traces the runner found in the output of a case that is not a trace case (every test case): the gate
+   * rejects such a variant. They come from the runner's own record, so the lookup uses its directories.
+   */
+  private testTraces(variant: string): string[] {
+    return loadTraceFindings(this.dir, [variant]).map((f) => `${f.case}/${f.rep}/${f.path.split("/").pop()}`)
   }
 
   private gateMessage(s: RunState, r: RoundRecord, hasGuards: boolean): string {
@@ -942,6 +957,17 @@ export class Run {
     const s = this.state()
     const c = this.config()
     if (s.phase === "finished") return ok(`The run is already finished. Report: ${reportPath(this.worktree, this.run)}`)
+    if (s.pending && this.needsApproval(s)) {
+      // Nothing can gate the measurement without an approval: abandon it, so a stale pending job never blocks the run.
+      const p = s.pending
+      try {
+        writeFileSync(p.stopFile, "abandoned\n")
+      } catch {
+        // The job directory is gone: nothing to stop.
+      }
+      if (p.kind !== "baseline") s.rounds = s.rounds.filter((r) => r.n !== p.n)
+      s.pending = null
+    }
     if (s.pending) {
       s.finishRequested = true
       this.save(s)

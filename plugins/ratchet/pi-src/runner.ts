@@ -13,7 +13,7 @@
 
 import { type ChildProcess, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import {
@@ -30,8 +30,9 @@ import {
 
 /**
  * A variant and the directory where the command runs for it. `commit` is the commit the command must
- * read there. Arms that share a `cwd` must each name a commit, and the runner switches the checkout
- * to it (`RunnerConfig.checkout`) before each execution.
+ * read there. An arm that names a commit needs `RunnerConfig.checkout`, which the runner calls before
+ * every execution to put a clean checkout of that commit at `cwd`. Arms that share a `cwd` (compared
+ * by real path) must each name a commit.
  */
 export type Arm = { variant: string; cwd: string; commit?: string }
 
@@ -106,16 +107,28 @@ export type RunnerConfig = {
   traceCases?: readonly string[]
   /** Extra environment for the command. The `RATCHET_*` variables win. */
   env?: Record<string, string>
-  /** Run only these slots (a rerun of missing slots). In batch mode only their cases run. */
-  onlySlots?: readonly Slot[]
+  /**
+   * Run only these slots (a rerun of missing slots). In batch mode only their cases run. A slot with a
+   * `variant` reruns for that variant only. A slot without one reruns for every variant that has no
+   * scored row for it yet, so a retry never replaces a successful row of another arm.
+   */
+  onlySlots?: readonly (Slot & { variant?: string })[]
   /** Polled before each launch and while an execution runs. When it returns true the runner stops. */
   shouldStop?: () => boolean
   /** Aborting stops new launches and kills the processes this runner started. */
   signal?: AbortSignal
   /** Called after each execution finishes, with the unit that ran. */
   onExecution?: (unit: Unit) => void
-  /** Puts the arm's `cwd` at its `commit`. Required when arms share a `cwd`. */
+  /**
+   * Puts the arm's `cwd` at its `commit` and verifies the tree is clean and pinned. Called before
+   * every execution. Required for any arm that names a commit.
+   */
   checkout?: (arm: Required<Arm>) => void | Promise<void>
+  /**
+   * Called with the scored rows of every execution that ran, including one that was aborted or timed
+   * out and so is not published. Spend is counted from these, so it survives a rerun that replaces rows.
+   */
+  onSpend?: (rows: ResultRow[]) => void
   /** Called once when the measurement ends, for example to return the worktree to its branch. */
   release?: () => void | Promise<void>
 }
@@ -129,7 +142,10 @@ export type MeasurementResult = {
   /** Error rows by variant. A slot with only an error row is never scored. */
   errors: Record<string, ErrorRow[]>
   issues: RowIssue[]
-  /** Traces in the output of cases that are not trace cases. The gate rejects a variant with any. */
+  /**
+   * Traces in the output of cases that are not trace cases, including those found by earlier calls on
+   * the same run directory and not since replaced. The gate rejects a variant with any.
+   */
   traceViolations: TraceFinding[]
   /** Executions started. */
   launched: number
@@ -145,7 +161,7 @@ const MAX_CAPTURE_BYTES = 5_000_000
 const MAX_PARTIAL_LINE = 65_536
 
 /** A directory name for a case id: readable, and distinct ids never share one. */
-const caseSegment = (id: string): string =>
+export const caseSegment = (id: string): string =>
   `${id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 60)}-${createHash("sha256").update(id).digest("hex").slice(0, 12)}`
 
 /** Signal the process group of a child this runner started, never any other process. */
@@ -166,6 +182,8 @@ type Exit = {
   stderr: string
   /** Every METRIC and GATE line, kept apart from the capped logs. */
   metricText: string
+  /** True when a METRIC or GATE line was dropped for size, so the protocol output is incomplete. */
+  protocolOverflow: boolean
 }
 
 const KEPT_LINE = /^\s*(?:METRIC|GATE)\s/
@@ -176,8 +194,11 @@ function captureStream() {
   let log = ""
   let partial = ""
   let kept = ""
+  let overflow = false
   const takeLine = (line: string) => {
-    if (KEPT_LINE.test(line) && kept.length < MAX_CAPTURE_BYTES) kept += `${line}\n`
+    if (!KEPT_LINE.test(line)) return
+    if (kept.length < MAX_CAPTURE_BYTES) kept += `${line}\n`
+    else overflow = true
   }
   return {
     write(chunk: Buffer) {
@@ -186,14 +207,17 @@ function captureStream() {
       const lines = (partial + text).split("\n")
       partial = lines.pop() ?? ""
       for (const line of lines) takeLine(line)
-      if (partial.length > MAX_PARTIAL_LINE) partial = ""
+      if (partial.length > MAX_PARTIAL_LINE) {
+        if (KEPT_LINE.test(partial)) overflow = true
+        partial = ""
+      }
     },
     end() {
       const rest = decoder.end()
       if (rest) partial += rest
       if (partial) takeLine(partial)
       partial = ""
-      return { log, kept }
+      return { log, kept, overflow }
     },
   }
 }
@@ -261,6 +285,7 @@ function runProcess(
         stdout: o.log,
         stderr: e.log,
         metricText: `${o.kept}${e.kept}`,
+        protocolOverflow: o.overflow || e.overflow,
       })
     }
     child.on("error", (e) => {
@@ -297,7 +322,9 @@ function collectOutcome(slots: Slot[], batch: boolean, outDir: string, exit: Exi
   const hasErrorsFile = existsSync(errorsPath)
   if (!hasResultsFile && !hasErrorsFile) {
     // No canonical file: the METRIC lines are the harness's only report.
-    if (batch) {
+    if (exit.protocolOverflow) {
+      failAll("protocol_overflow", "METRIC or GATE output exceeded its capture limit; refusing to score partial output")
+    } else if (batch) {
       failAll(exit.code === 0 ? "no_results" : "exit_nonzero", `exit code ${exit.code}, no results.jsonl`)
     } else {
       const slot = slots[0] as Slot
@@ -359,29 +386,88 @@ function freshOutDir(parent: string): string {
   }
 }
 
-/** Arms that share a `cwd` read one checkout, so each needs a commit and a way to switch to it. */
+/** The real path of a directory, so a symlink alias of a checkout counts as the same checkout. */
+const canonical = (dir: string): string => {
+  try {
+    return realpathSync(dir)
+  } catch {
+    return resolve(dir)
+  }
+}
+
+/**
+ * A named commit needs a checkout function, and arms that share a real `cwd` read one checkout, so each
+ * needs a commit. Returns whether a checkout is shared.
+ */
 function checkArms(cfg: RunnerConfig): boolean {
+  for (const arm of cfg.arms)
+    if (arm.commit !== undefined && !cfg.checkout)
+      throw new Error(`arm ${arm.variant} names commit ${arm.commit}; a checkout function is required to pin it`)
   const byCwd = new Map<string, Arm[]>()
-  for (const arm of cfg.arms) byCwd.set(resolve(arm.cwd), [...(byCwd.get(resolve(arm.cwd)) ?? []), arm])
+  for (const arm of cfg.arms) byCwd.set(canonical(arm.cwd), [...(byCwd.get(canonical(arm.cwd)) ?? []), arm])
   let shared = false
   for (const [cwd, group] of byCwd) {
     if (group.length < 2) continue
     shared = true
     if (group.some((a) => a.commit === undefined))
       throw new Error(`arms ${group.map((a) => a.variant).join(", ")} share ${cwd}; each needs a commit`)
-    if (!cfg.checkout) throw new Error(`arms share ${cwd}; a checkout function is required to switch commits`)
   }
   return shared
+}
+
+/** Slots with a scored row in the variant's `results.jsonl`. */
+function scoredSlots(runDir: string, variant: string): Set<string> {
+  const file = join(runDir, variant, "results.jsonl")
+  const keys = new Set<string>()
+  if (!existsSync(file)) return keys
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    try {
+      const row = JSON.parse(line) as { case?: unknown; rep?: unknown }
+      if (typeof row.case === "string" && typeof row.rep === "number") keys.add(slotKey(row as Slot))
+    } catch {
+      // Not a row this runner wrote.
+    }
+  }
+  return keys
+}
+
+/** Trace findings recorded by earlier calls, by variant. */
+export function loadTraceFindings(runDir: string, variants: readonly string[]): TraceFinding[] {
+  const found: TraceFinding[] = []
+  for (const variant of variants) {
+    const file = join(runDir, variant, "traces.jsonl")
+    if (!existsSync(file)) continue
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      try {
+        const f = JSON.parse(line) as TraceFinding
+        if (typeof f.case === "string" && typeof f.rep === "number" && typeof f.path === "string") found.push({ ...f, variant })
+      } catch {
+        // Skip a line that is not a finding.
+      }
+    }
+  }
+  return found
 }
 
 /** Run a measurement: every scheduled unit, at most `concurrency` at a time. */
 export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResult> {
   const runDir = resolve(cfg.runDir)
   const sharedCheckout = checkArms(cfg)
-  const only = cfg.onlySlots ? new Set(cfg.onlySlots.map(slotKey)) : undefined
+  const scored = new Map<string, Set<string>>()
+  const scoredFor = (variant: string): Set<string> => {
+    const known = scored.get(variant) ?? scoredSlots(runDir, variant)
+    scored.set(variant, known)
+    return known
+  }
+  const wanted = (variant: string, slot: Slot): boolean =>
+    (cfg.onlySlots ?? []).some(
+      (o) =>
+        slotKey(o) === slotKey(slot) &&
+        (o.variant === undefined ? !scoredFor(variant).has(slotKey(slot)) : o.variant === variant),
+    )
   const schedule = buildSchedule(cfg).flatMap((u): Unit[] => {
-    if (!only) return [u]
-    const cases = u.cases.filter((c) => only.has(slotKey({ case: c, rep: u.rep })))
+    if (!cfg.onlySlots) return [u]
+    const cases = u.cases.filter((c) => wanted(u.variant, { case: c, rep: u.rep }))
     return cases.length > 0 ? [{ ...u, cases }] : []
   })
   const trace = new Set(cfg.traceCases ?? [])
@@ -398,6 +484,7 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     out.errors[arm.variant] = []
     mkdirSync(join(runDir, arm.variant), { recursive: true })
   }
+  out.traceViolations = loadTraceFindings(runDir, cfg.arms.map((a) => a.variant))
 
   // One controller stops everything: the caller's abort, or a stop request seen by any worker.
   const ctl = new AbortController()
@@ -409,7 +496,6 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     ctl.abort()
   }
 
-  const checkedOut = new Map<string, string>()
   const runUnit = async (unit: Unit): Promise<void> => {
     const outDir = freshOutDir(join(runDir, unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0] as string), String(unit.rep)))
     const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }))
@@ -430,13 +516,12 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     }
     let outcome: Outcome = { rows: [], errors: [], issues: [] }
     let checkoutFailed = false
-    if (cfg.checkout && unit.commit !== undefined && checkedOut.get(resolve(unit.cwd)) !== unit.commit) {
+    if (cfg.checkout && unit.commit !== undefined) {
+      // Every execution gets a freshly restored and verified tree: nothing a previous one left is read.
       try {
         await cfg.checkout({ variant: unit.variant, cwd: unit.cwd, commit: unit.commit })
-        checkedOut.set(resolve(unit.cwd), unit.commit)
       } catch (e) {
         checkoutFailed = true
-        checkedOut.delete(resolve(unit.cwd))
         outcome = {
           rows: [],
           errors: slots.map((s) => ({ ...s, class: "checkout_failed", message: String((e as Error).message ?? e) })),
@@ -444,21 +529,29 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
         }
       }
     }
+    // A stop that arrived while the checkout was awaited must not start the harness.
+    if (!checkoutFailed && (ctl.signal.aborted || cfg.shouldStop?.())) {
+      stopNow()
+      return
+    }
+    const found: TraceFinding[] = []
     if (!checkoutFailed) {
       const started = performance.now()
       const exit = await runProcess(cfg.command, unit.cwd, env, cfg.timeoutMs, ctl.signal)
       const wallS = (performance.now() - started) / 1000
       writeFileSync(join(outDir, "stdout.log"), exit.stdout)
       writeFileSync(join(outDir, "stderr.log"), exit.stderr)
+      outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
+      // Whatever the execution reported cost money, even when its rows are not kept.
+      if (outcome.rows.length > 0) cfg.onSpend?.(outcome.rows)
       if (exit.aborted) {
         out.stopped = true
         return
       }
-      outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
       for (const c of unit.cases) {
         if (trace.has(c)) continue
-        const found = ["trace.json", "trace"].map((n) => join(outDir, n)).find((p) => existsSync(p))
-        if (found) out.traceViolations.push({ variant: unit.variant, case: c, rep: unit.rep, path: found })
+        const path = ["trace.json", "trace"].map((n) => join(outDir, n)).find((p) => existsSync(p))
+        if (path) found.push({ variant: unit.variant, case: c, rep: unit.rep, path })
       }
     }
     const done = outcome
@@ -470,7 +563,12 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     out.results[unit.variant] = replace(out.results[unit.variant], done.rows)
     out.errors[unit.variant] = replace(out.errors[unit.variant], done.errors)
     out.issues.push(...done.issues)
+    out.traceViolations = [
+      ...out.traceViolations.filter((t) => !(t.variant === unit.variant && slotKeys.has(slotKey(t)))),
+      ...found,
+    ]
     const dir = join(runDir, unit.variant)
+    publishRows(join(dir, "traces.jsonl"), slotKeys, found)
     publishRows(join(dir, "results.jsonl"), slotKeys, done.rows)
     publishRows(join(dir, "errors.jsonl"), slotKeys, done.errors)
   }
@@ -496,7 +594,16 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
   // Interleaving is a balanced serial block, and shared checkouts cannot be read at once.
   const width = cfg.interleave || sharedCheckout ? 1 : Math.max(1, cfg.concurrency)
   try {
-    await Promise.all(Array.from({ length: width }, worker))
+    // A failing worker aborts its siblings, and every worker is awaited before the workspace is released.
+    const workers = Array.from({ length: width }, () =>
+      worker().catch((e) => {
+        ctl.abort()
+        throw e
+      }),
+    )
+    const settled = await Promise.allSettled(workers)
+    const failed = settled.find((r): r is PromiseRejectedResult => r.status === "rejected")
+    if (failed) throw failed.reason
   } finally {
     if (poll) clearInterval(poll)
     cfg.signal?.removeEventListener("abort", onCallerAbort)

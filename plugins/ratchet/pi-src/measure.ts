@@ -8,9 +8,9 @@
 import { existsSync, readFileSync } from "node:fs"
 import type { JobDone, JobSpec, StopReason } from "./jobs.ts"
 import { runMeasurement } from "./runner.ts"
-import { runSpend } from "./spend-scan.ts"
+import { appendSpend, runSpend } from "./spend-scan.ts"
 import { writeJsonAtomic } from "./state.ts"
-import { checkoutCommit, restoreBranch } from "./workspace.ts"
+import { checkoutApproved, restoreBranch } from "./workspace.ts"
 
 const CHECK_MS = 200
 
@@ -44,13 +44,14 @@ export async function runJob(spec: JobSpec, now: () => number = Date.now): Promi
   try {
     for (const runner of spec.runners) {
       if (check()) break
-      const { workspace, ...config } = runner
+      const { workspace, approved, ...config } = runner
       const result = await runMeasurement({
         ...config,
         signal: abort.signal,
         shouldStop: check,
         onExecution: () => void check(),
-        ...(workspace ? { checkout: (arm) => checkoutCommit(workspace, arm.commit), release: () => restoreBranch(workspace) } : {}),
+        onSpend: (rows) => appendSpend(spec.runDir, rows),
+        ...(workspace ? { checkout: (arm) => checkoutApproved(workspace, arm.commit, approved), release: () => restoreBranch(workspace) } : {}),
       })
       launched += result.launched
       issues.push(...result.issues)

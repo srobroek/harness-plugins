@@ -26,7 +26,7 @@ decide whether a round stays.
 
 1. **Interview.** Read `references/interview.md`. Ask all questions in one round. Then call
    `ratchet_init` with the answers.
-2. **Pilot.** Call `ratchet_pilot`. The user first confirms the exact command in a dialog. Then show the user the table. The table lists the smallest change that
+2. **Pilot.** Call `ratchet_pilot`. The user first confirms the exact command, in the Plannotator Inbox when it is on, else in a pi dialog. Then show the user the table. The table lists the smallest change that
    each preset detects. It also lists the time and the cost in USD of a round. If the plugin refuses a preset,
    or a preset is too slow, change the preset or the cases.
 3. **Approve.** Call `ratchet_approve`. The user answers in the Plannotator Inbox when it is on, else in a pi

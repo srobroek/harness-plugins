@@ -41,11 +41,16 @@ describe("toy benchmark run", () => {
     const tools = new Map<string, Tool>()
     const commands = new Map<string, { handler: (a: string, c: unknown) => Promise<void> }>()
     const messages: string[] = []
+    // Like pi, the session holds a message once it is delivered: the driver acknowledges a wake only then.
+    const entries: { type: string; customType?: string; details?: unknown }[] = []
     const pi = {
       registerTool: (t: Tool & { name: string }) => void tools.set(t.name, t),
       registerCommand: (n: string, o: { handler: (a: string, c: unknown) => Promise<void> }) => void commands.set(n, o),
       on: () => () => {},
-      sendMessage: (m: { content: string }) => void messages.push(m.content),
+      sendMessage: (m: { content: string; customType?: string; details?: unknown }) => {
+        messages.push(m.content)
+        entries.push({ type: "custom_message", customType: m.customType, details: m.details })
+      },
       sendUserMessage: () => {},
       appendEntry: () => {},
       setActiveTools: () => {},
@@ -56,7 +61,7 @@ describe("toy benchmark run", () => {
       mode: "rpc",
       hasUI: true,
       ui: { notify() {}, setWidget() {}, select: async () => "Approve", input: async () => "", custom: async () => undefined },
-      sessionManager: { getEntries: () => [] },
+      sessionManager: { getEntries: () => entries },
     }
     createRatchet(pi as never, {
       launch: spawnLauncher(["bun", join(root, "plugins/ratchet/pi-src/measure.ts")]),

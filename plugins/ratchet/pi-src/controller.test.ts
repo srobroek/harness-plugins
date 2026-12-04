@@ -548,9 +548,134 @@ describe("finish and pause", () => {
     expect(last.runners.flatMap((r) => r.arms.map((a) => a.variant)).sort()).toEqual(["baseline@1", "v1"])
   })
   test("state written by the test helper stays a valid state", () => {
-    const s = newState({ run: "x", repo: "/r", worktree: "/w", branch: "b", baselineSha: "abc", nowMs: 0 })
+    const s = newState({ run: "x", repo: "/r", worktree: "/w", identity: { root: "/w", gitDir: "/w/.git", gitDirId: "1:1" }, branch: "b", baselineSha: "abc", nowMs: 0 })
     const dir = mkdtempSync(join(root, "st-"))
     writeState(join(dir, "state.json"), s)
     expect(readState(join(dir, "state.json"))?.wake).toBeNull()
+  })
+})
+
+describe("review fixes: approval binding", () => {
+  test("the job carries the approved frozen hashes and baseline for the worker to check after every checkout", async () => {
+    const h = harness("bind1")
+    await approveRun(h)
+    const approved = (h.specs[0] as JobSpec).runners[0]?.approved
+    expect(approved?.baseline).toBe(h.run.state().baseline.sha)
+    expect(approved?.frozen.patterns).toContain("bench.sh")
+    expect(Object.keys(approved?.frozen.hashes.files ?? {})).toContain("bench.sh")
+  })
+  test("a baseline commit that differs from the approved one blocks the launch", async () => {
+    const h = await running("bind2")
+    const s = h.run.state()
+    s.baseline.sha = "0".repeat(40)
+    writeJsonAtomic(statePath(h.run.worktree, "bind2"), s)
+    writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
+    const out = h.run.attempt({ summary: "s", reason: "r" })
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("baseline commit")
+  })
+  test("the pilot does not run when a frozen file changes while the user confirms", async () => {
+    const h = harness("bind3")
+    const dialog = {
+      mode: "rpc",
+      hasUI: true,
+      ui: {
+        select: async () => {
+          writeFileSync(join(h.run.worktree, "bench.sh"), 'echo "METRIC score=99"\n')
+          return "Approve"
+        },
+        input: async () => "",
+        custom: async () => undefined as never,
+      },
+    }
+    const out = await h.run.pilot(dialog)
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("Frozen path changed")
+    expect(existsSync(join(h.run.dir, "pilot"))).toBe(false)
+  })
+})
+
+describe("review fixes: approval is not remeasured or revised in place", () => {
+  test("approving again an approval that is held is a no-op: nothing is archived or remeasured", async () => {
+    const h = await running("noop1")
+    const before = h.specs.length
+    const rowsFile = join(h.run.dir, "baseline", "results.jsonl")
+    const kept = readFileSync(rowsFile, "utf8")
+    const out = await h.run.approve(ctx())
+    expect(out.ok).toBe(true)
+    expect(out.text).toContain("current")
+    expect(h.specs.length).toBe(before)
+    expect(readFileSync(rowsFile, "utf8")).toBe(kept)
+  })
+  test("a setup that differs from the approved one is not revised in place", async () => {
+    const h = await running("noop2")
+    const file = join(h.run.worktree, ".ratchet", "noop2", "config.json")
+    const cfg = JSON.parse(readFileSync(file, "utf8"))
+    writeFileSync(file, JSON.stringify({ ...cfg, goal: "something else" }))
+    const fresh = new Run(h.run.worktree, "noop2", { ...h.deps, authority: new ApprovalAuthority() })
+    const before = h.specs.length
+    const out = await fresh.approve(ctx())
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("new run id")
+    expect(h.specs.length).toBe(before)
+    expect(existsSync(join(h.run.dir, "baseline", "results.jsonl"))).toBe(true)
+  })
+  test("a measurement that waits for a gate it cannot get is abandoned by ratchet_finish, not a deadlock", async () => {
+    const h = await running("noop3")
+    const spec = attempt(h, "2\n")
+    const file = join(h.run.worktree, ".ratchet", "noop3", "config.json")
+    const cfg = JSON.parse(readFileSync(file, "utf8"))
+    writeFileSync(file, JSON.stringify({ ...cfg, goal: "changed while pending" }))
+    const fresh = new Run(h.run.worktree, "noop3", { ...h.deps, authority: new ApprovalAuthority() })
+    expect((await fresh.approve(ctx())).ok).toBe(false)
+    expect(fresh.poll()).toBeNull()
+    writeFileSync(file, JSON.stringify(cfg))
+    const out = fresh.finish()
+    expect(out.ok).toBe(true)
+    expect(fresh.state().pending).toBeNull()
+    expect(fresh.state().phase).toBe("finished")
+    expect(existsSync(spec.stopFile)).toBe(true)
+  })
+})
+
+describe("review fixes: controls and traces", () => {
+  test("with the best at the baseline and no interleaving, the scheduled baseline refresh still runs", async () => {
+    const h = await running("ctl1", { overrides: { intervals: false, interleave: false, baselineRemeasureEvery: 1, reps: 3, minEffectFraction: 0.01 } })
+    const spec = attempt(h, "2\n")
+    expect(spec.runners[0]?.arms.map((a) => a.variant)).toEqual(["v1", "baseline@1"])
+  })
+  test("a control that was rerun separately is not treated as paired", async () => {
+    const h = await running("ctl2")
+    const seen: boolean[][] = []
+    const run = h.run as unknown as { settings: (...a: unknown[]) => { interleaved: boolean; baselineInterleaved: boolean } }
+    const original = run.settings.bind(run)
+    run.settings = (...a) => {
+      const r = original(...a)
+      seen.push([r.interleaved, r.baselineInterleaved])
+      return r
+    }
+    let spec = attempt(h, "2\n")
+    reps("v1", h, h.run, metrics(20))
+    reps("baseline@1", h, h.run, metrics(10), [0, 1])
+    finishJob(h, spec)
+    h.run.poll()
+    spec = h.specs[h.specs.length - 1] as JobSpec
+    reps("baseline@1", h, h.run, metrics(10), [2])
+    finishJob(h, spec)
+    expect(h.run.poll()?.message).toContain("Round 1")
+    expect(seen[seen.length - 1]).toEqual([false, false])
+  })
+  test("a trace the runner found in test-case output rejects the candidate, wherever its directory is", async () => {
+    const h = await running("trace1")
+    const spec = attempt(h, "2\n")
+    reps("v1", h, h.run, metrics(50))
+    reps("baseline@1", h, h.run, metrics(10))
+    // The runner records violations with the real path of the trace, a hash-suffixed case directory and an execution directory.
+    writeFileSync(join(h.run.dir, "v1", "traces.jsonl"), `${JSON.stringify({ variant: "v1", case: "default", rep: 0, path: join(h.run.dir, "v1", "out", "default-0123456789ab", "0", "0", "trace.json") })}\n`)
+    finishJob(h, spec)
+    const wake = h.run.poll()
+    expect(wake?.message).toContain("REVERT")
+    expect(wake?.message).toContain("traces")
+    expect(h.run.state().best.variant).toBe("baseline")
   })
 })

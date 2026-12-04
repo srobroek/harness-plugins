@@ -7,7 +7,7 @@
 
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs"
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 
 export type RunWorkspace = {
@@ -18,7 +18,15 @@ export type RunWorkspace = {
   run: string
   /** `ratchet/<run>` */
   branch: string
+  /**
+   * The worktree's identity, recorded when it was created. Every destructive command checks it, so a
+   * path that merely resolves to some other linked worktree of the repository is refused.
+   */
+  identity: WorktreeIdentity
 }
+
+/** Real path of the worktree, real path of its own git directory, and that directory's device and inode. */
+export type WorktreeIdentity = { root: string; gitDir: string; gitDirId: string }
 
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
@@ -171,7 +179,14 @@ export function createRunWorkspace(opts: {
     git(repo, ["worktree", "add", "-b", branch, path, base])
   }
   excludeState(path)
-  return { repo, path, run, branch }
+  return { repo, path, run, branch, identity: identityOf(path) }
+}
+
+/** The identity of the worktree at `path`, read from the worktree itself. */
+function identityOf(path: string): WorktreeIdentity {
+  const gitDir = realpathSync(git(path, ["rev-parse", "--absolute-git-dir"]))
+  const st = statSync(gitDir)
+  return { root: realpathSync(path), gitDir, gitDirId: `${st.dev}:${st.ino}` }
 }
 
 /** Stage everything and commit. An attempt with no change still gets an (empty) commit and a ref. */
@@ -202,6 +217,8 @@ export function assertRunWorktree(ws: RunWorkspace, opts: { requireBranch: boole
   const refuse = (why: string): never => {
     throw new Error(`${ws.path} is not the run worktree (${why}); refusing`)
   }
+  if (ws.branch !== `ratchet/${ws.run}`)
+    throw new Error(`branch ${ws.branch} does not match run id ${ws.run} (expected ratchet/${ws.run}); refusing`)
   if (!existsSync(ws.path) || !existsSync(ws.repo)) refuse("path missing")
   const path = real(ws.path)
   if (path === real(ws.repo)) refuse("it is the main checkout")
@@ -217,6 +234,15 @@ export function assertRunWorktree(ws: RunWorkspace, opts: { requireBranch: boole
     throw new Error(
       `worktree is on branch ${entry?.branch?.replace(/^refs\/heads\//, "") ?? "(detached HEAD)"}, not ${ws.branch}; refusing`,
     )
+  // The identity recorded at creation, which holds while detached too.
+  const now = identityOf(ws.path)
+  if (now.root !== ws.identity.root || now.gitDir !== ws.identity.gitDir || now.gitDirId !== ws.identity.gitDirId)
+    refuse("its identity differs from the worktree created for this run")
+  // The run branch must still exist and must not be checked out in another worktree.
+  if (!git(ws.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${ws.branch}`], { allowFail: true }))
+    refuse(`branch ${ws.branch} no longer exists`)
+  if (entries.some((e) => e !== entry && e.branch === `refs/heads/${ws.branch}`))
+    refuse(`branch ${ws.branch} is checked out in another worktree`)
 }
 
 /**
@@ -238,6 +264,21 @@ export function checkoutCommit(ws: RunWorkspace, commit: string): void {
   const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`])
   git(ws.path, ["checkout", "--detach", "--force", sha])
   git(ws.path, ["clean", "-fd"])
+  verifyPinned(ws, sha)
+}
+
+/**
+ * Prove the run worktree is a clean checkout of `sha`: HEAD is there, nothing tracked differs
+ * (submodules included) and no untracked file remains. Ignored files are not part of the tree, so
+ * they are not checked; `.ratchet/` is one of them.
+ */
+export function verifyPinned(ws: RunWorkspace, sha: string): void {
+  assertRunWorktree(ws, { requireBranch: false })
+  const head = git(ws.path, ["rev-parse", "--verify", "HEAD^{commit}"])
+  const want = git(ws.path, ["rev-parse", "--verify", `${sha}^{commit}`])
+  if (head !== want) throw new Error(`worktree is at ${head}, not the pinned commit ${want}`)
+  const dirty = git(ws.path, ["status", "--porcelain=v1", "-z", "--ignore-submodules=none", "--untracked-files=all"], { raw: true })
+  if (dirty !== "") throw new Error(`worktree is not clean at ${want}: ${dirty.split("\0").filter(Boolean).slice(0, 5).join(", ")}`)
 }
 
 /** Return the run worktree to the run branch after `checkoutCommit`. */
@@ -254,7 +295,7 @@ export function restoreBranch(ws: RunWorkspace): void {
  */
 export function changedFiles(ws: RunWorkspace, best: string): string[] {
   const nul = (out: string) => out.split("\0").filter((f) => f !== "")
-  const tracked = nul(git(ws.path, ["diff", "--no-renames", "--no-ext-diff", "--name-only", "-z", best], { raw: true }))
+  const tracked = nul(git(ws.path, ["diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--name-only", "-z", best], { raw: true }))
   const untracked = nul(git(ws.path, ["ls-files", "--others", "--exclude-standard", "-z"], { raw: true }))
   return [...new Set([...tracked, ...untracked])]
 }
@@ -277,7 +318,8 @@ export function globToRegExp(glob: string): RegExp {
     } else if (c === "?") re += "[^/]"
     else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&")
   }
-  return new RegExp(`^${re}$`)
+  // Dot-all, so a double star also crosses a newline inside a filename.
+  return new RegExp(`^${re}$`, "s")
 }
 
 /** Every changed file must match a change-path glob. */
@@ -292,6 +334,26 @@ export type FrozenHashes = { files: Record<string, string>; combined: string }
 const sha256 = (data: Buffer | string): string => createHash("sha256").update(data).digest("hex")
 
 const isMissing = (e: unknown): boolean => (e as NodeJS.ErrnoException).code === "ENOENT"
+
+/**
+ * Frozen paths must be plain files and directories. A symlink in a frozen path, or in any ancestor of
+ * it below `root`, is refused: its target is neither hashed nor guarded, so it could be repointed
+ * without a hash change. A component that does not exist ends the check (the path is `missing`).
+ */
+function assertNoSymlinks(root: string, rel: string): void {
+  let current = root
+  for (const part of rel.split("/").filter((p) => p !== "" && p !== ".")) {
+    current = join(current, part)
+    let stat: ReturnType<typeof lstatSync>
+    try {
+      stat = lstatSync(current)
+    } catch (e) {
+      if (isMissing(e)) return
+      throw e
+    }
+    if (stat.isSymbolicLink()) throw new Error(`frozen path ${rel} goes through the symlink ${current}; refusing`)
+  }
+}
 
 /** Entries are never followed through symlinks. An unreadable directory throws; a missing one is empty. */
 function walk(root: string, dir: string, out: string[]): void {
@@ -310,31 +372,29 @@ function walk(root: string, dir: string, out: string[]): void {
   }
 }
 
-/** A file hashes by content, a symlink by its target text (never followed), `missing` when absent. */
+/** A file hashes by content, `missing` when absent. A symlink at the path or above it throws. */
 function hashEntry(root: string, rel: string): string {
-  const full = join(root, rel)
-  let stat: ReturnType<typeof lstatSync>
+  assertNoSymlinks(root, rel)
   try {
-    stat = lstatSync(full)
+    return sha256(readFileSync(join(root, rel)))
   } catch (e) {
     if (isMissing(e)) return "missing"
     throw e
   }
-  if (stat.isSymbolicLink()) return `symlink:${sha256(readlinkSync(full))}`
-  return sha256(readFileSync(full))
 }
 
 /**
  * Hash the content of frozen paths under `root`. A pattern is a file, a directory (every file
  * under it) or a glob. A literal path that does not exist hashes as `missing`, so a deletion shows.
- * Symlinks hash by their target and are never followed. Any unreadable path throws, so a frozen
- * file that cannot be read never passes as unchanged.
+ * A symlink in a frozen path or in its ancestors throws, and so does any unreadable path, so a frozen
+ * file that cannot be read or that could be redirected never passes as unchanged.
  */
 export function hashFrozenPaths(root: string, patterns: readonly string[]): FrozenHashes {
   const files = new Map<string, string>()
   for (const pattern of patterns) {
     if (!/[*?]/.test(pattern)) {
       const rel = pattern.replace(/\/+$/, "")
+      assertNoSymlinks(root, rel)
       let isDir = false
       try {
         isDir = lstatSync(join(root, rel)).isDirectory()
@@ -350,6 +410,7 @@ export function hashFrozenPaths(root: string, patterns: readonly string[]): Froz
     }
     const prefix = pattern.split("/").findIndex((seg) => /[*?]/.test(seg))
     const baseDir = pattern.split("/").slice(0, prefix).join("/")
+    assertNoSymlinks(root, baseDir)
     const found: string[] = []
     walk(root, baseDir, found)
     const re = globToRegExp(pattern)
@@ -367,3 +428,35 @@ export function frozenHashChanges(before: FrozenHashes, after: FrozenHashes): st
   return [...names].filter((n) => at(before, n) !== at(after, n)).sort()
 }
 
+
+/** What the user approved, checked again after every checkout: the frozen files and the baseline commit. */
+export type ApprovedInputs = {
+  /** The frozen-path patterns and the hashes the user approved. */
+  frozen: { patterns: string[]; hashes: FrozenHashes }
+  /** Every commit a command runs at must descend from this one. */
+  baseline: string
+}
+
+/** True when `ancestor` is `commit` or one of its ancestors. */
+export function isAncestor(ws: RunWorkspace, ancestor: string, commit: string): boolean {
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", ancestor, commit], { cwd: ws.path, stdio: "ignore", env: cleanEnv() })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * `checkoutCommit`, then proof that the approved inputs still hold in the tree that the command will
+ * read: the commit descends from the approved baseline and the frozen files hash as approved. A failure
+ * throws, so the execution does not start.
+ */
+export function checkoutApproved(ws: RunWorkspace, commit: string, approved?: ApprovedInputs): void {
+  checkoutCommit(ws, commit)
+  if (!approved) return
+  const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`])
+  if (!isAncestor(ws, approved.baseline, sha)) throw new Error(`commit ${sha} does not descend from the approved baseline ${approved.baseline}`)
+  const changes = frozenHashChanges(approved.frozen.hashes, hashFrozenPaths(ws.path, approved.frozen.patterns))
+  if (changes.length > 0) throw new Error(`frozen path changed after checking out ${sha}: ${changes.join(", ")}`)
+}
