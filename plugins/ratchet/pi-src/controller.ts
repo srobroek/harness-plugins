@@ -8,6 +8,7 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { inboxChannel, type InboxRun } from "./approvals-inbox.ts"
 import { type ApprovalChannel, buildPacket, type DialogContext, packetMarkdown, piDialogChannel, requestApproval, type SetupPacket } from "./approvals.ts"
 import { ensureArm, removeArms } from "./arms.ts"
 import { type ConfigResult, type RunConfig, validateConfig } from "./config.ts"
@@ -33,6 +34,8 @@ export type Deps = {
   useWt?: boolean
   /** Parent directory of new run worktrees. Default: a sibling of the repository. */
   worktreeRoot?: string
+  /** Runs `plannotator`. Set, the Inbox asks for approval first and the pi dialog is its fallback. */
+  inbox?: InboxRun
 }
 
 export type Outcome = { ok: boolean; text: string; details?: Record<string, unknown> }
@@ -172,6 +175,13 @@ export class Run {
     return { packet, frozen }
   }
 
+  /** The Inbox when a runner is set, with the pi dialog as its fallback; the dialog alone otherwise. */
+  private approvalChannel(ctx: DialogContext, setup: string): ApprovalChannel {
+    const dialog = piDialogChannel(ctx, setup)
+    const run = this.deps.inbox
+    return run ? inboxChannel({ run, fallback: dialog, thread: `Ratchet: ${this.config().run}` }) : dialog
+  }
+
   async approve(ctx: DialogContext, channels?: ApprovalChannel[]): Promise<Outcome> {
     const s = this.state()
     const c = this.config()
@@ -194,7 +204,7 @@ export class Run {
       packet,
       frozen,
       stored: s.approval?.key ?? null,
-      channels: channels ?? [piDialogChannel(ctx, setup)],
+      channels: channels ?? [this.approvalChannel(ctx, setup)],
     })
     if (result.status === "no_ui") return fail("There is no UI to approve the setup and the approval is not current. Approve in an interactive or RPC session.")
     if (result.status === "abort") return fail("The user aborted the setup. Do not start the run; ask what to change.")

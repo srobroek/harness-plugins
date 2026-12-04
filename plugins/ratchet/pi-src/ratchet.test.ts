@@ -70,7 +70,7 @@ function repo(name: string): string {
 }
 
 const launched: unknown[] = []
-const deps: RatchetDeps = { launch: (job) => {
+const deps: RatchetDeps = { inbox: undefined, launch: (job) => {
     launched.push(job)
     return {}
   }, useWt: false }

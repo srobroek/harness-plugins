@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
+import { execInbox } from "./approvals-inbox.ts"
 import { type Deps, type Outcome, Run } from "./controller.ts"
 import { spawnLauncher } from "./jobs.ts"
 import { compactionSummary, LoopDriver, pauseRun, realTimers, type Timers } from "./loop.ts"
@@ -76,6 +77,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     launch: overrides.launch ?? spawnLauncher(),
     useWt: overrides.useWt,
     worktreeRoot: overrides.worktreeRoot,
+    // An override, even `undefined`, wins; the default talks to the real Inbox.
+    inbox: "inbox" in overrides ? overrides.inbox : execInbox,
     registry:
       overrides.registry ??
       ((model) => {

@@ -29,8 +29,10 @@ decide whether a round stays.
 2. **Pilot.** Call `ratchet_pilot`. Show the user the table. The table lists the smallest change that
    each preset detects. It also lists the time and the cost in USD of a round. If the plugin refuses a preset,
    or a preset is too slow, change the preset or the cases.
-3. **Approve.** Call `ratchet_approve`. The user answers in a dialog. If the user asks for a revision,
-   change the config and ask again. If the user aborts, stop.
+3. **Approve.** Call `ratchet_approve`. The user answers in the Plannotator Inbox when it is on, else in a pi
+   dialog. You never answer for the user. If the user asks for a revision, change the config and ask again. If
+   the user aborts, stop. A question that waits in the Inbox can take hours; do not call `ratchet_approve` again
+   while it is open.
 4. **Rounds.** Follow `references/round.md`. When the gate message names a fired stop rule, stop.
 5. **Finish.** Call `ratchet_finish`. Tell the user where `report.md` and the run branch are.
 

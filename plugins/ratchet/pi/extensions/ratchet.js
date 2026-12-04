@@ -5,6 +5,137 @@ import { existsSync as existsSync7, readFileSync as readFileSync6 } from "fs";
 import { isAbsolute, join as join6, resolve as resolve3 } from "path";
 import { Type } from "typebox";
 
+// plugins/ratchet/pi-src/approvals-inbox.ts
+import { execFile } from "child_process";
+var SUPPORTED_VERSION = { major: 0, minor: 29, minPatch: 17 };
+var CHOICES = ["Approve", "Revise", "Abort"];
+var DEFAULT_POLL_MS = 5000;
+var DEFAULT_TIMEOUT_MS = 12 * 60 * 60 * 1000;
+var CALL_TIMEOUT_MS = 60000;
+var execInbox = (args) => new Promise((resolve, reject) => {
+  execFile("plannotator", args, { encoding: "utf8", timeout: CALL_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+    if (err) {
+      const code = err.code;
+      if (typeof code !== "number")
+        return reject(err);
+      return resolve({ code, stdout, stderr });
+    }
+    resolve({ code: 0, stdout, stderr });
+  });
+});
+function versionSupported(text) {
+  const m = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(text);
+  if (!m)
+    return false;
+  const [major, minor, patch] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return major === SUPPORTED_VERSION.major && minor === SUPPORTED_VERSION.minor && patch >= SUPPORTED_VERSION.minPatch;
+}
+function questionBody(req) {
+  const run = String(req.packet.run ?? "");
+  return [
+    req.markdown.trimEnd(),
+    "",
+    ":::question",
+    `Approve the ratchet setup for run ${run}? Approval key: ${req.key}`,
+    "",
+    "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
+    "",
+    ...CHOICES.map((c) => `- [ ] ${c}`),
+    ":::"
+  ].join(`
+`);
+}
+var asObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v) ? v : undefined;
+var asString = (v) => typeof v === "string" && v !== "" ? v : undefined;
+function parseJson(text) {
+  try {
+    return asObject(JSON.parse(text));
+  } catch {
+    return;
+  }
+}
+function findOurs(read, messageId, key) {
+  const messages = asObject(read.thread)?.messages;
+  if (!Array.isArray(messages))
+    return;
+  for (const m of messages) {
+    const msg = asObject(m);
+    if (!msg || msg.id !== messageId || !Array.isArray(msg.questions))
+      continue;
+    for (const q of msg.questions) {
+      const question = asObject(q);
+      if (question && typeof question.q === "string" && question.q.includes(key))
+        return { state: String(question.state ?? ""), answer: asString(question.answer) };
+    }
+  }
+  return;
+}
+var notApproved = (why) => ({ kind: "revise", feedback: `${why} The setup is not approved; ask what to change.` });
+function decide(reply) {
+  if (reply.state === "open" || reply.state === "picked")
+    return "wait";
+  if (reply.state === "skipped")
+    return notApproved("The person skipped the question in the Inbox.");
+  if (reply.state !== "sent")
+    return notApproved(`The Inbox question ended as "${reply.state}" without an answer.`);
+  if (reply.answer === "Approve")
+    return { kind: "approve" };
+  if (reply.answer === "Abort")
+    return { kind: "abort" };
+  if (reply.answer === "Revise")
+    return notApproved("The person chose Revise in the Inbox.");
+  return notApproved(`The person's Inbox answer was not one of Approve, Revise or Abort: ${JSON.stringify(reply.answer ?? "")}.`);
+}
+function inboxChannel(opts) {
+  const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const now = opts.now ?? Date.now;
+  const pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  async function call(action, args) {
+    const r = await opts.run(["inbox", "call", action, JSON.stringify(args)]);
+    return r.code === 0 ? parseJson(r.stdout) : undefined;
+  }
+  async function ask(req) {
+    let sent;
+    try {
+      const v = await opts.run(["--version"]);
+      if (v.code !== 0 || !versionSupported(v.stdout))
+        return opts.fallback.ask(req);
+      const send = await call("send_message", {
+        subject: `Ratchet setup: ${String(req.packet.run ?? "")}`,
+        ...opts.thread ? { thread: opts.thread } : {},
+        body: questionBody(req),
+        idempotency_key: `ratchet-approval-${req.key}`
+      });
+      const messageId = asString(send?.message_id);
+      const threadId = asString(send?.thread_id);
+      if (!messageId || !threadId)
+        return opts.fallback.ask(req);
+      sent = { messageId, threadId, cursor: asString(send?.cursor) };
+    } catch {
+      return opts.fallback.ask(req);
+    }
+    opts.record?.({ messageId: sent.messageId, threadId: sent.threadId, key: req.key });
+    const deadline = now() + timeoutMs;
+    for (;; ) {
+      let read;
+      try {
+        read = await call("read_thread", { thread_id: sent.threadId, format: "full", ...sent.cursor ? { after: sent.cursor } : {} });
+      } catch {
+        read = undefined;
+      }
+      const reply = read ? findOurs(read, sent.messageId, req.key) : undefined;
+      const verdict = reply ? decide(reply) : "wait";
+      if (verdict !== "wait")
+        return verdict;
+      if (now() >= deadline)
+        return notApproved("No answer arrived in the Inbox in time.");
+      await sleep(pollMs);
+    }
+  }
+  return { name: "plannotator-inbox", ask };
+}
+
 // plugins/ratchet/pi-src/controller.ts
 import { execFileSync as execFileSync3 } from "child_process";
 import { existsSync as existsSync6, mkdirSync as mkdirSync5, readdirSync as readdirSync2, readFileSync as readFileSync5, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync4 } from "fs";
@@ -2260,6 +2391,11 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     });
     return { packet, frozen };
   }
+  approvalChannel(ctx, setup) {
+    const dialog = piDialogChannel(ctx, setup);
+    const run = this.deps.inbox;
+    return run ? inboxChannel({ run, fallback: dialog, thread: `Ratchet: ${this.config().run}` }) : dialog;
+  }
   async approve(ctx, channels) {
     const s = this.state();
     const c = this.config();
@@ -2286,7 +2422,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       packet,
       frozen,
       stored: s.approval?.key ?? null,
-      channels: channels ?? [piDialogChannel(ctx, setup)]
+      channels: channels ?? [this.approvalChannel(ctx, setup)]
     });
     if (result.status === "no_ui")
       return fail("There is no UI to approve the setup and the approval is not current. Approve in an interactive or RPC session.");
@@ -2971,6 +3107,7 @@ function createRatchet(pi, overrides = {}) {
     launch: overrides.launch ?? spawnLauncher(),
     useWt: overrides.useWt,
     worktreeRoot: overrides.worktreeRoot,
+    inbox: "inbox" in overrides ? overrides.inbox : execInbox,
     registry: overrides.registry ?? ((model) => {
       const [provider, ...rest] = model.split("/");
       const found = ctx.modelRegistry?.find?.(provider, rest.join("/"));

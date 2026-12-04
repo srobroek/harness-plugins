@@ -8,8 +8,8 @@ The design is in [`docs/design/pi/ratchet.md`](../../docs/design/pi/ratchet.md).
 
 ## Status
 
-The engine, the runner and the git workspace exist. The engine is pure decision logic in `pi-src/engine/`. The pi adapter in
-`pi-src/ratchet.ts` is a stub.
+The engine, the runner, the git workspace and the approvals exist, and the pi adapter in
+`pi-src/ratchet.ts` registers the tools and the `/ratchet` command. The engine is pure decision logic in `pi-src/engine/`.
 
 ## Engine
 
@@ -62,6 +62,18 @@ Rows are parsed by the engine's `rows.ts`, so one definition of a row serves bot
 - `resetToBest` resets the run worktree to the best commit. It never runs outside that worktree.
 - `changedFiles` and `checkChangePaths` compare the files changed since the best commit with the allowed change globs and list those outside them.
 - `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes.
+
+## Approvals
+
+`pi-src/approvals.ts` builds the setup packet, hashes it into the approval key and asks through a channel. `pi-src/approvals-inbox.ts` adds the Plannotator Inbox channel.
+
+- The pi dialog is the default. In the TUI it shows the packet in a custom view. In RPC mode it writes `.ratchet/<run>/setup.md` and asks with a select.
+- When `plannotator` is on `PATH`, the Inbox asks first. The plugin spawns `plannotator inbox call <action> <json>` without a shell, one action per call, and sends the packet as a `:::question` with the choices Approve, Revise and Abort. The question text carries the approval key.
+- The plugin polls `read_thread` and accepts one reply: a question of that message, with the approval key in its text, in state `sent`, answered with exactly one of the three labels. Any other answer, a skip, free text or a wrong state is not an approval. Waiting ends after 12 hours, without an approval.
+- The channel is unavailable, and the pi dialog asks instead, when the Inbox is off, `plannotator` is missing, the version is outside 0.29.17 up to 0.30.0, or a reply cannot be read.
+- `relayChannel` is the last resort: the agent relays the person's answer and the setup packet says that the approval rests on the agent. Nothing selects it yet.
+
+Tests use a fake process runner and never contact an Inbox. The read-back shape comes from the CLI's help and tool schemas. A live round trip is untested.
 
 ## Prerequisites
 
