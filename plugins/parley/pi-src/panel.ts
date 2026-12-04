@@ -524,14 +524,22 @@ export class ParleyPanel implements Component, Focusable {
       this.#top = Math.min(this.#top, cursor)
     }
     this.#top = Math.max(0, Math.min(this.#top, lines.length - inner))
-    const shown = lines.slice(this.#top, this.#top + inner)
-    if (!markers) return shown
-    const below = lines.length - this.#top - shown.length
+    if (!markers) return lines.slice(this.#top, this.#top + inner)
+    // A side with nothing beyond it needs no marker, and its row shows content instead.
     const dim = (text: string) => this.theme.fg("dim", text)
+    if (this.#top === 0) {
+      const shown = lines.slice(0, room - 1)
+      return [...shown, dim(`↓ ${plural(lines.length - shown.length, "more line")} below`)]
+    }
+    if (this.#top + room - 1 >= lines.length) {
+      this.#top = lines.length - (room - 1)
+      return [dim(`↑ ${plural(this.#top, "more line")} above`), ...lines.slice(this.#top)]
+    }
+    const below = lines.length - this.#top - inner
     return [
-      this.#top > 0 ? dim(`↑ ${plural(this.#top, "more line")} above`) : "",
-      ...shown,
-      below > 0 ? dim(`↓ ${plural(below, "more line")} below`) : "",
+      dim(`↑ ${plural(this.#top, "more line")} above`),
+      ...lines.slice(this.#top, this.#top + inner),
+      dim(`↓ ${plural(below, "more line")} below`),
     ]
   }
 
@@ -705,7 +713,7 @@ export class ParleyPanel implements Component, Focusable {
       if (compact) out.push(this.kit.truncateToWidth(t.fg("muted", `Why: ${q.rationale.replace(/\s+/g, " ")}`), Math.max(1, width)))
       else push(t.fg("muted", `Why: ${q.rationale}`))
     }
-    out.push("")
+    if (!compact) out.push("")
     this.#body(q, draft, focused, push, out, width)
     if (this.#editing?.id === q.id && this.#editing.field === "note") {
       push(t.fg("muted", "Note:"))
@@ -889,9 +897,12 @@ export interface PanelSurface {
 }
 
 type Custom = (
-  factory: (tui: PanelTui, theme: PanelTheme, keybindings: unknown, done: (result: undefined) => void) => Component,
-  options: { overlay: true; overlayOptions: typeof OVERLAY; blocked: { kind: "question"; message: string } },
+  factory: (tui: PanelTui & OverlayHost, theme: PanelTheme, keybindings: unknown, done: (result: undefined) => void) => Component,
+  options: { blocked: { kind: "question"; message: string } },
 ) => unknown
+
+/** The part of pi-tui's overlay API the surface uses. */
+type OverlayHost = { showOverlay(component: Component, options: typeof OVERLAY): { hide(): void; focus(): void } }
 
 /**
  * The panel shows as a full-width overlay at the bottom of the screen. Inline, it would share pi's input dock with
@@ -899,6 +910,39 @@ type Custom = (
  * and the key hints disappeared behind the widgets.
  */
 export const OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" } as const
+
+/**
+ * The component pi stacks with its other dialogs while the round is open. It draws nothing; it shows the panel as an
+ * overlay and hands the focus on to it. pi's dialog stack then orders the panel against other dialogs as it did when
+ * the panel itself was inline: a newer dialog takes the focus (the panel hides), and when that dialog closes pi
+ * focuses this placeholder again, which gives the focus back to the panel. An older dialog closing changes nothing.
+ */
+export class PanelPlaceholder implements Component, Focusable {
+  #focused = false
+  constructor(
+    readonly panel: ParleyPanel,
+    readonly overlay: { hide(): void; focus(): void },
+  ) {}
+  get focused() {
+    return this.#focused
+  }
+  set focused(value: boolean) {
+    this.#focused = value
+    if (value) this.overlay.focus()
+  }
+  render(): string[] {
+    return []
+  }
+  /** Keys that reach the placeholder before the overlay takes the focus belong to the panel. */
+  handleInput(data: string) {
+    this.panel.handleInput(data)
+  }
+  invalidate() {}
+  dispose() {
+    this.overlay.hide()
+    this.panel.dispose()
+  }
+}
 
 const isThenable = (value: unknown): value is PromiseLike<unknown> => typeof (value as { then?: unknown } | null)?.then === "function"
 
@@ -924,11 +968,12 @@ export function piSurface(kit: TuiKit): PanelSurface {
           (tui, theme, _keybindings, done) => {
             finish = () => done(undefined)
             panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: () => done(undefined) }, request.state)
+            const overlay = tui.showOverlay(panel, OVERLAY)
             // Closed before the host built the panel: finish as soon as it shows.
             if (closing) queueMicrotask(() => done(undefined))
-            return panel
+            return new PanelPlaceholder(panel, overlay)
           },
-          { overlay: true, overlayOptions: OVERLAY, blocked: { kind: "question", message: request.label } },
+          { blocked: { kind: "question", message: request.label } },
         )
       } catch {
         return undefined

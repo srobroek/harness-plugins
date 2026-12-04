@@ -2893,15 +2893,22 @@ class ParleyPanel {
       this.#top = Math.min(this.#top, cursor);
     }
     this.#top = Math.max(0, Math.min(this.#top, lines.length - inner));
-    const shown = lines.slice(this.#top, this.#top + inner);
     if (!markers)
-      return shown;
-    const below = lines.length - this.#top - shown.length;
+      return lines.slice(this.#top, this.#top + inner);
     const dim = (text) => this.theme.fg("dim", text);
+    if (this.#top === 0) {
+      const shown = lines.slice(0, room - 1);
+      return [...shown, dim(`\u2193 ${plural(lines.length - shown.length, "more line")} below`)];
+    }
+    if (this.#top + room - 1 >= lines.length) {
+      this.#top = lines.length - (room - 1);
+      return [dim(`\u2191 ${plural(this.#top, "more line")} above`), ...lines.slice(this.#top)];
+    }
+    const below = lines.length - this.#top - inner;
     return [
-      this.#top > 0 ? dim(`\u2191 ${plural(this.#top, "more line")} above`) : "",
-      ...shown,
-      below > 0 ? dim(`\u2193 ${plural(below, "more line")} below`) : ""
+      dim(`\u2191 ${plural(this.#top, "more line")} above`),
+      ...lines.slice(this.#top, this.#top + inner),
+      dim(`\u2193 ${plural(below, "more line")} below`)
     ];
   }
   render(width) {
@@ -3073,7 +3080,8 @@ class ParleyPanel {
       else
         push(t.fg("muted", `Why: ${q.rationale}`));
     }
-    out.push("");
+    if (!compact)
+      out.push("");
     this.#body(q, draft, focused, push, out, width);
     if (this.#editing?.id === q.id && this.#editing.field === "note") {
       push(t.fg("muted", "Note:"));
@@ -3244,6 +3252,35 @@ class ParleyPanel {
   }
 }
 var OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" };
+
+class PanelPlaceholder {
+  panel;
+  overlay;
+  #focused = false;
+  constructor(panel, overlay) {
+    this.panel = panel;
+    this.overlay = overlay;
+  }
+  get focused() {
+    return this.#focused;
+  }
+  set focused(value) {
+    this.#focused = value;
+    if (value)
+      this.overlay.focus();
+  }
+  render() {
+    return [];
+  }
+  handleInput(data) {
+    this.panel.handleInput(data);
+  }
+  invalidate() {}
+  dispose() {
+    this.overlay.hide();
+    this.panel.dispose();
+  }
+}
 var isThenable = (value) => typeof value?.then === "function";
 function piSurface(kit) {
   return {
@@ -3266,10 +3303,11 @@ function piSurface(kit) {
         shown = custom.call(ui, (tui, theme, _keybindings, done) => {
           finish = () => done(undefined);
           panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: () => done(undefined) }, request.state);
+          const overlay = tui.showOverlay(panel, OVERLAY);
           if (closing)
             queueMicrotask(() => done(undefined));
-          return panel;
-        }, { overlay: true, overlayOptions: OVERLAY, blocked: { kind: "question", message: request.label } });
+          return new PanelPlaceholder(panel, overlay);
+        }, { blocked: { kind: "question", message: request.label } });
       } catch {
         return;
       }

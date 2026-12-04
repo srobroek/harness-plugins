@@ -332,6 +332,13 @@ describe("ParleyPanel keyboard", () => {
     expect(screen(30).split("\n").length).toBeLessThanOrEqual(12)
   })
 
+  test("on a 30×12 terminal a confirm with a four-line prompt keeps its title", async () => {
+    const ship: Question = { id: "ship", title: "Ship?", kind: "confirm", body: "One.\nTwo.\nThree.\nFour.", recommended: "no", rationale: "Wait." }
+    const { screen } = await open([ship, name], newPanelState(), 12)
+    for (const text of ["Ship?", "One.", "No"]) expect(screen(30)).toContain(text)
+    expect(screen(30).split("\n").length).toBeLessThanOrEqual(12)
+  })
+
   test("a panel that lost focus to a newer dialog draws nothing until it gets the focus back", async () => {
     const { panel, screen } = await open([db, name])
     panel.focused = true
@@ -394,29 +401,63 @@ describe("panel surface", () => {
     expect(gone).toEqual([false])
   })
 
-  test("shows the panel as a full-height bottom overlay, above pi's widgets", async () => {
-    const seen: unknown[] = []
+  /** A real pi-tui screen over a terminal that writes nothing, and `custom()` as pi's inline dialog stack calls it. */
+  const piScreen = () => {
+    const terminal = new Proxy({ columns: 80, rows: 24, kittyProtocolActive: false } as Record<string, unknown>, {
+      get: (target, key: string) => (key in target ? target[key] : () => {}),
+    })
+    const tui = new piTui.TuiMainScreen(terminal as never)
+    const editor = { focused: false, render: () => ["editor"], invalidate() {}, handleInput() {} }
+    tui.setFocus(editor)
+    let placeholder: (piTui.Component & { focused: boolean; dispose?(): void }) | undefined
     const ui = {
-      custom: (_factory: unknown, options: unknown) => {
-        seen.push(options)
-        return new Promise(() => {})
-      },
+      custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: undefined) => void) => typeof placeholder) =>
+        new Promise((resolve) => {
+          placeholder = factory(tui, plain, {}, (value) => {
+            placeholder?.dispose?.()
+            tui.setFocus(editor)
+            resolve(value)
+          })
+          // pi pushes the component on its dialog stack and focuses it.
+          queueMicrotask(() => placeholder && tui.setFocus(placeholder))
+        }),
     }
-    surfaceFrom(piTui)?.open(ui, request([]))
-    expect(seen).toEqual([
-      {
-        overlay: true,
-        overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: "100%" },
-        blocked: { kind: "question", message: "Parley round 1" },
-      },
-    ])
+    return { tui, editor, ui, placeholder: () => placeholder }
+  }
+
+  test("stacks with pi's dialogs and shows the panel as a bottom overlay that takes the focus", async () => {
+    const { tui, ui } = piScreen()
+    const gone: boolean[] = []
+    surfaceFrom(piTui)?.open(ui, { ...request(gone), host: { ...request(gone).host, round: () => undefined } })
+    await tick()
+    expect(tui.hasOverlayEntries).toBe(true)
+  })
+
+  test("a newer dialog hides the panel, and closing it gives the panel the focus back", async () => {
+    const { tui, ui, placeholder } = piScreen()
+    let panelFocused = () => false
+    const open = surfaceFrom(piTui)?.open(ui, request([]))
+    await tick()
+    const shown = placeholder() as unknown as { panel: { focused: boolean; render(width: number): string[] } }
+    panelFocused = () => shown.panel.focused
+    expect(panelFocused()).toBe(true)
+    const dialog = { focused: false, render: () => ["dialog"], invalidate() {} }
+    tui.setFocus(dialog)
+    expect(panelFocused()).toBe(false)
+    expect(shown.panel.render(80)).toEqual([])
+    // pi shows the next dialog down its stack: the placeholder.
+    tui.setFocus(placeholder() as piTui.Component)
+    expect(panelFocused()).toBe(true)
+    open?.close()
+    await tick()
+    expect(tui.hasOverlayEntries).toBe(false)
   })
 
   test("reports a built panel gone once it closes", async () => {
     const gone: boolean[] = []
     const ui = {
       custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: undefined) => void) => unknown) =>
-        new Promise((resolve) => factory({ requestRender: () => {}, terminal: { rows: 40 } }, plain, {}, resolve)),
+        new Promise((resolve) => factory({ requestRender: () => {}, terminal: { rows: 40 }, showOverlay: () => ({ hide() {}, focus() {} }) }, plain, {}, resolve)),
     }
     const open = surfaceFrom(piTui)?.open(ui, request(gone))
     await tick()
