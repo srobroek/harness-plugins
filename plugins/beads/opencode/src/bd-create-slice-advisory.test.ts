@@ -34,6 +34,14 @@ describe("readCreateArgs", () => {
     expect(shape.bundled).toBe(false)
   })
 
+  test("reads --label and splits CSV values as bd does", () => {
+    const shape = readCreateArgs(words("bd create t --label a -l 'b, ,a' --labels=c,b"))
+    expect(shape.labels).toEqual(["a", "b", "c"])
+    expect(shape.csvQuoted).toBe(false)
+    expect(readCreateArgs(words(`bd create t -l '"a,b",c'`)).csvQuoted).toBe(true)
+    expect(readCreateArgs(words("bd create t -l 'a\\b'")).csvQuoted).toBe(true)
+  })
+
   test("marks short-flag bundles and attached values instead of parsing them", () => {
     for (const command of [
       "bd create t -qlrelease:backlog",
@@ -129,6 +137,12 @@ test("metadataIsCut reads JSON strings and objects", () => {
 describe("createSliceProblems", () => {
   const passes: Array<[string, string]> = [
     ["a sliced task", "bd create t -l rc.1,release:1.0.0"],
+    ["the hidden --label alias", "bd create t --label release:backlog"],
+    ["the --label= alias form", "bd create t --label=rc.1 --label=release:1.0.0"],
+    ["repeated identical slice labels, deduped as bd does", "bd create t -l rc.1 -l rc.1 -l release:3.0.0"],
+    ["spaces and empty CSV entries", "bd create t -l ' rc.1 , ,release:3.0.0 '"],
+    ["a quoted CSV field, which bd may unquote", `bd create t -l '"rc.1,rc.2",release:3.0.0'`],
+    ["a backslash in a label value", "bd create t -l 'rc\\.1'"],
     ["a backlog bug", "bd create t -t bug -l release:backlog"],
     ["the --labels= form", "bd create t -t epic --labels=rc.2,release:1.0.0"],
     ["multiple -l flags", "bd create t -t feature -l rc.1 -l release:1.0.0 -l area:x"],
@@ -172,6 +186,8 @@ describe("createSliceProblems", () => {
     ["a leading-zero slice on a chore", "bd create t -t chore -l rc.01", "malformed slice label rc.01"],
     ["a named slice on a child", "bd create t --parent p --no-inherit-labels -l rc.x", "malformed slice label rc.x"],
     ["a task whose description looks like a selector", "bd create t --description --global", "needs its slice"],
+    ["an unpaired slice through --label", "bd create t --label rc.1", "rc.1 needs a release:X.Y.Z label"],
+    ["two distinct slices across repeated flags", "bd create t -l rc.1 -l rc.2 -l release:3.0.0", "more than one slice label"],
   ]
   for (const [name, command, expected] of flagged)
     test(`flags ${name}`, () => expect(problems(command).join("; ")).toContain(expected))
@@ -223,6 +239,24 @@ describe("bdCreateSliceAdvisory", () => {
     expect(await decide("bd create t", async () => "semver")).toBeUndefined()
     expect(await decide("bd create t", async () => undefined)).toBeUndefined()
     expect(await decide("bd create t", () => Promise.reject(new Error("bd missing")))).toBeUndefined()
+  })
+
+  test("two stores with stalled reads share one deadline", async () => {
+    const started = Date.now()
+    const asked: string[] = []
+    const stalled: ReleaseModelLookup = (site) => {
+      asked.push(site.key)
+      return new Promise(() => {})
+    }
+    expect(await decide("bd create a; bd -C sub create b; bd create c", stalled)).toBeUndefined()
+    const waited = Date.now() - started
+    expect(waited).toBeLessThan(LOOKUP_TIMEOUT_MS + 500)
+    // The second store's read never starts: the shared deadline has passed.
+    expect(asked).toEqual([join(dir, ".beads")])
+    // Control: with fast reads, the same command does read two distinct stores.
+    keys.length = 0
+    await decide("bd create a; bd -C sub create b; bd create c")
+    expect(keys).toEqual([join(dir, ".beads"), join(dir, "sub", ".beads")])
   })
 
   test("gives up on a slow read after its own timeout", async () => {
@@ -280,6 +314,7 @@ describe("bdCreateSliceAdvisory", () => {
     ["a bracket glob", "bd create t -l rc.[12]"],
     ["a tilde", "bd create ~/t"],
     ["a brace expansion", "bd create t -l {rc.1,rc.2}"],
+    ["a quoted CSV label field", `bd create t -l '"rc.1,x"'`],
   ]
   for (const [name, command] of skips)
     test(`skips ${name}`, async () => {

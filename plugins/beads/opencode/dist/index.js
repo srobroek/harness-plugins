@@ -5945,6 +5945,7 @@ var SHORT_VALUE = {
   t: "--type",
   C: "--directory"
 };
+var LONG_ALIASES = { "--label": "--labels" };
 var SELECTORS = ["--directory", "--db", "--database"];
 function readCreateArgs(words) {
   const values = new Map;
@@ -5957,7 +5958,8 @@ function readCreateArgs(words) {
       break;
     if (token.startsWith("--")) {
       const equals = token.indexOf("=");
-      const flag = equals < 0 ? token : token.slice(0, equals);
+      const written = equals < 0 ? token : token.slice(0, equals);
+      const flag = LONG_ALIASES[written] ?? written;
       if (BOOLEAN_LONG[flag] === true)
         booleans.set(flag, equals < 0 || TRUE_VALUES[token.slice(equals + 1)] === true);
       else if (equals >= 0)
@@ -5996,11 +5998,13 @@ function readCreateArgs(words) {
   }
   if (booleans.get("--global") === true)
     selectors.push("--global");
+  const labelValues = values.get("--labels") ?? [];
   return {
     parent: last("--parent") || undefined,
     noInheritLabels: booleans.get("--no-inherit-labels") === true,
     type: TYPE_ALIASES[rawType] ?? rawType,
-    labels: (values.get("--labels") ?? []).flatMap(splitLabels),
+    labels: [...new Set(labelValues.flatMap(splitLabels))],
+    csvQuoted: labelValues.some((value) => /["\\]/.test(value)),
     metadata: last("--metadata"),
     graph: last("--graph"),
     file: last("--file"),
@@ -6047,7 +6051,7 @@ function sliceLabelProblems(bead) {
   return [];
 }
 function skipsCreate(shape) {
-  return shape.help || shape.dryRun || shape.bundled || shape.file !== undefined || shape.graph !== undefined || shape.metadata?.startsWith("@") === true;
+  return shape.help || shape.dryRun || shape.bundled || shape.csvQuoted || shape.file !== undefined || shape.graph !== undefined || shape.metadata?.startsWith("@") === true;
 }
 function problemsOf(shape) {
   if (skipsCreate(shape))
@@ -6112,11 +6116,13 @@ function isLiteralWord(word, source) {
     return true;
   return !word.expands && !/[$`]/.test(raw);
 }
-async function boundedLookup(lookup, site, deadline) {
-  const limit = Math.min(deadline, Date.now() + LOOKUP_TIMEOUT_MS);
+async function boundedLookup(lookup, site, limit) {
+  const remaining = limit - Date.now();
+  if (remaining <= 0)
+    return;
   let timer;
   const timeout = new Promise((done) => {
-    timer = setTimeout(() => done(undefined), Math.max(0, limit - Date.now()));
+    timer = setTimeout(() => done(undefined), remaining);
   });
   try {
     return await Promise.race([lookup(site, limit).catch(() => {
@@ -6128,6 +6134,7 @@ async function boundedLookup(lookup, site, deadline) {
 }
 async function bdCreateSliceAdvisory(command, env, options) {
   const lookup = options.lookup ?? readReleaseModel;
+  const limit = Math.min(options.deadline, Date.now() + LOOKUP_TIMEOUT_MS);
   const notes = [];
   const stores = new Map;
   for (const call of scannedBdCalls(command) ?? []) {
@@ -6148,7 +6155,7 @@ async function bdCreateSliceAdvisory(command, env, options) {
       continue;
     let sliced = stores.get(site.key);
     if (sliced === undefined) {
-      sliced = boundedLookup(lookup, site, options.deadline).then((model) => model === RC_MODEL);
+      sliced = boundedLookup(lookup, site, limit).then((model) => model === RC_MODEL);
       stores.set(site.key, sliced);
     }
     if (await sliced)

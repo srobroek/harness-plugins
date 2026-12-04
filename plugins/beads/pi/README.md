@@ -55,10 +55,15 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    - a create that the write planner did not place on a verified store: a nested or wrapped
      `bd`, `--global`, `--database`, or no ledger in reach
    - a file that the command names: `--graph`, `--metadata @file`, or a markdown batch (`-f`)
+   - a label value with a double quote or a backslash, which bd's CSV reader may unquote
+
+   Labels come from `-l`, `--labels` and bd's hidden `--label` alias. Like bd, the advisory
+   splits each value on commas, trims the entries, drops empty ones and removes duplicates.
 
    The advisory never looks for a store itself. It reads `release.model` from the store
    that the write planner verified, once per store, and only for a create with a problem.
-   It gives up after 2 seconds, and a failed read means no warning.
+   All its reads in one command share a single 2-second deadline, and a failed read means
+   no warning.
 5. Every shell call of a subagent session starts with
    `unset BEADS_ACTOR; export BD_ACTOR='opencode/<root-session>/<agent>/<session>'`.
    A main session gets no prefix. The prefix is fixed text, not a parse of the command:

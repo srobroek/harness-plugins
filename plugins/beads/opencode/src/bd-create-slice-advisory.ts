@@ -29,7 +29,7 @@ import type { ShellWord } from "@srobroek/opencode-lib/beads-shell"
 import { supervise } from "@srobroek/opencode-lib/subprocess"
 import { CUT_METADATA_KEY, isReleaseLabel, RC_MODEL, RELEASE_MODEL_KEY, readSlice } from "./release-labels.ts"
 
-/** The longest the advisory waits for one `release.model` read, so it cannot eat the tool-call budget. */
+/** The longest the advisory waits for `release.model` reads in one command, all stores together, so it cannot eat the tool-call budget. */
 export const LOOKUP_TIMEOUT_MS = 2_000
 
 const CREATE_VERBS: Readonly<Record<string, true>> = { create: true, new: true }
@@ -73,6 +73,8 @@ const SHORT_VALUE: Readonly<Record<string, string>> = {
   t: "--type",
   C: "--directory",
 }
+/** Long names bd 1.3.x accepts for the same flag; `--label` is a hidden alias of `--labels` (checked with `--dry-run`). */
+const LONG_ALIASES: Readonly<Record<string, string>> = { "--label": "--labels" }
 /** Flags that choose the store, as the write lock reads them. */
 const SELECTORS = ["--directory", "--db", "--database"] as const
 
@@ -94,6 +96,8 @@ export type CreateShape = {
   directory: string | undefined
   /** A short-flag bundle or attached value (`-qlx`, `-lrc.1`, `-fbatch.md`), which the advisory does not parse. */
   bundled: boolean
+  /** A label value holds a double quote or a backslash, which bd's CSV reader may unquote; the advisory does not guess. */
+  csvQuoted: boolean
 }
 
 /**
@@ -111,7 +115,8 @@ export function readCreateArgs(words: readonly string[]): CreateShape {
     if (token === "--") break
     if (token.startsWith("--")) {
       const equals = token.indexOf("=")
-      const flag = equals < 0 ? token : token.slice(0, equals)
+      const written = equals < 0 ? token : token.slice(0, equals)
+      const flag = LONG_ALIASES[written] ?? written
       if (BOOLEAN_LONG[flag] === true) booleans.set(flag, equals < 0 || TRUE_VALUES[token.slice(equals + 1)] === true)
       else if (equals >= 0) add(flag, token.slice(equals + 1))
       else if (index + 1 < words.length) add(flag, words[++index] as string)
@@ -144,11 +149,13 @@ export function readCreateArgs(words: readonly string[]): CreateShape {
     if (value !== undefined) selectors.push(flag, value)
   }
   if (booleans.get("--global") === true) selectors.push("--global")
+  const labelValues = values.get("--labels") ?? []
   return {
     parent: last("--parent") || undefined,
     noInheritLabels: booleans.get("--no-inherit-labels") === true,
     type: TYPE_ALIASES[rawType] ?? rawType,
-    labels: (values.get("--labels") ?? []).flatMap(splitLabels),
+    labels: [...new Set(labelValues.flatMap(splitLabels))],
+    csvQuoted: labelValues.some((value) => /["\\]/.test(value)),
     metadata: last("--metadata"),
     graph: last("--graph"),
     file: last("--file"),
@@ -216,6 +223,7 @@ function skipsCreate(shape: CreateShape): boolean {
     shape.help ||
     shape.dryRun ||
     shape.bundled ||
+    shape.csvQuoted ||
     shape.file !== undefined ||
     shape.graph !== undefined ||
     shape.metadata?.startsWith("@") === true
@@ -320,16 +328,17 @@ export function isLiteralWord(word: ShellWord, source: string): boolean {
   return !word.expands && !/[$`]/.test(raw)
 }
 
-/** `lookup`, given up on after {@link LOOKUP_TIMEOUT_MS} or at `deadline`, whichever comes first. */
+/** `lookup`, given up on at `limit`: the whole advisory's one deadline. Past it, no read starts. */
 async function boundedLookup(
   lookup: ReleaseModelLookup,
   site: ReleaseModelSite,
-  deadline: number,
+  limit: number,
 ): Promise<string | undefined> {
-  const limit = Math.min(deadline, Date.now() + LOOKUP_TIMEOUT_MS)
+  const remaining = limit - Date.now()
+  if (remaining <= 0) return undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<undefined>((done) => {
-    timer = setTimeout(() => done(undefined), Math.max(0, limit - Date.now()))
+    timer = setTimeout(() => done(undefined), remaining)
   })
   try {
     return await Promise.race([lookup(site, limit).catch(() => undefined), timeout])
@@ -350,6 +359,8 @@ export async function bdCreateSliceAdvisory(
   options: { targets: BdTargets; lookup?: ReleaseModelLookup; deadline: number },
 ): Promise<string | undefined> {
   const lookup = options.lookup ?? readReleaseModel
+  // One deadline for every read in this command, so stalled stores share one wait.
+  const limit = Math.min(options.deadline, Date.now() + LOOKUP_TIMEOUT_MS)
   const notes: string[] = []
   const stores = new Map<string, Promise<boolean>>()
   for (const call of scannedBdCalls(command) ?? []) {
@@ -366,7 +377,7 @@ export async function bdCreateSliceAdvisory(
     if (site === undefined) continue
     let sliced = stores.get(site.key)
     if (sliced === undefined) {
-      sliced = boundedLookup(lookup, site, options.deadline).then((model) => model === RC_MODEL)
+      sliced = boundedLookup(lookup, site, limit).then((model) => model === RC_MODEL)
       stores.set(site.key, sliced)
     }
     if (await sliced) notes.push(...problems)
