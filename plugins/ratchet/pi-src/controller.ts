@@ -225,6 +225,7 @@ export class Run {
     if (asked.status === "no_ui") return fail("There is no UI to confirm the pilot command. Run the pilot in an interactive or RPC session.")
     if (asked.status === "abort") return fail("The user declined to run the pilot command. Ask what to change.")
     if (asked.status === "revise") return fail(`The user asked for changes: ${asked.feedback || "(no feedback)"}. Call ratchet_init with a new run id and the revised config.`)
+    if (this.state().phase === "finished") return fail("the run finished while the pilot approval was pending; the late answer is ignored")
     // A digest match means the user saw this baseline and worktree: the verified snapshot is kept, not signed again from the current state.
     if (asked.status !== "current") this.deps.authority.record(this.run, { scope: "pilot", config: c, frozen, split: null, budgets: {}, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: asked.key })
     // From here on the pilot runs the confirmed snapshot, not a re-read of the file.
@@ -357,12 +358,15 @@ export class Run {
     if (result.status === "no_ui") return fail("There is no UI to approve the setup and this session holds no approval for it. Approve in an interactive or RPC session.")
     if (result.status === "abort") return fail("The user aborted the setup. Do not start the run; ask what to change.")
     if (result.status === "revise") return fail(`The user asked for changes: ${result.feedback || "(no feedback)"}. The config cannot be edited in place: call ratchet_init with a new run id and the revised config, then ratchet_pilot and ratchet_approve.`)
-    const inRun = s.phase === "running" || s.phase === "approved" || s.pending !== null
+    // The wait can be long: the run may have finished or moved on meanwhile, so the state is read again.
+    const cur = this.state()
+    if (cur.phase === "finished") return fail("the run finished while the approval was pending; the late answer is ignored")
+    const inRun = cur.phase === "running" || cur.phase === "approved" || cur.pending !== null
     // The setup of a run is never revised in place: measurements under another contract do not compare. Only the packet that an earlier session approved may be confirmed again.
-    const restored = inRun && s.approval?.key === result.key
+    const restored = inRun && cur.approval?.key === result.key
     if (inRun && !restored)
       return fail(
-        `The setup differs from the one this run was approved with${s.pending ? ", and a measurement is waiting for its gate" : ""}. Restore the config and the frozen files, or call ratchet_init with a new run id${s.pending ? "; ratchet_finish abandons the waiting measurement" : ""}.`,
+        `The setup differs from the one this run was approved with${cur.pending ? ", and a measurement is waiting for its gate" : ""}. Restore the config and the frozen files, or call ratchet_init with a new run id${cur.pending ? "; ratchet_finish abandons the waiting measurement" : ""}.`,
       )
     if (result.status !== "current") {
       this.deps.authority.record(this.run, { scope: "run", config: c, frozen, split, budgets, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: result.key, destination })
