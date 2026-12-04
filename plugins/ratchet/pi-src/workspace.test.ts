@@ -16,6 +16,7 @@ import {
   resetToBest,
   restoreBranch,
   saveAttemptRef,
+  verifyPinned,
   worktreePathFor,
 } from "./workspace.ts"
 
@@ -199,7 +200,7 @@ describe("worktree identity and git environment", () => {
     const other = join(root, `other${n++}`)
     git(repo, "worktree", "add", "-q", "-b", "ratchet/other", other)
     expect(() => assertRunWorktree({ ...ws, path: other }, { requireBranch: true })).toThrow(/branch/)
-    expect(() => assertRunWorktree({ ...ws, path: other, branch: "ratchet/other" }, { requireBranch: true })).not.toThrow()
+    expect(() => assertRunWorktree({ ...ws, path: other, branch: "ratchet/other" }, { requireBranch: true })).toThrow(/run id/)
   })
   test("an inherited GIT_INDEX_FILE cannot redirect a reset to the user's index", () => {
     const repo = makeRepo()
@@ -308,19 +309,107 @@ describe("frozen hashes fail closed", () => {
       chmodSync(join(ws.path, "locked"), 0o755) // check-test-executables: a directory needs its search bit back
     }
   })
-  test("symlinks hash by target and are never followed", () => {
+  test("a symlink in a frozen path is refused, whatever it points at", () => {
+    const ws = open(makeRepo())
+    const outside = join(root, `outside${n++}`)
+    mkdirSync(outside)
+    writeFileSync(join(outside, "secret"), "1")
+    symlinkSync(join(outside, "secret"), join(ws.path, "linkfile"))
+    expect(() => hashFrozenPaths(ws.path, ["linkfile"])).toThrow(/symlink/)
+    expect(() => hashFrozenPaths(ws.path, ["*"])).toThrow(/symlink/)
+  })
+  test("a symlinked ancestor of a frozen path or glob is refused", () => {
     const ws = open(makeRepo())
     const outside = join(root, `outside${n++}`)
     mkdirSync(outside)
     writeFileSync(join(outside, "secret"), "1")
     symlinkSync(outside, join(ws.path, "linkdir"))
-    symlinkSync(join(outside, "secret"), join(ws.path, "linkfile"))
-    const before = hashFrozenPaths(ws.path, ["linkdir", "linkfile", "*"])
-    expect(Object.keys(before.files)).not.toContain("linkdir/secret")
-    writeFileSync(join(outside, "secret"), "2")
-    expect(frozenHashChanges(before, hashFrozenPaths(ws.path, ["linkdir", "linkfile", "*"]))).toEqual([])
-    rmSync(join(ws.path, "linkfile"))
-    symlinkSync(join(outside, "other"), join(ws.path, "linkfile"))
-    expect(frozenHashChanges(before, hashFrozenPaths(ws.path, ["linkdir", "linkfile", "*"]))).toEqual(["linkfile"])
+    expect(() => hashFrozenPaths(ws.path, ["linkdir"])).toThrow(/symlink/)
+    expect(() => hashFrozenPaths(ws.path, ["linkdir/secret"])).toThrow(/symlink/)
+    expect(() => hashFrozenPaths(ws.path, ["linkdir/*"])).toThrow(/symlink/)
+  })
+  test("a symlink inside a frozen directory is refused", () => {
+    const ws = open(makeRepo())
+    symlinkSync(join(ws.path, "bench.sh"), join(ws.path, "src", "alias"))
+    expect(() => hashFrozenPaths(ws.path, ["src"])).toThrow(/symlink/)
+  })
+  test("a path under a missing directory is plainly missing", () => {
+    const ws = open(makeRepo())
+    expect(hashFrozenPaths(ws.path, ["nope/deeper/file"]).files).toEqual({ "nope/deeper/file": "missing" })
+  })
+})
+
+describe("run worktree identity", () => {
+  test("a destructive command cannot target another linked worktree of the repository", () => {
+    const repo = makeRepo()
+    const ws = open(repo)
+    const base = git(ws.path, "rev-parse", "HEAD")
+    const other = join(root, `other${n++}`)
+    git(repo, "worktree", "add", "-q", "--detach", other)
+    writeFileSync(join(other, "precious.txt"), "mine")
+    expect(() => checkoutCommit({ ...ws, path: other }, base)).toThrow(/identity/)
+    expect(() => restoreBranch({ ...ws, path: other })).toThrow(/identity/)
+    expect(() => resetToBest({ ...ws, path: other }, base)).toThrow()
+    expect(existsSync(join(other, "precious.txt"))).toBe(true)
+  })
+  test("a branch that does not match the run id is refused even while detached", () => {
+    const ws = open(makeRepo())
+    const base = git(ws.path, "rev-parse", "HEAD")
+    expect(() => checkoutCommit({ ...ws, branch: "ratchet/other" }, base)).toThrow(/run id/)
+    expect(() => restoreBranch({ ...ws, run: "other", branch: "ratchet/other" })).toThrow(/no longer exists/)
+  })
+  test("the identity holds while the worktree is detached at a pinned commit", () => {
+    const ws = open(makeRepo())
+    const base = git(ws.path, "rev-parse", "HEAD")
+    checkoutCommit(ws, base)
+    expect(() => assertRunWorktree(ws, { requireBranch: false })).not.toThrow()
+  })
+})
+
+describe("pinned tree verification", () => {
+  test("verifyPinned accepts the clean pinned tree and refuses a dirty or moved one", () => {
+    const ws = open(makeRepo())
+    const base = git(ws.path, "rev-parse", "HEAD")
+    checkoutCommit(ws, base)
+    expect(() => verifyPinned(ws, base)).not.toThrow()
+    writeFileSync(join(ws.path, "stray.txt"), "x")
+    expect(() => verifyPinned(ws, base)).toThrow(/not clean/)
+    rmSync(join(ws.path, "stray.txt"))
+    writeFileSync(join(ws.path, "src", "a.ts"), "changed\n")
+    expect(() => verifyPinned(ws, base)).toThrow(/not clean/)
+    git(ws.path, "checkout", "--", "src/a.ts")
+    writeFileSync(join(ws.path, "src", "a.ts"), "export const a = 2\n")
+    const tip = commitAttempt(ws, "moved")
+    expect(() => verifyPinned(ws, base)).toThrow(/pinned commit/)
+    expect(() => verifyPinned(ws, tip)).not.toThrow()
+  })
+  test("checkoutCommit leaves the pinned tree even after a harness dirtied the previous one", () => {
+    const ws = open(makeRepo())
+    const base = git(ws.path, "rev-parse", "HEAD")
+    checkoutCommit(ws, base)
+    writeFileSync(join(ws.path, "src", "a.ts"), "dirty\n")
+    writeFileSync(join(ws.path, "left-behind.txt"), "x")
+    checkoutCommit(ws, base)
+    expect(readFileSync(join(ws.path, "src", "a.ts"), "utf8")).toBe("export const a = 1\n")
+    expect(existsSync(join(ws.path, "left-behind.txt"))).toBe(false)
+  })
+})
+
+describe("change detection edge cases", () => {
+  test("a double star matches a path with a newline in it", () => {
+    expect(globToRegExp("src/**").test("src/line\nbreak/x.ts")).toBe(true)
+    expect(checkChangePaths(["src/line\nbreak.ts"], ["src/**"]).ok).toBe(true)
+  })
+  test("a modified submodule is reported even when its ignore setting says all", () => {
+    const sub = makeRepo()
+    const ws = open(makeRepo())
+    git(ws.path, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "vendor")
+    git(ws.path, "config", "-f", ".gitmodules", "submodule.vendor.ignore", "all")
+    git(ws.path, "config", "submodule.vendor.ignore", "all")
+    git(ws.path, "add", "-A")
+    const best = commitAttempt(ws, "add submodule")
+    writeFileSync(join(ws.path, "vendor", "src", "a.ts"), "export const a = 7\n")
+    git(join(ws.path, "vendor"), "commit", "-qam", "inner")
+    expect(changedFiles(ws, best)).toContain("vendor")
   })
 })
