@@ -12,6 +12,7 @@
     "directory": "plugins/child-gates/pi"
   },
   "files": [
+    "CHANGELOG.md",
     "LICENSE",
     "README.md",
     "child-gates-plan.js",
