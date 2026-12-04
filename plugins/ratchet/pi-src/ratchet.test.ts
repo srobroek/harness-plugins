@@ -436,6 +436,51 @@ describe("review fixes: analyzer spend", () => {
     expect(r?.content[0]?.text).toContain("max_usd")
     expect(launched.length).toBe(before)
   })
+  test("a capped deferred finish keeps blocking subagents and charging turns until publication settles", async () => {
+    const { f, ctx, worktree } = await activate(repo("pubcap"), "pubcap", { stop: { max_usd: 5 } })
+    approved(worktree, "pubcap")
+    const file = statePath(worktree, "pubcap")
+    // The deferred finish wrote the report and marked the run finished; the holdout and the pull request are still to run.
+    const s = readState(file)
+    if (!s) throw new Error("no state")
+    s.phase = "finished"
+    s.publishRequested = true
+    writeState(file, s)
+    const launch = () => Promise.all((f.handlers.get("tool_call") ?? []).map((h) => h({ type: "tool_call", toolName: "subagent", toolCallId: "tc", input: { agent: "a", task: "t" } }, ctx)))
+    const turn = () => Promise.all((f.handlers.get("message_end") ?? []).map((h) => h({ type: "message_end", message: { role: "assistant", provider: "p", model: "m", usage: { input: 1, output: 1, cost: { total: 0.5 } } } }, ctx)))
+    const isBlocked = (rs: unknown[]) => rs.some((r) => (r as { block?: boolean } | undefined)?.block === true)
+    const ledger = () => {
+      try {
+        return readFileSync(join(runDir(worktree, "pubcap"), "spend.jsonl"), "utf8").trim().split("\n").filter(Boolean).length
+      } catch {
+        return 0
+      }
+    }
+    expect(isBlocked(await launch())).toBe(true)
+    await turn()
+    expect(ledger()).toBe(1)
+    // Publication settles: `published` is written and the marker cleared.
+    const done = readState(file)
+    if (!done) throw new Error("no state")
+    done.published = { finalNote: "n", pr: { status: "off", detail: "d" } }
+    done.publishRequested = false
+    writeState(file, done)
+    expect(isBlocked(await launch())).toBe(false)
+    await turn()
+    expect(ledger()).toBe(1)
+  })
+  test("a background analyzer pending at finish is recorded as unknown spend, and its late cost still reaches the ledger", async () => {
+    const { f, ctx, worktree } = await activate(repo("pendfin"), "pendfin")
+    approved(worktree, "pendfin")
+    await Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "t", input: { agent: "x", task: "t" }, details: { mode: "single", runId: "bg-f", asyncId: "bg-f", results: [] } }, ctx)))
+    const fin = await f.tools.get("ratchet_finish")?.execute("3", {}, undefined, undefined, ctx)
+    const report = readFileSync((fin?.details as { report: string } | undefined)?.report ?? "", "utf8")
+    expect(report).toContain("WARNING: the cost of analyzer run bg-f")
+    for (const h of f.busHandlers.get("subagent:async-complete") ?? []) h({ runId: "bg-f", totalCost: { inputTokens: 1, outputTokens: 1, costUsd: 0.4 } })
+    const lines = readFileSync(join(runDir(worktree, "pendfin"), "spend.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    expect(lines.map((l) => l.cost_usd)).toEqual([0.4])
+    expect(readState(statePath(worktree, "pendfin"))?.unknownSpend).toEqual(["bg-f"])
+  })
   describe("background analyzer", () => {
     const receipt = (f: ReturnType<typeof fakePi>, ctx: unknown, id: string) =>
       Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "t", input: { agent: "x", task: "t" }, details: { mode: "single", runId: id, asyncId: id, results: [] } }, ctx)))

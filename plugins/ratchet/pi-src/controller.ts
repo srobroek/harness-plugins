@@ -229,6 +229,18 @@ export class Run {
     return c !== undefined && c.stop.maxUsd !== null
   }
 
+  /** Analyzer run ids launched in the background whose completion has not arrived. The adapter supplies them. */
+  pendingAnalyzerIds: () => string[] = () => []
+
+  /**
+   * Whether the run still spends: not finished, or finished with the final holdout and pull request still
+   * to settle. The marker is persisted, so a reload mid-publication keeps it until `published` is written.
+   */
+  spending(): boolean {
+    const s = this.state()
+    return s.phase !== "finished" || (s.publishRequested === true && !s.published)
+  }
+
   /** Record an analyzer run that finished without a recoverable cost. */
   markUnknownSpend(key: string): void {
     const s = this.state()
@@ -1115,6 +1127,8 @@ export class Run {
     const ws = this.ws(s)
     this.backToBranch(s)
     resetToBest(ws, s.best.sha)
+    // A background analyzer still running has an unknown cost: say so in the report instead of dropping it.
+    for (const id of this.pendingAnalyzerIds()) if (!(s.unknownSpend ?? []).includes(id)) s.unknownSpend = [...(s.unknownSpend ?? []), id]
     const warning = this.unknownSpendWarning(s)
     const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null)) + warning
     writeTextAtomic(reportPath(this.worktree, this.run), report)
@@ -1169,7 +1183,19 @@ export class Run {
     const s = this.state()
     if (s.phase !== "finished") return out
     if (s.published) return ok(`${out.text}\n${this.publishedText(s)}`)
-    const p = await this.publish(signal)
+    // Until publication settles the run still spends: the marker is persisted and cleared when `published` is written.
+    s.publishRequested = true
+    this.save(s)
+    let p: Outcome
+    try {
+      p = await this.publish(signal)
+    } finally {
+      const cur = this.state()
+      if (cur.publishRequested) {
+        cur.publishRequested = false
+        this.save(cur)
+      }
+    }
     return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}\n${p.text}`, details: { ...out.details, ...p.details } }
   }
 
