@@ -3,7 +3,6 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, sep } from "node:path"
-import { procAvailable } from "./proc.ts"
 import { armsForRound, buildSchedule, dropStage, promoteStage, type RunnerConfig, recoverPromotions, runMeasurement, settleInflight } from "./runner.ts"
 import { checkoutCommit, commitAttempt, createRunWorkspace, type RunWorkspace, restoreBranch } from "./workspace.ts"
 
@@ -19,6 +18,17 @@ beforeAll(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 let counter = 0
+/** Independent of the code under test: a regression of `procAvailable()` on Linux must fail, not skip. */
+const hostHasProc = existsSync("/proc/self/stat") && existsSync("/proc/self/cwd")
+const hostHasSetsid = Bun.which("setsid") !== null
+/** Signal a group this test started; it may already be gone, which is the only error to ignore. */
+const killGroup = (pgid: number): void => {
+  try {
+    process.kill(-pgid, "SIGKILL")
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e
+  }
+}
 function fresh(): { dir: string; runDir: string; cwd: string } {
   const dir = join(root, `t${counter++}`)
   const runDir = join(dir, "run")
@@ -1217,14 +1227,14 @@ await runMeasurement({ run: "r1", command: ${JSON.stringify(command)}, runDir: $
           },
         }),
       )
-    if (!procAvailable()) {
+    if (!hostHasProc) {
       // Without /proc the group id cannot be proven to be the recorded harness (README.md, Runner): fail closed.
       try {
         await expect(next()).rejects.toThrow("no /proc to prove it is the recorded harness")
         expect(sawAlive).toEqual([])
         expect(records(t.runDir)).toHaveLength(1)
       } finally {
-        process.kill(-harness, "SIGKILL") // the group this test's child started
+        killGroup(harness) // the group this test's child started
       }
       return
     }
@@ -1248,15 +1258,18 @@ await runMeasurement({ run: "r1", command: ${JSON.stringify(command)}, runDir: $
     mkdirSync(join(t.runDir, ".inflight"), { recursive: true })
     const rec = { owner: { pid: 2_000_000_000 }, pid: leader.pid, startedAt: new Date().toISOString(), attemptDir, variant: "v1", cases: ["x"], rep: 0 }
     writeFileSync(join(t.runDir, ".inflight", "0.json"), JSON.stringify(rec))
-    if (!procAvailable()) {
+    if (!hostHasProc) {
       // Without /proc the group id cannot be proven to be the recorded harness (README.md, Runner): fail closed.
       try {
         await expect(settleInflight(t.runDir, 200)).rejects.toThrow("no /proc to prove it is the recorded harness")
         expect(alive(leader.pid)).toBe(true)
         expect(records(t.runDir)).toEqual(["0.json"])
       } finally {
-        process.kill(-leader.pid, "SIGKILL") // the group this test started
-        await leader.exited
+        try {
+          killGroup(leader.pid) // the group this test started
+        } finally {
+          await leader.exited
+        }
       }
       return
     }
@@ -1373,7 +1386,7 @@ describe("review round 10: path components, detached helpers", () => {
   ]
   for (const [name, spawnHelper] of helperCases) {
     // Linux only: finding a helper outside the group needs /proc, and macOS has no setsid (README.md, Runner).
-    test.skipIf(!procAvailable())(`a daemonized helper with its cwd in RATCHET_OUT is stopped before the record goes (${name})`, async () => {
+    test.skipIf(!hostHasProc || !hostHasSetsid)(`a daemonized helper with its cwd in RATCHET_OUT is stopped before the record goes (${name})`, async () => {
       const t = fresh()
       const far = join(t.dir, "far")
       const command = `${spawnHelper(far)}; sleep 0.3; echo METRIC m=1`
@@ -1397,7 +1410,7 @@ describe("review round 10: path components, detached helpers", () => {
   }
 
   // Linux only: finding a marked helper outside the recorded group needs /proc (README.md, Runner).
-  test.skipIf(!procAvailable())("recovery stops a marked helper although the recorded group is long gone", async () => {
+  test.skipIf(!hostHasProc)("recovery stops a marked helper although the recorded group is long gone", async () => {
     const t = fresh()
     const attemptDir = join(t.runDir, "v1", "out", "seg", "0", "0")
     mkdirSync(attemptDir, { recursive: true })
