@@ -48,7 +48,7 @@ describe("the gate plan", () => {
 	test("lists each registered package with its version, the sha256 of each extension it registered, and its filter", () => {
 		const reader: PackageReader = (name) =>
 			name === "gates" ? { piExtensions: ["./a.ts", "./b.ts"], version: "1.2.3", resolveExtension: (extension) => `/pkg${extension.slice(1)}` } : undefined
-		const registration = { extensions: [{ id: "cg-g-1", path: "/pkg/b.ts" }], registeredPackages: ["gates"], missingPackages: ["other"], brokenPackages: [], retiredPackages: [] }
+		const registration = { extensions: [{ id: "cg-g-1", path: "/pkg/b.ts" }], registeredPackages: ["gates"], missingPackages: ["other"], brokenPackages: [], retiredPackages: [], retiredState: { listed: [], installed: [] } }
 		const built = buildGatePlan(reader, registration, {
 			problemCount: 0,
 			hash: (file) => (file === "/pkg/b.ts" ? H("b") : H("0")),

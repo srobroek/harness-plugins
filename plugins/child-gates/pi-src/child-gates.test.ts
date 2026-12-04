@@ -13,6 +13,7 @@ import {
   gitCommit,
   type PackageReader,
   readExtraPackages,
+  retiredNotice,
   withFailureSentinel,
 } from "./child-gates/registration.ts"
 import { SENTINEL_SOURCE } from "./child-gates/sentinel-source.ts"
@@ -187,6 +188,23 @@ describe("child-gates registration plan", () => {
     test("installed and listed: noticed once", () => {
       expectNoticeOnly(buildRegistrationPlan(readerFor(installed), [safety]))
     })
+  })
+
+  test("the notice matches the detected state", () => {
+    const safety = "@srobroek/pi-safety"
+    const chezmoi = "@srobroek/pi-chezmoi-editor"
+    const listedOnly = retiredNotice({ listed: [safety], installed: [] })
+    expect(listedOnly).toContain("remove it from child-gates.extraPackages")
+    expect(listedOnly).not.toContain("pi remove")
+    const installedOnly = retiredNotice({ listed: [], installed: [safety] })
+    expect(installedOnly).toContain("pi remove npm:@srobroek/pi-safety")
+    expect(installedOnly).not.toContain("extraPackages")
+    const both = retiredNotice({ listed: [safety], installed: [safety] })
+    expect(both).toContain("extraPackages")
+    expect(both).toContain("pi remove")
+    expect(retiredNotice({ listed: [], installed: [chezmoi] })).toBeUndefined()
+    expect(retiredNotice({ listed: [], installed: [] })).toBeUndefined()
+    expect(retiredNotice({ listed: [safety], installed: [] })).not.toContain("skills only")
   })
 
   test("other skills-only extras stay fail-closed", () => {

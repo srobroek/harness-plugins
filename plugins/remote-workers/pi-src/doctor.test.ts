@@ -228,6 +228,32 @@ describe("project package drift", () => {
   })
 })
 
+describe("retired packages", () => {
+  const safety = "pkg\tuser\tnpm:@srobroek/pi-safety\t1.0.0\n"
+  const withSafety = (text: string) => text.replace("probe_done\t1\n", `${safety}probe_done\t1\n`)
+
+  test("a retired package home lists and the machine lacks is an advisory, not a failure or a fix", async () => {
+    const updates = recorder()
+    const remote: Transport = { machine: "builder", run: async () => ok(probeText()) }
+    const home: Transport = { machine: "home", run: async () => ok(withSafety(probeText()).replace("builder", "home").replace("id-builder", "id-home")) }
+    const report = await doctor({ machine: "builder", fix: true }, remote, home, { update: updates.update })
+    const packages = report.checks.find((entry) => entry.name === "packages")
+    expect(report.ok).toBe(true)
+    expect(packages?.status).toBe("warn")
+    expect(packages?.detail).toContain("advisory: user npm:@srobroek/pi-safety is retired")
+    expect(updates.calls).toEqual([])
+    expect(report.fix?.stillBehind).toBeUndefined()
+  })
+
+  test("real package drift still fails next to a retired one", async () => {
+    const remote: Transport = { machine: "builder", run: async () => ok(probeText({ version: "1.0.0" })) }
+    const home: Transport = { machine: "home", run: async () => ok(withSafety(probeText()).replace("builder", "home").replace("id-builder", "id-home")) }
+    const report = await doctor({ machine: "builder" }, remote, home)
+    expect(report.ok).toBe(false)
+    expect(report.checks.find((entry) => entry.name === "packages")?.detail).toContain("user npm:gates")
+  })
+})
+
 describe("home identity", () => {
   test("a saved machine that is the home host, or of unknown identity, is never updated", async () => {
     for (const [shape, error] of [

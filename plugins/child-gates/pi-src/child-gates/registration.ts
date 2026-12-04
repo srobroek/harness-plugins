@@ -41,12 +41,33 @@ export type PackageReader = (name: string) => {
   resolveExtension(extension: string): string | undefined
 } | undefined
 
-/** Packages whose Pi extension was retired (skills only now) or whose package was deleted; listing one is ignored with a migration warning. */
-export const RETIRED_PACKAGES: readonly string[] = ["@srobroek/pi-chezmoi-editor", "@srobroek/pi-safety"]
+const DELETED_PACKAGE = "@srobroek/pi-safety"
+
+/** Packages whose Pi extension was retired or whose package was deleted (pi-safety); listing one is ignored with a migration warning. */
+export const RETIRED_PACKAGES: readonly string[] = ["@srobroek/pi-chezmoi-editor", DELETED_PACKAGE]
+
+/** The migration guidance for the retired packages found, matching whether each is listed, installed or both; undefined when none. */
+export function retiredNotice(state: RegistrationPlan["retiredState"]): string | undefined {
+  // pi-safety's package was deleted, so an installed copy should go; chezmoi-editor still ships skills, so only its listing is stale.
+  const names = [...new Set([...state.listed, ...state.installed.filter((name) => name === DELETED_PACKAGE)])]
+  if (names.length === 0) return undefined
+  const parts = names.map((name) => {
+    const listed = state.listed.includes(name)
+    const installed = name === DELETED_PACKAGE && state.installed.includes(name)
+    const actions = [
+      ...(listed ? ["remove it from child-gates.extraPackages"] : []),
+      ...(installed ? ["uninstall it with `pi remove npm:" + name + "` (or delete it from the settings packages)"] : []),
+    ]
+    return `${name}: ${actions.join(" and ")}`
+  })
+  return `ignored retired package${names.length === 1 ? "" : "s"} (never registered): ${parts.join("; ")}`
+}
 
 export type RegistrationPlan = {
   /** Retired package names the configuration lists or pi still has installed; ignored, never fatal. */
   retiredPackages: string[]
+  /** The retired packages the configuration lists, and those pi has installed; either set may overlap the other. */
+  retiredState: { listed: string[]; installed: string[] }
   extensions: Array<{ id: string; path: string }>
   registeredPackages: string[]
   missingPackages: string[]
@@ -81,6 +102,7 @@ export function buildRegistrationPlan(
   const missingPackages: string[] = []
   const brokenPackages: RegistrationPlan["brokenPackages"] = []
   const retiredPackages: string[] = []
+  const retiredState: RegistrationPlan["retiredState"] = { listed: [], installed: [] }
   const seenPackages = new Set<string>()
   const seenPaths = new Set(skipPaths)
 
@@ -89,6 +111,7 @@ export function buildRegistrationPlan(
     seenPackages.add(name)
     if (RETIRED_PACKAGES.includes(name)) {
       retiredPackages.push(name)
+      retiredState.listed.push(name)
       continue
     }
     const installed = readPackage(name)
@@ -125,10 +148,12 @@ export function buildRegistrationPlan(
 
   // An installed retired package is noticed even when the configuration never lists it; it is never registered.
   for (const name of RETIRED_PACKAGES) {
-    if (!seenPackages.has(name) && readPackage(name)) retiredPackages.push(name)
+    if (!readPackage(name)) continue
+    retiredState.installed.push(name)
+    if (!seenPackages.has(name)) retiredPackages.push(name)
   }
 
-  return { extensions, registeredPackages, missingPackages, brokenPackages, retiredPackages }
+  return { extensions, registeredPackages, missingPackages, brokenPackages, retiredPackages, retiredState }
 }
 
 /** `plan` with the sentinel last, when a package is broken or `problems` keeps the gates out of force. */

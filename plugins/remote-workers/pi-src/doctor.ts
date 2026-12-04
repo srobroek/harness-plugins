@@ -154,18 +154,39 @@ export function piCheck(home: Probe, remote: Probe): Check {
 export const PROJECT_DRIFT_HINT =
   "project packages are not updated by fix (it runs pi update --extensions --no-approve from $HOME); trust the clone, then run `pi update --extensions` in it"
 
+/**
+ * Packages the child-gates plugin ignores because they were deleted or retired; a copy home still lists is never
+ * compared. Keep in step with RETIRED_PACKAGES in plugins/child-gates/pi-src/child-gates/registration.ts (plugins
+ * do not import each other).
+ */
+const RETIRED_PACKAGES: readonly string[] = ["@srobroek/pi-safety"]
+
+/** Whether a probe key (`<scope> <source>`, the source `npm:<name>` with an optional `@version`) names a retired package. */
+function isRetired(key: string): boolean {
+  const source = key.slice(key.indexOf(" ") + 1)
+  return RETIRED_PACKAGES.some((name) => source === `npm:${name}` || source.startsWith(`npm:${name}@`))
+}
+
+/** The comparable packages home lists: every one but the retired. */
+function comparable(home: Probe): [string, string][] {
+  return [...home.packages].filter(([name]) => !isRetired(name))
+}
+
 /** The packages home lists that are missing or at another version on the machine. */
 export function packageDrift(home: Probe, remote: Probe): { name: string; project: boolean }[] {
-  return [...home.packages]
+  return comparable(home)
     .filter(([name, version]) => remote.packages.get(name) !== version)
     .map(([name]) => ({ name, project: name.startsWith("project ") }))
 }
 
 export function packagesCheck(home: Probe, remote: Probe): Check {
   if (home.packages.size === 0) return check("packages", "skip", "home lists no pi packages")
+  const retired = [...home.packages.keys()].filter(isRetired)
+  const advisory = retired.length === 0 ? "" : `; advisory: ${retired.join(", ")} is retired and not compared (remove it from home's pi settings)`
+  const listed = comparable(home)
   const problems: string[] = []
   let behind = false
-  for (const [name, version] of home.packages) {
+  for (const [name, version] of listed) {
     const there = remote.packages.get(name)
     if (there === undefined) problems.push(`${name}: missing`)
     else if (there !== version) {
@@ -173,9 +194,13 @@ export function packagesCheck(home: Probe, remote: Probe): Check {
       if (compareVersions(version, there) === -1) behind = true
     }
   }
-  if (problems.length === 0) return check("packages", "pass", `${home.packages.size} packages match`)
+  if (problems.length === 0) {
+    return retired.length === 0
+      ? check("packages", "pass", `${listed.length} packages match`)
+      : check("packages", "warn", `${listed.length} packages match${advisory}`)
+  }
   const project = packageDrift(home, remote).some((entry) => entry.project) ? `; ${PROJECT_DRIFT_HINT}` : ""
-  return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}${project}`)
+  return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}${project}${advisory}`)
 }
 
 /** The valid plans of both sides, or undefined when either side has none. */
@@ -446,7 +471,7 @@ export async function syncGates(
 /** The instruction for the user when home holds older pi or packages than the machine. */
 export function homeHintFor(home: Probe, remote: Probe): string | undefined {
   const piBehind = home.pi !== "" && remote.pi !== "" && compareVersions(home.pi, remote.pi) === -1
-  const packagesBehind = [...home.packages].some(([name, version]) => {
+  const packagesBehind = comparable(home).some(([name, version]) => {
     const there = remote.packages.get(name)
     return there !== undefined && compareVersions(version, there) === -1
   })
