@@ -68,7 +68,12 @@ export function normalCdf(x: number): number {
 }
 
 /** One split's test: its standard error and degrees of freedom. */
-export type MdePart = { se: number; df: number }
+export type MdePart = {
+  se: number
+  df: number
+  /** Largest magnitude of the original measurements: the gate's rounding tolerance scales with it. */
+  scale: number
+}
 
 export type MdeOptions = {
   /** Number of targets sharing the alpha through Holm; the strictest step uses `alpha / tests`. */
@@ -105,7 +110,7 @@ export function noncentralTSurvival(crit: number, df: number, ncp: number): numb
 /** Probability that one split's one-sided test passes when the true gain is `gain`. */
 export function testPower(part: MdePart, alpha: number, gain: number, options: MdeOptions = {}): number {
   const { tests = 1, minEffect = 0 } = options
-  if (part.se === 0) return exceeds(gain, minEffect) ? 1 : 0
+  if (part.se === 0) return exceeds(gain, minEffect, part.scale) ? 1 : 0
   const crit = tQuantile(1 - alpha / tests, part.df)
   return noncentralTSurvival(crit, part.df, (gain - minEffect) / part.se)
 }
@@ -151,15 +156,16 @@ export function mdeJoint(parts: readonly MdePart[], alpha: number, options: MdeO
 export function mdeFromStandardError(
   se: number,
   df: number,
+  scale: number,
   alpha: number,
   options: MdeOptions & { splits?: number } = {},
 ): number {
-  return mdeJoint(Array.from({ length: options.splits ?? 1 }, () => ({ se, df })), alpha, options)
+  return mdeJoint(Array.from({ length: options.splits ?? 1 }, () => ({ se, df, scale })), alpha, options)
 }
 
 /** The test of a paired comparison: `sd` of the per-case differences over `n` pairs. NaN below 2 pairs. */
-export function pairedPart(sd: number, n: number): MdePart {
-  return n < 2 ? { se: Number.NaN, df: Number.NaN } : { se: sd / Math.sqrt(n), df: n - 1 }
+export function pairedPart(sd: number, n: number, scale: number): MdePart {
+  return n < 2 ? { se: Number.NaN, df: Number.NaN, scale } : { se: sd / Math.sqrt(n), df: n - 1, scale }
 }
 
 /** Smallest arm size for which a Welch comparison has a standard deviation, and so an MDE. */
@@ -172,19 +178,31 @@ export const MIN_WELCH_N = 2
  * `MIN_WELCH_N` per arm. The standard error is computed on standard deviations scaled by the larger one,
  * so squaring cannot underflow or overflow.
  */
-export function welchPart(sdCandidate: number, nCandidate: number, sdReference: number, nReference: number): MdePart {
-  if (nCandidate < MIN_WELCH_N || nReference < MIN_WELCH_N) return { se: Number.NaN, df: Number.NaN }
+export function welchPart(
+  sdCandidate: number,
+  nCandidate: number,
+  sdReference: number,
+  nReference: number,
+  measurementScale: number,
+): MdePart {
+  if (nCandidate < MIN_WELCH_N || nReference < MIN_WELCH_N) return { se: Number.NaN, df: Number.NaN, scale: measurementScale }
   const df = Math.min(nCandidate, nReference) - 1
   const scale = Math.max(Math.abs(sdCandidate), Math.abs(sdReference))
-  if (scale === 0) return { se: 0, df }
+  if (scale === 0) return { se: 0, df, scale: measurementScale }
   const se = scale * Math.sqrt((sdCandidate / scale) ** 2 / nCandidate + (sdReference / scale) ** 2 / nReference)
-  return { se, df }
+  return { se, df, scale: measurementScale }
 }
 
 /** MDE of a paired comparison at the given power. */
-export function mdePaired(sd: number, n: number, alpha: number, options: MdeOptions & { splits?: number } = {}): number {
-  const { se, df } = pairedPart(sd, n)
-  return mdeFromStandardError(se, df, alpha, options)
+export function mdePaired(
+  sd: number,
+  n: number,
+  scale: number,
+  alpha: number,
+  options: MdeOptions & { splits?: number } = {},
+): number {
+  const part = pairedPart(sd, n, scale)
+  return mdeFromStandardError(part.se, part.df, scale, alpha, options)
 }
 
 /** MDE of a Welch comparison of two arms with the given standard deviations and sizes. */
@@ -193,9 +211,10 @@ export function mdeWelch(
   nCandidate: number,
   sdReference: number,
   nReference: number,
+  scale: number,
   alpha: number,
   options: MdeOptions & { splits?: number } = {},
 ): number {
-  const { se, df } = welchPart(sdCandidate, nCandidate, sdReference, nReference)
-  return mdeFromStandardError(se, df, alpha, options)
+  const part = welchPart(sdCandidate, nCandidate, sdReference, nReference, scale)
+  return mdeFromStandardError(part.se, part.df, scale, alpha, options)
 }

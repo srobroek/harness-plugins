@@ -22,9 +22,10 @@ export type Comparison = {
   df: number
   /**
    * Largest magnitude of the original measurements behind `mean` (baseline and candidate values). The
-   * rounding tolerance of every comparison scales with it, not with the difference. Absent: 0.
+   * rounding tolerance of every comparison scales with it, not with the difference. Required: a
+   * comparison without its measurement scale would take a one-ULP artifact for an effect.
    */
-  scale?: number
+  scale: number
 }
 
 /** Largest magnitude of the given measurements, ignoring non-finite ones. */
@@ -137,8 +138,16 @@ export function orient(direction: Direction, rawDifference: number): number {
 /** Whether the comparison can carry an interval or a test (at least 2 samples). */
 export const hasInterval = (c: Comparison): boolean => Number.isFinite(c.se) && Number.isFinite(c.df)
 
-/** Mean oriented difference of already oriented paired samples, with a Student-t standard error. */
-export function pairedComparison(orientedDiffs: readonly number[], scale = 0): Comparison {
+/** One oriented paired difference and the largest magnitude of the two measurements it came from. */
+export type PairedDifference = { diff: number; magnitude: number }
+
+/**
+ * Mean oriented difference of paired samples, with a Student-t standard error. The comparison's
+ * `scale` is derived from the original measurements of the pairs, so it cannot be left out.
+ */
+export function pairedComparison(pairs: readonly PairedDifference[]): Comparison {
+  const orientedDiffs = pairs.map((p) => p.diff)
+  const scale = maxMagnitude(pairs.map((p) => p.magnitude))
   const n = orientedDiffs.length
   const m = mean(orientedDiffs)
   const sd = stableSd(orientedDiffs)
@@ -189,8 +198,8 @@ export function pairedCaseDifferences(
   metric: string,
   candidate: CaseMeans,
   reference: CaseMeans,
-): { caseId: string; diff: number; magnitude: number }[] {
-  const out: { caseId: string; diff: number; magnitude: number }[] = []
+): (PairedDifference & { caseId: string })[] {
+  const out: (PairedDifference & { caseId: string })[] = []
   for (const caseId of Object.keys(candidate).sort()) {
     const a = Object.hasOwn(candidate, caseId) ? candidate[caseId]?.[metric] : undefined
     const b = Object.hasOwn(reference, caseId) ? reference[caseId]?.[metric] : undefined

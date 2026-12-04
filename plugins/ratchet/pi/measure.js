@@ -781,12 +781,31 @@ function publishRows(file, slots, fresh) {
 ` : "");
   renameSync(tmp, file);
 }
-function freshOutDir(parent, alsoAvoid) {
+var ATTEMPTS_FILE = ".attempts";
+function nextAttemptId(runRoot) {
+  const file = join2(runRoot, ATTEMPTS_FILE);
+  let last = -1;
+  try {
+    const n = Number.parseInt(readFileSync2(file, "utf8"), 10);
+    if (Number.isSafeInteger(n) && n >= 0)
+      last = n;
+  } catch {}
+  const id = last + 1;
+  mkdirSync2(runRoot, { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, String(id));
+  renameSync(tmp, file);
+  return id;
+}
+function freshOutDir(runRoot, base, outRel) {
+  const parent = join2(base, outRel);
   mkdirSync2(parent, { recursive: true });
-  for (let n = 0;; n++) {
-    const dir = join2(parent, String(n));
-    if (alsoAvoid !== undefined && existsSync2(join2(alsoAvoid, String(n))))
+  for (;; ) {
+    const id = String(nextAttemptId(runRoot));
+    const places = [join2(runRoot, outRel, id), ...subdirs(join2(runRoot, ".staging")).map((s) => join2(runRoot, ".staging", s, outRel, id))];
+    if (places.some((p) => existsSync2(p)))
       continue;
+    const dir = join2(parent, id);
     try {
       mkdirSync2(dir);
       return dir;
@@ -918,7 +937,18 @@ function rowsOf(file, slots) {
   }
   return rows;
 }
+var isInside = (dir, path) => {
+  const rel = relative(dir, path);
+  return rel === "" || !rel.startsWith("..") && !isAbsolute(rel);
+};
 var subdirs = (dir) => existsSync2(dir) ? readdirSync2(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : [];
+function survivingFindings(file, variantDir, slots, fresh) {
+  const recorded = new Set(fresh.map((r) => resolve2(variantDir, String(r.path ?? ""))));
+  return rowsOf(file, slots).filter((r) => {
+    const path = resolve2(variantDir, String(r.path ?? ""));
+    return existsSync2(path) && !recorded.has(path);
+  });
+}
 function mergeVariant(staged, live, old, scheduled) {
   if (!existsSync2(live)) {
     mkdirSync2(dirname2(live), { recursive: true });
@@ -947,10 +977,13 @@ function mergeVariant(staged, live, old, scheduled) {
     const to = join2(live, name);
     if (!existsSync2(from) && !existsSync2(to))
       continue;
-    publishRows(to, slots, rowsOf(from, slots));
+    const fresh = rowsOf(from, slots);
+    if (name === "traces.jsonl")
+      fresh.push(...survivingFindings(to, live, slots, fresh));
+    publishRows(to, slots, fresh);
   }
 }
-function applyCommit(runDir, stage) {
+function applyCommit(runDir, stage, onStep) {
   let record;
   try {
     record = JSON.parse(readFileSync2(commitFile(runDir, stage), "utf8"));
@@ -969,9 +1002,29 @@ function applyCommit(runDir, stage) {
     const slots = new Set((scheduled[variant] ?? []).map(slotKey));
     mergeVariant(from, join2(resolve2(runDir), variant), join2(old, variant), slots);
   }
+  onStep?.("merged");
+  if (existsSync2(staged))
+    renameSync(staged, trashPath(runDir, stage));
+  onStep?.("staged-renamed");
   rmSync(old, { recursive: true, force: true });
-  rmSync(staged, { recursive: true, force: true });
+  onStep?.("old-removed");
+  removeTrash(runDir);
+  onStep?.("trash-removed");
   rmSync(commitFile(runDir, stage), { force: true });
+}
+var TRASH_MARK = ".trash-";
+var trashDir = (runDir) => join2(resolve2(runDir), ".commits");
+var trashPath = (runDir, stage) => {
+  mkdirSync2(trashDir(runDir), { recursive: true });
+  return join2(trashDir(runDir), `${stage}${TRASH_MARK}${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+};
+function removeTrash(runDir) {
+  const dir = trashDir(runDir);
+  if (!existsSync2(dir))
+    return;
+  for (const name of readdirSync2(dir))
+    if (name.includes(TRASH_MARK))
+      rmSync(join2(dir, name), { recursive: true, force: true });
 }
 function recoverPromotions(runDir) {
   const dir = join2(resolve2(runDir), ".commits");
@@ -983,6 +1036,7 @@ function recoverPromotions(runDir) {
       if (STAGE_NAME.test(stage))
         applyCommit(runDir, stage);
     }
+  removeTrash(runDir);
 }
 var worktreeLocks = new Map;
 async function lockWorktree(key) {
@@ -1035,7 +1089,10 @@ async function runMeasurement(cfg) {
   }
   if (cfg.stage !== undefined)
     writeManifest(runDir, schedule);
-  out.traceViolations = loadTraceFindings(runDir, cfg.arms.map((a) => a.variant));
+  const liveRoot = resolve2(cfg.runDir);
+  const variantNames = cfg.arms.map((a) => a.variant);
+  const seenTraces = new Set;
+  out.traceViolations = [...loadTraceFindings(runDir, variantNames), ...cfg.stage === undefined ? [] : loadTraceFindings(liveRoot, variantNames)].filter((f) => !seenTraces.has(f.path) && seenTraces.add(f.path));
   const ctl = new AbortController;
   const onCallerAbort = () => ctl.abort();
   if (cfg.signal?.aborted)
@@ -1048,7 +1105,7 @@ async function runMeasurement(cfg) {
   };
   const runLocked = async (unit) => {
     const outRel = join2(unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0]), String(unit.rep));
-    const outDir = freshOutDir(join2(runDir, outRel), cfg.stage === undefined ? undefined : join2(resolve2(cfg.runDir), outRel));
+    const outDir = freshOutDir(resolve2(cfg.runDir), runDir, outRel);
     const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }));
     const env = stripGitLocalVars({
       ...process.env,
@@ -1099,7 +1156,9 @@ async function runMeasurement(cfg) {
         ...all
       ];
       const variantDir = join2(runDir, unit.variant);
-      publishRows(join2(variantDir, "traces.jsonl"), slotKeys, all.map((f) => ({ ...f, path: relative(variantDir, f.path) })));
+      const liveVariant = join2(liveRoot, unit.variant);
+      const own = cfg.stage === undefined ? all : all.filter((f) => !isInside(liveVariant, f.path));
+      publishRows(join2(variantDir, "traces.jsonl"), slotKeys, own.map((f) => ({ ...f, path: relative(variantDir, f.path) })));
       return all;
     };
     if (!checkoutFailed) {

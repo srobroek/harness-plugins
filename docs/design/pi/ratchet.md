@@ -208,6 +208,8 @@ The gate runs after each measurement. It reads the rows of the candidate, of its
 6. A target that is neither `up` nor `down` is `flat`.
 7. With intervals off, the verdicts come from point estimates: `up` when the gain exceeds the minimum effect, `down` when the loss exceeds it.
 
+Measurements are binary floating point; a change whose effect equals a budget or minimum effect exactly in decimal may fall on either side of it. The gate's rounding tolerance scales with the original measurements, which covers one-ULP artifacts, not every decimal tie.
+
 Error control holds per round, not per run. Over 20 rounds, a 5% false-keep rate per round allows about one false keep on average. The report states this. The rerun of a `test up, train flat` round is a second look at the same data, and the report labels a keep after a rerun as such.
 
 With intervals on, each comparison needs at least 2 samples: 2 paired cases per split, 2 paired blocks for a single case, or 2 reps per arm for Welch. With fewer, `ratchet_attempt` reports a refused gate and names the missing slots. The pilot checks this before approval, so a preset that cannot form an interval is not offered.
