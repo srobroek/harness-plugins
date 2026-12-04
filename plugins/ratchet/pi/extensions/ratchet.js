@@ -236,17 +236,17 @@ function piDialogChannel(ctx, setupFile) {
   return {
     name: "pi-dialog",
     async ask(req, signal) {
-      const answer = await raceAbort(dialog(req), signal);
+      const answer = await raceAbort(dialog(req, signal), signal);
       return signal?.aborted ? { kind: "abort" } : answer;
     }
   };
-  async function dialog(req) {
+  async function dialog(req, signal) {
     {
       if (req.packet.stage === "pick") {
         const ids = pickMemberIds(req.packet);
         mkdirSync(dirname(setupFile), { recursive: true });
         writeFileSync(setupFile, req.markdown);
-        const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [...ids, ABORT]);
+        const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [...ids, ABORT], { signal });
         return choice !== undefined && ids.includes(choice) ? { kind: "choose", member: choice } : { kind: "abort" };
       }
       const kind = dialogKind(ctx);
@@ -260,7 +260,7 @@ function piDialogChannel(ctx, setupFile) {
       }
       mkdirSync(dirname(setupFile), { recursive: true });
       writeFileSync(setupFile, req.markdown);
-      const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [APPROVE, REVISE, ABORT]);
+      const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [APPROVE, REVISE, ABORT], { signal });
       if (choice === APPROVE)
         return { kind: "approve" };
       if (choice === REVISE)
@@ -6169,6 +6169,8 @@ Nothing was published: ${why}. The report is local; pick a member and push its b
         this.save(cur);
       }
     }
+    if (signal?.aborted && !this.state().published)
+      this.revokePick();
     return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked.text ? `
 ${picked.text}` : ""}
 ${p.text}`, details: { ...out.details, ...p.details } };
@@ -6179,7 +6181,17 @@ ${p.text}`, details: { ...out.details, ...p.details } };
       cur.publishRequested = false;
       this.save(cur);
     }
+    this.revokePick();
     return fail(PUBLICATION_INTERRUPTED);
+  }
+  revokePick() {
+    const cur = this.state();
+    const f = cur.frontier;
+    if (!f?.pick || cur.published)
+      return;
+    f.pickNote = `the pick of ${f.pick.id} was withdrawn by a cancellation; the user is asked again`;
+    f.pick = undefined;
+    this.save(cur);
   }
   frontierLine(f, left) {
     const gone = left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : "";

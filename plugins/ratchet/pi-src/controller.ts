@@ -1409,6 +1409,8 @@ export class Run {
         this.save(cur)
       }
     }
+    // A cancel before the push withdraws the consent the pick gave: a retried finish asks again.
+    if (signal?.aborted && !this.state().published) this.revokePick()
     return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked.text ? `\n${picked.text}` : ""}\n${p.text}`, details: { ...out.details, ...p.details } }
   }
 
@@ -1421,7 +1423,18 @@ export class Run {
       cur.publishRequested = false
       this.save(cur)
     }
+    this.revokePick()
     return fail(PUBLICATION_INTERRUPTED)
+  }
+
+  /** A cancel is not consent to publish: forget the recorded pick (the results and pick.md stay) so the user is asked again. */
+  private revokePick(): void {
+    const cur = this.state()
+    const f = cur.frontier
+    if (!f?.pick || cur.published) return
+    f.pickNote = `the pick of ${f.pick.id} was withdrawn by a cancellation; the user is asked again`
+    f.pick = undefined
+    this.save(cur)
   }
 
   /** The frontier state in one line for the gate message. */

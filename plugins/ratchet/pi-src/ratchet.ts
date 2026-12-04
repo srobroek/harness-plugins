@@ -26,7 +26,7 @@ type Ctx = {
   ui: {
     notify(m: string, t?: "info" | "warning" | "error"): void
     setWidget(key: string, lines: string[] | undefined): void
-    select(title: string, options: string[]): Promise<string | undefined>
+    select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>
     input(title: string, placeholder?: string): Promise<string | undefined>
     custom<T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (r: T) => void) => unknown): Promise<T>
   }

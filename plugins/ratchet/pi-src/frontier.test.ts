@@ -883,6 +883,83 @@ describe("frontier run on a temporary repository", () => {
     expect(all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
   })
 
+  test("a cancel after the pick withdraws it: a retried finish asks again and nothing is pushed without an answer", async () => {
+    const all: string[][] = []
+    const runCmd: Deps["runCmd"] = (cmd, args, cwd) => {
+      all.push([cmd, ...args])
+      if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: `${git(cwd ?? ".", ...args)}\n`, stderr: "" }
+      return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "", stderr: "" }
+    }
+    const h = await running("fr-c5", { pr: "ready" }, { runCmd })
+    round(h, m(20, 150), BASE)
+    h.run.finish()
+    remeasured(h, { baseline: BASE, v1: m(21, 150) })
+    const abort = new AbortController()
+    // The user picks m0, then the call is canceled before the push.
+    const picker = { name: "picker", ask: async () => {
+        abort.abort()
+        return { kind: "choose" as const, member: "m0" }
+      },
+    }
+    const first = await h.run.finishAndPublish(abort.signal, pickCtx("m0"), [picker])
+    expect(first.ok).toBe(false)
+    expect(first.text).toContain("publication interrupted")
+    expect(h.run.state().frontier?.pick).toBeUndefined()
+    expect(h.run.state().frontier?.members.length).toBeGreaterThan(1)
+    expect(all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+    // The retry asks again; with no answer nothing goes out.
+    const none = pickCtx("")
+    none.ui.select = async (title: string, options: string[]) => {
+      none.asked.push({ title, options })
+      return undefined as never
+    }
+    const retry = await h.run.finishAndPublish(undefined, none)
+    expect(none.asked).toHaveLength(1)
+    expect(retry.text).toContain("Nothing was published")
+    expect(all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+  })
+
+  test("aborting the deferred pick dismisses the host dialog through the select signal", async () => {
+    const all: string[][] = []
+    const runCmd: Deps["runCmd"] = (cmd, args, cwd) => {
+      all.push([cmd, ...args])
+      if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: `${git(cwd ?? ".", ...args)}\n`, stderr: "" }
+      return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : "", stderr: "" }
+    }
+    const h = await running("fr-c6", { pr: "ready" }, { runCmd })
+    round(h, m(20, 150), BASE)
+    h.run.finish()
+    remeasured(h, { baseline: BASE, v1: m(21, 150) })
+    let closed = false
+    let opened = false
+    const ui = {
+      // Resolves only when the host is told to dismiss it.
+      select: (_t: string, _o: string[], opts?: { signal?: AbortSignal }) =>
+        new Promise<string | undefined>((resolve) => {
+          opened = true
+          opts?.signal?.addEventListener(
+            "abort",
+            () => {
+              closed = true
+              resolve(undefined)
+            },
+            { once: true },
+          )
+        }),
+      input: async () => "",
+      custom: async () => undefined as never,
+    }
+    const abort = new AbortController()
+    const pending = h.run.finishAndPublish(abort.signal, { mode: "rpc", hasUI: true, ui })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(opened).toBe(true)
+    abort.abort()
+    const out = await pending
+    expect(closed).toBe(true)
+    expect(out.ok).toBe(false)
+    expect(all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+  })
+
   test("a pick that throws clears the publication request, stops the spend guard and says nothing was published", async () => {
     const h = await running("fr-p1", { pr: "ready" })
     round(h, m(20, 150), BASE)

@@ -234,7 +234,7 @@ export type DialogContext = {
   mode: string
   hasUI: boolean
   ui: {
-    select(title: string, options: string[]): Promise<string | undefined>
+    select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>
     input(title: string, placeholder?: string): Promise<string | undefined>
     custom<T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (r: T) => void) => unknown): Promise<T>
   }
@@ -322,19 +322,19 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
   return {
     name: "pi-dialog",
     async ask(req, signal) {
-      const answer = await raceAbort(dialog(req), signal)
+      const answer = await raceAbort(dialog(req, signal), signal)
       // An answer that arrives after a cancel is not accepted.
       return signal?.aborted ? { kind: "abort" } : answer
     },
   }
-  async function dialog(req: ApprovalRequest): Promise<ApprovalAnswer> {
+  async function dialog(req: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalAnswer> {
     {
       if (req.packet.stage === "pick") {
         // A pick is a structured choice: a select of member ids. Nothing typed ever selects a member.
         const ids = pickMemberIds(req.packet)
         mkdirSync(dirname(setupFile), { recursive: true })
         writeFileSync(setupFile, req.markdown)
-        const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [...ids, ABORT])
+        const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [...ids, ABORT], { signal })
         return choice !== undefined && ids.includes(choice) ? { kind: "choose", member: choice } : { kind: "abort" }
       }
       const kind = dialogKind(ctx)
@@ -347,7 +347,7 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
       // The confirm text carries everything the user decides on, so what is approved is what is shown. The file is an audit copy only.
       mkdirSync(dirname(setupFile), { recursive: true })
       writeFileSync(setupFile, req.markdown)
-      const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [APPROVE, REVISE, ABORT])
+      const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [APPROVE, REVISE, ABORT], { signal })
       if (choice === APPROVE) return { kind: "approve" }
       if (choice === REVISE) return { kind: "revise", feedback: (await ctx.ui.input("What should change in the setup?")) ?? "" }
       return { kind: "abort" }
