@@ -16,6 +16,7 @@
     "LICENSE",
     "README.md",
     "agents",
+    "commands",
     "extensions",
     "formulas",
     "skills"
@@ -35,6 +36,9 @@
     ],
     "skills": [
       "./skills"
+    ],
+    "prompts": [
+      "./commands"
     ],
     "subagents": {
       "agents": [

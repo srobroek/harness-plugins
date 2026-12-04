@@ -673,7 +673,9 @@
             "ledger-auditor-fast",
             "ledger-auditor-high"
           ],
-          "commands": [],
+          "commands": [
+            "beads-overview"
+          ],
           "rules": [],
           "hooks": [
             "PreToolUse",
@@ -696,7 +698,9 @@
           "agents": [
             "ledger-auditor"
           ],
-          "commands": [],
+          "commands": [
+            "beads-overview"
+          ],
           "rules": [],
           "hooks": [],
           "tools": [],
