@@ -6,10 +6,16 @@
  * The gate's test is one-sided at `alpha / tests` (Holm's first step, the strictest) on
  * `(gain - minEffect) / se`. A true gain `d` gives that statistic the non-centrality
  * `(d - minEffect) / se`. A split gate needs every split to pass, so its power is the product of the
- * splits' powers at the same true gain (the splits hold disjoint cases, so they are independent).
+ * splits' powers at the same true gain. That product is conditional on the splits' measurements being
+ * independent: the cases are disjoint, but shared measurement drift can correlate them, so it is an
+ * estimate of the joint power, not a guarantee.
  *
- * The Welch comparison uses the Satterthwaite df for its df, and its standard error as `se`. That
- * approximation is checked against simulation in `power.test.ts`.
+ * The Welch comparison uses the Satterthwaite df for its df, and its standard error as `se`. The gate's
+ * df is itself random, so a fixed-df power is only trusted from `MIN_WELCH_N` samples per arm; below
+ * that the Welch MDE is declined (NaN). The approximation is checked against simulation in `power.test.ts`.
+ *
+ * Power is computed by conditioning on the chi distribution of the variance estimate, which stays
+ * accurate at large non-centrality where the AS 243 series underflows.
  */
 
 import { logGamma, regularizedBeta, tCdf, tQuantile } from "./stats.ts"
@@ -114,12 +120,35 @@ export type MdeOptions = {
   minEffect?: number
 }
 
+/**
+ * P(T > crit) for T non-central t with `df` and non-centrality `ncp`, by integrating the normal tail
+ * over the chi density of the scale: `T = (Z + ncp) / S`, with `S = sqrt(V / df)` and `V ~ chi2(df)`.
+ * Stable for any `ncp`; Simpson's rule on a fixed grid.
+ */
+export function noncentralTSurvival(crit: number, df: number, ncp: number): number {
+  if (!(df > 0) || Number.isNaN(crit) || Number.isNaN(ncp)) return Number.NaN
+  const root = Math.sqrt(df)
+  const hi = root + 14
+  const steps = 4000
+  const h = hi / steps
+  const logNorm = -((df / 2 - 1) * Math.LN2 + logGamma(df / 2))
+  // The chi density of x times P(Z > crit * x / sqrt(df) - ncp).
+  const f = (x: number) => {
+    const tail = 1 - normalCdf((crit * x) / root - ncp)
+    if (x <= 0) return df === 1 ? Math.exp(logNorm) * tail : 0
+    return Math.exp(logNorm + (df - 1) * Math.log(x) - (x * x) / 2) * tail
+  }
+  let sum = f(0) + f(hi)
+  for (let i = 1; i < steps; i++) sum += f(i * h) * (i % 2 === 0 ? 2 : 4)
+  return Math.min(1, Math.max(0, (sum * h) / 3))
+}
+
 /** Probability that one split's one-sided test passes when the true gain is `gain`. */
 export function testPower(part: MdePart, alpha: number, gain: number, options: MdeOptions = {}): number {
   const { tests = 1, minEffect = 0 } = options
   if (part.se === 0) return gain > minEffect ? 1 : 0
   const crit = tQuantile(1 - alpha / tests, part.df)
-  return 1 - noncentralTCdf(crit, part.df, (gain - minEffect) / part.se)
+  return noncentralTSurvival(crit, part.df, (gain - minEffect) / part.se)
 }
 
 /**
@@ -129,21 +158,28 @@ export function testPower(part: MdePart, alpha: number, gain: number, options: M
 export function mdeJoint(parts: readonly MdePart[], alpha: number, options: MdeOptions = {}): number {
   const { power = 0.8, minEffect = 0 } = options
   if (parts.length === 0 || parts.some((p) => !(p.df > 0) || !(p.se >= 0))) return Number.NaN
-  const joint = (gain: number) => parts.reduce((acc, p) => acc * testPower(p, alpha, gain, options), 1)
   const widest = Math.max(...parts.map((p) => p.se))
   if (widest === 0) return minEffect
-  let lo = minEffect
-  let hi = minEffect + widest
+  // Solve in units of the widest standard error, so the answer does not depend on the metric's unit.
+  const norm = parts.map((p) => ({ se: p.se / widest, df: p.df }))
+  const crit = norm.map((p) => tQuantile(1 - alpha / (options.tests ?? 1), p.df))
+  const joint = (x: number) =>
+    norm.reduce(
+      (acc, p, i) => acc * (p.se === 0 ? (x > 0 ? 1 : 0) : noncentralTSurvival(crit[i] as number, p.df, x / p.se)),
+      1,
+    )
+  let lo = 0
+  let hi = 1
   for (let i = 0; i < 80 && joint(hi) < power; i++) {
     lo = hi
-    hi = minEffect + (hi - minEffect) * 2
+    hi *= 2
   }
-  for (let i = 0; i < 200 && hi - lo > 1e-12 * Math.max(1, Math.abs(hi)); i++) {
+  for (let i = 0; i < 200 && hi - lo > 1e-12 * Math.max(1, hi); i++) {
     const mid = (lo + hi) / 2
     if (joint(mid) < power) lo = mid
     else hi = mid
   }
-  return (lo + hi) / 2
+  return minEffect + ((lo + hi) / 2) * widest
 }
 
 /** MDE from one standard error and df, repeated over `splits` identical splits that must all pass. */
@@ -161,9 +197,15 @@ export function pairedPart(sd: number, n: number): MdePart {
   return n < 2 ? { se: Number.NaN, df: Number.NaN } : { se: sd / Math.sqrt(n), df: n - 1 }
 }
 
-/** The test of a Welch comparison of two arms: Satterthwaite df. NaN below 2 per arm. */
+/** Smallest arm size for which a fixed-df Welch power is trusted (the gate's df is random). */
+export const MIN_WELCH_N = 5
+
+/**
+ * The test of a Welch comparison of two arms: Satterthwaite df. NaN below `MIN_WELCH_N` per arm, where
+ * the gate's sample-dependent df and cutoff make a fixed-df 80% MDE overstate the power.
+ */
 export function welchPart(sdCandidate: number, nCandidate: number, sdReference: number, nReference: number): MdePart {
-  if (nCandidate < 2 || nReference < 2) return { se: Number.NaN, df: Number.NaN }
+  if (nCandidate < MIN_WELCH_N || nReference < MIN_WELCH_N) return { se: Number.NaN, df: Number.NaN }
   const qA = sdCandidate ** 2 / nCandidate
   const qB = sdReference ** 2 / nReference
   const df =

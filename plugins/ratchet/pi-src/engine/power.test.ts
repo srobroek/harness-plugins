@@ -159,4 +159,29 @@ describe("minimum detectable effect at true 80% power", () => {
     expect(detected / sims).toBeLessThan(0.84)
     expect(mdeWelch(1, 1, 1, 5, 0.05)).toBeNaN()
   })
+
+  test("declines the Welch MDE at tiny arms, where the gate's random df overstates fixed-df power", () => {
+    expect(mdeWelch(1, 2, 1, 2, 0.05)).toBeNaN()
+    expect(mdeWelch(1, 4, 1, 4, 0.05)).toBeNaN()
+    expect(mdeWelch(1, 5, 1, 5, 0.05)).toBeGreaterThan(0)
+  })
+
+  test("stays correct at large non-centrality (Holm over 10 targets, two pairs)", () => {
+    const mde = mdePaired(1, 2, 0.05, { tests: 10 })
+    expect(mde).toBeGreaterThan(39 / Math.SQRT2)
+    const r = rng(11)
+    const sims = 20000
+    let detected = 0
+    const crit = tQuantile(1 - 0.005, 1)
+    for (let i = 0; i < sims; i++) {
+      const c = pairedComparison(r.sample(2, mde, 1))
+      if ((c.mean / c.se) > crit) detected++
+    }
+    expect(detected / sims).toBeGreaterThan(0.77)
+    expect(detected / sims).toBeLessThan(0.83)
+  })
+
+  test("the MDE scales exactly with the metric's unit", () => {
+    for (const k of [1e-14, 1e-6, 1e9]) expect(mdeFromStandardError(k, 5, 0.05) / k).toBeCloseTo(mdeFromStandardError(1, 5, 0.05), 8)
+  })
 })
