@@ -1,8 +1,8 @@
-// The Pi pr-reviewer reads untrusted pull request content, so this gate holds it to the same
-// surface as its OpenCode allowlist: the two `gh` reads its prompt names, one command per call,
-// and `read` of the skill files pi-subagents gives the child. Every other bash command and every
-// other read is refused. The gate acts only in a pr-reviewer child session; the agent's `tools`
-// list already keeps every other tool away from it.
+// The Pi pr-reviewer reads untrusted pull request content, so this gate holds its `bash` and `read`
+// calls to the two `gh` reads its prompt names, one command per call, and to the skill files
+// pi-subagents gives the child. Every other bash command and every other read is refused. The agent
+// carries no `tools` allowlist, so other tools are not restricted: the prompt asks the child to use
+// only the two reads as guidance. The gate acts only in a pr-reviewer child session.
 
 import { realpathSync } from "node:fs"
 import { homedir } from "node:os"

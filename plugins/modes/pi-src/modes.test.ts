@@ -264,6 +264,23 @@ describe("the status tool", () => {
     expect(result.content[0]?.text).toContain(join(home, PI_SCRATCH.worktrees, "repo", "debug-<slug>"))
   })
 
+  test("a mode agent's child gets it activated on top of the tools it inherits", async () => {
+    const pi = fakePi({ prompt: '<active_agent name="debug"/>', parent: "/s/root.jsonl" })
+    await pi.emit("before_agent_start")
+    expect(pi.active()).toEqual([...USER_TOOLS, STATUS_TOOL])
+    await pi.emit("before_agent_start")
+    expect(pi.active()).toEqual([...USER_TOOLS, STATUS_TOOL])
+  })
+
+  test("another agent's child and the main session keep their tools", async () => {
+    const coder = fakePi({ prompt: '<active_agent name="coder"/>', parent: "/s/root.jsonl" })
+    await coder.emit("before_agent_start")
+    expect(coder.active()).toEqual(USER_TOOLS)
+    const main = fakePi()
+    await main.emit("before_agent_start")
+    expect(main.active()).toEqual(USER_TOOLS)
+  })
+
   test("is all OMP gets: no /mode and no guard", async () => {
     const pi = fakePi({ omp: true, prompt: '<active_agent name="debug"/>', parent: "/s/root.jsonl" })
     expect(pi.tools.map((tool) => tool.name)).toEqual([STATUS_TOOL])
