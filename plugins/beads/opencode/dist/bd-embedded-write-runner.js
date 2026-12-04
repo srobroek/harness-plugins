@@ -1033,12 +1033,26 @@ function closeSites(command) {
     const beadsDir = leadingAssignments(invocation.position.argv).findLast((word) => word.startsWith("BEADS_DIR="))?.slice("BEADS_DIR=".length);
     const shape = {
       verb: invocation.verb,
-      args: args.slice(invocation.globals.length + 1),
+      args: shellArgs(invocation.position.raw, invocation.verb, invocation.globals) ?? args.slice(invocation.globals.length + 1),
       globals: invocation.globals
     };
     out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape });
   }
   return out;
+}
+function shellArgs(raw, verb, globals) {
+  const item = scanShell(raw).items.find((entry) => entry.kind === "command");
+  if (item === undefined || item.kind !== "command")
+    return;
+  const words = item.words.map((word) => word.value);
+  const lead = [...globals, verb];
+  for (let at = 0;at < words.length; at++) {
+    if ((words[at]?.split("/").pop() ?? "") !== "bd")
+      continue;
+    if (lead.every((word, offset) => words[at + 1 + offset] === word))
+      return words.slice(at + 1 + lead.length);
+  }
+  return;
 }
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 function leadingAssignments(argv) {

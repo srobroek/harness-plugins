@@ -536,6 +536,10 @@ export async function admitBdMutation(
     if (target === undefined ? !storeExcluded(command, cwd, env) : "unresolved" in target)
       return { block: true, reason: UNPLACED_WRITE }
     if (target === undefined || "unresolved" in target) continue
+    // `bd init` and `bd bootstrap` create the database a store's gates live in: before it exists
+    // there is nothing to verify, and verifying would refuse the very command that creates it.
+    if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] === true && !hasDatabase(target.store ?? target.beadsDir ?? join(target.cwd, ".beads")))
+      continue
     const site = { cwd: target.cwd, env: storeEnvironment(env, target.store ?? target.beadsDir), store: target.store }
     sites.set(`${site.cwd}\0${site.env.BEADS_DIR ?? ""}`, site)
   }
@@ -547,6 +551,20 @@ export async function admitBdMutation(
     notice = admission?.notice === undefined ? (notice ?? admission) : admission
   }
   return notice
+}
+
+/** Verbs that create or adopt a ledger's database. */
+const LEDGER_CREATING_VERBS: Readonly<Record<string, true>> = { init: true, bootstrap: true }
+
+/** Whether a store directory holds a database yet: the embedded `embeddeddolt/` or the server-mode `dolt/`. */
+function hasDatabase(store: string): boolean {
+  return ["embeddeddolt", "dolt"].some((name) => {
+    try {
+      return statSync(join(store, name)).isDirectory()
+    } catch {
+      return false
+    }
+  })
 }
 
 /**

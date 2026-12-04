@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { resolveBdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { closeInvocations as findCloseInvocations, parse, tokenizeShell } from "@srobroek/opencode-lib/beads-shell"
 import { type BdShowRun, decideBdCloseParsed, denyReason, setBdShowRunForTests } from "./bd-close-gate.ts"
 
@@ -356,6 +360,31 @@ describe("decideBdCloseParsed", () => {
     }))
     expect(await decideBdClose("bd close bdp-2b", "/other/repo")).toEqual(expect.objectContaining({ block: true }))
     expect(await decideBdClose("bd close bdp-2b", process.cwd())).toBeUndefined()
+  })
+
+  test("a close with a redirection is looked up in the directory the command changes to", async () => {
+    // The command-position parser keeps `2>&1`, `2>/dev/null` and `> file` among a close's
+    // words; the write planner does not. The target must still match, or the lookup falls back
+    // to the session's directory, where there may be no ledger.
+    const repo = mkdtempSync(join(tmpdir(), "close-gate-redirect-"))
+    try {
+      mkdirSync(join(repo, ".beads"))
+      writeFileSync(join(repo, ".beads", "metadata.json"), '{"backend":"dolt","dolt_mode":"embedded"}')
+      const store = realpathSync(join(repo, ".beads"))
+      const seen: { cwd: string; store: string | undefined }[] = []
+      setBdShowRunForTests((_argv, cwd, _deadline, env) => {
+        seen.push({ cwd, store: env?.BEADS_DIR })
+        return { exitCode: 0, stdout: JSON.stringify([row("x-1", "task")]) }
+      })
+      for (const tail of ["2>&1 | tail -1", "2>/dev/null", "> out.txt", "2> err.txt | grep -v Warning"]) {
+        const command = `cd ${repo} && bd close x-1 --reason "done, see log" ${tail}`
+        const targets = resolveBdTargets(command, "/session/elsewhere", {})
+        expect(await decideBdCloseParsed(parse(command), "/session/elsewhere", undefined, {}, targets)).toBeUndefined()
+      }
+      expect(seen).toEqual(Array(4).fill({ cwd: realpathSync(repo), store }))
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
   })
 })
 

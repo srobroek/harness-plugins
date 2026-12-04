@@ -13,6 +13,8 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    `--skip-hooks` when an existing hook is a binary executable.
 2. Gate admission: a mutating `bd` command waits for its store's automatic gates
    to be verified (`bd gate list`, plus `bd gate check` when one could resolve).
+   `bd init` and `bd bootstrap` skip this while the store has no database yet
+   (no `embeddeddolt/` or `dolt/` directory), because there are no gates to verify.
 3. An unparseable command is refused.
 4. `bd edit` is refused: it opens `$EDITOR` and hangs the session.
 5. `bd update --status closed|done` is refused in favour of `bd close --reason`.
@@ -84,7 +86,8 @@ planner follows what the command does before the write:
 - a command-local `BEADS_DIR=`
 
 Gate admission, the close gate's `bd show` lookup and the write lock share one
-resolution of that target, by the store's real path. The runner checks every write's
+resolution of that target, by the store's real path. A redirection such as `2>&1` or
+`> file` does not change the target. The runner checks every write's
 store path again just before `bd` starts.
 
 The gates refuse these writes:

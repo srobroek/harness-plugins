@@ -12,6 +12,7 @@ import {
   type ParsedInvocation,
   type ParseFailure,
   parse,
+  scanShell,
 } from "./shell-command.ts"
 
 export {
@@ -139,12 +140,31 @@ export function closeSites(command: string): CloseSite[] {
       ?.slice("BEADS_DIR=".length)
     const shape = {
       verb: invocation.verb,
-      args: args.slice(invocation.globals.length + 1),
+      args: shellArgs(invocation.position.raw, invocation.verb, invocation.globals) ?? args.slice(invocation.globals.length + 1),
       globals: invocation.globals,
     }
     out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape })
   }
   return out
+}
+
+/**
+ * The words after `bd <globals> <verb>` as the shell scanner reads `raw`, the way the write
+ * planner keys its targets. The command-position parser keeps redirections such as `2>&1`,
+ * `2>/dev/null` or `> out.txt` among the arguments; the scanner does not, so a close with a
+ * redirection would miss its target and be looked up in the session's directory. Undefined
+ * when the scanner does not see the same `bd` invocation.
+ */
+function shellArgs(raw: string, verb: string, globals: string[]): string[] | undefined {
+  const item = scanShell(raw).items.find((entry) => entry.kind === "command")
+  if (item === undefined || item.kind !== "command") return undefined
+  const words = item.words.map((word) => word.value)
+  const lead = [...globals, verb]
+  for (let at = 0; at < words.length; at++) {
+    if ((words[at]?.split("/").pop() ?? "") !== "bd") continue
+    if (lead.every((word, offset) => words[at + 1 + offset] === word)) return words.slice(at + 1 + lead.length)
+  }
+  return undefined
 }
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/

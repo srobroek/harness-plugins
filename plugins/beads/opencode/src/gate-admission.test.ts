@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import {
@@ -351,6 +351,59 @@ describe("admitBdMutation after a literal cd", () => {
     try {
       expect(await admitBdMutation(command, root, {}, admitter, Date.now() + 1_000)).toBeUndefined()
       expect(calls).toEqual([[join(root, "sub"), join(realpathSync(root), "sub", ".beads")]])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("admitBdMutation for a store without a database", () => {
+  /** A checkout whose `.beads/` holds config but no database, as a fresh clone or worktree has. */
+  function freshCheckout(database?: "embeddeddolt" | "dolt"): string {
+    const root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-admit-fresh-")))
+    mkdirSync(join(root, ".beads"))
+    writeFileSync(join(root, ".beads", "metadata.json"), '{"backend":"dolt","dolt_mode":"embedded"}')
+    if (database !== undefined) mkdirSync(join(root, ".beads", database))
+    return root
+  }
+
+  function recordingAdmitter(calls: string[]): GateAdmitter {
+    return {
+      admit: async (cwd: string) => {
+        calls.push(cwd)
+        return { block: true, reason: "automatic beads gates could not be verified: no beads database found" }
+      },
+    } as unknown as GateAdmitter
+  }
+
+  test.each(["bd bootstrap --yes", "bd init --skip-hooks"])("admits %j without verifying gates that cannot exist yet", async (command) => {
+    const root = freshCheckout()
+    const calls: string[] = []
+    try {
+      expect(await admitBdMutation(command, root, {}, recordingAdmitter(calls), Date.now() + 1_000)).toBeUndefined()
+      expect(calls).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("still verifies other writes to that store", async () => {
+    const root = freshCheckout()
+    const calls: string[] = []
+    try {
+      expect(await admitBdMutation("bd create x", root, {}, recordingAdmitter(calls), Date.now() + 1_000)).toMatchObject({ block: true })
+      expect(calls).toEqual([root])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test.each(["embeddeddolt", "dolt"] as const)("verifies bd bootstrap once the store has a %s database", async (database) => {
+    const root = freshCheckout(database)
+    const calls: string[] = []
+    try {
+      expect(await admitBdMutation("bd bootstrap --yes", root, {}, recordingAdmitter(calls), Date.now() + 1_000)).toMatchObject({ block: true })
+      expect(calls).toEqual([root])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

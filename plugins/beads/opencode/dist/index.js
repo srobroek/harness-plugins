@@ -1009,12 +1009,26 @@ function closeSites(command) {
     const beadsDir = leadingAssignments(invocation.position.argv).findLast((word) => word.startsWith("BEADS_DIR="))?.slice("BEADS_DIR=".length);
     const shape = {
       verb: invocation.verb,
-      args: args.slice(invocation.globals.length + 1),
+      args: shellArgs(invocation.position.raw, invocation.verb, invocation.globals) ?? args.slice(invocation.globals.length + 1),
       globals: invocation.globals
     };
     out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape });
   }
   return out;
+}
+function shellArgs(raw, verb, globals) {
+  const item = scanShell(raw).items.find((entry) => entry.kind === "command");
+  if (item === undefined || item.kind !== "command")
+    return;
+  const words = item.words.map((word) => word.value);
+  const lead = [...globals, verb];
+  for (let at = 0;at < words.length; at++) {
+    if ((words[at]?.split("/").pop() ?? "") !== "bd")
+      continue;
+    if (lead.every((word, offset) => words[at + 1 + offset] === word))
+      return words.slice(at + 1 + lead.length);
+  }
+  return;
 }
 var ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 function leadingAssignments(argv) {
@@ -4048,6 +4062,8 @@ async function admitBdMutation(command, cwd, env, admitter, deadline, targetEnab
       return { block: true, reason: UNPLACED_WRITE };
     if (target === undefined || "unresolved" in target)
       continue;
+    if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] === true && !hasDatabase(target.store ?? target.beadsDir ?? join2(target.cwd, ".beads")))
+      continue;
     const site = { cwd: target.cwd, env: storeEnvironment(env, target.store ?? target.beadsDir), store: target.store };
     sites.set(`${site.cwd}\x00${site.env.BEADS_DIR ?? ""}`, site);
   }
@@ -4061,6 +4077,16 @@ async function admitBdMutation(command, cwd, env, admitter, deadline, targetEnab
     notice = admission?.notice === undefined ? notice ?? admission : admission;
   }
   return notice;
+}
+var LEDGER_CREATING_VERBS = { init: true, bootstrap: true };
+function hasDatabase(store) {
+  return ["embeddeddolt", "dolt"].some((name) => {
+    try {
+      return statSync3(join2(store, name)).isDirectory();
+    } catch {
+      return false;
+    }
+  });
 }
 function storeExcluded(command, cwd, env) {
   if (env.BEADS_DIR !== undefined && env.BEADS_DIR !== "")
@@ -6945,7 +6971,7 @@ function actorEnvironment(env, actor) {
   return { ...rest, BD_ACTOR: actor };
 }
 var TARGET_SELECTORS = ["-C", "--directory", "--db", "--database"];
-var LEDGER_CREATING_VERBS = { init: true, bootstrap: true };
+var LEDGER_CREATING_VERBS2 = { init: true, bootstrap: true };
 function ledgerWriteRefusal(command, cwd, env, options = {}) {
   const { configuredStore, identity = repoIdentity } = options;
   let refusal;
@@ -6956,7 +6982,7 @@ function ledgerWriteRefusal(command, cwd, env, options = {}) {
       unplaced ??= reason;
     },
     observe: ({ invocation, store, cwd: dir, beadsDir, beadsDirAssigned }) => {
-      if (refusal !== undefined || LEDGER_CREATING_VERBS[invocation.verb] === true)
+      if (refusal !== undefined || LEDGER_CREATING_VERBS2[invocation.verb] === true)
         return;
       if (beadsDirAssigned)
         return;
