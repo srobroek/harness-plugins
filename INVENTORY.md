@@ -26,7 +26,7 @@
 | design | 0.14.1 | development | project | opencode, claude, pi |
 | docs | 0.5.1 | development | global | opencode, omp, pi |
 | eli5 | 0.9.0 | productivity | global | opencode, claude, omp, pi |
-| find-tools | 0.6.2 | development | global | opencode, omp, pi |
+| find-tools | 1.0.0 | development | global | opencode, omp, pi |
 | herdr-core | 1.1.0 | development | global | pi |
 | journeys | 0.6.4 | development | project | opencode, claude, pi |
 | lang-go | 0.13.0 | development | global | opencode, claude, omp, pi |
