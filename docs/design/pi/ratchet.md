@@ -93,7 +93,7 @@ The repository rule applies: decision logic stays in pure exported functions, an
 ## Run lifecycle
 
 1. **Interview.** `/ratchet <goal>` loads the `ratchet` skill. The agent reads the code and asks the user in one round: process, entry command, cases, metrics and their roles, budgets, change paths, frozen paths, policy, rigor preset, stop rules, PR setting.
-2. **Init.** `ratchet_init` writes the run config, creates the worktree and branch from the current commit, and excludes `.ratchet/` through `.git/info/exclude`.
+2. **Init.** `ratchet_init` writes the run config, creates the worktree and branch from the current commit, and creates the run directory `<git-common-dir>/ratchet/<run>/` outside every worktree.
 3. **Pilot.** `ratchet_pilot` runs the baseline on a few cases and reps. It validates rows, measures the noise of each metric, and estimates the wall-clock time and spend of one round for each preset.
 4. **Approve.** `ratchet_approve` shows the setup packet (see [Approvals](#approvals)). After this step the run asks the user only when a frozen input changes, when a stall finds a grader or harness problem, and at finish for the frontier pick.
 5. **Baseline.** The runner measures `baseline` at the approved rigor. The gate records it and freezes the split.
@@ -293,21 +293,25 @@ The plugin adds spend as rows arrive. For each row it takes `cost_usd` when the 
 
 - The run worktree is created with `wt switch -y --create --no-cd --base <commit>` when Worktrunk is available, else with `git worktree add`. Branch: `ratchet/<run>`.
 - The run branch only holds kept commits. A revert resets it to the best commit with `git reset --hard`. That command runs only in the run worktree, which the plugin owns.
-- Each execution starts from a clean checkout: after every reset or checkout the plugin runs `git clean -ffdx`, which also removes ignored build outputs. It keeps `.ratchet/` and the globs in `keep_ignored` (for example `node_modules`).
+- Each execution starts from a clean checkout: after every reset or checkout the plugin runs `git clean -ffdx`, which also removes ignored build outputs. It keeps the globs in `keep_ignored` (for example `node_modules`). Run data is not in the worktree, so the clean never reaches it.
 - Every attempt, kept or reverted, is saved as `refs/ratchet/<run>/attempts/vN`, so reverted ideas stay inspectable.
 - Change paths are globs. After each apply, the plugin checks `git diff --name-only <best>` against them. A file outside the change paths fails the attempt before the plugin measures it.
 - Frozen paths are the harness command, the cases, the grader and the run config. Their content hash is part of the approval. A changed hash stops the run and asks for a new approval. After a new approval of a changed command, grader or config, the plugin re-measures the baseline, the best and every frontier member before the next round, because measurements under the old contract do not compare with new ones. A change to the cases cannot be approved into the same run. It starts a new run.
 
-State lives in the run worktree under `.ratchet/<run>/`, which `.git/info/exclude` lists:
+State lives outside every worktree, in `<git-common-dir>/ratchet/<run>/` (`git rev-parse --git-common-dir`, as a real path). The harness runs in the measured checkout and may run `git clean -xfd` or `git add -A` there, so nothing durable can sit in that tree. A directory under the git directory survives both and can never be staged or committed. `RATCHET_OUT`, the output directory handed to the harness, is below it too.
 
 ```text
-.ratchet/<run>/
+<git-common-dir>/ratchet/<run>/
   config.json        approved run config (frozen)
   state.json         rounds, best, frontier, approvals, split (plugin-owned)
-  baseline/ v1/ ...  per variant: results.jsonl, errors.jsonl, out/<case>/<rep>/
+  baseline/ v1/ ...  per variant: results.jsonl, errors.jsonl, traces.jsonl, out/<case>/<rep>/<attempt>/ (RATCHET_OUT)
+  .attempts          attempt counter
+  .inflight/ .journal/ .commits/ .staging/   crash-recovery records, journals and stages of the runner
   status.md          round table, rewritten after each gate
   report.md          written at finish
 ```
+
+The runner refuses a run directory that lies inside the tree of an arm it measures. Before it publishes rows or restores the branch it waits for the harness's process group to have no live member (a defunct, unreaped member does not count). If a live member remains, it keeps the in-flight record and refuses to publish, check out or restore until the group is gone.
 
 The agent may read these files but must never write `state.json` or `config.json`. The plugin refuses any write tool call on these paths.
 
@@ -326,7 +330,7 @@ Its SHA-256 over the canonical JSON, plus the frozen-path content hashes, is the
 
 Channels:
 
-- **pi dialog.** In TUI mode (`ctx.mode === "tui"`), the plugin shows the packet in a `ctx.ui.custom()` view with Approve, Revise (with feedback) and Abort. In RPC mode, where `custom()` returns `undefined` (`extensions.md`, "Mode Behavior"), it writes the packet to `.ratchet/<run>/setup.md` and asks with `ctx.ui.select()`.
+- **pi dialog.** In TUI mode (`ctx.mode === "tui"`), the plugin shows the packet in a `ctx.ui.custom()` view with Approve, Revise (with feedback) and Abort. In RPC mode, where `custom()` returns `undefined` (`extensions.md`, "Mode Behavior"), it writes the packet to `<run dir>/setup.md` and asks with `ctx.ui.select()`.
 - **Plannotator Inbox.** When the Inbox is available, the plugin itself sends the packet as a `:::question` and reads the answer back. It talks to the Inbox's stdio MCP server (`plannotator inbox mcp`). The question carries the approval key. The plugin accepts only an answer to that question, so the approval comes from the person and not from the agent. No Inbox tool answers a question on the person's behalf (`plannotator inbox --help`, "Tools").
 - Without a UI and without the Inbox, the plugin can only continue a run whose approval is current.
 

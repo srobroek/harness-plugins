@@ -27,7 +27,8 @@ import {
   slotKey,
   withWallSeconds,
 } from "./engine/rows.ts"
-import { pidsWithEnv, procAvailable, waitWorktreeIdle } from "./proc.ts"
+import { isInside } from "./paths.ts"
+import { groupLiveMembers, pidsWithEnv, procAvailable, waitWorktreeIdle } from "./proc.ts"
 import { stripGitLocalVars } from "./workspace.ts"
 
 /**
@@ -95,7 +96,7 @@ export type RunnerConfig = {
   run: string
   /** Shell command, run with `sh -c` in each arm's `cwd`. */
   command: string
-  /** Directory for this measurement's per-variant output. */
+  /** Directory for this measurement's per-variant output. Must lie outside every arm's tree: use `RunWorkspace.runDir` (`paths.ts`). */
   runDir: string
   arms: readonly Arm[]
   cases: readonly string[]
@@ -141,6 +142,10 @@ export type RunnerConfig = {
   writeRecord?: (file: string, text: string) => void
   /** How long a process outside the harness's group may take to end before the worktree is refused. Default 2000. */
   idleWaitMs?: number
+  /** Whether a process group has a live member. Default: `/proc` or `kill(-pgid, 0)`. A test replaces it. */
+  groupAlive?: (pgid: number) => boolean
+  /** How long the harness's group may take to disappear after teardown before the execution is refused. Default 5000. */
+  groupGoneMs?: number
 }
 
 /** Points of a journaled row publication where an interruption can be simulated (tests). */
@@ -473,6 +478,10 @@ const canonical = (dir: string): string => {
  * needs a commit. Returns whether a checkout is shared.
  */
 function checkArms(cfg: RunnerConfig): boolean {
+  // Durable data inside a measured tree is deleted by the harness's own `git clean` and staged by its `git add`.
+  for (const arm of cfg.arms)
+    if (isInside(arm.cwd, cfg.runDir))
+      throw new Error(`run directory ${cfg.runDir} is inside the measured tree ${arm.cwd} of ${arm.variant}; keep run data outside every worktree (see paths.ts: runDir)`)
   for (const arm of cfg.arms)
     if (arm.commit !== undefined && !cfg.checkout)
       throw new Error(`arm ${arm.variant} names commit ${arm.commit}; a checkout function is required to pin it`)
@@ -598,12 +607,6 @@ function rowsOf(file: string, slots: ReadonlySet<string>): object[] {
     }
   }
   return rows
-}
-
-/** Whether `path` is `dir` or below it. */
-const isInside = (dir: string, path: string): boolean => {
-  const rel = relative(dir, path)
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
 }
 
 const subdirs = (dir: string): string[] =>
@@ -878,14 +881,19 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-/** Whether any member of the process group is alive. */
+/**
+ * Whether any live member of the process group exists. A defunct member (exited, not yet reaped) does not
+ * count, so a group of zombies is gone. Without `/proc` a defunct member cannot be told from a live one,
+ * so any member counts.
+ */
 function groupAlive(pgid: number): boolean {
   try {
     process.kill(-pgid, 0)
-    return true
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "EPERM"
   }
+  const live = groupLiveMembers(pgid)
+  return live === undefined || live.length > 0
 }
 
 /** The recorded group is still the original one: its leader is gone, or has the recorded start time. */
@@ -897,9 +905,9 @@ function groupIsRecorded(rec: Inflight): boolean {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
-async function waitGone(pgid: number, ms: number): Promise<boolean> {
+async function waitGone(pgid: number, ms: number, alive: (pgid: number) => boolean = groupAlive): Promise<boolean> {
   for (let waited = 0; ; waited += POLL_MS) {
-    if (!groupAlive(pgid)) return true
+    if (!alive(pgid)) return true
     if (waited >= ms) return false
     await sleep(POLL_MS)
   }
@@ -1107,6 +1115,8 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
   )
 
   // One controller stops everything: the caller's abort, or a stop request seen by any worker.
+  /** Process groups that a teardown could not end: the worktree is left as it is. */
+  const liveGroups: number[] = []
   const ctl = new AbortController()
   const onCallerAbort = () => ctl.abort()
   if (cfg.signal?.aborted) ctl.abort()
@@ -1213,8 +1223,13 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
           leader = pid
           writeRecord(recPath, JSON.stringify({ ...rec, pid, start: processStart(pid) } satisfies Inflight))
         })
-        // The record goes only once the group is confirmed gone; otherwise recovery must deal with it.
-        if (leader === undefined || (await waitGone(leader, REAP_CONFIRM_MS))) rmSync(recPath, { force: true })
+        // The record goes only once the group is confirmed gone (no live member; defunct ones hold nothing).
+        if (leader !== undefined && !(await waitGone(leader, cfg.groupGoneMs ?? REAP_CONFIRM_MS, cfg.groupAlive))) {
+          // Keep the record, and refuse to publish, check out or restore the branch while a harness process lives.
+          liveGroups.push(leader)
+          throw new Error(`the harness process group ${leader} still has live members after teardown; its in-flight record is kept, and nothing is published or restored until it is gone`)
+        }
+        rmSync(recPath, { force: true })
         if (exit.recordError) throw new Error(`the harness process group could not be recorded (${exit.recordError.message}); it was stopped and the execution did not count`)
       } finally {
         ownedRecords.delete(recPath)
@@ -1301,9 +1316,11 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     if (poll) clearInterval(poll)
     cfg.signal?.removeEventListener("abort", onCallerAbort)
     try {
-      // Restoring the branch rewrites the tree too: the same refusal applies.
-      for (const key of leaseKeys) await waitWorktreeIdle(key, cfg.idleWaitMs ?? IDLE_WAIT_MS)
-      await cfg.release?.()
+      // Restoring the branch rewrites the tree too: the same refusal applies. A group that is still live blocks it.
+      if (liveGroups.length === 0) {
+        for (const key of leaseKeys) await waitWorktreeIdle(key, cfg.idleWaitMs ?? IDLE_WAIT_MS)
+        await cfg.release?.()
+      }
     } finally {
       for (const unlock of leases.reverse()) unlock()
     }

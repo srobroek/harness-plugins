@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { isInside, runDir } from "./paths.ts"
 import {
   assertRunWorktree,
   changedFiles,
@@ -52,22 +53,19 @@ const open = (repo: string, run = "r1") =>
   createRunWorkspace({ repo, run, base: git(repo, "rev-parse", "HEAD"), useWt: false })
 
 describe("createRunWorkspace", () => {
-  test("creates a worktree on ratchet/<run> at the base commit and excludes .ratchet/", () => {
+  test("creates a worktree on ratchet/<run> at the base commit, with its run directory outside every worktree", () => {
     const repo = makeRepo()
     const ws = open(repo)
     expect(ws.branch).toBe("ratchet/r1")
     expect(git(ws.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("ratchet/r1")
     expect(git(ws.path, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "HEAD"))
-    mkdirSync(join(ws.path, ".ratchet", "r1"), { recursive: true })
-    writeFileSync(join(ws.path, ".ratchet", "r1", "state.json"), "{}")
+    expect(ws.runDir).toBe(runDir(repo, "r1"))
+    expect(ws.runDir).toBe(join(realpathSync(join(repo, ".git")), "ratchet", "r1"))
+    expect(existsSync(ws.runDir)).toBe(true)
+    expect(isInside(ws.path, ws.runDir)).toBe(false)
     expect(git(ws.path, "status", "--porcelain")).toBe("")
-  })
-  test("excluding twice does not duplicate the pattern", () => {
-    const repo = makeRepo()
-    const ws = open(repo)
-    createRunWorkspace({ repo, run: "r2", base: git(repo, "rev-parse", "HEAD"), useWt: false })
-    const exclude = readFileSync(join(git(ws.path, "rev-parse", "--git-common-dir"), "info", "exclude"), "utf8")
-    expect(exclude.split("\n").filter((l) => l === ".ratchet/")).toHaveLength(1)
+    expect(runDir(ws.path, "r1")).toBe(ws.runDir) // the same from a linked worktree
+    expect(readFileSync(join(git(ws.path, "rev-parse", "--git-common-dir"), "info", "exclude"), "utf8")).not.toContain(".ratchet")
   })
   test("refuses a run id that is not a safe branch segment", () => {
     const repo = makeRepo()
@@ -97,12 +95,12 @@ describe("commit, attempt ref and reset", () => {
     expect(existsSync(join(ws.path, "stray.txt"))).toBe(false)
     expect(git(ws.path, "rev-parse", "refs/ratchet/r1/attempts/v1")).toBe(sha)
   })
-  test("reset keeps the excluded .ratchet/ state", () => {
+  test("reset leaves the run directory alone", () => {
     const ws = open(makeRepo())
-    mkdirSync(join(ws.path, ".ratchet", "r1"), { recursive: true })
-    writeFileSync(join(ws.path, ".ratchet", "r1", "state.json"), "{}")
+    mkdirSync(join(ws.runDir, "x"), { recursive: true })
+    writeFileSync(join(ws.runDir, "x", "state.json"), "{}")
     resetToBest(ws, git(ws.path, "rev-parse", "HEAD"))
-    expect(existsSync(join(ws.path, ".ratchet", "r1", "state.json"))).toBe(true)
+    expect(existsSync(join(ws.runDir, "x", "state.json"))).toBe(true)
   })
   test("reset refuses to run outside the run worktree", () => {
     const repo = makeRepo()
@@ -431,7 +429,7 @@ describe("review fixes: ownership, clean checkout, wildcard symlinks", () => {
     expect(git(repo, "for-each-ref", "refs/ratchet")).toBe("")
   })
 
-  test("a clean checkout removes ignored build outputs but keeps .ratchet/ and keep_ignored globs", () => {
+  test("a clean checkout removes ignored build outputs but keeps keep_ignored globs", () => {
     const repo = makeRepo()
     writeFileSync(join(repo, ".gitignore"), "dist/\nnode_modules/\n")
     git(repo, "add", "-A")
@@ -442,12 +440,9 @@ describe("review fixes: ownership, clean checkout, wildcard symlinks", () => {
     writeFileSync(join(ws.path, "dist", "out.js"), "stale build")
     mkdirSync(join(ws.path, "node_modules", "dep"), { recursive: true })
     writeFileSync(join(ws.path, "node_modules", "dep", "i.js"), "dep")
-    mkdirSync(join(ws.path, ".ratchet", "k1"), { recursive: true })
-    writeFileSync(join(ws.path, ".ratchet", "k1", "state.json"), "{}")
     checkoutCommit(ws, base)
     expect(existsSync(join(ws.path, "dist"))).toBe(false)
     expect(existsSync(join(ws.path, "node_modules", "dep", "i.js"))).toBe(true)
-    expect(existsSync(join(ws.path, ".ratchet", "k1", "state.json"))).toBe(true)
   })
 
   test("verifyPinned refuses an ignored build output that was not kept", () => {

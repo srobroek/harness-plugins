@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { pidsWithEnv, procAvailable, worktreeHolders } from "./proc.ts"
+import { groupLiveMembers, pidsWithEnv, procAvailable, worktreeHolders } from "./proc.ts"
 import { type RunnerConfig, runMeasurement, settleInflight } from "./runner.ts"
 import { checkoutCommit, commitAttempt, createRunWorkspace, type RunWorkspace, resetToBest, restoreBranch, verifyPinned } from "./workspace.ts"
 
@@ -194,32 +194,131 @@ describe("the process record fails closed", () => {
   })
 })
 
-describe(".ratchet/ and the tree that is measured", () => {
-  test("an attempt that un-ignores .ratchet/ does not stage it, and the reset keeps the live state", () => {
+/** What a measured harness may do to its own checkout: nothing it does reaches the run directory. */
+describe("the run directory is outside the measured tree", () => {
+  const measure = (ws: RunWorkspace, base: string, command: string, cases: string[], extra: Partial<RunnerConfig> = {}): RunnerConfig => ({
+    run: "r1",
+    command,
+    runDir: ws.runDir,
+    arms: [{ variant: "v1", cwd: ws.path, commit: base }],
+    cases,
+    reps: 1,
+    interleave: false,
+    batch: false,
+    timeoutMs: 20_000,
+    concurrency: 1,
+    checkout: ({ commit }) => checkoutCommit(ws, commit),
+    release: () => restoreBranch(ws),
+    ...extra,
+  })
+  // The harness sits in `<run dir>/v1/out/<case>/<rep>/<id>`, five levels below the run directory.
+  const probe = (files: string): string =>
+    `RD="$RATCHET_OUT/../../../../.."; test -f "$RD/keep.txt" && test -d "$RD/.journal" && test -f "$RD/.attempts" && test -f "$RD/v1/results.jsonl" && test -f "$RD/.inflight/$(basename "$RATCHET_OUT").json" && test -f "$RATCHET_OUT/attempt.json" && ${files}echo METRIC ok=1`
+  const scoredCases = (ws: RunWorkspace): string[] =>
+    readFileSync(join(ws.runDir, "v1", "results.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => (JSON.parse(l) as { case: string }).case)
+      .sort()
+
+  test("a build that starts with `git clean -xfd` keeps prior results, the in-flight record and the journals", async () => {
     const { ws, base } = open()
-    mkdirSync(join(ws.path, ".ratchet", "r1"), { recursive: true })
-    writeFileSync(join(ws.path, ".ratchet", "r1", "state.json"), "{}")
-    writeFileSync(join(ws.path, ".gitignore"), "!.ratchet/\n")
+    writeFileSync(join(ws.runDir, "keep.txt"), "durable")
+    await runMeasurement(measure(ws, base, "echo METRIC ok=1", ["a"]))
+    expect(scoredCases(ws)).toEqual(["a"])
+    const out = await runMeasurement(measure(ws, base, `git clean -xfdq; ${probe("")}`, ["b"]))
+    expect(out.errors.v1).toEqual([])
+    expect(out.results.v1?.map((r) => r.case)).toEqual(["b"])
+    expect(scoredCases(ws)).toEqual(["a", "b"])
+    expect(readFileSync(join(ws.runDir, "keep.txt"), "utf8")).toBe("durable")
+  })
+
+  test("a build that un-ignores .ratchet and runs `git add -A` stages and commits nothing of the run", async () => {
+    const { ws, base } = open()
+    writeFileSync(join(ws.runDir, "keep.txt"), "durable")
+    await runMeasurement(measure(ws, base, "echo METRIC ok=1", ["a"]))
+    const command = `mkdir -p .ratchet/r1; echo x > .ratchet/r1/state.json; printf '!.ratchet/\\n' > .gitignore; git add -A; git clean -xfdq; ${probe("")}`
+    const out = await runMeasurement(measure(ws, base, command, ["b"]))
+    expect(out.errors.v1).toEqual([])
+    expect(scoredCases(ws)).toEqual(["a", "b"])
+    expect(readFileSync(join(ws.runDir, "keep.txt"), "utf8")).toBe("durable")
+    // The harness's own edits are the attempt's business; the run data is not among them.
     const sha = commitAttempt(ws, "attempt")
-    expect(git(ws.path, "ls-tree", "-r", "--name-only", sha)).not.toContain(".ratchet")
+    const tracked = git(ws.path, "ls-tree", "-r", "--name-only", sha).split("\n")
+    expect(tracked.some((f) => f.includes("results.jsonl") || f.includes(".inflight") || f.includes("keep.txt"))).toBe(false)
     resetToBest(ws, base)
-    expect(existsSync(join(ws.path, ".ratchet", "r1", "state.json"))).toBe(true)
+    expect(existsSync(join(ws.runDir, "v1", "results.jsonl"))).toBe(true)
   })
 
-  test("a target commit that tracks .ratchet/ is refused before any reset or checkout", () => {
-    const { repo, ws, base } = open()
-    mkdirSync(join(repo, ".ratchet"), { recursive: true })
-    writeFileSync(join(repo, ".ratchet", "x"), "1")
-    git(repo, "add", "-f", ".ratchet/x")
-    git(repo, "commit", "-q", "-m", "tracks state")
-    const bad = git(repo, "rev-parse", "HEAD")
-    git(repo, "reset", "-q", "--hard", base)
-    git(repo, "update-ref", "refs/ratchet/r1/attempts/v1", bad)
-    expect(() => resetToBest(ws, bad)).toThrow(/reserved for run state/)
-    expect(() => checkoutCommit(ws, bad)).toThrow(/reserved for run state/)
-    expect(git(ws.path, "rev-parse", "HEAD")).toBe(base)
+  test("the run data survives `git clean -xfd` run in the worktree directly", () => {
+    const { ws } = open()
+    writeFileSync(join(ws.runDir, "keep.txt"), "durable")
+    git(ws.path, "clean", "-ffdxq")
+    expect(readFileSync(join(ws.runDir, "keep.txt"), "utf8")).toBe("durable")
   })
 
+  test("a run directory inside a measured tree is refused", async () => {
+    const { ws, base } = open()
+    const inside = join(ws.path, "run-data")
+    await expect(runMeasurement(measure(ws, base, "echo METRIC ok=1", ["a"], { runDir: inside }))).rejects.toThrow(/inside the measured tree/)
+    expect(existsSync(inside)).toBe(false)
+  })
+})
+
+describe("a harness process group that outlives its teardown", () => {
+  test("refuses publication and the branch restore, and keeps the in-flight record", async () => {
+    const { ws, base } = open()
+    let released = 0
+    const cfg: RunnerConfig = {
+      run: "r1",
+      command: "echo METRIC m=1",
+      runDir: ws.runDir,
+      arms: [{ variant: "v1", cwd: ws.path, commit: base }],
+      cases: ["a"],
+      reps: 1,
+      interleave: false,
+      batch: false,
+      timeoutMs: 10_000,
+      concurrency: 1,
+      checkout: ({ commit }) => checkoutCommit(ws, commit),
+      release: () => {
+        released++
+        restoreBranch(ws)
+      },
+      // A live member that no signal removes.
+      groupAlive: () => true,
+      groupGoneMs: 100,
+    }
+    await expect(runMeasurement(cfg)).rejects.toThrow(/still has live members/)
+    expect(released).toBe(0)
+    expect(existsSync(join(ws.runDir, "v1", "results.jsonl"))).toBe(false)
+    expect(readdirSync(join(ws.runDir, ".inflight")).length).toBe(1)
+    // The worktree stays detached at the pinned commit: no restore ran.
+    expect(git(ws.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("HEAD")
+  })
+
+  test.if(linux)("a defunct member is not live, a running one is", async () => {
+    // The shell starts a child that exits at once, then becomes `sleep`, which never reaps it.
+    const child = spawn("sh", ["-c", 'sh -c "exit 0" & echo $!; exec sleep 30'], { detached: true, stdio: ["ignore", "pipe", "ignore"] })
+    const pgid = child.pid as number
+    try {
+      const zombie = await new Promise<number>((r) => child.stdout?.once("data", (d: Buffer) => r(Number(String(d).trim()))))
+      await waitFor("the child to be defunct", () => {
+        try {
+          return /\) Z /.test(readFileSync(`/proc/${zombie}/stat`, "utf8"))
+        } catch {
+          return false
+        }
+      })
+      expect(groupLiveMembers(pgid)).toEqual([pgid])
+    } finally {
+      kill(pgid)
+    }
+    await waitFor("the group to end", () => groupLiveMembers(pgid)?.length === 0)
+  })
+})
+
+describe("a worktree that does not hold the whole tree", () => {
   test("sparse-checkout and skip-worktree entries are refused in v1", () => {
     const { ws, base } = open()
     git(ws.path, "update-index", "--skip-worktree", "src/a.ts")

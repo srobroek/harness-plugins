@@ -51,6 +51,32 @@ export function pidGone(pid: number, proc: string = PROC): boolean {
   return st === undefined || st.state === "Z" || st.state === "X"
 }
 
+/** `/proc/<pid>/stat` fields after the command: state, then ppid, then the process group. */
+function groupOf(proc: string, pid: number): { state: string; pgrp: number } | undefined {
+  try {
+    const stat = readFileSync(`${proc}/${pid}/stat`, "utf8")
+    const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+    return { state: rest[0] as string, pgrp: Number(rest[2]) }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Members of process group `pgid` that are alive. A defunct member (state `Z`, exited and not yet reaped) is
+ * not counted: it holds nothing, and `kill(-pgid, 0)` still succeeds for it. Undefined without `/proc`,
+ * where liveness cannot be told apart from a defunct member.
+ */
+export function groupLiveMembers(pgid: number, proc: string = PROC): number[] | undefined {
+  if (!procAvailable(proc)) return undefined
+  const out: number[] = []
+  for (const pid of numeric(proc)) {
+    const g = groupOf(proc, pid)
+    if (g !== undefined && g.pgrp === pgid && g.state !== "Z" && g.state !== "X") out.push(pid)
+  }
+  return out
+}
+
 /** The pid itself and every ancestor: the runner, pi and the shell that started them may sit anywhere. */
 function selfAndAncestors(proc: string, pid: number = process.pid): Set<number> {
   const out = new Set<number>()
