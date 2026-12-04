@@ -84,7 +84,11 @@ planner follows what the command does before the write:
 - a command-local `BEADS_DIR=`
 
 Gate admission, the close gate's `bd show` lookup and the write lock share one
-resolution of that target, by the store's real path. The runner checks every write's
+resolution of that target, by the store's real path. The close gate reads each close's ids
+and target from the planner's own reading of the command, so a redirection such as `2>&1`
+or `> file` changes neither. A close the planner cannot place, such as one behind `env`
+or `sudo`, is refused when the command could select another store. A close the runner
+rewrote is placed like any other. The runner checks every write's
 store path again just before `bd` starts.
 
 The gates refuse these writes:

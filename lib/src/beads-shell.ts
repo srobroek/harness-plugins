@@ -107,44 +107,57 @@ export function closeSites(command: string): CloseSite[] {
   if (parsed.unknown) return []
   const out: CloseSite[] = []
   for (const invocation of parsedInvocations(parsed)) {
-    if (!invocation.verb || CLOSE_VERBS[invocation.verb.toLowerCase()] !== true) continue
-    const ids: string[] = []
-    const dbArgs: string[] = []
-    const args = invocation.args
-    let verbSeen = false
-    for (let i = 0; i < args.length; i++) {
-      const token = args[i]
-      if (token === undefined) continue
-      if (token.startsWith("-")) {
-        const flag = token.split("=", 1)[0] ?? ""
-        if (DB_VALUE_FLAGS[flag] === true) {
-          dbArgs.push(token)
-          const next = args[i + 1]
-          if (!token.includes("=") && next !== undefined) {
-            dbArgs.push(next)
-            i++
-          }
-        } else if (token === "--global") dbArgs.push(token)
-        else if (verbSeen && VALUE_FLAGS[flag] === true && !token.includes("=") && args[i + 1] !== undefined) i++
-        continue
-      }
-      if (!verbSeen) {
-        if (token.toLowerCase() === invocation.verb.toLowerCase()) verbSeen = true
-        continue
-      }
-      if (BEAD_ID.test(token)) ids.push(token)
-    }
+    if (!invocation.verb || !isCloseVerb(invocation.verb)) continue
+    const { ids, dbArgs } = closeParts(invocation.args, invocation.verb)
     const beadsDir = leadingAssignments(invocation.position.argv)
       .findLast((word) => word.startsWith("BEADS_DIR="))
       ?.slice("BEADS_DIR=".length)
     const shape = {
       verb: invocation.verb,
-      args: args.slice(invocation.globals.length + 1),
+      args: invocation.args.slice(invocation.globals.length + 1),
       globals: invocation.globals,
     }
     out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape })
   }
   return out
+}
+
+/** Whether a `bd` verb closes beads: `close`, or its alias `done`. */
+export function isCloseVerb(verb: string): boolean {
+  return CLOSE_VERBS[verb.toLowerCase()] === true
+}
+
+/**
+ * The bead ids a close names and the `-C`/`--db`/`--directory`/`--global` words to replay,
+ * from the words after `bd`: its global flags, the verb, then the verb's arguments.
+ */
+export function closeParts(words: readonly string[], verb: string): { ids: string[]; dbArgs: string[] } {
+  const ids: string[] = []
+  const dbArgs: string[] = []
+  let verbSeen = false
+  for (let i = 0; i < words.length; i++) {
+    const token = words[i]
+    if (token === undefined) continue
+    if (token.startsWith("-")) {
+      const flag = token.split("=", 1)[0] ?? ""
+      if (DB_VALUE_FLAGS[flag] === true) {
+        dbArgs.push(token)
+        const next = words[i + 1]
+        if (!token.includes("=") && next !== undefined) {
+          dbArgs.push(next)
+          i++
+        }
+      } else if (token === "--global") dbArgs.push(token)
+      else if (verbSeen && VALUE_FLAGS[flag] === true && !token.includes("=") && words[i + 1] !== undefined) i++
+      continue
+    }
+    if (!verbSeen) {
+      if (token.toLowerCase() === verb.toLowerCase()) verbSeen = true
+      continue
+    }
+    if (BEAD_ID.test(token)) ids.push(token)
+  }
+  return { ids, dbArgs }
 }
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/

@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { resolveBdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { closeInvocations as findCloseInvocations, parse, tokenizeShell } from "@srobroek/opencode-lib/beads-shell"
 import { type BdShowRun, decideBdCloseParsed, denyReason, setBdShowRunForTests } from "./bd-close-gate.ts"
 
@@ -356,6 +360,156 @@ describe("decideBdCloseParsed", () => {
     }))
     expect(await decideBdClose("bd close bdp-2b", "/other/repo")).toEqual(expect.objectContaining({ block: true }))
     expect(await decideBdClose("bd close bdp-2b", process.cwd())).toBeUndefined()
+  })
+
+  test("a close with a redirection is looked up in the directory the command changes to", async () => {
+    // The command-position parser keeps `2>&1`, `2>/dev/null` and `> file` among a close's
+    // words; the write planner does not. The target must still match, or the lookup falls back
+    // to the session's directory, where there may be no ledger.
+    const repo = mkdtempSync(join(tmpdir(), "close-gate-redirect-"))
+    try {
+      mkdirSync(join(repo, ".beads"))
+      writeFileSync(join(repo, ".beads", "metadata.json"), '{"backend":"dolt","dolt_mode":"embedded"}')
+      const store = realpathSync(join(repo, ".beads"))
+      const seen: { cwd: string; store: string | undefined }[] = []
+      setBdShowRunForTests((_argv, cwd, _deadline, env) => {
+        seen.push({ cwd, store: env?.BEADS_DIR })
+        return { exitCode: 0, stdout: JSON.stringify([row("x-1", "task")]) }
+      })
+      for (const tail of ["2>&1 | tail -1", "2>/dev/null", "> out.txt", "2> err.txt | grep -v Warning"]) {
+        const command = `cd ${repo} && bd close x-1 --reason "done, see log" ${tail}`
+        const targets = resolveBdTargets(command, "/session/elsewhere", {})
+        expect(await decideBdCloseParsed(parse(command), "/session/elsewhere", undefined, {}, targets)).toBeUndefined()
+      }
+      expect(seen).toEqual(Array(4).fill({ cwd: realpathSync(repo), store }))
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  describe("closes are looked up as the write planner reads them", () => {
+    /** Two checkouts with embedded stores, and the `bd show` calls the gate makes. */
+    function twoRepos(): { a: string; b: string; seen: { cwd: string; ids: string[] }[]; done: () => void } {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "close-gate-planner-")))
+      for (const name of ["a", "b"]) {
+        mkdirSync(join(root, name, ".beads"), { recursive: true })
+        writeFileSync(join(root, name, ".beads", "metadata.json"), '{"backend":"dolt","dolt_mode":"embedded"}')
+      }
+      const seen: { cwd: string; ids: string[] }[] = []
+      setBdShowRunForTests((argv, cwd) => {
+        const ids = argv.slice(argv.indexOf("show") + 1).filter((word) => !word.startsWith("--"))
+        seen.push({ cwd, ids })
+        return { exitCode: 0, stdout: JSON.stringify(ids.map((id) => row(id, cwd.endsWith("/b") ? "gate" : "task"))) }
+      })
+      return { a: join(root, "a"), b: join(root, "b"), seen, done: () => rmSync(root, { recursive: true, force: true }) }
+    }
+
+    async function decide(command: string) {
+      const targets = resolveBdTargets(command, "/session/elsewhere", {})
+      return decideBdCloseParsed(parse(command), "/session/elsewhere", undefined, {}, targets)
+    }
+
+    test("arguments after `2>&1` still reach the close's own target", async () => {
+      const { a, seen, done } = twoRepos()
+      try {
+        expect(await decide(`cd ${a} && bd close x-1 2>&1 --reason "done" | tail -1`)).toBeUndefined()
+        expect(seen).toEqual([{ cwd: a, ids: ["x-1"] }])
+      } finally {
+        done()
+      }
+    })
+
+    test("the same id closed in two directories is looked up in both", async () => {
+      const { a, b, seen, done } = twoRepos()
+      try {
+        const decision = await decide(`cd ${a} && bd close x-1 2>&1 --reason one; cd ${b} && bd close x-1 --reason two`)
+        expect(decision).toEqual(expect.objectContaining({ block: true }))
+        expect(seen).toEqual([
+          { cwd: a, ids: ["x-1"] },
+          { cwd: b, ids: ["x-1"] },
+        ])
+      } finally {
+        done()
+      }
+    })
+
+    test("an id-shaped redirection target is not looked up", async () => {
+      const { a, seen, done } = twoRepos()
+      try {
+        expect(await decide(`cd ${a} && bd close x-1 --reason done > log-2`)).toBeUndefined()
+        expect(seen).toEqual([{ cwd: a, ids: ["x-1"] }])
+      } finally {
+        done()
+      }
+    })
+
+    test("a close the planner cannot place is refused when the command can select another store", async () => {
+      const { a, seen, done } = twoRepos()
+      try {
+        await expect(decide(`cd ${a} && env bd close x-1 --reason done`)).rejects.toThrow("gate types remain unverified")
+        expect(seen).toEqual([])
+      } finally {
+        done()
+      }
+    })
+
+    test("a launcher close of an id a planned close also names is still checked", async () => {
+      const { a, b, done } = twoRepos()
+      try {
+        const command = `cd ${a} && bd close x-1 --reason one; BEADS_DIR=${b}/.beads env bd close x-1 --reason two`
+        await expect(decide(command)).rejects.toThrow("gate types remain unverified")
+      } finally {
+        done()
+      }
+    })
+
+    test("a launcher close in a command that selects no store is looked up in the session's directory", async () => {
+      const { seen, done } = twoRepos()
+      try {
+        expect(await decide("bd close x-1 --reason one; env bd close y-2 --reason two")).toBeUndefined()
+        expect(seen).toEqual([
+          { cwd: "/session/elsewhere", ids: ["x-1"] },
+          { cwd: "/session/elsewhere", ids: ["y-2"] },
+        ])
+      } finally {
+        done()
+      }
+    })
+
+    test("a planned close without a literal id is not taken for an unplaced one", async () => {
+      const { a, seen, done } = twoRepos()
+      try {
+        expect(await decide(`cd ${a} && bd close "$ID" --reason done`)).toBeUndefined()
+        expect(seen).toEqual([])
+      } finally {
+        done()
+      }
+    })
+    test("a close that writes nothing (--help) is not taken for an unplaced one", async () => {
+      const { seen, done } = twoRepos()
+      try {
+        expect(await decide("bd -C . close --help")).toBeUndefined()
+        expect(await decide("bd -C . close 2>&1 --help")).toBeUndefined()
+        expect(await decide("cd . && command -v bd close")).toBeUndefined()
+        expect(await decide("cd . && command -pv bd close")).toBeUndefined()
+        expect(await decide("cd . && command -p -V bd close")).toBeUndefined()
+        expect(seen).toEqual([])
+      } finally {
+        done()
+      }
+    })
+
+    test("a runner-rewritten close is looked up at its store, not refused", async () => {
+      const { a, seen, done } = twoRepos()
+      try {
+        const store = join(a, ".beads")
+        const runner = `/opt/bun /p/bd-embedded-write-runner.ts --beads-store ${store} --beads-store-selected ${store} --beads-wait-ms 20000 --`
+        expect(await decide(`BEADS_DIR=${store} ${runner} bd close x-1 --reason done`)).toBeUndefined()
+        expect(seen.map((call) => call.ids)).toEqual([["x-1"]])
+      } finally {
+        done()
+      }
+    })
   })
 })
 

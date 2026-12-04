@@ -779,6 +779,8 @@ export type BdWriteShape = Pick<BdInvocation, "verb" | "args" | "globals">
 
 export type BdTargets = {
   get(invocation: BdWriteShape): BdTarget | undefined
+  /** Every `bd` write the planner saw, in command order, with the target it resolved (or unresolved). */
+  writes: ReadonlyArray<{ invocation: BdWriteShape; target: BdTarget }>
   /** The lock's plan from the same pass: the runner rewrite uses it, never a second resolution. */
   plan: WritePlan
 }
@@ -788,7 +790,9 @@ const targetKey = (invocation: BdWriteShape): string =>
 
 export function resolveBdTargets(command: string, cwd: string, env: NodeJS.ProcessEnv): BdTargets {
   const targets = new Map<string, BdTarget>()
+  const writes: Array<{ invocation: BdWriteShape; target: BdTarget }> = []
   const record = (invocation: BdInvocation, target: BdTarget): void => {
+    writes.push({ invocation: { verb: invocation.verb, args: invocation.args, globals: invocation.globals }, target })
     const key = targetKey(invocation)
     const earlier = targets.get(key)
     // One write spelled twice at two targets cannot be told apart: treat it as unknown.
@@ -806,7 +810,7 @@ export function resolveBdTargets(command: string, cwd: string, env: NodeJS.Proce
     observe: ({ invocation, ...target }) => record(invocation, target),
     unresolved: (invocation) => record(invocation, { unresolved: true }),
   })
-  return { get: (invocation) => targets.get(targetKey(invocation)), plan }
+  return { get: (invocation) => targets.get(targetKey(invocation)), writes, plan }
 }
 
 /** The part of a command the lock cannot place, and the shape that works instead. */
@@ -1025,6 +1029,18 @@ function refusal(problem: Problem, store: string): string {
   return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES}`
 }
 
+/**
+ * Whether `command`'s options make it look names up instead of running one: a `-v` or `-V`
+ * anywhere among its leading options, alone or combined (`-pv`, `-p -V`), before `--`.
+ */
+function commandLooksUp(args: readonly ShellWord[]): boolean {
+  for (const word of args) {
+    if (word.expands || !/^-[A-Za-z]+$/u.test(word.value)) return false
+    if (/[vV]/u.test(word.value)) return true
+  }
+  return false
+}
+
 function commandName(word: ShellWord): string {
   return word.value.split("/").pop() ?? word.value
 }
@@ -1052,6 +1068,31 @@ export function scannedBdCalls(command: string): ScannedBdCall[] | undefined {
     const shape = shapeOf(item, command)
     if (shape.kind === "bd") calls.push({ argv: shape.args, assignments: shape.assignments })
     else if (shape.kind === "runner") calls.push({ argv: shape.child.slice(1), assignments: shape.assignments })
+  }
+  return calls
+}
+
+/**
+ * Every top-level `bd` call in `command` that runs behind a launcher (`env`, `sudo`, `xargs`,
+ * `timeout`, ...), which {@link scannedBdCalls} leaves out and the planner cannot place: the argv
+ * after the first unquoted `bd` operand, and the assignments before it (the command's own and a
+ * launcher's `NAME=value` words). `undefined` when the scan is incomplete.
+ */
+export function scannedBdLaunches(command: string): ScannedBdCall[] | undefined {
+  const scan = scanShell(command)
+  if (!scan.complete) return undefined
+  const calls: ScannedBdCall[] = []
+  for (const item of scan.items) {
+    if (item.kind !== "command") continue
+    const shape = shapeOf(item, command)
+    if (shape.kind !== "other" || shape.head === undefined || shape.head.expands) continue
+    if (NAME_ONLY[commandName(shape.head)] === true) continue
+    // `command -v bd`, `command -pV bd` and the like only look the name up, as the planner's launcher check reads them.
+    if (commandName(shape.head) === "command" && commandLooksUp(shape.args)) continue
+    const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd")
+    if (at < 0) continue
+    const assignments = [...shape.assignments, ...shape.args.slice(0, at).filter((word) => ASSIGNMENT.test(word.value))]
+    calls.push({ argv: shape.args.slice(at + 1), assignments })
   }
   return calls
 }
@@ -1216,7 +1257,7 @@ function launchOf(shape: OtherShape, command: SimpleCommand, source: string): Pr
     }
   }
   const name = commandName(head)
-  if (NAME_ONLY[name] === true || (name === "command" && /^-[vV]$/.test(args[0]?.value ?? ""))) return undefined
+  if (NAME_ONLY[name] === true || (name === "command" && commandLooksUp(args))) return undefined
   // Any unquoted `bd` operand counts, so `flock X bd create` and `taskset 0x1 bd create` fail closed
   // without modelling a wrapper's arity. A quoted word (`git diff -- 'bd'`) merely names it; the
   // foreign-ledger gate reads those through {@link wrapperNamesBd}.

@@ -90,8 +90,17 @@ export function denyReason(gateIds: string[]): string {
   )
 }
 
-import type { BdTarget, BdTargets } from "@srobroek/opencode-lib/bd-embedded-write-lock"
-import { type CloseSite, closeSites, type ParsedCommand } from "@srobroek/opencode-lib/beads-shell"
+import { invocationFromArgv } from "@srobroek/opencode-lib/bd-actor-gate"
+import type { BdTarget, BdTargets, ScannedBdCall } from "@srobroek/opencode-lib/bd-embedded-write-lock"
+import { scannedBdCalls, scannedBdLaunches, writesStore } from "@srobroek/opencode-lib/bd-embedded-write-lock"
+import {
+  type CloseInvocation,
+  type CloseSite,
+  closeParts,
+  closeSites,
+  isCloseVerb,
+  type ParsedCommand,
+} from "@srobroek/opencode-lib/beads-shell"
 
 async function asyncShowRun(
   argv: string[],
@@ -148,22 +157,103 @@ export async function decideBdCloseParsed(
   targets?: BdTargets,
 ): Promise<{ block: true; reason: string } | undefined> {
   const sharedDeadline = deadline ?? Date.now() + TIMEOUT_MS
+  if (targets !== undefined) return decideWithTargets(parsed, cwd, sharedDeadline, env, targets)
   for (const position of parsed.commands) {
     const invocations = closeSites(position.raw)
     if (invocations.length === 0) continue
     const gates = new Set<string>()
     for (const invocation of invocations) {
-      const site = lookupSite(invocation, cwd, env, targets?.get(invocation.shape))
+      const site = lookupSite(invocation, cwd, env, undefined)
       for (const id of await gateIdsAmongAsync(invocation.ids, invocation.dbArgs, site.cwd, sharedDeadline, site.env))
         gates.add(id)
     }
     if (gates.size > 0) return { block: true, reason: denyReason([...gates]) }
   }
+  return decideNested(parsed, cwd, sharedDeadline, env)
+}
+
+async function decideNested(
+  parsed: ParsedCommand,
+  cwd: string,
+  deadline: number,
+  env: NodeJS.ProcessEnv,
+): Promise<{ block: true; reason: string } | undefined> {
   for (const child of parsed.nested) {
-    const decision = await decideBdCloseParsed(child, cwd, sharedDeadline, env)
+    const decision = await decideBdCloseParsed(child, cwd, deadline, env)
     if (decision) return decision
   }
   return undefined
+}
+
+/** Words that can move a `bd` to another store: a directory change, a store flag or `BEADS_DIR`. */
+const STORE_SELECTOR = /BEADS_DIR|(?:^|[\s"'=;&|(])(?:-C|--db|--database|--directory|cd|pushd)(?=$|[\s"'=;&|)])/u
+
+/**
+ * The close decision from the write planner's own reading of the command.
+ *
+ * Each close the planner saw is looked up where it lands, with the ids and store flags taken
+ * from the words `bd` receives, so a redirection (`2>&1`, `> file`) neither hides its target
+ * nor adds an id. Closes are matched by where they stand, never by id: a top-level close
+ * behind a launcher (`env`, `sudo`, `xargs`, ...) is one the planner cannot place, and so is
+ * any direct close beyond the ones the planner saw. Such a close is refused when the command
+ * could select another store, and looked up in the session's directory otherwise.
+ */
+async function decideWithTargets(
+  parsed: ParsedCommand,
+  cwd: string,
+  deadline: number,
+  env: NodeJS.ProcessEnv,
+  targets: BdTargets,
+): Promise<{ block: true; reason: string } | undefined> {
+  const gates = new Set<string>()
+  let planned = 0
+  for (const { invocation, target } of targets.writes) {
+    if (!isCloseVerb(invocation.verb)) continue
+    planned++
+    const { ids, dbArgs } = closeParts([...invocation.globals, invocation.verb, ...invocation.args], invocation.verb)
+    const site = lookupSite({}, cwd, env, target)
+    for (const id of await gateIdsAmongAsync(ids, dbArgs, site.cwd, deadline, site.env)) gates.add(id)
+  }
+  // The planner's own scan, which reads words without their redirections, so `2>&1 --help` keeps
+  // its `--help`; only a close that writes counts (`bd close --help`, `bd --readonly close` do not).
+  const direct = scannedBdCalls(parsed.command)
+  const launched = scannedBdLaunches(parsed.command)
+  const directCloses = direct === undefined ? undefined : writingCloses(direct)
+  const launchedCloses = launched === undefined ? undefined : writingCloses(launched)
+  const unplaced =
+    directCloses === undefined || launchedCloses === undefined
+      ? "unknown"
+      : directCloses.length > planned
+        ? [...directCloses, ...launchedCloses]
+        : launchedCloses
+  if (unplaced === "unknown" || unplaced.length > 0) {
+    if (STORE_SELECTOR.test(parsed.command))
+      throw new Error("the gate cannot tell which ledger this bd close lands in; gate types remain unverified")
+    const closes = unplaced === "unknown" ? parsed.commands.flatMap((position) => closeSites(position.raw)) : unplaced
+    for (const close of closes) {
+      const site = lookupSite(close, cwd, env, undefined)
+      for (const id of await gateIdsAmongAsync(close.ids, close.dbArgs, site.cwd, deadline, site.env)) gates.add(id)
+    }
+  }
+  if (gates.size > 0) return { block: true, reason: denyReason([...gates]) }
+  return decideNested(parsed, cwd, deadline, env)
+}
+
+/** The calls among `calls` that close beads and write: their ids, store flags and command-local `BEADS_DIR`. */
+function writingCloses(calls: ScannedBdCall[]): CloseInvocation[] {
+  const closes: CloseInvocation[] = []
+  for (const call of calls) {
+    const argv = call.argv.map((word) => word.value)
+    const invocation = invocationFromArgv(argv)
+    if (invocation === undefined || !isCloseVerb(invocation.verb) || !writesStore(invocation)) continue
+    const { ids, dbArgs } = closeParts(argv, invocation.verb)
+    const beadsDir = call.assignments
+      .map((word) => word.value)
+      .findLast((word) => word.startsWith("BEADS_DIR="))
+      ?.slice("BEADS_DIR=".length)
+    closes.push(beadsDir === undefined ? { ids, dbArgs } : { ids, dbArgs, beadsDir })
+  }
+  return closes
 }
 
 /** The directory and environment one `bd` write's lookup runs with: where the write lands. */
