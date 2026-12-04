@@ -3,7 +3,6 @@
  * Pure: the caller passes the counters and the clock reading.
  */
 
-import { fromNanoUsd, toNanoUsd } from "./spend.ts"
 import { reaches } from "./tolerance.ts"
 
 export type StopConfig = {
@@ -72,10 +71,9 @@ export function evaluateStop(
     fired.push({ rule: "max_wall", detail: `${formatDuration(state.elapsedMs)} of ${formatDuration(config.maxWallMs)} used` })
   let overshootUsd = 0
   if (config.maxUsd !== null) {
-    const spentNano = toNanoUsd(state.spentUsd)
-    const limitNano = toNanoUsd(config.maxUsd)
-    if (reaches(spentNano, limitNano)) {
-      overshootUsd = fromNanoUsd(spentNano - limitNano)
+    // The unrounded total against the cap; `reaches` absorbs only float noise.
+    if (reaches(state.spentUsd, config.maxUsd)) {
+      overshootUsd = Math.max(0, state.spentUsd - config.maxUsd)
       fired.push({ rule: "max_usd", detail: `spent ${state.spentUsd.toFixed(4)} of ${config.maxUsd} USD` })
     }
     if (state.unpricedModels.length > 0)

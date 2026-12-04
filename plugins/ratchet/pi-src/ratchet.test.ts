@@ -355,3 +355,19 @@ describe("the live Inbox is never reached from a test", () => {
     }
   })
 })
+
+describe("review fixes: analyzer spend", () => {
+  test("every assistant turn is recorded in the spend ledger, and other messages are not", async () => {
+    const dir = repo("usage1")
+    const { f, ctx, worktree } = await activate(dir, "usage1")
+    approved(worktree, "usage1")
+    const turn = (message: Record<string, unknown>) => Promise.all((f.handlers.get("turn_end") ?? []).map((h) => h({ type: "turn_end", message }, ctx)))
+    await turn({ role: "assistant", provider: "p", model: "m", usage: { input: 5, output: 7, cost: { total: 0.25 } } })
+    await turn({ role: "toolResult" })
+    const ledger = join(worktree, ".ratchet", "usage1", "spend.jsonl")
+    const lines = readFileSync(ledger, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    expect(lines).toHaveLength(1)
+    expect(lines[0].cost_usd).toBe(0.25)
+    expect(lines[0].model).toBe("p/m")
+  })
+})

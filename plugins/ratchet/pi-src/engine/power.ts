@@ -125,11 +125,11 @@ export function mdeJoint(parts: readonly MdePart[], alpha: number, options: MdeO
   const widest = Math.max(...parts.map((p) => p.se))
   if (widest === 0) return minEffect
   // Solve in units of the widest standard error, so the answer does not depend on the metric's unit.
-  const norm = parts.map((p) => ({ se: p.se / widest, df: p.df }))
+  const norm = parts.map((p) => ({ se: p.se / widest, df: p.df, scale: p.scale }))
   const crit = norm.map((p) => tQuantile(1 - alpha / (options.tests ?? 1), p.df))
   const joint = (x: number) =>
     norm.reduce(
-      (acc, p, i) => acc * (p.se === 0 ? (x > 0 ? 1 : 0) : noncentralTSurvival(crit[i] as number, p.df, x / p.se)),
+      (acc, p, i) => acc * (p.se === 0 ? (exceeds(minEffect + x * widest, minEffect, p.scale) ? 1 : 0) : noncentralTSurvival(crit[i] as number, p.df, x / p.se)),
       1,
     )
   // A non-finite power is no evidence of passing: the solve declines instead of treating it as a pass.

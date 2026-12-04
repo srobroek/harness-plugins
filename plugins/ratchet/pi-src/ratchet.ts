@@ -30,7 +30,11 @@ type Ctx = {
     custom<T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (r: T) => void) => unknown): Promise<T>
   }
   sessionManager: { getEntries(): { type: string; customType?: string; data?: unknown; details?: unknown }[] }
-  modelRegistry?: { find?(provider: string, id: string): { cost?: { input: number; output: number } } | undefined }
+  isIdle?(): boolean
+  modelRegistry?: {
+    find?(provider: string, id: string): { cost?: { input: number; output: number } } | undefined
+    getAll?(): { provider: string; id: string; cost?: { input: number; output: number } }[]
+  }
 }
 
 const TOOL_NAMES = ["ratchet_init", "ratchet_pilot", "ratchet_approve", "ratchet_train_view", "ratchet_attempt", "ratchet_status", "ratchet_finish"] as const
@@ -82,6 +86,13 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     worktreeRoot: overrides.worktreeRoot,
     // An override, even `undefined`, wins; the default talks to the real Inbox.
     inbox: "inbox" in overrides ? overrides.inbox : execInbox,
+    registryPrices:
+      overrides.registryPrices ??
+      (() => {
+        const out: Record<string, { input: number; output: number }> = {}
+        for (const m of ctx.modelRegistry?.getAll?.() ?? []) if (m.cost) out[`${m.provider}/${m.id}`] = { input: m.cost.input, output: m.cost.output }
+        return out
+      }),
     registry:
       overrides.registry ??
       ((model) => {
@@ -129,6 +140,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       ackWake: (id) => run.ackWake(id),
       send: (message, id) => pi.sendMessage({ customType: "ratchet-gate", content: message, display: true, details: { wakeId: id } }, { triggerTurn: true }),
       needsApproval: () => run.needsApproval(),
+      // Without a context the session cannot be known idle, so nothing is sent.
+      isIdle: () => lastCtx?.isIdle?.() ?? false,
     })
   }
 
@@ -220,6 +233,24 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     widget()
     // Approval authority lives in memory only: after a reload the user must approve again.
     if (run.needsApproval()) nudge(run)
+  })
+
+  // The session just went idle: deliver a wake that waited for it.
+  pi.on("agent_end", async () => {
+    driver.tick()
+  })
+
+  // Every assistant turn that runs while a run is live costs money: record it before the next launch can start.
+  pi.on("turn_end", async (event) => {
+    if (!active) return
+    const m = (event as { message?: { role?: string; provider?: string; model?: string; usage?: { input: number; output: number; cost?: { total?: number } } } }).message
+    if (m?.role !== "assistant" || !m.usage) return
+    try {
+      if (active.state().phase === "finished") return
+      active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total })
+    } catch {
+      // A ledger write must never break the session.
+    }
   })
 
   pi.on("session_shutdown", async () => {
