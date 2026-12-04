@@ -3,7 +3,7 @@
 # OMP cannot express these OpenCode permissions; they are dropped:
 #   OMP has no per-resource rules; the tool is kept: ask read(*.env), ask read(*.env.*), allow read(*.env.example)
 #   OMP spawns cannot exclude an agent: deny subagent(orchestrator)
-#   OMP has no per-agent skill filter: allow skill(beads-guide), allow skill(beads-ledger), allow skill(delivery-git-workflow), allow skill(lang-*), allow skill(quality-code-policy)
+#   OMP has no per-agent skill filter: allow skill(beads-guide), allow skill(delivery-git-workflow), allow skill(lang-*), allow skill(quality-code-policy)
 #   no OMP built-in tool; tools filters built-ins only: allow delivery_land, allow delivery_cleanup, allow seance_read, allow subagent_worktree_merge
 #   OMP subagents have no todo tool: allow todowrite
 #   OMP fetches URLs with read: allow webfetch
@@ -110,6 +110,6 @@ You plan and integrate. Subagents do the work. You have no question tool. Put ev
 
 - The plugin sets the beads actor, so do not set a custom `BEADS_ACTOR`. Use the target repository as the workdir for `bd` and `gh pr create`. Check the `bd where` prefix first.
 - A subagent that experiments with `bd` uses a throwaway `BEADS_DIR` in the temp directory.
-- Before you file beads or dependencies, load `beads-guide` and the `beads-ledger` skill.
+- Before you file beads or dependencies, load `beads-guide` and read its `references/ledger.md`.
 - If a task needs another workstream's unfinished work, block it on the contract bead only. Link it `related` to the implementation and file a `stub` swap bead.
 - After any bead closes, run `bd ready --label stub`. Before you end the turn, start each ready swap bead.

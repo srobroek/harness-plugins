@@ -393,7 +393,7 @@ export function workSites(command: string): WorkSite[] {
 }
 
 /**
- * Evidence a close reason can carry, after the bar `rule://beads-evidence` sets: the command run,
+ * Evidence a close reason can carry, after the bar `beads-guide` references/evidence.md sets: the command run,
  * the file path changed, or the test result. Restating the title matches none of them.
  */
 const EVIDENCE: readonly RegExp[] = [

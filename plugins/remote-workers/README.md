@@ -81,7 +81,7 @@ are absolute or start with `~/`. The worktree root is always `<path>.worktrees`.
    none applies, it runs the executable `.remote-workers/setup` hook from the clone root, if there
    is one. Setup runs repository code, so provision only trusted repositories.
 3. With a `.beads` directory, it runs `bd bootstrap --yes` and fails when the Dolt remote
-   uses ssh. The `beads-setup` skill of the beads plugin rewrites it to https.
+   uses ssh. The beads plugin's `beads-guide` skill (`references/setup.md`) rewrites it to https.
 4. It creates the worktree root.
 5. It runs the gate step of `remote_workers_doctor` `fix` and reports it under `gates`. `ok` is
    false when the gates still differ.

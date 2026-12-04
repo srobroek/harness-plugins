@@ -333,7 +333,7 @@ if [ -d .beads ]; then
   bd bootstrap --yes >&2 || fail "beads.bootstrap: bd bootstrap failed"
   remotes=$(bd dolt remote list 2>/dev/null) || remotes=""
   case $remotes in
-    *git+ssh* | *ssh://* | *git@*) fail "beads.remote: the Dolt remote uses ssh; rewrite it to https with the beads-setup skill" ;;
+    *git+ssh* | *ssh://* | *git@*) fail "beads.remote: the Dolt remote uses ssh; rewrite it to https as the beads-guide skill's references/setup.md says" ;;
   esac
   emit beads bootstrapped
 fi

@@ -5443,7 +5443,7 @@ var CHECK_IDS = [
 ];
 var DEFAULT_TIMEOUT_SECONDS = 60;
 var STALE_LEASE_LIMIT = 50;
-var SETUP_RULE = "see the beads-setup skill";
+var SETUP_RULE = "see the beads-guide skill's references/setup.md";
 var BOOTSTRAP_FIX = "bd bootstrap --yes";
 var INIT_FIX = "bd init --init-if-missing --skip-hooks --skip-agents";
 var REMOTE_FIX = "bd dolt remote add origin git+https://github.com/OWNER/REPO.git";
@@ -7273,7 +7273,7 @@ function setupBeadsPi(pi, deps = {}) {
   const registry = globalThis;
   registry[handoffKey] ??= new Map;
   const handoffs = registry[handoffKey];
-  const helper = join13(EXTENSION_DIR, "../skills/beads-evidence/work_check.py");
+  const helper = join13(EXTENSION_DIR, "../skills/beads-guide/work_check.py");
   const verify = deps.verifyProgress ?? verifyWithHelper(helper);
   const cachedPinFor = (cwd) => {
     const hit = pins.get(cwd);
@@ -7486,8 +7486,8 @@ function setupBeadsPi(pi, deps = {}) {
   pi.registerTool({
     name: "beads_preflight",
     label: "Beads preflight",
-    description: "Run the read-only Beads readiness checks of the beads-preflight skill and return its JSON report ({ok, summary, checks}).",
-    promptSnippet: "Run the read-only Beads readiness checks (beads-preflight)",
+    description: "Run the read-only Beads readiness checks (beads-guide references/preflight.md) and return its JSON report ({ok, summary, checks}).",
+    promptSnippet: "Run the read-only Beads readiness checks (beads-guide preflight)",
     parameters: Type.Object({
       only: Type.Optional(Type.Array(Type.String(), { description: "Check ids to run, in order (preflight.py --only)" })),
       include_slow: Type.Optional(Type.Boolean({ description: "Also run the open-bead lease scan (--include-slow)" })),

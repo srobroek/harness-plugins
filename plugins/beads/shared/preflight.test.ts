@@ -1,4 +1,4 @@
-// Mirrors common/skills/beads-preflight/test_preflight.py case for case (the first fifteen
+// Mirrors common/skills/beads-guide/test_preflight.py case for case (the first fifteen
 // tests), then covers the report the pi tool returns.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test"
@@ -81,7 +81,7 @@ describe("beads preflight, as test_preflight.py", () => {
     )
     const outcome = await checkStoreReachable({ timeoutSeconds: 1 }, deps)
     expect(outcome.fix).toBe(BOOTSTRAP_FIX)
-    expect(outcome.detail).toContain("beads-setup skill")
+    expect(outcome.detail).toContain("references/setup.md")
   })
 
   test("a missing database uses init when origin has no Dolt data", async () => {
@@ -93,7 +93,7 @@ describe("beads preflight, as test_preflight.py", () => {
     const outcome = await checkStoreReachable({ timeoutSeconds: 1 }, deps)
     expect(outcome.fix).toBe(INIT_FIX)
     expect(outcome.detail).toContain("confirm the git origin first")
-    expect(outcome.detail).toContain("beads-setup skill")
+    expect(outcome.detail).toContain("references/setup.md")
   })
 
   test("a missing database ready failure points to the store remedy", async () => {

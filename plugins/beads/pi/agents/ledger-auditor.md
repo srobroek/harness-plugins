@@ -1,10 +1,10 @@
 ---
 name: ledger-auditor
-description: "Beads-hygiene auditor: judges one lens's candidates read-only and returns findings JSON. The lead sets the model per tier."
+description: "Beads hygiene auditor: judges one lens's candidates read-only and returns findings JSON. The lead sets the model per tier."
 acceptanceRole: read-only
 tools: read, grep, find, ls, bash
 allowNestedSubagents: false
-skills: beads-hygiene, beads-evidence
+skills: beads-guide
 inheritSkills: false
 systemPromptMode: replace
 inheritProjectContext: true

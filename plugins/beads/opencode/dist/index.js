@@ -7390,11 +7390,6 @@ async function registerAgentRouting(ctx, deps = {}) {
 // plugins/beads/opencode/src/index.ts
 var SUBAGENT_TOOL = "subagent";
 var SKILL_NAMES = [
-  "beads-ledger",
-  "beads-evidence",
-  "beads-setup",
-  "beads-contention-retry",
-  "beads-preflight",
   "beads-guide"
 ];
 var SKILLS_DIRECTORY = join10(import.meta.dir, "..", "skills");

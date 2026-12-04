@@ -176,7 +176,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const registry = globalThis as typeof globalThis & { [handoffKey]?: Map<string, Assignment> }
   registry[handoffKey] ??= new Map<string, Assignment>()
   const handoffs = registry[handoffKey]
-  const helper = join(EXTENSION_DIR, "../skills/beads-evidence/work_check.py")
+  const helper = join(EXTENSION_DIR, "../skills/beads-guide/work_check.py")
   const verify = deps.verifyProgress ?? verifyWithHelper(helper)
 
   const cachedPinFor = (cwd: string): string | undefined => {
@@ -375,8 +375,8 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     name: "beads_preflight",
     label: "Beads preflight",
     description:
-      "Run the read-only Beads readiness checks of the beads-preflight skill and return its JSON report ({ok, summary, checks}).",
-    promptSnippet: "Run the read-only Beads readiness checks (beads-preflight)",
+      "Run the read-only Beads readiness checks (beads-guide references/preflight.md) and return its JSON report ({ok, summary, checks}).",
+    promptSnippet: "Run the read-only Beads readiness checks (beads-guide preflight)",
     parameters: Type.Object({
       only: Type.Optional(Type.Array(Type.String(), { description: "Check ids to run, in order (preflight.py --only)" })),
       include_slow: Type.Optional(Type.Boolean({ description: "Also run the open-bead lease scan (--include-slow)" })),

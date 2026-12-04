@@ -18,7 +18,7 @@ The `remote_workers_*` tools come with this plugin. Each resolves the machine th
 ## 1. Choose machines
 
 1. `remote_workers_pick` probes every enabled saved machine (or the `machines` you name) and returns the one with the most spare CPU. It counts the 1-minute load plus `cpusPerLane` (default 2) for each lane already placed (`lanes`, by label) and one more, against `maxLoadPerCpu` (default 0.8), and rejects machines with less than `minFreeGiB` (default 5) free.
-2. Give each host at most one lane per epic. Record the choice on the epic as metadata `remote_workers_host=<label>`, so lanes on other hosts leave its beads alone (the `beads-ledger` skill, epic host ownership).
+2. Give each host at most one lane per epic. Record the choice on the epic as metadata `remote_workers_host=<label>`, so lanes on other hosts leave its beads alone (the `beads-guide` skill's `references/ledger.md`, epic host ownership).
 3. Run `herdr machine status` when a machine may need authentication. Never run `herdr machine reconnect` yourself, because it prompts.
 
 ## 2. Provision
@@ -27,7 +27,7 @@ The `remote_workers_*` tools come with this plugin. Each resolves the machine th
 
 - It clones the repository, or fetches an existing clone of the same origin and fast-forwards its default branch when that is checked out and clean. Otherwise it leaves the checkout alone and returns a warning.
 - It runs the repository's own setup (mise, uv, pnpm, bun, else an executable `.remote-workers/setup`). Setup runs repository code on that machine; provision trusted repositories only.
-- With `.beads`, it runs `bd bootstrap --yes` and fails if the Dolt remote uses ssh. Use an https `repoUrl`, and fix an ssh Dolt remote with the `beads-setup` skill.
+- With `.beads`, it runs `bd bootstrap --yes` and fails if the Dolt remote uses ssh. Use an https `repoUrl`, and fix an ssh Dolt remote as the `beads-guide` skill's `references/setup.md` says.
 - It creates the worktree root.
 - It ends with the gate step of `remote_workers_doctor` `fix` (step 3) and reports it under `gates`.
 - It never writes settings. When pi-subagents' `subagents.machines.<label>.cwd` does not name the clone, `settings.suggestion` is the exact JSON entry to add. Show it to the user, who adds it to pi's user settings or the project's `.pi/settings.json`. Placement and cleanup need it.
@@ -101,7 +101,7 @@ A leaf cannot read the home machine's files, `.git/agent-scratch/` included. Eve
 
 The ledger stays at home. The orchestrator claims, comments on and closes beads, and a leaf on another machine runs no `bd` writes and reports in its reply.
 
-When orchestrators on several hosts share one ledger through its Dolt remote, each follows the federated-ledger rules of the `beads-ledger` skill:
+When orchestrators on several hosts share one ledger through its Dolt remote, each follows the federated-ledger rules in the `beads-guide` skill's `references/ledger.md`:
 
 - claim with a pull, an immediate push and a re-read;
 - pull before a close and push after it;
@@ -109,4 +109,4 @@ When orchestrators on several hosts share one ledger through its Dolt remote, ea
 - respect the epic's `remote_workers_host` owner;
 - add a `bd comment` on the epic at each milestone and at the end.
 
-Check a host's ledger with the `beads-preflight` skill and fix its remote with the `beads-setup` skill.
+Check a host's ledger with the `beads_preflight` tool, or `preflight.py` of the `beads-guide` skill, and fix its remote as its `references/setup.md` says.
