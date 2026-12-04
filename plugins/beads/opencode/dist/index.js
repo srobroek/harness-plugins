@@ -7,6 +7,8 @@ import { Plugin } from "@opencode/plugin";
 // lib/src/shell-tokenizer.ts
 var SEPARATORS = new Set([";", "&", "|", "(", ")", `
 `]);
+var DOUBLE_QUOTE_ESCAPES = new Set(["$", "`", '"', "\\", `
+`]);
 function token(value, startsQuoted = false, sawQuote = false) {
   return { value, startsQuoted, sawQuote };
 }
@@ -34,6 +36,17 @@ function tokenizeShell(command, options = {}) {
     if (quote !== null) {
       if (ch === quote) {
         quote = null;
+        continue;
+      }
+      if (quote === '"' && ch === "\\" && DOUBLE_QUOTE_ESCAPES.has(command[i + 1])) {
+        const next = command[++i];
+        if (next !== `
+`) {
+          if (options.preserveBackslashes)
+            current += ch;
+          current += next;
+        }
+        started = true;
         continue;
       }
       current += ch;
@@ -122,6 +135,8 @@ function shellQuoteBalanced(command) {
     if (quote !== null) {
       if (ch === quote)
         quote = null;
+      else if (quote === '"' && ch === "\\" && DOUBLE_QUOTE_ESCAPES.has(command[i + 1]))
+        i++;
       continue;
     }
     if (ch === '"' || ch === "'")
@@ -2496,7 +2511,7 @@ var ASSIGNING = {
 };
 var UNCERTAIN_AFTER = { "\n": true, "&": true, ";": true, ";;": true, "||": true };
 var RUNNER_SCRIPT2 = /^bd-embedded-write-runner\.(?:js|ts)$/;
-var DYNAMIC_CWD = "This command changes directory to a path only the shell can resolve (a variable, `~`, a glob, `cd -`). Do not use `cd`: pass the shell tool's `workdir` parameter instead. A literal `cd DIR && bd ...` prefix is accepted.";
+var DYNAMIC_CWD = "This command changes directory to a path only the shell can resolve (a variable, `~`, a glob, `cd -`). Use a literal `cd DIR && bd ...` prefix instead, or pass the shell tool's `workdir` parameter where the harness has one.";
 var SOURCE_FIX = "Write each `bd` command directly in this command line instead of inside a string, script or here-document.";
 var ACCEPTED_SHAPES = "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops and redirections; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in such a command, which the lock runs under its serialising runner with a hold of its own.";
 var targetKey = (invocation) => [invocation.verb, ...invocation.args, "\x00", ...invocation.globals].join("\x00");

@@ -18,7 +18,7 @@ import {
   writeSync
 } from "fs";
 import { hostname } from "os";
-import { basename as basename3, dirname as dirname2, isAbsolute as isAbsolute2, join, resolve as resolve3 } from "path";
+import { basename as basename3, dirname as dirname2, isAbsolute as isAbsolute2, join, resolve as resolve2 } from "path";
 
 // lib/src/backoff.ts
 var POLL_MS = 20;
@@ -27,9 +27,6 @@ function backoffDelayMs(attempt, random = Math.random) {
   const ceiling = Math.min(POLL_MAX_MS, POLL_MS * 2 ** Math.min(attempt, 16));
   return Math.max(1, Math.round(ceiling / 2 + ceiling / 2 * random()));
 }
-
-// lib/src/shell-command.ts
-import { resolve } from "path";
 
 // lib/src/shell-tokenizer.ts
 var SEPARATORS = new Set([";", "&", "|", "(", ")", `
@@ -322,17 +319,6 @@ function tokenize(segment) {
     value,
     quoted: startsQuoted
   }));
-}
-var LITERAL_CD = /^\s*cd[ \t]+([A-Za-z0-9_@%+=:,./-]+)[ \t]*(?:&&|$)/;
-var STARTS_WITH_CD = /^\s*(?:cd|pushd|popd)(?=\s|$|[;&|<>()])/;
-function leadingCd(command, cwd) {
-  if (!STARTS_WITH_CD.test(command))
-    return { kind: "none" };
-  const match = LITERAL_CD.exec(command);
-  const dir = match?.[1];
-  if (match === null || dir === undefined || dir.startsWith("-") || dir.split("/").includes(".."))
-    return { kind: "rejected" };
-  return { kind: "dir", dir: resolve(cwd, dir), length: match[0].length };
 }
 function scanShell(source, options = {}) {
   const items = [];
@@ -1635,7 +1621,7 @@ function decideActorParsed(parsed, env = process.env) {
 // lib/src/beads-store.ts
 import { spawnSync } from "child_process";
 import { lstatSync, realpathSync, statSync } from "fs";
-import { basename as basename2, dirname, isAbsolute, resolve as resolve2 } from "path";
+import { basename as basename2, dirname, isAbsolute, resolve } from "path";
 function repoIdentity(cwd) {
   if (cwd.includes("\x00"))
     return;
@@ -1654,7 +1640,7 @@ function repoIdentity(cwd) {
   }
   const out = String(result.stdout ?? "").trim();
   try {
-    return realpathSync(isAbsolute(out) ? out : resolve2(cwd, out));
+    return realpathSync(isAbsolute(out) ? out : resolve(cwd, out));
   } catch {
     return;
   }
@@ -1668,7 +1654,7 @@ function repositoryState(cwd) {
   }
   for (;; ) {
     try {
-      lstatSync(resolve2(current, ".git"));
+      lstatSync(resolve(current, ".git"));
       return "present";
     } catch (error) {
       if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT")
@@ -1681,19 +1667,19 @@ function repositoryState(cwd) {
   }
 }
 function sessionPinFor(cwd) {
-  const local = resolve2(cwd, ".beads");
+  const local = resolve(cwd, ".beads");
   const common = repoIdentity(cwd);
   if (common === undefined)
     return;
   if (common !== cwd && common.endsWith("/.git")) {
-    const primaryRoot = resolve2(common, "..");
+    const primaryRoot = resolve(common, "..");
     try {
       if (realpathSync(cwd) === primaryRoot && isDir(local))
         return local;
     } catch {
       return;
     }
-    const primary = resolve2(primaryRoot, ".beads");
+    const primary = resolve(primaryRoot, ".beads");
     if (isDir(primary))
       return primary;
   }
@@ -1702,13 +1688,13 @@ function sessionPinFor(cwd) {
   return;
 }
 function storeFromBeadsDb(value, cwd) {
-  const path = resolve2(cwd, value);
+  const path = resolve(cwd, value);
   return basename2(path) === ".beads" ? path : dirname(path);
 }
 function ambientStore(cwd, env, walkUp = sessionPinFor) {
   const dir = env.BEADS_DIR;
   if (dir !== undefined && dir !== "")
-    return resolve2(cwd, dir);
+    return resolve(cwd, dir);
   const found = walkUp(cwd);
   if (found !== undefined)
     return found;
@@ -1966,7 +1952,7 @@ function selectedStoreFor(globals, cwd, env) {
   return ambientStore(cwd, env);
 }
 function absolute(path, cwd) {
-  return isAbsolute2(path) ? path : resolve3(cwd, path);
+  return isAbsolute2(path) ? path : resolve2(cwd, path);
 }
 function isDirectory(path) {
   try {
@@ -1979,7 +1965,7 @@ function canonical(path) {
   try {
     return realpathSync2(path);
   } catch {
-    return resolve3(path);
+    return resolve2(path);
   }
 }
 function canonicalStore(store) {
@@ -2999,7 +2985,7 @@ function embeddedWriteRunnerScript(here) {
     join(here, "..", "dist", `${RUNNER_STEM}.js`)
   ].find((candidate) => existsSync(candidate));
   if (local !== undefined)
-    return { script: resolve3(local) };
+    return { script: resolve2(local) };
   return {
     unavailable: `the runner script ${join(here, RUNNER_STEM)}.ts is missing. If the srobroek.beads plugin was just updated, restart OpenCode so it loads the new version; otherwise reinstall the plugin.`
   };
