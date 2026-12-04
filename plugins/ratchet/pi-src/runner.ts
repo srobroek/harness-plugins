@@ -1212,6 +1212,8 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
       RATCHET_OUT: outDir,
       RATCHET_TRACE: !cfg.batch && trace.has(unit.cases[0] as string) ? "1" : "0",
     }) as Record<string, string>
+    // `RATCHET_OUT` lies under the main `.git`: without a ceiling, git run from there finds the main checkout's HEAD.
+    env.GIT_CEILING_DIRECTORIES = [env.GIT_CEILING_DIRECTORIES, dirname(realpathSync(cfg.runDir))].filter(Boolean).join(":")
     if (cfg.batch) {
       const file = join(outDir, "cases.txt")
       writeFileSync(file, `${unit.cases.join("\n")}\n`)

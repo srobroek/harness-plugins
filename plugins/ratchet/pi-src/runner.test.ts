@@ -611,6 +611,26 @@ describe("review fixes: pinning, stops, retries and protocol output", () => {
     expect(res.results.B?.map((r) => r.metrics.score)).toEqual([3, 3])
   })
 
+  test("git run from RATCHET_OUT finds no repository; git -C the start directory reads the pinned commit", async () => {
+    const t = fresh()
+    const { ws, a, b } = twoCommits(t.dir)
+    expect(a).not.toBe(b)
+    const res = await runMeasurement(
+      config({
+        ...t,
+        runDir: ws.runDir,
+        env: { EXPECT: b, MAIN: a },
+        command: `sh -c 'start=$PWD; [ "$(git -C "$start" rev-parse HEAD)" = "$EXPECT" ] && echo "METRIC pinned=1" || echo "METRIC pinned=0"; if (cd "$RATCHET_OUT" && git rev-parse HEAD >/dev/null 2>&1); then echo "METRIC leak=1"; else echo "METRIC leak=0"; fi; echo "METRIC score=1"'`,
+        arms: [{ variant: "v1", cwd: ws.path, commit: b }],
+        reps: 1,
+        checkout: (arm) => checkoutCommit(ws, arm.commit),
+        release: () => restoreBranch(ws),
+      }),
+    )
+    expect(res.results.v1?.[0]?.metrics.pinned).toBe(1)
+    expect(res.results.v1?.[0]?.metrics.leak).toBe(0)
+  })
+
   test("a runDir that passes through a symlink inside the worktree is refused even when it points outside", async () => {
     const t = fresh()
     const { ws } = twoCommits(t.dir)
