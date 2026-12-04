@@ -18,6 +18,7 @@ import {
   variance,
   welchComparison,
 } from "./stats.ts"
+import { pairedOf } from "./test-helpers.ts"
 
 /** Seeded generator (mulberry32) and Box-Muller normals, so simulations are repeatable. */
 function rng(seed: number) {
@@ -101,7 +102,7 @@ describe("samples and comparisons", () => {
 
   test("pairedComparison: t interval for known data", () => {
     // diffs 1..5: mean 3, sd sqrt(2.5), se sqrt(0.5), df 4; 95% half width 2.7764451 * 0.7071068
-    const c = pairedComparison([1, 2, 3, 4, 5])
+    const c = pairedOf([1, 2, 3, 4, 5])
     expect(c).toMatchObject({ n: 5, mean: 3, df: 4 })
     expect(c.se).toBeCloseTo(Math.sqrt(0.5), 12)
     const ci = confidenceInterval(c, 0.95)
@@ -129,11 +130,11 @@ describe("samples and comparisons", () => {
   })
 
   test("fewer than 2 samples gives no interval", () => {
-    expect(hasInterval(pairedComparison([1]))).toBe(false)
+    expect(hasInterval(pairedOf([1]))).toBe(false)
     expect(hasInterval(welchComparison("higher", [1], [1, 2]))).toBe(false)
-    expect(confidenceInterval(pairedComparison([1]), 0.95).lower).toBeNaN()
-    expect(pImprovement(pairedComparison([1]), 0)).toBeNaN()
-    expect(pRegression(pairedComparison([1]))).toBeNaN()
+    expect(confidenceInterval(pairedOf([1]), 0.95).lower).toBeNaN()
+    expect(pImprovement(pairedOf([1]), 0)).toBeNaN()
+    expect(pRegression(pairedOf([1]))).toBeNaN()
   })
 
   test("pairedCaseDifferences orients, pairs by case and skips unmatched cases", () => {
@@ -148,7 +149,7 @@ describe("samples and comparisons", () => {
 })
 
 describe("one-sided tests", () => {
-  const c: Comparison = { n: 10, mean: 1, sd: 1, se: 1 / Math.sqrt(10), df: 9 }
+  const c: Comparison = { n: 10, mean: 1, sd: 1, se: 1 / Math.sqrt(10), df: 9, scale: 0 }
 
   test("improvement p-value matches the t distribution", () => {
     // t = 1 / (1/sqrt 10) = 3.1623 with df 9: one-sided p about 0.0058
@@ -168,7 +169,7 @@ describe("one-sided tests", () => {
   })
 
   test("zero standard error decides by the sign alone", () => {
-    const flat: Comparison = { n: 3, mean: 2, sd: 0, se: 0, df: 2 }
+    const flat: Comparison = { n: 3, mean: 2, sd: 0, se: 0, df: 2, scale: 0 }
     expect(pImprovement(flat, 1)).toBe(0)
     expect(pImprovement(flat, 2)).toBe(1)
     expect(pRegression(flat)).toBe(1)
@@ -207,9 +208,9 @@ describe("holm", () => {
 
 describe("evaluateTargets with intervals", () => {
   const opts = { alpha: 0.05, intervals: true }
-  const strong = pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8])
-  const loss = pairedComparison([-5, -6, -5.5, -6.5, -5.2, -5.8])
-  const noise = pairedComparison([1, -1, 0.5, -0.5, 0.2, -0.2])
+  const strong = pairedOf([5, 6, 5.5, 6.5, 5.2, 5.8])
+  const loss = pairedOf([-5, -6, -5.5, -6.5, -5.2, -5.8])
+  const noise = pairedOf([1, -1, 0.5, -0.5, 0.2, -0.2])
 
   test("up, down and flat on a single comparison", () => {
     const r = evaluateTargets(
@@ -248,7 +249,7 @@ describe("evaluateTargets with intervals", () => {
   })
 
   test("Holm over targets: a borderline target is not up once another target is tested", () => {
-    const borderline = pairedComparison([1.8, -0.2, 1.5, -0.3, 1.2, 0.4, 1.0, 0.1])
+    const borderline = pairedOf([1.8, -0.2, 1.5, -0.3, 1.2, 0.4, 1.0, 0.1])
     const p = pImprovement(borderline, 0)
     expect(p).toBeLessThan(0.05)
     expect(p).toBeGreaterThan(0.0125)
@@ -281,7 +282,7 @@ describe("evaluateTargets with intervals", () => {
   test("refuses with the missing slots when a comparison has fewer than 2 samples", () => {
     const r = evaluateTargets(
       [
-        { name: "a", splits: { train: strong, test: pairedComparison([1]) }, minEffect: 0 },
+        { name: "a", splits: { train: strong, test: pairedOf([1]) }, minEffect: 0 },
         { name: "b", splits: { train: strong, test: strong }, minEffect: 0 },
       ],
       opts,
@@ -292,13 +293,13 @@ describe("evaluateTargets with intervals", () => {
 
 describe("evaluateTargets with intervals off", () => {
   const opts = { alpha: 0.05, intervals: false }
-  const point = (m: number): Comparison => pairedComparison([m])
+  const point = (m: number): Comparison => pairedOf([m])
 
   test("refuses an empty comparison, as when a target is missing from every test row", () => {
     const r = evaluateTargets(
       [
         { name: "a", splits: { train: point(0.5), test: point(0.5) }, minEffect: 0 },
-        { name: "b", splits: { train: point(0.5), test: pairedComparison([]) }, minEffect: 0 },
+        { name: "b", splits: { train: point(0.5), test: pairedOf([]) }, minEffect: 0 },
       ],
       { ...opts, requiredSplits: ["train", "test"] },
     )
@@ -340,7 +341,7 @@ describe("properties in simulation", () => {
     let kept = 0
     for (let i = 0; i < sims; i++) {
       const diffs = Array.from({ length: 8 }, () => r.normal(10, 2) - r.normal(10, 2))
-      const res = evaluateTargets([{ name: "t", splits: { all: pairedComparison(diffs) }, minEffect: 0 }], { alpha, intervals: true })
+      const res = evaluateTargets([{ name: "t", splits: { all: pairedOf(diffs) }, minEffect: 0 }], { alpha, intervals: true })
       if (res.ok && res.targets[0]?.verdict === "up") kept++
     }
     expect(kept / sims).toBeLessThanOrEqual(alpha + 0.015)
@@ -354,8 +355,8 @@ describe("properties in simulation", () => {
       const targets = ["a", "b", "c"].map((name) => ({
         name,
         splits: {
-          train: pairedComparison(r.sample(10)),
-          test: pairedComparison(r.sample(6)),
+          train: pairedOf(r.sample(10)),
+          test: pairedOf(r.sample(6)),
         },
         minEffect: 0,
       }))
@@ -380,7 +381,7 @@ describe("properties in simulation", () => {
     const r = rng(41)
     const sims = 4000
     let down = 0
-    for (let i = 0; i < sims; i++) if (pRegression(pairedComparison(r.sample(8))) <= alpha) down++
+    for (let i = 0; i < sims; i++) if (pRegression(pairedOf(r.sample(8))) <= alpha) down++
     expect(down / sims).toBeLessThanOrEqual(alpha + 0.015)
     expect(down / sims).toBeGreaterThan(alpha - 0.02)
   })
@@ -391,7 +392,7 @@ describe("properties in simulation", () => {
       let total = 0
       const sims = 400
       for (let i = 0; i < sims; i++) {
-        const ci = confidenceInterval(pairedComparison(r.sample(n, 0, 3)), 0.95)
+        const ci = confidenceInterval(pairedOf(r.sample(n, 0, 3)), 0.95)
         total += ci.upper - ci.lower
       }
       return total / sims
@@ -405,7 +406,7 @@ describe("properties in simulation", () => {
     const sims = 3000
     let covered = 0
     for (let i = 0; i < sims; i++) {
-      const ci = confidenceInterval(pairedComparison(r.sample(6, 2, 1)), 0.95)
+      const ci = confidenceInterval(pairedOf(r.sample(6, 2, 1)), 0.95)
       if (ci.lower <= 2 && 2 <= ci.upper) covered++
     }
     expect(covered / sims).toBeGreaterThan(0.93)

@@ -52,6 +52,8 @@ The engine in `pi-src/engine/` has no I/O. Every module takes plain values and r
 
 `requiredSplits` lists the splits the run needs evidence from: `all` without a split, else `train` and `test`. When a target or guard has no comparison for one of them, or intervals are on and the samples are too few, the decision is `refused`. The engine does not guess.
 
+Measurements are binary floating point; a change whose effect equals a budget or minimum effect exactly in decimal may fall on either side of it. The gate compares with a rounding tolerance that scales with the original measurements, which covers one-ULP artifacts, not every decimal tie.
+
 Each reason has a `redacted` form. Reasons that reveal test-split results read `not kept` there, so the analyzer never learns them.
 
 ## Runner
