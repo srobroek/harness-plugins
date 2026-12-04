@@ -52,7 +52,11 @@ Each reason has a `redacted` form. Reasons that reveal test-split results read `
 - `runMeasurement` starts the approved command for each unit, enforces timeouts and concurrency, and captures stdout and stderr. It writes `results.jsonl` and `errors.jsonl` for each variant, with one current outcome per `(case, rep)`.
   - Each execution gets a fresh output directory, so a retry never reads an earlier execution's files. A batch retry runs only the missing cases.
   - Canonical files (`results.jsonl`, `errors.jsonl`) win over `METRIC` lines. Lines are parsed whatever the log cap.
-  - An arm names a `commit`. Arms that share a `cwd` must, and the `checkout` function switches to it before each execution. Interleaved rounds and shared checkouts run one execution at a time, whatever `concurrency` says.
+  - An arm names a `commit`. Arms that share a `cwd` must, and the `checkout` function switches to it before each execution. Interleaved rounds and shared checkouts run one execution at a time, whatever `concurrency` says. Executions of one pinned worktree are also serialized by a lock held from the checkout until the process group is gone, so reps of a single arm never share a tree at once.
+  - The harness environment never carries repository-local `GIT_*` variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest of `git rev-parse --local-env-vars`), even when the config sets them.
+  - A single-case command that succeeds without printing `METRIC` lines is scored on `wall_s` and the `exit_ok` gate. A failed one is not scored.
+  - `stage` writes a measurement under `<runDir>/.staging/<stage>`. A stopped or failed re-measurement leaves the prior results alone, and `promoteStage` swaps in the staged results only once the caller accepts them (`dropStage` discards them).
+  - A trace in a case that is not a trace case stays a finding while its file exists, including when the execution was stopped.
   - A timeout, abort or stop request ends the process group once, and output is awaited for a bounded time afterwards, so a descendant that holds a pipe cannot stall a measurement.
   - Traces found in the output of a case that is not a trace case come back in `traceViolations`, for the gate to reject.
 
@@ -64,9 +68,10 @@ Rows are parsed by the engine's `rows.ts`, so one definition of a row serves bot
 
 - `createRunWorkspace` makes the run worktree and the `ratchet/<run>` branch. Run ids must match `[A-Za-z0-9][A-Za-z0-9._-]*`.
 - `commitAttempt` commits an attempt and `saveAttemptRef` keeps a ref to it, so reverted attempts stay reachable.
-- `resetToBest` resets the run worktree to the best commit. `checkoutCommit` and `restoreBranch` switch it to a commit and back. Every destructive command first proves that the path is the registered linked worktree of the repository, on the right branch, and git runs without the repository-local `GIT_*` variables.
+- `commitAttempt` and `saveAttemptRef` first prove ownership as well. `resetToBest` resets the run worktree to the best commit. `checkoutCommit` and `restoreBranch` switch it to a commit and back. Every destructive command first proves that the path is the registered linked worktree of the repository, on the right branch, and git runs without the repository-local `GIT_*` variables.
+- Every checkout, reset and restore runs from a clean tree: `git clean -ffdx`, which also removes ignored build outputs, so one execution cannot read what another built. `.ratchet/` and the `keepIgnored` globs of `createRunWorkspace` (root-relative, for example `node_modules`) are kept. `verifyPinned` fails when any other ignored file remains.
 - `changedFiles` and `checkChangePaths` compare the files changed since the best commit (renames count as a deletion and an addition) with the allowed change globs and list those outside them.
-- `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes. Symlinks hash by target, and an unreadable path throws.
+- `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes. A symlink in a frozen path, in any ancestor of it, or at a place a frozen glob could match (a wildcard segment included) is refused, and so is an unreadable path.
 
 ## Prerequisites
 

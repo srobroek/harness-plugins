@@ -13,9 +13,10 @@
 
 import { type ChildProcess, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
+import { stripGitLocalVars } from "./workspace.ts"
 import {
   type ErrorRow,
   parseErrorRows,
@@ -124,6 +125,13 @@ export type RunnerConfig = {
    * every execution. Required for any arm that names a commit.
    */
   checkout?: (arm: Required<Arm>) => void | Promise<void>
+  /**
+   * Write this measurement's rows, traces and logs under `<runDir>/.staging/<stage>` instead of the
+   * variants' own files. A stopped or failed measurement then leaves the prior results untouched, and
+   * a retry with the same `stage` resumes the staged slots. `promoteStage` makes the result current;
+   * `dropStage` throws it away.
+   */
+  stage?: string
   /** Called once when the measurement ends, for example to return the worktree to its branch. */
   release?: () => void | Promise<void>
 }
@@ -190,6 +198,8 @@ function captureStream() {
   let partial = ""
   let kept = ""
   let overflow = false
+  /** True while the rest of an oversized line is being skipped, up to its newline. */
+  let skipping = false
   const takeLine = (line: string) => {
     if (!KEPT_LINE.test(line)) return
     if (kept.length < MAX_CAPTURE_BYTES) kept += `${line}\n`
@@ -199,18 +209,27 @@ function captureStream() {
     write(chunk: Buffer) {
       const text = decoder.write(chunk)
       if (log.length < MAX_CAPTURE_BYTES) log += text
-      const lines = (partial + text).split("\n")
+      let rest = text
+      if (skipping) {
+        // The tail of an oversized line is not a line of its own, whatever it starts with.
+        const nl = rest.indexOf("\n")
+        if (nl < 0) return
+        rest = rest.slice(nl + 1)
+        skipping = false
+      }
+      const lines = (partial + rest).split("\n")
       partial = lines.pop() ?? ""
       for (const line of lines) takeLine(line)
       if (partial.length > MAX_PARTIAL_LINE) {
         if (KEPT_LINE.test(partial)) overflow = true
         partial = ""
+        skipping = true
       }
     },
     end() {
       const rest = decoder.end()
       if (rest) partial += rest
-      if (partial) takeLine(partial)
+      if (partial && !skipping) takeLine(partial)
       partial = ""
       return { log, kept, overflow }
     },
@@ -325,7 +344,8 @@ function collectOutcome(slots: Slot[], batch: boolean, outDir: string, exit: Exi
       const slot = slots[0] as Slot
       const { row, issues: metricIssues } = rowFromMetricLines(exit.metricText, slot, exit.code)
       issues.push(...metricIssues)
-      if (Object.keys(row.metrics).length > 0) rows = [row]
+      // A silent command that succeeded is scored on the runner's own `wall_s` and `exit_ok`.
+      if (Object.keys(row.metrics).length > 0 || (exit.code === 0 && metricIssues.length === 0)) rows = [row]
       else failAll(exit.code === 0 ? "no_metrics" : "exit_nonzero", `exit code ${exit.code}, no METRIC lines`)
     }
     return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues }
@@ -435,7 +455,8 @@ function loadTraceFindings(runDir: string, variants: readonly string[]): TraceFi
     for (const line of readFileSync(file, "utf8").split("\n")) {
       try {
         const f = JSON.parse(line) as TraceFinding
-        if (typeof f.case === "string" && typeof f.rep === "number" && typeof f.path === "string") found.push({ ...f, variant })
+        if (typeof f.case === "string" && typeof f.rep === "number" && typeof f.path === "string" && existsSync(f.path))
+          found.push({ ...f, variant })
       } catch {
         // Skip a line that is not a finding.
       }
@@ -444,9 +465,64 @@ function loadTraceFindings(runDir: string, variants: readonly string[]): TraceFi
   return found
 }
 
+const STAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const STAGED_FILES = ["results.jsonl", "errors.jsonl", "traces.jsonl"] as const
+
+function stageDir(runDir: string, stage: string): string {
+  if (!STAGE_NAME.test(stage) || stage.includes("..")) throw new Error(`stage ${JSON.stringify(stage)} is not a safe name`)
+  return join(resolve(runDir), ".staging", stage)
+}
+
+/**
+ * Make a staged measurement current: for each variant it measured, its staged rows, errors and traces
+ * replace the variant's own files, and its logs move beside them. Call it only for a measurement that
+ * was accepted. The staged directory is removed.
+ */
+export function promoteStage(runDir: string, stage: string): void {
+  const staged = stageDir(runDir, stage)
+  if (!existsSync(staged)) return
+  for (const variant of readdirSync(staged)) {
+    const from = join(staged, variant)
+    const to = join(resolve(runDir), variant)
+    mkdirSync(to, { recursive: true })
+    for (const name of STAGED_FILES) {
+      if (existsSync(join(from, name))) renameSync(join(from, name), join(to, name))
+      else rmSync(join(to, name), { force: true })
+    }
+    if (existsSync(join(from, "out"))) {
+      rmSync(join(to, "out"), { recursive: true, force: true })
+      renameSync(join(from, "out"), join(to, "out"))
+    }
+  }
+  rmSync(staged, { recursive: true, force: true })
+}
+
+/** Throw away a staged measurement. The variants' own results stay as they were. */
+export function dropStage(runDir: string, stage: string): void {
+  rmSync(stageDir(runDir, stage), { recursive: true, force: true })
+}
+
+/** Executions that read one pinned worktree run one at a time, from checkout until the process is gone. */
+const worktreeLocks = new Map<string, Promise<void>>()
+
+async function lockWorktree(key: string): Promise<() => void> {
+  const before = worktreeLocks.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const mine = new Promise<void>((r) => {
+    release = r
+  })
+  const tail = before.then(() => mine)
+  worktreeLocks.set(key, tail)
+  await before
+  return () => {
+    release()
+    if (worktreeLocks.get(key) === tail) worktreeLocks.delete(key)
+  }
+}
+
 /** Run a measurement: every scheduled unit, at most `concurrency` at a time. */
 export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResult> {
-  const runDir = resolve(cfg.runDir)
+  const runDir = cfg.stage === undefined ? resolve(cfg.runDir) : stageDir(cfg.runDir, cfg.stage)
   const sharedCheckout = checkArms(cfg)
   const scored = new Map<string, Set<string>>()
   const scoredFor = (variant: string): Set<string> => {
@@ -491,11 +567,12 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     ctl.abort()
   }
 
-  const runUnit = async (unit: Unit): Promise<void> => {
+  const runLocked = async (unit: Unit): Promise<void> => {
     const outDir = freshOutDir(join(runDir, unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0] as string), String(unit.rep)))
     const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }))
-    const env: Record<string, string> = {
-      ...(process.env as Record<string, string>),
+    // The harness never inherits variables that would send git to another repository.
+    const env = stripGitLocalVars({
+      ...process.env,
       ...cfg.env,
       RATCHET_RUN: cfg.run,
       RATCHET_VARIANT: unit.variant,
@@ -503,7 +580,7 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
       RATCHET_REP: String(unit.rep),
       RATCHET_OUT: outDir,
       RATCHET_TRACE: !cfg.batch && trace.has(unit.cases[0] as string) ? "1" : "0",
-    }
+    }) as Record<string, string>
     if (cfg.batch) {
       const file = join(outDir, "cases.txt")
       writeFileSync(file, `${unit.cases.join("\n")}\n`)
@@ -530,25 +607,40 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
       return
     }
     const found: TraceFinding[] = []
+    const slotKeys = new Set(slots.map(slotKey))
+    /** Findings of these slots: new ones, and earlier ones whose trace is still on disk. */
+    const recordTraces = (): TraceFinding[] => {
+      const kept = out.traceViolations.filter(
+        (t) => t.variant === unit.variant && slotKeys.has(slotKey(t)) && existsSync(t.path) && !found.some((f) => f.path === t.path),
+      )
+      const all = [...kept, ...found]
+      out.traceViolations = [
+        ...out.traceViolations.filter((t) => !(t.variant === unit.variant && slotKeys.has(slotKey(t)))),
+        ...all,
+      ]
+      publishRows(join(runDir, unit.variant, "traces.jsonl"), slotKeys, all)
+      return all
+    }
     if (!checkoutFailed) {
       const started = performance.now()
       const exit = await runProcess(cfg.command, unit.cwd, env, cfg.timeoutMs, ctl.signal)
       const wallS = (performance.now() - started) / 1000
       writeFileSync(join(outDir, "stdout.log"), exit.stdout)
       writeFileSync(join(outDir, "stderr.log"), exit.stderr)
-      if (exit.aborted) {
-        out.stopped = true
-        return
-      }
-      outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
+      // A trace in a case that must not have one counts even when the execution was cut short.
       for (const c of unit.cases) {
         if (trace.has(c)) continue
         const path = ["trace.json", "trace"].map((n) => join(outDir, n)).find((p) => existsSync(p))
         if (path) found.push({ variant: unit.variant, case: c, rep: unit.rep, path })
       }
+      if (exit.aborted) {
+        if (found.length > 0) recordTraces()
+        out.stopped = true
+        return
+      }
+      outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
     }
     const done = outcome
-    const slotKeys = new Set(slots.map(slotKey))
     const replace = <T extends Slot>(list: T[] | undefined, fresh: T[]): T[] => [
       ...(list ?? []).filter((r) => !slotKeys.has(slotKey(r))),
       ...fresh,
@@ -556,14 +648,20 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     out.results[unit.variant] = replace(out.results[unit.variant], done.rows)
     out.errors[unit.variant] = replace(out.errors[unit.variant], done.errors)
     out.issues.push(...done.issues)
-    out.traceViolations = [
-      ...out.traceViolations.filter((t) => !(t.variant === unit.variant && slotKeys.has(slotKey(t)))),
-      ...found,
-    ]
     const dir = join(runDir, unit.variant)
-    publishRows(join(dir, "traces.jsonl"), slotKeys, found)
+    recordTraces()
     publishRows(join(dir, "results.jsonl"), slotKeys, done.rows)
     publishRows(join(dir, "errors.jsonl"), slotKeys, done.errors)
+  }
+
+  const runUnit = async (unit: Unit): Promise<void> => {
+    if (unit.commit === undefined) return runLocked(unit)
+    const unlock = await lockWorktree(canonical(unit.cwd))
+    try {
+      await runLocked(unit)
+    } finally {
+      unlock()
+    }
   }
 
   let next = 0

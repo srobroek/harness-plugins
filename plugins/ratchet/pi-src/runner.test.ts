@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { armsForRound, buildSchedule, type RunnerConfig, runMeasurement } from "./runner.ts"
+import { armsForRound, buildSchedule, dropStage, promoteStage, type RunnerConfig, runMeasurement } from "./runner.ts"
 import { checkoutCommit, commitAttempt, createRunWorkspace, type RunWorkspace, restoreBranch } from "./workspace.ts"
 
 // Each test starts a handful of short shell processes (a few tens of ms each; the slowest test
@@ -675,7 +675,7 @@ describe("review fixes: pinning, stops, retries and protocol output", () => {
     expect(existsSync(join(t.runDir, "v2", "results.jsonl"))).toBe(true)
   })
 
-  test("trace findings survive a retry of another slot and clear when their slot is rerun clean", async () => {
+  test("trace findings survive a retry of another slot and a clean rerun, until the trace is gone", async () => {
     const t = fresh()
     const command = `if [ "$RATCHET_CASE" = test ] && [ ! -e "${t.dir}/clean" ]; then echo '[]' > "$RATCHET_OUT/trace.json"; fi; echo METRIC m=1`
     const base = { ...t, command, cases: ["train", "test"], reps: 1, traceCases: ["train"] }
@@ -685,7 +685,122 @@ describe("review fixes: pinning, stops, retries and protocol output", () => {
     expect(retry.traceViolations.map((v) => v.case)).toEqual(["test"])
     writeFileSync(join(t.dir, "clean"), "")
     const rerun = await runMeasurement(config({ ...base, onlySlots: [{ case: "test", rep: 0, variant: "v1" }] }))
-    expect(rerun.traceViolations).toEqual([])
+    // The earlier trace is still on disk, so the variant is still rejected.
+    expect(rerun.traceViolations.map((v) => v.case)).toEqual(["test"])
+    rmSync(first.traceViolations[0]?.path as string)
+    const again = await runMeasurement(config({ ...base, onlySlots: [{ case: "test", rep: 0, variant: "v1" }] }))
+    expect(again.traceViolations).toEqual([])
+  })
+
+  test("a trace written by an execution that is then stopped is still a finding", async () => {
+    const t = fresh()
+    const ctl = new AbortController()
+    const command = `echo '[]' > "$RATCHET_OUT/trace.json"; sleep 5`
+    setTimeout(() => ctl.abort(), 500)
+    const res = await runMeasurement(config({ ...t, command, reps: 1, timeoutMs: 10_000, signal: ctl.signal }))
+    expect(res.stopped).toBe(true)
+    expect(res.traceViolations).toHaveLength(1)
+    const again = await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 1, onlySlots: [{ case: "other", rep: 9 }] }))
+    expect(again.traceViolations).toHaveLength(1)
+  })
+
+  test("a silent successful command is scored on wall_s and exit_ok; a silent failure is not", async () => {
+    const t = fresh()
+    const ok = await runMeasurement(config({ ...t, command: "true", reps: 1 }))
+    expect(ok.results.v1?.[0]?.gates).toEqual({ exit_ok: true })
+    expect(Object.keys(ok.results.v1?.[0]?.metrics ?? {})).toEqual(["wall_s"])
+    const bad = await runMeasurement(config({ ...t, command: "exit 3", reps: 1, runDir: join(t.dir, "run2") }))
+    expect(bad.results.v1).toEqual([])
+    expect(bad.errors.v1?.[0]?.class).toBe("exit_nonzero")
+  })
+
+  test("the tail of an oversized line is not parsed as a METRIC line", async () => {
+    const t = fresh()
+    const command = `head -c 70000 /dev/zero | tr '\\000' x; sleep 0.3; printf 'METRIC evil=9\\n'; echo METRIC real=1`
+    const res = await runMeasurement(config({ ...t, command, reps: 1 }))
+    const metrics = res.results.v1?.[0]?.metrics ?? {}
+    expect(metrics.real).toBe(1)
+    expect(metrics.evil).toBeUndefined()
+  })
+
+  test("a staged measurement leaves prior results alone until it is promoted", async () => {
+    const t = fresh()
+    await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 2 }))
+    const before = readFileSync(join(t.runDir, "v1", "results.jsonl"), "utf8")
+    let polls = 0
+    const stopped = await runMeasurement(
+      config({ ...t, command: "echo METRIC m=5", reps: 2, stage: "re1", shouldStop: () => polls++ > 0 }),
+    )
+    expect(stopped.stopped).toBe(true)
+    expect(readFileSync(join(t.runDir, "v1", "results.jsonl"), "utf8")).toBe(before)
+    const slots = [
+      { case: "default", rep: 0 },
+      { case: "default", rep: 1 },
+    ]
+    await runMeasurement(config({ ...t, command: "echo METRIC m=5", reps: 2, stage: "re1", onlySlots: slots }))
+    expect(readFileSync(join(t.runDir, "v1", "results.jsonl"), "utf8")).toBe(before)
+    promoteStage(t.runDir, "re1")
+    const now = readFileSync(join(t.runDir, "v1", "results.jsonl"), "utf8")
+    expect(now).not.toBe(before)
+    expect(now.match(/"m":5/g)).toHaveLength(2)
+    expect(existsSync(join(t.runDir, ".staging", "re1"))).toBe(false)
+  })
+
+  test("a dropped stage never touches the variants' results", async () => {
+    const t = fresh()
+    await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 1 }))
+    const before = readFileSync(join(t.runDir, "v1", "results.jsonl"), "utf8")
+    await runMeasurement(config({ ...t, command: "echo METRIC m=9", reps: 1, stage: "x" }))
+    dropStage(t.runDir, "x")
+    expect(readFileSync(join(t.runDir, "v1", "results.jsonl"), "utf8")).toBe(before)
+    expect(existsSync(join(t.runDir, ".staging", "x"))).toBe(false)
+  })
+
+  test("reps of one pinned arm never overlap checkout and harness, whatever the concurrency", async () => {
+    const t = fresh()
+    const log = join(t.dir, "order.log")
+    const checkout = async () => {
+      appendFileSync(log, "checkout\n")
+      await new Promise((r) => setTimeout(r, 30))
+    }
+    const res = await runMeasurement(
+      config({
+        ...t,
+        command: `echo start >> "${log}"; sleep 0.1; echo end >> "${log}"`,
+        reps: 3,
+        concurrency: 3,
+        arms: [{ variant: "v1", cwd: t.cwd, commit: "abc" }],
+        checkout,
+      }),
+    )
+    expect(res.launched).toBe(3)
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(Array(3).fill(["checkout", "start", "end"]).flat())
+  })
+
+  test("the harness does not inherit repository-local git variables", async () => {
+    const t = fresh()
+    const quiet = { ...process.env }
+    for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) Reflect.deleteProperty(quiet, k)
+    execFileSync("git", ["init", "-q"], { cwd: t.cwd, env: quiet })
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], {
+      cwd: t.cwd,
+      env: quiet,
+    })
+    const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE }
+    process.env.GIT_DIR = "/nonexistent/git"
+    process.env.GIT_WORK_TREE = "/nonexistent/tree"
+    process.env.GIT_INDEX_FILE = "/nonexistent/index"
+    try {
+      const command = `echo METRIC head=$(git rev-parse HEAD >/dev/null 2>&1 && echo 1 || echo 0); echo "METRIC leaked=$(env | grep -cE '^GIT_(DIR|WORK_TREE|INDEX_FILE)=')"`
+      const res = await runMeasurement(config({ ...t, command, reps: 1, env: { GIT_DIR: "/nonexistent/git2" } }))
+      expect(res.results.v1?.[0]?.metrics.head).toBe(1)
+      expect(res.results.v1?.[0]?.metrics.leaked).toBe(0)
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) Reflect.deleteProperty(process.env, k)
+        else process.env[k] = v
+      }
+    }
   })
 
   test("METRIC output past the protocol cap is an error, not a partial score", async () => {
