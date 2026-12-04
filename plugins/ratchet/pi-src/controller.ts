@@ -60,6 +60,7 @@ const FINISH_MORE = " Call ratchet_finish to measure final_cases and open the pu
 export type Outcome = { ok: boolean; text: string; details?: Record<string, unknown> }
 
 const fail = (text: string): Outcome => ({ ok: false, text })
+const PUBLICATION_INTERRUPTED = "publication interrupted by reload; run /ratchet finish again"
 const ok = (text: string, details?: Record<string, unknown>): Outcome => ({ ok: true, text, details })
 
 const MAX_RESUME_RERUNS = 2
@@ -229,8 +230,30 @@ export class Run {
     return c !== undefined && c.stop.maxUsd !== null
   }
 
-  /** Analyzer run ids launched in the background whose completion has not arrived. The adapter supplies them. */
-  pendingAnalyzerIds: () => string[] = () => []
+  /** Analyzer run ids launched in the background whose completion has not arrived. Persisted, so a reload keeps them. */
+  pendingAnalyzerIds(): string[] {
+    try {
+      return this.state().pendingAnalyzers ?? []
+    } catch {
+      return []
+    }
+  }
+
+  /** Park a background analyzer's run id until its completion arrives. */
+  addPendingAnalyzer(id: string): void {
+    const s = this.state()
+    if ((s.pendingAnalyzers ?? []).includes(id)) return
+    s.pendingAnalyzers = [...(s.pendingAnalyzers ?? []), id]
+    this.save(s)
+  }
+
+  /** A background analyzer's completion arrived: it no longer blocks launches. */
+  settlePendingAnalyzer(id: string): void {
+    const s = this.state()
+    if (!(s.pendingAnalyzers ?? []).includes(id)) return
+    s.pendingAnalyzers = (s.pendingAnalyzers ?? []).filter((x) => x !== id)
+    this.save(s)
+  }
 
   /**
    * Whether the run still spends: not finished, or finished with the final holdout and pull request still
@@ -871,7 +894,10 @@ export class Run {
     if (s.finishRequested && s.phase !== "finished") {
       const done = this.finalizeInto(s, c)
       // The outward steps run after this gate, once, without another command.
-      if (done.text.includes(FINISH_MORE)) s.publishRequested = true
+      if (done.text.includes(FINISH_MORE)) {
+        s.publishRequested = true
+        this.publishOwned = true
+      }
       text = `${message} ${done.text.replace(FINISH_MORE, " The final measurement and the pull request run next; the session wakes again with their result.")}`
     }
     const wake = this.setWake(s, text)
@@ -1128,7 +1154,7 @@ export class Run {
     this.backToBranch(s)
     resetToBest(ws, s.best.sha)
     // A background analyzer still running has an unknown cost: say so in the report instead of dropping it.
-    for (const id of this.pendingAnalyzerIds()) if (!(s.unknownSpend ?? []).includes(id)) s.unknownSpend = [...(s.unknownSpend ?? []), id]
+    for (const id of s.pendingAnalyzers ?? []) if (!(s.unknownSpend ?? []).includes(id)) s.unknownSpend = [...(s.unknownSpend ?? []), id]
     const warning = this.unknownSpendWarning(s)
     const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null)) + warning
     writeTextAtomic(reportPath(this.worktree, this.run), report)
@@ -1147,14 +1173,36 @@ export class Run {
   async finishAndPublish(signal?: AbortSignal): Promise<Outcome> {
     // One finish at a time: a second caller gets the first one's outcome, so the holdout and the pull request happen once.
     if (this.flight) return this.flight
-    const flight = this.finishThenPublish(signal).finally(() => {
+    const abort = new AbortController()
+    if (signal?.aborted) abort.abort()
+    else signal?.addEventListener("abort", () => abort.abort(), { once: true })
+    this.publishAbort = abort
+    this.publishOwned = true
+    const flight = this.finishThenPublish(abort.signal).finally(() => {
       this.flight = undefined
+      this.publishAbort = undefined
     })
     this.flight = flight
     return flight
   }
 
   private flight: Promise<Outcome> | undefined
+  private publishAbort: AbortController | undefined
+  /** True once this instance itself asked for the outward steps. A reloaded instance never did: its predecessor's publication died with it. */
+  private publishOwned = false
+
+  /** Session shutdown: stop a running publication before its next outward step, and wait for it for at most `ms`. */
+  async abortPublication(ms = 5000): Promise<void> {
+    this.publishAbort?.abort()
+    const flight = this.flight
+    if (!flight) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const wait = new Promise<void>((r) => {
+      timer = setTimeout(r, ms)
+    })
+    await Promise.race([flight.then(() => undefined, () => undefined), wait])
+    clearTimeout(timer)
+  }
 
   /**
    * The outward steps of a finish that was asked for during a measurement, once its gate has written the
@@ -1173,6 +1221,12 @@ export class Run {
       s.publishRequested = false
       this.save(s)
       return null
+    }
+    if (!this.publishOwned) {
+      // A reloaded session: the approval died with the old one and the old publication was stopped, so nothing is resumed.
+      s.publishRequested = false
+      this.save(s)
+      return fail(PUBLICATION_INTERRUPTED)
     }
     return this.finishAndPublish(signal)
   }
@@ -1216,6 +1270,7 @@ export class Run {
     const approved = blocked === undefined ? this.approvedRun() : undefined
     const c = approved?.config ?? this.diskConfig()
     const k = this.knobs(c)
+    if (signal?.aborted) return fail(PUBLICATION_INTERRUPTED)
     let finalResult: ResultSummary | null = null
     let finalStatus: ReportInput["finalStatus"]
     if (c.finalCases.length > 0) {
@@ -1232,12 +1287,15 @@ export class Run {
       }
     }
     const cur = this.state()
+    // Never push after an abort: the session is shutting down.
+    if (signal?.aborted) return fail(PUBLICATION_INTERRUPTED)
     const writeReport = (notes: string[]): string => {
       const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes })) + this.unknownSpendWarning(cur)
       writeTextAtomic(reportPath(this.worktree, this.run), text)
       return text
     }
     const report = writeReport([])
+    if (signal?.aborted) return fail(PUBLICATION_INTERRUPTED)
     let pr: NonNullable<RunState["published"]>["pr"]
     if (c.pr === "off") pr = { status: "off", detail: "pr is off in the run config" }
     else if (!approved) pr = { status: "skipped", detail: `${blocked}; open the pull request from the run branch` }
