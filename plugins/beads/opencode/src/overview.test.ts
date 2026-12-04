@@ -4,6 +4,7 @@ import {
   NO_CURRENT_EPIC,
   OVERVIEW_SCRIPT,
   type OverviewExec,
+  type OverviewParams,
   overviewArgs,
   overviewCommandPrompt,
   overviewOutcome,
@@ -13,7 +14,7 @@ import {
 
 describe("readOverviewParams", () => {
   test("accepts every field", () => {
-    const input = { scope: "hp-42.render", type: ["task"], label: ["feature:implement", "ci"], steps: true, closed: true, stale_hours: 0.5, max_nodes: 40, prs: false, json: true }
+    const input: OverviewParams = { scope: "hp-42.render", type: ["task"], label: ["feature:implement", "ci"], steps: true, closed: true, stale_hours: 0.5, max_nodes: 40, prs: false, format: "json", limit: 0 }
     expect(readOverviewParams(input)).toEqual(input)
   })
 
@@ -30,17 +31,27 @@ describe("readOverviewParams", () => {
     expect(readOverviewParams({ max_nodes: 1.5 })).toBe("max_nodes must be a positive integer")
     expect(readOverviewParams({ steps: "yes" })).toBe("steps must be true or false")
     expect(readOverviewParams([])).toBe("input must be an object")
+    expect(readOverviewParams({ format: "html" })).toBe("format must be compact, markdown or json")
+    expect(readOverviewParams({ limit: -1 })).toBe("limit must be 0 or a positive integer")
+    expect(readOverviewParams({ json: true })).toBe("unknown field json")
   })
 })
 
 describe("overviewArgs", () => {
-  test("defaults to the current scope", () => {
-    expect(overviewArgs({}, "s.py")).toEqual(["s.py", "current"])
+  test("defaults to the current scope as compact JSON", () => {
+    expect(overviewArgs({}, "s.py")).toEqual(["s.py", "current", "--compact"])
+  })
+
+  test("markdown asks for the map and json for the whole result", () => {
+    expect(overviewArgs({ format: "markdown" }, "s.py")).toEqual(["s.py", "current", "--map"])
+    expect(overviewArgs({ format: "json" }, "s.py")).toEqual(["s.py", "current", "--json"])
+    expect(overviewArgs({ limit: 0 }, "s.py")).toEqual(["s.py", "current", "--compact", "--limit", "0"])
+    expect(overviewArgs({ format: "markdown", limit: 3 }, "s.py")).not.toContain("--limit")
   })
 
   test("maps every field to its flag", () => {
     expect(
-      overviewArgs({ scope: "all", type: ["task", "bug"], label: ["ci"], steps: true, closed: true, stale_hours: 3, max_nodes: 20, prs: false, json: true }, "s.py"),
+      overviewArgs({ scope: "all", type: ["task", "bug"], label: ["ci"], steps: true, closed: true, stale_hours: 3, max_nodes: 20, prs: false, format: "json" }, "s.py"),
     ).toEqual(["s.py", "all", "--type", "task", "--type", "bug", "--label", "ci", "--steps", "--closed", "--stale", "3", "--max-nodes", "20", "--no-prs", "--json"])
   })
 
@@ -90,7 +101,7 @@ describe("runOverview", () => {
     const outcome = await runOverview({ scope: "epics" }, "/repo", { BD_ACTOR: "pi/x" }, undefined, run, "s.py")
     expect(outcome.ok).toBe(true)
     expect(calls[0]?.[0]).toBe("python3")
-    expect(calls[0]?.[1]).toEqual(["s.py", "epics"])
+    expect(calls[0]?.[1]).toEqual(["s.py", "epics", "--compact"])
     expect(calls[0]?.[2].cwd).toBe("/repo")
     expect(calls[0]?.[2].env).toEqual({ BD_ACTOR: "pi/x" })
   })
@@ -102,6 +113,8 @@ describe("overviewCommandPrompt", () => {
     expect(prompt).toContain("`beads_overview`")
     expect(prompt).toContain("Arguments: epics --type task")
     expect(prompt).toContain("Beads overview · <repo>")
+    expect(prompt).toContain("write the user a short summary")
+    expect(prompt).toContain("`--map` sets `format: \"markdown\"`")
   })
 
   test("with no arguments uses the current scope", () => {
