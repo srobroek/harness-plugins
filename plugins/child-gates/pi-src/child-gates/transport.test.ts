@@ -62,7 +62,7 @@ describe("the Herdr transport", () => {
 			expect(ssh?.args.at(-1)?.endsWith(` sh ${cwdArgument("/work/it's").join(" ")}`)).toBe(true)
 			expect(cwdArgument("/work/it's")[1]).toMatch(/^[A-Za-z0-9_-]+$/)
 			expect(ssh?.env).toEqual({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: "/home/u" })
-			expect(REMOTE_PLAN_COMMAND).toContain("@srobroek/pi-safety/child-gates-plan.js")
+			expect(REMOTE_PLAN_COMMAND).toContain("@srobroek/pi-child-gates/child-gates-plan.js")
 		})
 	})
 

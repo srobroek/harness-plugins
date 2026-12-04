@@ -1,6 +1,6 @@
 {
   "name": "@srobroek/pi-safety",
-  "version": "3.4.0",
+  "version": "4.0.0",
   "description": "Hard gates and permission checks for destructive, indirect, remote-exec and attributed shell commands, shipped-migration edits and external directory flags, plus close-keyword and package-vetting help and redaction of secret environment values from tool output.",
   "keywords": [
     "pi-package"
@@ -34,7 +34,6 @@
   },
   "pi": {
     "extensions": [
-      "./extensions/child-gates.js",
       "./extensions/safety.js",
       "./_kit/prereqs.ts"
     ]

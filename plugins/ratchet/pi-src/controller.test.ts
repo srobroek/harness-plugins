@@ -3,10 +3,11 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { ApprovalAuthority } from "./authority.ts"
 import { APPROVAL_LOST, type Deps, Run } from "./controller.ts"
 import type { ResultRow } from "./engine/rows.ts"
-import type { JobSpec } from "./jobs.ts"
+import { type JobSpec, spawnLauncher } from "./jobs.ts"
 import { runDir } from "./paths.ts"
 import { newState, readState, statePath, writeJsonAtomic, writeState } from "./state.ts"
 
@@ -514,7 +515,7 @@ describe("baseline retry", () => {
     expect(p?.reruns).toBe(1)
     const retry = h.specs[1] as JobSpec
     expect(retry.runners).toHaveLength(1)
-    expect(retry.runners[0]?.onlySlots).toEqual([{ case: "default", rep: 1 }, { case: "default", rep: 2 }])
+    expect(retry.runners[0]?.onlySlots).toEqual([{ case: "default", rep: 1, variant: "baseline" }, { case: "default", rep: 2, variant: "baseline" }])
     reps("baseline", h, h.run, metrics(10), [1, 2])
     finishJob(h, retry)
     const wake = h.run.poll()
@@ -554,7 +555,7 @@ describe("round retry", () => {
     expect(p?.arms.map((a) => a.variant)).toEqual(["baseline@1", "v1"])
     const retry = h.specs[h.specs.length - 1] as JobSpec
     expect(retry.runners.map((r) => r.arms.map((a) => a.variant))).toEqual([["baseline@1"]])
-    expect(retry.runners[0]?.onlySlots).toEqual([{ case: "default", rep: 2 }])
+    expect(retry.runners[0]?.onlySlots).toEqual([{ case: "default", rep: 2, variant: "baseline@1" }])
     reps("baseline@1", h, h.run, metrics(10), [2])
     finishJob(h, retry)
     const wake = h.run.poll()
@@ -572,8 +573,8 @@ describe("round retry", () => {
     h.run.poll()
     const retry = h.specs[h.specs.length - 1] as JobSpec
     expect(retry.runners.map((r) => [r.arms.map((a) => a.variant), r.onlySlots])).toEqual([
-      [["baseline@1"], [{ case: "default", rep: 1 }]],
-      [["v1"], [{ case: "default", rep: 2 }]],
+      [["baseline@1"], [{ case: "default", rep: 1, variant: "baseline@1" }]],
+      [["v1"], [{ case: "default", rep: 2, variant: "v1" }]],
     ])
   })
   test("a slot still missing in the control after the reruns refuses the round instead of pairing on fewer", async () => {
@@ -952,4 +953,106 @@ describe("review fixes: baseline binding, pilot caps, analyzer spend, resumed bl
     expect(h.run.state().pending?.resumed).toBe(true)
     expect(h.specs.length).toBeGreaterThan(2)
   })
+})
+
+describe("review round 4: spend, metric values, committed paths", () => {
+  test("a missing guard value on one case of the candidate is never a keep", async () => {
+    const h = harness("r4m", { cases: ["c1", "c2", "c3"] })
+    await approveRun(h)
+    const all = (m: Record<string, number>, omit?: { c: string; r: number }) => ["c1", "c2", "c3"].flatMap((c) => [0, 1, 2].map((r) => row(c, r, omit && omit.c === c && omit.r === r ? { score: m.score as number } : m)))
+    writeRows(h.run, "baseline", all(metrics(10)))
+    finishJob(h, h.specs[0] as JobSpec)
+    expect(h.run.poll()?.message).toContain("Baseline measured")
+    h.run.ackWake(h.run.state().wake?.id ?? "")
+    let spec = attempt(h, "2\n")
+    writeRows(h.run, "v1", all(metrics(20), { c: "c2", r: 1 }))
+    writeRows(h.run, "baseline@1", all(metrics(10)))
+    let wake = null as ReturnType<Run["poll"]>
+    for (let i = 0; i < 4 && !wake; i++) {
+      finishJob(h, spec)
+      wake = h.run.poll()
+      spec = h.specs[h.specs.length - 1] as JobSpec
+    }
+    expect(wake?.message).not.toContain("KEEP")
+    expect(wake?.message).toContain("REFUSED")
+    expect(h.run.state().best.variant).toBe("baseline")
+  })
+  test("a change that a commit hook widens past the change paths is refused, restored and not measured", async () => {
+    const h = await running("r4p")
+    const hook = join(git(h.run.worktree, "rev-parse", "--git-common-dir").startsWith("/") ? git(h.run.worktree, "rev-parse", "--git-common-dir") : join(h.run.worktree, git(h.run.worktree, "rev-parse", "--git-common-dir")), "hooks", "pre-commit")
+    mkdirSync(dirname(hook), { recursive: true })
+    writeExecutable(hook, "#!/bin/sh\necho extra > outside.txt\ngit add outside.txt\n")
+    const best = h.run.state().best.sha
+    writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
+    const before = h.specs.length
+    const out = h.run.attempt({ summary: "s", reason: "r" })
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("outside.txt")
+    expect(out.text).toContain("refused")
+    expect(h.specs.length).toBe(before)
+    expect(git(h.run.worktree, "rev-parse", "HEAD")).toBe(best)
+    expect(existsSync(join(h.run.worktree, "outside.txt"))).toBe(false)
+    expect(h.run.state().rounds).toHaveLength(0)
+    expect(h.run.state().pending).toBeNull()
+  })
+  test("a subagent child's cost is charged once per run id and blocks the next attempt at the cap", async () => {
+    const h = await running("r4s", { stop: { max_usd: 1 } })
+    h.run.recordAnalyzerUsage({ costUsd: 0.6, key: "child1" })
+    h.run.recordAnalyzerUsage({ costUsd: 0.6, key: "child1" })
+    expect(readFileSync(join(h.run.dir, "spend.jsonl"), "utf8").trim().split("\n")).toHaveLength(1)
+    h.run.recordAnalyzerUsage({ costUsd: 0.6, key: "child2" })
+    writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
+    const before = h.specs.length
+    const out = h.run.attempt({ summary: "s", reason: "r" })
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("max_usd")
+    expect(h.specs.length).toBe(before)
+  })
+})
+
+describe("review round 5: retry of an incomplete metric row", () => {
+  test("a real worker reruns a slot whose metric was missing, and the round completes with a decision", async () => {
+    const name = "r5w"
+    const flag = join(root, `${name}.flag`)
+    const dir = repo(name)
+    const specs: JobSpec[] = []
+    const mode = { real: false }
+    const launch = spawnLauncher(["bun", join(import.meta.dir, "measure.ts")])
+    const authority = new ApprovalAuthority()
+    const deps: Deps = {
+      now: () => Date.now(),
+      authority,
+      launch: (spec) => {
+        specs.push(spec)
+        return mode.real ? launch(spec) : {}
+      },
+      useWt: false,
+      worktreeRoot: join(root, `${name}-wt`),
+    }
+    // The first execution lacks the mem guard; every later one reports it.
+    const command = `if [ -e ${flag} ]; then echo "METRIC mem=5"; else touch ${flag}; fi; echo "METRIC score=20"`
+    const r = Run.init(baseParams(name, { command, metrics: [{ name: "score", role: "target", direction: "higher" }, { name: "mem", role: "guard", direction: "lower", budget: 0.5 }], overrides: { intervals: false, interleave: false, baselineRemeasureEvery: 1000, reps: 3, minEffectFraction: 0.01 } }), dir, deps)
+    if (!r.ok) throw new Error(r.errors.join("; "))
+    const h: Harness = { run: r.run, specs, clock: { t: Date.now() }, deps, authority, launcher: { next: () => ({}) } }
+    await approveRun(h)
+    reps("baseline", h, h.run, { score: 10, mem: 5 })
+    finishJob(h, specs[0] as JobSpec)
+    expect(h.run.poll()?.message).toContain("Baseline measured")
+    h.run.ackWake(h.run.state().wake?.id ?? "")
+    mode.real = true
+    writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
+    expect(h.run.attempt({ summary: "change", reason: "r" }).ok).toBe(true)
+    let wake = null as ReturnType<Run["poll"]>
+    for (let i = 0; i < 400 && !wake; i++) {
+      const last = specs[specs.length - 1] as JobSpec
+      if (existsSync(last.doneFile)) wake = h.run.poll()
+      if (!wake) await new Promise((res) => setTimeout(res, 50))
+    }
+    expect(wake?.message).toContain("Round 1 (v1)")
+    expect(wake?.message).not.toContain("REFUSED")
+    expect(specs.length).toBeGreaterThan(2)
+    const retry = specs[specs.length - 1] as JobSpec
+    expect(retry.runners[0]?.onlySlots?.every((s) => s.variant === "v1")).toBe(true)
+    expect(h.run.state().rounds[0]?.decision).toBe("keep")
+  }, 60_000)
 })

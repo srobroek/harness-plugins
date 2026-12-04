@@ -42,6 +42,9 @@ type HereDocumentBody = {
 
 const SEPARATORS = new Set([";", "&", "|", "(", ")", "\n"])
 
+/** The characters a backslash escapes inside double quotes; before any other it stays literal. */
+const DOUBLE_QUOTE_ESCAPES = new Set(["$", "`", '"', "\\", "\n"])
+
 function token(value: string, startsQuoted = false, sawQuote = false): ShellToken {
   return { value, startsQuoted, sawQuote }
 }
@@ -71,6 +74,16 @@ export function tokenizeShell(command: unknown, options: TokenizeOptions = {}): 
     if (quote !== null) {
       if (ch === quote) {
         quote = null
+        continue
+      }
+      // Inside double quotes a backslash escapes only `$`, a backtick, `"`, `\` and a newline (POSIX 2.2.3).
+      if (quote === '"' && ch === "\\" && DOUBLE_QUOTE_ESCAPES.has(command[i + 1] as string)) {
+        const next = command[++i] as string
+        if (next !== "\n") {
+          if (options.preserveBackslashes) current += ch
+          current += next
+        }
+        started = true
         continue
       }
       current += ch
@@ -153,6 +166,7 @@ export function shellQuoteBalanced(command: unknown): boolean {
     const ch = command[i] as string
     if (quote !== null) {
       if (ch === quote) quote = null
+      else if (quote === '"' && ch === "\\" && DOUBLE_QUOTE_ESCAPES.has(command[i + 1] as string)) i++
       continue
     }
     if (ch === '"' || ch === "'") quote = ch

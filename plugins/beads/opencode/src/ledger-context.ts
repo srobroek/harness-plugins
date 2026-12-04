@@ -85,7 +85,10 @@ export function ledgerPrefix(store: string): string | undefined {
   if (metadata !== undefined) {
     try {
       return safePrefix((JSON.parse(metadata) as { dolt_database?: unknown }).dolt_database)
-    } catch {}
+    } catch {
+      // Unparseable metadata names no prefix; the caller reports the ledger without one.
+      return undefined
+    }
   }
   return undefined
 }
@@ -148,7 +151,7 @@ function foreignLedger(input: {
 }
 
 const WRONG_PROJECT =
-  "pass the shell tool's `workdir` for the right repository (and unset BEADS_DIR) instead of `cd`"
+  "start the command with a literal `cd <repository> &&`, or pass the shell tool's `workdir` for the right repository where the harness has one (and unset BEADS_DIR)"
 
 /**
  * The refusal for a `bd` write whose ledger lives in another git repository than the

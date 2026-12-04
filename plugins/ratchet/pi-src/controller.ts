@@ -33,7 +33,7 @@ import { runPilot } from "./pilot.ts"
 import { caseSegment, loadTraceFindings, runMeasurement } from "./runner.ts"
 import { allRunRows, appendSpend, readRows, runSpend as scanRunSpend } from "./spend-scan.ts"
 import { configPath, newState, type Pending, type PendingKind, type RunState, readState, reportPath, stateDir, statePath, statusPath, type Wake, writeJsonAtomic, writeState, writeTextAtomic } from "./state.ts"
-import { type ApprovedInputs, changedFiles, checkChangePaths, checkoutApproved, commitAttempt, createRunWorkspace, type FrozenHashes, frozenHashChanges, hashFrozenInputs, hashFrozenPaths, type RunWorkspace, resetToBest, restoreBranch, saveAttemptRef, treeFrozen } from "./workspace.ts"
+import { type ApprovedInputs, changedFiles, checkChangePaths, checkoutApproved, commitAttempt, committedFiles, createRunWorkspace, type FrozenHashes, frozenHashChanges, hashFrozenInputs, hashFrozenPaths, type RunWorkspace, resetToBest, restoreBranch, saveAttemptRef, treeFrozen } from "./workspace.ts"
 
 export type Deps = {
   now: () => number
@@ -272,11 +272,14 @@ export class Run {
   }
 
   /** Record the cost of one analyzer turn in the spend ledger, so the next launch counts it. */
-  recordAnalyzerUsage(u: { model?: string; usage?: { input: number; output: number }; costUsd?: number }): void {
+  recordAnalyzerUsage(u: { model?: string; usage?: { input: number; output: number }; costUsd?: number; key?: string }): void {
+    const label = u.key ? `(analyzer:${u.key})` : "(analyzer)"
+    // A child run reports its cost once per completion result; a repeated key is not charged again.
+    if (u.key && readRows(join(this.dir, "spend.jsonl"), false).some((r) => r.case === label)) return
     const reported = typeof u.costUsd === "number" && Number.isFinite(u.costUsd)
     if (!reported && !(u.model && u.usage)) return
     const row: ResultRow = {
-      case: "(analyzer)",
+      case: label,
       rep: 0,
       metrics: {},
       gates: {},
@@ -517,6 +520,13 @@ export class Run {
     const n = s.nextN
     const variant = `v${n}`
     const sha = commitAttempt(ws, `ratchet ${variant}: ${input.summary}`)
+    // Commit hooks can add files: the committed tree, not the worktree scan, is what gets measured and kept.
+    const committedList = committedFiles(ws, s.best.sha, sha)
+    const committed = checkChangePaths(committedList, c.changePaths)
+    if (!committed.ok) {
+      resetToBest(ws, s.best.sha)
+      return fail(`Attempt refused: the commit touches files outside the change paths: ${committed.outside.join(", ")}. Change paths: ${c.changePaths.join(", ")}. The best commit was restored and nothing was measured.`)
+    }
     const ref = saveAttemptRef(ws, n, sha)
     s.nextN = n + 1
     s.rounds.push({
@@ -533,7 +543,7 @@ export class Run {
       guards: [],
       spendUsd: 0,
       reruns: 0,
-      diffFiles: files,
+      diffFiles: committedList,
       ...this.diffLines(s, s.best.sha, sha),
       finishedAtMs: 0,
     })
@@ -748,7 +758,7 @@ export class Run {
 
     const reps = p.expectedReps
     const slotsOf = () => expected(c.cases, reps)
-    const missingBy = new Map(p.arms.map((a) => [a.variant, missingForRows(slotsOf(), this.rows(a.variant))] as const))
+    const missingBy = new Map(p.arms.map((a) => [a.variant, missingForRows(slotsOf(), this.rows(a.variant), this.scoredMetrics(c))] as const))
     const missingArms = p.arms.filter((a) => (missingBy.get(a.variant) ?? []).length > 0)
     const rerunKind = p.rerunKind
 
@@ -872,6 +882,11 @@ export class Run {
     return wake
   }
 
+  /** Target and guard metrics: each must have a value in every scored row of every compared arm. */
+  private scoredMetrics(c: RunConfig): string[] {
+    return c.metrics.filter((m) => m.role === "target" || m.role === "guard").map((m) => m.name)
+  }
+
   private mean(rows: readonly ResultRow[], metric: string): number {
     const v = rows.flatMap((r) => (r.metrics[metric] === undefined ? [] : [r.metrics[metric] as number]))
     return v.length === 0 ? Number.NaN : v.reduce((a, b) => a + b, 0) / v.length
@@ -896,13 +911,14 @@ export class Run {
   private missingPlan(c: RunConfig, p: Pending, missingArms: Pending["arms"]): { variants: string[]; onlySlots: Slot[] }[] {
     const groups = new Map<string, { variants: string[]; onlySlots: Slot[] }>()
     for (const a of missingArms) {
-      const slots = missingForRows(expected(c.cases, p.expectedReps), this.rows(a.variant))
+      const slots = missingForRows(expected(c.cases, p.expectedReps), this.rows(a.variant), this.scoredMetrics(c))
       const sig = slots.map((m) => `${m.case}\u0000${m.rep}`).sort().join("|")
       const g = groups.get(sig)
       if (g) g.variants.push(a.variant)
       else groups.set(sig, { variants: [a.variant], onlySlots: slots })
     }
-    return [...groups.values()]
+    // Name the variant on every slot: the runner skips a slot that already has a row unless it is named.
+    return [...groups.values()].map((g) => ({ variants: g.variants, onlySlots: g.variants.flatMap((v) => g.onlySlots.map((m) => ({ ...m, variant: v }))) }))
   }
 
   /**
@@ -1042,7 +1058,7 @@ export class Run {
   private relaunchSuspended(s: RunState, c: RunConfig): Wake | null {
     const p = s.pending as Pending
     const k = this.knobs(c)
-    const missingArms = p.arms.filter((a) => missingForRows(expected(c.cases, p.expectedReps), this.rows(a.variant)).length > 0)
+    const missingArms = p.arms.filter((a) => missingForRows(expected(c.cases, p.expectedReps), this.rows(a.variant), this.scoredMetrics(c)).length > 0)
     if (missingArms.length === 0) {
       // The worker had finished every slot: nothing to run, gate it.
       return this.complete(s, c, { stopped: false, lost: false })

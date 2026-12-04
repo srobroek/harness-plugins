@@ -50,6 +50,7 @@ Loaded in every project by the global configuration. Do not add them per project
 | aws | AWS working guidance as a skill, plus the read-only AWS MCP Server and the AWS Pricing MCP server, added in AWS projects |
 | business-rules | Business rules for any project: where the logic lives, host-code guards and adapters, the CEL adoption standard, rule tests, the rules CI gate, and CEL authoring skills adapted from cel-expr/skills |
 | chezmoi | Refuse edits and shell writes to chezmoi-managed live files, naming the source to edit, plus the chezmoi-editor skill |
+| child-gates | Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force |
 | code-challenge | Challenge code for simplification, performance, stability, hand-rolled code and structure: one skill, a /code-challenge command, phase formulas and two read-only challenger agents |
 | debate | Stress-test a decision from both sides or grill a plan in frontier rounds |
 | delivery | Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2 |
