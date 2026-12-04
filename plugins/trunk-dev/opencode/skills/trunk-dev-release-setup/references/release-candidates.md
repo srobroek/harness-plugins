@@ -2,18 +2,23 @@
 
 Use this reference in a repository whose Beads ledger opts in to release slices:
 `bd config get release.model` prints `rc`. The beads plugin's `beads-ledger` skill,
-`references/release-slices.md`, gives the ledger rules. This file covers the release
-tool.
+`references/release-slices.md`, gives the ledger rules.
 
 A release candidate is a real prerelease, tagged `vX.Y.Z-rc.N`, that ships slices
 `rc.1` to `rc.N` of release `X.Y.Z`. N matches the ledger's slice number. When every
-scope bead of a slice's cut bead has the status `closed`, cut a candidate. Never cut
-one on every merge. After the last candidate passes, promote the same tree to the
-stable `vX.Y.Z`.
+scope bead of a slice's cut bead has the status `closed`, cut a candidate from
+`main`. Never cut one on every merge. After the last candidate passes, promote it to
+the stable `vX.Y.Z`.
 
 ## GitHub: release-please
 
 These facts come from release-please 17.12.0 and its `PrereleaseVersioningStrategy`.
+Configure release-please this way:
+
+- Use the manifest mode, with `release-please-config.json` and
+  `.release-please-manifest.json`.
+- Use the release App token that [release-please.md](release-please.md) describes.
+- Use plain `v` tags: `"include-component-in-tag": false`.
 
 ### Open a train
 
@@ -41,9 +46,11 @@ for every package):
 1. Check the cut bead as `release-slices.md` ("Cut a slice") describes.
 2. Merge the open release PR. release-please tags `vX.Y.Z-rc.N` and publishes the
    prerelease.
-3. Check that N in the tag equals the slice number. Each release PR raises only N,
-   whatever the commit types, so they stay equal when you merge one release PR per
-   slice.
+3. Before you merge, read the version in the release PR. It must be `X.Y.Z-rc.N`,
+   with the release's `X.Y.Z` and the slice's N. In a test of a major train, each
+   bump raised only N. A fix gave `rc.2`, then a feat gave `rc.3`, then a breaking
+   change gave `rc.4`. A patch or minor train can still change `X.Y.Z`. When the version is
+   not correct, set `release-as` to the correct version.
 4. Close the cut bead with the tag and the release URL in its metadata.
 
 Leave an unneeded release PR open. release-please updates it on each merge, and
@@ -53,13 +60,19 @@ nothing ships until you merge it.
 
 1. Check the final cut bead.
 2. Open one PR with these config changes:
-   - Set `"release-as": "3.0.0"` and `"prerelease": false`.
+   - Set `"prerelease": false`.
    - Remove `versioning` and `prerelease-type`.
 
-   `release-as` is required, because the default strategy keeps the suffix:
-   `3.0.0-rc.3` plus a fix gives `3.0.1-rc.3`.
-3. Merge the release PR that follows. It tags `v3.0.0`.
-4. Remove `release-as` in the next PR.
+   Put `Release-As: 3.0.0` on its own line at the end of the PR description, so
+   the squash commit carries the footer. The default strategy keeps the suffix
+   (`3.0.0-rc.3` plus a fix gives `3.0.1-rc.3`), and a `chore` commit alone opens
+   no release PR. The footer sets the version and opens the release PR. The
+   release-please docs give this footer behavior. The local tests did not cover it.
+3. Read the release PR. It must set `3.0.0` and change only release files: the
+   manifest, the changelog and the synced versions. Merge it. It tags `v3.0.0`.
+
+The stable tree differs from the last candidate's tree only by the config change of
+the promotion PR and the release files.
 
 ## GitLab: semantic-release
 
@@ -89,25 +102,31 @@ tested on a local bare remote.
    breaking change, so X.Y.Z can change during a train and N restarts at 1.
 4. Create `stable` at the last stable tag:
    `git push origin 'vX.Y.Z^{commit}:refs/heads/stable'`.
+5. Protect `stable` as well as `main`, so the protected `GITLAB_TOKEN` reaches the
+   job on both. When `.gitlab-ci.yml` has `workflow:rules`, let push pipelines on
+   `stable` through.
 
 On `main`, the config commits the synced versions and `CHANGELOG.md` as
-`chore(release): X.Y.Z-rc.N [skip ci]`. On `stable`, the release job does these
-steps and commits nothing:
+`chore(release): X.Y.Z-rc.N`, with no skip-CI marker. That differs from step 5 of
+the skill: promotion pushes this commit to `stable`, and a marker on it would skip
+the `stable` pipeline. The job's rule on `main` skips commits whose title starts
+with `chore(release):`, so a release commit starts no second release.
 
-- It syncs the versions in its own workspace.
-- It builds and publishes from that workspace.
-- It puts the stable release notes on the GitLab release.
+On `stable`, the release job commits nothing. It syncs the versions in its own
+workspace and puts the stable release notes on the GitLab release. A release that
+ships an installable artifact needs its build in `prepareCmd`, after the version
+sync, and its files in the publisher's `assets`.
 
 The `vX.Y.Z` tag therefore points at the commit of the last candidate.
 
 ### Open a train and cut a candidate
 
 1. Merge the change that sets X.Y.Z first, for example the breaking change of a new
-   major version. Each later candidate raises only N.
+   major version. In the tests, each later candidate of a major train raised only N.
 2. Check the cut bead as `release-slices.md` ("Cut a slice") describes.
 3. In the latest `main` pipeline, start the manual `release` job. It tags
    `vX.Y.Z-rc.N` and publishes the prerelease.
-4. Make sure that N in the tag equals the slice number.
+4. Make sure that the tag has the release's X.Y.Z and the slice's N.
 5. Close the cut bead. Record the tag and the release URL in its metadata.
 
 ### Promote to stable

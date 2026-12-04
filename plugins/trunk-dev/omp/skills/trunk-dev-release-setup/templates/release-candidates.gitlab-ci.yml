@@ -2,12 +2,16 @@
 # See trunk-dev-release-setup, references/release-candidates.md.
 # main: a maintainer starts the job by hand, one candidate (vX.Y.Z-rc.N)
 # per slice. stable: the job runs on each push, which is a fast-forward
-# promotion of main (vX.Y.Z).
+# promotion of main (vX.Y.Z). Protect both branches so the protected
+# GITLAB_TOKEN reaches the job.
 release:
   image: node:22
   stage: release
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "stable"'
+    # The release commit has no skip-CI marker; skip it here instead.
+    - if: '$CI_COMMIT_TITLE =~ /^chore\(release\):/'
+      when: never
     - if: >-
         $CI_PIPELINE_SOURCE == "push" &&
         $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

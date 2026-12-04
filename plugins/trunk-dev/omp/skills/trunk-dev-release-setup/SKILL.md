@@ -105,7 +105,7 @@ The job exits non-zero when any branch is stale. That failure is the alert: GitL
 
 ## 8. Release candidates (repositories with release slices)
 
-When the repository's Beads ledger opts in to release slices (`bd config get release.model` prints `rc`), configure candidate releases as [references/release-candidates.md](references/release-candidates.md) describes. It covers release-please prerelease mode on GitHub, semantic-release on GitLab, opening a train, cutting a candidate per slice and promoting to stable.
+When the repository's Beads ledger opts in to release slices (`bd config get release.model` prints `rc`), configure candidate releases as [references/release-candidates.md](references/release-candidates.md) describes.
 
 ## Alternatives
 
