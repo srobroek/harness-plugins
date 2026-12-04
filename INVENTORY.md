@@ -44,7 +44,7 @@
 | remote-workers | 1.0.2 | development | global | pi |
 | repomix | 0.8.0 | development | global | opencode, claude, pi |
 | safety | 4.0.0 | development | global | opencode, pi |
-| secret-store | 1.0.2 | development | global | opencode, pi |
+| secret-store | 2.0.0 | development | global | opencode, pi |
 | session | 0.4.3 | development | global | opencode |
 | speckit-beads | 2.3.1 | development | project | opencode, claude, pi |
 | statusline | 0.4.0 | development | global | opencode |
