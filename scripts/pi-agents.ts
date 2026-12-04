@@ -93,14 +93,20 @@ export function globalPiPackages(file = path.join(import.meta.dir, "pi-global-pa
   return data.packages as string[]
 }
 
-/** The skills each plugin ships (`common/skills/<name>`), keyed by plugin directory. */
+/** The skills each plugin ships to pi (`common/skills/<name>/SKILL.md`; a lone `SKILL.opencode.md` does not count), keyed by plugin directory. */
 export function pluginSkills(plugins: string): Map<string, Set<string>> {
   const skills = new Map<string, Set<string>>()
   for (const plugin of readdirSync(plugins)) {
     const dir = path.join(plugins, plugin, "common", "skills")
     skills.set(
       plugin,
-      new Set(existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []),
+      new Set(
+        existsSync(dir)
+          ? readdirSync(dir, { withFileTypes: true })
+              .filter((e) => e.isDirectory() && existsSync(path.join(dir, e.name, "SKILL.md")))
+              .map((e) => e.name)
+          : [],
+      ),
     )
   }
   return skills

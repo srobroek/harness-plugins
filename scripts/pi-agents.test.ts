@@ -214,14 +214,15 @@ describe("each skill a Pi agent names is shipped by its own plugin or a global p
   test("reports a skill that neither the own plugin nor a global package ships", () => {
     const dir = fixture({
       "own/common/skills/mine/SKILL.md": "",
+      "own/common/skills/fan-out/SKILL.opencode.md": "",
       "glob/common/skills/shared/SKILL.md": "",
       "glob/pi/package.json": '{"name":"@x/pi-glob"}',
       "optin/common/skills/extra/SKILL.md": "",
       "optin/pi/package.json": '{"name":"@x/pi-optin"}',
     })
     try {
-      const found = unresolvedSkills([agent("own", ["mine", "shared", "extra", "ghost"])], dir, ["@x/pi-glob"])
-      expect(found).toEqual(["own/a: extra", "own/a: ghost"])
+      const found = unresolvedSkills([agent("own", ["mine", "shared", "extra", "ghost", "fan-out"])], dir, ["@x/pi-glob"])
+      expect(found).toEqual(["own/a: extra", "own/a: ghost", "own/a: fan-out"])
     } finally {
       rmSync(dir, { recursive: true })
     }
