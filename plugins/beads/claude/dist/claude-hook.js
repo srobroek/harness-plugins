@@ -985,20 +985,9 @@ function closeSites(command) {
       args: invocation.args.slice(invocation.globals.length + 1),
       globals: invocation.globals
     };
-    const direct = isDirect(invocation.position.argv);
-    out.push(beadsDir === undefined ? { ids, dbArgs, shape, direct } : { ids, dbArgs, beadsDir, shape, direct });
+    out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape });
   }
   return out;
-}
-var PLANNER_PREFIXES = new Set(["!", "if", "elif", "while", "until", "then", "else", "do"]);
-function isDirect(argv) {
-  for (const word of argv) {
-    if ((word.split("/").pop() ?? word) === "bd")
-      return true;
-    if (!ASSIGNMENT.test(word) && !PLANNER_PREFIXES.has(word))
-      return false;
-  }
-  return false;
 }
 function isCloseVerb(verb) {
   return CLOSE_VERBS[verb.toLowerCase()] === true;
@@ -2363,6 +2352,43 @@ function operatorAt(items, index) {
   const item = items[index];
   return item?.kind === "operator" ? item.operator : undefined;
 }
+function scannedBdCalls(command) {
+  const scan = scanShell(command);
+  if (!scan.complete)
+    return;
+  const calls = [];
+  for (const item of scan.items) {
+    if (item.kind !== "command")
+      continue;
+    const shape = shapeOf(item, command);
+    if (shape.kind === "bd")
+      calls.push({ argv: shape.args, assignments: shape.assignments });
+    else if (shape.kind === "runner")
+      calls.push({ argv: shape.child.slice(1), assignments: shape.assignments });
+  }
+  return calls;
+}
+function scannedBdLaunches(command) {
+  const scan = scanShell(command);
+  if (!scan.complete)
+    return;
+  const calls = [];
+  for (const item of scan.items) {
+    if (item.kind !== "command")
+      continue;
+    const shape = shapeOf(item, command);
+    if (shape.kind !== "other" || shape.head === undefined || shape.head.expands)
+      continue;
+    if (NAME_ONLY[commandName(shape.head)] === true)
+      continue;
+    const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd");
+    if (at < 0)
+      continue;
+    const assignments = [...shape.assignments, ...shape.args.slice(0, at).filter((word) => ASSIGNMENT3.test(word.value))];
+    calls.push({ argv: shape.args.slice(at + 1), assignments });
+  }
+  return calls;
+}
 function shapeOf(command, source) {
   const { words } = command;
   let i = 0;
@@ -3703,6 +3729,7 @@ var SERVER_FLAG = /^--(?:server|shared-server|proxied-server|external|database)(
 var SERVER_VARIABLE = "(?:BD|BEADS)_(?:DOLT_(?:MODE|SERVER|SHARED|PROXIED|DATA_DIR|PORT|AUTO_START|REMOTESAPI)|PROXIED_SERVER|SHARED_SERVER)\\w*";
 var SERVER_ENV = new RegExp(`^${SERVER_VARIABLE}$`, "u");
 var SERVER_IN_COMMAND = new RegExp(`\\b${SERVER_VARIABLE}`, "u");
+var CONFIG_ROOT_IN_COMMAND = /\b(?:HOME|XDG_CONFIG_HOME)\b/u;
 var SERVER_CONFIG = /^[^#\n]*(?:server|proxied)/imu;
 function configCandidates(store, cwd, env) {
   const home = env.HOME ?? homedir();
@@ -3732,6 +3759,8 @@ function freshEmbeddedCreation(invocation, store, cwd, command, env) {
   if ([...invocation.globals, ...invocation.args].some((word) => SERVER_FLAG.test(word)))
     return false;
   if (SERVER_IN_COMMAND.test(command))
+    return false;
+  if (CONFIG_ROOT_IN_COMMAND.test(command))
     return false;
   if (Object.entries(env).some(([name, value]) => SERVER_ENV.test(name) && value !== undefined && value !== ""))
     return false;
@@ -4339,12 +4368,16 @@ async function decideWithTargets(parsed, cwd, deadline, env, targets) {
     for (const id of await gateIdsAmongAsync(ids, dbArgs, site.cwd, deadline, site.env))
       gates.add(id);
   }
-  const closes = parsed.commands.flatMap((position) => closeSites(position.raw)).filter((close) => writesStore(invocationFromArgv([...close.shape.globals, close.shape.verb, ...close.shape.args])));
-  const unplaced = closes.filter((close) => !close.direct);
-  if (unplaced.length > 0 || closes.length - unplaced.length > planned) {
+  const direct = scannedBdCalls(parsed.command);
+  const launched = scannedBdLaunches(parsed.command);
+  const directCloses = direct === undefined ? undefined : writingCloses(direct);
+  const launchedCloses = launched === undefined ? undefined : writingCloses(launched);
+  const unplaced = directCloses === undefined || launchedCloses === undefined ? "unknown" : directCloses.length > planned ? [...directCloses, ...launchedCloses] : launchedCloses;
+  if (unplaced === "unknown" || unplaced.length > 0) {
     if (STORE_SELECTOR2.test(parsed.command))
       throw new Error("the gate cannot tell which ledger this bd close lands in; gate types remain unverified");
-    for (const close of closes.length - unplaced.length > planned ? closes : unplaced) {
+    const closes = unplaced === "unknown" ? parsed.commands.flatMap((position) => closeSites(position.raw)) : unplaced;
+    for (const close of closes) {
       const site = lookupSite(close, cwd, env, undefined);
       for (const id of await gateIdsAmongAsync(close.ids, close.dbArgs, site.cwd, deadline, site.env))
         gates.add(id);
@@ -4353,6 +4386,19 @@ async function decideWithTargets(parsed, cwd, deadline, env, targets) {
   if (gates.size > 0)
     return { block: true, reason: denyReason([...gates]) };
   return decideNested(parsed, cwd, deadline, env);
+}
+function writingCloses(calls) {
+  const closes = [];
+  for (const call of calls) {
+    const argv = call.argv.map((word) => word.value);
+    const invocation = invocationFromArgv(argv);
+    if (invocation === undefined || !isCloseVerb(invocation.verb) || !writesStore(invocation))
+      continue;
+    const { ids, dbArgs } = closeParts(argv, invocation.verb);
+    const beadsDir = call.assignments.map((word) => word.value).findLast((word) => word.startsWith("BEADS_DIR="))?.slice("BEADS_DIR=".length);
+    closes.push(beadsDir === undefined ? { ids, dbArgs } : { ids, dbArgs, beadsDir });
+  }
+  return closes;
 }
 function lookupSite(invocation, cwd, env, target) {
   if (target === undefined) {

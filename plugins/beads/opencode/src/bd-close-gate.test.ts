@@ -489,7 +489,20 @@ describe("decideBdCloseParsed", () => {
       const { seen, done } = twoRepos()
       try {
         expect(await decide("bd -C . close --help")).toBeUndefined()
+        expect(await decide("bd -C . close 2>&1 --help")).toBeUndefined()
         expect(seen).toEqual([])
+      } finally {
+        done()
+      }
+    })
+
+    test("a runner-rewritten close is looked up at its store, not refused", async () => {
+      const { a, seen, done } = twoRepos()
+      try {
+        const store = join(a, ".beads")
+        const runner = `/opt/bun /p/bd-embedded-write-runner.ts --beads-store ${store} --beads-store-selected ${store} --beads-wait-ms 20000 --`
+        expect(await decide(`BEADS_DIR=${store} ${runner} bd close x-1 --reason done`)).toBeUndefined()
+        expect(seen.map((call) => call.ids)).toEqual([["x-1"]])
       } finally {
         done()
       }

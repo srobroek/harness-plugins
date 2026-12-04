@@ -568,6 +568,7 @@ const SERVER_VARIABLE =
   "(?:BD|BEADS)_(?:DOLT_(?:MODE|SERVER|SHARED|PROXIED|DATA_DIR|PORT|AUTO_START|REMOTESAPI)|PROXIED_SERVER|SHARED_SERVER)\\w*"
 const SERVER_ENV = new RegExp(`^${SERVER_VARIABLE}$`, "u")
 const SERVER_IN_COMMAND = new RegExp(`\\b${SERVER_VARIABLE}`, "u")
+const CONFIG_ROOT_IN_COMMAND = /\b(?:HOME|XDG_CONFIG_HOME)\b/u
 /** A config line, outside a comment, that can select a server or proxied Dolt mode. */
 const SERVER_CONFIG = /^[^#\n]*(?:server|proxied)/imu
 
@@ -616,6 +617,8 @@ function freshEmbeddedCreation(
   if (LEDGER_CREATING_VERBS[invocation.verb ?? ""] !== true) return false
   if ([...invocation.globals, ...invocation.args].some((word) => SERVER_FLAG.test(word))) return false
   if (SERVER_IN_COMMAND.test(command)) return false
+  // A command that sets `HOME` or `XDG_CONFIG_HOME` can make bd load a user config this check never reads.
+  if (CONFIG_ROOT_IN_COMMAND.test(command)) return false
   if (Object.entries(env).some(([name, value]) => SERVER_ENV.test(name) && value !== undefined && value !== "")) return false
   const metadata = readBounded(join(store, "metadata.json"))
   if (metadata.kind !== "text") return false

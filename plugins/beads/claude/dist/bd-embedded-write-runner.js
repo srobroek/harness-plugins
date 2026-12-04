@@ -1003,20 +1003,9 @@ function closeSites(command) {
       args: invocation.args.slice(invocation.globals.length + 1),
       globals: invocation.globals
     };
-    const direct = isDirect(invocation.position.argv);
-    out.push(beadsDir === undefined ? { ids, dbArgs, shape, direct } : { ids, dbArgs, beadsDir, shape, direct });
+    out.push(beadsDir === undefined ? { ids, dbArgs, shape } : { ids, dbArgs, beadsDir, shape });
   }
   return out;
-}
-var PLANNER_PREFIXES = new Set(["!", "if", "elif", "while", "until", "then", "else", "do"]);
-function isDirect(argv) {
-  for (const word of argv) {
-    if ((word.split("/").pop() ?? word) === "bd")
-      return true;
-    if (!ASSIGNMENT.test(word) && !PLANNER_PREFIXES.has(word))
-      return false;
-  }
-  return false;
 }
 function isCloseVerb(verb) {
   return CLOSE_VERBS[verb.toLowerCase()] === true;
@@ -2357,6 +2346,43 @@ function commandName(word) {
 function operatorAt(items, index) {
   const item = items[index];
   return item?.kind === "operator" ? item.operator : undefined;
+}
+function scannedBdCalls(command) {
+  const scan = scanShell(command);
+  if (!scan.complete)
+    return;
+  const calls = [];
+  for (const item of scan.items) {
+    if (item.kind !== "command")
+      continue;
+    const shape = shapeOf(item, command);
+    if (shape.kind === "bd")
+      calls.push({ argv: shape.args, assignments: shape.assignments });
+    else if (shape.kind === "runner")
+      calls.push({ argv: shape.child.slice(1), assignments: shape.assignments });
+  }
+  return calls;
+}
+function scannedBdLaunches(command) {
+  const scan = scanShell(command);
+  if (!scan.complete)
+    return;
+  const calls = [];
+  for (const item of scan.items) {
+    if (item.kind !== "command")
+      continue;
+    const shape = shapeOf(item, command);
+    if (shape.kind !== "other" || shape.head === undefined || shape.head.expands)
+      continue;
+    if (NAME_ONLY[commandName(shape.head)] === true)
+      continue;
+    const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd");
+    if (at < 0)
+      continue;
+    const assignments = [...shape.assignments, ...shape.args.slice(0, at).filter((word) => ASSIGNMENT3.test(word.value))];
+    calls.push({ argv: shape.args.slice(at + 1), assignments });
+  }
+  return calls;
 }
 function shapeOf(command, source) {
   const { words } = command;

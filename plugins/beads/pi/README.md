@@ -14,9 +14,10 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
 2. Gate admission: a mutating `bd` command waits for its store's automatic gates
    to be verified (`bd gate list`, plus `bd gate check` when one could resolve).
    `bd init` and `bd bootstrap` skip this only for a store positively identified as fresh
-   and embedded. Its `metadata.json` says `dolt_mode: embedded`, `config.yaml` names no
-   server, it has no `embeddeddolt/` or `dolt/` directory, and neither the command nor
-   the environment selects a Dolt server. Such a store has no gates to verify yet.
+   and embedded. Its `metadata.json` says `dolt_mode: embedded`, no config file `bd` merges
+   (user, project, `config.local.yaml`) names a server, it has no `embeddeddolt/` or `dolt/`
+   directory, and neither the command nor the environment selects a Dolt server or moves
+   `HOME`. Such a store has no gates to verify yet.
 3. An unparseable command is refused.
 4. `bd edit` is refused: it opens `$EDITOR` and hangs the session.
 5. `bd update --status closed|done` is refused in favour of `bd close --reason`.
@@ -90,8 +91,9 @@ planner follows what the command does before the write:
 Gate admission, the close gate's `bd show` lookup and the write lock share one
 resolution of that target, by the store's real path. The close gate reads each close's ids
 and target from the planner's own reading of the command, so a redirection such as `2>&1`
-or `> file` changes neither. A close the planner cannot place is refused when the command
-could select another store. The runner checks every write's
+or `> file` changes neither. A close the planner cannot place, such as one behind `env`
+or `sudo`, is refused when the command could select another store. A close the runner
+rewrote is placed like any other. The runner checks every write's
 store path again just before `bd` starts.
 
 The gates refuse these writes:

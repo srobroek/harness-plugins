@@ -473,6 +473,9 @@ describe("admitBdMutation exempts only a positively fresh embedded store", () =>
     "export BEADS_DOLT_SERVER_MODE=1; bd init",
     "BEADS_DOLT_PROXIED_SERVER=1 bd bootstrap --yes",
     "env BEADS_SHARED_SERVER_DIR=/srv/dolt bd bootstrap --yes",
+    "HOME=/elsewhere bd init",
+    "XDG_CONFIG_HOME=/elsewhere bd init",
+    "export HOME=/elsewhere; bd init",
   ])("verifies the gates when the command selects a Dolt server: %j", async (command) => {
     expect(await verified(command, {})).toBe(true)
   })

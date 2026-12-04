@@ -34,8 +34,6 @@ var SEPARATORS = new Set([";", "&", "|", "(", ")", `
 
 // lib/src/shell-command.ts
 var INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
-// lib/src/beads-shell.ts
-var PLANNER_PREFIXES = new Set(["!", "if", "elif", "while", "until", "then", "else", "do"]);
 // lib/src/bd-actor-gate.ts
 var VALUE_FLAGS = new Set([
   "--actor",

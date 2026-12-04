@@ -1060,6 +1060,29 @@ export function scannedBdCalls(command: string): ScannedBdCall[] | undefined {
   return calls
 }
 
+/**
+ * Every top-level `bd` call in `command` that runs behind a launcher (`env`, `sudo`, `xargs`,
+ * `timeout`, ...), which {@link scannedBdCalls} leaves out and the planner cannot place: the argv
+ * after the first unquoted `bd` operand, and the assignments before it (the command's own and a
+ * launcher's `NAME=value` words). `undefined` when the scan is incomplete.
+ */
+export function scannedBdLaunches(command: string): ScannedBdCall[] | undefined {
+  const scan = scanShell(command)
+  if (!scan.complete) return undefined
+  const calls: ScannedBdCall[] = []
+  for (const item of scan.items) {
+    if (item.kind !== "command") continue
+    const shape = shapeOf(item, command)
+    if (shape.kind !== "other" || shape.head === undefined || shape.head.expands) continue
+    if (NAME_ONLY[commandName(shape.head)] === true) continue
+    const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd")
+    if (at < 0) continue
+    const assignments = [...shape.assignments, ...shape.args.slice(0, at).filter((word) => ASSIGNMENT.test(word.value))]
+    calls.push({ argv: shape.args.slice(at + 1), assignments })
+  }
+  return calls
+}
+
 /** What one simple command is: a `bd` call, an already rewritten write, or anything else. */
 function shapeOf(command: SimpleCommand, source: string): CommandShape {
   const { words } = command
