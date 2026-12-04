@@ -10,6 +10,7 @@ import { PRESET_NAMES, type PresetName, type RigorKnobs, resolveRigor } from "./
 import type { ResultRow } from "./engine/rows.ts"
 import { checkSpendLimitPriceable, type ModelPrice, totalSpend } from "./engine/spend.ts"
 import { runMeasurement } from "./runner.ts"
+import { checkoutCommit, type RunWorkspace, restoreBranch } from "./workspace.ts"
 
 export const PILOT_MAX_CASES = 5
 export const PILOT_MAX_REPS = 3
@@ -22,6 +23,10 @@ export type PilotOptions = {
   runDir: string
   registry?: (model: string) => ModelPrice | undefined
   signal?: AbortSignal
+  /** The baseline commit both pilot arms are pinned to. */
+  commit?: string
+  /** The run workspace: the pilot checks the baseline commit out in it and returns to the branch after. Without it `cwd` is used as it is. */
+  workspace?: RunWorkspace
 }
 
 export type PilotResult =
@@ -59,6 +64,8 @@ export async function runPilot(opts: PilotOptions): Promise<PilotResult> {
   }
   if (errors.length > 0) return { ok: false, errors }
 
+  const commit = opts.commit ?? "baseline"
+  const ws = opts.workspace
   const cases = pilotCases(config.cases)
   const reps = Math.min(PILOT_MAX_REPS, Math.max(...Object.values(knobs).map((k) => k.reps)))
   const measured = await runMeasurement({
@@ -66,9 +73,11 @@ export async function runPilot(opts: PilotOptions): Promise<PilotResult> {
     command: config.command,
     runDir: opts.runDir,
     arms: [
-      { variant: "pilot1", cwd: opts.cwd },
-      { variant: "pilot2", cwd: opts.cwd },
+      { variant: "pilot1", cwd: opts.cwd, commit },
+      { variant: "pilot2", cwd: opts.cwd, commit },
     ],
+    checkout: (arm) => (ws ? checkoutCommit(ws, arm.commit) : undefined),
+    release: () => (ws ? restoreBranch(ws) : undefined),
     cases,
     reps,
     interleave: false,

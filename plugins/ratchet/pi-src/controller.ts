@@ -10,7 +10,6 @@ import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { type ApprovalChannel, buildPacket, buildPilotPacket, type DialogContext, packetMarkdown, piDialogChannel, requestApproval, type SetupPacket } from "./approvals.ts"
-import { ensureArm, removeArms } from "./arms.ts"
 import { type ApprovalAuthority, type ApprovedSnapshot, sameConfig } from "./authority.ts"
 import { type ConfigResult, type RunConfig, validateConfig } from "./config.ts"
 import { resolveBudget } from "./engine/budget.ts"
@@ -27,7 +26,7 @@ import { failedDone, isAlive, type JobSpec, type Launcher, readDone } from "./jo
 import { runPilot } from "./pilot.ts"
 import { allRunRows, readRows, runSpend as scanRunSpend } from "./spend-scan.ts"
 import { configPath, newState, type Pending, type PendingKind, type RunState, readState, reportPath, stateDir, statePath, statusPath, type Wake, writeJsonAtomic, writeState, writeTextAtomic } from "./state.ts"
-import { changedFiles, checkChangePaths, commitAttempt, createRunWorkspace, frozenHashChanges, hashFrozenPaths, type RunWorkspace, resetToBest, saveAttemptRef } from "./workspace.ts"
+import { changedFiles, checkChangePaths, commitAttempt, createRunWorkspace, frozenHashChanges, hashFrozenPaths, type RunWorkspace, resetToBest, restoreBranch, saveAttemptRef } from "./workspace.ts"
 
 export type Deps = {
   now: () => number
@@ -201,7 +200,7 @@ export class Run {
     const snap = this.deps.authority.verify(this.run, "pilot")
     if (!snap) return fail(APPROVAL_LOST)
     if (!sameConfig(snap.config, this.diskConfig())) return fail("config.json changed while the user confirmed the pilot. Call ratchet_pilot again.")
-    const result = await runPilot({ config: snap.config, cwd: s.worktree, runDir: join(this.dir, "pilot"), registry: this.deps.registry, signal })
+    const result = await runPilot({ config: snap.config, cwd: s.worktree, runDir: join(this.dir, "pilot"), registry: this.deps.registry, signal, commit: s.baseline.sha, workspace: this.ws(s) })
     if (!result.ok) return fail(`Pilot failed:\n- ${result.errors.join("\n- ")}`)
     const fresh = this.state()
     fresh.pilot = { baselineMeans: result.baselineMeans, table: result.table, at: this.deps.now() }
@@ -306,10 +305,6 @@ export class Run {
 
   // ------------------------------------------------------------------ jobs
 
-  private cwdFor(s: RunState, arm: Pending["arms"][number]): string {
-    return arm.role === "candidate" || arm.sha === git(s.worktree, ["rev-parse", "HEAD"]) ? s.worktree : ensureArm(this.ws(s), arm.sha)
-  }
-
   /** Prices the worker needs to count spend: the config's, and the registry's for every model seen so far. */
   private priceTable(c: RunConfig): Record<string, ModelPrice> {
     const out: Record<string, ModelPrice> = {}
@@ -355,7 +350,9 @@ export class Run {
         run: c.run,
         command: c.command,
         runDir: this.dir,
-        arms: g.variants.map((v) => ({ variant: v, cwd: this.cwdFor(s, armOf(v)) })),
+        // Every arm runs in the run worktree, pinned to its commit; the worker switches the checkout between executions.
+        arms: g.variants.map((v) => ({ variant: v, cwd: s.worktree, commit: armOf(v).sha })),
+        workspace: this.ws(s),
         cases: c.cases,
         reps: job.reps,
         interleave: job.interleave,
@@ -599,6 +596,14 @@ export class Run {
     return this.complete(s, c, { stopped: done.stopped, lost: !done.ok, error: done.error, atMs: done.finishedAtMs > 0 ? done.finishedAtMs : undefined })
   }
 
+  private backToBranch(s: RunState): void {
+    try {
+      restoreBranch(this.ws(s))
+    } catch {
+      // Already on the branch, or not a run worktree: the later reset reports the problem.
+    }
+  }
+
   /** Save `message` with the transition in `s` (the caller saves), so a crash cannot strand or lose it. */
   private setWake(s: RunState, message: string): Wake {
     s.wake = { id: randomUUID(), message, at: this.deps.now() }
@@ -616,6 +621,8 @@ export class Run {
   private complete(s: RunState, c: RunConfig, how: { stopped: boolean; lost: boolean; error?: string; atMs?: number }): Wake | null {
     const p = s.pending as Pending
     const k = this.knobs(c)
+    // A worker that died mid-measurement leaves the run worktree detached at an arm's commit.
+    this.backToBranch(s)
     const spend = this.runSpend(c)
     const spentBefore = s.spend.usd
     s.spend = { usd: spend.usd, unpricedModels: spend.unpriced }
@@ -932,10 +939,10 @@ export class Run {
   private finalizeInto(s: RunState, c: RunConfig): Outcome {
     const k = this.knobs(c)
     const ws = this.ws(s)
+    this.backToBranch(s)
     resetToBest(ws, s.best.sha)
     const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null))
     writeTextAtomic(reportPath(this.worktree, this.run), report)
-    removeArms(ws, [s.baseline.sha, s.best.sha, ...s.rounds.map((r) => r.sha)])
     s.phase = "finished"
     s.finishedAtMs = this.deps.now()
     s.finishRequested = false

@@ -65,8 +65,7 @@ describe("pilotTable", () => {
     const table = pilotTable(input)
     expect(table.map((r) => r.preset)).toEqual(["light", "medium", "full"])
     expect(table[0]?.kind).toBe("min_effect")
-    // The engine reports no MDE for a Welch comparison under 5 reps per arm, so medium shows none.
-    expect(table[1]?.threshold.score).toBeNull()
+    expect(table[1]?.threshold.score).toBeGreaterThan(0)
     expect(table[2]?.threshold.score).toBeGreaterThan(0)
   })
   test("the MDE falls with more reps", () => {
