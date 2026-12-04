@@ -181,6 +181,25 @@ describe("member refs", () => {
     expect(suggestedMember(f)).toBeUndefined()
   })
 
+  test("a stale member never eliminates anyone in later rounds, is not suggested, and a complete re-measurement clears it", () => {
+    const f = seedFrontier("base", [10, -100], 1)
+    addContender(f, cfg, { variant: "v1", sha: "s1", values: [20, -150], round: 1 })
+    applyRemeasure(f, cfg, new Map([["m0", { measured: "baseline@r1", values: [10, -160] }]]), new Map(), new Set(["m1"]))
+    expect(f.members.find((m) => m.id === "m1")?.stale).toBe(true)
+    f.parentId = "m0"
+    const r = addContender(f, cfg, { variant: "v2", sha: "s2", values: [12, -170], round: 3 }, { values: [11, -160], measured: "baseline@p3" })
+    expect(r.joined).toBe(true)
+    expect(f.members.map((m) => m.id)).toEqual(["m0", "m1", "m2"])
+    expect(f.retired).toEqual([])
+    expect(suggestedMember(f)?.id).not.toBe("m1")
+    // A later full rebuild without m1's data keeps it stale too.
+    applyRemeasure(f, cfg, new Map([["m0", { measured: "baseline@r4", values: [11, -160] }]]), new Map(), new Set(["m1", "m2"]))
+    expect(f.members.filter((m) => m.stale).map((m) => m.id)).toEqual(["m1", "m2"])
+    applyRemeasure(f, cfg, new Map([["m0", { measured: "baseline@r5", values: [11, -160] }], ["m1", { measured: "v1@r5", values: [20, -150] }], ["m2", { measured: "v2@r5", values: [12, -170] }]]))
+    expect(f.members.some((m) => m.stale)).toBe(false)
+    expect(f.members.map((m) => m.id)).toEqual(["m1"])
+  })
+
   test("a member ref that moved outside the run is reported and left alone, even when the record matches the member", () => {
     const dir = join(root, "cas")
     mkdirSync(dir, { recursive: true })
@@ -710,6 +729,44 @@ describe("frontier run on a temporary repository", () => {
     expect(calls.filter((c) => c[0] === "git" && c[1] === "push")).toEqual([])
   })
 
+  test("a stale member stays stale across later rounds: it eliminates nothing, is not picked and is never published", async () => {
+    const calls: string[][] = []
+    const runCmd: Deps["runCmd"] = (cmd, args) => {
+      calls.push([cmd, ...args])
+      return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : "", stderr: "" }
+    }
+    const h = await running("fr24", { pr: "ready", frontier: { remeasure_every: 2 } }, { runCmd })
+    round(h, m(20, 150), BASE)
+    // The second gated round makes the periodic re-measurement due; m1 never emits a row.
+    round(h, m(5, 100), BASE)
+    drainRemeasure(h, (v) => (v === "baseline" ? m(10, 160) : undefined))
+    const mid = h.run.state()
+    expect(mid.phase).toBe("running")
+    expect(mid.frontier?.members.find((x) => x.id === "m1")?.stale).toBe(true)
+    // Put the run on m0 as the parent of the next round.
+    const m0 = mid.frontier?.members.find((x) => x.id === "m0") as { sha: string; variant: string }
+    ;(mid.frontier as NonNullable<typeof mid.frontier>).parentId = "m0"
+    mid.best = { variant: m0.variant, sha: m0.sha }
+    git(mid.worktree, "reset", "--hard", m0.sha)
+    h.run.save(mid)
+    // The next round: parent m0 now measures (11,160) and a contender (12,170) joins. The full rebuild must not use the stale m1.
+    round(h, m(12, 170), m(11, 160))
+    const s = h.run.state()
+    const f = s.frontier as NonNullable<typeof s.frontier>
+    expect(f.members.map((x) => x.id)).toEqual(["m0", "m1", "m2"])
+    expect(f.retired).toEqual([])
+    expect(f.members.find((x) => x.id === "m1")?.stale).toBe(true)
+    expect(suggestedMember(f)?.id).not.toBe("m1")
+    f.roundsSinceRemeasure = 0
+    h.run.save(s)
+    const dialog = pickCtx("m1")
+    const out = await h.run.finishAndPublish(undefined, dialog)
+    expect(out.text).toContain("Nothing was published")
+    expect(h.run.state().published).toBeUndefined()
+    expect(h.run.state().frontier?.pick).toBeUndefined()
+    expect(calls.filter((c) => c[0] === "git" && c[1] === "push")).toEqual([])
+  })
+
   test("Abort at the pick of a multi-member result publishes nothing and leaves the knee", async () => {
     const { h, all } = await deferredFinish("fd4", { pr: "ready" })
     const out = await h.run.publishIfRequested(undefined, pickCtx("Abort"))
@@ -761,7 +818,11 @@ describe("frontier run on a temporary repository", () => {
     }
     finishJob(h, h.specs[h.specs.length - 1] as JobSpec)
     h.run.poll()
-    expect(h.run.state().frontier?.unvalidated).toBeDefined()
+    // The baseline's contrast against itself is zero, so m0 stays valid; m1 is an independent arm and Welch fails it.
+    const after = h.run.state().frontier
+    expect(after?.unvalidated).toBeUndefined()
+    expect(after?.members.map((x) => x.id)).toEqual(["m0"])
+    expect(after?.retired[0]?.reason).toContain("guard over budget")
   })
 
   test("a re-measured member that emits a test trace cannot count", async () => {

@@ -22,6 +22,12 @@ export type FrontierMember = Member & {
   measured: string
   /** The gated round at which the member joined. */
   round: number
+  /**
+   * Validation status. True when the latest re-measurement left this member without a complete estimate: it keeps its
+   * recovery ref and last values, but it never dominates or is dominated, is not recommended, picked or published.
+   * Only a complete re-measurement clears it.
+   */
+  stale?: boolean
 }
 
 export type FrontierState = {
@@ -89,6 +95,9 @@ export function seedFrontier(baselineSha: string, values: number[], seed: number
 
 export const memberById = (f: FrontierState, id: string): FrontierMember | undefined => f.members.find((m) => m.id === id)
 
+/** The members whose estimate is validated: the only ones that count for dominance, recommendation, pick and publication. */
+export const validMembers = (f: FrontierState): FrontierMember[] => f.members.filter((m) => !m.stale)
+
 export type JoinOutcome = { joined: boolean; id?: string; note: string; left: FrontierMember[] }
 
 /**
@@ -104,21 +113,24 @@ export function addContender(
 ): JoinOutcome {
   const parent = memberById(f, f.parentId)
   let refreshed = false
-  if (parent && parentFresh && parentFresh.values.length === parent.values.length && parentFresh.values.every(Number.isFinite)) {
+  if (parent && !parent.stale && parentFresh && parentFresh.values.length === parent.values.length && parentFresh.values.every(Number.isFinite)) {
     refreshed = parentFresh.values.some((v, i) => v !== parent.values[i])
     parent.values = parentFresh.values
     parent.measured = parentFresh.measured
   }
   const contender: FrontierMember = { id: `m${f.nextId}`, seq: f.nextSeq, values: c.values, attempts: 0, successes: 0, variant: c.variant, sha: c.sha, measured: c.variant, round: c.round }
-  const before = f.members
+  const all = f.members
+  const held = all.filter((m) => m.stale)
+  const before = all.filter((m) => !m.stale)
+  const cap = Math.max(1, cfg.cap - held.length)
   // A moved parent point can make other members dominated, which the incremental update does not look at: rebuild then.
   let result: UpdateResult
   if (refreshed) {
-    const rebuilt = rebuildFrontier([...before, contender], cfg.cap)
+    const rebuilt = rebuildFrontier([...before, contender], cap)
     result = { members: rebuilt.members, joined: rebuilt.members.includes(contender), dominatedOut: rebuilt.dominatedOut.filter((m) => m !== contender), evicted: rebuilt.evicted }
-  } else result = updateFrontier(before, contender, cfg.cap)
+  } else result = updateFrontier(before, contender, cap)
   if (parent) parent.attempts++
-  f.members = result.members as FrontierMember[]
+  f.members = ([...result.members, ...held] as FrontierMember[]).sort((a, b) => a.seq - b.seq)
   const left = [...result.dominatedOut, ...result.evicted].filter((m) => m !== contender) as FrontierMember[]
   const everyone = [...before, contender]
   for (const m of result.dominatedOut as FrontierMember[]) {
@@ -157,6 +169,8 @@ export function applyRemeasure(
   incomplete: ReadonlySet<string> = new Set(),
 ): FrontierMember[] {
   f.roundsSinceRemeasure = 0
+  // A member without a complete estimate is stale until a complete re-measurement; it keeps its old values.
+  for (const m of f.members) if (incomplete.has(m.id)) m.stale = true
   // With no validated estimate nothing can be rebuilt, recommended or published. The members and their refs stay for recovery.
   if (!f.members.some((m) => fresh.has(m.id) && !infeasible.has(m.id) && !incomplete.has(m.id))) {
     f.unvalidated = f.members.length > 1 ? "no member has a complete, feasible re-measurement" : undefined
@@ -178,11 +192,12 @@ export function applyRemeasure(
     if (next) {
       m.values = next.values
       m.measured = next.measured
+      delete m.stale
     }
   }
-  const held = f.members.filter((m) => incomplete.has(m.id))
+  const held = f.members.filter((m) => m.stale)
   const rebuilt = rebuildFrontier(
-    f.members.filter((m) => !incomplete.has(m.id)),
+    f.members.filter((m) => !m.stale),
     Math.max(1, cfg.cap - held.length),
   )
   for (const m of rebuilt.dominatedOut as FrontierMember[]) f.retired.push({ id: m.id, variant: m.variant, sha: m.sha, reason: "dominated after re-measurement" })
@@ -201,7 +216,7 @@ export function chooseParent(f: FrontierState, cfg: FrontierConfig): FrontierMem
 }
 
 /** The suggested member, the knee, or undefined when the frontier is empty. */
-export const suggestedMember = (f: FrontierState): FrontierMember | undefined => (f.unvalidated ? undefined : (kneeMember(f.members) as FrontierMember | undefined))
+export const suggestedMember = (f: FrontierState): FrontierMember | undefined => (f.unvalidated ? undefined : (kneeMember(validMembers(f)) as FrontierMember | undefined))
 
 /**
  * Make the member refs match the frontier: a ref per member at its commit, none for a member that left.

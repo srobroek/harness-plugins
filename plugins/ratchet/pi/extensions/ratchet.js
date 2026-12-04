@@ -3110,25 +3110,29 @@ function seedFrontier(baselineSha, values, seed) {
   };
 }
 var memberById = (f, id) => f.members.find((m) => m.id === id);
+var validMembers = (f) => f.members.filter((m) => !m.stale);
 function addContender(f, cfg, c, parentFresh) {
   const parent = memberById(f, f.parentId);
   let refreshed = false;
-  if (parent && parentFresh && parentFresh.values.length === parent.values.length && parentFresh.values.every(Number.isFinite)) {
+  if (parent && !parent.stale && parentFresh && parentFresh.values.length === parent.values.length && parentFresh.values.every(Number.isFinite)) {
     refreshed = parentFresh.values.some((v, i) => v !== parent.values[i]);
     parent.values = parentFresh.values;
     parent.measured = parentFresh.measured;
   }
   const contender = { id: `m${f.nextId}`, seq: f.nextSeq, values: c.values, attempts: 0, successes: 0, variant: c.variant, sha: c.sha, measured: c.variant, round: c.round };
-  const before = f.members;
+  const all = f.members;
+  const held = all.filter((m) => m.stale);
+  const before = all.filter((m) => !m.stale);
+  const cap = Math.max(1, cfg.cap - held.length);
   let result;
   if (refreshed) {
-    const rebuilt = rebuildFrontier([...before, contender], cfg.cap);
+    const rebuilt = rebuildFrontier([...before, contender], cap);
     result = { members: rebuilt.members, joined: rebuilt.members.includes(contender), dominatedOut: rebuilt.dominatedOut.filter((m) => m !== contender), evicted: rebuilt.evicted };
   } else
-    result = updateFrontier(before, contender, cfg.cap);
+    result = updateFrontier(before, contender, cap);
   if (parent)
     parent.attempts++;
-  f.members = result.members;
+  f.members = [...result.members, ...held].sort((a, b) => a.seq - b.seq);
   const left = [...result.dominatedOut, ...result.evicted].filter((m) => m !== contender);
   const everyone = [...before, contender];
   for (const m of result.dominatedOut) {
@@ -3155,6 +3159,9 @@ function noteFailedChild(f) {
 }
 function applyRemeasure(f, cfg, fresh, infeasible = new Map, incomplete = new Set) {
   f.roundsSinceRemeasure = 0;
+  for (const m of f.members)
+    if (incomplete.has(m.id))
+      m.stale = true;
   if (!f.members.some((m) => fresh.has(m.id) && !infeasible.has(m.id) && !incomplete.has(m.id))) {
     f.unvalidated = f.members.length > 1 ? "no member has a complete, feasible re-measurement" : undefined;
     return [];
@@ -3176,10 +3183,11 @@ function applyRemeasure(f, cfg, fresh, infeasible = new Map, incomplete = new Se
     if (next) {
       m.values = next.values;
       m.measured = next.measured;
+      delete m.stale;
     }
   }
-  const held = f.members.filter((m) => incomplete.has(m.id));
-  const rebuilt = rebuildFrontier(f.members.filter((m) => !incomplete.has(m.id)), Math.max(1, cfg.cap - held.length));
+  const held = f.members.filter((m) => m.stale);
+  const rebuilt = rebuildFrontier(f.members.filter((m) => !m.stale), Math.max(1, cfg.cap - held.length));
   for (const m of rebuilt.dominatedOut)
     f.retired.push({ id: m.id, variant: m.variant, sha: m.sha, reason: "dominated after re-measurement" });
   for (const m of rebuilt.evicted)
@@ -3196,7 +3204,7 @@ function chooseParent(f, cfg) {
   f.parentId = picked.parent.id;
   return picked.parent;
 }
-var suggestedMember = (f) => f.unvalidated ? undefined : kneeMember(f.members);
+var suggestedMember = (f) => f.unvalidated ? undefined : kneeMember(validMembers(f));
 function syncMemberBranches(repo, run, f, left = []) {
   f.refs ??= {};
   const owned = f.refs;
@@ -5949,7 +5957,7 @@ Nothing was published.`, details: out.details };
     }
     const after = this.state();
     const open = after.frontier;
-    if (open && open.members.length > 1 && !open.pick) {
+    if (open && !open.pick && (open.members.length > 1 || open.members.some((m) => m.stale))) {
       after.publishRequested = false;
       this.save(after);
       const why = open.unvalidated ? `${open.unvalidated}; the member refs are kept for recovery` : "no member was picked";
@@ -6029,7 +6037,7 @@ ${p.text}`, details: { ...out.details, ...p.details } };
       const rows = this.rows(variant);
       const values = pointEstimate(rows, cases, this.targetSpecs(c));
       const leaked = this.testTraces(variant);
-      const why = leaked.length > 0 ? `test-case output holds traces: ${leaked.join(", ")}` : this.remeasureProblem(gsp, rows, baseRows, values, p);
+      const why = leaked.length > 0 ? `test-case output holds traces: ${leaked.join(", ")}` : this.remeasureProblem(gsp, rows, baseRows, values, p, freshBase && variant === baseArm?.variant);
       if (why)
         infeasible.set(m.id, why);
       else
@@ -6052,11 +6060,13 @@ ${p.text}`, details: { ...out.details, ...p.details } };
     const note = `Re-measured ${fresh.size} member(s) together.${skipped}${bad}${unvalidated} Frontier: ${f.members.map((m) => m.id).join(", ")}.${left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : ""}${refs} Next parent: ${f.parentId}.`;
     return this.finishGate(s, c, `${carried}${note}${s.stopped.length > 0 ? ` STOP: ${s.stopped.map((x) => x.rule).join(", ")}. Call ratchet_finish.` : ""}`);
   }
-  remeasureProblem(gs, rows, baseRows, values, p) {
+  remeasureProblem(gs, rows, baseRows, values, p, selfContrast = false) {
     if (values.some((v) => !Number.isFinite(v)))
       return "target data missing";
     if (gateFailures(rows, gs).length > 0)
       return "a gate failed";
+    if (selfContrast)
+      return;
     const input = buildPolicyInput(gs, { candidate: rows, reference: baseRows, baseline: baseRows, scheduled: expected(gs.cases, p.expectedReps) }, [], true);
     const over = decideFrontier(input).decision.guards.filter((g) => !g.check.ok || !g.check.within).map((g) => g.name);
     return over.length > 0 ? `guard over budget: ${over.join(", ")}` : undefined;
@@ -6098,7 +6108,7 @@ ${p.text}`, details: { ...out.details, ...p.details } };
       return { ok: true, text: "" };
     const targets = this.targetSpecs(c);
     const cases = this.evalCases(s, c);
-    const rows = f.members.map((m) => ({
+    const rows = f.members.filter((m) => !m.stale).map((m) => ({
       id: m.id,
       variant: m.variant,
       sha: m.sha,
@@ -6121,7 +6131,9 @@ ${p.text}`, details: { ...out.details, ...p.details } };
       });
       if (result.status === "chosen") {
         const member = memberById(f, result.member);
-        if (member)
+        if (member?.stale)
+          note = `the answer through ${result.channel} named ${member.id}, whose estimate is stale`;
+        else if (member)
           chosen = { member, channel: result.channel };
         else
           note = `the answer through ${result.channel} named no member of the frontier`;
@@ -6338,7 +6350,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     if (s.phase !== "finished")
       return fail("finalize works on a finished run: call ratchet_finish first");
     if (s.frontier)
-      return fail("finalize works on ratchet runs: the kept commits of a frontier run sit on different parents. Use the member branches refs/ratchet/<run>/members/m<N> instead.");
+      return fail("finalize works on ratchet runs: the kept commits of a frontier run sit on different parents. Use the member refs refs/ratchet/<run>/members/m<N> instead.");
     const commits = this.keptCommits();
     if (commits.length === 0)
       return fail("No change was kept: there is nothing to split.");

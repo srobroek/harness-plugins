@@ -1210,8 +1210,8 @@ export class Run {
     }
     const after = this.state()
     const open = after.frontier
-    if (open && open.members.length > 1 && !open.pick) {
-      // A multi-member result goes out only on an explicit choice of one member: the knee stays on the run branch, locally.
+    if (open && !open.pick && (open.members.length > 1 || open.members.some((m) => m.stale))) {
+      // A multi-member result goes out only on an explicit choice of one member: the knee stays on the run branch, locally. A stale member never goes out on its own.
       after.publishRequested = false
       this.save(after)
       const why = open.unvalidated ? `${open.unvalidated}; the member refs are kept for recovery` : "no member was picked"
@@ -1300,7 +1300,7 @@ export class Run {
       const rows = this.rows(variant)
       const values = pointEstimate(rows, cases, this.targetSpecs(c))
       const leaked = this.testTraces(variant)
-      const why = leaked.length > 0 ? `test-case output holds traces: ${leaked.join(", ")}` : this.remeasureProblem(gsp, rows, baseRows, values, p)
+      const why = leaked.length > 0 ? `test-case output holds traces: ${leaked.join(", ")}` : this.remeasureProblem(gsp, rows, baseRows, values, p, freshBase && variant === baseArm?.variant)
       if (why) infeasible.set(m.id, why)
       else fresh.set(m.id, { measured: variant, values })
     }
@@ -1323,9 +1323,11 @@ export class Run {
   }
 
   /** Why a re-measured member cannot count: a gate fails, a guard is over its budget, or a target has no data. Undefined when it can. */
-  private remeasureProblem(gs: GateSettings, rows: readonly ResultRow[], baseRows: readonly ResultRow[], values: readonly number[], p: Pending): string | undefined {
+  private remeasureProblem(gs: GateSettings, rows: readonly ResultRow[], baseRows: readonly ResultRow[], values: readonly number[], p: Pending, selfContrast = false): string | undefined {
     if (values.some((v) => !Number.isFinite(v))) return "target data missing"
     if (gateFailures(rows, gs).length > 0) return "a gate failed"
+    // A complete baseline against itself has a contrast of zero: no guard can be over budget.
+    if (selfContrast) return undefined
     const input = buildPolicyInput(gs, { candidate: rows, reference: baseRows, baseline: baseRows, scheduled: expected(gs.cases, p.expectedReps) }, [], true)
     const over = decideFrontier(input).decision.guards.filter((g) => !g.check.ok || !g.check.within).map((g) => g.name)
     return over.length > 0 ? `guard over budget: ${over.join(", ")}` : undefined
@@ -1373,7 +1375,9 @@ export class Run {
     if (!knee) return { ok: true, text: "" }
     const targets = this.targetSpecs(c)
     const cases = this.evalCases(s, c)
-    const rows = f.members.map((m) => ({
+    const rows = f.members
+      .filter((m) => !m.stale)
+      .map((m) => ({
       id: m.id,
       variant: m.variant,
       sha: m.sha,
@@ -1396,7 +1400,8 @@ export class Run {
       })
       if (result.status === "chosen") {
         const member = memberById(f, result.member)
-        if (member) chosen = { member, channel: result.channel }
+        if (member?.stale) note = `the answer through ${result.channel} named ${member.id}, whose estimate is stale`
+        else if (member) chosen = { member, channel: result.channel }
         else note = `the answer through ${result.channel} named no member of the frontier`
       } else if (result.status === "abort") note = `the user declined to pick through ${result.channel}`
       else note = `the answer${"channel" in result ? ` through ${result.channel}` : ""} was not a choice of one member`
@@ -1620,7 +1625,7 @@ export class Run {
   async finalize(ctx: DialogContext): Promise<Outcome> {
     const s = this.state()
     if (s.phase !== "finished") return fail("finalize works on a finished run: call ratchet_finish first")
-    if (s.frontier) return fail("finalize works on ratchet runs: the kept commits of a frontier run sit on different parents. Use the member branches refs/ratchet/<run>/members/m<N> instead.")
+    if (s.frontier) return fail("finalize works on ratchet runs: the kept commits of a frontier run sit on different parents. Use the member refs refs/ratchet/<run>/members/m<N> instead.")
     const commits = this.keptCommits()
     if (commits.length === 0) return fail("No change was kept: there is nothing to split.")
     const groups = groupByFiles(commits)
