@@ -61,9 +61,9 @@ This agent allows `execute`, so it reaches MCP tools through Code Mode; each nes
 
 ## Pi tools
 
-Pi `researcher` carries no `tools` list: a child inherits the parent's tools and MCP servers, and it is read-only by prompt. Its prompt expects `web_search`, `fetch_content`, `get_search_content`, and `source_check` from `pi-web-access`. It adds `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, and `pi_lens_activate_tools` from `pi-lens`. `repomix_pack` comes from `@srobroek/pi-repomix`.
+Pi `researcher` carries no `tools` list: a child inherits the parent's tools, and it is read-only by prompt. Ambient MCP servers reach only runner-launched (background) children, not foreground ones. Its prompt expects `web_search`, `fetch_content`, `get_search_content`, and `source_check` from `pi-web-access`. It adds `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, and `pi_lens_activate_tools` from `pi-lens`. `repomix_pack` comes from `@srobroek/pi-repomix`.
 
-Required companion packages: `pi-subagents`, `pi-web-access`, `pi-lens`, and `@srobroek/pi-repomix`. `context7` is inherited when the parent configures it as a Pi MCP server in `~/.pi/agent/mcp.json`.
+Required companion packages: `pi-subagents`, `pi-web-access`, `pi-lens`, and `@srobroek/pi-repomix`. The agent no longer selects `mcp:context7`, because pi-subagents can express an MCP selection only inside the `tools` list, which would reintroduce an allowlist. A foreground researcher reaches `context7` only when the parent session provides its tools; harness-plugins-pous.6 tracks verifying and solving this.
 
 pi-lens keeps `ast_grep_*` tools inactive until `pi_lens_activate_tools` runs; they are available starting the next turn. The prompt tells the agent not to use `lsp_navigation` mutations or `ast_grep_replace`.
 

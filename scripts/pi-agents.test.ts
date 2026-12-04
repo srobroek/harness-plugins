@@ -82,7 +82,8 @@ describe("no shipped Pi agent carries a tools allowlist, so a child inherits eve
 
   test.each(agents.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
     expect({ tools: agent.tools, hasToolsKey: agent.hasToolsKey }).toEqual({ tools: [], hasToolsKey: false })
-    // pi-subagents' own launch planner: no explicit allowlist, so no inherited tool or MCP server is cut.
+    // pi-subagents' launch planner plans no explicit allowlist for this definition. This does not prove a
+    // launched child sees the parent's MCP tools; that is tracked by harness-plugins-pous.6.
     const plan = resolvePiLaunchToolPlan({
       agentName: agent.id,
       ...(agent.hasToolsKey ? { tools: agent.tools } : {}),

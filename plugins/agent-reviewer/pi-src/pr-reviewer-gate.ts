@@ -32,9 +32,11 @@ export const TOOL_REASON =
   "Edit, write, search, MCP and every other inherited tool are refused. Report the gap as missing evidence."
 
 /**
- * The one tool besides `bash` and `read` the child may call. `contact_supervisor` only messages the
- * parent session: it touches no file, runs no command and reaches no network service, and the child
- * needs it to report a blocker. Anything else, including inherited MCP tools, is denied by name.
+ * The one tool besides `bash` and `read` the child may call. `contact_supervisor` messages the
+ * parent session: it runs no command, reads no file and reaches no network service. Its native
+ * implementation writes one bounded request to pi-subagents' own supervisor channel, never to the
+ * project, and the child needs it to report a blocker. Anything else, including inherited MCP
+ * tools, is denied by name.
  */
 const ALLOWED_OTHER_TOOLS: ReadonlySet<string> = new Set(["contact_supervisor"])
 
@@ -109,9 +111,8 @@ export function prReviewerBlockReason(
  */
 export default function registerPrReviewerGate(pi: Pick<ExtensionAPI, "on">): void {
   pi.on("tool_call", (event, ctx) => {
-    const header = ctx.sessionManager?.getHeader?.() as { parentSession?: unknown } | undefined
     const prompt = ctx.getSystemPrompt?.() ?? ""
-    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, typeof header?.parentSession === "string")) return
+    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, true)) return
     const reason = prReviewerBlockReason(event, prompt, ctx.cwd)
     return reason ? { block: true, reason } : undefined
   })

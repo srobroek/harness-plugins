@@ -102,13 +102,13 @@ picks its model; without it the agent inherits the caller's model. Set
 
 ## Pi tools
 
-Pi `coder` carries no `tools` list: a child inherits the parent's tools and MCP servers. Install these companion packages in the parent for the tools the agent's prompt expects:
+Pi `coder` carries no `tools` list: a child inherits the parent's tools, and ambient MCP servers reach only runner-launched (background) children. Install these companion packages in the parent for the tools the agent's prompt expects:
 
 - Code intelligence (`pi-lens`): `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, `pi_lens_activate_tools`, `ast_grep_replace`, and `lsp_navigation`.
 - Test reports (`@srobroek/pi-code-quality`): `quality_test_summarize` and `quality_test_compare`.
 - Dependency work (`@srobroek/pi-dep-update` and `@srobroek/pi-whats-new`): `dep_scan`, `dep_apply` and `version_gap_scan`.
 - Web research (`pi-web-access`): `web_search`, `fetch_content`, `get_search_content` and `source_check`.
-- MCP (`context7`): inherited from the parent's Pi MCP configuration in `~/.pi/agent/mcp.json`.
+- MCP (`context7`): no longer selected by the agent (a selection lives only in the `tools` list). A foreground child reaches it only when the parent session provides its tools; harness-plugins-pous.6 tracks this.
 
 Required companion packages: `pi-subagents`, `pi-lens`, `pi-web-access`, `@srobroek/pi-code-quality`, `@srobroek/pi-dep-update`, and `@srobroek/pi-whats-new`.
 

@@ -144,9 +144,16 @@ describe("agent-reviewer pi extension", () => {
     })
   })
 
+  test("blocks a tagged child that has no parent session file, as a child of an in-memory Pi session does", () => {
+    const hook = register("pr-reviewer: review")
+    for (const toolName of ["edit", "write"])
+      expect(hook({ toolName, input: { path: "/repo/x" } }, ctx(prompt))).toEqual({ block: true, reason: TOOL_REASON })
+    expect(hook({ toolName: "bash", input: { command: "cat .env" } }, ctx(prompt))).toEqual({ block: true, reason: COMMAND_REASON })
+  })
+
   test("leaves the main session, other agents and an untagged child alone", () => {
     const call = { toolName: "bash", input: { command: "cat .env" } }
-    expect(register("main")(call, ctx(prompt))).toBeUndefined()
+    expect(register("main")(call, ctx("plain main prompt"))).toBeUndefined()
     expect(register("code-reviewer")(call, ctx('<active_agent name="code-reviewer"/>', "/p.jsonl"))).toBeUndefined()
     // OMP may name a child session after its agent; only the pi-subagents tag engages the gate.
     expect(register("pr-reviewer")(call, ctx("plain prompt", "/p.jsonl"))).toBeUndefined()

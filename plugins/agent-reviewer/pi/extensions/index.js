@@ -548,9 +548,8 @@ function prReviewerBlockReason(event, systemPrompt, cwd, home = homedir(), realp
 }
 function registerPrReviewerGate(pi) {
   pi.on("tool_call", (event, ctx) => {
-    const header = ctx.sessionManager?.getHeader?.();
     const prompt = ctx.getSystemPrompt?.() ?? "";
-    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, typeof header?.parentSession === "string"))
+    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, true))
       return;
     const reason = prReviewerBlockReason(event, prompt, ctx.cwd);
     return reason ? { block: true, reason } : undefined;
