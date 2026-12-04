@@ -115,7 +115,8 @@ export function variance(xs: readonly number[]): number {
 
 /** Orient a raw difference (candidate minus reference) so that positive is better. */
 export function orient(direction: Direction, rawDifference: number): number {
-  return direction === "higher" ? rawDifference : -rawDifference
+  // `0 - x`, not `-x`: an unchanged value must orient to +0, not -0.
+  return direction === "higher" ? rawDifference : 0 - rawDifference
 }
 
 /** Whether the comparison can carry an interval or a test (at least 2 samples). */
