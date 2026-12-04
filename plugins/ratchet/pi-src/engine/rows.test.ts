@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import {
+  dict,
   failedGates,
   missingSlots,
   parseErrorRows,
@@ -216,5 +217,48 @@ describe("failedGates", () => {
     const row = (gates: Record<string, boolean>): ResultRow => ({ ...ok("a", 0), gates })
     expect(failedGates([row({ b: false, a: true }), row({ b: false, a: false })])).toEqual(["a", "b"])
     expect(failedGates([row({ a: true })])).toEqual([])
+  })
+})
+
+describe("failedGates with configured gates", () => {
+  const row = (gates: Record<string, boolean>): ResultRow => ({ ...ok("a", 0), gates })
+
+  test("a configured gate that a scored row omits fails", () => {
+    expect(failedGates([row({ a: true }), row({})], ["a"])).toEqual(["a"])
+    expect(failedGates([row({ a: true, b: true })], ["a", "b"])).toEqual([])
+  })
+})
+
+describe("reserved-looking names are plain keys", () => {
+  test("a case named constructor round-trips and does not touch Object", () => {
+    const reserved = ["constructor", "__proto__", "toString", "hasOwnProperty"]
+    const scheduled = reserved.map((c) => ({ case: c, rep: 0 }))
+    const text = reserved
+      .map((c) => `{"case":"${c}","rep":0,"metrics":{"constructor":2,"__proto__":4,"toString":6},"gates":{"constructor":true}}`)
+      .join("\n")
+    const parsed = parseResultRows(text, scheduled)
+    expect(parsed.issues).toEqual([])
+    expect(parsed.rows.map((r) => r.case)).toEqual(reserved)
+    const means = perCaseMeans(parsed.rows)
+    expect(Object.keys(means).sort()).toEqual([...reserved].sort())
+    for (const c of reserved) {
+      expect(Object.getOwnPropertyDescriptor(means[c], "constructor")?.value).toBe(2)
+      expect(Object.getOwnPropertyDescriptor(means[c], "__proto__")?.value).toBe(4)
+      expect(Object.getOwnPropertyDescriptor(means[c], "toString")?.value).toBe(6)
+    }
+    // The shared prototypes are untouched, and a second call is independent of the first.
+    expect(typeof Object.prototype.constructor).toBe("function")
+    expect(Object.keys(Object.prototype)).toEqual([])
+    expect(perCaseMeans(parsed.rows)).toEqual(means)
+  })
+
+  test("METRIC and GATE lines with reserved names, and wall_s, are plain keys", () => {
+    const { row } = rowFromMetricLines("METRIC constructor=3\nGATE __proto__=pass", { case: "a", rep: 0 }, 0)
+    expect(Object.getOwnPropertyDescriptor(row.metrics, "constructor")?.value).toBe(3)
+    expect(Object.getOwnPropertyDescriptor(row.gates, "__proto__")?.value).toBe(true)
+    const timed = withWallSeconds(row, 1.5)
+    expect(Object.getOwnPropertyDescriptor(timed.metrics, "constructor")?.value).toBe(3)
+    expect(Object.getPrototypeOf(timed.metrics)).toBeNull()
+    expect(Object.getPrototypeOf(dict<number>())).toBeNull()
   })
 })

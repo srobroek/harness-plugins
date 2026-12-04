@@ -25,7 +25,7 @@ const LANCZOS = [
   -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7,
 ]
 
-function logGamma(x: number): number {
+export function logGamma(x: number): number {
   if (x < 0.5) return Math.log(Math.PI / Math.abs(Math.sin(Math.PI * x))) - logGamma(1 - x)
   const z = x - 1
   let a = 0.99999999999980993
@@ -168,8 +168,8 @@ export function pairedCaseDifferences(
 ): { caseId: string; diff: number }[] {
   const out: { caseId: string; diff: number }[] = []
   for (const caseId of Object.keys(candidate).sort()) {
-    const a = candidate[caseId]?.[metric]
-    const b = reference[caseId]?.[metric]
+    const a = Object.hasOwn(candidate, caseId) ? candidate[caseId]?.[metric] : undefined
+    const b = Object.hasOwn(reference, caseId) ? reference[caseId]?.[metric] : undefined
     if (a === undefined || b === undefined) continue
     out.push({ caseId, diff: orient(direction, a - b) })
   }
@@ -248,11 +248,38 @@ export type TargetVerdict = {
   pAdjusted: number
 }
 
-export type GateStatsOptions = { alpha: number; intervals: boolean }
+export type GateStatsOptions = {
+  alpha: number
+  intervals: boolean
+  /**
+   * Splits that every target must have a comparison for (`all`, or `train` and `test`). An absent
+   * required split refuses the gate. Without it, only the supplied splits are checked.
+   */
+  requiredSplits?: readonly (SplitName | "all")[]
+}
 
 export type GateStats =
   | { ok: true; targets: TargetVerdict[] }
   | { ok: false; reason: "insufficient_samples"; missing: { target: string; split: string; n: number }[] }
+
+/** Comparisons the gate cannot use: a required split that is absent, or (intervals on) one below 2 samples. */
+function missingComparisons(
+  targets: readonly TargetInput[],
+  options: GateStatsOptions,
+): { target: string; split: string; n: number }[] {
+  const missing: { target: string; split: string; n: number }[] = []
+  for (const t of targets) {
+    for (const split of options.requiredSplits ?? [])
+      if (t.splits[split] === undefined) missing.push({ target: t.name, split, n: 0 })
+    for (const [split, c] of Object.entries(t.splits)) {
+      if (c === undefined) continue
+      // An empty or non-finite comparison is no evidence, with intervals on or off.
+      if (c.n < 1 || !Number.isFinite(c.mean) || (options.intervals && !hasInterval(c)))
+        missing.push({ target: t.name, split, n: c.n })
+    }
+  }
+  return missing
+}
 
 /**
  * Verdicts for the targets (spec Gate > Statistics, items 4 to 7).
@@ -268,13 +295,8 @@ export type GateStats =
  */
 export function evaluateTargets(targets: readonly TargetInput[], options: GateStatsOptions): GateStats {
   const { alpha, intervals } = options
-  if (intervals) {
-    const missing: { target: string; split: string; n: number }[] = []
-    for (const t of targets)
-      for (const [split, c] of Object.entries(t.splits))
-        if (c !== undefined && !hasInterval(c)) missing.push({ target: t.name, split, n: c.n })
-    if (missing.length > 0) return { ok: false, reason: "insufficient_samples", missing }
-  }
+  const missing = missingComparisons(targets, options)
+  if (missing.length > 0) return { ok: false, reason: "insufficient_samples", missing }
 
   const splitNames = [...new Set(targets.flatMap((t) => Object.keys(t.splits)))].sort() as (SplitName | "all")[]
   const perSplitUp = new Map<string, boolean>()
@@ -326,39 +348,4 @@ export function evaluateTargets(targets: readonly TargetInput[], options: GateSt
     }
   })
   return { ok: true, targets: out }
-}
-
-// ---------------------------------------------------------------- minimum detectable effect
-
-/**
- * Smallest true gain that a one-sided test at `alpha / tests` (Holm's first step, the strictest)
- * detects with `power`, given the standard error of the comparison: `(t(1 - a) + t(power)) * se`,
- * with t quantiles at `df`. Returns NaN when `df` is not positive.
- */
-export function mdeFromStandardError(se: number, df: number, alpha: number, tests = 1, power = 0.8): number {
-  if (!(df > 0) || !(se >= 0)) return Number.NaN
-  return (tQuantile(1 - alpha / tests, df) + tQuantile(power, df)) * se
-}
-
-/** MDE of a paired comparison: `sd` of the per-case differences over `n` pairs. */
-export function mdePaired(sd: number, n: number, alpha: number, tests = 1, power = 0.8): number {
-  if (n < 2) return Number.NaN
-  return mdeFromStandardError(sd / Math.sqrt(n), n - 1, alpha, tests, power)
-}
-
-/** MDE of a Welch comparison of two arms with the given standard deviations and sizes. */
-export function mdeWelch(
-  sdCandidate: number,
-  nCandidate: number,
-  sdReference: number,
-  nReference: number,
-  alpha: number,
-  tests = 1,
-  power = 0.8,
-): number {
-  if (nCandidate < 2 || nReference < 2) return Number.NaN
-  const qA = sdCandidate ** 2 / nCandidate
-  const qB = sdReference ** 2 / nReference
-  const df = qA + qB === 0 ? nCandidate + nReference - 2 : (qA + qB) ** 2 / (qA ** 2 / (nCandidate - 1) + qB ** 2 / (nReference - 1))
-  return mdeFromStandardError(Math.sqrt(qA + qB), df, alpha, tests, power)
 }

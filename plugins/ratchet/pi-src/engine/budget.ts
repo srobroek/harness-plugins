@@ -18,8 +18,16 @@ export function parseBudget(input: string | number): BudgetParse {
   }
   const text = input.trim()
   const relative = /^(\d+(?:\.\d+)?|\.\d+)\s*%$/.exec(text)
-  if (relative) return { ok: true, budget: { kind: "relative", fraction: Number(relative[1]) / 100 } }
-  if (/^(\d+(?:\.\d+)?|\.\d+)$/.test(text)) return { ok: true, budget: { kind: "absolute", amount: Number(text) } }
+  if (relative) {
+    const fraction = Number(relative[1]) / 100
+    if (Number.isFinite(fraction)) return { ok: true, budget: { kind: "relative", fraction } }
+    return { ok: false, reason: `budget "${input}" is not a finite number` }
+  }
+  if (/^(\d+(?:\.\d+)?|\.\d+)$/.test(text)) {
+    const amount = Number(text)
+    if (Number.isFinite(amount)) return { ok: true, budget: { kind: "absolute", amount } }
+    return { ok: false, reason: `budget "${input}" is not a finite number` }
+  }
   return { ok: false, reason: `cannot read budget "${input}": use a percentage such as 5% or a number such as 0.2` }
 }
 
@@ -31,11 +39,16 @@ export type ResolvedBudget = { ok: true; limit: number; scale?: number } | { ok:
  * baseline mean of 0 (and on a non-finite mean), where a percentage has no meaning.
  */
 export function resolveBudget(budget: Budget, baselineMean: number): ResolvedBudget {
-  if (budget.kind === "absolute") return { ok: true, limit: budget.amount }
+  if (budget.kind === "absolute")
+    return Number.isFinite(budget.amount) && budget.amount >= 0
+      ? { ok: true, limit: budget.amount }
+      : { ok: false, reason: "a budget must be a non-negative finite number" }
   if (!Number.isFinite(baselineMean) || baselineMean === 0)
     return { ok: false, reason: "a relative budget needs a baseline mean other than 0; use an absolute budget" }
   const scale = Math.abs(baselineMean)
-  return { ok: true, limit: budget.fraction * scale, scale }
+  const limit = budget.fraction * scale
+  if (!Number.isFinite(limit)) return { ok: false, reason: "the relative budget scaled by the baseline mean is not finite" }
+  return { ok: true, limit, scale }
 }
 
 export type GuardSplitCheck = {
@@ -60,7 +73,12 @@ export type GuardCheck =
     }
   | { ok: false; reason: "insufficient_samples"; splits: string[] }
 
-export type GuardOptions = { intervals: boolean; level: number }
+export type GuardOptions = {
+  intervals: boolean
+  level: number
+  /** Splits the guard must have a comparison for. An absent one, or no comparison at all, is refused. */
+  requiredSplits?: readonly string[]
+}
 
 /**
  * Check one guard against its limit on every split. `splits` holds the oriented comparison of the
@@ -74,6 +92,9 @@ export function checkGuard(
   options: GuardOptions,
 ): GuardCheck {
   const entries = Object.entries(splits).filter((e): e is [string, Comparison] => e[1] !== undefined)
+  const absent = (options.requiredSplits ?? []).filter((split) => splits[split] === undefined)
+  if (absent.length > 0) return { ok: false, reason: "insufficient_samples", splits: absent }
+  if (entries.length === 0) return { ok: false, reason: "insufficient_samples", splits: [] }
   if (options.intervals) {
     const short = entries.filter(([, c]) => !hasInterval(c)).map(([split]) => split)
     if (short.length > 0) return { ok: false, reason: "insufficient_samples", splits: short }

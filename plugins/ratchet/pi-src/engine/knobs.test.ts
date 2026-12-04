@@ -58,9 +58,12 @@ describe("timing-like metrics and default directions", () => {
       expect(defaultDirection(n)).toBe("lower")
   })
 
-  test("defaults to higher for everything else, and for rates", () => {
-    for (const n of ["pass", "coverage", "mutation_score", "tokens_per_s", "x_tps"])
-      expect(defaultDirection(n)).toBe("higher")
+  test("defaults to higher for everything else, including _tps", () => {
+    for (const n of ["pass", "coverage", "mutation_score", "x_tps"]) expect(defaultDirection(n)).toBe("higher")
+  })
+
+  test("_per_s ends in _s, so the spec's suffix rule makes it lower", () => {
+    for (const n of ["tokens_per_s", "req_per_s"]) expect(defaultDirection(n)).toBe("lower")
   })
 
   test("only a target or guard makes the run timing-like", () => {
@@ -161,10 +164,16 @@ describe("rigor overrides", () => {
 
 describe("round cost helpers", () => {
   test("arms: 1 without interleaving, 2 with it, 3 with a baseline arm unless the parent is the baseline", () => {
-    expect(armsPerRound({ interleave: false, remeasureBaseline: true, parentIsBaseline: false })).toBe(1)
+    expect(armsPerRound({ interleave: false, remeasureBaseline: false, parentIsBaseline: false })).toBe(1)
     expect(armsPerRound({ interleave: true, remeasureBaseline: false, parentIsBaseline: false })).toBe(2)
     expect(armsPerRound({ interleave: true, remeasureBaseline: true, parentIsBaseline: false })).toBe(3)
     expect(armsPerRound({ interleave: true, remeasureBaseline: true, parentIsBaseline: true })).toBe(2)
+  })
+
+  test("a scheduled baseline remeasure costs an arm without interleaving (medium: every third round)", () => {
+    expect(armsPerRound({ interleave: false, remeasureBaseline: true, parentIsBaseline: false })).toBe(2)
+    // Without interleaving the parent is not measured, so the baseline arm is still needed.
+    expect(armsPerRound({ interleave: false, remeasureBaseline: true, parentIsBaseline: true })).toBe(2)
   })
 
   test("executions: reps x cases x arms (15 per case for full with three arms)", () => {
@@ -211,6 +220,28 @@ describe("stop rules", () => {
   test("max_rounds fires at the limit", () => {
     expect(rules({ roundsAttempted: 19 })).toEqual([])
     expect(rules({ roundsAttempted: 20 })).toEqual(["max_rounds"])
+  })
+
+  test("max_rounds lets round N finish but blocks round N + 1", () => {
+    const twenty = { ...idle, roundsAttempted: 20 }
+    // Round 20 is active and counted: its executions may continue.
+    expect(evaluateStop(twenty, DEFAULT_STOP, { roundActive: true }).fired).toEqual([])
+    // Round 20 is done and round 21 asks to start: blocked.
+    expect(evaluateStop(twenty, DEFAULT_STOP).fired.map((f) => f.rule)).toEqual(["max_rounds"])
+    // An active round beyond the limit still stops.
+    expect(evaluateStop({ ...idle, roundsAttempted: 21 }, DEFAULT_STOP, { roundActive: true }).stop).toBe(true)
+  })
+
+  test("max_usd fires on decimal spend that sums to the cap", () => {
+    const c = { ...DEFAULT_STOP, maxUsd: 0.8 }
+    const spent = totalSpend([{ cost_usd: 0.1 }, { cost_usd: 0.7 }], {}).usd
+    expect(spent).toBe(0.8)
+    expect(evaluateStop({ ...idle, spentUsd: spent }, c).fired.map((f) => f.rule)).toEqual(["max_usd"])
+    // A caller that summed floats itself (0.7999999999999999) is still caught.
+    expect(0.1 + 0.7).not.toBe(0.8)
+    const r = evaluateStop({ ...idle, spentUsd: 0.1 + 0.7 }, c)
+    expect(r.fired.map((f) => f.rule)).toEqual(["max_usd"])
+    expect(r.overshootUsd).toBe(0)
   })
 
   test("max_wall fires at the limit", () => {

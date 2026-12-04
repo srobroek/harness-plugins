@@ -6,9 +6,6 @@ import {
   hasInterval,
   holm,
   lossUpperBound,
-  mdeFromStandardError,
-  mdePaired,
-  mdeWelch,
   mean,
   orient,
   pairedCaseDifferences,
@@ -208,51 +205,6 @@ describe("holm", () => {
   })
 })
 
-describe("minimum detectable effect", () => {
-  test("paired: (t(0.95, 9) + t(0.8, 9)) * sd / sqrt(n)", () => {
-    expect(mdePaired(1, 10, 0.05)).toBeCloseTo((1.8331129 + 0.8834039) / Math.sqrt(10), 5)
-  })
-
-  test("Holm over k targets uses alpha / k and raises the MDE", () => {
-    const one = mdePaired(1, 10, 0.05, 1)
-    const three = mdePaired(1, 10, 0.05, 3)
-    expect(three).toBeCloseTo((tQuantile(1 - 0.05 / 3, 9) + 0.8834039) / Math.sqrt(10), 5)
-    expect(three).toBeGreaterThan(one)
-  })
-
-  test("shrinks with n, scales with sd, and is NaN without an interval", () => {
-    expect(mdePaired(1, 40, 0.05)).toBeLessThan(mdePaired(1, 10, 0.05))
-    expect(mdePaired(2, 10, 0.05)).toBeCloseTo(2 * mdePaired(1, 10, 0.05), 10)
-    expect(mdePaired(1, 1, 0.05)).toBeNaN()
-    expect(mdeFromStandardError(1, 0, 0.05)).toBeNaN()
-  })
-
-  test("Welch uses the Satterthwaite df", () => {
-    const se = Math.sqrt(10 / 5 + 2.5 / 5)
-    expect(mdeWelch(Math.sqrt(10), 5, Math.sqrt(2.5), 5, 0.05)).toBeCloseTo(
-      (tQuantile(0.95, 5.882353) + tQuantile(0.8, 5.882353)) * se,
-      4,
-    )
-    expect(mdeWelch(1, 1, 1, 5, 0.05)).toBeNaN()
-  })
-
-  test("a design that targets the MDE detects it with about 80% power in simulation", () => {
-    const n = 12
-    const sd = 1
-    const effect = mdePaired(sd, n, 0.05)
-    const r = rng(7)
-    let detected = 0
-    const sims = 3000
-    for (let i = 0; i < sims; i++) {
-      const c = pairedComparison(r.sample(n, effect, sd))
-      if (pImprovement(c, 0) <= 0.05) detected++
-    }
-    // The t quantile sum is the usual approximation to the non-central t, so allow a few points.
-    expect(detected / sims).toBeGreaterThan(0.74)
-    expect(detected / sims).toBeLessThan(0.86)
-  })
-})
-
 describe("evaluateTargets with intervals", () => {
   const opts = { alpha: 0.05, intervals: true }
   const strong = pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8])
@@ -341,6 +293,17 @@ describe("evaluateTargets with intervals", () => {
 describe("evaluateTargets with intervals off", () => {
   const opts = { alpha: 0.05, intervals: false }
   const point = (m: number): Comparison => pairedComparison([m])
+
+  test("refuses an empty comparison, as when a target is missing from every test row", () => {
+    const r = evaluateTargets(
+      [
+        { name: "a", splits: { train: point(0.5), test: point(0.5) }, minEffect: 0 },
+        { name: "b", splits: { train: point(0.5), test: pairedComparison([]) }, minEffect: 0 },
+      ],
+      { ...opts, requiredSplits: ["train", "test"] },
+    )
+    expect(r).toEqual({ ok: false, reason: "insufficient_samples", missing: [{ target: "b", split: "test", n: 0 }] })
+  })
 
   test("verdicts come from the point estimate and the minimum effect", () => {
     const r = evaluateTargets(
