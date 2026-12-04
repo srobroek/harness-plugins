@@ -95,15 +95,15 @@ export function checkGuard(
 ): GuardCheck {
   const entries = Object.entries(splits).filter((e): e is [string, Comparison] => e[1] !== undefined)
   const absent = (options.requiredSplits ?? []).filter((split) => splits[split] === undefined)
-  if (absent.length > 0) return { ok: false, reason: "insufficient_samples", splits: absent }
-  if (entries.length === 0) return { ok: false, reason: "insufficient_samples", splits: [] }
-  // An empty or non-finite comparison is missing evidence, never a regression.
+  if (entries.length === 0 && absent.length === 0) return { ok: false, reason: "insufficient_samples", splits: [] }
+  // An empty or non-finite comparison is missing evidence, never a regression. Every shortfall is
+  // collected, so whether a train split is short never depends on the evidence of the test split.
   const unusable = entries.filter(([, c]) => c.n === 0 || !Number.isFinite(c.mean)).map(([split]) => split)
-  if (unusable.length > 0) return { ok: false, reason: "insufficient_samples", splits: unusable }
-  if (options.intervals) {
-    const short = entries.filter(([, c]) => !hasInterval(c)).map(([split]) => split)
-    if (short.length > 0) return { ok: false, reason: "insufficient_samples", splits: short }
-  }
+  const short = options.intervals
+    ? entries.filter(([split, c]) => !unusable.includes(split) && !hasInterval(c)).map(([split]) => split)
+    : []
+  const missing = [...new Set([...absent, ...unusable, ...short])]
+  if (missing.length > 0) return { ok: false, reason: "insufficient_samples", splits: missing }
   const checks = entries.map(([split, c]): GuardSplitCheck => {
     const loss = -c.mean
     const lossUpper = options.intervals ? lossUpperBound(c, options.level) : undefined
