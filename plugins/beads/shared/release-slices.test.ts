@@ -167,7 +167,17 @@ describe("cut readiness", () => {
     const ready = cutReadiness(clean(), 2)
     expect(ready.ok).toBe(false)
     expect(ready.blockers).toEqual(["open scope beads: e, b"])
-    expect(cutReadiness(clean(), "final").blockers).toEqual(["the rc.2 cut c2 is not closed"])
+    expect(cutReadiness(clean(), "final").blockers).toEqual([
+      "the rc.2 cut c2 is not closed",
+      "open bead e is still in the earlier slice rc.2",
+      "open bead b is still in the earlier slice rc.2",
+    ])
+  })
+
+  test("a cumulative cut blocks on an open bead left in a released earlier slice, even with the predecessor closed", () => {
+    const ready = cutReadiness(fixtureSnapshot(CASES.find((found) => found.name === "open-in-released-slice")), 2)
+    expect(ready.ok).toBe(false)
+    expect(ready.blockers).toEqual(["open bead t-late is still in the earlier slice rc.1"])
   })
 
   test("passes when every scope bead and the predecessor are closed", () => {
@@ -193,7 +203,11 @@ describe("cut readiness", () => {
   test("the final cut waits for the last slice in use, even when that slice has no cut, and refuses extra edges", () => {
     const ready = cutReadiness(fixtureSnapshot(CASES.find((found) => found.name === "final-without-last-cut")), "final")
     expect(ready.ok).toBe(false)
-    expect(ready.blockers).toEqual(["no single cut bead for rc.2", "cut edges to beads outside the final scope: t-c1, t-x"])
+    expect(ready.blockers).toEqual([
+      "no single cut bead for rc.2",
+      "cut edges to beads outside the final scope: t-c1, t-x",
+      "open bead t-b is still in the earlier slice rc.2",
+    ])
   })
 
   test("the final cut covers beads of the release that are in no rc slice", () => {
@@ -204,10 +218,18 @@ describe("cut readiness", () => {
 })
 
 describe("move planning", () => {
+  test("refuses a move into a released slice, whose cut is closed, and says why", () => {
+    expect(planMove(clean(), "b", 1)).toEqual({
+      ok: false,
+      reason: "rc.1 of 1.0.0 is released: its cut c1 is closed, so no bead moves into it; pick a later slice",
+    })
+  })
+
   test("a slice-to-slice move is the reference's four writes", () => {
     const snapshot = clean()
     snapshot.issues.push(issue("t", "task", ["rc.2", "release:1.0.0"], { parent: "e" }))
     snapshot.issues[1] = issue("a", "task", ["rc.1", "release:1.0.0"], { parent: "e" })
+    for (const item of snapshot.issues) if (item.id === "c1") item.status = "open"
     snapshot.edges.push({ from: "c2", to: "t", type: "blocks" })
     expect(planMove(snapshot, "t", 1)).toEqual({
       ok: true,
@@ -263,6 +285,8 @@ describe("move planning", () => {
 
   test("refuses steps, cut beads, epics earlier than their children, a missing cut and a no-op is empty", () => {
     const snapshot = clean()
+    // rc.1 is not released yet here, so the epic and child rules decide.
+    for (const item of snapshot.issues) if (item.id === "c1") item.status = "open"
     snapshot.issues.push(issue("m", "molecule", ["rc.2", "release:1.0.0"]), issue("m.s", "task", [], { parent: "m" }))
     expect(planMove(snapshot, "m.s", 1)).toEqual({ ok: false, reason: expect.stringContaining("inside feature m") })
     expect(planMove(snapshot, "c2", 1)).toEqual({ ok: false, reason: expect.stringContaining("cut bead") })

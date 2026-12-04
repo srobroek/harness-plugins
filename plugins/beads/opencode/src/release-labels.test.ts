@@ -77,6 +77,8 @@ describe("release label grammar", () => {
     expect(labelProblem("rc1")).toBe("deprecated label rc1")
     expect(labelProblem("release:3.0")).toBe("malformed release label release:3.0")
     expect(labelProblem("rc.01")).toBe("malformed slice label rc.01")
+    expect(labelProblem("release:1234567.0.0")).toBe("malformed release label release:1234567.0.0")
+    expect(releaseVersion("release:999999.0.0")).toBe("999999.0.0")
     expect(labelProblem("rc.0")).toBe("malformed slice label rc.0")
     expect(labelProblem("rc.foo")).toBe("malformed slice label rc.foo")
     expect(labelProblem("rc.10000")).toBe("malformed slice label rc.10000")

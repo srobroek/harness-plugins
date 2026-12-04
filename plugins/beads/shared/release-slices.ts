@@ -14,6 +14,7 @@ import {
   isReleaseLabel,
   labelProblem,
   readSlice,
+  releaseVersion,
   type SliceState,
   sliceNumber,
 } from "../opencode/src/release-labels.ts"
@@ -52,6 +53,7 @@ export type SliceRule =
   | "cut-scope"
   | "cut-order"
   | "release-current"
+  | "released-slice"
 
 /** One violation. `beadId` is a bead id, or `release.current`, `cut:rc.N` or `cut:final` for a ledger-level finding. */
 export type Finding = { beadId: string; rule: SliceRule; message: string; fix: string }
@@ -122,8 +124,9 @@ const closed = (issue: SliceIssue): boolean => issue.status === "closed"
 
 /** The `release_cut` value of a cut bead: a slice number, `final`, `invalid`, or undefined for a bead that is no cut. */
 export function cutValue(issue: SliceIssue): number | "final" | "invalid" | undefined {
+  // Only a missing key means "not a cut"; a present key with any other value ("", null) is an invalid cut.
+  if (!Object.hasOwn(issue.metadata, CUT_METADATA_KEY)) return undefined
   const raw = issue.metadata[CUT_METADATA_KEY]
-  if (raw === undefined || raw === null || raw === "") return undefined
   if (raw === FINAL_CUT) return "final"
   const slice = typeof raw === "string" ? sliceNumber(raw) : undefined
   return slice ?? "invalid"
@@ -304,6 +307,22 @@ function beadFindings(ledger: Ledger, issue: SliceIssue, current: string | undef
     grammar.add(problem)
     out.push({ beadId: issue.id, rule: "label-grammar", message: problem, fix: `bd label remove ${issue.id} ${label}` })
   }
+  const open = !closed(issue)
+  // Every open bead, cut beads included, belongs to release.current; checked before any cut-specific return.
+  const versions = issue.labels.map(releaseVersion).filter((version): version is string => version !== undefined)
+  const stale = current === undefined ? undefined : versions.find((version) => version !== current)
+  if (open && current !== undefined && stale !== undefined) {
+    const slice = issue.labels.find((label) => sliceNumber(label) !== undefined)
+    out.push({
+      beadId: issue.id,
+      rule: "release-current",
+      message: `open bead in release ${stale}, not release.current ${current}`,
+      fix:
+        cutValue(issue) !== undefined
+          ? `close the stale cut bead ${issue.id}, or relabel it release:${current} (bd label remove ${issue.id} release:${stale}; bd label add ${issue.id} release:${current})`
+          : `move it to a slice of ${current} (bd label remove ${issue.id} ${slice === undefined ? "" : `${slice},`}release:${stale}; bd label add ${issue.id} rc.N,release:${current}; fix its cut edges) or close it`,
+    })
+  }
   const cut = cutValue(issue)
   if (cut !== undefined) {
     for (const problem of cutProblems(issue).filter((text) => !grammar.has(text)))
@@ -328,7 +347,6 @@ function beadFindings(ledger: Ledger, issue: SliceIssue, current: string | undef
     return
   }
   const reading = readSlice(issue.labels)
-  const open = !closed(issue)
   const structural = reading.problems.filter((text) => !grammar.has(text))
   if (open && structural.length > 0)
     out.push({
@@ -346,12 +364,13 @@ function beadFindings(ledger: Ledger, issue: SliceIssue, current: string | undef
     })
   const state = reading.state
   if (state.kind !== "sliced") return
-  if (open && current !== undefined && state.release !== current)
+  const released = open ? releasedCut(ledger, state.slice, state.release) : undefined
+  if (released !== undefined)
     out.push({
       beadId: issue.id,
-      rule: "release-current",
-      message: `open bead in release ${state.release}, not release.current ${current}`,
-      fix: `move it to a slice of ${current} (bd label remove ${issue.id} rc.${state.slice},release:${state.release}; bd label add ${issue.id} rc.N,release:${current}; fix its cut edges) or close it`,
+      rule: "released-slice",
+      message: `open bead in rc.${state.slice} of ${state.release}, which is released: its cut ${released} is closed`,
+      fix: `beads_slice move ${issue.id} to a later slice (or backlog), or close it`,
     })
   const epic = ledger.nearestEpic(issue.id)
   if (epic === undefined) return
@@ -472,12 +491,24 @@ export function cutReadiness(snapshot: LedgerSnapshot, slice: number | "final"):
   if (missing.length > 0) blockers.push(`${slice === "final" ? "beads of the release in no rc slice" : `labelled ${name}`} without a cut edge: ${missing.join(", ")}`)
   if (extra.length > 0) blockers.push(`cut edges to beads outside the ${name} scope: ${extra.join(", ")}`)
   if (found.open.length > 0) blockers.push(`open scope beads: ${found.open.join(", ")}`)
+  // A cut is cumulative: every earlier slice's scope must be closed too, not only its cut bead.
+  for (const earlier of ledger.slicesInUse(snapshot.current).filter((number) => slice === "final" || number < slice))
+    for (const id of ledger.labelled(earlier, snapshot.current)) {
+      const bead = ledger.byId.get(id)
+      if (bead !== undefined && !closed(bead) && validCut(bead) === undefined) blockers.push(`open bead ${id} is still in the earlier slice rc.${earlier}`)
+    }
   return { ...base, ok: blockers.length === 0, blockers }
 }
 
 export type MovePlan =
   | { ok: true; writes: string[][]; note: string }
   | { ok: false; reason: string }
+
+/** The closed cut bead of slice `slice` of `release`, when that slice is released; undefined otherwise. */
+function releasedCut(ledger: Ledger, slice: number, release: string): string | undefined {
+  const cuts = ledger.cuts(slice, release)
+  return cuts.length === 1 && cuts[0] !== undefined && closed(cuts[0]) ? cuts[0].id : undefined
+}
 
 function cutFor(ledger: Ledger, slice: number): { id: string } | { reason: string } {
   const found = scopeOf(ledger, slice)
@@ -512,6 +543,9 @@ function planOne(ledger: Ledger, id: string, to: number | "backlog", raiseEpic: 
   if (from.kind !== "sliced" && from.kind !== "backlog") return { ok: false, reason: `${id} has no slice or ${BACKLOG_LABEL} label to move from` }
   if ((from.kind === "backlog" && to === "backlog") || (from.kind === "sliced" && from.slice === to))
     return { ok: true, writes: [], note: `${id} is already in ${to === "backlog" ? BACKLOG_LABEL : `rc.${to}`}` }
+  const released = to === "backlog" ? undefined : releasedCut(ledger, to, current)
+  if (released !== undefined)
+    return { ok: false, reason: `rc.${to} of ${current} is released: its cut ${released} is closed, so no bead moves into it; pick a later slice` }
   const writes: string[][] = []
   const notes: string[] = []
   if (to !== "backlog") {

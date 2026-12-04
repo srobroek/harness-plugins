@@ -282,6 +282,8 @@ class ReleaseSlicesTests(unittest.TestCase):
         self.assertEqual(preflight.label_problem("rc.10000"), "malformed slice label rc.10000")
         self.assertEqual(preflight.slice_number("rc.9999"), 9999)
         self.assertIsNone(preflight.slice_number("rc.9007199254740993"))
+        self.assertEqual(preflight.label_problem("release:1234567.0.0"), "malformed release label release:1234567.0.0")
+        self.assertEqual(preflight.release_version("release:999999.0.0"), "999999.0.0")
 
     def test_config_reads_tell_unset_from_an_invalid_shape(self) -> None:
         self.assertEqual(preflight.read_config({"key": "release.model", "value": ""}), ("unset", None))

@@ -329,6 +329,10 @@
         ],
         [
           "t-e2.1",
+          "released-slice"
+        ],
+        [
+          "t-e2.1",
           "epic-order"
         ],
         [
@@ -612,6 +616,236 @@
         ],
         [
           "t-big",
+          "label-grammar"
+        ]
+      ]
+    },
+    {
+      "name": "open-in-released-slice",
+      "config": {
+        "release.model": "rc",
+        "release.current": "1.0.0"
+      },
+      "list": [
+        {
+          "id": "t-done",
+          "issue_type": "task",
+          "status": "closed",
+          "labels": [
+            "rc.1",
+            "release:1.0.0"
+          ]
+        },
+        {
+          "id": "t-late",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "rc.1",
+            "release:1.0.0"
+          ]
+        },
+        {
+          "id": "t-two",
+          "issue_type": "task",
+          "status": "closed",
+          "labels": [
+            "rc.2",
+            "release:1.0.0"
+          ]
+        },
+        {
+          "id": "t-c1",
+          "issue_type": "task",
+          "status": "closed",
+          "labels": [
+            "release:1.0.0"
+          ],
+          "metadata": {
+            "release_cut": "rc.1"
+          },
+          "dependencies": [
+            {
+              "issue_id": "t-c1",
+              "depends_on_id": "t-done",
+              "type": "blocks"
+            },
+            {
+              "issue_id": "t-c1",
+              "depends_on_id": "t-late",
+              "type": "blocks"
+            }
+          ]
+        },
+        {
+          "id": "t-c2",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "release:1.0.0"
+          ],
+          "metadata": {
+            "release_cut": "rc.2"
+          },
+          "dependencies": [
+            {
+              "issue_id": "t-c2",
+              "depends_on_id": "t-c1",
+              "type": "blocks"
+            },
+            {
+              "issue_id": "t-c2",
+              "depends_on_id": "t-two",
+              "type": "blocks"
+            }
+          ]
+        },
+        {
+          "id": "t-cf",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "release:1.0.0"
+          ],
+          "metadata": {
+            "release_cut": "final"
+          },
+          "dependencies": [
+            {
+              "issue_id": "t-cf",
+              "depends_on_id": "t-c2",
+              "type": "blocks"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        [
+          "t-late",
+          "released-slice"
+        ]
+      ]
+    },
+    {
+      "name": "stale-final-cut",
+      "config": {
+        "release.model": "rc",
+        "release.current": "1.0.0"
+      },
+      "list": [
+        {
+          "id": "t-old",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "release:0.9.0"
+          ],
+          "metadata": {
+            "release_cut": "final"
+          }
+        },
+        {
+          "id": "t-cf",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "release:1.0.0"
+          ],
+          "metadata": {
+            "release_cut": "final"
+          }
+        }
+      ],
+      "expected": [
+        [
+          "t-old",
+          "release-current"
+        ]
+      ]
+    },
+    {
+      "name": "cut-key-present",
+      "config": {
+        "release.model": "rc",
+        "release.current": "1.0.0"
+      },
+      "list": [
+        {
+          "id": "t-empty",
+          "issue_type": "task",
+          "status": "closed",
+          "labels": [
+            "release:2.0.0"
+          ],
+          "metadata": {
+            "release_cut": ""
+          }
+        },
+        {
+          "id": "t-null",
+          "issue_type": "task",
+          "status": "closed",
+          "labels": [
+            "release:2.0.0"
+          ],
+          "metadata": {
+            "release_cut": null
+          }
+        },
+        {
+          "id": "t-cf",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "release:1.0.0"
+          ],
+          "metadata": {
+            "release_cut": "final"
+          }
+        }
+      ],
+      "expected": [
+        [
+          "t-empty",
+          "cut"
+        ],
+        [
+          "t-null",
+          "cut"
+        ]
+      ]
+    },
+    {
+      "name": "huge-version",
+      "config": {
+        "release.model": "rc",
+        "release.current": "1.0.0"
+      },
+      "list": [
+        {
+          "id": "t-huge",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "release:1234567.0.0",
+            "release:backlog"
+          ]
+        },
+        {
+          "id": "t-cf",
+          "issue_type": "task",
+          "status": "open",
+          "labels": [
+            "release:1.0.0"
+          ],
+          "metadata": {
+            "release_cut": "final"
+          }
+        }
+      ],
+      "expected": [
+        [
+          "t-huge",
           "label-grammar"
         ]
       ]

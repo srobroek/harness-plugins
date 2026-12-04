@@ -16,7 +16,8 @@ export const FINAL_CUT = "final"
 
 // A slice number has no leading zero and at most four digits, so it stays exact in a JS number.
 const SLICE = /^rc\.([1-9][0-9]{0,3})$/
-const RELEASE = /^release:([0-9]+\.[0-9]+\.[0-9]+)$/
+// Each version component has at most six digits, so compareVersions stays exact.
+const RELEASE = /^release:([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})$/
 const DEPRECATED: readonly RegExp[] = [
   /^rc[0-9]+$/, // rc1
   /^rc\.?[0-9]+-candidate$/, // rc1-candidate

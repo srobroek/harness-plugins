@@ -284,6 +284,7 @@ OpenCode and pi, works on such a ledger and refuses any other:
 - `move` with `id`, `to` (`rc.N` or `backlog`) and an optional `raiseEpic` relabels the bead
   and moves its edge between cut beads, one write at a time.
 - `move` refuses a slice later than the bead's epic. With `raiseEpic`, it moves the epic first.
+- `move` refuses a slice whose cut is closed: that slice is released.
 - `move` asks once for every bead it changes, the epic and the cut beads included. It reads
   the ledger again after approval, under the embedded write lock that it holds until the last
   write, and writes nothing when the plan changed.

@@ -558,7 +558,8 @@ FEATURE_ROOT_TYPES = frozenset({"feature", "molecule"})
 SLICED_TYPES = frozenset({"epic", "bug", "task"}) | FEATURE_ROOT_TYPES
 # A slice number has no leading zero and at most four digits, as in release-labels.ts.
 SLICE_LABEL = re.compile(r"rc\.([1-9][0-9]{0,3})")
-RELEASE_LABEL = re.compile(r"release:([0-9]+\.[0-9]+\.[0-9]+)")
+# Each version component has at most six digits, as in release-labels.ts.
+RELEASE_LABEL = re.compile(r"release:([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})")
 DEPRECATED_LABELS = (
     re.compile(r"rc[0-9]+"),
     re.compile(r"rc\.?[0-9]+-candidate"),
@@ -706,9 +707,10 @@ def snapshot_from(value: Any, current: str | None = None) -> dict[str, Any] | st
 
 
 def cut_value(issue: dict[str, Any]) -> int | str | None:
-    raw = issue["metadata"].get(CUT_METADATA_KEY)
-    if raw is None or raw == "":
+    # Only a missing key means "not a cut"; a present key with any other value ("", null) is an invalid cut.
+    if CUT_METADATA_KEY not in issue["metadata"]:
         return None
+    raw = issue["metadata"][CUT_METADATA_KEY]
     if raw == FINAL_CUT:
         return FINAL_CUT
     number = slice_number(raw) if isinstance(raw, str) else None
@@ -766,6 +768,11 @@ class SliceLedger:
 
     def cuts(self, number: int | str, release: str) -> list[dict[str, Any]]:
         return [issue for issue in self.snapshot["issues"] if valid_cut(issue) == number and f"release:{release}" in issue["labels"]]
+
+    def released_cut(self, number: int, release: str) -> str | None:
+        """The closed cut bead of rc.N of release, when that slice is released."""
+        cuts = self.cuts(number, release)
+        return cuts[0]["id"] if len(cuts) == 1 and cuts[0]["status"] == "closed" else None
 
     def blocks(self, source: str) -> list[str]:
         return [edge["to"] for edge in self.snapshot["edges"] if edge["from"] == source and edge["type"] == "blocks"]
@@ -841,6 +848,18 @@ def bead_findings(ledger: SliceLedger, issue: dict[str, Any], current: str | Non
             continue
         grammar.add(problem)
         out.append(finding(issue_id, "label-grammar", problem, f"bd label remove {issue_id} {label}"))
+    is_open = issue["status"] != "closed"
+    # Every open bead, cut beads included, belongs to release.current; checked before any cut-specific return.
+    versions = [version for label in issue["labels"] if (version := release_version(label)) is not None]
+    stale = next((version for version in versions if version != current), None) if current is not None else None
+    if is_open and stale is not None:
+        slice_label = next((label for label in issue["labels"] if slice_number(label) is not None), None)
+        fix = (
+            f"close the stale cut bead {issue_id}, or relabel it release:{current} (bd label remove {issue_id} release:{stale}; bd label add {issue_id} release:{current})"
+            if cut_value(issue) is not None
+            else f"move it to a slice of {current} (bd label remove {issue_id} {f'{slice_label},' if slice_label else ''}release:{stale}; bd label add {issue_id} rc.N,release:{current}; fix its cut edges) or close it"
+        )
+        out.append(finding(issue_id, "release-current", f"open bead in release {stale}, not release.current {current}", fix))
     cut = cut_value(issue)
     if cut is not None:
         for problem in cut_problems(issue):
@@ -867,7 +886,6 @@ def bead_findings(ledger: SliceLedger, issue: dict[str, Any], current: str | Non
                 )
             )
         return
-    is_open = issue["status"] != "closed"
     state, problems = read_slice(issue["labels"])
     structural = [problem for problem in problems if problem not in grammar]
     if is_open and structural:
@@ -890,13 +908,14 @@ def bead_findings(ledger: SliceLedger, issue: dict[str, Any], current: str | Non
         )
     if state["kind"] != "sliced":
         return
-    if is_open and current is not None and state["release"] != current:
+    released = ledger.released_cut(state["slice"], state["release"]) if is_open else None
+    if released is not None:
         out.append(
             finding(
                 issue_id,
-                "release-current",
-                f"open bead in release {state['release']}, not release.current {current}",
-                f"move it to a slice of {current} (bd label remove {issue_id} rc.{state['slice']},release:{state['release']}; bd label add {issue_id} rc.N,release:{current}; fix its cut edges) or close it",
+                "released-slice",
+                f"open bead in rc.{state['slice']} of {state['release']}, which is released: its cut {released} is closed",
+                f"beads_slice move {issue_id} to a later slice (or backlog), or close it",
             )
         )
     epic = ledger.nearest_epic(issue_id)
