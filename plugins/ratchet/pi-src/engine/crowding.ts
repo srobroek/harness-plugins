@@ -60,7 +60,8 @@ export function extremeIds(points: readonly Point[]): Set<string> {
  */
 export function crowdingDistances(points: readonly Point[], options: { infinite?: boolean } = {}): Map<string, number> {
   const infinite = options.infinite ?? true
-  const distance = new Map<string, number>(points.map((p) => [p.id, 0]))
+  // Each member's terms are summed in ascending order once every target is read, so the total does not depend on the order of the targets.
+  const terms = new Map<string, number[]>(points.map((p) => [p.id, []]))
   const targets = points.reduce((n, p) => Math.max(n, p.values.length), 0)
   for (let t = 0; t < targets; t++) {
     const sorted = sortedByTarget(points, t)
@@ -71,7 +72,7 @@ export function crowdingDistances(points: readonly Point[], options: { infinite?
     const hi = last.values[t] ?? 0
     if (lo === hi) continue
     const { scale, range } = axisOf(lo, hi)
-    const add = (id: string, amount: number) => distance.set(id, (distance.get(id) ?? 0) + amount)
+    const add = (id: string, amount: number) => terms.get(id)?.push(amount)
     if (infinite) {
       add(first.id, Infinity)
       add(last.id, Infinity)
@@ -83,7 +84,12 @@ export function crowdingDistances(points: readonly Point[], options: { infinite?
       if (prev && next && here) add(here.id, ((next.values[t] ?? 0) / scale - (prev.values[t] ?? 0) / scale) / range)
     }
   }
-  return distance
+  return new Map([...terms].map(([id, t]) => [id, canonicalSum(t)]))
+}
+
+/** The sum of `terms` in ascending order, so every ordering of the same terms gives the same result. */
+export function canonicalSum(terms: readonly number[]): number {
+  return [...terms].sort((a, b) => a - b).reduce((sum, x) => sum + x, 0)
 }
 
 /**
