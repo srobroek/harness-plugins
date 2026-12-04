@@ -9,10 +9,11 @@ Repeat these steps. When the gate message names a fired stop rule, stop.
    - the reverted attempts with their reasons
 
    A reason that comes from the test split reads `not kept`.
-2. **Spawn the analyzer.** Start a new analyzer subagent for this round. Give it the brief in
-   `references/analyzer-brief.md` and the view from step 1. Add nothing else. Never add a test case id, a
-   test row or a test output. Run it in the foreground (`async: false`): a background analyzer's cost
-   reaches the ledger only when it completes, and `ratchet_attempt` refuses while one is outstanding.
+2. **Run the analyzer.** Give the analysis the brief in `references/analyzer-brief.md` and the view from step 1. Add
+   nothing else. Never add a test case id, a test row or a test output. With `stop.max_usd` the plugin blocks every
+   subagent call, so do the analysis yourself in this turn. Without a cap, start an analyzer subagent in the foreground
+   (`async: false`): a background analyzer's cost reaches the ledger only when it completes, and `ratchet_attempt`
+   refuses while one is outstanding.
 3. **Apply.** Apply the one change of the analyzer in the run worktree. Touch the change paths only.
    Never touch a frozen path.
 4. **Attempt.** Call `ratchet_attempt` with a one-line summary and the reason. The plugin commits the
@@ -21,6 +22,15 @@ Repeat these steps. When the gate message names a fired stop rule, stop.
 5. **Read the gate message.** The message starts the next turn. It names the decision and the target
    deltas with intervals. It also names the guard budget that the change used, and the best variant. After
    a revert, the worktree matches the best commit again.
+
+## Spend under a cap
+
+With `stop.max_usd`, the plugin cannot measure a child's cost, so it blocks every `subagent` call except the read-only
+actions `status`, `list`, `guide` and `doctor`. The analyzer runs in the parent turn; the parent session's spend is charged
+at each assistant message and is the cap's measure of the whole run. A foreground workflow does return an aggregate cost,
+but ratchet does not trust it. To use subagents, remove `max_usd`. Without a cap, the plugin charges what a subagent
+reports and the final report carries a WARNING for any unknown spend. A run that already holds unknown spend still refuses
+under a cap.
 
 ## When the attempt fails
 

@@ -1,7 +1,7 @@
 {
   "name": "chezmoi",
-  "description": "Refuse edits and shell writes to chezmoi-managed live files, naming the source to edit, plus the chezmoi-editor skill.",
-  "version": "1.0.0",
+  "description": "The chezmoi-editor skill: edit chezmoi-managed files at their source, not the live target.",
+  "version": "1.0.1",
   "author": {
     "name": "Sjors Robroek",
     "url": "https://github.com/srobroek"

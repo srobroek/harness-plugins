@@ -164,6 +164,8 @@ export class Run {
   }
   /** Why a launch must not go ahead, or undefined. Checked before every launch. */
   launchBlocker(s: RunState): string | undefined {
+    const unknown = this.unknownSpendBlock(this.diskConfigOrUndefined())
+    if (unknown) return unknown
     const a = this.approvedRun()
     if (!a) return APPROVAL_LOST
     let disk: unknown
@@ -206,12 +208,43 @@ export class Run {
 
   // ------------------------------------------------------------------ pilot
 
+  private diskConfigOrUndefined(): RunConfig | undefined {
+    try {
+      return this.diskConfig()
+    } catch {
+      return undefined
+    }
+  }
+
+  /** With a max_usd cap, an analyzer whose cost is unknown stops every launch: the cap cannot be enforced. */
+  private unknownSpendBlock(c: RunConfig | undefined): string | undefined {
+    const ids = this.state().unknownSpend ?? []
+    if (ids.length === 0 || !c || c.stop.maxUsd === null) return undefined
+    return `The cost of analyzer run ${ids.join(", ")} could not be determined, so max_usd (${c.stop.maxUsd}) cannot be enforced. Start a new run without the cap, or with the analyzer in a form that reports its cost.`
+  }
+
+  /** True when the run's config sets a max_usd cap. */
+  hasSpendCap(): boolean {
+    const c = this.diskConfigOrUndefined()
+    return c !== undefined && c.stop.maxUsd !== null
+  }
+
+  /** Record an analyzer run that finished without a recoverable cost. */
+  markUnknownSpend(key: string): void {
+    const s = this.state()
+    if ((s.unknownSpend ?? []).includes(key)) return
+    s.unknownSpend = [...(s.unknownSpend ?? []), key]
+    this.save(s)
+  }
+
   /** The pilot runs the command, so the user confirms the exact command first. */
   async pilot(ctx: DialogContext, signal?: AbortSignal, channels?: ApprovalChannel[]): Promise<Outcome> {
     const s = this.state()
     if (s.phase === "finished") return fail("the run is finished")
     if (s.pending) return fail("a measurement is running; wait for its gate message")
     const c = this.diskConfig()
+    const unknownSpend = this.unknownSpendBlock(c)
+    if (unknownSpend) return fail(unknownSpend)
     const frozen = this.hashFrozen(s.worktree, c)
     const packet = buildPilotPacket(c, frozen.files, this.baselineIdentity(s))
     const held = this.deps.authority.verify(this.run, "pilot")
@@ -333,6 +366,8 @@ export class Run {
     const s = this.state()
     const c = this.diskConfig()
     if (s.phase === "finished") return fail("the run is finished")
+    const unknownSpend = this.unknownSpendBlock(c)
+    if (unknownSpend) return fail(unknownSpend)
     if (!s.pilot) return fail("run ratchet_pilot first: the setup packet shows its table")
     // After a reload the user may confirm the setup of a run that has a measurement in flight.
     if (s.pending && !this.needsApproval(s)) return fail("a measurement is running; wait for its gate message")
@@ -1074,7 +1109,9 @@ export class Run {
     const ws = this.ws(s)
     this.backToBranch(s)
     resetToBest(ws, s.best.sha)
-    const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null))
+    const unknown = s.unknownSpend ?? []
+    const warning = unknown.length > 0 ? `\n## WARNING: unmeasured analyzer spend\n\nWARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} could not be determined. The spend above is a lower bound.\n` : ""
+    const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null)) + warning
     writeTextAtomic(reportPath(this.worktree, this.run), report)
     s.phase = "finished"
     s.finishedAtMs = this.deps.now()

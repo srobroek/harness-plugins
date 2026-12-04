@@ -1,3 +1,9 @@
+## secret-store [2.0.1](https://github.com/srobroek/harness-plugins/compare/secret-store--v2.0.0...secret-store--v2.0.1) (2026-12-04)
+
+### Bug Fixes
+
+* **secret-store:** give the 1Password CLI a real stdin pipe ([#299](https://github.com/srobroek/harness-plugins/issues/299)) ([3f987f5](https://github.com/srobroek/harness-plugins/commit/3f987f56073f770b5c1f8bad4ee09ab16ed604d8))
+
 ## secret-store [2.0.0](https://github.com/srobroek/harness-plugins/compare/secret-store--v1.0.2...secret-store--v2.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES

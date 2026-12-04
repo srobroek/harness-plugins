@@ -1,3 +1,9 @@
+## child-gates [1.0.1](https://github.com/srobroek/harness-plugins/compare/child-gates--v1.0.0...child-gates--v1.0.1) (2026-12-04)
+
+### Bug Fixes
+
+* retire beads, worktrunk, trunk-dev and chezmoi gates (guidance only) ([#294](https://github.com/srobroek/harness-plugins/issues/294)) ([19eab97](https://github.com/srobroek/harness-plugins/commit/19eab97fee1e3eb8719838e4ba2a9a8d87c3ea9e))
+
 ## child-gates 1.0.0 (2026-12-04)
 
 ### ⚠ BREAKING CHANGES

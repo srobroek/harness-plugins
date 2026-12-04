@@ -118,6 +118,22 @@ keeps its tasks directly under the implement step.
 The run's implement step closes after every story feature closes. When plan.md
 already covers a story's design, close its design step with a note naming plan.md.
 
+## Release slices
+
+When `bd config get release.model` prints `rc`, the ledger plans each release as
+slices. Read the beads plugin's `beads-ledger` skill, `references/release-slices.md`,
+first. For a spec, that means:
+
+- Create the spec's feature epic and run root with `release:backlog` when no slice
+  is known yet. When the slice is not known, ask the maintainer.
+- At `/speckit.plan`, schedule the epic into the slice that the spec finishes in.
+  Schedule the run root into the same slice or an earlier one. Use the procedure in
+  "Move a bead to another slice" of the reference, so the label and the cut edge
+  change together.
+- Give tasks in `tasks.graph.json` no slice labels. They follow their feature.
+- A story feature bonded under the implement step carries its own slice, never later
+  than its epic's.
+
 ## Work the tasks
 
 `bd ready` picks work, `bd update <id> --claim` claims it and `bd close <id> --reason "<evidence>"`

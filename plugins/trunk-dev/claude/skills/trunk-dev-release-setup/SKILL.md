@@ -45,7 +45,7 @@ Before the first automated run, create and push the baseline tag for the current
 
 ### Enforce it on the forge
 
-Treat the trunk-dev plugin's commit gate and advisories as best-effort early local guardrails for command forms they parse, not as the security or enforcement boundary. Protect the default branch so developers and maintainers cannot push directly; allow changes through an MR/PR with a required passing pipeline (`Pipelines must succeed` on GitLab or required status checks on GitHub). Require squash, or strongly encourage it with validation of the squash title. Configure the semantic-release token's bot identity as the identity allowed to push the release commit and tags. If branch or tag protection does not permit that bot, the release job will be blocked.
+Treat the trunk-dev plugin's advisories as best-effort local hints for command forms they parse; nothing locally refuses a commit or push, and they are not the security or enforcement boundary. Protect the default branch so developers and maintainers cannot push directly; allow changes through an MR/PR with a required passing pipeline (`Pipelines must succeed` on GitLab or required status checks on GitHub). Require squash, or strongly encourage it with validation of the squash title. Configure the semantic-release token's bot identity as the identity allowed to push the release commit and tags. If branch or tag protection does not permit that bot, the release job will be blocked.
 
 Add a required pipeline job that validates the MR/PR title (the future squash subject) as a Conventional Commit, for example commitlint against `$CI_MERGE_REQUEST_TITLE` on GitLab or the pull-request title on GitHub. Make a `feat` or breaking MR/PR fail when its description has no `Flag:` line, or has `Flag: none` without a reason. Accept the `default off` form for a new flag, the `enable` form for the rollout PR that turns it on, and `Flag: none -- <reason>`. These server-side controls enforce the policy; the local checks only complement them.
 
@@ -102,6 +102,10 @@ OpenCode trunk-dev checks for this job once per session on the first completed s
 Both templates pin the official Beads CLI release binary to `bd` 1.3.1 (minimum 1.3.0; see the [Beads v1.3.1 release](https://github.com/gastownhall/beads/releases/tag/v1.3.1) and [official installation guide](https://github.com/gastownhall/beads/blob/main/docs/getting-started/installation.md)). They check that `origin` has `refs/dolt/data`, then run `bd bootstrap --yes` to clone the ledger into the CI checkout. The bootstrap reads from the remote and pushes nothing. The job then lists in-progress beads that have a `branch` key, keeps those whose native `started_at` is older than `TRUNK_DEV_STALE_HOURS` (default 48), and prints them. GitHub writes the list to `$GITHUB_STEP_SUMMARY`; GitLab keeps it in the job log.
 
 The job exits non-zero when any branch is stale. That failure is the alert: GitLab emails the schedule owner, and GitHub notifies the user who owns the scheduled workflow. A stale branch therefore shows as a failed scheduled pipeline until it lands or its claim is released. To report without failing, replace the marked sink step. The runner needs `bd` and read access to the repository remote; no webhook or notification token is required.
+
+## 8. Release candidates (repositories with release slices)
+
+When the repository's Beads ledger opts in to release slices (`bd config get release.model` prints `rc`), configure candidate releases as [references/release-candidates.md](references/release-candidates.md) describes.
 
 ## Alternatives
 

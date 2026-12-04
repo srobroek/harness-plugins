@@ -530,6 +530,68 @@ class MainTests(unittest.TestCase):
             self.assertEqual(ov.main(["all"], now=NOW), 2)
         self.assertIn("boom", err.getvalue())
 
+    def test_compact_is_one_line_json_without_the_map(self) -> None:
+        code, text = self.run_main(["all", "--compact", "--no-prs"])
+        self.assertEqual(code, 0)
+        self.assertEqual(text.count("\n"), 1)
+        data = json.loads(text)
+        self.assertNotIn("diagrams", data)
+        self.assertNotIn("graph TD", text)
+        self.assertEqual(data["repo"], "r")
+        _, full = self.run_main(["all", "--json", "--no-prs"])
+        self.assertLess(len(text), len(full) / 2)
+
+    def test_compact_no_current_epic_still_lists_epics(self) -> None:
+        code, text = self.run_main(["--compact", "--no-prs"], branch="main")
+        self.assertEqual(code, 3)
+        self.assertIn("open_epics", json.loads(text))
+
+    def test_map_overrides_compact(self) -> None:
+        code, text = self.run_main(["all", "--compact", "--map", "--no-prs"])
+        self.assertEqual(code, 0)
+        self.assertIn("```mermaid", text)
+
+
+class CompactTests(unittest.TestCase):
+    def test_drops_empty_values_and_defaults(self) -> None:
+        self.assertEqual(
+            ov.compact({"a": None, "b": [], "c": {}, "d": False, "e": 0, "f": "x", "g": [{"h": None, "i": 1}]}),
+            {"e": 0, "f": "x", "g": [{"i": 1}]},
+        )
+
+    def test_rows_keep_what_an_agent_acts_on(self) -> None:
+        result = {
+            "repo": "r",
+            "agents": [{"actor": "pi/a", "bead": "b-1", "title": "T", "kind": "task", "step": None,
+                        "freshness": {"source": "lease", "age": "7h", "stale": True, "text": "7h ago, lease expired"}, "branch": None, "pr": None}],
+            "other": [{"bead": "b-2", "title": "U", "type": "task", "kind": "task", "status": "open", "until": None, "parent": None,
+                       "assignee": None, "priority": 2, "updated": "3d", "stale": False, "labels": []}],
+            "diagrams": [{"nodes": 3, "mermaid": "graph TD"}],
+            "feature_groups": [{"epic": "e-1", "title": "E", "progress": [1, 3], "inactive": ["f-2"], "done": [], "cards": [
+                {"id": "f-1", "title": "F", "state": "in_progress", "stale": False, "active": True, "current_step": "implement",
+                 "steps": [{"step": "design", "state": "closed"}, {"step": "implement", "state": "in_progress"}],
+                 "tasks": [{"bead": "t-1", "title": "Do", "status": "open"}], "tasks_done": 0, "tasks_total": 1,
+                 "findings": [], "review_pass": None, "agent": None, "blocked_by": [], "unblocks": [], "gates": []}]}],
+        }
+        out = ov.compact_overview(result)
+        self.assertEqual(out["agents"], [{"actor": "pi/a", "bead": "b-1", "title": "T", "age": "7h", "stale": True}])
+        self.assertEqual(out["other"], [{"bead": "b-2", "title": "U", "type": "task", "status": "open", "priority": 2, "updated": "3d"}])
+        self.assertNotIn("diagrams", out)
+        card = out["feature_groups"][0]["cards"][0]
+        self.assertEqual(card["step"], "implement 1/2")
+        self.assertNotIn("steps", card)
+        self.assertEqual(card["tasks"], [{"bead": "t-1", "title": "Do", "status": "open"}])
+        self.assertEqual(out["feature_groups"][0]["progress"], [1, 3])
+
+    def test_limit_caps_each_list_and_says_what_it_left_out(self) -> None:
+        rows = [{"bead": f"b-{n}", "title": "T", "type": "task", "status": "open"} for n in range(5)]
+        blocked = [{"bead": f"x-{n}", "title": "X", "why": "stale claim", "freshness": {"age": "3h", "stale": True, "text": "~3h ago"}} for n in range(3)]
+        out = ov.compact_overview({"other": rows, "blocked": blocked}, limit=2)
+        self.assertEqual([row["bead"] for row in out["other"]], ["b-0", "b-1"])
+        self.assertEqual(out["more"], {"other": 3, "blocked": 1})
+        self.assertEqual(out["blocked"][0], {"bead": "x-0", "title": "X", "why": "stale claim", "age": "3h", "stale": True})
+        self.assertNotIn("more", ov.compact_overview({"other": rows}, limit=0))
+
 
 if __name__ == "__main__":
     unittest.main()

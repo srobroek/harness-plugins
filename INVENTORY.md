@@ -13,15 +13,15 @@
 | ast-grep | 1.4.0 | development | global | opencode, claude |
 | autopilot | 2.0.0 | development | global | opencode, pi |
 | aws | 0.11.0 | development | global | opencode, claude, omp, pi |
-| beads | 2.0.0 | development | project | opencode, claude, pi |
+| beads | 2.1.1 | development | project | opencode, claude, pi |
 | build | 0.13.1 | development | project | opencode, omp, pi |
 | business-rules | 1.1.0 | development | global | opencode, claude, omp, pi |
-| chezmoi | 1.0.0 | development | global | opencode, claude, pi |
-| child-gates | 1.0.0 | development | global | pi |
+| chezmoi | 1.0.1 | development | global | opencode, claude, pi |
+| child-gates | 1.0.1 | development | global | pi |
 | claude-compat | 0.6.0 | development | project | opencode |
 | code-challenge | 2.4.1 | development | global | opencode, omp, pi |
 | debate | 1.3.1 | productivity | global | opencode, claude, omp, pi |
-| delivery | 1.0.0 | development | global | opencode, pi |
+| delivery | 1.0.1 | development | global | opencode, pi |
 | dep-update | 1.0.0 | development | global | opencode, pi |
 | design | 0.14.1 | development | project | opencode, claude, pi |
 | docs | 0.5.1 | development | global | opencode, omp, pi |
@@ -38,22 +38,22 @@
 | modes | 2.0.0 | development | global | opencode, omp, pi |
 | parley | 0.5.2 | development | global | opencode, pi |
 | plugin-audit | 0.2.0 | development | project | opencode |
-| project | 2.0.1 | productivity | global | opencode, claude, omp, pi |
+| project | 2.0.2 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.1 | productivity | global | opencode, claude, omp, pi |
 | quality | 0.23.0 | development | global | opencode, claude, omp, pi |
 | ratchet | 1.0.0 | development | global | pi |
 | remote-workers | 1.0.2 | development | global | pi |
 | repomix | 0.8.0 | development | global | opencode, claude, pi |
 | safety | 4.0.0 | development | global | opencode, pi |
-| secret-store | 2.0.0 | development | global | opencode, pi |
+| secret-store | 2.0.1 | development | global | opencode, pi |
 | session | 1.0.0 | development | global | opencode |
-| speckit-beads | 3.0.0 | development | project | opencode, claude, pi |
+| speckit-beads | 3.0.1 | development | project | opencode, claude, pi |
 | statusline | 0.4.0 | development | global | opencode |
 | subagent-worktree | 0.9.9 | development | global | opencode |
 | toolchain | 0.13.0 | development | global | opencode, claude, omp, pi |
-| trunk-dev | 2.0.0 | development | global | opencode, claude, omp, pi |
+| trunk-dev | 2.0.2 | development | global | opencode, claude, omp, pi |
 | whats-new | 1.0.0 | development | global | opencode, pi |
-| worktrunk | 1.0.0 | development | project | opencode, claude, omp, pi |
+| worktrunk | 1.0.1 | development | project | opencode, claude, omp, pi |
 
 Each plugin's own `INVENTORY.md` lists what it ships per harness.
 

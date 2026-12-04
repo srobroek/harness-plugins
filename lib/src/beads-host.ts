@@ -8,16 +8,10 @@ import { isAbsolute, resolve } from "node:path"
 
 /** Gates the plugin options can switch off: `{ gates: { "<gate>": { enabled: false } } }` or `{ gates: { "<gate>": false } }`. */
 export const GATES = [
-  "beads-gate-admission",
   "bead-agent-routing",
   "binary-git-hooks",
-  "bd-update-close-gate",
-  "bd-close-gate",
-  "bd-unclaim-gate",
   "bd-actor-gate",
-  "pr-bead-link-gate",
   "bd-embedded-write-lock",
-  "bd-editor-gate",
   "beads-dir-pin",
   "beads-prime",
   "beads-claim-tracking",

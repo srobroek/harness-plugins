@@ -85,6 +85,12 @@ MUST put cross-feature order on task edges.
 MUST read [references/hierarchy.md](references/hierarchy.md) before planning
 features, or when a feature step misbehaves.
 
+# RELEASE SLICES
+When `bd config get release.model` prints `rc`, MUST read
+[references/release-slices.md](references/release-slices.md) before creating,
+moving or closing a bead. In a graph plan, put the release labels in the node's
+`labels`. In any other ledger, add no slice labels.
+
 # GRAPH PLAN SCHEMA
 `bd create --graph` is the only batched path that carries the fields this
 steering requires. Its verified plan shape:
@@ -277,8 +283,8 @@ The rules below still bind any host that does write.
   `BEADS_NODE_ID`, else the short hostname. A lease belongs to the machine that
   granted it, which `bd reclaim` records when `BEADS_NODE_ID` is set.
 - **Claim.** Run each step as its own command, so the claim stays a plain
-  tracked `bd update ID --claim` with a literal id (the pi gate refuses
-  `bd ready --claim` and computed ids):
+  tracked `bd update ID --claim` with a literal id (avoid `bd ready --claim` and
+  computed ids; the plugin cannot track them):
   1. `bd dolt pull`
   2. `bd update ID --claim`
   3. `bd dolt push`, at once. It must print `Push complete.`
@@ -299,17 +305,16 @@ The rules below still bind any host that does write.
 - **Close.** `bd dolt pull`, then `bd close ID --reason ...`, then `bd dolt push`.
 - **Reclaim.** NEVER release a lease that another host holds. With
   `BEADS_NODE_ID` set, `bd reclaim` skips leases another replica granted; keep it
-  that way. NEVER run bare `bd reclaim --any-replica` (the pi gate refuses it
-  unless bd receives a literal `--id`). Use `--any-replica --id ID` only when
+  that way. NEVER run bare `bd reclaim --any-replica`; always give it a literal
+  `--id`. Use `--any-replica --id ID` only when
   that host is gone for good. Apply the bulk reclaim recipe under BULK MUTATION
   only to beads this host granted.
 - **Epic host.** An epic may carry `remote_workers_host=<label>` in its metadata
   (`bd update EPIC --set-metadata remote_workers_host=<label>`). A lane on another host
   does not claim that epic's beads, its own or any descendant's, until the epic's
   owner moves the field. A nearer bead's `remote_workers_host` does not override its
-  epic's. On pi the claim gate (`bd-epic-host-gate`) refuses such a claim, and a
-  claim whose ancestry it cannot read in full; on other harnesses, check the
-  epic before claiming.
+  epic's. Nothing refuses such a claim, or one whose ancestry you cannot read in full, so
+  check the epic's `remote_workers_host` before claiming.
 - **Epic status.** The orchestrator comments on its epic with `bd comment EPIC
   "..."` at each milestone and when a lane finishes. Each comment lists what
   landed, what is in review and what is blocked (with the PR or the blocker), and

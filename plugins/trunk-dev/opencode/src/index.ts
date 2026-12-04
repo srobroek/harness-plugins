@@ -4,13 +4,11 @@ import { Plugin } from "@opencode/plugin";
 import { appendResultText, shellCall, shellExit } from "@srobroek/opencode-lib";
 import { DEFAULT_GIT_WRAPPERS, readGitWrappers } from "@srobroek/opencode-lib/git-wrappers";
 import { registerSkills } from "@srobroek/opencode-lib/skill-files";
-import { decideCommitGate } from "../../shared/commit-gate.js";
 import { flagCleanupFollowUp, landedMerge, type MergeRequest, shellMerges } from "../../shared/flag-cleanup.js";
 import { decideMrAdvisory } from "../../shared/mr-advisory.js";
 import { skipCiAdvisory } from "../../shared/skip-ci.js";
 import { sessionReminder } from "./session-reminders.ts";
 
-export { COMMIT_OVERRIDE, conventional, decideCommitGate, MESSAGES, PUSH_OVERRIDE } from "../../shared/commit-gate.js";
 export {
     createCleanup,
     decideFlagCleanup,
@@ -30,10 +28,10 @@ export const SKILL_PATHS = SKILL_NAMES.map((name) =>
   fileURLToPath(new URL(`../skills/${name}/SKILL.md`, import.meta.url)),
 )
 
-export const FEATURE_IDS = ["commit-gate", "skip-ci", "mr-advisory", "mr-title", "flag-cleanup", "session-reminders"] as const
+export const FEATURE_IDS = ["skip-ci", "mr-advisory", "mr-title", "flag-cleanup", "session-reminders"] as const
 export type FeatureID = (typeof FEATURE_IDS)[number]
 
-/** `{ disable: ["commit-gate", …] }` turns features off; unknown ids are ignored. */
+/** `{ disable: ["skip-ci", …] }` turns features off; unknown ids are ignored. */
 export function readOptions(options: Readonly<Record<string, unknown>> | undefined): ReadonlySet<FeatureID> {
   const raw = options?.disable
   const list = Array.isArray(raw) ? raw.filter((id): id is FeatureID => FEATURE_IDS.includes(id as FeatureID)) : []
@@ -69,7 +67,6 @@ export function shellAdvisories(
 
 /** Test seams; the host never passes these. */
 export type Overrides = {
-  commitGate?: (command: string, cwd: string) => { reason: string } | undefined
   advise?: (command: string, cwd: string) => string[]
   followUp?: (merges: readonly MergeRequest[]) => Promise<string | undefined>
   reminder?: (cwd: string) => Promise<string | undefined>
@@ -81,7 +78,6 @@ export function createPlugin(overrides: Overrides = {}) {
     async setup(ctx) {
       const disabled = readOptions(ctx.options as Record<string, unknown> | undefined)
       const gitWrappers = readGitWrappers(ctx.options as Record<string, unknown> | undefined)
-      const gate = overrides.commitGate ?? ((command: string, cwd: string) => decideCommitGate(command, cwd, { gitWrappers }))
       const followUp = overrides.followUp ?? ((merges) => flagCleanupFollowUp(merges, process.env))
       const reminded = new Set<string>()
       /** One lookup: the session's directory, and whether it is a child (`undefined` when the lookup failed). */
@@ -94,20 +90,6 @@ export function createPlugin(overrides: Overrides = {}) {
           })
           .catch(() => ({ directory: ctx.location.directory as string, child: undefined }))
       const sessionDirectory = async (sessionID: string): Promise<string> => (await sessionInfo(sessionID)).directory
-
-      const before = await ctx.tool.hook("execute.before", async (event) => {
-        if (disabled.has("commit-gate")) return
-        const call = shellCall(event.tool, event.input)
-        if (call === undefined) return
-        const cwd = shellCwd(call.workdir, await sessionDirectory(event.sessionID))
-        let refusal: { reason: string } | undefined
-        try {
-          refusal = gate(call.command, cwd)
-        } catch {
-          refusal = undefined
-        }
-        if (refusal !== undefined) throw new Error(`trunk-dev: ${refusal.reason}`)
-      })
 
       const after = await ctx.tool.hook("execute.after", async (event) => {
         if (event.status !== "completed") return
@@ -150,7 +132,6 @@ export function createPlugin(overrides: Overrides = {}) {
       return async () => {
         await skills.dispose()
         await after.dispose()
-        await before.dispose()
       }
     },
   })
