@@ -1,0 +1,42 @@
+{
+  "name": "@srobroek/pi-ratchet",
+  "version": "0.0.0",
+  "description": "Runs a measurable process through repeated rounds and keeps a change only when it improves the target metrics within the guard budgets.",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/srobroek/harness-plugins.git",
+    "directory": "plugins/ratchet/pi"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "_kit",
+    "extensions"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "peerDependencies": {
+    "@plannotator/pi-extension": "*",
+    "pi-subagents": "*"
+  },
+  "peerDependenciesMeta": {
+    "@plannotator/pi-extension": {
+      "optional": true
+    },
+    "pi-subagents": {
+      "optional": true
+    }
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/ratchet.js",
+      "./_kit/prereqs.ts"
+    ]
+  }
+}

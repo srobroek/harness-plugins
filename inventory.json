@@ -2426,6 +2426,73 @@
       "piName": "pi-code-quality"
     },
     {
+      "name": "ratchet",
+      "version": "0.0.0",
+      "description": "Runs a measurable process through repeated rounds and keeps a change only when it improves the target metrics within the guard budgets.",
+      "category": "development",
+      "harnesses": {
+        "pi": {
+          "skills": [],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "ratchet"
+          ],
+          "mcp": []
+        }
+      },
+      "scope": "global",
+      "prerequisites": [
+        {
+          "bin": "git",
+          "for": "the run worktree, the kept commits and the attempt refs",
+          "required": true,
+          "install": {
+            "url": "https://git-scm.com/downloads"
+          }
+        },
+        {
+          "bin": "wt",
+          "for": "creating the run worktree through Worktrunk, with git worktree add as the fallback",
+          "required": false,
+          "install": {
+            "url": "https://worktrunk.dev"
+          }
+        },
+        {
+          "bin": "gh",
+          "for": "opening the pull request at finish on a GitHub remote",
+          "required": false,
+          "install": {
+            "url": "https://cli.github.com"
+          }
+        },
+        {
+          "bin": "glab",
+          "for": "opening the merge request at finish on a GitLab remote",
+          "required": false,
+          "install": {
+            "url": "https://gitlab.com/gitlab-org/cli"
+          }
+        }
+      ],
+      "companions": [
+        {
+          "package": "pi-subagents",
+          "for": "the analyzer subagent of each round",
+          "required": true
+        },
+        {
+          "package": "@plannotator/pi-extension",
+          "for": "setup approval through the Plannotator Inbox",
+          "required": false
+        }
+      ]
+    },
+    {
       "name": "remote-workers",
       "version": "1.0.2",
       "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
