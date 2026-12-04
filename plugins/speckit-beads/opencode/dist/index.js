@@ -1609,6 +1609,7 @@ function describeFormulaFailure(failure) {
       return `shipped formula missing or unsafe: ${paths}`;
     case "destination-symlink":
     case "destination-not-file":
+    case "destinations-unsafe":
       return `refusing non-file formula destination: ${paths}`;
     case "divergent":
       return `refusing to overwrite divergent formulas (pass force=true to replace them): ${paths}`;
@@ -1621,7 +1622,7 @@ function symlinkBelow(repo) {
   return null;
 }
 function installFormulas(options) {
-  const { workspace, cwd, names, sourceDir, force = false, requireWorkspace = true } = options;
+  const { workspace, cwd, names, sourceDir, force = false, requireWorkspace = true, refusals = "unsafe-first" } = options;
   const repo = isAbsolute2(workspace) ? workspace : resolve3(cwd, workspace);
   const beads = join5(repo, ".beads");
   const destination = join5(beads, "formulas");
@@ -1654,25 +1655,25 @@ function installFormulas(options) {
     if (!srcStat?.isFile())
       return fail({ kind: "source-missing", paths: [src] });
     const st = lstatSync2(dest, { throwIfNoEntry: false });
-    if (st?.isSymbolicLink()) {
-      unsafe.push({ kind: "destination-symlink", path: dest });
-      continue;
-    }
-    if (st && !st.isFile()) {
-      unsafe.push({ kind: "destination-not-file", path: dest });
+    const reason = st?.isSymbolicLink() ? "destination-symlink" : st && !st.isFile() ? "destination-not-file" : undefined;
+    if (reason !== undefined) {
+      if (refusals !== "collect")
+        return fail({ kind: reason, paths: [dest] });
+      unsafe.push({ reason, path: dest });
       continue;
     }
     if (st && readFileSync4(src).equals(readFileSync4(dest))) {
       unchanged.push(name);
       continue;
     }
+    if (st && refusals === "first" && !force)
+      return fail({ kind: "divergent", paths: [dest] });
     if (st)
       divergent.push(dest);
     copies.push({ src, dest, name });
   }
-  const [firstUnsafe] = unsafe;
-  if (firstUnsafe)
-    return fail({ kind: firstUnsafe.kind, paths: unsafe.map(({ path }) => path) });
+  if (unsafe.length > 0)
+    return fail({ kind: "destinations-unsafe", paths: unsafe.map(({ path }) => path), reasons: unsafe.map(({ reason }) => reason) });
   if (divergent.length > 0 && !force)
     return fail({ kind: "divergent", paths: divergent });
   mkdirSync2(destination, { recursive: true });
@@ -1816,12 +1817,13 @@ function installRefusal(failure) {
       return `formula destination is not a directory: ${paths}`;
     case "no-workspace":
     case "destination-not-file":
+    case "destinations-unsafe":
     case "divergent":
       return `refusing divergent formula destination: ${paths}`;
   }
 }
 function installFormulas2(repo, srcDir) {
-  const result = installFormulas({ workspace: repo, cwd: process.cwd(), names: FORMULAS, sourceDir: srcDir, requireWorkspace: false });
+  const result = installFormulas({ workspace: repo, cwd: process.cwd(), names: FORMULAS, sourceDir: srcDir, requireWorkspace: false, refusals: "first" });
   if (result.failure !== undefined)
     throw new Error(installRefusal(result.failure));
   return result.copied.map((name) => `copied ${name}`);

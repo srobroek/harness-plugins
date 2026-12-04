@@ -1,6 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFile } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -144,6 +144,45 @@ describe("installFormulas", () => {
       expect(result).toMatchObject({ ok: true, copied: 2 })
       expect(installFormulas(".", false, repo, source)).toMatchObject({ ok: true, unchanged: 2 })
       expect(installFormulas("../x", false, repo, source).ok).toBe(false)
+    } finally {
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test("names every unsafe destination, a symlink and a directory together, ahead of a divergent copy", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-unsafe-")
+    try {
+      const formulas = join(realpathSync(repo), ".beads", "formulas")
+      mkdirSync(formulas, { recursive: true })
+      const agentic = join(formulas, "journey-step-agentic-verification.formula.toml")
+      const human = join(formulas, "journey-step-human-verification.formula.toml")
+      writeFileSync(join(repo, "real.toml"), "x\n")
+      symlinkSync(join(repo, "real.toml"), agentic)
+      mkdirSync(human)
+      expect(installFormulas(repo, true, "/", source)).toEqual({
+        ok: false,
+        text: `ERROR unsafe formula destinations: ${agentic}, ${human}`,
+      })
+      rmSync(agentic)
+      writeFileSync(agentic, "edited\n")
+      expect(installFormulas(repo, false, "/", source).text).toBe(`ERROR unsafe formula destinations: ${human}`)
+    } finally {
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test("a shipped file named exactly .formula.toml installs under that name", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-bare-")
+    try {
+      writeFileSync(join(source, ".formula.toml"), "formula = 'bare'\n")
+      mkdirSync(join(repo, ".beads"))
+      expect(installFormulas(repo, false, "/", source)).toMatchObject({ ok: true, copied: 3, unchanged: 0 })
+      expect(readFileSync(join(repo, ".beads", "formulas", ".formula.toml"), "utf8")).toBe("formula = 'bare'\n")
+      expect(installFormulas(repo, false, "/", source)).toMatchObject({ ok: true, copied: 0, unchanged: 3 })
     } finally {
       rmSync(source, { recursive: true, force: true })
       rmSync(repo, { recursive: true, force: true })

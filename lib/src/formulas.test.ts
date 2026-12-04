@@ -102,7 +102,7 @@ describe("installFormulas failures and options", () => {
     }
   })
 
-  test("refuses a symlinked or non-file destination formula, all of them at once, even with force", () => {
+  test("refuses a symlinked or non-file destination formula, even with force", () => {
     const { root, repo, install } = fixture()
     try {
       const formulas = join(repo, ".beads", "formulas")
@@ -110,10 +110,7 @@ describe("installFormulas failures and options", () => {
       writeFileSync(join(root, "real.toml"), "x\n")
       symlinkSync(join(root, "real.toml"), join(formulas, "alpha.formula.toml"))
       symlinkSync(join(root, "real.toml"), join(formulas, "mol-beta.formula.toml"))
-      expect(install(true).failure).toEqual({
-        kind: "destination-symlink",
-        paths: [join(formulas, "alpha.formula.toml"), join(formulas, "mol-beta.formula.toml")],
-      })
+      expect(install(true).failure).toEqual({ kind: "destination-symlink", paths: [join(formulas, "alpha.formula.toml")] })
       rmSync(join(formulas, "alpha.formula.toml"))
       mkdirSync(join(formulas, "alpha.formula.toml"))
       expect(install(true).failure).toMatchObject({ kind: "destination-not-file" })
@@ -142,6 +139,80 @@ describe("installFormulas failures and options", () => {
       expect(readdirSync(join(repo, ".beads", "formulas")).sort()).toEqual(NAMES.map((name) => `${name}.formula.toml`))
     } finally {
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("installFormulas refusals", () => {
+  function mixed(kinds: ["divergent" | "symlink" | "directory", "divergent" | "symlink" | "directory"]) {
+    const { root, repo } = fixture()
+    const formulas = join(repo, ".beads", "formulas")
+    mkdirSync(formulas, { recursive: true })
+    writeFileSync(join(root, "real.toml"), "x\n")
+    const paths = NAMES.map((name) => join(formulas, `${name}.formula.toml`))
+    kinds.forEach((kind, index) => {
+      const path = paths[index] as string
+      if (kind === "divergent") writeFileSync(path, "edited\n")
+      else if (kind === "symlink") symlinkSync(join(root, "real.toml"), path)
+      else mkdirSync(path)
+    })
+    const install = (refusals?: "unsafe-first" | "first" | "collect", force = false) =>
+      installFormulas({ workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped"), force, ...(refusals ? { refusals } : {}) })
+    return { root, paths, install }
+  }
+
+  test("unsafe-first (the default) names the first unsafe destination alone, and an unsafe one beats an earlier divergent one", () => {
+    const { root, paths, install } = mixed(["symlink", "directory"])
+    try {
+      expect(install().failure).toEqual({ kind: "destination-symlink", paths: [paths[0] as string] })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    const second = mixed(["divergent", "symlink"])
+    try {
+      expect(second.install().failure).toEqual({ kind: "destination-symlink", paths: [second.paths[1] as string] })
+    } finally {
+      rmSync(second.root, { recursive: true, force: true })
+    }
+  })
+
+  test("first stops at the first refusal of any kind unless force replaces a divergent copy", () => {
+    const divergentFirst = mixed(["divergent", "symlink"])
+    try {
+      expect(divergentFirst.install("first").failure).toEqual({ kind: "divergent", paths: [divergentFirst.paths[0] as string] })
+      expect(divergentFirst.install("first", true).failure).toEqual({ kind: "destination-symlink", paths: [divergentFirst.paths[1] as string] })
+    } finally {
+      rmSync(divergentFirst.root, { recursive: true, force: true })
+    }
+    const directoryFirst = mixed(["directory", "symlink"])
+    try {
+      expect(directoryFirst.install("first").failure).toEqual({ kind: "destination-not-file", paths: [directoryFirst.paths[0] as string] })
+    } finally {
+      rmSync(directoryFirst.root, { recursive: true, force: true })
+    }
+  })
+
+  test("collect lists every unsafe destination with its own reason, ahead of a divergent one", () => {
+    const both = mixed(["symlink", "directory"])
+    try {
+      expect(both.install("collect").failure).toEqual({
+        kind: "destinations-unsafe",
+        paths: both.paths,
+        reasons: ["destination-symlink", "destination-not-file"],
+      })
+      expect(both.install("collect").text).toBe(`refusing non-file formula destination: ${both.paths.join(", ")}`)
+    } finally {
+      rmSync(both.root, { recursive: true, force: true })
+    }
+    const divergent = mixed(["divergent", "directory"])
+    try {
+      expect(divergent.install("collect", true).failure).toEqual({
+        kind: "destinations-unsafe",
+        paths: [divergent.paths[1] as string],
+        reasons: ["destination-not-file"],
+      })
+    } finally {
+      rmSync(divergent.root, { recursive: true, force: true })
     }
   })
 })

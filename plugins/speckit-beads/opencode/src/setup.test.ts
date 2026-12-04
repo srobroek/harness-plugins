@@ -139,6 +139,30 @@ describe("installFormulas and symlinks", () => {
     expect(existsSync(join(outside, `${FORMULAS[0]}.formula.toml`))).toBe(false)
   })
 
+  test("stops at the first refusal in formula order, whatever kind the later destinations are", () => {
+    const repo = join(dir, "repo")
+    const formulas = join(repo, ".beads", "formulas")
+    mkdirSync(formulas, { recursive: true })
+    const [first, second] = FORMULAS.map((name) => join(formulas, `${name}.formula.toml`))
+    const target = join(dir, "elsewhere.toml")
+    writeFileSync(target, "formula = true\n")
+    // A symlink first and a directory second: only the symlink is named, as a symlink.
+    symlinkSync(target, first as string)
+    mkdirSync(second as string)
+    expect(() => installFormulas(repo, src)).toThrow(`unsafe symlink: ${first}`)
+    // A directory first and a symlink second: the directory is named as a divergent destination.
+    rmSync(first as string)
+    rmSync(second as string, { recursive: true })
+    mkdirSync(first as string)
+    symlinkSync(target, second as string)
+    expect(() => installFormulas(repo, src)).toThrow(`refusing divergent formula destination: ${first}`)
+    // A divergent file first and a symlink second: the divergent file is the refusal.
+    rmSync(first as string, { recursive: true })
+    writeFileSync(first as string, "edited\n")
+    expect(() => installFormulas(repo, src)).toThrow(`refusing divergent formula destination: ${first}`)
+    expect(readFileSync(first as string, "utf8")).toBe("edited\n")
+  })
+
   test("refuses a formula source that is a symlink", () => {
     const repo = join(dir, "repo")
     mkdirSync(repo)

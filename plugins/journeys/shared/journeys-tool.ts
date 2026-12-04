@@ -171,6 +171,7 @@ function installRefusal(failure: FormulaFailure, repoRoot: string): string {
     }
     case "destination-symlink":
     case "destination-not-file":
+    case "destinations-unsafe":
       return `ERROR unsafe formula destinations: ${paths}`
     case "divergent":
       return `ERROR refusing to overwrite divergent formula files: ${paths}`
@@ -187,9 +188,9 @@ export function installFormulas(
   const sourcesDir = managedRoot(rawSourcesDir, base)
   if (repoRoot === null) return { ok: false, text: `ERROR not a Beads workspace: ${rawRepoRoot}` }
   if (sourcesDir === null) return { ok: false, text: `ERROR no formula sources: ${rawSourcesDir}` }
-  const shipped = formulaSources(sourcesDir).map((source) => basename(source, FORMULA_SUFFIX))
+  const shipped = formulaSources(sourcesDir).map((source) => basename(source).slice(0, -FORMULA_SUFFIX.length))
   const names = [...new Set([...REQUIRED_FORMULAS, ...shipped])]
-  const result = installShipped({ workspace: repoRoot, cwd: repoRoot, names, sourceDir: sourcesDir, force })
+  const result = installShipped({ workspace: repoRoot, cwd: repoRoot, names, sourceDir: sourcesDir, force, refusals: "collect" })
   if (result.failure !== undefined) return { ok: false, text: installRefusal(result.failure, repoRoot) }
   const copied = result.copied.length
   const unchanged = result.unchanged.length

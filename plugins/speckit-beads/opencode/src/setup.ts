@@ -169,13 +169,14 @@ function installRefusal(failure: FormulaFailure): string {
       return `formula destination is not a directory: ${paths}`
     case "no-workspace":
     case "destination-not-file":
+    case "destinations-unsafe":
     case "divergent":
       return `refusing divergent formula destination: ${paths}`
   }
 }
 
 export function installFormulas(repo: string, srcDir: string): string[] {
-  const result = installShipped({ workspace: repo, cwd: process.cwd(), names: FORMULAS, sourceDir: srcDir, requireWorkspace: false })
+  const result = installShipped({ workspace: repo, cwd: process.cwd(), names: FORMULAS, sourceDir: srcDir, requireWorkspace: false, refusals: "first" })
   if (result.failure !== undefined) throw new Error(installRefusal(result.failure))
   return result.copied.map((name) => `copied ${name}`)
 }

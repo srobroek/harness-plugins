@@ -20,7 +20,18 @@ export type FormulaInstall = {
    * for a caller that has just run `bd init`.
    */
   requireWorkspace?: boolean
+  /**
+   * What stops the install at a destination it cannot write:
+   * - `unsafe-first` (default): the first symlinked or non-file destination; divergent
+   *   destinations are collected and refused after the scan.
+   * - `first`: the first refusal of any kind, in formula order.
+   * - `collect`: every symlinked or non-file destination, each with its own reason, ahead of
+   *   divergent ones.
+   */
+  refusals?: "unsafe-first" | "first" | "collect"
 }
+
+type UnsafeDestination = "destination-symlink" | "destination-not-file"
 
 /** Why an install wrote nothing, for a caller that words its own refusal. */
 export type FormulaFailure =
@@ -28,7 +39,9 @@ export type FormulaFailure =
   | { kind: "no-workspace"; paths: [string] }
   | { kind: "destination-not-directory"; paths: [string] }
   | { kind: "source-symlink" | "source-missing"; paths: [string] }
-  | { kind: "destination-symlink" | "destination-not-file" | "divergent"; paths: string[] }
+  | { kind: UnsafeDestination | "divergent"; paths: string[] }
+  /** Several unsafe destinations (`refusals: "collect"`); `reasons[i]` is why `paths[i]` is unsafe. */
+  | { kind: "destinations-unsafe"; paths: string[]; reasons: UnsafeDestination[] }
 
 export type FormulaInstallResult = {
   ok: boolean
@@ -57,6 +70,7 @@ export function describeFormulaFailure(failure: FormulaFailure): string {
       return `shipped formula missing or unsafe: ${paths}`
     case "destination-symlink":
     case "destination-not-file":
+    case "destinations-unsafe":
       return `refusing non-file formula destination: ${paths}`
     case "divergent":
       return `refusing to overwrite divergent formulas (pass force=true to replace them): ${paths}`
@@ -77,7 +91,7 @@ function symlinkBelow(repo: string): string | null {
  * every formula can be.
  */
 export function installFormulas(options: FormulaInstall): FormulaInstallResult {
-  const { workspace, cwd, names, sourceDir, force = false, requireWorkspace = true } = options
+  const { workspace, cwd, names, sourceDir, force = false, requireWorkspace = true, refusals = "unsafe-first" } = options
   const repo = isAbsolute(workspace) ? workspace : resolve(cwd, workspace)
   const beads = join(repo, ".beads")
   const destination = join(beads, "formulas")
@@ -98,7 +112,7 @@ export function installFormulas(options: FormulaInstall): FormulaInstallResult {
   const copies: { src: string; dest: string; name: string }[] = []
   const unchanged: string[] = []
   const divergent: string[] = []
-  const unsafe: { kind: "destination-symlink" | "destination-not-file"; path: string }[] = []
+  const unsafe: { reason: UnsafeDestination; path: string }[] = []
   for (const name of names) {
     const src = join(sourceDir, `${name}.formula.toml`)
     const dest = join(destination, `${name}.formula.toml`)
@@ -106,24 +120,26 @@ export function installFormulas(options: FormulaInstall): FormulaInstallResult {
     if (srcStat?.isSymbolicLink()) return fail({ kind: "source-symlink", paths: [src] })
     if (!srcStat?.isFile()) return fail({ kind: "source-missing", paths: [src] })
     const st = lstatSync(dest, { throwIfNoEntry: false })
-    if (st?.isSymbolicLink()) {
-      unsafe.push({ kind: "destination-symlink", path: dest })
-      continue
-    }
-    if (st && !st.isFile()) {
-      unsafe.push({ kind: "destination-not-file", path: dest })
+    const reason: UnsafeDestination | undefined = st?.isSymbolicLink()
+      ? "destination-symlink"
+      : st && !st.isFile()
+        ? "destination-not-file"
+        : undefined
+    if (reason !== undefined) {
+      if (refusals !== "collect") return fail({ kind: reason, paths: [dest] })
+      unsafe.push({ reason, path: dest })
       continue
     }
     if (st && readFileSync(src).equals(readFileSync(dest))) {
       unchanged.push(name)
       continue
     }
+    if (st && refusals === "first" && !force) return fail({ kind: "divergent", paths: [dest] })
     if (st) divergent.push(dest)
     copies.push({ src, dest, name })
   }
-  const [firstUnsafe] = unsafe
-  if (firstUnsafe)
-    return fail({ kind: firstUnsafe.kind, paths: unsafe.map(({ path }) => path) })
+  if (unsafe.length > 0)
+    return fail({ kind: "destinations-unsafe", paths: unsafe.map(({ path }) => path), reasons: unsafe.map(({ reason }) => reason) })
   if (divergent.length > 0 && !force) return fail({ kind: "divergent", paths: divergent })
   mkdirSync(destination, { recursive: true })
   for (const { src, dest } of copies) copyFileSync(src, dest)
