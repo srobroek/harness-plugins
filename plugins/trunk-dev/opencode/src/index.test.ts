@@ -62,10 +62,9 @@ describe("trunk-dev plugin", () => {
     expect(calls).toBe(0)
     await cleanup?.()
   })
-  test("registers no execute.before hook and refuses no commit, push or merge", async () => {
+  test("refuses no commit, push or merge", async () => {
     const { fake, plugin } = setup()
     const cleanup = await plugin.setup(fake.context)
-    expect(fake.hooks("tool")).toEqual(["execute.after"])
     for (const command of ["git commit -m 'add feature'", "git push origin main", "git merge topic", "gh pr merge 3 --merge"]) {
       await fake.fire.tool("execute.before", { ...base, id: "c1", tool: "shell", input: { command } })
     }

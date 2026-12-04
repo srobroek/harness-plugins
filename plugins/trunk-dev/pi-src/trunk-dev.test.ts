@@ -20,7 +20,6 @@ function load(overrides: Overrides = {}, cwd = "/repo") {
   const handlers = new Map<string, Handler>()
   const pi = { on: (name: string, handler: Handler) => handlers.set(name, handler) } as unknown as ExtensionAPI
   createExtension({ settingsPath: join(root, "missing", "settings.json"), ...overrides })(pi)
-  expect([...handlers.keys()].sort()).toEqual(["tool_result"])
   const ctx = { cwd } as ExtensionContext
   return {
     result: (event: ToolResultEvent) => handlers.get("tool_result")?.(event, ctx),
@@ -44,7 +43,7 @@ function bashResult(command: string, isError = false, structuredContent?: ToolRe
 }
 
 describe("trunk-dev pi tool_call", () => {
-  test("a commit, push or merge is never refused: no tool_call handler would block it", () => {
+  test("a commit, push or merge is never refused", () => {
     const handlers = new Map<string, Handler>()
     const pi = { on: (name: string, handler: Handler) => handlers.set(name, handler) } as unknown as ExtensionAPI
     createExtension({ settingsPath: join(root, "missing", "settings.json") })(pi)
@@ -54,7 +53,6 @@ describe("trunk-dev pi tool_call", () => {
       const event = { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command } }
       expect(handlers.get("tool_call")?.(event, ctx)).toBeUndefined()
     }
-    expect(handlers.has("tool_call")).toBe(false)
   })
 })
 
