@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { type Decision, decideRatchet, gateFailures, redactedReasons } from "./policy-ratchet.ts"
 import { missingSlots, parseErrorRows, parseResultRows, perCaseMeans, type ResultRow, type Slot } from "./rows.ts"
-import { type Comparison, pairedCaseDifferences, pairedComparison, type SplitName } from "./stats.ts"
+import { type Comparison, maxMagnitude, pairedCaseDifferences, pairedComparison, type SplitName } from "./stats.ts"
 
 /**
  * Gate fixtures: recorded `results.jsonl` sets (10 cases, 3 reps; c1 to c6 are train, c7 to c10 are
@@ -47,11 +47,13 @@ function gate(
   const base = load("baseline")
   const candMeans = perCaseMeans(cand.rows)
   const baseMeans = perCaseMeans(base.rows)
+  const splitComparison = (ds: { diff: number; magnitude: number }[]) =>
+    pairedComparison(ds.map((d) => d.diff), maxMagnitude(ds.map((d) => d.magnitude)))
   const bySplit = (metric: string, direction: "higher" | "lower"): Record<SplitName, Comparison> => {
     const diffs = pairedCaseDifferences(direction, metric, candMeans, baseMeans)
     return {
-      train: pairedComparison(diffs.filter((d) => splitOf(d.caseId) === "train").map((d) => d.diff)),
-      test: pairedComparison(diffs.filter((d) => splitOf(d.caseId) === "test").map((d) => d.diff)),
+      train: splitComparison(diffs.filter((d) => splitOf(d.caseId) === "train")),
+      test: splitComparison(diffs.filter((d) => splitOf(d.caseId) === "test")),
     }
   }
   const failedGates = gateFailures(

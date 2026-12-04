@@ -10,7 +10,7 @@ import type { Decision, GateFailure, GuardInput, PolicyInput } from "./policy-ra
 import type { GuardUse, TargetDelta } from "./report.ts"
 import type { Direction, MetricRole } from "./rigor.ts"
 import { failedGates as failedGateNames, missingSlots, perCaseMeans, type ResultRow, type Slot } from "./rows.ts"
-import { type Comparison, confidenceInterval, hasInterval, mean, orient, pairedCaseDifferences, pairedComparison, type SplitName, type TargetInput, welchComparison } from "./stats.ts"
+import { type Comparison, confidenceInterval, hasInterval, maxMagnitude, mean, orient, pairedCaseDifferences, pairedComparison, type SplitName, type TargetInput, welchComparison } from "./stats.ts"
 
 export type MetricSpec = { name: string; role: MetricRole; direction: Direction }
 
@@ -52,12 +52,14 @@ export function comparisonFor(
     const r = byRep(ref)
     if (opts.interleaved) {
       const diffs = [...c.keys()].filter((k) => r.has(k)).sort((a, b) => a - b).map((k) => orient(direction, (c.get(k) as number) - (r.get(k) as number)))
-      return pairedComparison(diffs)
+      const used = [...c.keys()].filter((k) => r.has(k))
+      return pairedComparison(diffs, maxMagnitude([...used.map((k) => c.get(k) as number), ...used.map((k) => r.get(k) as number)]))
     }
     return welchComparison(direction, [...c.values()], [...r.values()])
   }
   const diffs = pairedCaseDifferences(direction, metric, perCaseMeans(cand), perCaseMeans(ref)).map((d) => d.diff)
-  return pairedComparison(diffs)
+  const values = (rows: readonly ResultRow[]): number[] => rows.flatMap((r) => (r.metrics[metric] === undefined ? [] : [r.metrics[metric] as number]))
+  return pairedComparison(diffs, maxMagnitude([...values(cand), ...values(ref)]))
 }
 
 const allMean = (rows: readonly ResultRow[], metric: string): number => mean(rows.flatMap((r) => (r.metrics[metric] === undefined ? [] : [r.metrics[metric] as number])))

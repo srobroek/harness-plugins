@@ -500,21 +500,30 @@ function stableSd(xs) {
 }
 
 // plugins/ratchet/pi-src/engine/tolerance.ts
-var ULPS = 4;
-var toleranceFor = (a, b) => Number.EPSILON * ULPS * Math.max(Math.abs(a), Math.abs(b));
-function atMostWithin(a, limit) {
+var ULPS = 8;
+function ulp(x) {
+  const m = Math.abs(x);
+  if (m === 0 || !Number.isFinite(m))
+    return 0;
+  const exponent = Math.max(Math.floor(Math.log2(m)), -1022);
+  const e = 2 ** exponent > m ? exponent - 1 : exponent;
+  return 2 ** (Math.max(e, -1022) - 52);
+}
+var toleranceFor = (...magnitudes) => ULPS * ulp(Math.max(0, ...magnitudes.map((m) => Math.abs(m))));
+function atMostWithin(a, limit, scale = 0) {
   if (!Number.isFinite(a) || !Number.isFinite(limit))
     return a <= limit;
-  return a <= limit + toleranceFor(a, limit);
+  return a <= limit + toleranceFor(a, limit, scale);
 }
-var exceeds = (a, cutoff) => !atMostWithin(a, cutoff);
-function reaches(a, cap) {
+var exceeds = (a, cutoff, scale = 0) => !atMostWithin(a, cutoff, scale);
+function reaches(a, cap, scale = 0) {
   if (!Number.isFinite(a) || !Number.isFinite(cap))
     return a >= cap;
-  return a >= cap - toleranceFor(a, cap);
+  return a >= cap - toleranceFor(a, cap, scale);
 }
 
 // plugins/ratchet/pi-src/engine/stats.ts
+var maxMagnitude = (values) => values.reduce((m, v) => Number.isFinite(v) ? Math.max(m, Math.abs(v)) : m, 0);
 var LANCZOS = [
   676.5203681218851,
   -1259.1392167224028,
@@ -620,34 +629,37 @@ function orient(direction, rawDifference) {
   return direction === "higher" ? rawDifference : -rawDifference;
 }
 var hasInterval = (c) => Number.isFinite(c.se) && Number.isFinite(c.df);
-function pairedComparison(orientedDiffs) {
+function pairedComparison(orientedDiffs, scale = 0) {
   const n = orientedDiffs.length;
   const m = mean(orientedDiffs);
   const sd = stableSd(orientedDiffs);
   if (n < 2)
-    return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN };
-  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1 };
+    return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale };
+  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale };
 }
 function welchComparison(direction, candidate, reference) {
   const nA = candidate.length;
   const nB = reference.length;
-  const diff = orient(direction, stableMean(candidate) - stableMean(reference));
+  const meanA = stableMean(candidate);
+  const meanB = stableMean(reference);
+  const diff = orient(direction, meanA - meanB);
+  const scaleOf = maxMagnitude([meanA, meanB]);
   if (nA < 2 || nB < 2)
-    return { n: Math.min(nA, nB), mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN };
+    return { n: Math.min(nA, nB), mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale: scaleOf };
   const seA = stableSd(candidate) / Math.sqrt(nA);
   const seB = stableSd(reference) / Math.sqrt(nB);
   const scale = Math.max(seA, seB);
   const n = Math.min(nA, nB);
   if (scale === 0) {
-    return { n, mean: diff, sd: 0, se: 0, df: nA + nB - 2 };
+    return { n, mean: diff, sd: 0, se: 0, df: nA + nB - 2, scale: scaleOf };
   }
   if (!Number.isFinite(scale))
-    return { n, mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN };
+    return { n, mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale: scaleOf };
   const qA = (seA / scale) ** 2;
   const qB = (seB / scale) ** 2;
   const se = scale * Math.sqrt(qA + qB);
   const df = (qA + qB) ** 2 / (qA ** 2 / (nA - 1) + qB ** 2 / (nB - 1));
-  return { n, mean: diff, sd: se, se, df };
+  return { n, mean: diff, sd: se, se, df, scale: scaleOf };
 }
 function pairedCaseDifferences(direction, metric, candidate, reference) {
   const out = [];
@@ -656,7 +668,7 @@ function pairedCaseDifferences(direction, metric, candidate, reference) {
     const b = Object.hasOwn(reference, caseId) ? reference[caseId]?.[metric] : undefined;
     if (a === undefined || b === undefined)
       continue;
-    out.push({ caseId, diff: orient(direction, a - b) });
+    out.push({ caseId, diff: orient(direction, a - b), magnitude: maxMagnitude([a, b]) });
   }
   return out;
 }
@@ -673,14 +685,14 @@ function pImprovement(c, threshold) {
   if (!hasInterval(c))
     return Number.NaN;
   if (c.se === 0)
-    return exceeds(c.mean, threshold) ? 0 : 1;
+    return exceeds(c.mean, threshold, c.scale) ? 0 : 1;
   return 1 - tCdf((c.mean - threshold) / c.se, c.df);
 }
 function pRegression(c) {
   if (!hasInterval(c))
     return Number.NaN;
   if (c.se === 0)
-    return c.mean < 0 ? 0 : 1;
+    return exceeds(-c.mean, 0, c.scale) ? 0 : 1;
   return tCdf(c.mean / c.se, c.df);
 }
 function holm(p, alpha) {
@@ -691,7 +703,7 @@ function holm(p, alpha) {
     running = Math.max(running, Math.min(1, (p.length - rank) * value));
     adjusted[i] = running;
   });
-  return { adjusted, reject: adjusted.map((a) => a <= alpha) };
+  return { adjusted, reject: adjusted.map((a) => atMostWithin(a, alpha)) };
 }
 function missingComparisons(targets, options) {
   const missing = [];
@@ -731,10 +743,10 @@ function evaluateTargets(targets, options) {
         return;
       if (intervals) {
         perSplitUp.set(key, rejected[i] === true);
-        perSplitDown.set(key, pRegression(c) <= alpha);
+        perSplitDown.set(key, atMostWithin(pRegression(c), alpha));
       } else {
-        perSplitUp.set(key, exceeds(c.mean, t.minEffect));
-        perSplitDown.set(key, exceeds(-c.mean, t.minEffect));
+        perSplitUp.set(key, exceeds(c.mean, t.minEffect, c.scale));
+        perSplitDown.set(key, exceeds(-c.mean, t.minEffect, c.scale));
       }
     });
   }
@@ -815,7 +827,7 @@ function checkGuard(splits, limit, options) {
     const loss = -c.mean;
     const lossUpper = options.intervals ? lossUpperBound(c, options.level) : undefined;
     const measured = lossUpper ?? loss;
-    return { split, loss, ...lossUpper === undefined ? {} : { lossUpper }, measured, within: atMostWithin(measured, limit) };
+    return { split, loss, ...lossUpper === undefined ? {} : { lossUpper }, measured, within: atMostWithin(measured, limit, c.scale) };
   });
   const used = checks.reduce((m, c) => {
     const ratio = limit === 0 ? !c.within ? Number.POSITIVE_INFINITY : 0 : Math.max(0, c.measured) / limit;
@@ -1403,12 +1415,14 @@ function comparisonFor(direction, metric, candidate, reference, cases, opts) {
     const r = byRep(ref);
     if (opts.interleaved) {
       const diffs = [...c.keys()].filter((k) => r.has(k)).sort((a, b) => a - b).map((k) => orient(direction, c.get(k) - r.get(k)));
-      return pairedComparison(diffs);
+      const used = [...c.keys()].filter((k) => r.has(k));
+      return pairedComparison(diffs, maxMagnitude([...used.map((k) => c.get(k)), ...used.map((k) => r.get(k))]));
     }
     return welchComparison(direction, [...c.values()], [...r.values()]);
   }
   const diffs = pairedCaseDifferences(direction, metric, perCaseMeans(cand), perCaseMeans(ref)).map((d) => d.diff);
-  return pairedComparison(diffs);
+  const values = (rows) => rows.flatMap((r) => r.metrics[metric] === undefined ? [] : [r.metrics[metric]]);
+  return pairedComparison(diffs, maxMagnitude([...values(cand), ...values(ref)]));
 }
 var allMean = (rows, metric) => mean(rows.flatMap((r) => r.metrics[metric] === undefined ? [] : [r.metrics[metric]]));
 function missingForRows(scheduled, rows) {
@@ -1534,11 +1548,15 @@ function decideRatchet(input) {
   }));
   const short = guards.filter((g) => !g.check.ok).map((g) => g.name);
   if (short.length > 0) {
+    const shortOnTrain = guards.flatMap((g) => !g.check.ok && (g.check.splits.length === 0 || g.check.splits.some((s) => s !== "test")) ? [g.name] : []);
+    const fromTest = guards.some((g) => !g.check.ok && g.check.splits.includes("test"));
     return {
       ...base,
       guards,
       action: "refused",
-      reasons: [reason("insufficient_samples", `too few samples for a guard interval: ${joinNames(short)}`, false)]
+      reasons: [
+        reason("insufficient_samples", `too few samples for a guard interval: ${joinNames(short)}`, fromTest, shortOnTrain.length > 0 ? `too few samples for a guard interval: ${joinNames(shortOnTrain)}` : undefined)
+      ]
     };
   }
   const over = guards.flatMap((g) => g.check.ok && !g.check.within ? [{ name: g.name, splits: g.check.splits.filter((s) => !s.within) }] : []);
@@ -1554,11 +1572,15 @@ function decideRatchet(input) {
   const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits });
   if (!stats.ok) {
     const names = [...new Set(stats.missing.map((m) => m.target))];
+    const trainNames = [...new Set(stats.missing.filter((m) => m.split !== "test").map((m) => m.target))];
+    const fromTest = stats.missing.some((m) => m.split === "test");
     return {
       ...base,
       guards,
       action: "refused",
-      reasons: [reason("insufficient_samples", `too few samples for a target interval: ${joinNames(names)}`, false)]
+      reasons: [
+        reason("insufficient_samples", `too few samples for a target interval: ${joinNames(names)}`, fromTest, trainNames.length > 0 ? `too few samples for a target interval: ${joinNames(trainNames)}` : undefined)
+      ]
     };
   }
   const withStats = { ...base, guards, targets: stats.targets };
@@ -1915,6 +1937,23 @@ function saveAttemptRef(ws, n, sha) {
   return ref;
 }
 var real = (p) => realpathSync(p);
+function findNestedGit(root) {
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.name === ".git") {
+        if (dir !== root)
+          return full;
+        continue;
+      }
+      if (entry.isDirectory())
+        stack.push(full);
+    }
+  }
+  return;
+}
 function assertRunWorktree(ws, opts) {
   const refuse = (why) => {
     throw new Error(`${ws.path} is not the run worktree (${why}); refusing`);
@@ -1950,6 +1989,9 @@ function assertRunWorktree(ws, opts) {
 `).filter((line) => line !== "" && !line.startsWith("-"));
   if (submodules.length > 0)
     refuse(`it has initialized submodules (${submodules.length}); repositories with initialized submodules are not supported in v1`);
+  const foundNested = findNestedGit(path);
+  if (foundNested !== undefined)
+    refuse(`a nested Git repository or worktree exists at ${foundNested}`);
   if (!git(ws.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${ws.branch}`], { allowFail: true }))
     refuse(`branch ${ws.branch} no longer exists`);
   if (entries.some((e) => e !== entry && e.branch === `refs/heads/${ws.branch}`))
@@ -2510,7 +2552,7 @@ import { existsSync as existsSync6, readFileSync as readFileSync6 } from "fs";
 import { spawn as spawn2 } from "child_process";
 import { createHash as createHash5 } from "crypto";
 import { existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync as readdirSync2, readFileSync as readFileSync4, realpathSync as realpathSync3, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
-import { isAbsolute, join as join4, relative, resolve as resolve3 } from "path";
+import { dirname as dirname4, isAbsolute, join as join4, relative, resolve as resolve3 } from "path";
 import { StringDecoder } from "string_decoder";
 var runsForward = (rep) => rep % 4 === 0 || rep % 4 === 3;
 function buildSchedule(opts) {
@@ -2752,10 +2794,12 @@ function publishRows(file, slots, fresh) {
 ` : "");
   renameSync2(tmp, file);
 }
-function freshOutDir(parent) {
+function freshOutDir(parent, alsoAvoid) {
   mkdirSync4(parent, { recursive: true });
   for (let n = 0;; n++) {
     const dir = join4(parent, String(n));
+    if (alsoAvoid !== undefined && existsSync4(join4(alsoAvoid, String(n))))
+      continue;
     try {
       mkdirSync4(dir);
       return dir;
@@ -2854,6 +2898,105 @@ function writeManifest(staged, schedule) {
   writeFileSync3(tmp, JSON.stringify(manifest));
   renameSync2(tmp, join4(staged, MANIFEST));
 }
+function stagedSlots(dir) {
+  const keys = new Set;
+  for (const name of ["results.jsonl", "errors.jsonl"]) {
+    const file = join4(dir, name);
+    if (!existsSync4(file))
+      continue;
+    for (const line of readFileSync4(file, "utf8").split(`
+`)) {
+      try {
+        const row = JSON.parse(line);
+        if (typeof row.case === "string" && typeof row.rep === "number")
+          keys.add(slotKey(row));
+      } catch {}
+    }
+  }
+  return keys;
+}
+var commitFile = (runDir, stage) => join4(resolve3(runDir), ".commits", `${stage}.json`);
+var oldDir = (runDir, stage) => join4(resolve3(runDir), ".commits", `${stage}.old`);
+function rowsOf(file, slots) {
+  if (!existsSync4(file))
+    return [];
+  const rows = [];
+  for (const line of readFileSync4(file, "utf8").split(`
+`)) {
+    try {
+      const row = JSON.parse(line);
+      if (typeof row.case === "string" && typeof row.rep === "number" && slots.has(slotKey(row)))
+        rows.push(row);
+    } catch {}
+  }
+  return rows;
+}
+var subdirs = (dir) => existsSync4(dir) ? readdirSync2(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : [];
+function mergeVariant(staged, live, old, scheduled) {
+  if (!existsSync4(live)) {
+    mkdirSync4(dirname4(live), { recursive: true });
+    renameSync2(staged, live);
+    return;
+  }
+  const out = join4(staged, "out");
+  for (const seg of subdirs(out))
+    for (const rep of subdirs(join4(out, seg)))
+      for (const attempt of subdirs(join4(out, seg, rep))) {
+        const from = join4(out, seg, rep, attempt);
+        const target = join4(live, "out", seg, rep, attempt);
+        mkdirSync4(dirname4(target), { recursive: true });
+        if (existsSync4(target)) {
+          const aside = join4(old, "out", seg, rep, attempt);
+          mkdirSync4(dirname4(aside), { recursive: true });
+          rmSync2(aside, { recursive: true, force: true });
+          renameSync2(target, aside);
+        }
+        renameSync2(from, target);
+      }
+  const have = stagedSlots(staged);
+  const slots = new Set([...scheduled].filter((k) => have.has(k)));
+  for (const name of ["results.jsonl", "errors.jsonl", "traces.jsonl"]) {
+    const from = join4(staged, name);
+    const to = join4(live, name);
+    if (!existsSync4(from) && !existsSync4(to))
+      continue;
+    publishRows(to, slots, rowsOf(from, slots));
+  }
+}
+function applyCommit(runDir, stage) {
+  let record;
+  try {
+    record = JSON.parse(readFileSync4(commitFile(runDir, stage), "utf8"));
+  } catch {
+    return;
+  }
+  const staged = stageDir(runDir, stage);
+  const old = oldDir(runDir, stage);
+  const scheduled = record.slots ?? readManifest(staged)?.variants ?? {};
+  for (const variant of record.variants) {
+    if (!STAGE_NAME.test(variant) || variant.includes(".."))
+      continue;
+    const from = join4(staged, variant);
+    if (!existsSync4(from))
+      continue;
+    const slots = new Set((scheduled[variant] ?? []).map(slotKey));
+    mergeVariant(from, join4(resolve3(runDir), variant), join4(old, variant), slots);
+  }
+  rmSync2(old, { recursive: true, force: true });
+  rmSync2(staged, { recursive: true, force: true });
+  rmSync2(commitFile(runDir, stage), { force: true });
+}
+function recoverPromotions(runDir) {
+  const dir = join4(resolve3(runDir), ".commits");
+  if (!existsSync4(dir))
+    return;
+  for (const name of readdirSync2(dir))
+    if (name.endsWith(".json")) {
+      const stage = name.slice(0, -".json".length);
+      if (STAGE_NAME.test(stage))
+        applyCommit(runDir, stage);
+    }
+}
 var worktreeLocks = new Map;
 async function lockWorktree(key) {
   const before = worktreeLocks.get(key) ?? Promise.resolve();
@@ -2871,6 +3014,7 @@ async function lockWorktree(key) {
   };
 }
 async function runMeasurement(cfg) {
+  recoverPromotions(cfg.runDir);
   const runDir = cfg.stage === undefined ? resolve3(cfg.runDir) : stageDir(cfg.runDir, cfg.stage);
   const sharedCheckout = checkArms(cfg);
   const scored = new Map;
@@ -2916,7 +3060,8 @@ async function runMeasurement(cfg) {
     ctl.abort();
   };
   const runLocked = async (unit) => {
-    const outDir = freshOutDir(join4(runDir, unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0]), String(unit.rep)));
+    const outRel = join4(unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0]), String(unit.rep));
+    const outDir = freshOutDir(join4(runDir, outRel), cfg.stage === undefined ? undefined : join4(resolve3(cfg.runDir), outRel));
     const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }));
     const env = stripGitLocalVars({
       ...process.env,

@@ -9,12 +9,27 @@
 
 import { stableMean, stableSd } from "./numeric.ts"
 import type { CaseMeans } from "./rows.ts"
-import { exceeds } from "./tolerance.ts"
+import { atMostWithin, exceeds } from "./tolerance.ts"
 
 export type Direction = "higher" | "lower"
 
 /** Estimate of a mean difference, oriented so that positive is better. `se` and `df` are NaN below 2 samples. */
-export type Comparison = { n: number; mean: number; sd: number; se: number; df: number }
+export type Comparison = {
+  n: number
+  mean: number
+  sd: number
+  se: number
+  df: number
+  /**
+   * Largest magnitude of the original measurements behind `mean` (baseline and candidate values). The
+   * rounding tolerance of every comparison scales with it, not with the difference. Absent: 0.
+   */
+  scale?: number
+}
+
+/** Largest magnitude of the given measurements, ignoring non-finite ones. */
+export const maxMagnitude = (values: readonly number[]): number =>
+  values.reduce((m, v) => (Number.isFinite(v) ? Math.max(m, Math.abs(v)) : m), 0)
 
 export type Interval = { lower: number; upper: number }
 
@@ -122,12 +137,12 @@ export function orient(direction: Direction, rawDifference: number): number {
 export const hasInterval = (c: Comparison): boolean => Number.isFinite(c.se) && Number.isFinite(c.df)
 
 /** Mean oriented difference of already oriented paired samples, with a Student-t standard error. */
-export function pairedComparison(orientedDiffs: readonly number[]): Comparison {
+export function pairedComparison(orientedDiffs: readonly number[], scale = 0): Comparison {
   const n = orientedDiffs.length
   const m = mean(orientedDiffs)
   const sd = stableSd(orientedDiffs)
-  if (n < 2) return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN }
-  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1 }
+  if (n < 2) return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale }
+  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale }
 }
 
 /**
@@ -142,22 +157,26 @@ export function welchComparison(
 ): Comparison {
   const nA = candidate.length
   const nB = reference.length
-  const diff = orient(direction, stableMean(candidate) - stableMean(reference))
-  if (nA < 2 || nB < 2) return { n: Math.min(nA, nB), mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN }
+  const meanA = stableMean(candidate)
+  const meanB = stableMean(reference)
+  const diff = orient(direction, meanA - meanB)
+  const scaleOf = maxMagnitude([meanA, meanB])
+  if (nA < 2 || nB < 2)
+    return { n: Math.min(nA, nB), mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale: scaleOf }
   // Standard errors of the arms, then everything relative to the larger one: no squaring underflows.
   const seA = stableSd(candidate) / Math.sqrt(nA)
   const seB = stableSd(reference) / Math.sqrt(nB)
   const scale = Math.max(seA, seB)
   const n = Math.min(nA, nB)
   if (scale === 0) {
-    return { n, mean: diff, sd: 0, se: 0, df: nA + nB - 2 }
+    return { n, mean: diff, sd: 0, se: 0, df: nA + nB - 2, scale: scaleOf }
   }
-  if (!Number.isFinite(scale)) return { n, mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN }
+  if (!Number.isFinite(scale)) return { n, mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale: scaleOf }
   const qA = (seA / scale) ** 2
   const qB = (seB / scale) ** 2
   const se = scale * Math.sqrt(qA + qB)
   const df = (qA + qB) ** 2 / (qA ** 2 / (nA - 1) + qB ** 2 / (nB - 1))
-  return { n, mean: diff, sd: se, se, df }
+  return { n, mean: diff, sd: se, se, df, scale: scaleOf }
 }
 
 /**
@@ -169,13 +188,13 @@ export function pairedCaseDifferences(
   metric: string,
   candidate: CaseMeans,
   reference: CaseMeans,
-): { caseId: string; diff: number }[] {
-  const out: { caseId: string; diff: number }[] = []
+): { caseId: string; diff: number; magnitude: number }[] {
+  const out: { caseId: string; diff: number; magnitude: number }[] = []
   for (const caseId of Object.keys(candidate).sort()) {
     const a = Object.hasOwn(candidate, caseId) ? candidate[caseId]?.[metric] : undefined
     const b = Object.hasOwn(reference, caseId) ? reference[caseId]?.[metric] : undefined
     if (a === undefined || b === undefined) continue
-    out.push({ caseId, diff: orient(direction, a - b) })
+    out.push({ caseId, diff: orient(direction, a - b), magnitude: maxMagnitude([a, b]) })
   }
   return out
 }
@@ -200,14 +219,14 @@ export function lossUpperBound(c: Comparison, level: number): number {
  */
 export function pImprovement(c: Comparison, threshold: number): number {
   if (!hasInterval(c)) return Number.NaN
-  if (c.se === 0) return exceeds(c.mean, threshold) ? 0 : 1
+  if (c.se === 0) return exceeds(c.mean, threshold, c.scale) ? 0 : 1
   return 1 - tCdf((c.mean - threshold) / c.se, c.df)
 }
 
 /** One-sided p-value of H0 "loss <= 0" against "loss > 0", that is "gain >= 0" against "gain < 0". */
 export function pRegression(c: Comparison): number {
   if (!hasInterval(c)) return Number.NaN
-  if (c.se === 0) return c.mean < 0 ? 0 : 1
+  if (c.se === 0) return exceeds(-c.mean, 0, c.scale) ? 0 : 1
   return tCdf(c.mean / c.se, c.df)
 }
 
@@ -225,7 +244,7 @@ export function holm(p: readonly number[], alpha: number): HolmResult {
     running = Math.max(running, Math.min(1, (p.length - rank) * value))
     adjusted[i] = running
   })
-  return { adjusted, reject: adjusted.map((a) => a <= alpha) }
+  return { adjusted, reject: adjusted.map((a) => atMostWithin(a, alpha)) }
 }
 
 // ---------------------------------------------------------------- target verdicts
@@ -320,10 +339,10 @@ export function evaluateTargets(targets: readonly TargetInput[], options: GateSt
       if (c === undefined) return
       if (intervals) {
         perSplitUp.set(key, rejected[i] === true)
-        perSplitDown.set(key, pRegression(c) <= alpha)
+        perSplitDown.set(key, atMostWithin(pRegression(c), alpha))
       } else {
-        perSplitUp.set(key, exceeds(c.mean, t.minEffect))
-        perSplitDown.set(key, exceeds(-c.mean, t.minEffect))
+        perSplitUp.set(key, exceeds(c.mean, t.minEffect, c.scale))
+        perSplitDown.set(key, exceeds(-c.mean, t.minEffect, c.scale))
       }
     })
   }
