@@ -2511,6 +2511,36 @@ var PI_FILE_KEYS = {
 var COMPLETING = new Set(["ask_image", "ask_file", "path", "tags"]);
 var CURSOR_MARKER = "\x1B_pi:c\x07";
 var STARRED_KINDS = new Set(["pick_one", "show_options", "pick_many", "confirm", "thumbs", "review", "show_diff", "emoji_react"]);
+function windowRows(total, room, top, markers) {
+  if (!markers)
+    return Math.min(room, total - top);
+  const above = top > 0 ? 1 : 0;
+  const rest = room - above;
+  return top + rest >= total ? total - top : Math.max(1, rest - 1);
+}
+function windowTop(total, room, current, start, end, anchor = -1, span = 1, markers = true) {
+  const last = Math.max(0, total - 1);
+  const shows = (top, from, to) => from >= top && to <= top + windowRows(total, room, top, markers);
+  const nearest = (from, to) => {
+    let best;
+    for (let top = 0;top <= Math.min(from, last); top++)
+      if (shows(top, from, to) && (best === undefined || Math.abs(top - current) < Math.abs(best - current)))
+        best = top;
+    return best;
+  };
+  const whole = nearest(start, end);
+  if (whole !== undefined)
+    return whole;
+  if (anchor < 0 || shows(start, anchor, anchor + span))
+    return Math.min(start, last);
+  for (let top = start;top <= Math.min(anchor, last); top++)
+    if (shows(top, anchor, anchor + span))
+      return top;
+  for (let top = start;top <= Math.min(anchor, last); top++)
+    if (shows(top, anchor, anchor + 1))
+      return top;
+  return Math.min(anchor, last);
+}
 function fitChrome(rows, chrome, minBody = 3) {
   const { border, title, errors, hints, shortHints } = chrome;
   const firstTitle = title.slice(0, 1);
@@ -2881,34 +2911,18 @@ class ParleyPanel {
       this.#top = 0;
       return lines;
     }
-    const markers = room >= 3;
-    const inner = markers ? room - 2 : Math.max(1, room);
-    if (start < this.#top || end - start > inner)
-      this.#top = start;
-    else if (end > this.#top + inner)
-      this.#top = end - inner;
-    if (cursor >= 0) {
-      if (cursor + span > this.#top + inner)
-        this.#top = Math.min(cursor + span, lines.length) - inner;
-      this.#top = Math.min(this.#top, cursor);
+    if (room < 3) {
+      this.#top = windowTop(lines.length, room, this.#top, start, end, cursor, span, false);
+      return lines.slice(this.#top, this.#top + room);
     }
-    this.#top = Math.max(0, Math.min(this.#top, lines.length - inner));
-    if (!markers)
-      return lines.slice(this.#top, this.#top + inner);
+    this.#top = windowTop(lines.length, room, this.#top, start, end, cursor, span, true);
+    const rows = windowRows(lines.length, room, this.#top, true);
+    const below = lines.length - this.#top - rows;
     const dim = (text) => this.theme.fg("dim", text);
-    if (this.#top === 0) {
-      const shown = lines.slice(0, room - 1);
-      return [...shown, dim(`\u2193 ${plural(lines.length - shown.length, "more line")} below`)];
-    }
-    if (this.#top + room - 1 >= lines.length) {
-      this.#top = lines.length - (room - 1);
-      return [dim(`\u2191 ${plural(this.#top, "more line")} above`), ...lines.slice(this.#top)];
-    }
-    const below = lines.length - this.#top - inner;
     return [
-      dim(`\u2191 ${plural(this.#top, "more line")} above`),
-      ...lines.slice(this.#top, this.#top + inner),
-      dim(`\u2193 ${plural(below, "more line")} below`)
+      ...this.#top > 0 ? [dim(`\u2191 ${plural(this.#top, "more line")} above`)] : [],
+      ...lines.slice(this.#top, this.#top + rows),
+      ...below > 0 ? [dim(`\u2193 ${plural(below, "more line")} below`)] : []
     ];
   }
   render(width) {
@@ -3256,18 +3270,16 @@ var OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" };
 class PanelPlaceholder {
   panel;
   overlay;
-  #focused = false;
   constructor(panel, overlay) {
     this.panel = panel;
     this.overlay = overlay;
   }
   get focused() {
-    return this.#focused;
+    return this.panel.focused;
   }
   set focused(value) {
-    this.#focused = value;
-    if (value)
-      this.overlay.focus();
+    this.panel.focused = value;
+    this.panel.refresh();
   }
   render() {
     return [];
@@ -3303,7 +3315,7 @@ function piSurface(kit) {
         shown = custom.call(ui, (tui, theme, _keybindings, done) => {
           finish = () => done(undefined);
           panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: () => done(undefined) }, request.state);
-          const overlay = tui.showOverlay(panel, OVERLAY);
+          const overlay = tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true });
           if (closing)
             queueMicrotask(() => done(undefined));
           return new PanelPlaceholder(panel, overlay);

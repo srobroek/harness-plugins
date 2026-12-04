@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import * as piTui from "@earendil-works/pi-tui"
 import type { Question } from "../shared/questions.ts"
 import { type Round, view } from "../shared/rounds.ts"
-import { keyName, newPanelState, type PanelState, ParleyPanel, panelHints, surfaceFrom, type TuiKit } from "./panel.ts"
+import { keyName, newPanelState, type PanelState, ParleyPanel, panelHints, surfaceFrom, type TuiKit, windowRows, windowTop } from "./panel.ts"
 import { PiParley } from "./session.ts"
 
 /** Raw terminal input, as pi hands it to `handleInput`. */
@@ -333,10 +333,12 @@ describe("ParleyPanel keyboard", () => {
   })
 
   test("on a 30×12 terminal a confirm with a four-line prompt keeps its title", async () => {
-    const ship: Question = { id: "ship", title: "Ship?", kind: "confirm", body: "One.\nTwo.\nThree.\nFour.", recommended: "no", rationale: "Wait." }
-    const { screen } = await open([ship, name], newPanelState(), 12)
-    for (const text of ["Ship?", "One.", "No"]) expect(screen(30)).toContain(text)
-    expect(screen(30).split("\n").length).toBeLessThanOrEqual(12)
+    for (const title of ["Ship?", "Ship the release today?"]) {
+      const ship: Question = { id: "ship", title, kind: "confirm", body: "One.\nTwo.\nThree.\nFour.", recommended: "no", rationale: "Wait." }
+      const { screen } = await open([ship, name], newPanelState(), 12)
+      for (const text of ["Q1 Ship", "One.", "No"]) expect(screen(30)).toContain(text)
+      expect(screen(30).split("\n").length).toBeLessThanOrEqual(12)
+    }
   })
 
   test("a panel that lost focus to a newer dialog draws nothing until it gets the focus back", async () => {
@@ -368,6 +370,25 @@ describe("ParleyPanel keyboard", () => {
     const long: Question = { ...db, body: "A ".repeat(200), options: [{ id: "a", label: "x".repeat(120) }, { id: "b", label: "B" }], recommended: "a" }
     const { panel } = await open([long, name])
     for (const width of [20, 50, 120]) for (const line of panel.render(width)) expect(piTui.visibleWidth(line)).toBeLessThanOrEqual(width)
+  })
+})
+
+describe("windowTop", () => {
+  test("keeps a card that fits whole, moving as little as possible", () => {
+    // 20 lines, 6 rows: a card at 8..11 fits with both markers (4 rows).
+    expect(windowTop(20, 6, 0, 8, 12)).toBe(8)
+    expect(windowTop(20, 6, 9, 8, 12)).toBe(8)
+  })
+  test("counts only the markers a position needs", () => {
+    // From the top, 6 rows show 5 lines and one “more below” marker: a card at 0..5 fits.
+    expect(windowTop(20, 6, 3, 0, 5)).toBe(0)
+  })
+  test("a card too tall starts at its heading unless the anchor needs it to move", () => {
+    expect(windowTop(40, 6, 0, 10, 30)).toBe(10)
+    expect(windowTop(40, 6, 0, 10, 30, 20)).toBeGreaterThan(10)
+    const top = windowTop(40, 6, 0, 10, 30, 20, 2)
+    expect(top).toBeLessThanOrEqual(20)
+    expect(top + windowRows(40, 6, top, true)).toBeGreaterThanOrEqual(22)
   })
 })
 
@@ -451,6 +472,24 @@ describe("panel surface", () => {
     open?.close()
     await tick()
     expect(tui.hasOverlayEntries).toBe(false)
+  })
+
+  test("two newer dialogs opened one after the other each keep the keys", async () => {
+    const { tui, ui, placeholder } = piScreen()
+    surfaceFrom(piTui)?.open(ui, request([]))
+    await tick()
+    const keys: string[] = []
+    const dialog = (name: string) => ({ focused: false, render: () => [name], invalidate() {}, handleInput: (data: string) => keys.push(`${name}:${data}`) })
+    const first = dialog("a")
+    const second = dialog("b")
+    tui.setFocus(first)
+    // pi unmounts the first dialog before it focuses the second.
+    tui.setFocus(null)
+    tui.setFocus(second)
+    expect(second.focused).toBe(true)
+    expect(keys).toEqual([])
+    expect((placeholder() as unknown as { panel: { focused: boolean; render(width: number): string[] } }).panel.focused).toBe(false)
+    expect((placeholder() as unknown as { panel: { render(width: number): string[] } }).panel.render(80)).toEqual([])
   })
 
   test("reports a built panel gone once it closes", async () => {

@@ -98,6 +98,49 @@ const CURSOR_MARKER = "\x1b_pi:c\x07"
 /** Kinds whose answer rows mark the recommendation with ★, so a compact card can leave out the “Recommended” line. */
 const STARRED_KINDS: ReadonlySet<string> = new Set(["pick_one", "show_options", "pick_many", "confirm", "thumbs", "review", "show_diff", "emoji_react"])
 
+/**
+ * How many of `total` lines a window of `room` rows shows from line `top`: with `markers`, a “more above” row when
+ * `top` is past the start, and a “more below” row when lines are left after the window.
+ */
+export function windowRows(total: number, room: number, top: number, markers: boolean): number {
+  if (!markers) return Math.min(room, total - top)
+  const above = top > 0 ? 1 : 0
+  const rest = room - above
+  return top + rest >= total ? total - top : Math.max(1, rest - 1)
+}
+
+/**
+ * The first line a window of `room` rows over `total` lines starts at. It keeps the focused card [start, end) whole
+ * when the card fits, moving as little as possible from `current`; otherwise it starts at the card, then moves just
+ * far enough to show the `span` rows from `anchor` (the editor cursor, the active answer or the material page), or
+ * at least the anchor row itself.
+ */
+export function windowTop(
+  total: number,
+  room: number,
+  current: number,
+  start: number,
+  end: number,
+  anchor = -1,
+  span = 1,
+  markers = true,
+): number {
+  const last = Math.max(0, total - 1)
+  const shows = (top: number, from: number, to: number) => from >= top && to <= top + windowRows(total, room, top, markers)
+  const nearest = (from: number, to: number) => {
+    let best: number | undefined
+    for (let top = 0; top <= Math.min(from, last); top++)
+      if (shows(top, from, to) && (best === undefined || Math.abs(top - current) < Math.abs(best - current))) best = top
+    return best
+  }
+  const whole = nearest(start, end)
+  if (whole !== undefined) return whole
+  if (anchor < 0 || shows(start, anchor, anchor + span)) return Math.min(start, last)
+  for (let top = start; top <= Math.min(anchor, last); top++) if (shows(top, anchor, anchor + span)) return top
+  for (let top = start; top <= Math.min(anchor, last); top++) if (shows(top, anchor, anchor + 1)) return top
+  return Math.min(anchor, last)
+}
+
 /** The rows around the cards: the top border, the title, errors, key hints and the bottom border. */
 export interface Chrome {
   readonly border: string
@@ -513,33 +556,18 @@ export class ParleyPanel implements Component, Focusable {
       this.#top = 0
       return lines
     }
-    // Leave a row for each scroll marker, when there is room for them.
-    const markers = room >= 3
-    const inner = markers ? room - 2 : Math.max(1, room)
-    if (start < this.#top || end - start > inner) this.#top = start
-    else if (end > this.#top + inner) this.#top = end - inner
-    if (cursor >= 0) {
-      if (cursor + span > this.#top + inner) this.#top = Math.min(cursor + span, lines.length) - inner
-      // The cursor row itself wins over the row under it when the window has room for only one.
-      this.#top = Math.min(this.#top, cursor)
+    if (room < 3) {
+      this.#top = windowTop(lines.length, room, this.#top, start, end, cursor, span, false)
+      return lines.slice(this.#top, this.#top + room)
     }
-    this.#top = Math.max(0, Math.min(this.#top, lines.length - inner))
-    if (!markers) return lines.slice(this.#top, this.#top + inner)
-    // A side with nothing beyond it needs no marker, and its row shows content instead.
+    this.#top = windowTop(lines.length, room, this.#top, start, end, cursor, span, true)
+    const rows = windowRows(lines.length, room, this.#top, true)
+    const below = lines.length - this.#top - rows
     const dim = (text: string) => this.theme.fg("dim", text)
-    if (this.#top === 0) {
-      const shown = lines.slice(0, room - 1)
-      return [...shown, dim(`↓ ${plural(lines.length - shown.length, "more line")} below`)]
-    }
-    if (this.#top + room - 1 >= lines.length) {
-      this.#top = lines.length - (room - 1)
-      return [dim(`↑ ${plural(this.#top, "more line")} above`), ...lines.slice(this.#top)]
-    }
-    const below = lines.length - this.#top - inner
     return [
-      dim(`↑ ${plural(this.#top, "more line")} above`),
-      ...lines.slice(this.#top, this.#top + inner),
-      dim(`↓ ${plural(below, "more line")} below`),
+      ...(this.#top > 0 ? [dim(`↑ ${plural(this.#top, "more line")} above`)] : []),
+      ...lines.slice(this.#top, this.#top + rows),
+      ...(below > 0 ? [dim(`↓ ${plural(below, "more line")} below`)] : []),
     ]
   }
 
@@ -902,7 +930,7 @@ type Custom = (
 ) => unknown
 
 /** The part of pi-tui's overlay API the surface uses. */
-type OverlayHost = { showOverlay(component: Component, options: typeof OVERLAY): { hide(): void; focus(): void } }
+type OverlayHost = { showOverlay(component: Component, options: typeof OVERLAY & { nonCapturing: true }): { hide(): void } }
 
 /**
  * The panel shows as a full-width overlay at the bottom of the screen. Inline, it would share pi's input dock with
@@ -912,28 +940,26 @@ type OverlayHost = { showOverlay(component: Component, options: typeof OVERLAY):
 export const OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" } as const
 
 /**
- * The component pi stacks with its other dialogs while the round is open. It draws nothing; it shows the panel as an
- * overlay and hands the focus on to it. pi's dialog stack then orders the panel against other dialogs as it did when
- * the panel itself was inline: a newer dialog takes the focus (the panel hides), and when that dialog closes pi
- * focuses this placeholder again, which gives the focus back to the panel. An older dialog closing changes nothing.
+ * The component pi stacks with its other dialogs while the round is open. It draws nothing, shows the panel as a
+ * non-capturing overlay, and keeps the keyboard focus itself: pi's dialog stack orders it against other dialogs
+ * exactly as when the panel itself was inline. Its focus and keys go to the panel; a panel that lost the focus to a
+ * newer dialog draws nothing, so that dialog shows.
  */
 export class PanelPlaceholder implements Component, Focusable {
-  #focused = false
   constructor(
     readonly panel: ParleyPanel,
-    readonly overlay: { hide(): void; focus(): void },
+    readonly overlay: { hide(): void },
   ) {}
   get focused() {
-    return this.#focused
+    return this.panel.focused
   }
   set focused(value: boolean) {
-    this.#focused = value
-    if (value) this.overlay.focus()
+    this.panel.focused = value
+    this.panel.refresh()
   }
   render(): string[] {
     return []
   }
-  /** Keys that reach the placeholder before the overlay takes the focus belong to the panel. */
   handleInput(data: string) {
     this.panel.handleInput(data)
   }
@@ -968,7 +994,7 @@ export function piSurface(kit: TuiKit): PanelSurface {
           (tui, theme, _keybindings, done) => {
             finish = () => done(undefined)
             panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: () => done(undefined) }, request.state)
-            const overlay = tui.showOverlay(panel, OVERLAY)
+            const overlay = tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true })
             // Closed before the host built the panel: finish as soon as it shows.
             if (closing) queueMicrotask(() => done(undefined))
             return new PanelPlaceholder(panel, overlay)
