@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, sep } from "node:path"
-import { armsForRound, buildSchedule, dropStage, promoteStage, type RunnerConfig, recoverPromotions, runMeasurement } from "./runner.ts"
+import { armsForRound, buildSchedule, dropStage, promoteStage, type RunnerConfig, recoverPromotions, runMeasurement, settleInflight } from "./runner.ts"
 import { checkoutCommit, commitAttempt, createRunWorkspace, type RunWorkspace, restoreBranch } from "./workspace.ts"
 
 // Each test starts a handful of short shell processes (a few tens of ms each; the slowest test
@@ -291,7 +291,8 @@ describe("fresh output per execution", () => {
     await runMeasurement(config({ ...t, command, reps: 1 }))
     const lines = launches(t.dir)
     expect(lines[0]).not.toBe(lines[2])
-    expect([lines[1], lines[3]]).toEqual(["0", "0"])
+    // Only the runner's own attempt record is there: nothing an earlier execution left.
+    expect([lines[1], lines[3]]).toEqual(["1", "1"])
   })
 
   test("case ids that sanitize alike get distinct output directories", async () => {
@@ -1056,4 +1057,149 @@ describe("review 943ba937: promotion cleanup, attempt ids and staged traces", ()
     const gone = await runMeasurement(config({ ...base, onlySlots: [] }))
     expect(gone.traceViolations).toEqual([])
   })
+})
+
+describe("review 754c6bfc: crash recovery, retained traces and journaled retries", () => {
+  const RUNNER = join(import.meta.dir, "runner.ts")
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const waitFor = async (what: string, ok: () => boolean, ms = 15_000): Promise<void> => {
+    for (let waited = 0; !ok(); waited += 25) {
+      if (waited > ms) throw new Error(`timed out waiting for ${what}`)
+      await new Promise((r) => setTimeout(r, 25))
+    }
+  }
+  const records = (runDir: string): string[] => {
+    const dir = join(runDir, ".inflight")
+    return existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith(".json")) : []
+  }
+
+  test("a crashed runner's harness is killed and its trace judged before the next checkout", async () => {
+    const t = fresh()
+    const pidFile = join(t.dir, "harness.pid")
+    const command = `echo $$ > "${pidFile}"; echo '[]' > "$RATCHET_OUT/trace.json"; sleep 60`
+    const script = `import { runMeasurement } from ${JSON.stringify(RUNNER)}
+await runMeasurement({ run: "r1", command: ${JSON.stringify(command)}, runDir: ${JSON.stringify(t.runDir)}, arms: [{ variant: "v1", cwd: ${JSON.stringify(t.cwd)} }], cases: ["default"], reps: 1, interleave: false, batch: false, timeoutMs: 120000, concurrency: 1 })`
+    const child = Bun.spawn(["bun", "-e", script], { stdout: "ignore", stderr: "ignore" })
+    await waitFor("the harness to start", () => existsSync(pidFile) && records(t.runDir).length === 1)
+    const harness = Number(readFileSync(pidFile, "utf8").trim())
+    await waitFor(
+      "the record to name the process group",
+      () => JSON.parse(readFileSync(join(t.runDir, ".inflight", records(t.runDir)[0] as string), "utf8")).pid === harness,
+    )
+    child.kill("SIGKILL") // the crash: the harness, in its own process group, survives
+    await child.exited
+    expect(alive(harness)).toBe(true)
+
+    const sawAlive: boolean[] = []
+    const result = await runMeasurement(
+      config({
+        ...t,
+        command: "echo METRIC m=1",
+        reps: 1,
+        arms: [{ variant: "v1", cwd: t.cwd, commit: "abc" }],
+        checkout: () => {
+          sawAlive.push(alive(harness))
+        },
+      }),
+    )
+    expect(sawAlive).toEqual([false])
+    expect(records(t.runDir)).toEqual([])
+    // The orphan's held-out trace was found although nothing had indexed it, and it still counts after a clean run.
+    expect(result.traceViolations.map((v) => v.case)).toEqual(["default"])
+    expect(existsSync(result.traceViolations[0]?.path as string)).toBe(true)
+    expect(readFileSync(join(t.runDir, "v1", "traces.jsonl"), "utf8")).toContain('"default"')
+  })
+
+  test("a group that ignores SIGTERM is killed with SIGKILL after the grace period, and confirmed gone", async () => {
+    const t = fresh()
+    const leader = Bun.spawn(["sh", "-c", "trap '' TERM; while :; do sleep 1; done"], { detached: true, stdout: "ignore", stderr: "ignore" })
+    await new Promise((r) => setTimeout(r, 200)) // let the trap install
+    const attemptDir = join(t.runDir, "v1", "out", "seg", "0", "0")
+    mkdirSync(attemptDir, { recursive: true })
+    writeFileSync(join(attemptDir, "attempt.json"), JSON.stringify({ variant: "v1", cases: ["x"], traceCases: [], rep: 0 }))
+    writeFileSync(join(attemptDir, "trace.json"), "[]")
+    mkdirSync(join(t.runDir, ".inflight"), { recursive: true })
+    const rec = { owner: { pid: 2_000_000_000 }, pid: leader.pid, startedAt: new Date().toISOString(), attemptDir, variant: "v1", cases: ["x"], rep: 0 }
+    writeFileSync(join(t.runDir, ".inflight", "0.json"), JSON.stringify(rec))
+    await settleInflight(t.runDir, 200)
+    await leader.exited
+    expect(alive(leader.pid)).toBe(false)
+    expect(records(t.runDir)).toEqual([])
+    expect(readFileSync(join(t.runDir, "v1", "traces.jsonl"), "utf8")).toContain('"x"')
+  })
+
+  test("a record whose owner is another running process is refused, not killed", async () => {
+    const t = fresh()
+    mkdirSync(join(t.runDir, ".inflight"), { recursive: true })
+    const rec = { owner: { pid: process.ppid }, pid: null, startedAt: "", attemptDir: join(t.runDir, "none"), variant: "v1", cases: [], rep: 0 }
+    writeFileSync(join(t.runDir, ".inflight", "0.json"), JSON.stringify(rec))
+    await expect(settleInflight(t.runDir)).rejects.toThrow("refusing to touch the worktree")
+    expect(records(t.runDir)).toEqual(["0.json"])
+  })
+
+  test("a normal execution leaves no in-flight record, and an attempt records its slots before it runs", async () => {
+    const t = fresh()
+    const r = await runMeasurement(config({ ...t, command: 'cat "$RATCHET_OUT/attempt.json" > "$LAUNCH_LOG.meta"; echo METRIC m=1', reps: 1 }))
+    expect(r.results.v1).toHaveLength(1)
+    expect(records(t.runDir)).toEqual([])
+    expect(JSON.parse(readFileSync(join(t.dir, "launch.log.meta"), "utf8"))).toEqual({ variant: "v1", cases: ["default"], traceCases: [], rep: 0 })
+  })
+
+  test("recovery scans every retained attempt directory, indexed or not, live or staged", async () => {
+    const t = fresh()
+    const plant = (base: string, id: string, traceCases: string[]) => {
+      const dir = join(base, "v1", "out", "seg", "0", id)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, "attempt.json"), JSON.stringify({ variant: "v1", cases: ["test"], traceCases, rep: 0 }))
+      writeFileSync(join(dir, "trace.json"), "[]")
+      return join(dir, "trace.json")
+    }
+    const live = plant(t.runDir, "40", [])
+    const staged = plant(join(t.runDir, ".staging", "s"), "41", [])
+    plant(join(t.runDir, ".staging", "other"), "42", ["test"]) // a trace case may have one
+    const r = await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 1 }))
+    expect(r.traceViolations.map((v) => v.path)).toEqual([live])
+    // The staged finding is indexed in its stage, so a measurement of that stage, and its promotion, carry it.
+    expect(readFileSync(join(t.runDir, ".staging", "s", "v1", "traces.jsonl"), "utf8")).toContain('"test"')
+    const inStage = await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 1, stage: "s", onlySlots: [] }))
+    expect(inStage.traceViolations.map((v) => v.path).sort()).toEqual([live, staged].sort())
+    expect(existsSync(join(t.runDir, ".staging", "other", "v1", "traces.jsonl"))).toBe(false)
+    // A later clean retry does not hide them.
+    const again = await runMeasurement(config({ ...t, command: "echo METRIC m=2", reps: 1, onlySlots: [{ case: "default", rep: 0, variant: "v1" }] }))
+    expect(again.traceViolations.map((v) => v.path)).toContain(live)
+  })
+
+  for (const step of ["journaled", "results-published", "errors-published"] as const) {
+    test(`a retry of a scored slot that times out, interrupted after "${step}", leaves the old score or the new timeout row, never neither`, async () => {
+      const t = fresh()
+      const base = { ...t, reps: 1 }
+      await runMeasurement(config({ ...base, command: "echo METRIC m=1" }))
+      const retry = { ...base, command: "sleep 5", timeoutMs: 200, onlySlots: [{ case: "default", rep: 0, variant: "v1" }] }
+      await expect(
+        runMeasurement(
+          config({
+            ...retry,
+            onPublishStep: (s) => {
+              if (s === step) throw new Error("crash")
+            },
+          }),
+        ),
+      ).rejects.toThrow("crash")
+      const read = (name: string) => (existsSync(join(t.runDir, "v1", name)) ? readFileSync(join(t.runDir, "v1", name), "utf8") : "")
+      // Before the restart a crash after the journal may have applied half of it; recovery repairs that.
+      if (step === "journaled") expect(read("results.jsonl")).toContain('"m":1')
+      // The restart: any call on the run directory replays the journal.
+      await runMeasurement(config({ ...base, command: "echo METRIC m=9", onlySlots: [] }))
+      expect(read("results.jsonl")).not.toContain('"m":1')
+      expect(read("errors.jsonl")).toContain('"timeout"')
+      expect(existsSync(join(t.runDir, ".journal")) ? readdirSync(join(t.runDir, ".journal")) : []).toEqual([])
+    })
+  }
 })
