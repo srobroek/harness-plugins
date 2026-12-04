@@ -6098,9 +6098,7 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
       return null;
     }
     if (!this.publishOwned) {
-      s.publishRequested = false;
-      this.save(s);
-      return fail(PUBLICATION_INTERRUPTED);
+      return this.interruptedPublication();
     }
     const origin = this.deferredAbort?.signal;
     this.deferredAbort = undefined;
@@ -6163,26 +6161,30 @@ Nothing was published: ${why}. The report is local; pick a member and push its b
     try {
       p = await this.publish(signal);
     } finally {
-      const cur = this.state();
-      if (cur.publishRequested) {
-        cur.publishRequested = false;
-        this.save(cur);
-      }
+      this.abandonPublication();
     }
-    if (signal?.aborted && !this.state().published)
-      this.revokePick();
     return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked.text ? `
 ${picked.text}` : ""}
 ${p.text}`, details: { ...out.details, ...p.details } };
   }
   interruptedPublication() {
+    this.abandonPublication();
+    return fail(PUBLICATION_INTERRUPTED);
+  }
+  abandonPublication() {
     const cur = this.state();
+    if (cur.published) {
+      if (cur.publishRequested) {
+        cur.publishRequested = false;
+        this.save(cur);
+      }
+      return;
+    }
     if (cur.publishRequested) {
       cur.publishRequested = false;
       this.save(cur);
     }
     this.revokePick();
-    return fail(PUBLICATION_INTERRUPTED);
   }
   revokePick() {
     const cur = this.state();

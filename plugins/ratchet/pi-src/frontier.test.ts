@@ -919,6 +919,55 @@ describe("frontier run on a temporary repository", () => {
     expect(all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
   })
 
+  test("a report write that throws leaves no pick behind: the retried finish asks again", async () => {
+    const { h, all } = await deferredFinish("fd-w1", { pr: "ready" })
+    const report = reportPath(h.run.state().worktree, "fd-w1")
+    rmSync(report, { force: true })
+    mkdirSync(report)
+    const first = pickCtx("m1")
+    await expect(h.run.publishIfRequested(undefined, first)).rejects.toThrow()
+    expect(first.asked).toHaveLength(1)
+    expect(h.run.state().publishRequested).toBe(false)
+    expect(h.run.state().frontier?.pick).toBeUndefined()
+    expect(all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+    rmSync(report, { recursive: true })
+    const retry = pickCtx("m1")
+    const out = await h.run.finishAndPublish(undefined, retry)
+    expect(retry.asked).toHaveLength(1)
+    expect(out.text).toContain("Frontier pick: m1")
+  })
+
+  test("an unowned (reloaded) publication clears both the marker and the pick", async () => {
+    const { h } = await deferredFinish("fd-w2", { pr: "ready" })
+    const s = h.run.state()
+    ;(s.frontier as NonNullable<typeof s.frontier>).pick = { id: "m1", channel: "test" }
+    h.run.save(s)
+    const run2 = Run.open(h.run.worktree, "fd-w2", { ...h.deps, authority: new ApprovalAuthority() }) as Run
+    expect(run2.state().publishRequested).toBe(true)
+    const out = await run2.publishIfRequested(undefined, pickCtx("m1"))
+    expect(out?.text).toContain("publication interrupted")
+    expect(run2.state().publishRequested).toBe(false)
+    expect(run2.state().frontier?.pick).toBeUndefined()
+  })
+
+  test("a cancel while the holdout is awaited revokes the persisted pick", async () => {
+    const marker = join(root, "fd-w3.started")
+    const { h, all } = await deferredFinish("fd-w3", { pr: "ready", final_cases: ["f1"], command: `sh -c 'touch ${marker}; sleep 30; echo METRIC score=1'` })
+    const abort = new AbortController()
+    const pending = h.run.publishIfRequested(abort.signal, pickCtx("m1"))
+    for (let i = 0; i < 300 && !existsSync(marker); i++) await new Promise((r) => setTimeout(r, 50))
+    // The holdout is running and the pick is on record before the cancel.
+    expect(existsSync(marker)).toBe(true)
+    expect(h.run.state().frontier?.pick?.id).toBe("m1")
+    abort.abort()
+    const out = await pending
+    expect(out?.ok).toBe(false)
+    expect(h.run.state().frontier?.pick).toBeUndefined()
+    expect(h.run.state().publishRequested).toBe(false)
+    expect(h.run.state().published).toBeUndefined()
+    expect(all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+  })
+
   test("aborting the deferred pick dismisses the host dialog through the select signal", async () => {
     const all: string[][] = []
     const runCmd: Deps["runCmd"] = (cmd, args, cwd) => {

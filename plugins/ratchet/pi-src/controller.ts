@@ -1336,9 +1336,7 @@ export class Run {
     }
     if (!this.publishOwned) {
       // A reloaded session: the approval died with the old one and the old publication was stopped, so nothing is resumed.
-      s.publishRequested = false
-      this.save(s)
-      return fail(PUBLICATION_INTERRUPTED)
+      return this.interruptedPublication()
     }
     // The finish that asked for this publication may still be live: its cancellation reaches the pick and the push.
     const origin = this.deferredAbort?.signal
@@ -1403,14 +1401,9 @@ export class Run {
     try {
       p = await this.publish(signal)
     } finally {
-      const cur = this.state()
-      if (cur.publishRequested) {
-        cur.publishRequested = false
-        this.save(cur)
-      }
+      // One cleanup on every exit (throw, abort, early return): until the push succeeds the pick is no consent.
+      this.abandonPublication()
     }
-    // A cancel before the push withdraws the consent the pick gave: a retried finish asks again.
-    if (signal?.aborted && !this.state().published) this.revokePick()
     return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked.text ? `\n${picked.text}` : ""}\n${p.text}`, details: { ...out.details, ...p.details } }
   }
 
@@ -1418,13 +1411,25 @@ export class Run {
 
   /** The publication was stopped by a shutdown: clear the marker so a rerun starts clean. */
   private interruptedPublication(): Outcome {
+    this.abandonPublication()
+    return fail(PUBLICATION_INTERRUPTED)
+  }
+
+  /** The one cleanup of a publication that did not push: clear the request marker and withdraw the pick. A published run keeps both as written. */
+  private abandonPublication(): void {
     const cur = this.state()
+    if (cur.published) {
+      if (cur.publishRequested) {
+        cur.publishRequested = false
+        this.save(cur)
+      }
+      return
+    }
     if (cur.publishRequested) {
       cur.publishRequested = false
       this.save(cur)
     }
     this.revokePick()
-    return fail(PUBLICATION_INTERRUPTED)
   }
 
   /** A cancel is not consent to publish: forget the recorded pick (the results and pick.md stay) so the user is asked again. */
