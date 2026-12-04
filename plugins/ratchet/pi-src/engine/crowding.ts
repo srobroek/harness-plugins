@@ -3,7 +3,7 @@
  * Values are oriented so that higher is better. `seq` orders members by age: a lower `seq` is older.
  */
 
-import { toleranceFor } from "./tolerance.ts"
+import { add, compare, div, nearlyEqual, type Rat, ratOf, sub, ZERO } from "./exact.ts"
 
 export type Point = { id: string; seq: number; values: readonly number[] }
 
@@ -31,7 +31,7 @@ export function axisOf(lo: number, hi: number): { scale: number; range: number }
  * value, which is oldest-last: both endpoints then hold the oldest member of their value, and the
  * distance and eviction code reads the same endpoints.
  */
-function sortedByTarget(points: readonly Point[], t: number): Point[] {
+export function sortedByTarget(points: readonly Point[], t: number): Point[] {
   const sorted = [...points].sort(compareTarget(t))
   const top = sorted[sorted.length - 1]?.values[t] ?? 0
   let start = sorted.length
@@ -94,11 +94,63 @@ export function canonicalSum(terms: readonly number[]): number {
   return [...terms].sort((a, b) => a - b).reduce((sum, x) => sum + x, 0)
 }
 
+/** An exact crowding score: a fraction, or `INF` for an extreme that counts as infinitely far. */
+type ExactScore = Rat | "INF"
+const INF = "INF"
+
+/**
+ * Exact crowding distances by id, in rational arithmetic: the same sums as `crowdingDistances` with no
+ * rounding at all. `INF` marks a member that is an extreme of a target while extremes count
+ * (`infinite`). `undefined` when a value is not finite.
+ */
+export function exactCrowdingDistances(
+  points: readonly Point[],
+  options: { infinite?: boolean } = {},
+): Map<string, ExactScore> | undefined {
+  const infinite = options.infinite ?? true
+  const out = new Map<string, ExactScore>(points.map((p) => [p.id, ZERO]))
+  const targets = points.reduce((n, p) => Math.max(n, p.values.length), 0)
+  for (let t = 0; t < targets; t++) {
+    const sorted = sortedByTarget(points, t)
+    const first = sorted[0]
+    const last = sorted[sorted.length - 1]
+    if (!first || !last) continue
+    const lo = ratOf(first.values[t] ?? 0)
+    const hi = ratOf(last.values[t] ?? 0)
+    if (!lo || !hi) return undefined
+    if (compare(lo, hi) === 0) continue
+    const range = sub(hi, lo)
+    if (infinite) {
+      out.set(first.id, INF)
+      out.set(last.id, INF)
+    }
+    for (let i = 1; i < sorted.length - 1; i++) {
+      const prev = ratOf(sorted[i - 1]?.values[t] ?? 0)
+      const next = ratOf(sorted[i + 1]?.values[t] ?? 0)
+      const here = sorted[i]
+      const sofar = here ? out.get(here.id) : undefined
+      if (!prev || !next) return undefined
+      if (here && sofar !== INF && sofar !== undefined) out.set(here.id, add(sofar, div(sub(next, prev), range)))
+    }
+  }
+  return out
+}
+
+/** Exact comparison of two crowding scores; every infinite score equals every other one. */
+function compareExact(a: ExactScore, b: ExactScore): -1 | 0 | 1 {
+  if (a === INF || b === INF) return a === b ? 0 : a === INF ? 1 : -1
+  return compare(a, b)
+}
+
 /**
  * Evict members until at most `cap` remain. Each step removes the member with the smallest crowding
- * distance; scores within 8 ULP of the smallest are tied and go to the newest member. The extremes of each target are protected while they fit in
+ * distance; an exact tie goes to the newest member. The extremes of each target are protected while they fit in
  * the cap. When the extremes alone exceed the cap, the victim is chosen among them by their finite
  * crowding distance, computed without the infinity.
+ *
+ * The scores come from floating point. Scores within `NEAR_TIE` of the smallest are recompared in exact
+ * rational arithmetic, so only a true tie falls back on age: a distinct score never loses to age because
+ * of rounding, however large the range.
  */
 export function evictToCap<T extends Point>(points: readonly T[], cap: number): { kept: T[]; evicted: T[] } {
   const kept = [...points]
@@ -108,11 +160,22 @@ export function evictToCap<T extends Point>(points: readonly T[], cap: number): 
     const crowded = extremes.size > cap
     const distance = crowdingDistances(kept, { infinite: !crowded })
     const pool = crowded ? kept.filter((p) => extremes.has(p.id)) : kept
-    // Scores within rounding of the smallest are tied (3/5 summed in two orders differs by an ULP): newest goes.
     const scores = pool.map((p) => ({ p, d: distance.get(p.id) ?? 0 }))
     const least = scores.reduce((m, x) => Math.min(m, x.d), Infinity)
-    const tol = Number.isFinite(least) ? toleranceFor(least) : 0
-    const victim = scores.filter((x) => x.d <= least + tol).reduce<T | undefined>((v, x) => (v === undefined || x.p.seq > v.seq ? x.p : v), undefined)
+    const near = scores.filter((x) => nearlyEqual(x.d, least))
+    let victim: T | undefined
+    if (near.length === 1) victim = near[0]?.p
+    else {
+      const exact = exactCrowdingDistances(kept, { infinite: !crowded })
+      const exactScore = (p: T) => exact?.get(p.id)
+      const minimum = (x: { p: T; d: number }, y: { p: T; d: number }): number => {
+        const a = exactScore(x.p)
+        const b = exactScore(y.p)
+        const order = a !== undefined && b !== undefined ? compareExact(a, b) : Math.sign(x.d - y.d)
+        return order !== 0 ? order : y.p.seq - x.p.seq
+      }
+      victim = near.reduce<{ p: T; d: number } | undefined>((v, x) => (v === undefined || minimum(x, v) < 0 ? x : v), undefined)?.p
+    }
     if (!victim) break
     kept.splice(kept.indexOf(victim), 1)
     evicted.push(victim)

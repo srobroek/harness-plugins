@@ -237,6 +237,40 @@ describe("tied extremes (review P1)", () => {
   })
 })
 
+describe("exact near ties (review fa909e2c)", () => {
+  const N = 2 ** 26
+
+  test("eviction: a distinct score about six ULP above the minimum is not a tie, so the older member goes", () => {
+    const frontier = [
+      member("P", 0, [0, N + 1]),
+      member("B", 1, [N / 16, (15 * N) / 16]),
+      member("C", 2, [N / 8, (9 * N) / 16]),
+      member("E", 3, [N / 4 + 3, N / 8 + 2]),
+      member("F", 4, [N, 0]),
+    ]
+    const r = updateFrontier(frontier, member("D", 5, [(3 * N) / 16, (3 * N) / 8]), 5)
+    expect(ids(r.evicted)).toEqual(["B"])
+    expect(r.joined).toBe(true)
+    expect(ids(r.members)).toContain("D")
+  })
+
+  test("eviction: an exact tie of near-equal float scores still evicts the newest", () => {
+    const frontier = [member("a", 0, [0, 20]), member("B", 1, [1, 17]), member("c", 2, [2, 10]), member("d", 3, [6, 2]), member("e", 4, [20, 0])]
+    expect(ids(evictToCap([...frontier, member("D", 5, [4, 6])], 5).evicted)).toEqual(["D"])
+  })
+
+  test("knee: the strictly closer newer member beats the older one by 2/N^2", () => {
+    const ms = [member("lo", 0, [0, N]), member("hi", 1, [N, 0]), member("old", 2, [N / 2 - 1, N / 2 + 1]), member("new", 3, [N / 2, N / 2])]
+    expect(kneeMember(ms)?.id).toBe("new")
+    expect(kneeMember([...ms].reverse())?.id).toBe("new")
+  })
+
+  test("knee: an exact tie goes to the oldest member", () => {
+    const ms = [member("lo", 0, [0, N]), member("hi", 1, [N, 0]), member("x", 2, [N / 4, (3 * N) / 4]), member("y", 3, [(3 * N) / 4, N / 4])]
+    expect(kneeMember(ms)?.id).toBe("x")
+  })
+})
+
 describe("updateFrontier", () => {
   test("P0: B and the newer D tie at a crowding distance of 3/5 in exact arithmetic: D is evicted", () => {
     const frontier = [member("a", 0, [0, 20]), member("B", 1, [1, 17]), member("c", 2, [2, 10]), member("d", 3, [6, 2]), member("e", 4, [20, 0])]
@@ -433,7 +467,7 @@ describe("knee", () => {
 })
 
 describe("frontier decision", () => {
-  const cmp = (mean: number): Comparison => ({ n: 30, mean, sd: 0.1, se: 0.1 / Math.sqrt(30), df: 29 })
+  const cmp = (mean: number): Comparison => ({ n: 30, mean, sd: 0.1, se: 0.1 / Math.sqrt(30), df: 29, scale: 0 })
   const input = (means: Record<string, number>, extra: Partial<PolicyInput> = {}): PolicyInput => ({
     missingSlots: [],
     failedGates: [],
@@ -466,7 +500,7 @@ describe("frontier decision", () => {
 
 describe("frontier redaction (review P2)", () => {
   test("a test-only gate failure with a train target down reads as not kept", () => {
-    const cmp = (mean: number): Comparison => ({ n: 30, mean, sd: 0.1, se: 0.1 / Math.sqrt(30), df: 29 })
+    const cmp = (mean: number): Comparison => ({ n: 30, mean, sd: 0.1, se: 0.1 / Math.sqrt(30), df: 29, scale: 0 })
     const d = decideFrontier({
       missingSlots: [],
       failedGates: [{ gate: "g", split: "test" }],
