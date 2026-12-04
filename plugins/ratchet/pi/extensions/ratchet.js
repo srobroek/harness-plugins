@@ -15,7 +15,14 @@ var DEFAULT_POLL_MS = 5000;
 var DEFAULT_TIMEOUT_MS = 12 * 60 * 60 * 1000;
 var CALL_TIMEOUT_MS = 60000;
 var MAX_READ_FAILURES = 3;
+var NO_LIVE_INBOX_ENV = "RATCHET_NO_LIVE_INBOX";
+function liveInboxForbidden(env = process.env) {
+  const v = env[NO_LIVE_INBOX_ENV];
+  return v !== undefined && v !== "" && v !== "0" || env.NODE_ENV === "test";
+}
 var execInbox = (args, signal) => new Promise((resolve, reject) => {
+  if (liveInboxForbidden())
+    return reject(new Error(`Refusing to run plannotator: ${NO_LIVE_INBOX_ENV} is set or NODE_ENV is test, so this process must not reach the live Inbox. Inject a fake InboxRun.`));
   execFile("plannotator", args, { encoding: "utf8", timeout: CALL_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, ...signal ? { signal } : {} }, (err, stdout, stderr) => {
     if (err) {
       const code = err.code;

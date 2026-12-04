@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ApprovalAuthority } from "./authority.ts"
@@ -317,5 +317,40 @@ describe("tool schema", () => {
     expect(Object.keys(init.parameters.properties)).not.toContain("final_cases")
     expect(JSON.stringify(init.parameters.properties.pr)).not.toContain("ready")
     expect(JSON.stringify(init.parameters.properties.pr)).not.toContain("draft")
+  })
+})
+
+describe("the live Inbox is never reached from a test", () => {
+  test("createRatchet without an injected Inbox runner never spawns plannotator: approval falls back to the dialog", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "ratchet-fakebin-"))
+    const marker = join(bin, "spawned")
+    // A stand-in `plannotator` that records that it was started. The guard must keep it from ever running.
+    writeFileSync(join(bin, "plannotator"), `#!/bin/sh\ntouch ${marker}\necho "plannotator 0.29.17"\n`, { mode: 0o755 })
+    const savedPath = process.env.PATH
+    try {
+      const dir = repo("nolive")
+      const { inbox: _none, ...noInbox } = deps
+      const f = fakePi()
+      createRatchet(f.pi as never, { ...noInbox, worktreeRoot: join(root, "nolive-wt") })
+      const ctx = fakeCtx(dir, f.entries)
+      await f.commands.get("ratchet")?.handler("make score higher", ctx)
+      const init = await f.tools.get("ratchet_init")?.execute("1", initParams("nolive"), undefined, undefined, ctx)
+      if (!init) throw new Error("ratchet_init is not registered")
+      const worktree = (init.details as { worktree: string }).worktree
+      const file = statePath(worktree, "nolive")
+      const s = readState(file)
+      if (!s) throw new Error("no state")
+      s.pilot = { baselineMeans: { score: 10 }, table: [], at: 0 }
+      s.phase = "piloted"
+      writeState(file, s)
+      process.env.PATH = `${bin}:${savedPath ?? ""}`
+      expect(process.env.RATCHET_NO_LIVE_INBOX).toBe("1")
+      const out = await f.tools.get("ratchet_approve")?.execute("2", {}, undefined, undefined, ctx)
+      expect(out).toBeDefined()
+      expect(existsSync(marker)).toBe(false)
+    } finally {
+      process.env.PATH = savedPath
+      rmSync(bin, { recursive: true, force: true })
+    }
   })
 })

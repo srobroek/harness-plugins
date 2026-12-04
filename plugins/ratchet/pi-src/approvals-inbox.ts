@@ -60,9 +60,19 @@ const CALL_TIMEOUT_MS = 60_000
 /** Reads in a row that may fail before the Inbox counts as unavailable. */
 const MAX_READ_FAILURES = 3
 
-/** The real runner: `plannotator` from PATH, no shell. */
+/** The environment variable that forbids spawning the real `plannotator`. The bun test preload sets it. */
+export const NO_LIVE_INBOX_ENV = "RATCHET_NO_LIVE_INBOX"
+
+/** True when this process must not touch the person's live Inbox: tests set the variable, and bun sets NODE_ENV=test. */
+export function liveInboxForbidden(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = env[NO_LIVE_INBOX_ENV]
+  return (v !== undefined && v !== "" && v !== "0") || env.NODE_ENV === "test"
+}
+
+/** The real runner: `plannotator` from PATH, no shell. Refuses to start one in a test process. */
 export const execInbox: InboxRun = (args, signal) =>
   new Promise((resolve, reject) => {
+    if (liveInboxForbidden()) return reject(new Error(`Refusing to run plannotator: ${NO_LIVE_INBOX_ENV} is set or NODE_ENV is test, so this process must not reach the live Inbox. Inject a fake InboxRun.`))
     execFile("plannotator", args, { encoding: "utf8", timeout: CALL_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
       if (err) {
         const code = (err as NodeJS.ErrnoException & { code?: unknown }).code

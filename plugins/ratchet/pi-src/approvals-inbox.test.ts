@@ -3,7 +3,7 @@
 // with format "full": thread.messages[].questions[] with key, prompt, state and answer { selected: [...] }).
 import { describe, expect, test } from "bun:test"
 import type { ApprovalAnswer, ApprovalChannel, ApprovalRequest } from "./approvals.ts"
-import { type InboxResult, inboxChannel, questionPrompt, relayChannel, versionSupported } from "./approvals-inbox.ts"
+import { execInbox, type InboxResult, inboxChannel, liveInboxForbidden, questionPrompt, relayChannel, versionSupported } from "./approvals-inbox.ts"
 
 const KEY = "a".repeat(64)
 const req: ApprovalRequest = { key: KEY, packet: { run: "r1" }, markdown: `# Ratchet setup: r1\n\nApproval key: \`${KEY}\`\n` }
@@ -313,5 +313,69 @@ describe("relay mode", () => {
     expect(c.name).toBe("agent-relay")
     expect(seen).toContain(KEY)
     expect(seen.toLowerCase()).toContain("rests on the agent")
+  })
+})
+
+describe("the real runner refuses to reach a live Inbox in a test", () => {
+  test("execInbox rejects before spawning anything while RATCHET_NO_LIVE_INBOX is set", async () => {
+    expect(process.env.RATCHET_NO_LIVE_INBOX).toBe("1")
+    await expect(execInbox(["--version"])).rejects.toThrow(/Refusing to run plannotator/)
+  })
+  test("liveInboxForbidden follows the variable and NODE_ENV", () => {
+    expect(liveInboxForbidden({ RATCHET_NO_LIVE_INBOX: "1" })).toBe(true)
+    expect(liveInboxForbidden({ NODE_ENV: "test" })).toBe(true)
+    expect(liveInboxForbidden({ RATCHET_NO_LIVE_INBOX: "0" })).toBe(false)
+    expect(liveInboxForbidden({})).toBe(false)
+  })
+})
+
+// Offline fixture: the full-format record shape Plannotator 0.29.17 returned live (position, kind "single", context,
+// idempotency_key "ratchet-approval-<hex>-<uuid>", the person's reply text "Answers to your questions ... Answer: Approve").
+describe("the Plannotator 0.29.17 record shape", () => {
+  const NONCE = "5b1d3c2e-8a44-4f0e-9b6d-0c7f1e2a3b4c"
+  const prompt = `Approve the ratchet setup for run r1? Approval key: ${KEY} Attempt: ${NONCE}`
+  const question = (state: string, answer: unknown) => ({
+    key: "q-9f3a1c",
+    position: 0,
+    kind: "single",
+    prompt,
+    context: "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
+    state,
+    answer,
+    message_id: "msg_live",
+  })
+  const reply = { id: "msg_reply", author: { kind: "person" }, reply_to: "msg_live", body: "Answers to your questions\n\nQ1 (q-9f3a1c): Approve the ratchet setup...\nAnswer: Approve", questions: [] }
+
+  function live(thread: unknown[]) {
+    const sent: Record<string, unknown>[] = []
+    const run = async (args: string[]): Promise<InboxResult> => {
+      if (args[0] === "--version") return { code: 0, stdout: "plannotator 0.29.17\n", stderr: "" }
+      const body = JSON.parse(args[3] as string) as Record<string, unknown>
+      if (args[2] === "send_message") {
+        sent.push(body)
+        return { code: 0, stdout: JSON.stringify({ message_id: "msg_live", thread_id: "t1", replayed: false, cursor: "c0", questions: [{ key: "q-9f3a1c", position: 0, kind: "single", prompt, context: "x" }] }), stderr: "" }
+      }
+      return { code: 0, stdout: JSON.stringify({ thread: { messages: thread }, cursor: "c1" }), stderr: "" }
+    }
+    return { run, fake: { run, calls: [], signals: [], sent: [] } as Fake, sent }
+  }
+
+  test("sends the idempotency key ratchet-approval-<hex>-<uuid> and accepts the answer to the prompt the Inbox echoed", async () => {
+    const f = live([{ id: "msg_live", questions: [question("sent", { selected: ["Approve"] })] }, reply])
+    const out = await channel(f.fake, dialog(), { nonce: () => NONCE }).ask(req)
+    expect(f.sent[0]?.idempotency_key).toBe(`ratchet-approval-${KEY}-${NONCE}`)
+    expect(out).toEqual({ kind: "approve", channel: "inbox" })
+  })
+  test("the person's reply text alone is not an answer: an open question never approves", async () => {
+    const f = live([{ id: "msg_live", questions: [question("open", null)] }, reply])
+    const d = dialog({ kind: "abort" })
+    const out = await channel(f.fake, d, { nonce: () => NONCE }).ask(req)
+    expect(out.kind).not.toBe("approve")
+  })
+  test("an answer to a different attempt's prompt is not accepted", async () => {
+    const other = { ...question("sent", { selected: ["Approve"] }), prompt: prompt.replace(NONCE, "00000000-0000-4000-8000-000000000000") }
+    const f = live([{ id: "msg_live", questions: [other] }, reply])
+    const out = await channel(f.fake, dialog({ kind: "abort" }), { nonce: () => NONCE }).ask(req)
+    expect(out.kind).not.toBe("approve")
   })
 })
