@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { approvalKey, canonicalJson, dialogKind, isApprovalCurrent, piDialogChannel, requestApproval, type ApprovalChannel } from "./approvals.ts"
+import { type ApprovalChannel, approvalKey, canonicalJson, dialogKind, isApprovalCurrent, piDialogChannel, requestApproval } from "./approvals.ts"
 
 const packet = { run: "r1", metrics: [{ name: "score", role: "target" }], stop: { plateau: 3 } }
 const frozen = { files: { "bench.sh": "aaa" }, combined: "c1" }
@@ -62,7 +62,10 @@ describe("piDialogChannel", () => {
     const dir = mkdtempSync(join(tmpdir(), "ratchet-appr-"))
     try {
       const asked: string[][] = []
-      const ctx = { mode: "rpc", hasUI: true, ui: { select: async (_t: string, o: string[]) => (asked.push(o), "Approve"), input: async () => "", custom: async () => undefined as never } }
+      const ctx = { mode: "rpc", hasUI: true, ui: { select: async (_t: string, o: string[]) => {
+            asked.push(o)
+            return "Approve"
+          }, input: async () => "", custom: async () => undefined as never } }
       const answer = await piDialogChannel(ctx, join(dir, "setup.md")).ask(req)
       expect(answer).toEqual({ kind: "approve" })
       expect(readFileSync(join(dir, "setup.md"), "utf8")).toBe("# setup")

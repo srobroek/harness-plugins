@@ -1,13 +1,267 @@
 /**
- * pi-ratchet: pi adapter stub. The tools, commands and loop driver arrive in later changes.
- * Decision logic lives in `./engine/` as pure functions with no pi imports.
+ * pi-ratchet adapter (spec: Tools and commands, Loop driver). A thin layer over the run controller,
+ * the loop driver and the approvals: it registers the `ratchet_*` tools once a run is active, the
+ * `/ratchet` command, the state-file write guard, the loop hooks, the compaction summary and the widget.
+ * Decision logic lives in `./engine/` and `./controller.ts`.
  */
 
+import { existsSync, readFileSync } from "node:fs"
+import { isAbsolute, join, resolve } from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
+import { Type } from "typebox"
+import { type Deps, type Outcome, Run } from "./controller.ts"
+import { spawnLauncher } from "./jobs.ts"
+import { compactionSummary, LoopDriver, pauseRun, realTimers, type Timers } from "./loop.ts"
+import { statusPath } from "./state.ts"
 
-export type RatchetDeps = Record<string, unknown>
+export type RatchetDeps = Partial<Deps> & { timers?: Timers; pollMs?: number }
 
-export function createRatchet(_pi: ExtensionAPI, _deps: RatchetDeps = {}): void {}
+type Ctx = {
+  cwd: string
+  mode: string
+  hasUI: boolean
+  ui: {
+    notify(m: string, t?: "info" | "warning" | "error"): void
+    setWidget(key: string, lines: string[] | undefined): void
+    select(title: string, options: string[]): Promise<string | undefined>
+    input(title: string, placeholder?: string): Promise<string | undefined>
+    custom<T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (r: T) => void) => unknown): Promise<T>
+  }
+  sessionManager: { getEntries(): { type: string; customType?: string; data?: unknown }[] }
+  modelRegistry?: { find?(provider: string, id: string): { cost?: { input: number; output: number } } | undefined }
+}
+
+const TOOL_NAMES = ["ratchet_init", "ratchet_pilot", "ratchet_approve", "ratchet_train_view", "ratchet_attempt", "ratchet_status", "ratchet_finish"] as const
+const WRITE_TOOLS = new Set(["write", "edit"])
+const PROTECTED = /(^|\/)\.ratchet\/[^/]+\/(state|config)\.json$/
+
+const text = (o: Outcome) => ({ content: [{ type: "text" as const, text: o.text }], details: o.details ?? {}, isError: o.ok ? undefined : true })
+
+const MetricSchema = Type.Object({
+  name: Type.String(),
+  role: Type.Union([Type.Literal("target"), Type.Literal("guard"), Type.Literal("gate"), Type.Literal("track")]),
+  direction: Type.Optional(Type.Union([Type.Literal("higher"), Type.Literal("lower")])),
+  budget: Type.Optional(Type.Union([Type.String(), Type.Number()], { description: "Guards only: 5% or 0.2" })),
+})
+
+const InitSchema = Type.Object({
+  run: Type.String({ description: "Run id such as bundle-size-2026-12-04" }),
+  goal: Type.Optional(Type.String()),
+  command: Type.String({ description: "Shell command run once per variant, case and rep in the run worktree" }),
+  batch: Type.Optional(Type.Boolean()),
+  timeout_s: Type.Optional(Type.Number()),
+  concurrency: Type.Optional(Type.Integer()),
+  cases: Type.Optional(Type.Array(Type.String())),
+  strata: Type.Optional(Type.Record(Type.String(), Type.String())),
+  final_cases: Type.Optional(Type.Array(Type.String())),
+  metrics: Type.Array(MetricSchema),
+  change_paths: Type.Array(Type.String()),
+  frozen_paths: Type.Optional(Type.Array(Type.String())),
+  policy: Type.Optional(Type.Literal("ratchet")),
+  rigor: Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("medium"), Type.Literal("full")])),
+  overrides: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+  stop: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+  pr: Type.Optional(Type.Union([Type.Literal("ready"), Type.Literal("draft"), Type.Literal("off")])),
+  prices: Type.Optional(Type.Record(Type.String(), Type.Object({ input: Type.Number(), output: Type.Number() }))),
+})
+
+export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): void {
+  const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs)
+  let active: Run | undefined
+  let registered = false
+  let lastCtx: Ctx | undefined
+
+  const deps = (ctx: Ctx): Deps => ({
+    now: overrides.now ?? Date.now,
+    launch: overrides.launch ?? spawnLauncher(),
+    useWt: overrides.useWt,
+    worktreeRoot: overrides.worktreeRoot,
+    registry:
+      overrides.registry ??
+      ((model) => {
+        const [provider, ...rest] = model.split("/")
+        const found = ctx.modelRegistry?.find?.(provider as string, rest.join("/"))
+        return found?.cost ? { input: found.cost.input, output: found.cost.output } : undefined
+      }),
+  })
+
+  const widget = (): void => {
+    if (!active || !lastCtx) return
+    try {
+      const s = active.state()
+      const last = s.rounds[s.rounds.length - 1]
+      lastCtx.ui.setWidget("ratchet", [
+        `ratchet ${s.run}: ${s.phase}${s.pausedSinceMs !== null ? " (paused)" : ""}${s.pending ? `, measuring ${s.pending.variant}` : ""}`,
+        `round ${s.rounds.length}, best ${s.best.variant}, last ${last ? `${last.variant} ${last.decision}` : "none"}${s.stopped.length > 0 ? `, stop: ${s.stopped.map((x) => x.rule).join(",")}` : ""}`,
+      ])
+    } catch {
+      // A widget must never break the run.
+    }
+  }
+
+  const attach = (run: Run): void => {
+    active = run
+    pi.appendEntry("ratchet-run", { run: run.run, worktree: run.worktree })
+    driver.start({
+      state: () => {
+        try {
+          return run.state()
+        } catch {
+          return undefined
+        }
+      },
+      takeWake: () => {
+        const m = run.poll()
+        widget()
+        return m
+      },
+      ackWake: () => run.ackWake(),
+      send: (message) => pi.sendMessage({ customType: "ratchet-gate", content: message, display: true }, { triggerTurn: true }),
+    })
+  }
+
+  const withRun = <T>(fn: (run: Run) => Promise<T> | T, none: T): Promise<T> | T => (active ? fn(active) : none)
+  const noRun: Outcome = { ok: false, text: "No ratchet run is active. Call ratchet_init first." }
+
+  const registerTools = (): void => {
+    const names = new Set(pi.getActiveTools?.() ?? [])
+    if (!registered) {
+      registered = true
+      const tool = <P extends ReturnType<typeof Type.Object>>(name: string, label: string, description: string, parameters: P, run: (params: never, ctx: Ctx, signal?: AbortSignal) => Promise<Outcome> | Outcome) =>
+        pi.registerTool({
+          name,
+          label,
+          description,
+          parameters,
+          async execute(_id, params, signal, _update, ctx) {
+            // SAFETY: pi's tool context has every member of `Ctx`; `Ctx` narrows it to what this adapter uses.
+            lastCtx = ctx as unknown as Ctx
+            driver.noteToolCall()
+            // SAFETY: `params` was validated against this tool's schema by pi; each handler declares its own shape.
+            const out = await run(params as never, lastCtx, signal)
+            widget()
+            return text(out)
+          },
+        })
+      tool("ratchet_init", "Ratchet init", "Validate and write the run config, create the run worktree and branch.", InitSchema, (params, ctx) => {
+        const r = Run.init(params, ctx.cwd, deps(ctx))
+        if (!r.ok) return { ok: false, text: `Invalid config:\n- ${r.errors.join("\n- ")}` }
+        attach(r.run)
+        const s = r.run.state()
+        return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } }
+      })
+      tool("ratchet_pilot", "Ratchet pilot", "Run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, _c, signal) => withRun((r) => r.pilot(signal), noRun))
+      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx) => withRun((r) => r.approve(ctx), noRun))
+      tool("ratchet_train_view", "Ratchet train view", "Return the analyzer input for the next round: train rows, history, diff and reverted attempts.", Type.Object({}), () => withRun((r) => r.trainView(), noRun))
+      tool(
+        "ratchet_attempt",
+        "Ratchet attempt",
+        "Commit the applied change, check paths and hashes, start the measurement and return at once.",
+        Type.Object({ summary: Type.String({ description: "One line: the change" }), reason: Type.String({ description: "Why it should help" }) }),
+        (params: { summary: string; reason: string }) => withRun((r) => r.attempt(params), noRun),
+      )
+      tool("ratchet_status", "Ratchet status", "Return the round table, best variant, budgets, spend and stop-rule state.", Type.Object({}), () => withRun((r) => r.status(), noRun))
+      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report and leave the run branch at the best commit.", Type.Object({}), () => withRun((r) => r.finish(), noRun))
+    }
+    pi.setActiveTools([...new Set([...names, ...TOOL_NAMES])])
+  }
+
+  /** The run recorded in this session, if its state file still exists. */
+  const recorded = (ctx: Ctx): Run | undefined => {
+    const entries = ctx.sessionManager.getEntries()
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i]
+      if (e?.type === "custom" && e.customType === "ratchet-run") {
+        const d = e.data as { run: string; worktree: string }
+        const run = Run.open(d.worktree, d.run, deps(ctx))
+        if (run && run.state().phase !== "finished") return run
+      }
+    }
+    return undefined
+  }
+
+  pi.on("session_start", async (_event, ctx) => {
+    // SAFETY: see `Ctx`: a structural subset of pi's context.
+    lastCtx = ctx as unknown as Ctx
+    const run = recorded(lastCtx)
+    if (!run) return
+    registerTools()
+    attach(run)
+    widget()
+  })
+
+  pi.on("session_shutdown", async () => {
+    driver.stop()
+  })
+
+  pi.on("tool_call", async (event, ctx) => {
+    const input = (event as { input?: { path?: string } }).input
+    if (!WRITE_TOOLS.has((event as { toolName: string }).toolName) || typeof input?.path !== "string") return undefined
+    const abs = resolve(isAbsolute(input.path) ? "" : (ctx as { cwd: string }).cwd, input.path)
+    if (PROTECTED.test(abs)) return { block: true, reason: "state.json and config.json of a ratchet run are plugin-owned; use the ratchet_* tools" }
+    return undefined
+  })
+
+  pi.on("agent_before_settle", async (event) => {
+    const r = driver.beforeSettle()
+    if (!r) return undefined
+    return {
+      entries: [...event.entries, { type: "custom_message", customType: "ratchet-continue", content: r.message ?? "", display: false }],
+      continue: true,
+    }
+  })
+
+  pi.on("agent_settled", async (event) => {
+    if (!active || !(event as { aborted?: boolean }).aborted) return
+    try {
+      const s = active.state()
+      if (s.phase === "approved" || s.phase === "running") {
+        pauseRun(s, (overrides.now ?? Date.now)())
+        active.save(s)
+        lastCtx?.ui.notify("Ratchet run paused. /ratchet resume continues it.", "info")
+        widget()
+      }
+    } catch {
+      // Nothing to pause.
+    }
+  })
+
+  pi.on("session_before_compact", async (event) => {
+    if (!active) return undefined
+    try {
+      const s = active.state()
+      if (s.phase === "finished") return undefined
+      const status = statusPath(s.worktree, s.run)
+      const config = readFileSync(join(s.worktree, ".ratchet", s.run, "config.json"), "utf8")
+      const prep = (event as { preparation: { firstKeptEntryId: string; tokensBefore: number } }).preparation
+      return { compaction: { summary: compactionSummary({ config, statusMd: existsSync(status) ? readFileSync(status, "utf8") : "", state: s }), firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore } }
+    } catch {
+      return undefined
+    }
+  })
+
+  pi.registerCommand("ratchet", {
+    description: "Start or control a ratchet run: <goal>, status, pause, resume, finish",
+    handler: async (args: string, ctx) => {
+      // SAFETY: see `Ctx`: a structural subset of pi's context.
+      lastCtx = ctx as unknown as Ctx
+      const arg = args.trim()
+      const [word] = arg.split(/\s+/)
+      const run = active
+      if (word === "status" || word === "pause" || word === "resume" || word === "finish" || word === "finalize") {
+        if (!run) return void ctx.ui.notify("No ratchet run is active.", "warning")
+        if (word === "finalize") return void ctx.ui.notify("/ratchet finalize is not part of this release.", "warning")
+        const out = word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : run.finish()
+        widget()
+        return void ctx.ui.notify(out.text, out.ok ? "info" : "error")
+      }
+      registerTools()
+      if (run) run.resume()
+      pi.sendUserMessage(`/skill:ratchet ${arg}`.trim(), { expandPromptTemplates: true })
+    },
+  })
+
+}
 
 export default function ratchet(pi: ExtensionAPI): void {
   createRatchet(pi)

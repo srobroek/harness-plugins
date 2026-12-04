@@ -5,7 +5,7 @@
  */
 
 import { type Budget, parseBudget } from "./engine/budget.ts"
-import { defaultDirection, type Direction, type MetricRole, PRESET_NAMES, type PresetName, type RigorOverrides } from "./engine/rigor.ts"
+import { type Direction, defaultDirection, type MetricRole, PRESET_NAMES, type PresetName, type RigorOverrides } from "./engine/rigor.ts"
 import type { ModelPrice } from "./engine/spend.ts"
 import { DEFAULT_STOP, parseDuration, type StopConfig } from "./engine/stop.ts"
 

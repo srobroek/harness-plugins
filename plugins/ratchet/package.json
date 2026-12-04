@@ -60,6 +60,9 @@
     "entries": {},
     "piEntries": {
       "ratchet": "ratchet"
+    },
+    "piScripts": {
+      "measure": "measure"
     }
   }
 }

@@ -70,7 +70,10 @@ function repo(name: string): string {
 }
 
 const launched: unknown[] = []
-const deps: RatchetDeps = { launch: (job: unknown) => void launched.push(job), useWt: false }
+const deps: RatchetDeps = { launch: (job) => {
+    launched.push(job)
+    return {}
+  }, useWt: false }
 
 const initParams = (run: string) => ({
   run,
@@ -140,7 +143,7 @@ describe("ratchet_attempt", () => {
     const s = readState(file) ?? newState({ run, repo: "", worktree, branch: `ratchet/${run}`, baselineSha: git(worktree, "rev-parse", "HEAD"), nowMs: 0 })
     s.phase = "running"
     s.baseline.measured = true
-    s.frozen = hashFrozenPaths(worktree, ["bench.sh"])
+    s.frozen = hashFrozenPaths(worktree, ["bench.sh", `.ratchet/${run}/config.json`])
     s.approval = { key: "k", atMs: 1 }
     writeState(file, s)
   }
@@ -189,7 +192,7 @@ describe("ratchet_train_view", () => {
       {
         n: 1, variant: "v1", sha: "x", ref: "r", summary: "tried", reason: "", decision: "revert",
         reasons: ["improved on train only: score"], redacted: ["not kept"], targets: [], guards: [], spendUsd: 0, reruns: 0,
-        diffFiles: [], linesAdded: 0, linesRemoved: 0, finishedAtMs: 0,
+        diffFiles: [], linesAdded: 0, linesRemoved: 0, finishedAtMs: 1,
       },
     ]
     writeState(file, s)

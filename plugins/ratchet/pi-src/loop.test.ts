@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type RoundRecord } from "./engine/report.ts"
+import type { RoundRecord } from "./engine/report.ts"
 import { compactionSummary, LoopDriver, type LoopHost, pauseRun, resumeRun, shouldContinue, type Timers } from "./loop.ts"
-import { newState, readState, type RunState, statePath, writeState } from "./state.ts"
+import { newState, type RunState, readState, statePath, writeState } from "./state.ts"
 
 const running = (over: Partial<RunState> = {}): RunState => ({
   ...newState({ run: "r1", repo: "/r", worktree: "/w", branch: "ratchet/r1", baselineSha: "abc", nowMs: 0 }),
@@ -46,7 +46,7 @@ describe("shouldContinue", () => {
     expect(shouldContinue(running())).toBe(true)
   })
   test("does not continue while a measurement runs", () => {
-    const pending = { id: "j", kind: "round" as const, variant: "v1", n: 1, jobFile: "", doneFile: "", stopFile: "", startedAtMs: 0, reruns: 0, variants: ["v1"] }
+    const pending = { id: "j", kind: "round" as const, variant: "v1", n: 1, jobFile: "", doneFile: "", stopFile: "", startedAtMs: 0, reruns: 0, arms: [], expectedReps: 1 }
     expect(shouldContinue(running({ pending }))).toBe(false)
   })
   test("does not continue after a stop rule, when paused, finished or not approved", () => {

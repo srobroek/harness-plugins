@@ -5,7 +5,7 @@ Runs a measurable process through repeated rounds and keeps a change only when i
 
 | Kind | pi |
 | --- | --- |
-| skills | - |
+| skills | ratchet |
 | agents | - |
 | commands | - |
 | rules | - |

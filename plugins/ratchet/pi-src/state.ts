@@ -27,10 +27,13 @@ export type Pending = {
   /** Reruns already done for this candidate. */
   reruns: number
   rerunKind?: "resume" | "double_reps"
-  /** Variants whose rows the job writes. */
-  variants: string[]
-  /** Variant that re-measures the baseline in this round, when there is one. */
-  baselineArm?: string
+  /** Arm variants of this job: the candidate, and the parent and baseline arms when they are measured with it. */
+  arms: { role: "candidate" | "parent" | "baseline"; variant: string; sha: string }[]
+  /** Reps each arm is expected to have when the job is done. */
+  expectedReps: number
+  pid?: number
+  /** The stop file was written, so the worker launches nothing more. */
+  stopRequested?: boolean
 }
 
 export type PilotRecord = {
