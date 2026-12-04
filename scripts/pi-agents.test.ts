@@ -74,7 +74,7 @@ test("the scan finds the shipped Pi agents", () => {
   expect(agents.map(label)).toContain("journeys/journey-scribe")
 })
 
-describe("no shipped Pi agent carries a tools allowlist, so a child inherits every tool and MCP server", () => {
+describe("no shipped Pi agent carries a tools allowlist, and the launch planner leaves its tool selection unset", () => {
   // pi-subagents refuses MCP direct tools when it places a child with an explicit tool list.
   test("the researcher and the reviewers are scanned", () => {
     expect(agents.map(label)).toEqual(expect.arrayContaining(["agent-researcher/researcher", "agent-reviewer/code-reviewer"]))
@@ -118,7 +118,7 @@ describe("each tool a Pi agent names is a built-in or comes from an extension it
 })
 
 describe("a read-only Pi agent hands files back through output", () => {
-  // Read-only behaviour is prompt guidance only: the child inherits every tool, so the body carries the rule.
+  // Read-only behaviour is prompt guidance only: the child's tool selection is unset, so the body carries the rule.
   const readOnly = agents.filter((agent) => agent.acceptanceRole === "read-only")
 
   test("some shipped agents are read-only", () => {

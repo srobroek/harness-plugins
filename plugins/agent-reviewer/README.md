@@ -85,7 +85,7 @@ The `pr-reviewer` agent uses OMP's `github` tool. OMP disables that tool by defa
 The Pi agents load these required companion packages in their child sessions:
 
 - `code-reviewer`: `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, `pi_lens_activate_tools`, `quality_test_summarize`, `quality_test_compare`, `repomix_pack`, `dep_scan`, `version_gap_scan`. Its `bash` reads the patch and runs the project's tests. Its skills include `quality-test-audit`.
-- `pr-reviewer`: the child inherits the parent's tools, and it reads untrusted pull request content, so this plugin's Pi extension enforces the evidence boundary in the child:
+- `pr-reviewer`: the child's tool selection is unset (Pi's configured defaults plus explicitly loaded extensions), and it reads untrusted pull request content, so this plugin's Pi extension enforces the evidence boundary in the child:
   - `bash` runs one command per call, and only these two:
     - `gh pr view <number> --repo <owner>/<name> --json <fields>`
     - `gh pr diff <number> --repo <owner>/<name>`
@@ -97,7 +97,7 @@ The Pi agents load these required companion packages in their child sessions:
 
 Install the required Pi packages: `pi-lens`, `pi-web-access`, `@srobroek/pi-code-quality`, `@srobroek/pi-repomix`, `@srobroek/pi-dep-update`, and `@srobroek/pi-whats-new`. Configure the `context7` Pi MCP server in `~/.pi/agent/mcp.json`.
 
-Pi-lens keeps `ast_grep_search` and `ast_grep_outline` inactive until `pi_lens_activate_tools` runs; activation takes effect on the next turn. Agents carry no `tools` allowlist, so children inherit the parent's tools; ambient MCP servers reach only runner-launched (background) children, and `mcp:context7` is no longer selected (harness-plugins-pous.6).
+Pi-lens keeps `ast_grep_search` and `ast_grep_outline` inactive until `pi_lens_activate_tools` runs; activation takes effect on the next turn. Agents carry no `tools` allowlist, so a child's tool selection is unset (Pi's configured defaults plus the extensions it loads explicitly); ambient MCP servers reach only runner-launched (background) children, and `mcp:context7` is no longer selected (harness-plugins-pous.6).
 
 These agents are read-only by prompt instruction, not by tool restriction. To get a review or challenge as a file, pass the `output` option of the `subagent` call: pi-subagents saves the agent's final reply to that path. Give an absolute path for a file in the project; pi-subagents puts a relative `output` path under the run's artifact directory.
 

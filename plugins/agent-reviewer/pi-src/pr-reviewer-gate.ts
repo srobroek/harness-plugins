@@ -1,7 +1,7 @@
 // The Pi pr-reviewer reads untrusted pull request content, so this gate holds its `bash` and `read`
 // calls to the two `gh` reads its prompt names, one command per call, and to the skill files
 // pi-subagents gives the child. Every other bash command and every other read is refused. The agent
-// carries no `tools` allowlist, so the child inherits the parent's tools and MCP servers; this gate
+// carries no `tools` allowlist, so the child's tool selection is unset (Pi defaults plus explicitly loaded extensions); this gate
 // is therefore the evidence boundary and refuses every tool except `bash`, `read` (both gated) and
 // `contact_supervisor`. The gate acts only in a pr-reviewer child session.
 
