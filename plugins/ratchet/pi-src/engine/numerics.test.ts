@@ -4,8 +4,8 @@ import { stableMean, stableSd, stableSum } from "./numeric.ts"
 import { decideRatchet, type PolicyInput } from "./policy-ratchet.ts"
 import { mdeJoint, normalCdf } from "./power.ts"
 import { perCaseMeans, type ResultRow } from "./rows.ts"
-import { evaluateTargets, pairedCaseDifferences, pairedComparison, pImprovement, welchComparison } from "./stats.ts"
-import { atMostWithin, exceeds, reaches } from "./tolerance.ts"
+import { evaluateTargets, maxMagnitude, pairedCaseDifferences, pairedComparison, pImprovement, welchComparison } from "./stats.ts"
+import { atMostWithin, exceeds, reaches, toleranceFor, ulp } from "./tolerance.ts"
 
 const row = (c: string, rep: number, score: number): ResultRow => ({
   case: c,
@@ -271,7 +271,41 @@ describe("rounding tolerance at a budget or a minimum effect", () => {
     expect(verdict(0.9899)).toBe("down")
   })
 
-  test("the helpers: within up to 4 ULP of the larger operand, and no wider", () => {
+  test("P0: the tolerance scales with the original measurements, not with the difference", () => {
+    const guard = (candidate: number, baseline: number, limit: number) => {
+      const c = checkGuard({ all: welchComparison("lower", [candidate, candidate, candidate], [baseline, baseline, baseline]) }, limit, {
+        intervals: false,
+        level: 0.95,
+      })
+      return c.ok && c.within
+    }
+    expect(guard(2.41, 2.4, 0.01)).toBe(true)
+    expect(guard(2.4101, 2.4, 0.01)).toBe(false)
+    expect(guard(129, 100, 29)).toBe(true)
+    const flat = (candidate: number) => {
+      const cmp = welchComparison("higher", [candidate, candidate, candidate], [70, 70, 70])
+      const r = evaluateTargets([{ name: "t", splits: { all: cmp }, minEffect: 0.01 * 70 }], { alpha: 0.05, intervals: false })
+      return r.ok ? r.targets[0]?.verdict : "refused"
+    }
+    expect(flat(70.7)).toBe("flat")
+    expect(flat(70.71)).toBe("up")
+  })
+
+  test("paired comparisons carry the largest measurement magnitude", () => {
+    const diffs = pairedCaseDifferences("lower", "m", { a: { m: 2.41 }, b: { m: 9 } }, { a: { m: 2.4 }, b: { m: 9 } })
+    expect(maxMagnitude(diffs.map((d) => d.magnitude))).toBe(9)
+    expect(pairedComparison(diffs.map((d) => d.diff), 9).scale).toBe(9)
+  })
+
+  test("the tolerance is 8 real ULP of the largest magnitude", () => {
+    expect(ulp(1)).toBe(Number.EPSILON)
+    expect(ulp(1.9999)).toBe(Number.EPSILON)
+    expect(ulp(2)).toBe(2 * Number.EPSILON)
+    expect(ulp(0)).toBe(0)
+    expect(toleranceFor(2 ** 40, 0)).toBe(8 * 2 ** -12)
+  })
+
+  test("the helpers: within up to 8 ULP of the larger operand, and no wider", () => {
     expect(atMostWithin(28.999999999999996, 29)).toBe(true)
     expect(exceeds(0.010000000000000009, 0.01)).toBe(false)
     expect(exceeds(0.0101, 0.01)).toBe(true)

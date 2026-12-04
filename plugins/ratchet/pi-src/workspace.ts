@@ -224,6 +224,23 @@ export function saveAttemptRef(ws: RunWorkspace, n: number, sha: string): string
 
 const real = (p: string): string => realpathSync(p)
 
+/** The first `.git` (directory or file) below `root`, not counting root's own. Symlinks are not followed. */
+export function findNestedGit(root: string): string | undefined {
+  const stack = [root]
+  while (stack.length > 0) {
+    const dir = stack.pop() as string
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.name === ".git") {
+        if (dir !== root) return full
+        continue
+      }
+      if (entry.isDirectory()) stack.push(full)
+    }
+  }
+  return undefined
+}
+
 /**
  * Prove that `ws.path` is the registered linked worktree of `ws.repo` before a destructive command:
  * it is not the main checkout, it is a worktree top level, it shares the repository's common git
@@ -263,6 +280,10 @@ export function assertRunWorktree(ws: RunWorkspace, opts: { requireBranch: boole
     .filter((line) => line !== "" && !line.startsWith("-"))
   if (submodules.length > 0)
     refuse(`it has initialized submodules (${submodules.length}); repositories with initialized submodules are not supported in v1`)
+  // A nested `.git` (directory or file, of any repository) is a repository or worktree that `git clean -ffdx`
+  // would remove with its uncommitted edits. Found on disk, so it does not depend on any registration list.
+  const foundNested = findNestedGit(path)
+  if (foundNested !== undefined) refuse(`a nested Git repository or worktree exists at ${foundNested}`)
   // The run branch must still exist and must not be checked out in another worktree.
   if (!git(ws.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${ws.branch}`], { allowFail: true }))
     refuse(`branch ${ws.branch} no longer exists`)
