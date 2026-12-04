@@ -28,7 +28,7 @@ import { runPilot } from "./pilot.ts"
 import { caseSegment, loadTraceFindings } from "./runner.ts"
 import { allRunRows, appendSpend, readRows, runSpend as scanRunSpend } from "./spend-scan.ts"
 import { configPath, newState, type Pending, type PendingKind, type RunState, readState, reportPath, stateDir, statePath, statusPath, type Wake, writeJsonAtomic, writeState, writeTextAtomic } from "./state.ts"
-import { changedFiles, checkChangePaths, commitAttempt, createRunWorkspace, frozenHashChanges, hashFrozenPaths, type RunWorkspace, resetToBest, restoreBranch, saveAttemptRef } from "./workspace.ts"
+import { changedFiles, checkChangePaths, commitAttempt, createRunWorkspace, type FrozenHashes, frozenHashChanges, hashFrozenInputs, type RunWorkspace, resetToBest, restoreBranch, saveAttemptRef, treeFrozen } from "./workspace.ts"
 
 export type Deps = {
   now: () => number
@@ -65,6 +65,10 @@ const UNSUPPORTED_CONFIG = (raw: unknown): string[] => {
   return errors
 }
 const DIFF_LIMIT = 20_000
+
+/** A harness process group that outlives teardown blocks publication and the branch restore: say what to do. */
+const liveGroupHint = (error: string | undefined): string | undefined =>
+  error?.includes("still has live members") ? `${error}. A process the harness started is still running, so nothing is published or restored. Stop it, then /ratchet resume` : error
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
@@ -124,7 +128,7 @@ export class Run {
     return this.approvedRun()?.config ?? this.diskConfig()
   }
   ws(s: RunState): RunWorkspace {
-    return { repo: s.repo, path: s.worktree, run: s.run, branch: s.branch, identity: s.identity }
+    return { repo: s.repo, path: s.worktree, run: s.run, branch: s.branch, identity: s.identity, runDir: this.dir }
   }
   knobs(c: RunConfig): RigorKnobs {
     const r = resolveRigor(c.preset, c.overrides, { metrics: c.metrics, caseCount: c.cases.length, hasFinalCases: c.finalCases.length > 0, concurrency: c.concurrency })
@@ -132,7 +136,11 @@ export class Run {
     return r.knobs
   }
   frozenPatterns(c: RunConfig): string[] {
-    return [...c.frozenPaths, `.ratchet/${c.run}/config.json`]
+    return [...c.frozenPaths]
+  }
+  /** Frozen hashes: the frozen patterns in the worktree and the config in the run directory. */
+  hashFrozen(worktree: string, c: RunConfig): FrozenHashes {
+    return hashFrozenInputs(worktree, this.frozenPatterns(c), this.dir, ["config.json"])
   }
   private rows(variant: string, dedupe = true): ResultRow[] {
     return readRows(join(this.dir, variant, "results.jsonl"), dedupe)
@@ -153,7 +161,7 @@ export class Run {
     if (!sameConfig(a.config, disk)) return "config.json changed after the approval. Restore it, or call ratchet_approve for a new approval."
     if (a.baselineSha !== s.baseline.sha) return "The baseline commit differs from the approved one. Restore it, or call ratchet_approve for a new approval."
     if (a.worktree.path !== s.worktree || canonicalJson(a.worktree.identity) !== canonicalJson(s.identity)) return "The run worktree differs from the approved one. Restore it, or call ratchet_approve for a new approval."
-    const changes = frozenHashChanges(a.frozen, hashFrozenPaths(s.worktree, this.frozenPatterns(a.config)))
+    const changes = frozenHashChanges(a.frozen, this.hashFrozen(s.worktree, a.config))
     if (changes.length > 0) return `Frozen path changed: ${changes.join(", ")}. Revert it, or call ratchet_approve for a new approval.`
     return undefined
   }
@@ -191,7 +199,7 @@ export class Run {
     if (s.phase === "finished") return fail("the run is finished")
     if (s.pending) return fail("a measurement is running; wait for its gate message")
     const c = this.diskConfig()
-    const frozen = hashFrozenPaths(s.worktree, this.frozenPatterns(c))
+    const frozen = this.hashFrozen(s.worktree, c)
     const packet = buildPilotPacket(c, frozen.files, this.baselineIdentity(s))
     const held = this.deps.authority.verify(this.run, "pilot")
     const asked = await requestApproval({
@@ -213,7 +221,7 @@ export class Run {
     if (!sameConfig(snap.config, this.diskConfig())) return fail("config.json changed while the user confirmed the pilot. Call ratchet_pilot again.")
     const now = this.state()
     if (now.baseline.sha !== snap.baselineSha || now.worktree !== snap.worktree.path || canonicalJson(now.identity) !== canonicalJson(snap.worktree.identity)) return fail("The baseline or the run worktree changed while the user confirmed the pilot. Call ratchet_pilot again.")
-    const drift = frozenHashChanges(snap.frozen, hashFrozenPaths(now.worktree, this.frozenPatterns(snap.config)))
+    const drift = frozenHashChanges(snap.frozen, this.hashFrozen(now.worktree, snap.config))
     if (drift.length > 0) return fail(`Frozen path changed while the user confirmed the pilot: ${drift.join(", ")}. Call ratchet_pilot again.`)
     const result = await runPilot({
       config: snap.config,
@@ -223,7 +231,7 @@ export class Run {
       signal,
       commit: snap.baselineSha,
       workspace: this.ws(s),
-      approved: { frozen: { patterns: this.frozenPatterns(snap.config), hashes: snap.frozen }, baseline: snap.baselineSha },
+      approved: { frozen: { patterns: this.frozenPatterns(snap.config), hashes: treeFrozen(snap.frozen) }, baseline: snap.baselineSha },
       onSpend: (rows) => appendSpend(this.dir, rows),
       shouldStop: () => this.capReached(this.state(), snap.config) !== undefined,
     })
@@ -273,8 +281,8 @@ export class Run {
     return { sha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity } }
   }
 
-  private packet(s: RunState, c: RunConfig, k: RigorKnobs, split: RunState["split"], budgets: Record<string, number>): { packet: SetupPacket; frozen: ReturnType<typeof hashFrozenPaths> } {
-    const frozen = hashFrozenPaths(s.worktree, this.frozenPatterns(c))
+  private packet(s: RunState, c: RunConfig, k: RigorKnobs, split: RunState["split"], budgets: Record<string, number>): { packet: SetupPacket; frozen: FrozenHashes } {
+    const frozen = this.hashFrozen(s.worktree, c)
     const table = Array.isArray(s.pilot?.table) ? (s.pilot.table as never[]) : null
     const packet = buildPacket({
       baseline: this.baselineIdentity(s),
@@ -412,7 +420,7 @@ export class Run {
         // Every arm runs in the run worktree, pinned to its commit; the worker switches the checkout between executions.
         arms: g.variants.map((v) => ({ variant: v, cwd: s.worktree, commit: armOf(v).sha })),
         workspace: this.ws(s),
-        approved: { frozen: { patterns: this.frozenPatterns(c), hashes: snap.frozen }, baseline: snap.baselineSha },
+        approved: { frozen: { patterns: this.frozenPatterns(c), hashes: treeFrozen(snap.frozen) }, baseline: snap.baselineSha },
         cases: c.cases,
         reps: job.reps,
         interleave: job.interleave,
@@ -661,7 +669,7 @@ export class Run {
       if (p.pid === undefined && age > NO_PID_GRACE_MS) return this.complete(s, c, { stopped: false, lost: true, error: "the worker never started (no process id)" })
       return null
     }
-    return this.complete(s, c, { stopped: done.stopped, lost: !done.ok, error: done.error, atMs: done.finishedAtMs > 0 ? done.finishedAtMs : undefined })
+    return this.complete(s, c, { stopped: done.stopped, lost: !done.ok, error: liveGroupHint(done.error), atMs: done.finishedAtMs > 0 ? done.finishedAtMs : undefined })
   }
 
   private backToBranch(s: RunState): void {
@@ -920,6 +928,7 @@ export class Run {
     const head = [
       `phase: ${s.phase}${s.pausedSinceMs !== null ? " (paused)" : ""}${this.needsApproval(s) ? " (waiting for the user's approval in this session)" : ""}${s.pending ? `, measuring ${s.pending.variant} (${s.pending.kind})` : ""}`,
       `worktree: ${s.worktree}`,
+      `run dir: ${this.dir}`,
       `stop rules: plateau ${s.revertsInRow}/${c.stop.plateau}, rounds ${s.rounds.length}/${c.stop.maxRounds}, spend ${s.spend.usd.toFixed(4)}${c.stop.maxUsd === null ? "" : `/${c.stop.maxUsd}`} USD${stop.stop ? `, FIRED: ${stop.fired.map((f) => f.rule).join(", ")}` : ""}`,
       `budgets: ${JSON.stringify(s.budgets)}`,
     ]

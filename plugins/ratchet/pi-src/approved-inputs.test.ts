@@ -102,7 +102,7 @@ describe("spend ledger", () => {
   let k = 0
   function job(command: string, over: Partial<JobSpec["limits"]> = {}, runDir?: string): JobSpec {
     const dir = join(root, `j${k++}`)
-    mkdirSync(dir, { recursive: true })
+    mkdirSync(join(dir, "wt"), { recursive: true })
     const run = runDir ?? join(dir, "run")
     return {
       id: "j",
@@ -111,7 +111,7 @@ describe("spend ledger", () => {
       stopFile: join(dir, "stop"),
       runDir: run,
       limits: { deadlineAtMs: null, maxUsd: null, prices: {}, ...over },
-      runners: [{ run: "r", command, runDir: run, arms: [{ variant: "v", cwd: dir }], cases: ["a"], reps: 1, interleave: false, batch: false, timeoutMs: 20_000, concurrency: 1 }],
+      runners: [{ run: "r", command, runDir: run, arms: [{ variant: "v", cwd: join(dir, "wt") }], cases: ["a"], reps: 1, interleave: false, batch: false, timeoutMs: 20_000, concurrency: 1 }],
     }
   }
   const rows = (spec: JobSpec): string[] => {

@@ -7,8 +7,10 @@
 
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, resolve, sep } from "node:path"
+import { existingRunDir, isSafeRunId, reserveRunDir } from "./paths.ts"
+import { assertWorktreeIdle } from "./proc.ts"
 
 export type RunWorkspace = {
   /** The repository the worktree belongs to. */
@@ -23,18 +25,18 @@ export type RunWorkspace = {
    * path that merely resolves to some other linked worktree of the repository is refused.
    */
   identity: WorktreeIdentity
+  /** The run's durable directory, outside every worktree: `<git-common-dir>/ratchet/<run>` (see `paths.ts`). */
+  runDir: string
   /**
    * Ignored paths that survive the clean checkout of every execution, as globs relative to the worktree
    * root (for example `node_modules`). Everything else that git ignores is removed, so a build output
-   * made by one execution cannot be read by the next. `.ratchet/` is always kept.
+   * made by one execution cannot be read by the next.
    */
   keepIgnored?: readonly string[]
 }
 
 /** Real path of the worktree, real path of its own git directory, and that directory's device and inode. */
 export type WorktreeIdentity = { root: string; gitDir: string; gitDirId: string }
-
-const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 /** Variables that point git at another repository, index or object store. */
 const FALLBACK_LOCAL_VARS = [
@@ -151,15 +153,6 @@ function wtAvailable(): boolean {
   }
 }
 
-/** Add `.ratchet/` to `.git/info/exclude` of the repository, once. */
-function excludeState(wsPath: string): void {
-  const file = resolve(wsPath, git(wsPath, ["rev-parse", "--git-path", "info/exclude"]))
-  mkdirSync(dirname(file), { recursive: true })
-  const current = existsSync(file) ? readFileSync(file, "utf8") : ""
-  if (current.split("\n").includes(".ratchet/")) return
-  appendFileSync(file, `${current === "" || current.endsWith("\n") ? "" : "\n"}.ratchet/\n`)
-}
-
 /**
  * Create the run worktree on branch `ratchet/<run>` at `base`, with Worktrunk when it is available
  * (`useWt` overrides the check) and `git worktree add` otherwise.
@@ -175,24 +168,73 @@ export function createRunWorkspace(opts: {
   keepIgnored?: readonly string[]
 }): RunWorkspace {
   const { run } = opts
-  if (!RUN_ID.test(run) || run.includes("..")) throw new Error(`run id ${JSON.stringify(run)} is not a safe branch name`)
+  if (!isSafeRunId(run)) throw new Error(`run id ${JSON.stringify(run)} is not a safe branch name`)
   const repo = resolve(opts.repo)
   const branch = `ratchet/${run}`
   const base = git(repo, ["rev-parse", "--verify", `${opts.base}^{commit}`])
-  let path: string
-  if (opts.useWt ?? wtAvailable()) {
-    execFileSync("wt", ["switch", "-y", "--create", "--no-cd", "--base", base, branch], {
-      cwd: repo,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: cleanEnv(),
-    })
-    path = worktreePathFor(repo, branch)
-  } else {
-    path = resolve(opts.worktreePath ?? join(dirname(repo), `${basename(repo)}.ratchet-${run}`))
-    git(repo, ["worktree", "add", "-b", branch, path, base])
+  // The durable directory is reserved first and exclusively: an id that an earlier run used is refused, so
+  // its results can never mix with this run's.
+  const dir = reserveRunDir(repo, run)
+  try {
+    let path: string
+    if (opts.useWt ?? wtAvailable()) {
+      execFileSync("wt", ["switch", "-y", "--create", "--no-cd", "--base", base, branch], {
+        cwd: repo,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: cleanEnv(),
+      })
+      path = worktreePathFor(repo, branch)
+    } else {
+      path = resolve(opts.worktreePath ?? join(dirname(repo), `${basename(repo)}.ratchet-${run}`))
+      git(repo, ["worktree", "add", "-b", branch, path, base])
+    }
+    const identity = identityOf(path)
+    const info: RunInfo = { run, branch, createdAt: new Date().toISOString(), identity }
+    writeFileSync(join(dir, RUN_FILE), `${JSON.stringify(info, null, 2)}\n`, { flag: "wx" })
+    return { repo, path, run, branch, identity, runDir: dir, keepIgnored: [...(opts.keepIgnored ?? [])] }
+  } catch (e) {
+    // Nothing was created that a failed start must keep: release the reservation so the id can be retried.
+    rmSync(dir, { recursive: true, force: true })
+    throw e
   }
-  excludeState(path)
-  return { repo, path, run, branch, identity: identityOf(path), keepIgnored: [...(opts.keepIgnored ?? [])] }
+}
+
+/** What `run.json` records when a run is created. */
+export type RunInfo = { run: string; branch: string; createdAt: string; identity: WorktreeIdentity }
+
+/** The run identity file in a run's durable directory. */
+export const RUN_FILE = "run.json"
+
+/**
+ * Resume an existing run. The run directory must exist and its `run.json` must name this run, and the
+ * worktree on `ratchet/<run>` must be the one that was created for it (same git directory identity).
+ * A worktree and branch that were deleted and re-created under the same id are refused.
+ */
+export function openRunWorkspace(opts: {
+  repo: string
+  run: string
+  /** The worktree path; default: the worktree that has `ratchet/<run>` checked out. */
+  worktreePath?: string
+  keepIgnored?: readonly string[]
+}): RunWorkspace {
+  const { run } = opts
+  if (!isSafeRunId(run)) throw new Error(`run id ${JSON.stringify(run)} is not a safe branch name`)
+  const repo = resolve(opts.repo)
+  const branch = `ratchet/${run}`
+  const dir = existingRunDir(repo, run)
+  let info: RunInfo
+  try {
+    info = JSON.parse(readFileSync(join(dir, RUN_FILE), "utf8")) as RunInfo
+  } catch {
+    throw new Error(`run directory ${dir} has no readable ${RUN_FILE}; it is not a run created by createRunWorkspace`)
+  }
+  if (info.run !== run || info.branch !== branch || typeof info.identity?.gitDir !== "string")
+    throw new Error(`${join(dir, RUN_FILE)} names run ${JSON.stringify(info.run)}, not ${run}`)
+  const path = resolve(opts.worktreePath ?? worktreePathFor(repo, branch))
+  const identity = identityOf(path)
+  if (identity.gitDir !== info.identity.gitDir || identity.gitDirId !== info.identity.gitDirId)
+    throw new Error(`the worktree ${path} is not the one created for run ${run} (git directory ${identity.gitDir} ${identity.gitDirId}, recorded ${info.identity.gitDir} ${info.identity.gitDirId}); refusing to resume`)
+  return { repo, path, run, branch, identity: info.identity, runDir: dir, keepIgnored: [...(opts.keepIgnored ?? [])] }
 }
 
 /** The identity of the worktree at `path`, read from the worktree itself. */
@@ -200,6 +242,20 @@ function identityOf(path: string): WorktreeIdentity {
   const gitDir = realpathSync(git(path, ["rev-parse", "--absolute-git-dir"]))
   const st = statSync(gitDir)
   return { root: realpathSync(path), gitDir, gitDirId: `${st.dev}:${st.ino}` }
+}
+
+/**
+ * v1 measures a complete checkout. Git leaves skip-worktree files out of `status`, so a sparse worktree
+ * would pass the clean check while the harness reads a different set of files. Refuse both the setting
+ * and the entries.
+ */
+function assertFullCheckout(ws: RunWorkspace): void {
+  if (git(ws.path, ["config", "--get", "core.sparseCheckout"], { allowFail: true }).toLowerCase() === "true")
+    throw new Error("the run worktree uses sparse-checkout (core.sparseCheckout); v1 measures a complete checkout, so run `git sparse-checkout disable` or use another worktree")
+  const skipped = git(ws.path, ["ls-files", "-v", "-z"], { raw: true })
+    .split("\0")
+    .filter((e) => e.startsWith("S "))
+  if (skipped.length > 0) throw new Error(`the run worktree has skip-worktree entries (${skipped.slice(0, 3).map((e) => e.slice(2)).join(", ")}); v1 measures a complete checkout, so clear them with \`git update-index --no-skip-worktree\``)
 }
 
 /** Stage everything and commit. An attempt with no change still gets an (empty) commit and a ref. */
@@ -291,10 +347,10 @@ export function assertRunWorktree(ws: RunWorkspace, opts: { requireBranch: boole
     refuse(`branch ${ws.branch} is checked out in another worktree`)
 }
 
-const keptPatterns = (ws: RunWorkspace): string[] => [".ratchet/", ...(ws.keepIgnored ?? [])]
+const keptPatterns = (ws: RunWorkspace): string[] => [...(ws.keepIgnored ?? [])]
 
 /**
- * Remove every untracked and ignored file except `.ratchet/` and the `keepIgnored` globs, so the next
+ * Remove every untracked and ignored file except the `keepIgnored` globs, so the next
  * execution starts from a clean checkout. `-ff` also removes nested repositories left behind.
  */
 function cleanTree(ws: RunWorkspace): void {
@@ -316,10 +372,12 @@ function leftoverIgnored(ws: RunWorkspace): string[] {
 
 /**
  * `git reset --hard <best>` and remove untracked files, in the run worktree only (see
- * `assertRunWorktree`). `.ratchet/` is excluded, so `git clean` keeps it.
+ * `assertRunWorktree`).
  */
 export function resetToBest(ws: RunWorkspace, best: string): void {
   assertRunWorktree(ws, { requireBranch: true })
+  assertFullCheckout(ws)
+  assertWorktreeIdle(ws.path)
   git(ws.path, ["reset", "--hard", best])
   cleanTree(ws)
 }
@@ -331,6 +389,8 @@ export function resetToBest(ws: RunWorkspace, best: string): void {
 export function checkoutCommit(ws: RunWorkspace, commit: string): void {
   assertRunWorktree(ws, { requireBranch: false })
   const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`])
+  assertFullCheckout(ws)
+  assertWorktreeIdle(ws.path)
   git(ws.path, ["checkout", "--detach", "--force", sha])
   cleanTree(ws)
   verifyPinned(ws, sha)
@@ -339,10 +399,11 @@ export function checkoutCommit(ws: RunWorkspace, commit: string): void {
 /**
  * Prove the run worktree is a clean checkout of `sha`: HEAD is there, nothing tracked differs
  * (submodules included) and no untracked file remains. Ignored files are checked too: any that is
- * not under `.ratchet/` or a `keepIgnored` glob fails the check, because a harness could read it.
+ * not under a `keepIgnored` glob fails the check, because a harness could read it.
  */
 export function verifyPinned(ws: RunWorkspace, sha: string): void {
   assertRunWorktree(ws, { requireBranch: false })
+  assertFullCheckout(ws)
   const head = git(ws.path, ["rev-parse", "--verify", "HEAD^{commit}"])
   const want = git(ws.path, ["rev-parse", "--verify", `${sha}^{commit}`])
   if (head !== want) throw new Error(`worktree is at ${head}, not the pinned commit ${want}`)
@@ -355,6 +416,8 @@ export function verifyPinned(ws: RunWorkspace, sha: string): void {
 /** Return the run worktree to the run branch after `checkoutCommit`. */
 export function restoreBranch(ws: RunWorkspace): void {
   assertRunWorktree(ws, { requireBranch: false })
+  assertFullCheckout(ws)
+  assertWorktreeIdle(ws.path)
   git(ws.path, ["checkout", "--force", ws.branch])
   cleanTree(ws)
 }
@@ -514,6 +577,24 @@ export function hashFrozenPaths(root: string, patterns: readonly string[]): Froz
   const sorted = [...files.keys()].sort()
   const combined = sha256(sorted.map((f) => `${f}\u0000${files.get(f)}\n`).join(""))
   return { files: Object.fromEntries(sorted.map((f) => [f, files.get(f) as string])), combined }
+}
+
+/**
+ * Hash the frozen patterns under the worktree, and the named files of the run directory under the key
+ * `run-dir:<file>`. The run config lives in the run directory, outside the tree, and is frozen too.
+ */
+export function hashFrozenInputs(root: string, patterns: readonly string[], dir: string, runFiles: readonly string[]): FrozenHashes {
+  const base = hashFrozenPaths(root, patterns)
+  const files: Record<string, string> = { ...base.files }
+  for (const f of runFiles) files[`run-dir:${f}`] = hashEntry(dir, f)
+  const sorted = Object.keys(files).sort()
+  return { files: Object.fromEntries(sorted.map((f) => [f, files[f] as string])), combined: sha256(sorted.map((f) => `${f}\u0000${files[f]}\n`).join("")) }
+}
+
+/** The tree part of `hashFrozenInputs`: the hashes without the `run-dir:` entries, as `hashFrozenPaths` over the same patterns gives them. */
+export function treeFrozen(h: FrozenHashes): FrozenHashes {
+  const sorted = Object.keys(h.files).filter((f) => !f.startsWith("run-dir:")).sort()
+  return { files: Object.fromEntries(sorted.map((f) => [f, h.files[f] as string])), combined: sha256(sorted.map((f) => `${f}\u0000${h.files[f]}\n`).join("")) }
 }
 
 /** Paths whose hash differs between two hash sets, sorted. A path in only one set counts. */

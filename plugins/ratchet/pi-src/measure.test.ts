@@ -16,7 +16,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 let n = 0
 function job(command: string, over: Partial<JobSpec["limits"]> = {}, cases = ["a", "b", "c"]): JobSpec {
   const dir = join(root, `j${n++}`)
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(join(dir, "wt"), { recursive: true })
   return {
     id: "j",
     jobFile: join(dir, "job.json"),
@@ -24,7 +24,7 @@ function job(command: string, over: Partial<JobSpec["limits"]> = {}, cases = ["a
     stopFile: join(dir, "stop"),
     runDir: join(dir, "run"),
     limits: { deadlineAtMs: null, maxUsd: null, prices: {}, ...over },
-    runners: [{ run: "r", command, runDir: join(dir, "run"), arms: [{ variant: "v", cwd: dir }], cases, reps: 1, interleave: false, batch: false, timeoutMs: 20_000, concurrency: 1 }],
+    runners: [{ run: "r", command, runDir: join(dir, "run"), arms: [{ variant: "v", cwd: join(dir, "wt") }], cases, reps: 1, interleave: false, batch: false, timeoutMs: 20_000, concurrency: 1 }],
   }
 }
 
