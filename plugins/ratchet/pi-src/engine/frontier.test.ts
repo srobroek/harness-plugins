@@ -6,10 +6,12 @@ import {
   decideFrontier,
   dominates,
   type Member,
+  nextUniform,
   nonDominated,
   rebuildFrontier,
   sampleBeta,
   selectParent,
+  selectParentWithState,
   updateFrontier,
 } from "./policy-frontier.ts"
 import type { PolicyInput } from "./policy-ratchet.ts"
@@ -116,6 +118,41 @@ describe("eviction", () => {
     expect(ids(r.kept)).toEqual(["p1", "p2", "p3"])
   })
 
+  test("fixture: in the extremes-only fallback the smallest finite distance leaves, not the newest", () => {
+    // Every member is an extreme of a target, so all distances are infinite and are recomputed without
+    // the infinity. Finite distances: p1 0.6, p2 0.6, p3 0.4, p4 0.7. p3 is not the newest (p4 is).
+    const points = [pt("p1", 0, 0, 4), pt("p2", 1, 10, 6), pt("p3", 2, 3, 0), pt("p4", 3, 4, 10)]
+    const distances = crowdingDistances(points, { infinite: false })
+    expect(distances.get("p1")).toBeCloseTo(0.6)
+    expect(distances.get("p2")).toBeCloseTo(0.6)
+    expect(distances.get("p3")).toBeCloseTo(0.4)
+    expect(distances.get("p4")).toBeCloseTo(0.7)
+    const r = evictToCap(points, 3)
+    expect(ids(r.evicted)).toEqual(["p3"])
+    expect(ids(r.kept)).toEqual(["p1", "p2", "p4"])
+  })
+
+  test("fixture: values near the float limits do not overflow the range or the gaps", () => {
+    const points = [pt("a", 0, -1e308, 1), pt("b", 1, 0, 0), pt("c", 2, 1e308, -1)]
+    const d = crowdingDistances(points)
+    expect(d.get("a")).toBe(Infinity)
+    expect(d.get("c")).toBe(Infinity)
+    expect(d.get("b")).toBeCloseTo(2)
+    const r = evictToCap(points, 2)
+    expect(ids(r.evicted)).toEqual(["b"])
+    expect(ids(r.kept)).toEqual(["a", "c"])
+  })
+
+  test("crowding distance does not depend on the unit of a target, down to tiny magnitudes", () => {
+    const base = [pt("a", 0, 0, 4), pt("b", 1, 1, 3), pt("c", 2, 3, 1), pt("d", 3, 4, 0)]
+    for (const k of [1e-300, 1e-200, 1e200, 1e300]) {
+      const scaled = base.map((p) => pt(p.id, p.seq, ...p.values.map((v) => v * k)))
+      const want = crowdingDistances(base)
+      const got = crowdingDistances(scaled)
+      for (const [id, v] of want) expect(got.get(id)).toBeCloseTo(v, 10)
+    }
+  })
+
   test("property: the result respects the cap and the extremes of each target survive while they fit", () => {
     const rand = rng(7)
     for (let run = 0; run < 200; run++) {
@@ -131,8 +168,10 @@ describe("eviction", () => {
         const sorted = [...points].sort((x, y) => (x.values[t] ?? 0) - (y.values[t] ?? 0) || x.seq - y.seq)
         const lo = sorted[0]
         const hi = sorted[sorted.length - 1]
-        if (lo) extremes.add(lo.id)
-        if (hi) extremes.add(hi.id)
+        // The spec skips a target with zero range, so its endpoints are not protected.
+        if (!lo || !hi || lo.values[t] === hi.values[t]) continue
+        extremes.add(lo.id)
+        extremes.add(hi.id)
       }
       if (extremes.size <= cap) for (const id of extremes) expect(ids(r.kept)).toContain(id)
     }
@@ -233,6 +272,49 @@ describe("parent selection", () => {
     ])
   })
 
+  test("bandit without an explicit draw or RNG state refuses to sample, and never reads ambient entropy", () => {
+    const ms = [member("a", 0, [1], 2, 1), member("b", 1, [1], 3, 0)]
+    const original = Math.random
+    Math.random = () => {
+      throw new Error("Math.random must not be called")
+    }
+    try {
+      expect(() => selectParent(ms, { parent: "bandit", banditMinChildren: 2 })).toThrow(/draw function or rngState/)
+      expect(selectParent(ms, { parent: "bandit", banditMinChildren: 2, rngState: 5 }).id).toBeDefined()
+    } finally {
+      Math.random = original
+    }
+  })
+
+  test("bandit with an RNG state is deterministic and returns the advanced state", () => {
+    const ms = [member("a", 0, [1], 2, 1), member("b", 1, [1], 3, 0), member("c", 2, [1], 4, 2)]
+    const cfg = { parent: "bandit" as const, banditMinChildren: 2, rngState: 12345 }
+    const first = selectParentWithState(ms, cfg)
+    const again = selectParentWithState(ms, cfg)
+    expect(again).toEqual(first)
+    expect(first.rngState).not.toBe(12345)
+    // Same state, same parent; across many states every member can win, and the state chains.
+    const winners = new Set<string>()
+    let state = 1
+    for (let i = 0; i < 200; i++) {
+      const r = selectParentWithState(ms, { ...cfg, rngState: state })
+      winners.add(r.parent.id)
+      state = r.rngState as number
+    }
+    expect(winners.size).toBeGreaterThan(1)
+  })
+
+  test("cold members leave the RNG state untouched, and nextUniform is pure and in [0, 1)", () => {
+    const ms = [member("a", 0, [1], 0, 0), member("b", 1, [1], 5, 5)]
+    const r = selectParentWithState(ms, { parent: "bandit", banditMinChildren: 2, rngState: 77 })
+    expect(r.parent.id).toBe("a")
+    expect(r.rngState).toBe(77)
+    expect(nextUniform(9)).toEqual(nextUniform(9))
+    const u = nextUniform(9)
+    expect(u.value).toBeGreaterThanOrEqual(0)
+    expect(u.value).toBeLessThan(1)
+  })
+
   test("bandit is refused when max_rounds is below cap x min x 2", () => {
     expect(banditRefusal(19, 5, 2)).toContain("20")
     expect(banditRefusal(20, 5, 2)).toBeNull()
@@ -262,6 +344,11 @@ describe("knee", () => {
 
   test("a target with zero range is omitted", () => {
     const ms = [member("a", 0, [5, 1]), member("b", 1, [5, 2]), member("c", 2, [5, 0])]
+    expect(kneeMember(ms)?.id).toBe("b")
+  })
+
+  test("fixture: values near the float limits do not overflow the range", () => {
+    const ms = [member("a", 0, [-1e308, 1]), member("b", 1, [0, 0]), member("c", 2, [1e308, -1])]
     expect(kneeMember(ms)?.id).toBe("b")
   })
 

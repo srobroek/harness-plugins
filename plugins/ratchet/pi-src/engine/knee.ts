@@ -10,15 +10,19 @@ import type { Point } from "./crowding.ts"
 
 export function kneeMember<T extends Point>(members: readonly T[]): T | undefined {
   const targets = members.reduce((n, m) => Math.max(n, m.values.length), 0)
-  const bounds: { t: number; lo: number; range: number }[] = []
+  const bounds: { t: number; lo: number; scale: number; range: number }[] = []
   for (let t = 0; t < targets; t++) {
     const xs = members.map((m) => m.values[t] ?? 0)
     const lo = Math.min(...xs)
-    const range = Math.max(...xs) - lo
-    if (range > 0) bounds.push({ t, lo, range })
+    const hi = Math.max(...xs)
+    if (hi === lo) continue
+    // Scale by the largest magnitude before subtracting, so finite values near the float limits
+    // cannot overflow the range.
+    const scale = Math.max(Math.abs(lo), Math.abs(hi))
+    bounds.push({ t, lo: lo / scale, scale, range: hi / scale - lo / scale })
   }
   const distance = (m: T) =>
-    Math.sqrt(bounds.reduce((sum, b) => sum + (1 - ((m.values[b.t] ?? 0) - b.lo) / b.range) ** 2, 0))
+    Math.sqrt(bounds.reduce((sum, b) => sum + (1 - ((m.values[b.t] ?? 0) / b.scale - b.lo) / b.range) ** 2, 0))
   let best: T | undefined
   let bestDistance = Infinity
   for (const m of [...members].sort((a, b) => a.seq - b.seq)) {

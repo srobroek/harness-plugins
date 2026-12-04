@@ -5,8 +5,11 @@
 
 export type Point = { id: string; seq: number; values: readonly number[] }
 
-const compareTarget = (t: number) => (a: Point, b: Point) =>
-  (a.values[t] ?? 0) - (b.values[t] ?? 0) || a.seq - b.seq
+const compareTarget = (t: number) => (a: Point, b: Point) => {
+  const x = a.values[t] ?? 0
+  const y = b.values[t] ?? 0
+  return x < y ? -1 : x > y ? 1 : a.seq - b.seq
+}
 
 /**
  * Crowding distance by id. For each target, the gap between a member's two neighbors divided by the
@@ -24,8 +27,12 @@ export function crowdingDistances(points: readonly Point[], options: { infinite?
     const last = sorted[sorted.length - 1]
     if (!first || !last) continue
     const lo = first.values[t] ?? 0
-    const range = (last.values[t] ?? 0) - lo
-    if (range === 0) continue
+    const hi = last.values[t] ?? 0
+    if (lo === hi) continue
+    // Divide by the largest magnitude before subtracting, so finite values near the float limits
+    // cannot overflow the range or a gap. Every scaled value lies in [-1, 1].
+    const scale = Math.max(Math.abs(lo), Math.abs(hi))
+    const range = hi / scale - lo / scale
     const add = (id: string, amount: number) => distance.set(id, (distance.get(id) ?? 0) + amount)
     if (infinite) {
       add(first.id, Infinity)
@@ -35,7 +42,7 @@ export function crowdingDistances(points: readonly Point[], options: { infinite?
       const prev = sorted[i - 1]
       const next = sorted[i + 1]
       const here = sorted[i]
-      if (prev && next && here) add(here.id, ((next.values[t] ?? 0) - (prev.values[t] ?? 0)) / range)
+      if (prev && next && here) add(here.id, ((next.values[t] ?? 0) / scale - (prev.values[t] ?? 0) / scale) / range)
     }
   }
   return distance

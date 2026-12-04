@@ -1,7 +1,8 @@
 /**
  * The `frontier` policy (spec: Gate > `frontier` policy): the entry test, Pareto dominance, the
  * frontier update with crowding eviction, and parent selection (`least-explored`, `bandit`).
- * Everything is pure. Randomness comes from injected functions.
+ * Everything is pure. The bandit takes its randomness as an explicit draw function or RNG state;
+ * nothing here reads ambient entropy, so equal inputs select the same parent.
  */
 
 import { evictToCap, type Point } from "./crowding.ts"
@@ -88,8 +89,22 @@ export type ParentConfig = {
   parent: "least-explored" | "bandit"
   /** Completed children each member needs before Thompson sampling applies. */
   banditMinChildren: number
-  /** One draw from Beta(a, b). Injected for tests; defaults to `Math.random`. */
+  /** One draw from Beta(a, b). Wins over `rngState`. */
   draw?: (a: number, b: number) => number
+  /**
+   * RNG state (a 32-bit integer seed) for the bandit's draws, advanced by `selectParentWithState`.
+   * The adapter owns entropy: it picks the first seed and stores the returned state.
+   */
+  rngState?: number
+}
+
+/** One step of mulberry32: a uniform in [0, 1) and the next state. Pure. */
+export function nextUniform(state: number): { value: number; state: number } {
+  const next = (state + 0x6d2b79f5) >>> 0
+  let t = next
+  t = Math.imul(t ^ (t >>> 15), t | 1)
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+  return { value: ((t ^ (t >>> 14)) >>> 0) / 4294967296, state: next }
 }
 
 const byAge = (a: Member, b: Member) => a.seq - b.seq
@@ -106,10 +121,31 @@ function leastExplored(members: readonly Member[]): Member {
  * sampling from Beta(1 + successes, 1 + failures), highest draw wins, ties to the oldest.
  */
 export function selectParent(members: readonly Member[], config: ParentConfig): Member {
-  if (config.parent === "least-explored") return leastExplored(members)
+  return selectParentWithState(members, config).parent
+}
+
+/**
+ * `selectParent` that also returns the RNG state after the draws (unchanged when none were made or
+ * when `draw` is injected). A warmed-up bandit with neither `draw` nor `rngState` throws.
+ */
+export function selectParentWithState(
+  members: readonly Member[],
+  config: ParentConfig,
+): { parent: Member; rngState: number | undefined } {
+  if (config.parent === "least-explored") return { parent: leastExplored(members), rngState: config.rngState }
   const cold = members.filter((m) => m.attempts < config.banditMinChildren)
-  if (cold.length > 0) return leastExplored(cold)
-  const draw = config.draw ?? ((a: number, b: number) => sampleBeta(a, b, Math.random))
+  if (cold.length > 0) return { parent: leastExplored(cold), rngState: config.rngState }
+  let state = config.rngState
+  let draw = config.draw
+  if (!draw) {
+    if (state === undefined) throw new Error("the bandit needs an explicit draw function or rngState")
+    const uniform = () => {
+      const step = nextUniform(state as number)
+      state = step.state
+      return step.value
+    }
+    draw = (a, b) => sampleBeta(a, b, uniform)
+  }
   let best: Member | undefined
   let bestDraw = -Infinity
   for (const m of [...members].sort(byAge)) {
@@ -120,7 +156,7 @@ export function selectParent(members: readonly Member[], config: ParentConfig): 
     }
   }
   if (!best) throw new Error("the frontier has no members")
-  return best
+  return { parent: best, rngState: state }
 }
 
 /** The setup refusal for `bandit`: the run would end during warm-up. Null when the run is long enough. */
