@@ -4,7 +4,7 @@
 import { existsSync as existsSync7, readFileSync as readFileSync6 } from "fs";
 
 // plugins/ratchet/pi-src/runner.ts
-import { spawn } from "child_process";
+import { execFileSync as execFileSync2, spawn } from "child_process";
 import { createHash as createHash2 } from "crypto";
 import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync as readdirSync3, readFileSync as readFileSync3, realpathSync as realpathSync4, renameSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
 import { basename as basename3, dirname as dirname3, isAbsolute as isAbsolute2, join as join3, relative as relative2, resolve as resolve4 } from "path";
@@ -1022,10 +1022,25 @@ var canonical = (dir) => {
     return resolve4(dir);
   }
 };
+function worktreeRoot(dir) {
+  try {
+    const top = execFileSync2("git", ["rev-parse", "--show-toplevel"], {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      env: stripGitLocalVars(process.env)
+    }).trim();
+    return canonical(top);
+  } catch {
+    return canonical(dir);
+  }
+}
 function checkArms(cfg) {
-  for (const arm of cfg.arms)
-    if (isInside(arm.cwd, cfg.runDir))
-      throw new Error(`run directory ${cfg.runDir} is inside the measured tree ${arm.cwd} of ${arm.variant}; keep run data outside every worktree (see paths.ts: runDir)`);
+  for (const arm of cfg.arms) {
+    const tree = worktreeRoot(arm.cwd);
+    if (isInside(arm.cwd, cfg.runDir) || isInside(tree, cfg.runDir))
+      throw new Error(`run directory ${cfg.runDir} is inside the measured tree ${tree} of ${arm.variant}; keep run data outside every worktree (see paths.ts: runDir)`);
+  }
   for (const arm of cfg.arms)
     if (arm.commit !== undefined && !cfg.checkout)
       throw new Error(`arm ${arm.variant} names commit ${arm.commit}; a checkout function is required to pin it`);
