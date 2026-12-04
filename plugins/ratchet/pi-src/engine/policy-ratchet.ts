@@ -107,13 +107,21 @@ const reason = (code: ReasonCode, text: string, fromTest: boolean, trainText?: s
 function trainReasonText(input: PolicyInput): string | undefined {
   const trainGates = [...new Set(input.failedGates.filter((g) => g.split !== "test").map((g) => g.gate))].sort()
   if (trainGates.length > 0) return `gate false: ${joinNames(trainGates)}`
-  const guardOptions: GuardOptions = { intervals: input.stats.intervals, level: input.level, requiredSplits: input.requiredSplits }
+  // Train data only: a missing or short test comparison must not change what this text says.
+  const trainSplits = input.requiredSplits?.filter((s) => s !== "test")
+  const guardOptions: GuardOptions = { intervals: input.stats.intervals, level: input.level, requiredSplits: trainSplits }
   const overTrain = input.guards.flatMap((g) => {
-    const check = checkGuard(g.splits, g.limit, guardOptions)
+    const { test: _test, ...nonTest } = g.splits
+    const check = checkGuard(nonTest, g.limit, guardOptions)
     return check.ok && check.splits.some((s) => s.split !== "test" && !s.within) ? [g.name] : []
   })
   if (overTrain.length > 0) return `guard over budget: ${joinNames(overTrain)}`
-  const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits })
+  // Train data only, as for the guards: a test comparison or a required test split must not change this text.
+  const trainTargets = input.targets.map((t) => {
+    const { test: _test, ...nonTest } = t.splits
+    return { ...t, splits: nonTest }
+  })
+  const stats = evaluateTargets(trainTargets, { ...input.stats, requiredSplits: trainSplits })
   if (!stats.ok) return undefined
   const down = stats.targets.filter((t) => t.perSplit.train === "down" || t.perSplit.all === "down")
   return down.length > 0 ? `target worse beyond noise: ${joinNames(down.map((t) => t.name))}` : undefined
