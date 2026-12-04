@@ -44,7 +44,7 @@ The example is a small search engine with four levers in four files (`index`, `c
 
 4. The agent calls `ratchet_pilot`. Pi first asks you to confirm the exact command, because the pilot runs it. The pilot then runs the baseline twice on up to five cases and prints, for each preset (`light`, `medium`, `full`), the smallest change the gate can detect and the time and spend of one round and of a whole run. Choose the preset the table supports.
 
-5. The agent calls `ratchet_approve`. You see the setup packet: command, cases and split, each metric with role and budget, change and frozen paths, policy, rigor, stop rules and the pull request setting. Choose Approve, Revise (with feedback) or Abort. The approval covers the pull request setting too: with `pr` at `ready` (the default) or `draft`, approving the setup lets the run open it at finish.
+5. The agent calls `ratchet_approve`. You see the setup packet: command, cases and split, each metric with role and budget, change and frozen paths, policy, rigor, stop rules and the pull request setting. Choose Approve, Revise (with feedback) or Abort. The approval covers the pull request setting too: with `pr` at `ready` (the default) or `draft`, approving the setup lets the run open it at finish. The packet names where: the push URL of `origin` and the repository of the pull request. A different destination at finish is refused.
 
 6. The plugin measures the baseline. A status line wakes the session when it finishes. Then the loop runs by itself: the analyzer proposes one change from the training data, the agent applies it, `ratchet_attempt` commits and measures it, and the gate keeps or reverts it. Each gate sends one line: decision, target deltas with intervals, guard budget used, best so far.
 
@@ -89,40 +89,42 @@ The agent cannot write `state.json` or `config.json` in a run: the plugin refuse
 
 ```jsonc
 {
-  "run": "search-tuning",                   // run id; letters, digits, . _ -; names the branch ratchet/<run>
-  "goal": "…",                              // free text, shown in the report
-  "command": "node bench.mjs",              // run once per variant, case and rep, in the run worktree
-  "batch": false,                           // true: one execution per variant and rep, cases in RATCHET_CASES_FILE
-  "timeout_s": 60,                          // per execution; default 600
-  "concurrency": 1,                         // executions side by side; forced to 1 when interleaving
-  "cases": ["w01", "w02", "…"],             // case ids; default ["default"] for a single script
-  "strata": { "w01": "small", "…": "…" },  // optional label per case; the split keeps each label in both halves
-  "final_cases": ["f1", "f2"],              // optional: measured once at finish; must not overlap cases
+  "run": "search-tuning",
+  "goal": "Do less work per query and run faster, without using much more memory and without changing any answer",
+  "command": "node bench.mjs",                // run once per variant, case and rep, in the run worktree
+  "cases": ["w01", "w02", "w03", "w04", "w05", "w06", "w07", "w08", "w09", "w10", "w11", "w12"],
+  "strata": {                                // optional label per case; the split keeps each label in both halves
+    "w01": "small", "w02": "small", "w11": "small", "w12": "small",
+    "w03": "medium", "w04": "medium", "w07": "medium", "w08": "medium",
+    "w05": "large", "w06": "large", "w09": "large", "w10": "large"
+  },
+  "final_cases": ["f1", "f2"],               // optional: measured once at finish; must not overlap cases
   "metrics": [
     { "name": "ops", "role": "target", "direction": "lower" },
     { "name": "wall_s", "role": "target", "direction": "lower" },
     { "name": "mem_units", "role": "guard", "direction": "lower", "budget": "100%" },
     { "name": "checksum_ok", "role": "gate" }
   ],
-  "change_paths": ["src/**"],               // globs the agent may change; a change outside fails the attempt
-  "frozen_paths": ["bench.mjs", "expected.json"], // hashed into the approval; config.json is frozen too
-  "policy": "ratchet",                      // ratchet (default) | frontier
-  "frontier": { "cap": 5, "parent": "least-explored", "remeasure_every": 5, "bandit_min_children": 2 }, // only with policy frontier; every key is optional
-  "rigor": "full",                          // light | medium | full
-  "overrides": { "reps": 3 },               // any knob: reps, intervals, level, minEffectFraction, testFraction, interleave, baselineRemeasureEvery, concurrency
-  "stop": { "plateau": 3, "max_rounds": 12, "max_wall": "2h", "max_usd": 5 },
-  "prices": { "provider/model": { "input": 3, "output": 15 } }, // USD per million tokens, when a row has no cost_usd and pi has no price
-  "pr": "ready"                             // ready (default) | draft | off
+  "change_paths": ["src/**"],                // globs the agent may change; a change outside fails the attempt
+  "frozen_paths": ["bench.mjs", "workloads.mjs", "reference.mjs", "expected.json"], // hashed into the approval; config.json is frozen too
+  "rigor": "full",                           // light | medium | full
+  "overrides": { "reps": 3 },                // any knob: reps, intervals, level, minEffectFraction, testFraction, interleave, baselineRemeasureEvery, concurrency
+  "stop": { "plateau": 3, "max_rounds": 12, "max_wall": "2h" },
+  "timeout_s": 60,                           // per execution; default 600
+  "concurrency": 1,                          // executions side by side; forced to 1 when interleaving
+  "pr": "ready"                              // ready (default) | draft | off
 }
 ```
+
+Keys the example leaves at their defaults: `policy` (`"ratchet"`; `"frontier"` is described under [Frontier policy](#frontier-policy), with its `frontier` object), `batch` (`true`: one execution per variant and rep, cases in `RATCHET_CASES_FILE`), `stop.max_usd` (a spend cap in USD) and `prices` (`{ "provider/model": { "input": 3, "output": 15 } }`, USD per million tokens, used when a row has no `cost_usd` and pi has no price).
 
 - **Metrics.** A `target` should improve; at least one must beat noise for a keep, and none may get worse beyond noise. A `guard` may get worse only within its `budget` against the baseline: `"5%"` is relative to the baseline mean, `0.2` is absolute. A `gate` is a boolean that must be true in every scored slot. A `track` is only reported. The default direction is `lower` for `wall_s`, `latency_s`, `cost_usd` and names ending in `_ms`, `_s`, `_bytes` or `_kb`, and `higher` for the rest.
 - **Split.** With `full` and at least ten cases, 40% of the cases form a held-out test split, stratified by `strata`. The analyzer sees train only. A keep needs the gain on both halves.
 - **Rigor.** `light`: 1 rep, no intervals, a 1% minimum effect. `medium`: 3 reps, 95% intervals. `full` (default): 5 reps, 95% intervals, the split, and interleaving when a target or guard is timing-like (`wall_s`, `*_ms`, `*_s`, `latency_*`). Interleaving runs the arms in balanced blocks and multiplies the executions per round; set `overrides.interleave` to `false` to save runs.
 - **Stop rules.** `plateau`: that many reverts in a row (default 3). `max_rounds` (default 20). `max_wall` (default 8h, paused time excluded). `max_usd`: needs every model priced, either by the row's `cost_usd`, by pi's model registry, or by `prices`.
 - **Spend.** A row's own `cost_usd` wins. Otherwise the plugin prices `model` and `usage`. A run can end above `max_usd` by the cost of executions already running; the report states the overshoot.
-- **Pull request.** `ready` opens a ready pull request at finish, `draft` opens a draft, `off` opens none. The body is the report without the per-round table, plus the path of the full report. The base is the branch you started from. The plugin pushes the run branch to `origin`, then runs `gh pr create` (GitHub remotes) or `glab mr create` (any host with `gitlab` in its name).
-- **`final_cases`.** An independent estimate. At finish the plugin runs the baseline and the result on these cases once and adds the deltas to the report. The gate never sees them. Without a kept change they are not measured.
+- **Pull request.** `ready` opens a ready pull request at finish, `draft` opens a draft, `off` opens none. The body is the whole report, with the per-round table folded into a section, so a reviewer needs no file from your machine. The setup packet shows the push URL of `origin` and the repository the pull request goes to; finish refuses when the push URL and the fetch URL name different repositories or when either changed after your approval, and it gives the forge CLI the repository explicitly (`--repo`, or `-R` for `glab`). The base is the branch you started from. The plugin pushes the run branch to `origin`, then runs `gh pr create` (GitHub remotes) or `glab mr create` (any host with `gitlab` in its name).
+- **`final_cases`.** An independent estimate. At finish the plugin runs the baseline and the result on these cases once and adds the deltas to the report. The gate never sees them. Without a kept change they are not measured. The measurement obeys the run's wall and spend limits and skips when none is left. The approved setup must still hold on disk. The estimate counts only when every slot of both arms scored, every target metric is a number and every gate held; otherwise the report says the holdout is inconclusive and does not recommend merging. A holdout within noise carries the same no-merge warning as the main result. In `examples/ratchet-search`, `f1` and `f2` are frozen holdout workloads with their expected checksums.
 - **`policy`.** `ratchet` keeps one best variant. `frontier` keeps the variants that no other variant beats on every target; see [Frontier policy](#frontier-policy). With `plateau`, a `frontier` run counts rounds in a row without a new member, not reverts.
 
 ## Frontier policy
@@ -244,7 +246,11 @@ Each reason has a `redacted` form. Reasons that reveal test-split results read `
 - `runMeasurement` starts the approved command for each unit, enforces timeouts and concurrency, and captures stdout and stderr. It writes `results.jsonl` and `errors.jsonl` for each variant, with one current outcome per `(case, rep)`.
   - Each execution gets a fresh output directory, so a retry never reads an earlier execution's files. A batch retry runs only the missing cases.
   - Canonical files (`results.jsonl`, `errors.jsonl`) win over `METRIC` lines. Lines are parsed whatever the log cap.
-  - An arm names a `commit`. Arms that share a `cwd` must, and the `checkout` function switches to it before each execution. Interleaved rounds and shared checkouts run one execution at a time, whatever `concurrency` says.
+  - An arm names a `commit`. Arms that share a `cwd` must, and the `checkout` function switches to it before each execution. Interleaved rounds and shared checkouts run one execution at a time, whatever `concurrency` says. Executions of one pinned worktree are also serialized by a lock held from the checkout until the process group is gone, so reps of a single arm never share a tree at once.
+  - The harness environment never carries repository-local `GIT_*` variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the rest of `git rev-parse --local-env-vars`), even when the config sets them.
+  - A single-case command that succeeds without printing `METRIC` lines is scored on `wall_s` and the `exit_ok` gate. A failed one is not scored.
+  - `stage` writes a measurement under `<runDir>/.staging/<stage>`. A stopped or failed re-measurement leaves the prior results alone, and `promoteStage` swaps in the staged results only once the caller accepts them (`dropStage` discards them).
+  - A trace in a case that is not a trace case stays a finding while its file exists, including when the execution was stopped.
   - A timeout, abort or stop request ends the process group once, and output is awaited for a bounded time afterwards, so a descendant that holds a pipe cannot stall a measurement.
   - Traces found in the output of a case that is not a trace case come back in `traceViolations`, for the gate to reject.
 
@@ -256,9 +262,10 @@ Rows are parsed by the engine's `rows.ts`, so one definition of a row serves bot
 
 - `createRunWorkspace` makes the run worktree and the `ratchet/<run>` branch. Run ids must match `[A-Za-z0-9][A-Za-z0-9._-]*`.
 - `commitAttempt` commits an attempt and `saveAttemptRef` keeps a ref to it, so reverted attempts stay reachable.
-- `resetToBest` resets the run worktree to the best commit. `checkoutCommit` and `restoreBranch` switch it to a commit and back. Every destructive command first proves that the path is the registered linked worktree of the repository, on the right branch, and git runs without the repository-local `GIT_*` variables.
+- `commitAttempt` and `saveAttemptRef` first prove ownership as well. `resetToBest` resets the run worktree to the best commit. `checkoutCommit` and `restoreBranch` switch it to a commit and back. Every destructive command first proves that the path is the registered linked worktree of the repository, on the right branch, and git runs without the repository-local `GIT_*` variables.
+- Every checkout, reset and restore runs from a clean tree: `git clean -ffdx`, which also removes ignored build outputs, so one execution cannot read what another built. `.ratchet/` and the `keepIgnored` globs of `createRunWorkspace` (root-relative, for example `node_modules`) are kept. `verifyPinned` fails when any other ignored file remains.
 - `changedFiles` and `checkChangePaths` compare the files changed since the best commit (renames count as a deletion and an addition) with the allowed change globs and list those outside them.
-- `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes. Symlinks hash by target, and an unreadable path throws.
+- `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes. A symlink in a frozen path, in any ancestor of it, or at a place a frozen glob could match (a wildcard segment included) is refused, and so is an unreadable path.
 
 ### Approvals
 

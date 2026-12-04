@@ -40,11 +40,16 @@ describe("LLM-flow fixture run", () => {
     const tools = new Map<string, Tool>()
     const commands = new Map<string, { handler: (a: string, c: unknown) => Promise<void> }>()
     const messages: string[] = []
+    // A wake stays saved until the session history holds it, so the fixture records what the plugin sends.
+    const entries: unknown[] = []
     const pi = {
       registerTool: (t: Tool & { name: string }) => void tools.set(t.name, t),
       registerCommand: (n: string, o: { handler: (a: string, c: unknown) => Promise<void> }) => void commands.set(n, o),
       on: () => () => {},
-      sendMessage: (m: { content: string }) => void messages.push(m.content),
+      sendMessage: (m: { content: string; customType?: string; details?: unknown }) => {
+        messages.push(m.content)
+        entries.push({ type: "custom_message", customType: m.customType, content: m.content, details: m.details })
+      },
       sendUserMessage: () => {},
       appendEntry: () => {},
       setActiveTools: () => {},
@@ -55,7 +60,7 @@ describe("LLM-flow fixture run", () => {
       mode: "rpc",
       hasUI: true,
       ui: { notify() {}, setWidget() {}, select: async () => "Approve", input: async () => "", custom: async () => undefined },
-      sessionManager: { getEntries: () => [] },
+      sessionManager: { getEntries: () => entries },
     }
     const prCalls: string[] = []
     createRatchet(pi as never, {
@@ -130,9 +135,16 @@ describe("LLM-flow fixture run", () => {
       expect(r.isError).toBeUndefined()
       return await waitForMessage(n + 1)
     }
-    expect(await attempt(1, (s) => s.replace("handle: cat0", "handle: cat0, cat1, cat2, cat3"), "name every category")).toContain("KEEP")
-    expect(await attempt(2, (s) => `${s}${"padding word ".repeat(400)}\n`, "pad the prompt")).toContain("REVERT")
-    const last = await attempt(3, (s) => `${s}# note\n`, "a comment")
+    // This candidate names every category, so it improves the target on its own. The padding blows the cost and
+    // latency guards: only a guard can revert it.
+    const padded = await attempt(1, (s) => `${s.replace("handle: cat0", "handle: cat0, cat1, cat2, cat3")}${"padding word ".repeat(400)}\n`, "name every category, padded")
+    expect(padded).toContain("REVERT")
+    expect(padded).toContain("guard over budget")
+    expect(padded).toMatch(/cost_usd|latency_s/)
+    // The same candidate without the padding is kept.
+    expect(await attempt(2, (s) => s.replace("handle: cat0", "handle: cat0, cat1, cat2, cat3"), "name every category")).toContain("KEEP")
+    expect(await attempt(3, (s) => `${s}# note\n`, "a comment")).toContain("REVERT")
+    const last = await attempt(4, (s) => `${s}# another note\n`, "another comment")
     expect(last).toContain("REVERT")
     expect(last).toContain("plateau")
 

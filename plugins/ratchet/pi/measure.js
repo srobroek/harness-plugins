@@ -5,9 +5,9 @@ import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 
 // plugins/ratchet/pi-src/runner.ts
 import { spawn } from "child_process";
-import { createHash } from "crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "fs";
-import { join, resolve } from "path";
+import { createHash as createHash2 } from "crypto";
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync2, realpathSync as realpathSync2, renameSync, rmSync, writeFileSync } from "fs";
+import { isAbsolute, join as join2, relative, resolve as resolve2 } from "path";
 import { StringDecoder } from "string_decoder";
 
 // plugins/ratchet/pi-src/engine/rows.ts
@@ -193,6 +193,333 @@ function withWallSeconds(row, wallSeconds) {
   return { ...row, metrics: dictFrom([...Object.entries(row.metrics), ["wall_s", wallSeconds]]) };
 }
 
+// plugins/ratchet/pi-src/workspace.ts
+import { execFileSync } from "child_process";
+import { createHash } from "crypto";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "fs";
+import { basename, dirname, join, resolve, sep } from "path";
+var FALLBACK_LOCAL_VARS = [
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_GRAFT_FILE",
+  "GIT_INDEX_FILE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_PREFIX",
+  "GIT_SHALLOW_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_NAMESPACE"
+];
+var localVarNames;
+function cleanEnv() {
+  return stripGitLocalVars(process.env);
+}
+function stripGitLocalVars(base) {
+  const without = (names) => {
+    const env = { ...base };
+    for (const n of names)
+      Reflect.deleteProperty(env, n);
+    return env;
+  };
+  if (!localVarNames) {
+    let names = FALLBACK_LOCAL_VARS;
+    try {
+      const listed = execFileSync("git", ["rev-parse", "--local-env-vars"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        env: without(FALLBACK_LOCAL_VARS)
+      }).split(`
+`).map((n) => n.trim()).filter((n) => /^GIT_[A-Z_]+$/.test(n));
+      names = [...new Set([...listed, ...FALLBACK_LOCAL_VARS])];
+    } catch {}
+    localVarNames = names;
+  }
+  return without(localVarNames);
+}
+function git(cwd, args, opts = {}) {
+  try {
+    const out = execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: cleanEnv(),
+      maxBuffer: 256 * 1024 * 1024
+    });
+    return opts.raw ? out : out.trim();
+  } catch (e) {
+    if (opts.allowFail)
+      return "";
+    const stderr = e.stderr?.trim();
+    throw new Error(`git ${args.join(" ")} failed${stderr ? `: ${stderr}` : ""}`);
+  }
+}
+function registeredWorktrees(repo) {
+  const out = git(repo, ["worktree", "list", "--porcelain", "-z"], { raw: true });
+  const entries = [];
+  let current;
+  for (const field of out.split("\x00")) {
+    if (field === "") {
+      current = undefined;
+      continue;
+    }
+    if (field.startsWith("worktree ")) {
+      current = { path: field.slice("worktree ".length), detached: false };
+      entries.push(current);
+    } else if (current) {
+      if (field.startsWith("branch "))
+        current.branch = field.slice("branch ".length);
+      else if (field.startsWith("HEAD "))
+        current.head = field.slice("HEAD ".length);
+      else if (field === "detached")
+        current.detached = true;
+    }
+  }
+  return entries;
+}
+function identityOf(path) {
+  const gitDir = realpathSync(git(path, ["rev-parse", "--absolute-git-dir"]));
+  const st = statSync(gitDir);
+  return { root: realpathSync(path), gitDir, gitDirId: `${st.dev}:${st.ino}` };
+}
+var real = (p) => realpathSync(p);
+function assertRunWorktree(ws, opts) {
+  const refuse = (why) => {
+    throw new Error(`${ws.path} is not the run worktree (${why}); refusing`);
+  };
+  if (ws.branch !== `ratchet/${ws.run}`)
+    throw new Error(`branch ${ws.branch} does not match run id ${ws.run} (expected ratchet/${ws.run}); refusing`);
+  if (!existsSync(ws.path) || !existsSync(ws.repo))
+    refuse("path missing");
+  const path = real(ws.path);
+  if (path === real(ws.repo))
+    refuse("it is the main checkout");
+  if (real(git(ws.path, ["rev-parse", "--show-toplevel"])) !== path)
+    refuse("not a worktree top level");
+  const common = (cwd) => real(resolve(cwd, git(cwd, ["rev-parse", "--git-common-dir"])));
+  if (common(ws.path) !== common(ws.repo))
+    refuse("a different repository");
+  const entries = registeredWorktrees(ws.repo);
+  const main = entries[0];
+  if (!main || real(main.path) === path)
+    refuse("it is the main checkout");
+  const entry = entries.find((e) => existsSync(e.path) && real(e.path) === path);
+  if (!entry)
+    refuse("not registered with the repository");
+  if (opts.requireBranch && entry?.branch !== `refs/heads/${ws.branch}`)
+    throw new Error(`worktree is on branch ${entry?.branch?.replace(/^refs\/heads\//, "") ?? "(detached HEAD)"}, not ${ws.branch}; refusing`);
+  const now = identityOf(ws.path);
+  if (now.root !== ws.identity.root || now.gitDir !== ws.identity.gitDir || now.gitDirId !== ws.identity.gitDirId)
+    refuse("its identity differs from the worktree created for this run");
+  const nested = entries.filter((e) => e !== entry && existsSync(e.path) && real(e.path).startsWith(`${path}${sep}`));
+  if (nested.length > 0)
+    refuse(`the registered worktree ${nested[0]?.path} is nested under it`);
+  const submodules = git(ws.path, ["submodule", "status"], { allowFail: true }).split(`
+`).filter((line) => line !== "" && !line.startsWith("-"));
+  if (submodules.length > 0)
+    refuse(`it has initialized submodules (${submodules.length}); repositories with initialized submodules are not supported in v1`);
+  if (!git(ws.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${ws.branch}`], { allowFail: true }))
+    refuse(`branch ${ws.branch} no longer exists`);
+  if (entries.some((e) => e !== entry && e.branch === `refs/heads/${ws.branch}`))
+    refuse(`branch ${ws.branch} is checked out in another worktree`);
+}
+var keptPatterns = (ws) => [".ratchet/", ...ws.keepIgnored ?? []];
+function cleanTree(ws) {
+  const excludes = keptPatterns(ws).flatMap((g) => ["-e", `/${g.replace(/^\/+/, "")}`]);
+  git(ws.path, ["clean", "-ffdxq", ...excludes]);
+}
+function leftoverIgnored(ws) {
+  const kept = keptPatterns(ws).map((g) => globToRegExp(g.replace(/\/+$/, "")));
+  const ignored = git(ws.path, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], { raw: true }).split("\x00").filter((f) => f !== "");
+  return ignored.filter((f) => {
+    const parts = f.split("/");
+    return !parts.some((_, i) => kept.some((re) => re.test(parts.slice(0, i + 1).join("/"))));
+  });
+}
+function checkoutCommit(ws, commit) {
+  assertRunWorktree(ws, { requireBranch: false });
+  const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`]);
+  git(ws.path, ["checkout", "--detach", "--force", sha]);
+  cleanTree(ws);
+  verifyPinned(ws, sha);
+}
+function verifyPinned(ws, sha) {
+  assertRunWorktree(ws, { requireBranch: false });
+  const head = git(ws.path, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  const want = git(ws.path, ["rev-parse", "--verify", `${sha}^{commit}`]);
+  if (head !== want)
+    throw new Error(`worktree is at ${head}, not the pinned commit ${want}`);
+  const dirty = git(ws.path, ["status", "--porcelain=v1", "-z", "--ignore-submodules=none", "--untracked-files=all"], { raw: true });
+  if (dirty !== "")
+    throw new Error(`worktree is not clean at ${want}: ${dirty.split("\x00").filter(Boolean).slice(0, 5).join(", ")}`);
+  const ignored = leftoverIgnored(ws);
+  if (ignored.length > 0)
+    throw new Error(`worktree has ignored files at ${want}: ${ignored.slice(0, 5).join(", ")}`);
+}
+function restoreBranch(ws) {
+  assertRunWorktree(ws, { requireBranch: false });
+  git(ws.path, ["checkout", "--force", ws.branch]);
+  cleanTree(ws);
+}
+var hasEmbeddedDoubleStar = (glob) => glob.split("/").some((seg) => seg.includes("**") && seg !== "**");
+function globToRegExp(glob) {
+  let re = "";
+  for (let i = 0;i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        if (glob[i + 2] === "/") {
+          re += "(?:.*/)?";
+          i += 2;
+        } else {
+          re += ".*";
+          i += 1;
+        }
+      } else
+        re += "[^/]*";
+    } else if (c === "?")
+      re += "[^/]";
+    else
+      re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`, "s");
+}
+var sha256 = (data) => createHash("sha256").update(data).digest("hex");
+var isMissing = (e) => e.code === "ENOENT";
+function assertNoSymlinks(root, rel) {
+  let current = root;
+  for (const part of rel.split("/").filter((p) => p !== "" && p !== ".")) {
+    current = join(current, part);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch (e) {
+      if (isMissing(e))
+        return;
+      throw e;
+    }
+    if (stat.isSymbolicLink())
+      throw new Error(`frozen path ${rel} goes through the symlink ${current}; refusing`);
+  }
+}
+function walk(root, dir, out, links) {
+  let entries;
+  try {
+    entries = readdirSync(join(root, dir), { withFileTypes: true });
+  } catch (e) {
+    if (isMissing(e))
+      return;
+    throw e;
+  }
+  for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    if (entry.name === ".git")
+      continue;
+    const rel = dir === "" ? entry.name : `${dir}/${entry.name}`;
+    if (entry.isSymbolicLink())
+      links?.push(rel);
+    if (entry.isDirectory())
+      walk(root, rel, out, links);
+    else
+      out.push(rel);
+  }
+}
+function couldMatchUnder(glob, path) {
+  const g = glob.split("/");
+  const p = path.split("/");
+  for (let i = 0;i < p.length; i++) {
+    const seg = g[i];
+    if (seg === undefined)
+      return false;
+    if (seg === "**")
+      return true;
+    if (!globToRegExp(seg).test(p[i]))
+      return false;
+  }
+  return true;
+}
+function hashEntry(root, rel) {
+  assertNoSymlinks(root, rel);
+  try {
+    return sha256(readFileSync(join(root, rel)));
+  } catch (e) {
+    if (isMissing(e))
+      return "missing";
+    throw e;
+  }
+}
+function hashFrozenPaths(root, patterns) {
+  const files = new Map;
+  for (const pattern of patterns) {
+    if (!/[*?]/.test(pattern)) {
+      const rel = pattern.replace(/\/+$/, "");
+      assertNoSymlinks(root, rel);
+      let isDir = false;
+      try {
+        isDir = lstatSync(join(root, rel)).isDirectory();
+      } catch (e) {
+        if (!isMissing(e))
+          throw e;
+      }
+      if (isDir) {
+        const found = [];
+        walk(root, rel, found);
+        for (const f of found)
+          files.set(f, hashEntry(root, f));
+      } else
+        files.set(rel, hashEntry(root, rel));
+      continue;
+    }
+    if (hasEmbeddedDoubleStar(pattern))
+      throw new Error(`frozen pattern ${pattern} has ** inside a segment, which cannot be checked for symlinks; use a/**/b.py, not a/**.py`);
+    const prefix = pattern.split("/").findIndex((seg) => /[*?]/.test(seg));
+    const baseDir = pattern.split("/").slice(0, prefix).join("/");
+    assertNoSymlinks(root, baseDir);
+    const found = [];
+    const links = [];
+    walk(root, baseDir, found, links);
+    for (const link of links)
+      if (couldMatchUnder(pattern, link))
+        throw new Error(`frozen pattern ${pattern} meets the symlink ${link}; refusing`);
+    const re = globToRegExp(pattern);
+    for (const f of found)
+      if (re.test(f))
+        files.set(f, hashEntry(root, f));
+  }
+  const sorted = [...files.keys()].sort();
+  const combined = sha256(sorted.map((f) => `${f}\x00${files.get(f)}
+`).join(""));
+  return { files: Object.fromEntries(sorted.map((f) => [f, files.get(f)])), combined };
+}
+function frozenHashChanges(before, after) {
+  const names = new Set([...Object.keys(before.files), ...Object.keys(after.files)]);
+  const at = (h, n) => Object.hasOwn(h.files, n) ? h.files[n] : undefined;
+  return [...names].filter((n) => at(before, n) !== at(after, n)).sort();
+}
+function isAncestor(ws, ancestor, commit) {
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", ancestor, commit], { cwd: ws.path, stdio: "ignore", env: cleanEnv() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function checkoutApproved(ws, commit, approved) {
+  checkoutCommit(ws, commit);
+  if (!approved)
+    return;
+  const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`]);
+  if (!isAncestor(ws, approved.baseline, sha))
+    throw new Error(`commit ${sha} does not descend from the approved baseline ${approved.baseline}`);
+  const changes = frozenHashChanges(approved.frozen.hashes, hashFrozenPaths(ws.path, approved.frozen.patterns));
+  if (changes.length > 0)
+    throw new Error(`frozen path changed after checking out ${sha}: ${changes.join(", ")}`);
+}
+
 // plugins/ratchet/pi-src/runner.ts
 var runsForward = (rep) => rep % 4 === 0 || rep % 4 === 3;
 function buildSchedule(opts) {
@@ -226,7 +553,7 @@ var DRAIN_MS = 500;
 var STOP_POLL_MS = 200;
 var MAX_CAPTURE_BYTES = 5000000;
 var MAX_PARTIAL_LINE = 65536;
-var caseSegment = (id) => `${id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 60)}-${createHash("sha256").update(id).digest("hex").slice(0, 12)}`;
+var caseSegment = (id) => `${id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 60)}-${createHash2("sha256").update(id).digest("hex").slice(0, 12)}`;
 function signalGroup(child, signal) {
   if (child.pid === undefined)
     return;
@@ -241,6 +568,7 @@ function captureStream() {
   let partial = "";
   let kept = "";
   let overflow = false;
+  let skipping = false;
   const takeLine = (line) => {
     if (!KEPT_LINE.test(line))
       return;
@@ -255,7 +583,16 @@ function captureStream() {
       const text = decoder.write(chunk);
       if (log.length < MAX_CAPTURE_BYTES)
         log += text;
-      const lines = (partial + text).split(`
+      let rest = text;
+      if (skipping) {
+        const nl = rest.indexOf(`
+`);
+        if (nl < 0)
+          return;
+        rest = rest.slice(nl + 1);
+        skipping = false;
+      }
+      const lines = (partial + rest).split(`
 `);
       partial = lines.pop() ?? "";
       for (const line of lines)
@@ -264,13 +601,14 @@ function captureStream() {
         if (KEPT_LINE.test(partial))
           overflow = true;
         partial = "";
+        skipping = true;
       }
     },
     end() {
       const rest = decoder.end();
       if (rest)
         partial += rest;
-      if (partial)
+      if (partial && !skipping)
         takeLine(partial);
       partial = "";
       return { log, kept, overflow };
@@ -364,10 +702,10 @@ function collectOutcome(slots, batch, outDir, exit, wallS) {
     failAll("timeout", "execution exceeded its time limit");
     return { rows, errors, issues };
   }
-  const resultsPath = join(outDir, "results.jsonl");
-  const errorsPath = join(outDir, "errors.jsonl");
-  const hasResultsFile = existsSync(resultsPath);
-  const hasErrorsFile = existsSync(errorsPath);
+  const resultsPath = join2(outDir, "results.jsonl");
+  const errorsPath = join2(outDir, "errors.jsonl");
+  const hasResultsFile = existsSync2(resultsPath);
+  const hasErrorsFile = existsSync2(errorsPath);
   if (!hasResultsFile && !hasErrorsFile) {
     if (exit.protocolOverflow) {
       failAll("protocol_overflow", "METRIC or GATE output exceeded its capture limit; refusing to score partial output");
@@ -377,7 +715,7 @@ function collectOutcome(slots, batch, outDir, exit, wallS) {
       const slot = slots[0];
       const { row, issues: metricIssues } = rowFromMetricLines(exit.metricText, slot, exit.code);
       issues.push(...metricIssues);
-      if (Object.keys(row.metrics).length > 0)
+      if (Object.keys(row.metrics).length > 0 || exit.code === 0 && metricIssues.length === 0)
         rows = [row];
       else
         failAll(exit.code === 0 ? "no_metrics" : "exit_nonzero", `exit code ${exit.code}, no METRIC lines`);
@@ -385,12 +723,12 @@ function collectOutcome(slots, batch, outDir, exit, wallS) {
     return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues };
   }
   if (hasResultsFile) {
-    const parsed = parseResultRows(readFileSync(resultsPath, "utf8"), slots);
+    const parsed = parseResultRows(readFileSync2(resultsPath, "utf8"), slots);
     rows = parsed.rows;
     issues.push(...parsed.issues);
   }
   if (hasErrorsFile) {
-    const parsed = parseErrorRows(readFileSync(errorsPath, "utf8"), slots);
+    const parsed = parseErrorRows(readFileSync2(errorsPath, "utf8"), slots);
     errors.push(...parsed.rows);
     issues.push(...parsed.issues);
   }
@@ -402,8 +740,8 @@ function collectOutcome(slots, batch, outDir, exit, wallS) {
 }
 function publishRows(file, slots, fresh) {
   const kept = [];
-  if (existsSync(file)) {
-    for (const line of readFileSync(file, "utf8").split(`
+  if (existsSync2(file)) {
+    for (const line of readFileSync2(file, "utf8").split(`
 `)) {
       if (line.trim() === "")
         continue;
@@ -424,11 +762,11 @@ function publishRows(file, slots, fresh) {
   renameSync(tmp, file);
 }
 function freshOutDir(parent) {
-  mkdirSync(parent, { recursive: true });
+  mkdirSync2(parent, { recursive: true });
   for (let n = 0;; n++) {
-    const dir = join(parent, String(n));
+    const dir = join2(parent, String(n));
     try {
-      mkdirSync(dir);
+      mkdirSync2(dir);
       return dir;
     } catch (e) {
       if (e.code !== "EEXIST")
@@ -438,9 +776,9 @@ function freshOutDir(parent) {
 }
 var canonical = (dir) => {
   try {
-    return realpathSync(dir);
+    return realpathSync2(dir);
   } catch {
-    return resolve(dir);
+    return resolve2(dir);
   }
 };
 function checkArms(cfg) {
@@ -461,11 +799,11 @@ function checkArms(cfg) {
   return shared;
 }
 function scoredSlots(runDir, variant) {
-  const file = join(runDir, variant, "results.jsonl");
+  const file = join2(runDir, variant, "results.jsonl");
   const keys = new Set;
-  if (!existsSync(file))
+  if (!existsSync2(file))
     return keys;
-  for (const line of readFileSync(file, "utf8").split(`
+  for (const line of readFileSync2(file, "utf8").split(`
 `)) {
     try {
       const row = JSON.parse(line);
@@ -478,22 +816,71 @@ function scoredSlots(runDir, variant) {
 function loadTraceFindings(runDir, variants) {
   const found = [];
   for (const variant of variants) {
-    const file = join(runDir, variant, "traces.jsonl");
-    if (!existsSync(file))
+    const file = join2(runDir, variant, "traces.jsonl");
+    if (!existsSync2(file))
       continue;
-    for (const line of readFileSync(file, "utf8").split(`
+    for (const line of readFileSync2(file, "utf8").split(`
 `)) {
       try {
         const f = JSON.parse(line);
-        if (typeof f.case === "string" && typeof f.rep === "number" && typeof f.path === "string")
-          found.push({ ...f, variant });
+        if (typeof f.case !== "string" || typeof f.rep !== "number" || typeof f.path !== "string")
+          continue;
+        const path = isAbsolute(f.path) ? f.path : join2(runDir, variant, f.path);
+        if (existsSync2(path))
+          found.push({ ...f, variant, path });
       } catch {}
     }
   }
   return found;
 }
+var STAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+function stageDir(runDir, stage) {
+  if (!STAGE_NAME.test(stage) || stage.includes(".."))
+    throw new Error(`stage ${JSON.stringify(stage)} is not a safe name`);
+  return join2(resolve2(runDir), ".staging", stage);
+}
+var MANIFEST = "manifest.json";
+function readManifest(staged) {
+  try {
+    return JSON.parse(readFileSync2(join2(staged, MANIFEST), "utf8"));
+  } catch {
+    return;
+  }
+}
+function writeManifest(staged, schedule) {
+  const merged = new Map;
+  for (const [variant, slots] of Object.entries(readManifest(staged)?.variants ?? {}))
+    merged.set(variant, new Map(slots.map((s) => [slotKey(s), s])));
+  for (const u of schedule) {
+    const slots = merged.get(u.variant) ?? new Map;
+    for (const c of u.cases)
+      slots.set(slotKey({ case: c, rep: u.rep }), { case: c, rep: u.rep });
+    merged.set(u.variant, slots);
+  }
+  const manifest = { variants: Object.fromEntries([...merged].map(([v, slots]) => [v, [...slots.values()]])) };
+  const tmp = join2(staged, `${MANIFEST}.tmp`);
+  mkdirSync2(staged, { recursive: true });
+  writeFileSync(tmp, JSON.stringify(manifest));
+  renameSync(tmp, join2(staged, MANIFEST));
+}
+var worktreeLocks = new Map;
+async function lockWorktree(key) {
+  const before = worktreeLocks.get(key) ?? Promise.resolve();
+  let release;
+  const mine = new Promise((r) => {
+    release = r;
+  });
+  const tail = before.then(() => mine);
+  worktreeLocks.set(key, tail);
+  await before;
+  return () => {
+    release();
+    if (worktreeLocks.get(key) === tail)
+      worktreeLocks.delete(key);
+  };
+}
 async function runMeasurement(cfg) {
-  const runDir = resolve(cfg.runDir);
+  const runDir = cfg.stage === undefined ? resolve2(cfg.runDir) : stageDir(cfg.runDir, cfg.stage);
   const sharedCheckout = checkArms(cfg);
   const scored = new Map;
   const scoredFor = (variant) => {
@@ -517,11 +904,15 @@ async function runMeasurement(cfg) {
     launched: 0,
     stopped: false
   };
+  const measured = new Set(schedule.map((u) => u.variant));
   for (const arm of cfg.arms) {
     out.results[arm.variant] = [];
     out.errors[arm.variant] = [];
-    mkdirSync(join(runDir, arm.variant), { recursive: true });
+    if (cfg.stage === undefined || measured.has(arm.variant))
+      mkdirSync2(join2(runDir, arm.variant), { recursive: true });
   }
+  if (cfg.stage !== undefined)
+    writeManifest(runDir, schedule);
   out.traceViolations = loadTraceFindings(runDir, cfg.arms.map((a) => a.variant));
   const ctl = new AbortController;
   const onCallerAbort = () => ctl.abort();
@@ -533,10 +924,10 @@ async function runMeasurement(cfg) {
     out.stopped = true;
     ctl.abort();
   };
-  const runUnit = async (unit) => {
-    const outDir = freshOutDir(join(runDir, unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0]), String(unit.rep)));
+  const runLocked = async (unit) => {
+    const outDir = freshOutDir(join2(runDir, unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0]), String(unit.rep)));
     const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }));
-    const env = {
+    const env = stripGitLocalVars({
       ...process.env,
       ...cfg.env,
       RATCHET_RUN: cfg.run,
@@ -545,9 +936,9 @@ async function runMeasurement(cfg) {
       RATCHET_REP: String(unit.rep),
       RATCHET_OUT: outDir,
       RATCHET_TRACE: !cfg.batch && trace.has(unit.cases[0]) ? "1" : "0"
-    };
+    });
     if (cfg.batch) {
-      const file = join(outDir, "cases.txt");
+      const file = join2(outDir, "cases.txt");
       writeFileSync(file, `${unit.cases.join(`
 `)}
 `);
@@ -555,6 +946,10 @@ async function runMeasurement(cfg) {
     }
     let outcome = { rows: [], errors: [], issues: [] };
     let checkoutFailed = false;
+    if (ctl.signal.aborted || cfg.shouldStop?.()) {
+      stopNow();
+      return;
+    }
     if (cfg.checkout && unit.commit !== undefined) {
       try {
         await cfg.checkout({ variant: unit.variant, cwd: unit.cwd, commit: unit.commit });
@@ -572,29 +967,43 @@ async function runMeasurement(cfg) {
       return;
     }
     const found = [];
+    const slotKeys = new Set(slots.map(slotKey));
+    const recordTraces = () => {
+      const kept = out.traceViolations.filter((t) => t.variant === unit.variant && slotKeys.has(slotKey(t)) && existsSync2(t.path) && !found.some((f) => f.path === t.path));
+      const all = [...kept, ...found];
+      out.traceViolations = [
+        ...out.traceViolations.filter((t) => !(t.variant === unit.variant && slotKeys.has(slotKey(t)))),
+        ...all
+      ];
+      const variantDir = join2(runDir, unit.variant);
+      publishRows(join2(variantDir, "traces.jsonl"), slotKeys, all.map((f) => ({ ...f, path: relative(variantDir, f.path) })));
+      return all;
+    };
     if (!checkoutFailed) {
+      out.launched++;
       const started = performance.now();
       const exit = await runProcess(cfg.command, unit.cwd, env, cfg.timeoutMs, ctl.signal);
       const wallS = (performance.now() - started) / 1000;
-      writeFileSync(join(outDir, "stdout.log"), exit.stdout);
-      writeFileSync(join(outDir, "stderr.log"), exit.stderr);
+      writeFileSync(join2(outDir, "stdout.log"), exit.stdout);
+      writeFileSync(join2(outDir, "stderr.log"), exit.stderr);
       outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS);
       if (outcome.rows.length > 0)
         cfg.onSpend?.(outcome.rows);
-      if (exit.aborted) {
-        out.stopped = true;
-        return;
-      }
       for (const c of unit.cases) {
         if (trace.has(c))
           continue;
-        const path = ["trace.json", "trace"].map((n) => join(outDir, n)).find((p) => existsSync(p));
+        const path = ["trace.json", "trace"].map((n) => join2(outDir, n)).find((p) => existsSync2(p));
         if (path)
           found.push({ variant: unit.variant, case: c, rep: unit.rep, path });
       }
+      if (exit.aborted) {
+        if (found.length > 0)
+          recordTraces();
+        out.stopped = true;
+        return;
+      }
     }
     const done = outcome;
-    const slotKeys = new Set(slots.map(slotKey));
     const replace = (list, fresh) => [
       ...(list ?? []).filter((r) => !slotKeys.has(slotKey(r))),
       ...fresh
@@ -602,14 +1011,10 @@ async function runMeasurement(cfg) {
     out.results[unit.variant] = replace(out.results[unit.variant], done.rows);
     out.errors[unit.variant] = replace(out.errors[unit.variant], done.errors);
     out.issues.push(...done.issues);
-    out.traceViolations = [
-      ...out.traceViolations.filter((t) => !(t.variant === unit.variant && slotKeys.has(slotKey(t)))),
-      ...found
-    ];
-    const dir = join(runDir, unit.variant);
-    publishRows(join(dir, "traces.jsonl"), slotKeys, found);
-    publishRows(join(dir, "results.jsonl"), slotKeys, done.rows);
-    publishRows(join(dir, "errors.jsonl"), slotKeys, done.errors);
+    const dir = join2(runDir, unit.variant);
+    recordTraces();
+    publishRows(join2(dir, "results.jsonl"), slotKeys, done.rows);
+    publishRows(join2(dir, "errors.jsonl"), slotKeys, done.errors);
   };
   let next = 0;
   const worker = async () => {
@@ -619,8 +1024,7 @@ async function runMeasurement(cfg) {
         return;
       }
       const unit = schedule[next++];
-      out.launched++;
-      await runUnit(unit);
+      await runLocked(unit);
       cfg.onExecution?.(unit);
     }
   };
@@ -628,8 +1032,15 @@ async function runMeasurement(cfg) {
     if (cfg.shouldStop?.())
       stopNow();
   }, STOP_POLL_MS) : undefined;
-  const width = cfg.interleave || sharedCheckout ? 1 : Math.max(1, cfg.concurrency);
+  const pinned = cfg.arms.some((a) => a.commit !== undefined);
+  const width = cfg.interleave || sharedCheckout || pinned ? 1 : Math.max(1, cfg.concurrency);
+  const leaseKeys = [...new Set(cfg.arms.filter((a) => a.commit !== undefined).map((a) => canonical(a.cwd)))].sort();
+  const leases = [];
   try {
+    for (const key of leaseKeys)
+      leases.push(await lockWorktree(key));
+    if (cfg.shouldStop?.() || ctl.signal.aborted)
+      stopNow();
     const workers = Array.from({ length: width }, () => worker().catch((e) => {
       ctl.abort();
       throw e;
@@ -642,14 +1053,19 @@ async function runMeasurement(cfg) {
     if (poll)
       clearInterval(poll);
     cfg.signal?.removeEventListener("abort", onCallerAbort);
-    await cfg.release?.();
+    try {
+      await cfg.release?.();
+    } finally {
+      for (const unlock of leases.reverse())
+        unlock();
+    }
   }
   return out;
 }
 
 // plugins/ratchet/pi-src/spend-scan.ts
-import { appendFileSync, existsSync as existsSync2, mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync2, statSync } from "fs";
-import { join as join2 } from "path";
+import { appendFileSync as appendFileSync2, existsSync as existsSync3, mkdirSync as mkdirSync3, readdirSync as readdirSync3, readFileSync as readFileSync3, statSync as statSync2 } from "fs";
+import { join as join3 } from "path";
 
 // plugins/ratchet/pi-src/engine/spend.ts
 var NANO = 1e9;
@@ -696,10 +1112,10 @@ function totalSpend(rows, book) {
 
 // plugins/ratchet/pi-src/spend-scan.ts
 function readRows(file, dedupe = true) {
-  if (!existsSync2(file))
+  if (!existsSync3(file))
     return [];
   const rows = [];
-  for (const line of readFileSync2(file, "utf8").split(`
+  for (const line of readFileSync3(file, "utf8").split(`
 `)) {
     if (line.trim() === "")
       continue;
@@ -717,332 +1133,54 @@ function readRows(file, dedupe = true) {
 function allRunRows(runDir) {
   const all = [];
   const scan = (dir) => {
-    if (!existsSync2(dir))
+    if (!existsSync3(dir))
       return;
-    for (const name of readdirSync(dir)) {
-      const sub = join2(dir, name);
-      if (name === "arms" || name === "jobs" || !statSync(sub).isDirectory())
+    for (const name of readdirSync3(dir)) {
+      const sub = join3(dir, name);
+      if (name === "arms" || name === "jobs" || !statSync2(sub).isDirectory())
         continue;
-      all.push(...readRows(join2(sub, "results.jsonl"), false));
+      all.push(...readRows(join3(sub, "results.jsonl"), false));
     }
   };
   scan(runDir);
-  scan(join2(runDir, "pilot"));
+  scan(join3(runDir, "pilot"));
   return all;
 }
 var LEDGER = "spend.jsonl";
 function appendSpend(runDir, rows) {
   if (rows.length === 0)
     return;
-  mkdirSync2(runDir, { recursive: true });
-  appendFileSync(join2(runDir, LEDGER), rows.map((r) => `${JSON.stringify(r)}
+  mkdirSync3(runDir, { recursive: true });
+  appendFileSync2(join3(runDir, LEDGER), rows.map((r) => `${JSON.stringify(r)}
 `).join(""));
 }
 function runSpend(runDir, book) {
-  const ledger = totalSpend(readRows(join2(runDir, LEDGER), false), book);
+  const ledger = totalSpend(readRows(join3(runDir, LEDGER), false), book);
   const files = totalSpend(allRunRows(runDir), book);
   return { usd: Math.max(ledger.usd, files.usd), unpriced: [...new Set([...ledger.unpricedModels, ...files.unpricedModels])] };
 }
 
 // plugins/ratchet/pi-src/state.ts
-import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync2, writeFileSync as writeFileSync2 } from "fs";
-import { dirname, join as join3 } from "path";
+import { existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync2 } from "fs";
+import { dirname as dirname2, join as join4 } from "path";
 function writeJsonAtomic(file, data) {
-  mkdirSync3(dirname(file), { recursive: true });
+  mkdirSync4(dirname2(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
   writeFileSync2(tmp, `${JSON.stringify(data, null, 2)}
 `);
   renameSync2(tmp, file);
 }
 
-// plugins/ratchet/pi-src/workspace.ts
-import { execFileSync } from "child_process";
-import { createHash as createHash2 } from "crypto";
-import { appendFileSync as appendFileSync2, existsSync as existsSync4, lstatSync, mkdirSync as mkdirSync4, readdirSync as readdirSync2, readFileSync as readFileSync4, realpathSync as realpathSync2, statSync as statSync2 } from "fs";
-import { basename, dirname as dirname2, join as join4, resolve as resolve2 } from "path";
-var FALLBACK_LOCAL_VARS = [
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_CONFIG",
-  "GIT_CONFIG_PARAMETERS",
-  "GIT_CONFIG_COUNT",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_IMPLICIT_WORK_TREE",
-  "GIT_GRAFT_FILE",
-  "GIT_INDEX_FILE",
-  "GIT_NO_REPLACE_OBJECTS",
-  "GIT_REPLACE_REF_BASE",
-  "GIT_PREFIX",
-  "GIT_SHALLOW_FILE",
-  "GIT_COMMON_DIR",
-  "GIT_NAMESPACE"
-];
-var localVarNames;
-function cleanEnv() {
-  const without = (names) => {
-    const env = { ...process.env };
-    for (const n of names)
-      Reflect.deleteProperty(env, n);
-    return env;
-  };
-  if (!localVarNames) {
-    let names = FALLBACK_LOCAL_VARS;
-    try {
-      const listed = execFileSync("git", ["rev-parse", "--local-env-vars"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        env: without(FALLBACK_LOCAL_VARS)
-      }).split(`
-`).map((n) => n.trim()).filter((n) => /^GIT_[A-Z_]+$/.test(n));
-      names = [...new Set([...listed, ...FALLBACK_LOCAL_VARS])];
-    } catch {}
-    localVarNames = names;
-  }
-  return without(localVarNames);
-}
-function git(cwd, args, opts = {}) {
-  try {
-    const out = execFileSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      env: cleanEnv(),
-      maxBuffer: 256 * 1024 * 1024
-    });
-    return opts.raw ? out : out.trim();
-  } catch (e) {
-    if (opts.allowFail)
-      return "";
-    const stderr = e.stderr?.trim();
-    throw new Error(`git ${args.join(" ")} failed${stderr ? `: ${stderr}` : ""}`);
-  }
-}
-function registeredWorktrees(repo) {
-  const out = git(repo, ["worktree", "list", "--porcelain", "-z"], { raw: true });
-  const entries = [];
-  let current;
-  for (const field of out.split("\x00")) {
-    if (field === "") {
-      current = undefined;
-      continue;
-    }
-    if (field.startsWith("worktree ")) {
-      current = { path: field.slice("worktree ".length), detached: false };
-      entries.push(current);
-    } else if (current) {
-      if (field.startsWith("branch "))
-        current.branch = field.slice("branch ".length);
-      else if (field.startsWith("HEAD "))
-        current.head = field.slice("HEAD ".length);
-      else if (field === "detached")
-        current.detached = true;
-    }
-  }
-  return entries;
-}
-function identityOf(path) {
-  const gitDir = realpathSync2(git(path, ["rev-parse", "--absolute-git-dir"]));
-  const st = statSync2(gitDir);
-  return { root: realpathSync2(path), gitDir, gitDirId: `${st.dev}:${st.ino}` };
-}
-var real = (p) => realpathSync2(p);
-function assertRunWorktree(ws, opts) {
-  const refuse = (why) => {
-    throw new Error(`${ws.path} is not the run worktree (${why}); refusing`);
-  };
-  if (ws.branch !== `ratchet/${ws.run}`)
-    throw new Error(`branch ${ws.branch} does not match run id ${ws.run} (expected ratchet/${ws.run}); refusing`);
-  if (!existsSync4(ws.path) || !existsSync4(ws.repo))
-    refuse("path missing");
-  const path = real(ws.path);
-  if (path === real(ws.repo))
-    refuse("it is the main checkout");
-  if (real(git(ws.path, ["rev-parse", "--show-toplevel"])) !== path)
-    refuse("not a worktree top level");
-  const common = (cwd) => real(resolve2(cwd, git(cwd, ["rev-parse", "--git-common-dir"])));
-  if (common(ws.path) !== common(ws.repo))
-    refuse("a different repository");
-  const entries = registeredWorktrees(ws.repo);
-  const main = entries[0];
-  if (!main || real(main.path) === path)
-    refuse("it is the main checkout");
-  const entry = entries.find((e) => existsSync4(e.path) && real(e.path) === path);
-  if (!entry)
-    refuse("not registered with the repository");
-  if (opts.requireBranch && entry?.branch !== `refs/heads/${ws.branch}`)
-    throw new Error(`worktree is on branch ${entry?.branch?.replace(/^refs\/heads\//, "") ?? "(detached HEAD)"}, not ${ws.branch}; refusing`);
-  const now = identityOf(ws.path);
-  if (now.root !== ws.identity.root || now.gitDir !== ws.identity.gitDir || now.gitDirId !== ws.identity.gitDirId)
-    refuse("its identity differs from the worktree created for this run");
-  if (!git(ws.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${ws.branch}`], { allowFail: true }))
-    refuse(`branch ${ws.branch} no longer exists`);
-  if (entries.some((e) => e !== entry && e.branch === `refs/heads/${ws.branch}`))
-    refuse(`branch ${ws.branch} is checked out in another worktree`);
-}
-function checkoutCommit(ws, commit) {
-  assertRunWorktree(ws, { requireBranch: false });
-  const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`]);
-  git(ws.path, ["checkout", "--detach", "--force", sha]);
-  git(ws.path, ["clean", "-fd"]);
-  verifyPinned(ws, sha);
-}
-function verifyPinned(ws, sha) {
-  assertRunWorktree(ws, { requireBranch: false });
-  const head = git(ws.path, ["rev-parse", "--verify", "HEAD^{commit}"]);
-  const want = git(ws.path, ["rev-parse", "--verify", `${sha}^{commit}`]);
-  if (head !== want)
-    throw new Error(`worktree is at ${head}, not the pinned commit ${want}`);
-  const dirty = git(ws.path, ["status", "--porcelain=v1", "-z", "--ignore-submodules=none", "--untracked-files=all"], { raw: true });
-  if (dirty !== "")
-    throw new Error(`worktree is not clean at ${want}: ${dirty.split("\x00").filter(Boolean).slice(0, 5).join(", ")}`);
-}
-function restoreBranch(ws) {
-  assertRunWorktree(ws, { requireBranch: false });
-  git(ws.path, ["checkout", "--force", ws.branch]);
-  git(ws.path, ["clean", "-fd"]);
-}
-function globToRegExp(glob) {
-  let re = "";
-  for (let i = 0;i < glob.length; i++) {
-    const c = glob[i];
-    if (c === "*") {
-      if (glob[i + 1] === "*") {
-        if (glob[i + 2] === "/") {
-          re += "(?:.*/)?";
-          i += 2;
-        } else {
-          re += ".*";
-          i += 1;
-        }
-      } else
-        re += "[^/]*";
-    } else if (c === "?")
-      re += "[^/]";
-    else
-      re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${re}$`, "s");
-}
-var sha256 = (data) => createHash2("sha256").update(data).digest("hex");
-var isMissing = (e) => e.code === "ENOENT";
-function assertNoSymlinks(root, rel) {
-  let current = root;
-  for (const part of rel.split("/").filter((p) => p !== "" && p !== ".")) {
-    current = join4(current, part);
-    let stat;
-    try {
-      stat = lstatSync(current);
-    } catch (e) {
-      if (isMissing(e))
-        return;
-      throw e;
-    }
-    if (stat.isSymbolicLink())
-      throw new Error(`frozen path ${rel} goes through the symlink ${current}; refusing`);
-  }
-}
-function walk(root, dir, out) {
-  let entries;
-  try {
-    entries = readdirSync2(join4(root, dir), { withFileTypes: true });
-  } catch (e) {
-    if (isMissing(e))
-      return;
-    throw e;
-  }
-  for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-    if (entry.name === ".git")
-      continue;
-    const rel = dir === "" ? entry.name : `${dir}/${entry.name}`;
-    if (entry.isDirectory())
-      walk(root, rel, out);
-    else
-      out.push(rel);
-  }
-}
-function hashEntry(root, rel) {
-  assertNoSymlinks(root, rel);
-  try {
-    return sha256(readFileSync4(join4(root, rel)));
-  } catch (e) {
-    if (isMissing(e))
-      return "missing";
-    throw e;
-  }
-}
-function hashFrozenPaths(root, patterns) {
-  const files = new Map;
-  for (const pattern of patterns) {
-    if (!/[*?]/.test(pattern)) {
-      const rel = pattern.replace(/\/+$/, "");
-      assertNoSymlinks(root, rel);
-      let isDir = false;
-      try {
-        isDir = lstatSync(join4(root, rel)).isDirectory();
-      } catch (e) {
-        if (!isMissing(e))
-          throw e;
-      }
-      if (isDir) {
-        const found = [];
-        walk(root, rel, found);
-        for (const f of found)
-          files.set(f, hashEntry(root, f));
-      } else
-        files.set(rel, hashEntry(root, rel));
-      continue;
-    }
-    const prefix = pattern.split("/").findIndex((seg) => /[*?]/.test(seg));
-    const baseDir = pattern.split("/").slice(0, prefix).join("/");
-    assertNoSymlinks(root, baseDir);
-    const found = [];
-    walk(root, baseDir, found);
-    const re = globToRegExp(pattern);
-    for (const f of found)
-      if (re.test(f))
-        files.set(f, hashEntry(root, f));
-  }
-  const sorted = [...files.keys()].sort();
-  const combined = sha256(sorted.map((f) => `${f}\x00${files.get(f)}
-`).join(""));
-  return { files: Object.fromEntries(sorted.map((f) => [f, files.get(f)])), combined };
-}
-function frozenHashChanges(before, after) {
-  const names = new Set([...Object.keys(before.files), ...Object.keys(after.files)]);
-  const at = (h, n) => Object.hasOwn(h.files, n) ? h.files[n] : undefined;
-  return [...names].filter((n) => at(before, n) !== at(after, n)).sort();
-}
-function isAncestor(ws, ancestor, commit) {
-  try {
-    execFileSync("git", ["merge-base", "--is-ancestor", ancestor, commit], { cwd: ws.path, stdio: "ignore", env: cleanEnv() });
-    return true;
-  } catch {
-    return false;
-  }
-}
-function checkoutApproved(ws, commit, approved) {
-  checkoutCommit(ws, commit);
-  if (!approved)
-    return;
-  const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`]);
-  if (!isAncestor(ws, approved.baseline, sha))
-    throw new Error(`commit ${sha} does not descend from the approved baseline ${approved.baseline}`);
-  const changes = frozenHashChanges(approved.frozen.hashes, hashFrozenPaths(ws.path, approved.frozen.patterns));
-  if (changes.length > 0)
-    throw new Error(`frozen path changed after checking out ${sha}: ${changes.join(", ")}`);
-}
-
 // plugins/ratchet/pi-src/measure.ts
 var CHECK_MS = 200;
-function stopReason(spec, nowMs) {
-  if (existsSync5(spec.stopFile))
+function capReason(caps, nowMs) {
+  if (existsSync5(caps.stopFile))
     return "stop_file";
-  const { deadlineAtMs, maxUsd, prices } = spec.limits;
+  const { deadlineAtMs, maxUsd, prices } = caps.limits;
   if (deadlineAtMs !== null && nowMs >= deadlineAtMs)
     return "max_wall";
   if (maxUsd !== null) {
-    const spend = runSpend(spec.runDir, { overrides: prices });
+    const spend = runSpend(caps.runDir, { overrides: prices });
     if (spend.usd >= maxUsd)
       return "max_usd";
     if (spend.unpriced.length > 0)
@@ -1050,6 +1188,7 @@ function stopReason(spec, nowMs) {
   }
   return;
 }
+var stopReason = (spec, nowMs) => capReason(spec, nowMs);
 async function runJob(spec, now = Date.now) {
   const base = { id: spec.id, finishedAtMs: 0 };
   const abort = new AbortController;
@@ -1100,6 +1239,7 @@ async function main() {
 if (/measure\.(js|ts)$/.test(process.argv[1] ?? ""))
   await main();
 export {
+  capReason,
   runJob,
   stopReason
 };

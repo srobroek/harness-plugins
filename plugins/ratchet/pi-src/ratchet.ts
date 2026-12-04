@@ -123,6 +123,13 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       takeWake: () => {
         const w = run.poll()
         widget()
+        // A finish asked for during a measurement runs its final measurement and pull request after the gate, once.
+        void run
+          .publishIfRequested()
+          .then((out) => {
+            if (out) pi.sendMessage({ customType: "ratchet-gate", content: out.text, display: true }, { triggerTurn: true })
+          })
+          .catch(() => {})
         if (w && delivered(w.id)) {
           // The session already has this message: an earlier send was not acknowledged before the restart.
           run.ackWake(w.id)

@@ -8,7 +8,7 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
-import { basename, dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve, sep } from "node:path"
 
 export type RunWorkspace = {
   /** The repository the worktree belongs to. */
@@ -23,6 +23,12 @@ export type RunWorkspace = {
    * path that merely resolves to some other linked worktree of the repository is refused.
    */
   identity: WorktreeIdentity
+  /**
+   * Ignored paths that survive the clean checkout of every execution, as globs relative to the worktree
+   * root (for example `node_modules`). Everything else that git ignores is removed, so a build output
+   * made by one execution cannot be read by the next. `.ratchet/` is always kept.
+   */
+  keepIgnored?: readonly string[]
 }
 
 /** Real path of the worktree, real path of its own git directory, and that directory's device and inode. */
@@ -58,8 +64,13 @@ let localVarNames: string[] | undefined
  * git or wt command to another repository.
  */
 function cleanEnv(): NodeJS.ProcessEnv {
+  return stripGitLocalVars(process.env)
+}
+
+/** A copy of `base` without the repository-local git variables. The runner uses it for the harness too. */
+export function stripGitLocalVars(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const without = (names: readonly string[]): NodeJS.ProcessEnv => {
-    const env: NodeJS.ProcessEnv = { ...process.env }
+    const env: NodeJS.ProcessEnv = { ...base }
     for (const n of names) Reflect.deleteProperty(env, n)
     return env
   }
@@ -81,6 +92,14 @@ function cleanEnv(): NodeJS.ProcessEnv {
     localVarNames = names
   }
   return without(localVarNames)
+}
+
+/** The environment for any git or forge command that must act on the repository of its `cwd` only. */
+export const sanitizedEnv = cleanEnv
+
+/** Git in `cwd` with the repository-local variables removed from the environment. Throws with git's stderr. */
+export function runGit(cwd: string, args: readonly string[], opts: { allowFail?: boolean; raw?: boolean } = {}): string {
+  return git(cwd, args, opts)
 }
 
 function git(cwd: string, args: readonly string[], opts: { allowFail?: boolean; raw?: boolean } = {}): string {
@@ -160,6 +179,8 @@ export function createRunWorkspace(opts: {
   useWt?: boolean
   /** Where `git worktree add` puts the worktree. Default: a sibling `<repo>.ratchet-<run>`. */
   worktreePath?: string
+  /** See `RunWorkspace.keepIgnored`. */
+  keepIgnored?: readonly string[]
 }): RunWorkspace {
   const { run } = opts
   if (!RUN_ID.test(run) || run.includes("..")) throw new Error(`run id ${JSON.stringify(run)} is not a safe branch name`)
@@ -179,7 +200,7 @@ export function createRunWorkspace(opts: {
     git(repo, ["worktree", "add", "-b", branch, path, base])
   }
   excludeState(path)
-  return { repo, path, run, branch, identity: identityOf(path) }
+  return { repo, path, run, branch, identity: identityOf(path), keepIgnored: [...(opts.keepIgnored ?? [])] }
 }
 
 /** The identity of the worktree at `path`, read from the worktree itself. */
@@ -191,6 +212,8 @@ function identityOf(path: string): WorktreeIdentity {
 
 /** Stage everything and commit. An attempt with no change still gets an (empty) commit and a ref. */
 export function commitAttempt(ws: RunWorkspace, message: string): string {
+  // A stale path to the main checkout or another worktree must never have its pending edits committed.
+  assertRunWorktree(ws, { requireBranch: true })
   git(ws.path, ["add", "-A"])
   const identity = git(ws.path, ["config", "user.name"], { allowFail: true })
     ? []
@@ -201,6 +224,7 @@ export function commitAttempt(ws: RunWorkspace, message: string): string {
 
 /** Save `refs/ratchet/<run>/attempts/vN`, so a reverted idea stays inspectable. */
 export function saveAttemptRef(ws: RunWorkspace, n: number, sha: string): string {
+  assertRunWorktree(ws, { requireBranch: false })
   const ref = `refs/ratchet/${ws.run}/attempts/v${n}`
   git(ws.path, ["update-ref", ref, sha])
   return ref
@@ -238,11 +262,43 @@ export function assertRunWorktree(ws: RunWorkspace, opts: { requireBranch: boole
   const now = identityOf(ws.path)
   if (now.root !== ws.identity.root || now.gitDir !== ws.identity.gitDir || now.gitDirId !== ws.identity.gitDirId)
     refuse("its identity differs from the worktree created for this run")
+  // `git clean -ffdx` removes nested repositories, so a registered worktree under this one would lose its edits.
+  const nested = entries.filter((e) => e !== entry && existsSync(e.path) && real(e.path).startsWith(`${path}${sep}`))
+  if (nested.length > 0) refuse(`the registered worktree ${nested[0]?.path} is nested under it`)
+  // A submodule keeps its own ignored files, which the top-level clean and the pin check do not reach.
+  const submodules = git(ws.path, ["submodule", "status"], { allowFail: true })
+    .split("\n")
+    .filter((line) => line !== "" && !line.startsWith("-"))
+  if (submodules.length > 0)
+    refuse(`it has initialized submodules (${submodules.length}); repositories with initialized submodules are not supported in v1`)
   // The run branch must still exist and must not be checked out in another worktree.
   if (!git(ws.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${ws.branch}`], { allowFail: true }))
     refuse(`branch ${ws.branch} no longer exists`)
   if (entries.some((e) => e !== entry && e.branch === `refs/heads/${ws.branch}`))
     refuse(`branch ${ws.branch} is checked out in another worktree`)
+}
+
+const keptPatterns = (ws: RunWorkspace): string[] => [".ratchet/", ...(ws.keepIgnored ?? [])]
+
+/**
+ * Remove every untracked and ignored file except `.ratchet/` and the `keepIgnored` globs, so the next
+ * execution starts from a clean checkout. `-ff` also removes nested repositories left behind.
+ */
+function cleanTree(ws: RunWorkspace): void {
+  const excludes = keptPatterns(ws).flatMap((g) => ["-e", `/${g.replace(/^\/+/, "")}`])
+  git(ws.path, ["clean", "-ffdxq", ...excludes])
+}
+
+/** Ignored files that remain and are not kept: build outputs that an execution could read. */
+function leftoverIgnored(ws: RunWorkspace): string[] {
+  const kept = keptPatterns(ws).map((g) => globToRegExp(g.replace(/\/+$/, "")))
+  const ignored = git(ws.path, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], { raw: true })
+    .split("\0")
+    .filter((f) => f !== "")
+  return ignored.filter((f) => {
+    const parts = f.split("/")
+    return !parts.some((_, i) => kept.some((re) => re.test(parts.slice(0, i + 1).join("/"))))
+  })
 }
 
 /**
@@ -252,7 +308,7 @@ export function assertRunWorktree(ws: RunWorkspace, opts: { requireBranch: boole
 export function resetToBest(ws: RunWorkspace, best: string): void {
   assertRunWorktree(ws, { requireBranch: true })
   git(ws.path, ["reset", "--hard", best])
-  git(ws.path, ["clean", "-fd"])
+  cleanTree(ws)
 }
 
 /**
@@ -263,14 +319,14 @@ export function checkoutCommit(ws: RunWorkspace, commit: string): void {
   assertRunWorktree(ws, { requireBranch: false })
   const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`])
   git(ws.path, ["checkout", "--detach", "--force", sha])
-  git(ws.path, ["clean", "-fd"])
+  cleanTree(ws)
   verifyPinned(ws, sha)
 }
 
 /**
  * Prove the run worktree is a clean checkout of `sha`: HEAD is there, nothing tracked differs
- * (submodules included) and no untracked file remains. Ignored files are not part of the tree, so
- * they are not checked; `.ratchet/` is one of them.
+ * (submodules included) and no untracked file remains. Ignored files are checked too: any that is
+ * not under `.ratchet/` or a `keepIgnored` glob fails the check, because a harness could read it.
  */
 export function verifyPinned(ws: RunWorkspace, sha: string): void {
   assertRunWorktree(ws, { requireBranch: false })
@@ -279,13 +335,15 @@ export function verifyPinned(ws: RunWorkspace, sha: string): void {
   if (head !== want) throw new Error(`worktree is at ${head}, not the pinned commit ${want}`)
   const dirty = git(ws.path, ["status", "--porcelain=v1", "-z", "--ignore-submodules=none", "--untracked-files=all"], { raw: true })
   if (dirty !== "") throw new Error(`worktree is not clean at ${want}: ${dirty.split("\0").filter(Boolean).slice(0, 5).join(", ")}`)
+  const ignored = leftoverIgnored(ws)
+  if (ignored.length > 0) throw new Error(`worktree has ignored files at ${want}: ${ignored.slice(0, 5).join(", ")}`)
 }
 
 /** Return the run worktree to the run branch after `checkoutCommit`. */
 export function restoreBranch(ws: RunWorkspace): void {
   assertRunWorktree(ws, { requireBranch: false })
   git(ws.path, ["checkout", "--force", ws.branch])
-  git(ws.path, ["clean", "-fd"])
+  cleanTree(ws)
 }
 
 /**
@@ -299,6 +357,9 @@ export function changedFiles(ws: RunWorkspace, best: string): string[] {
   const untracked = nul(git(ws.path, ["ls-files", "--others", "--exclude-standard", "-z"], { raw: true }))
   return [...new Set([...tracked, ...untracked])]
 }
+
+/** A glob with `**` inside a segment, such as `graders/**.py`. Only a segment that is exactly `**` is supported. */
+export const hasEmbeddedDoubleStar = (glob: string): boolean => glob.split("/").some((seg) => seg.includes("**") && seg !== "**")
 
 // `*` stays inside a path segment, a double star crosses segments (and `a/<double star>/b` also matches `a/b`), `?` is one character.
 export function globToRegExp(glob: string): RegExp {
@@ -324,6 +385,8 @@ export function globToRegExp(glob: string): RegExp {
 
 /** Every changed file must match a change-path glob. */
 export function checkChangePaths(files: readonly string[], globs: readonly string[]): { ok: boolean; outside: string[] } {
+  const embedded = globs.find(hasEmbeddedDoubleStar)
+  if (embedded !== undefined) throw new Error(`change path ${embedded} has ** inside a segment; use a/**/b.py, not a/**.py`)
   const res = globs.map(globToRegExp)
   const outside = files.filter((f) => !res.some((r) => r.test(f)))
   return { ok: outside.length === 0, outside }
@@ -356,7 +419,7 @@ function assertNoSymlinks(root: string, rel: string): void {
 }
 
 /** Entries are never followed through symlinks. An unreadable directory throws; a missing one is empty. */
-function walk(root: string, dir: string, out: string[]): void {
+function walk(root: string, dir: string, out: string[], links?: string[]): void {
   let entries: import("node:fs").Dirent[]
   try {
     entries = readdirSync(join(root, dir), { withFileTypes: true })
@@ -367,9 +430,23 @@ function walk(root: string, dir: string, out: string[]): void {
   for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     if (entry.name === ".git") continue
     const rel = dir === "" ? entry.name : `${dir}/${entry.name}`
-    if (entry.isDirectory()) walk(root, rel, out)
+    if (entry.isSymbolicLink()) links?.push(rel)
+    if (entry.isDirectory()) walk(root, rel, out, links)
     else out.push(rel)
   }
+}
+
+/** Whether `glob` could match `path` or something below it. A double star segment matches any depth. */
+function couldMatchUnder(glob: string, path: string): boolean {
+  const g = glob.split("/")
+  const p = path.split("/")
+  for (let i = 0; i < p.length; i++) {
+    const seg = g[i]
+    if (seg === undefined) return false
+    if (seg === "**") return true
+    if (!globToRegExp(seg).test(p[i] as string)) return false
+  }
+  return true
 }
 
 /** A file hashes by content, `missing` when absent. A symlink at the path or above it throws. */
@@ -408,11 +485,16 @@ export function hashFrozenPaths(root: string, patterns: readonly string[]): Froz
       } else files.set(rel, hashEntry(root, rel))
       continue
     }
+    if (hasEmbeddedDoubleStar(pattern)) throw new Error(`frozen pattern ${pattern} has ** inside a segment, which cannot be checked for symlinks; use a/**/b.py, not a/**.py`)
     const prefix = pattern.split("/").findIndex((seg) => /[*?]/.test(seg))
     const baseDir = pattern.split("/").slice(0, prefix).join("/")
     assertNoSymlinks(root, baseDir)
     const found: string[] = []
-    walk(root, baseDir, found)
+    const links: string[] = []
+    walk(root, baseDir, found, links)
+    // A symlink the glob could match at or below is neither hashed nor guarded: refuse it.
+    for (const link of links)
+      if (couldMatchUnder(pattern, link)) throw new Error(`frozen pattern ${pattern} meets the symlink ${link}; refusing`)
     const re = globToRegExp(pattern)
     for (const f of found) if (re.test(f)) files.set(f, hashEntry(root, f))
   }

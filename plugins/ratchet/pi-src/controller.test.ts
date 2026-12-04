@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { ApprovalAuthority } from "./authority.ts"
 import { APPROVAL_LOST, type Deps, Run } from "./controller.ts"
 import type { ResultRow } from "./engine/rows.ts"
@@ -99,8 +99,9 @@ async function approveRun(h: Harness): Promise<void> {
 }
 
 /** Approve and measure the baseline. */
-async function running(name: string, over: Record<string, unknown> = {}): Promise<Harness> {
+async function running(name: string, over: Record<string, unknown> = {}, prepare?: (h: Harness) => void): Promise<Harness> {
   const h = harness(name, over)
+  prepare?.(h)
   await approveRun(h)
   const spec = h.specs[0] as JobSpec
   reps("baseline", h, h.run, metrics(10))
@@ -204,8 +205,11 @@ describe("finish: final holdout and pull request", () => {
   }
   /** A run with one kept change, ready to finish. */
   async function kept(name: string, over: Record<string, unknown> = {}): Promise<{ h: Harness; calls: Call[] }> {
-    const h = await running(name, over)
-    const calls = withFake(h)
+    let calls: Call[] = []
+    // The forge runner is set before the approval: the destination it names is part of the approved packet.
+    const h = await running(name, over, (x) => {
+      calls = withFake(x)
+    })
     const s0 = h.run.state()
     s0.best = { variant: "baseline", sha: s0.baseline.sha }
     h.run.save(s0)
@@ -234,7 +238,8 @@ describe("finish: final holdout and pull request", () => {
     expect(gh).not.toContain("--draft")
     expect(gh[gh.indexOf("--head") + 1]).toBe("ratchet/pub1")
     expect(gh[gh.indexOf("--base") + 1]).toBe("main")
-    expect(gh[gh.indexOf("--body") + 1]).not.toContain("| Round |")
+    expect(gh[gh.indexOf("--repo") + 1]).toBe("o/r")
+    expect(gh[gh.indexOf("--body") + 1]).toContain("Per-round table")
     expect(h.run.state().published?.pr.status).toBe("opened")
     // Finishing again does not open a second pull request.
     await h.run.finishAndPublish()
@@ -256,7 +261,8 @@ describe("finish: final holdout and pull request", () => {
     const out = await bare.finishAndPublish()
     expect(bare.state().published?.pr.status).toBe("skipped")
     expect(out.text).toContain("no approval")
-    expect(calls).toEqual([])
+    // Reading the remote for the packet is not leaving the machine; nothing is pushed or opened.
+    expect(calls.filter((c) => c.args[0] === "push" || c.cmd === "gh")).toEqual([])
   })
 
   test("final_cases are measured once, on the baseline and the result, and reported", async () => {
@@ -270,9 +276,131 @@ describe("finish: final holdout and pull request", () => {
   })
 })
 
+describe("finish: review fixes", () => {
+  type Call = { cmd: string; args: string[] }
+  /** A forge runner that answers the remote reads; `push` overrides the push URL. */
+  const fakeForge = (h: Harness, push?: string) => {
+    const calls: Call[] = []
+    h.deps.runCmd = (cmd, args) => {
+      calls.push({ cmd, args })
+      if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: `${args.includes("--push") ? (push ?? "git@github.com:o/r.git") : "git@github.com:o/r.git"}\n`, stderr: "" }
+      return { code: 0, stdout: cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "", stderr: "" }
+    }
+    return calls
+  }
+  const out = (calls: Call[]) => calls.filter((c) => c.args[0] === "push" || c.cmd === "gh")
+  async function keptRun(name: string, over: Record<string, unknown> = {}, push?: string): Promise<{ h: Harness; calls: Call[] }> {
+    let calls: Call[] = []
+    const h = await running(name, over, (x) => {
+      calls = fakeForge(x, push)
+    })
+    const s0 = h.run.state()
+    s0.best = { variant: "baseline", sha: s0.baseline.sha }
+    h.run.save(s0)
+    const spec = attempt(h, "2\n")
+    reps("v1", h, h.run, metrics(20))
+    reps("baseline@1", h, h.run, metrics(10))
+    finishJob(h, spec)
+    expect(h.run.poll()?.message).toContain("KEEP")
+    return { h, calls }
+  }
+
+  test("the setup packet shows the push URL and the repository the pull request goes to", async () => {
+    const { h } = await keptRun("rf1")
+    const setup = readFileSync(join(h.run.dir, "setup.md"), "utf8")
+    expect(setup).toContain("opens the pull request in: gh o/r, push git@github.com:o/r.git")
+  })
+  test("a push URL that names another repository than the fetch URL is shown as none and nothing leaves", async () => {
+    const { h, calls } = await keptRun("rf2", {}, "git@github.com:someone/fork.git")
+    expect(readFileSync(join(h.run.dir, "setup.md"), "utf8")).toContain("none: the push URL and the fetch URL of origin name different repositories")
+    await h.run.finishAndPublish()
+    expect(h.run.state().published?.pr.status).toBe("skipped")
+    expect(out(calls)).toEqual([])
+  })
+  test("a remote that changed after the approval is refused", async () => {
+    const { h, calls } = await keptRun("rf3")
+    h.deps.runCmd = (cmd, args) => {
+      calls.push({ cmd, args })
+      return { code: 0, stdout: cmd === "git" ? "git@github.com:other/place.git\n" : "", stderr: "" }
+    }
+    await h.run.finishAndPublish()
+    expect(h.run.state().published?.pr.detail).toContain("not the one the user approved")
+    expect(out(calls)).toEqual([])
+  })
+  test("a config edited after the approval stops the holdout and the pull request, and the report says so", async () => {
+    const { h, calls } = await keptRun("rf4", { final_cases: ["f1", "f2"] })
+    const file = join(h.run.worktree, ".ratchet", "rf4", "config.json")
+    const cfg = JSON.parse(readFileSync(file, "utf8"))
+    cfg.command = "echo METRIC score=999"
+    writeFileSync(file, JSON.stringify(cfg))
+    const res = await h.run.finishAndPublish()
+    expect(res.text).toContain("config.json changed")
+    expect(existsSync(join(h.run.dir, "final"))).toBe(false)
+    expect(out(calls)).toEqual([])
+    expect(h.run.state().published?.pr.status).toBe("skipped")
+    const report = readFileSync(join(h.run.dir, "report.md"), "utf8")
+    expect(report).toContain("Independent estimate on `final_cases`: skipped")
+    expect(report).toContain("Pull request: skipped")
+  })
+  test("a final_cases execution that fails its exit code makes the holdout inconclusive, never complete", async () => {
+    const { h } = await keptRun("rf5", { final_cases: ["f1", "f2"], pr: "off", command: "sh -c 'echo METRIC score=10; test \"$RATCHET_CASE\" != f2'" })
+    const res = await h.run.finishAndPublish()
+    expect(res.text).toContain("incomplete")
+    expect(res.text).toContain("gate exit_ok failed")
+    const report = readFileSync(join(h.run.dir, "report.md"), "utf8")
+    expect(report).toContain("inconclusive")
+    expect(report).not.toContain("Independent estimate on `final_cases`:\n")
+    expect(report).toContain("does not recommend merging")
+  })
+  test("a holdout that is within noise carries the no-merge warning", async () => {
+    const { h } = await keptRun("rf6", { final_cases: ["f1", "f2"], pr: "off", command: "sh -c 'echo METRIC score=10'" })
+    await h.run.finishAndPublish()
+    const report = readFileSync(join(h.run.dir, "report.md"), "utf8")
+    expect(report).toContain("The independent estimate on `final_cases` is within noise. The report does not recommend merging it.")
+  })
+  test("a spent budget skips the holdout", async () => {
+    const { h } = await keptRun("rf7", { final_cases: ["f1", "f2"], pr: "off", stop: { max_wall: "1m" } })
+    h.clock.t += 10_000_000
+    const res = await h.run.finishAndPublish()
+    expect(res.text).toContain("no budget remains")
+    expect(existsSync(join(h.run.dir, "final"))).toBe(false)
+  })
+  test("a finish asked for during the measurement runs the holdout and the pull request once, without another command", async () => {
+    let calls: Call[] = []
+    const h = await running("rf8", { final_cases: ["f1"] }, (x) => {
+      calls = fakeForge(x)
+    })
+    const s0 = h.run.state()
+    s0.best = { variant: "baseline", sha: s0.baseline.sha }
+    h.run.save(s0)
+    const spec = attempt(h, "2\n")
+    expect(h.run.finish().text).toContain("gate")
+    reps("v1", h, h.run, metrics(20))
+    reps("baseline@1", h, h.run, metrics(10))
+    finishJob(h, spec)
+    const wake = h.run.poll()
+    expect(wake?.message).toContain("run next")
+    expect(wake?.message).not.toContain("Call ratchet_finish")
+    expect(h.run.state().publishRequested).toBe(true)
+    expect(out(calls)).toEqual([])
+    const first = await h.run.publishIfRequested()
+    expect(first?.text).toContain("https://github.com/o/r/pull/5")
+    expect(existsSync(join(h.run.dir, "final", "best", "results.jsonl"))).toBe(true)
+    expect(await h.run.publishIfRequested()).toBeNull()
+    await h.run.finishAndPublish()
+    expect(calls.filter((c) => c.cmd === "gh")).toHaveLength(1)
+  })
+  test("two finishes at once share one final measurement and one pull request", async () => {
+    const { h, calls } = await keptRun("rf9", { final_cases: ["f1"] })
+    const [a, b] = await Promise.all([h.run.finishAndPublish(), h.run.finishAndPublish()])
+    expect(a).toBe(b)
+    expect(calls.filter((c) => c.cmd === "gh")).toHaveLength(1)
+  })
+})
+
 describe("finalize", () => {
-  const finished = async (name: string): Promise<Harness> => {
-    const h = await running(name)
+  const finished = async (name: string, over: Record<string, unknown> = {}): Promise<Harness> => {
+    const h = await running(name, over)
     const s0 = h.run.state()
     s0.best = { variant: "baseline", sha: s0.baseline.sha }
     h.run.save(s0)
@@ -306,6 +434,27 @@ describe("finalize", () => {
     expect(asked[0]).toContain("ratchet/fz1-f1")
     expect(out.text).toContain("ratchet/fz1-f1")
     expect(git(h.run.state().repo, "show", "ratchet/fz1-f1:src/a.txt")).toBe("2")
+  })
+
+  test("a harness that emits a metric and exits nonzero fails the branch gate, though no gate is named", async () => {
+    const h = await finished("fz3", { command: "sh -c 'echo METRIC score=10; exit 1'" })
+    h.run.finish()
+    const out = await h.run.finalize(answer("Create branches"))
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("gate exit_ok false")
+    expect(out.text).not.toContain("every gate held")
+  })
+
+  test("a config edited after the approval stops the gate runs", async () => {
+    const h = await finished("fz4")
+    h.run.finish()
+    const file = join(h.run.worktree, ".ratchet", "fz4", "config.json")
+    const cfg = JSON.parse(readFileSync(file, "utf8"))
+    cfg.command = "echo METRIC score=999"
+    writeFileSync(file, JSON.stringify(cfg))
+    const out = await h.run.finalize(answer("Create branches"))
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("not checked: config.json changed")
   })
 
   test("a declined split creates no branch", async () => {
@@ -671,7 +820,11 @@ describe("review fixes: controls and traces", () => {
     reps("v1", h, h.run, metrics(50))
     reps("baseline@1", h, h.run, metrics(10))
     // The runner records violations with the real path of the trace, a hash-suffixed case directory and an execution directory.
-    writeFileSync(join(h.run.dir, "v1", "traces.jsonl"), `${JSON.stringify({ variant: "v1", case: "default", rep: 0, path: join(h.run.dir, "v1", "out", "default-0123456789ab", "0", "0", "trace.json") })}\n`)
+    // The trace file has to exist: the runner drops a finding whose file is gone.
+    const tracePath = join(h.run.dir, "v1", "out", "default-0123456789ab", "0", "0", "trace.json")
+    mkdirSync(dirname(tracePath), { recursive: true })
+    writeFileSync(tracePath, "{}")
+    writeFileSync(join(h.run.dir, "v1", "traces.jsonl"), `${JSON.stringify({ variant: "v1", case: "default", rep: 0, path: tracePath })}\n`)
     finishJob(h, spec)
     const wake = h.run.poll()
     expect(wake?.message).toContain("REVERT")

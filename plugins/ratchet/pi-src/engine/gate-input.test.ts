@@ -50,7 +50,7 @@ describe("pairing is tracked per comparison", () => {
     const ref = [0, 1, 2, 3, 4, 5].map((r) => row("a", r, { cost: 10 + r }))
     const paired = comparisonFor("lower", "cost", cand, ref, ["a"], { singleCase: true, interleaved: true })
     const welch = comparisonFor("lower", "cost", cand, ref, ["a"], { singleCase: true, interleaved: false })
-    expect(paired.mean).toBe(0)
+    expect(Math.abs(paired.mean)).toBe(0)
     expect(JSON.stringify(paired)).not.toBe(JSON.stringify(welch))
     const s = settings({
       metrics: [

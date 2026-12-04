@@ -4,15 +4,30 @@
  * different files can still depend on each other.
  */
 
-import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
+import { runGit } from "./workspace.ts"
 
 export type KeptCommit = { sha: string; summary: string; files: string[] }
 export type Group = { commits: KeptCommit[]; files: string[] }
 
-const git = (cwd: string, args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+/** Git through the workspace module's runner: no inherited GIT_DIR, GIT_INDEX_FILE or the like can redirect it. */
+const git = (cwd: string, args: string[]): string => runGit(cwd, args)
+
+/**
+ * The temporary checkout is the directory that was just created, a clean linked worktree of `repo`,
+ * detached at `base`. Anything else (a redirected git, a reused path) stops the replay before it can
+ * touch a repository.
+ */
+export function assertTempCheckout(repo: string, wt: string, base: string): void {
+  const top = realpathSync(git(wt, ["rev-parse", "--show-toplevel"]))
+  if (top !== realpathSync(wt)) throw new Error(`the temporary checkout resolves to ${top}, not ${wt}`)
+  const common = (d: string) => realpathSync(resolve(d, git(d, ["rev-parse", "--git-common-dir"])))
+  if (common(wt) !== common(repo)) throw new Error("the temporary checkout does not belong to the run repository")
+  if (git(wt, ["rev-parse", "HEAD"]) !== git(repo, ["rev-parse", "--verify", `${base}^{commit}`])) throw new Error("the temporary checkout is not at the base commit")
+  if (git(wt, ["status", "--porcelain"]) !== "") throw new Error("the temporary checkout is not clean")
+}
 
 export function keptCommitInfo(repo: string, sha: string): KeptCommit {
   const files = git(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha]).split("\n").filter(Boolean)
@@ -81,6 +96,12 @@ export async function createBranches(o: { repo: string; base: string; run: strin
     const wt = join(dir, "wt")
     try {
       git(o.repo, ["worktree", "add", "--detach", wt, o.base])
+      try {
+        assertTempCheckout(o.repo, wt, o.base)
+      } catch (e) {
+        results.push({ branch, commits, ok: false, detail: `temporary checkout refused: ${(e as Error).message.split("\n")[0]}` })
+        continue
+      }
       try {
         for (const sha of commits) git(wt, ["cherry-pick", "--allow-empty", sha])
       } catch (e) {

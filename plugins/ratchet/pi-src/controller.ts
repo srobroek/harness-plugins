@@ -14,25 +14,26 @@ import { type InboxRun, inboxChannel } from "./approvals-inbox.ts"
 import { type ApprovalAuthority, type ApprovedSnapshot, sameConfig } from "./authority.ts"
 import { type ConfigResult, frontierSettings, type RunConfig, validateConfig } from "./config.ts"
 import { resolveBudget } from "./engine/budget.ts"
-import { buildPolicyInput, comparisonFor, type GateSettings, guardUses, missingForRows, targetDeltas } from "./engine/gate-input.ts"
+import { buildPolicyInput, comparisonFor, type GateSettings, gateFailures, guardUses, missingForRows, targetDeltas } from "./engine/gate-input.ts"
 import { decideFrontier } from "./engine/policy-frontier.ts"
 import { type Decision, decideRatchet } from "./engine/policy-ratchet.ts"
 import { buildReportMd, buildStatusMd, type FrontierReport, type ReportInput, type ResultSummary, type RoundRecord, type TargetDelta } from "./engine/report.ts"
 import { type RigorKnobs, remeasuresBaselineInRound, resolveRigor } from "./engine/rigor.ts"
 import type { ResultRow, Slot } from "./engine/rows.ts"
-import { type ModelPrice, totalSpend } from "./engine/spend.ts"
+import type { ModelPrice } from "./engine/spend.ts"
 import { makeSplit } from "./engine/split.ts"
 import { confidenceInterval, hasInterval } from "./engine/stats.ts"
 import { activeElapsedMs, evaluateStop, type StopState } from "./engine/stop.ts"
 import { createBranches, groupByFiles, keptCommitInfo, proposalText } from "./finalize.ts"
-import { type CmdRunner, execRunner, type Forge, openPullRequest } from "./finish.ts"
+import { type CmdRunner, describeDestination, execRunner, type Forge, openPullRequest, resolveDestination } from "./finish.ts"
 import { addContender, applyRemeasure, chooseParent, type FrontierMember, type FrontierState, memberBranch, memberNamed, noteFailedChild, pickPacket, pointEstimate, seedFrontier, suggestedMember, syncMemberBranches } from "./frontier.ts"
 import { failedDone, isAlive, type JobSpec, type Launcher, readDone } from "./jobs.ts"
+import { type Caps, capReason } from "./measure.ts"
 import { runPilot } from "./pilot.ts"
 import { caseSegment, loadTraceFindings, runMeasurement } from "./runner.ts"
 import { allRunRows, appendSpend, readRows, runSpend as scanRunSpend } from "./spend-scan.ts"
 import { configPath, newState, type Pending, type PendingKind, type RunState, readState, reportPath, stateDir, statePath, statusPath, type Wake, writeJsonAtomic, writeState, writeTextAtomic } from "./state.ts"
-import { changedFiles, checkChangePaths, checkoutCommit, commitAttempt, createRunWorkspace, frozenHashChanges, hashFrozenPaths, type RunWorkspace, resetToBest, restoreBranch, saveAttemptRef } from "./workspace.ts"
+import { type ApprovedInputs, changedFiles, checkChangePaths, checkoutApproved, commitAttempt, createRunWorkspace, frozenHashChanges, hashFrozenPaths, type RunWorkspace, resetToBest, restoreBranch, saveAttemptRef } from "./workspace.ts"
 
 export type Deps = {
   now: () => number
@@ -49,7 +50,11 @@ export type Deps = {
   runCmd?: CmdRunner
   /** Forces the forge CLI, else the `origin` remote decides. */
   forge?: Forge
+  /** Forces the repository the forge CLI is given, else the `origin` URL decides. */
+  forgeRepo?: string
 }
+
+const FINISH_MORE = " Call ratchet_finish to measure final_cases and open the pull request."
 
 export type Outcome = { ok: boolean; text: string; details?: Record<string, unknown> }
 
@@ -247,8 +252,16 @@ export class Run {
 
   // ------------------------------------------------------------------ approval
 
-  private packet(s: RunState, c: RunConfig, k: RigorKnobs, split: RunState["split"], budgets: Record<string, number>): { packet: SetupPacket; frozen: ReturnType<typeof hashFrozenPaths> } {
+  /** Where finish pushes and opens the pull request, as the packet shows it. Null when `pr` is off. */
+  private destinationLine(s: RunState, c: RunConfig): string | null {
+    if (c.pr === "off") return null
+    const r = resolveDestination(s.worktree, this.deps.runCmd ?? execRunner, { forge: this.deps.forge, repo: this.deps.forgeRepo })
+    return r.ok ? describeDestination(r.destination) : `none: ${r.reason}`
+  }
+
+  private packet(s: RunState, c: RunConfig, k: RigorKnobs, split: RunState["split"], budgets: Record<string, number>): { packet: SetupPacket; frozen: ReturnType<typeof hashFrozenPaths>; destination: string | null } {
     const frozen = hashFrozenPaths(s.worktree, this.frozenPatterns(c))
+    const destination = this.destinationLine(s, c)
     const table = Array.isArray(s.pilot?.table) ? (s.pilot.table as never[]) : null
     const packet = buildPacket({
       config: c,
@@ -257,8 +270,9 @@ export class Run {
       pilot: s.pilot && table ? { table, baselineMeans: s.pilot.baselineMeans } : null,
       budgets,
       frozenFiles: frozen.files,
+      destination,
     })
-    return { packet, frozen }
+    return { packet, frozen, destination }
   }
 
   /** The Inbox when a runner is set, with the pi dialog as its fallback; the dialog alone otherwise. */
@@ -285,7 +299,7 @@ export class Run {
       }
     const held = this.approvedRun()
     const split = held?.split ?? s.split ?? (k.split.enabled ? makeSplit(c.cases, c.strata, k.split.testFraction) : null)
-    const { packet, frozen } = this.packet(s, c, k, split, budgets)
+    const { packet, frozen, destination } = this.packet(s, c, k, split, budgets)
     const setup = join(this.dir, "setup.md")
     const result = await requestApproval({
       ctx,
@@ -306,7 +320,7 @@ export class Run {
         `The setup differs from the one this run was approved with${s.pending ? ", and a measurement is waiting for its gate" : ""}. Restore the config and the frozen files, or call ratchet_init with a new run id${s.pending ? "; ratchet_finish abandons the waiting measurement" : ""}.`,
       )
     if (result.status !== "current") {
-      this.deps.authority.record(this.run, { scope: "run", config: c, frozen, split, budgets, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: result.key })
+      this.deps.authority.record(this.run, { scope: "run", config: c, frozen, split, budgets, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: result.key, destination })
       const fresh = this.state()
       fresh.approval = { key: result.key, atMs: this.deps.now(), channel: result.status === "approved" ? result.channel : undefined }
       fresh.frozen = frozen
@@ -790,7 +804,9 @@ export class Run {
     let text = message
     if (s.finishRequested && s.phase !== "finished") {
       const done = this.finalizeInto(s, c)
-      text = `${message} ${done.text}`
+      // The outward steps run after this gate, once, without another command.
+      if (done.text.includes(FINISH_MORE)) s.publishRequested = true
+      text = `${message} ${done.text.replace(FINISH_MORE, " The final measurement and the pull request run next; the session wakes again with their result.")}`
     }
     const wake = this.setWake(s, text)
     this.save(s)
@@ -877,7 +893,7 @@ export class Run {
 
   // ------------------------------------------------------------------ status, pause, finish
 
-  reportInput(s: RunState, c: RunConfig, result: ResultSummary | null, finalResult: ResultSummary | null): ReportInput {
+  reportInput(s: RunState, c: RunConfig, result: ResultSummary | null, finalResult: ResultSummary | null, extra: Pick<ReportInput, "finalStatus" | "notes"> = {}): ReportInput {
     const k = this.knobs(c)
     return {
       run: s.run,
@@ -899,6 +915,7 @@ export class Run {
       rounds: s.rounds.filter((r) => r.finishedAtMs > 0),
       result,
       finalResult,
+      ...extra,
       stalls: s.stalls,
       stopped: s.stopped,
       overshootUsd: s.overshootUsd,
@@ -1054,7 +1071,7 @@ export class Run {
     s.phase = "finished"
     s.finishedAtMs = this.deps.now()
     s.finishRequested = false
-    const more = c.finalCases.length > 0 || c.pr !== "off" ? " Call ratchet_finish to measure final_cases and open the pull request." : ""
+    const more = c.finalCases.length > 0 || c.pr !== "off" ? FINISH_MORE : ""
     return ok(`Run finished at ${s.best.variant} (${s.best.sha.slice(0, 10)}) on branch ${s.branch}. Report: ${reportPath(this.worktree, this.run)}.${more}`, { report: reportPath(this.worktree, this.run), branch: s.branch })
   }
 
@@ -1064,6 +1081,39 @@ export class Run {
    * they are skipped and the report says so.
    */
   async finishAndPublish(signal?: AbortSignal, ctx?: DialogContext, channels?: ApprovalChannel[]): Promise<Outcome> {
+    // One finish at a time: a second caller gets the first one's outcome, so the holdout and the pull request happen once.
+    if (this.flight) return this.flight
+    const flight = this.finishThenPublish(signal, ctx, channels).finally(() => {
+      this.flight = undefined
+    })
+    this.flight = flight
+    return flight
+  }
+
+  private flight: Promise<Outcome> | undefined
+
+  /**
+   * The outward steps of a finish that was asked for during a measurement, once its gate has written the
+   * report. Null when nothing is waiting or a finish is already running.
+   */
+  async publishIfRequested(signal?: AbortSignal): Promise<Outcome | null> {
+    if (this.flight) return null
+    let s: RunState
+    try {
+      s = this.state()
+    } catch {
+      return null
+    }
+    if (!s.publishRequested || s.phase !== "finished") return null
+    if (s.published) {
+      s.publishRequested = false
+      this.save(s)
+      return null
+    }
+    return this.finishAndPublish(signal)
+  }
+
+  private async finishThenPublish(signal?: AbortSignal, ctx?: DialogContext, channels?: ApprovalChannel[]): Promise<Outcome> {
     const out = this.finish()
     if (!out.ok) return out
     const s = this.state()
@@ -1071,7 +1121,7 @@ export class Run {
     if (s.published) return ok(`${out.text}\n${this.publishedText(s)}`)
     const picked = await this.pickMember(ctx, signal, channels)
     const p = await this.publish(signal)
-    return { ok: p.ok, text: `${out.text.replace(" Call ratchet_finish to measure final_cases and open the pull request.", "")}${picked ? `\n${picked}` : ""}\n${p.text}`, details: { ...out.details, ...p.details } }
+    return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked ? `\n${picked}` : ""}\n${p.text}`, details: { ...out.details, ...p.details } }
   }
 
   // ------------------------------------------------------------------ frontier
@@ -1251,30 +1301,42 @@ export class Run {
     return `${p.finalNote}\nPull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`
   }
 
+  /**
+   * The final holdout measurement and the pull request. Both run the approved command or write to the
+   * remote, so both need the approval this session holds, and the approved setup must still be what is on
+   * disk: `launchBlocker` rechecks the config, the baseline, the worktree and the frozen files.
+   */
   private async publish(signal?: AbortSignal): Promise<Outcome> {
     const s = this.state()
-    const approved = this.approvedRun()
+    const blocked = this.launchBlocker(s)
+    const approved = blocked === undefined ? this.approvedRun() : undefined
     const c = approved?.config ?? this.diskConfig()
     const k = this.knobs(c)
     let finalResult: ResultSummary | null = null
-    let finalNote = c.finalCases.length === 0 ? "No final_cases were supplied." : ""
+    let finalStatus: ReportInput["finalStatus"]
     if (c.finalCases.length > 0) {
-      if (!approved) finalNote = "final_cases were not measured: this session holds no approval for the command."
-      else if (s.best.variant === "baseline") finalNote = "final_cases were not measured: no change was kept."
+      if (!approved) finalStatus = { state: "skipped", note: `final_cases were not measured: ${blocked}` }
+      else if (s.best.variant === "baseline") finalStatus = { state: "skipped", note: "final_cases were not measured: no change was kept." }
       else {
         try {
-          finalResult = await this.measureFinal(s, c, k, signal)
-          finalNote = `final_cases measured: ${c.finalCases.length} case(s), baseline against ${s.best.variant}.`
+          const m = await this.measureFinal(s, c, k, approved, signal)
+          finalResult = m.result
+          finalStatus = m.status
         } catch (e) {
-          finalNote = `final_cases could not be measured: ${(e as Error).message}`
+          finalStatus = { state: "inconclusive", note: `final_cases could not be measured: ${(e as Error).message}` }
         }
       }
     }
-    const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), finalResult))
-    writeTextAtomic(reportPath(this.worktree, this.run), report)
+    const cur = this.state()
+    const writeReport = (notes: string[]): string => {
+      const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes }))
+      writeTextAtomic(reportPath(this.worktree, this.run), text)
+      return text
+    }
+    const report = writeReport([])
     let pr: NonNullable<RunState["published"]>["pr"]
     if (c.pr === "off") pr = { status: "off", detail: "pr is off in the run config" }
-    else if (!approved) pr = { status: "skipped", detail: "this session holds no approval for the run; open the pull request from the run branch" }
+    else if (!approved) pr = { status: "skipped", detail: `${blocked}; open the pull request from the run branch` }
     else {
       pr = openPullRequest({
         repo: s.worktree,
@@ -1282,14 +1344,18 @@ export class Run {
         base: s.baseBranch ?? this.defaultBranch(s),
         title: `ratchet: ${c.goal || s.run}`,
         report,
-        reportLink: reportPath(this.worktree, this.run),
         mode: c.pr,
         runner: this.deps.runCmd ?? execRunner,
         forge: this.deps.forge,
+        forgeRepo: this.deps.forgeRepo,
+        approvedDestination: approved.destination ?? null,
       })
     }
+    // The report keeps what finish did and could not do, so a skipped or failed step is on record.
+    if (pr.status !== "off") writeReport([`Pull request: ${pr.status}${pr.url ? ` ${pr.url}` : ""} (${pr.detail})`])
     const fresh = this.state()
-    fresh.published = { finalNote, pr }
+    fresh.published = { finalNote: finalStatus?.note ?? "No final_cases were supplied.", pr }
+    fresh.publishRequested = false
     this.save(fresh)
     return { ok: pr.status !== "failed", text: this.publishedText(fresh), details: { pr } }
   }
@@ -1302,37 +1368,84 @@ export class Run {
     }
   }
 
-  /** Measure the baseline and the result on `final_cases`, once, at finish (spec: Report). */
-  private async measureFinal(s: RunState, c: RunConfig, k: RigorKnobs, signal?: AbortSignal): Promise<ResultSummary | null> {
+  /**
+   * Measure the baseline and the result on `final_cases`, once, at finish (spec: Report). It runs under the
+   * same wall and spend limits as a round, checks the approved inputs at every checkout, and reports an
+   * estimate only when every slot, target and gate of both arms is complete.
+   */
+  private async measureFinal(s: RunState, c: RunConfig, k: RigorKnobs, approved: ApprovedSnapshot, signal?: AbortSignal): Promise<{ result: ResultSummary | null; status: NonNullable<ReportInput["finalStatus"]> }> {
     const ws = this.ws(s)
-    const measured = await runMeasurement({
-      run: c.run,
-      command: c.command,
-      runDir: join(this.dir, "final"),
-      arms: [
-        { variant: "baseline", cwd: s.worktree, commit: s.baseline.sha },
-        { variant: "best", cwd: s.worktree, commit: s.best.sha },
-      ],
-      checkout: (arm) => checkoutCommit(ws, arm.commit),
-      release: () => restoreBranch(ws),
-      cases: c.finalCases,
-      reps: k.reps,
-      interleave: false,
-      batch: c.batch,
-      timeoutMs: c.timeoutMs,
-      concurrency: 1,
-      signal,
-    })
+    const now = (): number => this.deps.now()
+    const elapsed = activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs })
+    const caps: Caps = { stopFile: join(this.dir, "final.stop"), runDir: this.dir, limits: { deadlineAtMs: now() + Math.max(0, c.stop.maxWallMs - elapsed), maxUsd: c.stop.maxUsd, prices: this.priceTable(c) } }
+    const already = capReason(caps, now())
+    if (already) return { result: null, status: { state: "skipped", note: `final_cases were not measured: the ${already} limit was already reached, so no budget remains.` } }
+    const inputs: ApprovedInputs = { frozen: { patterns: this.frozenPatterns(c), hashes: approved.frozen }, baseline: approved.baselineSha }
+    const abort = new AbortController()
+    if (signal?.aborted) abort.abort()
+    else signal?.addEventListener("abort", () => abort.abort(), { once: true })
+    let reason: string | undefined
+    const check = (): boolean => {
+      if (!reason) {
+        reason = capReason(caps, now())
+        if (reason) abort.abort()
+      }
+      return reason !== undefined
+    }
+    const timer = setInterval(check, 200)
+    let measured: Awaited<ReturnType<typeof runMeasurement>>
+    try {
+      measured = await runMeasurement({
+        run: c.run,
+        command: c.command,
+        runDir: join(this.dir, "final"),
+        arms: [
+          { variant: "baseline", cwd: s.worktree, commit: s.baseline.sha },
+          { variant: "best", cwd: s.worktree, commit: s.best.sha },
+        ],
+        checkout: (arm) => checkoutApproved(ws, arm.commit, inputs),
+        release: () => restoreBranch(ws),
+        cases: c.finalCases,
+        reps: k.reps,
+        interleave: false,
+        batch: c.batch,
+        timeoutMs: c.timeoutMs,
+        concurrency: 1,
+        signal: abort.signal,
+        shouldStop: check,
+        onExecution: () => void check(),
+        onSpend: (rows) => appendSpend(this.dir, rows),
+      })
+    } finally {
+      clearInterval(timer)
+    }
+    check()
+    // What the holdout spent is part of the run's spend, and an overshoot is part of its report.
+    const fresh = this.state()
+    const spend = this.runSpend(c)
+    fresh.spend.usd = spend.usd
+    fresh.overshootUsd = evaluateStop({ ...this.stopState(fresh, c), spentUsd: spend.usd }, c.stop).overshootUsd
+    this.save(fresh)
+
     const base = measured.results.baseline ?? []
     const cand = measured.results.best ?? []
-    const rows = [...base, ...cand]
-    if (rows.length > 0) {
-      const fresh = this.state()
-      fresh.spend.usd += totalSpend(rows, this.book(c)).usd
-      this.save(fresh)
+    const problems: string[] = []
+    if (reason) problems.push(`stopped by the ${reason} limit`)
+    else if (measured.stopped) problems.push("the measurement was stopped before it finished")
+    const slots = expected(c.finalCases, k.reps)
+    const targets = c.metrics.filter((m) => m.role === "target").map((m) => m.name)
+    const settings: GateSettings = { ...this.settings(s, c, k, false), cases: c.finalCases, split: null }
+    for (const [name, rows] of [["baseline", base], ["best", cand]] as const) {
+      const missing = missingForRows(slots, rows)
+      if (missing.length > 0) problems.push(`${name}: ${missing.length} of ${slots.length} slots have no scored row`)
+      const lacking = targets.filter((t) => rows.some((r) => !Number.isFinite(r.metrics[t])))
+      if (lacking.length > 0) problems.push(`${name}: target ${lacking.join(", ")} is missing or not a number in a row`)
+      const failed = [...new Set(gateFailures(rows, settings).map((f) => f.gate))]
+      if (failed.length > 0) problems.push(`${name}: gate ${failed.join(", ")} failed`)
     }
-    if (cand.length === 0 || base.length === 0) throw new Error("the command produced no scored row on final_cases")
-    return this.resultOf(s, c, k, { cases: c.finalCases, cand, base })
+    if (measured.traceViolations.length > 0) problems.push("traces in the output of final_cases")
+    if (problems.length > 0) return { result: null, status: { state: "inconclusive", note: `The final_cases measurement is incomplete: ${problems.join("; ")}.` } }
+    return { result: this.resultOf(s, c, k, { cases: c.finalCases, cand, base }), status: { state: "measured", note: `final_cases measured: ${c.finalCases.length} case(s), baseline against ${s.best.variant}.` } }
   }
 
   // ------------------------------------------------------------------ finalize
@@ -1358,11 +1471,13 @@ export class Run {
     if (!ctx.hasUI) return fail(`There is no UI to ask the user. Proposed split:\n${proposal}`)
     const choice = await ctx.ui.select(`${proposal}\n\nCreate these branches?`, ["Create branches", "Cancel"])
     if (choice !== "Create branches") return fail(`The user did not approve the split. Proposed:\n${proposal}`)
-    const approved = this.approvedRun()
+    // The approved setup must still be what is on disk before the harness runs in any checkout.
+    const blocked = this.launchBlocker(s)
+    const approved = blocked === undefined ? this.approvedRun() : undefined
     const c = approved?.config ?? this.diskConfig()
     const check = async (cwd: string): Promise<{ ok: boolean; detail: string }> => {
-      if (!approved) return { ok: false, detail: "not checked: this session holds no approval for the command" }
-      return this.gateCheck(c, cwd)
+      if (!approved) return { ok: false, detail: `not checked: ${blocked}` }
+      return this.gateCheck(s, c, approved, cwd)
     }
     const results = await createBranches({ repo: s.repo, base: s.baseline.sha, run: s.run, groups, check })
     const lines = results.map((r) => `${r.ok ? "ok  " : "FAIL"} ${r.branch} (${r.commits.length} commit${r.commits.length === 1 ? "" : "s"}): ${r.detail}`)
@@ -1371,7 +1486,11 @@ export class Run {
   }
 
   /** Run the harness once per case on one branch alone; every gate must hold and every slot must score. */
-  private async gateCheck(c: RunConfig, cwd: string): Promise<{ ok: boolean; detail: string }> {
+  private async gateCheck(s: RunState, c: RunConfig, approved: ApprovedSnapshot, cwd: string): Promise<{ ok: boolean; detail: string }> {
+    // The frozen files of this checkout must be the approved ones. The run's own config lives outside the tree.
+    const files = Object.fromEntries(Object.entries(approved.frozen.files).filter(([name]) => !name.startsWith(".ratchet/")))
+    const changes = frozenHashChanges({ files, combined: approved.frozen.combined }, hashFrozenPaths(cwd, c.frozenPaths))
+    if (changes.length > 0) return { ok: false, detail: `frozen path changed in this branch: ${changes.join(", ")}` }
     const m = await runMeasurement({
       run: c.run,
       command: c.command,
@@ -1385,9 +1504,10 @@ export class Run {
       concurrency: 1,
     })
     const rows = m.results.branch ?? []
-    const gates = c.metrics.filter((x) => x.role === "gate").map((x) => x.name)
-    const bad = gates.filter((g) => rows.some((r) => r.gates[g] !== true))
-    const missing = c.cases.length - new Set(rows.map((r) => r.case)).size
+    // The round gate's own validation: a gate that is false, emitted as false or missing fails.
+    const settings: GateSettings = { ...this.settings(s, c, this.knobs(c), false), split: null }
+    const bad = [...new Set(gateFailures(rows, settings).map((f) => f.gate))]
+    const missing = missingForRows(expected(c.cases, 1), rows).length
     if (bad.length > 0) return { ok: false, detail: `gate ${bad.join(", ")} false` }
     if (missing > 0 || rows.length === 0) return { ok: false, detail: `${missing || c.cases.length} case(s) produced no scored row` }
     return { ok: true, detail: `${rows.length} execution(s), every gate held` }

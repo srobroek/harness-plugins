@@ -1,6 +1,6 @@
 // The reference: the plainest correct search, with no index, cache, batch or selection. It defines the
 // expected checksum of each case. `node reference.mjs` prints expected.json; a test checks they agree.
-import { build, checksum, WORKLOADS } from "./workloads.mjs"
+import { ALL_WORKLOADS, build, checksum } from "./workloads.mjs"
 
 export function referenceChecksum(workload) {
   const { docs, queries } = build(workload)
@@ -15,4 +15,4 @@ export function referenceChecksum(workload) {
   return checksum(results)
 }
 
-if (import.meta.main) console.log(JSON.stringify(Object.fromEntries(WORKLOADS.map((w) => [w.id, referenceChecksum(w)])), null, 2))
+if (import.meta.main) console.log(JSON.stringify(Object.fromEntries(ALL_WORKLOADS.map((w) => [w.id, referenceChecksum(w)])), null, 2))

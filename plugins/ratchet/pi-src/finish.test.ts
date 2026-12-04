@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
-import { type CmdRunner, detectForge, execRunner, openPullRequest, prBody } from "./finish.ts"
+import { type CmdRunner, describeDestination, detectForge, execRunner, openPullRequest, parseRemote, prBody, publicUrl, resolveDestination } from "./finish.ts"
 
 let root: string
 beforeAll(() => {
@@ -17,12 +17,32 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 const REPORT = ["# Ratchet report: r1", "", "Goal: g", "", "## Status table", "", "| Round | Variant |", "| --- | --- |", "| 1 | v1 |", "", "## Recommended result", "", "The best variant is v1.", ""].join("\n")
 
 describe("prBody", () => {
-  test("drops the per-round table and links the full report", () => {
-    const body = prBody(REPORT, "/work/r1/.ratchet/r1/report.md")
-    expect(body).not.toContain("| Round |")
-    expect(body).not.toContain("## Status table")
+  test("folds the per-round table into a section so the pull request holds the whole report", () => {
+    const body = prBody(REPORT)
     expect(body).toContain("## Recommended result")
-    expect(body).toContain("/work/r1/.ratchet/r1/report.md")
+    expect(body).toContain("<details>")
+    expect(body).toContain("| Round | Variant |")
+    expect(body.indexOf("## Recommended result")).toBeLessThan(body.indexOf("<details>"))
+    expect(body).not.toContain("/work/")
+  })
+  test("a table over the limit is cut, never the report", () => {
+    const long = REPORT.replace("| 1 | v1 |\n", `${"| 9 | vx |\n".repeat(5000)}`)
+    const body = prBody(long, 2000)
+    expect(body.length).toBeLessThanOrEqual(2000)
+    expect(body).toContain("The best variant is v1.")
+    expect(body).toContain("the table is cut here")
+  })
+})
+
+describe("parseRemote and publicUrl", () => {
+  test("reads host and repository from the usual URL forms", () => {
+    expect(parseRemote("git@github.com:o/r.git")).toEqual({ host: "github.com", path: "o/r" })
+    expect(parseRemote("https://user:tok@GitHub.com/o/r/")).toEqual({ host: "github.com", path: "o/r" })
+    expect(parseRemote("ssh://git@gitlab.example.org:2222/g/sub/r.git")).toEqual({ host: "gitlab.example.org", path: "g/sub/r" })
+    expect(parseRemote("/tmp/bare.git")).toBeUndefined()
+  })
+  test("credentials never reach the packet", () => {
+    expect(publicUrl("https://user:tok@github.com/o/r.git\n")).toBe("https://github.com/o/r.git")
   })
 })
 
@@ -37,21 +57,28 @@ describe("detectForge", () => {
 })
 
 describe("openPullRequest with an injected runner", () => {
-  const fake = () => {
+  const FETCH = "git@github.com:o/r.git"
+  const fake = (over: { fetch?: string; push?: string } = {}) => {
     const calls: { cmd: string; args: string[] }[] = []
     const runner: CmdRunner = (cmd, args) => {
       calls.push({ cmd, args })
-      if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: "git@github.com:o/r.git\n", stderr: "" }
+      if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: `${args.includes("--push") ? (over.push ?? over.fetch ?? FETCH) : (over.fetch ?? FETCH)}\n`, stderr: "" }
       if (cmd === "gh") return { code: 0, stdout: "https://github.com/o/r/pull/7\n", stderr: "" }
       return { code: 0, stdout: "", stderr: "" }
     }
     return { calls, runner }
   }
-  const base = { repo: "/r", branch: "ratchet/r1", base: "main", title: "ratchet: g", report: REPORT, reportLink: "/x/report.md" }
+  const approvedOf = (runner: CmdRunner): string => {
+    const r = resolveDestination("/r", runner)
+    if (!r.ok) throw new Error(r.reason)
+    return describeDestination(r.destination)
+  }
+  const base = { repo: "/r", branch: "ratchet/r1", base: "main", title: "ratchet: g", report: REPORT }
+  const open = (runner: CmdRunner, mode: "ready" | "draft" | "off" = "ready", approved?: string) => openPullRequest({ ...base, mode, runner, approvedDestination: approved ?? approvedOf(runner) })
 
-  test("opens a ready PR by default: no draft flag, pushes the branch first", () => {
+  test("opens a ready PR by default: no draft flag, pushes the branch first, names the repository", () => {
     const { calls, runner } = fake()
-    const out = openPullRequest({ ...base, mode: "ready", runner })
+    const out = open(runner)
     expect(out).toMatchObject({ status: "opened", url: "https://github.com/o/r/pull/7" })
     const push = calls.findIndex((c) => c.cmd === "git" && c.args[0] === "push")
     const create = calls.findIndex((c) => c.cmd === "gh")
@@ -60,44 +87,67 @@ describe("openPullRequest with an injected runner", () => {
     const args = calls[create]?.args ?? []
     expect(args.slice(0, 2)).toEqual(["pr", "create"])
     expect(args).not.toContain("--draft")
+    expect(args[args.indexOf("--repo") + 1]).toBe("o/r")
     expect(args[args.indexOf("--head") + 1]).toBe("ratchet/r1")
     expect(args[args.indexOf("--base") + 1]).toBe("main")
-    expect(args[args.indexOf("--body") + 1]).not.toContain("| Round |")
+    expect(args[args.indexOf("--body") + 1]).toContain("<details>")
   })
 
   test("draft adds --draft", () => {
     const { calls, runner } = fake()
-    expect(openPullRequest({ ...base, mode: "draft", runner }).status).toBe("opened")
+    expect(open(runner, "draft").status).toBe("opened")
     expect(calls.find((c) => c.cmd === "gh")?.args).toContain("--draft")
   })
 
   test("off runs nothing", () => {
     const { calls, runner } = fake()
-    expect(openPullRequest({ ...base, mode: "off", runner }).status).toBe("off")
+    expect(open(runner, "off", "").status).toBe("off")
     expect(calls).toEqual([])
   })
 
   test("a failing CLI is reported, not thrown", () => {
     const runner: CmdRunner = (cmd, args) => (cmd === "gh" ? { code: 1, stdout: "", stderr: "not logged in" } : args[0] === "remote" ? { code: 0, stdout: "https://github.com/o/r\n", stderr: "" } : { code: 0, stdout: "", stderr: "" })
-    const out = openPullRequest({ ...base, mode: "ready", runner })
+    const out = open(runner)
     expect(out.status).toBe("failed")
     expect(out.detail).toContain("not logged in")
   })
 
   test("a remote without a known forge is skipped", () => {
     const runner: CmdRunner = () => ({ code: 0, stdout: "/tmp/bare.git\n", stderr: "" })
-    expect(openPullRequest({ ...base, mode: "ready", runner }).status).toBe("skipped")
+    expect(openPullRequest({ ...base, mode: "ready", runner, approvedDestination: null }).status).toBe("skipped")
   })
 
-  test("glab uses mr create with the same ready or draft choice", () => {
+  test("a push URL that names another repository than the fetch URL is refused and nothing is pushed", () => {
+    const { calls, runner } = fake({ fetch: FETCH, push: "git@github.com:someone/fork.git" })
+    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh o/r, push git@github.com:o/r.git" })
+    expect(out.status).toBe("skipped")
+    expect(out.detail).toContain("different repositories")
+    expect(calls.some((c) => c.args[0] === "push" || c.cmd === "gh")).toBe(false)
+  })
+
+  test("a destination other than the approved one is refused and nothing is pushed", () => {
+    const { calls, runner } = fake({ fetch: "git@github.com:other/place.git" })
+    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh o/r, push git@github.com:o/r.git" })
+    expect(out.status).toBe("skipped")
+    expect(out.detail).toContain("not the one the user approved")
+    expect(calls.some((c) => c.args[0] === "push" || c.cmd === "gh")).toBe(false)
+  })
+
+  test("glab uses mr create with -R, and the same ready or draft choice", () => {
     const calls: string[][] = []
     const runner: CmdRunner = (cmd, args) => {
       if (cmd === "glab") calls.push(args)
       return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "https://gitlab.com/o/r.git\n" : "https://gitlab.com/o/r/-/merge_requests/3\n", stderr: "" }
     }
-    expect(openPullRequest({ ...base, mode: "ready", runner }).url).toContain("merge_requests/3")
+    expect(open(runner).url).toContain("merge_requests/3")
     expect(calls[0]?.slice(0, 2)).toEqual(["mr", "create"])
+    expect(calls[0]?.[calls[0].indexOf("-R") + 1]).toBe("o/r")
     expect(calls[0]).not.toContain("--draft")
+  })
+
+  test("a self-hosted GitLab host is part of the repository given to glab", () => {
+    const r = resolveDestination("/r", () => ({ code: 0, stdout: "git@gitlab.example.org:g/sub/r.git\n", stderr: "" }))
+    expect(r.ok && r.destination.repo).toBe("gitlab.example.org/g/sub/r")
   })
 })
 
@@ -122,7 +172,7 @@ describe("openPullRequest with a fake forge CLI on PATH", () => {
     const old = process.env.PATH
     process.env.PATH = `${bin}:${old}`
     try {
-      const out = openPullRequest({ repo: work, branch: "ratchet/r1", base: "main", title: "t", report: REPORT, reportLink: "/x", mode: "ready", runner: execRunner, forge: "gh" })
+      const out = openPullRequest({ repo: work, branch: "ratchet/r1", base: "main", title: "t", report: REPORT, mode: "ready", runner: execRunner, forge: "gh", forgeRepo: "o/r", approvedDestination: `gh o/r, push ${bare}` })
       expect(out).toMatchObject({ status: "opened", url: "https://github.com/o/r/pull/9" })
     } finally {
       process.env.PATH = old
