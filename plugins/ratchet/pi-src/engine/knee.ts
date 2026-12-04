@@ -6,7 +6,7 @@
  * point (1 on every target). Ties go to the oldest member. No curvature test runs.
  */
 
-import { axisOf, type Point } from "./crowding.ts"
+import { axisOf, canonicalSum, type Point } from "./crowding.ts"
 
 export function kneeMember<T extends Point>(members: readonly T[]): T | undefined {
   const targets = members.reduce((n, m) => Math.max(n, m.values.length), 0)
@@ -21,7 +21,7 @@ export function kneeMember<T extends Point>(members: readonly T[]): T | undefine
     bounds.push({ t, hi: hi / scale, scale, range })
   }
   const distance = (m: T) =>
-    Math.sqrt(bounds.reduce((sum, b) => sum + ((b.hi - (m.values[b.t] ?? 0) / b.scale) / b.range) ** 2, 0))
+    Math.sqrt(canonicalSum(bounds.map((b) => ((b.hi - (m.values[b.t] ?? 0) / b.scale) / b.range) ** 2)))
   let best: T | undefined
   let bestDistance = Infinity
   for (const m of [...members].sort((a, b) => a.seq - b.seq)) {

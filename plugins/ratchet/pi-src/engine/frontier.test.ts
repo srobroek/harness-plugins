@@ -473,3 +473,42 @@ describe("frontier redaction (review P2)", () => {
     expect(d.decision.reasons[0]?.redacted).toBe("not kept")
   })
 })
+
+describe("canonical summation: the result does not depend on the order of the targets", () => {
+  const permutations = <T>(xs: readonly T[]): T[][] =>
+    xs.length <= 1 ? [[...xs]] : xs.flatMap((x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)]).map((rest) => [x, ...rest]))
+  const pt = (id: string, seq: number, values: number[]): Point => ({ id, seq, values })
+
+  test("P0: a tie between A and B evicts the newer one under every axis order", () => {
+    const fixture = (axes: number[]) => {
+      const order = (v: number[]) => axes.map((i) => v[i] as number)
+      return [
+        pt("e1", 0, order([0, 8, 20])),
+        pt("e2", 1, order([8, 0, 15])),
+        pt("B", 2, order([10, 12, 9])),
+        pt("e3", 3, order([15, 20, 8])),
+        pt("e4", 4, order([20, 14, 0])),
+        pt("A", 5, order([9, 10, 10])),
+      ]
+    }
+    for (const axes of permutations([0, 1, 2])) {
+      const { evicted } = evictToCap(fixture(axes), 5)
+      expect(evicted.map((p) => p.id)).toEqual(["A"])
+    }
+  })
+
+  test("P1: an exact knee tie goes to the older member under every axis order", () => {
+    const K = 2 ** 27
+    const fixture = (axes: number[]) => {
+      const order = (v: number[]) => axes.map((i) => v[i] as number)
+      return [
+        pt("x", 0, order([K, 0, 0])),
+        pt("y", 1, order([0, K, 0])),
+        pt("z", 2, order([0, 0, K])),
+        pt("A", 3, order([K - 1, K - 1, K / 4])),
+        pt("B", 4, order([K / 4, K - 1, K - 1])),
+      ]
+    }
+    for (const axes of permutations([0, 1, 2])) expect(kneeMember(fixture(axes))?.id).toBe("A")
+  })
+})
