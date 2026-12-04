@@ -29,6 +29,18 @@ export const WORKLOADS = [
   { id: "w12", seed: 22, docs: 300, queries: 900, repeat: 0.7, terms: 2 },
 ]
 
+/**
+ * The frozen holdout: two more workloads that are not in `cases`. Ratchet measures them once at finish
+ * (`final_cases`), so the report holds an estimate that no round was tuned against. They are frozen with the rest.
+ */
+export const HOLDOUT = [
+  { id: "f1", seed: 31, docs: 800, queries: 500, repeat: 0.35, terms: 2 },
+  { id: "f2", seed: 32, docs: 1200, queries: 450, repeat: 0.15, terms: 3 },
+]
+
+/** Every workload the harness can run: the cases and the holdout. */
+export const ALL_WORKLOADS = [...WORKLOADS, ...HOLDOUT]
+
 /** A size class per case, used to stratify the train and test split so both hold small and large corpora. */
 export const STRATA = Object.fromEntries(WORKLOADS.map((w) => [w.id, w.docs >= 1000 ? "large" : w.docs >= 700 ? "medium" : "small"]))
 

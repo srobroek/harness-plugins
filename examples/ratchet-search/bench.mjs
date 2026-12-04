@@ -3,10 +3,10 @@
 // the reference, so a change that is faster but wrong is rejected. `wall_s` is recorded by the runner.
 import { readFileSync } from "node:fs"
 import { runQueries } from "./src/batch.mjs"
-import { build, checksum, WORKLOADS } from "./workloads.mjs"
+import { ALL_WORKLOADS, build, checksum, WORKLOADS } from "./workloads.mjs"
 
 const id = process.env.RATCHET_CASE && process.env.RATCHET_CASE !== "default" ? process.env.RATCHET_CASE : WORKLOADS[0].id
-const workload = WORKLOADS.find((w) => w.id === id)
+const workload = ALL_WORKLOADS.find((w) => w.id === id)
 if (!workload) {
   console.error(`unknown case ${id}`)
   process.exit(2)

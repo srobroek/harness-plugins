@@ -8,6 +8,7 @@
     "w03": "medium", "w04": "medium", "w07": "medium", "w08": "medium",
     "w05": "large", "w06": "large", "w09": "large", "w10": "large"
   },
+  "final_cases": ["f1", "f2"],
   "metrics": [
     { "name": "ops", "role": "target", "direction": "lower" },
     { "name": "wall_s", "role": "target", "direction": "lower" },

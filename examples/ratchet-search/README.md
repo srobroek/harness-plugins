@@ -4,7 +4,7 @@ A small search engine with four independent levers, twelve benchmark cases, two 
 
 ## The program
 
-`bench.mjs` builds a seeded corpus and query stream for one case, answers every query with `src/`, and prints the work done. The twelve cases (`workloads.mjs`) differ in corpus size, query count, share of repeated queries and terms per query.
+`bench.mjs` builds a seeded corpus and query stream for one case, answers every query with `src/`, and prints the work done. The twelve cases and the two holdout workloads (`workloads.mjs`) differ in corpus size, query count, share of repeated queries and terms per query.
 
 | File | Lever | Start value | What it trades |
 | --- | --- | --- | --- |
@@ -46,11 +46,11 @@ pi
 /ratchet make the search do less work without using much more memory
 ```
 
-`ratchet.config.json` holds the full run config. Give it to `ratchet_init`, or let the interview propose the same values. It has no `final_cases`; add case ids that are not in `cases` to measure a final holdout at finish.
+`ratchet.config.json` holds the full run config. Give it to `ratchet_init`, or let the interview propose the same values. Its `final_cases` are `f1` and `f2`: two frozen holdout workloads (`HOLDOUT` in `workloads.mjs`) with their expected checksums in `expected.json`. They are not in `cases`, so no round is tuned against them; finish measures the baseline and the result on them once, and the report carries that independent estimate.
 
 To see the harness by hand:
 
 ```sh
 RATCHET_CASE=w05 node bench.mjs
-node reference.mjs   # prints the expected checksums
+node reference.mjs   # prints the expected checksums, holdout included
 ```
