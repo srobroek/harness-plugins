@@ -4,8 +4,9 @@
  */
 
 import { type Comparison, hasInterval, lossUpperBound } from "./stats.ts"
+import { atMostWithin } from "./tolerance.ts"
 
-export type Budget = { kind: "relative"; fraction: number } | { kind: "absolute"; amount: number }
+export type Budget = { kind: "relative"; fraction: number; /** The percentage as written, so the limit is `scale * percent / 100` and not a product with a rounded fraction. */ percent: number } | { kind: "absolute"; amount: number }
 
 export type BudgetParse = { ok: true; budget: Budget } | { ok: false; reason: string }
 
@@ -19,8 +20,9 @@ export function parseBudget(input: string | number): BudgetParse {
   const text = input.trim()
   const relative = /^(\d+(?:\.\d+)?|\.\d+)\s*%$/.exec(text)
   if (relative) {
-    const fraction = Number(relative[1]) / 100
-    if (Number.isFinite(fraction)) return { ok: true, budget: { kind: "relative", fraction } }
+    const percent = Number(relative[1])
+    const fraction = percent / 100
+    if (Number.isFinite(fraction)) return { ok: true, budget: { kind: "relative", fraction, percent } }
     return { ok: false, reason: `budget "${input}" is not a finite number` }
   }
   if (/^(\d+(?:\.\d+)?|\.\d+)$/.test(text)) {
@@ -46,7 +48,7 @@ export function resolveBudget(budget: Budget, baselineMean: number): ResolvedBud
   if (!Number.isFinite(baselineMean) || baselineMean === 0)
     return { ok: false, reason: "a relative budget needs a baseline mean other than 0; use an absolute budget" }
   const scale = Math.abs(baselineMean)
-  const limit = budget.fraction * scale
+  const limit = (scale * budget.percent) / 100
   if (!Number.isFinite(limit)) return { ok: false, reason: "the relative budget scaled by the baseline mean is not finite" }
   return { ok: true, limit, scale }
 }
@@ -95,6 +97,9 @@ export function checkGuard(
   const absent = (options.requiredSplits ?? []).filter((split) => splits[split] === undefined)
   if (absent.length > 0) return { ok: false, reason: "insufficient_samples", splits: absent }
   if (entries.length === 0) return { ok: false, reason: "insufficient_samples", splits: [] }
+  // An empty or non-finite comparison is missing evidence, never a regression.
+  const unusable = entries.filter(([, c]) => c.n === 0 || !Number.isFinite(c.mean)).map(([split]) => split)
+  if (unusable.length > 0) return { ok: false, reason: "insufficient_samples", splits: unusable }
   if (options.intervals) {
     const short = entries.filter(([, c]) => !hasInterval(c)).map(([split]) => split)
     if (short.length > 0) return { ok: false, reason: "insufficient_samples", splits: short }
@@ -103,10 +108,10 @@ export function checkGuard(
     const loss = -c.mean
     const lossUpper = options.intervals ? lossUpperBound(c, options.level) : undefined
     const measured = lossUpper ?? loss
-    return { split, loss, ...(lossUpper === undefined ? {} : { lossUpper }), measured, within: measured <= limit }
+    return { split, loss, ...(lossUpper === undefined ? {} : { lossUpper }), measured, within: atMostWithin(measured, limit) }
   })
   const used = checks.reduce((m, c) => {
-    const ratio = limit === 0 ? (c.measured > 0 ? Number.POSITIVE_INFINITY : 0) : Math.max(0, c.measured) / limit
+    const ratio = limit === 0 ? (!c.within ? Number.POSITIVE_INFINITY : 0) : Math.max(0, c.measured) / limit
     return Math.max(m, ratio)
   }, 0)
   return { ok: true, limit, within: checks.every((c) => c.within), splits: checks, used }

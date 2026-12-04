@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { ApprovalAuthority } from "./authority.ts"
 import { APPROVAL_LOST, type Deps, Run } from "./controller.ts"
 import type { ResultRow } from "./engine/rows.ts"
@@ -820,7 +820,11 @@ describe("review fixes: controls and traces", () => {
     reps("v1", h, h.run, metrics(50))
     reps("baseline@1", h, h.run, metrics(10))
     // The runner records violations with the real path of the trace, a hash-suffixed case directory and an execution directory.
-    writeFileSync(join(h.run.dir, "v1", "traces.jsonl"), `${JSON.stringify({ variant: "v1", case: "default", rep: 0, path: join(h.run.dir, "v1", "out", "default-0123456789ab", "0", "0", "trace.json") })}\n`)
+    // The trace file has to exist: the runner drops a finding whose file is gone.
+    const tracePath = join(h.run.dir, "v1", "out", "default-0123456789ab", "0", "0", "trace.json")
+    mkdirSync(dirname(tracePath), { recursive: true })
+    writeFileSync(tracePath, "{}")
+    writeFileSync(join(h.run.dir, "v1", "traces.jsonl"), `${JSON.stringify({ variant: "v1", case: "default", rep: 0, path: tracePath })}\n`)
     finishJob(h, spec)
     const wake = h.run.poll()
     expect(wake?.message).toContain("REVERT")
