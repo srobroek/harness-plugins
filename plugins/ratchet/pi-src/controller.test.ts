@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { execFileSync } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -686,7 +687,7 @@ describe("review round 4: spend, metric values, committed paths", () => {
     const h = await running("r4p")
     const hook = join(git(h.run.worktree, "rev-parse", "--git-common-dir").startsWith("/") ? git(h.run.worktree, "rev-parse", "--git-common-dir") : join(h.run.worktree, git(h.run.worktree, "rev-parse", "--git-common-dir")), "hooks", "pre-commit")
     mkdirSync(dirname(hook), { recursive: true })
-    writeFileSync(hook, "#!/bin/sh\necho extra > outside.txt\ngit add outside.txt\n", { mode: 0o755 })
+    writeExecutable(hook, "#!/bin/sh\necho extra > outside.txt\ngit add outside.txt\n")
     const best = h.run.state().best.sha
     writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
     const before = h.specs.length
