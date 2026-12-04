@@ -95,6 +95,35 @@ export type TuiKit = Pick<typeof import("@earendil-works/pi-tui"), "Editor" | "p
 /** pi-tui's `CURSOR_MARKER`: where a focused editor puts the hardware cursor. Copied, as pi-tui is imported at run time. */
 const CURSOR_MARKER = "\x1b_pi:c\x07"
 
+/** The rows around the cards: the top border, the title, errors, key hints and the bottom border. */
+export interface Chrome {
+  readonly border: string
+  readonly title: readonly string[]
+  readonly errors: readonly string[]
+  readonly hints: readonly string[]
+  /** The hints in one short form, for a terminal too short for `hints`. */
+  readonly shortHints: readonly string[]
+}
+
+/**
+ * The header and footer rows for a terminal of `rows` rows, leaving at least `minBody` rows for the cards. A short
+ * terminal gives up, in turn: the blank rows; all but the first title line, the last error line and the short hints;
+ * then both borders. When even that does not fit, the most compact form is returned.
+ */
+export function fitChrome(rows: number, chrome: Chrome, minBody = 3): { head: string[]; tail: string[] } {
+  const { border, title, errors, hints, shortHints } = chrome
+  const firstTitle = title.slice(0, 1)
+  const lastError = errors.slice(-1)
+  const levels = [
+    { head: [border, ...title, ""], tail: [...errors, "", ...hints, border] },
+    { head: [border, ...title], tail: [...errors, ...hints, border] },
+    { head: [border, ...firstTitle], tail: [...lastError, ...shortHints, border] },
+    { head: [...firstTitle], tail: [...lastError, ...shortHints] },
+  ]
+  const fits = levels.find((level) => rows - level.head.length - level.tail.length >= minBody)
+  return fits ?? (levels.at(-1) as { head: string[]; tail: string[] })
+}
+
 /** `parseKey` names shift+letter by the capital letter; the panel's bindings use `shift+<letter>`. */
 export function keyName(parse: TuiKit["parseKey"], data: string): string | undefined {
   const key = parse(data)
@@ -463,8 +492,9 @@ export class ParleyPanel implements Component, Focusable {
     if (start < this.#top || end - start > inner) this.#top = start
     else if (end > this.#top + inner) this.#top = end - inner
     if (cursor >= 0) {
-      if (cursor < this.#top) this.#top = cursor
-      else if (cursor + 2 > this.#top + inner) this.#top = Math.min(cursor + 2, lines.length) - inner
+      if (cursor + 2 > this.#top + inner) this.#top = Math.min(cursor + 2, lines.length) - inner
+      // The cursor row itself wins over the row under it when the window has room for only one.
+      this.#top = Math.min(this.#top, cursor)
     }
     this.#top = Math.max(0, Math.min(this.#top, lines.length - inner))
     const shown = lines.slice(this.#top, this.#top + inner)
@@ -500,9 +530,9 @@ export class ParleyPanel implements Component, Focusable {
     }).length
     const title = `Parley round ${view.number}${view.title ? ` · ${view.title}` : ""}`
     const status = [countdown(this.#remaining()), `${ready}/${plural(questions.length, "question")} ready`].filter(Boolean).join(" · ")
-    out.push(t.fg("border", "─".repeat(w)))
-    push(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`)
-    out.push("")
+    const border = t.fg("border", "─".repeat(w))
+    const titleLines: string[] = []
+    wrapInto(titleLines)(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`)
     // Every visible card, stacked like the OpenCode panel, so the user sees the whole round before submitting.
     const body: string[] = []
     const bodyPush = wrapInto(body)
@@ -515,32 +545,27 @@ export class ParleyPanel implements Component, Focusable {
       this.#card(question, index, focused, bodyPush, body, w)
       if (focused) end = body.length
     })
-    // The errors, hints and closing border stay on screen; the cards get the rows left over.
-    const { errors, hints } = this.#chrome(wrapInto, single)
-    const border = t.fg("border", "─".repeat(w))
-    let tail = [...errors, "", ...hints, border]
-    const rows = this.#screenRows()
-    const room = () => rows - out.length - tail.length
-    // A short terminal gives up the blank rows first, then all but the last error line and the first hint line.
-    if (room() < 3) {
-      if (out.at(-1) === "") out.pop()
-      tail = [...errors, ...hints, border]
-    }
-    if (room() < 3) tail = [...errors.slice(-1), ...hints.slice(0, 1), border]
+    // The header, errors, hints and borders stay on screen; the cards get the rows left over.
+    const { errors, hints, shortHints } = this.#chrome(wrapInto, single)
+    const { head, tail } = fitChrome(this.#screenRows(), { border, title: titleLines, errors, hints, shortHints })
+    out.push(...head)
+    const room = this.#screenRows() - head.length - tail.length
     const cursor = body.findIndex((line) => line.includes(CURSOR_MARKER))
-    out.push(...this.#window(body, start, end, Math.max(1, room()), cursor), ...tail)
+    out.push(...this.#window(body, start, end, Math.max(1, room), cursor), ...tail)
     return this.#store(w, out)
   }
 
-  /** The wrapped error lines and the hint (or dismiss-confirmation) lines under the cards. */
+  /** The wrapped error lines, the hint (or dismiss-confirmation) lines, and a one-line form of them for short terminals. */
   #chrome(wrapInto: (into: string[]) => (text: string) => void, single: boolean) {
     const t = this.theme
     const errors: string[] = []
     for (const error of this.#errors) wrapInto(errors)(t.fg("error", `! ${error}`))
     const hints: string[] = []
+    const shortHints: string[] = []
     if (this.#confirming) {
       wrapInto(hints)(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss · any other key keeps it"))
-      return { errors, hints }
+      wrapInto(shortHints)(t.fg("warning", "Dismiss? y dismiss · other key keeps"))
+      return { errors, hints, shortHints }
     }
     const editing = this.#editing
     const question = this.#current()
@@ -552,7 +577,7 @@ export class ParleyPanel implements Component, Focusable {
         : undefined,
     )
     wrapInto(hints)(t.fg("dim", text))
-    return { errors, hints }
+    return { errors, hints, shortHints: hints.slice(0, 1) }
   }
 
   #store(width: number, lines: string[]) {

@@ -1001,9 +1001,17 @@ function canonicalChoice(kind, value, labels = {}) {
   const label = (raw) => typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
   if (text === positive || text === negative)
     return text;
-  if (synonyms[positive]?.includes(text) || text === label(labels.yes))
+  const yes = label(labels.yes);
+  const no = label(labels.no);
+  if (yes !== no) {
+    if (text === yes)
+      return positive;
+    if (text === no)
+      return negative;
+  }
+  if (synonyms[positive]?.includes(text))
     return positive;
-  if (synonyms[negative]?.includes(text) || text === label(labels.no))
+  if (synonyms[negative]?.includes(text))
     return negative;
   return;
 }

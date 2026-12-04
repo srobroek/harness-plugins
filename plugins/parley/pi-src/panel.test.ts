@@ -39,7 +39,7 @@ const name: Question = { id: "name", title: "Service name", kind: "ask_text" }
 const replicas: Question = { id: "replicas", title: "Replicas", kind: "slider", min: 1, max: 5, recommended: 2 }
 
 /** A round opened through `PiParley`, its panel, and a key driver: no pi, no model. */
-async function open(questions: Question[], state: PanelState = newPanelState(), rows = 40) {
+async function open(questions: Question[], state: PanelState = newPanelState(), rows = 40, title?: string) {
   const rounds: Round[] = []
   const events: string[] = []
   const parley = new PiParley({
@@ -50,7 +50,7 @@ async function open(questions: Question[], state: PanelState = newPanelState(), 
     present: (round) => rounds.push(round),
     closed: ({ round }) => events.push(`closed:${round.status}`),
   })
-  const asked = parley.ask({ questions }, { ui: true })
+  const asked = parley.ask(title === undefined ? { questions } : { questions, title }, { ui: true })
   await tick()
   const round = rounds[0] as Round
   let renders = 0
@@ -235,6 +235,31 @@ describe("ParleyPanel keyboard", () => {
     press("e")
     expect(screen(30)).toContain("\x1b_pi:c\x07")
     expect(screen(30).split("\n").length).toBeLessThanOrEqual(16)
+  })
+
+  test("on a 30×10 terminal the cursor row of an open editor stays on screen", async () => {
+    const essay: Question = { ...name, body: "Say what the service does." }
+    const { panel, press, type, screen } = await open([essay, db], newPanelState(), 10)
+    panel.focused = true
+    press("e")
+    type("x")
+    expect(screen(30)).toContain("\x1b_pi:c\x07")
+    expect(screen(30).split("\n").length).toBeLessThanOrEqual(10)
+  })
+
+  test("a long round title cannot push the panel past a short terminal", async () => {
+    const { panel } = await open([db, name], newPanelState(), 10, "T".repeat(150))
+    const lines = panel.render(30)
+    expect(lines.length).toBeLessThanOrEqual(10)
+    expect(lines.join("\n")).toContain("Q1 Database")
+  })
+
+  test("the dismiss prompt keeps both keys on a short terminal", async () => {
+    const { press, screen } = await open([db, name], newPanelState(), 10)
+    press("D")
+    expect(screen(30)).toContain("y dismiss")
+    expect(screen(30)).toContain("keeps")
+    expect(screen(30).split("\n").length).toBeLessThanOrEqual(10)
   })
 
   test("every rendered line fits the width", async () => {

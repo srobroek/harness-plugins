@@ -992,9 +992,17 @@ function canonicalChoice(kind, value, labels = {}) {
   const label = (raw) => typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
   if (text === positive || text === negative)
     return text;
-  if (synonyms[positive]?.includes(text) || text === label(labels.yes))
+  const yes = label(labels.yes);
+  const no = label(labels.no);
+  if (yes !== no) {
+    if (text === yes)
+      return positive;
+    if (text === no)
+      return negative;
+  }
+  if (synonyms[positive]?.includes(text))
     return positive;
-  if (synonyms[negative]?.includes(text) || text === label(labels.no))
+  if (synonyms[negative]?.includes(text))
     return negative;
   return;
 }
@@ -2502,6 +2510,19 @@ var PI_FILE_KEYS = {
 };
 var COMPLETING = new Set(["ask_image", "ask_file", "path", "tags"]);
 var CURSOR_MARKER = "\x1B_pi:c\x07";
+function fitChrome(rows, chrome, minBody = 3) {
+  const { border, title, errors, hints, shortHints } = chrome;
+  const firstTitle = title.slice(0, 1);
+  const lastError = errors.slice(-1);
+  const levels = [
+    { head: [border, ...title, ""], tail: [...errors, "", ...hints, border] },
+    { head: [border, ...title], tail: [...errors, ...hints, border] },
+    { head: [border, ...firstTitle], tail: [...lastError, ...shortHints, border] },
+    { head: [...firstTitle], tail: [...lastError, ...shortHints] }
+  ];
+  const fits = levels.find((level) => rows - level.head.length - level.tail.length >= minBody);
+  return fits ?? levels.at(-1);
+}
 function keyName(parse, data) {
   const key = parse(data);
   return key !== undefined && /^[A-Z]$/.test(key) ? `shift+${key.toLowerCase()}` : key;
@@ -2853,10 +2874,9 @@ class ParleyPanel {
     else if (end > this.#top + inner)
       this.#top = end - inner;
     if (cursor >= 0) {
-      if (cursor < this.#top)
-        this.#top = cursor;
-      else if (cursor + 2 > this.#top + inner)
+      if (cursor + 2 > this.#top + inner)
         this.#top = Math.min(cursor + 2, lines.length) - inner;
+      this.#top = Math.min(this.#top, cursor);
     }
     this.#top = Math.max(0, Math.min(this.#top, lines.length - inner));
     const shown = lines.slice(this.#top, this.#top + inner);
@@ -2894,9 +2914,9 @@ class ParleyPanel {
     }).length;
     const title = `Parley round ${view.number}${view.title ? ` \xB7 ${view.title}` : ""}`;
     const status = [countdown(this.#remaining()), `${ready}/${plural(questions.length, "question")} ready`].filter(Boolean).join(" \xB7 ");
-    out.push(t.fg("border", "\u2500".repeat(w)));
-    push(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`);
-    out.push("");
+    const border = t.fg("border", "\u2500".repeat(w));
+    const titleLines = [];
+    wrapInto(titleLines)(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`);
     const body = [];
     const bodyPush = wrapInto(body);
     let start = 0;
@@ -2911,20 +2931,12 @@ class ParleyPanel {
       if (focused)
         end = body.length;
     });
-    const { errors, hints } = this.#chrome(wrapInto, single);
-    const border = t.fg("border", "\u2500".repeat(w));
-    let tail = [...errors, "", ...hints, border];
-    const rows = this.#screenRows();
-    const room = () => rows - out.length - tail.length;
-    if (room() < 3) {
-      if (out.at(-1) === "")
-        out.pop();
-      tail = [...errors, ...hints, border];
-    }
-    if (room() < 3)
-      tail = [...errors.slice(-1), ...hints.slice(0, 1), border];
+    const { errors, hints, shortHints } = this.#chrome(wrapInto, single);
+    const { head, tail } = fitChrome(this.#screenRows(), { border, title: titleLines, errors, hints, shortHints });
+    out.push(...head);
+    const room = this.#screenRows() - head.length - tail.length;
     const cursor = body.findIndex((line) => line.includes(CURSOR_MARKER));
-    out.push(...this.#window(body, start, end, Math.max(1, room()), cursor), ...tail);
+    out.push(...this.#window(body, start, end, Math.max(1, room), cursor), ...tail);
     return this.#store(w, out);
   }
   #chrome(wrapInto, single) {
@@ -2933,15 +2945,17 @@ class ParleyPanel {
     for (const error of this.#errors)
       wrapInto(errors)(t.fg("error", `! ${error}`));
     const hints = [];
+    const shortHints = [];
     if (this.#confirming) {
       wrapInto(hints)(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss \xB7 any other key keeps it"));
-      return { errors, hints };
+      wrapInto(shortHints)(t.fg("warning", "Dismiss? y dismiss \xB7 other key keeps"));
+      return { errors, hints, shortHints };
     }
     const editing = this.#editing;
     const question = this.#current();
     const text = panelHints(question, single, editing && question ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 } : undefined);
     wrapInto(hints)(t.fg("dim", text));
-    return { errors, hints };
+    return { errors, hints, shortHints: hints.slice(0, 1) };
   }
   #store(width, lines) {
     const fitted = lines.map((line) => this.kit.truncateToWidth(line, width));

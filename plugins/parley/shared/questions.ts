@@ -331,10 +331,17 @@ export function canonicalChoice(
   const text = value.trim().toLowerCase()
   const synonyms: Record<string, readonly string[]> = CHOICE_SYNONYMS[kind]
   const label = (raw: unknown) => (typeof raw === "string" ? raw.trim().toLowerCase() : undefined)
-  // Canonical ids first, so a label such as yes_label "No" cannot flip a valid "no".
+  // Canonical ids first, so a label such as yes_label "No" cannot flip a valid "no"; then the question's own
+  // labels, so no_label "True" beats the generic alias; then the aliases.
   if (text === positive || text === negative) return text
-  if (synonyms[positive]?.includes(text) || text === label(labels.yes)) return positive
-  if (synonyms[negative]?.includes(text) || text === label(labels.no)) return negative
+  const yes = label(labels.yes)
+  const no = label(labels.no)
+  if (yes !== no) {
+    if (text === yes) return positive
+    if (text === no) return negative
+  }
+  if (synonyms[positive]?.includes(text)) return positive
+  if (synonyms[negative]?.includes(text)) return negative
   return undefined
 }
 

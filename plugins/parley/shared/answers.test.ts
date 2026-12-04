@@ -183,6 +183,10 @@ describe("coerceQuestion", () => {
     expect(coerceQuestion({ ...swapped, recommended: "yes" })).toMatchObject({ recommended: "yes" })
   })
 
+  test("the question's own label beats a generic alias", () => {
+    expect(coerceQuestion({ id: "f", title: "F", kind: "confirm", no_label: "True", recommended: "True" })).toMatchObject({ recommended: "no" })
+  })
+
   test("turns thumbs recommendations into up or down", () => {
     expect(coerceQuestion({ id: "t", title: "T", kind: "thumbs", recommended: true })).toMatchObject({ recommended: "up" })
     expect(coerceQuestion({ id: "t", title: "T", kind: "thumbs", recommended: "Down" })).toMatchObject({ recommended: "down" })
