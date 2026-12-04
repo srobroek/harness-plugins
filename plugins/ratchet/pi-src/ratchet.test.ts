@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ApprovalAuthority } from "./authority.ts"
 import { runDir } from "./paths.ts"
-import { createRatchet, type RatchetDeps } from "./ratchet.ts"
+import { createRatchet, extractCost, type RatchetDeps } from "./ratchet.ts"
 import { configPath, newState, readState, statePath, writeState } from "./state.ts"
 import { hashFrozenInputs } from "./workspace.ts"
 
@@ -442,6 +442,67 @@ describe("review fixes: analyzer spend", () => {
       const r = await attempt(f, ctx)
       expect(r?.content[0]?.text).toContain("max_usd")
       expect(r?.content[0]?.text).not.toContain("background analyzer")
+    })
+    test("a workflow completion with only results[].usage.cost is charged", async () => {
+      const { f, ctx, worktree } = await activate(repo("bg4"), "bg4", { stop: { max_usd: 1 } })
+      approved(worktree, "bg4")
+      await receipt(f, ctx, "bg-4")
+      const usage = (cost: number) => ({ input: 1, output: 1, cost })
+      complete(f, { runId: "bg-4", success: true, results: [{ agent: "a", usage: usage(0.5), children: [{ usage: usage(0.3) }] }, { agent: "b", usage: usage(0.5) }] })
+      const lines = readFileSync(join(runDir(worktree, "bg4"), "spend.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(lines).toHaveLength(1)
+      expect(lines[0].cost_usd).toBeCloseTo(1.3, 9)
+      expect(readState(statePath(worktree, "bg4"))?.unknownSpend ?? []).toEqual([])
+      writeFileSync(join(worktree, "src", "a.txt"), "2\n")
+      const r = await attempt(f, ctx)
+      expect(r?.isError).toBe(true)
+      expect(r?.content[0]?.text).toContain("max_usd")
+    })
+    test("a stale-reconciler failure with no cost fields makes a capped run refuse the next launch", async () => {
+      const { f, ctx, worktree } = await activate(repo("bg5"), "bg5", { stop: { max_usd: 1 } })
+      approved(worktree, "bg5")
+      await receipt(f, ctx, "bg-5")
+      complete(f, { runId: "bg-5", success: false, state: "failed", summary: "runner died before writing its result" })
+      expect(readState(statePath(worktree, "bg5"))?.unknownSpend).toEqual(["bg-5"])
+      writeFileSync(join(worktree, "src", "a.txt"), "2\n")
+      const before = launched.length
+      const r = await attempt(f, ctx)
+      expect(r?.isError).toBe(true)
+      expect(r?.content[0]?.text).toContain("bg-5")
+      expect(r?.content[0]?.text).toContain("max_usd")
+      expect(launched.length).toBe(before)
+    })
+    test("unknown spend without a cap does not block, and the report warns", async () => {
+      const { f, ctx, worktree } = await activate(repo("bg6"), "bg6")
+      approved(worktree, "bg6")
+      await receipt(f, ctx, "bg-6")
+      complete(f, { runId: "bg-6", success: false })
+      const fin = await f.tools.get("ratchet_finish")?.execute("3", {}, undefined, undefined, ctx)
+      const report = readFileSync((fin?.details as { report: string } | undefined)?.report ?? "", "utf8")
+      expect(report).toContain("WARNING")
+      expect(report).toContain("bg-6")
+    })
+    test("a late completion after a run switch charges the run that saw the receipt", async () => {
+      const { f, ctx, worktree } = await activate(repo("bg7"), "bg7", { stop: { max_usd: 5 } })
+      approved(worktree, "bg7")
+      await receipt(f, ctx, "bg-7")
+      const second = await f.tools.get("ratchet_init")?.execute("9", { ...initParams("bg7b"), stop: { max_usd: 5 } }, undefined, undefined, ctx)
+      expect(second?.isError).toBeUndefined()
+      const other = (second?.details as { worktree: string } | undefined)?.worktree ?? ""
+      complete(f, { runId: "bg-7", totalCost: { inputTokens: 1, outputTokens: 1, costUsd: 0.9 } })
+      const lines = readFileSync(join(runDir(worktree, "bg7"), "spend.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(lines.map((l) => l.cost_usd)).toEqual([0.9])
+      expect(() => readFileSync(join(runDir(other, "bg7b"), "spend.jsonl"), "utf8")).toThrow()
+    })
+  })
+  describe("extractCost", () => {
+    test("prefers the aggregate, falls back to nested usage, and is undefined without either", () => {
+      expect(extractCost({ totalCost: { costUsd: 0.2 }, results: [{ usage: { cost: 9 } }] })).toBe(0.2)
+      expect(extractCost({ totalCost: 0.3 })).toBe(0.3)
+      expect(extractCost({ results: [{ usage: { cost: 0.1 }, steps: [{ usage: { cost: 0.2 } }] }] })).toBeCloseTo(0.3, 9)
+      expect(extractCost({ results: [] })).toBeUndefined()
+      expect(extractCost({ success: false })).toBeUndefined()
+      expect(extractCost({ totalCost: { costUsd: 0 } })).toBe(0)
     })
   })
 })

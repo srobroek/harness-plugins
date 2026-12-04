@@ -3826,6 +3826,9 @@ class Run {
     return { overrides: c.prices, registry: this.deps.registry };
   }
   launchBlocker(s) {
+    const unknown = this.unknownSpendBlock(this.diskConfigOrUndefined());
+    if (unknown)
+      return unknown;
     const a = this.approvedRun();
     if (!a)
       return APPROVAL_LOST;
@@ -3870,6 +3873,26 @@ class Run {
     run.writeStatus();
     return { ok: true, run, config };
   }
+  diskConfigOrUndefined() {
+    try {
+      return this.diskConfig();
+    } catch {
+      return;
+    }
+  }
+  unknownSpendBlock(c) {
+    const ids = this.state().unknownSpend ?? [];
+    if (ids.length === 0 || !c || c.stop.maxUsd === null)
+      return;
+    return `The cost of analyzer run ${ids.join(", ")} could not be determined, so max_usd (${c.stop.maxUsd}) cannot be enforced. Start a new run without the cap, or with the analyzer in a form that reports its cost.`;
+  }
+  markUnknownSpend(key) {
+    const s = this.state();
+    if ((s.unknownSpend ?? []).includes(key))
+      return;
+    s.unknownSpend = [...s.unknownSpend ?? [], key];
+    this.save(s);
+  }
   async pilot(ctx, signal, channels) {
     const s = this.state();
     if (s.phase === "finished")
@@ -3877,6 +3900,9 @@ class Run {
     if (s.pending)
       return fail("a measurement is running; wait for its gate message");
     const c = this.diskConfig();
+    const unknownSpend = this.unknownSpendBlock(c);
+    if (unknownSpend)
+      return fail(unknownSpend);
     const frozen = this.hashFrozen(s.worktree, c);
     const packet = buildPilotPacket(c, frozen.files, this.baselineIdentity(s));
     const held = this.deps.authority.verify(this.run, "pilot");
@@ -3982,6 +4008,9 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     const c = this.diskConfig();
     if (s.phase === "finished")
       return fail("the run is finished");
+    const unknownSpend = this.unknownSpendBlock(c);
+    if (unknownSpend)
+      return fail(unknownSpend);
     if (!s.pilot)
       return fail("run ratchet_pilot first: the setup packet shows its table");
     if (s.pending && !this.needsApproval(s))
@@ -4656,7 +4685,13 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
     const ws = this.ws(s);
     this.backToBranch(s);
     resetToBest(ws, s.best.sha);
-    const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null));
+    const unknown = s.unknownSpend ?? [];
+    const warning = unknown.length > 0 ? `
+## WARNING: unmeasured analyzer spend
+
+WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} could not be determined. The spend above is a lower bound.
+` : "";
+    const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null)) + warning;
     writeTextAtomic(reportPath(this.worktree, this.run), report);
     s.phase = "finished";
     s.finishedAtMs = this.deps.now();
@@ -4791,6 +4826,36 @@ class LoopDriver {
 var TOOL_NAMES = ["ratchet_init", "ratchet_pilot", "ratchet_approve", "ratchet_train_view", "ratchet_attempt", "ratchet_status", "ratchet_finish"];
 var WRITE_TOOLS = new Set(["write", "edit"]);
 var text = (o) => ({ content: [{ type: "text", text: o.text }], details: o.details ?? {}, isError: o.ok ? undefined : true });
+var isCost = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+function sumUsageCost(items) {
+  if (!Array.isArray(items))
+    return;
+  let total;
+  const add = (n) => {
+    if (n !== undefined)
+      total = (total ?? 0) + n;
+  };
+  for (const item of items) {
+    if (typeof item !== "object" || item === null)
+      continue;
+    const r = item;
+    if (isCost(r.usage?.cost))
+      add(r.usage.cost);
+    add(sumUsageCost(r.children));
+    add(sumUsageCost(r.steps));
+  }
+  return total;
+}
+function extractCost(payload) {
+  if (typeof payload !== "object" || payload === null)
+    return;
+  const p = payload;
+  const total = p.totalCost;
+  const aggregate = typeof total === "object" && total !== null ? total.costUsd : total;
+  if (isCost(aggregate))
+    return aggregate;
+  return sumUsageCost(p.results);
+}
 var MetricSchema = Type.Object({
   name: Type.String(),
   role: Type.Union([Type.Literal("target"), Type.Literal("guard"), Type.Literal("gate"), Type.Literal("track")]),
@@ -4970,65 +5035,59 @@ function createRatchet(pi, overrides = {}) {
       active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total });
     } catch {}
   });
-  const pendingAnalyzers = new Set;
+  const pendingAnalyzers = new Map;
   const settledAnalyzers = new Set;
-  let pendingFor;
   const pendingBlock = () => {
-    trackRun();
-    if (pendingAnalyzers.size === 0)
+    const mine = [...pendingAnalyzers].filter(([, run]) => run === active).map(([id]) => id);
+    if (mine.length === 0)
       return;
-    return { ok: false, text: `A background analyzer (${[...pendingAnalyzers].join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` };
+    return { ok: false, text: `A background analyzer (${mine.join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` };
   };
-  const costOf = (total) => {
-    const cost = typeof total === "object" && total !== null ? total.costUsd : total;
-    return typeof cost === "number" && Number.isFinite(cost) && cost > 0 ? cost : undefined;
-  };
-  const charge = (key, total) => {
-    const cost = costOf(total);
-    if (cost === undefined || !active)
-      return;
+  const charge = (run, key, cost) => {
     try {
-      if (active.state().phase === "finished")
+      if (run.state().phase === "finished")
         return;
-      active.recordAnalyzerUsage({ costUsd: cost, key });
-    } catch {}
+      if (cost === undefined)
+        run.markUnknownSpend(key);
+      else if (cost > 0)
+        run.recordAnalyzerUsage({ costUsd: cost, key });
+    } catch {
+      lastCtx?.ui.notify(`Ratchet: analyzer ${key} finished, but its run is no longer available; its cost was not recorded.`, "warning");
+    }
   };
-  function trackRun() {
-    if (pendingFor === active)
-      return;
-    pendingFor = active;
-    pendingAnalyzers.clear();
-    settledAnalyzers.clear();
-  }
   pi.on("tool_result", async (event) => {
     if (!active)
       return;
-    trackRun();
     const e = event;
     if (e.toolName !== "subagent")
       return;
-    const asyncId = typeof e.details?.asyncId === "string" && e.details.asyncId !== "" ? e.details.asyncId : undefined;
-    if (asyncId && e.details?.totalCost === undefined) {
+    const details = e.details;
+    const cost = extractCost(details);
+    const asyncId = typeof details?.asyncId === "string" && details.asyncId !== "" ? details.asyncId : undefined;
+    if (asyncId && cost === undefined) {
       if (!settledAnalyzers.has(asyncId))
-        pendingAnalyzers.add(asyncId);
+        pendingAnalyzers.set(asyncId, active);
       return;
     }
-    const key = typeof e.details?.runId === "string" && e.details.runId !== "" ? e.details.runId : e.toolCallId;
+    const runId = typeof details?.runId === "string" && details.runId !== "" ? details.runId : undefined;
+    const key = runId ?? e.toolCallId;
     if (!key)
       return;
-    charge(key, e.details?.totalCost);
+    if (cost === undefined && runId === undefined && !Array.isArray(details?.results))
+      return;
+    charge(active, key, cost);
   });
   pi.events?.on("subagent:async-complete", (data) => {
-    if (!active)
-      return;
-    trackRun();
     const d = data ?? {};
     const key = typeof d.runId === "string" && d.runId !== "" ? d.runId : typeof d.id === "string" && d.id !== "" ? d.id : undefined;
     if (!key)
       return;
-    charge(key, d.totalCost);
+    const owner = pendingAnalyzers.get(key) ?? active;
     pendingAnalyzers.delete(key);
     settledAnalyzers.add(key);
+    if (!owner)
+      return;
+    charge(owner, key, extractCost(d));
   });
   pi.on("session_shutdown", async () => {
     driver.stop();
@@ -5120,5 +5179,6 @@ function ratchet(pi) {
 }
 export {
   createRatchet,
-  ratchet as default
+  ratchet as default,
+  extractCost
 };

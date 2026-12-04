@@ -89,6 +89,8 @@ export type RunState = {
   finishRequested: boolean
   /** The gate message not yet delivered to the session. */
   wake: Wake | null
+  /** Analyzer run ids that finished without a recoverable cost. Survives a reload; a max_usd cap refuses launches while it is set. */
+  unknownSpend?: string[]
 }
 
 /** The run directory: `<git-common-dir>/ratchet/<run>/`, outside every worktree. `worktree` may be any checkout of the repository. */
