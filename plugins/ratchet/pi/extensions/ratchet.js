@@ -4921,10 +4921,10 @@ function createRatchet(pi, overrides = {}) {
         const s = r.run.state();
         return { ok: true, text: `Run ${s.run} created. Worktree: ${s.worktree} (branch ${s.branch}). Apply changes there. Run data (config, state, results, report): ${r.run.dir}, outside the worktree; do not write there. Next: ratchet_pilot.`, details: { worktree: s.worktree, branch: s.branch } };
       });
-      tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => withRun((r) => r.pilot(ctx, signal), noRun));
-      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx) => withRun((r) => r.approve(ctx), noRun));
+      tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.pilot(ctx, signal), noRun));
+      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx) => pendingBlock() ?? withRun((r) => r.approve(ctx), noRun));
       tool("ratchet_train_view", "Ratchet train view", "Return the analyzer input for the next round: train rows, history, diff and reverted attempts.", Type.Object({}), () => withRun((r) => r.trainView(), noRun));
-      tool("ratchet_attempt", "Ratchet attempt", "Commit the applied change, check paths and hashes, start the measurement and return at once.", Type.Object({ summary: Type.String({ description: "One line: the change" }), reason: Type.String({ description: "Why it should help" }) }), (params) => withRun((r) => r.attempt(params), noRun));
+      tool("ratchet_attempt", "Ratchet attempt", "Commit the applied change, check paths and hashes, start the measurement and return at once.", Type.Object({ summary: Type.String({ description: "One line: the change" }), reason: Type.String({ description: "Why it should help" }) }), (params) => pendingBlock() ?? withRun((r) => r.attempt(params), noRun));
       tool("ratchet_status", "Ratchet status", "Return the round table, best variant, budgets, spend and stop-rule state.", Type.Object({}), () => withRun((r) => r.status(), noRun));
       tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report and leave the run branch at the best commit.", Type.Object({}), () => withRun((r) => r.finish(), noRun));
     }
@@ -4970,24 +4970,65 @@ function createRatchet(pi, overrides = {}) {
       active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total });
     } catch {}
   });
-  pi.on("tool_result", async (event) => {
-    if (!active)
+  const pendingAnalyzers = new Set;
+  const settledAnalyzers = new Set;
+  let pendingFor;
+  const pendingBlock = () => {
+    trackRun();
+    if (pendingAnalyzers.size === 0)
       return;
-    const e = event;
-    if (e.toolName !== "subagent")
-      return;
-    const total = e.details?.totalCost;
+    return { ok: false, text: `A background analyzer (${[...pendingAnalyzers].join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` };
+  };
+  const costOf = (total) => {
     const cost = typeof total === "object" && total !== null ? total.costUsd : total;
-    if (typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0)
-      return;
-    const key = typeof e.details?.runId === "string" && e.details.runId !== "" ? e.details.runId : e.toolCallId;
-    if (!key)
+    return typeof cost === "number" && Number.isFinite(cost) && cost > 0 ? cost : undefined;
+  };
+  const charge = (key, total) => {
+    const cost = costOf(total);
+    if (cost === undefined || !active)
       return;
     try {
       if (active.state().phase === "finished")
         return;
       active.recordAnalyzerUsage({ costUsd: cost, key });
     } catch {}
+  };
+  function trackRun() {
+    if (pendingFor === active)
+      return;
+    pendingFor = active;
+    pendingAnalyzers.clear();
+    settledAnalyzers.clear();
+  }
+  pi.on("tool_result", async (event) => {
+    if (!active)
+      return;
+    trackRun();
+    const e = event;
+    if (e.toolName !== "subagent")
+      return;
+    const asyncId = typeof e.details?.asyncId === "string" && e.details.asyncId !== "" ? e.details.asyncId : undefined;
+    if (asyncId && e.details?.totalCost === undefined) {
+      if (!settledAnalyzers.has(asyncId))
+        pendingAnalyzers.add(asyncId);
+      return;
+    }
+    const key = typeof e.details?.runId === "string" && e.details.runId !== "" ? e.details.runId : e.toolCallId;
+    if (!key)
+      return;
+    charge(key, e.details?.totalCost);
+  });
+  pi.events?.on("subagent:async-complete", (data) => {
+    if (!active)
+      return;
+    trackRun();
+    const d = data ?? {};
+    const key = typeof d.runId === "string" && d.runId !== "" ? d.runId : typeof d.id === "string" && d.id !== "" ? d.id : undefined;
+    if (!key)
+      return;
+    charge(key, d.totalCost);
+    pendingAnalyzers.delete(key);
+    settledAnalyzers.add(key);
   });
   pi.on("session_shutdown", async () => {
     driver.stop();

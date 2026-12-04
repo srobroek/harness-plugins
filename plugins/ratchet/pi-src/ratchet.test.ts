@@ -18,6 +18,7 @@ function fakePi() {
   const tools = new Map<string, Tool>()
   const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>()
   const handlers = new Map<string, Handler[]>()
+  const busHandlers = new Map<string, ((data: unknown) => void)[]>()
   const sentMessages: unknown[] = []
   const userMessages: string[] = []
   const entries: unknown[] = []
@@ -25,6 +26,12 @@ function fakePi() {
   const pi = {
     registerTool: (t: Tool) => void tools.set(t.name, t),
     registerCommand: (name: string, o: { handler: (args: string, ctx: unknown) => Promise<void> }) => void commands.set(name, o),
+    events: {
+      on: (event: string, h: (data: unknown) => void) => {
+        busHandlers.set(event, [...(busHandlers.get(event) ?? []), h])
+        return () => {}
+      },
+    },
     on: (event: string, h: Handler) => {
       handlers.set(event, [...(handlers.get(event) ?? []), h])
       return () => {}
@@ -37,7 +44,7 @@ function fakePi() {
     },
     getActiveTools: () => active,
   }
-  return { pi, tools, commands, handlers, sentMessages, userMessages, entries }
+  return { pi, tools, commands, handlers, busHandlers, sentMessages, userMessages, entries }
 }
 
 const fakeCtx = (cwd: string, entries: unknown[] = []) => ({
@@ -389,5 +396,52 @@ describe("review fixes: analyzer spend", () => {
     expect(r?.isError).toBe(true)
     expect(r?.content[0]?.text).toContain("max_usd")
     expect(launched.length).toBe(before)
+  })
+  describe("background analyzer", () => {
+    const receipt = (f: ReturnType<typeof fakePi>, ctx: unknown, id: string) =>
+      Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "t", details: { mode: "single", runId: id, asyncId: id, results: [] } }, ctx)))
+    const complete = (f: ReturnType<typeof fakePi>, data: Record<string, unknown>) => {
+      for (const h of f.busHandlers.get("subagent:async-complete") ?? []) h(data)
+    }
+    const attempt = (f: ReturnType<typeof fakePi>, ctx: unknown) => f.tools.get("ratchet_attempt")?.execute("2", { summary: "s", reason: "r" }, undefined, undefined, ctx)
+    test("a launch receipt blocks attempts until the completion event, which charges once", async () => {
+      const { f, ctx, worktree } = await activate(repo("bg1"), "bg1", { stop: { max_usd: 5 } })
+      approved(worktree, "bg1")
+      await receipt(f, ctx, "bg-1")
+      writeFileSync(join(worktree, "src", "a.txt"), "2\n")
+      const before = launched.length
+      const refused = await attempt(f, ctx)
+      expect(refused?.isError).toBe(true)
+      expect(refused?.content[0]?.text).toContain("async: false")
+      expect(launched.length).toBe(before)
+      complete(f, { runId: "bg-1", totalCost: { inputTokens: 1, outputTokens: 1, costUsd: 0.4 } })
+      complete(f, { runId: "bg-1", totalCost: { inputTokens: 1, outputTokens: 1, costUsd: 0.4 } })
+      const lines = readFileSync(join(runDir(worktree, "bg1"), "spend.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l))
+      expect(lines.map((l) => l.cost_usd)).toEqual([0.4])
+      const ok = await attempt(f, ctx)
+      expect(ok?.content[0]?.text).not.toContain("background analyzer")
+    })
+    test("a completion that crosses the cap blocks the next attempt", async () => {
+      const { f, ctx, worktree } = await activate(repo("bg2"), "bg2", { stop: { max_usd: 1 } })
+      approved(worktree, "bg2")
+      await receipt(f, ctx, "bg-2")
+      complete(f, { runId: "bg-2", totalCost: { inputTokens: 1, outputTokens: 1, costUsd: 1.3 } })
+      writeFileSync(join(worktree, "src", "a.txt"), "2\n")
+      const before = launched.length
+      const r = await attempt(f, ctx)
+      expect(r?.isError).toBe(true)
+      expect(r?.content[0]?.text).toContain("max_usd")
+      expect(launched.length).toBe(before)
+    })
+    test("a failed run releases the block and still charges what it reports", async () => {
+      const { f, ctx, worktree } = await activate(repo("bg3"), "bg3", { stop: { max_usd: 1 } })
+      approved(worktree, "bg3")
+      await receipt(f, ctx, "bg-3")
+      complete(f, { runId: "bg-3", success: false, totalCost: 2 })
+      writeFileSync(join(worktree, "src", "a.txt"), "2\n")
+      const r = await attempt(f, ctx)
+      expect(r?.content[0]?.text).toContain("max_usd")
+      expect(r?.content[0]?.text).not.toContain("background analyzer")
+    })
   })
 })
