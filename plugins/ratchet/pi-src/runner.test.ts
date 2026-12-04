@@ -868,8 +868,10 @@ describe("review fixes: generations, leases and trace paths", () => {
     expect(rows.map((r) => [r.rep, r.metrics.m]).sort()).toEqual([[0, 5], [1, 1]])
     expect(outs(1)).toEqual(rep1Before)
     expect(outs(0)).toHaveLength(1)
-    // The staged attempt took a number the live one does not use.
-    expect(readdirSync(join(t.runDir, "v1", "out"), { recursive: true }).filter((p) => String(p).endsWith(`${sep}0${sep}1`))).toHaveLength(1)
+    // The staged attempt took an id that no other attempt of the run uses: the live rep 0 keeps its own.
+    const ids = readdirSync(join(t.runDir, "v1", "out"), { recursive: true }).filter((p) => /\/[0-9]+\/[0-9]+$/.test(String(p))).map((p) => String(p).split(sep).pop())
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(ids).toHaveLength(3)
   })
 
   test("a restarted stage first finishes a promotion that died after the variant moved live", async () => {
@@ -945,5 +947,113 @@ describe("review fixes: generations, leases and trace paths", () => {
     expect(res.launched).toBe(0)
     expect(res.stopped).toBe(true)
     expect(checkouts).toBe(1)
+  })
+})
+
+describe("review 943ba937: promotion cleanup, attempt ids and staged traces", () => {
+  const liveFile = (t: { runDir: string }, variant: string, name = "results.jsonl") => join(t.runDir, variant, name)
+  const BOTH = `echo '{"case":"default","rep":0,"metrics":{"m":5}}' > "$RATCHET_OUT/results.jsonl"; echo '{"case":"default","rep":0,"class":"late"}' > "$RATCHET_OUT/errors.jsonl"`
+  const leftovers = (runDir: string): string[] => {
+    const dir = join(runDir, ".commits")
+    return existsSync(dir) ? readdirSync(dir) : []
+  }
+
+  for (const step of ["merged", "staged-renamed", "old-removed", "trash-removed"] as const) {
+    test(`an interruption after "${step}" keeps the live score of a slot with a result and an error, and recovery finishes cleanly`, async () => {
+      const t = fresh()
+      await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 1 }))
+      await runMeasurement(config({ ...t, command: BOTH, reps: 1, stage: "r" }))
+      expect(() =>
+        promoteStage(t.runDir, "r", (s) => {
+          if (s === step) throw new Error("interrupted")
+        }),
+      ).toThrow("interrupted")
+      recoverPromotions(t.runDir)
+      recoverPromotions(t.runDir)
+      expect(readFileSync(liveFile(t, "v1"), "utf8")).toContain('"m":5')
+      expect(readFileSync(liveFile(t, "v1", "errors.jsonl"), "utf8")).toContain('"late"')
+      expect(existsSync(join(t.runDir, ".staging", "r"))).toBe(false)
+      expect(leftovers(t.runDir)).toEqual([])
+    })
+  }
+
+  test("a stage that was deleted only in part is never replayed: the live score stays", async () => {
+    const t = fresh()
+    await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 1 }))
+    await runMeasurement(config({ ...t, command: BOTH, reps: 1, stage: "r" }))
+    expect(() =>
+      promoteStage(t.runDir, "r", (s) => {
+        if (s === "staged-renamed") throw new Error("interrupted")
+      }),
+    ).toThrow("interrupted")
+    // The recursive delete of the renamed stage died after `results.jsonl` and before `errors.jsonl`.
+    const trash = leftovers(t.runDir).filter((n) => n.includes(".trash-"))
+    expect(trash).toHaveLength(1)
+    rmSync(join(t.runDir, ".commits", trash[0] as string, "v1", "results.jsonl"))
+    expect(existsSync(join(t.runDir, ".commits", trash[0] as string, "v1", "errors.jsonl"))).toBe(true)
+    recoverPromotions(t.runDir)
+    expect(readFileSync(liveFile(t, "v1"), "utf8")).toContain('"m":5')
+    expect(leftovers(t.runDir)).toEqual([])
+  })
+
+  test("dropping a stage moves it out of the way before deleting it", async () => {
+    const t = fresh()
+    await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 1, stage: "d" }))
+    dropStage(t.runDir, "d")
+    expect(existsSync(join(t.runDir, ".staging", "d"))).toBe(false)
+    expect(leftovers(t.runDir)).toEqual([])
+  })
+
+  test("attempt ids are unique across stages created before either is promoted, in batch mode too", async () => {
+    const t = fresh()
+    const command = `while read c; do echo "{\\"case\\":\\"$c\\",\\"rep\\":0,\\"metrics\\":{\\"m\\":1}}"; done < "$RATCHET_CASES_FILE" > "$RATCHET_OUT/results.jsonl"`
+    const base = { ...t, command, batch: true, cases: ["a", "b"], reps: 1 }
+    await runMeasurement(config(base))
+    await runMeasurement(config({ ...base, stage: "one", onlySlots: [{ case: "a", rep: 0, variant: "v1" }] }))
+    await runMeasurement(config({ ...base, stage: "two", onlySlots: [{ case: "b", rep: 0, variant: "v1" }] }))
+    const attempts = () => readdirSync(join(t.runDir, "v1", "out", "_batch", "0"))
+    promoteStage(t.runDir, "one")
+    const afterOne = attempts()
+    promoteStage(t.runDir, "two")
+    const all = attempts()
+    expect(all).toHaveLength(3)
+    expect(new Set(all).size).toBe(3)
+    // Promoting the second stage deleted nothing of the first.
+    for (const id of afterOne) expect(all).toContain(id)
+    expect(readFileSync(liveFile(t, "v1"), "utf8").trim().split("\n")).toHaveLength(2)
+    // The run-level counter recorded every id that was drawn.
+    expect(Number(readFileSync(join(t.runDir, ".attempts"), "utf8"))).toBe(2)
+  })
+
+  test("an id already used in another stage's directory is skipped", async () => {
+    const t = fresh()
+    mkdirSync(join(t.runDir, ".staging", "old", "v1", "out"), { recursive: true })
+    await runMeasurement(config({ ...t, command: "echo METRIC m=1", reps: 1 }))
+    const outRel = readdirSync(join(t.runDir, "v1", "out"))[0] as string
+    const counter = readFileSync(join(t.runDir, ".attempts"), "utf8")
+    // A stage of an older run already holds attempt `counter + 1` for this slot.
+    mkdirSync(join(t.runDir, ".staging", "old", "v1", "out", outRel, "0", String(Number(counter) + 1)), { recursive: true })
+    await runMeasurement(config({ ...t, command: "echo METRIC m=2", reps: 1, stage: "new" }))
+    const ids = readdirSync(join(t.runDir, ".staging", "new", "v1", "out", outRel, "0"))
+    expect(ids).toEqual([String(Number(counter) + 2)])
+  })
+
+  test("a clean staged retry is still judged with the live trace that remains on disk, and promotion keeps the finding", async () => {
+    const t = fresh()
+    const command = `if [ "$RATCHET_CASE" = test ] && [ ! -e "${t.dir}/clean" ]; then echo '[]' > "$RATCHET_OUT/trace.json"; fi; echo METRIC m=1`
+    const base = { ...t, command, cases: ["train", "test"], reps: 1, traceCases: ["train"] }
+    const first = await runMeasurement(config(base))
+    const trace = first.traceViolations[0]?.path as string
+    expect(first.traceViolations.map((v) => v.case)).toEqual(["test"])
+    writeFileSync(join(t.dir, "clean"), "")
+    const retry = await runMeasurement(config({ ...base, stage: "clean", onlySlots: [{ case: "test", rep: 0, variant: "v1" }] }))
+    expect(retry.traceViolations.map((v) => v.path)).toEqual([trace])
+    promoteStage(t.runDir, "clean")
+    const after = await runMeasurement(config({ ...base, onlySlots: [] }))
+    expect(after.traceViolations.map((v) => v.path)).toEqual([trace])
+    expect(existsSync(trace)).toBe(true)
+    rmSync(trace)
+    const gone = await runMeasurement(config({ ...base, onlySlots: [] }))
+    expect(gone.traceViolations).toEqual([])
   })
 })

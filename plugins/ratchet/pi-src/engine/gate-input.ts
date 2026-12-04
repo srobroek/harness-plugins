@@ -51,15 +51,15 @@ export function comparisonFor(
     const c = byRep(cand)
     const r = byRep(ref)
     if (opts.interleaved) {
-      const diffs = [...c.keys()].filter((k) => r.has(k)).sort((a, b) => a - b).map((k) => orient(direction, (c.get(k) as number) - (r.get(k) as number)))
-      const used = [...c.keys()].filter((k) => r.has(k))
-      return pairedComparison(diffs, maxMagnitude([...used.map((k) => c.get(k) as number), ...used.map((k) => r.get(k) as number)]))
+      const pairs = [...c.keys()]
+        .filter((k) => r.has(k))
+        .sort((x, y) => x - y)
+        .map((k) => ({ diff: orient(direction, (c.get(k) as number) - (r.get(k) as number)), magnitude: maxMagnitude([c.get(k) as number, r.get(k) as number]) }))
+      return pairedComparison(pairs)
     }
     return welchComparison(direction, [...c.values()], [...r.values()])
   }
-  const diffs = pairedCaseDifferences(direction, metric, perCaseMeans(cand), perCaseMeans(ref)).map((d) => d.diff)
-  const values = (rows: readonly ResultRow[]): number[] => rows.flatMap((r) => (r.metrics[metric] === undefined ? [] : [r.metrics[metric] as number]))
-  return pairedComparison(diffs, maxMagnitude([...values(cand), ...values(ref)]))
+  return pairedComparison(pairedCaseDifferences(direction, metric, perCaseMeans(cand), perCaseMeans(ref)))
 }
 
 const allMean = (rows: readonly ResultRow[], metric: string): number => mean(rows.flatMap((r) => (r.metrics[metric] === undefined ? [] : [r.metrics[metric] as number])))

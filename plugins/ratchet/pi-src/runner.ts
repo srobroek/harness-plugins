@@ -392,13 +392,43 @@ function publishRows(file: string, slots: ReadonlySet<string>, fresh: readonly o
   renameSync(tmp, file)
 }
 
-/** A fresh, empty output directory for one execution: the first unused attempt number. */
-function freshOutDir(parent: string, alsoAvoid?: string): string {
+const ATTEMPTS_FILE = ".attempts"
+
+/**
+ * The next attempt id of the run: a counter in `<run>/.attempts`, replaced atomically on every draw.
+ * Ids are unique across every stage and the live tree of one run, so promoting one stage can never
+ * collide with, or delete, the artifacts of another attempt.
+ */
+function nextAttemptId(runRoot: string): number {
+  const file = join(runRoot, ATTEMPTS_FILE)
+  let last = -1
+  try {
+    const n = Number.parseInt(readFileSync(file, "utf8"), 10)
+    if (Number.isSafeInteger(n) && n >= 0) last = n
+  } catch {
+    // No counter yet: the first id is 0.
+  }
+  const id = last + 1
+  mkdirSync(runRoot, { recursive: true })
+  const tmp = `${file}.${process.pid}.tmp`
+  writeFileSync(tmp, String(id))
+  renameSync(tmp, file)
+  return id
+}
+
+/**
+ * A fresh, empty output directory for one execution, named by a run-wide attempt id. `outRel` is the
+ * directory of the slot under a variant; an id that is already used there, live or in any stage (a
+ * run that predates the counter), is skipped.
+ */
+function freshOutDir(runRoot: string, base: string, outRel: string): string {
+  const parent = join(base, outRel)
   mkdirSync(parent, { recursive: true })
-  for (let n = 0; ; n++) {
-    const dir = join(parent, String(n))
-    // A staged attempt must not collide with a live one, so promotion can move it without replacing anything.
-    if (alsoAvoid !== undefined && existsSync(join(alsoAvoid, String(n)))) continue
+  for (;;) {
+    const id = String(nextAttemptId(runRoot))
+    const places = [join(runRoot, outRel, id), ...subdirs(join(runRoot, ".staging")).map((s) => join(runRoot, ".staging", s, outRel, id))]
+    if (places.some((p) => existsSync(p))) continue
+    const dir = join(parent, id)
     try {
       mkdirSync(dir)
       return dir
@@ -549,8 +579,23 @@ function rowsOf(file: string, slots: ReadonlySet<string>): object[] {
   return rows
 }
 
+/** Whether `path` is `dir` or below it. */
+const isInside = (dir: string, path: string): boolean => {
+  const rel = relative(dir, path)
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
+}
+
 const subdirs = (dir: string): string[] =>
   existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []
+
+/** Live trace findings of `slots` whose trace file still exists and that `fresh` does not already record. */
+function survivingFindings(file: string, variantDir: string, slots: ReadonlySet<string>, fresh: readonly object[]): object[] {
+  const recorded = new Set(fresh.map((r) => resolve(variantDir, String((r as { path?: unknown }).path ?? ""))))
+  return rowsOf(file, slots).filter((r) => {
+    const path = resolve(variantDir, String((r as { path?: unknown }).path ?? ""))
+    return existsSync(path) && !recorded.has(path)
+  })
+}
 
 /**
  * Merge one staged variant into the live one, slot by slot. Each staged attempt directory
@@ -589,7 +634,10 @@ function mergeVariant(staged: string, live: string, old: string, scheduled: Read
     const from = join(staged, name)
     const to = join(live, name)
     if (!existsSync(from) && !existsSync(to)) continue
-    publishRows(to, slots, rowsOf(from, slots))
+    const fresh = rowsOf(from, slots)
+    // A live finding whose trace file still exists is never dropped by a retry that did not see it.
+    if (name === "traces.jsonl") fresh.push(...survivingFindings(to, live, slots, fresh))
+    publishRows(to, slots, fresh)
   }
 }
 
@@ -598,7 +646,7 @@ function mergeVariant(staged: string, live: string, old: string, scheduled: Read
  * merges into the live one slot by slot (`mergeVariant`); live slots the stage did not measure are
  * never replaced, and an interrupted call never deletes live rows that were not replaced.
  */
-function applyCommit(runDir: string, stage: string): void {
+function applyCommit(runDir: string, stage: string, onStep?: (step: PromotionStep) => void): void {
   let record: CommitRecord
   try {
     record = JSON.parse(readFileSync(commitFile(runDir, stage), "utf8")) as CommitRecord
@@ -616,9 +664,36 @@ function applyCommit(runDir: string, stage: string): void {
     const slots = new Set((scheduled[variant] ?? []).map(slotKey))
     mergeVariant(from, join(resolve(runDir), variant), join(old, variant), slots)
   }
+  onStep?.("merged")
+  // The merge is complete. Move the stage out of the replay path with one rename before deleting it: a
+  // recursive delete that stops half way would leave a stage that replay reads as covering a slot whose
+  // rows are already gone, and replay would then erase the live score of that slot.
+  if (existsSync(staged)) renameSync(staged, trashPath(runDir, stage))
+  onStep?.("staged-renamed")
   rmSync(old, { recursive: true, force: true })
-  rmSync(staged, { recursive: true, force: true })
+  onStep?.("old-removed")
+  removeTrash(runDir)
+  onStep?.("trash-removed")
   rmSync(commitFile(runDir, stage), { force: true })
+}
+
+/** Points of a promotion where an interruption can be simulated (tests). */
+export type PromotionStep = "merged" | "staged-renamed" | "old-removed" | "trash-removed"
+
+const TRASH_MARK = ".trash-"
+const trashDir = (runDir: string): string => join(resolve(runDir), ".commits")
+
+/** A fresh name outside the replay path for a stage that is being deleted. */
+const trashPath = (runDir: string, stage: string): string => {
+  mkdirSync(trashDir(runDir), { recursive: true })
+  return join(trashDir(runDir), `${stage}${TRASH_MARK}${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+}
+
+/** Delete every stage that was moved out of the replay path. Safe to repeat. */
+function removeTrash(runDir: string): void {
+  const dir = trashDir(runDir)
+  if (!existsSync(dir)) return
+  for (const name of readdirSync(dir)) if (name.includes(TRASH_MARK)) rmSync(join(dir, name), { recursive: true, force: true })
 }
 
 /** Complete every promotion that an earlier process started and did not finish. */
@@ -630,6 +705,7 @@ export function recoverPromotions(runDir: string): void {
       const stage = name.slice(0, -".json".length)
       if (STAGE_NAME.test(stage)) applyCommit(runDir, stage)
     }
+  removeTrash(runDir)
 }
 
 /**
@@ -638,7 +714,7 @@ export function recoverPromotions(runDir: string): void {
  * then on the promotion completes even if this process dies (`recoverPromotions`). Only the staged slots
  * merge into the live variant, each with atomic renames; every other slot and variant is never touched. Call it only for a measurement that was accepted.
  */
-export function promoteStage(runDir: string, stage: string): void {
+export function promoteStage(runDir: string, stage: string, onStep?: (step: PromotionStep) => void): void {
   recoverPromotions(runDir)
   const staged = stageDir(runDir, stage)
   if (!existsSync(staged)) return
@@ -656,13 +732,16 @@ export function promoteStage(runDir: string, stage: string): void {
   const tmp = `${file}.tmp`
   writeFileSync(tmp, JSON.stringify({ variants, slots: manifest.variants } satisfies CommitRecord))
   renameSync(tmp, file)
-  applyCommit(runDir, stage)
+  applyCommit(runDir, stage, onStep)
 }
 
 /** Throw away a staged measurement. The variants' own results stay as they were. */
 export function dropStage(runDir: string, stage: string): void {
   recoverPromotions(runDir)
-  rmSync(stageDir(runDir, stage), { recursive: true, force: true })
+  const staged = stageDir(runDir, stage)
+  // Rename first, so an interrupted delete never leaves a half-deleted stage that a retry would resume.
+  if (existsSync(staged)) renameSync(staged, trashPath(runDir, stage))
+  removeTrash(runDir)
 }
 
 /** Executions that read one pinned worktree run one at a time, from checkout until the process is gone. */
@@ -724,7 +803,14 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     if (cfg.stage === undefined || measured.has(arm.variant)) mkdirSync(join(runDir, arm.variant), { recursive: true })
   }
   if (cfg.stage !== undefined) writeManifest(runDir, schedule)
-  out.traceViolations = loadTraceFindings(runDir, cfg.arms.map((a) => a.variant))
+  // A staged retry is judged with the findings that survive in the live tree too: a clean retry must not
+  // hide a held-out trace that is still on disk. Findings are keyed by their trace file.
+  const liveRoot = resolve(cfg.runDir)
+  const variantNames = cfg.arms.map((a) => a.variant)
+  const seenTraces = new Set<string>()
+  out.traceViolations = [...loadTraceFindings(runDir, variantNames), ...(cfg.stage === undefined ? [] : loadTraceFindings(liveRoot, variantNames))].filter(
+    (f) => !seenTraces.has(f.path) && seenTraces.add(f.path),
+  )
 
   // One controller stops everything: the caller's abort, or a stop request seen by any worker.
   const ctl = new AbortController()
@@ -738,7 +824,7 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
 
   const runLocked = async (unit: Unit): Promise<void> => {
     const outRel = join(unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0] as string), String(unit.rep))
-    const outDir = freshOutDir(join(runDir, outRel), cfg.stage === undefined ? undefined : join(resolve(cfg.runDir), outRel))
+    const outDir = freshOutDir(resolve(cfg.runDir), runDir, outRel)
     const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }))
     // The harness never inherits variables that would send git to another repository.
     const env = stripGitLocalVars({
@@ -794,7 +880,10 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
         ...all,
       ]
       const variantDir = join(runDir, unit.variant)
-      publishRows(join(variantDir, "traces.jsonl"), slotKeys, all.map((f) => ({ ...f, path: relative(variantDir, f.path) })))
+      // A finding that lives in the live tree stays recorded there; the promotion keeps it while its file exists.
+      const liveVariant = join(liveRoot, unit.variant)
+      const own = cfg.stage === undefined ? all : all.filter((f) => !isInside(liveVariant, f.path))
+      publishRows(join(variantDir, "traces.jsonl"), slotKeys, own.map((f) => ({ ...f, path: relative(variantDir, f.path) })))
       return all
     }
     if (!checkoutFailed) {

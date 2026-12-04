@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test"
 import { checkGuard, parseBudget, resolveBudget } from "./budget.ts"
 import { stableMean, stableSd, stableSum } from "./numeric.ts"
 import { decideRatchet, type PolicyInput } from "./policy-ratchet.ts"
-import { mdeJoint, normalCdf } from "./power.ts"
+import { mdeJoint, normalCdf, testPower } from "./power.ts"
 import { perCaseMeans, type ResultRow } from "./rows.ts"
 import { evaluateTargets, maxMagnitude, pairedCaseDifferences, pairedComparison, pImprovement, welchComparison } from "./stats.ts"
+import { pairedOf } from "./test-helpers.ts"
 import { atMostWithin, exceeds, reaches, toleranceFor, ulp } from "./tolerance.ts"
 
 const row = (c: string, rep: number, score: number): ResultRow => ({
@@ -35,10 +36,28 @@ function shuffled<T>(xs: readonly T[], next: () => number): T[] {
   return out
 }
 
+describe("paired comparisons carry the measurement scale", () => {
+  test("a one-ULP artifact on 0.3 is flat when the scale comes from the measurements", () => {
+    const cand = { a: { score: 0.30000000000000004 }, b: { score: 0.30000000000000004 } }
+    const base = { a: { score: 0.3 }, b: { score: 0.3 } }
+    const pairs = pairedCaseDifferences("higher", "score", cand, base)
+    const c = pairedComparison(pairs)
+    expect(c.scale).toBe(0.30000000000000004)
+    const r = evaluateTargets([{ name: "score", splits: { all: c }, minEffect: 0 }], { alpha: 0.05, intervals: true })
+    expect(r.ok && r.targets[0]?.verdict).toBe("flat")
+  })
+
+  test("the zero-noise power check uses the same threshold rule as the gate", () => {
+    const s = 0.30000000000000004
+    expect(testPower({ se: 0, df: 5, scale: s }, 0.05, s - 0.3)).toBe(0)
+    expect(testPower({ se: 0, df: 5, scale: s }, 0.05, 0.1)).toBe(1)
+  })
+})
+
 const verdictOf = (baseline: ResultRow[], candidate: ResultRow[]) => {
   const diffs = pairedCaseDifferences("higher", "score", perCaseMeans(candidate), perCaseMeans(baseline))
   const stats = evaluateTargets(
-    [{ name: "score", splits: { all: pairedComparison(diffs.map((d) => d.diff)) }, minEffect: 0 }],
+    [{ name: "score", splits: { all: pairedComparison(diffs) }, minEffect: 0 }],
     { alpha: 0.05, intervals: true },
   )
   if (!stats.ok) throw new Error("refused")
@@ -84,7 +103,7 @@ describe("order-independent numerics", () => {
     const big = 1_099_511_627_776
     const d = pairedCaseDifferences("lower", "bytes", { a: { bytes: big + 1 } }, { a: { bytes: big } })
     expect(d[0]?.diff).toBe(-1)
-    const paired = pairedComparison([-1, -1, -1])
+    const paired = pairedOf([-1, -1, -1])
     expect(paired.mean).toBe(-1)
     const welch = welchComparison("lower", [big + 1, big + 1, big + 1], [big, big, big])
     expect(welch.mean).toBe(-1)
@@ -105,7 +124,7 @@ describe("order-independent numerics", () => {
       missingSlots: [],
       failedGates: [],
       guards: [{ name: "g", splits: { all: guardCmp }, limit: 0 }],
-      targets: [{ name: "t", splits: { all: pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8]) }, minEffect: 0 }],
+      targets: [{ name: "t", splits: { all: pairedOf([5, 6, 5.5, 6.5, 5.2, 5.8]) }, minEffect: 0 }],
       stats: { alpha: 0.05, intervals: true },
       requiredSplits: ["all"],
       level: 0.95,
@@ -120,7 +139,7 @@ describe("order-independent numerics", () => {
       missingSlots: [],
       failedGates: [],
       guards: [{ name: "g", splits: { all: guardCmp }, limit: 0 }],
-      targets: [{ name: "t", splits: { all: pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8]) }, minEffect: 0 }],
+      targets: [{ name: "t", splits: { all: pairedOf([5, 6, 5.5, 6.5, 5.2, 5.8]) }, minEffect: 0 }],
       stats: { alpha: 0.05, intervals: true },
       requiredSplits: ["all"],
       level: 0.95,
@@ -134,8 +153,8 @@ describe("order-independent numerics", () => {
       const d = decideRatchet({
         missingSlots: [],
         failedGates: [],
-        guards: [{ name: "g", splits: { all: pairedComparison([]) }, limit: 5 }],
-        targets: [{ name: "t", splits: { all: pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8]) }, minEffect: 0 }],
+        guards: [{ name: "g", splits: { all: pairedOf([]) }, limit: 5 }],
+        targets: [{ name: "t", splits: { all: pairedOf([5, 6, 5.5, 6.5, 5.2, 5.8]) }, minEffect: 0 }],
         stats: { alpha: 0.05, intervals },
         requiredSplits: ["all"],
         level: 0.95,
@@ -143,18 +162,18 @@ describe("order-independent numerics", () => {
       })
       expect(d.action).toBe("refused")
     }
-    expect(checkGuard({ all: pairedComparison([Number.NaN, 1]) }, 5, { intervals: false, level: 0.95 }).ok).toBe(false)
+    expect(checkGuard({ all: pairedOf([Number.NaN, 1]) }, 5, { intervals: false, level: 0.95 }).ok).toBe(false)
   })
 })
 
 describe("scale-safe spread and power", () => {
   test("P1: tiny nonzero variance is not read as zero noise", () => {
-    const c = pairedComparison([1e-200, 2e-200])
+    const c = pairedOf([1e-200, 2e-200])
     expect(c.se / 1e-200).toBeCloseTo(0.5, 10)
     const p = pImprovement(c, 0)
     expect(p).toBeGreaterThan(0.09)
     expect(p).toBeLessThan(0.11)
-    const scaled = pImprovement(pairedComparison([1, 2]), 0)
+    const scaled = pImprovement(pairedOf([1, 2]), 0)
     expect(p).toBeCloseTo(scaled, 10)
   })
 
@@ -173,11 +192,11 @@ describe("scale-safe spread and power", () => {
   })
 
   test("P1: a vastly narrower split does not collapse the joint MDE", () => {
-    const alone = mdeJoint([{ se: 1, df: 4 }], 0.05)
+    const alone = mdeJoint([{ se: 1, df: 4, scale: 0 }], 0.05)
     const joint = mdeJoint(
       [
-        { se: 1, df: 4 },
-        { se: 1e-200, df: 4 },
+        { se: 1, df: 4, scale: 0 },
+        { se: 1e-200, df: 4, scale: 0 },
       ],
       0.05,
     )
@@ -188,7 +207,7 @@ describe("scale-safe spread and power", () => {
 })
 
 describe("redacted reasons are a function of train data only", () => {
-  const strong = pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8])
+  const strong = pairedOf([5, 6, 5.5, 6.5, 5.2, 5.8])
   const input = (failedGates: PolicyInput["failedGates"]): PolicyInput => ({
     missingSlots: [],
     failedGates,
@@ -218,7 +237,7 @@ describe("redacted reasons are a function of train data only", () => {
   })
 
   test("P2: the train guard reason does not change when the test guard comparison is missing", () => {
-    const over = pairedComparison([-5, -6, -5.5, -6.5, -5.2, -5.8])
+    const over = pairedOf([-5, -6, -5.5, -6.5, -5.2, -5.8])
     const run = (testCmp: typeof strong | undefined) =>
       decideRatchet({
         ...input([{ gate: "y", split: "test" }]),
@@ -294,7 +313,7 @@ describe("rounding tolerance at a budget or a minimum effect", () => {
   test("paired comparisons carry the largest measurement magnitude", () => {
     const diffs = pairedCaseDifferences("lower", "m", { a: { m: 2.41 }, b: { m: 9 } }, { a: { m: 2.4 }, b: { m: 9 } })
     expect(maxMagnitude(diffs.map((d) => d.magnitude))).toBe(9)
-    expect(pairedComparison(diffs.map((d) => d.diff), 9).scale).toBe(9)
+    expect(pairedOf(diffs.map((d) => d.diff), 9).scale).toBe(9)
   })
 
   test("the tolerance is 8 real ULP of the largest magnitude", () => {
@@ -317,8 +336,8 @@ describe("rounding tolerance at a budget or a minimum effect", () => {
   })
 
   test("P2: the redacted target reason does not change when the test comparison is omitted", () => {
-    const worse = pairedComparison([-5, -6, -5.5, -6.5, -5.2, -5.8])
-    const strong = pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8])
+    const worse = pairedOf([-5, -6, -5.5, -6.5, -5.2, -5.8])
+    const strong = pairedOf([5, 6, 5.5, 6.5, 5.2, 5.8])
     const run = (testCmp: typeof strong | undefined) =>
       decideRatchet({
         missingSlots: [],

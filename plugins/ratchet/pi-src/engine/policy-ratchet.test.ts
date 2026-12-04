@@ -2,10 +2,11 @@ import { describe, expect, test } from "bun:test"
 import { checkGuard, parseBudget, resolveBudget } from "./budget.ts"
 import { decideRatchet, type GuardInput, gateFailures, type PolicyInput, redactedReasons } from "./policy-ratchet.ts"
 import { type Comparison, pairedComparison } from "./stats.ts"
+import { pairedOf } from "./test-helpers.ts"
 
-const strong = pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8])
-const loss = pairedComparison([-5, -6, -5.5, -6.5, -5.2, -5.8])
-const noise = pairedComparison([1, -1, 0.5, -0.5, 0.2, -0.2])
+const strong = pairedOf([5, 6, 5.5, 6.5, 5.2, 5.8])
+const loss = pairedOf([-5, -6, -5.5, -6.5, -5.2, -5.8])
+const noise = pairedOf([1, -1, 0.5, -0.5, 0.2, -0.2])
 
 const base = (over: Partial<PolicyInput> = {}): PolicyInput => {
   const targets = over.targets ?? [{ name: "t", splits: { all: strong }, minEffect: 0 }]
@@ -66,7 +67,7 @@ describe("parseBudget and resolveBudget", () => {
 })
 
 describe("checkGuard", () => {
-  const pt = (gain: number): Comparison => pairedComparison([gain])
+  const pt = (gain: number): Comparison => pairedOf([gain])
   const off = { intervals: false, level: 0.95 }
 
   test("ten kept rounds that each lose 0.5% use the whole 5% budget", () => {
@@ -85,7 +86,7 @@ describe("checkGuard", () => {
   })
 
   test("with intervals the upper bound of the loss must fit, so noise can reject before the point loss reaches the budget", () => {
-    const c = pairedComparison([-3, -4, -2, -5, -1, -6])
+    const c = pairedOf([-3, -4, -2, -5, -1, -6])
     const ci = checkGuard({ all: c }, 4.5, { intervals: true, level: 0.95 })
     expect(ci.ok && ci.splits[0]?.loss).toBeCloseTo(3.5, 12)
     expect(ci.ok && ci.within).toBe(false)
@@ -159,6 +160,22 @@ describe("decideRatchet: the rows of the policy table, in order", () => {
     expect(d.reasons[0]?.code).toBe("insufficient_samples")
     expect(d.reasons[0]?.fromTest).toBe(true)
     expect(redactedReasons(d.reasons)).toEqual(["not kept"])
+  })
+
+  test("the redacted guard reason is the same with or without test evidence", () => {
+    const short = pairedOf([1])
+    const run = (testEvidence: boolean) =>
+      decideRatchet(
+        base({
+          requiredSplits: ["train", "test"],
+          targets: [{ name: "t", splits: { train: strong, test: strong }, minEffect: 0 }],
+          guards: [guard(testEvidence ? { train: short, test: strong } : { train: short })],
+        }),
+      )
+    const withTest = run(true)
+    const without = run(false)
+    expect(withTest.action).toBe("refused")
+    expect(redactedReasons(withTest.reasons)).toEqual(redactedReasons(without.reasons))
   })
 
   test("a required split missing from a guard, or a guard with no comparison at all, is refused", () => {
@@ -296,7 +313,7 @@ describe("decideRatchet: the rows of the policy table, in order", () => {
 
 describe("decideRatchet: intervals off (light)", () => {
   const stats = { alpha: 0.05, intervals: false }
-  const pt = (g: number) => pairedComparison([g])
+  const pt = (g: number) => pairedOf([g])
 
   test("keeps on a point gain above the minimum effect and reverts below it", () => {
     const keep = decideRatchet(base({ stats, targets: [{ name: "t", splits: { all: pt(0.02) }, minEffect: 0.01 }] }))
@@ -315,13 +332,13 @@ describe("decideRatchet: intervals off (light)", () => {
 
 describe("decideRatchet: refusals and redaction", () => {
   test("is refused when a target comparison has fewer than 2 samples", () => {
-    const d = decideRatchet(base({ targets: [{ name: "t", splits: { all: pairedComparison([1]) }, minEffect: 0 }] }))
+    const d = decideRatchet(base({ targets: [{ name: "t", splits: { all: pairedOf([1]) }, minEffect: 0 }] }))
     expect(d.action).toBe("refused")
     expect(d.reasons[0]?.code).toBe("insufficient_samples")
   })
 
   test("is refused when a guard comparison has fewer than 2 samples", () => {
-    const d = decideRatchet(base({ guards: [guard({ all: pairedComparison([1]) })] }))
+    const d = decideRatchet(base({ guards: [guard({ all: pairedOf([1]) })] }))
     expect(d.action).toBe("refused")
   })
 
