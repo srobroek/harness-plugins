@@ -409,7 +409,7 @@ describe("change detection edge cases", () => {
     git(ws.path, "add", "-A")
     const best = commitAttempt(ws, "add submodule")
     writeFileSync(join(ws.path, "vendor", "src", "a.ts"), "export const a = 7\n")
-    git(join(ws.path, "vendor"), "commit", "-qam", "inner")
+    git(join(ws.path, "vendor"), "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "inner")
     expect(changedFiles(ws, best)).toContain("vendor")
   })
 })
