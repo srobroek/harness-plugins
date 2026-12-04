@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { type CmdRunner, detectForge, execRunner, openPullRequest, prBody } from "./finish.ts"
 
 let root: string
@@ -117,8 +118,7 @@ describe("openPullRequest with a fake forge CLI on PATH", () => {
     const bin = join(root, "bin")
     mkdirSync(bin)
     const log = join(root, "gh.log")
-    writeFileSync(join(bin, "gh"), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a" >> ${log}; done\necho https://github.com/o/r/pull/9\n`)
-    chmodSync(join(bin, "gh"), 0o755)
+    writeExecutable(join(bin, "gh"), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a" >> ${log}; done\necho https://github.com/o/r/pull/9\n`)
     const old = process.env.PATH
     process.env.PATH = `${bin}:${old}`
     try {
