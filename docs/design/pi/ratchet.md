@@ -25,7 +25,7 @@ The user settled these in the Plannotator Inbox thread "Pi ratchet plugin" (roun
 | Policies | Both `ratchet` (linear) and `frontier` (Pareto) ship in v1. The user chooses one per run at setup. |
 | Guard budget reference | The baseline. The total drift over the whole run stays within the budget. |
 | Rigor | Presets `light`, `medium` and `full`, each knob overridable, default `full`. A pilot shows the cost and the smallest detectable change. |
-| Approval | The user approves the setup once, then the run goes on without the user. Approval comes through a pi dialog, or through the Plannotator Inbox when it is installed. |
+| Approval | The user approves the setup once, then the run goes on without the user. Approval comes through a pi dialog, or through the Plannotator Inbox when it is installed. The plugin reads the Inbox answer itself; the agent relays it only if the client spike fails. |
 | Metric input | JSONL rows are the canonical form. `METRIC name=value` lines are read for single-case scripts. |
 | Who measures | The plugin runs the measurement command: repeats, timeouts, interleaving and concurrency. |
 | Isolation | One worktree and branch per run. A kept change is a commit. A revert resets to the best commit. Every attempt is saved as a ref. |
@@ -33,7 +33,7 @@ The user settled these in the Plannotator Inbox thread "Pi ratchet plugin" (roun
 | Change size | One idea per round, only in approved paths. No size cap. The report shows the diff size. |
 | Stop rules | Plateau (N reverts in a row, default 3), maximum rounds, wall-clock limit, USD spend limit. |
 | Spend | A row's own `cost_usd` wins. Otherwise the plugin prices `model` and `usage` from pi's model registry. An unpriced model blocks the spend limit. |
-| Frontier parent | Configurable: `least-explored` or `bandit`. |
+| Frontier parent | Configurable: `least-explored` (default) or `bandit`. `bandit` needs a warm-up and a minimum run length. |
 | Frontier size | At most 5 members by default. When it is full, the most crowded member is evicted. |
 | Frontier end | The plugin suggests the knee with a trade-off table. The user picks. |
 | Finish | Always the run branch and a report. `finalize` splits kept changes into branches that share no file. A ready PR opens by default; a run setting turns it off. |
@@ -245,6 +245,8 @@ A **feasible** variant passes every gate and stays within every guard budget aga
 
 - `least-explored` (default): the member with the fewest attempts built on it. Ties go to the oldest member.
 - `bandit`: Thompson sampling. Each member starts with a Beta(1, 1) prior. Each completed child counts once: a success when it joined the frontier and survived that round's eviction, else a failure. The plugin draws from each member's posterior Beta(1 + successes, 1 + failures) and picks the highest draw.
+  - **Warm-up.** A member with fewer than `frontier.bandit_min_children` completed children (default 2) is picked by `least-explored` first. Thompson sampling applies only once every member has that many.
+  - **Run length.** At setup, the plugin refuses `bandit` when `max_rounds` is below `cap × bandit_min_children × 2` (20 with the defaults). Below that length, the run would end during warm-up.
 
 **Suggested member (the "knee").** At finish, the plugin normalizes each target's gain against the baseline to [0, 1] across members, omitting targets with zero range. It suggests the member with the smallest Euclidean distance to the ideal point (1 on every target). The decisions table calls this member the knee. The plugin finds it by distance to the ideal point and runs no curvature test. Ties go to the oldest member. The report shows a trade-off table of all members. The user picks one, through the same approval channel as setup.
 
@@ -418,7 +420,7 @@ Companions: `pi-subagents` (required, for the analyzer) and `@plannotator/pi-ext
 
 1. **Cost of `full` rigor.** Five reps over three interleaved arms (best, candidate, baseline) make 15 executions per case and round. The pilot shows this before approval. For slow processes `medium` is the practical preset.
 2. **Background measurement and pi's lifecycle.** `ratchet_attempt` returns at once, and a custom message starts the next turn after the gate. A spike must confirm that `pi.sendMessage(..., { triggerTurn: true })` from a background task works while the session is idle, and that a measurement survives `/reload`. Otherwise the runner moves to a detached process that writes a completion file, which a scheduled check reads.
-3. **Inbox approval client.** The plugin must start and speak to `plannotator inbox mcp` itself. A spike must confirm that this client can send a question and read its answer by key, outside the agent's tool calls.
+3. **Inbox approval client.** The plugin must start and speak to `plannotator inbox mcp` itself. A spike must confirm that this client can send a question and read its answer by key, outside the agent's tool calls. If the spike fails, the agent relays the answer, and the setup packet states that this approval rests on the agent.
 4. **Single-case statistics.** A benchmark with one case uses reps as samples. Drift between reps breaks the independence the t interval assumes. Interleaving reduces it. The report states the assumption.
 5. **Frontier cost.** Re-measuring 5 members every 5 rounds adds about one round of runs per 5 rounds.
 6. **Holm correction with many targets** makes keeps harder to reach. The setup packet shows the MDE after the correction.
