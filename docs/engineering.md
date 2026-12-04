@@ -15,7 +15,7 @@ The repository is a workspace of OpenCode V2 plugins written in TypeScript; most
 | `@opentui/core`, `@opentui/solid` | 0.9.3 | `package.json` |
 | `solid-js` | 1.9.19 | `package.json` |
 | `effect` | 4.1.5 | `package.json` |
-| `smol-toml` | 1.9.1 | `lib/package.json`; `lib` and `safety` read TOML with it |
+| `smol-toml` | 1.9.1 | `lib/package.json`; `lib` reads TOML with it |
 | `jsonc-parser` | 3.3.1 | `package.json`; `model-roles` edits JSONC config files with it |
 | `spdx-expression-parse` | 5.0.0 | `package.json`; `code-challenge` parses SPDX licence expressions with it (types: `@types/spdx-expression-parse` 4.0.0) |
 | just | 1.59.0 | `.mise.toml`; task runner, `justfile` |
@@ -103,31 +103,6 @@ With git-lfs disabled, an LFS file whose index entry is stale reads as modified.
 
 An autopilot scope read counts only when confirmed: for a bead scope, the scope bead is listed and, when the list shows no open work, `bd children` agrees (`readBeads` in `plugins/autopilot/opencode/src/gather.ts`). The read is bounded to 3 attempts within 180 s; after that it is unknown, a blocker is journaled and the run goes on. A read that is unknown never ends the run as "scope finished"; explicit and idle stops still apply.
 
-## safety permission relaxations
-
-`review()` in `plugins/safety/opencode/src/index.ts` wraps `reviewPermission`. When it throws an unexpected exception (handled probe timeouts become `ProbeTimeout`, which the destruction review turns into an ask, so they never reach this path), it returns `undefined` and logs a warning through the plugin's `warn` (`hostWarn`) each time. `applyDecision` treats `undefined` as no change, so the host's own effect (allow, ask or deny) decides; `undefined` never means allow. Both callers (the `execute.before` shell hook and the `evaluate` gate) pass `warn`.
-
-`plugins/safety` turns some `external_directory` asks into allows in `permission.hook("evaluate")` hooks that run before `denyUnanswerable`, because a subagent cannot answer a prompt. Each hook acts only on an `ask`, never overrides a deny, and has a pure decision function tested directly (`scratch-dirs.ts`, `skill-references.ts`, `steering-dirs.ts`, `repo-worktrees.ts`). A hook can be switched off through the plugin's `disable` list:
-
-- `scratch-dirs.ts`: the OpenCode temp folder and the project's worktree folder, for direct file tools and (`scratch-shell`) the `shell` tool. For shell it only waives the `external_directory` ask when every parsed resource lies inside a pinned root; it does not confine the process, which can still read or write elsewhere as any allowed shell can. An empty resource list is never auto-approved.
-- `skill-references.ts` (`skill-references`): read-only tools inside listed skills' directories.
-- `steering-dirs.ts` (`steering-dirs`): read-only tools inside the `steeringDirs` option, default `~/.config/opencode/steering`, realpath-resolved, user-owned.
-- `repo-worktrees.ts` (`repo-worktrees`): read-only tools inside the worktrees of the session's repository. `git worktree list --porcelain -z` runs through `lib/src/safe-git.ts` flags and `lib/src/subprocess.ts` supervision with repository-selecting `GIT_*` variables cleared. Each path must link back reciprocally on disk (`.git` file and `<common-dir>/worktrees/<name>/gitdir`) and be user-owned. Roots are cached 30 s per directory with device and inode and re-checked on every use.
-- Roots are compared as canonical paths (`insideCanonical`), never re-resolved after the check.
-- `subagent-external-reads` (below) already allows any non-secret read or shell ask in a subagent session, and `root-external-reads` a root session's `read` of one non-secret file. The relaxations above also cover folders and the shell in root sessions; with those two disabled they are what lets a session read these places.
-
-### safety permission.asked backstop
-
-`plugins/safety/opencode/src/asked-watch.ts` owns the second layer of the `subagent-prompts` feature: a plugin whose evaluate hook runs after safety's can still raise a prompt in a subagent session, so `index.ts` subscribes to `permission.asked` and rejects such prompts through `permission.reply`. `index.ts` is a thin adapter: it supplies `subscribe`, the handler (`rejectUnanswerable`) and the warning text; `watchAsked` is the shared loop under another name. With `subagent-prompts` disabled nothing subscribes.
-
-The loop is shared: `watchAsked` is a thin wrapper over the loop in `lib/src/event-watch.ts` (`watchStream`, and `watchEvents` on top of it, which warns by error name and owns the abort controller). Delivery's turn-end retry watcher, autopilot's event loop and model-roles' event loop use `watchEvents` with the same bound, backoff and teardown rules; a handler that throws is warned about (`<label> event handler failed`) and never ends or counts against the stream.
-
-- Retry bound: a stream error, a stream that ends, or a `subscribe()` that throws is one failure. After a failure the watch waits and resubscribes, at most 3 times (4 subscriptions in all). Each failure warns with the error name only (`permission prompt watch failed; resubscribing (attempt N)`); the last one warns `permission prompt watch stopped; …` and the watch ends. The evaluate hook keeps denying.
-- Backoff: 1 s, 5 s, 15 s (`DEFAULT_RESUBSCRIBE_DELAYS_MS`; the array length is the bound). `abortableSleep` waits on an unref'd timer and returns at once on abort. A subscription that works resets nothing: the bound counts failures over the plugin's life.
-- Teardown: the cleanup function aborts `watching.signal`, then calls `stop()`. Abort ends a backoff sleep, suppresses every warning and ends the loop. `stop()` calls the live iterator's `return()` without awaiting it, because a pending read may never settle, and swallows a rejection from it. A lookup in flight at teardown checks the signal before `permission.reply`, so no reply goes out after teardown.
-- Race: the watch is reactive, so a user's answer can land before the reply. Then the reply fails or is a no-op, a failure is warned about, and the user's decision stands.
-- Tests: `asked-watch.test.ts` drives the real sleeper with controlled timers; `index.test.ts` injects `sleep` and `delaysMs` through `Overrides.watch`. Neither waits on the wall clock.
-
 ## Standards
 
 - [AGENTS.md](../AGENTS.md) Conventions covers bundles, generated files, agents, skills, pitfalls and descriptions. Checks enforce most of it. This page adds:
@@ -179,8 +154,6 @@ The loop is shared: `watchAsked` is a thin wrapper over the loop in `lib/src/eve
 
 - `lib/src/read-only-shell.ts` owns `READ_ONLY_SHELL_RULES`, the one shell permission list of every read-only agent: `shell "*"` allowed, then a deny list for repository, remote, ledger and file mutations, `git -c`/`--config-env`, and visible redirection (`*>*`, `| tee`). Agent sources put `# {{rules read-only-shell}}` inside `permissions:`; `composeAgent` (`lib/src/fragments.ts`) expands it, and `explore` (`plugins/agent-efficiency`) spreads the list. `tests/read-only-shell.test.ts` keeps every shipped read-only agent in step. The `architect` uses the same list: it writes design and research documents with its edit tool and runs only read-only commands. `pr-reviewer` is not on this list: it reads untrusted PR content and stays on a two-command `gh pr` allowlist.
 - Enforcement limit: this is best-effort, the owner's chosen trade-off, not a sandbox. It stops accidental writes by a read-only agent, not a determined one. Prefix and pattern matching can be bypassed by interpreters (`python -c`, `node -e`), nested shells (`bash -c`), `git -C x push` and forms the matcher does not see. Those stay out of scope; do not grow the list into a parser.
-- `plugins/safety/opencode/src/subagent-reads.ts` owns the `subagent-external-reads` hook (feature id of the same name, registered before `subagent-prompts`). In a subagent session it turns an `external_directory` ask into an allow for `read`, `glob`, `grep`, `list` and the shell. Edit, write and patch keep the ask. Secrets keep it too: `SECRET_LOCATIONS` (exported), `*.env` and `*.env.*`, plus the `subagentSecretPaths` option. Limits: paths resolve through `realpath` before any check; a resource that is inside or an ancestor of a protected location (`~/*`, `/*`) is refused; a relative path, a mid-path wildcard or `..` keeps the ask. A root session gets a narrower grant through `root-external-reads` (same file, feature id of the same name): `read` of one file whose given path (`path`, or `filePath` on older hosts) is absolute, is a regular file and is no secret by the same rules. `glob`, `grep`, `list`, the shell and the writers keep the ask, since a folder's name says nothing about the `.env` files or secret links inside it; a failed session lookup keeps it too. `disable: ["root-external-reads"]` turns it off; `disable: ["subagent-external-reads"]` turns the subagent half off.
-- `scratch-dirs.ts` also allows the session directory spelled through a symlink alias, `<data>/opencode/shell/<project id>` and `<data>/opencode/tool-output`.
 
 ## OMP agent translation
 
@@ -303,7 +276,7 @@ The second case explains the name `security-auditor` in `agent-reviewer`. Named 
 
 - There is no sandbox, by user decision. The scan discloses what it runs and asks for consent, per canonical root, before it runs anything that is not static analysis: clippy (build scripts and proc macros, writes `target/`), golangci-lint and deadcode (compile Go, may fetch modules), knip and import-linter (load repository config code), and every one-off `bunx`, `uvx` or `go run`. Without consent those recipes are coverage gaps with the reason; recipes that run no repository code still run.
 - Consent is an approved set, not a flag. The tool computes the risky recipes (`consentRisks`), asks once through `permission.assert` with the resource `<canonical root> [<sorted recipe ids>]` (so a saved approval covers exactly that set), and passes `ScanDeps.approved` (a set of recipe ids) to `runScan`. A risky recipe outside the set is a gap, "not approved for this run"; a plan with no risky recipe approves nothing and asks nothing. `approved` is host-side only; tool input cannot set it. `confirmScan` turns an allowed scan with risky recipes into a prompt that lists them.
-- Every rejection of the prompt (deny rule, feedback, interruption) propagates as the host defines it, as in `dep-update` and `safety`. The voluntary way to scan without the risky recipes is the `staticOnly` input, which asks nothing.
+- Every rejection of the prompt (deny rule, feedback, interruption) propagates as the host defines it, as in `dep-update`. The voluntary way to scan without the risky recipes is the `staticOnly` input, which asks nothing.
 - Analyzer processes get an allowlisted environment (`env.ts`): `PATH`, `HOME`, `TMPDIR`, locale, toolchain and cache variables, proxy and CA variables. Variables whose names look like credentials, and `AWS_*`, `GH_*` and `GITHUB_*`, are dropped, even under an allowed prefix such as `UV_`.
 - File names reach tools as absolute paths after `--`. Every named path and glob is resolved with `realpath` and must stay inside the canonical root. Symlinks met while walking or globbing are skipped. A run id is one path segment (`^\w[\w.-]{0,63}$`).
 - Output directories are created one real directory at a time, files are written with `O_NOFOLLOW`, and a symlink in the way is refused.

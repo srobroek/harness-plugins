@@ -36,8 +36,8 @@ Each task has its own reference in `references/`:
 `safety_secret_store` tool of the
 [secret-store](https://github.com/srobroek/harness-plugins/tree/main/plugins/secret-store) plugin,
 which supports 1Password items and fnox value stores. Without that plugin it gives shell steps
-instead. The [safety](https://github.com/srobroek/harness-plugins/tree/main/plugins/safety)
-plugin's op-guard refuses those steps, so install secret-store next to safety.
+instead. Those steps print no value into the transcript; never run `fnox get`, `fnox export`
+or `op read`.
 
 The [project](https://github.com/srobroek/harness-plugins/tree/main/plugins/project) plugin's
 `project-scaffold` skill loads this skill for its secrets step.
