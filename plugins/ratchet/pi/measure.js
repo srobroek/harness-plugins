@@ -1576,7 +1576,7 @@ function capReason(caps, nowMs) {
   if (deadlineAtMs !== null && nowMs >= deadlineAtMs)
     return "max_wall";
   if (maxUsd !== null) {
-    const spend = runSpend(caps.runDir, { overrides: prices });
+    const spend = runSpend(caps.runDir, { overrides: prices, registry: caps.registry });
     if (spend.usd >= maxUsd)
       return "max_usd";
     if (spend.unpriced.length > 0)

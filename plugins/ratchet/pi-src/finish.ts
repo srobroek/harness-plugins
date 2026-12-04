@@ -63,8 +63,14 @@ export const describeDestination = (d: Destination): string => `${d.forge} ${d.r
 export function resolveDestination(repo: string, runner: CmdRunner, force: { forge?: Forge; repo?: string } = {}): DestinationResult {
   const fetched = runner("git", ["remote", "get-url", "origin"], repo)
   if (fetched.code !== 0) return { ok: false, reason: "the repository has no origin remote" }
-  const pushed = runner("git", ["remote", "get-url", "--push", "origin"], repo)
-  if (pushed.code !== 0) return { ok: false, reason: "the push URL of origin cannot be read" }
+  // `git push origin` writes to every push URL, or to every fetch URL when no push URL is set: all of them count.
+  const allFetch = runner("git", ["remote", "get-url", "--all", "origin"], repo)
+  const allPush = runner("git", ["remote", "get-url", "--push", "--all", "origin"], repo)
+  const lines = (r: CmdResult) => (r.code === 0 ? r.stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "") : [])
+  const effective = lines(allPush).length > 0 ? lines(allPush) : lines(allFetch)
+  if (effective.length === 0) return { ok: false, reason: "the push URL of origin cannot be read" }
+  if (effective.length > 1) return { ok: false, reason: `origin has ${effective.length} push destinations (${effective.map(publicUrl).join(", ")}); a push would write to all of them` }
+  const pushed: CmdResult = { code: 0, stdout: effective[0] as string, stderr: "" }
   const fetchUrl = publicUrl(fetched.stdout)
   const pushUrl = publicUrl(pushed.stdout)
   if (force.forge && force.repo) return { ok: true, destination: { forge: force.forge, repo: force.repo, fetchUrl, pushUrl } }

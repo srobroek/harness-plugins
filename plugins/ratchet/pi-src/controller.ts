@@ -1141,7 +1141,10 @@ export class Run {
     let pr: NonNullable<RunState["published"]>["pr"]
     if (c.pr === "off") pr = { status: "off", detail: "pr is off in the run config" }
     else if (!approved) pr = { status: "skipped", detail: `${blocked}; open the pull request from the run branch` }
-    else {
+    else if (this.launchBlocker(this.state()) !== undefined) {
+      // The holdout ran for a while: the config, a frozen file or the baseline may have changed since the check above.
+      pr = { status: "skipped", detail: `${this.launchBlocker(this.state())}; the approved setup no longer holds, so nothing was pushed. Open the pull request from the run branch` }
+    } else {
       pr = openPullRequest({
         repo: s.worktree,
         branch: s.branch,
@@ -1181,7 +1184,7 @@ export class Run {
     const ws = this.ws(s)
     const now = (): number => this.deps.now()
     const elapsed = activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs })
-    const caps: Caps = { stopFile: join(this.dir, "final.stop"), runDir: this.dir, limits: { deadlineAtMs: now() + Math.max(0, c.stop.maxWallMs - elapsed), maxUsd: c.stop.maxUsd, prices: this.priceTable(c) } }
+    const caps: Caps = { stopFile: join(this.dir, "final.stop"), runDir: this.dir, limits: { deadlineAtMs: now() + Math.max(0, c.stop.maxWallMs - elapsed), maxUsd: c.stop.maxUsd, prices: this.priceTable(c) }, registry: this.deps.registry }
     const already = capReason(caps, now())
     if (already) return { result: null, status: { state: "skipped", note: `final_cases were not measured: the ${already} limit was already reached, so no budget remains.` } }
     const inputs: ApprovedInputs = { frozen: { patterns: this.frozenPatterns(c), hashes: approved.frozen }, baseline: approved.baselineSha }
@@ -1239,6 +1242,11 @@ export class Run {
     const slots = expected(c.finalCases, k.reps)
     const targets = c.metrics.filter((m) => m.role === "target").map((m) => m.name)
     const settings: GateSettings = { ...this.settings(s, c, k, false), cases: c.finalCases, split: null }
+    // With intervals on, an estimate needs an interval for every target: without one the holdout cannot say up or down.
+    if (k.intervals && problems.length === 0) {
+      const noInterval = c.metrics.filter((m) => m.role === "target").filter((m) => !hasInterval(comparisonFor(m.direction, m.name, cand, base, c.finalCases, { singleCase: c.finalCases.length === 1, interleaved: false })))
+      if (noInterval.length > 0) problems.push(`no confidence interval can be computed for ${noInterval.map((m) => m.name).join(", ")} from ${c.finalCases.length} case(s) at ${k.reps} rep(s); add final_cases or reps`)
+    }
     for (const [name, rows] of [["baseline", base], ["best", cand]] as const) {
       const missing = missingForRows(slots, rows)
       if (missing.length > 0) problems.push(`${name}: ${missing.length} of ${slots.length} slots have no scored row`)

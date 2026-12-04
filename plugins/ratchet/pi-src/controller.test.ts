@@ -227,6 +227,8 @@ describe("finish: final holdout and pull request", () => {
     expect(Run.init(baseParams("pub0a", { final_cases: ["x"], pr: "draft" }), dir, deps).ok).toBe(true)
     const bad = Run.init(baseParams("pub0b", { final_cases: ["default"] }), dir, deps)
     expect(bad.ok ? "" : bad.errors.join(" ")).toContain("overlap")
+    const dup = Run.init(baseParams("pub0c", { final_cases: ["x", "x"] }), dir, deps)
+    expect(dup.ok ? "" : dup.errors.join(" ")).toContain("repeat")
   })
 
   test("finish opens a ready pull request from the run branch against the starting branch", async () => {
@@ -395,6 +397,35 @@ describe("finish: review fixes", () => {
     const [a, b] = await Promise.all([h.run.finishAndPublish(), h.run.finishAndPublish()])
     expect(a).toBe(b)
     expect(calls.filter((c) => c.cmd === "gh")).toHaveLength(1)
+  })
+  test("origin with two push URLs: nothing is pushed and no forge is called", async () => {
+    const { h, calls } = await keptRun("rf10")
+    h.deps.runCmd = (cmd, args) => {
+      calls.push({ cmd, args })
+      if (cmd === "git" && args[0] === "remote") return { code: 0, stdout: args.includes("--all") ? "git@github.com:o/r.git\ngit@github.com:o/mirror.git\n" : "git@github.com:o/r.git\n", stderr: "" }
+      return { code: 0, stdout: "", stderr: "" }
+    }
+    await h.run.finishAndPublish()
+    expect(h.run.state().published?.pr.status).toBe("skipped")
+    expect(h.run.state().published?.pr.detail).toContain("2 push destinations")
+    expect(out(calls)).toEqual([])
+  })
+  test("a config that changes during the holdout is caught just before the push", async () => {
+    const command = `echo METRIC score=10; if [ "$RATCHET_VARIANT" = best ] && [ "$RATCHET_REP" = 2 ]; then sed -E -i 's/"batch": ?false/"batch": true/' .ratchet/rf11/config.json; fi`
+    const { h, calls } = await keptRun("rf11", { final_cases: ["f1"], command })
+    await h.run.finishAndPublish()
+    expect(readFileSync(join(h.run.worktree, ".ratchet", "rf11", "config.json"), "utf8")).toContain('"batch": true')
+    expect(h.run.state().published?.pr.status).toBe("skipped")
+    expect(h.run.state().published?.pr.detail).toContain("config.json changed")
+    expect(out(calls)).toEqual([])
+  })
+  test("a holdout that cannot compute the required interval is inconclusive, not an estimate", async () => {
+    const { h } = await keptRun("rf12", { final_cases: ["f1"], pr: "off", overrides: { intervals: true, interleave: true, baselineRemeasureEvery: 1, reps: 1, minEffectFraction: 0.01 }, command: "sh -c 'echo METRIC score=20'" })
+    const res = await h.run.finishAndPublish()
+    expect(res.text).toContain("incomplete")
+    const report = readFileSync(join(h.run.dir, "report.md"), "utf8")
+    expect(report).toContain("no confidence interval")
+    expect(report).not.toMatch(/Independent estimate on `final_cases`:\n\n- score/)
   })
 })
 

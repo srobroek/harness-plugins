@@ -38,7 +38,7 @@ The example is a small search engine with four levers in four files (`index`, `c
    /ratchet make the search do less work without using much more memory
    ```
 
-   The agent reads the code and asks one round of questions: command, cases, metrics and roles, budgets, change and frozen paths, rigor, stop rules, and the pull request setting. For this example, answer with the values in `examples/ratchet-search/ratchet.config.json`, or tell the agent to use that file.
+   The agent reads the code and asks one round of questions: command, cases, metrics and roles, budgets, change and frozen paths, rigor, stop rules, and the pull request setting. For this example, answer with the values in `./ratchet.config.json` (the file sits in the scratch repo you are in now), or tell the agent to use that file.
 
 3. The agent calls `ratchet_init`. It creates the worktree and the branch `ratchet/search-tuning` from your current commit and writes the config. Rounds change files only in that worktree.
 
@@ -116,7 +116,7 @@ The agent cannot write `state.json` or `config.json` in a run: the plugin refuse
 }
 ```
 
-Keys the example leaves at their defaults: `batch` (`true`: one execution per variant and rep, cases in `RATCHET_CASES_FILE`), `policy` (`"ratchet"`, the only policy in this release), `stop.max_usd` (a spend cap in USD) and `prices` (`{ "provider/model": { "input": 3, "output": 15 } }`, USD per million tokens, used when a row has no `cost_usd` and pi has no price).
+Keys the example leaves at their defaults: `batch` (`false`: one execution per variant, case and rep; `true` runs every case in one execution per variant and rep, with the cases in `RATCHET_CASES_FILE`), `policy` (`"ratchet"`, the only policy in this release), `stop.max_usd` (a spend cap in USD) and `prices` (`{ "provider/model": { "input": 3, "output": 15 } }`, USD per million tokens, used when a row has no `cost_usd` and pi has no price).
 
 - **Metrics.** A `target` should improve; at least one must beat noise for a keep, and none may get worse beyond noise. A `guard` may get worse only within its `budget` against the baseline: `"5%"` is relative to the baseline mean, `0.2` is absolute. A `gate` is a boolean that must be true in every scored slot. A `track` is only reported. The default direction is `lower` for `wall_s`, `latency_s`, `cost_usd` and names ending in `_ms`, `_s`, `_bytes` or `_kb`, and `higher` for the rest.
 - **Split.** With `full` and at least ten cases, 40% of the cases form a held-out test split, stratified by `strata`. The analyzer sees train only. A keep needs the gain on both halves.
@@ -170,7 +170,7 @@ Manual smoke test in pi, on a scratch copy:
 - **"This session holds no approval."** Approval lives in the memory of the extension process. After `/reload` or a restart nothing launches and no gate runs until you approve again: the agent calls `ratchet_approve` and you see the same packet. If it equals the last approved packet, the run continues without a new baseline. A finish in that state still writes the report, but skips `final_cases` and the pull request; open it from the run branch.
 - **The Inbox is off or silent.** When `plannotator` is on `PATH`, the Inbox asks first. If it is missing, outside the supported versions (0.29.17 up to 0.30.0), or a reply cannot be read, the pi dialog asks instead. A question in the Inbox can wait up to 12 hours; do not call `ratchet_approve` again while it is open.
 - **The measurement never starts.** The detached worker needs `node` on `PATH`. A worker that did not start leaves a completion with the error, and the next poll reports it.
-- **A change was refused.** A file outside `change_paths`, or a changed frozen file, fails the attempt before it is measured. Revert the file, or call `ratchet_approve` again for a new approval of a changed command or grader. A change to the cases needs a new run.
+- **A change was refused.** A file outside `change_paths`, or a changed frozen file, fails the attempt before it is measured. Revert the file. A changed command or grader cannot be approved in place: the run rejects any changed packet, so start a new run with `ratchet_init` and a new run id, then pilot and approve it. A change to the cases needs a new run.
 - **"refused" decisions and missing slots.** With intervals on, each comparison needs at least two samples. Raise `reps` or the number of cases.
 - **No pull request.** The result is in the finish message and in `state.json` under `published`. `skipped`: no `origin` remote, or a host that is neither GitHub nor GitLab. `failed`: the push or the CLI failed (not logged in, no permission); the message has its output. Open the pull request from the run branch.
 - **Caps.** The pilot runs at most 5 cases and 3 reps. The runner keeps at most 5 MB of output per execution, though every `METRIC` and `GATE` line is parsed whatever the cap. A run stops at `max_rounds`, `max_wall` or `max_usd`; the report names the rule.

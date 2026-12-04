@@ -1041,6 +1041,8 @@ function validateConfig(raw) {
   const finalCases = r.final_cases === undefined ? [] : r.final_cases;
   if (!isStringList(finalCases))
     errors.push("final_cases must be a list of ids");
+  else if (new Set(finalCases).size !== finalCases.length)
+    errors.push("final_cases must not repeat an id");
   else if (isStringList(cases) && finalCases.some((c) => cases.includes(c)))
     errors.push("final_cases must not overlap cases");
   const policy = r.policy === undefined ? "ratchet" : r.policy;
@@ -1628,6 +1630,14 @@ var delta = (t) => {
   const ci = t.lower !== null && t.upper !== null ? ` [${fmt(t.lower, 3)}, ${fmt(t.upper, 3)}]` : "";
   return `${t.name} ${sign}${fmt(t.delta, 3)}${ci} ${t.verdict}`;
 };
+function verdictLines(targets, subject) {
+  const down = targets.filter((t) => t.verdict === "down");
+  if (down.length > 0)
+    return ["", `${subject} regressed on ${down.map((t) => t.name).join(", ")}. The report does not recommend merging it.`];
+  if (targets.length > 0 && targets.every((t) => t.verdict !== "up"))
+    return ["", `${subject} is within noise. The report does not recommend merging it.`];
+  return [];
+}
 var cell = (s) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
 function roundTable(rounds) {
   const rows = rounds.map((r) => {
@@ -1672,17 +1682,13 @@ function buildReportMd(input) {
     lines.push(`Measured on ${input.result.scope === "test" ? "the test split" : "all cases"}:`, "");
     for (const t of input.result.targets)
       lines.push(`- ${delta(t)}`);
-    const noise = input.result.targets.length > 0 && input.result.targets.every((t) => t.verdict !== "up");
-    if (noise)
-      lines.push("", "The result is within noise. The report does not recommend merging it.");
+    lines.push(...verdictLines(input.result.targets, "The result"));
   }
   if (input.finalResult) {
     lines.push("", "Independent estimate on `final_cases`:", "");
     for (const t of input.finalResult.targets)
       lines.push(`- ${delta(t)}`);
-    const finalNoise = input.finalResult.targets.length > 0 && input.finalResult.targets.every((t) => t.verdict !== "up");
-    if (finalNoise)
-      lines.push("", "The independent estimate on `final_cases` is within noise. The report does not recommend merging it.");
+    lines.push(...verdictLines(input.finalResult.targets, "The independent estimate on `final_cases`"));
   } else if (input.finalStatus && input.finalStatus.state !== "measured") {
     lines.push("", `Independent estimate on \`final_cases\`: ${input.finalStatus.state}. ${input.finalStatus.note}`);
     if (input.finalStatus.state === "inconclusive")
@@ -2336,9 +2342,16 @@ function resolveDestination(repo, runner, force = {}) {
   const fetched = runner("git", ["remote", "get-url", "origin"], repo);
   if (fetched.code !== 0)
     return { ok: false, reason: "the repository has no origin remote" };
-  const pushed = runner("git", ["remote", "get-url", "--push", "origin"], repo);
-  if (pushed.code !== 0)
+  const allFetch = runner("git", ["remote", "get-url", "--all", "origin"], repo);
+  const allPush = runner("git", ["remote", "get-url", "--push", "--all", "origin"], repo);
+  const lines = (r) => r.code === 0 ? r.stdout.split(`
+`).map((l) => l.trim()).filter((l) => l !== "") : [];
+  const effective = lines(allPush).length > 0 ? lines(allPush) : lines(allFetch);
+  if (effective.length === 0)
     return { ok: false, reason: "the push URL of origin cannot be read" };
+  if (effective.length > 1)
+    return { ok: false, reason: `origin has ${effective.length} push destinations (${effective.map(publicUrl).join(", ")}); a push would write to all of them` };
+  const pushed = { code: 0, stdout: effective[0], stderr: "" };
   const fetchUrl = publicUrl(fetched.stdout);
   const pushUrl = publicUrl(pushed.stdout);
   if (force.forge && force.repo)
@@ -3570,7 +3583,7 @@ function capReason(caps, nowMs) {
   if (deadlineAtMs !== null && nowMs >= deadlineAtMs)
     return "max_wall";
   if (maxUsd !== null) {
-    const spend = runSpend(caps.runDir, { overrides: prices });
+    const spend = runSpend(caps.runDir, { overrides: prices, registry: caps.registry });
     if (spend.usd >= maxUsd)
       return "max_usd";
     if (spend.unpriced.length > 0)
@@ -4939,7 +4952,9 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
       pr = { status: "off", detail: "pr is off in the run config" };
     else if (!approved)
       pr = { status: "skipped", detail: `${blocked}; open the pull request from the run branch` };
-    else {
+    else if (this.launchBlocker(this.state()) !== undefined) {
+      pr = { status: "skipped", detail: `${this.launchBlocker(this.state())}; the approved setup no longer holds, so nothing was pushed. Open the pull request from the run branch` };
+    } else {
       pr = openPullRequest({
         repo: s.worktree,
         branch: s.branch,
@@ -4972,7 +4987,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     const ws = this.ws(s);
     const now = () => this.deps.now();
     const elapsed = activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs });
-    const caps = { stopFile: join6(this.dir, "final.stop"), runDir: this.dir, limits: { deadlineAtMs: now() + Math.max(0, c.stop.maxWallMs - elapsed), maxUsd: c.stop.maxUsd, prices: this.priceTable(c) } };
+    const caps = { stopFile: join6(this.dir, "final.stop"), runDir: this.dir, limits: { deadlineAtMs: now() + Math.max(0, c.stop.maxWallMs - elapsed), maxUsd: c.stop.maxUsd, prices: this.priceTable(c) }, registry: this.deps.registry };
     const already = capReason(caps, now());
     if (already)
       return { result: null, status: { state: "skipped", note: `final_cases were not measured: the ${already} limit was already reached, so no budget remains.` } };
@@ -5034,6 +5049,11 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     const slots = expected(c.finalCases, k.reps);
     const targets = c.metrics.filter((m) => m.role === "target").map((m) => m.name);
     const settings = { ...this.settings(s, c, k, false), cases: c.finalCases, split: null };
+    if (k.intervals && problems.length === 0) {
+      const noInterval = c.metrics.filter((m) => m.role === "target").filter((m) => !hasInterval(comparisonFor(m.direction, m.name, cand, base, c.finalCases, { singleCase: c.finalCases.length === 1, interleaved: false })));
+      if (noInterval.length > 0)
+        problems.push(`no confidence interval can be computed for ${noInterval.map((m) => m.name).join(", ")} from ${c.finalCases.length} case(s) at ${k.reps} rep(s); add final_cases or reps`);
+    }
     for (const [name, rows] of [["baseline", base], ["best", cand]]) {
       const missing = missingForRows(slots, rows);
       if (missing.length > 0)

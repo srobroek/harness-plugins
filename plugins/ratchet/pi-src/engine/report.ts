@@ -86,6 +86,14 @@ const delta = (t: TargetDelta): string => {
   return `${t.name} ${sign}${fmt(t.delta, 3)}${ci} ${t.verdict}`
 }
 
+/** Regressions are named apart from noise; any regressing target keeps the no-merge warning, whatever else improved. */
+function verdictLines(targets: readonly TargetDelta[], subject: string): string[] {
+  const down = targets.filter((t) => t.verdict === "down")
+  if (down.length > 0) return ["", `${subject} regressed on ${down.map((t) => t.name).join(", ")}. The report does not recommend merging it.`]
+  if (targets.length > 0 && targets.every((t) => t.verdict !== "up")) return ["", `${subject} is within noise. The report does not recommend merging it.`]
+  return []
+}
+
 const cell = (s: string): string => s.replace(/\|/g, "\\|").replace(/\n/g, " ")
 
 function roundTable(rounds: readonly RoundRecord[]): string[] {
@@ -133,14 +141,12 @@ export function buildReportMd(input: ReportInput): string {
   else {
     lines.push(`Measured on ${input.result.scope === "test" ? "the test split" : "all cases"}:`, "")
     for (const t of input.result.targets) lines.push(`- ${delta(t)}`)
-    const noise = input.result.targets.length > 0 && input.result.targets.every((t) => t.verdict !== "up")
-    if (noise) lines.push("", "The result is within noise. The report does not recommend merging it.")
+    lines.push(...verdictLines(input.result.targets, "The result"))
   }
   if (input.finalResult) {
     lines.push("", "Independent estimate on `final_cases`:", "")
     for (const t of input.finalResult.targets) lines.push(`- ${delta(t)}`)
-    const finalNoise = input.finalResult.targets.length > 0 && input.finalResult.targets.every((t) => t.verdict !== "up")
-    if (finalNoise) lines.push("", "The independent estimate on `final_cases` is within noise. The report does not recommend merging it.")
+    lines.push(...verdictLines(input.finalResult.targets, "The independent estimate on `final_cases`"))
   } else if (input.finalStatus && input.finalStatus.state !== "measured") {
     lines.push("", `Independent estimate on \`final_cases\`: ${input.finalStatus.state}. ${input.finalStatus.note}`)
     if (input.finalStatus.state === "inconclusive") lines.push("", "The independent estimate is inconclusive. The report does not recommend merging until it is measured completely.")
