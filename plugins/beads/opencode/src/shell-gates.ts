@@ -248,14 +248,14 @@ async function decide(original: string, cwd: string, deps: ShellGateDeps): Promi
   const crossRepo = on("bd-embedded-write-lock")
     ? ledgerWriteRefusal(command, cwd, deps.env, { configuredStore: deps.configuredStore })
     : undefined
-  if (crossRepo !== undefined) return block("bd-embedded-write-lock", crossRepo, "use the right `workdir`, or assign BEADS_DIR in the command line itself, then retry")
+  if (crossRepo !== undefined) return block("bd-embedded-write-lock", crossRepo, "start the command with a literal `cd <repository> &&` (or use the right `workdir` where the harness has one), or assign BEADS_DIR in the command line itself, then retry")
 
   if (on("pr-bead-link-gate")) {
     const decision = decidePrBeadLink(parsed, cwd, {
       control: deps.repositoryControl ?? repositoryControlFor,
       env: deps.env,
-      note: () => {
-        const ledger = findLedger(cwd)
+      note: (dir) => {
+        const ledger = findLedger(dir)
         return ledger === undefined ? undefined : describeLedger(ledger)
       },
     })

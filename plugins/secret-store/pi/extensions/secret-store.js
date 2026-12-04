@@ -18,6 +18,8 @@ import { basename, isAbsolute, join, relative, resolve } from "path";
 // lib/src/shell-tokenizer.ts
 var SEPARATORS = new Set([";", "&", "|", "(", ")", `
 `]);
+var DOUBLE_QUOTE_ESCAPES = new Set(["$", "`", '"', "\\", `
+`]);
 
 // lib/src/command-words.ts
 var NONE = new Set;

@@ -1,0 +1,29 @@
+{
+  "name": "@srobroek/pi-child-gates",
+  "version": "1.0.0",
+  "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/srobroek/harness-plugins.git",
+    "directory": "plugins/child-gates/pi"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "child-gates-plan.js",
+    "extensions"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/child-gates.js"
+    ]
+  }
+}

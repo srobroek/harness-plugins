@@ -17,11 +17,7 @@
       "commit-msg": "commit-msg"
     },
     "piEntries": {
-      "safety": "safety",
-      "child-gates": "child-gates"
-    },
-    "piScripts": {
-      "child-gates-plan": "child-gates-plan"
+      "safety": "safety"
     },
     "companions": [
       {

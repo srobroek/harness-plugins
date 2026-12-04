@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
-import type { ParsedCommand } from "@srobroek/opencode-lib/beads-shell"
+import { leadingCd, type ParsedCommand } from "@srobroek/opencode-lib/beads-shell"
 import {
   ACCEPTED_FORMS,
   beadIn,
@@ -55,8 +55,8 @@ export function beadsActive(dir: string): boolean {
 
 export type RepositoryControl = { kind: "controlled" } | { kind: "uncontrolled" } | { kind: "unknown"; reason: string }
 
-/** Names the ledger the gate read; called only when the gate is about to refuse. */
-export type LedgerNote = () => string | undefined
+/** Names the ledger the gate read from `dir`; called only when the gate is about to refuse. */
+export type LedgerNote = (dir: string) => string | undefined
 
 /**
  * The permission lookup deliberately fails closed: today's catch silently passed, but
@@ -124,14 +124,13 @@ export function repositoryControlled(repo: string | null): RepositoryControl {
  *
  * The ledger is the one at `cwd`, unless the command names a repository other than the checkout:
  * a PR for another repository is judged by that repository's own committed `.beads` (its default
- * branch), so a retired or absent ledger there is not overridden by the session's directory.
+ * branch), so neither a ledger at `cwd` nor its absence decides for that repository.
  */
 export function repositoryControlFor(repo: string | null, cwd: string, lookups: TargetLookups = systemLookups): boolean | RepositoryControl {
-  if (!beadsActive(cwd)) return false
-  if (repo === null) return repositoryControlled(lookups.checkout(cwd))
+  const local = beadsActive(cwd)
+  if (repo === null) return local ? repositoryControlled(lookups.checkout(cwd)) : false
   const checkout = lookups.checkout(cwd)
-  if (checkout !== null && sameRepository(repo, checkout)) return repositoryControlled(repo)
-  if (checkout === null) return repositoryControlled(repo)
+  if (checkout === null || sameRepository(repo, checkout)) return local ? repositoryControlled(repo) : false
   return lookups.target(repo)
 }
 
@@ -258,7 +257,11 @@ export function decidePrBeadLink(parsed: ParsedCommand, cwd: string, deps: PrBea
   const env = deps.env ?? {}
   const found = scanCreate(parsed, env)
   if (!found.may) return null
-  const read = readPrCreate(parsed.command, readBodyFile(cwd))
+  // `cd DIR && gh pr create ...` runs gh in DIR: judge its ledger, checkout and body file there.
+  const lead = leadingCd(parsed.command, cwd)
+  const dir = lead.kind === "dir" ? lead.dir : cwd
+  const command = lead.kind === "dir" ? parsed.command.slice(lead.length) : parsed.command
+  const read = readPrCreate(command, readBodyFile(dir))
   if (read.kind === "form" && beadIn(read.body.text) !== undefined) return null
   // gh's own order: the command's --repo, else GH_REPO, else the checkout (null). An empty GH_REPO is unset.
   const inherited = env.GH_REPO === undefined || env.GH_REPO === "" ? null : env.GH_REPO
@@ -270,7 +273,7 @@ export function decidePrBeadLink(parsed: ParsedCommand, cwd: string, deps: PrBea
       : [...found.api.map((target) => target.repo), ...(found.other || found.api.length === 0 ? [inherited] : [])]
   let control: boolean | RepositoryControl = false
   for (const repo of new Set(repos)) {
-    const result = deps.control(repo, cwd)
+    const result = deps.control(repo, dir)
     if (result === false || (result !== true && result.kind === "uncontrolled")) continue
     control = result
     break
@@ -284,7 +287,7 @@ export function decidePrBeadLink(parsed: ParsedCommand, cwd: string, deps: PrBea
     control !== true && control.kind === "unknown"
       ? `${control.reason}. A PR must name a bead, in an exact form, while repository control is unknown. `
       : ""
-  const note = deps.note?.()
+  const note = deps.note?.(dir)
   return {
     block: true,
     reason: `${unknown}${subject}${note === undefined ? "" : ` ${note}`}`,

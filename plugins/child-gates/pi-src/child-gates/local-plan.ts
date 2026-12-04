@@ -58,7 +58,7 @@ export function buildLocalPlan({
 }
 
 /** The package that ships child-gates, and the manifest path of its extension. */
-export const CHILD_GATES_PACKAGE = "@srobroek/pi-safety"
+export const CHILD_GATES_PACKAGE = "@srobroek/pi-child-gates"
 const CHILD_GATES_FILE = /(?:^|\/)extensions\/child-gates\.js$/
 
 /** Whether child-gates itself is registered here and kept by the package settings pi applies. */
