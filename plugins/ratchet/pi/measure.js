@@ -7,7 +7,7 @@ import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 import { spawn } from "child_process";
 import { createHash as createHash2 } from "crypto";
 import { existsSync as existsSync2, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync2, realpathSync as realpathSync2, renameSync, rmSync, writeFileSync } from "fs";
-import { isAbsolute, join as join2, relative, resolve as resolve2 } from "path";
+import { dirname as dirname2, isAbsolute, join as join2, relative, resolve as resolve2 } from "path";
 import { StringDecoder } from "string_decoder";
 
 // plugins/ratchet/pi-src/engine/rows.ts
@@ -288,6 +288,23 @@ function identityOf(path) {
   return { root: realpathSync(path), gitDir, gitDirId: `${st.dev}:${st.ino}` };
 }
 var real = (p) => realpathSync(p);
+function findNestedGit(root) {
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.name === ".git") {
+        if (dir !== root)
+          return full;
+        continue;
+      }
+      if (entry.isDirectory())
+        stack.push(full);
+    }
+  }
+  return;
+}
 function assertRunWorktree(ws, opts) {
   const refuse = (why) => {
     throw new Error(`${ws.path} is not the run worktree (${why}); refusing`);
@@ -323,6 +340,9 @@ function assertRunWorktree(ws, opts) {
 `).filter((line) => line !== "" && !line.startsWith("-"));
   if (submodules.length > 0)
     refuse(`it has initialized submodules (${submodules.length}); repositories with initialized submodules are not supported in v1`);
+  const foundNested = findNestedGit(path);
+  if (foundNested !== undefined)
+    refuse(`a nested Git repository or worktree exists at ${foundNested}`);
   if (!git(ws.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${ws.branch}`], { allowFail: true }))
     refuse(`branch ${ws.branch} no longer exists`);
   if (entries.some((e) => e !== entry && e.branch === `refs/heads/${ws.branch}`))
@@ -761,10 +781,12 @@ function publishRows(file, slots, fresh) {
 ` : "");
   renameSync(tmp, file);
 }
-function freshOutDir(parent) {
+function freshOutDir(parent, alsoAvoid) {
   mkdirSync2(parent, { recursive: true });
   for (let n = 0;; n++) {
     const dir = join2(parent, String(n));
+    if (alsoAvoid !== undefined && existsSync2(join2(alsoAvoid, String(n))))
+      continue;
     try {
       mkdirSync2(dir);
       return dir;
@@ -863,6 +885,105 @@ function writeManifest(staged, schedule) {
   writeFileSync(tmp, JSON.stringify(manifest));
   renameSync(tmp, join2(staged, MANIFEST));
 }
+function stagedSlots(dir) {
+  const keys = new Set;
+  for (const name of ["results.jsonl", "errors.jsonl"]) {
+    const file = join2(dir, name);
+    if (!existsSync2(file))
+      continue;
+    for (const line of readFileSync2(file, "utf8").split(`
+`)) {
+      try {
+        const row = JSON.parse(line);
+        if (typeof row.case === "string" && typeof row.rep === "number")
+          keys.add(slotKey(row));
+      } catch {}
+    }
+  }
+  return keys;
+}
+var commitFile = (runDir, stage) => join2(resolve2(runDir), ".commits", `${stage}.json`);
+var oldDir = (runDir, stage) => join2(resolve2(runDir), ".commits", `${stage}.old`);
+function rowsOf(file, slots) {
+  if (!existsSync2(file))
+    return [];
+  const rows = [];
+  for (const line of readFileSync2(file, "utf8").split(`
+`)) {
+    try {
+      const row = JSON.parse(line);
+      if (typeof row.case === "string" && typeof row.rep === "number" && slots.has(slotKey(row)))
+        rows.push(row);
+    } catch {}
+  }
+  return rows;
+}
+var subdirs = (dir) => existsSync2(dir) ? readdirSync2(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : [];
+function mergeVariant(staged, live, old, scheduled) {
+  if (!existsSync2(live)) {
+    mkdirSync2(dirname2(live), { recursive: true });
+    renameSync(staged, live);
+    return;
+  }
+  const out = join2(staged, "out");
+  for (const seg of subdirs(out))
+    for (const rep of subdirs(join2(out, seg)))
+      for (const attempt of subdirs(join2(out, seg, rep))) {
+        const from = join2(out, seg, rep, attempt);
+        const target = join2(live, "out", seg, rep, attempt);
+        mkdirSync2(dirname2(target), { recursive: true });
+        if (existsSync2(target)) {
+          const aside = join2(old, "out", seg, rep, attempt);
+          mkdirSync2(dirname2(aside), { recursive: true });
+          rmSync(aside, { recursive: true, force: true });
+          renameSync(target, aside);
+        }
+        renameSync(from, target);
+      }
+  const have = stagedSlots(staged);
+  const slots = new Set([...scheduled].filter((k) => have.has(k)));
+  for (const name of ["results.jsonl", "errors.jsonl", "traces.jsonl"]) {
+    const from = join2(staged, name);
+    const to = join2(live, name);
+    if (!existsSync2(from) && !existsSync2(to))
+      continue;
+    publishRows(to, slots, rowsOf(from, slots));
+  }
+}
+function applyCommit(runDir, stage) {
+  let record;
+  try {
+    record = JSON.parse(readFileSync2(commitFile(runDir, stage), "utf8"));
+  } catch {
+    return;
+  }
+  const staged = stageDir(runDir, stage);
+  const old = oldDir(runDir, stage);
+  const scheduled = record.slots ?? readManifest(staged)?.variants ?? {};
+  for (const variant of record.variants) {
+    if (!STAGE_NAME.test(variant) || variant.includes(".."))
+      continue;
+    const from = join2(staged, variant);
+    if (!existsSync2(from))
+      continue;
+    const slots = new Set((scheduled[variant] ?? []).map(slotKey));
+    mergeVariant(from, join2(resolve2(runDir), variant), join2(old, variant), slots);
+  }
+  rmSync(old, { recursive: true, force: true });
+  rmSync(staged, { recursive: true, force: true });
+  rmSync(commitFile(runDir, stage), { force: true });
+}
+function recoverPromotions(runDir) {
+  const dir = join2(resolve2(runDir), ".commits");
+  if (!existsSync2(dir))
+    return;
+  for (const name of readdirSync2(dir))
+    if (name.endsWith(".json")) {
+      const stage = name.slice(0, -".json".length);
+      if (STAGE_NAME.test(stage))
+        applyCommit(runDir, stage);
+    }
+}
 var worktreeLocks = new Map;
 async function lockWorktree(key) {
   const before = worktreeLocks.get(key) ?? Promise.resolve();
@@ -880,6 +1001,7 @@ async function lockWorktree(key) {
   };
 }
 async function runMeasurement(cfg) {
+  recoverPromotions(cfg.runDir);
   const runDir = cfg.stage === undefined ? resolve2(cfg.runDir) : stageDir(cfg.runDir, cfg.stage);
   const sharedCheckout = checkArms(cfg);
   const scored = new Map;
@@ -925,7 +1047,8 @@ async function runMeasurement(cfg) {
     ctl.abort();
   };
   const runLocked = async (unit) => {
-    const outDir = freshOutDir(join2(runDir, unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0]), String(unit.rep)));
+    const outRel = join2(unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0]), String(unit.rep));
+    const outDir = freshOutDir(join2(runDir, outRel), cfg.stage === undefined ? undefined : join2(resolve2(cfg.runDir), outRel));
     const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }));
     const env = stripGitLocalVars({
       ...process.env,
@@ -1162,9 +1285,9 @@ function runSpend(runDir, book) {
 
 // plugins/ratchet/pi-src/state.ts
 import { existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync2 } from "fs";
-import { dirname as dirname2, join as join4 } from "path";
+import { dirname as dirname3, join as join4 } from "path";
 function writeJsonAtomic(file, data) {
-  mkdirSync4(dirname2(file), { recursive: true });
+  mkdirSync4(dirname3(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
   writeFileSync2(tmp, `${JSON.stringify(data, null, 2)}
 `);
