@@ -414,8 +414,8 @@ session API for any of that. A pi-subagents reviewer's answer would live only
 in the extension's memory and in files that the model can write. On pi,
 `/autopilot --allow self-review` and an arm with `self-review` are refused.
 
-On pi, a merge rests on a GitHub review from another account or on the PR
-author's `VERDICT: APPROVE <sha>` comment.
+On pi, a merge rests on one of two records: a GitHub review from another
+account, or the PR author's `VERDICT: APPROVE <sha>` comment.
 
 The pi tree ships `SKILL.pi.md` as its skill. It describes the timer tick, the
 missing child view and the merge rules above.

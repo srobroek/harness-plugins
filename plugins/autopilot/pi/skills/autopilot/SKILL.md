@@ -125,16 +125,20 @@ When the PR author's account is the only account, do these steps:
 
 Merge only through `autopilot_merge({ pr, sha, method })` with the SHA the
 reviewer approved. Never run `gh pr merge` in a shell. Without `--allow merge`
-the plugin refuses the merge and logs a blocker. Pass the
-repository's documented merge method (see AGENTS.md, CONTRIBUTING or the
-README; `squash`, `rebase` or `merge`), never a guess: the tool refuses a
-method the repository does not allow. It also refuses when the head moved, the
-approval is for another SHA, a required check is not green, branch protection
-or rulesets cannot be read, or the base branch uses a merge queue: after a
-moved head or a bad approval, re-review the new head; for the rest, log a
-blocker and park the item. Report a merge only when the tool says merged; the
-tool re-reads the PR to confirm it. A deployment (stack create,
-update or delete) needs `--allow deploy`.
+the plugin refuses the merge and logs a blocker.
+
+Pass the merge method that the repository documents in AGENTS.md, CONTRIBUTING
+or the README: `squash`, `rebase` or `merge`. Never guess. `autopilot_merge`
+returns a refusal in these cases:
+
+- The repository does not allow the method.
+- The head moved, or the approval is for another SHA. Re-review the new head.
+- A required check is not green, the tool cannot read branch protection or
+  rulesets, or the base branch uses a merge queue. Log a blocker and park the item.
+
+When the tool says merged, report the merge. The
+tool re-reads the PR to confirm the merge. A deployment (stack create, update or delete) needs
+`--allow deploy`.
 
 ## Lanes
 
