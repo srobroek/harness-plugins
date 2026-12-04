@@ -3,6 +3,8 @@
  * Values are oriented so that higher is better. `seq` orders members by age: a lower `seq` is older.
  */
 
+import { toleranceFor } from "./tolerance.ts"
+
 export type Point = { id: string; seq: number; values: readonly number[] }
 
 const compareTarget = (t: number) => (a: Point, b: Point) => {
@@ -94,7 +96,7 @@ export function canonicalSum(terms: readonly number[]): number {
 
 /**
  * Evict members until at most `cap` remain. Each step removes the member with the smallest crowding
- * distance; ties go to the newest member. The extremes of each target are protected while they fit in
+ * distance; scores within 8 ULP of the smallest are tied and go to the newest member. The extremes of each target are protected while they fit in
  * the cap. When the extremes alone exceed the cap, the victim is chosen among them by their finite
  * crowding distance, computed without the infinity.
  */
@@ -106,13 +108,11 @@ export function evictToCap<T extends Point>(points: readonly T[], cap: number): 
     const crowded = extremes.size > cap
     const distance = crowdingDistances(kept, { infinite: !crowded })
     const pool = crowded ? kept.filter((p) => extremes.has(p.id)) : kept
-    let victim = pool[0]
-    for (const p of pool) {
-      if (!victim) break
-      const d = distance.get(p.id) ?? 0
-      const v = distance.get(victim.id) ?? 0
-      if (d < v || (d === v && p.seq > victim.seq)) victim = p
-    }
+    // Scores within rounding of the smallest are tied (3/5 summed in two orders differs by an ULP): newest goes.
+    const scores = pool.map((p) => ({ p, d: distance.get(p.id) ?? 0 }))
+    const least = scores.reduce((m, x) => Math.min(m, x.d), Infinity)
+    const tol = Number.isFinite(least) ? toleranceFor(least) : 0
+    const victim = scores.filter((x) => x.d <= least + tol).reduce<T | undefined>((v, x) => (v === undefined || x.p.seq > v.seq ? x.p : v), undefined)
     if (!victim) break
     kept.splice(kept.indexOf(victim), 1)
     evicted.push(victim)
