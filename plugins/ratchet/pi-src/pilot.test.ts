@@ -61,14 +61,21 @@ describe("pilotTable", () => {
     wallPerExecutionS: 2,
     usdPerExecution: 0.01,
   }
-  test("lists all three presets, and the MDE falls with more reps", () => {
+  test("lists all three presets", () => {
     const table = pilotTable(input)
     expect(table.map((r) => r.preset)).toEqual(["light", "medium", "full"])
-    const medium = table[1]?.threshold.score as number
-    const full = table[2]?.threshold.score as number
     expect(table[0]?.kind).toBe("min_effect")
-    expect(medium).toBeGreaterThan(full)
-    expect(full).toBeGreaterThan(0)
+    // The engine reports no MDE for a Welch comparison under 5 reps per arm, so medium shows none.
+    expect(table[1]?.threshold.score).toBeNull()
+    expect(table[2]?.threshold.score).toBeGreaterThan(0)
+  })
+  test("the MDE falls with more reps", () => {
+    const more = resolveRigor("full", { reps: 10 }, { metrics: [{ name: "score", role: "target" }], caseCount: 1, hasFinalCases: false })
+    if (!more.ok) throw new Error("rigor")
+    const five = pilotTable(input)[2]?.threshold.score as number
+    const ten = pilotTable({ ...input, presets: [{ name: "full", knobs: more.knobs }] })[0]?.threshold.score as number
+    expect(five).toBeGreaterThan(ten)
+    expect(ten).toBeGreaterThan(0)
   })
   test("reports time and spend of a round and of a run", () => {
     const full = pilotTable(input)[2]

@@ -332,8 +332,8 @@ function welchComparison(direction, candidate, reference) {
 function pairedCaseDifferences(direction, metric, candidate, reference) {
   const out = [];
   for (const caseId of Object.keys(candidate).sort()) {
-    const a = candidate[caseId]?.[metric];
-    const b = reference[caseId]?.[metric];
+    const a = Object.hasOwn(candidate, caseId) ? candidate[caseId]?.[metric] : undefined;
+    const b = Object.hasOwn(reference, caseId) ? reference[caseId]?.[metric] : undefined;
     if (a === undefined || b === undefined)
       continue;
     out.push({ caseId, diff: orient(direction, a - b) });
@@ -373,17 +373,26 @@ function holm(p, alpha) {
   });
   return { adjusted, reject: adjusted.map((a) => a <= alpha) };
 }
+function missingComparisons(targets, options) {
+  const missing = [];
+  for (const t of targets) {
+    for (const split of options.requiredSplits ?? [])
+      if (t.splits[split] === undefined)
+        missing.push({ target: t.name, split, n: 0 });
+    for (const [split, c] of Object.entries(t.splits)) {
+      if (c === undefined)
+        continue;
+      if (c.n < 1 || !Number.isFinite(c.mean) || options.intervals && !hasInterval(c))
+        missing.push({ target: t.name, split, n: c.n });
+    }
+  }
+  return missing;
+}
 function evaluateTargets(targets, options) {
   const { alpha, intervals } = options;
-  if (intervals) {
-    const missing = [];
-    for (const t of targets)
-      for (const [split, c] of Object.entries(t.splits))
-        if (c !== undefined && !hasInterval(c))
-          missing.push({ target: t.name, split, n: c.n });
-    if (missing.length > 0)
-      return { ok: false, reason: "insufficient_samples", missing };
-  }
+  const missing = missingComparisons(targets, options);
+  if (missing.length > 0)
+    return { ok: false, reason: "insufficient_samples", missing };
   const splitNames = [...new Set(targets.flatMap((t) => Object.keys(t.splits)))].sort();
   const perSplitUp = new Map;
   const perSplitDown = new Map;
@@ -433,24 +442,6 @@ function evaluateTargets(targets, options) {
   });
   return { ok: true, targets: out };
 }
-function mdeFromStandardError(se, df, alpha, tests = 1, power = 0.8) {
-  if (!(df > 0) || !(se >= 0))
-    return Number.NaN;
-  return (tQuantile(1 - alpha / tests, df) + tQuantile(power, df)) * se;
-}
-function mdePaired(sd, n, alpha, tests = 1, power = 0.8) {
-  if (n < 2)
-    return Number.NaN;
-  return mdeFromStandardError(sd / Math.sqrt(n), n - 1, alpha, tests, power);
-}
-function mdeWelch(sdCandidate, nCandidate, sdReference, nReference, alpha, tests = 1, power = 0.8) {
-  if (nCandidate < 2 || nReference < 2)
-    return Number.NaN;
-  const qA = sdCandidate ** 2 / nCandidate;
-  const qB = sdReference ** 2 / nReference;
-  const df = qA + qB === 0 ? nCandidate + nReference - 2 : (qA + qB) ** 2 / (qA ** 2 / (nCandidate - 1) + qB ** 2 / (nReference - 1));
-  return mdeFromStandardError(Math.sqrt(qA + qB), df, alpha, tests, power);
-}
 
 // plugins/ratchet/pi-src/engine/budget.ts
 function parseBudget(input) {
@@ -459,22 +450,38 @@ function parseBudget(input) {
   }
   const text = input.trim();
   const relative = /^(\d+(?:\.\d+)?|\.\d+)\s*%$/.exec(text);
-  if (relative)
-    return { ok: true, budget: { kind: "relative", fraction: Number(relative[1]) / 100 } };
-  if (/^(\d+(?:\.\d+)?|\.\d+)$/.test(text))
-    return { ok: true, budget: { kind: "absolute", amount: Number(text) } };
+  if (relative) {
+    const fraction = Number(relative[1]) / 100;
+    if (Number.isFinite(fraction))
+      return { ok: true, budget: { kind: "relative", fraction } };
+    return { ok: false, reason: `budget "${input}" is not a finite number` };
+  }
+  if (/^(\d+(?:\.\d+)?|\.\d+)$/.test(text)) {
+    const amount = Number(text);
+    if (Number.isFinite(amount))
+      return { ok: true, budget: { kind: "absolute", amount } };
+    return { ok: false, reason: `budget "${input}" is not a finite number` };
+  }
   return { ok: false, reason: `cannot read budget "${input}": use a percentage such as 5% or a number such as 0.2` };
 }
 function resolveBudget(budget, baselineMean) {
   if (budget.kind === "absolute")
-    return { ok: true, limit: budget.amount };
+    return Number.isFinite(budget.amount) && budget.amount >= 0 ? { ok: true, limit: budget.amount } : { ok: false, reason: "a budget must be a non-negative finite number" };
   if (!Number.isFinite(baselineMean) || baselineMean === 0)
     return { ok: false, reason: "a relative budget needs a baseline mean other than 0; use an absolute budget" };
   const scale = Math.abs(baselineMean);
-  return { ok: true, limit: budget.fraction * scale, scale };
+  const limit = budget.fraction * scale;
+  if (!Number.isFinite(limit))
+    return { ok: false, reason: "the relative budget scaled by the baseline mean is not finite" };
+  return { ok: true, limit, scale };
 }
 function checkGuard(splits, limit, options) {
   const entries = Object.entries(splits).filter((e) => e[1] !== undefined);
+  const absent = (options.requiredSplits ?? []).filter((split) => splits[split] === undefined);
+  if (absent.length > 0)
+    return { ok: false, reason: "insufficient_samples", splits: absent };
+  if (entries.length === 0)
+    return { ok: false, reason: "insufficient_samples", splits: [] };
   if (options.intervals) {
     const short = entries.filter(([, c]) => !hasInterval(c)).map(([split]) => split);
     if (short.length > 0)
@@ -499,8 +506,6 @@ function isTimingLike(name) {
   return name === "wall_s" || name.endsWith("_ms") || name.endsWith("_s") || name.startsWith("latency_") || name.endsWith("_per_s") || name.endsWith("_tps");
 }
 function defaultDirection(name) {
-  if (name.endsWith("_per_s") || name.endsWith("_tps"))
-    return "higher";
   if (name === "wall_s" || name === "latency_s" || name === "cost_usd")
     return "lower";
   if (/(_ms|_s|_bytes|_kb)$/.test(name))
@@ -574,17 +579,65 @@ function resolveRigor(preset, overrides, context) {
   return errors.length > 0 ? { ok: false, errors } : { ok: true, knobs };
 }
 function armsPerRound(opts) {
-  if (!opts.interleave)
-    return 1;
-  return 2 + (opts.remeasureBaseline && !opts.parentIsBaseline ? 1 : 0);
+  const baselineIsParentArm = opts.interleave && opts.parentIsBaseline;
+  return (opts.interleave ? 2 : 1) + (opts.remeasureBaseline && !baselineIsParentArm ? 1 : 0);
 }
 function remeasuresBaselineInRound(knobs, round) {
   return knobs.baselineRemeasureEvery !== null && round % knobs.baselineRemeasureEvery === 0;
 }
 
+// plugins/ratchet/pi-src/engine/spend.ts
+var NANO = 1e9;
+var toNanoUsd = (usd) => Math.round(usd * NANO);
+var fromNanoUsd = (nano) => nano / NANO;
+var isPrice = (p) => p !== undefined && Number.isFinite(p.input) && Number.isFinite(p.output) && p.input >= 0 && p.output >= 0;
+function priceRow(row, book) {
+  if (typeof row.cost_usd === "number")
+    return { kind: "reported", usd: row.cost_usd };
+  const model = row.model;
+  if (model === undefined) {
+    return row.usage === undefined ? { kind: "none", usd: 0 } : { kind: "unpriced", model: "(none)", reason: "no_model" };
+  }
+  if (row.usage === undefined)
+    return { kind: "unpriced", model, reason: "no_usage" };
+  const own = book.overrides !== undefined && Object.hasOwn(book.overrides, model) ? book.overrides[model] : undefined;
+  const price = own ?? book.registry?.(model);
+  if (!isPrice(price))
+    return { kind: "unpriced", model, reason: "no_price" };
+  const usd = ((row.usage.input ?? 0) * price.input + (row.usage.output ?? 0) * price.output) / 1e6;
+  return { kind: "priced", usd, model };
+}
+function totalSpend(rows, book) {
+  const total = { usd: 0, unpricedModels: [], reported: 0, priced: 0, unpriced: 0 };
+  let nano = 0;
+  const models = new Set;
+  for (const row of rows) {
+    const p = priceRow(row, book);
+    if (p.kind === "reported")
+      total.reported += 1;
+    else if (p.kind === "priced")
+      total.priced += 1;
+    else if (p.kind === "unpriced") {
+      total.unpriced += 1;
+      models.add(p.model);
+    }
+    if (p.kind !== "unpriced")
+      nano += toNanoUsd(p.usd);
+  }
+  total.usd = fromNanoUsd(nano);
+  total.unpricedModels = [...models].sort();
+  return total;
+}
+function checkSpendLimitPriceable(rows, book, maxUsd) {
+  if (maxUsd === null)
+    return { ok: true };
+  const { unpricedModels } = totalSpend(rows, book);
+  return unpricedModels.length === 0 ? { ok: true } : { ok: false, unpricedModels };
+}
+
 // plugins/ratchet/pi-src/engine/stop.ts
 var DEFAULT_STOP = { plateau: 3, maxRounds: 20, maxWallMs: 8 * 3600000, maxUsd: null };
-function evaluateStop(state, config) {
+function evaluateStop(state, config, options = {}) {
   const fired = [];
   const streak = state.mode === "frontier" ? state.roundsWithoutNewMember : state.revertsInRow;
   if (streak >= config.plateau)
@@ -592,14 +645,17 @@ function evaluateStop(state, config) {
       rule: "plateau",
       detail: state.mode === "frontier" ? `${streak} rounds in a row without a new frontier member` : `${streak} reverts in a row`
     });
-  if (state.roundsAttempted >= config.maxRounds)
+  const attemptedBefore = options.roundActive ? state.roundsAttempted - 1 : state.roundsAttempted;
+  if (attemptedBefore >= config.maxRounds)
     fired.push({ rule: "max_rounds", detail: `${state.roundsAttempted} of ${config.maxRounds} rounds attempted` });
   if (state.elapsedMs >= config.maxWallMs)
     fired.push({ rule: "max_wall", detail: `${formatDuration(state.elapsedMs)} of ${formatDuration(config.maxWallMs)} used` });
   let overshootUsd = 0;
   if (config.maxUsd !== null) {
-    if (state.spentUsd >= config.maxUsd) {
-      overshootUsd = state.spentUsd - config.maxUsd;
+    const spentNano = toNanoUsd(state.spentUsd);
+    const limitNano = toNanoUsd(config.maxUsd);
+    if (spentNano >= limitNano) {
+      overshootUsd = fromNanoUsd(spentNano - limitNano);
       fired.push({ rule: "max_usd", detail: `spent ${state.spentUsd.toFixed(4)} of ${config.maxUsd} USD` });
     }
     if (state.unpricedModels.length > 0)
@@ -794,6 +850,13 @@ function validateConfig(raw) {
 
 // plugins/ratchet/pi-src/engine/rows.ts
 var isRecord2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var dict = () => Object.create(null);
+var dictFrom = (entries) => {
+  const out = dict();
+  for (const [k, v] of entries)
+    out[k] = v;
+  return out;
+};
 var isFiniteNumber = (v) => typeof v === "number" && Number.isFinite(v);
 var slotKey = (s) => `${s.case}\x00${s.rep}`;
 function parseJsonLines(text) {
@@ -825,13 +888,13 @@ function readResultRow(obj, line) {
     return slot;
   if (!isRecord2(obj.metrics))
     return { line, code: "bad_metrics", detail: "metrics must be an object" };
-  const metrics = {};
+  const metrics = dict();
   for (const [name, value] of Object.entries(obj.metrics)) {
     if (!isFiniteNumber(value))
       return { line, code: "non_numeric_metric", detail: `metric ${name} must be a finite number` };
     metrics[name] = value;
   }
-  const gates = {};
+  const gates = dict();
   if (obj.gates !== undefined) {
     if (!isRecord2(obj.gates))
       return { line, code: "bad_gates", detail: "gates must be an object" };
@@ -853,7 +916,7 @@ function readResultRow(obj, line) {
   if (obj.usage !== undefined && obj.usage !== null) {
     if (!isRecord2(obj.usage))
       return { line, code: "bad_usage", detail: "usage must be an object" };
-    const usage = {};
+    const usage = dict();
     for (const [k, v] of Object.entries(obj.usage)) {
       if (!isFiniteNumber(v) || v < 0)
         return { line, code: "bad_usage", detail: `usage.${k} must be a non-negative number` };
@@ -941,8 +1004,8 @@ function missingSlots(scheduled, results) {
 var METRIC_LINE = /^\s*METRIC\s+([^\s=]+)\s*=\s*(\S+)\s*$/;
 var GATE_LINE = /^\s*GATE\s+([^\s=]+)\s*=\s*(pass|fail)\s*$/;
 function rowFromMetricLines(output, slot, exitCode) {
-  const metrics = {};
-  const gates = {};
+  const metrics = dict();
+  const gates = dict();
   const issues = [];
   output.split(`
 `).forEach((raw, i) => {
@@ -969,12 +1032,12 @@ function rowFromMetricLines(output, slot, exitCode) {
 function withWallSeconds(row, wallSeconds) {
   if (Object.hasOwn(row.metrics, "wall_s"))
     return row;
-  return { ...row, metrics: { ...row.metrics, wall_s: wallSeconds } };
+  return { ...row, metrics: dictFrom([...Object.entries(row.metrics), ["wall_s", wallSeconds]]) };
 }
 function perCaseMeans(rows) {
-  const sums = {};
+  const sums = dict();
   for (const row of rows) {
-    const perCase = sums[row.case] ?? {};
+    const perCase = sums[row.case] ?? dict();
     sums[row.case] = perCase;
     for (const [name, value] of Object.entries(row.metrics)) {
       const acc = perCase[name] ?? { sum: 0, n: 0 };
@@ -983,9 +1046,9 @@ function perCaseMeans(rows) {
       acc.n += 1;
     }
   }
-  const out = {};
+  const out = dict();
   for (const [c, metrics] of Object.entries(sums)) {
-    const means = {};
+    const means = dict();
     for (const [name, { sum, n }] of Object.entries(metrics))
       means[name] = sum / n;
     out[c] = means;
@@ -1047,6 +1110,7 @@ function buildPolicyInput(s, rows, missing, rerunDone) {
     guards,
     targets,
     stats: { alpha: 1 - s.level, intervals: s.intervals },
+    requiredSplits: splitCases(s).map(([key]) => key),
     level: s.level,
     rerunDone
   };
@@ -1094,7 +1158,11 @@ function decideRatchet(input) {
       reasons: [reason("gate_false", `gate false: ${joinNames(names)}`, fromTest)]
     };
   }
-  const guardOptions = { intervals: input.stats.intervals, level: input.level };
+  const guardOptions = {
+    intervals: input.stats.intervals,
+    level: input.level,
+    requiredSplits: input.requiredSplits
+  };
   const guards = input.guards.map((g) => ({
     name: g.name,
     check: checkGuard(g.splits, g.limit, guardOptions)
@@ -1118,7 +1186,7 @@ function decideRatchet(input) {
       reasons: [reason("guard_over_budget", `guard over budget: ${joinNames(over.map((o) => o.name))}`, fromTest)]
     };
   }
-  const stats = evaluateTargets(input.targets, input.stats);
+  const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits });
   if (!stats.ok) {
     const names = [...new Set(stats.missing.map((m) => m.target))];
     return {
@@ -1279,49 +1347,6 @@ function buildReportMd(input) {
 `);
 }
 
-// plugins/ratchet/pi-src/engine/spend.ts
-var isPrice = (p) => p !== undefined && Number.isFinite(p.input) && Number.isFinite(p.output) && p.input >= 0 && p.output >= 0;
-function priceRow(row, book) {
-  if (typeof row.cost_usd === "number")
-    return { kind: "reported", usd: row.cost_usd };
-  const model = row.model;
-  if (model === undefined) {
-    return row.usage === undefined ? { kind: "none", usd: 0 } : { kind: "unpriced", model: "(none)", reason: "no_model" };
-  }
-  if (row.usage === undefined)
-    return { kind: "unpriced", model, reason: "no_usage" };
-  const price = book.overrides?.[model] ?? book.registry?.(model);
-  if (!isPrice(price))
-    return { kind: "unpriced", model, reason: "no_price" };
-  const usd = ((row.usage.input ?? 0) * price.input + (row.usage.output ?? 0) * price.output) / 1e6;
-  return { kind: "priced", usd, model };
-}
-function totalSpend(rows, book) {
-  const total = { usd: 0, unpricedModels: [], reported: 0, priced: 0, unpriced: 0 };
-  const models = new Set;
-  for (const row of rows) {
-    const p = priceRow(row, book);
-    if (p.kind === "reported")
-      total.reported += 1;
-    else if (p.kind === "priced")
-      total.priced += 1;
-    else if (p.kind === "unpriced") {
-      total.unpriced += 1;
-      models.add(p.model);
-    }
-    if (p.kind !== "unpriced")
-      total.usd += p.usd;
-  }
-  total.unpricedModels = [...models].sort();
-  return total;
-}
-function checkSpendLimitPriceable(rows, book, maxUsd) {
-  if (maxUsd === null)
-    return { ok: true };
-  const { unpricedModels } = totalSpend(rows, book);
-  return unpricedModels.length === 0 ? { ok: true } : { ok: false, unpricedModels };
-}
-
 // plugins/ratchet/pi-src/engine/split.ts
 import { createHash as createHash2 } from "crypto";
 var hash = (id) => createHash2("sha256").update(id).digest("hex");
@@ -1445,6 +1470,118 @@ function isAlive(pid) {
   }
 }
 
+// plugins/ratchet/pi-src/engine/power.ts
+function gammaPQ(a, x) {
+  if (x <= 0)
+    return [0, 1];
+  const front = Math.exp(-x + a * Math.log(x) - logGamma(a));
+  if (x < a + 1) {
+    let term = 1 / a;
+    let sum = term;
+    for (let n = 1;n < 1000; n++) {
+      term *= x / (a + n);
+      sum += term;
+      if (Math.abs(term) < Math.abs(sum) * 0.0000000000000001)
+        break;
+    }
+    const p = front * sum;
+    return [p, 1 - p];
+  }
+  const tiny = 0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001;
+  let b = x + 1 - a;
+  let c = 1 / tiny;
+  let d = 1 / b;
+  let h = d;
+  for (let i = 1;i < 1000; i++) {
+    const an = -i * (i - a);
+    b += 2;
+    d = an * d + b;
+    if (Math.abs(d) < tiny)
+      d = tiny;
+    c = b + an / c;
+    if (Math.abs(c) < tiny)
+      c = tiny;
+    d = 1 / d;
+    const delta = d * c;
+    h *= delta;
+    if (Math.abs(delta - 1) < 0.0000000000000001)
+      break;
+  }
+  const q = front * h;
+  return [1 - q, q];
+}
+function normalCdf(x) {
+  const [p, q] = gammaPQ(0.5, x * x / 2);
+  return x >= 0 ? 0.5 * (1 + p) : 0.5 * q;
+}
+function noncentralTSurvival(crit, df, ncp) {
+  if (!(df > 0) || Number.isNaN(crit) || Number.isNaN(ncp))
+    return Number.NaN;
+  const root = Math.sqrt(df);
+  const hi = root + 14;
+  const steps = 4000;
+  const h = hi / steps;
+  const logNorm = -((df / 2 - 1) * Math.LN2 + logGamma(df / 2));
+  const f = (x) => {
+    const tail = 1 - normalCdf(crit * x / root - ncp);
+    if (x <= 0)
+      return df === 1 ? Math.exp(logNorm) * tail : 0;
+    return Math.exp(logNorm + (df - 1) * Math.log(x) - x * x / 2) * tail;
+  };
+  let sum = f(0) + f(hi);
+  for (let i = 1;i < steps; i++)
+    sum += f(i * h) * (i % 2 === 0 ? 2 : 4);
+  return Math.min(1, Math.max(0, sum * h / 3));
+}
+function mdeJoint(parts, alpha, options = {}) {
+  const { power = 0.8, minEffect = 0 } = options;
+  if (parts.length === 0 || parts.some((p) => !(p.df > 0) || !(p.se >= 0)))
+    return Number.NaN;
+  const widest = Math.max(...parts.map((p) => p.se));
+  if (widest === 0)
+    return minEffect;
+  const norm = parts.map((p) => ({ se: p.se / widest, df: p.df }));
+  const crit = norm.map((p) => tQuantile(1 - alpha / (options.tests ?? 1), p.df));
+  const joint = (x) => norm.reduce((acc, p, i) => acc * (p.se === 0 ? x > 0 ? 1 : 0 : noncentralTSurvival(crit[i], p.df, x / p.se)), 1);
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0;i < 80 && joint(hi) < power; i++) {
+    lo = hi;
+    hi *= 2;
+  }
+  for (let i = 0;i < 200 && hi - lo > 0.000000000001 * Math.max(1, hi); i++) {
+    const mid = (lo + hi) / 2;
+    if (joint(mid) < power)
+      lo = mid;
+    else
+      hi = mid;
+  }
+  return minEffect + (lo + hi) / 2 * widest;
+}
+function mdeFromStandardError(se, df, alpha, options = {}) {
+  return mdeJoint(Array.from({ length: options.splits ?? 1 }, () => ({ se, df })), alpha, options);
+}
+function pairedPart(sd, n) {
+  return n < 2 ? { se: Number.NaN, df: Number.NaN } : { se: sd / Math.sqrt(n), df: n - 1 };
+}
+var MIN_WELCH_N = 5;
+function welchPart(sdCandidate, nCandidate, sdReference, nReference) {
+  if (nCandidate < MIN_WELCH_N || nReference < MIN_WELCH_N)
+    return { se: Number.NaN, df: Number.NaN };
+  const qA = sdCandidate ** 2 / nCandidate;
+  const qB = sdReference ** 2 / nReference;
+  const df = qA + qB === 0 ? nCandidate + nReference - 2 : (qA + qB) ** 2 / (qA ** 2 / (nCandidate - 1) + qB ** 2 / (nReference - 1));
+  return { se: Math.sqrt(qA + qB), df };
+}
+function mdePaired(sd, n, alpha, options = {}) {
+  const { se, df } = pairedPart(sd, n);
+  return mdeFromStandardError(se, df, alpha, options);
+}
+function mdeWelch(sdCandidate, nCandidate, sdReference, nReference, alpha, options = {}) {
+  const { se, df } = welchPart(sdCandidate, nCandidate, sdReference, nReference);
+  return mdeFromStandardError(se, df, alpha, options);
+}
+
 // plugins/ratchet/pi-src/engine/pilot.ts
 function noiseSummary(runs) {
   const byKey = new Map;
@@ -1514,10 +1651,10 @@ function pilotTable(input) {
     for (const t of targets) {
       const sd = noise[t.name]?.sd ?? Number.NaN;
       if (singleCase) {
-        threshold[t.name] = finite(knobs.interleave ? mdePaired(sd * Math.SQRT2, knobs.reps, alpha, targets.length) : mdeWelch(sd, knobs.reps, sd, knobs.reps, alpha, targets.length));
+        threshold[t.name] = finite(knobs.interleave ? mdePaired(sd * Math.SQRT2, knobs.reps, alpha, { tests: targets.length }) : mdeWelch(sd, knobs.reps, sd, knobs.reps, alpha, { tests: targets.length }));
       } else {
         const cases = knobs.split.enabled ? Math.max(2, Math.round(input.caseCount * knobs.split.testFraction)) : input.caseCount;
-        threshold[t.name] = finite(mdePaired(sd * Math.SQRT2 / Math.sqrt(knobs.reps), cases, alpha, targets.length));
+        threshold[t.name] = finite(mdePaired(sd * Math.SQRT2 / Math.sqrt(knobs.reps), cases, alpha, { tests: targets.length, splits: knobs.split.enabled ? 2 : 1 }));
       }
     }
     return { ...base, ok: true, kind: "mde", threshold };

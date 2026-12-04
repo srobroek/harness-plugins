@@ -107,6 +107,7 @@ export function buildPolicyInput(s: GateSettings, rows: GateRows, missing: reado
     guards,
     targets,
     stats: { alpha: 1 - s.level, intervals: s.intervals },
+    requiredSplits: splitCases(s).map(([key]) => key),
     level: s.level,
     rerunDone,
   }

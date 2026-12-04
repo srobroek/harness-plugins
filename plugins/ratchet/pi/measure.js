@@ -10,6 +10,13 @@ import { join, resolve } from "path";
 
 // plugins/ratchet/pi-src/engine/rows.ts
 var isRecord = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+var dict = () => Object.create(null);
+var dictFrom = (entries) => {
+  const out = dict();
+  for (const [k, v] of entries)
+    out[k] = v;
+  return out;
+};
 var isFiniteNumber = (v) => typeof v === "number" && Number.isFinite(v);
 var slotKey = (s) => `${s.case}\x00${s.rep}`;
 function parseJsonLines(text) {
@@ -41,13 +48,13 @@ function readResultRow(obj, line) {
     return slot;
   if (!isRecord(obj.metrics))
     return { line, code: "bad_metrics", detail: "metrics must be an object" };
-  const metrics = {};
+  const metrics = dict();
   for (const [name, value] of Object.entries(obj.metrics)) {
     if (!isFiniteNumber(value))
       return { line, code: "non_numeric_metric", detail: `metric ${name} must be a finite number` };
     metrics[name] = value;
   }
-  const gates = {};
+  const gates = dict();
   if (obj.gates !== undefined) {
     if (!isRecord(obj.gates))
       return { line, code: "bad_gates", detail: "gates must be an object" };
@@ -69,7 +76,7 @@ function readResultRow(obj, line) {
   if (obj.usage !== undefined && obj.usage !== null) {
     if (!isRecord(obj.usage))
       return { line, code: "bad_usage", detail: "usage must be an object" };
-    const usage = {};
+    const usage = dict();
     for (const [k, v] of Object.entries(obj.usage)) {
       if (!isFiniteNumber(v) || v < 0)
         return { line, code: "bad_usage", detail: `usage.${k} must be a non-negative number` };
@@ -153,8 +160,8 @@ function parseErrorRows(text, scheduled) {
 var METRIC_LINE = /^\s*METRIC\s+([^\s=]+)\s*=\s*(\S+)\s*$/;
 var GATE_LINE = /^\s*GATE\s+([^\s=]+)\s*=\s*(pass|fail)\s*$/;
 function rowFromMetricLines(output, slot, exitCode) {
-  const metrics = {};
-  const gates = {};
+  const metrics = dict();
+  const gates = dict();
   const issues = [];
   output.split(`
 `).forEach((raw, i) => {
@@ -181,7 +188,7 @@ function rowFromMetricLines(output, slot, exitCode) {
 function withWallSeconds(row, wallSeconds) {
   if (Object.hasOwn(row.metrics, "wall_s"))
     return row;
-  return { ...row, metrics: { ...row.metrics, wall_s: wallSeconds } };
+  return { ...row, metrics: dictFrom([...Object.entries(row.metrics), ["wall_s", wallSeconds]]) };
 }
 
 // plugins/ratchet/pi-src/runner.ts
