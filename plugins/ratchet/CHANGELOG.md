@@ -1,3 +1,36 @@
+## ratchet [1.1.0](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.0.0...ratchet--v1.1.0) (2026-12-04)
+
+### Features
+
+* **ratchet:** approvals, pilot, loop driver helpers and gate input ([7c9e254](https://github.com/srobroek/harness-plugins/commit/7c9e25427df86238bf7a3fa73b84def5b02db4e8))
+* **ratchet:** pi plugin with the linear policy: tools, loop driver, controller, skill and toy end-to-end test ([b9516dc](https://github.com/srobroek/harness-plugins/commit/b9516dc6371bd6e0cc8f7394dc309c8e00cece1b))
+
+### Bug Fixes
+
+* **ratchet:** bind approval to checked-out inputs, keep a spend ledger, gate on runner traces and keep wakes until delivered ([72f3ed8](https://github.com/srobroek/harness-plugins/commit/72f3ed8f63d9a48b3006f2119a3d4a2c848c8eae))
+* **ratchet:** bind approvals to the baseline, cap the pilot, ledger analyzer turns, mark resumed blocks unpaired, send wakes when idle ([129ebbc](https://github.com/srobroek/harness-plugins/commit/129ebbc3578e3fb2bac0638cedb38e03579d8e0c))
+* **ratchet:** block launches beside a capped init, top-level actions only, latest run decides, charge script workflows ([36ed0e6](https://github.com/srobroek/harness-plugins/commit/36ed0e60afcb88ca2d17b0659586d163b4b48249))
+* **ratchet:** block subagents under a spend cap instead of measuring child spend ([b9f04bc](https://github.com/srobroek/harness-plugins/commit/b9f04bc4063e3a5e60f1037954ead0c292b62213))
+* **ratchet:** charge analyzer spend before launches, refuse missing metric values and out-of-scope commits ([4506bb0](https://github.com/srobroek/harness-plugins/commit/4506bb05568f94734c44c209b0caa65dd5c73e15))
+* **ratchet:** charge background analyzers and refuse measurements while one is outstanding ([15cabde](https://github.com/srobroek/harness-plugins/commit/15cabde9a6043b2bf3d80d1fae9b5af937a1d035))
+* **ratchet:** charge companion subagent cost, name the variant on metric retries, record committed diff files ([be5b6f7](https://github.com/srobroek/harness-plugins/commit/be5b6f77509264af0edbae39145fd6b23f39684d))
+* **ratchet:** classify analyzer launches by input and charge only provably whole-run spend under a cap ([745d7e0](https://github.com/srobroek/harness-plugins/commit/745d7e03accd562ccd42cf3276e9f1f0ec088d0d))
+* **ratchet:** fail closed on unmeasurable analyzer spend ([27c4fef](https://github.com/srobroek/harness-plugins/commit/27c4fef8af6efeb61744f2257d46c7458f22552f))
+* **ratchet:** follow the engine's required splits and joint-power MDE API ([bad593c](https://github.com/srobroek/harness-plugins/commit/bad593ce214f8bd47ced3cb58aa24679294757a5))
+* **ratchet:** give pilot and the gate input the required comparison scale ([a97d5a1](https://github.com/srobroek/harness-plugins/commit/a97d5a1ac2e3f780b3938b1c964665cb6ba5127f))
+* **ratchet:** hold approval in memory, keep retry arms, enforce caps in the worker ([66085cf](https://github.com/srobroek/harness-plugins/commit/66085cfb711faa19e25d4d63876457a443d68395))
+* **ratchet:** keep all run data in the run directory under the git common dir, guard it, freeze its config by hash ([e2b68ba](https://github.com/srobroek/harness-plugins/commit/e2b68ba35cb89300f0cceeb43d27706456e8234b))
+* **ratchet:** organize imports for lint ([5589eed](https://github.com/srobroek/harness-plugins/commit/5589eed20e140777d748ad5cdfa14a0dcfab39f7))
+* **ratchet:** pass the measurement scale to paired comparisons ([9033547](https://github.com/srobroek/harness-plugins/commit/90335476c6ae84dd7a763030186dba6ee960ce8e))
+* **ratchet:** rebuild generated output after merging main ([e5dd70f](https://github.com/srobroek/harness-plugins/commit/e5dd70f32a1d1987198d77783ab1089a817214bb))
+* **ratchet:** rebuild generated output after merging the runner ([e772980](https://github.com/srobroek/harness-plugins/commit/e7729801a4a9fbd262e80fef092d6d3e9c121af3))
+* **ratchet:** rebuild generated output after merging the runner ([b43147b](https://github.com/srobroek/harness-plugins/commit/b43147b377fbeddb03e00c81dfc5baf5f7982dee))
+* **ratchet:** reload selects the latest run on the current session branch, management calls are never charged ([a11110f](https://github.com/srobroek/harness-plugins/commit/a11110f141fba654f788ee288508dfb5fd8730ae))
+* **ratchet:** run arms pinned to commits in the run worktree ([a637cef](https://github.com/srobroek/harness-plugins/commit/a637cef9965cd944384f011421910e672ad95491))
+* **ratchet:** sort test imports ([dcaa959](https://github.com/srobroek/harness-plugins/commit/dcaa95901e45fcc5d81d4e01b54f30807f905c77))
+* **ratchet:** tell the agent where git works for the harness ([23e29d0](https://github.com/srobroek/harness-plugins/commit/23e29d03822b0bf7403de714100e124d8d3e3d27))
+* **ratchet:** write the test hook with the executable fixture ([11ff244](https://github.com/srobroek/harness-plugins/commit/11ff244e5271abf3e1a89a8b16f62f1217ae53f9))
+
 ## ratchet 1.0.0 (2026-12-04)
 
 ### Features
