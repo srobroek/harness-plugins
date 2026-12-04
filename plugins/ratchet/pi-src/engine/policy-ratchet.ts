@@ -58,6 +58,8 @@ export type PolicyInput = {
   level: number
   /** True once the test-only rerun has happened for this candidate. */
   rerunDone: boolean
+  /** Frontier entry: a target that is `down` against the parent does not revert (default false). */
+  allowDown?: boolean
 }
 
 export type ReasonCode =
@@ -107,16 +109,20 @@ const reason = (code: ReasonCode, text: string, fromTest: boolean, trainText?: s
 function trainReasonText(input: PolicyInput): string | undefined {
   const trainGates = [...new Set(input.failedGates.filter((g) => g.split !== "test").map((g) => g.gate))].sort()
   if (trainGates.length > 0) return `gate false: ${joinNames(trainGates)}`
-  const guardOptions: GuardOptions = { intervals: input.stats.intervals, level: input.level, requiredSplits: input.requiredSplits }
+  // Train data only: a missing or short test comparison must not change what this text says.
+  const trainSplits = input.requiredSplits?.filter((s) => s !== "test")
+  const guardOptions: GuardOptions = { intervals: input.stats.intervals, level: input.level, requiredSplits: trainSplits }
   const overTrain = input.guards.flatMap((g) => {
-    const check = checkGuard(g.splits, g.limit, guardOptions)
+    const { test: _test, ...nonTest } = g.splits
+    const check = checkGuard(nonTest, g.limit, guardOptions)
     return check.ok && check.splits.some((s) => s.split !== "test" && !s.within) ? [g.name] : []
   })
   if (overTrain.length > 0) return `guard over budget: ${joinNames(overTrain)}`
   const stats = evaluateTargets(input.targets, { ...input.stats, requiredSplits: input.requiredSplits })
   if (!stats.ok) return undefined
   const down = stats.targets.filter((t) => t.perSplit.train === "down" || t.perSplit.all === "down")
-  return down.length > 0 ? `target worse beyond noise: ${joinNames(down.map((t) => t.name))}` : undefined
+  // A frontier entry allows a trade-off, so a down target is not the reason it was rejected.
+  return down.length > 0 && !input.allowDown ? `target worse beyond noise: ${joinNames(down.map((t) => t.name))}` : undefined
 }
 
 /** The reason text to show a reader that must not learn test results. */
@@ -205,7 +211,7 @@ export function decideRatchet(input: PolicyInput): Decision {
   const withStats = { ...base, guards, targets: stats.targets }
 
   const down = stats.targets.filter((t) => t.verdict === "down")
-  if (down.length > 0) {
+  if (down.length > 0 && !input.allowDown) {
     const fromTest = down.some((t) => t.perSplit.test === "down")
     return {
       ...withStats,

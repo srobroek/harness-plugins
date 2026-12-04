@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { checkGuard } from "./budget.ts"
 import { stableMean, stableSd, stableSum } from "./numeric.ts"
 import { decideRatchet, type PolicyInput } from "./policy-ratchet.ts"
 import { mdeJoint, normalCdf } from "./power.ts"
@@ -78,17 +79,70 @@ describe("order-independent numerics", () => {
     }
   })
 
-  test("rounding-size per-case differences snap to zero, real ones do not", () => {
-    const d = pairedCaseDifferences("higher", "score", { a: { score: 1 + 1e-15 } }, { a: { score: 1 } })
-    expect(d[0]?.diff).toBe(0)
-    const e = pairedCaseDifferences("higher", "score", { a: { score: 1 + 1e-6 } }, { a: { score: 1 } })
-    expect(e[0]?.diff).toBeGreaterThan(0)
+  test("differences are exact: a one-byte loss at 2^40 is a loss, in paired and Welch comparisons", () => {
+    const big = 1_099_511_627_776
+    const d = pairedCaseDifferences("lower", "bytes", { a: { bytes: big + 1 } }, { a: { bytes: big } })
+    expect(d[0]?.diff).toBe(-1)
+    const paired = pairedComparison([-1, -1, -1])
+    expect(paired.mean).toBe(-1)
+    const welch = welchComparison("lower", [big + 1, big + 1, big + 1], [big, big, big])
+    expect(welch.mean).toBe(-1)
+    expect(welch.se).toBe(0)
   })
 
-  test("Welch with zero spread treats a rounding-size gap as exactly flat", () => {
-    const c = welchComparison("higher", [0.1 + 0.2, 0.1 + 0.2], [0.3, 0.3])
+  test("constant samples average to the value itself, with exactly zero variance", () => {
+    expect(stableMean([0.1, 0.1, 0.1])).toBe(0.1)
+    expect(stableSd([0.1, 0.1, 0.1])).toBe(0)
+    const c = welchComparison("higher", [0.1, 0.1, 0.1], [0.1, 0.1, 0.1])
     expect(c.mean).toBe(0)
-    expect(pImprovement(c, 0)).toBe(1)
+    expect(c.se).toBe(0)
+  })
+
+  test("identical readings of an unchanged guard do not cost budget; the target gain is kept", () => {
+    const guardCmp = welchComparison("lower", [0.1, 0.1, 0.1], [0.1, 0.1, 0.1])
+    const d = decideRatchet({
+      missingSlots: [],
+      failedGates: [],
+      guards: [{ name: "g", splits: { all: guardCmp }, limit: 0 }],
+      targets: [{ name: "t", splits: { all: pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8]) }, minEffect: 0 }],
+      stats: { alpha: 0.05, intervals: true },
+      requiredSplits: ["all"],
+      level: 0.95,
+      rerunDone: false,
+    })
+    expect(d.action).toBe("keep")
+  })
+
+  test("a zero-budget guard sees a one-byte regression and reverts", () => {
+    const guardCmp = welchComparison("lower", [1_099_511_627_777, 1_099_511_627_777], [1_099_511_627_776, 1_099_511_627_776])
+    const d = decideRatchet({
+      missingSlots: [],
+      failedGates: [],
+      guards: [{ name: "g", splits: { all: guardCmp }, limit: 0 }],
+      targets: [{ name: "t", splits: { all: pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8]) }, minEffect: 0 }],
+      stats: { alpha: 0.05, intervals: true },
+      requiredSplits: ["all"],
+      level: 0.95,
+      rerunDone: false,
+    })
+    expect(d.action).toBe("revert")
+  })
+
+  test("missing guard evidence is refused, with intervals off as well", () => {
+    for (const intervals of [false, true]) {
+      const d = decideRatchet({
+        missingSlots: [],
+        failedGates: [],
+        guards: [{ name: "g", splits: { all: pairedComparison([]) }, limit: 5 }],
+        targets: [{ name: "t", splits: { all: pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8]) }, minEffect: 0 }],
+        stats: { alpha: 0.05, intervals },
+        requiredSplits: ["all"],
+        level: 0.95,
+        rerunDone: false,
+      })
+      expect(d.action).toBe("refused")
+    }
+    expect(checkGuard({ all: pairedComparison([Number.NaN, 1]) }, 5, { intervals: false, level: 0.95 }).ok).toBe(false)
   })
 })
 
@@ -160,5 +214,16 @@ describe("redacted reasons are a function of train data only", () => {
 
   test("a test-only gate failure stays redacted", () => {
     expect(decideRatchet(input([{ gate: "y", split: "test" }])).reasons[0]?.redacted).toBe("not kept")
+  })
+
+  test("P2: the train guard reason does not change when the test guard comparison is missing", () => {
+    const over = pairedComparison([-5, -6, -5.5, -6.5, -5.2, -5.8])
+    const run = (testCmp: typeof strong | undefined) =>
+      decideRatchet({
+        ...input([{ gate: "y", split: "test" }]),
+        guards: [{ name: "g", splits: { train: over, ...(testCmp ? { test: testCmp } : {}) }, limit: 1 }],
+      }).reasons[0]?.redacted
+    expect(run(over)).toBe("guard over budget: g")
+    expect(run(undefined)).toBe("guard over budget: g")
   })
 })
