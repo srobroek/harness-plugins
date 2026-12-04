@@ -1103,14 +1103,19 @@ export class Run {
     return out
   }
 
+  /** The report section for analyzer runs whose cost is unknown; empty when every cost was measured. */
+  private unknownSpendWarning(s: RunState): string {
+    const unknown = s.unknownSpend ?? []
+    return unknown.length > 0 ? `\n## WARNING: unmeasured analyzer spend\n\nWARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} could not be determined. The spend above is a lower bound.\n` : ""
+  }
+
   /** Write the report, leave the branch at the best commit and mark the run finished. The caller saves `s`. */
   private finalizeInto(s: RunState, c: RunConfig): Outcome {
     const k = this.knobs(c)
     const ws = this.ws(s)
     this.backToBranch(s)
     resetToBest(ws, s.best.sha)
-    const unknown = s.unknownSpend ?? []
-    const warning = unknown.length > 0 ? `\n## WARNING: unmeasured analyzer spend\n\nWARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} could not be determined. The spend above is a lower bound.\n` : ""
+    const warning = this.unknownSpendWarning(s)
     const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null)) + warning
     writeTextAtomic(reportPath(this.worktree, this.run), report)
     s.phase = "finished"
@@ -1202,7 +1207,7 @@ export class Run {
     }
     const cur = this.state()
     const writeReport = (notes: string[]): string => {
-      const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes }))
+      const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes })) + this.unknownSpendWarning(cur)
       writeTextAtomic(reportPath(this.worktree, this.run), text)
       return text
     }

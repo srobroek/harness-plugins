@@ -5297,17 +5297,20 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
     this.writeStatus();
     return out;
   }
+  unknownSpendWarning(s) {
+    const unknown = s.unknownSpend ?? [];
+    return unknown.length > 0 ? `
+## WARNING: unmeasured analyzer spend
+
+WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} could not be determined. The spend above is a lower bound.
+` : "";
+  }
   finalizeInto(s, c) {
     const k = this.knobs(c);
     const ws = this.ws(s);
     this.backToBranch(s);
     resetToBest(ws, s.best.sha);
-    const unknown = s.unknownSpend ?? [];
-    const warning = unknown.length > 0 ? `
-## WARNING: unmeasured analyzer spend
-
-WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} could not be determined. The spend above is a lower bound.
-` : "";
+    const warning = this.unknownSpendWarning(s);
     const report = buildReportMd(this.reportInput(s, c, this.resultOf(s, c, k), null)) + warning;
     writeTextAtomic(reportPath(this.worktree, this.run), report);
     s.phase = "finished";
@@ -5390,7 +5393,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     }
     const cur = this.state();
     const writeReport = (notes) => {
-      const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes }));
+      const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes })) + this.unknownSpendWarning(cur);
       writeTextAtomic(reportPath(this.worktree, this.run), text);
       return text;
     };
