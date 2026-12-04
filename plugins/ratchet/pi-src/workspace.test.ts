@@ -1,18 +1,22 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  assertRunWorktree,
   changedFiles,
   checkChangePaths,
+  checkoutCommit,
   commitAttempt,
   createRunWorkspace,
   frozenHashChanges,
   globToRegExp,
   hashFrozenPaths,
   resetToBest,
+  restoreBranch,
   saveAttemptRef,
+  worktreePathFor,
 } from "./workspace.ts"
 
 // Each test makes a temporary git repo and runs a dozen git commands, a few tens of ms each.
@@ -158,5 +162,165 @@ describe("frozen path hashes", () => {
   test("a directory path hashes every file under it", () => {
     const ws = open(makeRepo())
     expect(Object.keys(hashFrozenPaths(ws.path, ["src"]).files)).toEqual(["src/a.ts"])
+  })
+})
+
+const wtAvailable = (() => {
+  try {
+    execFileSync("wt", ["--version"], { stdio: "ignore" })
+    return true
+  } catch {
+    return false
+  }
+})()
+
+describe("worktree identity and git environment", () => {
+  test("refuses a clone that merely has a branch with the run's name", () => {
+    const repo = makeRepo()
+    const ws = open(repo)
+    const clone = join(root, `clone${n++}`)
+    git(root, "clone", "-q", repo, clone)
+    git(clone, "checkout", "-q", "-b", ws.branch)
+    const head = git(clone, "rev-parse", "HEAD")
+    expect(() => resetToBest({ ...ws, path: clone }, head)).toThrow(/different repository/)
+  })
+  test("refuses a subdirectory of the run worktree and a symlink to the main checkout", () => {
+    const repo = makeRepo()
+    const ws = open(repo)
+    const head = git(ws.path, "rev-parse", "HEAD")
+    expect(() => resetToBest({ ...ws, path: join(ws.path, "src") }, head)).toThrow(/top level/)
+    const link = join(root, `link${n++}`)
+    symlinkSync(repo, link)
+    expect(() => resetToBest({ ...ws, path: link }, head)).toThrow(/main checkout/)
+  })
+  test("refuses a linked worktree of the repository that is not the registered run path", () => {
+    const repo = makeRepo()
+    const ws = open(repo)
+    const other = join(root, `other${n++}`)
+    git(repo, "worktree", "add", "-q", "-b", "ratchet/other", other)
+    expect(() => assertRunWorktree({ ...ws, path: other }, { requireBranch: true })).toThrow(/branch/)
+    expect(() => assertRunWorktree({ ...ws, path: other, branch: "ratchet/other" }, { requireBranch: true })).not.toThrow()
+  })
+  test("an inherited GIT_INDEX_FILE cannot redirect a reset to the user's index", () => {
+    const repo = makeRepo()
+    const ws = open(repo)
+    const best = git(ws.path, "rev-parse", "HEAD")
+    writeFileSync(join(repo, "mine.txt"), "staged by the user\n")
+    git(repo, "add", "mine.txt")
+    const before = git(repo, "status", "--porcelain")
+    expect(before).toContain("mine.txt")
+    const saved = process.env.GIT_INDEX_FILE
+    process.env.GIT_INDEX_FILE = join(repo, ".git", "index")
+    try {
+      writeFileSync(join(ws.path, "src", "a.ts"), "export const a = 5\n")
+      commitAttempt(ws, "v1")
+      resetToBest(ws, best)
+      expect(changedFiles(ws, best)).toEqual([])
+    } finally {
+      if (saved === undefined) Reflect.deleteProperty(process.env, "GIT_INDEX_FILE")
+      else process.env.GIT_INDEX_FILE = saved
+    }
+    expect(git(repo, "status", "--porcelain")).toBe(before)
+    expect(git(repo, "rev-parse", "HEAD")).toBe(best)
+  })
+  test("checkoutCommit detaches at a commit and restoreBranch returns to the run branch", () => {
+    const ws = open(makeRepo())
+    const base = git(ws.path, "rev-parse", "HEAD")
+    writeFileSync(join(ws.path, "src", "a.ts"), "export const a = 2\n")
+    const tip = commitAttempt(ws, "v1")
+    writeFileSync(join(ws.path, "junk.txt"), "x")
+    checkoutCommit(ws, base)
+    expect(readFileSync(join(ws.path, "src", "a.ts"), "utf8")).toBe("export const a = 1\n")
+    expect(existsSync(join(ws.path, "junk.txt"))).toBe(false)
+    expect(() => resetToBest(ws, base)).toThrow(/branch/)
+    restoreBranch(ws)
+    expect(git(ws.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("ratchet/r1")
+    expect(git(ws.path, "rev-parse", "HEAD")).toBe(tip)
+    expect(() => checkoutCommit({ ...ws, path: ws.repo }, base)).toThrow(/run worktree/)
+  })
+})
+
+describe("registered worktree paths", () => {
+  test("a path with a newline and a quote is found through NUL-delimited output", () => {
+    const repo = makeRepo()
+    const path = join(root, `odd${n++}\nname "q"`)
+    const ws = createRunWorkspace({ repo, run: "odd", base: git(repo, "rev-parse", "HEAD"), useWt: false, worktreePath: path })
+    expect(worktreePathFor(repo, "ratchet/odd")).toBe(path)
+    expect(() => assertRunWorktree(ws, { requireBranch: true })).not.toThrow()
+  })
+  test.skipIf(!wtAvailable)("Worktrunk creates the run worktree and its path is found", () => {
+    const repo = makeRepo()
+    const ws = createRunWorkspace({ repo, run: "wt1", base: git(repo, "rev-parse", "HEAD"), useWt: true })
+    try {
+      expect(existsSync(ws.path)).toBe(true)
+      expect(git(ws.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("ratchet/wt1")
+      expect(() => assertRunWorktree(ws, { requireBranch: true })).not.toThrow()
+    } finally {
+      git(repo, "worktree", "remove", "--force", ws.path)
+    }
+  })
+})
+
+describe("change detection without rename blindness", () => {
+  test("a rename from outside the approved paths into them reports both sides", () => {
+    const ws = open(makeRepo())
+    const best = git(ws.path, "rev-parse", "HEAD")
+    git(ws.path, "mv", "bench.sh", "src/bench.sh")
+    const files = changedFiles(ws, best).sort()
+    expect(files).toEqual(["bench.sh", "src/bench.sh"])
+    const res = checkChangePaths(files, ["src/**"])
+    expect(res.ok).toBe(false)
+    expect(res.outside).toEqual(["bench.sh"])
+  })
+  test("exact filenames survive: spaces, a newline, a trailing space and non-ASCII", () => {
+    const ws = open(makeRepo())
+    const best = git(ws.path, "rev-parse", "HEAD")
+    const names = ["src/a b.ts", "src/line\nbreak.ts", "src/tail ", "src/café.ts"]
+    for (const f of names) writeFileSync(join(ws.path, f), "x\n")
+    expect(changedFiles(ws, best).sort()).toEqual([...names].sort())
+  })
+})
+
+describe("frozen hashes fail closed", () => {
+  test("a file named __proto__ is hashed and a change to it is seen", () => {
+    const ws = open(makeRepo())
+    mkdirSync(join(ws.path, "frozen"))
+    writeFileSync(join(ws.path, "frozen", "__proto__"), "one")
+    const before = hashFrozenPaths(ws.path, ["frozen"])
+    expect(Object.hasOwn(before.files, "frozen/__proto__")).toBe(true)
+    writeFileSync(join(ws.path, "frozen", "__proto__"), "two")
+    expect(frozenHashChanges(before, hashFrozenPaths(ws.path, ["frozen"]))).toEqual(["frozen/__proto__"])
+    writeFileSync(join(ws.path, "__proto__"), "a")
+    const top = hashFrozenPaths(ws.path, ["__proto__"])
+    expect(Object.hasOwn(top.files, "__proto__")).toBe(true)
+    writeFileSync(join(ws.path, "__proto__"), "b")
+    expect(frozenHashChanges(top, hashFrozenPaths(ws.path, ["__proto__"]))).toEqual(["__proto__"])
+  })
+  test.skipIf(process.getuid?.() === 0)("an unreadable frozen directory throws instead of hashing as empty", () => {
+    const ws = open(makeRepo())
+    mkdirSync(join(ws.path, "locked"))
+    writeFileSync(join(ws.path, "locked", "f"), "x")
+    chmodSync(join(ws.path, "locked"), 0o000)
+    try {
+      expect(() => hashFrozenPaths(ws.path, ["locked"])).toThrow()
+      expect(() => hashFrozenPaths(ws.path, ["locked/*"])).toThrow()
+    } finally {
+      chmodSync(join(ws.path, "locked"), 0o755) // check-test-executables: a directory needs its search bit back
+    }
+  })
+  test("symlinks hash by target and are never followed", () => {
+    const ws = open(makeRepo())
+    const outside = join(root, `outside${n++}`)
+    mkdirSync(outside)
+    writeFileSync(join(outside, "secret"), "1")
+    symlinkSync(outside, join(ws.path, "linkdir"))
+    symlinkSync(join(outside, "secret"), join(ws.path, "linkfile"))
+    const before = hashFrozenPaths(ws.path, ["linkdir", "linkfile", "*"])
+    expect(Object.keys(before.files)).not.toContain("linkdir/secret")
+    writeFileSync(join(outside, "secret"), "2")
+    expect(frozenHashChanges(before, hashFrozenPaths(ws.path, ["linkdir", "linkfile", "*"]))).toEqual([])
+    rmSync(join(ws.path, "linkfile"))
+    symlinkSync(join(outside, "other"), join(ws.path, "linkfile"))
+    expect(frozenHashChanges(before, hashFrozenPaths(ws.path, ["linkdir", "linkfile", "*"]))).toEqual(["linkfile"])
   })
 })

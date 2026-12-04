@@ -10,15 +10,15 @@
  * independent: the cases are disjoint, but shared measurement drift can correlate them, so it is an
  * estimate of the joint power, not a guarantee.
  *
- * The Welch comparison uses the Satterthwaite df for its df, and its standard error as `se`. The gate's
- * df is itself random, so a fixed-df power is only trusted from `MIN_WELCH_N` samples per arm; below
- * that the Welch MDE is declined (NaN). The approximation is checked against simulation in `power.test.ts`.
+ * The Welch comparison uses `min(n) - 1` as its df, a lower bound on the random Satterthwaite df, so its
+ * MDE is conservative: power is at least the stated power. It declines (NaN) below `MIN_WELCH_N` per arm.
+ * This is checked against simulation in `power.test.ts`.
  *
  * Power is computed by conditioning on the chi distribution of the variance estimate, which stays
  * accurate at large non-centrality where the AS 243 series underflows.
  */
 
-import { logGamma, regularizedBeta, tCdf, tQuantile } from "./stats.ts"
+import { logGamma, tQuantile } from "./stats.ts"
 
 /** Regularized incomplete gamma, returning `[P, Q]` for shape `a` and `x >= 0`. */
 function gammaPQ(a: number, x: number): [number, number] {
@@ -60,52 +60,6 @@ function gammaPQ(a: number, x: number): [number, number] {
 export function normalCdf(x: number): number {
   const [p, q] = gammaPQ(0.5, (x * x) / 2)
   return x >= 0 ? 0.5 * (1 + p) : 0.5 * q
-}
-
-/**
- * Cumulative distribution function of the non-central t distribution with `df` degrees of freedom
- * (may be fractional) and non-centrality `ncp`: algorithm AS 243 as in R's `pnt`.
- */
-export function noncentralTCdf(t: number, df: number, ncp: number): number {
-  if (Number.isNaN(t) || Number.isNaN(df) || Number.isNaN(ncp) || !(df > 0)) return Number.NaN
-  if (ncp === 0) return tCdf(t, df)
-  const negate = t < 0
-  const tt = negate ? -t : t
-  const del = negate ? -ncp : ncp
-  let tnc = 0
-  const x = (tt * tt) / (tt * tt + df)
-  if (x > 0) {
-    const lambda = del * del
-    let p = 0.5 * Math.exp(-0.5 * lambda)
-    let q = Math.sqrt(2 / Math.PI) * p * del
-    let s = 0.5 - p
-    const a0 = 0.5
-    const b = 0.5 * df
-    const rxb = (1 - x) ** b
-    const albeta = 0.5 * Math.log(Math.PI) + logGamma(b) - logGamma(0.5 + b)
-    let xodd = regularizedBeta(x, a0, b)
-    let godd = 2 * rxb * Math.exp(a0 * Math.log(x) - albeta)
-    tnc = b * x
-    let xeven = tnc < Number.EPSILON ? tnc : 1 - rxb
-    let geven = tnc * rxb
-    tnc = p * xodd + q * xeven
-    let a = a0
-    for (let en = 1; en <= 10000; en++) {
-      a += 1
-      xodd -= godd
-      xeven -= geven
-      godd *= (x * (a + b - 1)) / a
-      geven *= (x * (a + b - 0.5)) / (a + 0.5)
-      p *= lambda / (2 * en)
-      q *= lambda / (2 * en + 1)
-      s -= p
-      tnc += p * xodd + q * xeven
-      if (Math.abs(2 * s * (xodd - godd)) < 1e-13) break
-    }
-  }
-  tnc += normalCdf(-del)
-  tnc = Math.min(tnc, 1)
-  return negate ? 1 - tnc : tnc
 }
 
 /** One split's test: its standard error and degrees of freedom. */
@@ -197,22 +151,23 @@ export function pairedPart(sd: number, n: number): MdePart {
   return n < 2 ? { se: Number.NaN, df: Number.NaN } : { se: sd / Math.sqrt(n), df: n - 1 }
 }
 
-/** Smallest arm size for which a fixed-df Welch power is trusted (the gate's df is random). */
-export const MIN_WELCH_N = 5
+/** Smallest arm size for which a Welch comparison has a standard deviation, and so an MDE. */
+export const MIN_WELCH_N = 2
 
 /**
- * The test of a Welch comparison of two arms: Satterthwaite df. NaN below `MIN_WELCH_N` per arm, where
- * the gate's sample-dependent df and cutoff make a fixed-df 80% MDE overstate the power.
+ * The test of a Welch comparison of two arms. The Welch-Satterthwaite df is random and never below
+ * `min(n) - 1`, so the cutoff at that df is the highest the gate can use: solving with it makes the MDE
+ * conservative, with power of at least the stated power for every df the gate can realise. NaN below
+ * `MIN_WELCH_N` per arm. The standard error is computed on standard deviations scaled by the larger one,
+ * so squaring cannot underflow or overflow.
  */
 export function welchPart(sdCandidate: number, nCandidate: number, sdReference: number, nReference: number): MdePart {
   if (nCandidate < MIN_WELCH_N || nReference < MIN_WELCH_N) return { se: Number.NaN, df: Number.NaN }
-  const qA = sdCandidate ** 2 / nCandidate
-  const qB = sdReference ** 2 / nReference
-  const df =
-    qA + qB === 0
-      ? nCandidate + nReference - 2
-      : (qA + qB) ** 2 / (qA ** 2 / (nCandidate - 1) + qB ** 2 / (nReference - 1))
-  return { se: Math.sqrt(qA + qB), df }
+  const df = Math.min(nCandidate, nReference) - 1
+  const scale = Math.max(Math.abs(sdCandidate), Math.abs(sdReference))
+  if (scale === 0) return { se: 0, df }
+  const se = scale * Math.sqrt((sdCandidate / scale) ** 2 / nCandidate + (sdReference / scale) ** 2 / nReference)
+  return { se, df }
 }
 
 /** MDE of a paired comparison at the given power. */

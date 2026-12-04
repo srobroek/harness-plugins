@@ -4,12 +4,13 @@ import {
   mdeJoint,
   mdePaired,
   mdeWelch,
-  noncentralTCdf,
+  noncentralTSurvival,
   normalCdf,
   pairedPart,
   testPower,
+  welchPart,
 } from "./power.ts"
-import { pairedComparison, pImprovement, tCdf, tQuantile, welchComparison } from "./stats.ts"
+import { pairedComparison, pImprovement, tQuantile, welchComparison } from "./stats.ts"
 
 /** Seeded generator (mulberry32) and Box-Muller normals, so simulations are repeatable. */
 function rng(seed: number) {
@@ -66,11 +67,7 @@ describe("normalCdf", () => {
   })
 })
 
-describe("noncentralTCdf", () => {
-  test("with no non-centrality it is the Student-t CDF", () => {
-    expect(noncentralTCdf(1.7, 7, 0)).toBeCloseTo(tCdf(1.7, 7), 12)
-  })
-
+describe("noncentralTSurvival", () => {
   test.each([
     [6.313752, 2, 2.5],
     [2.0, 5, 1],
@@ -79,7 +76,11 @@ describe("noncentralTCdf", () => {
     [-1, 6, 0.5],
     [2.5, 12, -1],
   ])("t=%f df=%f ncp=%f agrees with numerical integration", (t, df, ncp) => {
-    expect(noncentralTCdf(t, df, ncp)).toBeCloseTo(nctByIntegration(t, df, ncp), 5)
+    expect(noncentralTSurvival(t, df, ncp)).toBeCloseTo(1 - nctByIntegration(t, df, ncp), 5)
+  })
+
+  test("is stable where a series would underflow", () => {
+    expect(noncentralTSurvival(63.6567, 1, 39)).toBeGreaterThan(0.4)
   })
 })
 
@@ -145,7 +146,14 @@ describe("minimum detectable effect at true 80% power", () => {
     expect(detected / sims).toBeLessThan(0.83)
   })
 
-  test("the Welch approximation (Satterthwaite df, non-central t) holds in simulation with unequal arms", () => {
+  test("Welch uses the lower-bound df min(n) - 1 and a scale-safe standard error", () => {
+    expect(welchPart(2, 5, 1, 8).df).toBe(4)
+    expect(welchPart(2, 5, 1, 8).se).toBeCloseTo(Math.sqrt(4 / 5 + 1 / 8), 12)
+    expect(welchPart(1, 1, 1, 5).se).toBeNaN()
+    expect(mdeWelch(1, 1, 1, 5, 0.05)).toBeNaN()
+  })
+
+  test("Welch MDE is conservative with unequal arms: simulated power is at least 80%", () => {
     const [sdA, nA, sdB, nB] = [2, 5, 1, 8]
     const effect = mdeWelch(sdA, nA, sdB, nB, 0.05)
     const r = rng(19)
@@ -155,15 +163,29 @@ describe("minimum detectable effect at true 80% power", () => {
       const c = welchComparison("higher", r.sample(nA, effect, sdA), r.sample(nB, 0, sdB))
       if (pImprovement(c, 0) <= 0.05) detected++
     }
-    expect(detected / sims).toBeGreaterThan(0.76)
-    expect(detected / sims).toBeLessThan(0.84)
-    expect(mdeWelch(1, 1, 1, 5, 0.05)).toBeNaN()
+    expect(detected / sims).toBeGreaterThanOrEqual(0.8)
   })
 
-  test("declines the Welch MDE at tiny arms, where the gate's random df overstates fixed-df power", () => {
-    expect(mdeWelch(1, 2, 1, 2, 0.05)).toBeNaN()
-    expect(mdeWelch(1, 4, 1, 4, 0.05)).toBeNaN()
-    expect(mdeWelch(1, 5, 1, 5, 0.05)).toBeGreaterThan(0)
+  test("Welch MDE keeps 80% power for equal 5v5 arms under Holm over 100 targets", () => {
+    const effect = mdeWelch(1, 5, 1, 5, 0.05, { tests: 100 })
+    const r = rng(23)
+    const sims = 20000
+    let detected = 0
+    for (let i = 0; i < sims; i++) {
+      const c = welchComparison("higher", r.sample(5, effect, 1), r.sample(5, 0, 1))
+      if (pImprovement(c, 0) <= 0.05 / 100) detected++
+    }
+    expect(detected / sims).toBeGreaterThanOrEqual(0.8)
+  })
+
+  test("Welch MDE works at 2 samples per arm and declines below", () => {
+    expect(mdeWelch(1, 2, 1, 2, 0.05)).toBeGreaterThan(0)
+    expect(mdeWelch(1, 1, 1, 2, 0.05)).toBeNaN()
+  })
+
+  test("Welch MDE is scale invariant at extreme magnitudes", () => {
+    const unit = mdeWelch(1, 5, 2, 6, 0.05)
+    for (const k of [1e-100, 1e-200, 1e150]) expect(mdeWelch(k, 5, 2 * k, 6, 0.05) / k).toBeCloseTo(unit, 8)
   })
 
   test("stays correct at large non-centrality (Holm over 10 targets, two pairs)", () => {

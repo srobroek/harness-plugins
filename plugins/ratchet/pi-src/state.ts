@@ -34,7 +34,14 @@ export type Pending = {
   pid?: number
   /** The stop file was written, so the worker launches nothing more. */
   stopRequested?: boolean
+  /** `/ratchet pause` asked the worker to stop; the gate waits for the resume. */
+  suspend?: boolean
+  /** The worker stopped for the pause. `/ratchet resume` runs the missing slots, then the gate goes on. `/ratchet resume` runs the missing slots, then the gate goes on. */
+  suspended?: boolean
 }
+
+/** A gate message that is saved in the same write as the transition it reports, until the session has it. */
+export type Wake = { id: string; message: string; at: number }
 
 export type PilotRecord = {
   /** Mean of each metric over the pilot rows, the fixed scale of relative budgets. */
@@ -53,6 +60,7 @@ export type RunState = {
   baseline: { sha: string; measured: boolean }
   best: { variant: string; sha: string }
   rounds: RoundRecord[]
+  /** The last approved packet key. Informational: a restart needs a new approval, whatever it says. */
   approval: { key: string; atMs: number } | null
   /** Frozen-path hashes at approval. A change stops the run and asks for a new approval. */
   frozen: FrozenHashes | null
@@ -74,6 +82,8 @@ export type RunState = {
   finishedAtMs: number | null
   /** Pending finish request: stop at the next gate. */
   finishRequested: boolean
+  /** The gate message not yet delivered to the session. */
+  wake: Wake | null
 }
 
 export const stateDir = (worktree: string, run: string): string => join(worktree, ".ratchet", run)
@@ -135,5 +145,6 @@ export function newState(init: { run: string; repo: string; worktree: string; br
     overshootUsd: 0,
     finishedAtMs: null,
     finishRequested: false,
+    wake: null,
   }
 }

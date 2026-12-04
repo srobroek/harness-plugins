@@ -123,7 +123,7 @@ const runs = [{ check_runs: [{ name: "ci", status: "completed", conclusion: "suc
 const status = { state: "success", statuses: [] }
 const repo = { squashMergeAllowed: true, rebaseMergeAllowed: false, mergeCommitAllowed: true }
 type Input = Parameters<typeof mergeRefusal>[0]
-const refusal = (over: Partial<Input> = {}) => mergeRefusal({ sha: SHA, method: "squash", view: view(), reviews, runs, status, protection: { contexts: ["ci"] }, rules: [[]], repo, ...over })
+const refusal = (over: Partial<Input> = {}) => mergeRefusal({ sha: SHA, method: "squash", view: view(), reviews, comments: [[]], runs, status, protection: { contexts: ["ci"] }, rules: [[]], repo, ...over })
 
 test("mergeRefusal passes an approved, green, matching PR", () => {
   expect(refusal()).toBeUndefined()
@@ -151,9 +151,25 @@ test.each<[string, Partial<Input>, string]>([
   expect(refusal(over)).toContain(word)
 })
 
-test("a verdict comment by the author is not an approval", () => {
-  const withComment = { ...view(), comments: [{ author: { login: "bot" }, body: `VERDICT: APPROVE\n${SHA}` }] }
-  expect(refusal({ view: withComment, reviews: [] })).toContain("approval")
+describe("the author's verdict comment in place of a second account's review", () => {
+  const verdict = (login: string, body: string) => [[{ user: { login }, body }]]
+  test("approves when it names exactly the merged head", () => {
+    expect(refusal({ reviews: [], comments: verdict("bot", `VERDICT: APPROVE ${SHA}`) })).toBeUndefined()
+  })
+
+  test.each<[string, Partial<Input>]>([
+    ["a verdict for another head", { reviews: [], comments: verdict("bot", `VERDICT: APPROVE ${OTHER}`) }],
+    ["a verdict by someone other than the author", { reviews: [], comments: verdict("rev", `VERDICT: APPROVE ${SHA}`) }],
+    ["a verdict while a reviewer requests changes", { reviews: [{ user: { login: "rev" }, state: "CHANGES_REQUESTED", commit_id: SHA }], comments: verdict("bot", `VERDICT: APPROVE ${SHA}`) }],
+    ["an unreadable comment list", { reviews: [], comments: undefined }],
+    ["the GraphQL comments on the view, not the REST list", { reviews: [], view: { ...view(), comments: [{ author: { login: "bot" }, body: `VERDICT: APPROVE\n${SHA}` }] } }],
+  ])("is refused with %s", (_name, over) => {
+    expect(refusal(over)).toContain("approval")
+  })
+
+  test("does not replace green checks", () => {
+    expect(refusal({ reviews: [], comments: verdict("bot", `VERDICT: APPROVE ${SHA}`), runs: [{ check_runs: [] }] })).toContain("checks")
+  })
 })
 
 describe("a witnessed review in place of the GitHub approval", () => {

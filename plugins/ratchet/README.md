@@ -8,8 +8,19 @@ The design is in [`docs/design/pi/ratchet.md`](../../docs/design/pi/ratchet.md).
 
 ## Status
 
-The engine, the runner, the git workspace and the approvals exist, and the pi adapter in
-`pi-src/ratchet.ts` registers the tools and the `/ratchet` command. The engine is pure decision logic in `pi-src/engine/`.
+The engine, the runner, the git workspace, the approvals and the pi adapter exist. The engine is pure decision logic in `pi-src/engine/`.
+This release has no final holdout measurement and does not open pull requests: `final_cases` and `pr` other than `off` are rejected.
+
+## Approval
+
+Any file in the run worktree is writable by the agent's shell, so no file can hold authority. The approval lives only in the memory of the extension process:
+
+- On load the extension makes a random key with `crypto.randomBytes`. The key is never written.
+- When the user confirms the setup (or the pilot command), the extension records the HMAC of the digest of the exact approved snapshot: config, command, frozen-file hashes, split and budgets. It keeps the snapshot in memory.
+- Every launch (pilot, baseline, round, rerun) verifies that record, checks that `config.json` and the frozen files still equal the snapshot, and runs from the snapshot. The job goes to the detached worker over its stdin, so no file is re-read later.
+- The worker enforces the wall and spend caps before each launch, and aborts a running execution when a cap is reached. A round that finished past a cap is discarded.
+- After `/reload` or a restart the key is gone. The run holds no approval: nothing launches, no gate runs, and the agent is told to call `ratchet_approve`. The user sees the setup packet again. If it equals the packet the last session approved, the run continues without a new baseline.
+- `state.json` records `approval.key` for information only. It is never treated as approval. The write guard on `state.json` and `config.json` stays as defence in depth.
 
 ## Engine
 
@@ -19,7 +30,7 @@ The engine in `pi-src/engine/` has no I/O. Every module takes plain values and r
 | --- | --- |
 | `rows.ts` | The result row of one measured case, and the slots a round schedules. |
 | `stats.ts` | Paired comparison of a candidate with a reference, per split, with optional intervals. |
-| `power.ts` | Minimum detectable effect at 80% power. The joint power over splits assumes the splits are independent. The Welch effect is declined below 5 samples per arm. |
+| `power.ts` | Minimum detectable effect at 80% power. The joint power over splits assumes the splits are independent. The Welch effect is conservative: it solves with df = min(n) - 1, a lower bound on the Welch-Satterthwaite df, so power is at least 80% for every df the gate can realise. It is declined below 2 samples per arm. |
 | `budget.ts` | Parses guard budgets (`relative` or `absolute`), resolves them against the baseline mean and checks a guard. |
 | `policy-ratchet.ts` | `decideRatchet` maps statistics, guards, gates and slot coverage to one decision. |
 | `rigor.ts` | The `light`, `medium` and `full` presets, with overrides, resolved to concrete knobs. |
@@ -49,7 +60,12 @@ Each reason has a `redacted` form. Reasons that reveal test-split results read `
 
 - `buildSchedule` orders the executions. Interleaved rounds run the arms in one balanced block per case and rep (ABBA, then BAAB). Serial rounds finish one arm before the next starts. Batch mode runs one execution per variant and rep, and the case list travels in a file.
 - `armsForRound` picks the arms of a round: the parent, the candidate, and the baseline when the round re-measures it. It drops the baseline arm when the parent is the baseline.
-- `runMeasurement` starts the approved command for each unit, enforces timeouts and concurrency, and captures stdout and stderr. It writes `results.jsonl` and `errors.jsonl` for each variant.
+- `runMeasurement` starts the approved command for each unit, enforces timeouts and concurrency, and captures stdout and stderr. It writes `results.jsonl` and `errors.jsonl` for each variant, with one current outcome per `(case, rep)`.
+  - Each execution gets a fresh output directory, so a retry never reads an earlier execution's files. A batch retry runs only the missing cases.
+  - Canonical files (`results.jsonl`, `errors.jsonl`) win over `METRIC` lines. Lines are parsed whatever the log cap.
+  - An arm names a `commit`. Arms that share a `cwd` must, and the `checkout` function switches to it before each execution. Interleaved rounds and shared checkouts run one execution at a time, whatever `concurrency` says.
+  - A timeout, abort or stop request ends the process group once, and output is awaited for a bounded time afterwards, so a descendant that holds a pipe cannot stall a measurement.
+  - Traces found in the output of a case that is not a trace case come back in `traceViolations`, for the gate to reject.
 
 Rows are parsed by the engine's `rows.ts`, so one definition of a row serves both.
 
@@ -59,9 +75,9 @@ Rows are parsed by the engine's `rows.ts`, so one definition of a row serves bot
 
 - `createRunWorkspace` makes the run worktree and the `ratchet/<run>` branch. Run ids must match `[A-Za-z0-9][A-Za-z0-9._-]*`.
 - `commitAttempt` commits an attempt and `saveAttemptRef` keeps a ref to it, so reverted attempts stay reachable.
-- `resetToBest` resets the run worktree to the best commit. It never runs outside that worktree.
-- `changedFiles` and `checkChangePaths` compare the files changed since the best commit with the allowed change globs and list those outside them.
-- `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes.
+- `resetToBest` resets the run worktree to the best commit. `checkoutCommit` and `restoreBranch` switch it to a commit and back. Every destructive command first proves that the path is the registered linked worktree of the repository, on the right branch, and git runs without the repository-local `GIT_*` variables.
+- `changedFiles` and `checkChangePaths` compare the files changed since the best commit (renames count as a deletion and an addition) with the allowed change globs and list those outside them.
+- `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes. Symlinks hash by target, and an unreadable path throws.
 
 ## Approvals
 

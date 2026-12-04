@@ -1594,7 +1594,7 @@ function pages(payload, pick) {
   }
   return out;
 }
-function reviewApproval(reviewsPayload, prAuthor, sha) {
+function reviewApproval(reviewsPayload, prAuthor, sha, options = {}) {
   const reviews = pages(reviewsPayload, (page) => own(page, "reviews"));
   if (reviews === undefined)
     return { ok: false, reason: "approval: observed no review list, expected gh api pulls/{n}/reviews output" };
@@ -1615,7 +1615,26 @@ function reviewApproval(reviewsPayload, prAuthor, sha) {
     if (review.state === "APPROVED" && review.commit === sha && who !== prAuthor.toLowerCase())
       return { ok: true, evidence: { kind: "review", reviewer: who, commit: sha } };
   }
-  return { ok: false, reason: `approval: observed no APPROVED review of ${sha} by someone other than the PR author ${prAuthor}; comments do not count` };
+  if (options.comments === undefined) {
+    return { ok: false, reason: `approval: observed no APPROVED review of ${sha} by someone other than the PR author ${prAuthor}; comments do not count` };
+  }
+  const comments = pages(options.comments, () => {
+    return;
+  });
+  if (comments === undefined)
+    return { ok: false, reason: "approval: observed no comment list, expected gh api issues/{n}/comments output" };
+  for (const comment of comments) {
+    if (str(own(comment, "user"), "login")?.toLowerCase() !== prAuthor.toLowerCase())
+      continue;
+    const body = str(comment, "body") ?? "";
+    const first = body.split(/\r?\n/, 1)[0]?.trim() ?? "";
+    if (/^VERDICT:\s*APPROVE\b/.test(first) && body.toLowerCase().includes(sha))
+      return { ok: true, evidence: { kind: "verdict-comment", reviewer: prAuthor, commit: sha } };
+  }
+  return {
+    ok: false,
+    reason: `approval: observed no APPROVED review of ${sha} by someone other than the PR author ${prAuthor}, and no comment by ${prAuthor} whose first line is "VERDICT: APPROVE" naming ${sha}`
+  };
 }
 var PASSING_RUN = new Set(["success", "neutral", "skipped"]);
 function commitChecks(input) {
@@ -1795,7 +1814,7 @@ function mergeRefusal(input) {
   if (method !== undefined)
     return method;
   if (!witnessedApproval(input.witnessed, sha)) {
-    const approval = reviewApproval(input.reviews, text(own(input.view, "author"), "login") ?? null, sha);
+    const approval = reviewApproval(input.reviews, text(own(input.view, "author"), "login") ?? null, sha, { comments: input.comments });
     if (!approval.ok)
       return approval.reason;
   }
@@ -4386,8 +4405,9 @@ class Autopilot {
     const base = typeof view?.baseRefName === "string" ? view.baseRefName : "";
     if (!/^[A-Za-z0-9._/-]+$/.test(base) || base.includes(".."))
       return refuse("the PR's base branch is unreadable or unusual");
-    const [reviews, runs, status, protection, rules, repo] = await Promise.all([
+    const [reviews, comments, runs, status, protection, rules, repo] = await Promise.all([
       api(`pulls/${pr}/reviews`),
+      api(`issues/${pr}/comments`),
       api(`commits/${sha}/check-runs`),
       api(`commits/${sha}/status`),
       this.#protection(cwd, base),
@@ -4400,7 +4420,7 @@ class Autopilot {
     if (witness?.state === "unreadable")
       return refuse(`the plugin review record could not be read, so the merge cannot rest on it (${witness.reason})`);
     const witnessed = { granted, approvedSha: witness?.state === "done" && witness.record.verdict === "approve" ? witness.record.sha : undefined };
-    const refusal = mergeRefusal({ sha, method, view, reviews, runs, status, protection, rules, repo, witnessed });
+    const refusal = mergeRefusal({ sha, method, view, reviews, comments, runs, status, protection, rules, repo, witnessed });
     if (refusal !== undefined)
       return refuse(refusal);
     const drift = mergeDrift({ view: await this.#gh(cwd, ["pr", "view", pr, "--json", "baseRefName,headRefOid"]), base, sha });
@@ -4690,7 +4710,7 @@ var TIMER_STATUS_DESCRIPTION = `Autopilot run state: rebuilds it from beads, git
 ` + 'action "status" (default) reports; "arm" ends setup with the answered values and starts the 4-minute tick; ' + '"tick" is what the tick calls; "fallback" restarts the tick; "stop" ends the run, writes summary.md and the handoff bead.';
 var LOG_DESCRIPTION = "Append one validated entry (decision, blocker, issue, ambiguity, stop, progress, action) to the autopilot journal.";
 var MERGE_DESCRIPTION = `Merge one PR at one reviewed head, under --allow merge.
-` + "Requires an approval for the exact SHA and green checks; merges only if the head is still that SHA.";
+` + "Requires green checks and an approval for the exact SHA: an APPROVED review by another account, or a PR comment by the author whose first line is 'VERDICT: APPROVE' and that names the SHA. Merges only if the head is still that SHA.";
 var EXPORT_REVIEW_DESCRIPTION = `Export a review round for reviewers that cannot run git while the run is armed.
 ` + "Writes the base...head diff, a diffstat, the changed files at head and a hash manifest under the run's review directory; give reviewers the returned dir and manifestHash.";
 var REVIEW_DESCRIPTION = `Start a plugin-run review of one PR head by a code-reviewer session; returns at once.

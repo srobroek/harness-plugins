@@ -7,7 +7,7 @@
 
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 
 export type RunWorkspace = {
@@ -22,9 +22,69 @@ export type RunWorkspace = {
 
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
-function git(cwd: string, args: readonly string[], opts: { allowFail?: boolean } = {}): string {
+/** Variables that point git at another repository, index or object store. */
+const FALLBACK_LOCAL_VARS = [
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_GRAFT_FILE",
+  "GIT_INDEX_FILE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_PREFIX",
+  "GIT_SHALLOW_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_NAMESPACE",
+]
+
+let localVarNames: string[] | undefined
+
+/**
+ * The caller's environment without the repository-local variables that git itself lists
+ * (`git rev-parse --local-env-vars`), so an inherited `GIT_INDEX_FILE` or `GIT_DIR` cannot redirect a
+ * git or wt command to another repository.
+ */
+function cleanEnv(): NodeJS.ProcessEnv {
+  const without = (names: readonly string[]): NodeJS.ProcessEnv => {
+    const env: NodeJS.ProcessEnv = { ...process.env }
+    for (const n of names) Reflect.deleteProperty(env, n)
+    return env
+  }
+  if (!localVarNames) {
+    let names = FALLBACK_LOCAL_VARS
+    try {
+      const listed = execFileSync("git", ["rev-parse", "--local-env-vars"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        env: without(FALLBACK_LOCAL_VARS),
+      })
+        .split("\n")
+        .map((n) => n.trim())
+        .filter((n) => /^GIT_[A-Z_]+$/.test(n))
+      names = [...new Set([...listed, ...FALLBACK_LOCAL_VARS])]
+    } catch {
+      // Keep the fallback list.
+    }
+    localVarNames = names
+  }
+  return without(localVarNames)
+}
+
+function git(cwd: string, args: readonly string[], opts: { allowFail?: boolean; raw?: boolean } = {}): string {
   try {
-    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+    const out = execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: cleanEnv(),
+      maxBuffer: 256 * 1024 * 1024,
+    })
+    return opts.raw ? out : out.trim()
   } catch (e) {
     if (opts.allowFail) return ""
     const stderr = (e as { stderr?: string }).stderr?.trim()
@@ -32,19 +92,40 @@ function git(cwd: string, args: readonly string[], opts: { allowFail?: boolean }
   }
 }
 
-function worktreePathFor(repo: string, branch: string): string {
-  const out = git(repo, ["worktree", "list", "--porcelain"])
-  let current = ""
-  for (const line of out.split("\n")) {
-    if (line.startsWith("worktree ")) current = line.slice("worktree ".length)
-    else if (line === `branch refs/heads/${branch}`) return current
+export type WorktreeEntry = { path: string; branch?: string; head?: string; detached: boolean }
+
+/** Registered worktrees of `repo`, main first. Parsed from NUL-delimited output, so odd paths survive. */
+export function registeredWorktrees(repo: string): WorktreeEntry[] {
+  const out = git(repo, ["worktree", "list", "--porcelain", "-z"], { raw: true })
+  const entries: WorktreeEntry[] = []
+  let current: WorktreeEntry | undefined
+  for (const field of out.split("\0")) {
+    if (field === "") {
+      current = undefined
+      continue
+    }
+    if (field.startsWith("worktree ")) {
+      current = { path: field.slice("worktree ".length), detached: false }
+      entries.push(current)
+    } else if (current) {
+      if (field.startsWith("branch ")) current.branch = field.slice("branch ".length)
+      else if (field.startsWith("HEAD ")) current.head = field.slice("HEAD ".length)
+      else if (field === "detached") current.detached = true
+    }
   }
-  throw new Error(`no worktree found for branch ${branch}`)
+  return entries
+}
+
+/** The path of the worktree that has `branch` checked out. */
+export function worktreePathFor(repo: string, branch: string): string {
+  const found = registeredWorktrees(repo).find((e) => e.branch === `refs/heads/${branch}`)
+  if (!found) throw new Error(`no worktree found for branch ${branch}`)
+  return found.path
 }
 
 function wtAvailable(): boolean {
   try {
-    execFileSync("wt", ["--version"], { stdio: "ignore" })
+    execFileSync("wt", ["--version"], { stdio: "ignore", env: cleanEnv() })
     return true
   } catch {
     return false
@@ -82,6 +163,7 @@ export function createRunWorkspace(opts: {
     execFileSync("wt", ["switch", "-y", "--create", "--no-cd", "--base", base, branch], {
       cwd: repo,
       stdio: ["ignore", "pipe", "pipe"],
+      env: cleanEnv(),
     })
     path = worktreePathFor(repo, branch)
   } else {
@@ -109,26 +191,72 @@ export function saveAttemptRef(ws: RunWorkspace, n: number, sha: string): string
   return ref
 }
 
+const real = (p: string): string => realpathSync(p)
+
 /**
- * `git reset --hard <best>` and remove untracked files, in the run worktree only. Refuses when
- * `ws.path` is the main checkout or not a worktree top level, or when its branch is not the run
- * branch. `.ratchet/` is excluded, so `git clean` keeps it.
+ * Prove that `ws.path` is the registered linked worktree of `ws.repo` before a destructive command:
+ * it is not the main checkout, it is a worktree top level, it shares the repository's common git
+ * directory, and `git worktree list` registers its path (on the run branch, with `requireBranch`).
+ */
+export function assertRunWorktree(ws: RunWorkspace, opts: { requireBranch: boolean }): void {
+  const refuse = (why: string): never => {
+    throw new Error(`${ws.path} is not the run worktree (${why}); refusing`)
+  }
+  if (!existsSync(ws.path) || !existsSync(ws.repo)) refuse("path missing")
+  const path = real(ws.path)
+  if (path === real(ws.repo)) refuse("it is the main checkout")
+  if (real(git(ws.path, ["rev-parse", "--show-toplevel"])) !== path) refuse("not a worktree top level")
+  const common = (cwd: string) => real(resolve(cwd, git(cwd, ["rev-parse", "--git-common-dir"])))
+  if (common(ws.path) !== common(ws.repo)) refuse("a different repository")
+  const entries = registeredWorktrees(ws.repo)
+  const main = entries[0]
+  if (!main || real(main.path) === path) refuse("it is the main checkout")
+  const entry = entries.find((e) => existsSync(e.path) && real(e.path) === path)
+  if (!entry) refuse("not registered with the repository")
+  if (opts.requireBranch && entry?.branch !== `refs/heads/${ws.branch}`)
+    throw new Error(
+      `worktree is on branch ${entry?.branch?.replace(/^refs\/heads\//, "") ?? "(detached HEAD)"}, not ${ws.branch}; refusing`,
+    )
+}
+
+/**
+ * `git reset --hard <best>` and remove untracked files, in the run worktree only (see
+ * `assertRunWorktree`). `.ratchet/` is excluded, so `git clean` keeps it.
  */
 export function resetToBest(ws: RunWorkspace, best: string): void {
-  const real = (p: string) => realpathSync(p)
-  if (real(ws.path) === real(ws.repo) || real(git(ws.path, ["rev-parse", "--show-toplevel"])) !== real(ws.path))
-    throw new Error(`${ws.path} is not the run worktree; refusing to reset`)
-  const branch = git(ws.path, ["rev-parse", "--abbrev-ref", "HEAD"])
-  if (branch !== ws.branch) throw new Error(`worktree is on branch ${branch}, not ${ws.branch}; refusing to reset`)
+  assertRunWorktree(ws, { requireBranch: true })
   git(ws.path, ["reset", "--hard", best])
   git(ws.path, ["clean", "-fd"])
 }
 
-/** Files that differ from `best` in the worktree: tracked changes and new untracked files. */
+/**
+ * Detach the run worktree at `commit` so a command reads exactly that tree, and remove untracked
+ * files. The run branch keeps its tip. `restoreBranch` undoes it.
+ */
+export function checkoutCommit(ws: RunWorkspace, commit: string): void {
+  assertRunWorktree(ws, { requireBranch: false })
+  const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`])
+  git(ws.path, ["checkout", "--detach", "--force", sha])
+  git(ws.path, ["clean", "-fd"])
+}
+
+/** Return the run worktree to the run branch after `checkoutCommit`. */
+export function restoreBranch(ws: RunWorkspace): void {
+  assertRunWorktree(ws, { requireBranch: false })
+  git(ws.path, ["checkout", "--force", ws.branch])
+  git(ws.path, ["clean", "-fd"])
+}
+
+/**
+ * Files that differ from `best` in the worktree: tracked changes (renames split into a deletion and
+ * an addition, so a move into the approved paths shows its source) and new untracked files. Output
+ * is NUL-delimited, so any filename survives.
+ */
 export function changedFiles(ws: RunWorkspace, best: string): string[] {
-  const tracked = git(ws.path, ["diff", "--name-only", best]).split("\n")
-  const untracked = git(ws.path, ["ls-files", "--others", "--exclude-standard"]).split("\n")
-  return [...new Set([...tracked, ...untracked].filter((f) => f !== ""))]
+  const nul = (out: string) => out.split("\0").filter((f) => f !== "")
+  const tracked = nul(git(ws.path, ["diff", "--no-renames", "--no-ext-diff", "--name-only", "-z", best], { raw: true }))
+  const untracked = nul(git(ws.path, ["ls-files", "--others", "--exclude-standard", "-z"], { raw: true }))
+  return [...new Set([...tracked, ...untracked])]
 }
 
 // `*` stays inside a path segment, a double star crosses segments (and `a/<double star>/b` also matches `a/b`), `?` is one character.
@@ -163,39 +291,61 @@ export type FrozenHashes = { files: Record<string, string>; combined: string }
 
 const sha256 = (data: Buffer | string): string => createHash("sha256").update(data).digest("hex")
 
+const isMissing = (e: unknown): boolean => (e as NodeJS.ErrnoException).code === "ENOENT"
+
+/** Entries are never followed through symlinks. An unreadable directory throws; a missing one is empty. */
 function walk(root: string, dir: string, out: string[]): void {
-  let entries: string[]
+  let entries: import("node:fs").Dirent[]
   try {
-    entries = readdirSync(join(root, dir))
-  } catch {
-    return
+    entries = readdirSync(join(root, dir), { withFileTypes: true })
+  } catch (e) {
+    if (isMissing(e)) return
+    throw e
   }
-  for (const name of entries.sort()) {
-    if (name === ".git") continue
-    const rel = dir === "" ? name : `${dir}/${name}`
-    if (statSync(join(root, rel)).isDirectory()) walk(root, rel, out)
+  for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    if (entry.name === ".git") continue
+    const rel = dir === "" ? entry.name : `${dir}/${entry.name}`
+    if (entry.isDirectory()) walk(root, rel, out)
     else out.push(rel)
   }
+}
+
+/** A file hashes by content, a symlink by its target text (never followed), `missing` when absent. */
+function hashEntry(root: string, rel: string): string {
+  const full = join(root, rel)
+  let stat: ReturnType<typeof lstatSync>
+  try {
+    stat = lstatSync(full)
+  } catch (e) {
+    if (isMissing(e)) return "missing"
+    throw e
+  }
+  if (stat.isSymbolicLink()) return `symlink:${sha256(readlinkSync(full))}`
+  return sha256(readFileSync(full))
 }
 
 /**
  * Hash the content of frozen paths under `root`. A pattern is a file, a directory (every file
  * under it) or a glob. A literal path that does not exist hashes as `missing`, so a deletion shows.
+ * Symlinks hash by their target and are never followed. Any unreadable path throws, so a frozen
+ * file that cannot be read never passes as unchanged.
  */
 export function hashFrozenPaths(root: string, patterns: readonly string[]): FrozenHashes {
-  const files: Record<string, string> = {}
-  const add = (rel: string) => {
-    files[rel] = sha256(readFileSync(join(root, rel)))
-  }
+  const files = new Map<string, string>()
   for (const pattern of patterns) {
     if (!/[*?]/.test(pattern)) {
       const rel = pattern.replace(/\/+$/, "")
-      if (!existsSync(join(root, rel))) files[rel] = "missing"
-      else if (statSync(join(root, rel)).isDirectory()) {
+      let isDir = false
+      try {
+        isDir = lstatSync(join(root, rel)).isDirectory()
+      } catch (e) {
+        if (!isMissing(e)) throw e
+      }
+      if (isDir) {
         const found: string[] = []
         walk(root, rel, found)
-        for (const f of found) add(f)
-      } else add(rel)
+        for (const f of found) files.set(f, hashEntry(root, f))
+      } else files.set(rel, hashEntry(root, rel))
       continue
     }
     const prefix = pattern.split("/").findIndex((seg) => /[*?]/.test(seg))
@@ -203,16 +353,17 @@ export function hashFrozenPaths(root: string, patterns: readonly string[]): Froz
     const found: string[] = []
     walk(root, baseDir, found)
     const re = globToRegExp(pattern)
-    for (const f of found) if (re.test(f)) add(f)
+    for (const f of found) if (re.test(f)) files.set(f, hashEntry(root, f))
   }
-  const sorted = Object.keys(files).sort()
-  const combined = sha256(sorted.map((f) => `${f}\u0000${files[f]}\n`).join(""))
-  return { files: Object.fromEntries(sorted.map((f) => [f, files[f] as string])), combined }
+  const sorted = [...files.keys()].sort()
+  const combined = sha256(sorted.map((f) => `${f}\u0000${files.get(f)}\n`).join(""))
+  return { files: Object.fromEntries(sorted.map((f) => [f, files.get(f) as string])), combined }
 }
 
 /** Paths whose hash differs between two hash sets, sorted. A path in only one set counts. */
 export function frozenHashChanges(before: FrozenHashes, after: FrozenHashes): string[] {
   const names = new Set([...Object.keys(before.files), ...Object.keys(after.files)])
-  return [...names].filter((n) => before.files[n] !== after.files[n]).sort()
+  const at = (h: FrozenHashes, n: string) => (Object.hasOwn(h.files, n) ? h.files[n] : undefined)
+  return [...names].filter((n) => at(before, n) !== at(after, n)).sort()
 }
 

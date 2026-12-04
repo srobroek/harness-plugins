@@ -1,7 +1,8 @@
 /**
  * Approvals (spec: Approvals). The setup packet, its approval key, stale-approval detection and the
  * dialog channels. The key is the SHA-256 over the canonical JSON of the packet plus the frozen-path
- * content hashes, so any change to either makes an earlier approval stale.
+ * content hashes, so any change to either makes an earlier approval stale. The key is a digest, not an
+ * authority: only `authority.ts` (in memory, keyed) records that the user approved it.
  *
  * A channel is a small interface (`ApprovalChannel`). The pi dialog is one channel; the Plannotator
  * Inbox channel (a separate change) plugs in through the same interface, ahead of the dialog.
@@ -70,6 +71,7 @@ export function buildPacket(input: PacketInput): SetupPacket {
     goal: config.goal,
     process: { command: config.command, batch: config.batch, timeout_s: config.timeoutMs / 1000 },
     cases: { count: config.cases.length, ids: config.cases.slice(0, 50), final: config.finalCases.length },
+    concurrency: config.concurrency,
     split: input.split ? { train: input.split.train.length, test: input.split.test.length, test_ids: input.split.test } : null,
     metrics: config.metrics.map((m) => ({
       name: m.name,
@@ -91,6 +93,34 @@ export function buildPacket(input: PacketInput): SetupPacket {
   }
 }
 
+/** The packet that asks the user to let the pilot run the command. The pilot runs before the setup packet exists. */
+export function buildPilotPacket(config: RunConfig, frozenFiles: Record<string, string>): SetupPacket {
+  return {
+    stage: "pilot",
+    run: config.run,
+    command: config.command,
+    batch: config.batch,
+    timeout_s: config.timeoutMs / 1000,
+    concurrency: config.concurrency,
+    cases: config.cases,
+    change_paths: config.changePaths,
+    frozen_paths: config.frozenPaths,
+    frozen_files: frozenFiles,
+    cost_note: "The pilot runs the command twice for every case. It can spend money if the command calls a model.",
+  }
+}
+
+function pilotMarkdown(packet: SetupPacket, key: string): string {
+  const p = packet as { run: string; command: string; batch: boolean; timeout_s: number; concurrency: number; cases: string[]; change_paths: string[]; frozen_paths: string[]; frozen_files: Record<string, string>; cost_note: string }
+  const lines = [`# Ratchet pilot: ${p.run}`, "", `Approval key: \`${key}\``, "", "The pilot will run this command in the run worktree:", "", `    ${p.command}`, ""]
+  lines.push(`- Timeout: ${p.timeout_s}s per execution${p.batch ? ", batch mode" : ""}, concurrency ${p.concurrency}`)
+  lines.push(`- ${p.cases.length} case${p.cases.length === 1 ? "" : "s"}: ${p.cases.join(", ")}`)
+  lines.push(`- Change: ${p.change_paths.join(", ")}`, `- Frozen: ${p.frozen_paths.join(", ") || "none"}`)
+  for (const [file, hash] of Object.entries(p.frozen_files)) lines.push(`  - ${file} sha256 ${hash.slice(0, 16)}`)
+  lines.push("", p.cost_note, "")
+  return lines.join("\n")
+}
+
 const row = (cells: readonly unknown[]): string => `| ${cells.map((c) => String(c ?? "")).join(" | ")} |`
 
 type PacketShape = {
@@ -102,6 +132,7 @@ type PacketShape = {
   metrics: { name: string; role: string; direction: string; budget: string | null; limit: number | null; scale: number | null }[]
   change_paths: string[]
   frozen_paths: string[]
+  frozen_files?: Record<string, string>
   policy: string
   rigor: { preset: string; knobs: RigorKnobs }
   pilot: PresetRow[] | null
@@ -112,17 +143,20 @@ type PacketShape = {
 
 /** The packet as markdown, for the dialog and for `.ratchet/<run>/setup.md`. */
 export function packetMarkdown(packet: SetupPacket, key: string): string {
+  if (packet.stage === "pilot") return pilotMarkdown(packet, key)
   if (!("process" in packet)) return `# Ratchet setup\n\nApproval key: \`${key}\`\n\n\`\`\`json\n${canonicalJson(packet)}\n\`\`\`\n`
   // SAFETY: `buildPacket` is the only producer of a packet with a `process` field, and it has this shape.
   const p = packet as unknown as PacketShape
   const lines = [`# Ratchet setup: ${p.run}`, "", `Approval key: \`${key}\``, ""]
   if (p.goal) lines.push(`Goal: ${p.goal}`, "")
   lines.push("## Process", "", `- Command: \`${p.process.command}\``, `- Timeout: ${p.process.timeout_s}s per execution${p.process.batch ? ", batch mode" : ""}`, "")
-  lines.push("## Cases", "", `- ${p.cases.count} case${p.cases.count === 1 ? "" : "s"}: ${p.cases.ids.join(", ")}`)
+  lines.push("## Cases", "", `- ${p.cases.count} case${p.cases.count === 1 ? "" : "s"}: ${p.cases.ids.join(", ")}${p.cases.count > p.cases.ids.length ? `, and ${p.cases.count - p.cases.ids.length} more` : ""}`)
   lines.push(p.split ? `- Split: ${p.split.train} train, ${p.split.test} test` : "- Split: none (all cases decide)", "")
   lines.push("## Metrics", "", row(["Name", "Role", "Direction", "Budget", "Limit", "Baseline scale"]), row(["---", "---", "---", "---", "---", "---"]))
   for (const m of p.metrics) lines.push(row([m.name, m.role, m.direction, m.budget, m.limit, m.scale]))
-  lines.push("", "## Paths", "", `- Change: ${p.change_paths.join(", ")}`, `- Frozen: ${p.frozen_paths.join(", ") || "none"}`, "")
+  lines.push("", "## Paths", "", `- Change: ${p.change_paths.join(", ")}`, `- Frozen: ${p.frozen_paths.join(", ") || "none"}`)
+  for (const [file, hash] of Object.entries(p.frozen_files ?? {})) lines.push(`  - ${file} sha256 ${hash.slice(0, 16)}`)
+  lines.push("")
   lines.push("## Policy and rigor", "", `- Policy: ${p.policy}`, `- Preset: ${p.rigor.preset}, ${p.rigor.knobs.reps} reps, intervals ${p.rigor.knobs.intervals ? "on" : "off"}, interleave ${p.rigor.knobs.interleave ? "on" : "off"}`, "")
   if (p.pilot) {
     lines.push("## Pilot", "", row(["Preset", "MDE or minimum effect", "Round time (s)", "Round USD", "Run time (s)", "Run USD"]), row(["---", "---", "---", "---", "---", "---"]))
@@ -159,22 +193,41 @@ export type DialogContext = {
   }
 }
 
-/** A scrollable view of the packet. `a` approves, `r` revises, `q` or Esc aborts. */
-function packetView(markdown: string, done: (answer: "approve" | "revise" | "abort") => void) {
+/** Break every line to `width` characters, so no part of a long command is cut off. Joined, the pieces give the original text. */
+export function wrapLines(lines: readonly string[], width: number): string[] {
+  const w = Math.max(10, width)
+  return lines.flatMap((l) => {
+    if (l.length <= w) return [l]
+    const out: string[] = []
+    for (let i = 0; i < l.length; i += w) out.push(l.slice(i, i + w))
+    return out
+  })
+}
+
+const VIEW_ROWS = 30
+
+/** A scrollable view of the packet, wrapped to the terminal width. `a` approves, `r` revises, `q` or Esc aborts. */
+export function packetView(markdown: string, done: (answer: "approve" | "revise" | "abort") => void) {
   let top = 0
+  let lastTotal = 0
   const all = markdown.split("\n")
   return {
     render(width: number): string[] {
-      const w = Math.max(20, width)
-      const body = all.slice(top, top + 30).map((l) => (l.length > w ? `${l.slice(0, w - 1)}…` : l))
-      return [...body, "", "[a] approve   [r] revise with feedback   [q] abort   [up/down] scroll"]
+      const wrapped = wrapLines(all, width)
+      lastTotal = wrapped.length
+      top = Math.min(top, Math.max(0, wrapped.length - VIEW_ROWS))
+      const body = wrapped.slice(top, top + VIEW_ROWS)
+      return [...body, "", `lines ${top + 1}-${Math.min(wrapped.length, top + VIEW_ROWS)} of ${wrapped.length}`, "[a] approve   [r] revise with feedback   [q] abort   [up/down/pgup/pgdn] scroll"]
     },
     handleInput(data: string): void {
+      const max = Math.max(0, (lastTotal || all.length) - VIEW_ROWS)
       if (data === "a" || data === "A") done("approve")
       else if (data === "r" || data === "R") done("revise")
       else if (data === "q" || data === "Q" || data === "\u001b") done("abort")
-      else if (data === "\u001b[B" || data === "j") top = Math.min(Math.max(0, all.length - 30), top + 1)
+      else if (data === "\u001b[B" || data === "j") top = Math.min(max, top + 1)
       else if (data === "\u001b[A" || data === "k") top = Math.max(0, top - 1)
+      else if (data === "\u001b[6~") top = Math.min(max, top + VIEW_ROWS - 2)
+      else if (data === "\u001b[5~") top = Math.max(0, top - (VIEW_ROWS - 2))
     },
     invalidate(): void {},
   }
@@ -206,19 +259,20 @@ export type RequestOptions = {
   ctx: { mode: string; hasUI: boolean }
   packet: SetupPacket
   frozen: FrozenHashes
-  /** The approval key stored in state, or null. */
-  stored: string | null
+  /** The approval key that this process holds a verified approval for, or null. Never a key read from disk. */
+  held: string | null
   /** Channels in order of preference; the first that answers wins. */
   channels: readonly ApprovalChannel[]
 }
 
 /**
- * Ask for approval. A current approval needs no question. Without a UI the plugin can only continue a
- * run whose approval is current, so it refuses (`no_ui`) otherwise, even when a channel is passed.
+ * Ask for approval. An approval that this process holds and that still matches needs no question.
+ * Without a UI the plugin can only continue a run whose approval is held, so it refuses (`no_ui`)
+ * otherwise, even when a channel is passed.
  */
 export async function requestApproval(opts: RequestOptions): Promise<ApprovalResult> {
   const key = approvalKey(opts.packet, opts.frozen)
-  if (opts.stored === key) return { status: "current", key }
+  if (opts.held === key) return { status: "current", key }
   if (!opts.ctx.hasUI || opts.channels.length === 0) return { status: "no_ui", key }
   const channel = opts.channels[0] as ApprovalChannel
   const answer = await channel.ask({ key, packet: opts.packet, markdown: packetMarkdown(opts.packet, key) })

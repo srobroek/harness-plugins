@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { ApprovalAuthority } from "./authority.ts"
 import { createRatchet, type RatchetDeps } from "./ratchet.ts"
 import { configPath, newState, readState, statePath, writeState } from "./state.ts"
 import { hashFrozenPaths } from "./workspace.ts"
@@ -70,7 +71,8 @@ function repo(name: string): string {
 }
 
 const launched: unknown[] = []
-const deps: RatchetDeps = { inbox: undefined, launch: (job) => {
+const authority = new ApprovalAuthority()
+const deps: RatchetDeps = { authority, inbox: undefined, launch: (job) => {
     launched.push(job)
     return {}
   }, useWt: false }
@@ -95,6 +97,17 @@ async function activate(dir: string, run: string) {
   return { f, ctx, worktree, init }
 }
 
+function approved(worktree: string, run: string) {
+  const file = statePath(worktree, run)
+  const s = readState(file) ?? newState({ run, repo: "", worktree, branch: `ratchet/${run}`, baselineSha: git(worktree, "rev-parse", "HEAD"), nowMs: 0 })
+  s.phase = "running"
+  s.baseline.measured = true
+  s.frozen = hashFrozenPaths(worktree, ["bench.sh", `.ratchet/${run}/config.json`])
+  s.approval = { key: "k", atMs: 1 }
+  writeState(file, s)
+  // The user's approval lives in the authority, in memory; the state file only records it.
+  authority.record(run, { scope: "run", config: JSON.parse(readFileSync(configPath(worktree, run), "utf8")), frozen: s.frozen, split: null, budgets: {}, packetKey: "k" })
+}
 describe("tool registration", () => {
   test("no ratchet tool exists until a run is active, then all seven appear", async () => {
     const dir = repo("reg")
@@ -138,15 +151,6 @@ describe("write guard", () => {
 })
 
 describe("ratchet_attempt", () => {
-  function approved(worktree: string, run: string) {
-    const file = statePath(worktree, run)
-    const s = readState(file) ?? newState({ run, repo: "", worktree, branch: `ratchet/${run}`, baselineSha: git(worktree, "rev-parse", "HEAD"), nowMs: 0 })
-    s.phase = "running"
-    s.baseline.measured = true
-    s.frozen = hashFrozenPaths(worktree, ["bench.sh", `.ratchet/${run}/config.json`])
-    s.approval = { key: "k", atMs: 1 }
-    writeState(file, s)
-  }
   test("refuses a diff outside the change paths and starts no measurement", async () => {
     const { f, ctx, worktree } = await activate(repo("attempt"), "att1")
     approved(worktree, "att1")
@@ -208,5 +212,94 @@ describe("ratchet_train_view", () => {
     expect(text).not.toContain("SECRET-TEST-7")
     expect(text).not.toContain("improved on train only")
     expect(JSON.stringify(r?.details ?? {})).not.toContain("SECRET-TEST-7")
+  })
+})
+
+describe("approval after a reload", () => {
+  test("a session that starts on an approved run without an approval in memory asks for one, and does not continue by itself", async () => {
+    const a = await activate(repo("reload"), "reload1")
+    approved(a.worktree, "reload1")
+    const f = fakePi()
+    createRatchet(f.pi as never, { ...deps, authority: new ApprovalAuthority() })
+    const entries = [{ type: "custom", customType: "ratchet-run", data: { run: "reload1", worktree: a.worktree } }]
+    for (const h of f.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, fakeCtx(a.worktree, entries))
+    const sent = f.sentMessages as { content: string }[]
+    expect(sent.some((m) => m.content.includes("approve again"))).toBe(true)
+    const settle = f.handlers.get("agent_before_settle")?.[0] as Handler
+    expect(await settle({ entries: [] }, fakeCtx(a.worktree))).toBeUndefined()
+  })
+})
+
+describe("resume", () => {
+  test("resuming an idle paused run starts one turn", async () => {
+    const { f, ctx, worktree } = await activate(repo("resume2"), "resume2")
+    approved(worktree, "resume2")
+    const s = readState(statePath(worktree, "resume2"))
+    if (!s) throw new Error("no state")
+    s.pausedSinceMs = 5
+    writeState(statePath(worktree, "resume2"), s)
+    await f.commands.get("ratchet")?.handler("resume", ctx)
+    const sent = f.sentMessages as { content: string }[]
+    expect(sent.filter((m) => m.content.includes("resumed"))).toHaveLength(1)
+    expect(readState(statePath(worktree, "resume2"))?.pausedSinceMs).toBeNull()
+  })
+  test("resuming a run that holds no approval asks for one instead of continuing", async () => {
+    const { f, ctx, worktree } = await activate(repo("resume3"), "resume3")
+    const s = readState(statePath(worktree, "resume3"))
+    if (!s) throw new Error("no state")
+    s.phase = "running"
+    s.pausedSinceMs = 5
+    writeState(statePath(worktree, "resume3"), s)
+    await f.commands.get("ratchet")?.handler("resume", ctx)
+    const sent = f.sentMessages as { content: string }[]
+    expect(sent.some((m) => m.content.includes("approve again"))).toBe(true)
+  })
+})
+
+describe("wake delivery", () => {
+  const wakeState = (worktree: string, run: string) => {
+    const s = readState(statePath(worktree, run))
+    if (!s) throw new Error("no state")
+    s.wake = { id: "w-1", message: "Round 1 KEEP", at: 1 }
+    writeState(statePath(worktree, run), s)
+  }
+  test("an undelivered wake is sent with its id, once, and cleared", async () => {
+    const { f, worktree } = await activate(repo("wake2"), "wake2")
+    approved(worktree, "wake2")
+    wakeState(worktree, "wake2")
+    const g = fakePi()
+    createRatchet(g.pi as never, { ...deps, pollMs: 1_000_000 })
+    const entries = [{ type: "custom", customType: "ratchet-run", data: { run: "wake2", worktree } }]
+    for (const h of g.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, fakeCtx(worktree, entries))
+    expect(g.sentMessages).toHaveLength(1)
+    expect((g.sentMessages[0] as { details: { wakeId: string } }).details.wakeId).toBe("w-1")
+    expect(readState(statePath(worktree, "wake2"))?.wake).toBeNull()
+    expect(f).toBeDefined()
+  })
+  test("a wake that the session history already holds is acknowledged, not sent again", async () => {
+    const { worktree } = await activate(repo("wake3"), "wake3")
+    approved(worktree, "wake3")
+    wakeState(worktree, "wake3")
+    const g = fakePi()
+    createRatchet(g.pi as never, { ...deps, pollMs: 1_000_000 })
+    const entries = [
+      { type: "custom", customType: "ratchet-run", data: { run: "wake3", worktree } },
+      { type: "custom_message", customType: "ratchet-gate", content: "Round 1 KEEP", details: { wakeId: "w-1" } },
+    ]
+    for (const h of g.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, fakeCtx(worktree, entries))
+    expect(g.sentMessages).toHaveLength(0)
+    expect(readState(statePath(worktree, "wake3"))?.wake).toBeNull()
+  })
+})
+
+describe("tool schema", () => {
+  test("ratchet_init offers neither a final holdout nor a pull request", async () => {
+    const f = fakePi()
+    createRatchet(f.pi as never, deps)
+    await f.commands.get("ratchet")?.handler("goal", fakeCtx(repo("schema"), f.entries))
+    const init = f.tools.get("ratchet_init") as unknown as { parameters: { properties: Record<string, unknown> } }
+    expect(Object.keys(init.parameters.properties)).not.toContain("final_cases")
+    expect(JSON.stringify(init.parameters.properties.pr)).not.toContain("ready")
+    expect(JSON.stringify(init.parameters.properties.pr)).not.toContain("draft")
   })
 })
