@@ -293,7 +293,7 @@ describe("installFormulas with a formulas directory that cannot be searched", ()
 describe("installFormulas never throws on filesystem state", () => {
   const notRoot = process.getuid?.() === 0
 
-  test.skipIf(notRoot)("a later missing source is reported before any destination is looked at, in the default and collect modes", () => {
+  test.skipIf(notRoot)("a preflighted source that is missing is reported before any destination is looked at, in every mode", () => {
     const { root, repo } = fixture()
     const formulas = join(repo, ".beads", "formulas")
     try {
@@ -301,9 +301,9 @@ describe("installFormulas never throws on filesystem state", () => {
       const missing = join(root, "shipped", "mol-beta.formula.toml")
       rmSync(missing)
       chmodSync(formulas, 0)
-      const options = { workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") }
-      expect(installFormulas(options).failure).toEqual({ kind: "source-missing", paths: [missing] })
-      expect(installFormulas({ ...options, refusals: "collect" }).failure).toEqual({ kind: "source-missing", paths: [missing] })
+      const options = { workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped"), sourcePreflight: ["mol-beta"] }
+      for (const refusals of ["unsafe-first", "first", "collect"] as const)
+        expect(installFormulas({ ...options, refusals }).failure).toEqual({ kind: "source-missing", paths: [missing] })
     } finally {
       chmodSync(formulas, 0o755)
       rmSync(root, { recursive: true, force: true })
@@ -352,7 +352,7 @@ describe("installFormulas never throws on filesystem state", () => {
       mkdirSync(formulas, { recursive: true })
       chmodSync(formulas, 0o555)
       const result = installFormulas({ workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") })
-      expect(result.failure).toEqual({ kind: "destination-unwritable", paths: [join(formulas, "alpha.formula.toml")], code: "EACCES" })
+      expect(result.failure).toEqual({ kind: "destination-unwritable", paths: [join(formulas, "alpha.formula.toml")], code: "EACCES", copied: [] })
     } finally {
       chmodSync(formulas, 0o755)
       rmSync(root, { recursive: true, force: true })
@@ -368,6 +368,61 @@ describe("installFormulas never throws on filesystem state", () => {
       const result = installFormulas({ workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") })
       expect(result.ok).toBe(false)
       expect(result.failure).toMatchObject({ kind: "destination-symlink" })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("installFormulas when a copy fails partway", () => {
+  test.skipIf(process.getuid?.() === 0)("reports the formulas already copied and names the file that failed", () => {
+    const { root, repo } = fixture()
+    const formulas = join(repo, ".beads", "formulas")
+    try {
+      mkdirSync(formulas, { recursive: true })
+      const beta = join(formulas, "mol-beta.formula.toml")
+      writeFileSync(beta, "edited\n")
+      chmodSync(beta, 0o444)
+      const result = installFormulas({ workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped"), force: true })
+      expect(result.ok).toBe(false)
+      expect(result.failure).toEqual({ kind: "destination-unwritable", paths: [beta], code: "EACCES", copied: ["alpha"] })
+      expect(result.copied).toEqual(["alpha"])
+      expect(result.text).toBe(`cannot write formula destination (EACCES): ${beta}; already copied: alpha`)
+      expect(readFileSync(join(formulas, "alpha.formula.toml"), "utf8")).toBe("formula = \"alpha\"\n")
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("installFormulas with lazy names and a source preflight", () => {
+  test("lists the names only for a usable workspace, and checks the preflight sources first", () => {
+    const { root, repo } = fixture()
+    try {
+      let listed = 0
+      const names = () => {
+        listed += 1
+        return NAMES
+      }
+      const options = { workspace: repo, cwd: "/", names, sourceDir: join(root, "shipped"), sourcePreflight: ["mol-beta"] }
+      expect(installFormulas(options).failure).toMatchObject({ kind: "no-workspace" })
+      expect(listed).toBe(0)
+      mkdirSync(join(repo, ".beads"))
+      rmSync(join(root, "shipped", "mol-beta.formula.toml"))
+      expect(installFormulas(options).failure).toEqual({ kind: "source-missing", paths: [join(root, "shipped", "mol-beta.formula.toml")] })
+      expect(listed).toBe(0)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(process.getuid?.() === 0)("a shipped directory that cannot be listed is a source-unreadable refusal", () => {
+    const { root, repo } = fixture()
+    try {
+      mkdirSync(join(repo, ".beads"))
+      const names = () => readdirSync(join(root, "nowhere"))
+      const result = installFormulas({ workspace: repo, cwd: "/", names, sourceDir: join(root, "shipped") })
+      expect(result.failure).toEqual({ kind: "source-unreadable", paths: [join(root, "shipped")], code: "ENOENT" })
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

@@ -1593,7 +1593,7 @@ import { dirname as dirname2, isAbsolute as isAbsolute3, join as join6, relative
 import { fileURLToPath } from "url";
 
 // lib/src/formulas.ts
-import { copyFileSync, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync4, statSync as statSync2 } from "fs";
+import { accessSync, constants as constants2, copyFileSync, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync4, statSync as statSync2 } from "fs";
 import { isAbsolute as isAbsolute2, join as join5, resolve as resolve3 } from "path";
 function describeFormulaFailure(failure) {
   const paths = failure.paths.join(", ");
@@ -1607,6 +1607,8 @@ function describeFormulaFailure(failure) {
     case "source-symlink":
     case "source-missing":
       return `shipped formula missing or unsafe: ${paths}`;
+    case "source-unreadable":
+      return `shipped formula unreadable (${failure.code}): ${paths}`;
     case "destination-symlink":
     case "destination-not-file":
     case "destinations-unsafe":
@@ -1616,7 +1618,7 @@ function describeFormulaFailure(failure) {
     case "destination-unreadable":
       return `cannot read formula destination (${failure.code}): ${paths}`;
     case "destination-unwritable":
-      return `cannot write formula destination (${failure.code}): ${paths}`;
+      return `cannot write formula destination (${failure.code}): ${paths}${failure.copied.length > 0 ? `; already copied: ${failure.copied.join(", ")}` : ""}`;
   }
 }
 function errorCode(error) {
@@ -1638,14 +1640,14 @@ function isNonDirectory(path) {
   }
 }
 function installFormulas(options) {
-  const { workspace, cwd, names, sourceDir, force = false, requireWorkspace = true, refusals = "unsafe-first" } = options;
+  const { workspace, cwd, sourceDir, force = false, requireWorkspace = true, sourcePreflight = [], refusals = "unsafe-first" } = options;
   const repo = isAbsolute2(workspace) ? workspace : resolve3(cwd, workspace);
   const beads = join5(repo, ".beads");
   const destination = join5(beads, "formulas");
   const fail = (failure) => ({
     ok: false,
     text: describeFormulaFailure(failure),
-    copied: [],
+    copied: failure.kind === "destination-unwritable" ? failure.copied : [],
     unchanged: [],
     destination,
     failure
@@ -1653,13 +1655,13 @@ function installFormulas(options) {
   const beadsProbe = probe(beads);
   if ("code" in beadsProbe)
     return fail({ kind: "destination-unreadable", paths: [beads], code: beadsProbe.code });
+  const beadsStat = beadsProbe.stat;
+  if (beadsStat?.isSymbolicLink())
+    return fail({ kind: "symlinked-directory", paths: [beads] });
   const formulasProbe = probe(destination);
   if ("code" in formulasProbe)
     return fail({ kind: "destination-unreadable", paths: [destination], code: formulasProbe.code });
-  const beadsStat = beadsProbe.stat;
   const destStat = formulasProbe.stat;
-  if (beadsStat?.isSymbolicLink())
-    return fail({ kind: "symlinked-directory", paths: [beads] });
   if (destStat?.isSymbolicLink())
     return fail({ kind: "symlinked-directory", paths: [destination] });
   if (requireWorkspace && !beadsStat?.isDirectory())
@@ -1674,18 +1676,25 @@ function installFormulas(options) {
   const sourceRefusal = (name) => {
     const src = sourceOf(name);
     const found = probe(src);
-    if ("code" in found || !found.stat)
+    if ("code" in found)
+      return { kind: "source-unreadable", paths: [src], code: found.code };
+    if (!found.stat)
       return { kind: "source-missing", paths: [src] };
     if (found.stat.isSymbolicLink())
       return { kind: "source-symlink", paths: [src] };
     return found.stat.isFile() ? undefined : { kind: "source-missing", paths: [src] };
   };
-  if (refusals !== "first")
-    for (const name of names) {
-      const refusal = sourceRefusal(name);
-      if (refusal)
-        return fail(refusal);
-    }
+  for (const name of sourcePreflight) {
+    const refusal = sourceRefusal(name);
+    if (refusal)
+      return fail(refusal);
+  }
+  let names;
+  try {
+    names = typeof options.names === "function" ? options.names() : options.names;
+  } catch (error) {
+    return fail({ kind: "source-unreadable", paths: [sourceDir], code: errorCode(error) });
+  }
   const copies = [];
   const unchanged = [];
   const divergent = [];
@@ -1702,10 +1711,10 @@ function installFormulas(options) {
         return fail({ kind: "destination-unreadable", paths: [dest], code: destProbe.code });
       if (destProbe.stat?.isSymbolicLink())
         return fail({ kind: "destination-symlink", paths: [dest] });
-      const refusal = sourceRefusal(name);
-      if (refusal)
-        return fail(refusal);
     }
+    const refusal = sourceRefusal(name);
+    if (refusal)
+      return fail(refusal);
     const found = probe(dest);
     if ("code" in found)
       return fail({ kind: "destination-unreadable", paths: [dest], code: found.code });
@@ -1721,8 +1730,8 @@ function installFormulas(options) {
       let shipped;
       try {
         shipped = readFileSync4(src);
-      } catch {
-        return fail({ kind: "source-missing", paths: [src] });
+      } catch (error) {
+        return fail({ kind: "source-unreadable", paths: [src], code: errorCode(error) });
       }
       let installed;
       try {
@@ -1744,17 +1753,25 @@ function installFormulas(options) {
     return fail({ kind: "destinations-unsafe", paths: unsafe.map(({ path }) => path), reasons: unsafe.map(({ reason }) => reason) });
   if (divergent.length > 0 && !force)
     return fail({ kind: "divergent", paths: divergent });
+  for (const { src } of copies) {
+    try {
+      accessSync(src, constants2.R_OK);
+    } catch (error) {
+      return fail({ kind: "source-unreadable", paths: [src], code: errorCode(error) });
+    }
+  }
+  const copied = [];
   let writing = destination;
   try {
     mkdirSync2(destination, { recursive: true });
-    for (const { src, dest } of copies) {
+    for (const { src, dest, name } of copies) {
       writing = dest;
       copyFileSync(src, dest);
+      copied.push(name);
     }
   } catch (error) {
-    return fail({ kind: "destination-unwritable", paths: [writing], code: errorCode(error) });
+    return fail({ kind: "destination-unwritable", paths: [writing], code: errorCode(error), copied });
   }
-  const copied = copies.map(({ name }) => name);
   const text = copied.length > 0 ? `copied ${copied.join(", ")} into ${destination}` : `every formula already in ${destination}`;
   return { ok: true, text, copied, unchanged, destination };
 }
@@ -1888,12 +1905,14 @@ function installRefusal(failure) {
       return `unsafe symlink: ${paths}`;
     case "source-missing":
       return `required formula missing or unsafe: ${paths}`;
+    case "source-unreadable":
+      return `required formula missing or unsafe: ${paths} (${failure.code})`;
     case "destination-not-directory":
       return `formula destination is not a directory: ${paths}`;
     case "destination-unreadable":
       return `cannot read formula destination (${failure.code}): ${paths}`;
     case "destination-unwritable":
-      return `cannot write formula destination (${failure.code}): ${paths}`;
+      return `cannot write formula destination (${failure.code}): ${paths}${failure.copied.length > 0 ? `; already copied: ${failure.copied.join(", ")}` : ""}`;
     case "no-workspace":
     case "destination-not-file":
     case "destinations-unsafe":
@@ -2771,14 +2790,14 @@ import { realpathSync as realpathSync3, statSync as statSync3 } from "fs";
 import { isAbsolute as isAbsolute6, join as join8, resolve as resolve6 } from "path";
 
 // lib/src/bounded-read.ts
-import { closeSync as closeSync2, constants as constants2, fstatSync as fstatSync2, lstatSync as lstatSync4, openSync as openSync2, readSync } from "fs";
+import { closeSync as closeSync2, constants as constants3, fstatSync as fstatSync2, lstatSync as lstatSync4, openSync as openSync2, readSync } from "fs";
 var MAX_LEDGER_FILE_BYTES = 64 * 1024;
 function readBoundedBytes(path, maxBytes) {
   let fd;
   try {
     if (!lstatSync4(path).isFile())
       return { kind: "unreadable", reason: "not-regular" };
-    fd = openSync2(path, constants2.O_RDONLY | constants2.O_NOFOLLOW | constants2.O_NONBLOCK);
+    fd = openSync2(path, constants3.O_RDONLY | constants3.O_NOFOLLOW | constants3.O_NONBLOCK);
     const info = fstatSync2(fd);
     if (!info.isFile())
       return { kind: "unreadable", reason: "not-regular" };

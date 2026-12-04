@@ -165,12 +165,14 @@ function installRefusal(failure: FormulaFailure): string {
       return `unsafe symlink: ${paths}`
     case "source-missing":
       return `required formula missing or unsafe: ${paths}`
+    case "source-unreadable":
+      return `required formula missing or unsafe: ${paths} (${failure.code})`
     case "destination-not-directory":
       return `formula destination is not a directory: ${paths}`
     case "destination-unreadable":
       return `cannot read formula destination (${failure.code}): ${paths}`
     case "destination-unwritable":
-      return `cannot write formula destination (${failure.code}): ${paths}`
+      return `cannot write formula destination (${failure.code}): ${paths}${failure.copied.length > 0 ? `; already copied: ${failure.copied.join(", ")}` : ""}`
     case "no-workspace":
     case "destination-not-file":
     case "destinations-unsafe":

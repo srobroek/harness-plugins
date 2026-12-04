@@ -247,6 +247,22 @@ describe("installFormulas", () => {
     }
   })
 
+  test("lists unsafe destinations in sorted order, with extra shipped formulas around the required ones", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-order-")
+    try {
+      for (const name of ["aaa-extra", "zzz-extra"]) writeFileSync(join(source, `${name}.formula.toml`), `formula = '${name}'\n`)
+      const formulas = join(realpathSync(repo), ".beads", "formulas")
+      mkdirSync(formulas, { recursive: true })
+      const unsafe = ["zzz-extra", "journey-step-human-verification", "aaa-extra"].map((name) => join(formulas, `${name}.formula.toml`))
+      for (const path of unsafe) mkdirSync(path)
+      expect(installFormulas(repo, false, "/", source).text).toBe(`ERROR unsafe formula destinations: ${[unsafe[2], unsafe[1], unsafe[0]].join(", ")}`)
+    } finally {
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
   test("ships both required formulas", () => {
     const repo = tempRoot("journeys-formulas-shipped-")
     try {
