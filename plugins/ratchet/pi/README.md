@@ -49,7 +49,12 @@ Each reason has a `redacted` form. Reasons that reveal test-split results read `
 
 - `buildSchedule` orders the executions. Interleaved rounds run the arms in one balanced block per case and rep (ABBA, then BAAB). Serial rounds finish one arm before the next starts. Batch mode runs one execution per variant and rep, and the case list travels in a file.
 - `armsForRound` picks the arms of a round: the parent, the candidate, and the baseline when the round re-measures it. It drops the baseline arm when the parent is the baseline.
-- `runMeasurement` starts the approved command for each unit, enforces timeouts and concurrency, and captures stdout and stderr. It writes `results.jsonl` and `errors.jsonl` for each variant.
+- `runMeasurement` starts the approved command for each unit, enforces timeouts and concurrency, and captures stdout and stderr. It writes `results.jsonl` and `errors.jsonl` for each variant, with one current outcome per `(case, rep)`.
+  - Each execution gets a fresh output directory, so a retry never reads an earlier execution's files. A batch retry runs only the missing cases.
+  - Canonical files (`results.jsonl`, `errors.jsonl`) win over `METRIC` lines. Lines are parsed whatever the log cap.
+  - An arm names a `commit`. Arms that share a `cwd` must, and the `checkout` function switches to it before each execution. Interleaved rounds and shared checkouts run one execution at a time, whatever `concurrency` says.
+  - A timeout, abort or stop request ends the process group once, and output is awaited for a bounded time afterwards, so a descendant that holds a pipe cannot stall a measurement.
+  - Traces found in the output of a case that is not a trace case come back in `traceViolations`, for the gate to reject.
 
 Rows are parsed by the engine's `rows.ts`, so one definition of a row serves both.
 
@@ -59,9 +64,9 @@ Rows are parsed by the engine's `rows.ts`, so one definition of a row serves bot
 
 - `createRunWorkspace` makes the run worktree and the `ratchet/<run>` branch. Run ids must match `[A-Za-z0-9][A-Za-z0-9._-]*`.
 - `commitAttempt` commits an attempt and `saveAttemptRef` keeps a ref to it, so reverted attempts stay reachable.
-- `resetToBest` resets the run worktree to the best commit. It never runs outside that worktree.
-- `changedFiles` and `checkChangePaths` compare the files changed since the best commit with the allowed change globs and list those outside them.
-- `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes.
+- `resetToBest` resets the run worktree to the best commit. `checkoutCommit` and `restoreBranch` switch it to a commit and back. Every destructive command first proves that the path is the registered linked worktree of the repository, on the right branch, and git runs without the repository-local `GIT_*` variables.
+- `changedFiles` and `checkChangePaths` compare the files changed since the best commit (renames count as a deletion and an addition) with the allowed change globs and list those outside them.
+- `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes. Symlinks hash by target, and an unreadable path throws.
 
 ## Prerequisites
 
