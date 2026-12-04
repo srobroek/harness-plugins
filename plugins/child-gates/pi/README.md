@@ -14,8 +14,8 @@ Install it in the top-level pi session. It does nothing unless pi has installed 
 which must export `./required-child-extensions`.
 
 Install one copy only: `pi-subagents` refuses a second registration. `@srobroek/pi-safety` 3.x
-shipped this extension too; remove that version, or filter out its `extensions/child-gates.js`,
-before installing this package.
+shipped this extension too; remove it before installing this package. The package is retired: child-gates
+ignores a listed or installed `@srobroek/pi-safety` with a notice and never blocks a launch for it.
 
 ## How it works
 
@@ -32,12 +32,11 @@ user, in this load order:
 
 1. `cc-safety-net`
 2. the packages in `child-gates.extraPackages` (below)
-3. `@srobroek/pi-safety`
-4. `@srobroek/pi-child-gates` (this package)
-5. `@srobroek/pi-beads-enforcer`
-6. `@srobroek/pi-trunk-dev-policy`
-7. `@srobroek/pi-worktrunk-merge-policy`
-8. `context-mode`
+3. `@srobroek/pi-child-gates` (this package)
+4. `@srobroek/pi-beads-enforcer`
+5. `@srobroek/pi-trunk-dev-policy`
+6. `@srobroek/pi-worktrunk-merge-policy`
+7. `context-mode`
 
 The extra packages load before pi-beads-enforcer. It prefixes every bash command with store exports,
 and a gate that reads the literal command has to see it first. A package that pi did not install is
@@ -96,7 +95,7 @@ To recover, fix the entry and run `/reload`, or restart pi.
 ### Runners and machines
 
 child-gates registers the gates with `requireForAllRunners: false`. A local child loads them. A
-child on a machine runs with the gates of the pi-safety installed on that host. The remote-workers
+child on a machine runs with the gates installed on that host. The remote-workers
 doctor keeps hosts in step. child-gates does not check them. Checking a host again waits on
 [nicobailon/pi-subagents#3427](https://github.com/nicobailon/pi-subagents/issues/3427).
 

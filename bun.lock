@@ -86,7 +86,7 @@
     },
     "plugins/beads": {
       "name": "beads",
-      "version": "2.0.0",
+      "version": "2.1.1",
     },
     "plugins/build": {
       "name": "build",
@@ -98,11 +98,11 @@
     },
     "plugins/chezmoi": {
       "name": "chezmoi",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
     "plugins/child-gates": {
       "name": "child-gates",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
     "plugins/claude-compat": {
       "name": "claude-compat",
@@ -118,7 +118,7 @@
     },
     "plugins/delivery": {
       "name": "delivery",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
     "plugins/dep-update": {
       "name": "dep-update",
@@ -186,7 +186,7 @@
     },
     "plugins/project": {
       "name": "project",
-      "version": "2.0.0",
+      "version": "2.0.2",
     },
     "plugins/project-secrets": {
       "name": "project-secrets",
@@ -198,7 +198,7 @@
     },
     "plugins/ratchet": {
       "name": "ratchet",
-      "version": "0.0.0",
+      "version": "1.0.0",
     },
     "plugins/remote-workers": {
       "name": "remote-workers",
@@ -208,13 +208,9 @@
       "name": "repomix",
       "version": "0.8.0",
     },
-    "plugins/safety": {
-      "name": "safety",
-      "version": "4.0.0",
-    },
     "plugins/secret-store": {
       "name": "secret-store",
-      "version": "2.0.0",
+      "version": "2.0.1",
     },
     "plugins/session": {
       "name": "session",
@@ -222,7 +218,7 @@
     },
     "plugins/speckit-beads": {
       "name": "speckit-beads",
-      "version": "3.0.0",
+      "version": "3.0.1",
     },
     "plugins/statusline": {
       "name": "statusline",
@@ -238,7 +234,7 @@
     },
     "plugins/trunk-dev": {
       "name": "trunk-dev",
-      "version": "2.0.0",
+      "version": "2.0.2",
     },
     "plugins/whats-new": {
       "name": "whats-new",
@@ -246,7 +242,7 @@
     },
     "plugins/worktrunk": {
       "name": "worktrunk",
-      "version": "1.0.0",
+      "version": "1.0.1",
     },
   },
   "overrides": {
@@ -1480,8 +1476,6 @@
     "safe-buffer": ["safe-buffer@5.1.2", "", {}, "sha512-Gd2UZBJDkXlY7GbJxfsE8/nvKkUEU1G38c1siN6QP6a9PT9MmHB8GnpscSmMJSoF8LOIrt8ud/wPtojys4G6+g=="],
 
     "safer-buffer": ["safer-buffer@2.1.2", "", {}, "sha512-YZo3K82SD7Riyi0E1EQPojLz7kpepnSQI9IyPbHHg1XXXevb5dJI7tpyN2ADxGcQbHG7vcyRHk0cbwqcQriUtg=="],
-
-    "safety": ["safety@workspace:plugins/safety"],
 
     "secret-store": ["secret-store@workspace:plugins/secret-store"],
 

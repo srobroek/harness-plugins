@@ -83,7 +83,6 @@ function loadPiPluginSettings(path, plugin, fallback) {
 var LEADING_PACKAGES = ["cc-safety-net"];
 var DEFAULT_PACKAGES = [
   ...LEADING_PACKAGES,
-  "@srobroek/pi-safety",
   "@srobroek/pi-child-gates",
   "@srobroek/pi-beads-enforcer",
   "@srobroek/pi-trunk-dev-policy",
@@ -94,7 +93,7 @@ function registrationOrder(packageNames, extras) {
   const leading = LEADING_PACKAGES;
   return [...new Set([...packageNames.filter((name) => leading.includes(name)), ...extras, ...packageNames.filter((name) => !leading.includes(name))])];
 }
-var RETIRED_PACKAGES = ["@srobroek/pi-chezmoi-editor"];
+var RETIRED_PACKAGES = ["@srobroek/pi-chezmoi-editor", "@srobroek/pi-safety"];
 function isStringArray(value) {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }

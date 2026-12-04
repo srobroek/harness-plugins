@@ -15,7 +15,6 @@ export const LEADING_PACKAGES = ["cc-safety-net"] as const
  */
 export const DEFAULT_PACKAGES = [
   ...LEADING_PACKAGES,
-  "@srobroek/pi-safety",
   // child-gates registers its own package too, so a local child's own launches meet the same gate.
   "@srobroek/pi-child-gates",
   "@srobroek/pi-beads-enforcer",
@@ -42,8 +41,8 @@ export type PackageReader = (name: string) => {
   resolveExtension(extension: string): string | undefined
 } | undefined
 
-/** Packages whose Pi extension was retired (skills only now); listing one is ignored with a migration warning. */
-export const RETIRED_PACKAGES: readonly string[] = ["@srobroek/pi-chezmoi-editor"]
+/** Packages whose Pi extension was retired (skills only now) or whose package was deleted; listing one is ignored with a migration warning. */
+export const RETIRED_PACKAGES: readonly string[] = ["@srobroek/pi-chezmoi-editor", "@srobroek/pi-safety"]
 
 export type RegistrationPlan = {
   /** Retired package names the configuration still lists; ignored, never fatal. */

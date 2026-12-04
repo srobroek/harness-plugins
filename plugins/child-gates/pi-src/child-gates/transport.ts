@@ -3,7 +3,7 @@
  * saved-machine transport: `herdr machine list --json` names the machine's ssh target, and ssh runs one bounded
  * command there in batch mode with no forwarding, under the machine's own account and packages.
  *
- * The command runs the plan command (`child-gates-plan.js --json`) that the machine's `@srobroek/pi-safety` install
+ * The command runs the plan command (`child-gates-plan.js --json`) that the machine's install
  * ships, which prints that machine's gate plan as JSON.
  */
 

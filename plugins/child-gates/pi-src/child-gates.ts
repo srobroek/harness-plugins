@@ -4,7 +4,7 @@
  *
  * - `session_start` finds the pi-subagents that pi loaded, from the provenance pi reports for its `subagent` and
  *   `subagent_launch` tools (`discovery.ts`), and registers the gates, child-gates itself included, with its registry
- *   and `requireForAllRunners: false`. A local child loads them; a child on a machine runs with the pi-safety installed
+ *   and `requireForAllRunners: false`. A local child loads them; a child on a machine runs with the child gates installed
  *   on that host, since child-gates cannot yet verify a remote host's gates (nicobailon/pi-subagents#3427). A broken
  *   package, an unusable `child-gates` key or a discovery problem adds the sentinel, which fails every local child at
  *   startup.
@@ -121,7 +121,7 @@ export function placementRefusal(placement: Placement): string | undefined {
 		case "ambiguous":
 			return `${REFUSED} ${placement.reason}.`
 		case "machine":
-			// A child on a machine runs with the pi-safety installed on that host; keeping hosts in step is the
+			// A child on a machine runs with the child gates installed on that host; keeping hosts in step is the
 			// remote-workers doctor's job. When pi-subagents offers admitPlacement, it asks that callback at launch.
 			return undefined
 	}
