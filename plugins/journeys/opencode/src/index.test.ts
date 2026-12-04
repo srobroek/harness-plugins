@@ -189,6 +189,18 @@ describe("installFormulas", () => {
     }
   })
 
+  test("a .beads that is a regular file is refused with an ERROR text, not thrown", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-beads-file-")
+    try {
+      writeFileSync(join(repo, ".beads"), "x\n")
+      expect(installFormulas(repo, false, "/", source)).toEqual({ ok: false, text: `ERROR not a Beads workspace: ${realpathSync(repo)}` })
+    } finally {
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
   test("ships both required formulas", () => {
     const repo = tempRoot("journeys-formulas-shipped-")
     try {

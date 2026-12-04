@@ -1615,9 +1615,18 @@ function describeFormulaFailure(failure) {
       return `refusing to overwrite divergent formulas (pass force=true to replace them): ${paths}`;
   }
 }
+function lstatOrAbsent(path) {
+  try {
+    return lstatSync2(path, { throwIfNoEntry: false });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOTDIR")
+      return;
+    throw error;
+  }
+}
 function symlinkBelow(repo) {
   for (const path of [join5(repo, ".beads"), join5(repo, ".beads", "formulas")])
-    if (lstatSync2(path, { throwIfNoEntry: false })?.isSymbolicLink())
+    if (lstatOrAbsent(path)?.isSymbolicLink())
       return path;
   return null;
 }
@@ -1637,8 +1646,11 @@ function installFormulas(options) {
   const link = symlinkBelow(repo);
   if (link)
     return fail({ kind: "symlinked-directory", paths: [link] });
-  if (requireWorkspace && !lstatSync2(beads, { throwIfNoEntry: false })?.isDirectory())
+  const beadsStat = lstatSync2(beads, { throwIfNoEntry: false });
+  if (requireWorkspace && !beadsStat?.isDirectory())
     return fail({ kind: "no-workspace", paths: [repo] });
+  if (beadsStat && !beadsStat.isDirectory())
+    return fail({ kind: "destination-not-directory", paths: [destination] });
   const destStat = lstatSync2(destination, { throwIfNoEntry: false });
   if (destStat && !destStat.isDirectory())
     return fail({ kind: "destination-not-directory", paths: [destination] });

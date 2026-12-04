@@ -144,23 +144,38 @@ describe("installFormulas and symlinks", () => {
     const formulas = join(repo, ".beads", "formulas")
     mkdirSync(formulas, { recursive: true })
     const [first, second] = FORMULAS.map((name) => join(formulas, `${name}.formula.toml`))
+    const refusal = (): string => {
+      try {
+        installFormulas(repo, src)
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error)
+      }
+      return "no refusal"
+    }
     const target = join(dir, "elsewhere.toml")
     writeFileSync(target, "formula = true\n")
     // A symlink first and a directory second: only the symlink is named, as a symlink.
     symlinkSync(target, first as string)
     mkdirSync(second as string)
-    expect(() => installFormulas(repo, src)).toThrow(`unsafe symlink: ${first}`)
+    expect(refusal()).toBe(`unsafe symlink: ${first}`)
     // A directory first and a symlink second: the directory is named as a divergent destination.
     rmSync(first as string)
     rmSync(second as string, { recursive: true })
     mkdirSync(first as string)
     symlinkSync(target, second as string)
-    expect(() => installFormulas(repo, src)).toThrow(`refusing divergent formula destination: ${first}`)
+    expect(refusal()).toBe(`refusing divergent formula destination: ${first}`)
     // A divergent file first and a symlink second: the divergent file is the refusal.
     rmSync(first as string, { recursive: true })
     writeFileSync(first as string, "edited\n")
-    expect(() => installFormulas(repo, src)).toThrow(`refusing divergent formula destination: ${first}`)
+    expect(refusal()).toBe(`refusing divergent formula destination: ${first}`)
     expect(readFileSync(first as string, "utf8")).toBe("edited\n")
+  })
+
+  test("a .beads that is a regular file is refused with a message, not ENOTDIR", () => {
+    const repo = join(dir, "repo")
+    mkdirSync(repo)
+    writeFileSync(join(repo, ".beads"), "x\n")
+    expect(() => installFormulas(repo, src)).toThrow(`formula destination is not a directory: ${join(repo, ".beads", "formulas")}`)
   })
 
   test("refuses a formula source that is a symlink", () => {

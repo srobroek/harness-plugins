@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { agentPaths, readAgentFile } from "@srobroek/opencode-lib/agent-files"
@@ -102,6 +102,15 @@ describe("installFormulas", () => {
       expect(readdirSync(join(repo, ".beads", "formulas")).length).toBe(FORMULAS.length)
       const second = installFormulas(repo, "/elsewhere")
       expect(second).toMatchObject({ ok: true, copied: [], unchanged: [...FORMULAS] })
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+  test("refuses a .beads that is a regular file without throwing", () => {
+    const repo = mkdtempSync(join(tmpdir(), "design-formulas-"))
+    try {
+      writeFileSync(join(repo, ".beads"), "x\n")
+      expect(installFormulas(repo, repo)).toMatchObject({ ok: false, copied: [], unchanged: [] })
     } finally {
       rmSync(repo, { recursive: true, force: true })
     }

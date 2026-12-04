@@ -216,3 +216,18 @@ describe("installFormulas refusals", () => {
     }
   })
 })
+
+describe("installFormulas with .beads a regular file", () => {
+  test("returns a structured failure instead of throwing ENOTDIR", () => {
+    const { root, repo, install } = fixture()
+    try {
+      writeFileSync(join(repo, ".beads"), "not a directory\n")
+      expect(install().failure).toEqual({ kind: "no-workspace", paths: [repo] })
+      const bare = installFormulas({ workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped"), requireWorkspace: false })
+      expect(bare.failure).toEqual({ kind: "destination-not-directory", paths: [join(repo, ".beads", "formulas")] })
+      expect(readFileSync(join(repo, ".beads"), "utf8")).toBe("not a directory\n")
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

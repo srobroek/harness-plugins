@@ -3,7 +3,7 @@
  * `bd formula list`, `bd mol pour` and `bd mol bond` find them.
  */
 
-import { copyFileSync, lstatSync, mkdirSync, readFileSync } from "node:fs"
+import { copyFileSync, lstatSync, mkdirSync, readFileSync, type Stats } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 
 export type FormulaInstall = {
@@ -77,10 +77,20 @@ export function describeFormulaFailure(failure: FormulaFailure): string {
   }
 }
 
+/** `lstat` that treats a path below a non-directory (`ENOTDIR`) as absent, like a missing one. */
+function lstatOrAbsent(path: string): Stats | undefined {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false })
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOTDIR") return undefined
+    throw error
+  }
+}
+
 /** The first symlink among `.beads` and `.beads/formulas`, the paths the copy writes through. */
 function symlinkBelow(repo: string): string | null {
   for (const path of [join(repo, ".beads"), join(repo, ".beads", "formulas")])
-    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return path
+    if (lstatOrAbsent(path)?.isSymbolicLink()) return path
   return null
 }
 
@@ -105,8 +115,10 @@ export function installFormulas(options: FormulaInstall): FormulaInstallResult {
   })
   const link = symlinkBelow(repo)
   if (link) return fail({ kind: "symlinked-directory", paths: [link] })
-  if (requireWorkspace && !lstatSync(beads, { throwIfNoEntry: false })?.isDirectory())
-    return fail({ kind: "no-workspace", paths: [repo] })
+  const beadsStat = lstatSync(beads, { throwIfNoEntry: false })
+  if (requireWorkspace && !beadsStat?.isDirectory()) return fail({ kind: "no-workspace", paths: [repo] })
+  // A `.beads` that is a file has no formulas directory below it, and none can be made.
+  if (beadsStat && !beadsStat.isDirectory()) return fail({ kind: "destination-not-directory", paths: [destination] })
   const destStat = lstatSync(destination, { throwIfNoEntry: false })
   if (destStat && !destStat.isDirectory()) return fail({ kind: "destination-not-directory", paths: [destination] })
   const copies: { src: string; dest: string; name: string }[] = []
