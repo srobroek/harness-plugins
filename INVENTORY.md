@@ -51,7 +51,7 @@
 | statusline | 0.4.0 | development | global | opencode |
 | subagent-worktree | 0.9.9 | development | global | opencode |
 | toolchain | 0.13.0 | development | global | opencode, claude, omp, pi |
-| trunk-dev | 2.0.0 | development | global | opencode, claude, omp, pi |
+| trunk-dev | 2.0.1 | development | global | opencode, claude, omp, pi |
 | whats-new | 1.0.0 | development | global | opencode, pi |
 | worktrunk | 1.0.0 | development | project | opencode, claude, omp, pi |
 
