@@ -11,7 +11,7 @@ export const PRESET_NAMES: readonly PresetName[] = ["light", "medium", "full"]
 
 export type Direction = "higher" | "lower"
 
-/** Names ending in `_s` are timing-like, but `_per_s` and `_tps` are rates, so those are timing-like and higher is better. */
+/** Timing-like names, including the rates `_per_s` and `_tps` (their default direction is a separate rule). */
 export function isTimingLike(name: string): boolean {
   return (
     name === "wall_s" ||
@@ -24,13 +24,12 @@ export function isTimingLike(name: string): boolean {
 }
 
 /**
- * Default direction of a metric. `lower` for `wall_s`, `latency_s`, `cost_usd` and names ending in
- * `_ms`, `_s`, `_bytes` or `_kb`; `higher` for everything else. Rates (`_per_s`, `_tps`) are the one
- * departure from the literal rule: they end in `_s` but a higher rate is better. The setup packet
- * shows every direction, so the user confirms it.
+ * Default direction of a metric (spec: Metrics). `lower` for `wall_s`, `latency_s`, `cost_usd` and
+ * names ending in `_ms`, `_s`, `_bytes` or `_kb`; `higher` for everything else. So `tokens_per_s`
+ * ends in `_s` and is `lower`, and `_tps` is `higher`. The setup packet shows every direction, so the
+ * user confirms it.
  */
 export function defaultDirection(name: string): Direction {
-  if (name.endsWith("_per_s") || name.endsWith("_tps")) return "higher"
   if (name === "wall_s" || name === "latency_s" || name === "cost_usd") return "lower"
   if (/(_ms|_s|_bytes|_kb)$/.test(name)) return "lower"
   return "higher"
@@ -153,12 +152,13 @@ export function resolveRigor(
 }
 
 /**
- * Arms measured in one round: 1 without interleaving; with it, best and candidate, plus the baseline
- * when this round re-measures it and the parent is not the baseline (then they are the same arm).
+ * Arms measured in one round. The candidate is one arm. Interleaving adds the best (parent) arm.
+ * The baseline is one more arm when this round re-measures it, unless it is already measured as the
+ * parent, which happens only when interleaving and the parent is the baseline.
  */
 export function armsPerRound(opts: { interleave: boolean; remeasureBaseline: boolean; parentIsBaseline: boolean }): number {
-  if (!opts.interleave) return 1
-  return 2 + (opts.remeasureBaseline && !opts.parentIsBaseline ? 1 : 0)
+  const baselineIsParentArm = opts.interleave && opts.parentIsBaseline
+  return (opts.interleave ? 2 : 1) + (opts.remeasureBaseline && !baselineIsParentArm ? 1 : 0)
 }
 
 /** Whether the baseline is re-measured in round `round` (1-based). */

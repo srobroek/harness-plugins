@@ -1,22 +1,27 @@
 import { describe, expect, test } from "bun:test"
 import { checkGuard, parseBudget, resolveBudget } from "./budget.ts"
-import { decideRatchet, type GuardInput, type PolicyInput, redactedReasons } from "./policy-ratchet.ts"
+import { decideRatchet, gateFailures, type GuardInput, type PolicyInput, redactedReasons } from "./policy-ratchet.ts"
 import { type Comparison, pairedComparison } from "./stats.ts"
 
 const strong = pairedComparison([5, 6, 5.5, 6.5, 5.2, 5.8])
 const loss = pairedComparison([-5, -6, -5.5, -6.5, -5.2, -5.8])
 const noise = pairedComparison([1, -1, 0.5, -0.5, 0.2, -0.2])
 
-const base = (over: Partial<PolicyInput> = {}): PolicyInput => ({
-  missingSlots: [],
-  failedGates: [],
-  guards: [],
-  targets: [{ name: "t", splits: { all: strong }, minEffect: 0 }],
-  stats: { alpha: 0.05, intervals: true },
-  level: 0.95,
-  rerunDone: false,
-  ...over,
-})
+const base = (over: Partial<PolicyInput> = {}): PolicyInput => {
+  const targets = over.targets ?? [{ name: "t", splits: { all: strong }, minEffect: 0 }]
+  const keys = Object.keys(targets[0]?.splits ?? { all: 1 }) as PolicyInput["requiredSplits"][number][]
+  return {
+    missingSlots: [],
+    failedGates: [],
+    guards: [],
+    targets,
+    stats: { alpha: 0.05, intervals: true },
+    requiredSplits: keys,
+    level: 0.95,
+    rerunDone: false,
+    ...over,
+  }
+}
 
 const guard = (splits: GuardInput["splits"], limit = 5): GuardInput => ({ name: "g", splits, limit })
 
@@ -31,6 +36,20 @@ describe("parseBudget and resolveBudget", () => {
   test("rejects bad budgets", () => {
     for (const bad of ["", "five", "-5%", "5 percent", -1, Number.NaN, Number.POSITIVE_INFINITY])
       expect(parseBudget(bad).ok).toBe(false)
+  })
+
+  test("rejects a string budget that overflows to Infinity, as it does the number", () => {
+    const huge = "9".repeat(400)
+    expect(parseBudget(huge).ok).toBe(false)
+    expect(parseBudget(`${huge}%`).ok).toBe(false)
+    expect(parseBudget(`${huge}.5`).ok).toBe(false)
+  })
+
+  test("rejects a relative budget whose scaled limit overflows", () => {
+    const parsed = parseBudget("1000000%")
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok) expect(resolveBudget(parsed.budget, 1e305).ok).toBe(false)
+    expect(resolveBudget({ kind: "absolute", amount: Number.POSITIVE_INFINITY }, 1).ok).toBe(false)
   })
 
   test("a relative budget scales by the absolute baseline mean", () => {
@@ -112,6 +131,56 @@ describe("decideRatchet: the rows of the policy table, in order", () => {
       base({ missingSlots: [{ case: "a", rep: 0 }], failedGates: [{ gate: "g", split: "all" }], targets: [{ name: "t", splits: { all: loss }, minEffect: 0 }] }),
     )
     expect(d.action).toBe("rerun")
+  })
+
+  test("2. a configured gate missing from a scored slot reverts, even with a strong gain", () => {
+    const failures = gateFailures(
+      [
+        { split: "all", row: { gates: { tests: true } } },
+        { split: "all", row: { gates: {} } },
+      ],
+      ["tests"],
+    )
+    expect(failures).toEqual([{ gate: "tests", split: "all" }])
+    const d = decideRatchet(base({ failedGates: failures }))
+    expect(d.action).toBe("revert")
+    expect(d.reasons[0]?.code).toBe("gate_false")
+    expect(gateFailures([{ split: "test", row: { gates: { tests: true } } }], ["tests"])).toEqual([])
+  })
+
+  test("a split run without test evidence is refused, not kept", () => {
+    const d = decideRatchet(
+      base({
+        requiredSplits: ["train", "test"],
+        targets: [{ name: "t", splits: { train: strong }, minEffect: 0 }],
+      }),
+    )
+    expect(d.action).toBe("refused")
+    expect(d.reasons[0]?.code).toBe("insufficient_samples")
+  })
+
+  test("a required split missing from a guard, or a guard with no comparison at all, is refused", () => {
+    const missingTest = decideRatchet(
+      base({
+        requiredSplits: ["train", "test"],
+        guards: [guard({ train: noise })],
+        targets: [{ name: "t", splits: { train: strong, test: strong }, minEffect: 0 }],
+      }),
+    )
+    expect(missingTest.action).toBe("refused")
+    expect(decideRatchet(base({ guards: [guard({})] })).action).toBe("refused")
+    expect(decideRatchet(base({ stats: { alpha: 0.05, intervals: false }, guards: [guard({})] })).action).toBe("refused")
+  })
+
+  test("a target with no comparison for a required split is refused without intervals too", () => {
+    const d = decideRatchet(
+      base({
+        stats: { alpha: 0.05, intervals: false },
+        requiredSplits: ["train", "test"],
+        targets: [{ name: "t", splits: { train: strong }, minEffect: 0 }],
+      }),
+    )
+    expect(d.action).toBe("refused")
   })
 
   test("2. a false gate reverts, even when a target improved", () => {
@@ -251,7 +320,12 @@ describe("decideRatchet: refusals and redaction", () => {
   })
 
   test("a guard that fails on the test split only is test-derived", () => {
-    const d = decideRatchet(base({ guards: [guard({ train: noise, test: loss }, 1)] }))
+    const d = decideRatchet(
+      base({
+        guards: [guard({ train: noise, test: loss }, 1)],
+        targets: [{ name: "t", splits: { train: strong, test: strong }, minEffect: 0 }],
+      }),
+    )
     expect(d.reasons[0]).toMatchObject({ code: "guard_over_budget", fromTest: true })
   })
 })

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { type Decision, decideRatchet, type GateFailure, redactedReasons } from "./policy-ratchet.ts"
-import { missingSlots, parseErrorRows, parseResultRows, perCaseMeans, type Slot } from "./rows.ts"
+import { type Decision, decideRatchet, gateFailures, redactedReasons } from "./policy-ratchet.ts"
+import { missingSlots, parseErrorRows, parseResultRows, perCaseMeans, type ResultRow, type Slot } from "./rows.ts"
 import { type Comparison, pairedCaseDifferences, pairedComparison, type SplitName } from "./stats.ts"
 
 /**
@@ -32,8 +32,18 @@ function load(name: string) {
   return { rows: results.rows, errors: errors.rows }
 }
 
-function gate(name: string, opts: { rerunDone?: boolean; intervals?: boolean; minEffect?: number } = {}): Decision {
-  const cand = load(name)
+function gate(
+  name: string,
+  opts: {
+    rerunDone?: boolean
+    intervals?: boolean
+    minEffect?: number
+    /** Edit the scored rows before the gate sees them. */
+    rows?: (rows: ResultRow[]) => ResultRow[]
+  } = {},
+): Decision {
+  const loaded = load(name)
+  const cand = { ...loaded, rows: opts.rows ? opts.rows(loaded.rows) : loaded.rows }
   const base = load("baseline")
   const candMeans = perCaseMeans(cand.rows)
   const baseMeans = perCaseMeans(base.rows)
@@ -44,10 +54,9 @@ function gate(name: string, opts: { rerunDone?: boolean; intervals?: boolean; mi
       test: pairedComparison(diffs.filter((d) => splitOf(d.caseId) === "test").map((d) => d.diff)),
     }
   }
-  const failedGates: GateFailure[] = cand.rows.flatMap((r) =>
-    Object.entries(r.gates)
-      .filter(([, ok]) => !ok)
-      .map(([g]) => ({ gate: g, split: splitOf(r.case) })),
+  const failedGates = gateFailures(
+    cand.rows.map((row) => ({ split: splitOf(row.case), row })),
+    ["schema_valid"],
   )
   return decideRatchet({
     missingSlots: missingSlots(slots, cand.rows),
@@ -55,6 +64,7 @@ function gate(name: string, opts: { rerunDone?: boolean; intervals?: boolean; mi
     guards: [{ name: "latency_s", splits: bySplit("latency_s", "lower"), limit: 0.2 }],
     targets: [{ name: "score", splits: bySplit("score", "higher"), minEffect: opts.minEffect ?? 0 }],
     stats: { alpha: 0.05, intervals: opts.intervals ?? true },
+    requiredSplits: ["train", "test"],
     level: 0.95,
     rerunDone: opts.rerunDone ?? false,
   })
@@ -71,6 +81,20 @@ describe("ratchet policy fixtures, one per row of the table", () => {
     expect(d.action).toBe("revert")
     expect(d.reasons[0]).toMatchObject({ code: "gate_false", text: "gate false: schema_valid", fromTest: true })
     expect(redactedReasons(d.reasons)).toEqual(["not kept"])
+  })
+
+  test("row 2: a strong gain cannot be kept when a scored row omits the configured gate", () => {
+    expect(gate("keep").action).toBe("keep")
+    const d = gate("keep", {
+      rows: (rows) => rows.map((r) => (r.case === "c8" && r.rep === 0 ? { ...r, gates: {} } : r)),
+    })
+    expect(d.action).toBe("revert")
+    expect(d.reasons[0]).toMatchObject({ code: "gate_false", text: "gate false: schema_valid", fromTest: true })
+  })
+
+  test("a train-only comparison cannot be kept in a split run", () => {
+    const d = gate("keep", { rows: (rows) => rows.filter((r) => splitOf(r.case) === "train") })
+    expect(d.action).not.toBe("keep")
   })
 
   test("row 3: latency over its budget reverts despite a better score", () => {
@@ -175,6 +199,7 @@ describe("false-keep rate of the whole decision in simulation", () => {
           },
         ],
         stats: { alpha: 0.05, intervals: true },
+        requiredSplits: ["train", "test"],
         level: 0.95,
         rerunDone: true,
       })
