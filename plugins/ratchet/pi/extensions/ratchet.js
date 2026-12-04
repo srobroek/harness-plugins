@@ -4499,7 +4499,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
   }
   recordAnalyzerUsage(u) {
     const label = u.key ? `(analyzer:${u.key})` : "(analyzer)";
-    if (u.key && readRows(join6(this.dir, "spend.jsonl"), false).some((r) => r.case === label))
+    if (u.key && readRows(join7(this.dir, "spend.jsonl"), false).some((r) => r.case === label))
       return;
     const reported = typeof u.costUsd === "number" && Number.isFinite(u.costUsd);
     if (!reported && !(u.model && u.usage))
