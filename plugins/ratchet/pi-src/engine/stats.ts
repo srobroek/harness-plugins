@@ -7,7 +7,7 @@
  * beta by continued fraction), so tests can compare them with reference values.
  */
 
-import { RELATIVE_EPSILON, snapDifference, stableMean, stableSd } from "./numeric.ts"
+import { stableMean, stableSd } from "./numeric.ts"
 import type { CaseMeans } from "./rows.ts"
 
 export type Direction = "higher" | "lower"
@@ -149,10 +149,7 @@ export function welchComparison(
   const scale = Math.max(seA, seB)
   const n = Math.min(nA, nB)
   if (scale === 0) {
-    // No spread: a difference at rounding size is exactly no difference.
-    const magnitude = Math.max(Math.abs(stableMean(candidate)), Math.abs(stableMean(reference)))
-    const flat = Math.abs(diff) <= RELATIVE_EPSILON * magnitude
-    return { n, mean: flat ? 0 : diff, sd: 0, se: 0, df: nA + nB - 2 }
+    return { n, mean: diff, sd: 0, se: 0, df: nA + nB - 2 }
   }
   if (!Number.isFinite(scale)) return { n, mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN }
   const qA = (seA / scale) ** 2
@@ -177,7 +174,7 @@ export function pairedCaseDifferences(
     const a = Object.hasOwn(candidate, caseId) ? candidate[caseId]?.[metric] : undefined
     const b = Object.hasOwn(reference, caseId) ? reference[caseId]?.[metric] : undefined
     if (a === undefined || b === undefined) continue
-    out.push({ caseId, diff: orient(direction, snapDifference(a, b)) })
+    out.push({ caseId, diff: orient(direction, a - b) })
   }
   return out
 }

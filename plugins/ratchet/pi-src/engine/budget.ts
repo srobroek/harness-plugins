@@ -95,6 +95,9 @@ export function checkGuard(
   const absent = (options.requiredSplits ?? []).filter((split) => splits[split] === undefined)
   if (absent.length > 0) return { ok: false, reason: "insufficient_samples", splits: absent }
   if (entries.length === 0) return { ok: false, reason: "insufficient_samples", splits: [] }
+  // An empty or non-finite comparison is missing evidence, never a regression.
+  const unusable = entries.filter(([, c]) => c.n === 0 || !Number.isFinite(c.mean)).map(([split]) => split)
+  if (unusable.length > 0) return { ok: false, reason: "insufficient_samples", splits: unusable }
   if (options.intervals) {
     const short = entries.filter(([, c]) => !hasInterval(c)).map(([split]) => split)
     if (short.length > 0) return { ok: false, reason: "insufficient_samples", splits: short }
