@@ -1548,19 +1548,9 @@ function edgeWhitespace(bytes) {
     last--;
   return whitespace(pointAt(bytes, 0)) || whitespace(pointAt(bytes, last));
 }
-var OPENSSH_HEADER = new TextEncoder().encode("-----BEGIN OPENSSH PRIVATE KEY-----");
-var SSH_KEY_FIELD = "private key";
-function isOpenSshKey(value) {
-  return OPENSSH_HEADER.every((byte, i) => value[i] === byte);
-}
-function itemField(target, value) {
-  return isOpenSshKey(value) ? `${SSH_KEY_FIELD}?ssh-format=openssh` : target.field;
-}
 function itemTemplate(target, value) {
   const encoder = new TextEncoder;
-  const ssh = isOpenSshKey(value);
-  const field = ssh ? `{"id":"private_key","label":${JSON.stringify(SSH_KEY_FIELD)},"type":"SSHKEY","value":"` : `{"id":${JSON.stringify(target.field)},"label":${JSON.stringify(target.field)},"type":"CONCEALED","value":"`;
-  const head = encoder.encode(`{"title":${JSON.stringify(target.item)},"category":"${ssh ? "SSH_KEY" : "API_CREDENTIAL"}","tags":${JSON.stringify(target.tags)},"fields":[${field}`);
+  const head = encoder.encode(`{"title":${JSON.stringify(target.item)},"category":"API_CREDENTIAL","tags":${JSON.stringify(target.tags)},"fields":[{"id":${JSON.stringify(target.field)},"label":${JSON.stringify(target.field)},"type":"CONCEALED","value":"`);
   const tail = encoder.encode(`"}]}`);
   let size = head.length + tail.length;
   for (const byte of value)
@@ -1650,9 +1640,16 @@ function within(promise, ms) {
   });
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
+var RELAY_FAILED = 199;
+var RELAY_SCRIPT = `exec 4>&1
+r=$( { { /bin/cat 4>&-; echo "$?" >&3; } | "$0" "$@" >&4 4>&- 3>&-; } 3>&1 )
+s=$?
+if [ "$s" -ne 0 ]; then exit "$s"; fi
+if [ "$r" != 0 ]; then exit ${RELAY_FAILED}; fi
+exit 0`;
 var runChild = async (argv, options) => {
   let child;
-  const spawned = options.stdin && options.pipeStdin ? ["/bin/sh", "-c", 'cat | exec "$0" "$@"', ...argv] : argv;
+  const spawned = options.stdin && options.pipeStdin ? ["/bin/sh", "-c", RELAY_SCRIPT, ...argv] : argv;
   try {
     child = Bun.spawn(spawned, {
       cwd: options.cwd,
@@ -1694,6 +1691,8 @@ var runChild = async (argv, options) => {
     captured = undefined;
     return { kind: outcome.kind };
   }
+  if (options.pipeStdin && options.stdin && outcome.exitCode === RELAY_FAILED)
+    return { kind: "relay" };
   return {
     kind: "exited",
     exitCode: outcome.exitCode,
@@ -1702,7 +1701,7 @@ var runChild = async (argv, options) => {
   };
 };
 var SECRET_STORE_DESCRIPTION = `Store a new secret in 1Password or a fnox store without a shell: generated, or the stdout of a command you name.
-` + "The value never reaches a command line, an environment, a log, an error or this result. `generate` draws from a " + "CSPRNG. `command` runs argv with no shell after the user allows that run; its stdout, one trailing newline trimmed " + "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -` (an OpenSSH private key becomes an SSH Key item, referenced as `<item>/private key?ssh-format=openssh`), then " + "records `fnox set NAME '<item>/<field>'` with the config's 1Password provider. Target `fnox-store` pipes the value " + "to `fnox set NAME --provider <p>` for a value-store provider and replaces an existing value. A failure gives the " + "stage, exit code and op's redacted stderr, and is not retried.";
+` + "The value never reaches a command line, an environment, a log, an error or this result. `generate` draws from a " + "CSPRNG. `command` runs argv with no shell after the user allows that run; its stdout, one trailing newline trimmed " + "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -` then " + "records `fnox set NAME '<item>/<field>'` with the config's 1Password provider. Target `fnox-store` pipes the value " + "to `fnox set NAME --provider <p>` for a value-store provider and replaces an existing value. A failure gives the " + "stage, exit code and, for some op failures, a fixed reason, and is not retried.";
 var SECRET_STORE_INPUT = {
   type: "object",
   properties: {
@@ -1787,40 +1786,21 @@ function outcome(result, stage) {
     return `${stage} was cancelled`;
   if (result.kind === "unstarted")
     return `${stage} could not start`;
+  if (result.kind === "relay")
+    return `${stage} could not be fed its input`;
   return `${stage} ended without an exit status`;
 }
 var STDERR_CAP = 4096;
-var STDERR_SHOWN = 300;
-function occursAt(hay, needle, at) {
-  for (let i = 0;i < needle.length; i++)
-    if (hay[at + i] !== needle[i])
-      return false;
-  return true;
-}
-function redactedStderr(stderr, value) {
-  if (stderr === undefined || stderr.length === 0)
+var OP_FAILURES = [
+  [/not (currently )?signed in|no accounts? (configured|found)|session expired|sign in/i, "op is not signed in"],
+  [/authori[sz]ation|approv|denied|dismissed|timed out|cancel/i, "the 1Password approval was refused or timed out"],
+  [/category|template|invalid json|unmarshal|parse/i, "op rejected the item category or template"]
+];
+function opFailureReason(stderr) {
+  if (stderr === undefined)
     return "";
-  const secrets = [value];
-  for (let start = 0, i = 0;i <= value.length; i++) {
-    if (i === value.length || value[i] === 10) {
-      if (i - start >= 8)
-        secrets.push(value.subarray(start, i));
-      start = i + 1;
-    }
-  }
-  const kept = [];
-  const mark = new TextEncoder().encode("[redacted]");
-  for (let at = 0;at < stderr.length; ) {
-    const hit = secrets.find((secret) => secret.length > 0 && occursAt(stderr, secret, at));
-    if (hit) {
-      kept.push(...mark);
-      at += hit.length;
-    } else {
-      kept.push(stderr[at++]);
-    }
-  }
-  const text = new TextDecoder().decode(new Uint8Array(kept)).replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
-  return text.length > STDERR_SHOWN ? `${text.slice(0, STDERR_SHOWN)}...` : text;
+  const text = new TextDecoder().decode(stderr);
+  return OP_FAILURES.find(([pattern]) => pattern.test(text))?.[1] ?? "";
 }
 function unsure(failure) {
   return failure.endsWith("was cancelled") ? "; the write may have completed, so check the store before retrying" : "";
@@ -1941,10 +1921,10 @@ async function storeSecret(input, deps) {
     });
     const created = outcome(run, "op item create");
     if (created !== undefined) {
-      const said = run.kind === "exited" ? redactedStderr(run.stderr, value) : "";
+      const said = run.kind === "exited" ? opFailureReason(run.stderr) : "";
       fail(`${created} storing ${name}${said === "" ? "" : `: ${said}`}; not retried${unsure(created)}`);
     }
-    const short = `${target.item}/${itemField(target, value)}`;
+    const short = `${target.item}/${target.field}`;
     const reference = after.setting(provider, "vault") === target.vault ? short : `op://${target.vault}/${short}`;
     const recorded = outcome(await deps.run(fnoxSet([name, reference]), { cwd: common.cwd, env: common.env, timeoutMs: FNOX_TIMEOUT_MS }), "fnox set");
     if (recorded !== undefined) {

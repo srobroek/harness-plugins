@@ -5,8 +5,8 @@
  * to `fnox set NAME --provider <store>`. It never reaches an argv, an environment, a log, an error or the
  * result, and its buffers are zeroed once the store is done.
  *
- * A failure names the stage, the exit code and, for `op`, its stderr with the value redacted and control
- * characters removed. Nothing is retried, so a 1Password approval that fails or times out stops the call.
+ * A failure names the stage, the exit code and, for `op`, one of a few fixed messages for a failure it
+ * recognizes; child output is never reported. Nothing is retried, so a 1Password approval that fails or times out stops the call.
  */
 
 import { realpathSync } from "node:fs"
@@ -272,32 +272,11 @@ function edgeWhitespace(bytes: Uint8Array): boolean {
   return whitespace(pointAt(bytes, 0)) || whitespace(pointAt(bytes, last))
 }
 
-const OPENSSH_HEADER = new TextEncoder().encode("-----BEGIN OPENSSH PRIVATE KEY-----")
-/** The label of the SSH Key item's private key field; the reference adds `?ssh-format=openssh`. */
-export const SSH_KEY_FIELD = "private key"
-
-/** Whether `value` is an OpenSSH private key, which is stored as a 1Password SSH Key item. */
-export function isOpenSshKey(value: Uint8Array): boolean {
-  return OPENSSH_HEADER.every((byte, i) => value[i] === byte)
-}
-
-/** The field the item keeps the value in, as fnox names it: `item/<this>`. */
-export function itemField(target: OnePasswordTarget, value: Uint8Array): string {
-  return isOpenSshKey(value) ? `${SSH_KEY_FIELD}?ssh-format=openssh` : target.field
-}
-
-/**
- * The JSON template `op item create -` reads: the value is escaped byte by byte, never held as a string.
- * An OpenSSH private key becomes an SSH Key item (category SSH_KEY, field `private key`, type SSHKEY).
- */
+/** The JSON template `op item create -` reads: the value is escaped byte by byte, never held as a string. */
 export function itemTemplate(target: OnePasswordTarget, value: Uint8Array): Uint8Array {
   const encoder = new TextEncoder()
-  const ssh = isOpenSshKey(value)
-  const field = ssh
-    ? `{"id":"private_key","label":${JSON.stringify(SSH_KEY_FIELD)},"type":"SSHKEY","value":"`
-    : `{"id":${JSON.stringify(target.field)},"label":${JSON.stringify(target.field)},"type":"CONCEALED","value":"`
   const head = encoder.encode(
-    `{"title":${JSON.stringify(target.item)},"category":"${ssh ? "SSH_KEY" : "API_CREDENTIAL"}","tags":${JSON.stringify(target.tags)},"fields":[${field}`,
+    `{"title":${JSON.stringify(target.item)},"category":"API_CREDENTIAL","tags":${JSON.stringify(target.tags)},"fields":[{"id":${JSON.stringify(target.field)},"label":${JSON.stringify(target.field)},"type":"CONCEALED","value":"`,
   )
   const tail = encoder.encode(`"}]}`)
   let size = head.length + tail.length
@@ -328,11 +307,13 @@ export type RunOptions = {
   stdin?: Uint8Array
   /** Capture stdout up to this many bytes; more stops the child. Without it stdout is discarded. */
   capture?: number
-  /** Capture up to this many bytes of stderr, truncated beyond it. Without it stderr is discarded. */
+  /** Capture up to this many bytes of stderr, truncated beyond it, to recognize a failure. Without it stderr is discarded. */
   captureStderr?: number
   /**
    * Give the child a true pipe on stdin. `op` reads a piped template only from a FIFO/pipe, and Bun's own
-   * stdin pipe is a socketpair on macOS, so `op` ignores it; a `cat |` in a shell supplies a real one.
+   * stdin pipe is a socketpair on macOS, so `op` ignores it; `/bin/cat |` in `/bin/sh` supplies a real one.
+   * Neither is looked up on PATH. The run fails as `relay` when the relay fails and the child's own exit is 0.
+   * The shell raises SHLVL by one for the child; nothing else in the environment changes.
    */
   pipeStdin?: boolean
   /** Kill what is left of the child's process group once the child exits. */
@@ -343,7 +324,7 @@ export type RunOptions = {
 
 export type RunResult =
   | { kind: "exited"; exitCode: number; stdout?: Uint8Array; stderr?: Uint8Array }
-  | { kind: "overflow" | "timeout" | "aborted" | "lost" | "unstarted" }
+  | { kind: "overflow" | "timeout" | "aborted" | "lost" | "unstarted" | "relay" }
 
 /** Runs `argv` with no shell; stderr is discarded unless `captureStderr` is set. */
 export type Runner = (argv: string[], options: RunOptions) => Promise<RunResult>
@@ -420,6 +401,22 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T | "late"> {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer))
 }
 
+/** What the relay shell exits with when the relay failed and the child itself exited 0. */
+const RELAY_FAILED = 199
+
+/**
+ * `/bin/sh -c` script that gives the child (`$0`, its argv as the words `$@`; the shell sees no value and
+ * expands nothing) a real pipe on stdin. `/bin/cat` is absolute, so PATH is not consulted. The relay's
+ * status is sent through fd 3 into the `$(...)` capture and checked apart from the child's, whose own
+ * status wins when it is not 0. fd 4 is the real stdout, closed in the relay and the child.
+ */
+const RELAY_SCRIPT = `exec 4>&1
+r=$( { { /bin/cat 4>&-; echo "$?" >&3; } | "$0" "$@" >&4 4>&- 3>&-; } 3>&1 )
+s=$?
+if [ "$s" -ne 0 ]; then exit "$s"; fi
+if [ "$r" != 0 ]; then exit ${RELAY_FAILED}; fi
+exit 0`
+
 /**
  * The child leads its own process group, so a timeout or an overflow ends its descendants too. Its
  * stdout must close within a grace period after it exits: a descendant that keeps the pipe open ends
@@ -427,8 +424,7 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T | "late"> {
  */
 export const runChild: Runner = async (argv, options) => {
   let child: ReturnType<typeof Bun.spawn>
-  // `"$0" "$@"` carries argv as words; the shell sees no value and expands nothing.
-  const spawned = options.stdin && options.pipeStdin ? ["/bin/sh", "-c", 'cat | exec "$0" "$@"', ...argv] : argv
+  const spawned = options.stdin && options.pipeStdin ? ["/bin/sh", "-c", RELAY_SCRIPT, ...argv] : argv
   try {
     child = Bun.spawn(spawned, {
       cwd: options.cwd,
@@ -480,6 +476,7 @@ export const runChild: Runner = async (argv, options) => {
     captured = undefined
     return { kind: outcome.kind }
   }
+  if (options.pipeStdin && options.stdin && outcome.exitCode === RELAY_FAILED) return { kind: "relay" }
   return {
     kind: "exited",
     exitCode: outcome.exitCode,
@@ -522,10 +519,10 @@ export const SECRET_STORE_DESCRIPTION =
   "Store a new secret in 1Password or a fnox store without a shell: generated, or the stdout of a command you name.\n" +
   "The value never reaches a command line, an environment, a log, an error or this result. `generate` draws from a " +
   "CSPRNG. `command` runs argv with no shell after the user allows that run; its stdout, one trailing newline trimmed " +
-  "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -` (an OpenSSH private key becomes an SSH Key item, referenced as `<item>/private key?ssh-format=openssh`), then " +
+  "and at most 64 KiB, is the value. Target `1password` pipes the item JSON to `op item create --vault <vault> -` then " +
   "records `fnox set NAME '<item>/<field>'` with the config's 1Password provider. Target `fnox-store` pipes the value " +
   "to `fnox set NAME --provider <p>` for a value-store provider and replaces an existing value. A failure gives the " +
-  "stage, exit code and op's redacted stderr, and is not retried."
+  "stage, exit code and, for some op failures, a fixed reason, and is not retried."
 
 /** The model-facing schema of `safety_secret_store`; `parseRequest` checks every field again. */
 export const SECRET_STORE_INPUT = {
@@ -631,45 +628,24 @@ function outcome(result: RunResult, stage: string): string | undefined {
   if (result.kind === "timeout") return `${stage} timed out`
   if (result.kind === "aborted") return `${stage} was cancelled`
   if (result.kind === "unstarted") return `${stage} could not start`
+  if (result.kind === "relay") return `${stage} could not be fed its input`
   return `${stage} ended without an exit status`
 }
 
 const STDERR_CAP = 4096
-const STDERR_SHOWN = 300
 
-/** Whether `needle` occurs in `hay` at `at`. */
-function occursAt(hay: Uint8Array, needle: Uint8Array, at: number): boolean {
-  for (let i = 0; i < needle.length; i++) if (hay[at + i] !== needle[i]) return false
-  return true
-}
+/** Fixed reasons for the `op` failures worth naming; what `op` printed is matched, never repeated. */
+const OP_FAILURES: readonly (readonly [RegExp, string])[] = [
+  [/not (currently )?signed in|no accounts? (configured|found)|session expired|sign in/i, "op is not signed in"],
+  [/authori[sz]ation|approv|denied|dismissed|timed out|cancel/i, "the 1Password approval was refused or timed out"],
+  [/category|template|invalid json|unmarshal|parse/i, "op rejected the item category or template"],
+]
 
-/**
- * What a child said on stderr, safe to show: the value and each of its lines of 8 bytes or more are
- * replaced with `[redacted]`, control characters become spaces and the text is cut at 300 characters.
- */
-export function redactedStderr(stderr: Uint8Array | undefined, value: Uint8Array): string {
-  if (stderr === undefined || stderr.length === 0) return ""
-  const secrets: Uint8Array[] = [value]
-  for (let start = 0, i = 0; i <= value.length; i++) {
-    if (i === value.length || value[i] === 0x0a) {
-      if (i - start >= 8) secrets.push(value.subarray(start, i))
-      start = i + 1
-    }
-  }
-  const kept: number[] = []
-  const mark = new TextEncoder().encode("[redacted]")
-  for (let at = 0; at < stderr.length; ) {
-    const hit = secrets.find((secret) => secret.length > 0 && occursAt(stderr, secret, at))
-    if (hit) {
-      kept.push(...mark)
-      at += hit.length
-    } else {
-      kept.push(stderr[at++] as number)
-    }
-  }
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: the point is to drop control characters.
-  const text = new TextDecoder().decode(new Uint8Array(kept)).replace(/[\u0000-\u001f\u007f]+/g, " ").trim()
-  return text.length > STDERR_SHOWN ? `${text.slice(0, STDERR_SHOWN)}...` : text
+/** A fixed reason for a failed `op` run, or `""` when its stderr is not recognized or was not captured. */
+export function opFailureReason(stderr: Uint8Array | undefined): string {
+  if (stderr === undefined) return ""
+  const text = new TextDecoder().decode(stderr)
+  return OP_FAILURES.find(([pattern]) => pattern.test(text))?.[1] ?? ""
 }
 
 /** A stop can land mid-write, so a cancelled write may or may not have stored the value. */
@@ -802,11 +778,11 @@ export async function storeSecret(input: unknown, deps: StoreDeps): Promise<Stor
     })
     const created = outcome(run, "op item create")
     if (created !== undefined) {
-      const said = run.kind === "exited" ? redactedStderr(run.stderr, value) : ""
+      const said = run.kind === "exited" ? opFailureReason(run.stderr) : ""
       fail(`${created} storing ${name}${said === "" ? "" : `: ${said}`}; not retried${unsure(created)}`)
     }
     // `item/field` resolves in the provider's vault; a full op:// reference names the vault the item went to.
-    const short = `${target.item}/${itemField(target, value)}`
+    const short = `${target.item}/${target.field}`
     const reference = after.setting(provider, "vault") === target.vault ? short : `op://${target.vault}/${short}`
     // Critical section: the item exists, so recording its reference ignores the signal; a stop
     // here would leave an item nothing points to. The stop is honored once this returns.
