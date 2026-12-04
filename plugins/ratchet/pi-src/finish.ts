@@ -124,6 +124,8 @@ export type PrOptions = {
   forgeRepo?: string
   /** The destination line the user approved (`describeDestination`). The pull request opens only when it still holds. */
   approvedDestination: string | null
+  /** Frontier runs: the commit the user picked. When set, the push sends exactly it: `<sha>:refs/heads/<branch>`. */
+  pinSha?: string
 }
 
 export function openPullRequest(o: PrOptions): PrOutcome {
@@ -133,7 +135,7 @@ export function openPullRequest(o: PrOptions): PrOutcome {
   const d = resolved.destination
   const now = describeDestination(d)
   if (o.approvedDestination !== now) return { status: "skipped", detail: `the destination is ${now}, which is not the one the user approved (${o.approvedDestination ?? "none"}); open the pull request from the run branch` }
-  const pushed = o.runner("git", ["push", "-u", "origin", o.branch], o.repo)
+  const pushed = o.runner("git", ["push", "-u", "origin", o.pinSha ? `${o.pinSha}:refs/heads/${o.branch}` : o.branch], o.repo)
   if (pushed.code !== 0) return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` }
   const body = prBody(o.report)
   const draft = o.mode === "draft" ? ["--draft"] : []

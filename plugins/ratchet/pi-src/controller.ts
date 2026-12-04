@@ -1208,6 +1208,15 @@ export class Run {
       this.save(stuck)
       return { ok: false, text: `${out.text.replace(FINISH_MORE, "")}\n${picked.text}\nNothing was published.`, details: out.details }
     }
+    const after = this.state()
+    const open = after.frontier
+    if (open && open.members.length > 1 && !open.pick) {
+      // A multi-member result goes out only on an explicit choice of one member: the knee stays on the run branch, locally.
+      after.publishRequested = false
+      this.save(after)
+      const why = open.unvalidated ? `${open.unvalidated}; the member refs are kept for recovery` : "no member was picked"
+      return ok(`${out.text.replace(FINISH_MORE, "")}${picked.text ? `\n${picked.text}` : ""}\nNothing was published: ${why}. The report is local; pick a member and push its branch yourself.`, out.details)
+    }
     const p = await this.publish(signal)
     return { ok: p.ok, text: `${out.text.replace(FINISH_MORE, "")}${picked.text ? `\n${picked.text}` : ""}\n${p.text}`, details: { ...out.details, ...p.details } }
   }
@@ -1278,19 +1287,25 @@ export class Run {
     const cases = this.evalCases(s, c)
     const fresh = new Map<string, { measured: string; values: number[] }>()
     const infeasible = new Map<string, string>()
-    const gs = this.settings(s, c, this.knobs(c), true)
     const baseArm = p.arms.find((a) => a.variant === `baseline@r${p.n}`)
-    const baseRows = this.rows(baseArm && !missing.has(baseArm.variant) ? baseArm.variant : "baseline")
+    const freshBase = baseArm !== undefined && !missing.has(baseArm.variant)
+    const baseRows = this.rows(freshBase ? (baseArm as { variant: string }).variant : "baseline")
+    // Pair only when baseline and member ran in the same interleaved block: no retried or resumed slots, and the configured interleave.
+    const paired = freshBase && this.knobs(c).interleave && !p.resumed && p.reruns === 0
+    const gsp = this.settings(s, c, this.knobs(c), paired)
     for (const m of f.members) {
       const variant = `${m.variant}@r${p.n}`
-      if (missing.has(variant) || !p.arms.some((a) => a.variant === variant)) continue
+      if (!p.arms.some((a) => a.variant === variant)) continue
+      if (missing.has(variant)) continue
       const rows = this.rows(variant)
       const values = pointEstimate(rows, cases, this.targetSpecs(c))
-      const why = this.remeasureProblem(gs, rows, baseRows, values, p)
+      const leaked = this.testTraces(variant)
+      const why = leaked.length > 0 ? `test-case output holds traces: ${leaked.join(", ")}` : this.remeasureProblem(gsp, rows, baseRows, values, p)
       if (why) infeasible.set(m.id, why)
       else fresh.set(m.id, { measured: variant, values })
     }
-    const left = applyRemeasure(f, frontierSettings(c), fresh, infeasible)
+    const incomplete = new Set(f.members.filter((m) => missing.has(`${m.variant}@r${p.n}`)).map((m) => m.id))
+    const left = applyRemeasure(f, frontierSettings(c), fresh, infeasible, incomplete)
     const problems = syncMemberBranches(s.repo, s.run, f, left)
     s.pending = null
     this.moveToParent(s, c)
@@ -1302,7 +1317,8 @@ export class Run {
     const skipped = missing.size > 0 ? ` ${missing.size} member(s) kept their older estimate: slots were missing.` : ""
     const bad = infeasible.size > 0 ? ` Not feasible or incomplete after re-measurement, so they never dominate: ${[...infeasible].map(([id, why]) => `${id} (${why})`).join("; ")}.` : ""
     const refs = problems.length > 0 ? ` Refs: ${problems.join("; ")}.` : ""
-    const note = `Re-measured ${fresh.size} member(s) together.${skipped}${bad} Frontier: ${f.members.map((m) => m.id).join(", ")}.${left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : ""}${refs} Next parent: ${f.parentId}.`
+    const unvalidated = f.unvalidated ? ` ${f.unvalidated}: no member is recommended or published; the member refs are kept for recovery.` : ""
+    const note = `Re-measured ${fresh.size} member(s) together.${skipped}${bad}${unvalidated} Frontier: ${f.members.map((m) => m.id).join(", ")}.${left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : ""}${refs} Next parent: ${f.parentId}.`
     return this.finishGate(s, c, `${carried}${note}${s.stopped.length > 0 ? ` STOP: ${s.stopped.map((x) => x.rule).join(", ")}. Call ratchet_finish.` : ""}`)
   }
 
@@ -1460,10 +1476,14 @@ export class Run {
     else if (this.launchBlocker(this.state()) !== undefined) {
       // The holdout ran for a while: the config, a frozen file or the baseline may have changed since the check above.
       pr = { status: "skipped", detail: `${this.launchBlocker(this.state())}; the approved setup no longer holds, so nothing was pushed. Open the pull request from the run branch` }
+    } else if (s.frontier && this.branchTip(s) !== this.state().best.sha) {
+      // The holdout detached the worktree for a while: the branch must still be at the commit that was picked and measured.
+      pr = { status: "skipped", detail: `the branch ${s.branch} is no longer at the picked commit ${this.state().best.sha.slice(0, 10)} (it is at ${(this.branchTip(s) ?? "unknown").slice(0, 10)}); nothing was pushed. Open the pull request from the member ref` }
     } else {
       pr = openPullRequest({
         repo: s.worktree,
         branch: s.branch,
+        pinSha: s.frontier ? this.state().best.sha : undefined,
         base: s.baseBranch ?? this.defaultBranch(s),
         title: `ratchet: ${c.goal || s.run}`,
         report,
@@ -1481,6 +1501,15 @@ export class Run {
     fresh.publishRequested = false
     this.save(fresh)
     return { ok: pr.status !== "failed", text: this.publishedText(fresh), details: { pr } }
+  }
+
+  /** The commit the run branch points at, or undefined when it cannot be read. */
+  private branchTip(s: RunState): string | undefined {
+    try {
+      return git(s.repo, ["rev-parse", "--verify", `refs/heads/${s.branch}^{commit}`])
+    } catch {
+      return undefined
+    }
   }
 
   private defaultBranch(s: RunState): string {
@@ -1591,7 +1620,7 @@ export class Run {
   async finalize(ctx: DialogContext): Promise<Outcome> {
     const s = this.state()
     if (s.phase !== "finished") return fail("finalize works on a finished run: call ratchet_finish first")
-    if (s.frontier) return fail("finalize works on ratchet runs: the kept commits of a frontier run sit on different parents. Use the member branches ratchet/<run>-m<N> instead.")
+    if (s.frontier) return fail("finalize works on ratchet runs: the kept commits of a frontier run sit on different parents. Use the member branches refs/ratchet/<run>/members/m<N> instead.")
     const commits = this.keptCommits()
     if (commits.length === 0) return fail("No change was kept: there is nothing to split.")
     const groups = groupByFiles(commits)

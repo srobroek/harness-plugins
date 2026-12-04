@@ -155,6 +155,52 @@ describe("member refs", () => {
     expect(applyRemeasure(g, cfg, new Map(), new Map([["m0", "guard over budget: wall_s"]]))).toEqual([])
     expect(g.members.map((m) => m.id)).toEqual(["m0"])
   })
+
+  test("a refreshed parent point triggers a full non-dominated rebuild, not the incremental update", () => {
+    const f = seedFrontier("base", [10, 4], 1)
+    addContender(f, cfg, { variant: "v1", sha: "s1", values: [4, 10], round: 1 })
+    f.parentId = "m1"
+    // m1 is refreshed to (3, 3); the contender (5, 2) beats its parent on one target, but m0 dominates both.
+    const r = addContender(f, cfg, { variant: "v2", sha: "s2", values: [5, 2], round: 2 }, { values: [3, 3], measured: "v1@p2" })
+    expect(r.joined).toBe(false)
+    expect(f.members.map((m) => m.id)).toEqual(["m0"])
+    expect(r.left.map((m) => m.id)).toEqual(["m1"])
+    expect(f.retired.at(-1)).toMatchObject({ id: "m1", reason: "dominated by m0" })
+  })
+
+  test("members still missing slots are held out of the rebuild; with none validated nothing is suggested", () => {
+    const f = seedFrontier("base", [10, -100], 1)
+    addContender(f, cfg, { variant: "v1", sha: "s1", values: [20, -150], round: 1 })
+    const left = applyRemeasure(f, cfg, new Map([["m0", { measured: "baseline@r1", values: [10, -160] }]]), new Map(), new Set(["m1"]))
+    expect(left).toEqual([])
+    expect(f.members.map((m) => [m.id, ...m.values])).toEqual([["m0", 10, -160], ["m1", 20, -150]])
+    expect(f.unvalidated).toBeUndefined()
+    applyRemeasure(f, cfg, new Map(), new Map(), new Set(["m0", "m1"]))
+    expect(f.unvalidated).toBeDefined()
+    expect(f.members).toHaveLength(2)
+    expect(suggestedMember(f)).toBeUndefined()
+  })
+
+  test("a member ref that moved outside the run is reported and left alone, even when the record matches the member", () => {
+    const dir = join(root, "cas")
+    mkdirSync(dir, { recursive: true })
+    git(dir, "init", "-q", "-b", "main")
+    git(dir, "config", "user.email", "t@t")
+    git(dir, "config", "user.name", "t")
+    writeFileSync(join(dir, "a"), "1")
+    git(dir, "add", "-A")
+    git(dir, "commit", "-q", "-m", "one")
+    const one = git(dir, "rev-parse", "HEAD")
+    writeFileSync(join(dir, "a"), "2")
+    git(dir, "commit", "-q", "-am", "two")
+    const two = git(dir, "rev-parse", "HEAD")
+    const f = seedFrontier(one, [1], 1)
+    expect(syncMemberBranches(dir, "cas", f)).toEqual([])
+    git(dir, "update-ref", memberBranch("cas", "m0"), two)
+    const notes = syncMemberBranches(dir, "cas", f)
+    expect(notes.join()).toContain("moved outside this run")
+    expect(git(dir, "rev-parse", memberBranch("cas", "m0"))).toBe(two)
+  })
 })
 
 describe("frontier config", () => {
@@ -528,7 +574,9 @@ describe("frontier run on a temporary repository", () => {
   /** A finish asked for during a round's measurement, then the production wake: gate, re-measurement, pick, publish. */
   async function deferredFinish(name: string, over: Record<string, unknown>) {
     const gh: string[][] = []
+    const all: string[][] = []
     const runCmd: Deps["runCmd"] = (cmd, args) => {
+      all.push([cmd, ...args])
       if (cmd === "gh") gh.push(args)
       return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "", stderr: "" }
     }
@@ -546,7 +594,7 @@ describe("frontier run on a temporary repository", () => {
     const wake = remeasured(h, { baseline: BASE, v1: m(20, 150), v2: m(18, 140) })
     expect(wake).toContain("Run finished")
     expect(wake).toContain("Round 2")
-    return { h, gh }
+    return { h, gh, all }
   }
 
   test("deferred finish with the pull request off: the pick is asked with the session context", async () => {
@@ -600,6 +648,136 @@ describe("frontier run on a temporary repository", () => {
     const out = await h.run.finalize(ctx())
     expect(out.ok).toBe(false)
     expect(out.text).toContain("finalize works on ratchet runs")
+    expect(out.text).toContain("refs/ratchet/<run>/members/m<N>")
+    expect(out.text).not.toContain("ratchet/<run>-m<N>")
+  })
+
+  /** Finish the re-measurement job and its retries; an arm whose `rowsFor` is undefined never emits a row. Returns the gate message. */
+  function drainRemeasure(h: Harness, rowsFor: (variant: string) => Record<string, number> | undefined): string {
+    expect(h.run.state().pending?.kind).toBe("remeasure")
+    for (const arm of h.run.state().pending?.arms ?? []) {
+      const r = rowsFor(arm.variant.split("@")[0] as string)
+      if (r) writeRows(h.run, arm.variant, r)
+    }
+    let wake = ""
+    for (let i = 0; i < 5 && h.run.state().pending; i++) {
+      finishJob(h, h.specs[h.specs.length - 1] as JobSpec)
+      const w = h.run.poll()
+      if (w) {
+        h.run.ackWake(w.id)
+        wake = w.message
+      }
+    }
+    return wake
+  }
+
+  test("an arm still missing slots after the retries is held out of the rebuild and cannot eliminate a valid member", async () => {
+    const h = await running("fr20")
+    round(h, m(20, 150), BASE)
+    h.run.finish()
+    // The stale m1 would dominate m0's new point; m1 never emits a row.
+    const msg = drainRemeasure(h, (v) => (v === "baseline" ? m(10, 160) : undefined))
+    const s = h.run.state()
+    expect(s.frontier?.members.map((x) => x.id)).toEqual(["m0", "m1"])
+    expect(s.frontier?.members[1]?.values).toEqual([20, -150])
+    expect(s.frontier?.members[0]?.values).toEqual([10, -160])
+    expect(s.frontier?.retired).toEqual([])
+    expect(s.frontier?.unvalidated).toBeUndefined()
+    expect(msg).toContain("kept their older estimate")
+  })
+
+  test("when no member validates, the refs stay and nothing is recommended or published", async () => {
+    const calls: string[][] = []
+    const runCmd: Deps["runCmd"] = (cmd, args) => {
+      calls.push([cmd, ...args])
+      return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : "", stderr: "" }
+    }
+    const h = await running("fr21", { pr: "ready" }, { runCmd })
+    round(h, m(20, 150), BASE)
+    h.run.finish()
+    drainRemeasure(h, () => undefined)
+    const s = h.run.state()
+    expect(s.phase).toBe("finished")
+    expect(s.frontier?.unvalidated).toBeDefined()
+    expect(suggestedMember(s.frontier as never)).toBeUndefined()
+    expect(s.frontier?.members.map((x) => x.id)).toEqual(["m0", "m1"])
+    expect(branches(h, "fr21")).toEqual(["ratchet/fr21", "refs/ratchet/fr21/members/m0", "refs/ratchet/fr21/members/m1"])
+    const dialog = pickCtx("m0")
+    const out = await h.run.finishAndPublish(undefined, dialog)
+    expect(dialog.asked).toHaveLength(0)
+    expect(out.text).toContain("Nothing was published")
+    expect(h.run.state().published).toBeUndefined()
+    expect(calls.filter((c) => c[0] === "git" && c[1] === "push")).toEqual([])
+  })
+
+  test("Abort at the pick of a multi-member result publishes nothing and leaves the knee", async () => {
+    const { h, all } = await deferredFinish("fd4", { pr: "ready" })
+    const out = await h.run.publishIfRequested(undefined, pickCtx("Abort"))
+    expect(out?.text).toContain("Nothing was published")
+    expect(h.run.state().published).toBeUndefined()
+    expect(h.run.state().publishRequested).toBe(false)
+    expect(all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+    const s = h.run.state()
+    expect(git(h.dir, "rev-parse", "ratchet/fd4")).toBe(suggestedMember(s.frontier as never)?.sha as string)
+  })
+
+  test("the push is pinned to the picked commit, and a branch that moved is refused", async () => {
+    const ok = await deferredFinish("fd5", { pr: "ready" })
+    await ok.h.run.publishIfRequested(undefined, pickCtx("m1"))
+    const m1 = ok.h.run.state().frontier?.members.find((x) => x.id === "m1")?.sha as string
+    expect(ok.all.find((c) => c[0] === "git" && c[1] === "push")).toEqual(["git", "push", "-u", "origin", `${m1}:refs/heads/ratchet/fd5`])
+
+    const moved = await deferredFinish("fd6", { pr: "ready" })
+    const s = moved.h.run.state()
+    const f = s.frontier as NonNullable<typeof s.frontier>
+    const m1b = f.members.find((x) => x.id === "m1") as { id: string; sha: string; variant: string }
+    f.pick = { id: "m1", channel: "test" }
+    s.best = { variant: m1b.variant, sha: m1b.sha }
+    moved.h.run.save(s)
+    // Something moves the run branch while the holdout had the worktree detached.
+    git(moved.h.dir, "update-ref", "refs/heads/ratchet/fd6", s.baseline.sha)
+    const out = await moved.h.run.publishIfRequested(undefined, pickCtx("m1"))
+    expect(out?.text).toContain("no longer at the picked commit")
+    expect(moved.all.filter((c) => c[1] === "push")).toEqual([])
+  })
+
+  test("re-measurement validates guards with the configured interleave: independent samples use Welch, not forced pairing", async () => {
+    const h = await running("fr23", { overrides: { intervals: true, interleave: false, baselineRemeasureEvery: 1, reps: 3, minEffectFraction: 0.01 } })
+    const s = h.run.state()
+    const f = s.frontier as NonNullable<typeof s.frontier>
+    f.members.push({ id: "m1", seq: 1, values: [20, -150], attempts: 0, successes: 0, variant: "v1", sha: s.baseline.sha, measured: "v1", round: 1 })
+    f.nextId = 2
+    f.nextSeq = 2
+    f.roundsSinceRemeasure = 1
+    h.run.save(s)
+    h.run.finish()
+    const arms = h.run.state().pending?.arms ?? []
+    // The same wall_s samples on both arms: paired, the loss is zero; independent, the 95% bound exceeds the 0.5 budget.
+    for (const arm of arms) {
+      const dir = join(h.run.dir, arm.variant)
+      mkdirSync(dir, { recursive: true })
+      const rows = [0, 1, 2].map((rep) => ({ case: "default", rep, metrics: { score: arm.variant.startsWith("v1") ? 20 : 10, size: arm.variant.startsWith("v1") ? 150 : 100, wall_s: rep + 1 }, gates: {}, status: "ok" }))
+      appendFileSync(join(dir, "results.jsonl"), rows.map((r) => `${JSON.stringify(r)}\n`).join(""))
+    }
+    finishJob(h, h.specs[h.specs.length - 1] as JobSpec)
+    h.run.poll()
+    expect(h.run.state().frontier?.unvalidated).toBeDefined()
+  })
+
+  test("a re-measured member that emits a test trace cannot count", async () => {
+    const h = await running("fr22")
+    round(h, m(20, 150), BASE)
+    h.run.finish()
+    const arms = h.run.state().pending?.arms ?? []
+    const v1 = arms.find((a) => a.variant.startsWith("v1@"))?.variant as string
+    mkdirSync(join(h.run.dir, v1), { recursive: true })
+    writeFileSync(join(h.run.dir, v1, "trace.json"), "[]")
+    writeFileSync(join(h.run.dir, v1, "traces.jsonl"), `${JSON.stringify({ case: "default", rep: 0, path: "trace.json" })}\n`)
+    const msg = drainRemeasure(h, (v) => (v === "baseline" ? BASE : m(30, 10)))
+    const s = h.run.state()
+    expect(s.frontier?.members.map((x) => x.id)).toEqual(["m0"])
+    expect(s.frontier?.retired[0]?.reason).toContain("test-case output holds traces")
+    expect(msg).toContain("never dominate")
   })
 
   test("the plateau stop rule counts rounds without a new member", async () => {
