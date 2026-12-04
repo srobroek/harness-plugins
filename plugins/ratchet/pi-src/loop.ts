@@ -21,7 +21,7 @@ export const realTimers: Timers = { set: (fn, ms) => setInterval(fn, ms), clear:
 export type LoopHost = {
   /** Process a finished measurement, if any, and return the gate wake (id and message) to wake the session with. */
   takeWake(): Wake | null
-  /** Called after a wake was delivered, so it is not sent again. */
+  /** Called once the session is seen to hold the message, so it is not sent again. Not called by the driver after `send`. */
   ackWake(id: string): void
   /** `pi.sendMessage(..., { triggerTurn: true })`. The id travels with the message. May throw when the context is stale. */
   send(message: string, id: string): void
@@ -83,6 +83,8 @@ export class LoopDriver {
   private host: LoopHost | undefined
   private handle: TimerHandle | undefined
   private idleContinues = 0
+  /** The wake sent by this instance and not yet seen in the session: it is not sent twice. */
+  private sentId: string | undefined
 
   constructor(
     private readonly timers: Timers = realTimers,
@@ -109,9 +111,11 @@ export class LoopDriver {
     if (!host) return
     try {
       const wake = host.takeWake()
-      if (wake === null) return
+      if (wake === null || wake.id === this.sentId) return
+      // `send` can queue the message while the agent streams, so a send is not a delivery: the host
+      // acknowledges when the session holds the message (`takeWake` sees it). Until then the wake stays saved.
       host.send(wake.message, wake.id)
-      host.ackWake(wake.id)
+      this.sentId = wake.id
     } catch {
       // A stale context or a failed read: the wake stays in the state, and the next session_start sends it.
     }

@@ -428,3 +428,35 @@ export function frozenHashChanges(before: FrozenHashes, after: FrozenHashes): st
   return [...names].filter((n) => at(before, n) !== at(after, n)).sort()
 }
 
+
+/** What the user approved, checked again after every checkout: the frozen files and the baseline commit. */
+export type ApprovedInputs = {
+  /** The frozen-path patterns and the hashes the user approved. */
+  frozen: { patterns: string[]; hashes: FrozenHashes }
+  /** Every commit a command runs at must descend from this one. */
+  baseline: string
+}
+
+/** True when `ancestor` is `commit` or one of its ancestors. */
+export function isAncestor(ws: RunWorkspace, ancestor: string, commit: string): boolean {
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", ancestor, commit], { cwd: ws.path, stdio: "ignore", env: cleanEnv() })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * `checkoutCommit`, then proof that the approved inputs still hold in the tree that the command will
+ * read: the commit descends from the approved baseline and the frozen files hash as approved. A failure
+ * throws, so the execution does not start.
+ */
+export function checkoutApproved(ws: RunWorkspace, commit: string, approved?: ApprovedInputs): void {
+  checkoutCommit(ws, commit)
+  if (!approved) return
+  const sha = git(ws.path, ["rev-parse", "--verify", `${commit}^{commit}`])
+  if (!isAncestor(ws, approved.baseline, sha)) throw new Error(`commit ${sha} does not descend from the approved baseline ${approved.baseline}`)
+  const changes = frozenHashChanges(approved.frozen.hashes, hashFrozenPaths(ws.path, approved.frozen.patterns))
+  if (changes.length > 0) throw new Error(`frozen path changed after checking out ${sha}: ${changes.join(", ")}`)
+}

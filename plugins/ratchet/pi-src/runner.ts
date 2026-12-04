@@ -124,6 +124,11 @@ export type RunnerConfig = {
    * every execution. Required for any arm that names a commit.
    */
   checkout?: (arm: Required<Arm>) => void | Promise<void>
+  /**
+   * Called with the scored rows of every execution that ran, including one that was aborted or timed
+   * out and so is not published. Spend is counted from these, so it survives a rerun that replaces rows.
+   */
+  onSpend?: (rows: ResultRow[]) => void
   /** Called once when the measurement ends, for example to return the worktree to its branch. */
   release?: () => void | Promise<void>
 }
@@ -156,7 +161,7 @@ const MAX_CAPTURE_BYTES = 5_000_000
 const MAX_PARTIAL_LINE = 65_536
 
 /** A directory name for a case id: readable, and distinct ids never share one. */
-const caseSegment = (id: string): string =>
+export const caseSegment = (id: string): string =>
   `${id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 60)}-${createHash("sha256").update(id).digest("hex").slice(0, 12)}`
 
 /** Signal the process group of a child this runner started, never any other process. */
@@ -427,7 +432,7 @@ function scoredSlots(runDir: string, variant: string): Set<string> {
 }
 
 /** Trace findings recorded by earlier calls, by variant. */
-function loadTraceFindings(runDir: string, variants: readonly string[]): TraceFinding[] {
+export function loadTraceFindings(runDir: string, variants: readonly string[]): TraceFinding[] {
   const found: TraceFinding[] = []
   for (const variant of variants) {
     const file = join(runDir, variant, "traces.jsonl")
@@ -536,11 +541,13 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
       const wallS = (performance.now() - started) / 1000
       writeFileSync(join(outDir, "stdout.log"), exit.stdout)
       writeFileSync(join(outDir, "stderr.log"), exit.stderr)
+      outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
+      // Whatever the execution reported cost money, even when its rows are not kept.
+      if (outcome.rows.length > 0) cfg.onSpend?.(outcome.rows)
       if (exit.aborted) {
         out.stopped = true
         return
       }
-      outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
       for (const c of unit.cases) {
         if (trace.has(c)) continue
         const path = ["trace.json", "trace"].map((n) => join(outDir, n)).find((p) => existsSync(p))

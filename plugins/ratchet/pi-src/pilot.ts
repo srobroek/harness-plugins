@@ -10,7 +10,8 @@ import { PRESET_NAMES, type PresetName, type RigorKnobs, resolveRigor } from "./
 import type { ResultRow } from "./engine/rows.ts"
 import { checkSpendLimitPriceable, type ModelPrice, totalSpend } from "./engine/spend.ts"
 import { runMeasurement } from "./runner.ts"
-import { checkoutCommit, type RunWorkspace, restoreBranch } from "./workspace.ts"
+import type { ResultRow as Row } from "./engine/rows.ts"
+import { type ApprovedInputs, checkoutApproved, type RunWorkspace, restoreBranch } from "./workspace.ts"
 
 export const PILOT_MAX_CASES = 5
 export const PILOT_MAX_REPS = 3
@@ -27,6 +28,10 @@ export type PilotOptions = {
   commit?: string
   /** The run workspace: the pilot checks the baseline commit out in it and returns to the branch after. Without it `cwd` is used as it is. */
   workspace?: RunWorkspace
+  /** The approved frozen hashes and baseline, checked after the checkout and before every execution. */
+  approved?: ApprovedInputs
+  /** Receives the rows of every execution, so the pilot's spend counts toward the run's. */
+  onSpend?: (rows: Row[]) => void
 }
 
 export type PilotResult =
@@ -76,7 +81,8 @@ export async function runPilot(opts: PilotOptions): Promise<PilotResult> {
       { variant: "pilot1", cwd: opts.cwd, commit },
       { variant: "pilot2", cwd: opts.cwd, commit },
     ],
-    checkout: (arm) => (ws ? checkoutCommit(ws, arm.commit) : undefined),
+    checkout: (arm) => (ws ? checkoutApproved(ws, arm.commit, opts.approved) : undefined),
+    onSpend: opts.onSpend,
     release: () => (ws ? restoreBranch(ws) : undefined),
     cases,
     reps,

@@ -7,7 +7,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { RoundRecord, StallClass } from "./engine/report.ts"
-import type { FrozenHashes } from "./workspace.ts"
+import type { FrozenHashes, WorktreeIdentity } from "./workspace.ts"
 
 export type Phase = "init" | "piloted" | "approved" | "running" | "finished"
 
@@ -55,6 +55,8 @@ export type RunState = {
   run: string
   repo: string
   worktree: string
+  /** Identity of the run worktree, recorded when it was created. */
+  identity: WorktreeIdentity
   branch: string
   phase: Phase
   baseline: { sha: string; measured: boolean }
@@ -117,12 +119,13 @@ export function readState(file: string): RunState | undefined {
   return parsed
 }
 
-export function newState(init: { run: string; repo: string; worktree: string; branch: string; baselineSha: string; nowMs: number }): RunState {
+export function newState(init: { run: string; repo: string; worktree: string; identity: WorktreeIdentity; branch: string; baselineSha: string; nowMs: number }): RunState {
   return {
     version: 1,
     run: init.run,
     repo: init.repo,
     worktree: init.worktree,
+    identity: init.identity,
     branch: init.branch,
     phase: "init",
     baseline: { sha: init.baselineSha, measured: false },

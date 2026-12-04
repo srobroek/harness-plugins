@@ -7,7 +7,7 @@ import { compactionSummary, LoopDriver, type LoopHost, pauseRun, resumeRun, shou
 import { newState, type RunState, readState, statePath, writeState } from "./state.ts"
 
 const running = (over: Partial<RunState> = {}): RunState => ({
-  ...newState({ run: "r1", repo: "/r", worktree: "/w", branch: "ratchet/r1", baselineSha: "abc", nowMs: 0 }),
+  ...newState({ run: "r1", repo: "/r", worktree: "/w", identity: { root: "/w", gitDir: "/w/.git", gitDirId: "1:1" }, branch: "ratchet/r1", baselineSha: "abc", nowMs: 0 }),
   phase: "running",
   ...over,
 })
@@ -62,7 +62,7 @@ describe("shouldContinue", () => {
 })
 
 describe("LoopDriver", () => {
-  test("the gate message triggers exactly one turn and is acknowledged", () => {
+  test("the gate message triggers exactly one turn, and a send alone is not an acknowledgement", () => {
     const timers = new FakeTimers()
     const { h, sent, acked } = host({ wakes: ["round 1: keep"] })
     const d = new LoopDriver(timers)
@@ -70,7 +70,8 @@ describe("LoopDriver", () => {
     timers.fire()
     timers.fire()
     expect(sent).toEqual(["round 1: keep"])
-    expect(acked).toEqual(["id-round 1: keep"])
+    // The send may only have queued the message while the agent streams: the host acknowledges when the session holds it.
+    expect(acked).toEqual([])
   })
   test("a stale context that throws on send keeps the wake file unacknowledged", () => {
     const timers = new FakeTimers()
@@ -85,13 +86,13 @@ describe("LoopDriver", () => {
     expect(() => timers.fire()).not.toThrow()
     expect(acked.length).toBe(0)
   })
-  test("the wake id travels with the message and is the one acknowledged", () => {
+  test("the wake id travels with the message", () => {
     const timers = new FakeTimers()
     const ids: string[] = []
     const { h, acked } = host({ wakes: ["m"], send: (_m, id) => void ids.push(id) })
     new LoopDriver(timers).start(h)
     expect(ids).toEqual(["id-m"])
-    expect(acked).toEqual(["id-m"])
+    expect(acked).toEqual([])
   })
   test("beforeSettle does not continue a run that holds no approval", () => {
     const d = new LoopDriver(new FakeTimers())

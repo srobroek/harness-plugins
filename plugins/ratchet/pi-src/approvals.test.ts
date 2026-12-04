@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type ApprovalChannel, approvalKey, canonicalJson, dialogKind, isApprovalCurrent, piDialogChannel, requestApproval } from "./approvals.ts"
+import { type ApprovalChannel, approvalKey, buildPilotPacket, canonicalJson, dialogKind, isApprovalCurrent, packetMarkdown, piDialogChannel, requestApproval, rpcPrompt } from "./approvals.ts"
 
 const packet = { run: "r1", metrics: [{ name: "score", role: "target" }], stop: { plateau: 3 } }
 const frozen = { files: { "bench.sh": "aaa" }, combined: "c1" }
@@ -70,6 +70,26 @@ describe("piDialogChannel", () => {
       expect(answer).toEqual({ kind: "approve" })
       expect(readFileSync(join(dir, "setup.md"), "utf8")).toBe("# setup")
       expect(asked[0]).toContain("Abort")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  test("the rpc confirm text carries the command, the frozen hashes and the digest, so the file is only an audit copy", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ratchet-appr-"))
+    try {
+      const hash = "ab".repeat(32)
+      const pilot = buildPilotPacket({ run: "r1", command: "sh bench.sh --real", batch: false, timeoutMs: 5000, concurrency: 1, cases: ["a"], changePaths: ["src/**"], frozenPaths: ["bench.sh"] } as never, { "bench.sh": hash })
+      const key = approvalKey(pilot, { files: { "bench.sh": hash }, combined: "c" })
+      const titles: string[] = []
+      const ctx = { mode: "rpc", hasUI: true, ui: { select: async (t: string) => (titles.push(t), "Approve"), input: async () => "", custom: async () => undefined as never } }
+      const file = join(dir, "pilot-setup.md")
+      await piDialogChannel(ctx, file).ask({ key, packet: pilot, markdown: packetMarkdown(pilot, key) })
+      const text = titles[0] as string
+      expect(text).toContain("sh bench.sh --real")
+      expect(text).toContain(key)
+      expect(text).toContain(hash)
+      // The text is built from the request, not read back from the file, so replacing the file changes nothing.
+      expect(rpcPrompt({ key, packet: pilot, markdown: "x" }, file)).toContain(key)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

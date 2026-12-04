@@ -233,7 +233,24 @@ export function packetView(markdown: string, done: (answer: "approve" | "revise"
   }
 }
 
-/** The pi dialog channel: a custom view in the TUI, `setup.md` plus a select in RPC. */
+/**
+ * The text of the RPC confirm: the command, the config summary, the frozen-file hashes, the budgets and
+ * the approval digest, in full, whatever the file on disk says later.
+ */
+export function rpcPrompt(req: ApprovalRequest, auditFile: string): string {
+  const frozen = (req.packet.frozen_files ?? {}) as Record<string, string>
+  const lines = Object.entries(frozen).map(([f, h]) => `  ${f} sha256 ${h}`)
+  return [
+    `Ratchet ${String(req.packet.stage ?? "setup")} ${String(req.packet.run)}: approve or not`,
+    `Approval digest: ${req.key}`,
+    "",
+    req.markdown,
+    ...(lines.length > 0 ? ["Frozen files (full hashes):", ...lines, ""] : []),
+    `Audit copy (not what is approved): ${auditFile}`,
+  ].join("\n")
+}
+
+/** The pi dialog channel: a custom view in the TUI, the full packet in the confirm text over RPC. */
 export function piDialogChannel(ctx: DialogContext, setupFile: string): ApprovalChannel {
   return {
     name: "pi-dialog",
@@ -245,9 +262,10 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
         if (choice === "revise") return { kind: "revise", feedback: (await ctx.ui.input("What should change in the setup?")) ?? "" }
         return { kind: "abort" }
       }
+      // The confirm text carries everything the user decides on, so what is approved is what is shown. The file is an audit copy only.
       mkdirSync(dirname(setupFile), { recursive: true })
       writeFileSync(setupFile, req.markdown)
-      const choice = await ctx.ui.select(`Ratchet setup ${String(req.packet.run)}: read ${setupFile}, then choose`, [APPROVE, REVISE, ABORT])
+      const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [APPROVE, REVISE, ABORT])
       if (choice === APPROVE) return { kind: "approve" }
       if (choice === REVISE) return { kind: "revise", feedback: (await ctx.ui.input("What should change in the setup?")) ?? "" }
       return { kind: "abort" }

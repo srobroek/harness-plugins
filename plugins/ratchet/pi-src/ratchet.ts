@@ -200,7 +200,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       if (e?.type === "custom" && e.customType === "ratchet-run") {
         const d = e.data as { run: string; worktree: string }
         const run = Run.open(d.worktree, d.run, deps(ctx))
-        if (run && run.state().phase !== "finished") return run
+        // A finished run stays attached while its final gate message has not reached the session.
+        if (run && (run.state().phase !== "finished" || run.state().wake !== null)) return run
       }
     }
     return undefined
@@ -211,7 +212,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     lastCtx = ctx as unknown as Ctx
     const run = recorded(lastCtx)
     if (!run) return
-    registerTools()
+    if (run.state().phase !== "finished") registerTools()
     attach(run)
     widget()
     // Approval authority lives in memory only: after a reload the user must approve again.
