@@ -549,10 +549,13 @@ export class Run {
     })
     const arms: Pending["arms"] = []
     const parentIsBaseline = s.best.sha === s.baseline.sha
-    if (k.interleave) arms.push({ role: "parent", variant: `${s.best.variant}@${n}`, sha: s.best.sha })
+    // A stale parent has no validated estimate: it is measured afresh in this round, even without interleaving, and only those rows gate the contender.
+    const staleParent = s.frontier !== undefined && memberById(s.frontier, s.frontier.parentId)?.stale === true
+    const parentArmed = k.interleave || staleParent
+    if (parentArmed) arms.push({ role: "parent", variant: `${s.best.variant}@${n}`, sha: s.best.sha })
     arms.push({ role: "candidate", variant, sha })
     // The scheduled baseline refresh is skipped only when a fresh parent arm (the baseline measured in this round) stands in for it.
-    if (remeasuresBaselineInRound(k, n) && !(parentIsBaseline && k.interleave)) arms.push({ role: "baseline", variant: `baseline@${n}`, sha: s.baseline.sha })
+    if (remeasuresBaselineInRound(k, n) && !(parentIsBaseline && parentArmed)) arms.push({ role: "baseline", variant: `baseline@${n}`, sha: s.baseline.sha })
     const err = this.launch(s, c, k, { kind: "round", n, arms, reps: k.reps, reruns: 0, interleave: k.interleave })
     if (err) {
       // Nothing launched: the attempt is withdrawn, so the run is not stuck on a round that never started.
@@ -1352,6 +1355,7 @@ export class Run {
         targets: this.deltasVs(c, k, this.rows(m.measured), base, cases, cases.length === 1),
         suggested: knee?.id === m.id,
         picked: f.pick?.id === m.id,
+        ...(m.stale ? { stale: true } : {}),
       })),
       retired: f.retired.map((r) => ({ id: r.id, variant: r.variant, reason: r.reason })),
       pick: f.pick ?? null,

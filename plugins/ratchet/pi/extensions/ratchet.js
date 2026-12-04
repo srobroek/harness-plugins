@@ -2021,7 +2021,7 @@ function frontierSection(f) {
   const lines = ["## Frontier trade-off", "", `Policy settings: cap ${f.cap}, parent ${f.parent}, re-measure every ${f.remeasureEvery} rounds. Target deltas against the initial baseline measurement (a member that was re-measured shows its change since then) on ${f.scope === "test" ? "the test split" : "all cases"}, from the latest measurement of each member.`, ""];
   lines.push(`| Member | Variant | Branch | ${names.join(" | ")} | Note |`, `| --- | --- | --- | ${names.map(() => "---").join(" | ")} | --- |`);
   for (const m of f.members) {
-    const note = [m.suggested ? "knee" : "", m.picked ? "picked" : ""].filter(Boolean).join(", ");
+    const note = [m.suggested ? "knee" : "", m.picked ? "picked" : "", m.stale ? "stale \u2014 recovery only" : ""].filter(Boolean).join(", ");
     lines.push(`| ${m.id} | ${m.variant} | \`${m.branch}\` | ${m.targets.map((t) => cell(delta(t).slice(t.name.length + 1))).join(" | ")} | ${note} |`);
   }
   if (f.retired.length > 0)
@@ -5363,10 +5363,12 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     });
     const arms = [];
     const parentIsBaseline = s.best.sha === s.baseline.sha;
-    if (k.interleave)
+    const staleParent = s.frontier !== undefined && memberById(s.frontier, s.frontier.parentId)?.stale === true;
+    const parentArmed = k.interleave || staleParent;
+    if (parentArmed)
       arms.push({ role: "parent", variant: `${s.best.variant}@${n}`, sha: s.best.sha });
     arms.push({ role: "candidate", variant, sha });
-    if (remeasuresBaselineInRound(k, n) && !(parentIsBaseline && k.interleave))
+    if (remeasuresBaselineInRound(k, n) && !(parentIsBaseline && parentArmed))
       arms.push({ role: "baseline", variant: `baseline@${n}`, sha: s.baseline.sha });
     const err = this.launch(s, c, k, { kind: "round", n, arms, reps: k.reps, reruns: 0, interleave: k.interleave });
     if (err) {
@@ -6089,7 +6091,8 @@ ${p.text}`, details: { ...out.details, ...p.details } };
         round: m.round,
         targets: this.deltasVs(c, k, this.rows(m.measured), base, cases, cases.length === 1),
         suggested: knee?.id === m.id,
-        picked: f.pick?.id === m.id
+        picked: f.pick?.id === m.id,
+        ...m.stale ? { stale: true } : {}
       })),
       retired: f.retired.map((r) => ({ id: r.id, variant: r.variant, reason: r.reason })),
       pick: f.pick ?? null,

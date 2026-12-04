@@ -55,6 +55,8 @@ export type FrontierRow = {
   targets: TargetDelta[]
   suggested: boolean
   picked: boolean
+  /** The estimate is stale: the member is kept for recovery only and cannot be picked or published. */
+  stale?: boolean
 }
 
 export type FrontierReport = {
@@ -151,7 +153,7 @@ function frontierSection(f: FrontierReport): string[] {
   const lines = ["## Frontier trade-off", "", `Policy settings: cap ${f.cap}, parent ${f.parent}, re-measure every ${f.remeasureEvery} rounds. Target deltas against the initial baseline measurement (a member that was re-measured shows its change since then) on ${f.scope === "test" ? "the test split" : "all cases"}, from the latest measurement of each member.`, ""]
   lines.push(`| Member | Variant | Branch | ${names.join(" | ")} | Note |`, `| --- | --- | --- | ${names.map(() => "---").join(" | ")} | --- |`)
   for (const m of f.members) {
-    const note = [m.suggested ? "knee" : "", m.picked ? "picked" : ""].filter(Boolean).join(", ")
+    const note = [m.suggested ? "knee" : "", m.picked ? "picked" : "", m.stale ? "stale — recovery only" : ""].filter(Boolean).join(", ")
     lines.push(`| ${m.id} | ${m.variant} | \`${m.branch}\` | ${m.targets.map((t) => cell(delta(t).slice(t.name.length + 1))).join(" | ")} | ${note} |`)
   }
   if (f.retired.length > 0) lines.push("", `Left the frontier: ${f.retired.map((r) => `${r.id} (${r.variant}, ${r.reason})`).join("; ")}.`)

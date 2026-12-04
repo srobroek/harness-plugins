@@ -767,6 +767,59 @@ describe("frontier run on a temporary repository", () => {
     expect(calls.filter((c) => c[0] === "git" && c[1] === "push")).toEqual([])
   })
 
+  test("a stale parent is measured afresh even without interleaving, and only those rows gate the contender", async () => {
+    const h = await running("fr25", { frontier: { remeasure_every: 1 }, overrides: { intervals: false, interleave: false, baselineRemeasureEvery: 1, reps: 3, minEffectFraction: 0.01 } })
+    round(h, m(20, 150), BASE)
+    // The re-measurement is due at once; m1 never emits a row and goes stale.
+    drainRemeasure(h, (v) => (v === "baseline" ? BASE : undefined))
+    const mid = h.run.state()
+    expect(mid.frontier?.members.find((x) => x.id === "m1")?.stale).toBe(true)
+    const m1 = mid.frontier?.members.find((x) => x.id === "m1") as { sha: string; variant: string }
+    ;(mid.frontier as NonNullable<typeof mid.frontier>).parentId = "m1"
+    mid.best = { variant: m1.variant, sha: m1.sha }
+    git(mid.worktree, "reset", "--hard", m1.sha)
+    h.run.save(mid)
+    // m1 now measures (12,150): the child (15,160) beats it, and it trades off against m0 (10,100). The stale (20,150) must not reject it.
+    round(h, m(15, 160), m(12, 150))
+    const s = h.run.state()
+    expect(s.rounds[s.rounds.length - 1]?.decision).toBe("keep")
+    const f = s.frontier as NonNullable<typeof s.frontier>
+    expect(f.members.map((x) => x.id)).toEqual(["m0", "m1", "m2"])
+    expect(f.members.find((x) => x.id === "m1")?.stale).toBe(true)
+    // The report labels the stale member.
+    h.run.finish()
+    drainRemeasure(h, (v) => (v === "v1" ? undefined : v === "baseline" ? BASE : m(15, 160)))
+    const report = readFileSync(reportPath(h.run.state().worktree, "fr25"), "utf8")
+    expect(report).toMatch(/\| m1 \|[^\n]*stale — recovery only/)
+    expect(report).not.toMatch(/\| m0 \|[^\n]*stale/)
+  })
+
+  test("a stale parent whose fresh arm stays incomplete makes the round inconclusive: the contender is not kept", async () => {
+    const h = await running("fr26", { frontier: { remeasure_every: 1 }, overrides: { intervals: false, interleave: false, baselineRemeasureEvery: 1, reps: 3, minEffectFraction: 0.01 } })
+    round(h, m(20, 150), BASE)
+    drainRemeasure(h, (v) => (v === "baseline" ? BASE : undefined))
+    const mid = h.run.state()
+    const m1 = mid.frontier?.members.find((x) => x.id === "m1") as { sha: string; variant: string }
+    ;(mid.frontier as NonNullable<typeof mid.frontier>).parentId = "m1"
+    mid.best = { variant: m1.variant, sha: m1.sha }
+    git(mid.worktree, "reset", "--hard", m1.sha)
+    h.run.save(mid)
+    writeFileSync(join(mid.worktree, "src", "a.txt"), `${++edit}\n`)
+    expect(h.run.attempt({ summary: "change", reason: "r" }).ok).toBe(true)
+    const pending = h.run.state().pending
+    expect(pending?.arms.some((a) => a.role === "parent")).toBe(true)
+    for (const arm of pending?.arms ?? []) if (arm.role !== "parent") writeRows(h.run, arm.variant, arm.role === "candidate" ? m(15, 160) : BASE)
+    for (let i = 0; i < 5 && h.run.state().pending; i++) {
+      finishJob(h, h.specs[h.specs.length - 1] as JobSpec)
+      const w = h.run.poll()
+      if (w) h.run.ackWake(w.id)
+    }
+    const s = h.run.state()
+    expect(s.rounds[s.rounds.length - 1]?.decision).not.toBe("keep")
+    expect(s.frontier?.members.map((x) => x.id)).toEqual(["m0", "m1"])
+    expect(s.frontier?.members.find((x) => x.id === "m1")?.stale).toBe(true)
+  })
+
   test("Abort at the pick of a multi-member result publishes nothing and leaves the knee", async () => {
     const { h, all } = await deferredFinish("fd4", { pr: "ready" })
     const out = await h.run.publishIfRequested(undefined, pickCtx("Abort"))
