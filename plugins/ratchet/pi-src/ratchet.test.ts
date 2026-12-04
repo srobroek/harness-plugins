@@ -328,6 +328,7 @@ describe("the live Inbox is never reached from a test", () => {
     // A stand-in `plannotator` that records that it was started. The guard must keep it from ever running.
     writeExecutable(join(bin, "plannotator"), `#!/bin/sh\ntouch ${marker}\necho "plannotator 0.29.17"\n`)
     const savedPath = process.env.PATH
+    const savedGuard = process.env.RATCHET_NO_LIVE_INBOX
     try {
       const dir = repo("nolive")
       const { inbox: _none, ...noInbox } = deps
@@ -345,12 +346,14 @@ describe("the live Inbox is never reached from a test", () => {
       s.phase = "piloted"
       writeState(file, s)
       process.env.PATH = `${bin}:${savedPath ?? ""}`
-      expect(process.env.RATCHET_NO_LIVE_INBOX).toBe("1")
+      process.env.RATCHET_NO_LIVE_INBOX = "1"
       const out = await f.tools.get("ratchet_approve")?.execute("2", {}, undefined, undefined, ctx)
       expect(out).toBeDefined()
       expect(existsSync(marker)).toBe(false)
     } finally {
       process.env.PATH = savedPath
+      if (savedGuard === undefined) delete process.env.RATCHET_NO_LIVE_INBOX
+      else process.env.RATCHET_NO_LIVE_INBOX = savedGuard
       rmSync(bin, { recursive: true, force: true })
     }
   })

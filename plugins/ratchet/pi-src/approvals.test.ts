@@ -107,6 +107,20 @@ describe("piDialogChannel", () => {
     const moved = buildPilotPacket(config, {}, { ...BASE, worktree: { ...BASE.worktree, identity: { ...BASE.worktree.identity, gitDirId: "9:9" } } })
     expect(approvalKey(a, frozen)).not.toBe(approvalKey(moved, frozen))
   })
+  test("a dialog that is still open when the request is cancelled resolves as an abort, and a late answer is ignored", async () => {
+    const ctl = new AbortController()
+    const ctx = { mode: "rpc", hasUI: true, ui: { select: () => new Promise<string | undefined>(() => {}), input: async () => "", custom: async () => undefined as never } }
+    const dir = mkdtempSync(join(tmpdir(), "ratchet-appr-"))
+    try {
+      const pending = piDialogChannel(ctx, join(dir, "s.md")).ask({ key: "k", packet, markdown: "md" }, ctl.signal)
+      ctl.abort()
+      expect(await pending).toEqual({ kind: "abort" })
+      const late = { ...ctx, ui: { ...ctx.ui, select: async () => "Approve" } }
+      expect(await piDialogChannel(late, join(dir, "s.md")).ask({ key: "k", packet, markdown: "md" }, ctl.signal)).toEqual({ kind: "abort" })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
   test("rpc revise asks for feedback", async () => {
     const ctx = { mode: "rpc", hasUI: true, ui: { select: async () => "Revise (with feedback)", input: async () => "use medium", custom: async () => undefined as never } }
     const dir = mkdtempSync(join(tmpdir(), "ratchet-appr-"))

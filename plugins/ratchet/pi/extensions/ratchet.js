@@ -81,7 +81,7 @@ function findOurs(read, bound) {
       continue;
     const matches = msg.questions.map(asObject).filter((q) => q !== undefined && q.key === bound.questionKey && q.prompt === bound.prompt && (q.message_id === undefined || q.message_id === bound.messageId));
     if (matches.length === 1)
-      return { state: String(matches[0].state ?? ""), answer: matches[0].answer };
+      return { state: String(matches[0].state ?? ""), answer: matches[0].answer, record: matches[0] };
   }
   return;
 }
@@ -97,12 +97,17 @@ function chosenLabel(answer) {
   const label = a.selected[0];
   return typeof label === "string" && CHOICES.includes(label) ? label : undefined;
 }
+function sentBeforeArchive(record) {
+  const { revision, sent_revision: sentRevision, sent_reply_id: replyId, set_aside_at: setAside } = record;
+  return typeof revision === "number" && revision > 0 && sentRevision === revision && typeof replyId === "string" && replyId !== "" && (setAside === null || setAside === undefined);
+}
 function decide(reply) {
-  if (reply.state === "open" || reply.state === "picked")
+  const state = reply.state === "closed" && sentBeforeArchive(reply.record) ? "sent" : reply.state;
+  if (state === "open" || state === "picked")
     return "wait";
-  if (reply.state === "skipped")
+  if (state === "skipped")
     return notApproved("The person skipped the question in the Inbox.");
-  if (reply.state !== "sent")
+  if (state !== "sent")
     return notApproved(`The Inbox question ended as "${reply.state}" without an answer.`);
   const label = chosenLabel(reply.answer);
   if (label === "Approve")
@@ -131,12 +136,16 @@ function inboxChannel(opts) {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const newNonce = opts.nonce ?? randomUUID;
   async function ask(req, signal) {
-    const call = async (action, args) => {
-      const r = await opts.run(["inbox", "call", action, JSON.stringify(args)], signal);
+    const call = async (action, args, limitMs) => {
+      const within = limitMs === undefined ? signal : signal ? AbortSignal.any([signal, AbortSignal.timeout(limitMs)]) : AbortSignal.timeout(limitMs);
+      const r = await opts.run(["inbox", "call", action, JSON.stringify(args)], within);
       return r.code === 0 ? parseJson(r.stdout) : undefined;
     };
-    const viaDialog = async () => ({ ...await opts.fallback.ask(req, signal), channel: opts.fallback.name });
     const cancelled = () => notApproved("The approval request was cancelled before the person answered.");
+    const viaDialog = async () => {
+      const answer = await opts.fallback.ask(req, signal);
+      return signal?.aborted ? cancelled() : { ...answer, channel: opts.fallback.name };
+    };
     if (signal?.aborted)
       return cancelled();
     const nonce = newNonce();
@@ -169,11 +178,12 @@ function inboxChannel(opts) {
     for (;; ) {
       if (signal?.aborted)
         return cancelled();
-      if (now() >= deadline)
+      const before = now();
+      if (before >= deadline)
         return notApproved("No answer arrived in the Inbox in time.");
       let reply;
       try {
-        const read = await call("read_thread", { thread_id: bound.threadId, format: "full" });
+        const read = await call("read_thread", { thread_id: bound.threadId, format: "full" }, Math.max(1, deadline - before));
         reply = read ? findOurs(read, bound) : undefined;
       } catch {
         if (signal?.aborted)
@@ -182,7 +192,8 @@ function inboxChannel(opts) {
       }
       if (signal?.aborted)
         return cancelled();
-      if (now() >= deadline)
+      const after = now();
+      if (after >= deadline)
         return notApproved("No answer arrived in the Inbox in time.");
       if (reply) {
         failures = 0;
@@ -192,7 +203,7 @@ function inboxChannel(opts) {
       } else if (++failures >= MAX_READ_FAILURES) {
         return viaDialog();
       }
-      await sleep(pollMs, signal);
+      await sleep(Math.max(0, Math.min(pollMs, deadline - after)), signal);
     }
   }
   return { name: "plannotator-inbox", ask };
@@ -390,10 +401,33 @@ function rpcPrompt(req, auditFile) {
   ].join(`
 `);
 }
+function raceAbort(p, signal) {
+  if (!signal)
+    return p;
+  if (signal.aborted)
+    return Promise.resolve({ kind: "abort" });
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve({ kind: "abort" });
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then((a) => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(a);
+    }, (e) => {
+      signal.removeEventListener("abort", onAbort);
+      reject(e);
+    });
+  });
+}
 function piDialogChannel(ctx, setupFile) {
   return {
     name: "pi-dialog",
-    async ask(req) {
+    async ask(req, signal) {
+      const answer = await raceAbort(dialog(req), signal);
+      return signal?.aborted ? { kind: "abort" } : answer;
+    }
+  };
+  async function dialog(req) {
+    {
       const kind = dialogKind(ctx);
       if (kind === "custom") {
         const choice = await ctx.ui.custom((_tui, _theme, _keys, done) => packetView(req.markdown, done));
@@ -412,7 +446,7 @@ function piDialogChannel(ctx, setupFile) {
         return { kind: "revise", feedback: await ctx.ui.input("What should change in the setup?") ?? "" };
       return { kind: "abort" };
     }
-  };
+  }
 }
 async function requestApproval(opts) {
   const key = approvalKey(opts.packet, opts.frozen);

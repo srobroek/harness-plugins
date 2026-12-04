@@ -268,11 +268,38 @@ export function rpcPrompt(req: ApprovalRequest, auditFile: string): string {
   ].join("\n")
 }
 
+/** Resolves with `abort` as soon as the signal fires, whatever the dialog is still doing. */
+function raceAbort(p: Promise<ApprovalAnswer>, signal?: AbortSignal): Promise<ApprovalAnswer> {
+  if (!signal) return p
+  if (signal.aborted) return Promise.resolve({ kind: "abort" })
+  return new Promise<ApprovalAnswer>((resolve, reject) => {
+    const onAbort = () => resolve({ kind: "abort" })
+    signal.addEventListener("abort", onAbort, { once: true })
+    p.then(
+      (a) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(a)
+      },
+      (e) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(e)
+      },
+    )
+  })
+}
+
 /** The pi dialog channel: a custom view in the TUI, the full packet in the confirm text over RPC. */
 export function piDialogChannel(ctx: DialogContext, setupFile: string): ApprovalChannel {
   return {
     name: "pi-dialog",
-    async ask(req) {
+    async ask(req, signal) {
+      const answer = await raceAbort(dialog(req), signal)
+      // An answer that arrives after a cancel is not accepted.
+      return signal?.aborted ? { kind: "abort" } : answer
+    },
+  }
+  async function dialog(req: ApprovalRequest): Promise<ApprovalAnswer> {
+    {
       const kind = dialogKind(ctx)
       if (kind === "custom") {
         const choice = await ctx.ui.custom<"approve" | "revise" | "abort" | undefined>((_tui, _theme, _keys, done) => packetView(req.markdown, done))
@@ -287,7 +314,7 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
       if (choice === APPROVE) return { kind: "approve" }
       if (choice === REVISE) return { kind: "revise", feedback: (await ctx.ui.input("What should change in the setup?")) ?? "" }
       return { kind: "abort" }
-    },
+    }
   }
 }
 
