@@ -36,9 +36,9 @@ describe("prBody", () => {
 
 describe("parseRemote and publicUrl", () => {
   test("reads host and repository from the usual URL forms", () => {
-    expect(parseRemote("git@github.com:o/r.git")).toEqual({ host: "github.com", path: "o/r" })
-    expect(parseRemote("https://user:tok@GitHub.com/o/r/")).toEqual({ host: "github.com", path: "o/r" })
-    expect(parseRemote("ssh://git@gitlab.example.org:2222/g/sub/r.git")).toEqual({ host: "gitlab.example.org", path: "g/sub/r" })
+    expect(parseRemote("git@github.com:o/r.git")).toEqual({ host: "github.com", path: "o/r", scheme: "ssh", port: undefined })
+    expect(parseRemote("https://user:tok@GitHub.com/o/r/")).toEqual({ host: "github.com", path: "o/r", scheme: "https", port: undefined })
+    expect(parseRemote("ssh://git@gitlab.example.org:2222/g/sub/r.git")).toEqual({ host: "gitlab.example.org", path: "g/sub/r", scheme: "ssh", port: "2222" })
     expect(parseRemote("/tmp/bare.git")).toBeUndefined()
   })
   test("credentials never reach the packet", () => {
@@ -91,7 +91,7 @@ describe("openPullRequest with an injected runner", () => {
     const args = calls[create]?.args ?? []
     expect(args.slice(0, 2)).toEqual(["pr", "create"])
     expect(args).not.toContain("--draft")
-    expect(args[args.indexOf("--repo") + 1]).toBe("o/r")
+    expect(args[args.indexOf("--repo") + 1]).toBe("github.com/o/r")
     expect(args[args.indexOf("--head") + 1]).toBe("ratchet/r1")
     expect(args[args.indexOf("--base") + 1]).toBe("main")
     expect(args[args.indexOf("--body") + 1]).toContain("<details>")
@@ -123,7 +123,7 @@ describe("openPullRequest with an injected runner", () => {
 
   test("a push URL that names another repository than the fetch URL is refused and nothing is pushed", () => {
     const { calls, runner } = fake({ fetch: FETCH, push: "git@github.com:someone/fork.git" })
-    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh o/r, push git@github.com:o/r.git" })
+    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh github.com/o/r, push git@github.com:o/r.git" })
     expect(out.status).toBe("skipped")
     expect(out.detail).toContain("different repositories")
     expect(calls.some((c) => c.args[0] === "push" || c.cmd === "gh")).toBe(false)
@@ -131,7 +131,7 @@ describe("openPullRequest with an injected runner", () => {
 
   test("two push URLs are refused: nothing is pushed and no forge is called", () => {
     const { calls, runner } = fake({ pushAll: [FETCH, "git@github.com:o/mirror.git"] })
-    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh o/r, push git@github.com:o/r.git" })
+    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh github.com/o/r, push git@github.com:o/r.git" })
     expect(out.status).toBe("skipped")
     expect(out.detail).toContain("2 push destinations")
     expect(calls.some((c) => c.args[0] === "push" || c.cmd === "gh")).toBe(false)
@@ -140,14 +140,14 @@ describe("openPullRequest with an injected runner", () => {
 
   test("with no push URL set, several fetch URLs are the push destinations and are refused", () => {
     const { calls, runner } = fake({ fetchAll: [FETCH, "git@github.com:o/mirror.git"] })
-    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh o/r, push git@github.com:o/r.git" })
+    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh github.com/o/r, push git@github.com:o/r.git" })
     expect(out.status).toBe("skipped")
     expect(calls.some((c) => c.args[0] === "push" || c.cmd === "gh")).toBe(false)
   })
 
   test("a destination other than the approved one is refused and nothing is pushed", () => {
     const { calls, runner } = fake({ fetch: "git@github.com:other/place.git" })
-    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh o/r, push git@github.com:o/r.git" })
+    const out = openPullRequest({ ...base, mode: "ready", runner, approvedDestination: "gh github.com/o/r, push git@github.com:o/r.git" })
     expect(out.status).toBe("skipped")
     expect(out.detail).toContain("not the one the user approved")
     expect(calls.some((c) => c.args[0] === "push" || c.cmd === "gh")).toBe(false)
@@ -161,13 +161,50 @@ describe("openPullRequest with an injected runner", () => {
     }
     expect(open(runner).url).toContain("merge_requests/3")
     expect(calls[0]?.slice(0, 2)).toEqual(["mr", "create"])
-    expect(calls[0]?.[calls[0].indexOf("-R") + 1]).toBe("o/r")
+    expect(calls[0]?.[calls[0].indexOf("-R") + 1]).toBe("gitlab.com/o/r")
     expect(calls[0]).not.toContain("--draft")
   })
 
   test("a self-hosted GitLab host is part of the repository given to glab", () => {
     const r = resolveDestination("/r", () => ({ code: 0, stdout: "git@gitlab.example.org:g/sub/r.git\n", stderr: "" }))
     expect(r.ok && r.destination.repo).toBe("gitlab.example.org/g/sub/r")
+  })
+
+  test("the forge host is bound in the environment, so an inherited GH_HOST cannot redirect gh", () => {
+    const envs: (Record<string, string> | undefined)[] = []
+    const runner: CmdRunner = (cmd, args, _cwd, env) => {
+      if (cmd === "gh") envs.push(env)
+      return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : "https://github.com/o/r/pull/1\n", stderr: "" }
+    }
+    expect(open(runner).status).toBe("opened")
+    expect(envs).toEqual([{ GH_HOST: "github.com" }])
+  })
+
+  test("an explicit HTTPS port of a GitLab host is kept; an ssh port or plain http is refused", () => {
+    const at = (url: string) => resolveDestination("/r", () => ({ code: 0, stdout: `${url}\n`, stderr: "" }))
+    const kept = at("https://gitlab.example.org:8443/g/r.git")
+    expect(kept.ok && kept.destination.repo).toBe("gitlab.example.org:8443/g/r")
+    expect(kept.ok && kept.destination.host).toBe("gitlab.example.org:8443")
+    expect(at("ssh://git@gitlab.example.org:2222/g/r.git").ok).toBe(false)
+    expect(at("http://gitlab.example.org/g/r.git").ok).toBe(false)
+    expect(at("ssh://git@github.com:22/o/r.git").ok).toBe(true)
+  })
+
+  test("the measured commit is pushed by explicit refspec, and a moved branch or worktree is refused", () => {
+    const SHA = "a".repeat(40)
+    const pushes: string[][] = []
+    const make = (tip: string, head: string): CmdRunner => (cmd, args) => {
+      if (cmd === "git" && args[0] === "push") pushes.push(args)
+      if (cmd === "git" && args[0] === "rev-parse") return { code: 0, stdout: `${args[2] === "HEAD" ? head : tip}\n`, stderr: "" }
+      return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? `${FETCH}\n` : "https://github.com/o/r/pull/1\n", stderr: "" }
+    }
+    const go = (runner: CmdRunner) => openPullRequest({ ...base, mode: "ready", runner, sha: SHA, approvedDestination: approvedOf(runner) })
+    expect(go(make(SHA, SHA)).status).toBe("opened")
+    expect(pushes).toEqual([["push", "origin", `${SHA}:refs/heads/ratchet/r1`]])
+    pushes.length = 0
+    expect(go(make("b".repeat(40), SHA)).status).toBe("skipped")
+    expect(go(make(SHA, "b".repeat(40))).status).toBe("skipped")
+    expect(pushes).toEqual([])
   })
 })
 

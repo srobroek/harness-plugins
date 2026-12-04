@@ -12,12 +12,12 @@ import type { PrSetting } from "./config.ts"
 import { sanitizedEnv } from "./workspace.ts"
 
 export type CmdResult = { code: number; stdout: string; stderr: string }
-export type CmdRunner = (cmd: string, args: string[], cwd: string) => CmdResult
+export type CmdRunner = (cmd: string, args: string[], cwd: string, env?: Record<string, string>) => CmdResult
 export type Forge = "gh" | "glab"
 
 /** The production runner: a child process, never a shell, with no inherited repository-local git variable. A missing program is code 127. */
-export const execRunner: CmdRunner = (cmd, args, cwd) => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000, env: sanitizedEnv() })
+export const execRunner: CmdRunner = (cmd, args, cwd, env) => {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120_000, env: { ...sanitizedEnv(), ...env } })
   if (r.error) return { code: 127, stdout: "", stderr: String(r.error.message) }
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }
 }
@@ -30,14 +30,26 @@ export function detectForge(remoteUrl: string): Forge | undefined {
   return undefined
 }
 
-/** Host and repository path of a remote URL (`https://h/o/r.git`, `ssh://git@h:22/o/r`, `git@h:o/r.git`). */
-export function parseRemote(remoteUrl: string): { host: string; path: string } | undefined {
+/** Host and repository path of a remote URL (`https://h:8443/o/r.git`, `ssh://git@h:22/o/r`, `git@h:o/r.git`). `webHost` is the host the forge CLI talks to: an explicit HTTPS port stays, an ssh port says nothing about the web host. */
+export function parseRemote(remoteUrl: string): { host: string; path: string; scheme: string; port?: string } | undefined {
   const url = remoteUrl.trim()
-  const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/@]*@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(url) ?? /^(?:[^@/\s]+@)?([^/:\s]+):(?!\/\/)(.+)$/.exec(url)
-  if (!m) return undefined
-  const path = (m[2] as string).replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "")
+  const m = /^([a-z][a-z0-9+.-]*):\/\/(?:[^/@]*@)?([^/:]+)(?::(\d+))?\/(.+)$/i.exec(url)
+  const scp = m ? null : /^(?:[^@/\s]+@)?([^/:\s]+):(?!\/\/)(.+)$/.exec(url)
+  if (!m && !scp) return undefined
+  const rawPath = (m ? m[4] : scp?.[2]) as string
+  const host = (m ? m[2] : scp?.[1]) as string
+  const path = rawPath.replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "")
   if (path.split("/").length < 2 || path.split("/").some((seg) => seg === "")) return undefined
-  return { host: (m[1] as string).toLowerCase(), path }
+  return { host: host.toLowerCase(), path, scheme: m ? (m[1] as string).toLowerCase() : "ssh", port: m?.[3] }
+}
+
+/** The host the forge CLI is bound to, or why it cannot be named without ambiguity. */
+export function forgeHost(p: { host: string; scheme: string; port?: string }, forge: Forge): { ok: true; host: string } | { ok: false; reason: string } {
+  if (p.scheme === "http") return { ok: false, reason: `the remote uses plain http on ${p.host}; the forge CLI host cannot be named unambiguously` }
+  if (p.scheme === "https") return { ok: true, host: p.port ? `${p.host}:${p.port}` : p.host }
+  // ssh, git or scp form: the port is the ssh port, not the web port.
+  if (p.port && !(forge === "gh" && p.host === "github.com")) return { ok: false, reason: `the remote ${p.host} uses ssh port ${p.port}, so the web host of the forge cannot be told; use an https remote` }
+  return { ok: true, host: p.host }
 }
 
 /** The URL without credentials, safe to show and to store. */
@@ -45,8 +57,10 @@ export const publicUrl = (remoteUrl: string): string => remoteUrl.trim().replace
 
 export type Destination = {
   forge: Forge
-  /** What the CLI is given: `OWNER/REPO`, or `HOST/OWNER/REPO` for a GitLab host other than gitlab.com. */
+  /** What the CLI is given: `HOST/OWNER/REPO`, the host being the approved forge host (with an explicit HTTPS port). */
   repo: string
+  /** The forge host the CLI is bound to (`GH_HOST` or `GITLAB_HOST`); absent for a forced repository. */
+  host?: string
   fetchUrl: string
   pushUrl: string
 }
@@ -80,8 +94,10 @@ export function resolveDestination(repo: string, runner: CmdRunner, force: { for
   if (f.host !== p.host || f.path.toLowerCase() !== p.path.toLowerCase()) return { ok: false, reason: `the push URL and the fetch URL of origin name different repositories (push ${pushUrl}, fetch ${fetchUrl})` }
   const forge = force.forge ?? detectForge(pushed.stdout)
   if (!forge) return { ok: false, reason: `no gh or glab for the remote ${pushUrl}` }
-  const repoSpec = force.repo ?? (forge === "glab" && p.host !== "gitlab.com" ? `${p.host}/${p.path}` : p.path)
-  return { ok: true, destination: { forge, repo: repoSpec, fetchUrl, pushUrl } }
+  const h = forgeHost(p, forge)
+  if (!h.ok) return { ok: false, reason: h.reason }
+  const repoSpec = force.repo ?? `${h.host}/${p.path}`
+  return { ok: true, destination: { forge, repo: repoSpec, host: force.repo ? undefined : h.host, fetchUrl, pushUrl } }
 }
 
 const BODY_LIMIT = 60_000
@@ -124,6 +140,17 @@ export type PrOptions = {
   forgeRepo?: string
   /** The destination line the user approved (`describeDestination`). The pull request opens only when it still holds. */
   approvedDestination: string | null
+  /** The commit that was measured and approved. The branch tip must still be it; exactly it is pushed. */
+  sha?: string
+}
+
+/** Why the branch tip or the worktree is not the measured commit, or undefined when both are. */
+function tipMismatch(runner: CmdRunner, repo: string, branch: string, sha: string): string | undefined {
+  for (const [what, ref] of [[`the branch ${branch}`, `refs/heads/${branch}`], ["the run worktree", "HEAD"]] as const) {
+    const r = runner("git", ["rev-parse", "--verify", ref], repo)
+    if (r.code !== 0 || r.stdout.trim() !== sha) return `${what} is at ${r.stdout.trim().slice(0, 10) || "unknown"}, not the measured commit ${sha.slice(0, 10)}`
+  }
+  return undefined
 }
 
 export function openPullRequest(o: PrOptions): PrOutcome {
@@ -133,7 +160,10 @@ export function openPullRequest(o: PrOptions): PrOutcome {
   const d = resolved.destination
   const now = describeDestination(d)
   if (o.approvedDestination !== now) return { status: "skipped", detail: `the destination is ${now}, which is not the one the user approved (${o.approvedDestination ?? "none"}); open the pull request from the run branch` }
-  const pushed = o.runner("git", ["push", "-u", "origin", o.branch], o.repo)
+  const moved = o.sha ? tipMismatch(o.runner, o.repo, o.branch, o.sha) : undefined
+  if (moved) return { status: "skipped", detail: `${moved}; nothing was pushed` }
+  // origin has exactly one push destination (checked above), so the explicit refspec writes the measured commit there and nowhere else.
+  const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo)
   if (pushed.code !== 0) return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` }
   const body = prBody(o.report)
   const draft = o.mode === "draft" ? ["--draft"] : []
@@ -141,7 +171,9 @@ export function openPullRequest(o: PrOptions): PrOutcome {
     d.forge === "gh"
       ? ["pr", "create", "--repo", d.repo, "--base", o.base, "--head", o.branch, "--title", o.title, "--body", body, ...draft]
       : ["mr", "create", "-R", d.repo, "--target-branch", o.base, "--source-branch", o.branch, "--title", o.title, "--description", body, "--yes", ...draft]
-  const made = o.runner(d.forge, args, o.repo)
+  // The host is bound twice: in the repository argument and in the environment, so an inherited GH_HOST or GITLAB_HOST cannot redirect the CLI.
+  const env = d.host ? { [d.forge === "gh" ? "GH_HOST" : "GITLAB_HOST"]: d.host } : undefined
+  const made = o.runner(d.forge, args, o.repo, env)
   if (made.code !== 0) return { status: "failed", detail: `${d.forge} failed: ${made.stderr.trim() || made.stdout.trim()}` }
   const url = /https?:\/\/\S+/.exec(made.stdout)?.[0]
   return { status: "opened", url, detail: url ?? "opened" }

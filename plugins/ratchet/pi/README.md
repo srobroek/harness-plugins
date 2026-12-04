@@ -50,7 +50,7 @@ The example is a small search engine with four levers in four files (`index`, `c
 
 7. To pause, press Esc. The run pauses and the pause survives a reload. `/ratchet resume` continues it. `/ratchet status` shows the round table at any time.
 
-8. The run ends on a stop rule (plateau, maximum rounds, wall clock or spend), or when you type `/ratchet finish`. Finish writes `.ratchet/search-tuning/report.md`, leaves the branch at the best commit, measures `final_cases` if the config has them, and opens a ready pull request with the forge CLI of your `origin` remote. Without a remote the pull request is skipped and the report says so.
+8. The run ends on a stop rule (plateau, maximum rounds, wall clock or spend), or when you type `/ratchet finish`. Finish writes `<git-common-dir>/ratchet/search-tuning/report.md`, leaves the branch at the best commit, measures `final_cases` if the config has them, and opens a ready pull request with the forge CLI of your `origin` remote. Without a remote the pull request is skipped and the report says so.
 
 9. Optional: `/ratchet finalize` proposes a split of the kept changes into branches that share no file and asks you before it creates anything. It then runs the gates on each branch alone and lists any that fail.
 
@@ -144,7 +144,7 @@ Report in one of two ways:
 - **JSONL rows**, canonical: write `{"case", "rep", "metrics": {…numbers}, "gates": {…booleans}, "model", "usage", "cost_usd", "status"}` to `$RATCHET_OUT/results.jsonl`. An execution with no scorable output writes a row with a `class` field to `errors.jsonl` instead; that slot is rerun and never kept.
 - **`METRIC` lines**, for one script: print `METRIC name=number` and `GATE name=pass|fail`. The exit code is the gate `exit_ok`.
 
-The runner records `wall_s` itself; a metric of the same name from the command wins. Traces for train cases go in `$RATCHET_OUT/trace.json` or `$RATCHET_OUT/trace/`. Never write a trace for a test case: the gate rejects the variant. Do not read or write `.ratchet/`. The full contract is in `common/skills/ratchet/references/contract.md`.
+The runner records `wall_s` itself; a metric of the same name from the command wins. Traces for train cases go in `$RATCHET_OUT/trace.json` or `$RATCHET_OUT/trace/`. Never write a trace for a test case: the gate rejects the variant. Do not read or write `<git-common-dir>/ratchet/`. The full contract is in `common/skills/ratchet/references/contract.md`.
 
 ## Testing
 
@@ -163,7 +163,7 @@ Manual smoke test in pi, on a scratch copy:
 1. `cp -r examples/ratchet-toy /tmp/ratchet-smoke`, then `git init -q -b main && git add -A && git commit -qm toy` there, and start `pi`.
 2. `/ratchet lower work_units`. In the interview give `node bench.mjs`, the target `work_units` (lower), a guard `wall_s` with a budget of 5, change paths `src/**`, frozen path `bench.mjs`, rigor `medium`, and `pr: "off"`.
 3. Approve, let the baseline finish, and watch the first round change `src/constant.mjs`. Expect a keep when the constant shrinks, a revert when it grows or only a comment changes, and the run to stop on plateau.
-4. `/ratchet finish`. Check `.ratchet/<run>/report.md` and that the worktree HEAD is the kept commit.
+4. `/ratchet finish`. Check `<git-common-dir>/ratchet/<run>/report.md` and that the worktree HEAD is the kept commit.
 
 ## Troubleshooting
 

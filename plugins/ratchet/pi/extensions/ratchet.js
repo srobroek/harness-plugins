@@ -1767,6 +1767,13 @@ function makeSplit(cases, strata, testFraction) {
   return { train: train.sort(), test: test.sort() };
 }
 
+// plugins/ratchet/pi-src/engine/verdict.ts
+function targetVerdict(ci, mean, minEffect, scale) {
+  if (ci)
+    return exceeds(ci.lower, 0, scale) ? "up" : exceeds(-ci.upper, 0, scale) ? "down" : "flat";
+  return exceeds(mean, minEffect, scale) ? "up" : exceeds(-mean, minEffect, scale) ? "down" : "flat";
+}
+
 // plugins/ratchet/pi-src/finalize.ts
 import { mkdtempSync, realpathSync as realpathSync4, rmSync as rmSync2 } from "fs";
 import { tmpdir } from "os";
@@ -2543,8 +2550,8 @@ async function createBranches(o) {
 
 // plugins/ratchet/pi-src/finish.ts
 import { spawnSync } from "child_process";
-var execRunner = (cmd, args, cwd) => {
-  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000, env: sanitizedEnv() });
+var execRunner = (cmd, args, cwd, env) => {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000, env: { ...sanitizedEnv(), ...env } });
   if (r.error)
     return { code: 127, stdout: "", stderr: String(r.error.message) };
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
@@ -2559,13 +2566,25 @@ function detectForge(remoteUrl) {
 }
 function parseRemote(remoteUrl) {
   const url = remoteUrl.trim();
-  const m = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/@]*@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(url) ?? /^(?:[^@/\s]+@)?([^/:\s]+):(?!\/\/)(.+)$/.exec(url);
-  if (!m)
+  const m = /^([a-z][a-z0-9+.-]*):\/\/(?:[^/@]*@)?([^/:]+)(?::(\d+))?\/(.+)$/i.exec(url);
+  const scp = m ? null : /^(?:[^@/\s]+@)?([^/:\s]+):(?!\/\/)(.+)$/.exec(url);
+  if (!m && !scp)
     return;
-  const path = m[2].replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
+  const rawPath = m ? m[4] : scp?.[2];
+  const host = m ? m[2] : scp?.[1];
+  const path = rawPath.replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
   if (path.split("/").length < 2 || path.split("/").some((seg) => seg === ""))
     return;
-  return { host: m[1].toLowerCase(), path };
+  return { host: host.toLowerCase(), path, scheme: m ? m[1].toLowerCase() : "ssh", port: m?.[3] };
+}
+function forgeHost(p, forge) {
+  if (p.scheme === "http")
+    return { ok: false, reason: `the remote uses plain http on ${p.host}; the forge CLI host cannot be named unambiguously` };
+  if (p.scheme === "https")
+    return { ok: true, host: p.port ? `${p.host}:${p.port}` : p.host };
+  if (p.port && !(forge === "gh" && p.host === "github.com"))
+    return { ok: false, reason: `the remote ${p.host} uses ssh port ${p.port}, so the web host of the forge cannot be told; use an https remote` };
+  return { ok: true, host: p.host };
 }
 var publicUrl = (remoteUrl) => remoteUrl.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1");
 var describeDestination = (d) => `${d.forge} ${d.repo}, push ${d.pushUrl}`;
@@ -2596,8 +2615,11 @@ function resolveDestination(repo, runner, force = {}) {
   const forge = force.forge ?? detectForge(pushed.stdout);
   if (!forge)
     return { ok: false, reason: `no gh or glab for the remote ${pushUrl}` };
-  const repoSpec = force.repo ?? (forge === "glab" && p.host !== "gitlab.com" ? `${p.host}/${p.path}` : p.path);
-  return { ok: true, destination: { forge, repo: repoSpec, fetchUrl, pushUrl } };
+  const h = forgeHost(p, forge);
+  if (!h.ok)
+    return { ok: false, reason: h.reason };
+  const repoSpec = force.repo ?? `${h.host}/${p.path}`;
+  return { ok: true, destination: { forge, repo: repoSpec, host: force.repo ? undefined : h.host, fetchUrl, pushUrl } };
 }
 var BODY_LIMIT = 60000;
 function prBody(report, limit = BODY_LIMIT) {
@@ -2635,6 +2657,14 @@ ${t}
 
 (the table is cut here: it is longer than the pull request body allows)`);
 }
+function tipMismatch(runner, repo, branch, sha) {
+  for (const [what, ref] of [[`the branch ${branch}`, `refs/heads/${branch}`], ["the run worktree", "HEAD"]]) {
+    const r = runner("git", ["rev-parse", "--verify", ref], repo);
+    if (r.code !== 0 || r.stdout.trim() !== sha)
+      return `${what} is at ${r.stdout.trim().slice(0, 10) || "unknown"}, not the measured commit ${sha.slice(0, 10)}`;
+  }
+  return;
+}
 function openPullRequest(o) {
   if (o.mode === "off")
     return { status: "off", detail: "pr is off in the run config" };
@@ -2645,13 +2675,17 @@ function openPullRequest(o) {
   const now = describeDestination(d);
   if (o.approvedDestination !== now)
     return { status: "skipped", detail: `the destination is ${now}, which is not the one the user approved (${o.approvedDestination ?? "none"}); open the pull request from the run branch` };
-  const pushed = o.runner("git", ["push", "-u", "origin", o.branch], o.repo);
+  const moved = o.sha ? tipMismatch(o.runner, o.repo, o.branch, o.sha) : undefined;
+  if (moved)
+    return { status: "skipped", detail: `${moved}; nothing was pushed` };
+  const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo);
   if (pushed.code !== 0)
     return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` };
   const body = prBody(o.report);
   const draft = o.mode === "draft" ? ["--draft"] : [];
   const args = d.forge === "gh" ? ["pr", "create", "--repo", d.repo, "--base", o.base, "--head", o.branch, "--title", o.title, "--body", body, ...draft] : ["mr", "create", "-R", d.repo, "--target-branch", o.base, "--source-branch", o.branch, "--title", o.title, "--description", body, "--yes", ...draft];
-  const made = o.runner(d.forge, args, o.repo);
+  const env = d.host ? { [d.forge === "gh" ? "GH_HOST" : "GITLAB_HOST"]: d.host } : undefined;
+  const made = o.runner(d.forge, args, o.repo, env);
   if (made.code !== 0)
     return { status: "failed", detail: `${d.forge} failed: ${made.stderr.trim() || made.stdout.trim()}` };
   const url = /https?:\/\/\S+/.exec(made.stdout)?.[0];
@@ -5199,7 +5233,8 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
       const cmp = comparisonFor(m.direction, m.name, cand, base, cases, { singleCase: over ? cases.length === 1 : c.cases.length === 1, interleaved: false });
       const ci = k.intervals && hasInterval(cmp) ? confidenceInterval(cmp, k.level) : null;
       const minEffect = k.minEffectFraction * Math.abs(this.mean(base, m.name));
-      const verdict = ci ? ci.lower > 0 ? "up" : ci.upper < 0 ? "down" : "flat" : cmp.mean > minEffect ? "up" : cmp.mean < -minEffect ? "down" : "flat";
+      const scale = Math.max(0, ...[...cand, ...base].filter((r) => cases.includes(r.case)).map((r) => Math.abs(r.metrics[m.name] ?? 0)).filter(Number.isFinite));
+      const verdict = targetVerdict(ci, cmp.mean, minEffect, scale);
       return { name: m.name, verdict, delta: cmp.mean, lower: ci?.lower ?? null, upper: ci?.upper ?? null };
     });
     return { scope: over ? "all" : s.split ? "test" : "all", targets };
@@ -5339,7 +5374,8 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
         runner: this.deps.runCmd ?? execRunner,
         forge: this.deps.forge,
         forgeRepo: this.deps.forgeRepo,
-        approvedDestination: approved.destination ?? null
+        approvedDestination: approved.destination ?? null,
+        sha: s.best.sha
       });
     }
     if (pr.status !== "off")
@@ -5488,19 +5524,29 @@ ${failed.length} branch(es) failed their gates; do not merge them as they are.` 
     const changes = frozenHashChanges(treeFrozen(approved.frozen), hashFrozenPaths(cwd, c.frozenPaths));
     if (changes.length > 0)
       return { ok: false, detail: `frozen path changed in this branch: ${changes.join(", ")}` };
-    const m = await runMeasurement({
-      run: c.run,
-      command: c.command,
-      runDir: join7(this.dir, "gate", branch.replaceAll("/", "_")),
-      arms: [{ variant: "branch", cwd }],
-      cases: c.cases,
-      reps: 1,
-      interleave: false,
-      batch: c.batch,
-      timeoutMs: c.timeoutMs,
-      concurrency: 1
-    });
-    const rows = m.results.branch ?? [];
+    const pin = git3(cwd, ["rev-parse", "HEAD"]);
+    const groups = c.batch ? [c.cases] : c.cases.map((x) => [x]);
+    const rows = [];
+    for (const [i, group] of groups.entries()) {
+      git3(cwd, ["reset", "--hard", "-q", pin]);
+      git3(cwd, ["clean", "-ffdxq"]);
+      const m = await runMeasurement({
+        run: c.run,
+        command: c.command,
+        runDir: join7(this.dir, "gate", branch.replaceAll("/", "_"), String(i)),
+        arms: [{ variant: "branch", cwd }],
+        cases: group,
+        reps: 1,
+        interleave: false,
+        batch: c.batch,
+        timeoutMs: c.timeoutMs,
+        concurrency: 1
+      });
+      rows.push(...m.results.branch ?? []);
+      const dirty = git3(cwd, ["status", "--porcelain", "--untracked-files=no"]);
+      if (dirty !== "" || git3(cwd, ["rev-parse", "HEAD"]) !== pin)
+        return { ok: false, detail: `case ${group.join(", ")} changed tracked files or moved HEAD in the checkout of ${branch}, so later cases would not run on the branch as it is` };
+    }
     const settings = { ...this.settings(s, c, this.knobs(c), false), split: null };
     const bad = [...new Set(gateFailures(rows, settings).map((f) => f.gate))];
     const missing = missingForRows(expected(c.cases, 1), rows).length;

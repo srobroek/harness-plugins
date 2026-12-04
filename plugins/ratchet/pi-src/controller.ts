@@ -23,6 +23,7 @@ import type { ModelPrice } from "./engine/spend.ts"
 import { makeSplit } from "./engine/split.ts"
 import { confidenceInterval, hasInterval } from "./engine/stats.ts"
 import { activeElapsedMs, evaluateStop, type StopState } from "./engine/stop.ts"
+import { targetVerdict } from "./engine/verdict.ts"
 import { createBranches, groupByFiles, keptCommitInfo, proposalText } from "./finalize.ts"
 import { type CmdRunner, describeDestination, execRunner, type Forge, openPullRequest, resolveDestination } from "./finish.ts"
 import { failedDone, isAlive, type JobSpec, type Launcher, readDone } from "./jobs.ts"
@@ -1033,7 +1034,9 @@ export class Run {
         const cmp = comparisonFor(m.direction, m.name, cand, base, cases, { singleCase: over ? cases.length === 1 : c.cases.length === 1, interleaved: false })
         const ci = k.intervals && hasInterval(cmp) ? confidenceInterval(cmp, k.level) : null
         const minEffect = k.minEffectFraction * Math.abs(this.mean(base, m.name))
-        const verdict: TargetDelta["verdict"] = ci ? (ci.lower > 0 ? "up" : ci.upper < 0 ? "down" : "flat") : cmp.mean > minEffect ? "up" : cmp.mean < -minEffect ? "down" : "flat"
+        // The values differ by rounding only when they sit within the scale-aware tolerance of the measurements that produced them.
+        const scale = Math.max(0, ...[...cand, ...base].filter((r) => cases.includes(r.case)).map((r) => Math.abs(r.metrics[m.name] ?? 0)).filter(Number.isFinite))
+        const verdict = targetVerdict(ci, cmp.mean, minEffect, scale)
         return { name: m.name, verdict, delta: cmp.mean, lower: ci?.lower ?? null, upper: ci?.upper ?? null }
       })
     return { scope: over ? "all" : s.split ? "test" : "all", targets }
@@ -1185,6 +1188,7 @@ export class Run {
         forge: this.deps.forge,
         forgeRepo: this.deps.forgeRepo,
         approvedDestination: approved.destination ?? null,
+        sha: s.best.sha,
       })
     }
     // The report keeps what finish did and could not do, so a skipped or failed step is on record.
@@ -1330,21 +1334,30 @@ export class Run {
     // The frozen files of this checkout must be the approved ones. The run's own config lives outside the tree.
     const changes = frozenHashChanges(treeFrozen(approved.frozen), hashFrozenPaths(cwd, c.frozenPaths))
     if (changes.length > 0) return { ok: false, detail: `frozen path changed in this branch: ${changes.join(", ")}` }
-    const m = await runMeasurement({
-      run: c.run,
-      command: c.command,
-      // Branch gate output stays in the run directory: the temporary checkout is removed afterwards.
-      runDir: join(this.dir, "gate", branch.replaceAll("/", "_")),
-      arms: [{ variant: "branch", cwd }],
-      cases: c.cases,
-      reps: 1,
-      interleave: false,
-      batch: c.batch,
-      timeoutMs: c.timeoutMs,
-      concurrency: 1,
-    })
-    const rows = m.results.branch ?? []
-    // The round gate's own validation: a gate that is false, emitted as false or missing fails.
+    // The checkout is pinned to the certified commit: before every group of cases it is reset and cleaned, and a group that changed a tracked file fails the branch. Otherwise a later case could pass on a change that the branch does not contain.
+    const pin = git(cwd, ["rev-parse", "HEAD"])
+    const groups = c.batch ? [c.cases] : c.cases.map((x) => [x])
+    const rows: ResultRow[] = []
+    for (const [i, group] of groups.entries()) {
+      git(cwd, ["reset", "--hard", "-q", pin])
+      git(cwd, ["clean", "-ffdxq"])
+      const m = await runMeasurement({
+        run: c.run,
+        command: c.command,
+        // Branch gate output stays in the run directory: the temporary checkout is removed afterwards.
+        runDir: join(this.dir, "gate", branch.replaceAll("/", "_"), String(i)),
+        arms: [{ variant: "branch", cwd }],
+        cases: group,
+        reps: 1,
+        interleave: false,
+        batch: c.batch,
+        timeoutMs: c.timeoutMs,
+        concurrency: 1,
+      })
+      rows.push(...(m.results.branch ?? []))
+      const dirty = git(cwd, ["status", "--porcelain", "--untracked-files=no"])
+      if (dirty !== "" || git(cwd, ["rev-parse", "HEAD"]) !== pin) return { ok: false, detail: `case ${group.join(", ")} changed tracked files or moved HEAD in the checkout of ${branch}, so later cases would not run on the branch as it is` }
+    }    // The round gate's own validation: a gate that is false, emitted as false or missing fails.
     const settings: GateSettings = { ...this.settings(s, c, this.knobs(c), false), split: null }
     const bad = [...new Set(gateFailures(rows, settings).map((f) => f.gate))]
     const missing = missingForRows(expected(c.cases, 1), rows).length
