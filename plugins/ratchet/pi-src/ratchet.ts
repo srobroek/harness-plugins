@@ -259,7 +259,9 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     if (!active) return
     const e = event as { toolName?: string; toolCallId?: string; details?: { runId?: unknown; totalCost?: unknown } }
     if (e.toolName !== "subagent") return
-    const cost = e.details?.totalCost
+    // pi-subagents reports { inputTokens, outputTokens, costUsd } (sumResultsCost); older companions a number.
+    const total = e.details?.totalCost
+    const cost = typeof total === "object" && total !== null ? (total as { costUsd?: unknown }).costUsd : total
     if (typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0) return
     const key = typeof e.details?.runId === "string" && e.details.runId !== "" ? e.details.runId : e.toolCallId
     if (!key) return
