@@ -197,7 +197,6 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
 
   const attach = (run: Run): void => {
     active = run
-    run.pendingAnalyzerIds = () => [...pendingAnalyzers].filter(([, r]) => r === run).map(([id]) => id)
     pi.appendEntry("ratchet-run", { run: run.run, worktree: run.worktree })
     driver.start({
       state: () => {
@@ -336,6 +335,16 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     driver.tick()
   })
 
+  // A turn that started while the run was spending is charged even if publication settles before it ends.
+  let turnStartedSpending = false
+  pi.on("turn_start", async () => {
+    try {
+      turnStartedSpending = active?.spending() === true
+    } catch {
+      turnStartedSpending = false
+    }
+  })
+
   // Every assistant message costs money. message_end fires before the message's tool calls execute, so a
   // response that crosses the cap is on the ledger before its ratchet_attempt can launch.
   pi.on("message_end", async (event) => {
@@ -345,7 +354,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     if (!active) return
     if (m?.role !== "assistant" || !m.usage) return
     try {
-      if (!active.spending()) return
+      if (!turnStartedSpending && !active.spending()) return
       active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total })
     } catch {
       // A ledger write must never break the session.
@@ -358,7 +367,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   const settledAnalyzers = new Set<string>()
 
   const pendingBlock = (): Outcome | undefined => {
-    const mine = [...pendingAnalyzers].filter(([, run]) => run === active).map(([id]) => id)
+    const mine = active?.pendingAnalyzerIds() ?? []
     if (mine.length === 0) return undefined
     return { ok: false, text: `A background analyzer (${mine.join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` }
   }
@@ -382,12 +391,25 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     // A call pi-subagents rejected (or this plugin blocked) launched nothing: it has no spend, known or unknown.
     if (e.isError === true) return
     if (e.toolName !== "subagent" || !isAnalyzerLaunch(e.input)) return
+    // A finished run takes no new receipts: an unrelated subagent must not change its spend.
+    try {
+      if (!active.spending()) return
+    } catch {
+      return
+    }
     const details = e.details
     const cost = extractCost(details)
     const asyncId = typeof details?.asyncId === "string" && details.asyncId !== "" ? details.asyncId : undefined
     // A background launch receipt has an async id and no cost: park the run id until its completion event.
     if (asyncId && cost === undefined) {
-      if (!settledAnalyzers.has(asyncId)) pendingAnalyzers.set(asyncId, active)
+      if (!settledAnalyzers.has(asyncId)) {
+        pendingAnalyzers.set(asyncId, active)
+        try {
+          active.addPendingAnalyzer(asyncId)
+        } catch {
+          // An unreadable run: nothing to park the id on.
+        }
+      }
       return
     }
     const runId = typeof details?.runId === "string" && details.runId !== "" ? details.runId : undefined
@@ -403,19 +425,35 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     if (d.awaitedByWorkflow === true) return
     const key = typeof d.runId === "string" && d.runId !== "" ? d.runId : typeof d.id === "string" && d.id !== "" ? d.id : undefined
     if (!key) return
-    const owner = pendingAnalyzers.get(key) ?? active
+    // A reload empties the map: the persisted ids still say which run parked the receipt.
+    let owner = pendingAnalyzers.get(key)
+    if (!owner && active) {
+      try {
+        if (active.pendingAnalyzerIds().includes(key) || active.spending()) owner = active
+      } catch {
+        // No readable run: nobody owns it.
+      }
+    }
     pendingAnalyzers.delete(key)
     settledAnalyzers.add(key)
     if (!owner) return
     charge(owner, key, extractCost(d))
+    try {
+      owner.settlePendingAnalyzer(key)
+    } catch {
+      // The run is gone.
+    }
   })
 
   pi.on("session_shutdown", async () => {
     driver.stop()
+    // A deferred publication must not outlive the session: it would push after the reload cleared its guard.
+    await active?.abortPublication()
   })
 
   pi.on("turn_end", async () => {
     capInitPending = false
+    turnStartedSpending = false
   })
 
   pi.on("tool_call", async (event, ctx) => {

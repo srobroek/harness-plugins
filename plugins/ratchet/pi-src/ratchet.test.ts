@@ -469,6 +469,63 @@ describe("review fixes: analyzer spend", () => {
     await turn()
     expect(ledger()).toBe(1)
   })
+  test("a turn that started while publication was pending is charged although publication settled mid-turn", async () => {
+    const { f, ctx, worktree } = await activate(repo("pubturn"), "pubturn", { stop: { max_usd: 5 } })
+    approved(worktree, "pubturn")
+    const file = statePath(worktree, "pubturn")
+    const s = readState(file)
+    if (!s) throw new Error("no state")
+    s.phase = "finished"
+    s.publishRequested = true
+    writeState(file, s)
+    const fire = (name: string, ev: Record<string, unknown>) => Promise.all((f.handlers.get(name) ?? []).map((h) => h(ev, ctx)))
+    await fire("turn_start", { type: "turn_start" })
+    const done = readState(file)
+    if (!done) throw new Error("no state")
+    done.published = { finalNote: "n", pr: { status: "off", detail: "d" } }
+    done.publishRequested = false
+    writeState(file, done)
+    await fire("message_end", { type: "message_end", message: { role: "assistant", provider: "p", model: "m", usage: { input: 1, output: 1, cost: { total: 0.5 } } } })
+    expect(readFileSync(join(runDir(worktree, "pubturn"), "spend.jsonl"), "utf8").trim().split("\n")).toHaveLength(1)
+    // The next turn starts after settlement: it is not charged.
+    await fire("turn_end", { type: "turn_end" })
+    await fire("turn_start", { type: "turn_start" })
+    await fire("message_end", { type: "message_end", message: { role: "assistant", provider: "p", model: "m", usage: { input: 1, output: 1, cost: { total: 0.5 } } } })
+    expect(readFileSync(join(runDir(worktree, "pubturn"), "spend.jsonl"), "utf8").trim().split("\n")).toHaveLength(1)
+  })
+  test("a pending analyzer receipt survives a reload and is recorded as unknown spend at finish", async () => {
+    const { f, ctx, worktree } = await activate(repo("pendrl"), "pendrl")
+    approved(worktree, "pendrl")
+    await Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "t", input: { agent: "x", task: "t" }, details: { mode: "single", runId: "bg-r", asyncId: "bg-r", results: [] } }, ctx)))
+    expect(readState(statePath(worktree, "pendrl"))?.pendingAnalyzers).toEqual(["bg-r"])
+    const g = fakePi()
+    createRatchet(g.pi as never, { ...deps, pollMs: 1_000_000 })
+    const c2 = fakeCtx(worktree, [{ type: "custom", customType: "ratchet-run", data: { run: "pendrl", worktree } }])
+    for (const h of g.handlers.get("session_start") ?? []) await h({ type: "session_start", reason: "reload" }, c2)
+    const fin = await g.tools.get("ratchet_finish")?.execute("3", {}, undefined, undefined, c2)
+    expect(readFileSync((fin?.details as { report: string } | undefined)?.report ?? "", "utf8")).toContain("WARNING: the cost of analyzer run bg-r")
+    expect(readState(statePath(worktree, "pendrl"))?.unknownSpend).toEqual(["bg-r"])
+    // Its completion settles the persisted id.
+    for (const h of g.busHandlers.get("subagent:async-complete") ?? []) h({ runId: "bg-r", totalCost: { inputTokens: 1, outputTokens: 1, costUsd: 0.4 } })
+    expect(readState(statePath(worktree, "pendrl"))?.pendingAnalyzers ?? []).toEqual([])
+    expect(readFileSync(join(runDir(worktree, "pendrl"), "spend.jsonl"), "utf8")).toContain("0.4")
+  })
+  test("a finished run accepts no new analyzer receipt and no unowned completion", async () => {
+    const { f, ctx, worktree } = await activate(repo("pendfn"), "pendfn")
+    approved(worktree, "pendfn")
+    const file = statePath(worktree, "pendfn")
+    const s = readState(file)
+    if (!s) throw new Error("no state")
+    s.phase = "finished"
+    s.published = { finalNote: "n", pr: { status: "off", detail: "d" } }
+    writeState(file, s)
+    const tr = (details: Record<string, unknown>) => Promise.all((f.handlers.get("tool_result") ?? []).map((h) => h({ type: "tool_result", toolName: "subagent", toolCallId: "t", input: { agent: "x", task: "t" }, details }, ctx)))
+    await tr({ mode: "single", runId: "bg-x", asyncId: "bg-x", results: [] })
+    await tr({ runId: "fg-x", totalCost: 0.4 })
+    for (const h of f.busHandlers.get("subagent:async-complete") ?? []) h({ runId: "bg-y", totalCost: { inputTokens: 1, outputTokens: 1, costUsd: 0.4 } })
+    expect(readState(file)?.pendingAnalyzers ?? []).toEqual([])
+    expect(existsSync(join(runDir(worktree, "pendfn"), "spend.jsonl"))).toBe(false)
+  })
   test("a background analyzer pending at finish is recorded as unknown spend, and its late cost still reaches the ledger", async () => {
     const { f, ctx, worktree } = await activate(repo("pendfin"), "pendfin")
     approved(worktree, "pendfin")

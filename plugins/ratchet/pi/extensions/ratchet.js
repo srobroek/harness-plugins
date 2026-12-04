@@ -4940,6 +4940,7 @@ async function runPilot(opts) {
 // plugins/ratchet/pi-src/controller.ts
 var FINISH_MORE = " Call ratchet_finish to measure final_cases and open the pull request.";
 var fail = (text) => ({ ok: false, text });
+var PUBLICATION_INTERRUPTED = "publication interrupted by reload; run /ratchet finish again";
 var ok = (text, details) => ({ ok: true, text, details });
 var MAX_RESUME_RERUNS = 2;
 var NO_PID_GRACE_MS = 5000;
@@ -5084,7 +5085,27 @@ class Run {
     const c = this.diskConfigOrUndefined();
     return c !== undefined && c.stop.maxUsd !== null;
   }
-  pendingAnalyzerIds = () => [];
+  pendingAnalyzerIds() {
+    try {
+      return this.state().pendingAnalyzers ?? [];
+    } catch {
+      return [];
+    }
+  }
+  addPendingAnalyzer(id) {
+    const s = this.state();
+    if ((s.pendingAnalyzers ?? []).includes(id))
+      return;
+    s.pendingAnalyzers = [...s.pendingAnalyzers ?? [], id];
+    this.save(s);
+  }
+  settlePendingAnalyzer(id) {
+    const s = this.state();
+    if (!(s.pendingAnalyzers ?? []).includes(id))
+      return;
+    s.pendingAnalyzers = (s.pendingAnalyzers ?? []).filter((x) => x !== id);
+    this.save(s);
+  }
   spending() {
     const s = this.state();
     return s.phase !== "finished" || s.publishRequested === true && !s.published;
@@ -5736,8 +5757,10 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     if (s.finishRequested && s.phase !== "finished") {
       const done = this.finalizeInto(s, c);
       const pick = this.pickDue(s);
-      if (done.text.includes(FINISH_MORE) || pick)
+      if (done.text.includes(FINISH_MORE) || pick) {
         s.publishRequested = true;
+        this.publishOwned = true;
+      }
       const more = done.text.includes(FINISH_MORE) ? " The final measurement and the pull request run next; the session wakes again with their result." : pick ? " The pick is asked next; the session wakes again with the result." : "";
       text = `${message} ${done.text.replace(FINISH_MORE, more)}${done.text.includes(FINISH_MORE) || !pick ? "" : more}`;
     }
@@ -5984,7 +6007,7 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
     if (knee)
       s.best = { variant: knee.variant, sha: knee.sha };
     resetToBest(ws, s.best.sha);
-    for (const id of this.pendingAnalyzerIds())
+    for (const id of s.pendingAnalyzers ?? [])
       if (!(s.unknownSpend ?? []).includes(id))
         s.unknownSpend = [...s.unknownSpend ?? [], id];
     const warning = this.unknownSpendWarning(s);
@@ -5999,13 +6022,39 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
   async finishAndPublish(signal, ctx, channels) {
     if (this.flight)
       return this.flight;
-    const flight = this.finishThenPublish(signal, ctx, channels).finally(() => {
+    const abort = new AbortController;
+    if (signal?.aborted)
+      abort.abort();
+    else
+      signal?.addEventListener("abort", () => abort.abort(), { once: true });
+    this.publishAbort = abort;
+    this.publishOwned = true;
+    const flight = this.finishThenPublish(abort.signal, ctx, channels).finally(() => {
       this.flight = undefined;
+      this.publishAbort = undefined;
     });
     this.flight = flight;
     return flight;
   }
   flight;
+  publishAbort;
+  publishOwned = false;
+  async abortPublication(ms = 5000) {
+    this.publishAbort?.abort();
+    const flight = this.flight;
+    if (!flight)
+      return;
+    let timer;
+    const wait = new Promise((r) => {
+      timer = setTimeout(r, ms);
+    });
+    await Promise.race([flight.then(() => {
+      return;
+    }, () => {
+      return;
+    }), wait]);
+    clearTimeout(timer);
+  }
   async publishIfRequested(signal, ctx, channels) {
     if (this.flight)
       return null;
@@ -6021,6 +6070,11 @@ WARNING: the cost of analyzer run${unknown.length === 1 ? "" : "s"} ${unknown.jo
       s.publishRequested = false;
       this.save(s);
       return null;
+    }
+    if (!this.publishOwned) {
+      s.publishRequested = false;
+      this.save(s);
+      return fail(PUBLICATION_INTERRUPTED);
     }
     return this.finishAndPublish(signal, ctx, channels);
   }
@@ -6287,6 +6341,8 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     const approved = blocked === undefined ? this.approvedRun() : undefined;
     const c = approved?.config ?? this.diskConfig();
     const k = this.knobs(c);
+    if (signal?.aborted)
+      return fail(PUBLICATION_INTERRUPTED);
     let finalResult = null;
     let finalStatus;
     if (c.finalCases.length > 0) {
@@ -6305,12 +6361,16 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
       }
     }
     const cur = this.state();
+    if (signal?.aborted)
+      return fail(PUBLICATION_INTERRUPTED);
     const writeReport = (notes) => {
       const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes })) + this.unknownSpendWarning(cur);
       writeTextAtomic(reportPath(this.worktree, this.run), text);
       return text;
     };
     const report = writeReport([]);
+    if (signal?.aborted)
+      return fail(PUBLICATION_INTERRUPTED);
     let pr;
     if (c.pr === "off")
       pr = { status: "off", detail: "pr is off in the run config" };
@@ -6779,7 +6839,6 @@ function createRatchet(pi, overrides = {}) {
   };
   const attach = (run) => {
     active = run;
-    run.pendingAnalyzerIds = () => [...pendingAnalyzers].filter(([, r]) => r === run).map(([id]) => id);
     pi.appendEntry("ratchet-run", { run: run.run, worktree: run.worktree });
     driver.start({
       state: () => {
@@ -6895,6 +6954,14 @@ function createRatchet(pi, overrides = {}) {
   pi.on("agent_end", async () => {
     driver.tick();
   });
+  let turnStartedSpending = false;
+  pi.on("turn_start", async () => {
+    try {
+      turnStartedSpending = active?.spending() === true;
+    } catch {
+      turnStartedSpending = false;
+    }
+  });
   pi.on("message_end", async (event) => {
     const m = event.message;
     if (m?.role === "assistant" && Array.isArray(m.content) && m.content.some((c) => c?.type === "toolCall" && c.name === "ratchet_init" && hasCapInput(c.arguments)))
@@ -6904,7 +6971,7 @@ function createRatchet(pi, overrides = {}) {
     if (m?.role !== "assistant" || !m.usage)
       return;
     try {
-      if (!active.spending())
+      if (!turnStartedSpending && !active.spending())
         return;
       active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total });
     } catch {}
@@ -6912,7 +6979,7 @@ function createRatchet(pi, overrides = {}) {
   const pendingAnalyzers = new Map;
   const settledAnalyzers = new Set;
   const pendingBlock = () => {
-    const mine = [...pendingAnalyzers].filter(([, run]) => run === active).map(([id]) => id);
+    const mine = active?.pendingAnalyzerIds() ?? [];
     if (mine.length === 0)
       return;
     return { ok: false, text: `A background analyzer (${mine.join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` };
@@ -6935,12 +7002,22 @@ function createRatchet(pi, overrides = {}) {
       return;
     if (e.toolName !== "subagent" || !isAnalyzerLaunch(e.input))
       return;
+    try {
+      if (!active.spending())
+        return;
+    } catch {
+      return;
+    }
     const details = e.details;
     const cost = extractCost(details);
     const asyncId = typeof details?.asyncId === "string" && details.asyncId !== "" ? details.asyncId : undefined;
     if (asyncId && cost === undefined) {
-      if (!settledAnalyzers.has(asyncId))
+      if (!settledAnalyzers.has(asyncId)) {
         pendingAnalyzers.set(asyncId, active);
+        try {
+          active.addPendingAnalyzer(asyncId);
+        } catch {}
+      }
       return;
     }
     const runId = typeof details?.runId === "string" && details.runId !== "" ? details.runId : undefined;
@@ -6956,18 +7033,29 @@ function createRatchet(pi, overrides = {}) {
     const key = typeof d.runId === "string" && d.runId !== "" ? d.runId : typeof d.id === "string" && d.id !== "" ? d.id : undefined;
     if (!key)
       return;
-    const owner = pendingAnalyzers.get(key) ?? active;
+    let owner = pendingAnalyzers.get(key);
+    if (!owner && active) {
+      try {
+        if (active.pendingAnalyzerIds().includes(key) || active.spending())
+          owner = active;
+      } catch {}
+    }
     pendingAnalyzers.delete(key);
     settledAnalyzers.add(key);
     if (!owner)
       return;
     charge(owner, key, extractCost(d));
+    try {
+      owner.settlePendingAnalyzer(key);
+    } catch {}
   });
   pi.on("session_shutdown", async () => {
     driver.stop();
+    await active?.abortPublication();
   });
   pi.on("turn_end", async () => {
     capInitPending = false;
+    turnStartedSpending = false;
   });
   pi.on("tool_call", async (event, ctx) => {
     const name = event.toolName;

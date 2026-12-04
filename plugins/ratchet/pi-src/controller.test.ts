@@ -315,7 +315,7 @@ describe("finish: review fixes", () => {
 
   test("a still-pending analyzer at finish is recorded as unknown spend, in the report and the pull request body", async () => {
     const { h, calls } = await keptRun("rf-pend")
-    h.run.pendingAnalyzerIds = () => ["bg-pend"]
+    h.run.addPendingAnalyzer("bg-pend")
     await h.run.finishAndPublish()
     expect(h.run.state().unknownSpend).toEqual(["bg-pend"])
     const report = readFileSync(join(h.run.dir, "report.md"), "utf8")
@@ -423,6 +423,43 @@ describe("finish: review fixes", () => {
     const [a, b] = await Promise.all([h.run.finishAndPublish(), h.run.finishAndPublish()])
     expect(a).toBe(b)
     expect(calls.filter((c) => c.cmd === "gh")).toHaveLength(1)
+  })
+  test("a publication aborted before its holdout runs nothing, pushes nothing and clears the marker", async () => {
+    const { h, calls } = await keptRun("rf-ab1", { final_cases: ["f1"] })
+    const abort = new AbortController()
+    abort.abort()
+    const r = await h.run.finishAndPublish(abort.signal)
+    expect(r.text).toContain("publication interrupted by reload; run /ratchet finish again")
+    expect(out(calls)).toEqual([])
+    expect(h.run.state().published).toBeUndefined()
+    expect(h.run.state().publishRequested).toBeFalsy()
+    expect(existsSync(join(h.run.dir, "final", "best", "results.jsonl"))).toBe(false)
+  })
+  test("abortPublication during the holdout stops the publication before the push, and a rerun publishes", async () => {
+    const { h, calls } = await keptRun("rf-ab2", { final_cases: ["f1"] })
+    const p = h.run.finishAndPublish()
+    await h.run.abortPublication()
+    const r = await p
+    expect(r.text).toContain("publication interrupted")
+    expect(out(calls)).toEqual([])
+    expect(h.run.state().published).toBeUndefined()
+    expect(h.run.state().publishRequested).toBeFalsy()
+    await h.run.finishAndPublish()
+    expect(calls.filter((c) => c.cmd === "gh")).toHaveLength(1)
+  })
+  test("a reloaded run with a publication requested records it as interrupted instead of skipping the holdout", async () => {
+    const { h, calls } = await keptRun("rf-ab3", { final_cases: ["f1"] })
+    const s = h.run.state()
+    s.phase = "finished"
+    s.publishRequested = true
+    h.run.save(s)
+    const reloaded = new Run(h.run.worktree, h.run.run, { ...h.deps, authority: new ApprovalAuthority() })
+    const r = await reloaded.publishIfRequested()
+    expect(r?.text).toContain("publication interrupted by reload; run /ratchet finish again")
+    expect(reloaded.state().publishRequested).toBeFalsy()
+    expect(reloaded.state().published).toBeUndefined()
+    expect(out(calls)).toEqual([])
+    expect(await reloaded.publishIfRequested()).toBeNull()
   })
   test("origin with two push URLs: nothing is pushed and no forge is called", async () => {
     const { h, calls } = await keptRun("rf10")

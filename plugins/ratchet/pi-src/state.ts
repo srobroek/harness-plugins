@@ -101,6 +101,8 @@ export type RunState = {
   published?: { finalNote: string; pr: { status: "opened" | "off" | "skipped" | "failed"; url?: string; detail: string } }
   /** Analyzer run ids that finished without a recoverable cost. Survives a reload; a max_usd cap refuses launches while it is set. */
   unknownSpend?: string[]
+  /** Background analyzer run ids whose completion has not arrived. Survives a reload. */
+  pendingAnalyzers?: string[]
 }
 
 /** The run directory: `<git-common-dir>/ratchet/<run>/`, outside every worktree. `worktree` may be any checkout of the repository. */
