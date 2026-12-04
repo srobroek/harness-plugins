@@ -630,7 +630,7 @@
     },
     {
       "name": "beads",
-      "version": "2.1.0",
+      "version": "2.1.1",
       "description": "Beads issue tracking: bd prime session context, shell gates on bd, git and gh commands, store pinning and the Beads skills.",
       "category": "development",
       "harnesses": {
@@ -855,8 +855,8 @@
     },
     {
       "name": "chezmoi",
-      "version": "1.0.0",
-      "description": "Refuse edits and shell writes to chezmoi-managed live files, naming the source to edit, plus the chezmoi-editor skill.",
+      "version": "1.0.1",
+      "description": "The chezmoi-editor skill: edit chezmoi-managed files at their source, not the live target.",
       "category": "development",
       "harnesses": {
         "opencode": {
@@ -894,9 +894,7 @@
           "rules": [],
           "hooks": [],
           "tools": [],
-          "extensions": [
-            "chezmoi"
-          ],
+          "extensions": [],
           "mcp": []
         }
       },
@@ -905,7 +903,7 @@
     },
     {
       "name": "child-gates",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
       "category": "development",
       "harnesses": {
@@ -1118,7 +1116,7 @@
     },
     {
       "name": "delivery",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
       "category": "development",
       "harnesses": {
@@ -2200,7 +2198,7 @@
     },
     {
       "name": "project",
-      "version": "2.0.1",
+      "version": "2.0.2",
       "description": "Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license.",
       "category": "productivity",
       "harnesses": {
@@ -2942,8 +2940,8 @@
     },
     {
       "name": "trunk-dev",
-      "version": "2.0.1",
-      "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: Conventional Commit and main-push gates, skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
+      "version": "2.0.2",
+      "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
       "category": "development",
       "harnesses": {
         "opencode": {
@@ -3066,7 +3064,7 @@
     },
     {
       "name": "worktrunk",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Worktrunk (wt) skills: work in linked worktrees and run deterministic preflight checks before an agent run or merge.",
       "category": "development",
       "harnesses": {

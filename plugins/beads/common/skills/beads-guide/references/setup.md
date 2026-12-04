@@ -28,17 +28,16 @@ Run `mise exec -- bd where` from the code checkout and confirm the ledger path. 
 [Project ledger store](https://github.com/srobroek/harness-plugins/blob/main/plugins/beads/README.md#project-ledger-store) for path
 validation and precedence.
 
-The plugin refuses a `bd` write when the environment chose a ledger that belongs to
-another git repository than the command's directory. `options.store` passes. So does
-`BEADS_DIR=/path bd ...` typed in the command line itself.
+The plugin does not stop a `bd` write when the environment chose a ledger that belongs to
+another git repository than the command's directory; it warns at session start when it
+sees an inherited `BEADS_DIR` for another repository's store. Check `bd where` before you
+write. To target a ledger on purpose, set `options.store` or write
+`BEADS_DIR=/path bd ...` in the command line itself.
 
-This gate stops a ledger inherited by accident. It does not stop deliberate shell
-obfuscation: evaluated strings, indirect expansion, sourced scripts, aliases defined outside the
-command and unknown wrapper binaries are out of scope. The real fix is to start the shared
-service from a clean environment.
-Under a foreign ledger the plugin refuses a `bd` that follows a recognised wrapper such as
-`flock`, `taskset` or `timeout`, without parsing the wrapper. Write `BEADS_DIR=<path>` on the
-command line, or run `bd` on its own.
+Inheriting a ledger by accident is the usual cause. The real fix is to start the shared
+service from a clean environment. A `bd` behind a wrapper such as `flock`, `taskset` or
+`timeout` still reaches the ambient ledger, so write `BEADS_DIR=<path>` on the command line,
+or run `bd` on its own.
 
 # Claude Code
 Install the plugin with these two commands:
@@ -60,8 +59,8 @@ For a ledger in a separate repo, set the store in the project's `.claude/setting
 
 An explicit `BEADS_DIR` wins over the pin. Claude Code has no `options.store`, so
 when that ledger belongs to another repository than the project, write
-`BEADS_DIR=/path bd create ...` in the command line itself. Otherwise the plugin
-refuses the write.
+`BEADS_DIR=/path bd create ...` in the command line itself. Otherwise the write goes to the
+inherited ledger.
 Skip `bd setup claude`: its hooks would add `bd prime` a second time.
 
 # DETECT
@@ -116,8 +115,8 @@ apply when you claim, close and reclaim.
 2. Export `BEADS_NODE_ID=<label>` on each machine, in its shell profile or its
    per-user mise config, never in the committed `.beads/config.yaml`. Use the
    machine's label, the name the lanes and `remote_workers_host` use for it. The pi
-   claim gate compares it with an epic's `remote_workers_host`, and `bd reclaim` uses it
-   to skip leases that another machine granted. Without it, the gate falls back to
+   claim guidance compares it with an epic's `remote_workers_host`, and `bd reclaim` uses it
+   to skip leases that another machine granted. Without it, the comparison falls back to
    the short hostname and `bd reclaim` does not guard foreign leases. Actors do not
    name the host.
 3. Join a machine with `bd bootstrap --yes` (see DETECT), never `bd init`.

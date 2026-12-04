@@ -1,6 +1,6 @@
 {
   "name": "trunk-dev",
-  "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: Conventional Commit and main-push gates, skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
-  "version": "2.0.1",
+  "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
+  "version": "2.0.2",
   "category": "development"
 }

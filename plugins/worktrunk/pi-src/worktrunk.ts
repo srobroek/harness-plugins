@@ -3,12 +3,9 @@ import { StringEnum } from "@earendil-works/pi-ai"
 import {
   type ExtensionAPI,
   isToolCallEventType,
-  type ToolCallEvent,
-  type ToolCallEventResult,
   withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
-import { decideMergePolicy, type Probes } from "../shared/merge-gate.js"
 import { CHECK_IDS, Context, type ContextOptions, type Report, runPreflight } from "../shared/preflight.js"
 import { namesSwitchCommand, SWITCH_TIMEOUT_MS } from "../shared/switch-timeout.js"
 
@@ -23,20 +20,6 @@ export const SWITCH_TIMEOUT_SECONDS = SWITCH_TIMEOUT_MS / 1000
 export function switchTimeout(input: { command: string; timeout?: number }): number | undefined {
   if (input.timeout === undefined || input.timeout >= SWITCH_TIMEOUT_SECONDS) return undefined
   return namesSwitchCommand(input.command) ? SWITCH_TIMEOUT_SECONDS : undefined
-}
-
-/**
- * The merge-policy block for a bash call, or `undefined`. A probe that throws anything
- * but a timeout propagates, and pi blocks a call whose `tool_call` handler throws.
- */
-export async function mergeGateBlock(
-  event: ToolCallEvent,
-  cwd: string,
-  probes?: Probes,
-): Promise<ToolCallEventResult | undefined> {
-  if (!isToolCallEventType("bash", event) || !/merge/.test(event.input.command)) return undefined
-  const decision = await decideMergePolicy(event.input.command, cwd, probes)
-  return decision === undefined ? undefined : { block: true, reason: decision.reason }
 }
 
 /** The directory the preflight runs in: `path` (a leading `@` dropped) against the session directory. */
@@ -62,15 +45,15 @@ const preflightParameters = Type.Object({
 })
 
 /** Test seams; pi never passes these. */
-export type Overrides = { probes?: Probes; context?: Omit<ContextOptions, "mutateFile"> }
+export type Overrides = { context?: Omit<ContextOptions, "mutateFile"> }
 
 export function createExtension(overrides: Overrides = {}): (pi: ExtensionAPI) => void {
   return (pi) => {
-    pi.on("tool_call", async (event, ctx) => {
+    pi.on("tool_call", async (event) => {
       if (!isToolCallEventType("bash", event)) return undefined
       const longer = switchTimeout(event.input)
       if (longer !== undefined) event.input.timeout = longer
-      return mergeGateBlock(event, ctx.cwd, overrides.probes)
+      return undefined
     })
 
     pi.registerTool({

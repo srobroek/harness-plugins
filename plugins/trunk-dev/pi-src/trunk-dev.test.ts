@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@earendil-works/pi-coding-agent"
 import { piAgentDir, withPiAgentDir } from "@srobroek/opencode-lib/testing"
-import { decideCommitGate, MESSAGES } from "../shared/commit-gate.ts"
 import type { MergeRequest } from "../shared/flag-cleanup.ts"
 import { SKIP_CI_ADVISORY } from "../shared/skip-ci.ts"
 import { createExtension, type Overrides } from "./trunk-dev.ts"
@@ -16,32 +15,19 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown
 
-/** Load the extension into a fake pi; returns its `tool_call` and `tool_result` handlers, run in `cwd`. */
+/** Load the extension into a fake pi; returns its handlers, run in `cwd`. */
 function load(overrides: Overrides = {}, cwd = "/repo") {
   const handlers = new Map<string, Handler>()
   const pi = { on: (name: string, handler: Handler) => handlers.set(name, handler) } as unknown as ExtensionAPI
   createExtension({ settingsPath: join(root, "missing", "settings.json"), ...overrides })(pi)
-  expect([...handlers.keys()].sort()).toEqual(["tool_call", "tool_result"])
   const ctx = { cwd } as ExtensionContext
   return {
-    call: (event: ToolCallEvent) => handlers.get("tool_call")?.(event, ctx),
     result: (event: ToolResultEvent) => handlers.get("tool_result")?.(event, ctx),
   }
 }
 
 /** A fresh agent directory under `root` whose `settings.json` holds `settings`. */
 const agentDir = (settings: unknown) => piAgentDir(root, settings)
-
-/** A release repository at `/repo` on branch `topic`, without touching disk. */
-const releaseGate = (command: string, cwd: string) =>
-  decideCommitGate(command, cwd, {
-    git: (args, dir) => (args[0] === "rev-parse" ? dir : args[0] === "branch" ? "topic\n" : null),
-    exists: (path) => path === "/repo/.releaserc",
-    list: () => [],
-    processEnv: {},
-  })
-
-const bashCall = (command: string): ToolCallEvent => ({ type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command } })
 
 function bashResult(command: string, isError = false, structuredContent?: ToolResultEvent["structuredContent"]): ToolResultEvent {
   return {
@@ -56,40 +42,17 @@ function bashResult(command: string, isError = false, structuredContent?: ToolRe
   }
 }
 
-describe("trunk-dev pi tool_call gate", () => {
-  test("blocks a non-conventional commit and allows a conventional one in a release repository", () => {
-    const { call } = load({ commitGate: releaseGate })
-    expect(call(bashCall("git commit -m 'add feature'"))).toEqual({ block: true, reason: `trunk-dev: ${MESSAGES.commit}` })
-    expect(call(bashCall("git commit -m 'feat(api): add feature'"))).toBeUndefined()
-  })
-
-  test("blocks a direct push to main and allows a topic-branch push", () => {
-    const { call } = load({ commitGate: releaseGate })
-    expect(call(bashCall("git push origin main"))).toEqual({ block: true, reason: `trunk-dev: ${MESSAGES.push}` })
-    expect(call(bashCall("git push -u origin topic"))).toBeUndefined()
-  })
-
-  test("reads the session directory from ctx.cwd and ignores non-bash tools", () => {
-    const seen: string[] = []
-    const { call } = load({
-      commitGate: (_command, cwd) => {
-        seen.push(cwd)
-        return { reason: "nope" }
-      },
-    })
-    expect(call(bashCall("git commit -m x"))).toEqual({ block: true, reason: "trunk-dev: nope" })
-    expect(seen).toEqual(["/repo"])
-    expect(call({ type: "tool_call", toolCallId: "c2", toolName: "write", input: { path: "a", content: "git commit -m x" } })).toBeUndefined()
-    expect(seen).toEqual(["/repo"])
-  })
-
-  test("a gate that throws allows the call", () => {
-    const { call } = load({
-      commitGate: () => {
-        throw new Error("probe failed")
-      },
-    })
-    expect(call(bashCall("git commit -m x"))).toBeUndefined()
+describe("trunk-dev pi tool_call", () => {
+  test("a commit, push or merge is never refused", () => {
+    const handlers = new Map<string, Handler>()
+    const pi = { on: (name: string, handler: Handler) => handlers.set(name, handler) } as unknown as ExtensionAPI
+    createExtension({ settingsPath: join(root, "missing", "settings.json") })(pi)
+    const ctx = { cwd: "/repo" } as ExtensionContext
+    const commands = ["git commit -m 'add feature'", "git push origin main", "git merge topic", "gh pr merge 3 --merge"]
+    for (const command of commands) {
+      const event = { type: "tool_call", toolCallId: "c1", toolName: "bash", input: { command } }
+      expect(handlers.get("tool_call")?.(event, ctx)).toBeUndefined()
+    }
   })
 })
 

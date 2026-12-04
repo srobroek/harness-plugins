@@ -49,7 +49,7 @@ Loaded in every project by the global configuration. Do not add them per project
 | autopilot | Unattended runs: /autopilot arms a no-questions session with a journal, a 4-minute tick and stop conditions |
 | aws | AWS working guidance as a skill, plus the read-only AWS MCP Server and the AWS Pricing MCP server, added in AWS projects |
 | business-rules | Business rules for any project: where the logic lives, host-code guards and adapters, the CEL adoption standard, rule tests, the rules CI gate, and CEL authoring skills adapted from cel-expr/skills |
-| chezmoi | Refuse edits and shell writes to chezmoi-managed live files, naming the source to edit, plus the chezmoi-editor skill |
+| chezmoi | The chezmoi-editor skill: edit chezmoi-managed files at their source, not the live target |
 | child-gates | Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force |
 | code-challenge | Challenge code for simplification, performance, stability, hand-rolled code and structure: one skill, a /code-challenge command, phase formulas and two read-only challenger agents |
 | debate | Stress-test a decision from both sides or grill a plan in frontier rounds |
@@ -78,7 +78,7 @@ Loaded in every project by the global configuration. Do not add them per project
 | statusline | omp-style status line above the OpenCode session composer |
 | subagent-worktree | Runs opted-in subagents in their own git worktree and merges their branch back with wt merge |
 | toolchain | Toolchain defaults as skills: stack, frontend, infrastructure, languages, observability, shell, Terraform, caches, background jobs and worktree coexistence |
-| trunk-dev | Trunk-based delivery for OpenCode, Claude Code, and pi: Conventional Commit and main-push gates, skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills |
+| trunk-dev | Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills |
 | whats-new | Research breaking changes, deprecations and new features between two versions, report-only |
 
 ### Per-project plugins
