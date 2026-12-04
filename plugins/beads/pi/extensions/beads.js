@@ -4522,32 +4522,20 @@ function setupBeadsPi(pi, deps = {}) {
       return hit.pin;
     return freshPinFor(cwd);
   };
-  let hiddenRun;
-  const hideToolsForRun = () => {
-    if (hiddenRun !== undefined)
+  let surfaceCwd;
+  const hideWithoutStore = () => {
+    if (surfaceCwd === undefined || beadsSurfaceFor(surfaceCwd, baseEnv(), cachedPinFor).tools)
       return;
-    const loadout = pi.getActiveTools();
-    const filtered = loadout.filter((name) => !BEADS_PI_TOOLS.includes(name));
-    if (filtered.length === loadout.length)
-      return;
-    pi.setActiveTools(filtered);
-    hiddenRun = { loadout, filtered };
-  };
-  const restoreToolsAfterRun = () => {
-    if (hiddenRun === undefined)
-      return;
-    const { loadout, filtered } = hiddenRun;
-    hiddenRun = undefined;
-    const current = pi.getActiveTools();
-    const removed = new Set(filtered.filter((name) => !current.includes(name)));
-    const added = current.filter((name) => !filtered.includes(name));
-    pi.setActiveTools([...new Set([...loadout.filter((name) => !removed.has(name)), ...added])]);
+    return { hiddenDeclarations: BEADS_PI_TOOLS };
   };
   const skillsDirectory = deps.skillsDirectory ?? join10(EXTENSION_DIR, "../skills");
+  pi.on("session_start", (_event, ctx) => {
+    surfaceCwd = ctx.cwd;
+  });
   pi.on("before_agent_start", (event, ctx) => {
+    surfaceCwd = ctx.cwd;
     if (beadsSurfaceFor(ctx.cwd, baseEnv(), freshPinFor).skill)
       return;
-    hideToolsForRun();
     const skills = event.systemPromptOptions.skills;
     for (let index = skills.length - 1;index >= 0; index--) {
       const skill = skills[index];
@@ -4555,9 +4543,6 @@ function setupBeadsPi(pi, deps = {}) {
         skills.splice(index, 1);
     }
     return;
-  });
-  pi.on("agent_settled", () => {
-    restoreToolsAfterRun();
   });
   const identityOf = (ctx) => {
     const manager = ctx.sessionManager;
@@ -4670,6 +4655,7 @@ function setupBeadsPi(pi, deps = {}) {
     label: "Beads preflight",
     description: "Run the read-only Beads readiness checks of the beads-preflight skill and return its JSON report ({ok, summary, checks}).",
     promptSnippet: "Run the read-only Beads readiness checks (beads-preflight)",
+    prepareLoadout: hideWithoutStore,
     parameters: Type.Object({
       only: Type.Optional(Type.Array(Type.String(), { description: "Check ids to run, in order (preflight.py --only)" })),
       include_slow: Type.Optional(Type.Boolean({ description: "Also run the open-bead lease scan (--include-slow)" })),
@@ -4694,6 +4680,7 @@ function setupBeadsPi(pi, deps = {}) {
     label: "Beads overview",
     description: OVERVIEW_DESCRIPTION,
     promptSnippet: "Overview of the Beads ledger: agents at work, blocked beads, a map of epics and features",
+    prepareLoadout: hideWithoutStore,
     parameters: OVERVIEW_INPUT,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const read = readOverviewParams(params);
@@ -4711,6 +4698,7 @@ function setupBeadsPi(pi, deps = {}) {
     label: "Beads: install formulas",
     description: FORMULAS_DESCRIPTION,
     promptSnippet: "Install the beads-feature formula into a Beads workspace",
+    prepareLoadout: hideWithoutStore,
     parameters: FORMULAS_INPUT,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const store = pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor).BEADS_DIR;

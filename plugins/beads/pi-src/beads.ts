@@ -11,7 +11,7 @@
 import { realpathSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import type { ExtensionAPI, ExtensionContext, ToolCallEventResult } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext, ToolCallEventResult, ToolLoadoutChanges } from "@earendil-works/pi-coding-agent"
 import { embeddedWriteRunner } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { sessionPinFor } from "@srobroek/opencode-lib/beads-store"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
@@ -107,7 +107,7 @@ export type BeadsPiDeps = {
   skillsDirectory?: string
 }
 
-/** The tools this extension registers, all inactive in a directory without a Beads store. */
+/** The tools this extension registers, all left out of the model's requests without a Beads store. */
 export const BEADS_PI_TOOLS: readonly string[] = ["beads_preflight", OVERVIEW_TOOL, FORMULAS_TOOL]
 
 /** Whether `file` sits inside `directory`, both compared as real paths. */
@@ -153,42 +153,32 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     return freshPinFor(cwd)
   }
 
-  // Without a store the Beads tools leave the active list for one run only, so between runs the
-  // list is the user's own loadout: a loadout they pick there is never second-guessed.
-  let hiddenRun: { loadout: string[]; filtered: string[] } | undefined
-  const hideToolsForRun = () => {
-    if (hiddenRun !== undefined) return
-    const loadout = pi.getActiveTools()
-    const filtered = loadout.filter((name) => !BEADS_PI_TOOLS.includes(name))
-    if (filtered.length === loadout.length) return
-    pi.setActiveTools(filtered)
-    hiddenRun = { loadout, filtered }
-  }
-  const restoreToolsAfterRun = () => {
-    if (hiddenRun === undefined) return
-    const { loadout, filtered } = hiddenRun
-    hiddenRun = undefined
-    // A change made during the run (a tool search, a loadout the user picked) applies on top.
-    const current = pi.getActiveTools()
-    const removed = new Set(filtered.filter((name) => !current.includes(name)))
-    const added = current.filter((name) => !filtered.includes(name))
-    pi.setActiveTools([...new Set([...loadout.filter((name) => !removed.has(name)), ...added])])
+  // The session directory the surface is judged in, from the latest session event.
+  let surfaceCwd: string | undefined
+  /**
+   * The `prepareLoadout` hook of every Beads tool. pi runs it whenever it prepares the tool
+   * declarations (each run, each turn, each loadout change); without a store the Beads tools stay
+   * in the user's active list but their declarations leave the request.
+   */
+  const hideWithoutStore = (): ToolLoadoutChanges | undefined => {
+    if (surfaceCwd === undefined || beadsSurfaceFor(surfaceCwd, baseEnv(), cachedPinFor).tools) return undefined
+    return { hiddenDeclarations: BEADS_PI_TOOLS }
   }
   const skillsDirectory = deps.skillsDirectory ?? join(EXTENSION_DIR, "../skills")
 
+  pi.on("session_start", (_event, ctx) => {
+    surfaceCwd = ctx.cwd
+  })
   // Each run looks the store up afresh, so a store `bd init` just created shows on the next prompt.
   pi.on("before_agent_start", (event, ctx) => {
+    surfaceCwd = ctx.cwd
     if (beadsSurfaceFor(ctx.cwd, baseEnv(), freshPinFor).skill) return undefined
-    hideToolsForRun()
     const skills = event.systemPromptOptions.skills
     for (let index = skills.length - 1; index >= 0; index--) {
       const skill = skills[index]
       if (skill !== undefined && isInside(skill.filePath, skillsDirectory)) skills.splice(index, 1)
     }
     return undefined
-  })
-  pi.on("agent_settled", () => {
-    restoreToolsAfterRun()
   })
 
   const identityOf = (ctx: ExtensionContext): SessionIdentity => {
@@ -288,6 +278,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     description:
       "Run the read-only Beads readiness checks of the beads-preflight skill and return its JSON report ({ok, summary, checks}).",
     promptSnippet: "Run the read-only Beads readiness checks (beads-preflight)",
+    prepareLoadout: hideWithoutStore,
     parameters: Type.Object({
       only: Type.Optional(Type.Array(Type.String(), { description: "Check ids to run, in order (preflight.py --only)" })),
       include_slow: Type.Optional(Type.Boolean({ description: "Also run the open-bead lease scan (--include-slow)" })),
@@ -312,6 +303,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     label: "Beads overview",
     description: OVERVIEW_DESCRIPTION,
     promptSnippet: "Overview of the Beads ledger: agents at work, blocked beads, a map of epics and features",
+    prepareLoadout: hideWithoutStore,
     // SAFETY: OVERVIEW_INPUT is a plain JSON Schema object literal, the shape TSchema describes;
     // pi reads it as JSON Schema and never calls TypeBox methods on it.
     parameters: OVERVIEW_INPUT as unknown as TSchema,
@@ -331,6 +323,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     label: "Beads: install formulas",
     description: FORMULAS_DESCRIPTION,
     promptSnippet: "Install the beads-feature formula into a Beads workspace",
+    prepareLoadout: hideWithoutStore,
     // SAFETY: FORMULAS_INPUT is a plain JSON Schema object literal, the shape TSchema describes;
     // pi reads it as JSON Schema and never calls TypeBox methods on it.
     parameters: FORMULAS_INPUT as unknown as TSchema,

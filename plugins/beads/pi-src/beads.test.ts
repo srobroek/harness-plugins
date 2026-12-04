@@ -22,21 +22,16 @@ let callNumber = 0
 
 type Handler = (event: unknown, ctx: unknown) => unknown
 
-/** A fake `pi` that records handlers and tools, and a session context for it. */
+/**
+ * A fake `pi` that records handlers and tools, and a session context for it. It has no
+ * `getActiveTools`/`setActiveTools`, so an extension that touched the user's active list would throw.
+ */
 function fakePi() {
   const handlers = new Map<string, Handler[]>()
   const tools: ToolDefinition[] = []
-  let active: string[] = ["read", "bash"]
   const pi = {
     on: (name: string, handler: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
-    registerTool: (tool: ToolDefinition) => {
-      tools.push(tool)
-      active = [...active, tool.name]
-    },
-    getActiveTools: () => [...active],
-    setActiveTools: (names: string[]) => {
-      active = [...names]
-    },
+    registerTool: (tool: ToolDefinition) => tools.push(tool),
   } as unknown as ExtensionAPI
   /** Run every handler for `name` in order, as pi does; the first block wins. */
   const emit = async (name: string, event: unknown, ctx: unknown): Promise<unknown> => {
@@ -47,7 +42,7 @@ function fakePi() {
     }
     return last
   }
-  return { pi, tools, emit, active: () => active }
+  return { pi, tools, emit }
 }
 
 type Session = { id: string; file?: string; parentSession?: string; cwd?: string }
@@ -336,57 +331,71 @@ describe("Beads surface without a store", () => {
     return event.systemPromptOptions.skills.map((skill) => skill.name)
   }
 
-  const settle = (f: ReturnType<typeof setup>) => f.emit("agent_settled", { type: "agent_settled" }, ctxFor(ROOT))
+  /**
+   * What pi declares to the model for an `active` list, as its `_applyToolLoadout` does: every
+   * active tool's `prepareLoadout` runs and the names they hide leave the declarations.
+   */
+  const declared = (f: ReturnType<typeof setup>, active = ["read", "bash", ...beadsTools]) => {
+    const hidden = new Set<string>()
+    for (const tool of f.tools.filter((candidate) => active.includes(candidate.name)))
+      for (const name of tool.prepareLoadout?.({} as never)?.hiddenDeclarations ?? []) hidden.add(name)
+    return active.filter((name) => !hidden.has(name))
+  }
 
-  test("no store: the tools leave the active list for the run, the skill leaves the prompt, the loadout returns after", async () => {
+  test("no store: the tool declarations and the skill leave the request, the shell gates still run", async () => {
     const f = setup({ skillsDirectory })
     expect(BEADS_PI_TOOLS).toEqual(beadsTools)
+    expect(f.tools.filter((tool) => beadsTools.includes(tool.name)).every((tool) => tool.prepareLoadout !== undefined)).toBe(true)
     expect(await startRun(f)).toEqual(["rust"])
-    expect(f.active()).toEqual(["read", "bash"])
-    // The shell gates still run: the bash call gets its actor prefix.
+    expect(declared(f)).toEqual(["read", "bash"])
     expect((await f.bash("ls")).command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/root'; ls")
-    await settle(f)
-    expect(f.active()).toEqual(["read", "bash", ...beadsTools])
   })
 
-  test("a store: the tools stay active and the skill stays listed", async () => {
+  test("a store: the tools stay declared and the skill stays listed", async () => {
     const f = setup({ skillsDirectory, pinFor: () => join(root, "ledger-store", ".beads") })
     expect(await startRun(f)).toEqual(["beads-guide", "rust"])
-    expect(f.active()).toEqual(["read", "bash", ...beadsTools])
+    expect(declared(f)).toEqual(["read", "bash", ...beadsTools])
   })
 
   test("a BEADS_DIR pin counts as a store", async () => {
     const f = setup({ skillsDirectory, env: { BEADS_DIR: join(root, "pinned", ".beads") } })
     expect(await startRun(f)).toEqual(["beads-guide", "rust"])
-    expect(f.active()).toEqual(["read", "bash", ...beadsTools])
+    expect(declared(f)).toEqual(["read", "bash", ...beadsTools])
   })
 
-  test("a tool the user turns off after Beads hid the tools stays off once a store appears", async () => {
+  test("nothing is hidden before a session event names the directory", () => {
+    expect(declared(setup({ skillsDirectory }))).toEqual(["read", "bash", ...beadsTools])
+  })
+
+  test("the user's loadout decides which Beads tools a store brings back", async () => {
     let store: string | undefined
     const f = setup({ skillsDirectory, pinFor: () => store })
-    expect(await startRun(f)).toEqual(["rust"])
-    await settle(f)
-    f.pi.setActiveTools(f.active().filter((name) => name !== "beads_formulas"))
+    await startRun(f)
+    // A Bash-only loadout picked without a store keeps Bash only once a store appears.
+    expect(declared(f, ["bash"])).toEqual(["bash"])
     store = join(root, "initialised", ".beads")
+    await startRun(f)
+    expect(declared(f, ["bash"])).toEqual(["bash"])
+    expect(declared(f, ["bash", "beads_overview"])).toEqual(["bash", "beads_overview"])
+  })
+
+  test("a Beads tool the user enables mid-run without a store stays undeclared", async () => {
+    const f = setup({ skillsDirectory })
+    await startRun(f)
+    expect(declared(f, ["bash", "beads_formulas"])).toEqual(["bash"])
+  })
+
+  test("no state outlives a run: a run that never settles leaves the next one judged afresh", async () => {
+    let store: string | undefined
+    let clock = 0
+    const f = setup({ skillsDirectory, pinFor: () => store, now: () => clock })
+    await startRun(f)
+    expect(declared(f)).toEqual(["read", "bash"])
+    // No agent_settled: pi failed to prepare the prompt. A store appears and the next turn sees it.
+    store = join(root, "unsettled", ".beads")
+    clock += 10_000
+    expect(declared(f)).toEqual(["read", "bash", ...beadsTools])
     expect(await startRun(f)).toEqual(["beads-guide", "rust"])
-    expect(f.active()).toEqual(["read", "bash", "beads_preflight", "beads_overview"])
-  })
-
-  test("a tool the user turned off before Beads hid the tools stays off", async () => {
-    const f = setup({ skillsDirectory })
-    f.pi.setActiveTools(f.active().filter((name) => name !== "beads_formulas"))
-    await startRun(f)
-    expect(f.active()).toEqual(["read", "bash"])
-    await settle(f)
-    expect(f.active()).toEqual(["read", "bash", "beads_preflight", "beads_overview"])
-  })
-
-  test("a loadout change made during the hidden run applies on top of the user's loadout", async () => {
-    const f = setup({ skillsDirectory })
-    await startRun(f)
-    f.pi.setActiveTools(["bash", "grep"])
-    await settle(f)
-    expect(f.active()).toEqual(["bash", ...beadsTools, "grep"])
   })
 
   test("a store created inside the pin cache window shows on the next run", async () => {
@@ -395,10 +404,10 @@ describe("Beads surface without a store", () => {
     // A bash call and a run both look the store up and see none; the clock never moves.
     await f.bash("bd init")
     expect(await startRun(f)).toEqual(["rust"])
-    await settle(f)
+    expect(declared(f)).toEqual(["read", "bash"])
     store = join(root, "fresh", ".beads")
     expect(await startRun(f)).toEqual(["beads-guide", "rust"])
-    expect(f.active()).toEqual(["read", "bash", ...beadsTools])
+    expect(declared(f)).toEqual(["read", "bash", ...beadsTools])
     // The run's fresh lookup also refreshes the pin the bash gate uses.
     expect((await f.bash("ls")).command).toContain(`export BEADS_DIR='${store}'`)
   })

@@ -194,12 +194,12 @@ The shell gates, the store pin and the session hooks run either way. `beadsSurfa
   store it registers no skills, no `beads_overview` or `beads_formulas` tool, and no
   `/beads-overview` command, which exists only to call `beads_overview`. A store created
   later shows after OpenCode restarts.
-- **pi** looks the store up afresh before each run, so a store made with `bd init` shows on
-  the next prompt. Without one, it turns off the three Beads tools with `pi.setActiveTools()`
-  for that run only. It also drops the package's own skills from the prompt's skill list.
-  When the run settles, the plugin puts back the loadout it found, plus any change made
-  during the run. Between runs the active list is the user's own, so a tool the user turns
-  off stays off.
+- **pi** never changes the active tool list. Each Beads tool has a `prepareLoadout` hook.
+  pi runs it every time it prepares the tool declarations, which it does on every turn.
+  Without a store, the hook hides the three Beads tools' declarations. They stay in the
+  user's loadout and in the transcript, but requests leave them out. Before each run the
+  plugin looks the store up afresh, so a store made with `bd init` shows on the next
+  prompt. It also drops the package's own skills from that run's skill list.
 - **Claude Code** has no runtime API to hide a tool or a skill, so nothing changes there.
 
 The plugin hides `beads_preflight` as well, so a directory without Beads gets no Beads tool
