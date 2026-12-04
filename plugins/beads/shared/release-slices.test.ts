@@ -14,13 +14,14 @@ import {
   snapshotFrom,
 } from "./release-slices.ts"
 
-type Fixture = { config: Record<string, string>; list: unknown[]; expected: Array<[string, string]> }
+type FixtureCase = { name: string; config: Record<string, string>; list: unknown[]; expected: Array<[string, string]> }
 
 /** The fixture preflight.py's tests read too, so the two analyses stay in parity. */
-const FIXTURE: Fixture = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "release-slices.json"), "utf8"))
+const CASES: FixtureCase[] = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "release-slices.json"), "utf8")).cases
+const LEDGER = CASES[0] as FixtureCase
 
-function fixtureSnapshot(): LedgerSnapshot {
-  const snapshot = snapshotFrom(FIXTURE.list, FIXTURE.config["release.current"])
+function fixtureSnapshot(found: FixtureCase = LEDGER): LedgerSnapshot {
+  const snapshot = snapshotFrom(found.list, found.config["release.current"])
   if (typeof snapshot === "string") throw new Error(snapshot)
   return snapshot
 }
@@ -61,8 +62,24 @@ function clean(): LedgerSnapshot {
 }
 
 describe("release-slice analysis", () => {
-  test("returns the fixture's findings in order (parity with preflight.py)", () => {
-    expect(analyze(fixtureSnapshot()).map((finding) => [finding.beadId, finding.rule])).toEqual(FIXTURE.expected)
+  for (const found of CASES)
+    test(`returns the ${found.name} fixture's findings in order (parity with preflight.py)`, () => {
+      expect(analyze(fixtureSnapshot(found)).map((finding) => [finding.beadId, finding.rule])).toEqual(found.expected)
+    })
+
+  test("the fixture covers rc.01, a closed child later than its epic and a gate posing as a cut", () => {
+    const findings = analyze(fixtureSnapshot())
+    expect(findings).toContainEqual(expect.objectContaining({ beadId: "t-rc01", message: "malformed slice label rc.01" }))
+    expect(findings).toContainEqual(expect.objectContaining({ beadId: "t-e1.3", rule: "epic-order" }))
+    expect(findings).toContainEqual(expect.objectContaining({ beadId: "t-g1", message: "invalid cut bead: a cut bead is a task, not gate" }))
+    // The gate's release_cut=rc.3 does not make it a second rc.3 cut.
+    expect(findings.some((finding) => finding.message.startsWith("more than one cut bead"))).toBe(false)
+  })
+
+  test("a ledger with release.current and no final cut is a finding, even with only backlog work", () => {
+    expect(analyze({ current: "1.0.0", issues: [issue("k", "task", ["release:backlog"])], edges: [] })).toEqual([
+      expect.objectContaining({ beadId: "cut:final", rule: "cut" }),
+    ])
   })
 
   test("a clean ledger has no findings", () => {
@@ -104,8 +121,8 @@ describe("release-slice analysis", () => {
   })
 
   test("reads enveloped list and config output", () => {
-    const enveloped = snapshotFrom({ schema_version: 1, data: FIXTURE.list }, "1.0.0")
-    expect(typeof enveloped === "string" ? enveloped : enveloped.issues.length).toBe(FIXTURE.list.length)
+    const enveloped = snapshotFrom({ schema_version: 1, data: LEDGER.list }, "1.0.0")
+    expect(typeof enveloped === "string" ? enveloped : enveloped.issues.length).toBe(LEDGER.list.length)
     expect(snapshotFrom({ nope: true })).toContain("array")
     expect(configValue({ key: "release.model", value: "rc" })).toBe("rc")
     expect(configValue({ schema_version: 1, data: { key: "release.model", value: "rc" } })).toBe("rc")
@@ -125,8 +142,23 @@ describe("release-slice analysis", () => {
 
 describe("scope", () => {
   test("is the cut's blocks edges minus its predecessor", () => {
-    expect(scope(clean(), 2)).toEqual({ slice: 2, cuts: ["c2"], cut: "c2", predecessor: "c1", scope: ["e", "b"], labelled: ["e", "b"], open: ["e", "b"] })
-    expect(scope(clean(), "final")).toEqual(expect.objectContaining({ cut: "cf", predecessor: "c2", scope: [], open: [] }))
+    expect(scope(clean(), 2)).toEqual({
+      slice: 2,
+      cuts: ["c2"],
+      cut: "c2",
+      predecessor: "c1",
+      previous: 1,
+      scope: ["e", "b"],
+      labelled: ["e", "b"],
+      open: ["e", "b"],
+    })
+    expect(scope(clean(), "final")).toEqual(expect.objectContaining({ cut: "cf", predecessor: "c2", previous: 2, scope: [], open: [] }))
+  })
+
+  test("a gate with release_cut metadata is no cut bead", () => {
+    const snapshot = clean()
+    snapshot.issues.push(issue("g", "gate", ["release:1.0.0"], { metadata: { release_cut: "rc.2" } }))
+    expect(scope(snapshot, 2).cuts).toEqual(["c2"])
   })
 })
 
@@ -150,6 +182,18 @@ describe("cut readiness", () => {
     expect(cutReadiness(snapshot, 2).blockers).toContain("labelled rc.2 without a cut edge: b")
     expect(cutReadiness(snapshot, 1).blockers).toEqual(["cut c1 is already closed"])
     expect(cutReadiness(snapshot, 3).blockers).toEqual(["no cut bead for rc.3 of 1.0.0"])
+  })
+
+  test("the final cut waits for the last slice in use, even when that slice has no cut, and refuses extra edges", () => {
+    const ready = cutReadiness(fixtureSnapshot(CASES.find((found) => found.name === "final-without-last-cut")), "final")
+    expect(ready.ok).toBe(false)
+    expect(ready.blockers).toEqual(["no single cut bead for rc.2", "cut edges to beads outside the final scope: t-c1, t-x"])
+  })
+
+  test("the final cut covers beads of the release that are in no rc slice", () => {
+    const snapshot = clean()
+    snapshot.issues.push(issue("r", "chore", ["release:1.0.0"], { status: "closed" }))
+    expect(cutReadiness(snapshot, "final").blockers).toContain("beads of the release in no rc slice without a cut edge: r")
   })
 })
 
@@ -216,9 +260,13 @@ describe("move planning", () => {
     snapshot.issues.push(issue("m", "molecule", ["rc.2", "release:1.0.0"]), issue("m.s", "task", [], { parent: "m" }))
     expect(planMove(snapshot, "m.s", 1)).toEqual({ ok: false, reason: expect.stringContaining("inside feature m") })
     expect(planMove(snapshot, "c2", 1)).toEqual({ ok: false, reason: expect.stringContaining("cut bead") })
-    expect(planMove(snapshot, "e", 1)).toEqual({ ok: false, reason: expect.stringContaining("open children would be later than epic e: b") })
+    expect(planMove(snapshot, "e", 1)).toEqual({ ok: false, reason: expect.stringContaining("children would be later than epic e: b") })
+    snapshot.issues.push(issue("z", "task", ["rc.2", "release:1.0.0"], { parent: "e", status: "closed" }))
+    for (const item of snapshot.issues) if (item.id === "b") item.labels = ["rc.1", "release:1.0.0"]
+    // A closed child counts too: the epic may not move earlier than it.
+    expect(planMove(snapshot, "e", 1)).toEqual({ ok: false, reason: expect.stringContaining("children would be later than epic e: z") })
     expect(planMove(snapshot, "b", 4, true)).toEqual({ ok: false, reason: expect.stringContaining("no cut bead for rc.4") })
-    expect(planMove(snapshot, "b", 2)).toEqual({ ok: true, writes: [], note: "b is already in rc.2" })
+    expect(planMove(snapshot, "b", 1)).toEqual({ ok: true, writes: [], note: "b is already in rc.1" })
     expect(planMove(snapshot, "nope", 2)).toEqual({ ok: false, reason: "no bead nope" })
   })
 

@@ -120,6 +120,23 @@ export function cutValue(issue: SliceIssue): number | "final" | "invalid" | unde
   return slice ?? "invalid"
 }
 
+/** Why a bead with `release_cut` metadata is not a valid cut bead: a task whose labels are `release:X.Y.Z` alone. */
+export function cutProblems(issue: SliceIssue): string[] {
+  const value = cutValue(issue)
+  if (value === undefined) return []
+  const problems: string[] = []
+  if (issue.type !== "task") problems.push(`a cut bead is a task, not ${issue.type || "an untyped bead"}`)
+  if (value === "invalid") problems.push(`${CUT_METADATA_KEY} must be rc.N or ${FINAL_CUT}`)
+  return [...problems, ...readSlice(issue.labels, true).problems]
+}
+
+/** The slice a valid cut bead cuts, or undefined for any other bead, an invalid cut record included. */
+export function validCut(issue: SliceIssue): number | "final" | undefined {
+  const value = cutValue(issue)
+  if (value === undefined || value === "invalid" || cutProblems(issue).length > 0) return undefined
+  return value
+}
+
 /** Lookups over one snapshot. */
 class Ledger {
   readonly byId = new Map<string, SliceIssue>()
@@ -150,9 +167,9 @@ class Ledger {
     return this.ancestors(id).find((issue) => issue.type === "epic")
   }
 
-  /** Cut beads of `release` whose `release_cut` is `slice`. */
+  /** Valid cut beads of `release` whose `release_cut` is `slice`. */
   cuts(slice: number | "final", release: string): SliceIssue[] {
-    return this.snapshot.issues.filter((issue) => cutValue(issue) === slice && issue.labels.includes(`release:${release}`))
+    return this.snapshot.issues.filter((issue) => validCut(issue) === slice && issue.labels.includes(`release:${release}`))
   }
 
   blocks(from: string): string[] {
@@ -169,6 +186,33 @@ class Ledger {
       })
       .map((issue) => issue.id)
   }
+
+  /** Non-cut beads that belong to `release` but to no rc slice: the final cut's own scope, normally empty. */
+  releaseOnly(release: string): string[] {
+    return this.snapshot.issues
+      .filter((issue) => cutValue(issue) === undefined && issue.labels.includes(`release:${release}`))
+      .filter((issue) => !issue.labels.some((label) => sliceNumber(label) !== undefined))
+      .map((issue) => issue.id)
+  }
+
+  /** Slice numbers of `release` in use: on a non-cut bead's labels or on a valid cut bead. */
+  slicesInUse(release: string): number[] {
+    const used = new Set<number>()
+    for (const issue of this.snapshot.issues) {
+      const cut = validCut(issue)
+      if (typeof cut === "number" && issue.labels.includes(`release:${release}`)) used.add(cut)
+      if (cutValue(issue) !== undefined) continue
+      const state = readSlice(issue.labels).state
+      if (state.kind === "sliced" && state.release === release) used.add(state.slice)
+    }
+    return [...used].sort((a, b) => a - b)
+  }
+
+  /** The slice whose cut precedes `slice`: `rc.(N-1)`, or for the final cut the last slice in use. */
+  previous(slice: number | "final", release: string): number | undefined {
+    if (slice === "final") return this.slicesInUse(release).at(-1)
+    return slice > 1 ? slice - 1 : undefined
+  }
 }
 
 export type SliceScope = {
@@ -176,23 +220,16 @@ export type SliceScope = {
   /** Every cut bead of the slice; exactly one is valid. */
   cuts: string[]
   cut?: string
-  /** The previous cut: `rc.(N-1)`'s, or the last candidate's for the final cut. */
+  /** The previous cut: `rc.(N-1)`'s, or for the final cut the cut of the last slice in use. */
   predecessor?: string
+  /** The slice of the predecessor, whether or not its cut exists. */
+  previous?: number
   /** The cut's `blocks` edges minus the predecessor. */
   scope: string[]
-  /** Beads labelled `rc.N` plus `release:<current>` (none for the final cut). */
+  /** Beads the scope must equal: labelled `rc.N` plus `release:<current>`, or for the final cut the beads of the release in no rc slice. */
   labelled: string[]
   /** Scope beads that are not closed, or that the snapshot does not hold. */
   open: string[]
-}
-
-function lastSlice(ledger: Ledger, release: string): number | undefined {
-  let last: number | undefined
-  for (const issue of ledger.snapshot.issues) {
-    const value = cutValue(issue)
-    if (typeof value === "number" && issue.labels.includes(`release:${release}`) && (last === undefined || value > last)) last = value
-  }
-  return last
 }
 
 function scopeOf(ledger: Ledger, slice: number | "final"): SliceScope {
@@ -200,11 +237,11 @@ function scopeOf(ledger: Ledger, slice: number | "final"): SliceScope {
   if (release === undefined) return { slice, cuts: [], scope: [], labelled: [], open: [] }
   const cuts = ledger.cuts(slice, release).map((issue) => issue.id)
   const cut = cuts.length === 1 ? cuts[0] : undefined
-  const previous = slice === "final" ? lastSlice(ledger, release) : slice > 1 ? slice - 1 : undefined
+  const previous = ledger.previous(slice, release)
   const before = previous === undefined ? [] : ledger.cuts(previous, release)
   const predecessor = before.length === 1 ? before[0]?.id : undefined
   const scope = cut === undefined ? [] : ledger.blocks(cut).filter((id) => id !== predecessor)
-  const labelled = slice === "final" ? [] : ledger.labelled(slice, release)
+  const labelled = slice === "final" ? ledger.releaseOnly(release) : ledger.labelled(slice, release)
   const open = scope.filter((id) => {
     const issue = ledger.byId.get(id)
     return issue === undefined || !closed(issue)
@@ -214,6 +251,7 @@ function scopeOf(ledger: Ledger, slice: number | "final"): SliceScope {
     cuts,
     ...(cut === undefined ? {} : { cut }),
     ...(predecessor === undefined ? {} : { predecessor }),
+    ...(previous === undefined ? {} : { previous }),
     scope,
     labelled,
     open,
@@ -225,9 +263,8 @@ export function scope(snapshot: LedgerSnapshot, slice: number | "final"): SliceS
   return scopeOf(new Ledger(snapshot), slice)
 }
 
-/** Beads labelled for the slice without a cut edge (`missing`), and cut edges to unlabelled beads (`extra`). */
+/** Beads the cut must cover without an edge (`missing`), and cut edges to beads it must not cover (`extra`). */
 export function scopeMismatch(found: SliceScope): { missing: string[]; extra: string[] } {
-  if (found.slice === "final") return { missing: [], extra: [] }
   const edges = new Set(found.scope)
   const labels = new Set(found.labelled)
   return { missing: found.labelled.filter((id) => !edges.has(id)), extra: found.scope.filter((id) => !labels.has(id)) }
@@ -259,15 +296,13 @@ function beadFindings(ledger: Ledger, issue: SliceIssue, current: string | undef
   }
   const cut = cutValue(issue)
   if (cut !== undefined) {
-    if (cut === "invalid")
+    for (const problem of cutProblems(issue).filter((text) => !grammar.has(text)))
       out.push({
         beadId: issue.id,
         rule: "cut",
-        message: `${CUT_METADATA_KEY} must be rc.N or ${FINAL_CUT}`,
-        fix: `bd update ${issue.id} --set-metadata ${CUT_METADATA_KEY}=rc.N`,
+        message: `invalid cut bead: ${problem}`,
+        fix: `a cut bead is a task with ${CUT_METADATA_KEY}=rc.N or ${FINAL_CUT} and the release:X.Y.Z label alone; repair it or bd update ${issue.id} --unset-metadata ${CUT_METADATA_KEY}`,
       })
-    for (const problem of readSlice(issue.labels, true).problems.filter((text) => !grammar.has(text)))
-      out.push({ beadId: issue.id, rule: "cut", message: problem, fix: "a cut bead carries release:X.Y.Z alone" })
     return
   }
   const root = ledger.featureRootAbove(issue.id)
@@ -282,17 +317,17 @@ function beadFindings(ledger: Ledger, issue: SliceIssue, current: string | undef
       })
     return
   }
-  if (closed(issue)) return
   const reading = readSlice(issue.labels)
+  const open = !closed(issue)
   const structural = reading.problems.filter((text) => !grammar.has(text))
-  if (structural.length > 0)
+  if (open && structural.length > 0)
     out.push({
       beadId: issue.id,
       rule: "slice",
       message: structural.join("; "),
       fix: `leave one rc.N label plus release:X.Y.Z, or ${BACKLOG_LABEL} alone (bd label remove / bd label add)`,
     })
-  else if (reading.state.kind === "none" && SLICED_TYPES.has(issue.type))
+  else if (open && reading.state.kind === "none" && SLICED_TYPES.has(issue.type))
     out.push({
       beadId: issue.id,
       rule: "slice",
@@ -301,7 +336,7 @@ function beadFindings(ledger: Ledger, issue: SliceIssue, current: string | undef
     })
   const state = reading.state
   if (state.kind !== "sliced") return
-  if (current !== undefined && state.release !== current)
+  if (open && current !== undefined && state.release !== current)
     out.push({
       beadId: issue.id,
       rule: "release-current",
@@ -324,17 +359,8 @@ function beadFindings(ledger: Ledger, issue: SliceIssue, current: string | undef
 }
 
 function cutFindings(ledger: Ledger, current: string, out: Finding[]): void {
-  const used = new Set<number>()
-  for (const issue of ledger.snapshot.issues) {
-    const value = cutValue(issue)
-    if (typeof value === "number" && issue.labels.includes(`release:${current}`)) used.add(value)
-    if (value !== undefined) continue
-    const state = readSlice(issue.labels).state
-    if (state.kind === "sliced" && state.release === current) used.add(state.slice)
-  }
-  const finals = ledger.cuts("final", current)
-  if (used.size === 0 && finals.length === 0) return
-  const slices: Array<number | "final"> = [...[...used].sort((a, b) => a - b), "final"]
+  // An rc ledger with release.current always plans a final cut, even with only backlog work.
+  const slices: Array<number | "final"> = [...ledger.slicesInUse(current), "final"]
   for (const slice of slices) {
     const found = scopeOf(ledger, slice)
     const name = sliceName(slice)
@@ -359,10 +385,13 @@ function cutFindings(ledger: Ledger, current: string, out: Finding[]): void {
       out.push({
         beadId: id,
         rule: "cut-scope",
-        message: `cut ${cut} of ${name} blocks on it but it is not labelled ${name},release:${current}`,
-        fix: `bd dep remove ${cut} ${id}, or label it ${name},release:${current}`,
+        message:
+          slice === "final"
+            ? `final cut ${cut} blocks on it but it belongs to an rc slice or to no part of ${current}`
+            : `cut ${cut} of ${name} blocks on it but it is not labelled ${name},release:${current}`,
+        fix: slice === "final" ? `bd dep remove ${cut} ${id}` : `bd dep remove ${cut} ${id}, or label it ${name},release:${current}`,
       })
-    const previous = slice === "final" ? lastSlice(ledger, current) : slice > 1 ? slice - 1 : undefined
+    const previous = found.previous
     if (previous === undefined) continue
     if (found.predecessor === undefined) {
       out.push({
@@ -419,7 +448,7 @@ export function cutReadiness(snapshot: LedgerSnapshot, slice: number | "final"):
   }
   const cut = ledger.byId.get(found.cut)
   if (cut !== undefined && closed(cut)) blockers.push(`cut ${found.cut} is already closed`)
-  const previous = slice === "final" ? lastSlice(ledger, snapshot.current) : slice > 1 ? slice - 1 : undefined
+  const previous = found.previous
   if (previous !== undefined) {
     if (found.predecessor === undefined) blockers.push(`no single cut bead for rc.${previous}`)
     else {
@@ -430,8 +459,8 @@ export function cutReadiness(snapshot: LedgerSnapshot, slice: number | "final"):
     }
   }
   const { missing, extra } = scopeMismatch(found)
-  if (missing.length > 0) blockers.push(`labelled ${name} without a cut edge: ${missing.join(", ")}`)
-  if (extra.length > 0) blockers.push(`cut edges to beads not labelled ${name}: ${extra.join(", ")}`)
+  if (missing.length > 0) blockers.push(`${slice === "final" ? "beads of the release in no rc slice" : `labelled ${name}`} without a cut edge: ${missing.join(", ")}`)
+  if (extra.length > 0) blockers.push(`cut edges to beads outside the ${name} scope: ${extra.join(", ")}`)
   if (found.open.length > 0) blockers.push(`open scope beads: ${found.open.join(", ")}`)
   return { ...base, ok: blockers.length === 0, blockers }
 }
@@ -487,20 +516,20 @@ function planOne(ledger: Ledger, id: string, to: number | "backlog", raiseEpic: 
       notes.push(raised.note)
     }
   }
-  // Moving an epic earlier, or to the backlog, must not leave an open child later than it.
+  // Moving an epic earlier, or to the backlog, must not leave a child, closed or open, later than it.
   const targetState: SliceState = to === "backlog" ? { kind: "backlog" } : { kind: "sliced", slice: to, release: current }
   const later =
     issue.type !== "epic"
       ? []
       : ledger.snapshot.issues.filter(
           (child) =>
-            !closed(child) &&
+            cutValue(child) === undefined &&
             ledger.nearestEpic(child.id)?.id === id &&
             ledger.featureRootAbove(child.id) === undefined &&
             laterThan(readSlice(child.labels).state, targetState),
         )
   if (later.length > 0)
-    return { ok: false, reason: `open children would be later than epic ${id}: ${later.map((child) => child.id).join(", ")}; move them first` }
+    return { ok: false, reason: `children would be later than epic ${id}: ${later.map((child) => child.id).join(", ")}; move them first` }
   const cutA = from.kind === "sliced" ? cutFor(ledger, from.slice) : undefined
   if (cutA !== undefined && "reason" in cutA) return { ok: false, reason: cutA.reason }
   const cutB = to === "backlog" ? undefined : cutFor(ledger, to)

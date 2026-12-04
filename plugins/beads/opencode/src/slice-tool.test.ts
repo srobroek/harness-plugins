@@ -37,7 +37,7 @@ test("beads_slice asks the host's permission for a move, then writes in the sess
   const result = await execute({ action: "move", id: "k", to: "rc.1" }, context)
   expect(result.metadata).toMatchObject({ ok: true, action: "move" })
   expect(seen).toEqual([["/repo", "opencode/test"]])
-  expect(fake.asserts.at(-1)).toMatchObject({ action: SLICE_TOOL, resources: ["k"], metadata: { action: "move" } })
+  expect(fake.asserts.at(-1)).toMatchObject({ action: SLICE_TOOL, resources: ["k", "c1"], metadata: { action: "move" } })
   expect(calls.filter((call) => call[0] === "label" || call[0] === "dep")).toEqual([
     ["label", "remove", "k", "release:backlog"],
     ["label", "add", "k", "rc.1,release:1.0.0"],

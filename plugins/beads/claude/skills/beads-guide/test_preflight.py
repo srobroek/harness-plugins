@@ -254,13 +254,30 @@ def ledger_answers(config: dict[str, str], rows: list) -> object:
 @unittest.skipUnless(FIXTURE_PATH.is_file(), "the shared release-slices fixture ships only in the source tree")
 class ReleaseSlicesTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+        self.cases = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))["cases"]
+        self.fixture = self.cases[0]
 
     def test_fixture_findings_match_the_typescript_analysis(self) -> None:
-        snapshot = preflight.snapshot_from(self.fixture["list"], self.fixture["config"]["release.current"])
-        self.assertIsInstance(snapshot, dict)
-        pairs = [[item["beadId"], item["rule"]] for item in preflight.analyze_slices(snapshot)]
-        self.assertEqual(pairs, self.fixture["expected"])
+        for case in self.cases:
+            with self.subTest(case=case["name"]):
+                snapshot = preflight.snapshot_from(case["list"], case["config"]["release.current"])
+                self.assertIsInstance(snapshot, dict)
+                pairs = [[item["beadId"], item["rule"]] for item in preflight.analyze_slices(snapshot)]
+                self.assertEqual(pairs, case["expected"])
+
+    def test_the_fixture_covers_rc01_a_closed_later_child_and_a_gate_posing_as_a_cut(self) -> None:
+        findings = preflight.analyze_slices(preflight.snapshot_from(self.fixture["list"], "1.0.0"))
+        messages = {(item["beadId"], item["message"]) for item in findings}
+        self.assertIn(("t-rc01", "malformed slice label rc.01"), messages)
+        self.assertIn(("t-g1", "invalid cut bead: a cut bead is a task, not gate"), messages)
+        self.assertIn(["t-e1.3", "epic-order"], [[item["beadId"], item["rule"]] for item in findings])
+        self.assertFalse([item for item in findings if item["message"].startswith("more than one cut bead")])
+
+    def test_label_grammar_matches_the_typescript_grammar(self) -> None:
+        self.assertEqual(preflight.label_problem("rc.01"), "malformed slice label rc.01")
+        self.assertEqual(preflight.label_problem("rc.0"), "malformed slice label rc.0")
+        self.assertIsNone(preflight.label_problem("rc.10"))
+        self.assertTrue(preflight.is_release_label("rc.01"))
 
     def test_feature_and_molecule_both_root_a_feature(self) -> None:
         for kind in ("feature", "molecule"):
@@ -291,9 +308,32 @@ class ReleaseSlicesTests(unittest.TestCase):
 
     def test_passes_a_clean_ledger(self) -> None:
         config = {"release.model": "rc", "release.current": "1.0.0"}
-        with patch.object(preflight, "run_bd", side_effect=ledger_answers(config, [])):
+        final_cut = {"id": "t-cf", "issue_type": "task", "status": "open", "labels": ["release:1.0.0"], "metadata": {"release_cut": "final"}}
+        with patch.object(preflight, "run_bd", side_effect=ledger_answers(config, [final_cut])):
             outcome = preflight.check_release_slices({})
-        self.assertEqual(outcome, {"status": "pass", "detail": "no release-slice findings among 0 beads", "fix": None})
+        self.assertEqual(outcome, {"status": "pass", "detail": "no release-slice findings among 1 beads", "fix": None})
+        with patch.object(preflight, "run_bd", side_effect=ledger_answers(config, [])):
+            empty = preflight.check_release_slices({})
+        self.assertTrue(empty["detail"].startswith("1 release-slice finding(s); first: cut:final [cut] "))
+
+    def test_a_failed_config_read_is_warn_or_fail_never_skip(self) -> None:
+        failing = preflight.CommandResult(1, "", "config table is locked", command=("bd", "config"))
+        with patch.object(preflight, "run_bd", return_value=failing):
+            unknown = preflight.check_release_slices({})
+            answered = preflight.check_release_slices({"info_command": preflight.CommandResult(0, "{}", "")})
+        self.assertEqual(
+            unknown,
+            {
+                "status": "warn",
+                "detail": "bd config get release.model --json failed: config table is locked",
+                "fix": "bd config get release.model --json",
+            },
+        )
+        self.assertEqual(answered["status"], "fail")
+        garbled = preflight.CommandResult(0, "not json", "")
+        with patch.object(preflight, "run_bd", return_value=garbled):
+            outcome = preflight.check_release_slices({"info_command": preflight.CommandResult(0, "{}", "")})
+        self.assertEqual(outcome["detail"], "bd config get release.model --json returned unparseable JSON")
 
     def test_reads_enveloped_config(self) -> None:
         self.assertEqual(preflight.config_value({"schema_version": 1, "data": {"value": "rc"}}), "rc")

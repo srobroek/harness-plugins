@@ -293,11 +293,13 @@ describe("beads preflight report", () => {
 })
 
 describe("release-slices check", () => {
-  const fixture = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "release-slices.json"), "utf8")) as {
+  const cases = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "release-slices.json"), "utf8")).cases as Array<{
+    name: string
     config: Record<string, string>
     list: unknown[]
     expected: Array<[string, string]>
-  }
+  }>
+  const fixture = cases[0] as (typeof cases)[number]
   /** Deps answering the config keys from `config` and the list from `list`. */
   const ledger = (config: Record<string, string>, list: unknown[]) =>
     fake((command) => {
@@ -326,10 +328,29 @@ describe("release-slices check", () => {
 
   test("passes a clean ledger and fails an unreadable list", async () => {
     const config = { "release.model": "rc", "release.current": "1.0.0" }
-    expect(await checkReleaseSlices({}, ledger(config, []))).toEqual({ status: "pass", detail: "no release-slice findings among 0 beads", fix: null })
+    const finalCut = { id: "t-cf", issue_type: "task", status: "open", labels: ["release:1.0.0"], metadata: { release_cut: "final" } }
+    expect(await checkReleaseSlices({}, ledger(config, [finalCut]))).toEqual({
+      status: "pass",
+      detail: "no release-slice findings among 1 beads",
+      fix: null,
+    })
+    expect((await checkReleaseSlices({}, ledger(config, []))).detail).toStartWith("1 release-slice finding(s); first: cut:final [cut] ")
     const broken = fake((command) =>
       command[1] === "config" ? commandResult(0, '{"value":"rc"}', "") : commandResult(0, "not json", ""),
     )
     expect((await checkReleaseSlices({}, broken)).status).toBe("fail")
+  })
+
+  test("a config read that fails is a warn, or a fail once the store answered; never a skip", async () => {
+    const failing = fake(() => commandResult(1, "", "config table is locked"))
+    expect(await checkReleaseSlices({}, failing)).toEqual({
+      status: "warn",
+      detail: "bd config get release.model --json failed: config table is locked",
+      fix: "bd config get release.model --json",
+    })
+    const answered = { infoCommand: commandResult(0, "{}", "") }
+    expect((await checkReleaseSlices(answered, failing)).status).toBe("fail")
+    const garbled = fake(() => commandResult(0, "not json", ""))
+    expect((await checkReleaseSlices(answered, garbled)).detail).toBe("bd config get release.model --json returned unparseable JSON")
   })
 })

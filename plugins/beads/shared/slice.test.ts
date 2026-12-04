@@ -38,8 +38,11 @@ const CLEAN = [
 
 type Fake = SliceDeps & { calls: string[][]; authorized: string[][] }
 
-/** A ledger answering from `list`, enveloped as the plugin's bd runner asks; writes succeed unless `fail` names one. */
-function fake(options: { model?: string; list?: unknown[]; fail?: string; tags?: string } = {}): Fake {
+/**
+ * A ledger answering from `list`, enveloped as the plugin's bd runner asks; writes succeed unless `fail` names one.
+ * `afterApproval` is the list bd answers once the host has approved, as if the ledger changed meanwhile.
+ */
+function fake(options: { model?: string; list?: unknown[]; afterApproval?: unknown[]; fail?: string; tags?: string } = {}): Fake {
   const calls: string[][] = []
   const authorized: string[][] = []
   const envelope = (data: unknown): BdRunResult => ({ output: JSON.stringify({ schema_version: 1, data }) })
@@ -52,7 +55,8 @@ function fake(options: { model?: string; list?: unknown[]; fail?: string; tags?:
         const key = args[2]
         return envelope({ key, value: key === "release.model" ? (options.model ?? "rc") : "1.0.0" })
       }
-      if (args[0] === "list") return envelope(options.list ?? CLEAN)
+      if (args[0] === "list")
+        return envelope(authorized.length > 0 && options.afterApproval !== undefined ? options.afterApproval : (options.list ?? CLEAN))
       if (options.fail !== undefined && args.join(" ").startsWith(options.fail)) return { failure: "bd exited with code 1: boom" }
       return { output: "" }
     },
@@ -100,7 +104,31 @@ describe("beads_slice", () => {
       ["label", "add", "b", "release:backlog"],
       ["dep", "remove", "c2", "b"],
     ])
-    expect(deps.authorized).toEqual([["b", "bd label remove b rc.2,release:1.0.0", "bd label add b release:backlog", "bd dep remove c2 b"]])
+    expect(deps.authorized).toEqual([["b", "c2", "bd label remove b rc.2,release:1.0.0", "bd label add b release:backlog", "bd dep remove c2 b"]])
+  })
+
+  test("move with raiseEpic asks once for every bead it changes and names the bead whose write fails", async () => {
+    const list = [...CLEAN, { id: "c3", issue_type: "task", status: "open", labels: ["release:1.0.0"], metadata: { release_cut: "rc.3" } }]
+    const deps = fake({ list, fail: "label add b" })
+    const result = await runSlice({ action: "move", id: "b", to: "rc.3", raiseEpic: true }, deps)
+    expect(deps.authorized.map((entry) => entry.filter((item) => !item.startsWith("bd ")))).toEqual([["e", "c2", "c3", "b"]])
+    expect(result.metadata).toEqual(
+      expect.objectContaining({
+        ok: false,
+        failedBead: "b",
+        error: "write to b failed: bd label add b rc.3: bd exited with code 1: boom",
+        ran: ["bd label remove e rc.2", "bd label add e rc.3", "bd dep remove c2 e", "bd dep add c3 e", "bd label remove b rc.2"],
+        repair: ["bd show b --json", "bd dep list b --direction up --json", "bd label add b rc.3", "bd dep remove c2 b", "bd dep add c3 b"],
+      }),
+    )
+  })
+
+  test("move writes nothing when the ledger changed after approval", async () => {
+    const moved = CLEAN.map((item) => (item.id === "b" ? { ...item, labels: ["release:backlog"] } : item))
+    const deps = fake({ afterApproval: moved })
+    const result = await runSlice({ action: "move", id: "b", to: "backlog" }, deps)
+    expect(result.metadata.error).toContain("the ledger changed after approval")
+    expect(writes(deps)).toEqual([])
   })
 
   test("move stops at the first failed write and returns the repair commands", async () => {
@@ -111,6 +139,7 @@ describe("beads_slice", () => {
         ok: false,
         ran: ["bd label remove b rc.2,release:1.0.0"],
         failed: "bd label add b release:backlog",
+        failedBead: "b",
         remaining: ["bd label add b release:backlog", "bd dep remove c2 b"],
         repair: ["bd show b --json", "bd dep list b --direction up --json", "bd label add b release:backlog", "bd dep remove c2 b"],
       }),
@@ -161,6 +190,25 @@ describe("beads_slice", () => {
       ["close", "c2", "--reason", "Cut v1.0.0-rc.2, released at https://example.test/r"],
     ])
     expect(deps.authorized[0]?.[0]).toBe("c2")
+  })
+
+  test("cut refuses a tag that does not name the slice of release.current", async () => {
+    const deps = fake({ list: closedList, tags: "abc123\trefs/tags/v9.9.9\n" })
+    const result = await runSlice({ action: "cut", slice: "rc.2", tag: "v9.9.9", url: "https://example.test/r" }, deps)
+    expect(result.metadata.error).toBe("tag must be v1.0.0-rc.2 for this cut, not v9.9.9")
+    expect(deps.calls.some((call) => call[0] === "git")).toBe(false)
+    expect(writes(deps)).toEqual([])
+  })
+
+  test("cut checks readiness again after the remote lookup and approval, and writes nothing when it no longer holds", async () => {
+    const reopened = closedList.map((item) => (item.id === "b" ? { ...item, status: "open" } : item))
+    const deps = fake({ list: closedList, afterApproval: reopened, tags: "abc123\trefs/tags/v1.0.0-rc.2\n" })
+    const result = await runSlice({ action: "cut", slice: "rc.2", tag: "v1.0.0-rc.2", url: "https://example.test/r" }, deps)
+    expect(result.metadata).toEqual(
+      expect.objectContaining({ ok: false, readiness: expect.objectContaining({ blockers: ["open scope beads: b"] }) }),
+    )
+    expect(deps.authorized).toHaveLength(1)
+    expect(writes(deps)).toEqual([])
   })
 
   test("cut validates its input", async () => {

@@ -455,7 +455,7 @@ describe("beads_slice tool", () => {
 
   test("a ledger without release.model rc is a tool error, read with the session's actor", async () => {
     const seen: Array<string | undefined> = []
-    const { tools } = setup({}, { slice: sliceDeps(seen, "semver") })
+    const { tools } = setup({ slice: sliceDeps(seen, "semver") })
     const tool = tools.find((candidate) => candidate.name === "beads_slice")
     await expect(tool?.execute("t-s1", { action: "check" }, undefined, undefined, ctxFor(CHILD) as never)).rejects.toThrow(
       "does not use release slices",
@@ -464,7 +464,7 @@ describe("beads_slice tool", () => {
   })
 
   test("a readiness-only cut answers with its blockers instead of failing", async () => {
-    const { tools } = setup({}, { slice: (_cwd, _env) => ({
+    const { tools } = setup({ slice: (_cwd: string, _env: NodeJS.ProcessEnv) => ({
       bd: async (args: string[]) =>
         args[0] === "list" ? { output: "[]" } : { output: JSON.stringify({ key: args[2], value: args[2] === "release.model" ? "rc" : "1.0.0" }) },
       git: async () => ({ output: "" }),

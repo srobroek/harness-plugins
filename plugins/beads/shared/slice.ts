@@ -51,7 +51,15 @@ export type SliceDeps = {
   authorize?: (action: "move" | "cut", beads: string[], commands: string[]) => Promise<void>
 }
 
-export type WriteReport = { ran: string[]; failed?: string; error?: string; remaining?: string[]; repair?: string[] }
+export type WriteReport = {
+  ran: string[]
+  failed?: string
+  /** The bead whose write failed; `repair` reads it first. */
+  failedBead?: string
+  error?: string
+  remaining?: string[]
+  repair?: string[]
+}
 
 export type SliceDetails = {
   ok: boolean
@@ -118,16 +126,33 @@ export async function readSnapshot(deps: SliceDeps): Promise<LedgerSnapshot | st
   return snapshotFrom(parseTrailingJson(list.output), current)
 }
 
-/** Run `writes` in order, stopping at the first failure; `repair` reads the bead and lists what is left. */
-export async function runWrites(deps: SliceDeps, writes: readonly string[][], bead: string): Promise<WriteReport> {
+/** The bead a write changes: the labelled bead, the bead a cut edge points at, or the cut bead updated or closed. */
+export function writeBead(write: readonly string[]): string {
+  return (write[0] === "dep" ? write[3] : write[0] === "label" ? write[2] : write[1]) ?? ""
+}
+
+/** Every bead a list of writes changes, in first-write order: a moved bead, its epic, and the cut beads whose edges move. */
+export function changedBeads(writes: readonly string[][]): string[] {
+  const beads = new Set<string>()
+  for (const write of writes) {
+    beads.add(writeBead(write))
+    if (write[0] === "dep" && write[2] !== undefined) beads.add(write[2])
+  }
+  return [...beads]
+}
+
+/** Run `writes` in order, stopping at the first failure; `repair` reads the bead whose write failed and lists what is left. */
+export async function runWrites(deps: SliceDeps, writes: readonly string[][]): Promise<WriteReport> {
   const ran: string[] = []
   for (const [index, write] of writes.entries()) {
     const result = await deps.bd([...write])
     if ("failure" in result) {
+      const bead = writeBead(write)
       const remaining = writes.slice(index).map(bdCommand)
       return {
         ran,
         failed: bdCommand(write),
+        failedBead: bead,
         error: result.failure,
         remaining,
         repair: [bdCommand(["show", bead, "--json"]), bdCommand(["dep", "list", bead, "--direction", "up", "--json"]), ...remaining],
@@ -138,6 +163,13 @@ export async function runWrites(deps: SliceDeps, writes: readonly string[][], be
   return { ran }
 }
 
+/** The tag a cut must name: `v<release>-rc.N`, or `v<release>` for the final cut. */
+export function expectedTag(release: string, slice: number | "final"): string {
+  return slice === "final" ? `v${release}` : `v${release}-rc.${slice}`
+}
+
+const sameWrites = (a: readonly string[][], b: readonly string[][]): boolean => JSON.stringify(a) === JSON.stringify(b)
+
 type Input = { action?: unknown; id?: unknown; to?: unknown; raiseEpic?: unknown; slice?: unknown; tag?: unknown; url?: unknown }
 
 async function move(input: Input, deps: SliceDeps): Promise<SliceOutcome> {
@@ -145,15 +177,29 @@ async function move(input: Input, deps: SliceDeps): Promise<SliceOutcome> {
   const to = moveTarget(input.to)
   if (to === undefined) return refuse("move", "move needs to: rc.N or backlog")
   if (input.raiseEpic !== undefined && typeof input.raiseEpic !== "boolean") return refuse("move", "raiseEpic must be a boolean")
+  const id = input.id
+  const raise = input.raiseEpic === true
   const snapshot = await readSnapshot(deps)
   if (typeof snapshot === "string") return refuse("move", snapshot)
-  const plan = planMove(snapshot, input.id, to, input.raiseEpic === true)
+  const plan = planMove(snapshot, id, to, raise)
   if (!plan.ok) return refuse("move", plan.reason)
   if (plan.writes.length === 0) return outcome({ ok: true, action: "move", note: plan.note, ran: [] })
-  await deps.authorize?.("move", [input.id], plan.writes.map(bdCommand))
-  const report = await runWrites(deps, plan.writes, input.id)
+  await deps.authorize?.("move", changedBeads(plan.writes), plan.writes.map(bdCommand))
+  // The ledger may change while the host asks; write only the plan that was approved.
+  const fresh = await readSnapshot(deps)
+  if (typeof fresh === "string") return refuse("move", fresh)
+  const replanned = planMove(fresh, id, to, raise)
+  if (!replanned.ok || !sameWrites(replanned.writes, plan.writes))
+    return refuse("move", `the ledger changed after approval; nothing was written${replanned.ok ? "" : `: ${replanned.reason}`}`)
+  const report = await runWrites(deps, plan.writes)
   const failed = report.failed !== undefined
-  return outcome({ ok: !failed, action: "move", note: plan.note, ...(failed ? { error: `write failed: ${report.failed}` } : {}), ...report })
+  return outcome({
+    ok: !failed,
+    action: "move",
+    note: plan.note,
+    ...report,
+    ...(failed ? { error: `write to ${report.failedBead} failed: ${report.failed}: ${report.error}` } : {}),
+  })
 }
 
 async function cut(input: Input, deps: SliceDeps): Promise<SliceOutcome> {
@@ -168,8 +214,10 @@ async function cut(input: Input, deps: SliceDeps): Promise<SliceOutcome> {
   const readiness = cutReadiness(snapshot, slice)
   if (typeof tag !== "string" || typeof url !== "string")
     return outcome({ ok: readiness.ok, action: "cut", readiness, ...(readiness.ok ? {} : { error: "the slice is not ready to cut" }) })
-  if (!readiness.ok || readiness.cut === undefined)
+  if (!readiness.ok || readiness.cut === undefined || snapshot.current === undefined)
     return outcome({ ok: false, action: "cut", readiness, error: "the slice is not ready to cut; nothing was written" })
+  const wanted = expectedTag(snapshot.current, slice)
+  if (tag !== wanted) return outcome({ ok: false, action: "cut", readiness, error: `tag must be ${wanted} for this cut, not ${tag}` })
   const ref = `refs/tags/${tag}`
   const remote = await deps.git(["ls-remote", "--tags", "origin", ref])
   if ("failure" in remote) return outcome({ ok: false, action: "cut", readiness, error: `git ls-remote --tags origin ${ref}: ${remote.failure}` })
@@ -181,9 +229,21 @@ async function cut(input: Input, deps: SliceDeps): Promise<SliceOutcome> {
     ["close", id, "--reason", `Cut ${tag}, released at ${url}`],
   ]
   await deps.authorize?.("cut", [id], writes.map(bdCommand))
-  const report = await runWrites(deps, writes, id)
+  // Readiness can change during the remote lookup and the prompt; check it again right before writing.
+  const fresh = await readSnapshot(deps)
+  if (typeof fresh === "string") return refuse("cut", fresh)
+  const recheck = cutReadiness(fresh, slice)
+  if (!recheck.ok || recheck.cut !== id || fresh.current !== snapshot.current)
+    return outcome({ ok: false, action: "cut", readiness: recheck, error: "the slice is no longer ready to cut; nothing was written" })
+  const report = await runWrites(deps, writes)
   const failed = report.failed !== undefined
-  return outcome({ ok: !failed, action: "cut", readiness, ...(failed ? { error: `write failed: ${report.failed}` } : {}), ...report })
+  return outcome({
+    ok: !failed,
+    action: "cut",
+    readiness: recheck,
+    ...report,
+    ...(failed ? { error: `write to ${report.failedBead} failed: ${report.failed}: ${report.error}` } : {}),
+  })
 }
 
 /** `beads_slice` for any host: check the input, read the ledger, then check, move or cut. */

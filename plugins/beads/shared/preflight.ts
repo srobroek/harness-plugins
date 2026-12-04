@@ -549,15 +549,21 @@ export async function checkRemoteSync(state: PreflightState, deps: PreflightDeps
 /** How many findings a failed `release-slices` check names. */
 export const RELEASE_FINDINGS_SHOWN = 3
 
-/** The value of `bd config get KEY --json`, or the outcome that stops the check. */
+/**
+ * The value of `bd config get KEY --json`, or the outcome that stops the check. A read that fails
+ * is a `fail` when the store answered `bd info` earlier, else a `warn`; only a value read is a skip.
+ */
 async function releaseConfig(key: string, state: PreflightState, deps: PreflightDeps): Promise<string | undefined | CheckOutcome> {
   const command = await runBd(["config", "get", key, "--json"], timeoutFor(state), deps)
-  if (command.timedOut) return timeoutResult(command)
-  if (command.returncode !== 0) return result("skip", `bd config get ${key} --json failed: ${detailError(command)}`)
+  const storeAnswered = state.infoCommand?.returncode === 0
+  if (command.timedOut) return timeoutResult(command, { storeReachable: storeAnswered })
+  const failed = storeAnswered ? "fail" : "warn"
+  const name = `bd config get ${key} --json`
+  if (command.returncode !== 0) return result(failed, `${name} failed: ${detailError(command)}`, name)
   try {
     return configValue(parseJson(command.stdout))
   } catch {
-    return result("skip", `bd config get ${key} --json returned unparseable JSON`)
+    return result(failed, `${name} returned unparseable JSON`, name)
   }
 }
 

@@ -76,6 +76,9 @@ describe("release label grammar", () => {
   test("names a label's own grammar problem", () => {
     expect(labelProblem("rc1")).toBe("deprecated label rc1")
     expect(labelProblem("release:3.0")).toBe("malformed release label release:3.0")
+    expect(labelProblem("rc.01")).toBe("malformed slice label rc.01")
+    expect(labelProblem("rc.0")).toBe("malformed slice label rc.0")
+    expect(isReleaseLabel("rc.01")).toBe(true)
     for (const label of ["rc.1", "release:3.0.0", "release:backlog", "area:cli"]) expect(labelProblem(label)).toBeUndefined()
   })
 

@@ -558,6 +558,8 @@ FEATURE_ROOT_TYPES = frozenset({"feature", "molecule"})
 SLICED_TYPES = frozenset({"epic", "bug", "task"}) | FEATURE_ROOT_TYPES
 SLICE_LABEL = re.compile(r"rc\.([1-9][0-9]*)")
 RELEASE_LABEL = re.compile(r"release:([0-9]+\.[0-9]+\.[0-9]+)")
+# rc. and digits that SLICE_LABEL refuses: rc.0, rc.01.
+SLICE_SHAPED = re.compile(r"rc\.[0-9]+")
 DEPRECATED_LABELS = (
     re.compile(r"rc[0-9]+"),
     re.compile(r"rc\.?[0-9]+-candidate"),
@@ -587,6 +589,7 @@ def is_release_label(label: str) -> bool:
         slice_number(label) is not None
         or release_version(label) is not None
         or label.startswith("release:")
+        or SLICE_SHAPED.fullmatch(label) is not None
         or is_deprecated_slice_label(label)
     )
 
@@ -594,6 +597,8 @@ def is_release_label(label: str) -> bool:
 def label_problem(label: str) -> str | None:
     if is_deprecated_slice_label(label):
         return f"deprecated label {label}"
+    if SLICE_SHAPED.fullmatch(label) and slice_number(label) is None:
+        return f"malformed slice label {label}"
     if label.startswith("release:") and label != BACKLOG_LABEL and release_version(label) is None:
         return f"malformed release label {label}"
     return None
@@ -705,6 +710,26 @@ def cut_value(issue: dict[str, Any]) -> int | str | None:
     return number if number is not None else "invalid"
 
 
+def cut_problems(issue: dict[str, Any]) -> list[str]:
+    """Why a bead with release_cut metadata is not a valid cut bead: a task whose labels are release:X.Y.Z alone."""
+    value = cut_value(issue)
+    if value is None:
+        return []
+    problems: list[str] = []
+    if issue["type"] != "task":
+        problems.append(f"a cut bead is a task, not {issue['type'] or 'an untyped bead'}")
+    if value == "invalid":
+        problems.append(f"{CUT_METADATA_KEY} must be rc.N or {FINAL_CUT}")
+    return problems + read_slice(issue["labels"], True)[1]
+
+
+def valid_cut(issue: dict[str, Any]) -> int | str | None:
+    value = cut_value(issue)
+    if value is None or value == "invalid" or cut_problems(issue):
+        return None
+    return value
+
+
 def slice_name(number: int | str) -> str:
     return FINAL_CUT if number == FINAL_CUT else f"rc.{number}"
 
@@ -735,7 +760,7 @@ class SliceLedger:
         return next((issue for issue in self.ancestors(issue_id) if issue["type"] == "epic"), None)
 
     def cuts(self, number: int | str, release: str) -> list[dict[str, Any]]:
-        return [issue for issue in self.snapshot["issues"] if cut_value(issue) == number and f"release:{release}" in issue["labels"]]
+        return [issue for issue in self.snapshot["issues"] if valid_cut(issue) == number and f"release:{release}" in issue["labels"]]
 
     def blocks(self, source: str) -> list[str]:
         return [edge["to"] for edge in self.snapshot["edges"] if edge["from"] == source and edge["type"] == "blocks"]
@@ -750,17 +775,33 @@ class SliceLedger:
                 found.append(issue["id"])
         return found
 
-    def last_slice(self, release: str) -> int | None:
-        numbers = [
-            value
+    def release_only(self, release: str) -> list[str]:
+        """Non-cut beads of release in no rc slice: the final cut's own scope, normally empty."""
+        return [
+            issue["id"]
             for issue in self.snapshot["issues"]
-            if isinstance(value := cut_value(issue), int) and f"release:{release}" in issue["labels"]
+            if cut_value(issue) is None
+            and f"release:{release}" in issue["labels"]
+            and not any(slice_number(label) is not None for label in issue["labels"])
         ]
-        return max(numbers) if numbers else None
+
+    def slices_in_use(self, release: str) -> list[int]:
+        used: set[int] = set()
+        for issue in self.snapshot["issues"]:
+            cut = valid_cut(issue)
+            if isinstance(cut, int) and f"release:{release}" in issue["labels"]:
+                used.add(cut)
+            if cut_value(issue) is not None:
+                continue
+            state, _ = read_slice(issue["labels"])
+            if state["kind"] == "sliced" and state["release"] == release:
+                used.add(state["slice"])
+        return sorted(used)
 
     def previous(self, number: int | str, release: str) -> int | None:
         if number == FINAL_CUT:
-            return self.last_slice(release)
+            used = self.slices_in_use(release)
+            return used[-1] if used else None
         return number - 1 if isinstance(number, int) and number > 1 else None
 
     def scope(self, number: int | str) -> dict[str, Any]:
@@ -771,7 +812,7 @@ class SliceLedger:
         before = self.cuts(previous, release) if previous is not None else []
         predecessor = before[0]["id"] if len(before) == 1 else None
         scope = [target for target in self.blocks(cut) if target != predecessor] if cut else []
-        labelled = self.labelled(number, release) if isinstance(number, int) else []
+        labelled = self.labelled(number, release) if isinstance(number, int) else self.release_only(release)
         return {"cuts": cuts, "cut": cut, "predecessor": predecessor, "previous": previous, "scope": scope, "labelled": labelled}
 
 
@@ -801,11 +842,16 @@ def bead_findings(ledger: SliceLedger, issue: dict[str, Any], current: str | Non
         out.append(finding(issue_id, "label-grammar", problem, f"bd label remove {issue_id} {label}"))
     cut = cut_value(issue)
     if cut is not None:
-        if cut == "invalid":
-            out.append(finding(issue_id, "cut", f"{CUT_METADATA_KEY} must be rc.N or {FINAL_CUT}", f"bd update {issue_id} --set-metadata {CUT_METADATA_KEY}=rc.N"))
-        for problem in read_slice(issue["labels"], True)[1]:
+        for problem in cut_problems(issue):
             if problem not in grammar:
-                out.append(finding(issue_id, "cut", problem, "a cut bead carries release:X.Y.Z alone"))
+                out.append(
+                    finding(
+                        issue_id,
+                        "cut",
+                        f"invalid cut bead: {problem}",
+                        f"a cut bead is a task with {CUT_METADATA_KEY}=rc.N or {FINAL_CUT} and the release:X.Y.Z label alone; repair it or bd update {issue_id} --unset-metadata {CUT_METADATA_KEY}",
+                    )
+                )
         return
     root = ledger.feature_root_above(issue_id)
     if root is not None:
@@ -820,11 +866,10 @@ def bead_findings(ledger: SliceLedger, issue: dict[str, Any], current: str | Non
                 )
             )
         return
-    if issue["status"] == "closed":
-        return
+    is_open = issue["status"] != "closed"
     state, problems = read_slice(issue["labels"])
     structural = [problem for problem in problems if problem not in grammar]
-    if structural:
+    if is_open and structural:
         out.append(
             finding(
                 issue_id,
@@ -833,7 +878,7 @@ def bead_findings(ledger: SliceLedger, issue: dict[str, Any], current: str | Non
                 f"leave one rc.N label plus release:X.Y.Z, or {BACKLOG_LABEL} alone (bd label remove / bd label add)",
             )
         )
-    elif state["kind"] == "none" and issue["type"] in SLICED_TYPES:
+    elif is_open and state["kind"] == "none" and issue["type"] in SLICED_TYPES:
         out.append(
             finding(
                 issue_id,
@@ -844,7 +889,7 @@ def bead_findings(ledger: SliceLedger, issue: dict[str, Any], current: str | Non
         )
     if state["kind"] != "sliced":
         return
-    if current is not None and state["release"] != current:
+    if is_open and current is not None and state["release"] != current:
         out.append(
             finding(
                 issue_id,
@@ -880,20 +925,8 @@ def cut_create(number: int | str, release: str) -> str:
 
 
 def cut_findings(ledger: SliceLedger, current: str, out: list[dict[str, str]]) -> None:
-    used: set[int] = set()
-    for issue in ledger.snapshot["issues"]:
-        value = cut_value(issue)
-        if isinstance(value, int) and f"release:{current}" in issue["labels"]:
-            used.add(value)
-        if value is not None:
-            continue
-        state, _ = read_slice(issue["labels"])
-        if state["kind"] == "sliced" and state["release"] == current:
-            used.add(state["slice"])
-    finals = ledger.cuts(FINAL_CUT, current)
-    if not used and not finals:
-        return
-    numbers: list[int | str] = [*sorted(used), FINAL_CUT]
+    # An rc ledger with release.current always plans a final cut, even with only backlog work.
+    numbers: list[int | str] = [*ledger.slices_in_use(current), FINAL_CUT]
     for number in numbers:
         found = ledger.scope(number)
         name = slice_name(number)
@@ -913,20 +946,22 @@ def cut_findings(ledger: SliceLedger, current: str, out: list[dict[str, str]]) -
             continue
         edges = set(found["scope"])
         labels = set(found["labelled"])
-        if number != FINAL_CUT:
-            for bead in found["labelled"]:
-                if bead not in edges:
-                    out.append(finding(bead, "cut-scope", f"labelled {name} but cut {cut} has no edge to it", f"bd dep add {cut} {bead}"))
-            for bead in found["scope"]:
-                if bead not in labels:
-                    out.append(
-                        finding(
-                            bead,
-                            "cut-scope",
-                            f"cut {cut} of {name} blocks on it but it is not labelled {name},release:{current}",
-                            f"bd dep remove {cut} {bead}, or label it {name},release:{current}",
-                        )
+        for bead in found["labelled"]:
+            if bead not in edges:
+                out.append(finding(bead, "cut-scope", f"labelled {name} but cut {cut} has no edge to it", f"bd dep add {cut} {bead}"))
+        for bead in found["scope"]:
+            if bead not in labels:
+                final = number == FINAL_CUT
+                out.append(
+                    finding(
+                        bead,
+                        "cut-scope",
+                        f"final cut {cut} blocks on it but it belongs to an rc slice or to no part of {current}"
+                        if final
+                        else f"cut {cut} of {name} blocks on it but it is not labelled {name},release:{current}",
+                        f"bd dep remove {cut} {bead}" if final else f"bd dep remove {cut} {bead}, or label it {name},release:{current}",
                     )
+                )
         previous = found["previous"]
         if previous is None:
             continue
@@ -974,15 +1009,23 @@ def analyze_slices(snapshot: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def release_config(key: str, state: dict[str, Any]) -> str | None | dict[str, Any]:
+    """The value of bd config get KEY --json, or the outcome that stops the check.
+
+    A failed read is a fail when the store answered bd info earlier, else a warn; only a value read is a skip.
+    """
     command = run_bd(["config", "get", key, "--json"], timeout_for(state))
+    info = state.get("info_command")
+    store_answered = info is not None and info.returncode == 0
     if command.timed_out:
-        return timeout_result(command)
+        return timeout_result(command, store_reachable=store_answered)
+    status = "fail" if store_answered else "warn"
+    name = f"bd config get {key} --json"
     if command.returncode != 0:
-        return result("skip", f"bd config get {key} --json failed: {detail_error(command)}")
+        return result(status, f"{name} failed: {detail_error(command)}", name)
     try:
         return config_value(parse_json(command.stdout))
     except (TypeError, json.JSONDecodeError):
-        return result("skip", f"bd config get {key} --json returned unparseable JSON")
+        return result(status, f"{name} returned unparseable JSON", name)
 
 
 def check_release_slices(state: dict[str, Any]) -> dict[str, Any]:
