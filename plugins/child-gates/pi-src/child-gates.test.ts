@@ -156,6 +156,12 @@ describe("child-gates registration plan", () => {
       reason: "pi.extensions[1] './missing.js' does not resolve to an installed file",
     }])
   })
+  test("a skills-only package (no pi.extensions) is neither registered nor marked broken", () => {
+    const plan = buildRegistrationPlan(readerFor({ "@srobroek/pi-chezmoi-editor": { root: "/agent/npm/node_modules/chezmoi" } }), [], [])
+    expect(DEFAULT_PACKAGES).not.toContain("@srobroek/pi-chezmoi-editor")
+    expect(plan.brokenPackages.map((p) => p.name)).not.toContain("@srobroek/pi-chezmoi-editor")
+  })
+
   test("includes configured extra packages once, after the leading packages", () => {
     const plan = buildRegistrationPlan(readerFor({}), ["@acme/pi-gate", "cc-safety-net"], [])
     expect(DEFAULT_PACKAGES).toEqual([
@@ -165,7 +171,6 @@ describe("child-gates registration plan", () => {
       "@srobroek/pi-beads-enforcer",
       "@srobroek/pi-trunk-dev-policy",
       "@srobroek/pi-worktrunk-merge-policy",
-      "@srobroek/pi-chezmoi-editor",
       "context-mode",
     ])
     expect(plan.missingPackages).toEqual(["@acme/pi-gate", "cc-safety-net"])

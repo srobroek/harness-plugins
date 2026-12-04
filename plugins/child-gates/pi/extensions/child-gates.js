@@ -527,7 +527,6 @@ var DEFAULT_PACKAGES = [
   "@srobroek/pi-beads-enforcer",
   "@srobroek/pi-trunk-dev-policy",
   "@srobroek/pi-worktrunk-merge-policy",
-  "@srobroek/pi-chezmoi-editor",
   "context-mode"
 ];
 function registrationOrder(packageNames, extras) {

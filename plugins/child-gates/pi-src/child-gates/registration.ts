@@ -21,7 +21,6 @@ export const DEFAULT_PACKAGES = [
   "@srobroek/pi-beads-enforcer",
   "@srobroek/pi-trunk-dev-policy",
   "@srobroek/pi-worktrunk-merge-policy",
-  "@srobroek/pi-chezmoi-editor",
   "context-mode",
 ] as const
 
