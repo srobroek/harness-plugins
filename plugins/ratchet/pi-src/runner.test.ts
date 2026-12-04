@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, sep } from "node:path"
 import type { ResultRow } from "./engine/rows.ts"
@@ -367,6 +367,23 @@ describe("process lifetime", () => {
     }
   })
 
+  test("a shell that exits before the deadline is scored even when a helper holds stdout past it", async () => {
+    const t = fresh()
+    const command = `sleep 30 & echo $! > "${t.dir}/held"; echo '{"case":"default","rep":0,"metrics":{"m":1}}' > "$RATCHET_OUT/results.jsonl"`
+    const res = await runMeasurement(config({ ...t, command, timeoutMs: 200, reps: 1 }))
+    expect(res.results.v1?.[0]?.metrics.m).toBe(1)
+    const pid = Number(readFileSync(join(t.dir, "held"), "utf8").trim())
+    for (let i = 0; i < 50; i++) {
+      try {
+        process.kill(pid, 0)
+      } catch {
+        break
+      }
+      await Bun.sleep(20)
+    }
+    expect(() => process.kill(pid, 0)).toThrow()
+  })
+
   test("a timeout with such a descendant also returns", async () => {
     const t = fresh()
     const command = `setsid sleep 30 & echo $! > "${t.dir}/far"; sleep 30`
@@ -578,6 +595,82 @@ describe("review fixes: pinning, stops, retries and protocol output", () => {
     writeFileSync(join(inTree, "v1", "results.jsonl"), "prior\n")
     await expect(runMeasurement(config({ ...t, runDir: inTree, arms: [{ variant: "v1", cwd: sub }] }))).rejects.toThrow(/inside the measured tree/)
     expect(readFileSync(join(inTree, "v1", "results.jsonl"), "utf8")).toBe("prior\n")
+  })
+
+  test("arms in sibling subdirectories of one worktree: a pinned arm and an unpinned arm are refused", async () => {
+    const t = fresh()
+    const { ws, a } = twoCommits(t.dir)
+    const subA = join(ws.path, "a")
+    const subB = join(ws.path, "b")
+    mkdirSync(subA, { recursive: true })
+    mkdirSync(subB, { recursive: true })
+    const arms = [
+      { variant: "A", cwd: subA, commit: a },
+      { variant: "B", cwd: subB },
+    ]
+    await expect(runMeasurement(config({ ...t, arms, checkout: (arm) => checkoutCommit(ws, arm.commit) }))).rejects.toThrow(/each needs a commit/)
+  })
+
+  test("arms in sibling subdirectories of one worktree, both pinned, each read their own commit", async () => {
+    const t = fresh()
+    const { ws } = twoCommits(t.dir)
+    const subA = join(ws.path, "a")
+    const subB = join(ws.path, "b")
+    mkdirSync(subA, { recursive: true })
+    mkdirSync(subB, { recursive: true })
+    writeFileSync(join(subA, "keep"), "")
+    writeFileSync(join(subB, "keep"), "")
+    const c1 = commitAttempt(ws, "c1")
+    writeFileSync(join(ws.path, "score.txt"), "METRIC score=3\n")
+    const c2 = commitAttempt(ws, "c2")
+    const res = await runMeasurement(
+      config({
+        ...t,
+        command: "cat ../score.txt",
+        arms: [
+          { variant: "A", cwd: subA, commit: c1 },
+          { variant: "B", cwd: subB, commit: c2 },
+        ],
+        reps: 2,
+        checkout: (arm) => checkoutCommit(ws, arm.commit),
+        release: () => restoreBranch(ws),
+      }),
+    )
+    expect(res.results.A?.map((r) => r.metrics.score)).toEqual([2, 2])
+    expect(res.results.B?.map((r) => r.metrics.score)).toEqual([3, 3])
+  })
+
+  test("git run from RATCHET_OUT finds no repository; git -C the start directory reads the pinned commit", async () => {
+    const t = fresh()
+    const { ws, a, b } = twoCommits(t.dir)
+    expect(a).not.toBe(b)
+    const res = await runMeasurement(
+      config({
+        ...t,
+        runDir: ws.runDir,
+        env: { EXPECT: b, MAIN: a },
+        command: `sh -c 'start=$PWD; [ "$(git -C "$start" rev-parse HEAD)" = "$EXPECT" ] && echo "METRIC pinned=1" || echo "METRIC pinned=0"; if (cd "$RATCHET_OUT" && git rev-parse HEAD >/dev/null 2>&1); then echo "METRIC leak=1"; else echo "METRIC leak=0"; fi; echo "METRIC score=1"'`,
+        arms: [{ variant: "v1", cwd: ws.path, commit: b }],
+        reps: 1,
+        checkout: (arm) => checkoutCommit(ws, arm.commit),
+        release: () => restoreBranch(ws),
+      }),
+    )
+    expect(res.results.v1?.[0]?.metrics.pinned).toBe(1)
+    expect(res.results.v1?.[0]?.metrics.leak).toBe(0)
+  })
+
+  test("a runDir that passes through a symlink inside the worktree is refused even when it points outside", async () => {
+    const t = fresh()
+    const { ws } = twoCommits(t.dir)
+    const outside = join(t.dir, "outside-run")
+    mkdirSync(outside)
+    const link = join(ws.path, ".ratchet")
+    symlinkSync(outside, link)
+    await expect(runMeasurement(config({ ...t, runDir: link, arms: [{ variant: "v1", cwd: ws.path }] }))).rejects.toThrow(/symlink/)
+    expect(readdirSync(outside)).toEqual([])
+    expect(readdirSync(ws.path).sort()).toEqual(expect.arrayContaining([".ratchet"]))
+    expect(lstatSync(link).isSymbolicLink()).toBe(true)
   })
 
   test("a single arm that names a commit needs a checkout function", async () => {
