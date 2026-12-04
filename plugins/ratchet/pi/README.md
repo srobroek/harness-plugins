@@ -8,8 +8,20 @@ The design is in [`docs/design/pi/ratchet.md`](../../docs/design/pi/ratchet.md).
 
 ## Status
 
-The engine, the runner and the git workspace exist. The engine is pure decision logic in `pi-src/engine/`. The pi adapter in
-`pi-src/ratchet.ts` is a stub.
+The engine, the runner, the git workspace, the approvals and the pi adapter exist. The engine is pure decision logic in `pi-src/engine/`.
+This release has no final holdout measurement and does not open pull requests: `final_cases` and `pr` other than `off` are rejected.
+
+## Approval
+
+Any file in the run worktree is writable by the agent's shell, so no file can hold authority. The approval lives only in the memory of the extension process:
+
+- On load the extension makes a random key with `crypto.randomBytes`. The key is never written.
+- When the user confirms the setup (or the pilot command), the extension records the HMAC of the digest of the exact approved snapshot: config, command, frozen-file hashes, split and budgets. It keeps the snapshot in memory.
+- Every launch (pilot, baseline, round, rerun) verifies that record, checks that `config.json` and the frozen files still equal the snapshot, and runs from the snapshot. The job goes to the detached worker over its stdin, so no file is re-read later.
+- The worker enforces the wall and spend caps before each launch, and aborts a running execution when a cap is reached. A round that finished past a cap is discarded.
+- Spend under a cap: while a run has `stop.max_usd`, every `subagent` call is blocked except the read-only actions `status`, `list`, `guide` and `doctor`, because a child's cost cannot be measured reliably. The analysis runs in the parent turn, and the parent session's own spend is charged at each assistant message. A foreground workflow does return an aggregate cost, but ratchet does not trust it. Remove `max_usd` to use subagents; their reported cost is then charged best-effort and the final report carries a WARNING for any unknown spend. A run that already holds unknown spend still refuses under a cap.
+- After `/reload` or a restart the key is gone. The run holds no approval: nothing launches, no gate runs, and the agent is told to call `ratchet_approve`. The user sees the setup packet again. If it equals the packet the last session approved, the run continues without a new baseline.
+- `state.json` records `approval.key` for information only. It is never treated as approval. All run data (config, state, results, reports, approval packets) lives in `<git-common-dir>/ratchet/<run>/`, outside every worktree, so a harness that runs `git clean -xfd` or `git add -A` cannot touch it. The write guard on that directory (write and edit paths by real path, bash commands that name it) stays as defence in depth. `/ratchet status` shows the run dir.
 
 ## Engine
 
@@ -80,6 +92,19 @@ Rows are parsed by the engine's `rows.ts`, so one definition of a row serves bot
 - v1 measures a complete checkout: `core.sparseCheckout` and skip-worktree entries (`git ls-files -v` lines starting with `S`) are refused, because `git status` does not report the files they omit.
 - `changedFiles` and `checkChangePaths` compare the files changed since the best commit (renames count as a deletion and an addition) with the allowed change globs and list those outside them.
 - `hashFrozenPaths` and `frozenHashChanges` hash the frozen paths and report any that changed between two hashes. A symlink in a frozen path, in any ancestor of it, or at a place a frozen glob could match (a wildcard segment included) is refused, and so is an unreadable path.
+
+## Approvals
+
+`pi-src/approvals.ts` builds the setup packet, hashes it into the approval key and asks through a channel. `pi-src/approvals-inbox.ts` adds the Plannotator Inbox channel.
+
+- The pi dialog is the fallback. In the TUI it shows the packet in a custom view. In RPC mode the confirm text carries the whole packet: the command, the config summary, the full frozen-file hashes, the budgets and the approval digest. `<git-common-dir>/ratchet/<run>/setup.md` is an audit copy only.
+- When `plannotator` is on `PATH`, the Inbox asks first, for the pilot command and for the setup. The plugin spawns `plannotator inbox call <action> <json>` without a shell, one action per call, and sends the packet as a `:::question` with the choices Approve, Revise and Abort. The question text carries the approval key and a fresh nonce for each attempt, so an answer from an earlier attempt or session never counts.
+- An Inbox answer is trusted as the user's: it comes from the same-user Inbox on this machine. The approval record in `state.json` marks `channel: inbox` (or `pi-dialog`).
+- The plugin polls `read_thread` with `format: "full"`, the shape of Plannotator 0.29.17, and accepts one reply: the question of the message it sent, with the question key that `send_message` returned and the exact prompt (approval key and nonce), in state `sent`, with an answer of `selected` holding exactly one of the three labels and no free text. Any other answer, a skip, or a wrong state is not an approval. One exception: a `closed` (archived) question counts when its current revision was sent, a reply id exists and it was not set aside; an unsent draft never counts. A run that finished while the answer was pending ignores it. An answer that is read after the 12-hour deadline, or after the tool call was cancelled, is not accepted. The tool call's abort signal stops the wait.
+- The channel is unavailable, and the pi dialog asks instead, when the Inbox is off, `plannotator` is missing, the version is not 0.29.17 (a prerelease or any other release is not trusted until its replies are checked), the sent question cannot be found in the reply, or three reads in a row fail. An open question that has no answer yet is not unavailable.
+- `relayChannel` is the last resort: the agent relays the person's answer and the setup packet says that the approval rests on the agent. Nothing selects it yet.
+
+Tests use a fake process runner and never contact an Inbox. The fixtures follow the 0.29.17 serializer and help text. A live round trip is untested.
 
 ## Prerequisites
 
