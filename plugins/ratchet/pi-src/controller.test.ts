@@ -832,3 +832,70 @@ describe("review fixes: controls and traces", () => {
     expect(h.run.state().best.variant).toBe("baseline")
   })
 })
+
+describe("review fixes: baseline binding, pilot caps, analyzer spend, resumed blocks", () => {
+  const dialogTo = (titles: string[], answer = "Approve") => ({
+    mode: "rpc",
+    hasUI: true,
+    ui: { select: async (t: string) => (titles.push(t), answer), input: async () => "", custom: async () => undefined as never },
+  })
+
+  test("both approval packets show the baseline commit and the worktree identity", async () => {
+    const h = harness("rv1")
+    const titles: string[] = []
+    await h.run.pilot(dialogTo(titles))
+    const s = h.run.state()
+    expect(titles[0]).toContain(s.baseline.sha)
+    expect(titles[0]).toContain(s.identity.gitDir)
+    expect(h.run.state().pilot).not.toBeNull()
+    await h.run.approve(dialogTo(titles))
+    expect(titles[1]).toContain(s.baseline.sha)
+    expect(titles[1]).toContain(s.identity.gitDir)
+  })
+  test("a pilot approval that matches by digest is reused, not signed again", async () => {
+    const h = harness("rv2")
+    const titles: string[] = []
+    expect((await h.run.pilot(dialogTo(titles))).ok).toBe(true)
+    const first = h.authority.verify("rv2", "pilot")
+    expect(first).toBeDefined()
+    expect((await h.run.pilot(dialogTo(titles))).ok).toBe(true)
+    expect(titles.length).toBe(1)
+    expect(h.authority.verify("rv2", "pilot")).toBe(first)
+  })
+  test("the pilot does not start an execution once the spend cap is used up", async () => {
+    const h = harness("rv3", { stop: { max_usd: 1 } })
+    mkdirSync(h.run.dir, { recursive: true })
+    appendFileSync(join(h.run.dir, "spend.jsonl"), `${JSON.stringify(row("default", 0, {}, { cost_usd: 5 } as never))}\n`)
+    const out = await h.run.pilot(dialogTo([]))
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("max_usd")
+    expect(existsSync(join(h.run.dir, "pilot", "pilot1", "results.jsonl"))).toBe(false)
+  })
+  test("analyzer usage is in the spend ledger before the next attempt, and a cap that it reaches blocks the attempt", async () => {
+    const h = await running("rv4", { stop: { max_usd: 1 } })
+    h.run.recordAnalyzerUsage({ model: "p/m", usage: { input: 10, output: 10 }, costUsd: 2 })
+    writeFileSync(join(h.run.worktree, "src", "a.txt"), "2\n")
+    const before = h.specs.length
+    const out = h.run.attempt({ summary: "s", reason: "r" })
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("max_usd")
+    expect(h.specs.length).toBe(before)
+  })
+  test("a model that the registry prices is in the worker's price table before the job starts", async () => {
+    const h = harness("rv5", { stop: { max_usd: 3 } })
+    h.deps.registryPrices = () => ({ "p/never-seen": { input: 1, output: 2 } })
+    await approveRun(h)
+    expect((h.specs[0] as JobSpec).limits.prices["p/never-seen"]).toEqual({ input: 1, output: 2 })
+  })
+  test("a measurement that was paused and resumed is marked unpaired", async () => {
+    const h = await running("rv6")
+    const spec = attempt(h, "2\n")
+    h.run.pause()
+    finishJob(h, spec, { stopped: true })
+    expect(h.run.poll()).toBeNull()
+    h.run.resume()
+    expect(h.run.poll()).toBeNull()
+    expect(h.run.state().pending?.resumed).toBe(true)
+    expect(h.specs.length).toBeGreaterThan(2)
+  })
+})

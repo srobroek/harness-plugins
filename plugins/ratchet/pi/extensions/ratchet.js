@@ -81,7 +81,7 @@ function findOurs(read, bound) {
       continue;
     const matches = msg.questions.map(asObject).filter((q) => q !== undefined && q.key === bound.questionKey && q.prompt === bound.prompt && (q.message_id === undefined || q.message_id === bound.messageId));
     if (matches.length === 1)
-      return { state: String(matches[0].state ?? ""), answer: matches[0].answer };
+      return { state: String(matches[0].state ?? ""), answer: matches[0].answer, record: matches[0] };
   }
   return;
 }
@@ -97,12 +97,17 @@ function chosenLabel(answer) {
   const label = a.selected[0];
   return typeof label === "string" && CHOICES.includes(label) ? label : undefined;
 }
+function sentBeforeArchive(record) {
+  const { revision, sent_revision: sentRevision, sent_reply_id: replyId, set_aside_at: setAside } = record;
+  return typeof revision === "number" && revision > 0 && sentRevision === revision && typeof replyId === "string" && replyId !== "" && (setAside === null || setAside === undefined);
+}
 function decide(reply) {
-  if (reply.state === "open" || reply.state === "picked")
+  const state = reply.state === "closed" && sentBeforeArchive(reply.record) ? "sent" : reply.state;
+  if (state === "open" || state === "picked")
     return "wait";
-  if (reply.state === "skipped")
+  if (state === "skipped")
     return notApproved("The person skipped the question in the Inbox.");
-  if (reply.state !== "sent")
+  if (state !== "sent")
     return notApproved(`The Inbox question ended as "${reply.state}" without an answer.`);
   const label = chosenLabel(reply.answer);
   if (label === "Approve")
@@ -131,12 +136,16 @@ function inboxChannel(opts) {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const newNonce = opts.nonce ?? randomUUID;
   async function ask(req, signal) {
-    const call = async (action, args) => {
-      const r = await opts.run(["inbox", "call", action, JSON.stringify(args)], signal);
+    const call = async (action, args, limitMs) => {
+      const within = limitMs === undefined ? signal : signal ? AbortSignal.any([signal, AbortSignal.timeout(limitMs)]) : AbortSignal.timeout(limitMs);
+      const r = await opts.run(["inbox", "call", action, JSON.stringify(args)], within);
       return r.code === 0 ? parseJson(r.stdout) : undefined;
     };
-    const viaDialog = async () => ({ ...await opts.fallback.ask(req, signal), channel: opts.fallback.name });
     const cancelled = () => notApproved("The approval request was cancelled before the person answered.");
+    const viaDialog = async () => {
+      const answer = await opts.fallback.ask(req, signal);
+      return signal?.aborted ? cancelled() : { ...answer, channel: opts.fallback.name };
+    };
     if (signal?.aborted)
       return cancelled();
     const nonce = newNonce();
@@ -169,11 +178,12 @@ function inboxChannel(opts) {
     for (;; ) {
       if (signal?.aborted)
         return cancelled();
-      if (now() >= deadline)
+      const before = now();
+      if (before >= deadline)
         return notApproved("No answer arrived in the Inbox in time.");
       let reply;
       try {
-        const read = await call("read_thread", { thread_id: bound.threadId, format: "full" });
+        const read = await call("read_thread", { thread_id: bound.threadId, format: "full" }, Math.max(1, deadline - before));
         reply = read ? findOurs(read, bound) : undefined;
       } catch {
         if (signal?.aborted)
@@ -182,7 +192,8 @@ function inboxChannel(opts) {
       }
       if (signal?.aborted)
         return cancelled();
-      if (now() >= deadline)
+      const after = now();
+      if (after >= deadline)
         return notApproved("No answer arrived in the Inbox in time.");
       if (reply) {
         failures = 0;
@@ -192,7 +203,7 @@ function inboxChannel(opts) {
       } else if (++failures >= MAX_READ_FAILURES) {
         return viaDialog();
       }
-      await sleep(pollMs, signal);
+      await sleep(Math.max(0, Math.min(pollMs, deadline - after)), signal);
     }
   }
   return { name: "plannotator-inbox", ask };
@@ -223,6 +234,7 @@ function buildPacket(input) {
   return {
     run: config.run,
     goal: config.goal,
+    baseline: input.baseline,
     process: { command: config.command, batch: config.batch, timeout_s: config.timeoutMs / 1000 },
     cases: { count: config.cases.length, ids: config.cases.slice(0, 50), final: config.finalCases.length },
     concurrency: config.concurrency,
@@ -247,10 +259,11 @@ function buildPacket(input) {
     warnings: knobs.intervals ? [] : ["Intervals are off: a kept change may be noise. Each attempt runs once with a minimum effect."]
   };
 }
-function buildPilotPacket(config, frozenFiles) {
+function buildPilotPacket(config, frozenFiles, baseline) {
   return {
     stage: "pilot",
     run: config.run,
+    baseline,
     command: config.command,
     batch: config.batch,
     timeout_s: config.timeoutMs / 1000,
@@ -265,6 +278,7 @@ function buildPilotPacket(config, frozenFiles) {
 function pilotMarkdown(packet, key) {
   const p = packet;
   const lines = [`# Ratchet pilot: ${p.run}`, "", `Approval key: \`${key}\``, "", "The pilot will run this command in the run worktree:", "", `    ${p.command}`, ""];
+  lines.push(...baselineLines(p.baseline));
   lines.push(`- Timeout: ${p.timeout_s}s per execution${p.batch ? ", batch mode" : ""}, concurrency ${p.concurrency}`);
   lines.push(`- ${p.cases.length} case${p.cases.length === 1 ? "" : "s"}: ${p.cases.join(", ")}`);
   lines.push(`- Change: ${p.change_paths.join(", ")}`, `- Frozen: ${p.frozen_paths.join(", ") || "none"}`);
@@ -273,6 +287,12 @@ function pilotMarkdown(packet, key) {
   lines.push("", p.cost_note, "");
   return lines.join(`
 `);
+}
+function baselineLines(b) {
+  if (!b)
+    return [];
+  const id = b.worktree.identity;
+  return [`- Baseline commit: ${b.sha}`, `- Run worktree: ${b.worktree.path} (root ${id.root}, git dir ${id.gitDir}, id ${id.gitDirId})`];
 }
 var row = (cells) => `| ${cells.map((c) => String(c ?? "")).join(" | ")} |`;
 function packetMarkdown(packet, key) {
@@ -291,7 +311,7 @@ ${canonicalJson(packet)}
   const lines = [`# Ratchet setup: ${p.run}`, "", `Approval key: \`${key}\``, ""];
   if (p.goal)
     lines.push(`Goal: ${p.goal}`, "");
-  lines.push("## Process", "", `- Command: \`${p.process.command}\``, `- Timeout: ${p.process.timeout_s}s per execution${p.process.batch ? ", batch mode" : ""}`, "");
+  lines.push("## Process", "", ...baselineLines(p.baseline), `- Command: \`${p.process.command}\``, `- Timeout: ${p.process.timeout_s}s per execution${p.process.batch ? ", batch mode" : ""}`, "");
   lines.push("## Cases", "", `- ${p.cases.count} case${p.cases.count === 1 ? "" : "s"}: ${p.cases.ids.join(", ")}${p.cases.count > p.cases.ids.length ? `, and ${p.cases.count - p.cases.ids.length} more` : ""}`);
   lines.push(p.split ? `- Split: ${p.split.train} train, ${p.split.test} test` : "- Split: none (all cases decide)", "");
   lines.push("## Metrics", "", row(["Name", "Role", "Direction", "Budget", "Limit", "Baseline scale"]), row(["---", "---", "---", "---", "---", "---"]));
@@ -382,10 +402,33 @@ function rpcPrompt(req, auditFile) {
   ].join(`
 `);
 }
+function raceAbort(p, signal) {
+  if (!signal)
+    return p;
+  if (signal.aborted)
+    return Promise.resolve({ kind: "abort" });
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve({ kind: "abort" });
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then((a) => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(a);
+    }, (e) => {
+      signal.removeEventListener("abort", onAbort);
+      reject(e);
+    });
+  });
+}
 function piDialogChannel(ctx, setupFile) {
   return {
     name: "pi-dialog",
-    async ask(req) {
+    async ask(req, signal) {
+      const answer = await raceAbort(dialog(req), signal);
+      return signal?.aborted ? { kind: "abort" } : answer;
+    }
+  };
+  async function dialog(req) {
+    {
       const kind = dialogKind(ctx);
       if (kind === "custom") {
         const choice = await ctx.ui.custom((_tui, _theme, _keys, done) => packetView(req.markdown, done));
@@ -404,7 +447,7 @@ function piDialogChannel(ctx, setupFile) {
         return { kind: "revise", feedback: await ctx.ui.input("What should change in the setup?") ?? "" };
       return { kind: "abort" };
     }
-  };
+  }
 }
 async function requestApproval(opts) {
   const key = approvalKey(opts.packet, opts.frozen);
@@ -919,55 +962,6 @@ function remeasuresBaselineInRound(knobs, round) {
   return knobs.baselineRemeasureEvery !== null && round % knobs.baselineRemeasureEvery === 0;
 }
 
-// plugins/ratchet/pi-src/engine/spend.ts
-var NANO = 1e9;
-var toNanoUsd = (usd) => Math.round(usd * NANO);
-var fromNanoUsd = (nano) => nano / NANO;
-var isPrice = (p) => p !== undefined && Number.isFinite(p.input) && Number.isFinite(p.output) && p.input >= 0 && p.output >= 0;
-function priceRow(row, book) {
-  if (typeof row.cost_usd === "number")
-    return { kind: "reported", usd: row.cost_usd };
-  const model = row.model;
-  if (model === undefined) {
-    return row.usage === undefined ? { kind: "none", usd: 0 } : { kind: "unpriced", model: "(none)", reason: "no_model" };
-  }
-  if (row.usage === undefined)
-    return { kind: "unpriced", model, reason: "no_usage" };
-  const own = book.overrides !== undefined && Object.hasOwn(book.overrides, model) ? book.overrides[model] : undefined;
-  const price = own ?? book.registry?.(model);
-  if (!isPrice(price))
-    return { kind: "unpriced", model, reason: "no_price" };
-  const usd = ((row.usage.input ?? 0) * price.input + (row.usage.output ?? 0) * price.output) / 1e6;
-  return { kind: "priced", usd, model };
-}
-function totalSpend(rows, book) {
-  const total = { usd: 0, unpricedModels: [], reported: 0, priced: 0, unpriced: 0 };
-  let nano = 0;
-  const models = new Set;
-  for (const row of rows) {
-    const p = priceRow(row, book);
-    if (p.kind === "reported")
-      total.reported += 1;
-    else if (p.kind === "priced")
-      total.priced += 1;
-    else if (p.kind === "unpriced") {
-      total.unpriced += 1;
-      models.add(p.model);
-    }
-    if (p.kind !== "unpriced")
-      nano += toNanoUsd(p.usd);
-  }
-  total.usd = fromNanoUsd(nano);
-  total.unpricedModels = [...models].sort();
-  return total;
-}
-function checkSpendLimitPriceable(rows, book, maxUsd) {
-  if (maxUsd === null)
-    return { ok: true };
-  const { unpricedModels } = totalSpend(rows, book);
-  return unpricedModels.length === 0 ? { ok: true } : { ok: false, unpricedModels };
-}
-
 // plugins/ratchet/pi-src/engine/stop.ts
 var DEFAULT_STOP = { plateau: 3, maxRounds: 20, maxWallMs: 8 * 3600000, maxUsd: null };
 function evaluateStop(state, config, options = {}) {
@@ -985,10 +979,8 @@ function evaluateStop(state, config, options = {}) {
     fired.push({ rule: "max_wall", detail: `${formatDuration(state.elapsedMs)} of ${formatDuration(config.maxWallMs)} used` });
   let overshootUsd = 0;
   if (config.maxUsd !== null) {
-    const spentNano = toNanoUsd(state.spentUsd);
-    const limitNano = toNanoUsd(config.maxUsd);
-    if (reaches(spentNano, limitNano)) {
-      overshootUsd = fromNanoUsd(spentNano - limitNano);
+    if (reaches(state.spentUsd, config.maxUsd)) {
+      overshootUsd = Math.max(0, state.spentUsd - config.maxUsd);
       fired.push({ rule: "max_usd", detail: `spent ${state.spentUsd.toFixed(4)} of ${config.maxUsd} USD` });
     }
     if (state.unpricedModels.length > 0)
@@ -1549,7 +1541,7 @@ function decideRatchet(input) {
       guards,
       action: "refused",
       reasons: [
-        reason("insufficient_samples", `too few samples for a guard interval: ${joinNames(short)}`, fromTest, shortOnTrain.length > 0 ? `too few samples for a guard interval: ${joinNames(shortOnTrain)}` : undefined)
+        reason("insufficient_samples", `too few samples for a guard interval: ${joinNames(short)}`, fromTest, shortOnTrain.length > 0 ? `too few samples for a guard interval: ${joinNames(shortOnTrain)}` : trainReasonText(input))
       ]
     };
   }
@@ -2546,7 +2538,7 @@ import { existsSync as existsSync6, readFileSync as readFileSync6 } from "fs";
 import { spawn as spawn2 } from "child_process";
 import { createHash as createHash5 } from "crypto";
 import { existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync as readdirSync2, readFileSync as readFileSync4, realpathSync as realpathSync3, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "fs";
-import { dirname as dirname4, isAbsolute, join as join4, relative, resolve as resolve3 } from "path";
+import { basename as basename2, dirname as dirname4, isAbsolute, join as join4, relative, resolve as resolve3 } from "path";
 import { StringDecoder } from "string_decoder";
 var runsForward = (rep) => rep % 4 === 0 || rep % 4 === 3;
 function buildSchedule(opts) {
@@ -2642,9 +2634,11 @@ function captureStream() {
     }
   };
 }
-function runProcess(command, cwd, env, timeoutMs, signal) {
+function runProcess(command, cwd, env, timeoutMs, signal, onSpawn) {
   return new Promise((resolveExit) => {
     const child = spawn2("sh", ["-c", command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    if (child.pid !== undefined)
+      onSpawn?.(child.pid);
     const out = captureStream();
     const err = captureStream();
     child.stdout?.on("data", (c) => out.write(c));
@@ -2727,7 +2721,14 @@ function collectOutcome(slots, batch, outDir, exit, wallS) {
   };
   if (exit.timedOut) {
     failAll("timeout", "execution exceeded its time limit");
-    return { rows, errors, issues };
+    const written = join4(outDir, "results.jsonl");
+    let chargeOnly = [];
+    if (existsSync4(written)) {
+      try {
+        chargeOnly = parseResultRows(readFileSync4(written, "utf8"), slots).rows;
+      } catch {}
+    }
+    return { rows, errors, issues, chargeOnly };
   }
   const resultsPath = join4(outDir, "results.jsonl");
   const errorsPath = join4(outDir, "errors.jsonl");
@@ -3034,6 +3035,7 @@ function removeTrash(runDir) {
       rmSync2(join4(dir, name), { recursive: true, force: true });
 }
 function recoverPromotions(runDir) {
+  replayJournals(runDir);
   const dir = join4(resolve3(runDir), ".commits");
   if (!existsSync4(dir))
     return;
@@ -3044,6 +3046,170 @@ function recoverPromotions(runDir) {
         applyCommit(runDir, stage);
     }
   removeTrash(runDir);
+}
+function writeAtomic(file, text) {
+  mkdirSync4(dirname4(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync3(tmp, text);
+  renameSync2(tmp, file);
+}
+var JOURNAL = ".journal";
+function applyJournal(journal, onStep) {
+  if (!existsSync4(journal.dir))
+    return;
+  const slots = new Set(journal.slots);
+  for (const f of journal.files) {
+    publishRows(join4(journal.dir, f.name), slots, f.rows);
+    onStep?.(f.name === "results.jsonl" ? "results-published" : "errors-published");
+  }
+}
+function publishJournaled(runRoot, id, dir, slots, files, onStep) {
+  const journal = { dir, slots: [...slots], files };
+  const file = join4(runRoot, JOURNAL, `${id}.json`);
+  writeAtomic(file, JSON.stringify(journal));
+  onStep?.("journaled");
+  applyJournal(journal, onStep);
+  rmSync2(file, { force: true });
+}
+function replayJournals(runDir) {
+  const dir = join4(resolve3(runDir), JOURNAL);
+  if (!existsSync4(dir))
+    return;
+  for (const name of readdirSync2(dir)) {
+    if (!name.endsWith(".json"))
+      continue;
+    const file = join4(dir, name);
+    let journal;
+    try {
+      journal = JSON.parse(readFileSync4(file, "utf8"));
+    } catch {
+      journal = undefined;
+    }
+    if (journal !== undefined && typeof journal.dir === "string" && Array.isArray(journal.slots) && Array.isArray(journal.files))
+      applyJournal(journal);
+    rmSync2(file, { force: true });
+  }
+}
+var INFLIGHT = ".inflight";
+var ATTEMPT_META = "attempt.json";
+var REAP_CONFIRM_MS = 5000;
+var POLL_MS = 25;
+var ownedRecords = new Set;
+function processStart(pid) {
+  try {
+    const stat = readFileSync4(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return;
+  }
+}
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+function groupAlive(pgid) {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+function groupIsRecorded(rec) {
+  if (rec.pid === null)
+    return false;
+  const leader = processStart(rec.pid);
+  return rec.start === undefined || leader === undefined || leader === rec.start;
+}
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitGone(pgid, ms) {
+  for (let waited = 0;; waited += POLL_MS) {
+    if (!groupAlive(pgid))
+      return true;
+    if (waited >= ms)
+      return false;
+    await sleep(POLL_MS);
+  }
+}
+async function reapGroup(rec, graceMs) {
+  if (rec.pid === null || !groupIsRecorded(rec) || !groupAlive(rec.pid))
+    return true;
+  try {
+    process.kill(-rec.pid, "SIGTERM");
+  } catch {}
+  if (await waitGone(rec.pid, graceMs))
+    return true;
+  try {
+    process.kill(-rec.pid, "SIGKILL");
+  } catch {}
+  return waitGone(rec.pid, REAP_CONFIRM_MS);
+}
+function addFinding(variantDir, finding) {
+  const file = join4(variantDir, "traces.jsonl");
+  const slot = new Set([slotKey(finding)]);
+  const path = relative(variantDir, finding.path);
+  const have = rowsOf(file, slot);
+  if (have.some((r) => String(r.path) === path || resolve3(variantDir, String(r.path)) === finding.path))
+    return;
+  publishRows(file, slot, [...have, { ...finding, path }]);
+}
+var variantOfAttempt = (attemptDir) => dirname4(dirname4(dirname4(dirname4(attemptDir))));
+function scanAttempt(attemptDir, fallback) {
+  const path = ["trace.json", "trace"].map((n) => join4(attemptDir, n)).find((p) => existsSync4(p));
+  if (path === undefined)
+    return;
+  let meta;
+  try {
+    meta = JSON.parse(readFileSync4(join4(attemptDir, ATTEMPT_META), "utf8"));
+  } catch {
+    if (fallback === undefined)
+      return;
+    meta = fallback;
+  }
+  if (!Array.isArray(meta.cases) || typeof meta.rep !== "number")
+    return;
+  const allowed = new Set(meta.traceCases ?? []);
+  for (const c of meta.cases)
+    if (!allowed.has(c))
+      addFinding(variantOfAttempt(attemptDir), { variant: meta.variant, case: c, rep: meta.rep, path });
+}
+function scanRetained(runRoot) {
+  const roots = [runRoot, ...subdirs(join4(runRoot, ".staging")).map((s) => join4(runRoot, ".staging", s))];
+  for (const root of roots)
+    for (const variant of subdirs(root).filter((v) => !v.startsWith(".")))
+      for (const seg of subdirs(join4(root, variant, "out")))
+        for (const rep of subdirs(join4(root, variant, "out", seg)))
+          for (const attempt of subdirs(join4(root, variant, "out", seg, rep)))
+            scanAttempt(join4(root, variant, "out", seg, rep, attempt));
+}
+async function settleInflight(runDir, graceMs = KILL_GRACE_MS) {
+  const dir = join4(resolve3(runDir), INFLIGHT);
+  if (!existsSync4(dir))
+    return;
+  for (const name of readdirSync2(dir)) {
+    if (!name.endsWith(".json"))
+      continue;
+    const file = join4(dir, name);
+    if (ownedRecords.has(file))
+      continue;
+    let rec;
+    try {
+      rec = JSON.parse(readFileSync4(file, "utf8"));
+    } catch {
+      throw new Error(`in-flight record ${file} is unreadable; refusing to touch the worktree until it is resolved`);
+    }
+    const other = rec.owner.pid !== process.pid && pidAlive(rec.owner.pid) && (rec.owner.start === undefined || processStart(rec.owner.pid) === rec.owner.start);
+    if (other)
+      throw new Error(`in-flight execution ${name} belongs to the running process ${rec.owner.pid}; refusing to touch the worktree`);
+    if (!await reapGroup(rec, graceMs))
+      throw new Error(`the harness process group ${rec.pid} from an earlier run is still alive; refusing to touch the worktree`);
+    scanAttempt(rec.attemptDir, { variant: rec.variant, cases: rec.cases, traceCases: rec.traceCases ?? [], rep: rec.rep });
+    rmSync2(file, { force: true });
+  }
 }
 var worktreeLocks = new Map;
 async function lockWorktree(key) {
@@ -3063,6 +3229,9 @@ async function lockWorktree(key) {
 }
 async function runMeasurement(cfg) {
   recoverPromotions(cfg.runDir);
+  const runRoot = resolve3(cfg.runDir);
+  await settleInflight(runRoot);
+  scanRetained(runRoot);
   const runDir = cfg.stage === undefined ? resolve3(cfg.runDir) : stageDir(cfg.runDir, cfg.stage);
   const sharedCheckout = checkArms(cfg);
   const scored = new Map;
@@ -3114,6 +3283,7 @@ async function runMeasurement(cfg) {
     const outRel = join4(unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0]), String(unit.rep));
     const outDir = freshOutDir(resolve3(cfg.runDir), runDir, outRel);
     const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }));
+    writeAtomic(join4(outDir, ATTEMPT_META), JSON.stringify({ variant: unit.variant, cases: unit.cases, traceCases: unit.cases.filter((c) => trace.has(c)), rep: unit.rep }));
     const env = stripGitLocalVars({
       ...process.env,
       ...cfg.env,
@@ -3138,6 +3308,7 @@ async function runMeasurement(cfg) {
       return;
     }
     if (cfg.checkout && unit.commit !== undefined) {
+      await settleInflight(runRoot);
       try {
         await cfg.checkout({ variant: unit.variant, cwd: unit.cwd, commit: unit.commit });
       } catch (e) {
@@ -3171,13 +3342,38 @@ async function runMeasurement(cfg) {
     if (!checkoutFailed) {
       out.launched++;
       const started = performance.now();
-      const exit = await runProcess(cfg.command, unit.cwd, env, cfg.timeoutMs, ctl.signal);
+      const recPath = join4(runRoot, INFLIGHT, `${basename2(outDir)}.json`);
+      const rec = {
+        owner: { pid: process.pid, start: processStart(process.pid) },
+        pid: null,
+        startedAt: new Date().toISOString(),
+        attemptDir: outDir,
+        variant: unit.variant,
+        cases: unit.cases,
+        traceCases: unit.cases.filter((c) => trace.has(c)),
+        rep: unit.rep
+      };
+      writeAtomic(recPath, JSON.stringify(rec));
+      ownedRecords.add(recPath);
+      let leader;
+      let exit;
+      try {
+        exit = await runProcess(cfg.command, unit.cwd, env, cfg.timeoutMs, ctl.signal, (pid) => {
+          leader = pid;
+          writeAtomic(recPath, JSON.stringify({ ...rec, pid, start: processStart(pid) }));
+        });
+        if (leader === undefined || await waitGone(leader, REAP_CONFIRM_MS))
+          rmSync2(recPath, { force: true });
+      } finally {
+        ownedRecords.delete(recPath);
+      }
       const wallS = (performance.now() - started) / 1000;
       writeFileSync3(join4(outDir, "stdout.log"), exit.stdout);
       writeFileSync3(join4(outDir, "stderr.log"), exit.stderr);
       outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS);
-      if (outcome.rows.length > 0)
-        cfg.onSpend?.(outcome.rows);
+      const charged = [...outcome.rows, ...outcome.chargeOnly ?? []];
+      if (charged.length > 0)
+        cfg.onSpend?.(charged);
       for (const c of unit.cases) {
         if (trace.has(c))
           continue;
@@ -3202,8 +3398,10 @@ async function runMeasurement(cfg) {
     out.issues.push(...done.issues);
     const dir = join4(runDir, unit.variant);
     recordTraces();
-    publishRows(join4(dir, "results.jsonl"), slotKeys, done.rows);
-    publishRows(join4(dir, "errors.jsonl"), slotKeys, done.errors);
+    publishJournaled(runRoot, basename2(outDir), dir, slotKeys, [
+      { name: "results.jsonl", rows: done.rows },
+      { name: "errors.jsonl", rows: done.errors }
+    ], cfg.onPublishStep);
   };
   let next = 0;
   const worker = async () => {
@@ -3255,6 +3453,65 @@ async function runMeasurement(cfg) {
 // plugins/ratchet/pi-src/spend-scan.ts
 import { appendFileSync as appendFileSync2, existsSync as existsSync5, mkdirSync as mkdirSync5, readdirSync as readdirSync3, readFileSync as readFileSync5, statSync as statSync2 } from "fs";
 import { join as join5 } from "path";
+
+// plugins/ratchet/pi-src/engine/spend.ts
+function compensatedSum(values) {
+  let sum = 0;
+  let c = 0;
+  for (const v of values) {
+    const t = sum + v;
+    c += Math.abs(sum) >= Math.abs(v) ? sum - t + v : v - t + sum;
+    sum = t;
+  }
+  return sum + c;
+}
+var isPrice = (p) => p !== undefined && Number.isFinite(p.input) && Number.isFinite(p.output) && p.input >= 0 && p.output >= 0;
+function priceRow(row, book) {
+  if (typeof row.cost_usd === "number")
+    return { kind: "reported", usd: row.cost_usd };
+  const model = row.model;
+  if (model === undefined) {
+    return row.usage === undefined ? { kind: "none", usd: 0 } : { kind: "unpriced", model: "(none)", reason: "no_model" };
+  }
+  if (row.usage === undefined)
+    return { kind: "unpriced", model, reason: "no_usage" };
+  const own = book.overrides !== undefined && Object.hasOwn(book.overrides, model) ? book.overrides[model] : undefined;
+  const price = own ?? book.registry?.(model);
+  if (!isPrice(price))
+    return { kind: "unpriced", model, reason: "no_price" };
+  const usd = ((row.usage.input ?? 0) * price.input + (row.usage.output ?? 0) * price.output) / 1e6;
+  return { kind: "priced", usd, model };
+}
+function totalSpend(rows, book) {
+  const total = { usd: 0, exactUsd: 0, unpricedModels: [], reported: 0, priced: 0, unpriced: 0 };
+  const costs = [];
+  const models = new Set;
+  for (const row of rows) {
+    const p = priceRow(row, book);
+    if (p.kind === "reported")
+      total.reported += 1;
+    else if (p.kind === "priced")
+      total.priced += 1;
+    else if (p.kind === "unpriced") {
+      total.unpriced += 1;
+      models.add(p.model);
+    }
+    if (p.kind !== "unpriced")
+      costs.push(p.usd);
+  }
+  total.exactUsd = compensatedSum(costs);
+  total.usd = Math.round(total.exactUsd * 1e9) / 1e9;
+  total.unpricedModels = [...models].sort();
+  return total;
+}
+function checkSpendLimitPriceable(rows, book, maxUsd) {
+  if (maxUsd === null)
+    return { ok: true };
+  const { unpricedModels } = totalSpend(rows, book);
+  return unpricedModels.length === 0 ? { ok: true } : { ok: false, unpricedModels };
+}
+
+// plugins/ratchet/pi-src/spend-scan.ts
 function readRows(file, dedupe = true) {
   if (!existsSync5(file))
     return [];
@@ -3448,9 +3705,9 @@ function mdeJoint(parts, alpha, options = {}) {
   const widest = Math.max(...parts.map((p) => p.se));
   if (widest === 0)
     return minEffect;
-  const norm = parts.map((p) => ({ se: p.se / widest, df: p.df }));
+  const norm = parts.map((p) => ({ se: p.se / widest, df: p.df, scale: p.scale }));
   const crit = norm.map((p) => tQuantile(1 - alpha / (options.tests ?? 1), p.df));
-  const joint = (x) => norm.reduce((acc, p, i) => acc * (p.se === 0 ? x > 0 ? 1 : 0 : noncentralTSurvival(crit[i], p.df, x / p.se)), 1);
+  const joint = (x) => norm.reduce((acc, p, i) => acc * (p.se === 0 ? exceeds(minEffect + x * widest, minEffect, p.scale) ? 1 : 0 : noncentralTSurvival(crit[i], p.df, x / p.se)), 1);
   let lo = 0;
   let hi = 1;
   for (let i = 0;i < 80; i++) {
@@ -3628,12 +3885,15 @@ async function runPilot(opts) {
     batch: config.batch,
     timeoutMs: config.timeoutMs,
     concurrency: config.concurrency,
-    signal: opts.signal
+    signal: opts.signal,
+    shouldStop: opts.shouldStop
   });
   const runs = [measured.results.pilot1 ?? [], measured.results.pilot2 ?? []];
   const rows = runs.flat();
   const issues = measured.issues.map((i) => `line ${i.line}: ${i.code} ${i.detail}`);
   const failed = [...measured.errors.pilot1 ?? [], ...measured.errors.pilot2 ?? []];
+  if (measured.stopped)
+    errors.push("the pilot was stopped before every execution ran");
   if (rows.length === 0)
     errors.push("the pilot produced no scored row");
   if (failed.length > 0)
@@ -3804,7 +4064,7 @@ class Run {
       return fail("a measurement is running; wait for its gate message");
     const c = this.diskConfig();
     const frozen = hashFrozenPaths(s.worktree, this.frozenPatterns(c));
-    const packet = buildPilotPacket(c, frozen.files);
+    const packet = buildPilotPacket(c, frozen.files, this.baselineIdentity(s));
     const held = this.deps.authority.verify(this.run, "pilot");
     const asked = await requestApproval({
       ctx,
@@ -3820,7 +4080,8 @@ class Run {
       return fail("The user declined to run the pilot command. Ask what to change.");
     if (asked.status === "revise")
       return fail(`The user asked for changes: ${asked.feedback || "(no feedback)"}. Call ratchet_init with a new run id and the revised config.`);
-    this.deps.authority.record(this.run, { scope: "pilot", config: c, frozen, split: null, budgets: {}, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: asked.key });
+    if (asked.status !== "current")
+      this.deps.authority.record(this.run, { scope: "pilot", config: c, frozen, split: null, budgets: {}, baselineSha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity }, packetKey: asked.key });
     const snap = this.deps.authority.verify(this.run, "pilot");
     if (!snap)
       return fail(APPROVAL_LOST);
@@ -3841,8 +4102,12 @@ class Run {
       commit: snap.baselineSha,
       workspace: this.ws(s),
       approved: { frozen: { patterns: this.frozenPatterns(snap.config), hashes: snap.frozen }, baseline: snap.baselineSha },
-      onSpend: (rows) => appendSpend(this.dir, rows)
+      onSpend: (rows) => appendSpend(this.dir, rows),
+      shouldStop: () => this.capReached(this.state(), snap.config) !== undefined
     });
+    const capped = this.capReached(this.state(), snap.config);
+    if (capped)
+      return fail(`The pilot stopped: ${capped}. Raise the cap in a new run, or remove it.`);
     if (!result.ok)
       return fail(`Pilot failed:
 - ${result.errors.join(`
@@ -3858,17 +4123,42 @@ ${lines.join(`
 `)}
 Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baselineMeans });
   }
+  capReached(s, c) {
+    const spend = this.runSpend(c);
+    const fired = evaluateStop({ ...this.stopState(s, c), spentUsd: spend.usd, unpricedModels: spend.unpriced }, c.stop).fired.filter((f) => f.rule === "max_wall" || f.rule === "max_usd" || f.rule === "unpriced_model");
+    return fired.length > 0 ? fired.map((f) => `${f.rule} (${f.detail})`).join("; ") : undefined;
+  }
+  recordAnalyzerUsage(u) {
+    const reported = typeof u.costUsd === "number" && Number.isFinite(u.costUsd);
+    if (!reported && !(u.model && u.usage))
+      return;
+    const row = {
+      case: "(analyzer)",
+      rep: 0,
+      metrics: {},
+      gates: {},
+      status: "ok",
+      ...u.model ? { model: u.model } : {},
+      ...u.usage ? { usage: u.usage } : {},
+      ...reported ? { cost_usd: u.costUsd } : {}
+    };
+    appendSpend(this.dir, [row]);
+  }
   destinationLine(s, c) {
     if (c.pr === "off")
       return null;
     const r = resolveDestination(s.worktree, this.deps.runCmd ?? execRunner, { forge: this.deps.forge, repo: this.deps.forgeRepo });
     return r.ok ? describeDestination(r.destination) : `none: ${r.reason}`;
   }
+  baselineIdentity(s) {
+    return { sha: s.baseline.sha, worktree: { path: s.worktree, identity: s.identity } };
+  }
   packet(s, c, k, split, budgets) {
     const frozen = hashFrozenPaths(s.worktree, this.frozenPatterns(c));
     const destination = this.destinationLine(s, c);
     const table = Array.isArray(s.pilot?.table) ? s.pilot.table : null;
     const packet = buildPacket({
+      baseline: this.baselineIdentity(s),
       config: c,
       knobs: k,
       split,
@@ -3955,7 +4245,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     return ok(`Approved. Measuring the baseline (${k.reps} reps over ${c.cases.length} case${c.cases.length === 1 ? "" : "s"}). The session wakes with the baseline result.`);
   }
   priceTable(c) {
-    const out = {};
+    const out = { ...this.deps.registryPrices?.() };
     for (const row of allRunRows(this.dir)) {
       const m = row.model;
       if (m === undefined || out[m] !== undefined)
@@ -4017,6 +4307,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       startedAtMs: this.deps.now(),
       reruns: job.reruns,
       rerunKind: job.rerunKind,
+      resumed: job.resumed,
       arms: job.arms,
       expectedReps: job.reps,
       pid
@@ -4051,7 +4342,8 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       return fail("a measurement is running; wait for its gate message");
     if (s.pausedSinceMs !== null)
       return fail("the run is paused; /ratchet resume continues it");
-    const stop = evaluateStop(this.stopState(s, c), c.stop);
+    const spend = this.runSpend(c);
+    const stop = evaluateStop({ ...this.stopState(s, c), spentUsd: spend.usd, unpricedModels: spend.unpriced }, c.stop);
     if (stop.stop || s.stopped.length > 0)
       return fail(`A stop rule fired: ${[...s.stopped, ...stop.fired].map((f) => f.rule).join(", ")}. Call ratchet_finish.`);
     if (s.finishRequested)
@@ -4292,7 +4584,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
     const reference = parentArm ? this.rows(parentArm.variant) : this.rows(s.best.variant);
     const freshBaseline = baseArm ?? (parentIsBaseline ? parentArm : undefined);
     const baseline = freshBaseline ? this.rows(freshBaseline.variant) : this.rows("baseline");
-    const paired = k.interleave && !(p.reruns > 0 && rerunKind === "resume");
+    const paired = k.interleave && !p.resumed && !(p.reruns > 0 && rerunKind === "resume");
     const gs = this.settings(s, c, k, parentArm !== undefined && paired, freshBaseline !== undefined && paired);
     const missingSet = new Map;
     for (const slots of missingBy.values())
@@ -4381,7 +4673,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
       s.pending = null;
       return this.finishGate(s, c, `The ${p.kind} measurement could not be completed after ${p.reruns} reruns${how.lost ? " (the worker was lost)" : ""}${how.error ? `: ${how.error}` : ""}. Slots are still missing in ${missingArms.map((a) => a.variant).join(", ")}. Check the harness in ${join6(this.dir, p.variant, "out")}, then call ratchet_approve again.`);
     }
-    const err = this.launch(s, c, k, { kind: p.kind, n: p.n, arms: p.arms, reps: p.expectedReps, reruns: p.reruns + 1, interleave: k.interleave, plan: this.missingPlan(c, p, missingArms), rerunKind: "resume" });
+    const err = this.launch(s, c, k, { kind: p.kind, n: p.n, arms: p.arms, reps: p.expectedReps, reruns: p.reruns + 1, interleave: k.interleave, plan: this.missingPlan(c, p, missingArms), rerunKind: "resume", resumed: true });
     if (err) {
       s.pending = null;
       return this.finishGate(s, c, `The ${p.kind} measurement could not be restarted: ${err}`);
@@ -4391,7 +4683,7 @@ Call ratchet_approve next.`, { table: result.table, baselineMeans: result.baseli
   doubleReps(s, c, k, p, round) {
     round.reruns = p.reruns + 1;
     const reps = p.expectedReps * 2;
-    const err = this.launch(s, c, k, { kind: p.kind, n: p.n, arms: p.arms, reps, reruns: p.reruns + 1, interleave: k.interleave, plan: [{ variants: p.arms.map((a) => a.variant), onlySlots: expected(c.cases, reps, p.expectedReps) }], rerunKind: "double_reps" });
+    const err = this.launch(s, c, k, { kind: p.kind, n: p.n, arms: p.arms, reps, reruns: p.reruns + 1, interleave: k.interleave, plan: [{ variants: p.arms.map((a) => a.variant), onlySlots: expected(c.cases, reps, p.expectedReps) }], rerunKind: "double_reps", resumed: p.resumed });
     if (err) {
       s.pending = null;
       return this.discard(s, c, p, `could not restart the measurement: ${err}`);
@@ -4503,7 +4795,7 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
     if (missingArms.length === 0) {
       return this.complete(s, c, { stopped: false, lost: false });
     }
-    const err = this.launch(s, c, k, { kind: p.kind, n: p.n, arms: p.arms, reps: p.expectedReps, reruns: p.reruns, interleave: k.interleave, plan: this.missingPlan(c, p, missingArms), rerunKind: p.rerunKind });
+    const err = this.launch(s, c, k, { kind: p.kind, n: p.n, arms: p.arms, reps: p.expectedReps, reruns: p.reruns, interleave: k.interleave, plan: this.missingPlan(c, p, missingArms), rerunKind: p.rerunKind, resumed: true });
     if (err) {
       s.pending = null;
       return this.finishGate(s, c, `The ${p.kind} measurement could not be restarted after the pause: ${err}`);
@@ -4860,8 +5152,9 @@ function compactionSummary(input) {
   ].join(`
 `);
 }
-var POLL_MS = 2000;
+var POLL_MS2 = 2000;
 var MAX_IDLE_CONTINUES = 3;
+var RESEND_AFTER_IDLE_TICKS = 3;
 
 class LoopDriver {
   timers;
@@ -4870,7 +5163,8 @@ class LoopDriver {
   handle;
   idleContinues = 0;
   sentId;
-  constructor(timers = realTimers, pollMs = POLL_MS) {
+  idleTicksSinceSend = 0;
+  constructor(timers = realTimers, pollMs = POLL_MS2) {
     this.timers = timers;
     this.pollMs = pollMs;
   }
@@ -4892,10 +5186,17 @@ class LoopDriver {
       return;
     try {
       const wake = host.takeWake();
-      if (wake === null || wake.id === this.sentId)
+      if (wake === null)
         return;
+      if (host.isIdle && !host.isIdle())
+        return;
+      if (wake.id === this.sentId) {
+        if (++this.idleTicksSinceSend < RESEND_AFTER_IDLE_TICKS)
+          return;
+      }
       host.send(wake.message, wake.id);
       this.sentId = wake.id;
+      this.idleTicksSinceSend = 0;
     } catch {}
   }
   beforeSettle() {
@@ -4959,6 +5260,13 @@ function createRatchet(pi, overrides = {}) {
     runCmd: overrides.runCmd,
     forge: overrides.forge,
     inbox: "inbox" in overrides ? overrides.inbox : execInbox,
+    registryPrices: overrides.registryPrices ?? (() => {
+      const out = {};
+      for (const m of ctx.modelRegistry?.getAll?.() ?? [])
+        if (m.cost)
+          out[`${m.provider}/${m.id}`] = { input: m.cost.input, output: m.cost.output };
+      return out;
+    }),
     registry: overrides.registry ?? ((model) => {
       const [provider, ...rest] = model.split("/");
       const found = ctx.modelRegistry?.find?.(provider, rest.join("/"));
@@ -5003,7 +5311,8 @@ function createRatchet(pi, overrides = {}) {
       },
       ackWake: (id) => run.ackWake(id),
       send: (message, id) => pi.sendMessage({ customType: "ratchet-gate", content: message, display: true, details: { wakeId: id } }, { triggerTurn: true }),
-      needsApproval: () => run.needsApproval()
+      needsApproval: () => run.needsApproval(),
+      isIdle: () => lastCtx?.isIdle?.() ?? false
     });
   };
   const delivered = (id) => (lastCtx?.sessionManager.getEntries() ?? []).some((e) => e.type === "custom_message" && e.customType === "ratchet-gate" && e.details?.wakeId === id);
@@ -5081,6 +5390,21 @@ function createRatchet(pi, overrides = {}) {
     widget();
     if (run.needsApproval())
       nudge(run);
+  });
+  pi.on("agent_end", async () => {
+    driver.tick();
+  });
+  pi.on("turn_end", async (event) => {
+    if (!active)
+      return;
+    const m = event.message;
+    if (m?.role !== "assistant" || !m.usage)
+      return;
+    try {
+      if (active.state().phase === "finished")
+        return;
+      active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total });
+    } catch {}
   });
   pi.on("session_shutdown", async () => {
     driver.stop();

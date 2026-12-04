@@ -94,6 +94,30 @@ describe("LoopDriver", () => {
     expect(ids).toEqual(["id-m"])
     expect(acked).toEqual([])
   })
+  test("a wake is sent only when the session is idle, and stays saved while it is busy", () => {
+    const timers = new FakeTimers()
+    let idle = false
+    const sent: string[] = []
+    const { h } = host({ takeWake: () => ({ id: "w1", message: "gate", at: 0 }), isIdle: () => idle, send: (m) => void sent.push(m) })
+    const d = new LoopDriver(timers)
+    d.start(h)
+    timers.fire()
+    expect(sent).toEqual([])
+    idle = true
+    timers.fire()
+    expect(sent).toEqual(["gate"])
+  })
+  test("a wake that was sent but never reached the session is sent again once the agent is idle", () => {
+    const timers = new FakeTimers()
+    const sent: string[] = []
+    const { h } = host({ takeWake: () => ({ id: "w1", message: "gate", at: 0 }), isIdle: () => true, send: (m) => void sent.push(m) })
+    new LoopDriver(timers).start(h)
+    expect(sent.length).toBe(1)
+    // Not seen in the session after several idle ticks: the queue lost it.
+    for (let i = 0; i < 6; i++) timers.fire()
+    expect(sent.length).toBeGreaterThan(1)
+    expect(sent.length).toBeLessThan(5)
+  })
   test("beforeSettle does not continue a run that holds no approval", () => {
     const d = new LoopDriver(new FakeTimers())
     d.start(host({ needsApproval: () => true }).h)

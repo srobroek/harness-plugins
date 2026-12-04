@@ -14,7 +14,7 @@ import { dirname } from "node:path"
 import type { RunConfig } from "./config.ts"
 import type { PresetRow } from "./engine/pilot.ts"
 import type { RigorKnobs } from "./engine/rigor.ts"
-import type { FrozenHashes } from "./workspace.ts"
+import type { FrozenHashes, WorktreeIdentity } from "./workspace.ts"
 
 export type SetupPacket = Record<string, unknown>
 
@@ -57,7 +57,11 @@ export function approvalKey(packet: SetupPacket, frozen: FrozenHashes): string {
 export const isApprovalCurrent = (stored: string | null, packet: SetupPacket, frozen: FrozenHashes): boolean =>
   stored !== null && stored === approvalKey(packet, frozen)
 
+/** What the approval is bound to: the baseline commit and the run worktree. Shown and hashed, so it cannot carry over to another. */
+export type BaselineIdentity = { sha: string; worktree: { path: string; identity: WorktreeIdentity } }
+
 export type PacketInput = {
+  baseline: BaselineIdentity
   config: RunConfig
   knobs: RigorKnobs
   split: { train: string[]; test: string[] } | null
@@ -77,6 +81,7 @@ export function buildPacket(input: PacketInput): SetupPacket {
   return {
     run: config.run,
     goal: config.goal,
+    baseline: input.baseline,
     process: { command: config.command, batch: config.batch, timeout_s: config.timeoutMs / 1000 },
     cases: { count: config.cases.length, ids: config.cases.slice(0, 50), final: config.finalCases.length },
     concurrency: config.concurrency,
@@ -103,10 +108,11 @@ export function buildPacket(input: PacketInput): SetupPacket {
 }
 
 /** The packet that asks the user to let the pilot run the command. The pilot runs before the setup packet exists. */
-export function buildPilotPacket(config: RunConfig, frozenFiles: Record<string, string>): SetupPacket {
+export function buildPilotPacket(config: RunConfig, frozenFiles: Record<string, string>, baseline: BaselineIdentity): SetupPacket {
   return {
     stage: "pilot",
     run: config.run,
+    baseline,
     command: config.command,
     batch: config.batch,
     timeout_s: config.timeoutMs / 1000,
@@ -120,8 +126,9 @@ export function buildPilotPacket(config: RunConfig, frozenFiles: Record<string, 
 }
 
 function pilotMarkdown(packet: SetupPacket, key: string): string {
-  const p = packet as { run: string; command: string; batch: boolean; timeout_s: number; concurrency: number; cases: string[]; change_paths: string[]; frozen_paths: string[]; frozen_files: Record<string, string>; cost_note: string }
+  const p = packet as { baseline: BaselineIdentity; run: string; command: string; batch: boolean; timeout_s: number; concurrency: number; cases: string[]; change_paths: string[]; frozen_paths: string[]; frozen_files: Record<string, string>; cost_note: string }
   const lines = [`# Ratchet pilot: ${p.run}`, "", `Approval key: \`${key}\``, "", "The pilot will run this command in the run worktree:", "", `    ${p.command}`, ""]
+  lines.push(...baselineLines(p.baseline))
   lines.push(`- Timeout: ${p.timeout_s}s per execution${p.batch ? ", batch mode" : ""}, concurrency ${p.concurrency}`)
   lines.push(`- ${p.cases.length} case${p.cases.length === 1 ? "" : "s"}: ${p.cases.join(", ")}`)
   lines.push(`- Change: ${p.change_paths.join(", ")}`, `- Frozen: ${p.frozen_paths.join(", ") || "none"}`)
@@ -130,11 +137,19 @@ function pilotMarkdown(packet: SetupPacket, key: string): string {
   return lines.join("\n")
 }
 
+/** The baseline and the worktree the approval covers, in full. */
+function baselineLines(b: BaselineIdentity | undefined): string[] {
+  if (!b) return []
+  const id = b.worktree.identity
+  return [`- Baseline commit: ${b.sha}`, `- Run worktree: ${b.worktree.path} (root ${id.root}, git dir ${id.gitDir}, id ${id.gitDirId})`]
+}
+
 const row = (cells: readonly unknown[]): string => `| ${cells.map((c) => String(c ?? "")).join(" | ")} |`
 
 type PacketShape = {
   run: string
   goal: string
+  baseline?: BaselineIdentity
   process: { command: string; batch: boolean; timeout_s: number }
   cases: { count: number; ids: string[] }
   split: { train: number; test: number } | null
@@ -159,7 +174,7 @@ export function packetMarkdown(packet: SetupPacket, key: string): string {
   const p = packet as unknown as PacketShape
   const lines = [`# Ratchet setup: ${p.run}`, "", `Approval key: \`${key}\``, ""]
   if (p.goal) lines.push(`Goal: ${p.goal}`, "")
-  lines.push("## Process", "", `- Command: \`${p.process.command}\``, `- Timeout: ${p.process.timeout_s}s per execution${p.process.batch ? ", batch mode" : ""}`, "")
+  lines.push("## Process", "", ...baselineLines(p.baseline), `- Command: \`${p.process.command}\``, `- Timeout: ${p.process.timeout_s}s per execution${p.process.batch ? ", batch mode" : ""}`, "")
   lines.push("## Cases", "", `- ${p.cases.count} case${p.cases.count === 1 ? "" : "s"}: ${p.cases.ids.join(", ")}${p.cases.count > p.cases.ids.length ? `, and ${p.cases.count - p.cases.ids.length} more` : ""}`)
   lines.push(p.split ? `- Split: ${p.split.train} train, ${p.split.test} test` : "- Split: none (all cases decide)", "")
   lines.push("## Metrics", "", row(["Name", "Role", "Direction", "Budget", "Limit", "Baseline scale"]), row(["---", "---", "---", "---", "---", "---"]))
@@ -260,11 +275,38 @@ export function rpcPrompt(req: ApprovalRequest, auditFile: string): string {
   ].join("\n")
 }
 
+/** Resolves with `abort` as soon as the signal fires, whatever the dialog is still doing. */
+function raceAbort(p: Promise<ApprovalAnswer>, signal?: AbortSignal): Promise<ApprovalAnswer> {
+  if (!signal) return p
+  if (signal.aborted) return Promise.resolve({ kind: "abort" })
+  return new Promise<ApprovalAnswer>((resolve, reject) => {
+    const onAbort = () => resolve({ kind: "abort" })
+    signal.addEventListener("abort", onAbort, { once: true })
+    p.then(
+      (a) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(a)
+      },
+      (e) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(e)
+      },
+    )
+  })
+}
+
 /** The pi dialog channel: a custom view in the TUI, the full packet in the confirm text over RPC. */
 export function piDialogChannel(ctx: DialogContext, setupFile: string): ApprovalChannel {
   return {
     name: "pi-dialog",
-    async ask(req) {
+    async ask(req, signal) {
+      const answer = await raceAbort(dialog(req), signal)
+      // An answer that arrives after a cancel is not accepted.
+      return signal?.aborted ? { kind: "abort" } : answer
+    },
+  }
+  async function dialog(req: ApprovalRequest): Promise<ApprovalAnswer> {
+    {
       const kind = dialogKind(ctx)
       if (kind === "custom") {
         const choice = await ctx.ui.custom<"approve" | "revise" | "abort" | undefined>((_tui, _theme, _keys, done) => packetView(req.markdown, done))
@@ -279,7 +321,7 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
       if (choice === APPROVE) return { kind: "approve" }
       if (choice === REVISE) return { kind: "revise", feedback: (await ctx.ui.input("What should change in the setup?")) ?? "" }
       return { kind: "abort" }
-    },
+    }
   }
 }
 

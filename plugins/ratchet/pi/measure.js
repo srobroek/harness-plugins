@@ -7,7 +7,7 @@ import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 import { spawn } from "child_process";
 import { createHash as createHash2 } from "crypto";
 import { existsSync as existsSync2, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync2, realpathSync as realpathSync2, renameSync, rmSync, writeFileSync } from "fs";
-import { dirname as dirname2, isAbsolute, join as join2, relative, resolve as resolve2 } from "path";
+import { basename as basename2, dirname as dirname2, isAbsolute, join as join2, relative, resolve as resolve2 } from "path";
 import { StringDecoder } from "string_decoder";
 
 // plugins/ratchet/pi-src/engine/rows.ts
@@ -635,9 +635,11 @@ function captureStream() {
     }
   };
 }
-function runProcess(command, cwd, env, timeoutMs, signal) {
+function runProcess(command, cwd, env, timeoutMs, signal, onSpawn) {
   return new Promise((resolveExit) => {
     const child = spawn("sh", ["-c", command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    if (child.pid !== undefined)
+      onSpawn?.(child.pid);
     const out = captureStream();
     const err = captureStream();
     child.stdout?.on("data", (c) => out.write(c));
@@ -720,7 +722,14 @@ function collectOutcome(slots, batch, outDir, exit, wallS) {
   };
   if (exit.timedOut) {
     failAll("timeout", "execution exceeded its time limit");
-    return { rows, errors, issues };
+    const written = join2(outDir, "results.jsonl");
+    let chargeOnly = [];
+    if (existsSync2(written)) {
+      try {
+        chargeOnly = parseResultRows(readFileSync2(written, "utf8"), slots).rows;
+      } catch {}
+    }
+    return { rows, errors, issues, chargeOnly };
   }
   const resultsPath = join2(outDir, "results.jsonl");
   const errorsPath = join2(outDir, "errors.jsonl");
@@ -1027,6 +1036,7 @@ function removeTrash(runDir) {
       rmSync(join2(dir, name), { recursive: true, force: true });
 }
 function recoverPromotions(runDir) {
+  replayJournals(runDir);
   const dir = join2(resolve2(runDir), ".commits");
   if (!existsSync2(dir))
     return;
@@ -1037,6 +1047,170 @@ function recoverPromotions(runDir) {
         applyCommit(runDir, stage);
     }
   removeTrash(runDir);
+}
+function writeAtomic(file, text) {
+  mkdirSync2(dirname2(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, file);
+}
+var JOURNAL = ".journal";
+function applyJournal(journal, onStep) {
+  if (!existsSync2(journal.dir))
+    return;
+  const slots = new Set(journal.slots);
+  for (const f of journal.files) {
+    publishRows(join2(journal.dir, f.name), slots, f.rows);
+    onStep?.(f.name === "results.jsonl" ? "results-published" : "errors-published");
+  }
+}
+function publishJournaled(runRoot, id, dir, slots, files, onStep) {
+  const journal = { dir, slots: [...slots], files };
+  const file = join2(runRoot, JOURNAL, `${id}.json`);
+  writeAtomic(file, JSON.stringify(journal));
+  onStep?.("journaled");
+  applyJournal(journal, onStep);
+  rmSync(file, { force: true });
+}
+function replayJournals(runDir) {
+  const dir = join2(resolve2(runDir), JOURNAL);
+  if (!existsSync2(dir))
+    return;
+  for (const name of readdirSync2(dir)) {
+    if (!name.endsWith(".json"))
+      continue;
+    const file = join2(dir, name);
+    let journal;
+    try {
+      journal = JSON.parse(readFileSync2(file, "utf8"));
+    } catch {
+      journal = undefined;
+    }
+    if (journal !== undefined && typeof journal.dir === "string" && Array.isArray(journal.slots) && Array.isArray(journal.files))
+      applyJournal(journal);
+    rmSync(file, { force: true });
+  }
+}
+var INFLIGHT = ".inflight";
+var ATTEMPT_META = "attempt.json";
+var REAP_CONFIRM_MS = 5000;
+var POLL_MS = 25;
+var ownedRecords = new Set;
+function processStart(pid) {
+  try {
+    const stat = readFileSync2(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return;
+  }
+}
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+function groupAlive(pgid) {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+function groupIsRecorded(rec) {
+  if (rec.pid === null)
+    return false;
+  const leader = processStart(rec.pid);
+  return rec.start === undefined || leader === undefined || leader === rec.start;
+}
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitGone(pgid, ms) {
+  for (let waited = 0;; waited += POLL_MS) {
+    if (!groupAlive(pgid))
+      return true;
+    if (waited >= ms)
+      return false;
+    await sleep(POLL_MS);
+  }
+}
+async function reapGroup(rec, graceMs) {
+  if (rec.pid === null || !groupIsRecorded(rec) || !groupAlive(rec.pid))
+    return true;
+  try {
+    process.kill(-rec.pid, "SIGTERM");
+  } catch {}
+  if (await waitGone(rec.pid, graceMs))
+    return true;
+  try {
+    process.kill(-rec.pid, "SIGKILL");
+  } catch {}
+  return waitGone(rec.pid, REAP_CONFIRM_MS);
+}
+function addFinding(variantDir, finding) {
+  const file = join2(variantDir, "traces.jsonl");
+  const slot = new Set([slotKey(finding)]);
+  const path = relative(variantDir, finding.path);
+  const have = rowsOf(file, slot);
+  if (have.some((r) => String(r.path) === path || resolve2(variantDir, String(r.path)) === finding.path))
+    return;
+  publishRows(file, slot, [...have, { ...finding, path }]);
+}
+var variantOfAttempt = (attemptDir) => dirname2(dirname2(dirname2(dirname2(attemptDir))));
+function scanAttempt(attemptDir, fallback) {
+  const path = ["trace.json", "trace"].map((n) => join2(attemptDir, n)).find((p) => existsSync2(p));
+  if (path === undefined)
+    return;
+  let meta;
+  try {
+    meta = JSON.parse(readFileSync2(join2(attemptDir, ATTEMPT_META), "utf8"));
+  } catch {
+    if (fallback === undefined)
+      return;
+    meta = fallback;
+  }
+  if (!Array.isArray(meta.cases) || typeof meta.rep !== "number")
+    return;
+  const allowed = new Set(meta.traceCases ?? []);
+  for (const c of meta.cases)
+    if (!allowed.has(c))
+      addFinding(variantOfAttempt(attemptDir), { variant: meta.variant, case: c, rep: meta.rep, path });
+}
+function scanRetained(runRoot) {
+  const roots = [runRoot, ...subdirs(join2(runRoot, ".staging")).map((s) => join2(runRoot, ".staging", s))];
+  for (const root of roots)
+    for (const variant of subdirs(root).filter((v) => !v.startsWith(".")))
+      for (const seg of subdirs(join2(root, variant, "out")))
+        for (const rep of subdirs(join2(root, variant, "out", seg)))
+          for (const attempt of subdirs(join2(root, variant, "out", seg, rep)))
+            scanAttempt(join2(root, variant, "out", seg, rep, attempt));
+}
+async function settleInflight(runDir, graceMs = KILL_GRACE_MS) {
+  const dir = join2(resolve2(runDir), INFLIGHT);
+  if (!existsSync2(dir))
+    return;
+  for (const name of readdirSync2(dir)) {
+    if (!name.endsWith(".json"))
+      continue;
+    const file = join2(dir, name);
+    if (ownedRecords.has(file))
+      continue;
+    let rec;
+    try {
+      rec = JSON.parse(readFileSync2(file, "utf8"));
+    } catch {
+      throw new Error(`in-flight record ${file} is unreadable; refusing to touch the worktree until it is resolved`);
+    }
+    const other = rec.owner.pid !== process.pid && pidAlive(rec.owner.pid) && (rec.owner.start === undefined || processStart(rec.owner.pid) === rec.owner.start);
+    if (other)
+      throw new Error(`in-flight execution ${name} belongs to the running process ${rec.owner.pid}; refusing to touch the worktree`);
+    if (!await reapGroup(rec, graceMs))
+      throw new Error(`the harness process group ${rec.pid} from an earlier run is still alive; refusing to touch the worktree`);
+    scanAttempt(rec.attemptDir, { variant: rec.variant, cases: rec.cases, traceCases: rec.traceCases ?? [], rep: rec.rep });
+    rmSync(file, { force: true });
+  }
 }
 var worktreeLocks = new Map;
 async function lockWorktree(key) {
@@ -1056,6 +1230,9 @@ async function lockWorktree(key) {
 }
 async function runMeasurement(cfg) {
   recoverPromotions(cfg.runDir);
+  const runRoot = resolve2(cfg.runDir);
+  await settleInflight(runRoot);
+  scanRetained(runRoot);
   const runDir = cfg.stage === undefined ? resolve2(cfg.runDir) : stageDir(cfg.runDir, cfg.stage);
   const sharedCheckout = checkArms(cfg);
   const scored = new Map;
@@ -1107,6 +1284,7 @@ async function runMeasurement(cfg) {
     const outRel = join2(unit.variant, "out", cfg.batch ? "_batch" : caseSegment(unit.cases[0]), String(unit.rep));
     const outDir = freshOutDir(resolve2(cfg.runDir), runDir, outRel);
     const slots = unit.cases.map((c) => ({ case: c, rep: unit.rep }));
+    writeAtomic(join2(outDir, ATTEMPT_META), JSON.stringify({ variant: unit.variant, cases: unit.cases, traceCases: unit.cases.filter((c) => trace.has(c)), rep: unit.rep }));
     const env = stripGitLocalVars({
       ...process.env,
       ...cfg.env,
@@ -1131,6 +1309,7 @@ async function runMeasurement(cfg) {
       return;
     }
     if (cfg.checkout && unit.commit !== undefined) {
+      await settleInflight(runRoot);
       try {
         await cfg.checkout({ variant: unit.variant, cwd: unit.cwd, commit: unit.commit });
       } catch (e) {
@@ -1164,13 +1343,38 @@ async function runMeasurement(cfg) {
     if (!checkoutFailed) {
       out.launched++;
       const started = performance.now();
-      const exit = await runProcess(cfg.command, unit.cwd, env, cfg.timeoutMs, ctl.signal);
+      const recPath = join2(runRoot, INFLIGHT, `${basename2(outDir)}.json`);
+      const rec = {
+        owner: { pid: process.pid, start: processStart(process.pid) },
+        pid: null,
+        startedAt: new Date().toISOString(),
+        attemptDir: outDir,
+        variant: unit.variant,
+        cases: unit.cases,
+        traceCases: unit.cases.filter((c) => trace.has(c)),
+        rep: unit.rep
+      };
+      writeAtomic(recPath, JSON.stringify(rec));
+      ownedRecords.add(recPath);
+      let leader;
+      let exit;
+      try {
+        exit = await runProcess(cfg.command, unit.cwd, env, cfg.timeoutMs, ctl.signal, (pid) => {
+          leader = pid;
+          writeAtomic(recPath, JSON.stringify({ ...rec, pid, start: processStart(pid) }));
+        });
+        if (leader === undefined || await waitGone(leader, REAP_CONFIRM_MS))
+          rmSync(recPath, { force: true });
+      } finally {
+        ownedRecords.delete(recPath);
+      }
       const wallS = (performance.now() - started) / 1000;
       writeFileSync(join2(outDir, "stdout.log"), exit.stdout);
       writeFileSync(join2(outDir, "stderr.log"), exit.stderr);
       outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS);
-      if (outcome.rows.length > 0)
-        cfg.onSpend?.(outcome.rows);
+      const charged = [...outcome.rows, ...outcome.chargeOnly ?? []];
+      if (charged.length > 0)
+        cfg.onSpend?.(charged);
       for (const c of unit.cases) {
         if (trace.has(c))
           continue;
@@ -1195,8 +1399,10 @@ async function runMeasurement(cfg) {
     out.issues.push(...done.issues);
     const dir = join2(runDir, unit.variant);
     recordTraces();
-    publishRows(join2(dir, "results.jsonl"), slotKeys, done.rows);
-    publishRows(join2(dir, "errors.jsonl"), slotKeys, done.errors);
+    publishJournaled(runRoot, basename2(outDir), dir, slotKeys, [
+      { name: "results.jsonl", rows: done.rows },
+      { name: "errors.jsonl", rows: done.errors }
+    ], cfg.onPublishStep);
   };
   let next = 0;
   const worker = async () => {
@@ -1250,9 +1456,16 @@ import { appendFileSync as appendFileSync2, existsSync as existsSync3, mkdirSync
 import { join as join3 } from "path";
 
 // plugins/ratchet/pi-src/engine/spend.ts
-var NANO = 1e9;
-var toNanoUsd = (usd) => Math.round(usd * NANO);
-var fromNanoUsd = (nano) => nano / NANO;
+function compensatedSum(values) {
+  let sum = 0;
+  let c = 0;
+  for (const v of values) {
+    const t = sum + v;
+    c += Math.abs(sum) >= Math.abs(v) ? sum - t + v : v - t + sum;
+    sum = t;
+  }
+  return sum + c;
+}
 var isPrice = (p) => p !== undefined && Number.isFinite(p.input) && Number.isFinite(p.output) && p.input >= 0 && p.output >= 0;
 function priceRow(row, book) {
   if (typeof row.cost_usd === "number")
@@ -1271,8 +1484,8 @@ function priceRow(row, book) {
   return { kind: "priced", usd, model };
 }
 function totalSpend(rows, book) {
-  const total = { usd: 0, unpricedModels: [], reported: 0, priced: 0, unpriced: 0 };
-  let nano = 0;
+  const total = { usd: 0, exactUsd: 0, unpricedModels: [], reported: 0, priced: 0, unpriced: 0 };
+  const costs = [];
   const models = new Set;
   for (const row of rows) {
     const p = priceRow(row, book);
@@ -1285,9 +1498,10 @@ function totalSpend(rows, book) {
       models.add(p.model);
     }
     if (p.kind !== "unpriced")
-      nano += toNanoUsd(p.usd);
+      costs.push(p.usd);
   }
-  total.usd = fromNanoUsd(nano);
+  total.exactUsd = compensatedSum(costs);
+  total.usd = Math.round(total.exactUsd * 1e9) / 1e9;
   total.unpricedModels = [...models].sort();
   return total;
 }

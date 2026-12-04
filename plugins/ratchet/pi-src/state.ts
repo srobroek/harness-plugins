@@ -27,6 +27,8 @@ export type Pending = {
   /** Reruns already done for this candidate. */
   reruns: number
   rerunKind?: "resume" | "double_reps"
+  /** Some slots of this measurement ran in a later job than the rest: the arms are not paired by block. */
+  resumed?: boolean
   /** Arm variants of this job: the candidate, and the parent and baseline arms when they are measured with it. */
   arms: { role: "candidate" | "parent" | "baseline"; variant: string; sha: string }[]
   /** Reps each arm is expected to have when the job is done. */

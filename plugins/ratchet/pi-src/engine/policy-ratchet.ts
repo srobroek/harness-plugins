@@ -192,7 +192,7 @@ export function decideRatchet(input: PolicyInput): Decision {
           "insufficient_samples",
           `too few samples for a guard interval: ${joinNames(short)}`,
           fromTest,
-          shortOnTrain.length > 0 ? `too few samples for a guard interval: ${joinNames(shortOnTrain)}` : undefined,
+          shortOnTrain.length > 0 ? `too few samples for a guard interval: ${joinNames(shortOnTrain)}` : trainReasonText(input),
         ),
       ],
     }
