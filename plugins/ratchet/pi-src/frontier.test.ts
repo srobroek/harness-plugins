@@ -737,6 +737,35 @@ describe("frontier run on a temporary repository", () => {
     expect(calls.filter((c) => c[0] === "git" && c[1] === "push")).toEqual([])
   })
 
+  test("a shutdown while the frontier pick is open stops the publication: init is blocked meanwhile, nothing is pushed, no forge call", async () => {
+    const calls: string[][] = []
+    const runCmd: Deps["runCmd"] = (cmd, args) => {
+      calls.push([cmd, ...args])
+      return { code: 0, stdout: cmd === "git" && args[0] === "remote" ? "git@github.com:o/r.git\n" : cmd === "gh" ? "https://github.com/o/r/pull/5\n" : "", stderr: "" }
+    }
+    const h = await running("fr-live", { pr: "ready" }, { runCmd })
+    round(h, m(20, 150), BASE)
+    h.run.finish()
+    remeasured(h, { baseline: BASE, v1: m(21, 150) })
+    expect(h.run.state().phase).toBe("finished")
+    // The pick dialog never answers: the publication stays open at its first step.
+    let asked = 0
+    const hold = { mode: "rpc", hasUI: true, ui: { select: () => (asked++, new Promise<string | undefined>(() => {})), input: async () => "", custom: async () => undefined as never } }
+    const flight = h.run.finishAndPublish(undefined, hold)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(asked).toBe(1)
+    // This is what ratchet_init consults to refuse a new run while a publication is live.
+    expect(h.run.publishing()).toBe(true)
+    await h.run.abortPublication()
+    const out = await flight
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("publication interrupted by reload. The run branch holds the best commit")
+    expect(h.run.publishing()).toBe(false)
+    expect(calls.filter((c) => (c[0] === "git" && c[1] === "push") || c[0] === "gh")).toEqual([])
+    expect(h.run.state().published).toBeUndefined()
+    expect(h.run.state().publishRequested).toBeFalsy()
+  })
+
   test("a stale member stays stale across later rounds: it eliminates nothing, is not picked and is never published", async () => {
     const calls: string[][] = []
     const runCmd: Deps["runCmd"] = (cmd, args) => {
