@@ -164,22 +164,10 @@ test("a Linux ARM server without a display gets headless Chromium; a Mac with Ch
   expect(hostBrowserMode({}, "darwin", () => true)).toEqual({ browser: "chrome", headless: false })
 })
 
-test("the design agents select no MCP server but the package's isolated browser, and the lead adds context7 for its helpers", () => {
+test("the design agents carry no tools allowlist, so they and their helpers inherit the MCP servers", () => {
   const agents = new URL("../common/agents/", import.meta.url)
-  const selected = readdirSync(agents)
-    .filter((file) => file.endsWith(".pi.md"))
-    .flatMap((file) => {
-      const tools = /^tools:(.*)$/m.exec(readFileSync(new URL(file, agents), "utf8"))?.[1] ?? ""
-      return tools
-        .split(",")
-        .map((tool) => tool.trim())
-        .filter((tool) => tool.startsWith("mcp:"))
-        .map((tool) => `${file}: ${tool}`)
-    })
-  expect(selected.length).toBeGreaterThan(0)
-  // ui-ux-specialist launches scout and worker, which select context7; a nested launch gets only the
-  // MCP servers its parent selects (scripts/pi-agents.test.ts).
-  const browsers = selected.filter((entry) => entry !== "ui-ux-specialist.pi.md: mcp:context7")
-  expect(selected).toContain("ui-ux-specialist.pi.md: mcp:context7")
-  expect(new Set(browsers.map((entry) => entry.split(": ")[1]))).toEqual(new Set(["mcp:playwright"]))
+  const files = readdirSync(agents).filter((file) => file.endsWith(".pi.md"))
+  expect(files.length).toBeGreaterThan(0)
+  const withTools = files.filter((file) => /^tools:/m.test(readFileSync(new URL(file, agents), "utf8")))
+  expect(withTools).toEqual([])
 })

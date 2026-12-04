@@ -15,7 +15,6 @@ import {
   decideToolCall,
   enterReminder,
   leaveReminder,
-  MODE_MCP_SELECTORS,
   MODE_RULES,
   MODE_TOOLS,
   PI_SCRATCH,
@@ -66,11 +65,8 @@ describe("pi rules and tools stay in step with the agents", () => {
     expect(MODE_RULES[id]).toEqual(rules)
   })
 
-  test.each(AGENT_IDS.map((id) => [id]))("%s.pi.md lists exactly the mode's tools, then its MCP selectors", (id) => {
-    const tools = String(frontmatter(join(PLUGIN, "common", "agents", `${id}.pi.md`)).tools)
-      .split(",")
-      .map((tool) => tool.trim())
-    expect(tools).toEqual([...MODE_TOOLS[id], ...MODE_MCP_SELECTORS])
+  test.each(AGENT_IDS.map((id) => [id]))("%s.pi.md carries no tools allowlist", (id) => {
+    expect(frontmatter(join(PLUGIN, "common", "agents", `${id}.pi.md`)).tools).toBeUndefined()
   })
 })
 
