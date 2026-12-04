@@ -20,7 +20,11 @@ export function stableSum(xs: readonly number[]): number {
 
 /** Order-independent mean; NaN for an empty list. */
 export function stableMean(xs: readonly number[]): number {
-  return xs.length === 0 ? Number.NaN : stableSum(xs) / xs.length
+  if (xs.length === 0) return Number.NaN
+  // Repeated values average to exactly themselves: summing and dividing would add rounding noise.
+  const first = xs[0] as number
+  if (xs.every((x) => x === first)) return first
+  return stableSum(xs) / xs.length
 }
 
 /**
@@ -36,13 +40,4 @@ export function stableSd(xs: readonly number[]): number {
   if (!Number.isFinite(scale)) return Number.NaN
   const ss = stableSum(devs.map((d) => (d / scale) ** 2))
   return scale * Math.sqrt(ss / (xs.length - 1))
-}
-
-/** Relative size below which a difference of two measurements is rounding noise, not a gain. */
-export const RELATIVE_EPSILON = 1e-12
-
-/** `a - b`, or exactly 0 when the difference is within `RELATIVE_EPSILON` of the larger magnitude. */
-export function snapDifference(a: number, b: number): number {
-  const d = a - b
-  return Math.abs(d) <= RELATIVE_EPSILON * Math.max(Math.abs(a), Math.abs(b)) ? 0 : d
 }
