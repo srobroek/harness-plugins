@@ -1,0 +1,52 @@
+# ratchet
+
+The pi package `@srobroek/pi-ratchet` runs a measurable process through repeated rounds. Each
+round makes one change. The plugin measures it and keeps it only when a target metric improves
+beyond noise and the guard metrics stay within their budgets.
+
+The design is in [`docs/design/pi/ratchet.md`](../../docs/design/pi/ratchet.md).
+
+## Status
+
+Only the engine exists: pure decision logic in `pi-src/engine/` (rows, statistics, budgets, the
+`ratchet` policy, rigor presets, stop rules and spend pricing). The pi adapter in
+`pi-src/ratchet.ts` is a stub.
+
+## Engine
+
+The engine in `pi-src/engine/` has no I/O. Every module takes plain values and returns plain values, so tests run it without git or a model.
+
+| Module | Role |
+| --- | --- |
+| `rows.ts` | The result row of one measured case, and the slots a round schedules. |
+| `stats.ts` | Paired comparison of a candidate with a reference, per split, with optional intervals. |
+| `power.ts` | Minimum detectable effect at 80% power. The joint power over splits assumes the splits are independent. The Welch effect is conservative: it solves with df = min(n) - 1, a lower bound on the Welch-Satterthwaite df, so power is at least 80% for every df the gate can realise. It is declined below 2 samples per arm. |
+| `budget.ts` | Parses guard budgets (`relative` or `absolute`), resolves them against the baseline mean and checks a guard. |
+| `policy-ratchet.ts` | `decideRatchet` maps statistics, guards, gates and slot coverage to one decision. |
+| `rigor.ts` | The `light`, `medium` and `full` presets, with overrides, resolved to concrete knobs. |
+| `stop.ts` | Stop rules: plateau, maximum rounds, maximum active wall time and maximum spend. |
+| `spend.ts` | Prices model usage for the spend rule. |
+
+### Decisions
+
+`decideRatchet` checks these rows in order. The first that applies decides.
+
+1. A scheduled slot has no scored row: `rerun` to resume the missing slots.
+2. A gate is false in a scored slot, or a required gate is absent from a scored row: `revert`.
+3. A guard loses more than its budget against the baseline: `revert`.
+4. A target is down on any split: `revert`.
+5. A target is up on every required split: `keep`.
+6. With a split, a target is up on train only: `revert` as an overfit suspect.
+7. With a split, a target is up on test only: `rerun` once with doubled reps, then `revert`.
+8. Otherwise: `revert`.
+
+`requiredSplits` lists the splits the run needs evidence from: `all` without a split, else `train` and `test`. When a target or guard has no comparison for one of them, or intervals are on and the samples are too few, the decision is `refused`. The engine does not guess.
+
+Measurements are binary floating point; a change whose effect equals a budget or minimum effect exactly in decimal may fall on either side of it. The gate compares with a rounding tolerance that scales with the original measurements, which covers one-ULP artifacts, not every decimal tie.
+
+Each reason has a `redacted` form. Reasons that reveal test-split results read `not kept` there, so the analyzer never learns them.
+
+## Prerequisites
+
+`git` is required. `wt`, `gh` and `glab` are optional. The companion `pi-subagents` is required
+for the analyzer, and `@plannotator/pi-extension` is optional.

@@ -50,7 +50,7 @@
     },
     "plugins/agent-efficiency": {
       "name": "agent-efficiency",
-      "version": "0.16.0",
+      "version": "1.0.0",
     },
     "plugins/agent-mechanic": {
       "name": "agent-mechanic",
@@ -66,7 +66,7 @@
     },
     "plugins/agent-seance": {
       "name": "agent-seance",
-      "version": "0.9.0",
+      "version": "1.0.0",
     },
     "plugins/architecture": {
       "name": "architecture",
@@ -78,7 +78,7 @@
     },
     "plugins/autopilot": {
       "name": "autopilot",
-      "version": "1.4.6",
+      "version": "2.0.0",
     },
     "plugins/aws": {
       "name": "aws",
@@ -86,7 +86,7 @@
     },
     "plugins/beads": {
       "name": "beads",
-      "version": "1.11.1",
+      "version": "2.0.0",
     },
     "plugins/build": {
       "name": "build",
@@ -98,7 +98,7 @@
     },
     "plugins/chezmoi": {
       "name": "chezmoi",
-      "version": "0.7.2",
+      "version": "1.0.0",
     },
     "plugins/child-gates": {
       "name": "child-gates",
@@ -118,11 +118,11 @@
     },
     "plugins/delivery": {
       "name": "delivery",
-      "version": "0.21.1",
+      "version": "1.0.0",
     },
     "plugins/dep-update": {
       "name": "dep-update",
-      "version": "0.8.0",
+      "version": "1.0.0",
     },
     "plugins/design": {
       "name": "design",
@@ -138,7 +138,7 @@
     },
     "plugins/find-tools": {
       "name": "find-tools",
-      "version": "0.6.2",
+      "version": "1.0.0",
     },
     "plugins/herdr-core": {
       "name": "herdr-core",
@@ -166,15 +166,15 @@
     },
     "plugins/lsp": {
       "name": "lsp",
-      "version": "0.5.0",
+      "version": "1.0.0",
     },
     "plugins/model-roles": {
       "name": "model-roles",
-      "version": "0.13.0",
+      "version": "1.0.0",
     },
     "plugins/modes": {
       "name": "modes",
-      "version": "1.7.1",
+      "version": "2.0.0",
     },
     "plugins/parley": {
       "name": "parley",
@@ -186,7 +186,7 @@
     },
     "plugins/project": {
       "name": "project",
-      "version": "1.5.1",
+      "version": "2.0.0",
     },
     "plugins/project-secrets": {
       "name": "project-secrets",
@@ -195,6 +195,10 @@
     "plugins/quality": {
       "name": "quality",
       "version": "0.23.0",
+    },
+    "plugins/ratchet": {
+      "name": "ratchet",
+      "version": "0.0.0",
     },
     "plugins/remote-workers": {
       "name": "remote-workers",
@@ -206,19 +210,19 @@
     },
     "plugins/safety": {
       "name": "safety",
-      "version": "3.4.0",
+      "version": "4.0.0",
     },
     "plugins/secret-store": {
       "name": "secret-store",
-      "version": "1.0.2",
+      "version": "2.0.0",
     },
     "plugins/session": {
       "name": "session",
-      "version": "0.4.3",
+      "version": "1.0.0",
     },
     "plugins/speckit-beads": {
       "name": "speckit-beads",
-      "version": "2.3.1",
+      "version": "3.0.0",
     },
     "plugins/statusline": {
       "name": "statusline",
@@ -234,15 +238,15 @@
     },
     "plugins/trunk-dev": {
       "name": "trunk-dev",
-      "version": "1.1.0",
+      "version": "2.0.0",
     },
     "plugins/whats-new": {
       "name": "whats-new",
-      "version": "0.5.5",
+      "version": "1.0.0",
     },
     "plugins/worktrunk": {
       "name": "worktrunk",
-      "version": "0.8.0",
+      "version": "1.0.0",
     },
   },
   "overrides": {
@@ -1432,6 +1436,8 @@
     "queue-microtask": ["queue-microtask@1.2.3", "", {}, "sha512-NuaNSa6flKT5JaSYQzJok04JzTL1CA6aGhv5rfLW3PgqA+M2ChpZQnAC8h8i4ZFkBS8X5RqkDBHA7r4hej3K9A=="],
 
     "quickjs-wasi": ["quickjs-wasi@3.6.2", "", {}, "sha512-FCqGtGOrMgzUiIrMNMA2YnsOxCNwo31dzqXvclXUC6xeT35NJLKXQJsvbeCTjvoFAwZgEAPg8U6+KAPDGXn8Mg=="],
+
+    "ratchet": ["ratchet@workspace:plugins/ratchet"],
 
     "rc": ["rc@1.2.8", "", { "dependencies": { "deep-extend": "^0.6.0", "ini": "~1.3.0", "minimist": "^1.2.0", "strip-json-comments": "~2.0.1" }, "bin": "cli.js" }, "sha512-y3bGgqKj3QBdxLbLkomlohkvsA8gdAiUQlSBJnBhfn+BPxg4bc62d8TcBW15wavDfgexCgccckhcZvywyQYPOw=="],
 
