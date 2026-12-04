@@ -1,0 +1,128 @@
+/**
+ * From rows to the policy input (spec: Gate > Statistics). Pure: it builds the oriented comparisons of
+ * a candidate against its reference and against the baseline, per split, and the gate failures and
+ * missing slots, in the shape `decideRatchet` takes. A single case uses its reps as samples: paired by
+ * rep when the arms were interleaved, Welch's unpaired comparison otherwise. Several cases use the
+ * paired per-case means.
+ */
+
+import type { Decision, GateFailure, GuardInput, PolicyInput } from "./policy-ratchet.ts"
+import type { GuardUse, TargetDelta } from "./report.ts"
+import type { Direction, MetricRole } from "./rigor.ts"
+import { missingSlots, perCaseMeans, type ResultRow, type Slot } from "./rows.ts"
+import { type Comparison, confidenceInterval, hasInterval, mean, orient, pairedCaseDifferences, pairedComparison, type SplitName, type TargetInput, welchComparison } from "./stats.ts"
+
+export type MetricSpec = { name: string; role: MetricRole; direction: Direction }
+
+export type GateSettings = {
+  metrics: readonly MetricSpec[]
+  cases: readonly string[]
+  split: { train: readonly string[]; test: readonly string[] } | null
+  intervals: boolean
+  level: number
+  minEffectFraction: number
+  interleaved: boolean
+  /** Resolved guard limits in the metric's unit. */
+  budgets: Readonly<Record<string, number>>
+}
+
+export type SplitKey = SplitName | "all"
+
+const splitCases = (s: GateSettings): [SplitKey, readonly string[]][] =>
+  s.split ? [["train", s.split.train], ["test", s.split.test]] : [["all", s.cases]]
+
+/** Oriented comparison of `candidate` against `reference` for one metric over `cases`. */
+export function comparisonFor(
+  direction: Direction,
+  metric: string,
+  candidate: readonly ResultRow[],
+  reference: readonly ResultRow[],
+  cases: readonly string[],
+  opts: { singleCase: boolean; interleaved: boolean },
+): Comparison {
+  const only = new Set(cases)
+  const cand = candidate.filter((r) => only.has(r.case))
+  const ref = reference.filter((r) => only.has(r.case))
+  if (opts.singleCase) {
+    const byRep = (rows: readonly ResultRow[]): Map<number, number> => new Map(rows.flatMap((r) => (r.metrics[metric] === undefined ? [] : [[r.rep, r.metrics[metric] as number] as const])))
+    const c = byRep(cand)
+    const r = byRep(ref)
+    if (opts.interleaved) {
+      const diffs = [...c.keys()].filter((k) => r.has(k)).sort((a, b) => a - b).map((k) => orient(direction, (c.get(k) as number) - (r.get(k) as number)))
+      return pairedComparison(diffs)
+    }
+    return welchComparison(direction, [...c.values()], [...r.values()])
+  }
+  const diffs = pairedCaseDifferences(direction, metric, perCaseMeans(cand), perCaseMeans(ref)).map((d) => d.diff)
+  return pairedComparison(diffs)
+}
+
+const allMean = (rows: readonly ResultRow[], metric: string): number => mean(rows.flatMap((r) => (r.metrics[metric] === undefined ? [] : [r.metrics[metric] as number])))
+
+export type GateRows = {
+  candidate: readonly ResultRow[]
+  /** The best (or the parent) the candidate is compared with. */
+  reference: readonly ResultRow[]
+  /** The baseline, re-measured in the round when the preset does that. */
+  baseline: readonly ResultRow[]
+  /** Slots the candidate and its arms were scheduled for. */
+  scheduled: readonly Slot[]
+}
+
+/** Slots that were scheduled but have no scored row in any of the arms' rows given. */
+export function missingForRows(scheduled: readonly Slot[], rows: readonly ResultRow[]): Slot[] {
+  return missingSlots(scheduled, rows)
+}
+
+export function gateFailures(rows: readonly ResultRow[], s: GateSettings): GateFailure[] {
+  const testSet = new Set(s.split?.test ?? [])
+  const out: GateFailure[] = []
+  for (const row of rows)
+    for (const [gate, ok] of Object.entries(row.gates))
+      if (!ok) out.push({ gate, split: s.split ? (testSet.has(row.case) ? "test" : "train") : "all" })
+  return out
+}
+
+export function buildPolicyInput(s: GateSettings, rows: GateRows, missing: readonly Slot[], rerunDone: boolean): PolicyInput {
+  const singleCase = s.cases.length === 1
+  const opts = { singleCase, interleaved: s.interleaved }
+  const targets: TargetInput[] = s.metrics
+    .filter((m) => m.role === "target")
+    .map((m) => {
+      const minEffect = s.minEffectFraction * Math.abs(allMean(rows.baseline, m.name))
+      const splits: TargetInput["splits"] = {}
+      for (const [key, cases] of splitCases(s)) splits[key] = comparisonFor(m.direction, m.name, rows.candidate, rows.reference, cases, opts)
+      return { name: m.name, splits, minEffect: Number.isFinite(minEffect) ? minEffect : 0 }
+    })
+  const guards: GuardInput[] = s.metrics
+    .filter((m) => m.role === "guard")
+    .map((m) => {
+      const splits: GuardInput["splits"] = {}
+      for (const [key, cases] of splitCases(s)) splits[key] = comparisonFor(m.direction, m.name, rows.candidate, rows.baseline, cases, opts)
+      return { name: m.name, splits, limit: s.budgets[m.name] ?? Number.POSITIVE_INFINITY }
+    })
+  return {
+    missingSlots: missing,
+    failedGates: gateFailures(rows.candidate, s),
+    guards,
+    targets,
+    stats: { alpha: 1 - s.level, intervals: s.intervals },
+    level: s.level,
+    rerunDone,
+  }
+}
+
+/** Target deltas for the round record: on the test split when there is one, else on all cases. */
+export function targetDeltas(s: GateSettings, decision: Decision, input: PolicyInput): TargetDelta[] {
+  return input.targets.map((t) => {
+    const c = t.splits.test ?? t.splits.all ?? Object.values(t.splits)[0]
+    const verdict = decision.targets.find((v) => v.name === t.name)?.verdict ?? "flat"
+    if (!c) return { name: t.name, verdict, delta: Number.NaN, lower: null, upper: null }
+    const ci = s.intervals && hasInterval(c) ? confidenceInterval(c, s.level) : null
+    return { name: t.name, verdict, delta: c.mean, lower: ci?.lower ?? null, upper: ci?.upper ?? null }
+  })
+}
+
+export function guardUses(decision: Decision, limits: Readonly<Record<string, number>>): GuardUse[] {
+  return decision.guards.flatMap((g) => (g.check.ok ? [{ name: g.name, used: Number.isFinite(g.check.used) ? g.check.used : 9.99, limit: limits[g.name] ?? 0 }] : []))
+}

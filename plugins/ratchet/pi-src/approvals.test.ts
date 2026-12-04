@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { approvalKey, canonicalJson, dialogKind, isApprovalCurrent, requestApproval, type ApprovalChannel } from "./approvals.ts"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { approvalKey, canonicalJson, dialogKind, isApprovalCurrent, piDialogChannel, requestApproval, type ApprovalChannel } from "./approvals.ts"
 
 const packet = { run: "r1", metrics: [{ name: "score", role: "target" }], stop: { plateau: 3 } }
 const frozen = { files: { "bench.sh": "aaa" }, combined: "c1" }
@@ -50,5 +53,41 @@ describe("requestApproval", () => {
     expect(r).toEqual({ status: "approved", key: approvalKey(packet, frozen) })
     const a = await requestApproval({ ctx: { mode: "rpc", hasUI: true }, packet, frozen, stored: null, channels: [channel("abort")] })
     expect(a.status).toBe("abort")
+  })
+})
+
+describe("piDialogChannel", () => {
+  const req = { key: "k", packet: { run: "r1" }, markdown: "# setup" }
+  test("rpc writes setup.md and asks with select", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ratchet-appr-"))
+    try {
+      const asked: string[][] = []
+      const ctx = { mode: "rpc", hasUI: true, ui: { select: async (_t: string, o: string[]) => (asked.push(o), "Approve"), input: async () => "", custom: async () => undefined as never } }
+      const answer = await piDialogChannel(ctx, join(dir, "setup.md")).ask(req)
+      expect(answer).toEqual({ kind: "approve" })
+      expect(readFileSync(join(dir, "setup.md"), "utf8")).toBe("# setup")
+      expect(asked[0]).toContain("Abort")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  test("rpc revise asks for feedback", async () => {
+    const ctx = { mode: "rpc", hasUI: true, ui: { select: async () => "Revise (with feedback)", input: async () => "use medium", custom: async () => undefined as never } }
+    const dir = mkdtempSync(join(tmpdir(), "ratchet-appr-"))
+    try {
+      expect(await piDialogChannel(ctx, join(dir, "s.md")).ask(req)).toEqual({ kind: "revise", feedback: "use medium" })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  test("tui uses the custom view and maps its result", async () => {
+    let selected = false
+    const markSelected = () => {
+      selected = true
+      return "Approve"
+    }
+    const ctx = { mode: "tui", hasUI: true, ui: { select: async () => markSelected(), input: async () => "", custom: async () => "abort" as never } }
+    expect(await piDialogChannel(ctx, "/unused").ask(req)).toEqual({ kind: "abort" })
+    expect(selected).toBe(false)
   })
 })

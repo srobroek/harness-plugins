@@ -30,7 +30,9 @@ function fakePi() {
     sendMessage: (m: unknown) => void sentMessages.push(m),
     sendUserMessage: (m: string) => void userMessages.push(m),
     appendEntry: (type: string, data: unknown) => void entries.push({ type: "custom", customType: type, data }),
-    setActiveTools: (names: string[]) => void (active = names),
+    setActiveTools: (names: string[]) => {
+      active = names
+    },
     getActiveTools: () => active,
   }
   return { pi, tools, commands, handlers, sentMessages, userMessages, entries }
@@ -85,7 +87,8 @@ async function activate(dir: string, run: string) {
   const ctx = fakeCtx(dir, f.entries)
   await f.commands.get("ratchet")?.handler("make score higher", ctx)
   const init = await f.tools.get("ratchet_init")?.execute("1", initParams(run), undefined, undefined, ctx)
-  const worktree = (init?.details as { worktree: string }).worktree
+  if (!init) throw new Error("ratchet_init is not registered")
+  const worktree = (init.details as { worktree: string }).worktree
   return { f, ctx, worktree, init }
 }
 
