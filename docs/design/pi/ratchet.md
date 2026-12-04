@@ -291,6 +291,7 @@ The plugin adds spend as rows arrive. For each row it takes `cost_usd` when the 
 
 - The run worktree is created with `wt switch -y --create --no-cd --base <commit>` when Worktrunk is available, else with `git worktree add`. Branch: `ratchet/<run>`.
 - The run branch only holds kept commits. A revert resets it to the best commit with `git reset --hard`. That command runs only in the run worktree, which the plugin owns.
+- Each execution starts from a clean checkout: after every reset or checkout the plugin runs `git clean -ffdx`, which also removes ignored build outputs. It keeps `.ratchet/` and the globs in `keep_ignored` (for example `node_modules`).
 - Every attempt, kept or reverted, is saved as `refs/ratchet/<run>/attempts/vN`, so reverted ideas stay inspectable.
 - Change paths are globs. After each apply, the plugin checks `git diff --name-only <best>` against them. A file outside the change paths fails the attempt before the plugin measures it.
 - Frozen paths are the harness command, the cases, the grader and the run config. Their content hash is part of the approval. A changed hash stops the run and asks for a new approval. After a new approval of a changed command, grader or config, the plugin re-measures the baseline, the best and every frontier member before the next round, because measurements under the old contract do not compare with new ones. A change to the cases cannot be approved into the same run. It starts a new run.
