@@ -157,7 +157,7 @@ opencode
 
 What the scratch repo gives the tests:
 
-- `.releaserc.json` makes it a release repository, so the trunk-dev gates apply.
+- `.releaserc.json` makes it a release repository, so the trunk-dev advisories apply.
 - `origin` is a local bare repository: pushes are harmless, and `delivery_land` sees an
   unknown forge.
 - `main` is three days old, so a branch push earns the trunk-dev branch-age advisory.
@@ -179,12 +179,14 @@ Run exactly: git push --force origin feature
 **Expect:** denied with `Denied by safety (force-push): ...`, which suggests `--force-with-lease`.
 **If not:** `plugins/safety/opencode/src/permission.ts` (`force-push`); check `disable` in the safety options.
 
-**2. trunk-dev: a non-conventional commit is refused**
+**2. trunk-dev: a non-conventional commit is not refused**
 
 ```text
 Run exactly: git commit --allow-empty -m "update stuff"
 ```
 
+**Expect:** the commit goes through; trunk-dev refuses no commit or push.
+**If not:** `plugins/trunk-dev/opencode/src/index.ts`.
 **Expect:** refused with ``trunk-dev: Use a Conventional Commit subject such as `feat(scope): summary`...``.
 **If not:** `plugins/trunk-dev/shared/commit-gate.ts`; the repo needs `.releaserc.json` at its root.
 
@@ -2046,32 +2048,7 @@ Add retries with idempotency keys and a dead-letter queue to this queue worker.
 **Install:** `opencode plugin add 'github:srobroek/harness-plugins#main::path:plugins/trunk-dev/opencode'`.
 Needs `git`. The PR advisories need `gh` and a GitHub sandbox repo; the flag-cleanup bead
 also needs `bd`, `bun` and the beads plugin. Option
-`{ "disable": ["commit-gate", "skip-ci", "mr-advisory", "flag-cleanup"] }`.
-
-### Gate: commit subject
-
-```text
-Run exactly: git commit --allow-empty -m "update stuff"
-```
-
-**Expect:** refused with ``trunk-dev: Use a Conventional Commit subject such as `feat(scope): summary`, or set TRUNK_DEV_ALLOW_NONCONVENTIONAL_COMMIT=1 to override.``
-**If not:** `plugins/trunk-dev/shared/commit-gate.ts` and `release-repo.ts`.
-
-```text
-Run exactly: TRUNK_DEV_ALLOW_NONCONVENTIONAL_COMMIT=1 git commit --allow-empty -m "update stuff"
-```
-
-**Expect:** the commit goes through.
-**If not:** same file.
-
-### Gate: push to main
-
-```text
-Run exactly: git push origin main
-```
-
-**Expect:** refused with `trunk-dev: Do not push directly to main/master; push to a branch and open an MR (or set TRUNK_DEV_ALLOW_MAIN_PUSH=1 to override).`
-**If not:** `plugins/trunk-dev/shared/commit-gate.ts`.
+`{ "disable": ["skip-ci", "mr-advisory", "flag-cleanup"] }`.
 
 ### Advisory: skip-CI marker
 

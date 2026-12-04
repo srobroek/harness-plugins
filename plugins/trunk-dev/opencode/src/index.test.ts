@@ -11,7 +11,6 @@ function setup(options: Record<string, unknown> = {}, overrides: Parameters<type
   const fake = createFakeContext({ sessions: [session], options })
   const merges: MergeRequest[][] = []
   const plugin = createPlugin({
-    commitGate: (command) => (command.includes("bad") ? { reason: "nope" } : undefined),
     advise: (command) => (command.includes("gh pr create") ? ["trunk-dev: advice"] : []),
     followUp: async (found) => {
       merges.push([...found])
@@ -63,23 +62,15 @@ describe("trunk-dev plugin", () => {
     expect(calls).toBe(0)
     await cleanup?.()
   })
-  test("the commit gate throws from execute.before on shell only", async () => {
+  test("registers no execute.before hook and refuses no commit, push or merge", async () => {
     const { fake, plugin } = setup()
     const cleanup = await plugin.setup(fake.context)
-    await expect(
-      fake.fire.tool("execute.before", { ...base, id: "c1", tool: "shell", input: { command: "git commit -m bad" } }),
-    ).rejects.toThrow("trunk-dev: nope")
-    await fake.fire.tool("execute.before", { ...base, id: "c2", tool: "shell", input: { command: "git status" } })
-    await fake.fire.tool("execute.before", { ...base, id: "c3", tool: "edit", input: { command: "bad" } })
+    expect(fake.hooks("tool")).toEqual(["execute.after"])
+    for (const command of ["git commit -m 'add feature'", "git push origin main", "git merge topic", "gh pr merge 3 --merge"]) {
+      await fake.fire.tool("execute.before", { ...base, id: "c1", tool: "shell", input: { command } })
+    }
     await cleanup?.()
     expect(fake.active()).toBe(0)
-  })
-
-  test("a disabled commit gate lets the command through", async () => {
-    const { fake, plugin } = setup({ disable: ["commit-gate"] })
-    const cleanup = await plugin.setup(fake.context)
-    await fake.fire.tool("execute.before", { ...base, id: "c1", tool: "shell", input: { command: "git commit -m bad" } })
-    await cleanup?.()
   })
 
   test("execute.after appends skip-CI and MR advisories to a successful shell call", async () => {

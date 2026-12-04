@@ -1,7 +1,6 @@
 # trunk-dev
 
-Trunk-based delivery for OpenCode, Claude Code, and pi. The plugin checks Conventional Commit subjects and direct pushes to `main` or `master`.
-It adds skip-CI and merge-request advisories, then creates a feature-flag cleanup bead after flagged merges.
+Trunk-based delivery for OpenCode, Claude Code, and pi. The plugin refuses no command. It adds skip-CI and merge-request advisories, then creates a feature-flag cleanup bead after flagged merges.
 Its skills cover the release workflow (semantic-release as one option, alongside release-please where supported), feature flags, and trunk-based delivery.
 
 Ported from the omp-plugins `trunk-dev` plugin. The omp rules
@@ -31,29 +30,16 @@ Claude Code install the skills from this repository's marketplace:
 claude plugin install trunk-dev@harness-plugins
 ```
 
-There the skills have no gate or advisories behind them.
+There the skills have no advisories behind them.
 
-## Commit gate
+## Commit and push guidance
 
-`tool.hook("execute.before")` on `shell` throws, so the command does not run, only in a
-repository that releases from commits (a `.releaserc*`, `release.config.*`,
-release-please config or manifest, commitlint config, or a `release` key in
-`package.json` at the root):
+The plugin no longer checks `git commit` subjects or pushes to `main`/`master`. The
+`trunk-dev-workflow` skill carries the rule as guidance: use Conventional Commit
+subjects, and land changes through an MR/PR. Protected branches, required pipelines and
+forge title checks enforce the policy.
 
-- `git commit` whose first `-m`/`--message`, `-F`/`--file` file or `-F -`
-  here-document subject is not a Conventional Commit header. Editor commits, `fixup!`,
-  `squash!`, `Merge …` and `Revert …` subjects pass. Override with
-  `TRUNK_DEV_ALLOW_NONCONVENTIONAL_COMMIT=1`.
-- `git push` to `main`/`master`: an explicit destination, a bare
-  `HEAD`/`@` or no refspec from the main branch, or `--all`/`--mirror`. Dry runs,
-  deletions, tags, other branches and unknown options pass. Override with
-  `TRUNK_DEV_ALLOW_MAIN_PUSH=1`.
-
-Overrides count as a `NAME=1` prefix on the command (or through `env`) or in the
-process environment. This is an early local guardrail, not enforcement: protected
-branches, required pipelines and forge title checks enforce the policy.
-
-Here and in the advisories, `git` means git, or a wrapper listed in `gitWrappers`
+`git` in the advisories means git, or a wrapper listed in `gitWrappers`
 (see [Options](#options)).
 
 ## Advisories
@@ -127,15 +113,14 @@ One extension, `pi/extensions/trunk-dev.js` (source `pi-src/trunk-dev.ts`), carr
 
 | Feature | pi hook | Behavior |
 | --- | --- | --- |
-| Commit gate | `tool_call` on `bash` | Returns `{ block: true, reason: "trunk-dev: …" }` for the commits and pushes listed under Commit gate, checked in `ctx.cwd`. The same overrides apply. A gate that throws allows the call. |
 | Advisories | `tool_result` on `bash` | Appends skip-CI, then the title, flag-line, squash and branch-age advice, as one text block on a result that is not an error. The structured result is kept. |
 | Flag-cleanup bead | `tool_result` on `bash` | Follows a `gh pr merge <n>`/`glab mr merge <n>` that exited 0, as described under Flag-cleanup bead. |
 
-The gate never asks: it refuses as the OpenCode gate does, so print, JSON and RPC modes, where pi has no dialog, behave the same as the TUI.
+The extension registers no `tool_call` handler, so it never refuses a commit, push or merge.
 
 Not on pi: the `delivery_land` merge source, session reminders, and the `disable` option (including the Conventional Commit title toggle).
 
-pi passes no options to an extension. This one reads only `gitWrappers`, from the `trunk-dev` key of pi's user settings, `~/.pi/agent/settings.json` (or `settings.json` under `PI_CODING_AGENT_DIR`), for example `{ "trunk-dev": { "gitWrappers": ["git", "<wrapper>"] } }`. The extension ignores a project's `.pi/settings.json`, so a repository cannot change which commands the gate treats as git. Without the key, the gate treats only `git` as git. A `trunk-dev` value that is not an object leaves only `git` and warns at session start. So does a `settings.json` that is unreadable or not valid JSON.
+pi passes no options to an extension. This one reads only `gitWrappers`, from the `trunk-dev` key of pi's user settings, `~/.pi/agent/settings.json` (or `settings.json` under `PI_CODING_AGENT_DIR`), for example `{ "trunk-dev": { "gitWrappers": ["git", "<wrapper>"] } }`. The extension ignores a project's `.pi/settings.json`, so a repository cannot change which commands the advisories treat as git. Without the key, the advisories treat only `git` as git. A `trunk-dev` value that is not an object leaves only `git` and warns at session start. So does a `settings.json` that is unreadable or not valid JSON.
 
 pi-subagents' foreground children do not load the parent's extensions ([required host extensions](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#required-host-extensions)). List this extension for every child in `~/.pi/agent/settings.json`, with the path where pi installed this repository:
 
@@ -153,11 +138,11 @@ An agent that sets its own `subagentOnlyExtensions` replaces this default, so it
 
 ```json
 {
-  "disable": ["commit-gate", "skip-ci", "mr-advisory", "mr-title", "flag-cleanup", "session-reminders"],
+  "disable": ["skip-ci", "mr-advisory", "mr-title", "flag-cleanup", "session-reminders"],
   "gitWrappers": ["git"]
 }
 ```
 
-`gitWrappers` lists the commands the commit gate and the advisories treat as git: git
+`gitWrappers` lists the commands the advisories treat as git: git git
 itself and any wrapper that takes git's own arguments. The default is `["git"]`, a list
 replaces it, and each entry matches the command word's basename.
