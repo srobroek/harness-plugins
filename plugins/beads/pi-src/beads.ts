@@ -13,7 +13,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { ExtensionAPI, ExtensionContext, ToolCallEventResult, ToolLoadoutChanges } from "@earendil-works/pi-coding-agent"
 import { embeddedWriteRunner } from "@srobroek/opencode-lib/bd-embedded-write-lock"
-import { sessionPinFor } from "@srobroek/opencode-lib/beads-store"
+import { existingStore, sessionPinCandidates } from "@srobroek/opencode-lib/beads-store"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import { type TSchema, Type } from "typebox"
 import { contentionAdvisory } from "../opencode/src/claims.ts"
@@ -93,7 +93,10 @@ export type SessionIdentity = { actor: string; child: boolean }
 /** Seams for tests; production passes none. */
 export type BeadsPiDeps = {
   env?: NodeJS.ProcessEnv
+  /** Replaces the whole store lookup; without it the lookup is `pinCandidates`, then a `stat` of each. */
   pinFor?: (cwd: string) => string | undefined
+  /** Replaces `sessionPinCandidates`, the Git lookup of the `.beads` paths to check. */
+  pinCandidates?: (cwd: string) => readonly string[]
   readHeader?: (file: string) => SessionHeaderView | undefined
   runnerLookup?: ShellGateDeps["runnerLookup"]
   preflight?: (env: NodeJS.ProcessEnv, cwd: string, signal?: AbortSignal) => PreflightDeps
@@ -127,12 +130,11 @@ type Pending = { advisories: string[] }
 
 export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const now = deps.now ?? Date.now
-  const pinFor = deps.pinFor ?? sessionPinFor
   const readHeader = deps.readHeader ?? readSessionHeader
   // A pi started from a shell this plugin pinned inherits that pin; each session resolves its own.
   const baseEnv = (): NodeJS.ProcessEnv => withoutInheritedPin(deps.env ?? process.env)
   const calls = claimedCalls()
-  const pins = new Map<string, { at: number; pin: string | undefined }>()
+  const pins = new Map<string, { at: number; pin: string | undefined; candidates?: readonly string[] }>()
   const identities = new Map<string, SessionIdentity>()
   const pending = new Map<string, Pending>()
   const handoffKey = Symbol.for("com.srobroek.beads.pi.handoffs.v1")
@@ -143,14 +145,33 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const verify = deps.verifyProgress ?? verifyWithHelper(helper)
 
   const freshPinFor = (cwd: string): string | undefined => {
-    const pin = pinFor(cwd)
-    pins.set(cwd, { at: now(), pin })
+    if (deps.pinFor !== undefined) {
+      const pin = deps.pinFor(cwd)
+      pins.set(cwd, { at: now(), pin })
+      return pin
+    }
+    const candidates = (deps.pinCandidates ?? sessionPinCandidates)(cwd)
+    const pin = existingStore(candidates)
+    pins.set(cwd, { at: now(), pin, candidates })
     return pin
   }
   const cachedPinFor = (cwd: string): string | undefined => {
     const hit = pins.get(cwd)
     if (hit !== undefined && now() - hit.at < PIN_CACHE_MS) return hit.pin
     return freshPinFor(cwd)
+  }
+  /**
+   * The pin lookup of the loadout hook, which pi runs on every turn. A cached miss is not trusted,
+   * since `bd init` may just have made the store: the paths the last Git lookup found are checked
+   * again, a `stat` each, so a warm turn runs no Git.
+   */
+  const loadoutPinFor = (cwd: string): string | undefined => {
+    const hit = pins.get(cwd)
+    if (hit === undefined || now() - hit.at >= PIN_CACHE_MS || hit.candidates === undefined) return freshPinFor(cwd)
+    if (hit.pin !== undefined) return hit.pin
+    const pin = existingStore(hit.candidates)
+    if (pin !== undefined) pins.set(cwd, { ...hit, at: now(), pin })
+    return pin
   }
 
   // The session directory the surface is judged in, from the latest session event.
@@ -161,7 +182,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
    * in the user's active list but their declarations leave the request.
    */
   const hideWithoutStore = (): ToolLoadoutChanges | undefined => {
-    if (surfaceCwd === undefined || beadsSurfaceFor(surfaceCwd, baseEnv(), cachedPinFor).tools) return undefined
+    if (surfaceCwd === undefined || beadsSurfaceFor(surfaceCwd, baseEnv(), loadoutPinFor).tools) return undefined
     return { hiddenDeclarations: BEADS_PI_TOOLS }
   }
   const skillsDirectory = deps.skillsDirectory ?? join(EXTENSION_DIR, "../skills")

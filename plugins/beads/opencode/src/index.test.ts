@@ -203,6 +203,13 @@ describe("Beads surface", () => {
     expect(fake.skills.size).toBe(0)
     await cleanup()
   })
+
+  test("BEADS_DB alone turns the tools and skills on, as it pins the shell", async () => {
+    const { fake, cleanup } = await start(scratch(), { env: { ...quietEnv, BEADS_DB: "/elsewhere/.beads/dolt" } })
+    expect([...fake.tools.keys()].sort()).toEqual([FORMULAS_TOOL, OVERVIEW_TOOL].sort())
+    expect(fake.skills.size).toBe(SKILL_NAMES.length)
+    await cleanup()
+  })
 })
 
 describe("shell create.before", () => {

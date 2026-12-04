@@ -176,15 +176,18 @@ plugin's write lock and prime context.
 ## Without a Beads store
 
 In a directory without a Beads store, OpenCode and pi leave out the Beads tools and skills.
-There they would only add text to every request. A directory has a store in any of these
-cases:
+There they would only add text to every request. A directory has a store when the session
+resolves one the way its shell pin does (`sessionStore` in `lib/src/beads-pin.ts`), in this
+order:
 
-- On OpenCode, the plugin options name a store (`options.store`, see Project ledger store).
-- The environment sets `BEADS_DIR`. A pin that this plugin set and the process inherited
-  from a pinned shell does not count.
-- The checkout resolves a `.beads` the way the store pin does: its own, or the primary
-  checkout's from a subdirectory or a linked worktree. A `.beads` that holds a regular-file
-  `RETIRED` marker counts as no store.
+1. On OpenCode, the plugin options name a store (`options.store`, see Project ledger store).
+2. The environment sets `BEADS_DIR`. A pin that this plugin set and the process inherited
+   from a pinned shell does not count.
+3. The checkout resolves a `.beads`: its own, or the primary checkout's from a subdirectory
+   or a linked worktree. A `.beads` that holds a regular-file `RETIRED` marker counts as no
+   store.
+4. The environment sets `BEADS_DB`, and no `.beads` is found. The store is the `.beads`
+   that `BEADS_DB` names or sits in.
 
 The shell gates, the store pin and the session hooks run either way. `beadsSurfaceFor` in
 `opencode/src/surface.ts` decides.
@@ -199,7 +202,9 @@ The shell gates, the store pin and the session hooks run either way. `beadsSurfa
   Without a store, the hook hides the three Beads tools' declarations. They stay in the
   user's loadout and in the transcript, but requests leave them out. Before each run the
   plugin looks the store up afresh, so a store made with `bd init` shows on the next
-  prompt. It also drops the package's own skills from that run's skill list.
+  prompt. Inside a run, the hook does not trust a cached miss. It checks the `.beads`
+  paths of the last lookup again, with one `stat` each, so a store made mid-run shows on the
+  next turn. It also drops the package's own skills from that run's skill list.
 - **Claude Code** has no runtime API to hide a tool or a skill, so nothing changes there.
 
 The plugin hides `beads_preflight` as well, so a directory without Beads gets no Beads tool

@@ -411,6 +411,36 @@ describe("Beads surface without a store", () => {
     // The run's fresh lookup also refreshes the pin the bash gate uses.
     expect((await f.bash("ls")).command).toContain(`export BEADS_DIR='${store}'`)
   })
+
+  test("a store made mid-run shows on the next turn, from a stat of the known paths, without Git or a new run", async () => {
+    const checkout = join(root, "mid-run")
+    mkdirSync(checkout)
+    let gitLookups = 0
+    const f = setup({
+      skillsDirectory,
+      pinFor: undefined,
+      pinCandidates: () => {
+        gitLookups++
+        return [join(checkout, ".beads")]
+      },
+      now: () => 0,
+    })
+    expect(await startRun(f)).toEqual(["rust"])
+    expect(declared(f)).toEqual(["read", "bash"])
+    expect(declared(f)).toEqual(["read", "bash"])
+    // `bd init` during the run: the clock does not move and no before_agent_start fires.
+    mkdirSync(join(checkout, ".beads"))
+    expect(declared(f)).toEqual(["read", "bash", ...beadsTools])
+    expect(gitLookups).toBe(1)
+  })
+
+  test("BEADS_DB alone shows the tools and the skill, and bash is pinned to the store it names", async () => {
+    const named = join(root, "db-only", ".beads")
+    const f = setup({ skillsDirectory, env: { BEADS_DB: join(named, "dolt") } })
+    expect(await startRun(f)).toEqual(["beads-guide", "rust"])
+    expect(declared(f)).toEqual(["read", "bash", ...beadsTools])
+    expect((await f.bash("ls")).command).toContain(`export BEADS_DIR='${named}'`)
+  })
 })
 
 describe("helpers", () => {

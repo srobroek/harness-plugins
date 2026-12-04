@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { shellPin } from "./store-pin.ts"
 import { beadsSurfaceFor, storeRetired } from "./surface.ts"
 
 // The nested-directory case runs `git init` and the real `git rev-parse` lookup; measured at
@@ -57,6 +58,20 @@ describe("beadsSurfaceFor", () => {
 
   test("an empty BEADS_DIR is no pin", () => {
     expect(beadsSurfaceFor(checkout("empty-pin"), { BEADS_DIR: "" }, () => undefined)).toEqual(off)
+  })
+
+  test("BEADS_DB alone names a store, as it does for the shell pin", () => {
+    const dir = checkout("beads-db")
+    const env = { BEADS_DB: join(root, "elsewhere", ".beads", "dolt") }
+    expect(shellPin(dir, env, () => undefined)).toBe(join(root, "elsewhere", ".beads"))
+    expect(beadsSurfaceFor(dir, env, () => undefined)).toEqual(on)
+  })
+
+  test("the checkout's store wins over BEADS_DB, so a retired one keeps the surface off", () => {
+    const dir = checkout("retired-over-db", { store: true })
+    writeFileSync(join(dir, ".beads", "RETIRED"), "retired\n")
+    const env = { BEADS_DB: join(root, "other", ".beads") }
+    expect(beadsSurfaceFor(dir, env, (cwd) => join(cwd, ".beads"))).toEqual(off)
   })
 })
 

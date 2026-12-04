@@ -1803,26 +1803,28 @@ function repositoryState(cwd) {
     current = parent;
   }
 }
-function sessionPinFor(cwd) {
+function sessionPinCandidates(cwd) {
   const local = resolve2(cwd, ".beads");
   const common = repoIdentity(cwd);
   if (common === undefined)
-    return;
+    return [];
   if (common !== cwd && common.endsWith("/.git")) {
     const primaryRoot = resolve2(common, "..");
     try {
-      if (realpathSync(cwd) === primaryRoot && isDir(local))
-        return local;
+      if (realpathSync(cwd) === primaryRoot)
+        return [local];
     } catch {
-      return;
+      return [];
     }
-    const primary = resolve2(primaryRoot, ".beads");
-    if (isDir(primary))
-      return primary;
+    return [resolve2(primaryRoot, ".beads"), local];
   }
-  if (isDir(local))
-    return local;
-  return;
+  return [local];
+}
+function existingStore(candidates) {
+  return candidates.find(isDir);
+}
+function sessionPinFor(cwd) {
+  return existingStore(sessionPinCandidates(cwd));
 }
 function storeFromBeadsDb(value, cwd) {
   const path = resolve2(cwd, value);
@@ -3507,11 +3509,16 @@ function withoutInheritedPin(env) {
     delete rest.BEADS_DIR;
   return rest;
 }
-function shellPin(cwd, env, pinFor = sessionPinFor) {
+function sessionStore(cwd, env, pinFor = sessionPinFor) {
   const own = withoutInheritedPin(env);
   if (own.BEADS_DIR !== undefined && own.BEADS_DIR !== "")
-    return;
-  return ambientStore(cwd, { ...own, BEADS_DIR: undefined }, pinFor);
+    return { store: own.BEADS_DIR, chosenBy: "user" };
+  const pin = ambientStore(cwd, { ...own, BEADS_DIR: undefined }, pinFor);
+  return pin === undefined ? undefined : { store: pin, chosenBy: "pin" };
+}
+function shellPin(cwd, env, pinFor = sessionPinFor) {
+  const chosen = sessionStore(cwd, env, pinFor);
+  return chosen?.chosenBy === "pin" ? chosen.store : undefined;
 }
 function pinShell(cwd, env, pinFor = sessionPinFor) {
   const selection = selectStore(cwd, env, pinFor);
@@ -6034,13 +6041,9 @@ function storeRetired(store) {
   }
 }
 function beadsSurfaceFor(dir, env, pinFor = sessionPinFor) {
-  const pinned = withoutInheritedPin({ ...env }).BEADS_DIR;
-  const found = pinned !== undefined && pinned !== "" ? true : storeFound(dir, pinFor);
+  const chosen = sessionStore(dir, { ...env }, pinFor);
+  const found = chosen !== undefined && (chosen.chosenBy === "user" || !storeRetired(chosen.store));
   return { tools: found, skill: found };
-}
-function storeFound(dir, pinFor) {
-  const store = pinFor(dir);
-  return store !== undefined && !storeRetired(store);
 }
 
 // plugins/beads/opencode/src/index.ts
