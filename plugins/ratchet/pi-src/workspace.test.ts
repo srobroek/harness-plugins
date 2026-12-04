@@ -28,7 +28,8 @@ setDefaultTimeout(30_000)
 
 let root: string
 beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), "ratchet-ws-"))
+  // realpath: macOS tmpdir() is under /var, a symlink to /private/var, and git reports real paths.
+  root = realpathSync(mkdtempSync(join(tmpdir(), "ratchet-ws-")))
 })
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
