@@ -271,9 +271,12 @@ function missingComparisons(
   for (const t of targets) {
     for (const split of options.requiredSplits ?? [])
       if (t.splits[split] === undefined) missing.push({ target: t.name, split, n: 0 })
-    if (options.intervals)
-      for (const [split, c] of Object.entries(t.splits))
-        if (c !== undefined && !hasInterval(c)) missing.push({ target: t.name, split, n: c.n })
+    for (const [split, c] of Object.entries(t.splits)) {
+      if (c === undefined) continue
+      // An empty or non-finite comparison is no evidence, with intervals on or off.
+      if (c.n < 1 || !Number.isFinite(c.mean) || (options.intervals && !hasInterval(c)))
+        missing.push({ target: t.name, split, n: c.n })
+    }
   }
   return missing
 }

@@ -294,6 +294,17 @@ describe("evaluateTargets with intervals off", () => {
   const opts = { alpha: 0.05, intervals: false }
   const point = (m: number): Comparison => pairedComparison([m])
 
+  test("refuses an empty comparison, as when a target is missing from every test row", () => {
+    const r = evaluateTargets(
+      [
+        { name: "a", splits: { train: point(0.5), test: point(0.5) }, minEffect: 0 },
+        { name: "b", splits: { train: point(0.5), test: pairedComparison([]) }, minEffect: 0 },
+      ],
+      { ...opts, requiredSplits: ["train", "test"] },
+    )
+    expect(r).toEqual({ ok: false, reason: "insufficient_samples", missing: [{ target: "b", split: "test", n: 0 }] })
+  })
+
   test("verdicts come from the point estimate and the minimum effect", () => {
     const r = evaluateTargets(
       [
