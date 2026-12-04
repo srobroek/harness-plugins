@@ -52,6 +52,14 @@ describe("paired comparisons carry the measurement scale", () => {
     expect(testPower({ se: 0, df: 5, scale: s }, 0.05, s - 0.3)).toBe(0)
     expect(testPower({ se: 0, df: 5, scale: s }, 0.05, 0.1)).toBe(1)
   })
+
+  test("mdeJoint gives a zero-noise split the same threshold as testPower", () => {
+    const zero = { se: 0, df: 5, scale: 1e6 }
+    const noisy = { se: 1e-12, df: 5, scale: 1e6 }
+    const mde = mdeJoint([zero, noisy], 0.05)
+    expect(testPower(zero, 0.05, mde)).toBe(1)
+    expect(testPower(noisy, 0.05, mde)).toBeGreaterThanOrEqual(0.79)
+  })
 })
 
 const verdictOf = (baseline: ResultRow[], candidate: ResultRow[]) => {
