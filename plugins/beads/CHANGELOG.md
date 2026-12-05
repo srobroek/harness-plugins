@@ -1,3 +1,9 @@
+## beads [2.6.5](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.4...beads--v2.6.5) (2026-12-05)
+
+### Bug Fixes
+
+* **beads:** exempt exact name-only shapes from the embedded write lock, and tell a refused agent not to work around it ([#345](https://github.com/srobroek/harness-plugins/issues/345)) ([7e270bd](https://github.com/srobroek/harness-plugins/commit/7e270bd9b93a5ed54f28efe53fda5c4103d9bea8))
+
 ## beads [2.6.4](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.3...beads--v2.6.4) (2026-12-05)
 
 ### Bug Fixes
