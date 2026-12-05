@@ -1,3 +1,9 @@
+## delivery [1.2.4](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.3...delivery--v1.2.4) (2026-12-05)
+
+### Bug Fixes
+
+* **autopilot:** approve granted delivery_land merges on pi and extend a running run's budget ([#331](https://github.com/srobroek/harness-plugins/issues/331)) ([e2ef7b7](https://github.com/srobroek/harness-plugins/commit/e2ef7b79bdfc82d7b247368ef534ef3d863a5e07)), closes [#323](https://github.com/srobroek/harness-plugins/issues/323)
+
 ## delivery [1.2.3](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.2...delivery--v1.2.3) (2026-12-05)
 
 ### Bug Fixes
