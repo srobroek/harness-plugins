@@ -2809,19 +2809,6 @@ var SHELL_INTERPRETERS = {
   sh: true,
   zsh: true
 };
-var GIT_PATH_SUBCOMMANDS = new Set([
-  "add",
-  "blame",
-  "checkout",
-  "diff",
-  "log",
-  "ls-files",
-  "mv",
-  "restore",
-  "rm",
-  "show",
-  "status"
-]);
 var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
 function ageOf(path) {
   try {

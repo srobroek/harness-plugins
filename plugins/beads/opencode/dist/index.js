@@ -2638,11 +2638,7 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
         refuse({ part: `a here-document fed to \`${runner}\` mentions \`bd\``, fix: SOURCE_FIX });
     }
     if (shape.kind === "other") {
-      const launch = launchOf(shape, item, command, {
-        items,
-        index,
-        cwd: state.cwd.kind === "known" && state.cwd.certain ? state.cwd.cwd : undefined
-      });
+      const launch = launchOf(shape, item, command, { items, index });
       if (launch !== undefined)
         refuse(launch, undefined, !namesLiteralBeadsDir(shape));
       else {
@@ -2813,7 +2809,7 @@ function runsBd(source) {
     if (item.kind !== "command")
       return false;
     const shape = shapeOf(item, source);
-    if (shape.kind !== "other" || launchOf(shape, item, source, { items: scan.items, index, cwd: undefined }) !== undefined)
+    if (shape.kind !== "other" || launchOf(shape, item, source, { items: scan.items, index }) !== undefined)
       return true;
     return item.hereDocuments.some((document) => mentionsBd(document.body)) && pipelineSourceRunner(scan.items, index, source) !== undefined;
   });
@@ -2886,19 +2882,6 @@ function namesLiteralBeadsDir({ assignments, args }) {
   });
 }
 var SCRIPT_SHELLS = { bash: true, dash: true, sh: true, zsh: true };
-var GIT_PATH_SUBCOMMANDS = new Set([
-  "add",
-  "blame",
-  "checkout",
-  "diff",
-  "log",
-  "ls-files",
-  "mv",
-  "restore",
-  "rm",
-  "show",
-  "status"
-]);
 function bdWord(word) {
   return mentionsBd(word.value) || commandName(word) === "bd";
 }
@@ -2909,54 +2892,63 @@ function bare(word) {
   return plain(word) && !word.quoted;
 }
 var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
-function pipesIntoShell(context, source) {
+function groupingWord(word) {
+  return word === "{" || word === "}" || COMPOUND_OPENERS[word] === true || COMPOUND_CLOSERS[word] === true;
+}
+function plainPipeline(context, source) {
   const { items, index } = context;
   const pipe = (at) => {
     const operator = operatorAt(items, at);
     return operator === "|" || operator === "|&";
   };
-  if (!pipe(index - 1) && !pipe(index + 1))
-    return false;
+  if (!items.some((_, at) => pipe(at)))
+    return true;
+  for (const item of items) {
+    if (item.kind === "operator" && ["(", ")", "{", "}"].includes(item.operator))
+      return false;
+    if (item.kind === "command" && groupingWord(item.words[0]?.value ?? ""))
+      return false;
+  }
   let first = index;
   while (pipe(first - 1) && items[first - 2]?.kind === "command")
     first -= 2;
   let last = index;
   while (pipe(last + 1) && items[last + 2]?.kind === "command")
     last += 2;
+  if (pipe(first - 1) || pipe(last + 1))
+    return false;
   for (let at = first;at <= last; at += 2) {
     const item = items[at];
-    if (at === index || item?.kind !== "command")
+    if (at === index)
       continue;
+    if (item?.kind !== "command")
+      return false;
     const shape = shapeOf(item, source);
-    if (shape.kind !== "other")
+    if (shape.kind === "runner")
+      return false;
+    if (shape.kind === "bd")
       continue;
+    if (shape.head?.expands === true)
+      return false;
     const words = shape.head === undefined ? shape.args : [shape.head, ...shape.args];
-    if (shape.head?.expands === true || words.some((word) => SHELL_RUNNING[commandName(word)] === true))
-      return true;
+    if (words.some((word) => SHELL_RUNNING[commandName(word)] === true))
+      return false;
   }
-  return false;
+  return true;
 }
-function laterBdWrite(items, index, source) {
-  return items.slice(index + 1).some((item) => {
-    if (item.kind !== "command")
-      return false;
-    const shape = shapeOf(item, source);
-    const argv = shape.kind === "bd" ? shape.args : shape.kind === "runner" ? shape.child.slice(1) : undefined;
-    if (argv === undefined)
-      return false;
-    const invocation = invocationFromArgv(argv.map((word) => word.value));
-    return invocation !== undefined && isWrite(invocation, argv);
-  });
-}
-function isScriptFile(script, cwd) {
-  if (!isAbsolute4(script) && cwd === undefined)
+function isScriptFile(script) {
+  if (!isAbsolute4(script) || script.split("/").some((segment) => segment === "." || segment === ".."))
     return false;
   try {
-    const resolved = realpathSync3(resolve4(cwd ?? "/", script));
+    const resolved = realpathSync3.native(script);
     return !/^\/(?:dev|proc)(?:\/|$)/u.test(resolved) && statSync3(resolved).isFile();
   } catch {
     return false;
   }
+}
+function extDiffOption(word) {
+  const name = word.split("=")[0] ?? "";
+  return name.length >= 3 && name.startsWith("--") && "--ext-diff".startsWith(name);
 }
 function exemptNameOnly(shape, command, source, context) {
   const { head, args, assignments } = shape;
@@ -2964,41 +2956,57 @@ function exemptNameOnly(shape, command, source, context) {
     return false;
   if (command.redirects.some(bdWord) || command.hereDocuments.length > 0)
     return false;
-  if (pipesIntoShell(context, source))
+  if (!plainPipeline(context, source))
     return false;
   const name = head.value;
-  if (SCRIPT_SHELLS[name] === true) {
-    const flagged = name === "bash" && args.length === 2 && bare(args[0]) && (args[0].value === "-e" || args[0].value === "-eu");
-    const operands = flagged ? args.slice(1) : args;
-    const script = operands.length === 1 ? operands[0] : undefined;
-    return plain(script) && script.value.includes("/") && isScriptFile(script.value, context.cwd);
-  }
   if (name === "cd" || name === "pushd") {
     const dir = args[0];
     if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-"))
       return false;
-    const explicit = dir.value.startsWith("/") || dir.value.startsWith("./") || dir.value.startsWith("../");
-    return explicit || !laterBdWrite(context.items, context.index, source);
+    const ends = [...command.words, ...command.redirects].map((word) => word.end);
+    return !mentionsBd(source.slice(Math.max(...ends)));
   }
-  if (name !== "git")
+  if (name === "git") {
+    let at = 0;
+    while (bare(args[at]) && args[at]?.value === "-C" && plain(args[at + 1]))
+      at += 2;
+    const subcommand = args[at];
+    if (!bare(subcommand))
+      return false;
+    const dashes = args.findIndex((word, index) => index > at && bare(word) && word.value === "--");
+    if (dashes < 0)
+      return false;
+    const options = args.slice(at + 1, dashes);
+    if (args.slice(0, dashes).some((word) => bdWord(word) || word.value === "-c" || word.value.startsWith("--config-env")))
+      return false;
+    const extDiff = options.some((word) => extDiffOption(word.value));
+    switch (subcommand.value) {
+      case "log":
+      case "show":
+        return !extDiff;
+      case "diff":
+        return !extDiff && options.some((word) => word.value === "--no-ext-diff");
+      case "status":
+      case "ls-files":
+        return true;
+      default:
+        return false;
+    }
+  }
+  if (SCRIPT_SHELLS[name] !== true)
     return false;
-  let at = 0;
-  while (bare(args[at]) && args[at]?.value === "-C" && plain(args[at + 1]))
-    at += 2;
-  const subcommand = args[at];
-  if (!bare(subcommand) || !GIT_PATH_SUBCOMMANDS.has(subcommand.value))
-    return false;
-  const dashes = args.findIndex((word, index) => index > at && bare(word) && word.value === "--");
-  if (dashes < 0)
-    return false;
-  const before = args.slice(0, dashes);
-  return !before.some((word) => bdWord(word) || word.value === "-c" || word.value.startsWith("--config-env"));
+  const flagged = name === "bash" && args.length === 2 && bare(args[0]) && (args[0].value === "-e" || args[0].value === "-eu");
+  const operands = flagged ? args.slice(1) : args;
+  const script = operands.length === 1 ? operands[0] : undefined;
+  return plain(script) && isScriptFile(script.value);
 }
 function launchOf(shape, command, source, context) {
+  const problem = mainLaunchOf(shape, command, source);
+  return problem !== undefined && exemptNameOnly(shape, command, source, context) ? undefined : problem;
+}
+function mainLaunchOf(shape, command, source) {
   const { head, args } = shape;
   if (head === undefined)
-    return;
-  if (exemptNameOnly(shape, command, source, context))
     return;
   if (head.expands) {
     if (!mentionsBd(source))

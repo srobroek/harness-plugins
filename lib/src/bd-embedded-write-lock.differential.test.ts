@@ -23,51 +23,47 @@ const STORE = join(ROOT, ".beads")
 for (const dir of [".beads", "opt/bd", "scripts/bd", "fifos/bd", "bd-dir/bd"]) mkdirSync(join(ROOT, dir), { recursive: true })
 writeFileSync(join(STORE, "metadata.json"), "{}")
 for (const file of ["bd", "opt/bd/install.sh", "scripts/bd/x.sh", "scripts/bd/install.sh"]) writeFileSync(join(ROOT, file), "echo hi\n")
+mkdirSync(join(ROOT, "path/with/bd-tools"), { recursive: true })
+writeFileSync(join(ROOT, "path/with/bd-tools/x.sh"), "echo hi\n")
+mkdirSync(join(ROOT, "links"), { recursive: true })
+symlinkSync(join(ROOT, "bd"), join(ROOT, "links/bd"))
 spawnSync("mkfifo", [join(ROOT, "fifos/bd/pipe")])
 symlinkSync("/dev/stdin", join(ROOT, "fifos/bd/stdin"))
 
 /** Commands main refuses because of a name or path, which the exact shapes of `exemptNameOnly` now pass. */
 const EXEMPT: string[] = [
   `sh ${ROOT}/opt/bd/install.sh`,
-  "sh ./opt/bd/install.sh",
-  "sh ./bd",
-  "bash ./bd",
   `bash ${ROOT}/bd`,
-  "bash -e ./opt/bd/install.sh",
-  "bash -eu ./bd",
-  "zsh ./opt/bd/install.sh",
-  "dash ./scripts/bd/x.sh",
-  "bash ./scripts/bd/install.sh",
+  `bash -e ${ROOT}/opt/bd/install.sh`,
+  `bash -eu ${ROOT}/bd`,
+  `zsh ${ROOT}/opt/bd/install.sh`,
+  `dash ${ROOT}/scripts/bd/x.sh`,
+  `sh ${ROOT}/links/bd`,
   "cd bd",
   "cd bd && ls",
   "cd bd && ls && pwd",
   "pushd bd",
   "cd ./bd && ls",
   "cd ../bd && ls",
+  "cd /x/bd; ls",
   `cd ${ROOT}/bd-dir/bd && ls`,
   "git log -- bd | head",
   "git log -- bd | grep fix",
   "git log -- bd",
   "git status -- bd",
-  "git add -- bd",
   "git ls-files -- bd",
-  "git checkout -- bd",
-  "git restore -- bd",
-  "git rm -- bd",
-  "git mv -- bd x",
-  "git blame x -- bd",
   "git show HEAD -- bd",
-  "git diff HEAD~1 -- bd",
+  "git diff --no-ext-diff HEAD~1 -- bd",
   "git -C /tmp log -- bd",
   "git log --oneline -3 -- bd",
   "git log -- bd && git status",
   "echo $(git log -- bd)",
   "X=$(cd bd && pwd)",
-  "sh ./bd > bd.log",
+  `sh ${ROOT}/bd > bd.log`,
 ]
 
 /** The exempt shapes, written beside a real `bd` write: main refuses only for the name, so the write is now placed. */
-const BESIDE_SHAPES = ["git log -- bd", "sh ./opt/bd/install.sh", "bash ./bd"]
+const BESIDE_SHAPES = ["git log -- bd", `sh ${ROOT}/opt/bd/install.sh`, `bash ${ROOT}/bd`]
 const BESIDE_SEPARATORS = ["&&", ";"]
 const BESIDE_BODIES = ["bd close x", "bd create y --silent", "bd update z --claim", "bd show x", "BEADS_DIR=/elsewhere/.beads bd close x"]
 const BESIDE: Array<{ command: string; body: string }> = BESIDE_SHAPES.flatMap((shape) =>
@@ -127,7 +123,51 @@ const FIXED: string[] = [
   "git commit -m 'move bd'",
   "git diff HEAD -- bd/x",
   "git log -- bd/x",
+  `sh ${ROOT}/path/with/bd-tools/x.sh`,
   "git grep foo -- bd",
+  // review 7: each refuses on main and must keep refusing
+  "git diff --ext-diff -- bd",
+  "git diff --ext -- bd",
+  "git diff --ext-d -- bd",
+  "git diff --ext-diff --no-ext-diff -- bd",
+  "git diff -- bd",
+  "git diff HEAD~1 -- bd",
+  "git log --ext-diff -- bd",
+  "git show --ext-diff HEAD -- bd",
+  "git blame x -- bd",
+  "git checkout -- bd",
+  "git restore -- bd",
+  "git add -- bd",
+  "git rm -- bd",
+  "git mv -- bd x",
+  "(git log -- bd) | sh",
+  "git log -- bd | (sh)",
+  "{ git log -- bd; } | sh",
+  "(git log -- bd) | cat",
+  "git log -- bd | { cat; }",
+  "git log -- bd | while read l; do echo $l; done",
+  "git log -- bd | $PAGER",
+  "git log -- bd | xargs -I{} sh -c '{}'",
+  "cd /missing/bd; bd close x",
+  "cd /x/bd && bd update y --claim",
+  "cd bd && bd close x",
+  "cd bd; ls bd",
+  "cd bd; echo bd",
+  "sh ./bd",
+  "bash ./bd",
+  "sh ./opt/bd/install.sh",
+  "bash -e ./opt/bd/install.sh",
+  "zsh ./opt/bd/install.sh",
+  "dash ./scripts/bd/x.sh",
+  `sh ${ROOT}/opt/../bd`,
+  `sh ${ROOT}/opt/./bd/install.sh`,
+  `sh ${ROOT}/fifos/bd/../bd/pipe`,
+  "sh /opt/bd/install.sh",
+  `sh ${ROOT}/missing/bd/x.sh`,
+  `sh ${ROOT}/opt/bd`,
+  `sh ${ROOT}/fifos/bd/pipe`,
+  `sh ${ROOT}/fifos/bd/stdin`,
+  "sh ./bd > bd.log",
   "git grep -O sh foo -- bd",
   "git grep -Osh foo -- bd",
   "git log -- bd | sh",

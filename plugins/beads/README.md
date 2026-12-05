@@ -128,29 +128,35 @@ corrupt an embedded store. Each rule catches an honest mistake:
 | A command word that expands at run time, such as `$B`, in a command that mentions `bd` | A `bd` call the planner cannot identify. The lock cannot see a call with no `bd` in its text. |
 | A write in a condition, behind `!` or under `time` | A write whose result the condition would misread. |
 
-Four exact shapes pass although a `bd` word appears in them, because the word is a path or a
-directory and nothing runs it. Anything else keeps the refusal above, including a near miss. None of
-them passes when the command's output feeds a shell or a shell runner in a pipeline
-(`git log -- bd | sh`, `| xargs sh`).
+Three exact shapes pass although a `bd` word appears in them, because the word is a path or a
+directory and nothing can run it. The lock checks them only after it has decided to refuse the
+command, so a command it already passes costs no filesystem lookup. Each needs a plain simple
+command (no assignment, here-document or `bd` redirect). In a line with a pipe, the line must hold no
+subshell, group or compound command, and every element of the pipeline must be a simple command that
+is not a shell, a shell runner (`xargs`, `parallel`, `watch`, `source`, `eval`) or an expanded command
+word. So `git log -- bd | head` passes, and `git log -- bd | sh`, `(git log -- bd) | sh` and
+`git log -- bd | (sh)` are refused. Anything outside these shapes keeps its refusal.
 
-- `sh`, `bash`, `zsh` or `dash` with exactly one operand and no option: a plain word with a `/`
-  that resolves, through links, to an existing regular file, relative to the directory the lock is
-  in at that point of the command, and not under `/dev` or `/proc`: `sh /opt/bd/install.sh`,
-  `sh /path/with/bd-tools/x.sh`, `bash ./bd`. `bash -e <script>` and `bash -eu <script>` also pass.
-  A file that does not exist, a directory, a FIFO or a link to `/dev/stdin` is still refused, and so
-  are `sh ./x.sh bd close x`, `sh -s bd close x` and `bash -c ...`.
-- `git [-C dir] <subcommand> [options] -- <paths>` for the built-in subcommands `log`, `diff`,
-  `show`, `blame`, `status`, `ls-files`, `checkout`, `restore`, `add`, `rm` and `mv`, with no `-c` or
-  `--config-env` and every `bd` word after the `--`: `git log -- bd`. Git does not let an alias
-  shadow a built-in, so a configured alias cannot reach this shape. `git grep` is not one of them,
-  because its `-O` runs a pager on the paths. `git bd close x` and `git log bd` are still refused.
-- `cd <dir>` or `pushd <dir>` with one operand: `cd /opt/bd`, `cd ./bd`, `cd ../bd`. A bare relative
-  operand (`cd bd`) can be found through `CDPATH`, so it passes only when no `bd` write follows it in
-  the same command line: `cd bd && ls` passes and `cd bd && bd close x` is still refused.
-- `cp`, `mv`, `ls`, `stat`, `wc`, `head`, `tail`, `realpath` (and `ln`, `chmod`, `sha256sum` and
-  the like) on a `bd` path: `cp ./bdx ./y`. These commands never run an operand, and the lock has
-  never refused them. `tar czf out.tgz bd` is still refused, because a bare `bd` operand of a command
-  that is not on that list can be a program to run.
+- **Script shell.** `sh`, `bash`, `zsh` or `dash` with exactly one operand and no option
+  (`bash -e` and `bash -eu` also pass). The operand is an absolute path with no `.` or `..` segment,
+  and resolving it as written (through links) gives an existing regular file outside `/dev` and
+  `/proc`: `sh /opt/bd/install.sh`, `sh /path/with/bd-tools/x.sh`, `bash /usr/local/bin/bd`. A
+  relative path, a missing file, a directory, a FIFO or a link to `/dev/stdin` is still refused,
+  and so are `sh /x.sh bd close x`, `sh -s bd close x` and `bash -c ...`.
+- **`git`.** `git [-C dir] <subcommand> [options] -- <paths>` with no `-c` or `--config-env` and every
+  `bd` word after the `--`. The subcommand is `log` or `show` without `--ext-diff`; `diff` with
+  `--no-ext-diff` and without `--ext-diff`; or `status` or `ls-files`. `git log -- bd` passes.
+  `blame`, `checkout`, `restore`, `add`, `rm`, `mv` and `grep` can run a filter or pager on the
+  paths, `git diff` without `--no-ext-diff` can run an external diff on them, and `git bd close x`
+  and `git log bd` run or hand over `bd`; all of those are still refused.
+- **`cd` and `pushd`.** One operand, no option, and no word `bd` anywhere later in the same command
+  line: `cd bd && ls` and `cd /x/bd; ls` pass. `cd bd && bd close x` and `cd /missing/bd; bd close x`
+  are still refused, because a failed or `CDPATH`-resolved `cd` leaves the write in another directory.
+
+`cp`, `mv`, `ls`, `stat`, `wc`, `head`, `tail`, `realpath` (and `ln`, `chmod`, `sha256sum` and the
+like) on a `bd` path, such as `cp ./bdx ./y`, were never refused: they never run an operand.
+`tar czf out.tgz bd` is still refused, because a bare `bd` operand of a command that is not on that
+list can be a program to run.
 
 `tool.hook("execute.after")` records successful claims per session in plugin
 storage, confirming each claim from the claim command's own `--json` output (a claim
