@@ -1678,7 +1678,7 @@ export class Run {
     const approved = blocked === undefined ? this.approvedRun() : undefined
     const c = approved?.config ?? this.diskConfig()
     const k = this.knobs(c)
-    if (signal?.aborted) return fail(PUBLICATION_INTERRUPTED)
+    if (signal?.aborted) return fail(this.interruptedText())
     let finalResult: ResultSummary | null = null
     let finalStatus: ReportInput["finalStatus"]
     if (c.finalCases.length > 0) {
@@ -1696,14 +1696,14 @@ export class Run {
     }
     const cur = this.state()
     // Never push after an abort: the session is shutting down.
-    if (signal?.aborted) return fail(PUBLICATION_INTERRUPTED)
+    if (signal?.aborted) return fail(this.interruptedText())
     const writeReport = (notes: string[]): string => {
       const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes })) + this.unknownSpendWarning(cur)
       writeTextAtomic(reportPath(this.worktree, this.run), text)
       return text
     }
     const report = writeReport([])
-    if (signal?.aborted) return fail(PUBLICATION_INTERRUPTED)
+    if (signal?.aborted) return fail(this.interruptedText())
     let pr: NonNullable<RunState["published"]>["pr"]
     if (c.pr === "off") pr = { status: "off", detail: "pr is off in the run config" }
     else if (!approved) pr = { status: "skipped", detail: `${blocked}; open the pull request from the run branch` }

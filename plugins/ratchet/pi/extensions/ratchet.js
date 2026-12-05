@@ -780,7 +780,7 @@ function lossUpperBound(c, level) {
 }
 function roundingTie(c, threshold) {
   const tol = Math.max(c.rounding ?? toleranceFor(c.scale), toleranceFor(threshold));
-  return Math.abs(c.mean - threshold) <= tol && c.sd <= tol;
+  return Math.abs(c.mean - threshold) <= tol && c.se * Math.sqrt(c.n) <= tol;
 }
 function pImprovement(c, threshold) {
   if (!hasInterval(c))
@@ -792,7 +792,7 @@ function pImprovement(c, threshold) {
 function pRegression(c) {
   if (!hasInterval(c))
     return Number.NaN;
-  if (c.se === 0 || roundingTie(c, 0))
+  if (c.se === 0)
     return exceeds(-c.mean, 0, c.scale) ? 0 : 1;
   return tCdf(c.mean / c.se, c.df);
 }
@@ -3081,8 +3081,11 @@ function openPullRequest(o) {
   if (moved)
     return { status: "skipped", detail: `${moved}; nothing was pushed` };
   if (o.sha && o.alreadyPushed === o.sha) {
-    const remote = o.runner("git", ["ls-remote", "origin", `refs/heads/${o.branch}`], o.repo);
-    const at = remote.code === 0 ? remote.stdout.trim().split(/\s+/)[0] ?? "" : "";
+    const ref = `refs/heads/${o.branch}`;
+    const remote = o.runner("git", ["ls-remote", "origin", ref], o.repo);
+    const line = remote.code === 0 ? remote.stdout.split(`
+`).map((l) => l.trim().split(/\s+/)).find((f) => f[1] === ref) : undefined;
+    const at = line?.[0] ?? "";
     if (at !== o.sha)
       return { status: "failed", detail: `the remote branch ${o.branch} is at ${at === "" ? "nothing (or cannot be read)" : at.slice(0, 10)}, not the commit ${o.sha.slice(0, 10)} pushed earlier; nothing was pushed again. Check the remote, then push and open the pull request by hand` };
   } else {
@@ -6436,7 +6439,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     const c = approved?.config ?? this.diskConfig();
     const k = this.knobs(c);
     if (signal?.aborted)
-      return fail(PUBLICATION_INTERRUPTED);
+      return fail(this.interruptedText());
     let finalResult = null;
     let finalStatus;
     if (c.finalCases.length > 0) {
@@ -6456,7 +6459,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     }
     const cur = this.state();
     if (signal?.aborted)
-      return fail(PUBLICATION_INTERRUPTED);
+      return fail(this.interruptedText());
     const writeReport = (notes) => {
       const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes })) + this.unknownSpendWarning(cur);
       writeTextAtomic(reportPath(this.worktree, this.run), text);
@@ -6464,7 +6467,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     };
     const report = writeReport([]);
     if (signal?.aborted)
-      return fail(PUBLICATION_INTERRUPTED);
+      return fail(this.interruptedText());
     let pr;
     if (c.pr === "off")
       pr = { status: "off", detail: "pr is off in the run config" };

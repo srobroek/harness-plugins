@@ -963,6 +963,7 @@ describe("frontier run on a temporary repository", () => {
     abort.abort()
     const out = await pending
     expect(out?.ok).toBe(false)
+    expect(out?.text).toContain("No push was recorded")
     expect(h.run.state().frontier?.pick).toBeUndefined()
     expect(h.run.state().publishRequested).toBe(false)
     expect(h.run.state().published).toBeUndefined()
@@ -986,7 +987,7 @@ describe("frontier run on a temporary repository", () => {
   })
 
   /** A publication that pushed and then threw at the forge call (before anything was recorded as published): the real retry is a second finish. */
-  async function pushedThenThrew(name: string, remoteAt: (pushed: string) => string) {
+  async function pushedThenThrew(name: string, remoteAt: (pushed: string, ref: string) => string) {
     let pushedSha = ""
     let ghThrows = true
     const { h, all } = await deferredFinish(name, { pr: "ready" })
@@ -1000,8 +1001,9 @@ describe("frontier run on a temporary repository", () => {
       }
       if (cmd === "git" && args[0] === "ls-remote") {
         all.push([cmd, ...args])
-        const at = remoteAt(pushedSha)
-        return { code: 0, stdout: at ? `${at}\trefs/heads/x\n` : "", stderr: "" }
+        const ref = String(args[2])
+        const out = remoteAt(pushedSha, ref)
+        return { code: 0, stdout: out, stderr: "" }
       }
       return base(cmd, args, cwd, env)
     }
@@ -1016,7 +1018,7 @@ describe("frontier run on a temporary repository", () => {
   }
 
   test("726b.2#13: after a push and a throw, a second finish opens the pull request without a second push or a new pick", async () => {
-    const { h, all, second } = await pushedThenThrew("fd-w6", (sha) => sha)
+    const { h, all, second } = await pushedThenThrew("fd-w6", (sha, ref) => `${"c".repeat(40)}\trefs/heads/other/${ref.slice(11)}\n${sha}\t${ref}\n`)
     expect(second.ok).toBe(true)
     expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
     expect(all.filter((c) => c[1] === "ls-remote")).toHaveLength(1)
@@ -1025,12 +1027,26 @@ describe("frontier run on a temporary repository", () => {
   })
 
   test("726b.2#13: when the remote branch moved since the recorded push, the second finish pushes nothing and opens nothing", async () => {
-    const { h, all, second } = await pushedThenThrew("fd-w8", () => "b".repeat(40))
+    const { h, all, second } = await pushedThenThrew("fd-w8", (_sha, ref) => `${"b".repeat(40)}\t${ref}\n`)
     expect(second.ok).toBe(false)
     expect(second.text).toContain("not the commit")
     expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
     expect(all.filter((c) => c[0] === "gh")).toHaveLength(1)
     expect(h.run.state().published?.pr.status).toBe("failed")
+  })
+
+  test("726b.2#13: a deleted remote branch, or the commit only under a suffix-matching ref, stops the second finish", async () => {
+    for (const [name, at] of [
+      ["fd-w9", () => ""],
+      ["fd-w10", (sha: string, ref: string) => `${sha}\trefs/heads/other/${ref.slice(11)}\n`],
+    ] as const) {
+      const { h, all, second } = await pushedThenThrew(name, at)
+      expect(second.ok).toBe(false)
+      expect(second.text).toContain("is at nothing")
+      expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
+      expect(all.filter((c) => c[0] === "gh")).toHaveLength(1)
+      expect(h.run.state().published?.pr.status).toBe("failed")
+    }
   })
 
   test("726b.2#11: an interruption says what the remote holds", async () => {

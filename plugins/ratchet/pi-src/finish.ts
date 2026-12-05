@@ -169,8 +169,11 @@ export function openPullRequest(o: PrOptions): PrOutcome {
   // origin has exactly one push destination (checked above), so the explicit refspec writes the measured commit there and nowhere else.
   // A retry after a recorded push of this same commit resumes at the pull request, but only when the remote branch still holds it.
   if (o.sha && o.alreadyPushed === o.sha) {
-    const remote = o.runner("git", ["ls-remote", "origin", `refs/heads/${o.branch}`], o.repo)
-    const at = remote.code === 0 ? (remote.stdout.trim().split(/\s+/)[0] ?? "") : ""
+    const ref = `refs/heads/${o.branch}`
+    const remote = o.runner("git", ["ls-remote", "origin", ref], o.repo)
+    // ls-remote matches ref suffixes too: only the line for the exact ref counts.
+    const line = remote.code === 0 ? remote.stdout.split("\n").map((l) => l.trim().split(/\s+/)).find((f) => f[1] === ref) : undefined
+    const at = line?.[0] ?? ""
     if (at !== o.sha)
       return { status: "failed", detail: `the remote branch ${o.branch} is at ${at === "" ? "nothing (or cannot be read)" : at.slice(0, 10)}, not the commit ${o.sha.slice(0, 10)} pushed earlier; nothing was pushed again. Check the remote, then push and open the pull request by hand` }
   } else {

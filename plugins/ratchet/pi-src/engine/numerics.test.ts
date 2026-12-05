@@ -344,6 +344,14 @@ describe("rounding tolerance at a budget or a minimum effect", () => {
     expect(welchComparison("higher", [70.7, 70.70001, 70.7], [70, 70, 70]).se).toBeGreaterThan(0)
   })
 
+  test("726b.1: a changed large case cannot hide a regression either, paired or Welch", () => {
+    const big = 2 ** 50
+    const paired = pairedComparison(pairedCaseDifferences("lower", "m", { a: { m: 2 }, b: { m: 2 }, c: { m: 2 }, d: { m: big + 2 } }, { a: { m: 1 }, b: { m: 1 }, c: { m: 1 }, d: { m: big } }))
+    expect(pRegression(paired)).toBeLessThan(0.05)
+    const welch = welchComparison("lower", [big + 1, big + 1, big + 1, big + 2], [big, big, big, big])
+    expect(pRegression(welch)).toBeLessThan(0.05)
+  })
+
   test("paired comparisons carry the largest measurement magnitude", () => {
     const diffs = pairedCaseDifferences("lower", "m", { a: { m: 2.41 }, b: { m: 9 } }, { a: { m: 2.4 }, b: { m: 9 } })
     expect(maxMagnitude(diffs.map((d) => d.magnitude))).toBe(9)

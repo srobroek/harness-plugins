@@ -233,11 +233,12 @@ export function lossUpperBound(c: Comparison, level: number): number {
 /**
  * A comparison whose distance to `threshold` and whose spread are both rounding: gains that are all 0.7
  * in decimal (70 to 70.7, 30 to 30.7, 110 to 110.7) against a 0.7 minimum effect. Their t statistic
- * would be rounding divided by rounding. A measured spread above rounding is never touched.
+ * would be rounding divided by rounding. The tie only ever counts as "not above the bound", so it can
+ * refuse a keep but never cause one; regressions are always tested on the measured spread.
  */
 function roundingTie(c: Comparison, threshold: number): boolean {
   const tol = Math.max(c.rounding ?? toleranceFor(c.scale), toleranceFor(threshold))
-  return Math.abs(c.mean - threshold) <= tol && c.sd <= tol
+  return Math.abs(c.mean - threshold) <= tol && c.se * Math.sqrt(c.n) <= tol
 }
 
 /**
@@ -250,10 +251,10 @@ export function pImprovement(c: Comparison, threshold: number): number {
   return 1 - tCdf((c.mean - threshold) / c.se, c.df)
 }
 
-/** One-sided p-value of H0 "loss <= 0" against "loss > 0", that is "gain >= 0" against "gain < 0". A rounding-only difference is no loss. */
+/** One-sided p-value of H0 "loss <= 0" against "loss > 0", that is "gain >= 0" against "gain < 0". Rounding never hides a loss: any measured spread is tested. */
 export function pRegression(c: Comparison): number {
   if (!hasInterval(c)) return Number.NaN
-  if (c.se === 0 || roundingTie(c, 0)) return exceeds(-c.mean, 0, c.scale) ? 0 : 1
+  if (c.se === 0) return exceeds(-c.mean, 0, c.scale) ? 0 : 1
   return tCdf(c.mean / c.se, c.df)
 }
 
