@@ -17,7 +17,7 @@ The `remote_workers_*` tools come with this plugin. Each resolves the machine th
 
 ## 1. Choose machines
 
-1. `remote_workers_pick` probes every connected hc machine (or the `machines` you name) and returns the one with the most spare CPU. It counts the 1-minute load plus `cpusPerLane` (default 2) for each lane already placed (`lanes`, by label) and one more, against `maxLoadPerCpu` (default 0.8), and rejects machines with less than `minFreeGiB` (default 5) free.
+1. `remote_workers_pick` probes every connected hc machine (or the `machines` you name) and returns the one with the most spare CPU. It counts the 1-minute load plus `cpusPerLane` (default 2) for each lane already placed (`lanes`, by label) and one more, against `maxLoadPerCpu` (default 0.8), and rejects machines with less than `minFreeGiB` (default 5) free. When the task's instructions name an architecture (x86_64, aarch64, arm64, amd64), pass it as `arch`; other hosts come back in `rejected` with the reason `arch`. Equal spare CPU goes to the host with fewer placed lanes, so pass `lanes` on every call and consecutive picks spread out.
 2. Give each host at most one lane per epic. Record the choice on the epic as metadata `remote_workers_host=<label>`, so lanes on other hosts leave its beads alone (the `beads-guide` skill's `references/ledger.md`, epic host ownership).
 3. Run `hc machine ls` when a machine may need authentication. Never run `hc machine login` yourself, because it prompts.
 

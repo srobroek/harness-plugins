@@ -51,6 +51,7 @@ const cpusPerLane = Type.Optional(Type.Number({ description: "CPUs one placed la
 const pickParameters = Type.Object({
   machines: Type.Optional(Type.Array(Type.String(), { description: "Labels to consider; default every connected hc machine" })),
   lanes: Type.Optional(Type.Record(Type.String(), Type.Number(), { description: "Lanes already placed, by label" })),
+  arch: Type.Optional(Type.String({ description: "Only hosts of this architecture, e.g. x86_64 or aarch64 (amd64 and arm64 are accepted); omit when the task names none" })),
   minFreeGiB,
   maxLoadPerCpu,
   cpusPerLane,
@@ -110,7 +111,7 @@ export function remoteAgentsTools(overrides: Overrides = {}): ToolDefinition[] {
     label: "Remote workers: choose a machine",
     description:
       "Probe hc machines and pick the one with the most spare CPU after load and placed lanes.\n" +
-      "Read-only. Rejects machines below the free-disk limit or that one more lane would push over the load limit. Returns JSON { machine, ranked[], rejected[] }.",
+      "Read-only. Rejects machines of another `arch`, below the free-disk limit or that one more lane would push over the load limit. Returns JSON { machine, ranked[], rejected[] }.",
     promptSnippet: "Choose which hc machine gets the next remote lane",
     parameters: pickParameters,
     async execute(_id, params, signal) {

@@ -50,6 +50,8 @@ export type Probe = {
   diskKb?: number
   load?: number
   cpus?: number
+  /** `uname -m` as reported, e.g. `x86_64` or `arm64`. */
+  arch?: string
   clone?: Clone | "absent"
 }
 
@@ -119,6 +121,7 @@ export function parseProbe(stdout: string): Probe | undefined {
     diskKb: number(value(lines, "disk_kb")),
     load: number(value(lines, "load")),
     cpus: number(value(lines, "cpus")),
+    arch: value(lines, "arch") || undefined,
     clone,
   }
 }
