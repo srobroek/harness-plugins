@@ -1133,6 +1133,12 @@ export default Plugin.define({
       }
     }
 
+    /** Whether the child's current model differs from the one that failed, so a delayed failure must not switch it. */
+    const movedOffModel = async (session: SessionLike & {}, agents: Agents, failed: ModelRef): Promise<boolean> => {
+      const current = await runningModel(session, agents)
+      return current !== undefined && healthKey(current) !== healthKey(failed)
+    }
+
     /**
      * The model that failed: the one the error names, else the one this execution requested (the
      * session may have moved on since), else the session's current model.
@@ -1156,8 +1162,7 @@ export default Plugin.define({
       if (kind === "context-length") {
         const notifyTo = isChild ? (session.parentID as string) : sessionID
         // The failure stays on the model that overflowed; the child moves only while it still runs on it.
-        const current = isChild ? await runningModel(session, agents) : undefined
-        const movedOn = current !== undefined && healthKey(current) !== healthKey(failed)
+        const movedOn = isChild && (await movedOffModel(session, agents, failed))
         return onContextOverflow({ sessionID, notifyTo, failed, role, spawnRole, agent: session.agent, isChild, movedOn })
       }
       // A model that stays in use keeps its tier where it was: nothing moves.
@@ -1167,7 +1172,8 @@ export default Plugin.define({
         childFailures.set(session.parentID as string, Date.now())
         // A child spawned with a role follows that role: move it on, so resuming it continues on the next model.
         let resumable: string | undefined = cooldownMs > 0 ? undefined : sessionID
-        if (spawnRole !== undefined && target !== undefined) {
+        // A child that already runs on another model than the one that failed is not switched: that model is newer than this failure.
+        if (spawnRole !== undefined && target !== undefined && !(await movedOffModel(session, agents, failed))) {
           // Bounded like the retry path; a late switch still records itself when it lands. Spawning again with the role still works.
           const outcome = await switchWithin(sessionID, target.model, spawnRole)
           if (outcome === "switched") resumable = sessionID

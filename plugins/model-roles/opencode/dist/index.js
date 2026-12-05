@@ -6986,6 +6986,10 @@ ${refs.size}`;
         return;
       }
     };
+    const movedOffModel = async (session, agents, failed) => {
+      const current = await runningModel(session, agents);
+      return current !== undefined && healthKey(current) !== healthKey(failed);
+    };
     const onSessionFailed = async (sessionID, error, requested) => {
       if (!runtime.runtimeFallback)
         return;
@@ -7006,8 +7010,7 @@ ${refs.size}`;
       const role = spawnRole ?? (agent === undefined ? undefined : roleOf(agent, options.agents, options.implicit));
       if (kind === "context-length") {
         const notifyTo = isChild ? session.parentID : sessionID;
-        const current = isChild ? await runningModel(session, agents) : undefined;
-        const movedOn = current !== undefined && healthKey(current) !== healthKey(failed);
+        const movedOn = isChild && await movedOffModel(session, agents, failed);
         return onContextOverflow({ sessionID, notifyTo, failed, role, spawnRole, agent: session.agent, isChild, movedOn });
       }
       const target = cooldownMs > 0 ? fallbackTarget(options, available, view(), role, failed) : undefined;
@@ -7015,7 +7018,7 @@ ${refs.size}`;
       if (isChild) {
         childFailures.set(session.parentID, Date.now());
         let resumable = cooldownMs > 0 ? undefined : sessionID;
-        if (spawnRole !== undefined && target !== undefined) {
+        if (spawnRole !== undefined && target !== undefined && !await movedOffModel(session, agents, failed)) {
           const outcome = await switchWithin(sessionID, target.model, spawnRole);
           if (outcome === "switched")
             resumable = sessionID;

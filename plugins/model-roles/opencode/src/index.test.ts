@@ -1982,6 +1982,31 @@ describe("runtime fallback", () => {
     await cleanup()
   })
 
+  test("a delayed failure of a model the role-spawned child already left does not switch it back to the tier's fallback", async () => {
+    const host = createHost({ agents: [{ id: "general" }], models, options: { ...fallbackOptions, flapCount: 1 } })
+    host.sessions.set("r", { id: "r" })
+    // c1 has moved on to haiku; c2 still runs on the sonnet that fails.
+    host.sessions.set("c1", { id: "c1", parentID: "r", agent: "general", model: haiku })
+    host.sessions.set("c2", { id: "c2", parentID: "r", agent: "general", model: sonnet })
+    host.storage.set("spawn-role:c1", "task")
+    host.storage.set("spawn-role:c2", "task")
+    const cleanup = await setup(host)
+    host.fireModelRequest({}, { sessionID: "c1", model: sonnet, kind: "primary" })
+    host.fireModelRequest({}, { sessionID: "c2", model: sonnet, kind: "primary" })
+    const unavailable = { type: "api", message: "ThrottlingException", status: 429 }
+    host.emit(failed("c1", unavailable))
+    await settle()
+    // The failure is still blamed on sonnet, but c1's newer model is left alone.
+    expect(Object.keys(host.storage.get("health") as object)).toEqual(["amazon-bedrock/claude-sonnet"])
+    expect(methods(host, "switchModel")).toHaveLength(0)
+    // A child still on the failed model is switched.
+    host.emit(failed("c2", unavailable))
+    await settle()
+    expect(methods(host, "switchModel").map((c) => c.input)).toEqual([{ sessionID: "c2", model: haiku }])
+    host.close()
+    await cleanup()
+  })
+
   test("a failure that names no model is blamed on the model its own execution requested, not the session's current one", async () => {
     const host = createHost({ agents: [{ id: "general" }], models, options: fallbackOptions })
     // The session has already moved on to haiku when the failure of its sonnet execution is handled.
