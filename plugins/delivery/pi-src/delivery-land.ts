@@ -13,8 +13,8 @@
 // land: the result's `next` names `delivery_cleanup`. OMP's approval mode may ask before the call too.
 
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent"
-import { type CliRunner, runCli } from "../opencode/src/forge-adapter.ts"
 import { metadataOf } from "../opencode/src/cleanup-tool.ts"
+import { type CliRunner, runCli } from "../opencode/src/forge-adapter.ts"
 import { type LandAuthorization, type LandDeps, type LandOutcome, type LandParams, landPullRequest } from "../opencode/src/land.ts"
 import { LAND_ACTION, LAND_INPUT, LAND_OUTPUT, landDescription, landOutput } from "../opencode/src/land-tool.ts"
 import { type ApprovalStore, type Grant, processApprovals } from "./approvals.ts"
