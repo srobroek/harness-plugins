@@ -13,6 +13,7 @@ import {
   gitCommit,
   type PackageReader,
   readExtraPackages,
+  retiredNotice,
   withFailureSentinel,
 } from "./child-gates/registration.ts"
 import { SENTINEL_SOURCE } from "./child-gates/sentinel-source.ts"
@@ -167,6 +168,45 @@ describe("child-gates registration plan", () => {
     expect(plan.missingPackages).toContain("@acme/pi-gate")
   })
 
+  describe("retired pi-safety", () => {
+    const safety = "@srobroek/pi-safety"
+    const installed = { [safety]: { root: "/agent/npm/node_modules/safety", extensions: ["./index.js"], files: { "./index.js": "/safety/index.js" } } }
+    const expectNoticeOnly = (plan: ReturnType<typeof buildRegistrationPlan>) => {
+      expect(DEFAULT_PACKAGES).not.toContain(safety)
+      expect(plan.retiredPackages).toEqual([safety])
+      expect(plan.brokenPackages).toEqual([])
+      expect(plan.registeredPackages).not.toContain(safety)
+      expect(plan.extensions.map((extension) => extension.path)).not.toContain("/safety/index.js")
+      expect(plan.missingPackages).not.toContain(safety)
+    }
+    test("installed but not listed: noticed, never registered or blocking", () => {
+      expectNoticeOnly(buildRegistrationPlan(readerFor(installed), []))
+    })
+    test("listed but not installed: noticed, never missing", () => {
+      expectNoticeOnly(buildRegistrationPlan(readerFor({}), [safety]))
+    })
+    test("installed and listed: noticed once", () => {
+      expectNoticeOnly(buildRegistrationPlan(readerFor(installed), [safety]))
+    })
+  })
+
+  test("the notice matches the detected state", () => {
+    const safety = "@srobroek/pi-safety"
+    const chezmoi = "@srobroek/pi-chezmoi-editor"
+    const listedOnly = retiredNotice({ listed: [safety], installed: [] })
+    expect(listedOnly).toContain("remove it from child-gates.extraPackages")
+    expect(listedOnly).not.toContain("pi remove")
+    const installedOnly = retiredNotice({ listed: [], installed: [safety] })
+    expect(installedOnly).toContain("pi remove npm:@srobroek/pi-safety")
+    expect(installedOnly).not.toContain("extraPackages")
+    const both = retiredNotice({ listed: [safety], installed: [safety] })
+    expect(both).toContain("extraPackages")
+    expect(both).toContain("pi remove")
+    expect(retiredNotice({ listed: [], installed: [chezmoi] })).toBeUndefined()
+    expect(retiredNotice({ listed: [], installed: [] })).toBeUndefined()
+    expect(retiredNotice({ listed: [safety], installed: [] })).not.toContain("skills only")
+  })
+
   test("other skills-only extras stay fail-closed", () => {
     const plan = buildRegistrationPlan(readerFor({ "@acme/skills": { root: "/x" } }), ["@acme/skills"])
     expect(plan.brokenPackages).toEqual([{ name: "@acme/skills", reason: "package.json has no pi.extensions entries" }])
@@ -176,7 +216,6 @@ describe("child-gates registration plan", () => {
     const plan = buildRegistrationPlan(readerFor({}), ["@acme/pi-gate", "cc-safety-net"])
     expect(DEFAULT_PACKAGES).toEqual([
       "cc-safety-net",
-      "@srobroek/pi-safety",
       "@srobroek/pi-child-gates",
       "@srobroek/pi-beads-enforcer",
       "@srobroek/pi-trunk-dev-policy",
@@ -686,15 +725,9 @@ describe("the sentinel", () => {
 
 /** An agent directory with installed gates, the settings that load them, and builtin agents: local, placed, delegating and external. */
 const MACHINE_FILES = {
-  "settings.json": JSON.stringify({ packages: ["npm:cc-safety-net", "npm:@srobroek/pi-safety", "npm:@srobroek/pi-child-gates"] }),
+  "settings.json": JSON.stringify({ packages: ["npm:cc-safety-net", "npm:@srobroek/pi-child-gates"] }),
   "npm/node_modules/cc-safety-net/package.json": JSON.stringify({ name: "cc-safety-net", version: "2.9.0", pi: { extensions: ["./index.js"] } }),
   "npm/node_modules/cc-safety-net/index.js": "export default () => {}",
-  "npm/node_modules/@srobroek/pi-safety/package.json": JSON.stringify({
-    name: "@srobroek/pi-safety",
-    version: "3.1.0",
-    pi: { extensions: ["./extensions/safety.js"] },
-  }),
-  "npm/node_modules/@srobroek/pi-safety/extensions/safety.js": "export default () => {}",
   "npm/node_modules/@srobroek/pi-child-gates/package.json": JSON.stringify({
     name: "@srobroek/pi-child-gates",
     version: "1.0.0",
@@ -755,7 +788,6 @@ describe("the plan command", () => {
       expect(printed).toMatchObject({ version: 2, childGates: true, problemCount: 0 })
       expect(printed.packages.map((entry: { name: string; version?: string }) => [entry.name, entry.version])).toEqual([
         ["cc-safety-net", "2.9.0"],
-        ["@srobroek/pi-safety", "3.1.0"],
         ["@srobroek/pi-child-gates", "1.0.0"],
       ])
       expect(run.stdout.toString()).not.toContain(dir)

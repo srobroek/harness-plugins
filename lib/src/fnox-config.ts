@@ -6,7 +6,7 @@
  * deliberate: the guard cannot know which profile or file wins, so a provider is a value store only when
  * every definition of it says so. A provider's name says nothing about what it stores; its `type` does.
  *
- * The safety plugin's op-guard reads the types; the secret-store plugin's tool checks a snapshot.
+ * The secret-store plugin's tool reads the types and checks a snapshot.
  */
 
 import { createHash, type Hash } from "node:crypto"
@@ -118,7 +118,7 @@ function explicitConfigs(path: string, home: string): Record<string, unknown>[] 
  * the global config, since fnox loads only those then). When every definition of a name is a
  * value-store type the answer is one of them; if any definition is another type the answer is that
  * type. A missing provider, a definition without a type or an unreadable config give `undefined`,
- * which the op-guard treats as no value store.
+ * which the secret-store tool treats as no value store.
  */
 export function readProviderTypes(cwd: string, home: string = homedir()): ProviderTypes {
   const searched = (() => {

@@ -18,7 +18,7 @@ The `remote_workers_*` tools come with this plugin. Each resolves the machine th
 ## 1. Choose machines
 
 1. `remote_workers_pick` probes every enabled saved machine (or the `machines` you name) and returns the one with the most spare CPU. It counts the 1-minute load plus `cpusPerLane` (default 2) for each lane already placed (`lanes`, by label) and one more, against `maxLoadPerCpu` (default 0.8), and rejects machines with less than `minFreeGiB` (default 5) free.
-2. Give each host at most one lane per epic. Record the choice on the epic as metadata `remote_workers_host=<label>`, so lanes on other hosts leave its beads alone (the `beads-ledger` skill, epic host ownership).
+2. Give each host at most one lane per epic. Record the choice on the epic as metadata `remote_workers_host=<label>`, so lanes on other hosts leave its beads alone (the `beads-guide` skill's `references/ledger.md`, epic host ownership).
 3. Run `herdr machine status` when a machine may need authentication. Never run `herdr machine reconnect` yourself, because it prompts.
 
 ## 2. Provision
@@ -27,31 +27,31 @@ The `remote_workers_*` tools come with this plugin. Each resolves the machine th
 
 - It clones the repository, or fetches an existing clone of the same origin and fast-forwards its default branch when that is checked out and clean. Otherwise it leaves the checkout alone and returns a warning.
 - It runs the repository's own setup (mise, uv, pnpm, bun, else an executable `.remote-workers/setup`). Setup runs repository code on that machine; provision trusted repositories only.
-- With `.beads`, it runs `bd bootstrap --yes` and fails if the Dolt remote uses ssh. Use an https `repoUrl`, and fix an ssh Dolt remote with the `beads-setup` skill.
+- With `.beads`, it runs `bd bootstrap --yes` and fails if the Dolt remote uses ssh. Use an https `repoUrl`, and fix an ssh Dolt remote as the `beads-guide` skill's `references/setup.md` says.
 - It creates the worktree root.
 - It ends with the gate step of `remote_workers_doctor` `fix` (step 3) and reports it under `gates`.
 - It never writes settings. When pi-subagents' `subagents.machines.<label>.cwd` does not name the clone, `settings.suggestion` is the exact JSON entry to add. Show it to the user, who adds it to pi's user settings or the project's `.pi/settings.json`. Placement and cleanup need it.
 
 ## 3. Doctor, before every batch
 
-Run `remote_workers_doctor` with `machine`, the clone `path` and `fix: true` on every target before a batch of leaves, and again whenever child-gates refuses a machine launch for drift. It prints `pass`, `fail`, `warn` or `skip` per check:
+Run `remote_workers_doctor` with `machine`, the clone `path` and `fix: true` on every target before a batch of leaves, and again when a machine launch fails. It prints `pass`, `fail`, `warn` or `skip` per check:
 
 | Check | Passes when |
 |---|---|
 | `reach` | the machine's probe exited 0 and printed its completion marker |
 | `pi` | `pi --version` matches home |
 | `packages` | every pi package home lists is on the machine at the same version or commit |
-| `child-gates` | both sides report a valid gate plan and the machine's covers home's: packages, extension sha256 and the `child-gates` settings key. A missing or invalid plan fails |
+| `child-gates` | advisory: `warn` on gate-plan drift or an unreadable plan, `skip` when neither side has a plan command; never fails and never blocks a launch |
 | `clone` | the clone is clean, on its default branch, at origin's HEAD |
 | `disk`, `load` | as in step 1, with `lanes` already placed |
 | `machine-settings` | `warn` only: the machine has no `subagents.machines` cwd (the detail holds the entry to add), or an entry names a label Herdr has not saved |
 
-With `fix`, when the gates differ, it runs `pi update --extensions` on the machine, and `pi update --self` first when the machine's pi is older, then probes and compares again. `fix.changed` lists what the update changed, and `fix.stillBehind` says the machine still differs. When home is the side that is behind, nothing is updated: `fix.homeBehind` tells you to run `pi update --extensions` and `/reload` at home. Do that yourself only if the user asks; no tool updates home.
+With `fix`, when `pi` or `packages` differ, it runs `pi update --extensions` on the machine, and `pi update --self` first when the machine's pi is older, then probes and compares again. `fix.changed` lists what the update changed, and `fix.stillBehind` says the machine still differs. When home is the side that is behind, nothing is updated: `fix.homeBehind` tells you to run `pi update --extensions` and `/reload` at home. Do that yourself only if the user asks; no tool updates home.
 
 - `identity.home`, `identity.mismatch` or `identity.unknown` in `fix.error`: the update script checked the host on its own connection and found home, a different host than the one probed, or no readable identity, so nothing was updated. Fix the Herdr entry; never work around it.
 - `fix.projectDrift`: project packages differ, and fix does not update them. Trust the clone, then run `pi update --extensions` in it on the machine.
 
-Do not launch while a check fails.
+Do not launch while a check fails. A `warn` does not block.
 
 ## 4. Launch leaves
 
@@ -63,7 +63,7 @@ subagent({ agent: "<leaf agent>", machine: "<label>", task: "<preamble><brief>" 
 
 - `cwd` defaults to the machine's `subagents.machines.<label>.cwd`. A relative `cwd` joins it.
 - Start every leaf's task with the remote leaf preamble: [references/remote-leaf-preamble.md](references/remote-leaf-preamble.md).
-- The leaf runs that machine's pi, packages and credentials. child-gates attests the machine's gate plan before a machine launch. On a refusal, run step 3 with `fix`; never work around it.
+- The leaf runs that machine's pi, packages and credentials. Gate drift is advisory; run step 3 when a leaf misbehaves.
 - pi-subagents refuses managed worktrees for machine placement. The leaf creates its own (step 6).
 
 ## 5. Brokered delegation
@@ -101,7 +101,7 @@ A leaf cannot read the home machine's files, `.git/agent-scratch/` included. Eve
 
 The ledger stays at home. The orchestrator claims, comments on and closes beads, and a leaf on another machine runs no `bd` writes and reports in its reply.
 
-When orchestrators on several hosts share one ledger through its Dolt remote, each follows the federated-ledger rules of the `beads-ledger` skill:
+When orchestrators on several hosts share one ledger through its Dolt remote, each follows the federated-ledger rules in the `beads-guide` skill's `references/ledger.md`:
 
 - claim with a pull, an immediate push and a re-read;
 - pull before a close and push after it;
@@ -109,4 +109,4 @@ When orchestrators on several hosts share one ledger through its Dolt remote, ea
 - respect the epic's `remote_workers_host` owner;
 - add a `bd comment` on the epic at each milestone and at the end.
 
-Check a host's ledger with the `beads-preflight` skill and fix its remote with the `beads-setup` skill.
+Check a host's ledger with the `beads_preflight` tool, or `preflight.py` of the `beads-guide` skill, and fix its remote as its `references/setup.md` says.

@@ -72,7 +72,6 @@ Loaded in every project by the global configuration. Do not add them per project
 | ratchet | Runs a measurable process through repeated rounds and keeps a change only when it improves the target metrics within the guard budgets |
 | remote-workers | Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup |
 | repomix | Pack a local or remote repo into one file for bulk context with repomix: a repomix_pack tool that returns only the path and metrics, and a recipes skill |
-| safety | Hard gates and permission checks for destructive, indirect, remote-exec and attributed shell commands, shipped-migration edits and external directory flags, plus close-keyword and package-vetting help and redaction of secret environment values from tool output |
 | secret-store | A tool that stores a new secret in 1Password or a fnox store without a shell, so the value stays out of commands, logs and the transcript |
 | session | Read-only handoff from an earlier session: session_resume tool and resume-session skill |
 | statusline | omp-style status line above the OpenCode session composer |

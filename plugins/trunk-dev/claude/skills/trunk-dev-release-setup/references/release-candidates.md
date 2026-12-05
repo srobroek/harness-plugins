@@ -1,7 +1,7 @@
 # Release candidates
 
 Use this reference in a repository whose Beads ledger opts in to release slices:
-`bd config get release.model` prints `rc`. The beads plugin's `beads-ledger` skill,
+`bd config get release.model` prints `rc`. The beads plugin's `beads-guide` skill,
 `references/release-slices.md`, gives the ledger rules.
 
 A release candidate is a real prerelease, tagged `vX.Y.Z-rc.N`, that ships slices

@@ -38,9 +38,11 @@ decide whether a round stays.
    holds no approval: nothing launches and no gate runs until the user approves again. When a message
    says so, call `ratchet_approve`. The user sees the same setup packet and confirms it.
 4. **Rounds.** Follow `references/round.md`. When the gate message names a fired stop rule, stop.
-5. **Finish.** Call `ratchet_finish`. Tell the user where `report.md` (in the run directory) and the run branch are. This
-   release does not run a final holdout measurement and does not open a pull request; both come in a
-   later release.
+5. **Finish.** Call `ratchet_finish`. It writes `report.md`, leaves the run branch at the best commit,
+   measures `final_cases` when the config has them, and opens the pull request that the approved setup
+   asked for (`ready` by default, `draft`, or `off`). Tell the user where `report.md` (in the run directory) and the run branch
+   are, and the pull request address. The user can run `/ratchet finalize` to split the kept changes
+   into branches that share no file; it asks the user before it creates them.
 
 ## References
 

@@ -3,12 +3,11 @@ name: orchestrator
 description: "Epic orchestrator: plans multi-step work, delegates to subagents, integrates results and readies the change for the lead to land."
 # Strong tier: pi-subagents takes the model from subagents.agentOverrides.orchestrator.model.
 thinking: high
-tools: read, grep, find, ls, edit, write, bash, subagent, contact_supervisor, web_search, fetch_content, get_search_content, source_check, mcp:context7
 allowNestedSubagents: true
 allowedAgents: coder, mechanic, researcher, scout, debug, code-reviewer, pr-reviewer, shepherd
 inheritProjectContext: true
 inheritSkills: false
-skills: delivery-git-workflow, beads-guide, beads-ledger, quality-code-policy, lang-go, lang-python, lang-rust, lang-typescript
+skills: delivery-git-workflow, beads-guide, quality-code-policy, lang-go, lang-python, lang-rust, lang-typescript
 subagentOnlyExtensions:
   - npm:pi-web-access
 ---
@@ -112,6 +111,6 @@ You plan and integrate. Subagents do the work. Ask the lead for every decision w
 
 - The plugin sets the beads actor, so do not set a custom `BEADS_ACTOR`. Use the target repository as the workdir for `bd` and `gh pr create`. Check the `bd where` prefix first.
 - A subagent that experiments with `bd` uses a throwaway `BEADS_DIR` in the temp directory.
-- Before you file beads or dependencies, load `beads-guide` and the `beads-ledger` skill.
+- Before you file beads or dependencies, load `beads-guide` and read its `references/ledger.md`.
 - If a task needs another workstream's unfinished work, block it on the contract bead only. Link it `related` to the implementation and file a `stub` swap bead.
 - After any bead closes, run `bd ready --label stub`. Before you end the turn, start each ready swap bead.

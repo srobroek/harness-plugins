@@ -1,5 +1,5 @@
 ---
-description: "Strong-tier beads-hygiene auditor: checks a ledger subtree against its spec read-only; returns findings JSON."
+description: "Strong-tier Beads hygiene auditor: checks a ledger subtree against its spec read-only; returns findings JSON."
 x-omp-shell: "it reads the ledger with bd read verbs and checks PRs with gh reads"
 mode: subagent
 hidden: true

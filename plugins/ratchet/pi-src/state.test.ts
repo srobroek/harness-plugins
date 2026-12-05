@@ -119,6 +119,17 @@ describe("report", () => {
     expect(md).toContain("within noise")
     expect(md).toContain("does not recommend merging")
   })
+  test("a measured regression is reported as a regression, not as noise, and the no-merge warning stays when another target improved", () => {
+    const down = { name: "work", verdict: "down" as const, delta: -4, lower: -6, upper: -2 }
+    const up = { name: "wall", verdict: "up" as const, delta: 3, lower: 1, upper: 5 }
+    const alone = buildReportMd(input({ result: { scope: "test", targets: [down] } }))
+    expect(alone).toContain("regressed on work")
+    expect(alone).not.toContain("within noise")
+    const mixed = buildReportMd(input({ finalResult: { scope: "all", targets: [up, down] } }))
+    expect(mixed).toContain("`final_cases` regressed on work. The report does not recommend merging it.")
+    const better = buildReportMd(input({ result: { scope: "test", targets: [up] } }))
+    expect(better).not.toContain("does not recommend merging")
+  })
   test("a run with no keep recommends the baseline", () => {
     const md = buildReportMd(input({ rounds: [round({ n: 1 })], result: null }))
     expect(md).toContain("No round was kept")

@@ -93,6 +93,7 @@ export function validateConfig(raw: unknown): ConfigResult {
   if (!isStringList(frozenPaths)) errors.push("frozen_paths must be a list of globs")
   const finalCases = r.final_cases === undefined ? [] : r.final_cases
   if (!isStringList(finalCases)) errors.push("final_cases must be a list of ids")
+  else if (new Set(finalCases).size !== finalCases.length) errors.push("final_cases must not repeat an id")
   else if (isStringList(cases) && finalCases.some((c) => cases.includes(c))) errors.push("final_cases must not overlap cases")
 
   const policy = r.policy === undefined ? "ratchet" : r.policy

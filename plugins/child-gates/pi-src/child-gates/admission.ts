@@ -2,7 +2,7 @@
  * Placement admission: the pi-subagents hook that would let child-gates admit a machine child.
  *
  * pi-subagents 0.90.0 has no such hook. child-gates registers its gates with `requireForAllRunners: false`, so a
- * machine child runs with the pi-safety installed on its host. When an installed pi-subagents lists
+ * machine child runs with the child gates installed on its host. When an installed pi-subagents lists
  * `admitPlacement` in `requiredChildExtensionFeatures` (docs/pi-subagents-admit-machine.md), child-gates passes
  * `admitPlacement` with its registration, and pi-subagents asks it about each child before the child starts.
  */

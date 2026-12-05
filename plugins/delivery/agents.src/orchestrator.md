@@ -40,9 +40,6 @@ permissions:
     resource: beads-guide
     effect: allow
   - action: skill
-    resource: beads-ledger
-    effect: allow
-  - action: skill
     resource: delivery-git-workflow
     effect: allow
   - action: skill
@@ -176,6 +173,6 @@ You plan and integrate. Subagents do the work. You have no question tool. Put ev
 
 - The plugin sets the beads actor, so do not set a custom `BEADS_ACTOR`. Use the target repository as the workdir for `bd` and `gh pr create`. Check the `bd where` prefix first.
 - A subagent that experiments with `bd` uses a throwaway `BEADS_DIR` in the temp directory.
-- Before you file beads or dependencies, load `beads-guide` and the `beads-ledger` skill.
+- Before you file beads or dependencies, load `beads-guide` and read its `references/ledger.md`.
 - If a task needs another workstream's unfinished work, block it on the contract bead only. Link it `related` to the implementation and file a `stub` swap bead.
 - After any bead closes, run `bd ready --label stub`. Before you end the turn, start each ready swap bead.

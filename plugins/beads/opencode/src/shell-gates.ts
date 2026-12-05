@@ -3,7 +3,7 @@
  * remain protect data, namely the binary-hook guard and the embedded-write runner that
  * serialises writers to an embedded store.
  *
- * Order: binary-hook guard, actor advisory, embedded-write runner rewrite, subagent actor
+ * Order: binary-hook guard, actor advisory, embedded-write runner rewrite, create-slice advisory, subagent actor
  * prefix. The store pin is not a command rewrite on OpenCode: `shell.create.before`
  * sets `BEADS_DIR` in the child's environment.
  */
@@ -18,6 +18,7 @@ import {
 } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { type Gate, gateEnabled, type Options } from "@srobroek/opencode-lib/beads-host"
 import { parse } from "@srobroek/opencode-lib/beads-shell"
+import { bdCreateSliceAdvisory, type ReleaseModelLookup } from "./bd-create-slice-advisory.ts"
 import { protectBinaryHookCommands } from "./binary-hooks.ts"
 
 /**
@@ -39,6 +40,8 @@ export type ShellGateDeps = {
   callID: string
   deadline: number
   runnerLookup?: () => EmbeddedWriteRunnerLookup
+  /** Reads a store's `release.model` for the create-slice advisory; the default runs `bd config get` and caches per store. */
+  releaseModel?: ReleaseModelLookup
 }
 
 const BINARY_HOOKS_NOTE = "# Beads hooks skipped to keep the existing (binary) Git hooks intact."
@@ -94,6 +97,8 @@ async function decide(original: string, cwd: string, deps: ShellGateDeps): Promi
 
   // The write plan is resolved once, where the lock runs the write.
   const targets = resolveBdTargets(command, cwd, deps.env)
+  // The command the plan was resolved for, before any runner rewrite.
+  const planned = command
   // A command the parser cannot read is not refused for it; the write planner still sees its text.
   const parsed = parse(command)
 
@@ -123,6 +128,17 @@ async function decide(original: string, cwd: string, deps: ShellGateDeps): Promi
     )
     if (embedded?.kind === "block") return block("bd-embedded-write-lock", embedded.reason)
     if (embedded?.kind === "rewrite") command = embedded.command
+  }
+
+  // Release-slice rules are guidance. The advisory runs after the write lock has decided, on the
+  // command as written, so it cannot change that decision; any error drops the advisory alone.
+  if (on("bd-create-slice-advisory") && !parsed.unknown) {
+    try {
+      const slice = await bdCreateSliceAdvisory(planned, deps.env, { targets, lookup: deps.releaseModel, deadline })
+      if (slice !== undefined) advisories.push(slice)
+    } catch {
+      // No advisory.
+    }
   }
 
   // The actor prefix goes on after the runner rewrite so the executed command keeps it.

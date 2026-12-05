@@ -1,6 +1,6 @@
 # beads-hygiene eval
 
-A seeded ledger with a known defect for each check, plus clean controls, and an answer key for scoring a full run of the `beads-hygiene` skill. Nothing here ships: harness-kit copies only `common/` into the harness trees.
+A seeded ledger with a known defect for each check, plus clean controls, and an answer key for scoring a full hygiene run of the `beads-guide` skill (`references/hygiene.md`). Nothing here ships: harness-kit copies only `common/` into the harness trees.
 
 | file | what it is |
 |---|---|

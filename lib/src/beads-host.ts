@@ -11,6 +11,7 @@ export const GATES = [
   "bead-agent-routing",
   "binary-git-hooks",
   "bd-actor-gate",
+  "bd-create-slice-advisory",
   "bd-embedded-write-lock",
   "beads-dir-pin",
   "beads-prime",

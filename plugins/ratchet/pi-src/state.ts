@@ -89,12 +89,29 @@ export type RunState = {
   finishRequested: boolean
   /** The gate message not yet delivered to the session. */
   wake: Wake | null
+  /** The branch the run started from: the base of the pull request. */
+  baseBranch?: string
+  /** What finish did after the report: the final holdout measurement and the pull request. */
+  /** A finish was asked for during a measurement: the final measurement and the pull request run after its gate. */
+  publishRequested?: boolean
+  published?: { finalNote: string; pr: { status: "opened" | "off" | "skipped" | "failed"; url?: string; detail: string } }
   /** Analyzer run ids that finished without a recoverable cost. Survives a reload; a max_usd cap refuses launches while it is set. */
   unknownSpend?: string[]
+  /** Background analyzer run ids whose completion has not arrived. Survives a reload. */
+  pendingAnalyzers?: string[]
 }
 
 /** The run directory: `<git-common-dir>/ratchet/<run>/`, outside every worktree. `worktree` may be any checkout of the repository. */
-export const stateDir = (worktree: string, run: string): string => runDir(worktree, run)
+const dirs = new Map<string, string>()
+export function stateDir(worktree: string, run: string): string {
+  const key = `${worktree}\0${run}`
+  let dir = dirs.get(key)
+  if (dir === undefined) {
+    dir = runDir(worktree, run)
+    dirs.set(key, dir)
+  }
+  return dir
+}
 export const statePath = (worktree: string, run: string): string => join(stateDir(worktree, run), "state.json")
 export const configPath = (worktree: string, run: string): string => join(stateDir(worktree, run), "config.json")
 export const statusPath = (worktree: string, run: string): string => join(stateDir(worktree, run), "status.md")

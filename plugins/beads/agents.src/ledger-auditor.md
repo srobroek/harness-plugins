@@ -1,5 +1,5 @@
 ---
-description: "Standard-tier beads-hygiene auditor: judges closure, hierarchy or dependency candidates read-only; returns findings JSON."
+description: "Standard-tier Beads hygiene auditor: judges closure, hierarchy or dependency candidates read-only; returns findings JSON."
 x-omp-shell: "it reads the ledger with bd read verbs and checks PRs with gh reads"
 mode: subagent
 hidden: true

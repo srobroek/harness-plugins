@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
+import { resolvePiLaunchToolPlan } from "pi-subagents/child-tool-plan"
 import { CONTEXT_MODE_TOOLS, PI_LENS_TOOLS, PI_WEB_TOOLS, type PiAgent, piAgents } from "./pi-agents.ts"
 
 const PLUGINS = path.join(import.meta.dir, "..", "plugins")
@@ -20,12 +21,9 @@ const THIRD_PARTY_TOOLS: Readonly<Record<string, readonly string[]>> = {
   "npm:pi-web-access": PI_WEB_TOOLS,
 }
 
-/** Tools that change files. `lsp_navigation` applies renames and code actions. */
-const WRITE_TOOLS = ["edit", "write", "ast_grep_replace", "lsp_navigation"]
-
 /** The rule every agent without `write` or `edit` carries, word for word. */
 const OUTPUT_FILE_RULE =
-  "You have no write tool. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention that you cannot, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save."
+  "Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save."
 
 /** The names a Pi extension bundle registers, read by running it against a host that records `registerTool`. */
 async function registeredTools(bundle: string): Promise<string[]> {
@@ -76,6 +74,36 @@ test("the scan finds the shipped Pi agents", () => {
   expect(agents.map(label)).toContain("journeys/journey-scribe")
 })
 
+describe("no shipped Pi agent carries a tools allowlist, and the launch planner leaves its tool selection unset", () => {
+  // pi-subagents refuses MCP direct tools when it places a child with an explicit tool list.
+  test("the researcher and the reviewers are scanned", () => {
+    expect(agents.map(label)).toEqual(expect.arrayContaining(["agent-researcher/researcher", "agent-reviewer/code-reviewer"]))
+  })
+
+  test.each(agents.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
+    expect({ tools: agent.tools, hasToolsKey: agent.hasToolsKey }).toEqual({ tools: [], hasToolsKey: false })
+    // pi-subagents' launch planner plans no explicit allowlist for this definition. This does not prove a
+    // launched child sees the parent's MCP tools; that is tracked by harness-plugins-pous.6.
+    const plan = resolvePiLaunchToolPlan({
+      agentName: agent.id,
+      ...(agent.hasToolsKey ? { tools: agent.tools } : {}),
+      allowNestedSubagents: agent.allowNestedSubagents,
+    })
+    expect({ explicit: plan.explicitToolAllowlist, allowlist: plan.effectiveToolAllowlist, warnings: plan.warnings }).toEqual({
+      explicit: false,
+      allowlist: [],
+      warnings: [],
+    })
+  })
+
+  test("the read-only reviewer keeps its read-only behaviour as prompt guidance", () => {
+    const reviewer = agents.find((agent) => label(agent) === "agent-reviewer/code-reviewer") as PiAgent
+    expect(reviewer.acceptanceRole).toBe("read-only")
+    expect(reviewer.body).toContain(OUTPUT_FILE_RULE)
+    expect(reviewer.body).toMatch(/edits? nothing|read-only|make no (product-code )?edits/i)
+  })
+})
+
 describe("each tool a Pi agent names is a built-in or comes from an extension it loads", () => {
   test.each(agents.map((agent) => [label(agent), agent] as const))("%s", async (_name, agent) => {
     const provided = new Set<string>()
@@ -89,85 +117,28 @@ describe("each tool a Pi agent names is a built-in or comes from an extension it
   })
 })
 
-/**
- * The `mcp:` selectors that `subagents.agentOverrides` in `~/.pi/agent/settings.json` (chezmoi-managed)
- * add to pi-subagents' built-in agents, which this repository does not ship.
- */
-const OVERRIDE_MCP_SELECTORS: Readonly<Record<string, readonly string[]>> = {
-  scout: ["mcp:context7"],
-  worker: ["mcp:context7"],
-  reviewer: ["mcp:context7"],
-}
-
-/** Whether `selectors` grant `selector`: the same selector, or its whole server (`mcp:<server>`). */
-const grants = (selectors: readonly string[], selector: string) =>
-  selectors.includes(selector) || selectors.includes(selector.split("/", 1)[0] as string)
-
-/**
- * The `<helper>: <selector>` pairs `launcher` cannot grant. An omitted `allowedAgents` lets pi-subagents
- * launch any agent, so it stands for every helper in `helperSelectors`.
- */
-function ungrantedSelectors(
-  launcher: Pick<PiAgent, "tools" | "allowedAgents">,
-  helperSelectors: ReadonlyMap<string, readonly string[]>,
-): string[] {
-  const own = launcher.tools.filter((tool) => tool.startsWith("mcp:"))
-  return (launcher.allowedAgents ?? [...helperSelectors.keys()]).flatMap((helper) =>
-    (helperSelectors.get(helper) ?? []).filter((selector) => !grants(own, selector)).map((selector) => `${helper}: ${selector}`),
-  )
-}
-
-test("a launcher that omits allowedAgents must grant every helper's MCP servers", () => {
-  const helperSelectors = new Map([["scout", ["mcp:context7"]]])
-  expect(ungrantedSelectors({ tools: ["subagent"], allowedAgents: undefined }, helperSelectors)).toEqual(["scout: mcp:context7"])
-  expect(ungrantedSelectors({ tools: ["subagent"], allowedAgents: [] }, helperSelectors)).toEqual([])
-})
-
-describe("a Pi agent that launches helpers selects every MCP server they select", () => {
-  // pi-subagents exposes in a child session only the MCP tools that child selects and hides the rest. A
-  // helper the child launches resolves its `mcp:` selectors against the child's session, so a hidden
-  // server fails the launch: "Agent 'scout' selects MCP tools that Pi's built-in MCP does not offer".
-  const helperSelectors = new Map<string, string[]>(Object.entries(OVERRIDE_MCP_SELECTORS).map(([id, selectors]) => [id, [...selectors]]))
-  for (const agent of agents) helperSelectors.set(agent.id, agent.tools.filter((tool) => tool.startsWith("mcp:")))
-  const launchers = agents.filter((agent) => agent.allowNestedSubagents || agent.tools.includes("subagent"))
-
-  test("the design lead launches helpers", () => {
-    expect(launchers.map(label)).toContain("design/ui-ux-specialist")
-  })
-
-  test.each(launchers.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
-    expect(ungrantedSelectors(agent, helperSelectors)).toEqual([])
-  })
-})
-
-describe("a Pi agent without write or edit hands files back through output", () => {
-  const readOnly = agents.filter((agent) => !agent.tools.includes("write") && !agent.tools.includes("edit"))
+describe("a read-only Pi agent hands files back through output", () => {
+  // Read-only behaviour is prompt guidance only: the child's tool selection is unset, so the body carries the rule.
+  const readOnly = agents.filter((agent) => agent.acceptanceRole === "read-only")
 
   test("some shipped agents are read-only", () => {
     expect(readOnly.map(label)).toContain("agent-reviewer/code-reviewer")
   })
 
   test.each(readOnly.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
-    expect({
-      writes: agent.tools.filter((tool) => WRITE_TOOLS.includes(tool)),
-      rule: agent.body.includes(OUTPUT_FILE_RULE),
-      acceptanceRole: agent.acceptanceRole,
-    }).toEqual({ writes: [], rule: true, acceptanceRole: "read-only" })
+    expect({ rule: agent.body.includes(OUTPUT_FILE_RULE) }).toEqual({ rule: true })
   })
 })
 
-describe("a Pi agent with write or edit writes its own files", () => {
-  const writers = agents.filter((agent) => agent.tools.includes("write") || agent.tools.includes("edit"))
+describe("a Pi agent that is not read-only writes its own files", () => {
+  const writers = agents.filter((agent) => agent.acceptanceRole !== "read-only")
 
   test("the architect writes its design and research documents", () => {
     expect(writers.map(label)).toContain("architecture/architect")
   })
 
   test.each(writers.map((agent) => [label(agent), agent] as const))("%s", (_name, agent) => {
-    expect({ rule: agent.body.includes(OUTPUT_FILE_RULE), readOnlyRole: agent.acceptanceRole === "read-only" }).toEqual({
-      rule: false,
-      readOnlyRole: false,
-    })
+    expect({ rule: agent.body.includes(OUTPUT_FILE_RULE) }).toEqual({ rule: false })
   })
 })
 

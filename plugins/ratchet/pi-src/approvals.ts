@@ -68,6 +68,11 @@ export type PacketInput = {
   pilot: { table: PresetRow[]; baselineMeans: Record<string, number> } | null
   budgets: Record<string, number>
   frozenFiles: Record<string, string>
+  /**
+   * Where finish pushes and opens the pull request: the forge, the repository and the push URL, or the
+   * reason there is none. Null when `pr` is off.
+   */
+  destination?: string | null
 }
 
 /** Build the setup packet from the config, the resolved rigor, the split and the pilot. */
@@ -97,6 +102,7 @@ export function buildPacket(input: PacketInput): SetupPacket {
     pilot: input.pilot?.table ?? null,
     stop: config.stop,
     pr: config.pr,
+    destination: config.pr === "off" ? null : (input.destination ?? null),
     warnings: knobs.intervals ? [] : ["Intervals are off: a kept change may be noise. Each attempt runs once with a minimum effect."],
   }
 }
@@ -156,6 +162,7 @@ type PacketShape = {
   pilot: PresetRow[] | null
   stop: { plateau: number; maxRounds: number; maxWallMs: number; maxUsd: number | null }
   pr: string
+  destination?: string | null
   warnings: string[]
 }
 
@@ -184,7 +191,7 @@ export function packetMarkdown(packet: SetupPacket, key: string): string {
     }
     lines.push("")
   }
-  lines.push("## Stop rules and finish", "", `- Plateau ${p.stop.plateau}, max rounds ${p.stop.maxRounds}, max wall ${Math.round(p.stop.maxWallMs / 60000)} min, max USD ${p.stop.maxUsd ?? "none"}`, `- Pull request: ${p.pr}`, "")
+  lines.push("## Stop rules and finish", "", `- Plateau ${p.stop.plateau}, max rounds ${p.stop.maxRounds}, max wall ${Math.round(p.stop.maxWallMs / 60000)} min, max USD ${p.stop.maxUsd ?? "none"}`, `- Pull request: ${p.pr}`, ...(p.pr === "off" ? [] : [`- Finish pushes the run branch to, and opens the pull request in: ${p.destination ?? "unknown"}`]), "")
   for (const w of p.warnings) lines.push(`**Warning:** ${w}`, "")
   return lines.join("\n")
 }

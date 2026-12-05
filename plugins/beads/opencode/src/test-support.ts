@@ -11,6 +11,7 @@ export function gateDeps(overrides: Partial<ShellGateDeps> = {}): ShellGateDeps 
     callID: "call_test",
     deadline: Date.now() + 5_000,
     runnerLookup: () => ({ interpreter: "/opt/bun", script: "/opt/beads/src/bd-embedded-write-runner.ts" }),
+    releaseModel: async () => undefined,
     ...overrides,
   }
 }

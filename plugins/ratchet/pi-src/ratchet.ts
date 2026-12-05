@@ -138,14 +138,16 @@ const InitSchema = Type.Object({
   rigor: Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("medium"), Type.Literal("full")])),
   overrides: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
   stop: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
-  pr: Type.Optional(Type.Literal("off", { description: "Only off in this release: the plugin does not open a pull request" })),
+  final_cases: Type.Optional(Type.Array(Type.String(), { description: "Cases measured once at finish, on the baseline and the result; they must not overlap cases" })),
+  pr: Type.Optional(Type.Union([Type.Literal("ready"), Type.Literal("draft"), Type.Literal("off")], { description: "Pull request at finish: ready (default), draft or off" })),
   prices: Type.Optional(Type.Record(Type.String(), Type.Object({ input: Type.Number(), output: Type.Number() }))),
 })
 
 export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): void {
   const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs)
   let active: Run | undefined
-  // A capped ratchet_init was preflighted (or seen in the assistant message) and has not executed yet. pi preflights every
+  // Runs whose deferred publication was started here; each is stopped at shutdown even after `active` moved on.
+  const publishers = new Set<Run>()  // A capped ratchet_init was preflighted (or seen in the assistant message) and has not executed yet. pi preflights every
   // sibling tool call before running any, so a launch beside it would clear `tool_call` while no run is active.
   let capInitPending = false
   let registered = false
@@ -159,6 +161,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     launch: overrides.launch ?? spawnLauncher(),
     useWt: overrides.useWt,
     worktreeRoot: overrides.worktreeRoot,
+    runCmd: overrides.runCmd,
+    forge: overrides.forge,
     // An override, even `undefined`, wins; the default talks to the real Inbox.
     inbox: "inbox" in overrides ? overrides.inbox : execInbox,
     registryPrices:
@@ -205,6 +209,18 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       takeWake: () => {
         const w = run.poll()
         widget()
+        // A finish asked for during a measurement runs its final measurement and pull request after the gate, once.
+        // The run stays in `publishers` until it settles, so a replaced run is still stopped at shutdown.
+        publishers.add(run)
+        void run
+          .publishIfRequested()
+          .then((out) => {
+            if (out) pi.sendMessage({ customType: "ratchet-gate", content: out.text, display: true }, { triggerTurn: true })
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (!run.publishing()) publishers.delete(run)
+          })
         if (w && delivered(w.id)) {
           // The session already has this message: an earlier send was not acknowledged before the restart.
           run.ackWake(w.id)
@@ -241,6 +257,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   const noRun: Outcome = { ok: false, text: "No ratchet run is active. Call ratchet_init first." }
 
   const initRun = (params: never, ctx: Ctx): Outcome => {
+    const busy = [...publishers, ...(active ? [active] : [])].find((r) => r.publishing())
+    if (busy) return { ok: false, text: `run ${busy.run} is publishing; wait for it or /reload to interrupt it.` }
     const r = Run.init(params, ctx.cwd, deps(ctx))
     if (!r.ok) return { ok: false, text: `Invalid config:\n- ${r.errors.join("\n- ")}` }
     attach(r.run)
@@ -286,7 +304,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         (params: { summary: string; reason: string }) => pendingBlock() ?? withRun((r) => r.attempt(params), noRun),
       )
       tool("ratchet_status", "Ratchet status", "Return the round table, best variant, budgets, spend and stop-rule state.", Type.Object({}), () => withRun((r) => r.status(), noRun))
-      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report and leave the run branch at the best commit.", Type.Object({}), () => withRun((r) => r.finish(), noRun))
+      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, _c, signal) => withRun((r) => r.finishAndPublish(signal), noRun))
     }
     pi.setActiveTools([...new Set([...names, ...TOOL_NAMES])])
   }
@@ -301,7 +319,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         const run = Run.open(d.worktree, d.run, deps(ctx))
         // The latest recorded run decides: a finished one means no run is active, never an older unfinished run.
         if (!run) continue
-        return run.state().phase !== "finished" || run.state().wake !== null ? run : undefined
+        return run.state().phase !== "finished" || run.state().wake !== null || run.spending() ? run : undefined
       }
     }
     return undefined
@@ -324,6 +342,16 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     driver.tick()
   })
 
+  // A turn that started while the run was spending is charged even if publication settles before it ends.
+  let turnStartedSpending = false
+  pi.on("turn_start", async () => {
+    try {
+      turnStartedSpending = active?.spending() === true
+    } catch {
+      turnStartedSpending = false
+    }
+  })
+
   // Every assistant message costs money. message_end fires before the message's tool calls execute, so a
   // response that crosses the cap is on the ledger before its ratchet_attempt can launch.
   pi.on("message_end", async (event) => {
@@ -333,7 +361,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     if (!active) return
     if (m?.role !== "assistant" || !m.usage) return
     try {
-      if (active.state().phase === "finished") return
+      if (!turnStartedSpending && !active.spending()) return
       active.recordAnalyzerUsage({ model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, usage: { input: m.usage.input, output: m.usage.output }, costUsd: m.usage.cost?.total })
     } catch {
       // A ledger write must never break the session.
@@ -346,7 +374,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   const settledAnalyzers = new Set<string>()
 
   const pendingBlock = (): Outcome | undefined => {
-    const mine = [...pendingAnalyzers].filter(([, run]) => run === active).map(([id]) => id)
+    const mine = active?.pendingAnalyzerIds() ?? []
     if (mine.length === 0) return undefined
     return { ok: false, text: `A background analyzer (${mine.join(", ")}) has not completed, so its cost is not on the ledger and max_usd cannot be enforced. Wait for its completion message, then call this tool again, or run the analyzer in the foreground (async: false).` }
   }
@@ -354,7 +382,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   /** Charge a settled analyzer to the run that observed it. Unknown spend is recorded on that run. */
   const charge = (run: Run, key: string, cost: number | undefined): void => {
     try {
-      if (run.state().phase === "finished") return
+      // A finished run's report is written: a late cost still lands on the ledger, and an unknown one is already marked at finish.
       if (cost !== undefined && cost > 0) run.recordAnalyzerUsage({ costUsd: cost, key })
       if (cost === undefined) run.markUnknownSpend(key)
     } catch {
@@ -370,12 +398,25 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     // A call pi-subagents rejected (or this plugin blocked) launched nothing: it has no spend, known or unknown.
     if (e.isError === true) return
     if (e.toolName !== "subagent" || !isAnalyzerLaunch(e.input)) return
+    // A finished run takes no new receipts: an unrelated subagent must not change its spend.
+    try {
+      if (!active.spending()) return
+    } catch {
+      return
+    }
     const details = e.details
     const cost = extractCost(details)
     const asyncId = typeof details?.asyncId === "string" && details.asyncId !== "" ? details.asyncId : undefined
     // A background launch receipt has an async id and no cost: park the run id until its completion event.
     if (asyncId && cost === undefined) {
-      if (!settledAnalyzers.has(asyncId)) pendingAnalyzers.set(asyncId, active)
+      if (!settledAnalyzers.has(asyncId)) {
+        pendingAnalyzers.set(asyncId, active)
+        try {
+          active.addPendingAnalyzer(asyncId)
+        } catch {
+          // An unreadable run: nothing to park the id on.
+        }
+      }
       return
     }
     const runId = typeof details?.runId === "string" && details.runId !== "" ? details.runId : undefined
@@ -391,19 +432,35 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     if (d.awaitedByWorkflow === true) return
     const key = typeof d.runId === "string" && d.runId !== "" ? d.runId : typeof d.id === "string" && d.id !== "" ? d.id : undefined
     if (!key) return
-    const owner = pendingAnalyzers.get(key) ?? active
+    // A reload empties the map: the persisted ids still say which run parked the receipt.
+    let owner = pendingAnalyzers.get(key)
+    if (!owner && active) {
+      try {
+        if (active.pendingAnalyzerIds().includes(key) || active.spending()) owner = active
+      } catch {
+        // No readable run: nobody owns it.
+      }
+    }
     pendingAnalyzers.delete(key)
     settledAnalyzers.add(key)
     if (!owner) return
     charge(owner, key, extractCost(d))
+    try {
+      owner.settlePendingAnalyzer(key)
+    } catch {
+      // The run is gone.
+    }
   })
 
   pi.on("session_shutdown", async () => {
     driver.stop()
+    // A deferred publication must not outlive the session: it would push after the reload cleared its guard.
+    await Promise.all([...new Set([...publishers, ...(active ? [active] : [])])].map((r) => r.abortPublication()))
   })
 
   pi.on("turn_end", async () => {
     capInitPending = false
+    turnStartedSpending = false
   })
 
   pi.on("tool_call", async (event, ctx) => {
@@ -413,7 +470,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
     if (name === "ratchet_init" && hasCapInput(input)) capInitPending = true
     if (name === "subagent") {
       try {
-        if (!isReadOnlySubagentCall(input) && (capInitPending || (active && active.state().phase !== "finished" && active.hasSpendCap()))) return { block: true, reason: SUBAGENT_CAP_REASON }
+        if (!isReadOnlySubagentCall(input) && (capInitPending || (active?.spending() && active.hasSpendCap()))) return { block: true, reason: SUBAGENT_CAP_REASON }
       } catch {
         // No readable run: nothing to protect.
       }
@@ -473,7 +530,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   })
 
   pi.registerCommand("ratchet", {
-    description: "Start or control a ratchet run: <goal>, status, pause, resume, finish",
+    description: "Start or control a ratchet run: <goal>, status, pause, resume, finish, finalize",
     handler: async (args: string, ctx) => {
       // SAFETY: see `Ctx`: a structural subset of pi's context.
       lastCtx = ctx as unknown as Ctx
@@ -482,8 +539,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       const run = active
       if (word === "status" || word === "pause" || word === "resume" || word === "finish" || word === "finalize") {
         if (!run) return void ctx.ui.notify("No ratchet run is active.", "warning")
-        if (word === "finalize") return void ctx.ui.notify("/ratchet finalize is not part of this release.", "warning")
-        const out = word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : run.finish()
+        const out = word === "finalize" ? await run.finalize(ctx) : word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : await run.finishAndPublish()
         widget()
         if (word === "resume" && out.ok) nudge(run)
         return void ctx.ui.notify(out.text, out.ok ? "info" : "error")

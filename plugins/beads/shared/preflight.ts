@@ -1,6 +1,6 @@
 /**
  * Read-only Beads preflight checks, the TypeScript twin of
- * `common/skills/beads-preflight/preflight.py`. pi runs it as the `beads_preflight` tool;
+ * `common/skills/beads-guide/preflight.py`. pi runs it as the `beads_preflight` tool;
  * OpenCode and Claude Code run the script. The check ids, statuses, details, fixes and the
  * report shape are the script's, so the skill's table describes both. Nothing here writes
  * to the ledger.
@@ -29,7 +29,7 @@ export type Report = { ok: boolean; summary: string; checks: CheckResult[] }
 // ledger. 60 s covers that with headroom.
 export const DEFAULT_TIMEOUT_SECONDS = 60
 export const STALE_LEASE_LIMIT = 50
-const SETUP_RULE = "see the beads-setup skill"
+const SETUP_RULE = "see the beads-guide skill's references/setup.md"
 export const BOOTSTRAP_FIX = "bd bootstrap --yes"
 export const INIT_FIX = "bd init --init-if-missing --skip-hooks --skip-agents"
 export const REMOTE_FIX = "bd dolt remote add origin git+https://github.com/OWNER/REPO.git"
