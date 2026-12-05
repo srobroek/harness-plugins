@@ -30,7 +30,7 @@ The OMP package also receives the pi extension, because OMP loads pi extensions.
 
 Each agent carries no `tools` list, so its tool selection is unset: a child gets Pi's configured defaults plus the extensions it loads explicitly, and tools only a parent extension provides, MCP included, are absent in a foreground child (harness-plugins-pous.6). It loads the `modes` extension, pi-lens, pi-web-access and context-mode through `subagentOnlyExtensions`. It uses `systemPromptMode: append` and inherits the project's context files and skills. The `modes` extension guards each tool call in the child, and it is the boundary for the mode's writes and commands.
 
-The helper lists name agents from other packages. `bloodhound` arrives with the sniff migration. A mode can launch each one once its package is installed. pi has no `seance` helper; pi's own session tools cover it.
+The helper lists name agents from other packages. `bloodhound` arrives with the sniff migration. Once its package ships, the pi refactor allowlist (`common/agents/refactor.pi.md` and `pi-src/policy.ts`) must also list it. A mode can launch each one once its package is installed. pi has no `seance` helper; pi's own session tools cover it.
 
 The agents no longer select `mcp:context7`, because a selection lives only in the `tools` list. A foreground child sees context7 or Playwright tools only when a default or an explicitly loaded extension provides them; harness-plugins-pous.6 tracks this. Helpers that selected context7 are covered by the same note. The guard lets a mode call context7's docs tools only. Playwright's tools are refused in every mode.
 
