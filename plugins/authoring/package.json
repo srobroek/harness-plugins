@@ -1,0 +1,23 @@
+{
+  "name": "authoring",
+  "version": "0.0.0",
+  "description": "The agentic-authoring skill for skills, agents, steering, plugins, tools, gates, commands and formulas, the authoring_lint tool, and auto-lint after pi writes and edits.",
+  "private": true,
+  "type": "module",
+  "agent-plugins": {
+    "description": "Write and audit agentic tooling: skills, agents, steering, plugins, tools, gates, commands and formulas, with a lint tool and auto-lint.",
+    "category": "development",
+    "harnesses": [
+      "claude",
+      "pi"
+    ],
+    "scope": "global",
+    "entries": {},
+    "piEntries": {
+      "authoring": "authoring"
+    },
+    "claude": {
+      "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/authoring"
+    }
+  }
+}
