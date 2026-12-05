@@ -25,21 +25,12 @@ expand() {
 }
 # Compares remote URLs without a trailing slash or ".git".
 normal() { printf '%s' "$1" | sed -e 's#/*$##' -e 's#\.git$##'; }
-# Whether the repository's beads ledger runs against a Dolt server: BEADS_DOLT_SERVER_MODE or
-# BEADS_DOLT_SHARED_SERVER set truthy, "dolt_mode": "server" in .beads/metadata.json, or
-# "shared-server: true" in .beads/config.yaml. A server holds the data, so there is nothing to bootstrap.
-truthy() {
-  case $(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]') in
-    1 | true | yes | on) return 0 ;;
-  esac
-  return 1
-}
+# Whether the beads ledger is an already-provisioned remote Dolt database, so there is nothing to
+# bootstrap: BEADS_DOLT_SERVER_MODE is exactly 1 (what bd requires) and BEADS_DOLT_SERVER_HOST is set.
+# This is how the fleet configures workers. Every other case, including a locally managed Dolt
+# server, still runs bd bootstrap, which restores the ledger from the remote.
 beads_server_mode() {
-  truthy "${BEADS_DOLT_SERVER_MODE:-}" && return 0
-  truthy "${BEADS_DOLT_SHARED_SERVER:-}" && return 0
-  [ -f .beads/metadata.json ] && grep -Eq '"dolt_mode"[[:space:]]*:[[:space:]]*"server"' .beads/metadata.json && return 0
-  [ -f .beads/config.yaml ] && grep -Eq '^[[:space:]]*(dolt\.)?shared-server:[[:space:]]*(true|yes|on|1)' .beads/config.yaml && return 0
-  return 1
+  [ "${BEADS_DOLT_SERVER_MODE:-}" = 1 ] && [ -n "${BEADS_DOLT_SERVER_HOST:-}" ]
 }
 
 url=$1

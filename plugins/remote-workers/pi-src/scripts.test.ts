@@ -175,42 +175,42 @@ describe("provision script", () => {
 
 describe("provision in beads server mode", () => {
   const beadsFiles = (extra: Record<string, string>) => ({ ".beads/config.yaml": "x: 1\n", ...extra })
-  const withBd = async (run: () => Promise<void>) => {
+  const withBd = async <T>(run: () => Promise<T>): Promise<T> => {
     // A bd that fails on bootstrap: server mode must never call it.
     writeExecutable(join(bin, "bd"), "exit 9\n")
     try {
-      await run()
+      return await run()
     } finally {
       rmSync(join(bin, "bd"))
       rmSync(join(bin, "bd.body"), { force: true })
     }
   }
 
-  test("metadata.json dolt_mode server skips bd bootstrap", () =>
+  const skips = (name: string, vars: Record<string, string>, files: Record<string, string> = {}) =>
     withBd(async () => {
-      const url = origin("srvmeta", beadsFiles({ ".beads/metadata.json": '{\n  "dolt_mode": "server",\n  "dolt_server_host": "10.0.0.1"\n}\n' }))
-      expect(await provision({ machine: "m", repoUrl: url, path: join(home, "srvmeta") }, transport)).toMatchObject({ ok: true, beads: false })
-    }))
+      const envd = localTransport(execBounded, { ...env, ...vars }, home)
+      const url = origin(name, beadsFiles(files))
+      return provision({ machine: "m", repoUrl: url, path: join(home, name) }, envd)
+    })
+  const bootstraps = async (name: string, vars: Record<string, string>, files: Record<string, string> = {}) => {
+    const result = await skips(name, vars, files)
+    expect(result.ok === false && result.error).toStartWith("beads.bootstrap:")
+  }
 
-  test("config.yaml shared-server skips bd bootstrap", () =>
-    withBd(async () => {
-      const url = origin("srvcfg", { ".beads/config.yaml": "dolt.shared-server: true\n" })
-      expect(await provision({ machine: "m", repoUrl: url, path: join(home, "srvcfg") }, transport)).toMatchObject({ ok: true, beads: false })
-    }))
+  test("BEADS_DOLT_SERVER_MODE=1 with a host skips bd bootstrap", async () => {
+    expect(await skips("srvenv", { BEADS_DOLT_SERVER_MODE: "1", BEADS_DOLT_SERVER_HOST: "10.0.0.1" })).toMatchObject({ ok: true, beads: false })
+  })
 
-  test("BEADS_DOLT_SERVER_MODE skips bd bootstrap", () =>
-    withBd(async () => {
-      const envd = localTransport(execBounded, { ...env, BEADS_DOLT_SERVER_MODE: "1" }, home)
-      const url = origin("srvenv", beadsFiles({}))
-      expect(await provision({ machine: "m", repoUrl: url, path: join(home, "srvenv") }, envd)).toMatchObject({ ok: true, beads: false })
-    }))
+  test("BEADS_DOLT_SERVER_MODE=1 without a host bootstraps", () =>
+    bootstraps("srvnohost", { BEADS_DOLT_SERVER_MODE: "1", BEADS_DOLT_SERVER_HOST: "" }))
 
-  test("embedded metadata still bootstraps", () =>
-    withBd(async () => {
-      const url = origin("embedded", beadsFiles({ ".beads/metadata.json": '{"dolt_mode": "embedded"}\n' }))
-      const result = await provision({ machine: "m", repoUrl: url, path: join(home, "embedded") }, transport)
-      expect(result.ok === false && result.error).toStartWith("beads.bootstrap:")
-    }))
+  test("BEADS_DOLT_SERVER_MODE=true bootstraps", () =>
+    bootstraps("srvtrue", { BEADS_DOLT_SERVER_MODE: "true", BEADS_DOLT_SERVER_HOST: "10.0.0.1" }))
+
+  test("metadata.json dolt_mode server bootstraps", () =>
+    bootstraps("srvmeta", {}, { ".beads/metadata.json": '{\n  "dolt_mode": "server",\n  "dolt_server_host": "10.0.0.1"\n}\n' }))
+
+  test("embedded metadata bootstraps", () => bootstraps("embedded", {}, { ".beads/metadata.json": '{"dolt_mode": "embedded"}\n' }))
 })
 
 describe("git transport allowlist", () => {
