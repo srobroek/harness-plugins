@@ -215,11 +215,17 @@ describe("lintHedge", () => {
   test("treats an apostrophe as no quote", () => {
     expect(lintHedge("x.md", "Don't try to fix it; it's fine.").map((f) => f.match)).toEqual(["try to"])
   })
+  test("skips a single-quoted span that holds a contraction", () => {
+    expect(lintHedge("x.md", "Print 'Don't try to reconnect' verbatim.")).toEqual([])
+  })
   test("skips a code span that holds a shorter backtick run", () => {
     expect(lintHedge("x.md", "Run ``echo `should` now`` first.")).toEqual([])
   })
   test("keeps a three-backtick line inside a four-backtick fence as code", () => {
     expect(lintHedge("x.md", "````md\n```\nyou should\n```\nyou might\n````\nRun it.")).toEqual([])
+  })
+  test("a backtick line does not close a tilde fence, and prose after the real closer is checked", () => {
+    expect(lintHedge("x.md", "~~~md\n```\nyou should\n~~~\nyou might").map((f) => [f.line, f.match])).toEqual([[5, "might"]])
   })
 })
 

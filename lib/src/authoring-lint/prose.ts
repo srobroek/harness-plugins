@@ -31,8 +31,8 @@ export function lintEmphasis(file: string, text: string): Finding[] {
 }
 
 const HEDGE = /\b(?:should|might|try to|consider|if possible|as appropriate|where relevant)\b/gi
-/** Double, curly and single-quoted text. A single quote opens or closes only at a word boundary, so an apostrophe (`don't`) is no quote. */
-const QUOTED = /"[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'[^'\n]*'(?!\w)/g
+/** Double, curly and single-quoted text. A single quote opens or closes only at a word boundary, so an apostrophe (`don't`) is no quote, and a quoted span may hold one. */
+const QUOTED = /"[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'(?:[^'\n]|(?<=\w)'(?=\w))*'(?!\w)/g
 const BLOCKQUOTE = /^\s*>/
 
 /** Hedge words in an instruction line, one warning per line. The rule skips blockquotes and quoted text. */
