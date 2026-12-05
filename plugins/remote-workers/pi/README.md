@@ -1,7 +1,7 @@
 # remote-workers
 
 The pi package `@srobroek/pi-remote-workers` runs leaf agents on other machines that
-[Herdr](https://herdr.dev) has saved, with the `machine:` placement of
+[Herdr Core](https://herdr.dev) (`hc`) reaches, with the `machine:` placement of
 [pi-subagents](https://github.com/nicobailon/pi-subagents). The lead, every orchestrator,
 landing and the beads ledger stay on the home machine, the one the session runs on. The
 other machines clone, build, test and push.
@@ -12,12 +12,12 @@ other machines clone, build, test and push.
 pi install npm:@srobroek/pi-remote-workers
 ```
 
-The home machine needs `herdr`, `ssh` and `sh`. Each saved machine needs `git`, `pi` and
+The home machine needs `hc` and `sh`, plus `herdr` for the placement check below. Each hc machine needs `git`, `pi` and
 pi-subagents at the same versions as home, plus the tools its repositories set up with
 (mise, uv, pnpm, bun, bd).
 
-The package has no settings of its own and writes none. Machines come from `herdr machine
-list`. The repository root on each machine is pi-subagents' own
+The package has no settings of its own and writes none. Machines come from `hc machine
+ls`. pi-subagents still places leaves through the `herdr` multiplexer, so a machine you place on must be an hc machine and also a `herdr machine list` saved machine; the doctor warns when it is not. This second dependency goes away when pi-subagents places on hc machines. The repository root on each machine is pi-subagents' own
 `subagents.machines.<label>.cwd`. You add that entry yourself; `remote_workers_provision` returns
 it as JSON. remote-workers never writes `settings.json`, so it cannot race pi's own writes. Limits
 are built-in defaults that only tool arguments change.
@@ -29,7 +29,7 @@ are built-in defaults that only tool arguments change.
   worktree, test and push on the machine, landing at home, cleanup, the briefs rule and the
   beads rules across hosts. Its `references/remote-leaf-preamble.md` is the text an
   orchestrator puts at the top of every remote leaf's task.
-- `remote_workers_pick`: probes the saved machines and picks the one with the most spare CPU.
+- `remote_workers_pick`: probes the hc machines and picks the one with the most spare CPU.
 - `remote_workers_provision`: clones or updates a repository on a machine, runs its setup,
   bootstraps its beads ledger, creates the worktree root, brings the machine's pi gates up
   to date and returns the `subagents.machines` entry to add when it is missing.
@@ -42,25 +42,25 @@ All tools are idempotent and return JSON. A failure names the failing step, for 
 
 ## How a machine is reached
 
-- The machine is a profile id or label from `herdr machine list --json`, selected as
-  pi-subagents and Herdr select it: id first, then a unique label; an ambiguous label is
-  refused. That catalog is the allowlist: a name that is not saved there, a disabled machine
-  and `local` are refused. No raw ssh target is accepted.
-- The tools run POSIX `sh` scripts there over `ssh` with the saved target. They use the
-  same hardening pi-subagents uses for its probes: `BatchMode`, no password prompts, strict
-  host keys, no agent forwarding and no environment sent. Connect once by hand
-  (`ssh <target>`) to accept a host key.
+- The machine is an id or name from `hc machine ls --json`: id first, then a unique name;
+  an ambiguous name is refused. That catalog is the allowlist: a name that is not listed
+  there, a machine whose state is not `connected` (for example one that needs `hc machine
+  login`) and `local` are refused. No raw ssh target is accepted.
+- The tools run POSIX `sh` scripts there with `hc exec --on <machine> --json`, as an argv
+  list with no shell on the home side. hc reports the exact stdout, stderr and exit code.
+  Set `HC_BIN` to use another `hc` binary. hc ends a program after at most 600 seconds, so a
+  provision or update that runs longer fails with a timeout; run it again, it is idempotent.
 - The scripts run with a fixed `PATH`: `~/.local/bin`, the mise shims, `/opt/homebrew/bin`,
   `/usr/local/bin` and the system directories. Login profiles are not read.
 - Git runs only the `https`, `ssh` and `file` transports (`GIT_ALLOW_PROTOCOL`), whatever a
   URL or a `url.*.insteadOf` rewrite selects. `repoUrl` must be `https://`, `ssh://`,
   `user@host:path`, `file://` or an absolute path.
-- A probe counts only when it exits 0 and prints its completion marker. A timeout, an ssh
+- A probe counts only when it exits 0 and prints its completion marker. A timeout, an hc
   failure or cut-off output makes the machine unavailable.
 
 ## remote_workers_pick
 
-Parameters, all optional: `machines` (labels; default every enabled saved machine),
+Parameters, all optional: `machines` (labels; default every connected hc machine),
 `lanes` (lanes already placed, by label), `minFreeGiB` (default 5), `maxLoadPerCpu`
 (default 0.8) and `cpusPerLane` (default 2). Lane counts are non-negative integers and the
 limits finite numbers; an invalid value rejects every machine. For each machine it adds the 1-minute load and
@@ -104,7 +104,7 @@ Parameters: `machine`, optional `path`, `fix`, `lanes`, `minFreeGiB`, `maxLoadPe
 | `clone` | the clone at `path` is clean, on its default branch and at `origin` HEAD; `skip` without `path` |
 | `disk` | free space at `path` (or the login directory) is at least `minFreeGiB` |
 | `load` | the 1-minute load plus `lanes` placed lanes, per CPU, is at most `maxLoadPerCpu` |
-| `machine-settings` | `warn` when the machine has no `subagents.machines` cwd, with the entry to add, or an entry names a label Herdr has not saved; never fails |
+| `machine-settings` | `warn` when the machine has no `subagents.machines` cwd, with the entry to add, the machine is not a Herdr saved machine (pi-subagents cannot place there), an entry names a label Herdr has not saved, or `herdr machine list` cannot be read; never fails |
 
 `ok` is true when no check fails. A `warn` or `skip` never fails it, and gate drift never blocks a launch.
 
@@ -115,10 +115,10 @@ pi is older than home's. Then it probes again and reports `fix`: `updated`, the 
 the update failed. When only home is behind, nothing runs and `fix.homeBehind` says to run
 `pi update --extensions` and `/reload` at home. No tool updates home.
 
-The update script checks the host's identity itself, on the same ssh connection, before
+The update script checks the host's identity itself, on the same `hc exec` call, before
 either `pi update`. It receives the identity the probe read (host name and machine id from
 `/etc/machine-id`, the dbus id or the macOS platform UUID) and home's. It refuses with
-`identity.home` when the host is home, as for a saved alias of this host. It refuses with
+`identity.home` when the host is home, as for an hc alias of this host. It refuses with
 `identity.mismatch` when the host is not the one probed, and with `identity.unknown` when
 any identity cannot be read. Doctor also compares the two probes before it connects again.
 

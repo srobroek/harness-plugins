@@ -1,9 +1,9 @@
 /**
- * How remote-workers reaches a machine. A machine is a Herdr saved machine: its label or id must be in
- * `herdr machine list --json`, which is the host allowlist, as for pi-subagents placement. A raw ssh
- * target is never accepted. Commands run over ssh with the same hardening pi-subagents uses for its
- * bounded probes: no prompts, strict host keys, no agent forwarding, no environment sent, and a fixed
- * PATH on the far side instead of the login profiles.
+ * How remote-workers reaches a machine. A machine is an `hc` (Herdr Core) machine: its name or id must be
+ * in `hc machine ls --json`, which is the host allowlist. A raw ssh target is never accepted. Scripts run
+ * through `hc exec --on <machine>`: argv only, no local shell, no terminal, exact stdout, stderr and exit
+ * code, and a fixed PATH on the far side instead of the login profiles. The only herdr call left is
+ * {@link listHerdrMachines}: pi-subagents places leaves on Herdr saved machines, so the doctor checks that too.
  */
 
 import { spawn } from "node:child_process"
@@ -22,103 +22,100 @@ export interface Transport {
 export type ExecOptions = RunOptions & { env: NodeJS.ProcessEnv; maxBytes?: number }
 export type Exec = (file: string, args: readonly string[], options: ExecOptions) => Promise<RunResult>
 
-export type Machine = { id: string; label: string; target: string; enabled: boolean }
+/** One `hc` machine. `label` is its name, the `--on` value; `enabled` is true when hc reports it connected. */
+export type Machine = { id: string; label: string; target: string; enabled: boolean; state?: string }
 
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 const KILL_GRACE_MS = 1_000
-export const HERDR_LIST_TIMEOUT_MS = 15_000
+export const LIST_TIMEOUT_MS = 15_000
+/** `hc exec` ends a program after at most this many seconds. */
+export const HC_MAX_TIMEOUT_S = 600
+/** Extra time the outer process gets, so hc reports its own timeout first. */
+const HC_GRACE_MS = 10_000
 
 /** The PATH a remote script runs with: user bins, mise shims and the system directories. */
 export const REMOTE_PATH =
   "$HOME/.local/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-
-export const SSH_OPTIONS: readonly string[] = [
-  "-T",
-  "-o",
-  "BatchMode=yes",
-  "-o",
-  "NumberOfPasswordPrompts=0",
-  "-o",
-  "StrictHostKeyChecking=yes",
-  "-o",
-  "ConnectTimeout=10",
-  "-o",
-  "ConnectionAttempts=1",
-  "-o",
-  "ForwardAgent=no",
-  "-o",
-  "ServerAliveInterval=15",
-  "-o",
-  "ServerAliveCountMax=4",
-  "-o",
-  "SendEnv=-*",
-]
 
 /** One POSIX single-quoted word. */
 export function shQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`
 }
 
-/** `sh -c '<script>' remote-workers '<arg>'...`: the arguments reach the script as $1, $2, ... */
-export function shellScriptCommand(script: string, args: readonly string[]): string {
-  return ["sh", "-c", shQuote(script), "remote-workers", ...args.map(shQuote)].join(" ")
+/** The script a machine runs: the fixed PATH, then the script. Its arguments reach it as $1, $2, ... */
+export function remoteScript(script: string): string {
+  return `PATH="${REMOTE_PATH}"; export PATH\n${script}`
 }
 
-/** The command line ssh sends: the fixed PATH, then the script. */
-export function remoteCommand(script: string, args: readonly string[]): string {
-  return shellScriptCommand(`PATH="${REMOTE_PATH}"; export PATH\n${script}`, args)
+/** The `hc exec` arguments for one script on one machine: argv only, the script is one `sh -c` word. */
+export function hcExecArgs(machine: string, script: string, args: readonly string[], timeoutMs: number): string[] {
+  const seconds = Math.max(1, Math.min(HC_MAX_TIMEOUT_S, Math.ceil(timeoutMs / 1000)))
+  return ["exec", "--json", "--on", machine, "--timeout", String(seconds), "--", "sh", "-c", remoteScript(script), "remote-workers", ...args]
 }
 
-/** The `-o IdentityAgent` pair. The fixed value `SSH_AUTH_SOCK` makes ssh read the path from its environment, so spaces, `%` and `$` in the path are never parsed. Empty without a socket. */
-export function identityAgentArgs(sock: string | undefined): string[] {
-  return sock ? ["-o", "IdentityAgent=SSH_AUTH_SOCK"] : []
-}
-
-/** The ssh arguments for one remote command. */
-export function sshArgs(target: string, command: string, env: NodeJS.ProcessEnv): string[] {
-  const agent = identityAgentArgs(env.SSH_AUTH_SOCK)
-  return [...SSH_OPTIONS, ...agent, "--", target, command]
-}
-
-/** The environment ssh runs with: system PATH, HOME and the agent socket, so no other local setting reaches the far side. */
-export function sshEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", ...(env.HOME ? { HOME: env.HOME } : {}), ...(env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: env.SSH_AUTH_SOCK } : {}) }
+/** Decodes the `hc exec --json` result: `{ code, stdout, stderr }` with base64 streams, plus `timed_out` and `truncated`. */
+export function parseExecResult(text: string): RunResult {
+  let data: unknown
+  try {
+    data = JSON.parse(text)
+  } catch {
+    return { code: null, stdout: "", stderr: "", error: "hc exec returned no JSON" }
+  }
+  if (!isRecord(data) || typeof data.stdout !== "string" || typeof data.stderr !== "string")
+    return { code: null, stdout: "", stderr: "", error: "hc exec returned an unexpected result" }
+  const stdout = Buffer.from(data.stdout, "base64").toString("utf8")
+  const stderr = Buffer.from(data.stderr, "base64").toString("utf8")
+  if (data.timed_out === true) return { code: null, stdout, stderr, error: "timed out on the machine" }
+  if (data.truncated === true) return { code: null, stdout, stderr, error: "the output exceeded hc's limit" }
+  if (typeof data.code !== "number")
+    return { code: null, stdout, stderr, error: `the program did not exit${typeof data.signal === "string" ? ` (signal ${data.signal})` : ""}` }
+  return { code: data.code, stdout, stderr }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-/** Parses `herdr machine list --json`: a list of `{ id, label, target, enabled }`. Throws on any other shape. */
+/** Parses `hc machine ls --json`: `{ machines: [{ name, id, target, state }] }` or the bare list. Throws on any other shape. */
 export function parseMachines(text: string): Machine[] {
   const data: unknown = JSON.parse(text)
   const list = Array.isArray(data) ? data : isRecord(data) && Array.isArray(data.machines) ? data.machines : undefined
-  if (list === undefined) throw new Error("herdr machine list --json returned no machine list")
+  if (list === undefined) throw new Error("hc machine ls --json returned no machine list")
   return list.map((entry, index) => {
     if (
       !isRecord(entry) ||
+      typeof entry.name !== "string" ||
       typeof entry.id !== "string" ||
-      typeof entry.label !== "string" ||
       typeof entry.target !== "string" ||
-      typeof entry.enabled !== "boolean"
+      typeof entry.state !== "string"
     )
-      throw new Error(`herdr machine list --json entry ${index} is not { id, label, target, enabled }`)
-    return { id: entry.id, label: entry.label, target: entry.target, enabled: entry.enabled }
+      throw new Error(`hc machine ls --json entry ${index} is not { name, id, target, state }`)
+    return { id: entry.id, label: entry.name, target: entry.target, enabled: entry.state === "connected", state: entry.state }
   })
 }
 
-/** The saved machine a label or id names, or why there is none. */
-/** Selects a saved machine with pi-subagents' and Herdr's rules: profile id first, then a unique label. */
+/** The labels and ids of `herdr machine list --json`, for the doctor's pi-subagents placement check. */
+export function parseHerdrMachines(text: string): string[] {
+  const data: unknown = JSON.parse(text)
+  const list = Array.isArray(data) ? data : isRecord(data) && Array.isArray(data.machines) ? data.machines : undefined
+  if (list === undefined) throw new Error("herdr machine list --json returned no machine list")
+  return list.flatMap((entry, index) => {
+    if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.label !== "string")
+      throw new Error(`herdr machine list --json entry ${index} is not { id, label }`)
+    return [entry.label, entry.id]
+  })
+}
+
+/** Selects an hc machine: id first, then a unique name. */
 export function findMachine(machines: readonly Machine[], name: string): Machine | string {
-  if (name === "local") return 'machine "local" is this machine; remote-workers works on Herdr saved machines only'
+  if (name === "local") return 'machine "local" is this machine; remote-workers works on hc machines only'
   const byId = machines.find((entry) => entry.id === name)
   const matches = byId === undefined ? machines.filter((entry) => entry.label === name) : [byId]
-  if (matches.length > 1) return `machine label ${JSON.stringify(name)} is ambiguous in Herdr; use its profile id`
+  if (matches.length > 1) return `machine name ${JSON.stringify(name)} is ambiguous in hc; use its id`
   const machine = matches[0]
-  if (machine === undefined) return `machine ${JSON.stringify(name)} is not a Herdr saved machine (herdr machine list)`
-  if (!machine.enabled) return `machine ${JSON.stringify(name)} is disabled in Herdr (herdr machine enable)`
-  if (machine.target.trim() === "" || machine.target.startsWith("-"))
-    return `machine ${JSON.stringify(name)} has no usable ssh target in Herdr`
+  if (machine === undefined) return `machine ${JSON.stringify(name)} is not an hc machine (hc machine ls)`
+  if (!machine.enabled) return `machine ${JSON.stringify(name)} is not connected in hc (state ${machine.state ?? "unknown"}; hc machine ls)`
+  if (machine.label.trim() === "" || machine.label.startsWith("-")) return `machine ${JSON.stringify(name)} has no usable hc name`
   return machine
 }
 
@@ -202,28 +199,37 @@ export function localTransport(exec: Exec = execBounded, env: NodeJS.ProcessEnv 
   }
 }
 
-/** Runs scripts on one saved machine over ssh. */
-export function sshTransport(machine: Machine, exec: Exec = execBounded, env: NodeJS.ProcessEnv = process.env): Transport {
+function hcBin(env: NodeJS.ProcessEnv): string {
+  return env.HC_BIN?.trim() || "hc"
+}
+
+/** Runs scripts on one hc machine through `hc exec --on`. */
+export function hcTransport(machine: Machine, exec: Exec = execBounded, env: NodeJS.ProcessEnv = process.env): Transport {
   return {
     machine: machine.label,
-    run: (script, args, options) =>
-      exec("ssh", sshArgs(machine.target, remoteCommand(script, args), env), { ...options, env: sshEnv(env) }),
+    async run(script, args, options) {
+      const raw = await exec(hcBin(env), hcExecArgs(machine.label, script, args, options.timeoutMs), {
+        ...options,
+        timeoutMs: Math.min(HC_MAX_TIMEOUT_S * 1000, options.timeoutMs) + HC_GRACE_MS,
+        env,
+        maxBytes: 2 * MAX_OUTPUT_BYTES,
+      })
+      // hc exits nonzero itself when it cannot reach the machine; the program's own code is inside the JSON.
+      if (raw.error !== undefined || raw.code !== 0)
+        return { ...raw, code: null, error: raw.error ?? `hc exec failed: ${lastLine(raw.stderr) ?? `exit ${raw.code}`}` }
+      return parseExecResult(raw.stdout)
+    },
   }
 }
 
 export type MachineDeps = { exec?: Exec; env?: NodeJS.ProcessEnv; signal?: AbortSignal }
 
-/** The Herdr catalog, or why it could not be read. */
+/** The hc catalog, or why it could not be read. */
 export async function listMachines(deps: MachineDeps = {}): Promise<Machine[] | string> {
   const exec = deps.exec ?? execBounded
   const env = deps.env ?? process.env
-  const herdr = env.HERDR_BIN?.trim() || "herdr"
-  const listed = await exec(herdr, ["machine", "list", "--json"], {
-    env,
-    timeoutMs: HERDR_LIST_TIMEOUT_MS,
-    signal: deps.signal,
-  })
-  if (listed.code !== 0) return `herdr machine list failed: ${listed.error ?? lastLine(listed.stderr) ?? `exit ${listed.code}`}`
+  const listed = await exec(hcBin(env), ["machine", "ls", "--json"], { env, timeoutMs: LIST_TIMEOUT_MS, signal: deps.signal })
+  if (listed.code !== 0) return `hc machine ls failed: ${listed.error ?? lastLine(listed.stderr) ?? `exit ${listed.code}`}`
   try {
     return parseMachines(listed.stdout)
   } catch (error) {
@@ -231,12 +237,29 @@ export async function listMachines(deps: MachineDeps = {}): Promise<Machine[] | 
   }
 }
 
-/** The transport for a Herdr saved machine, or why there is none. */
+/**
+ * The Herdr saved machines' labels and ids, or why they could not be read. Only the doctor's placement
+ * check uses it: pi-subagents places leaves on Herdr saved machines, not on hc machines.
+ */
+export async function listHerdrMachines(deps: MachineDeps = {}): Promise<string[] | string> {
+  const exec = deps.exec ?? execBounded
+  const env = deps.env ?? process.env
+  const herdr = env.HERDR_BIN?.trim() || "herdr"
+  const listed = await exec(herdr, ["machine", "list", "--json"], { env, timeoutMs: LIST_TIMEOUT_MS, signal: deps.signal })
+  if (listed.code !== 0) return `herdr machine list failed: ${listed.error ?? lastLine(listed.stderr) ?? `exit ${listed.code}`}`
+  try {
+    return parseHerdrMachines(listed.stdout)
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
+}
+
+/** The transport for an hc machine, or why there is none. */
 export async function machineTransport(name: string, deps: MachineDeps = {}): Promise<Transport | string> {
   const machines = await listMachines(deps)
   if (typeof machines === "string") return machines
   const machine = findMachine(machines, name)
-  return typeof machine === "string" ? machine : sshTransport(machine, deps.exec ?? execBounded, deps.env ?? process.env)
+  return typeof machine === "string" ? machine : hcTransport(machine, deps.exec ?? execBounded, deps.env ?? process.env)
 }
 
 /** The last non-blank line of a text, or undefined. */

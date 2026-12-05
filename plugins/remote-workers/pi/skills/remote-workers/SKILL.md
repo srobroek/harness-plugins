@@ -1,11 +1,11 @@
 ---
 name: remote-workers
-description: Runs leaf agents on other Herdr machines; triggers on run this work on a remote machine, run lanes on another machine, remote lane or use more machines.
+description: Runs leaf agents on other hc machines; triggers on run this work on a remote machine, run lanes on another machine, remote lane or use more machines.
 ---
 
 # Remote workers
 
-Run leaf agents on other machines that Herdr has saved, with pi-subagents `machine:` placement. A machine is a Herdr machine label (`herdr machine list`). The home machine is the one this session runs on.
+Run leaf agents on other machines that Herdr Core (`hc`) reaches, with pi-subagents `machine:` placement. A machine is an hc machine name (`hc machine ls`) that is also a Herdr saved machine (`herdr machine list`), because pi-subagents places through the `herdr` multiplexer. The home machine is the one this session runs on.
 
 ## Shape: leaves only
 
@@ -13,13 +13,13 @@ Run leaf agents on other machines that Herdr has saved, with pi-subagents `machi
 - Only leaf agents (a coder, a researcher, a reviewer) run on other machines. A leaf does one task and launches no subagents.
 - No orchestrator runs remotely, and nothing polls or reads remote panes. Steer, resume and status go over Herdr with the usual `subagent` actions.
 
-The `remote_workers_*` tools come with this plugin. Each resolves the machine through the Herdr catalog and refuses a name that is not saved there, a disabled machine, and `local`. remote-workers has no settings of its own; limits are built-in defaults that only tool arguments change.
+The `remote_workers_*` tools come with this plugin. Each resolves the machine through the hc catalog and refuses a name that is not listed there, a machine that is not connected, and `local`. remote-workers has no settings of its own; limits are built-in defaults that only tool arguments change.
 
 ## 1. Choose machines
 
-1. `remote_workers_pick` probes every enabled saved machine (or the `machines` you name) and returns the one with the most spare CPU. It counts the 1-minute load plus `cpusPerLane` (default 2) for each lane already placed (`lanes`, by label) and one more, against `maxLoadPerCpu` (default 0.8), and rejects machines with less than `minFreeGiB` (default 5) free.
+1. `remote_workers_pick` probes every connected hc machine (or the `machines` you name) and returns the one with the most spare CPU. It counts the 1-minute load plus `cpusPerLane` (default 2) for each lane already placed (`lanes`, by label) and one more, against `maxLoadPerCpu` (default 0.8), and rejects machines with less than `minFreeGiB` (default 5) free.
 2. Give each host at most one lane per epic. Record the choice on the epic as metadata `remote_workers_host=<label>`, so lanes on other hosts leave its beads alone (the `beads-guide` skill's `references/ledger.md`, epic host ownership).
-3. Run `herdr machine status` when a machine may need authentication. Never run `herdr machine reconnect` yourself, because it prompts.
+3. Run `hc machine ls` when a machine may need authentication. Never run `hc machine login` yourself, because it prompts.
 
 ## 2. Provision
 
@@ -44,11 +44,11 @@ Run `remote_workers_doctor` with `machine`, the clone `path` and `fix: true` on 
 | `child-gates` | advisory: `warn` on gate-plan drift or an unreadable plan, `skip` when neither side has a plan command; never fails and never blocks a launch |
 | `clone` | the clone is clean, on its default branch, at origin's HEAD |
 | `disk`, `load` | as in step 1, with `lanes` already placed |
-| `machine-settings` | `warn` only: the machine has no `subagents.machines` cwd (the detail holds the entry to add), or an entry names a label Herdr has not saved |
+| `machine-settings` | `warn` only: the machine has no `subagents.machines` cwd (the detail holds the entry to add), the machine is not a Herdr saved machine, or an entry names a label Herdr has not saved |
 
 With `fix`, when `pi` or `packages` differ, it runs `pi update --extensions` on the machine, and `pi update --self` first when the machine's pi is older, then probes and compares again. `fix.changed` lists what the update changed, and `fix.stillBehind` says the machine still differs. When home is the side that is behind, nothing is updated: `fix.homeBehind` tells you to run `pi update --extensions` and `/reload` at home. Do that yourself only if the user asks; no tool updates home.
 
-- `identity.home`, `identity.mismatch` or `identity.unknown` in `fix.error`: the update script checked the host on its own connection and found home, a different host than the one probed, or no readable identity, so nothing was updated. Fix the Herdr entry; never work around it.
+- `identity.home`, `identity.mismatch` or `identity.unknown` in `fix.error`: the update script checked the host on its own connection and found home, a different host than the one probed, or no readable identity, so nothing was updated. Fix the hc machine entry; never work around it.
 - `fix.projectDrift`: project packages differ, and fix does not update them. Trust the clone, then run `pi update --extensions` in it on the machine.
 
 Do not launch while a check fails. A `warn` does not block.

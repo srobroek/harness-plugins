@@ -345,9 +345,9 @@ describe("doctor", () => {
   })
 
   test("an unreachable machine fails reach and skips the rest", async () => {
-    const report = await doctor({ machine: "box" }, "machine \"box\" is not a Herdr saved machine", fake("home", () => ok(PROBE_HOME)))
+    const report = await doctor({ machine: "box" }, "machine \"box\" is not an hc machine", fake("home", () => ok(PROBE_HOME)))
     expect(report.ok).toBe(false)
-    expect(report.checks[0]).toEqual({ name: "reach", status: "fail", detail: 'machine "box" is not a Herdr saved machine' })
+    expect(report.checks[0]).toEqual({ name: "reach", status: "fail", detail: 'machine "box" is not an hc machine' })
     expect(report.checks.slice(1).every((c) => c.status === "skip")).toBe(true)
   })
 
