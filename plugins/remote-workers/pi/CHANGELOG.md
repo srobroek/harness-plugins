@@ -1,3 +1,9 @@
+## remote-workers [1.2.1](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.2.0...remote-workers--v1.2.1) (2026-12-05)
+
+### Bug Fixes
+
+* **remote-workers:** report the run's deadline when it cuts off the hc run launch ([#343](https://github.com/srobroek/harness-plugins/issues/343)) ([bc8e8ad](https://github.com/srobroek/harness-plugins/commit/bc8e8ad0a7636dbef84793ec48de4525caecd33a))
+
 ## remote-workers [1.2.0](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.1.0...remote-workers--v1.2.0) (2026-12-05)
 
 ### Features
