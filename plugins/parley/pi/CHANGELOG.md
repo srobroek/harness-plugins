@@ -1,3 +1,9 @@
+## parley [0.5.3](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.2...parley--v0.5.3) (2026-12-05)
+
+### Bug Fixes
+
+* **parley:** coerce confirm recommendations and keep the pi panel in view ([1c951e3](https://github.com/srobroek/harness-plugins/commit/1c951e3a59780fa781707bf189c8d117177059a7))
+
 ## parley [0.5.2](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.1...parley--v0.5.2) (2026-11-29)
 
 ### Bug Fixes

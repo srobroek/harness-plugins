@@ -977,6 +977,35 @@ function optionLabel(question, id) {
 }
 var NUMERIC_FIELDS = ["min", "max", "step"];
 var toNumber = (value) => typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)) ? Number(value) : value;
+var CHOICE_SYNONYMS = {
+  confirm: { yes: ["yes", "y", "true"], no: ["no", "n", "false"] },
+  thumbs: { up: ["up", "yes", "true", "\uD83D\uDC4D"], down: ["down", "no", "false", "\uD83D\uDC4E"] }
+};
+function canonicalChoice(kind, value, labels = {}) {
+  const [positive, negative] = kind === "confirm" ? ["yes", "no"] : ["up", "down"];
+  if (typeof value === "boolean")
+    return value ? positive : negative;
+  if (typeof value !== "string")
+    return;
+  const text = value.trim().toLowerCase();
+  const synonyms = CHOICE_SYNONYMS[kind];
+  const label = (raw) => typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
+  if (text === positive || text === negative)
+    return text;
+  const yes = label(labels.yes);
+  const no = label(labels.no);
+  if (yes !== no) {
+    if (text === yes)
+      return positive;
+    if (text === no)
+      return negative;
+  }
+  if (synonyms[positive]?.includes(text))
+    return positive;
+  if (synonyms[negative]?.includes(text))
+    return negative;
+  return;
+}
 function coerceQuestion(raw) {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw))
     return raw;
@@ -986,6 +1015,8 @@ function coerceQuestion(raw) {
       question[field] = toNumber(question[field]);
   if (question.kind === "slider")
     question.recommended = toNumber(question.recommended);
+  if ((question.kind === "confirm" || question.kind === "thumbs") && question.recommended !== undefined)
+    question.recommended = canonicalChoice(question.kind, question.recommended, { yes: question.yes_label, no: question.no_label }) ?? question.recommended;
   if (typeof question.id === "number")
     question.id = String(question.id);
   if (Array.isArray(question.options))
@@ -2478,6 +2509,53 @@ var PI_FILE_KEYS = {
   ask_file: "e type paths (tab completes)"
 };
 var COMPLETING = new Set(["ask_image", "ask_file", "path", "tags"]);
+var CURSOR_MARKER = "\x1B_pi:c\x07";
+var STARRED_KINDS = new Set(["pick_one", "show_options", "pick_many", "confirm", "thumbs", "review", "show_diff", "emoji_react"]);
+function windowRows(total, room, top, markers) {
+  if (!markers)
+    return Math.min(room, total - top);
+  const above = top > 0 ? 1 : 0;
+  const rest = room - above;
+  return top + rest >= total ? total - top : Math.max(1, rest - 1);
+}
+function windowTop(total, room, current, start, end, anchor = -1, span = 1, markers = true) {
+  const last = Math.max(0, total - 1);
+  const shows = (top, from, to) => from >= top && to <= top + windowRows(total, room, top, markers);
+  const nearest = (from, to) => {
+    let best;
+    for (let top = 0;top <= Math.min(from, last); top++)
+      if (shows(top, from, to) && (best === undefined || Math.abs(top - current) < Math.abs(best - current)))
+        best = top;
+    return best;
+  };
+  const whole = nearest(start, end);
+  if (whole !== undefined)
+    return whole;
+  if (anchor < 0 || shows(start, anchor, anchor + span))
+    return Math.min(start, last);
+  for (let top = start;top <= Math.min(anchor, last); top++)
+    if (shows(top, anchor, anchor + span))
+      return top;
+  for (let top = start;top <= Math.min(anchor, last); top++)
+    if (shows(top, anchor, anchor + 1))
+      return top;
+  return Math.min(anchor, last);
+}
+function fitChrome(rows, chrome, minBody = 3) {
+  const { border, title, errors, hints, shortHints } = chrome;
+  const firstTitle = title.slice(0, 1);
+  const lastError = chrome.shortErrors ?? errors.slice(-1);
+  const levels = [
+    { head: [border, ...title, ""], tail: [...errors, "", ...hints, border] },
+    { head: [border, ...title], tail: [...errors, ...hints, border] },
+    { head: [border, ...firstTitle], tail: [...errors, ...shortHints, border] },
+    { head: [...firstTitle], tail: [...errors, ...shortHints] },
+    { head: [border, ...firstTitle], tail: [...lastError, ...shortHints, border] },
+    { head: [...firstTitle], tail: [...lastError, ...shortHints] }
+  ];
+  const fits = levels.find((level) => rows - level.head.length - level.tail.length >= minBody);
+  return fits ?? levels.at(-1);
+}
 function keyName(parse, data) {
   const key = parse(data);
   return key !== undefined && /^[A-Z]$/.test(key) ? `shift+${key.toLowerCase()}` : key;
@@ -2502,7 +2580,10 @@ class ParleyPanel {
   theme;
   host;
   state;
+  capturesViewportInput = true;
   #focused = false;
+  #everFocused = false;
+  #compact = false;
   #editing;
   #editor;
   #errors = [];
@@ -2511,6 +2592,12 @@ class ParleyPanel {
   #selected = 0;
   #scroll = 0;
   #top = 0;
+  #activeRow = -1;
+  #materialRow = -1;
+  #cardRows = 8;
+  #paging = false;
+  #headTop = false;
+  #bodyLength = () => 0;
   #cache;
   #timer;
   constructor(kit, tui, theme, host, state = newPanelState()) {
@@ -2529,6 +2616,10 @@ class ParleyPanel {
     return this.#focused;
   }
   set focused(value) {
+    if (value)
+      this.#everFocused = true;
+    if (value !== this.#focused)
+      this.#cache = undefined;
     this.#focused = value;
     if (this.#editor)
       this.#editor.focused = value;
@@ -2686,6 +2777,8 @@ class ParleyPanel {
   }
   handleInput(data) {
     const key = keyName(this.kit.parseKey, data);
+    this.#paging = key === "pageUp" || key === "pageDown";
+    this.#headTop = false;
     if (this.#confirming) {
       this.#confirming = false;
       if (key === "y" || key === "enter") {
@@ -2798,6 +2891,8 @@ class ParleyPanel {
         this.#confirming = true;
         return true;
       case "pageUp":
+        if (this.#scroll === 0)
+          this.#headTop = true;
         this.#scroll = Math.max(0, this.#scroll - this.#bodyRows());
         return true;
       case "pageDown":
@@ -2812,41 +2907,43 @@ class ParleyPanel {
     }
   }
   #bodyRows() {
-    return Math.max(6, Math.floor(this.tui.terminal.rows * 0.4));
+    const wanted = Math.max(6, Math.floor(this.tui.terminal.rows * 0.4));
+    return Math.max(1, Math.min(wanted, this.#cardRows - 4));
   }
-  #viewRows() {
-    return Math.max(8, this.tui.terminal.rows - 8);
+  #screenRows() {
+    return Math.max(1, this.tui.terminal.rows);
   }
-  #window(lines, start, end) {
-    const room = this.#viewRows();
+  #window(lines, start, end, room, cursor = -1, span = 1) {
     if (lines.length <= room) {
       this.#top = 0;
       return lines;
     }
-    const inner = room - 2;
-    if (start < this.#top || end - start > inner)
-      this.#top = start;
-    else if (end > this.#top + inner)
-      this.#top = end - inner;
-    this.#top = Math.max(0, Math.min(this.#top, lines.length - inner));
-    const shown = lines.slice(this.#top, this.#top + inner);
-    const below = lines.length - this.#top - shown.length;
+    if (room < 3) {
+      this.#top = windowTop(lines.length, room, this.#top, start, end, cursor, span, false);
+      return lines.slice(this.#top, this.#top + room);
+    }
+    this.#top = windowTop(lines.length, room, this.#top, start, end, cursor, span, true);
+    const rows = windowRows(lines.length, room, this.#top, true);
+    const below = lines.length - this.#top - rows;
     const dim = (text) => this.theme.fg("dim", text);
     return [
-      this.#top > 0 ? dim(`\u2191 ${plural(this.#top, "more line")} above`) : "",
-      ...shown,
-      below > 0 ? dim(`\u2193 ${plural(below, "more line")} below`) : ""
+      ...this.#top > 0 ? [dim(`\u2191 ${plural(this.#top, "more line")} above`)] : [],
+      ...lines.slice(this.#top, this.#top + rows),
+      ...below > 0 ? [dim(`\u2193 ${plural(below, "more line")} below`)] : []
     ];
   }
   render(width) {
-    if (this.#cache?.width === width)
+    if (this.#cache?.width === width && this.#cache.rows === this.#screenRows())
       return this.#cache.lines;
+    if (this.#everFocused && !this.#focused)
+      return this.#store(Math.max(1, width), []);
     const w = Math.max(1, width);
     const out = [];
-    const push = (text, indent = "") => {
+    const wrapInto = (into) => (text, indent = "") => {
       for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length)))
-        out.push(`${indent}${line}`);
+        into.push(`${indent}${line}`);
     };
+    const push = wrapInto(out);
     const t = this.theme;
     const view = this.host.round();
     if (!view) {
@@ -2861,14 +2958,46 @@ class ParleyPanel {
     }).length;
     const title = `Parley round ${view.number}${view.title ? ` \xB7 ${view.title}` : ""}`;
     const status = [countdown(this.#remaining()), `${ready}/${plural(questions.length, "question")} ready`].filter(Boolean).join(" \xB7 ");
-    out.push(t.fg("border", "\u2500".repeat(w)));
-    push(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`);
-    out.push("");
-    const body = [];
-    const bodyPush = (text, indent = "") => {
-      for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length)))
-        body.push(`${indent}${line}`);
+    const border = t.fg("border", "\u2500".repeat(w));
+    const titleLines = [];
+    wrapInto(titleLines)(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`);
+    const chrome = { border, title: titleLines, ...this.#chrome(wrapInto, single) };
+    const rows = this.#screenRows();
+    const roomFor = ({ head, tail }) => Math.max(1, rows - head.length - tail.length);
+    const lay = (room) => {
+      this.#cardRows = room >= 3 ? room - 2 : room;
+      return this.#cards(questions, wrapInto, w);
     };
+    const scroll = this.#scroll;
+    this.#compact = false;
+    let fit = fitChrome(rows, chrome, 8);
+    let cards = lay(roomFor(fit));
+    const focusedRows = cards.end - cards.start + (cards.body.length > cards.end - cards.start ? 2 : 0);
+    const roomier = fitChrome(rows, chrome, Math.max(3, Math.min(focusedRows, Math.floor(rows * 0.75))));
+    if (roomFor(roomier) !== roomFor(fit)) {
+      fit = roomier;
+      this.#scroll = scroll;
+      cards = lay(roomFor(fit));
+    }
+    if (cards.end - cards.start > this.#cardRows) {
+      this.#compact = true;
+      this.#scroll = scroll;
+      cards = lay(roomFor(fit));
+    }
+    const { head, tail } = fit;
+    const { body, start, end } = cards;
+    out.push(...head);
+    const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER));
+    const [anchor, span] = cursorLine >= 0 ? [cursorLine, 2] : this.#headTop ? [start, 1] : this.#paging && this.#materialRow >= 0 ? [this.#materialRow, this.#bodyRows()] : [this.#activeRow, 1];
+    out.push(...this.#window(body, start, end, roomFor(fit), anchor, span), ...tail);
+    return this.#store(w, out);
+  }
+  #cards(questions, wrapInto, w) {
+    const body = [];
+    this.#activeRow = -1;
+    this.#materialRow = -1;
+    this.#bodyLength = () => body.length;
+    const bodyPush = wrapInto(body);
     let start = 0;
     let end = 0;
     questions.forEach((question, index) => {
@@ -2881,24 +3010,34 @@ class ParleyPanel {
       if (focused)
         end = body.length;
     });
-    out.push(...this.#window(body, start, end));
+    return { body, start, end };
+  }
+  #chrome(wrapInto, single) {
+    const t = this.theme;
+    const errors = [];
     for (const error of this.#errors)
-      push(t.fg("error", `! ${error}`));
-    out.push("");
-    if (this.#confirming)
-      push(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss \xB7 any other key keeps it"));
-    else {
-      const editing = this.#editing;
-      const question = this.#current();
-      const hints = panelHints(question, single, editing && question ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 } : undefined);
-      push(t.fg("dim", hints));
+      wrapInto(errors)(t.fg("error", `! ${error}`));
+    const last = this.#errors.at(-1);
+    const shortErrors = last === undefined ? [] : [t.fg("error", `! ${last.replace(/\s+/g, " ")}`)];
+    const hints = [];
+    const shortHints = [];
+    if (this.#confirming) {
+      wrapInto(hints)(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss \xB7 any other key keeps it"));
+      wrapInto(shortHints)(t.fg("warning", "Dismiss? y dismiss \xB7 other key keeps"));
+      return { errors, shortErrors, hints, shortHints };
     }
-    out.push(t.fg("border", "\u2500".repeat(w)));
-    return this.#store(w, out);
+    const editing = this.#editing;
+    const question = this.#current();
+    const text = panelHints(question, single, editing && question ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 } : undefined);
+    wrapInto(hints)(t.fg("dim", text));
+    const parts = text.split(" \xB7 ");
+    const submit = parts.filter((part) => part.includes("submit"));
+    const short = [...submit, ...parts.filter((part) => !part.includes("submit"))].join(" \xB7 ");
+    return { errors, shortErrors, hints, shortHints: [t.fg("dim", short)] };
   }
   #store(width, lines) {
     const fitted = lines.map((line) => this.kit.truncateToWidth(line, width));
-    this.#cache = { width, lines: fitted };
+    this.#cache = { width, rows: this.#screenRows(), lines: fitted };
     return fitted;
   }
   #material(q, width) {
@@ -2933,7 +3072,11 @@ class ParleyPanel {
     push(`${focused ? t.fg("accent", t.bold(`\u25B6 ${heading}`)) : t.fg("muted", `  ${heading}`)}  ${t.fg(draft.status === "deferred" ? "warning" : "muted", badge(draft, q))}`);
     if ((q.depends_on?.length ?? 0) > 0)
       push(t.fg("dim", `after: ${q.depends_on?.join(", ")}`));
+    const compact = focused && this.#compact;
     const material = this.#material(q, width);
+    if (compact && q.rationale)
+      for (const line of this.kit.wrapTextWithAnsi(t.fg("muted", `Why: ${q.rationale}`), Math.max(1, width)))
+        material.push(line);
     const room = focused ? this.#bodyRows() : 3;
     if (material.length > room) {
       const scroll = focused ? Math.min(this.#scroll, material.length - room) : 0;
@@ -2941,6 +3084,8 @@ class ParleyPanel {
         this.#scroll = scroll;
       if (scroll > 0)
         push(t.fg("dim", `\u2191 ${plural(scroll, "more line")} (pgup)`));
+      if (focused)
+        this.#materialRow = this.#bodyLength();
       out.push(...material.slice(scroll, scroll + room));
       const below = material.length - scroll - room;
       if (below > 0)
@@ -2951,16 +3096,17 @@ class ParleyPanel {
       out.push(...material);
     }
     const recommended = this.#recommended(q);
-    if (recommended !== undefined)
+    if (recommended !== undefined && !(compact && STARRED_KINDS.has(q.kind)))
       push(t.fg("success", `\u2605 Recommended: ${recommended}`));
     if (q.kind === "ask_code" && typeof q.recommended === "string" && editText(q, draft) !== q.recommended) {
       push(t.fg("success", "\u2605 Recommended:"));
       for (const line of codeLines(q.recommended))
         push(t.fg("muted", line));
     }
-    if (q.rationale)
+    if (q.rationale && !compact)
       push(t.fg("muted", `Why: ${q.rationale}`));
-    out.push("");
+    if (!compact)
+      out.push("");
     this.#body(q, draft, focused, push, out, width);
     if (this.#editing?.id === q.id && this.#editing.field === "note") {
       push(t.fg("muted", "Note:"));
@@ -2991,6 +3137,8 @@ class ParleyPanel {
     const head = `${cursor ? t.fg("accent", "\u203A") : " "} ${marker}${marker === "" ? "" : " "}${cursor ? t.bold(label) : label}`;
     const star = extra?.recommended ? ` ${t.fg("success", "\u2605")}` : "";
     const description = extra?.description ? `  ${t.fg("dim", extra.description)}` : "";
+    if (cursor)
+      this.#activeRow = this.#bodyLength();
     push(`${head}${star}${description}`);
   }
   #field(q, draft, label, placeholder, out, push, width) {
@@ -3063,11 +3211,16 @@ class ParleyPanel {
         return;
       case "emoji_react": {
         const emojis = rows(q);
-        push(emojis.map((emoji, index) => {
+        const strip = emojis.map((emoji, index) => {
           const picked = value?.emoji === emoji;
           const cell = `${picked ? "(\u2022)" : "( )"} ${emoji}${q.recommended === emoji ? "\u2605" : ""}`;
           return cursorAt(index) ? t.fg("accent", `\u203A${cell}`) : ` ${cell}`;
-        }).join("  "));
+        }).join("  ");
+        const wrapped = this.kit.wrapTextWithAnsi(strip, Math.max(1, width));
+        const selected = wrapped.findIndex((line) => line.includes("\u203A"));
+        if (focused)
+          this.#activeRow = this.#bodyLength() + Math.max(0, selected);
+        out.push(...wrapped);
         return;
       }
       case "confirm":
@@ -3123,6 +3276,39 @@ class ParleyPanel {
     }
   }
 }
+var OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" };
+
+class PanelPlaceholder {
+  panel;
+  overlay;
+  capturesViewportInput = true;
+  #disposed = false;
+  constructor(panel, overlay) {
+    this.panel = panel;
+    this.overlay = overlay;
+  }
+  get focused() {
+    return this.panel.focused;
+  }
+  set focused(value) {
+    this.panel.focused = value;
+    this.panel.refresh();
+  }
+  render() {
+    return [];
+  }
+  handleInput(data) {
+    this.panel.handleInput(data);
+  }
+  invalidate() {}
+  dispose() {
+    if (this.#disposed)
+      return;
+    this.#disposed = true;
+    this.overlay.hide();
+    this.panel.dispose();
+  }
+}
 var isThenable = (value) => typeof value?.then === "function";
 function piSurface(kit) {
   return {
@@ -3143,11 +3329,17 @@ function piSurface(kit) {
       let shown;
       try {
         shown = custom.call(ui, (tui, theme, _keybindings, done) => {
-          finish = () => done(undefined);
-          panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: () => done(undefined) }, request.state);
+          let placeholder;
+          const end = () => {
+            placeholder?.dispose();
+            done(undefined);
+          };
+          finish = end;
+          panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: end }, request.state);
+          placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }));
           if (closing)
-            queueMicrotask(() => done(undefined));
-          return panel;
+            queueMicrotask(end);
+          return placeholder;
         }, { blocked: { kind: "question", message: request.label } });
       } catch {
         return;

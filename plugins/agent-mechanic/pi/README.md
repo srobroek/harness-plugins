@@ -24,7 +24,7 @@ that tier picks its model; without it the agent inherits the caller's model.
 
 ## Pi tools
 
-Pi `mechanic` is allowlisted for `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, `pi_lens_activate_tools`, `ast_grep_replace`, and `lsp_navigation` from required companion `pi-lens`. `pi-subagents` is also required for the subagent runtime.
+Pi `mechanic` carries no `tools` list, so its tool selection is unset: the child gets Pi's configured defaults plus the extensions it loads explicitly. Tools only a parent extension provides, MCP included, are absent in a foreground child (harness-plugins-pous.6). It expects `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, `pi_lens_activate_tools`, `ast_grep_replace`, and `lsp_navigation` from required companion `pi-lens` in the parent. `pi-subagents` is also required for the subagent runtime.
 
 Pi `mechanic` lists the skills OpenCode allows it and inherits no other skill.
 

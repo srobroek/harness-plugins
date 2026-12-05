@@ -2,7 +2,6 @@
 name: ui-implementer
 description: "Implements one UI unit on the project's tokens and components at three widths; escalates direction work to ui-ux-specialist."
 acceptanceRole: writer
-tools: read, grep, find, ls, edit, write, bash, design_impeccable_scan, mcp:playwright
 subagentOnlyExtensions: ../extensions/design.js
 async: true
 skills: impeccable, ui-review, design-token-discipline, design-no-slop, design-component-truth, design-evidence

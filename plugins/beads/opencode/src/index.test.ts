@@ -5,7 +5,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
-import plugin, { type AdapterDeps, pinnedEnvironment, setupBeads, shellPin } from "./index.ts"
+import { FORMULAS_TOOL } from "./formulas.ts"
+import plugin, { type AdapterDeps, pinnedEnvironment, SKILL_NAMES, setupBeads, shellPin } from "./index.ts"
+import { OVERVIEW_TOOL } from "./overview.ts"
 
 // Real `git init` children in the ledger-repository fixture: the whole file runs in 1.8 s here (bun test, 94 tests);
 // 30 s leaves headroom for a loaded machine (AGENTS.md, Testing).
@@ -180,6 +182,32 @@ describe("no gate admission", () => {
   test("a bd write is not refused when the store's gates cannot be verified", async () => {
     const { fake, cleanup } = await start(scratch(true), { run: async () => ({ failure: "bd exploded" }) })
     await fake.fire.tool("execute.before", shellCall("bd create --title test"))
+    await cleanup()
+  })
+})
+
+describe("Beads surface", () => {
+  test("a configured options.store turns the tools and skills on without a checkout .beads or BEADS_DIR", async () => {
+    const root = scratch()
+    mkdirSync(join(root, "ledger"))
+    writeFileSync(join(root, "ledger", "metadata.json"), "{}")
+    const { fake, cleanup } = await start(root, {}, { store: "ledger" })
+    expect([...fake.tools.keys()].sort()).toEqual([FORMULAS_TOOL, OVERVIEW_TOOL].sort())
+    expect([...fake.skills.keys()].sort()).toEqual([...SKILL_NAMES].sort())
+    await cleanup()
+  })
+
+  test("the same directory without options.store gets neither", async () => {
+    const { fake, cleanup } = await start(scratch())
+    expect(fake.tools.size).toBe(0)
+    expect(fake.skills.size).toBe(0)
+    await cleanup()
+  })
+
+  test("BEADS_DB alone turns the tools and skills on, as it pins the shell", async () => {
+    const { fake, cleanup } = await start(scratch(), { env: { ...quietEnv, BEADS_DB: "/elsewhere/.beads/dolt" } })
+    expect([...fake.tools.keys()].sort()).toEqual([FORMULAS_TOOL, OVERVIEW_TOOL].sort())
+    expect(fake.skills.size).toBe(SKILL_NAMES.length)
     await cleanup()
   })
 })

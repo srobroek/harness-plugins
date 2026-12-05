@@ -158,4 +158,47 @@ describe("coerceQuestion", () => {
     })
     expect(coerceQuestion({ id: "x", kind: "ask_text", recommended: "15" })).toMatchObject({ recommended: "15" })
   })
+
+  test.each([
+    [false, "no"],
+    [true, "yes"],
+    ["No", "no"],
+    [" YES ", "yes"],
+    ["false", "no"],
+    ["n", "no"],
+  ])("turns confirm recommendation %p into %p", (given, want) => {
+    const coerced = coerceQuestion({ id: "full", title: "Full?", kind: "confirm", recommended: given }) as Question
+    expect(coerced.recommended).toBe(want)
+    expect(validateQuestions([coerced])).toEqual([])
+  })
+
+  test("reads a confirm recommendation given as the question's own label", () => {
+    const coerced = coerceQuestion({ id: "f", title: "F", kind: "confirm", yes_label: "Ship it", no_label: "Hold", recommended: "hold" })
+    expect(coerced).toMatchObject({ recommended: "no" })
+  })
+
+  test("a label that reads like the other choice does not flip a canonical recommendation", () => {
+    const swapped = { id: "f", title: "F", kind: "confirm", yes_label: "No", no_label: "Yes" }
+    expect(coerceQuestion({ ...swapped, recommended: "no" })).toMatchObject({ recommended: "no" })
+    expect(coerceQuestion({ ...swapped, recommended: "yes" })).toMatchObject({ recommended: "yes" })
+  })
+
+  test("the question's own label beats a generic alias", () => {
+    expect(coerceQuestion({ id: "f", title: "F", kind: "confirm", no_label: "True", recommended: "True" })).toMatchObject({ recommended: "no" })
+  })
+
+  test("turns thumbs recommendations into up or down", () => {
+    expect(coerceQuestion({ id: "t", title: "T", kind: "thumbs", recommended: true })).toMatchObject({ recommended: "up" })
+    expect(coerceQuestion({ id: "t", title: "T", kind: "thumbs", recommended: "Down" })).toMatchObject({ recommended: "down" })
+  })
+
+  test("leaves an unreadable confirm recommendation for validation to reject", () => {
+    const coerced = coerceQuestion({ id: "f", title: "F", kind: "confirm", recommended: "maybe" }) as Question
+    expect(coerced.recommended).toBe("maybe")
+    expect(validateQuestions([coerced])).toEqual(["questions[0] (f).recommended must be yes or no"])
+  })
+
+  test("does not touch other kinds' recommendations", () => {
+    expect(coerceQuestion({ id: "x", kind: "ask_text", recommended: "No" })).toMatchObject({ recommended: "No" })
+  })
 })

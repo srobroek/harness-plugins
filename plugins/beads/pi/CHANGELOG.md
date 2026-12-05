@@ -1,3 +1,28 @@
+## beads [2.3.2](https://github.com/srobroek/harness-plugins/compare/beads--v2.3.1...beads--v2.3.2) (2026-12-05)
+
+### Bug Fixes
+
+* **beads:** tidy preflight and say what a retired store does ([#313](https://github.com/srobroek/harness-plugins/issues/313)) ([41ed8a1](https://github.com/srobroek/harness-plugins/commit/41ed8a19e4ef2457a64f0408c0622881b3f836d0))
+
+## beads [2.3.1](https://github.com/srobroek/harness-plugins/compare/beads--v2.3.0...beads--v2.3.1) (2026-12-05)
+
+## beads [2.3.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.2.0...beads--v2.3.0) (2026-12-05)
+
+### Features
+
+* **beads:** hide the Beads tools and skill without a store ([#309](https://github.com/srobroek/harness-plugins/issues/309)) ([8375f31](https://github.com/srobroek/harness-plugins/commit/8375f314cea217da32c0a3c236d76d661bf83efc))
+
+## beads [2.2.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.1.1...beads--v2.2.0) (2026-12-05)
+
+### Features
+
+* **beads:** fold the beads skills into one beads-guide skill ([#306](https://github.com/srobroek/harness-plugins/issues/306)) ([dac13cb](https://github.com/srobroek/harness-plugins/commit/dac13cb58841044c37e63d22aa40a1b7cdc70f54))
+* **beads:** warn when bd create breaks release-slice rules ([#304](https://github.com/srobroek/harness-plugins/issues/304)) ([e365d84](https://github.com/srobroek/harness-plugins/commit/e365d84aa4d6f6dfbee67f72428c73f23bd8bab1))
+
+### Bug Fixes
+
+* **agents:** stop pinning tool allowlists on shipped children ([#290](https://github.com/srobroek/harness-plugins/issues/290)) ([750e46a](https://github.com/srobroek/harness-plugins/commit/750e46af91b6e3a5588d602de119711231c5e0c9))
+
 ## beads [2.1.1](https://github.com/srobroek/harness-plugins/compare/beads--v2.1.0...beads--v2.1.1) (2026-12-04)
 
 ### Bug Fixes

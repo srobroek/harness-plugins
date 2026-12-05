@@ -1,6 +1,6 @@
 /**
- * Whether child-gates runs in this session, as the safety extension asks it. Both plugins use this probe, so it lives in lib. child-gates answers a probe on pi's event
- * bus; pi calls a listener synchronously, so the answer is in before `emit` returns. The safety extension warns when a
+ * Whether child-gates runs in this session, as other extensions ask it. child-gates answers a probe on pi's event
+ * bus; pi calls a listener synchronously, so the answer is in before `emit` returns. A caller can warn when a
  * top-level session has pi-subagents' launch tools and no child-gates answers: its children would then inherit no gates.
  */
 
@@ -18,7 +18,7 @@ export const PRESENCE_EVENT = "srobroek.child-gates.presence.v1"
 
 type Events = { on?: (channel: string, handler: (data: unknown) => unknown) => unknown; emit?: (channel: string, data: unknown) => void }
 
-/** What the safety extension says when a top-level session starts children with no child-gates. */
+/** What a caller says when a top-level session starts children with no child-gates. */
 export const NO_CHILD_GATES =
 	"safety: child-gates is not running in this session, so the subagents it starts inherit no safety gates, and neither do theirs. Load child-gates in the top-level session."
 

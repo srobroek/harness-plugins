@@ -2,9 +2,8 @@
 name: code-reviewer
 description: "Read-only review of a local diff (working tree, branch or commits) for bugs the author wants fixed before merge; returns a verdict."
 acceptanceRole: read-only
-tools: read, grep, find, ls, bash, symbol_search, module_report, project_report, read_symbol, read_enclosing, ast_grep_search, ast_grep_outline, lens_diagnostics, pi_lens_activate_tools, quality_test_summarize, quality_test_compare, repomix_pack, dep_scan, version_gap_scan, mcp:context7
 subagentOnlyExtensions: npm:pi-lens, npm:@srobroek/pi-code-quality, npm:@srobroek/pi-repomix, npm:@srobroek/pi-dep-update, npm:@srobroek/pi-whats-new
-skills: quality-code-design, quality-code-policy, quality-testing, quality-test-audit, lang-go, lang-python, lang-rust, lang-typescript, review-security, delivery-git-workflow, ci-github-actions, toolchain-guide, ast-grep-search
+skills: quality-code-design, quality-code-policy, quality-testing, quality-test-audit, lang-go, lang-python, lang-rust, lang-typescript, review-security, delivery-git-workflow, ci-github-actions, toolchain-guide
 inheritProjectContext: true
 inheritSkills: true
 ---
@@ -28,7 +27,7 @@ You review one local change and find bugs its author would want fixed before mer
 
 ## Output file
 
-You have no write tool. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention that you cannot, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
+Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
 
 ## Output
 

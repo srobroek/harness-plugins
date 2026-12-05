@@ -1,3 +1,21 @@
+## modes [2.0.3](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.2...modes--v2.0.3) (2026-12-05)
+
+### Bug Fixes
+
+* **modes:** count SKILL.pi.md-only skills as resolved in pi-agents check ([#314](https://github.com/srobroek/harness-plugins/issues/314)) ([90d4f51](https://github.com/srobroek/harness-plugins/commit/90d4f51105cac9c5ea4d3eca5be536961e492311))
+
+## modes [2.0.2](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.1...modes--v2.0.2) (2026-12-05)
+
+### Bug Fixes
+
+* **modes:** agent dependency audit fixes (dead refs, skills check, dgit prompt) ([#308](https://github.com/srobroek/harness-plugins/issues/308)) ([faa9b3b](https://github.com/srobroek/harness-plugins/commit/faa9b3b1dbc0a2c3f5a09312b0032c6e350a9a65))
+
+## modes [2.0.1](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.0...modes--v2.0.1) (2026-12-05)
+
+### Bug Fixes
+
+* **agents:** stop pinning tool allowlists on shipped children ([#290](https://github.com/srobroek/harness-plugins/issues/290)) ([750e46a](https://github.com/srobroek/harness-plugins/commit/750e46af91b6e3a5588d602de119711231c5e0c9))
+
 ## modes [2.0.0](https://github.com/srobroek/harness-plugins/compare/modes--v1.7.1...modes--v2.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES

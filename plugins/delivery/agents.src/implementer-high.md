@@ -81,9 +81,6 @@ permissions:
     resource: review-security
     effect: allow
   - action: skill
-    resource: beads-ledger
-    effect: allow
-  - action: skill
     resource: beads-guide
     effect: allow
   - action: "lsp_*"

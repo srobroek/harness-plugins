@@ -166,7 +166,7 @@ export const MODE_RULES: Readonly<Record<AgentId, readonly AgentPermission[]>> =
       rule("shell", `git -c * ${sub}`, "deny"),
     ]),
     WEB_FETCH,
-    ...helpers(["scout", "mechanic", "refactor-challenger", "bloodhound", "code-reviewer", "architect", "debug"]),
+    ...helpers(["scout", "mechanic", "refactor-challenger", "code-reviewer", "architect", "debug"]),
   ],
   concept: [
     rule("*", "*", "deny"),

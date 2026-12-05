@@ -279,10 +279,10 @@ describe("compareProbes", () => {
     expect(status(compareProbes(probe(), remote)).packages).toBe("pass")
   })
 
-  test("child-gates fails on a different hash, a missing file or a missing settings key", () => {
+  test("child-gates warns on a different hash, a missing file or a missing settings key", () => {
     const key = "git:example.com/org/gates\tplugins/child-gates/pi/extensions/child-gates.ts"
     const hash = compareProbes(probe(), probe({ extensions: new Map([[key, "h2"]]) })).find((c) => c.name === "child-gates")
-    expect(hash?.status).toBe("fail")
+    expect(hash?.status).toBe("warn")
     expect(hash?.detail).toContain("sha256 home h1, machine h2")
     const missing = compareProbes(probe(), probe({ extensions: new Map() })).find((c) => c.name === "child-gates")
     expect(missing?.detail).toContain("missing")
@@ -295,16 +295,21 @@ describe("compareProbes", () => {
     expect(status(compareProbes(empty, empty))["child-gates"]).toBe("pass")
   })
 
-  test("an unavailable or invalid plan fails even when the approximation matches", () => {
+  test("an unavailable or invalid plan only warns even when the approximation matches", () => {
     const unavailable = probe({ gatePlan: { state: "unavailable" } })
     const home = compareProbes(unavailable, probe()).find((c) => c.name === "child-gates")
-    expect(home?.status).toBe("fail")
+    expect(home?.status).toBe("warn")
     expect(home?.detail).toContain("home: child-gates-plan is not on the PATH")
     expect(home?.detail).toContain("approximation (diagnostic only): no differences")
     const invalid = probe({ gatePlan: { state: "invalid", detail: "child-gates-plan exited nonzero" } })
     const machine = compareProbes(probe(), invalid).find((c) => c.name === "child-gates")
-    expect(machine?.status).toBe("fail")
+    expect(machine?.status).toBe("warn")
     expect(machine?.detail).toContain("machine: child-gates-plan exited nonzero")
+  })
+
+  test("no plan command on either side is skipped, not a failure", () => {
+    const none = probe({ gatePlan: { state: "unavailable" } })
+    expect(status(compareProbes(none, none))["child-gates"]).toBe("skip")
   })
 
   test("the clone must exist, be clean, on its default branch and at origin HEAD", () => {
@@ -356,7 +361,7 @@ describe("doctor", () => {
   test("a failed home probe fails the compared checks but keeps the machine's own", async () => {
     const report = await doctor({ machine: "box" }, fake("box", () => ok(PROBE_HOME)), fake("home", () => ({ code: 127, stdout: "", stderr: "" })))
     const byName = Object.fromEntries(report.checks.map((c) => [c.name, c.status]))
-    expect(byName).toMatchObject({ reach: "pass", pi: "fail", packages: "fail", "child-gates": "fail", disk: "pass", load: "pass" })
+    expect(byName).toMatchObject({ reach: "pass", pi: "fail", packages: "fail", "child-gates": "warn", disk: "pass", load: "pass" })
   })
 
   test("a bad path is refused before either probe runs", async () => {

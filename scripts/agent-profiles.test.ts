@@ -4,7 +4,7 @@ import path from "node:path"
 import { type AgentPermission, permissionEffect } from "../lib/src/agent-files.ts"
 import { DEFAULT_LEAN_AGENTS } from "../plugins/agent-efficiency/opencode/src/lean.ts"
 import { isTranslatedAgentFile, openCodeForms } from "./agent-files.ts"
-import { PI_WEB_TOOLS, piAgents } from "./pi-agents.ts"
+import { piAgents } from "./pi-agents.ts"
 
 const PLUGINS = path.join(import.meta.dir, "..", "plugins")
 const ROUTER_ROW = /^\|.*\|\s*`([\w-]+)`\s*\|\s*$/
@@ -65,26 +65,8 @@ const DENYLIST = new Set(["journey-validator"])
 const WRITERS = new Set(["shepherd"])
 
 /**
- * Code Mode tools a Pi child reaches through another tool: it has no parley panel, so it asks its supervisor,
- * it creates and removes worktrees with git through `bash`, and the design agents drive the design package's
- * Playwright MCP server. The orchestrator reads a child's transcript through pi-subagents' `subagent` status
- * and merges a child's worktree with git through `bash`.
- */
-const PI_EQUIVALENTS: Readonly<Record<string, string>> = {
-  parley: "contact_supervisor",
-  worktree_create: "bash",
-  worktree_remove: "bash",
-  browser: "mcp:playwright",
-  seance_read: "subagent",
-  subagent_worktree_merge: "bash",
-}
-
-/** Optional MCP tools a Pi agent leaves out: an `mcp:` entry for a server that is not configured fails the launch. */
-const PI_OPTIONAL: ReadonlySet<string> = new Set(["wire-dsl_*"])
-
-/**
- * Code Mode tools a Pi agent must not have. A pi-subagents child has no UI, and with `"delivery": {"confirm": false}`
- * pi's `delivery_land` merges unasked, so on pi the interactive lead lands and cleans up, not a delivery agent.
+ * The Pi agents that must not load the bundles providing `delivery_land` and `delivery_cleanup`. A pi-subagents child
+ * has no UI, and with `"delivery": {"confirm": false}` pi's `delivery_land` merges unasked.
  */
 const PI_WITHHELD: Readonly<Record<string, readonly string[]>> = {
   orchestrator: ["delivery_land", "delivery_cleanup"],
@@ -200,31 +182,10 @@ test("execute, web access and hidden match each agent's profile", () => {
   }
 })
 
-test("a Pi agent keeps its profile's Code Mode tools, and has the web tools exactly when its profile has web access", () => {
-  for (const agent of piAgents(PLUGINS)) {
-    const profile = PROFILES[agent.id]
-    if (profile === undefined || DENYLIST.has(agent.id)) continue
-    const withheld = PI_WITHHELD[agent.id] ?? []
-    const codeMode = profile.codeMode
-      .filter((tool) => !PI_OPTIONAL.has(tool) && !withheld.includes(tool))
-      .map((tool) => PI_EQUIVALENTS[tool] ?? tool)
-    const missing = [...codeMode, ...(profile.web ? PI_WEB_TOOLS : [])].filter((tool) => !agent.tools.includes(tool))
-    const unprofiledWeb = profile.web ? [] : agent.tools.filter((tool) => PI_WEB_TOOLS.includes(tool))
-    expect({ plugin: agent.plugin, id: agent.id, missing, unprofiledWeb }).toEqual({
-      plugin: agent.plugin,
-      id: agent.id,
-      missing: [],
-      unprofiledWeb: [],
-    })
-  }
-})
-
-test("the pi orchestrator and shepherd have neither delivery_land nor delivery_cleanup, nor the bundles that provide them", () => {
+test("the pi orchestrator and shepherd load none of the bundles that provide delivery_land or delivery_cleanup", () => {
   const delivery = piAgents(PLUGINS).filter((agent) => agent.plugin === "delivery")
   expect(delivery.map((agent) => agent.id).sort()).toEqual(Object.keys(PI_WITHHELD).sort())
   for (const agent of delivery) {
-    const withheld = PI_WITHHELD[agent.id] ?? []
-    expect({ id: agent.id, tools: agent.tools.filter((tool) => withheld.includes(tool)) }).toEqual({ id: agent.id, tools: [] })
     expect({ id: agent.id, bundles: agent.extensions.filter((source) => /delivery-(land|cleanup)/.test(source)) }).toEqual({ id: agent.id, bundles: [] })
   }
 })

@@ -41,7 +41,7 @@ export type Probe = {
   /** `<source>\t<relative path>` of each child-gates extension file to its sha256. */
   extensions: Map<string, string>
   childGatesSettings: boolean
-  /** The gate plan from the safety plugin's `child-gates-plan`; only a valid plan can pass the gate. */
+  /** The gate plan from a `child-gates-plan` command, when the machine has one; only a valid plan can pass, and the check is advisory. */
   gatePlan: GatePlanState
   /** The probe's own approximation of the plan, for diagnostics only; it never satisfies the gate. */
   approximation: GatePlan
@@ -154,18 +154,39 @@ export function piCheck(home: Probe, remote: Probe): Check {
 export const PROJECT_DRIFT_HINT =
   "project packages are not updated by fix (it runs pi update --extensions --no-approve from $HOME); trust the clone, then run `pi update --extensions` in it"
 
+/**
+ * Packages the child-gates plugin ignores because they were deleted or retired; a copy home still lists is never
+ * compared. Keep in step with RETIRED_PACKAGES in plugins/child-gates/pi-src/child-gates/registration.ts (plugins
+ * do not import each other).
+ */
+const RETIRED_PACKAGES: readonly string[] = ["@srobroek/pi-safety"]
+
+/** Whether a probe key (`<scope> <source>`, the source `npm:<name>` with an optional `@version`) names a retired package. */
+function isRetired(key: string): boolean {
+  const source = key.slice(key.indexOf(" ") + 1)
+  return RETIRED_PACKAGES.some((name) => source === `npm:${name}` || source.startsWith(`npm:${name}@`))
+}
+
+/** The comparable packages home lists: every one but the retired. */
+function comparable(home: Probe): [string, string][] {
+  return [...home.packages].filter(([name]) => !isRetired(name))
+}
+
 /** The packages home lists that are missing or at another version on the machine. */
 export function packageDrift(home: Probe, remote: Probe): { name: string; project: boolean }[] {
-  return [...home.packages]
+  return comparable(home)
     .filter(([name, version]) => remote.packages.get(name) !== version)
     .map(([name]) => ({ name, project: name.startsWith("project ") }))
 }
 
 export function packagesCheck(home: Probe, remote: Probe): Check {
   if (home.packages.size === 0) return check("packages", "skip", "home lists no pi packages")
+  const retired = [...home.packages.keys()].filter(isRetired)
+  const advisory = retired.length === 0 ? "" : `; advisory: ${retired.join(", ")} is retired and not compared (remove it from home's pi settings)`
+  const listed = comparable(home)
   const problems: string[] = []
   let behind = false
-  for (const [name, version] of home.packages) {
+  for (const [name, version] of listed) {
     const there = remote.packages.get(name)
     if (there === undefined) problems.push(`${name}: missing`)
     else if (there !== version) {
@@ -173,9 +194,13 @@ export function packagesCheck(home: Probe, remote: Probe): Check {
       if (compareVersions(version, there) === -1) behind = true
     }
   }
-  if (problems.length === 0) return check("packages", "pass", `${home.packages.size} packages match`)
+  if (problems.length === 0) {
+    return retired.length === 0
+      ? check("packages", "pass", `${listed.length} packages match`)
+      : check("packages", "warn", `${listed.length} packages match${advisory}`)
+  }
   const project = packageDrift(home, remote).some((entry) => entry.project) ? `; ${PROJECT_DRIFT_HINT}` : ""
-  return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}${project}`)
+  return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}${project}${advisory}`)
 }
 
 /** The valid plans of both sides, or undefined when either side has none. */
@@ -191,13 +216,15 @@ function planProblem(side: "home" | "machine", state: GatePlanState): string | u
 }
 
 /**
- * The gate-plan comparison: what the machine's child-gates plan lacks against home's. Only two valid
- * plans can pass; an unavailable or invalid plan on either side fails, with the probe's approximation
- * added as a diagnostic.
+ * The gate-plan comparison: what the machine's child-gates plan lacks against home's. It is advisory
+ * and never fails: drift, or an unavailable or invalid plan on either side, is a `warn` (the
+ * approximation is added as a diagnostic), and no plan command on both sides is a `skip`.
  */
 export function childGatesCheck(home: Probe, remote: Probe): Check {
   const plans = validPlans(home, remote)
   if (plans === undefined) {
+    if (home.gatePlan.state === "unavailable" && remote.gatePlan.state === "unavailable")
+      return check("child-gates", "skip", "no child-gates-plan command on either side; gate drift is advisory only")
     const problems = [planProblem("home", home.gatePlan), planProblem("machine", remote.gatePlan)].filter(
       (entry): entry is string => entry !== undefined,
     )
@@ -206,12 +233,12 @@ export function childGatesCheck(home: Probe, remote: Probe): Check {
       approximated.length === 0
         ? "approximation (diagnostic only): no differences"
         : `approximation (diagnostic only): ${approximated.map(describeDifference).join("; ")}`
-    return check("child-gates", "fail", `the gate plan cannot be verified: ${problems.join("; ")}; ${note}`)
+    return check("child-gates", "warn", `the gate plan cannot be verified: ${problems.join("; ")}; ${note}`)
   }
   const differences = diffPlans(plans.home, plans.remote)
   if (differences.length === 0)
     return check("child-gates", "pass", `plan: ${plans.home.packages.length} packages, ${plans.home.extensions.length} files match`)
-  return check("child-gates", "fail", `plan: ${differences.map(describeDifference).join("; ")}`)
+  return check("child-gates", "warn", `plan: ${differences.map(describeDifference).join("; ")}`)
 }
 
 /** The differences between two valid plans; none when either side has no valid plan. */
@@ -444,7 +471,7 @@ export async function syncGates(
 /** The instruction for the user when home holds older pi or packages than the machine. */
 export function homeHintFor(home: Probe, remote: Probe): string | undefined {
   const piBehind = home.pi !== "" && remote.pi !== "" && compareVersions(home.pi, remote.pi) === -1
-  const packagesBehind = [...home.packages].some(([name, version]) => {
+  const packagesBehind = comparable(home).some(([name, version]) => {
     const there = remote.packages.get(name)
     return there !== undefined && compareVersions(version, there) === -1
   })
@@ -515,7 +542,7 @@ export async function doctor(
   if (homeProbe === undefined) {
     const checks = compareProbes(remoteProbe, remoteProbe, options).map((entry) =>
       (COMPARED as readonly string[]).includes(entry.name)
-        ? check(entry.name, "fail", `the home probe did not run: ${probeError(here)}`)
+        ? check(entry.name, entry.name === "child-gates" ? "warn" : "fail", `the home probe did not run: ${probeError(here)}`)
         : entry,
     )
     return report(machine, path, [...checks, settings])

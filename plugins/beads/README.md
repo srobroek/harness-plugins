@@ -35,7 +35,36 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    `exec`, `env`, `xargs`, a shell string or a substitution), because an unserialised
    write risks the database. The lock files are shared with the omp plugin. An
    unparseable command that holds no `bd` write passes untouched.
-4. Every shell call of a subagent session starts with
+4. The slice advisory runs after the write lock. It warns about a `bd create` that breaks a
+   release-slice rule in a ledger whose `bd config get release.model` prints `rc`. It never
+   changes the lock's decision, and any error in it only drops the warning. The command
+   still runs, and the tool result names what to fix:
+   - a `--parent` without `--no-inherit-labels`
+   - an epic, feature, bug or task with no parent and no `rc.N,release:X.Y.Z` or
+     `release:backlog` labels
+   - a cut bead (metadata `release_cut`) with an `rc.N` label or no `release:X.Y.Z`
+   - a malformed or deprecated release label
+
+   The advisory covers only plain literal `bd create` forms. The full check is the
+   `release-slices` preflight check, which runs on beads after creation. The advisory skips
+   every other form and gives no warning for it:
+   - a word that the shell could change: `$`, a backtick, a glob (`*`, `?`, `[`), `~` or
+     braces, unless the word is single-quoted
+   - a short-flag bundle or attached value, such as `-qlrelease:backlog` or `-lrc.1`
+   - a store selector after the verb, such as `bd create t -C dir`
+   - a create that the write planner did not place on a verified store: a nested or wrapped
+     `bd`, `--global`, `--database`, or no ledger in reach
+   - a file that the command names: `--graph`, `--metadata @file`, or a markdown batch (`-f`)
+   - a label value with a double quote or a backslash, which bd's CSV reader may unquote
+
+   Labels come from `-l`, `--labels` and bd's hidden `--label` alias. Like bd, the advisory
+   splits each value on commas, trims the entries, drops empty ones and removes duplicates.
+
+   The advisory never looks for a store itself. It reads `release.model` from the store
+   that the write planner verified, once per store, and only for a create with a problem.
+   All its reads in one command share a single 2-second deadline, and a failed read means
+   no warning.
+5. Every shell call of a subagent session starts with
    `unset BEADS_ACTOR; export BD_ACTOR='opencode/<root-session>/<agent>/<session>'`.
    A main session gets no prefix. The prefix is fixed text, not a parse of the command:
    anything the command sets later wins through shell order and bd's precedence
@@ -161,17 +190,63 @@ message it sends is a `session.synthetic` with `metadata.source: "srobroek.beads
 
 ## Skills
 
-Only `beads-guide` is listed to the model in OpenCode: it is a router whose body maps each
-situation to the other beads skills, which set `opencode/autoinvoke: false` and load by id. One listing
-entry instead of one per skill keeps the per-request skills listing short.
+The plugin ships one skill, `beads-guide`, registered on OpenCode through `ctx.skill.transform`
+from `skills/` (a user skill of the same name wins). Its body is a table that maps each situation
+to one reference beside it, so the per-request skills listing carries one entry:
 
-Registered through `ctx.skill.transform` from `skills/` (a user skill of the same
-name wins): `beads-ledger`, `beads-evidence`, `beads-setup`,
-`beads-contention-retry`, `beads-preflight` (a read-only `preflight.py`) and `beads-hygiene`
-(a read-only `hygiene.py` pre-pass, then one `ledger-auditor` subagent per lens that needs judgment;
-fixes apply in one `bd batch` after approval). They are
-not exported to the Claude Code marketplaces, because they describe this
-plugin's write lock and prime context.
+| Reference | Covers |
+| --- | --- |
+| `references/setup.md` | Init, remotes, a ledger outside the checkout, `BEADS_DIR`, a federated ledger |
+| `references/preflight.md` | The read-only readiness checks of `preflight.py` |
+| `references/ledger.md` | Acceptance, metadata, agent routing, dependencies, contracts and stubs, release slices |
+| `references/evidence.md` | The evidence a close needs, with `work_check.py` |
+| `references/hygiene.md` | The ledger audit: a read-only `hygiene.py` pre-pass, then one `ledger-auditor` subagent per lens that needs judgment; fixes apply in one `bd batch` after approval |
+| `references/contention-retry.md` | `lock busy`, `workspace gate busy` and failed `bd dolt pull`/`push` |
+| `references/pitfalls.md` | Recurring failures and their fixes |
+
+## Without a Beads store
+
+In a directory without a Beads store, OpenCode and pi leave out the Beads tools and skills.
+There they would only add text to every request. A directory has a store when the session
+resolves one the way its shell pin does (`sessionStore` in `lib/src/beads-pin.ts`), in this
+order:
+
+1. On OpenCode, the plugin options name a store (`options.store`, see Project ledger store).
+2. The environment sets `BEADS_DIR`. A pin that this plugin set and the process inherited
+   from a pinned shell does not count.
+3. The checkout resolves a `.beads`: its own, or the primary checkout's from a subdirectory
+   or a linked worktree.
+4. The environment sets `BEADS_DB`, and no `.beads` is found. The store is the `.beads`
+   that `BEADS_DB` names or sits in.
+
+A store chosen in step 3 or 4 that holds a regular-file `RETIRED` marker hides the tools
+and the skill. It still pins the shell, and a retired checkout store still wins over
+`BEADS_DB`. A store you name in `BEADS_DIR` or `options.store` is not checked for the marker.
+
+The shell gates, the store pin and the session hooks run either way. `beadsSurfaceFor` in
+`opencode/src/surface.ts` decides.
+
+- **OpenCode** registers tools and skills per plugin instance, not per session. The plugin
+  therefore decides once, at setup, for its directory (`ctx.location.directory`). Without a
+  store it registers no skills, no `beads_overview` or `beads_formulas` tool, and no
+  `/beads-overview` command, which exists only to call `beads_overview`. A store created
+  later shows after OpenCode restarts.
+- **pi** never changes the active tool list. Each Beads tool has a `prepareLoadout` hook.
+  pi runs it every time it prepares the tool declarations, which it does on every turn.
+  Without a store, the hook hides the three Beads tools' declarations. They stay in the
+  user's loadout and in the transcript, but requests leave them out. Before each run the
+  plugin looks the store up afresh, so a store made with `bd init` shows on the next
+  prompt. Inside a run, the hook does not trust a cached miss. It checks the `.beads`
+  paths of the last lookup again, with one `stat` each, so a store made mid-run shows on the
+  next turn. It also drops the package's own skills from that run's skill list.
+- **Claude Code** has no runtime API to hide a tool or a skill, so nothing changes there.
+
+The plugin hides `beads_preflight` as well, so a directory without Beads gets no Beads tool
+at all. Setup stays one step away. On pi the skills still load by hand (`/skill:<name>`),
+and the setup guidance is among them. On OpenCode, a restart after `bd init` brings them
+back. No session-start advisory points to setup, because each existing advisory needs a
+store. A new one in every directory without Beads would be the same noise that hiding
+removes.
 
 ## Formulas
 
@@ -190,7 +265,7 @@ Each step routes to a shipped agent through `metadata.execution_agent_type` and 
 `feature:<step>` label.
 
 Bond it under the epic with `bd mol bond beads-feature <epic> --type parallel --pour --ref <slug> --var title="<feature>"`.
-bd titles the root from `title`. The `beads-ledger` skill's `references/hierarchy.md`
+bd titles the root from `title`. The `beads-guide` skill's `references/hierarchy.md`
 gives the full route, including user stories under a SpecKit run.
 
 The `beads_formulas` tool, on OpenCode and pi, copies the formula into `.beads/formulas/`.
@@ -257,7 +332,7 @@ Every remaining switch is on by default. Turn one off in the plugin options:
 { "gates": { "binary-git-hooks": { "enabled": false } } }
 ```
 
-Switches: `binary-git-hooks`, `bd-actor-gate`,
+Switches: `binary-git-hooks`, `bd-actor-gate`, `bd-create-slice-advisory`,
 `bd-embedded-write-lock`, `beads-dir-pin`, `beads-prime`,
 `beads-claim-tracking`, `beads-stop-nudge` (also the root-session release that
 follows it), `beads-claim-release`, `bd-lease-heartbeat`, `beads-session-advisories`,
@@ -390,7 +465,8 @@ exits 0, so Claude Code carries on without it.
 `pi/extensions/beads.js` (source `pi-src/beads.ts`) is a pi extension. It runs the shell decision
 above on every `bash` call, and it adds the subagent handoff check and the
 `beads_preflight`, `beads_formulas` and `beads_overview` tools and the `/beads-overview`
-command. It injects no context: install
+command. In a directory without a Beads store, the model's runs see none of the three tools (see
+Without a Beads store). It injects no context: install
 [`npm:pi-beads-companion`](https://www.npmjs.com/package/pi-beads-companion) beside it for
 `bd prime` and the selected issue.
 
@@ -409,7 +485,7 @@ the extension, which needs `bun` on `PATH`.
 
 ### `beads_preflight`
 
-The tool runs the checks of the `beads-preflight` skill and returns its JSON report:
+The tool runs the checks of `preflight.py` in the `beads-guide` skill and returns its JSON report:
 `{ ok, summary, checks: [{ id, status, detail, fix }] }`. Its parameters follow the script's
 flags: `only` (a list of check ids), `include_slow`, `timeout` (seconds) and `apply`. The
 checks see what the session's `bash` calls see, including its store pin and actor. The logic
@@ -440,7 +516,7 @@ copy already gated. See the `extensions` and `subagentOnlyExtensions` fields in 
 
 For work assigned to a bead, call one native Pi `subagent` with `async: false`. Start its `task` with `Bead: FULL_ID` on a line by itself. Put the work instructions on the next line. Use the same ledger for the coordinator and worker. Leave the marker off standalone investigations. An issue mentioned elsewhere in a brief does not start tracking.
 
-The parent enforcer selects the ledger at dispatch and adds a fresh event ID and checkpoint instructions to the brief. Before returning, the worker records its result, evidence and next action on the assigned bead under its own actor. The parent checks the direct child's session identity and runs the packaged `beads-evidence/work_check.py progress` with `python3`. Missing proof produces a tool error. Inspect the session and ledger before retrying: the worker's changes may already exist. A verified progress record does not prove acceptance or authorize closure.
+The parent enforcer selects the ledger at dispatch and adds a fresh event ID and checkpoint instructions to the brief. Before returning, the worker records its result, evidence and next action on the assigned bead under its own actor. The parent checks the direct child's session identity and runs the packaged `beads-guide/work_check.py progress` with `python3`. Missing proof produces a tool error. Inspect the session and ledger before retrying: the worker's changes may already exist. A verified progress record does not prove acceptance or authorize closure.
 
 #### Verify a tracked background handoff
 

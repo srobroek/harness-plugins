@@ -1,3 +1,9 @@
+## code-challenge [2.4.2](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.4.1...code-challenge--v2.4.2) (2026-12-05)
+
+### Bug Fixes
+
+* **agents:** stop pinning tool allowlists on shipped children ([#290](https://github.com/srobroek/harness-plugins/issues/290)) ([750e46a](https://github.com/srobroek/harness-plugins/commit/750e46af91b6e3a5588d602de119711231c5e0c9))
+
 ## code-challenge [2.4.1](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.4.0...code-challenge--v2.4.1) (2026-12-03)
 
 ### Bug Fixes

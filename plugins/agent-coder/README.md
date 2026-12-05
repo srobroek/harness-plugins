@@ -102,15 +102,15 @@ picks its model; without it the agent inherits the caller's model. Set
 
 ## Pi tools
 
-Pi `coder` is allowlisted for the following tools:
+Pi `coder` carries no `tools` list, so its tool selection is unset: the child gets Pi's configured defaults plus the extensions it loads explicitly. A tool that only a parent extension provides, MCP included, is absent, because foreground children load no parent-only extensions and ambient MCP servers reach only runner-launched (background) children. Install these companion packages so the tools the agent's prompt expects exist:
 
 - Code intelligence (`pi-lens`): `symbol_search`, `module_report`, `project_report`, `read_symbol`, `read_enclosing`, `ast_grep_search`, `ast_grep_outline`, `lens_diagnostics`, `pi_lens_activate_tools`, `ast_grep_replace`, and `lsp_navigation`.
 - Test reports (`@srobroek/pi-code-quality`): `quality_test_summarize` and `quality_test_compare`.
 - Dependency work (`@srobroek/pi-dep-update` and `@srobroek/pi-whats-new`): `dep_scan`, `dep_apply` and `version_gap_scan`.
 - Web research (`pi-web-access`): `web_search`, `fetch_content`, `get_search_content` and `source_check`.
-- MCP (`context7`): tools selected by `mcp:context7` in the user's Pi MCP configuration.
+- MCP (`context7`): no longer selected by the agent (a selection lives only in the `tools` list). A foreground child does not get it unless a default or an explicitly loaded extension provides it; harness-plugins-pous.6 tracks this.
 
-Required companion packages: `pi-subagents`, `pi-lens`, `pi-web-access`, `@srobroek/pi-code-quality`, `@srobroek/pi-dep-update`, and `@srobroek/pi-whats-new`. `context7` must be configured as a Pi MCP server in `~/.pi/agent/mcp.json`.
+Required companion packages: `pi-subagents`, `pi-lens`, `pi-web-access`, `@srobroek/pi-code-quality`, `@srobroek/pi-dep-update`, and `@srobroek/pi-whats-new`.
 
 pi-lens keeps `ast_grep_*` tools inactive until `pi_lens_activate_tools` runs; they are available starting the next turn. Call `lsp_navigation` rename, rename_file and codeAction with `apply: false` to get the planned edits, check every target path is inside your working directory, then apply them with the edit/write tools.
 

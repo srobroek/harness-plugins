@@ -165,7 +165,7 @@ describe("provision script", () => {
 
       writeFileSync(remote, "origin  git+ssh://git@example.com/org/repo.git\n")
       const ssh = await provision({ machine: "m", repoUrl: origin("beadssh", { ".beads/config.yaml": "x: 1\n" }), path: join(home, "beadssh") }, transport)
-      expect(ssh.ok === false && ssh.error).toContain("beads-setup")
+      expect(ssh.ok === false && ssh.error).toContain("references/setup.md")
     } finally {
       rmSync(join(bin, "bd"))
       rmSync(join(bin, "bd.body"))

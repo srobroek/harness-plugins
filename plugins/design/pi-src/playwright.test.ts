@@ -2,7 +2,7 @@
 // offers with the shipped arguments, as recorded in playwright-tools.json.
 
 import { expect, test } from "bun:test"
-import { readdirSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import {
   BROWSER_ENV,
   CHROME_PATHS,
@@ -162,24 +162,4 @@ test("Google Chrome is used where it is installed, Playwright's Chromium where i
 test("a Linux ARM server without a display gets headless Chromium; a Mac with Chrome gets headed Chrome", () => {
   expect(hostBrowserMode({}, "linux", () => false)).toEqual({ browser: "chromium", headless: true })
   expect(hostBrowserMode({}, "darwin", () => true)).toEqual({ browser: "chrome", headless: false })
-})
-
-test("the design agents select no MCP server but the package's isolated browser, and the lead adds context7 for its helpers", () => {
-  const agents = new URL("../common/agents/", import.meta.url)
-  const selected = readdirSync(agents)
-    .filter((file) => file.endsWith(".pi.md"))
-    .flatMap((file) => {
-      const tools = /^tools:(.*)$/m.exec(readFileSync(new URL(file, agents), "utf8"))?.[1] ?? ""
-      return tools
-        .split(",")
-        .map((tool) => tool.trim())
-        .filter((tool) => tool.startsWith("mcp:"))
-        .map((tool) => `${file}: ${tool}`)
-    })
-  expect(selected.length).toBeGreaterThan(0)
-  // ui-ux-specialist launches scout and worker, which select context7; a nested launch gets only the
-  // MCP servers its parent selects (scripts/pi-agents.test.ts).
-  const browsers = selected.filter((entry) => entry !== "ui-ux-specialist.pi.md: mcp:context7")
-  expect(selected).toContain("ui-ux-specialist.pi.md: mcp:context7")
-  expect(new Set(browsers.map((entry) => entry.split(": ")[1]))).toEqual(new Set(["mcp:playwright"]))
 })
