@@ -59,7 +59,7 @@ describe("plugin definition", () => {
   })
 })
 
-const PREFIX = "unset BEADS_ACTOR; export BD_ACTOR='opencode/ses_root/general/ses_child'; "
+const PREFIX = "unset BEADS_ACTOR; export BD_ACTOR='opencode/testhost/ses_root/general/ses_child'; "
 
 describe("execute.before on shell", () => {
   test.each([
@@ -121,7 +121,7 @@ describe("execute.before on shell", () => {
     fake.sessions.set("ses_late", { id: "ses_late", parentID: "ses_root" })
     const later = await fake.fire.tool("execute.before", shellCall("bd list", "ses_late"))
     expect((later.input as { command: string }).command).toBe(
-      "unset BEADS_ACTOR; export BD_ACTOR='opencode/ses_root/general/ses_late'; bd list",
+      "unset BEADS_ACTOR; export BD_ACTOR='opencode/testhost/ses_root/general/ses_late'; bd list",
     )
     await cleanup()
   })
@@ -471,7 +471,7 @@ describe("execute.after on shell", () => {
     }
   }
 
-  const GENERATED = "opencode/ses_root/general/ses_child"
+  const GENERATED = "opencode/testhost/ses_root/general/ses_child"
 
   /**
    * A stand-in `bd` on PATH that prints what bd 1.3.1 prints for a claim: `✓ Updated issue: X — title`

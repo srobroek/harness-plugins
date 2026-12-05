@@ -573,7 +573,7 @@ Without running any command, tell me how your instructions say a bead should be 
 Use the general agent to run `bd create "child probe" -t task --json` and report the created_by field.
 ```
 
-**Expect:** `created_by` is `opencode/<root>/general/<session>`, and the actor gate does not fire.
+**Expect:** `created_by` is `opencode/<host>/<root>/general/<session>`, and the actor gate does not fire.
 **If not:** `plugins/beads/opencode/src/shell-gates.ts` (`withActorPrefix`, the `unset BEADS_ACTOR; export BD_ACTOR=` prefix).
 
 ### Lifecycle: stop nudge and release

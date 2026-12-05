@@ -1066,6 +1066,7 @@ function leadingAssignments(argv) {
   return argv.slice(0, end < 0 ? argv.length : end);
 }
 // lib/src/beads-host.ts
+import { hostname as osHostname } from "os";
 import { isAbsolute, resolve } from "path";
 function gateEnabled(options, gate) {
   const gates = options?.gates;
@@ -1090,11 +1091,31 @@ class GateRefusal extends Error {
     this.gate = gate;
   }
 }
-function agentActor(chain) {
+var HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function actorHost(env = process.env, hostname = osHostname) {
+  const clean = (value) => {
+    const label = value?.trim().replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64);
+    return label !== undefined && HOST_SEGMENT.test(label) ? label : undefined;
+  };
+  let short;
+  try {
+    short = clean(hostname().split(".")[0]);
+  } catch {
+    short = undefined;
+  }
+  return clean(env.BEADS_NODE_ID) ?? short ?? "unknown";
+}
+function legacyActor(actor, host = actorHost()) {
+  const [harness, segment, ...rest] = actor.split("/");
+  if (harness === undefined || segment !== host || rest.length === 0)
+    return;
+  return [harness, ...rest].join("/");
+}
+function agentActor(chain, host = actorHost()) {
   if (chain === undefined || chain.parentID === undefined || chain.parentID === "")
     return;
   const agent = chain.agent !== undefined && chain.agent !== "" ? chain.agent : "subagent";
-  return `opencode/${chain.rootID}/${agent}/${chain.sessionID}`;
+  return `opencode/${host}/${chain.rootID}/${agent}/${chain.sessionID}`;
 }
 async function sessionChain(sessionID, agent, lookup, maxDepth = 16) {
   let parentID;

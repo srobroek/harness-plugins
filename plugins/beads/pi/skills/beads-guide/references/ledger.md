@@ -272,9 +272,10 @@ ledger stay on the home machine. A remote leaf normally makes no ledger writes:
 its orchestrator claims and closes the leaf's beads, and records its progress.
 The rules below still bind any host that does write.
 
-- **Actor.** Actors do not name a host. The machine is identified separately:
-  `BEADS_NODE_ID`, else the short hostname. A lease belongs to the machine that
-  granted it, which `bd reclaim` records when `BEADS_NODE_ID` is set.
+- **Actor.** An actor names its machine right after the harness, as in
+  `pi/<host>/<root>/...`. The host is `BEADS_NODE_ID`, else the short hostname.
+  A lease belongs to the machine that granted it, which `bd reclaim` records when
+  `BEADS_NODE_ID` is set.
 - **Claim.** Run each step as its own command, so the claim stays a plain
   tracked `bd update ID --claim` with a literal id (avoid `bd ready --claim` and
   computed ids; the plugin cannot track them):

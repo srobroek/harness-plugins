@@ -1043,6 +1043,7 @@ function leadingAssignments(argv) {
   return argv.slice(0, end < 0 ? argv.length : end);
 }
 // lib/src/beads-host.ts
+import { hostname as osHostname } from "os";
 import { isAbsolute, resolve } from "path";
 function gateEnabled(options, gate) {
   const gates = options?.gates;
@@ -1067,11 +1068,31 @@ class GateRefusal extends Error {
     this.gate = gate;
   }
 }
-function agentActor(chain) {
+var HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function actorHost(env = process.env, hostname = osHostname) {
+  const clean = (value) => {
+    const label = value?.trim().replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64);
+    return label !== undefined && HOST_SEGMENT.test(label) ? label : undefined;
+  };
+  let short;
+  try {
+    short = clean(hostname().split(".")[0]);
+  } catch {
+    short = undefined;
+  }
+  return clean(env.BEADS_NODE_ID) ?? short ?? "unknown";
+}
+function legacyActor(actor, host = actorHost()) {
+  const [harness, segment, ...rest] = actor.split("/");
+  if (harness === undefined || segment !== host || rest.length === 0)
+    return;
+  return [harness, ...rest].join("/");
+}
+function agentActor(chain, host = actorHost()) {
   if (chain === undefined || chain.parentID === undefined || chain.parentID === "")
     return;
   const agent = chain.agent !== undefined && chain.agent !== "" ? chain.agent : "subagent";
-  return `opencode/${chain.rootID}/${agent}/${chain.sessionID}`;
+  return `opencode/${host}/${chain.rootID}/${agent}/${chain.sessionID}`;
 }
 async function sessionChain(sessionID, agent, lookup, maxDepth = 16) {
   let parentID;
@@ -4901,38 +4922,53 @@ function readReconcileScope(value) {
   const record = value;
   if (typeof record?.actor !== "string" || record.actor === "" || !Array.isArray(record.stores))
     return;
-  return { actor: record.actor, stores: record.stores.filter((store) => typeof store === "string" && store !== "") };
+  const stores = record.stores.filter((store) => typeof store === "string" && store !== "");
+  return typeof record.legacy === "string" && record.legacy !== "" ? { actor: record.actor, stores, legacy: record.legacy } : { actor: record.actor, stores };
 }
-function withStores(scope, actor, stores) {
-  const known = scope?.actor === actor ? scope.stores : [];
+function withStores(scope, actor, stores, host) {
+  let known = [];
+  let legacy;
+  if (scope?.actor === actor) {
+    known = scope.stores;
+    legacy = scope.legacy;
+  } else if (scope !== undefined && scope.actor === legacyActor(actor, host)) {
+    known = scope.stores;
+    legacy = scope.actor;
+  }
   const added = stores.filter((store, index) => !known.includes(store) && stores.indexOf(store) === index);
-  return added.length === 0 && scope?.actor === actor ? scope : { actor, stores: [...known, ...added] };
+  if (added.length === 0 && scope?.actor === actor)
+    return scope;
+  const next = [...known, ...added];
+  return legacy === undefined ? { actor, stores: next } : { actor, stores: next, legacy };
 }
 var listHeldArgs = (actor) => ["list", "--assignee", actor, "--status", "in_progress", "--limit", "0", "--json"];
 async function reconcileHeld(scope, run, deadline, base) {
   const result = { claims: {}, failures: [] };
+  const actors = scope.legacy === undefined ? [scope.actor] : [scope.actor, scope.legacy];
   for (const store of scope.stores) {
-    try {
-      const env = claimEnvironment({ actor: scope.actor, store }, base);
-      const listed = await run(dirname7(store), listHeldArgs(scope.actor), deadline, env);
-      if (!("output" in listed)) {
-        result.failures.push({ store, failure: listed.failure });
-        continue;
-      }
-      const rows = envelopeData(parseTrailingJson(listed.output));
-      if (!Array.isArray(rows)) {
-        result.failures.push({ store, failure: "bd list returned malformed data" });
-        continue;
-      }
-      for (const row of rows) {
-        if (row === null || typeof row !== "object" || typeof row.id !== "string")
+    for (const actor of actors) {
+      try {
+        const env = claimEnvironment({ actor, store }, base);
+        const listed = await run(dirname7(store), listHeldArgs(actor), deadline, env);
+        if (!("output" in listed)) {
+          result.failures.push({ store, failure: listed.failure });
           continue;
-        if (row.assignee !== scope.actor || row.status !== "in_progress")
+        }
+        const rows = envelopeData(parseTrailingJson(listed.output));
+        if (!Array.isArray(rows)) {
+          result.failures.push({ store, failure: "bd list returned malformed data" });
           continue;
-        result.claims[`${store}\x00${row.id}`] = { id: row.id, actor: scope.actor, store };
+        }
+        for (const row of rows) {
+          if (row === null || typeof row !== "object" || typeof row.id !== "string")
+            continue;
+          if (row.assignee !== actor || row.status !== "in_progress")
+            continue;
+          result.claims[`${store}\x00${row.id}`] = { id: row.id, actor, store };
+        }
+      } catch (error) {
+        result.failures.push({ store, failure: error instanceof Error ? error.message : String(error) });
       }
-    } catch (error) {
-      result.failures.push({ store, failure: error instanceof Error ? error.message : String(error) });
     }
   }
   return result;

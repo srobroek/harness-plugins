@@ -40,6 +40,8 @@ if (process.env.DELIVERY_RECEIPTS_DIR === undefined) {
 process.env.GIT_CONFIG_GLOBAL = devNull
 process.env.GIT_CONFIG_NOSYSTEM = "1"
 for (const key of Object.keys(process.env)) if (isBeadsEnvKey(key)) delete process.env[key]
+// Beads actors name the machine (`actorHost`): a fixed label keeps expected actors the same on every machine.
+process.env.BEADS_NODE_ID = "testhost"
 
 // Ratchet: no test may reach the person's live Plannotator Inbox. The plugin's default Inbox runner refuses to spawn
 // `plannotator` while this is set (plugins/ratchet/pi-src/approvals-inbox.ts); a test that wants an Inbox injects a fake.

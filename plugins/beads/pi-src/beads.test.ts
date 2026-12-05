@@ -99,7 +99,7 @@ describe("tracked foreground handoff", () => {
     expect(await f.emit("tool_call", event, ctxFor(ROOT))).toBeUndefined()
     const result = await f.emit("tool_result", { ...event, details, content: [{ type: "text", text: "DONE" }] }, ctxFor(ROOT))
     expect(seen).toHaveLength(1)
-    expect(seen[0]?.slice(0, 3)).toEqual(["proj-123", store, "pi/root/child"])
+    expect(seen[0]?.slice(0, 3)).toEqual(["proj-123", store, "pi/testhost/root/child"])
     expect(input.task).toContain(seen[0]?.[3] ?? "unreachable")
     if (verified) expect(result).toBeUndefined()
     else expect(result).toMatchObject({ isError: true, details: { handoff: "unverified" } })
@@ -187,12 +187,12 @@ describe("bash decision", () => {
     const { bash } = setup()
     const { result, command } = await bash("ls")
     expect(result).toBeUndefined()
-    expect(command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/root'; ls")
+    expect(command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/testhost/root'; ls")
   })
 
   test("a child writes under its own actor below its root", async () => {
     const { bash } = setup()
-    expect((await bash("ls", CHILD)).command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/root/child'; ls")
+    expect((await bash("ls", CHILD)).command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/testhost/root/child'; ls")
   })
 
   test("the session's store is pinned ahead of the command", async () => {
@@ -234,7 +234,7 @@ describe("bash decision", () => {
     setupBeadsPi(fake.pi, deps)
     const event = { type: "tool_call", toolName: "bash", toolCallId: "dup-1", input: { command: "ls" } }
     await fake.emit("tool_call", event, ctxFor({ id: "dedupe" }))
-    expect(event.input.command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/dedupe'; ls")
+    expect(event.input.command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/testhost/dedupe'; ls")
   })
 
   test("the result carries bd's contention hint", async () => {
@@ -289,7 +289,7 @@ describe("beads_preflight tool", () => {
       ["actor-identity", "pass"],
     ])
     expect(result?.content[1]).toEqual({ type: "text", text: "No beads check has a safe automatic fix; --apply performed no mutation." })
-    expect(seen[0]?.BD_ACTOR).toBe("pi/root/child")
+    expect(seen[0]?.BD_ACTOR).toBe("pi/testhost/root/child")
   })
 
   test("an unknown check id is a tool error", async () => {
@@ -349,7 +349,7 @@ describe("Beads surface without a store", () => {
     expect(f.tools.filter((tool) => beadsTools.includes(tool.name)).every((tool) => tool.prepareLoadout !== undefined)).toBe(true)
     expect(await startRun(f)).toEqual(["rust"])
     expect(declared(f)).toEqual(["read", "bash"])
-    expect((await f.bash("ls")).command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/root'; ls")
+    expect((await f.bash("ls")).command).toBe("unset BEADS_ACTOR; export BD_ACTOR='pi/testhost/root'; ls")
   })
 
   test("a store: the tools stay declared and the skill stays listed", async () => {
@@ -461,7 +461,7 @@ describe("beads_slice tool", () => {
     await expect(tool?.execute("t-s1", { action: "check" }, undefined, undefined, ctxFor(CHILD) as never)).rejects.toThrow(
       "does not use release slices",
     )
-    expect(seen[0]).toBe("pi/root/child")
+    expect(seen[0]).toBe("pi/testhost/root/child")
   })
 
   test("a readiness-only cut answers with its blockers instead of failing", async () => {
