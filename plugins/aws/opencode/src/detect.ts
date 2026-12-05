@@ -31,8 +31,8 @@ const GO_AWS = /github\.com\/aws\/(?:aws-sdk-go|aws-cdk-go)|pulumi-aws/
 
 function templateMarksAws(directory: string, name: string): boolean {
   if (/\.tf$/.test(name)) return TERRAFORM_AWS.test(readSmall(join(directory, name)) ?? "")
-  if (/^(?:template|.*\.cfn|.*cloudformation.*|.*\.template)\.(?:ya?ml|json)$/i.test(name))
-    return CLOUDFORMATION.test(readSmall(join(directory, name)) ?? "")
+  // Any YAML or JSON file: a template's name is free, and the bounded content check decides.
+  if (/\.(?:ya?ml|json)$/i.test(name)) return CLOUDFORMATION.test(readSmall(join(directory, name)) ?? "")
   return false
 }
 

@@ -43,7 +43,7 @@ does not start two `uvx` processes in every project. It checks, without recursin
 - `cdk.json`, `cdk.context.json`, `samconfig.*`, `.aws-sam/`, `serverless.{yml,yaml,ts}`,
   `amplify/backend.ts`, `amplify/.config`, `copilot/.workspace`, `.chalice/`,
   `buildspec.yml` or `appspec.yml`
-- a `*.tf` file naming the AWS provider, or a CloudFormation or SAM template, at the
+- a `*.tf` file naming the AWS provider, or a CloudFormation or SAM template (any `.yaml`, `.yml` or `.json` file with a template marker), at the
   root or in `infra/`, `infrastructure/`, `terraform/`, `iac/`, `deploy/`,
   `cloudformation/` or `cfn/`
 - a Pulumi stack file with `aws:` config
