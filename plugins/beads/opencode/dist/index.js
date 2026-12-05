@@ -1067,6 +1067,11 @@ class GateRefusal extends Error {
     this.name = "GateRefusal";
     this.gate = gate;
   }
+  static verbatim(gate, text) {
+    const refusal = new GateRefusal(gate, text);
+    refusal.message = text;
+    return refusal;
+  }
 }
 var HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function actorHost(env = process.env, hostname = osHostname) {
@@ -2893,7 +2898,20 @@ function bare(word) {
   return plain(word) && !word.quoted;
 }
 function plainAndList(items) {
-  return items.every((item) => item.kind === "operator" ? item.operator === "&&" : !groupingWord(item.words[0]?.value ?? "") && item.words[0]?.value !== "!");
+  return items.some((item) => item.kind === "operator" && item.operator === "&&") && items.every((item) => item.kind === "operator" ? item.operator === "&&" : !groupingWord(item.words[0]?.value ?? "") && item.words[0]?.value !== "!");
+}
+function laterCommandsOrdinary(items, index, source) {
+  return items.slice(index + 1).every((item) => {
+    if (item.kind !== "command")
+      return true;
+    const shape = shapeOf(item, source);
+    if (shape.kind !== "other")
+      return false;
+    const head = shape.head;
+    if (head === undefined)
+      return true;
+    return !head.expands && !head.value.includes("/") && SHELL_RUNNING[commandName(head)] !== true;
+  });
 }
 var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
 function groupingWord(word) {
@@ -2955,7 +2973,7 @@ function exemptNameOnly(shape, command, source, context) {
   const name = head.value;
   if (name === "cd" || name === "pushd") {
     const dir = args[0];
-    if (!plainAndList(context.items))
+    if (!plainAndList(context.items) || !laterCommandsOrdinary(context.items, context.index, source))
       return false;
     if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-"))
       return false;
@@ -2997,7 +3015,7 @@ function launchOf(shape, command, source, context) {
     return;
   const { head, args } = shape;
   const runsScript = head !== undefined && bare(head) && SCRIPT_SHELLS[head.value] === true && !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) && args.some((word) => !word.value.startsWith("-"));
-  return runsScript && "part" in problem ? { part: problem.part, fix: SCRIPT_FIX } : problem;
+  return runsScript && "part" in problem ? { part: `the script given to \`${head.value}\` may run \`bd\`, and the lock cannot see what a script runs`, fix: SCRIPT_FIX } : problem;
 }
 function mainLaunchOf(shape, command, source) {
   const { head, args } = shape;
@@ -6537,6 +6555,9 @@ var BINARY_HOOKS_NOTE = "# Beads hooks skipped to keep the existing (binary) Git
 function block(gate, cause, resolution = "inspect the command and retry") {
   return { kind: "block", gate, cause, resolution };
 }
+function blockVerbatim(gate, refusal) {
+  return { kind: "block", gate, cause: refusal, resolution: "", refusal };
+}
 function withActorPrefix(command, actor) {
   return `unset BEADS_ACTOR; export BD_ACTOR='${actor.replaceAll("'", "'\\''")}'; ${command}`;
 }
@@ -6582,7 +6603,7 @@ async function decide(original, cwd, deps) {
   if (on("bd-embedded-write-lock")) {
     const embedded = await decideEmbeddedWrite(parsed, cwd, deps.env, deps.callID, deadline, deps.runnerLookup ?? embeddedWriteRunner, writeWaitFromOptions(options), targets.plan);
     if (embedded?.kind === "block")
-      return block("bd-embedded-write-lock", embedded.reason);
+      return blockVerbatim("bd-embedded-write-lock", embedded.reason);
     if (embedded?.kind === "rewrite")
       command = embedded.command;
   }
@@ -7840,7 +7861,7 @@ async function setupBeads(ctx, deps = {}) {
       runnerLookup: deps.runnerLookup
     });
     if (decision.kind === "block")
-      throw new GateRefusal(decision.gate, decision.cause, decision.resolution);
+      throw decision.refusal === undefined ? new GateRefusal(decision.gate, decision.cause, decision.resolution) : GateRefusal.verbatim(decision.gate, decision.refusal);
     if (decision.command !== call.command)
       event.input = { ...event.input, command: decision.command };
     if (actor !== undefined) {

@@ -119,9 +119,9 @@ Reads pass in these cases. The runner checks every write's store path again just
 
 The lock refuses only what it cannot wrap in its runner, because two unserialised writers
 corrupt an embedded store. Its standard is to protect against honest mistakes and agents taking the
-wrong action, not against deliberate evasion. Every refusal ends with the same sentence: do not work
-around the refusal with a wrapper, `eval`, a substitution, another tool or a subagent; use the safe
-form, or ask the user for permission. Each rule catches an honest mistake:
+wrong action, not against deliberate evasion. Every refusal ends with the same sentence, in OpenCode, pi and Claude Code alike, with no
+retry or disable advice after it: do not work around the refusal with a wrapper, `eval`, a
+substitution, another tool or a subagent; use the safe form, or ask the user for permission. Each rule catches an honest mistake:
 
 | Refused | The mistake it catches |
 | --- | --- |
@@ -146,16 +146,19 @@ shell runner (`xargs`, `parallel`, `watch`, `source`, `eval`) or an expanded com
   `blame`, `checkout`, `restore`, `add`, `rm`, `mv` and `grep` can run a filter or pager on the
   paths, `git diff` without `--no-ext-diff` can run an external diff on them, and `git bd close x`
   and `git log bd` run or hand over `bd`; all of those are still refused.
-- **`cd` and `pushd`.** One operand and no option, as an element of a plain `&&` list: no `;`, `||`,
-  `|`, `&` or newline, and no `if`, loop, group, subshell or `!` anywhere on the line. No word `bd`
-  may appear in a later command of the list. `cd bd && ls` passes. `cd bd; ls`, `cd bd || ls`,
-  `if true; then cd bd; fi`, `cd bd && bd close x` and `cd /missing/bd; bd close x` are still
-  refused, because a skipped, failed or `CDPATH`-resolved `cd` leaves the next command in another
-  directory.
+- **`cd` and `pushd`.** One operand and no option, as an element of a plain `&&` list: the line has
+  at least one `&&`, no `;`, `||`, `|`, `&` or newline, and no `if`, loop, group, subshell or `!`.
+  No word `bd` may appear in a later command of the list, and every later command must be an
+  ordinary one: not a shell, `xargs`, `source` or `.`, and not a command word that is a path
+  (`./x`, `/x/y`, `x/y`) or an expansion. `cd bd && ls` passes. A lone `cd bd`, `cd bd; ls`,
+  `cd bd || ls`, `if true; then cd bd; fi`, `cd bd && bd close x`, `cd /missing/bd; bd close x`
+  and `cd /opt/bd && sh ./install.sh` are still refused, because a skipped, failed or
+  `CDPATH`-resolved `cd` leaves the next command in another directory, where a script or program
+  found there would run.
 
 A script is not exempt. `sh /opt/bd/install.sh`, `bash ./bd` and `zsh ./x.sh` with a `bd` word in the
-path are refused as main refuses them, because the lock cannot tell what the script runs. The refusal
-says what to do instead: run the script's other steps with `bash -c '...'` and make each `bd` call its
+path are refused as main refuses them, because the lock cannot tell what the script runs; the refusal
+says so, and does not call the path inline shell source. It says what to do instead: run the script's other steps with `bash -c '...'` and make each `bd` call its
 own simple command, or ask the user to run the script outside the agent. A path that only has `bd` as
 part of a longer name, such as `sh /path/with/bd-tools/x.sh`, was never refused.
 

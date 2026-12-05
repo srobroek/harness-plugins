@@ -277,7 +277,9 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
       deadline,
       runnerLookup: deps.runnerLookup,
     })
-    if (decision.kind === "block") throw new GateRefusal(decision.gate, decision.cause, decision.resolution)
+    if (decision.kind === "block") throw decision.refusal === undefined
+        ? new GateRefusal(decision.gate, decision.cause, decision.resolution)
+        : GateRefusal.verbatim(decision.gate, decision.refusal)
     if (decision.command !== call.command) event.input = { ...(event.input as object), command: decision.command }
     if (actor !== undefined) {
       // Remember where this subagent works, so its end can ask bd what it holds under its actor.

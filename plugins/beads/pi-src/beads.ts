@@ -29,7 +29,7 @@ import {
   readOverviewParams,
   runOverview,
 } from "../opencode/src/overview.ts"
-import { actorEnvironment, decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "../opencode/src/shell-gates.ts"
+import { actorEnvironment, decideShell, refusalText, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "../opencode/src/shell-gates.ts"
 import { pinnedEnvironment, selectionExports, selectStore, withoutInheritedPin } from "../opencode/src/store-pin.ts"
 import { beadsSurfaceFor } from "../opencode/src/surface.ts"
 import { isSubagentChild, piActor, sessionLineage } from "../shared/pi-session.ts"
@@ -244,7 +244,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
       deadline: now() + TOOL_CALL_BUDGET_MS,
       runnerLookup: deps.runnerLookup ?? (() => embeddedWriteRunner(EXTENSION_DIR)),
     })
-    if (decision.kind === "block") return { block: true, reason: `${decision.cause}; ${decision.resolution}. (beads gate ${decision.gate})` }
+    if (decision.kind === "block") return { block: true, reason: refusalText(decision) }
     input.command = [...selectionExports(selection), decision.command].join("\n")
     pending.set(callID, { advisories: decision.advisories })
     return undefined

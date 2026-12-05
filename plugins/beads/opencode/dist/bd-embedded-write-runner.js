@@ -1090,6 +1090,11 @@ class GateRefusal extends Error {
     this.name = "GateRefusal";
     this.gate = gate;
   }
+  static verbatim(gate, text) {
+    const refusal = new GateRefusal(gate, text);
+    refusal.message = text;
+    return refusal;
+  }
 }
 var HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function actorHost(env = process.env, hostname = osHostname) {
@@ -2654,7 +2659,20 @@ function bare(word) {
   return plain(word) && !word.quoted;
 }
 function plainAndList(items) {
-  return items.every((item) => item.kind === "operator" ? item.operator === "&&" : !groupingWord(item.words[0]?.value ?? "") && item.words[0]?.value !== "!");
+  return items.some((item) => item.kind === "operator" && item.operator === "&&") && items.every((item) => item.kind === "operator" ? item.operator === "&&" : !groupingWord(item.words[0]?.value ?? "") && item.words[0]?.value !== "!");
+}
+function laterCommandsOrdinary(items, index, source) {
+  return items.slice(index + 1).every((item) => {
+    if (item.kind !== "command")
+      return true;
+    const shape = shapeOf(item, source);
+    if (shape.kind !== "other")
+      return false;
+    const head = shape.head;
+    if (head === undefined)
+      return true;
+    return !head.expands && !head.value.includes("/") && SHELL_RUNNING[commandName(head)] !== true;
+  });
 }
 var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
 function groupingWord(word) {
@@ -2716,7 +2734,7 @@ function exemptNameOnly(shape, command, source, context) {
   const name = head.value;
   if (name === "cd" || name === "pushd") {
     const dir = args[0];
-    if (!plainAndList(context.items))
+    if (!plainAndList(context.items) || !laterCommandsOrdinary(context.items, context.index, source))
       return false;
     if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-"))
       return false;
@@ -2758,7 +2776,7 @@ function launchOf(shape, command, source, context) {
     return;
   const { head, args } = shape;
   const runsScript = head !== undefined && bare(head) && SCRIPT_SHELLS[head.value] === true && !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) && args.some((word) => !word.value.startsWith("-"));
-  return runsScript && "part" in problem ? { part: problem.part, fix: SCRIPT_FIX } : problem;
+  return runsScript && "part" in problem ? { part: `the script given to \`${head.value}\` may run \`bd\`, and the lock cannot see what a script runs`, fix: SCRIPT_FIX } : problem;
 }
 function mainLaunchOf(shape, command, source) {
   const { head, args } = shape;

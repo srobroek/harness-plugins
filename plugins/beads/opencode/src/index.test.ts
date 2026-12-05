@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { NO_WORKAROUND } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
 import { SLICE_TOOL } from "../../shared/slice.ts"
@@ -46,6 +47,27 @@ type Before = { tool: string; sessionID: string; agent: string; messageID: strin
 function shellCall(command: string, sessionID = "ses_root", id = "call_1"): Before {
   return { tool: "shell", sessionID, agent: "general", messageID: "msg_1", id, input: { command } }
 }
+
+describe("write-lock refusal", () => {
+  test("reaches OpenCode ending with the no-workaround sentence, with no disable advice after it", async () => {
+    const project = scratch(true)
+    writeFileSync(join(project, ".beads", "metadata.json"), "{}")
+    const { fake, cleanup } = await start(project, {
+      env: { ...quietEnv, BEADS_DIR: join(project, ".beads") },
+      runnerLookup: () => ({ interpreter: "/opt/bun", script: "/opt/runner.ts" }),
+    })
+    let message = ""
+    try {
+      await fake.fire.tool("execute.before", shellCall("echo $(bd close proj-1)"))
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error)
+    }
+    await cleanup()
+    expect(message).toContain("The Beads write lock cannot run this command")
+    expect(message.endsWith(NO_WORKAROUND)).toBe(true)
+    expect(message).not.toContain("Disable:")
+  })
+})
 
 describe("plugin definition", () => {
   test("has the srobroek.beads id and disposes every registration", async () => {

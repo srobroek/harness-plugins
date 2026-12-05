@@ -1273,13 +1273,33 @@ function bare(word: ShellWord | undefined): word is ShellWord {
 }
 
 /**
- * Whether the command line is a plain `&&` list: every operator is `&&`, and no command opens or closes a group,
- * loop, condition or case. A `;`, `||`, `|`, `&` or newline, an `if`, a loop or a group anywhere makes it not plain.
+ * Whether the command line is a plain `&&` list: at least one `&&`, every operator is `&&`, and no command opens or
+ * closes a group, loop, condition or case. A `;`, `||`, `|`, `&` or newline, an `if`, a loop or a group anywhere
+ * makes it not plain, and so does a line with no `&&` at all.
  */
 function plainAndList(items: ShellScan["items"]): boolean {
-  return items.every((item) =>
-    item.kind === "operator" ? item.operator === "&&" : !groupingWord(item.words[0]?.value ?? "") && item.words[0]?.value !== "!",
+  return (
+    items.some((item) => item.kind === "operator" && item.operator === "&&") &&
+    items.every((item) =>
+      item.kind === "operator" ? item.operator === "&&" : !groupingWord(item.words[0]?.value ?? "") && item.words[0]?.value !== "!",
+    )
   )
+}
+
+/**
+ * Whether every command after `index` in the list is an ordinary command: not a shell, a shell runner, `source`
+ * or `.`, and its command word is not a path (`./x`, `/x/y`, `x/y`) or an expansion. After a `cd` into a
+ * directory that holds a `bd` word, only an ordinary command is known not to run something found there.
+ */
+function laterCommandsOrdinary(items: ShellScan["items"], index: number, source: string): boolean {
+  return items.slice(index + 1).every((item) => {
+    if (item.kind !== "command") return true
+    const shape = shapeOf(item, source)
+    if (shape.kind !== "other") return false
+    const head = shape.head
+    if (head === undefined) return true
+    return !head.expands && !head.value.includes("/") && SHELL_RUNNING[commandName(head)] !== true
+  })
 }
 
 /** Where an exempt command sits: its command line's items and its place in them. */
@@ -1347,7 +1367,8 @@ function extDiffOption(word: string): boolean {
  *    `diff` with `--no-ext-diff` and without `--ext-diff`, `status` and `ls-files`. `blame`, `checkout`,
  *    `restore`, `add`, `rm`, `mv` and `grep` can run filters or a pager on the paths and are not exempt.
  * 2. `cd <dir>` or `pushd <dir>` with one operand and no option, as an element of a plain `&&` list (see
- *    {@link plainAndList}), when no `bd` word appears later in the line.
+ *    {@link plainAndList}), when no `bd` word appears later in the line and every later command is an
+ *    ordinary one ({@link laterCommandsOrdinary}).
  *
  * A script (`sh /opt/bd/install.sh`) is not exempt: the lock cannot tell what it runs, so it keeps its
  * refusal, and nothing here touches the filesystem.
@@ -1363,7 +1384,7 @@ function exemptNameOnly(shape: OtherShape, command: SimpleCommand, source: strin
   const name = head.value
   if (name === "cd" || name === "pushd") {
     const dir = args[0]
-    if (!plainAndList(context.items)) return false
+    if (!plainAndList(context.items) || !laterCommandsOrdinary(context.items, context.index, source)) return false
     if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-")) return false
     const ends = [...command.words, ...command.redirects].map((word) => word.end)
     return !mentionsBd(source.slice(Math.max(...ends)))
@@ -1406,7 +1427,9 @@ function launchOf(shape: OtherShape, command: SimpleCommand, source: string, con
     SCRIPT_SHELLS[head.value] === true &&
     !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) &&
     args.some((word) => !word.value.startsWith("-"))
-  return runsScript && "part" in problem ? { part: problem.part, fix: SCRIPT_FIX } : problem
+  return runsScript && "part" in problem
+    ? { part: `the script given to \`${head.value}\` may run \`bd\`, and the lock cannot see what a script runs`, fix: SCRIPT_FIX }
+    : problem
 }
 
 /** The lock's own decision on a non-`bd` command, before any exemption. */

@@ -32,10 +32,8 @@ symlinkSync("/dev/stdin", join(ROOT, "fifos/bd/stdin"))
 
 /** Commands main refuses because of a name or path, which the exact shapes of `exemptNameOnly` now pass. */
 const EXEMPT: string[] = [
-  "cd bd",
   "cd bd && ls",
   "cd bd && ls && pwd",
-  "pushd bd",
   "cd ./bd && ls",
   "cd ../bd && ls",
   `cd ${ROOT}/bd-dir/bd && ls`,
@@ -125,7 +123,23 @@ const FIXED: string[] = [
   `dash ${ROOT}/scripts/bd/x.sh`,
   `sh ${ROOT}/links/bd`,
   `sh ${ROOT}/bd > bd.log`,
-  // cd only passes in a plain && list: each of these equals main
+  // cd only passes in a plain && list, before ordinary commands: each of these equals main
+  "cd bd",
+  "pushd bd",
+  "cd ./bd",
+  "cd /opt/bd && sh ./install.sh",
+  "cd /opt/bd && bash install.sh",
+  "cd /opt/bd && ./install.sh",
+  "cd /opt/bd && /opt/bd/install.sh",
+  "cd /opt/bd && x/install.sh",
+  "cd /opt/bd && source ./env.sh",
+  "cd /opt/bd && . ./env.sh",
+  "cd /opt/bd && xargs sh",
+  "cd /opt/bd && ls && sh install.sh",
+  "cd /opt/bd && ls && ./install.sh",
+  "cd bd && eval ls",
+  "cd bd && $CMD",
+  "cd bd && ls && cd .. && ./x",
   "cd bd && git status -- bd",
   "cd bd; ls",
   "cd /x/bd; ls",

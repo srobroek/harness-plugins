@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { NO_WORKAROUND } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { commandResult, type PreflightDeps } from "../shared/preflight.ts"
 import type { SliceDeps } from "../shared/slice.ts"
 import { BEADS_PI_TOOLS, type BeadsPiDeps, keptAlive, setupBeadsPi } from "./beads.ts"
@@ -247,6 +248,19 @@ describe("bash decision", () => {
     )) as { content: Array<{ text: string }> }
     expect(result.content).toHaveLength(2)
     expect(result.content[1]?.text).toContain("embedded-store contention")
+  })
+})
+
+describe("write-lock refusal", () => {
+  test("ends with the no-workaround sentence, with nothing after it", async () => {
+    const locked = join(repo, "locked")
+    mkdirSync(join(locked, ".beads"), { recursive: true })
+    writeFileSync(join(locked, ".beads", "metadata.json"), "{}")
+    const { bash } = setup()
+    const { result } = await bash("echo $(bd close proj-1)", { ...ROOT, cwd: locked })
+    expect(result?.block).toBe(true)
+    expect(result?.reason).toContain("The Beads write lock cannot run this command")
+    expect(result?.reason?.endsWith(NO_WORKAROUND)).toBe(true)
   })
 })
 
