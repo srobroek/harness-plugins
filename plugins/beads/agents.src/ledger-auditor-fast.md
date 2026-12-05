@@ -1,5 +1,5 @@
 ---
-description: "Cheap-tier beads-hygiene auditor: judges one lens's candidates (status, stale, metadata, duplicates) read-only; returns findings JSON."
+description: "Cheap-tier Beads hygiene auditor: judges one lens's candidates (status, stale, metadata, duplicates) read-only; returns findings JSON."
 x-omp-shell: "it reads the ledger with bd read verbs and checks PRs with gh reads"
 mode: subagent
 hidden: true

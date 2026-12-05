@@ -55,11 +55,6 @@ const SUBAGENT_TOOL = "subagent"
 
 /** The skills this plugin ships, each in `skills/<name>/SKILL.md`. */
 export const SKILL_NAMES = [
-  "beads-ledger",
-  "beads-evidence",
-  "beads-setup",
-  "beads-contention-retry",
-  "beads-preflight",
   "beads-guide",
 ] as const
 

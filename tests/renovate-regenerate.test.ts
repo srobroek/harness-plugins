@@ -68,7 +68,7 @@ test.each([
   "plugins/aws/opencode/.mcp.json",
   "plugins/aws/claude/.mcp.json",
   "plugins/repomix/opencode/dist/index.js",
-  "plugins/beads/claude/skills/beads-preflight/SKILL.md",
+  "plugins/beads/claude/skills/beads-guide/references/preflight.md",
   "plugins/aws/opencode/package.json",
   "plugins/aws/omp/plugin.json",
   "plugins/aws/omp/generated.json",

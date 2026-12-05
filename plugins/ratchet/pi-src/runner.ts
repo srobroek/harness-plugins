@@ -128,6 +128,11 @@ export type RunnerConfig = {
    */
   checkout?: (arm: Required<Arm>) => void | Promise<void>
   /**
+   * Called with the scored rows of every execution that ran, including one that was aborted or timed
+   * out and so is not published. Spend is counted from these, so it survives a rerun that replaces rows.
+   */
+  onSpend?: (rows: ResultRow[]) => void
+  /**
    * Write this measurement's rows, traces and logs under `<runDir>/.staging/<stage>` instead of the
    * variants' own files. A stopped or failed measurement then leaves the prior results untouched, and
    * a retry with the same `stage` resumes the staged slots. `promoteStage` makes the result current;
@@ -179,7 +184,7 @@ const MAX_CAPTURE_BYTES = 5_000_000
 const MAX_PARTIAL_LINE = 65_536
 
 /** A directory name for a case id: readable, and distinct ids never share one. */
-const caseSegment = (id: string): string =>
+export const caseSegment = (id: string): string =>
   `${id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 60)}-${createHash("sha256").update(id).digest("hex").slice(0, 12)}`
 
 /** Signal the process group of a child this runner started, never any other process. */
@@ -349,7 +354,13 @@ function runProcess(
   })
 }
 
-type Outcome = { rows: ResultRow[]; errors: ErrorRow[]; issues: RowIssue[] }
+type Outcome = {
+  rows: ResultRow[]
+  errors: ErrorRow[]
+  issues: RowIssue[]
+  /** Valid cost-bearing rows of an execution that is not scored (a timeout): charged, never published. */
+  chargeOnly?: ResultRow[]
+}
 
 /** Turn one finished execution into rows. Pure over its inputs apart from reading the output files. */
 function collectOutcome(slots: Slot[], batch: boolean, outDir: string, exit: Exit, wallS: number): Outcome {
@@ -361,7 +372,17 @@ function collectOutcome(slots: Slot[], batch: boolean, outDir: string, exit: Exi
   }
   if (exit.timedOut) {
     failAll("timeout", "execution exceeded its time limit")
-    return { rows, errors, issues }
+    // A harness that wrote its result and then hung still spent the money: charge those rows, keep the slot timed out.
+    const written = join(outDir, "results.jsonl")
+    let chargeOnly: ResultRow[] = []
+    if (existsSync(written)) {
+      try {
+        chargeOnly = parseResultRows(readFileSync(written, "utf8"), slots).rows
+      } catch {
+        // An unreadable file has no cost to charge.
+      }
+    }
+    return { rows, errors, issues, chargeOnly }
   }
   const resultsPath = join(outDir, "results.jsonl")
   const errorsPath = join(outDir, "errors.jsonl")
@@ -560,7 +581,7 @@ function scoredSlots(runDir: string, variant: string): Set<string> {
 }
 
 /** Trace findings recorded by earlier calls, by variant. */
-function loadTraceFindings(runDir: string, variants: readonly string[]): TraceFinding[] {
+export function loadTraceFindings(runDir: string, variants: readonly string[]): TraceFinding[] {
   const found: TraceFinding[] = []
   for (const variant of variants) {
     const file = join(runDir, variant, "traces.jsonl")
@@ -1314,6 +1335,10 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
       const wallS = (performance.now() - started) / 1000
       writeFileSync(join(outDir, "stdout.log"), exit.stdout)
       writeFileSync(join(outDir, "stderr.log"), exit.stderr)
+      outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
+      // Whatever the execution reported cost money, even when its rows are not kept.
+      const charged = [...outcome.rows, ...(outcome.chargeOnly ?? [])]
+      if (charged.length > 0) cfg.onSpend?.(charged)
       // A trace in a case that must not have one counts even when the execution was cut short.
       for (const c of unit.cases) {
         if (trace.has(c)) continue
@@ -1325,7 +1350,6 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
         out.stopped = true
         return
       }
-      outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
     }
     const done = outcome
     const replace = <T extends Slot>(list: T[] | undefined, fresh: T[]): T[] => [

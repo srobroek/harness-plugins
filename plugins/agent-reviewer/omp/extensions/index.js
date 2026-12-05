@@ -507,6 +507,8 @@ var FORGE_READS = [
   new RegExp(`^gh pr diff ${NUMBER} --repo ${REPO}$`)
 ];
 var COMMAND_REASON = "blocked by agent-reviewer: pr-reviewer runs only `gh pr view <number> --repo <owner>/<name> --json <fields>` " + "and `gh pr diff <number> --repo <owner>/<name>`, one command per call. Report anything else as an evidence gap.";
+var TOOL_REASON = "blocked by agent-reviewer: pr-reviewer may use only its two gh reads (bash) and skill-file reads. " + "Edit, write, search, MCP and every other inherited tool are refused. Report the gap as missing evidence.";
+var ALLOWED_OTHER_TOOLS = new Set(["contact_supervisor"]);
 var READ_REASON = "blocked by agent-reviewer: pr-reviewer reads only the skill files listed in its prompt, never repository " + "or other local files. Review from the two gh reads.";
 function skillDirectories(systemPrompt) {
   const block = /<available_skills>([\s\S]*?)<\/available_skills>/.exec(systemPrompt)?.[1] ?? "";
@@ -542,13 +544,12 @@ function prReviewerBlockReason(event, systemPrompt, cwd, home = homedir(), realp
     }
     return skillDirectories(systemPrompt).some((dir) => within(target, dir, realpath)) ? undefined : READ_REASON;
   }
-  return;
+  return ALLOWED_OTHER_TOOLS.has(event.toolName) ? undefined : TOOL_REASON;
 }
 function registerPrReviewerGate(pi) {
   pi.on("tool_call", (event, ctx) => {
-    const header = ctx.sessionManager?.getHeader?.();
     const prompt = ctx.getSystemPrompt?.() ?? "";
-    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, typeof header?.parentSession === "string"))
+    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, true))
       return;
     const reason = prReviewerBlockReason(event, prompt, ctx.cwd);
     return reason ? { block: true, reason } : undefined;

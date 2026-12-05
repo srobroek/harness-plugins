@@ -121,7 +121,7 @@ already covers a story's design, close its design step with a note naming plan.m
 ## Release slices
 
 When `bd config get release.model` prints `rc`, the ledger plans each release as
-slices. Read the beads plugin's `beads-ledger` skill, `references/release-slices.md`,
+slices. Read the beads plugin's `beads-guide` skill, `references/release-slices.md`,
 first. For a spec, that means:
 
 - Create the spec's feature epic and run root with `release:backlog` when no slice

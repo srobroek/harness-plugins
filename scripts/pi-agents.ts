@@ -11,6 +11,8 @@ export type PiAgent = {
   id: string
   /** The `tools` allowlist: tool names, `mcp:` selectors and extension paths. */
   tools: string[]
+  /** Whether the frontmatter has a `tools` key at all; shipped agents must not. */
+  hasToolsKey: boolean
   /** `subagentOnlyExtensions`: `npm:<package>` or a path relative to the shipped `pi/agents/` file. */
   extensions: string[]
   /** `skills`: the skills pi-subagents gives the child, whatever `inheritSkills` says. */
@@ -70,6 +72,7 @@ export function piAgents(plugins: string): PiAgent[] {
         plugin: file.split("/")[0] as string,
         id: path.basename(file, ".pi.md"),
         tools: list(data.tools),
+        hasToolsKey: "tools" in data,
         extensions: list(data.subagentOnlyExtensions),
         skills: list(data.skills),
         inheritSkills: data.inheritSkills === true,

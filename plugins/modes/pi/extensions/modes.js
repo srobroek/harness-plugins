@@ -2389,7 +2389,12 @@ ${role(mode)}`;
     if (state.mode !== undefined)
       pending = [entering(state.mode)];
   });
-  pi.on("before_agent_start", () => {
+  pi.on("before_agent_start", (_event, ctx) => {
+    try {
+      const active = pi.getActiveTools();
+      if (activeMode(ctx).child && !active.includes(STATUS_TOOL))
+        pi.setActiveTools([...active, STATUS_TOOL]);
+    } catch {}
     if (pending.length === 0)
       return;
     const content = pending.join(`

@@ -41,6 +41,10 @@ process.env.GIT_CONFIG_GLOBAL = devNull
 process.env.GIT_CONFIG_NOSYSTEM = "1"
 for (const key of Object.keys(process.env)) if (isBeadsEnvKey(key)) delete process.env[key]
 
+// Ratchet: no test may reach the person's live Plannotator Inbox. The plugin's default Inbox runner refuses to spawn
+// `plannotator` while this is set (plugins/ratchet/pi-src/approvals-inbox.ts); a test that wants an Inbox injects a fake.
+process.env.RATCHET_NO_LIVE_INBOX = "1"
+
 /**
  * The files `@opentui/solid`'s Bun plugin handles: JSX sources, and the `solid-js`
  * server builds it swaps for the client builds. A file this matches that the upstream

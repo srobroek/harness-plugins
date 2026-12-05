@@ -2,7 +2,6 @@
 name: adversarial-challenger
 description: "Read-only challenger that stress-tests a claim, plan, design or decision and returns evidence-backed counter-arguments."
 acceptanceRole: read-only
-tools: read, grep, find, ls, bash, web_search, fetch_content, get_search_content, source_check, symbol_search, module_report, project_report, read_symbol, read_enclosing, ast_grep_search, ast_grep_outline, lens_diagnostics, pi_lens_activate_tools
 subagentOnlyExtensions: npm:pi-web-access, npm:pi-lens
 skills: quality-code-design, quality-code-policy, quality-testing, quality-test-audit, quality-profiling, lang-go, lang-python, lang-rust, lang-typescript, architecture-guide
 inheritProjectContext: true
@@ -28,7 +27,7 @@ Pi-lens keeps `ast_grep_search` and `ast_grep_outline` inactive until you call `
 
 ## Output file
 
-You have no write tool. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention that you cannot, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
+Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
 
 ## Output
 

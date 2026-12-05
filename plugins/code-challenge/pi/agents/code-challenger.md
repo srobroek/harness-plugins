@@ -2,7 +2,6 @@
 name: code-challenger
 description: "Read-only advisory challenger for one lens or a whole target: finds simplification, performance, stability and structure wins with evidence."
 acceptanceRole: read-only
-tools: read, ls, grep, find, bash, challenge_scan, challenge_lib_facts, symbol_search, module_report, project_report, read_symbol, read_enclosing, ast_grep_search, ast_grep_outline, lens_diagnostics, pi_lens_activate_tools, web_search, fetch_content, get_search_content, source_check, quality_test_summarize, quality_test_compare, repomix_pack, dep_scan, version_gap_scan, mcp:context7
 subagentOnlyExtensions: ../extensions/index.js, npm:pi-lens, npm:pi-web-access, npm:@srobroek/pi-code-quality, npm:@srobroek/pi-repomix, npm:@srobroek/pi-dep-update, npm:@srobroek/pi-whats-new
 skills: code-challenge
 inheritSkills: true
@@ -90,7 +89,7 @@ NOT Recommend a library without its licence and its CVE state from a cited sourc
 
 ## Output file
 
-You have no write tool. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention that you cannot, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
+Do not edit, write or commit; you are read-only by instruction. When the task names an output file, your final reply becomes that file: pi-subagents saves it there. Never try to write the file yourself, even when told to; do not mention this instruction, and do not wrap the reply in a code fence. When the task asks for a file but names no output path, return the full content for the caller to save.
 
 ## Output
 
