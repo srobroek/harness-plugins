@@ -1,3 +1,9 @@
+## secret-store [2.0.4](https://github.com/srobroek/harness-plugins/compare/secret-store--v2.0.3...secret-store--v2.0.4) (2026-12-05)
+
+### Bug Fixes
+
+* **secret-store:** the partial-success recovery command keeps the approved config and directory ([#369](https://github.com/srobroek/harness-plugins/issues/369)) ([b63d0b3](https://github.com/srobroek/harness-plugins/commit/b63d0b3980ca5999227db105414b5e55c9db1bb7))
+
 ## secret-store [2.0.3](https://github.com/srobroek/harness-plugins/compare/secret-store--v2.0.2...secret-store--v2.0.3) (2026-12-05)
 
 ### Bug Fixes
