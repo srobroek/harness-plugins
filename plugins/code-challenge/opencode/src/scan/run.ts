@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs"
+import { accessSync, constants, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { extname, join, resolve } from "node:path"
+import { delimiter, extname, join, resolve } from "node:path"
 import { type Exec, MAX_STDERR_BYTES, MAX_STDOUT_BYTES, spawnTool } from "./exec.ts"
 import { detectLanguages, expandFiles, lstatOrNull, missingMarker, type Sample, sampleFiles } from "./files.ts"
 import { type GitState, gitListing, gitState, type Listing } from "./git.ts"
@@ -26,6 +26,21 @@ import {
 
 export { detectLanguages, expandFiles } from "./files.ts"
 export type { Exec }
+
+/** The first executable file called `name` on PATH (a name with a slash is taken as it is), or null. */
+export function whichOnPath(name: string): string | null {
+  const candidates = name.includes("/") ? [name] : (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join(dir, name))
+  for (const candidate of candidates) {
+    try {
+      if (!statSync(candidate).isFile()) continue
+      accessSync(candidate, constants.X_OK)
+      return resolve(candidate)
+    } catch {
+      // not here
+    }
+  }
+  return null
+}
 
 export type ScanDeps = {
   exec?: Exec
@@ -147,7 +162,7 @@ async function prepare(input: ScanInput, deps: ScanDeps, signal?: AbortSignal): 
   const root = realpathSync(resolve(input.root ?? process.cwd()))
   if (!statSync(root).isDirectory()) throw new Error(`challenge_scan: root is not a directory: ${root}`)
   const exec = deps.exec ?? spawnTool
-  const which = deps.which ?? ((b: string) => Bun.which(b))
+  const which = deps.which ?? whichOnPath
   if (input.runId !== undefined && !validRunId(input.runId)) throw new Error(`challenge_scan: invalid runId "${input.runId}"`)
   const requested = input.files !== undefined && input.files.length > 0
   let files = requested ? expandFiles(root, input.files ?? []) : []

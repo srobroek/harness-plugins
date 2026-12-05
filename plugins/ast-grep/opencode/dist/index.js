@@ -167,8 +167,6 @@ function onPath(name, env = process.env, executable = isExecutable, platform = p
   return false;
 }
 function astGrepAvailable(env = process.env, executable = isExecutable, platform = process.platform) {
-  if ((env.AST_GREP_PATH ?? "").trim() !== "")
-    return true;
   return onPath("ast-grep", env, executable, platform);
 }
 var warned = false;

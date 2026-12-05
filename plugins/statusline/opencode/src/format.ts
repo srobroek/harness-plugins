@@ -205,17 +205,33 @@ export function modelName(name: string | undefined): string | undefined {
   return name?.replace(/^Claude /, "")
 }
 
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+const graphemes = (text: string): string[] => Array.from(segmenter.segment(text), (g) => g.segment)
+
+/** The longest run of whole graphemes from one end of `text` that measures within `max` columns (`budget` leaves room for a mark). */
+function clip(text: string, max: number, measure: Measure, from: "start" | "end", mark = ""): string {
+  let out = ""
+  const list = graphemes(text)
+  if (from === "end") list.reverse()
+  for (const g of list) {
+    const next = from === "start" ? out + g : g + out
+    if (measure(from === "start" ? next + mark : mark + next) > max) break
+    out = next
+  }
+  return out
+}
+
 /** Keeps the tail of a path within `max` columns, prefixed with an ellipsis. */
-export function truncatePath(path: string, max: number): string {
-  if (path.length <= max) return path
+export function truncatePath(path: string, max: number, measure: Measure = measureDefault): string {
+  if (measure(path) <= max) return path
   const parts = path.split("/")
   let out = ""
   for (let i = parts.length - 1; i >= 0; i--) {
     const next = out ? `${parts[i]}/${out}` : (parts[i] ?? "")
-    if (next.length + 2 > max) break
+    if (measure(next) + 2 > max) break
     out = next
   }
-  return out ? `…/${out}` : `…${path.slice(-(max - 1))}`
+  return out ? `…/${out}` : `…${clip(path, Math.max(0, max - 1), measure, "end")}`
 }
 
 /** A path as its faint parent directories and its bright leaf (omp's pathSpans). */
@@ -230,9 +246,7 @@ export function pathParts(path: string): Part[] {
 
 export function truncateEnd(text: string, max: number, measure: Measure = measureDefault): string {
   if (measure(text) <= max) return text
-  let out = text
-  while (out && measure(`${out}…`) > max) out = out.slice(0, -1)
-  return `${out.trimEnd()}…`
+  return `${clip(text, max, measure, "start", "…").trimEnd()}…`
 }
 
 /** FNV-1a: a stable index into the theme's categorical palette for a session. */
@@ -279,6 +293,7 @@ export function renderSegment(
   input: SegmentInput,
   pathMax: number,
   separator: SeparatorStyle = "powerline",
+  measure: Measure = measureDefault,
 ): Segment | undefined {
   const t = input.tokens
   const last = () => lastAssistantWithUsage(input.messages, input.revert)
@@ -300,10 +315,11 @@ export function renderSegment(
       case "agent":
         return input.agent ? [{ text: input.agent, tone: "dim" }] : undefined
       case "path":
-        return input.path ? pathParts(truncatePath(input.path, pathMax)) : undefined
+        return input.path ? pathParts(truncatePath(input.path, pathMax, measure)) : undefined
       case "git": {
         if (!input.branch) return undefined
-        const tone: Tone = input.dirty ? "warning" : "success"
+        // Green is a confirmed clean tree; an unknown count (failed or not yet loaded) stays neutral.
+        const tone: Tone = input.dirty === undefined ? "dim" : input.dirty > 0 ? "warning" : "success"
         const out: Part[] = separator === "powerline" ? [{ text: `${BRANCH_GLYPH} `, tone: "label" }] : []
         out.push({ text: input.branch, tone })
         if (input.dirty) out.push({ text: ` *${input.dirty}`, tone: "warning" })
@@ -353,6 +369,11 @@ export function buildSegments(
       return seg ? [seg] : []
     })
   return { left: pick(options.left), right: pick(options.right) }
+}
+
+/** Whether either configured side shows the git segment, the only one that needs VCS data. */
+export function usesGit(layout: Pick<Layout, "left" | "right">): boolean {
+  return layout.left.includes("git") || layout.right.includes("git")
 }
 
 export type Measure = (text: string) => number
@@ -408,7 +429,7 @@ export function fitSegments(
   const pathSeg = left[path]
   if (pathSeg && input.path && over() > 0) {
     const target = Math.max(MIN_ELASTIC, measure(segmentText(pathSeg)) - over())
-    left[path] = { id: "path", parts: pathParts(truncatePath(input.path, target)) }
+    left[path] = { id: "path", parts: pathParts(truncatePath(input.path, target, measure)) }
   }
   while (left.length && over() > 0) {
     const drop = left.findLastIndex((s) => s.id !== "path")

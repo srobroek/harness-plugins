@@ -1,3 +1,9 @@
+## statusline [0.4.1](https://github.com/srobroek/harness-plugins/compare/statusline--v0.4.0...statusline--v0.4.1) (2026-12-05)
+
+### Bug Fixes
+
+* **statusline:** unknown VCS tone, column-aware truncation, git-gated fetch ([#363](https://github.com/srobroek/harness-plugins/issues/363)) ([de66e2b](https://github.com/srobroek/harness-plugins/commit/de66e2bcb44a463640c9fb4ef98b8531e0a6926e))
+
 # Changelog
 
 ## [0.4.0](https://github.com/srobroek/opencode-plugins/compare/statusline--v0.3.0...statusline--v0.4.0) (2026-11-20)

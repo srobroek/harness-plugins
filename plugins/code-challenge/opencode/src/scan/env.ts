@@ -60,7 +60,7 @@ export function stripUserinfo(value: string): string {
 }
 
 export function childEnv(
-  source: Record<string, string | undefined> = Bun.env,
+  source: Record<string, string | undefined> = process.env,
   extra: Record<string, string> = { NO_COLOR: "1", FORCE_COLOR: "0" },
 ): Record<string, string> {
   const env: Record<string, string> = {}

@@ -1,3 +1,9 @@
+## claude-compat [0.6.2](https://github.com/srobroek/harness-plugins/compare/claude-compat--v0.6.1...claude-compat--v0.6.2) (2026-12-05)
+
+### Bug Fixes
+
+* **claude-compat:** SessionStart retry, hook alias, MCP prefix, escaped args ([#353](https://github.com/srobroek/harness-plugins/issues/353)) ([8d5d79c](https://github.com/srobroek/harness-plugins/commit/8d5d79cd6282fd69e9499869879a09f83476a1b2))
+
 ## claude-compat [0.6.1](https://github.com/srobroek/harness-plugins/compare/claude-compat--v0.6.0...claude-compat--v0.6.1) (2026-12-05)
 
 ### Bug Fixes

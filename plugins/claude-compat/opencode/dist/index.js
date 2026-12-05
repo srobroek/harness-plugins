@@ -595,8 +595,41 @@ function convertCommand(text, name, root) {
 }
 function splitArguments(text) {
   const words = [];
-  for (const match of text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g))
-    words.push(match[1] ?? match[2] ?? match[3] ?? "");
+  let word = "";
+  let open = false;
+  let quote;
+  for (let i = 0;i < text.length; i++) {
+    const char = text[i];
+    if (quote === "'") {
+      if (char === "'")
+        quote = undefined;
+      else
+        word += char;
+    } else if (quote === '"') {
+      if (char === '"')
+        quote = undefined;
+      else if (char === "\\" && (text[i + 1] === '"' || text[i + 1] === "\\"))
+        word += text[++i];
+      else
+        word += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      open = true;
+    } else if (char === "\\" && i + 1 < text.length) {
+      word += text[++i];
+      open = true;
+    } else if (/\s/.test(char)) {
+      if (open)
+        words.push(word);
+      word = "";
+      open = false;
+    } else {
+      word += char;
+      open = true;
+    }
+  }
+  if (open)
+    words.push(word);
   return words;
 }
 function commandText(template, argumentsText) {
@@ -880,11 +913,12 @@ function claudeToolNames(tool, servers) {
   const builtin = CLAUDE_TOOL_NAMES[tool];
   if (builtin)
     return [...builtin];
-  for (const [server, plugin] of servers)
-    if (tool.startsWith(`${mcpName(server)}_`)) {
-      const name = tool.slice(mcpName(server).length + 1);
+  const owners = [...servers].map(([server, plugin]) => ({ server, plugin, prefix: `${mcpName(server)}_` })).filter(({ prefix }) => tool.startsWith(prefix)).sort((left, right) => right.prefix.length - left.prefix.length);
+  if (owners.length > 0)
+    return owners.flatMap(({ server, plugin, prefix }) => {
+      const name = tool.slice(prefix.length);
       return [`mcp__${server}__${name}`, `mcp__plugin_${plugin}_${server}__${name}`];
-    }
+    });
   return [tool];
 }
 function matcherMatches(matcher, names) {
@@ -895,6 +929,16 @@ function matcherMatches(matcher, names) {
     return names.some((name) => pattern.test(name));
   } catch {
     return names.includes(matcher);
+  }
+}
+function matchedToolName(matcher, names) {
+  if (matcher === "" || matcher === "*")
+    return names[0];
+  try {
+    const pattern = new RegExp(`^(?:${matcher})$`);
+    return names.find((name) => pattern.test(name));
+  } catch {
+    return names.find((name) => name === matcher);
   }
 }
 function claudeToolInput(tool, input) {
@@ -1836,7 +1880,7 @@ async function registerHooks(ctx, bundle, project, hooks) {
         return;
       const payload = { ...base(event.sessionID, cwd), tool_name: names[0], tool_input: claudeToolInput(event.tool, event.input), tool_use_id: event.id };
       for (const hook of matching) {
-        const outcome = await run(hook, payload, cwd);
+        const outcome = await run(hook, { ...payload, tool_name: matchedToolName(hook.matcher, names) }, cwd);
         if (outcome.effect === "block")
           throw new Error(`Blocked by the ${hook.plugin} PreToolUse hook: ${outcome.reason}`);
         if (outcome.effect === "ask")
@@ -1869,7 +1913,7 @@ async function registerHooks(ctx, bundle, project, hooks) {
         tool_use_id: event.id
       };
       for (const hook of matching) {
-        const outcome = await run(hook, payload, cwd);
+        const outcome = await run(hook, { ...payload, tool_name: matchedToolName(hook.matcher, names) }, cwd);
         if (signal.aborted)
           return;
         if (outcome.effect === "context" || outcome.effect === "block")
@@ -1885,6 +1929,7 @@ async function registerHooks(ctx, bundle, project, hooks) {
     const existing = starts.get(sessionID);
     if (existing)
       return existing;
+    let executing = false;
     const pending = track((async () => {
       const info = known ?? await ctx.session.get({ sessionID });
       if (typeof info.parentID === "string")
@@ -1895,6 +1940,7 @@ async function registerHooks(ctx, bundle, project, hooks) {
       const cwd = typeof location === "string" ? within(project, location) ? location : undefined : await sessionDirectory(sessionID);
       if (cwd === undefined)
         return;
+      executing = true;
       for (const hook of start) {
         if (signal.aborted)
           return;
@@ -1911,6 +1957,8 @@ ${outcome.text}`,
           });
       }
     })().catch((error) => {
+      if (!executing && starts.get(sessionID) === pending)
+        starts.delete(sessionID);
       if (!signal.aborted)
         deps.warn(`${ID}: SessionStart hook failed: ${String(error)}`);
     }));

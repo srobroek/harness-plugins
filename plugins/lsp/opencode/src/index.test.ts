@@ -76,6 +76,20 @@ describe("diagnostics after edits", () => {
     expect(seen[0]?.context.signal).toBeInstanceOf(AbortSignal)
   })
 
+  test("a failed post-edit check drops the stale baseline so a regression is reported", async () => {
+    const steps: (string | "fail")[] = [E1, E1, "fail", "No diagnostics found", E1]
+    const { edit } = await load({
+      respond: () => {
+        const step = steps.shift()
+        if (step === "fail") throw new Error("lsp down")
+        return { content: [{ type: "text", text: step }] }
+      },
+    })
+    await edit("a.ts")
+    await edit("a.ts")
+    expect(await edit("a.ts")).toContain(E1)
+  })
+
   test("a new file has an empty baseline", async () => {
     const { directory, diagnostics, edit, seen } = await load({})
     const file = join(directory, "b.ts")

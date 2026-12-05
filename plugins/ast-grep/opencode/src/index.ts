@@ -30,12 +30,12 @@ export function onPath(name: string, env: Env = process.env, executable = isExec
 }
 
 /**
- * Whether the server can run: it shells out to `ast-grep`, or to `AST_GREP_PATH` when set.
+ * Whether the skills can run: they call `ast-grep` on the `PATH`. There is no path override, since the
+ * documented commands never read one.
  * `sg` alone does not count, since the server never calls it (and on Linux `sg` is often
  * shadow-utils' group command).
  */
 export function astGrepAvailable(env: Env = process.env, executable = isExecutable, platform = process.platform) {
-  if ((env.AST_GREP_PATH ?? "").trim() !== "") return true
   return onPath("ast-grep", env, executable, platform)
 }
 

@@ -159,18 +159,33 @@ function tokenRate(last) {
 function modelName(name) {
   return name?.replace(/^Claude /, "");
 }
-function truncatePath(path, max) {
-  if (path.length <= max)
+var segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+var graphemes = (text) => Array.from(segmenter.segment(text), (g) => g.segment);
+function clip(text, max, measure, from, mark = "") {
+  let out = "";
+  const list = graphemes(text);
+  if (from === "end")
+    list.reverse();
+  for (const g of list) {
+    const next = from === "start" ? out + g : g + out;
+    if (measure(from === "start" ? next + mark : mark + next) > max)
+      break;
+    out = next;
+  }
+  return out;
+}
+function truncatePath(path, max, measure = measureDefault) {
+  if (measure(path) <= max)
     return path;
   const parts = path.split("/");
   let out = "";
   for (let i = parts.length - 1;i >= 0; i--) {
     const next = out ? `${parts[i]}/${out}` : parts[i] ?? "";
-    if (next.length + 2 > max)
+    if (measure(next) + 2 > max)
       break;
     out = next;
   }
-  return out ? `\u2026/${out}` : `\u2026${path.slice(-(max - 1))}`;
+  return out ? `\u2026/${out}` : `\u2026${clip(path, Math.max(0, max - 1), measure, "end")}`;
 }
 function pathParts(path) {
   const slash = path.lastIndexOf("/", path.length - 2);
@@ -184,10 +199,7 @@ function pathParts(path) {
 function truncateEnd(text, max, measure = measureDefault) {
   if (measure(text) <= max)
     return text;
-  let out = text;
-  while (out && measure(`${out}\u2026`) > max)
-    out = out.slice(0, -1);
-  return `${out.trimEnd()}\u2026`;
+  return `${clip(text, max, measure, "start", "\u2026").trimEnd()}\u2026`;
 }
 function accentIndex(seed, size) {
   if (size <= 0)
@@ -201,7 +213,7 @@ function accentIndex(seed, size) {
 }
 var stat = (glyph, n) => n ? [{ text: `${glyph}`, tone: "label" }, { text: compact(n), tone: "value" }] : undefined;
 var BRANCH_GLYPH = "\uE0A0";
-function renderSegment(id, input, pathMax, separator = "powerline") {
+function renderSegment(id, input, pathMax, separator = "powerline", measure = measureDefault) {
   const t = input.tokens;
   const last = () => lastAssistantWithUsage(input.messages, input.revert);
   const parts = (() => {
@@ -223,11 +235,11 @@ function renderSegment(id, input, pathMax, separator = "powerline") {
       case "agent":
         return input.agent ? [{ text: input.agent, tone: "dim" }] : undefined;
       case "path":
-        return input.path ? pathParts(truncatePath(input.path, pathMax)) : undefined;
+        return input.path ? pathParts(truncatePath(input.path, pathMax, measure)) : undefined;
       case "git": {
         if (!input.branch)
           return;
-        const tone = input.dirty ? "warning" : "success";
+        const tone = input.dirty === undefined ? "dim" : input.dirty > 0 ? "warning" : "success";
         const out = separator === "powerline" ? [{ text: `${BRANCH_GLYPH} `, tone: "label" }] : [];
         out.push({ text: input.branch, tone });
         if (input.dirty)
@@ -269,6 +281,9 @@ function buildSegments(input, options) {
   });
   return { left: pick(options.left), right: pick(options.right) };
 }
+function usesGit(layout) {
+  return layout.left.includes("git") || layout.right.includes("git");
+}
 var measureDefault = (s) => typeof Bun === "undefined" ? s.length : Bun.stringWidth(s);
 var segmentText = (seg) => seg.parts.map((p) => p.text).join("");
 var GAP = 2;
@@ -298,7 +313,7 @@ function fitSegments(row, width, sep, input, measure = measureDefault) {
   const pathSeg = left[path];
   if (pathSeg && input.path && over() > 0) {
     const target = Math.max(MIN_ELASTIC, measure(segmentText(pathSeg)) - over());
-    left[path] = { id: "path", parts: pathParts(truncatePath(input.path, target)) };
+    left[path] = { id: "path", parts: pathParts(truncatePath(input.path, target, measure)) };
   }
   while (left.length && over() > 0) {
     const drop = left.findLastIndex((s) => s.id !== "path");
@@ -324,14 +339,15 @@ function Bar(props) {
     return ctx.data.location.model.list(session()?.location)?.find((m) => m.providerID === ref.providerID && (m.modelID === ref.modelID || m.id === ref.modelID));
   });
   const vcs = createMemo(() => ctx.data.location.vcs.info(session()?.location));
+  const wantsGit = usesGit(props.options);
   const [dirty, {
     refetch
-  }] = createResource(() => session()?.location.directory, async (directory) => (await ctx.client.vcs.status({
+  }] = createResource(() => wantsGit ? session()?.location.directory : undefined, async (directory) => (await ctx.client.vcs.status({
     location: {
       directory
     }
   })).data.length);
-  const stops = [ctx.data.on("session.execution.succeeded", () => void refetch()), ctx.data.on("vcs.branch.updated", () => void refetch())];
+  const stops = wantsGit ? [ctx.data.on("session.execution.succeeded", () => void refetch()), ctx.data.on("vcs.branch.updated", () => void refetch())] : [];
   onCleanup(() => {
     for (const stop of stops)
       stop();

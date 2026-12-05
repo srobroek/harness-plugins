@@ -55,7 +55,7 @@ export function summarizeReports(root: string, raw: unknown, temporaryDirectory 
     try {
       const text = readReportFile(root, path, roots)
       record.fileBytes = Buffer.byteLength(text)
-      const parsed = parseJunitReport(text)
+      const parsed = parseJunitReport(text, true)
       record.cases = parsed.cases
       record.stderrLines = parsed.stderrLines
       record.report = "used"
@@ -73,6 +73,16 @@ type CompareInput = { kind?: unknown; baseline?: unknown; candidate?: unknown; f
 const COVERAGE_FORMATS = ["lcov", "cobertura", "gocover"]
 const MUTATION_FORMATS = ["mutation-testing", "cargo-mutants", "gremlins"]
 
+/** Run a parser for one side of a comparison, naming that side in its error. */
+function side<T>(name: "baseline" | "candidate", parse: () => T): T {
+  try {
+    return parse()
+  } catch (error) {
+    if (error instanceof PathError) throw error
+    throw new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 /** Compare two reports; returns the text and structured summary, or an error text. Pure apart from reading the two files. */
 export function compareReports(root: string, input: CompareInput, temporaryDirectory = opencodeTempDir()): { content: string; metadata: Record<string, unknown> } {
   const fail = (message: string) => ({ content: `${TEST_COMPARE_TOOL}: ${message}`, metadata: { error: message } })
@@ -87,11 +97,11 @@ export function compareReports(root: string, input: CompareInput, temporaryDirec
     const candText = readReportFile(root, input.candidate, roots)
     if (input.kind === "coverage") {
       const format = input.format as CoverageFormat | undefined
-      const result = compareCoverage(parseCoverage(baseText, format, root), parseCoverage(candText, format, root))
+      const result = compareCoverage(side("baseline", () => parseCoverage(baseText, format, root)), side("candidate", () => parseCoverage(candText, format, root)))
       return { content: formatCoverage(result), metadata: { ...result } }
     }
     const format = input.format as MutationFormat | undefined
-    const result = compareMutation(parseMutation(baseText, format), parseMutation(candText, format))
+    const result = compareMutation(side("baseline", () => parseMutation(baseText, format)), side("candidate", () => parseMutation(candText, format)))
     const cap = <T>(list: T[]) => list.slice(0, 200)
     return {
       content: formatMutation(result),

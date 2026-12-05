@@ -2181,9 +2181,14 @@ function pageCandidates(all, request) {
 }
 
 // plugins/code-challenge/opencode/src/scan/run.ts
-import { existsSync, mkdtempSync, realpathSync as realpathSync2, rmSync, statSync as statSync4 } from "fs";
+import { accessSync as accessSync2, constants as constants6, existsSync, mkdtempSync, realpathSync as realpathSync2, rmSync, statSync as statSync4 } from "fs";
 import { tmpdir } from "os";
-import { extname as extname2, join as join9, resolve as resolve5 } from "path";
+import { delimiter, extname as extname2, join as join9, resolve as resolve5 } from "path";
+
+// plugins/code-challenge/opencode/src/scan/exec.ts
+import { spawn } from "child_process";
+import { constants as constants3 } from "os";
+import { Readable } from "stream";
 
 // lib/src/subprocess.ts
 import { constants as constants2 } from "os";
@@ -2407,7 +2412,7 @@ var SECRET_PREFIX = /^(AWS_|GH_|GITHUB_)/i;
 function stripUserinfo(value) {
   return value.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@,]*@/gi, "$1");
 }
-function childEnv(source = Bun.env, extra = { NO_COLOR: "1", FORCE_COLOR: "0" }) {
+function childEnv(source = process.env, extra = { NO_COLOR: "1", FORCE_COLOR: "0" }) {
   const env = {};
   for (const [name, value] of Object.entries(source)) {
     if (value === undefined)
@@ -2456,10 +2461,31 @@ function bounded(source, max, onOverflow, onReadError = () => {}) {
     })
   });
 }
+async function spawnPiped(argv, cwd) {
+  const [file = "", ...args] = argv;
+  const child = spawn(file, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: childEnv(), detached: true });
+  const exited = new Promise((resolve) => {
+    child.once("exit", (code, signal) => resolve(code ?? 128 + (signal ? constants3.signals[signal] ?? 0 : 0)));
+  });
+  await new Promise((resolve, reject) => {
+    child.once("spawn", () => resolve());
+    child.once("error", reject);
+  });
+  return {
+    pid: child.pid,
+    exited,
+    get signalCode() {
+      return child.signalCode;
+    },
+    kill: (signal) => child.kill(signal),
+    stdout: Readable.toWeb(child.stdout),
+    stderr: Readable.toWeb(child.stderr)
+  };
+}
 var spawnTool = async (argv, options) => {
   const { cwd, timeoutMs, signal } = options;
   try {
-    const child = Bun.spawn(argv, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: childEnv(), detached: true });
+    const child = await spawnPiped(argv, cwd);
     const state = {
       overflow: null,
       readError: null
@@ -2494,18 +2520,18 @@ var spawnTool = async (argv, options) => {
 };
 
 // plugins/code-challenge/opencode/src/scan/files.ts
-import { lstatSync as lstatSync3, opendirSync, readdirSync as readdirSync2, realpathSync, statSync as statSync3 } from "fs";
+import { globSync, lstatSync as lstatSync3, opendirSync, readdirSync as readdirSync2, realpathSync, statSync as statSync3 } from "fs";
 import { extname, isAbsolute as isAbsolute2, join as join4, relative, resolve as resolve3, sep } from "path";
 
 // lib/src/bounded-read.ts
-import { closeSync, constants as constants3, fstatSync, lstatSync as lstatSync2, openSync, readSync } from "fs";
+import { closeSync, constants as constants4, fstatSync, lstatSync as lstatSync2, openSync, readSync } from "fs";
 var MAX_LEDGER_FILE_BYTES = 64 * 1024;
 function readBoundedBytes(path, maxBytes) {
   let fd;
   try {
     if (!lstatSync2(path).isFile())
       return { kind: "unreadable", reason: "not-regular" };
-    fd = openSync(path, constants3.O_RDONLY | constants3.O_NOFOLLOW | constants3.O_NONBLOCK);
+    fd = openSync(path, constants4.O_RDONLY | constants4.O_NOFOLLOW | constants4.O_NONBLOCK);
     const info = fstatSync(fd);
     if (!info.isFile())
       return { kind: "unreadable", reason: "not-regular" };
@@ -2689,11 +2715,11 @@ function expandFiles(root, patterns) {
         found.add(relative(root, real));
       continue;
     }
-    for (const match of new Bun.Glob(pattern).scanSync({ cwd: root, onlyFiles: true })) {
-      if (match.split("/").some((part) => SKIP_DIRS.has(part)))
+    for (const match of globSync(pattern, { cwd: root })) {
+      if (match.split(sep).some((part) => SKIP_DIRS.has(part)))
         continue;
       const real = realOrNull(join4(root, match));
-      if (real !== null && inside(root, real))
+      if (real !== null && inside(root, real) && statSync3(real).isFile())
         found.add(relative(root, real));
     }
   }
@@ -3521,7 +3547,7 @@ export default [{ ignores: ["**/node_modules/**", "**/dist/**", "**/build/**", "
 ];
 
 // plugins/code-challenge/opencode/src/scan/safe.ts
-import { closeSync as closeSync2, constants as constants4, lstatSync as lstatSync6, mkdirSync as mkdirSync3, openSync as openSync2, writeSync } from "fs";
+import { closeSync as closeSync2, constants as constants5, lstatSync as lstatSync6, mkdirSync as mkdirSync3, openSync as openSync2, writeSync } from "fs";
 import { join as join8 } from "path";
 function ensureDir(base, ...segments) {
   let current = base;
@@ -3539,7 +3565,7 @@ function ensureDir(base, ...segments) {
   return current;
 }
 function writeFileNoFollow(path, data) {
-  const fd = openSync2(path, constants4.O_WRONLY | constants4.O_CREAT | constants4.O_TRUNC | constants4.O_NOFOLLOW, 384);
+  const fd = openSync2(path, constants5.O_WRONLY | constants5.O_CREAT | constants5.O_TRUNC | constants5.O_NOFOLLOW, 384);
   try {
     writeSync(fd, data);
   } finally {
@@ -3548,6 +3574,18 @@ function writeFileNoFollow(path, data) {
 }
 
 // plugins/code-challenge/opencode/src/scan/run.ts
+function whichOnPath(name) {
+  const candidates = name.includes("/") ? [name] : (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((dir) => join9(dir, name));
+  for (const candidate of candidates) {
+    try {
+      if (!statSync4(candidate).isFile())
+        continue;
+      accessSync2(candidate, constants6.X_OK);
+      return resolve5(candidate);
+    } catch {}
+  }
+  return null;
+}
 var DEFAULT_TIMEOUT_SECONDS = 120;
 var MAX_TIMEOUT_SECONDS = 900;
 function validRunId(runId) {
@@ -3625,7 +3663,7 @@ async function prepare(input, deps, signal) {
   if (!statSync4(root).isDirectory())
     throw new Error(`challenge_scan: root is not a directory: ${root}`);
   const exec = deps.exec ?? spawnTool;
-  const which = deps.which ?? ((b) => Bun.which(b));
+  const which = deps.which ?? whichOnPath;
   if (input.runId !== undefined && !validRunId(input.runId))
     throw new Error(`challenge_scan: invalid runId "${input.runId}"`);
   const requested = input.files !== undefined && input.files.length > 0;

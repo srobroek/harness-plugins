@@ -268,6 +268,21 @@ test("prunePacks removes only this plugin's stale packs and run directories", ()
   }
 })
 
+test("runPack with an already-aborted signal prepares nothing and launches nothing", async () => {
+  const root = join(mkdtempSync(join(tmpdir(), "repomix-abort-")), "never-made")
+  let launched = 0
+  const result = await runPack(params({}), { kind: "local", directory: "/p/lib" }, { kind: "path", argv: ["repomix"] }, AbortSignal.abort(), {
+    root,
+    exec: async () => {
+      launched++
+      return exited(0, SUMMARY)
+    },
+  })
+  expect(result).toMatchObject({ ok: false, status: "aborted" })
+  expect(launched).toBe(0)
+  expect(existsSync(root)).toBe(false)
+})
+
 test("runPack runs in an empty directory with an empty config and removes it after", async () => {
   const root = mkdtempSync(join(tmpdir(), "repomix-run-"))
   try {

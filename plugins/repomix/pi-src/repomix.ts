@@ -67,7 +67,7 @@ export function registerRepomix(pi: ExtensionAPI, overrides: RepomixOverrides = 
       const confirm = confirmPackSetting(overrides.settingsPath)
       if (confirm && !ctx.hasUI)
         return { content: [{ type: "text", text: `${PACK_TOOL}: write refused because confirmation UI is unavailable for ${resource}` }], details: { ok: false } }
-      if (confirm && !(await ctx.ui.confirm("Confirm repository pack", `Run ${runner.kind === "npx" ? `npx repomix@1.19.0` : "repomix"} to pack ${resource}? The pack will be written to a temporary file.`)))
+      if (confirm && !(await ctx.ui.confirm("Confirm repository pack", `Run ${runner.kind === "npx" ? `npx repomix@1.19.0` : "repomix"} to pack ${resource}? The pack will be written to a temporary file.`, { signal })))
         return { content: [{ type: "text", text: `${PACK_TOOL}: pack cancelled` }], details: { ok: false } }
 
       try {

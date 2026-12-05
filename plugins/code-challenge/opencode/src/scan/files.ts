@@ -1,4 +1,4 @@
-import { type Dirent, lstatSync, opendirSync, readdirSync, realpathSync, type Stats, statSync } from "node:fs"
+import { type Dirent, globSync, lstatSync, opendirSync, readdirSync, realpathSync, type Stats, statSync } from "node:fs"
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { readText } from "./read.ts"
 import { LANGUAGES, type Language } from "./types.ts"
@@ -164,10 +164,11 @@ export function expandFiles(root: string, patterns: readonly string[]): string[]
       else found.add(relative(root, real))
       continue
     }
-    for (const match of new Bun.Glob(pattern).scanSync({ cwd: root, onlyFiles: true })) {
-      if (match.split("/").some((part) => SKIP_DIRS.has(part))) continue
+    for (const match of globSync(pattern, { cwd: root })) {
+      if (match.split(sep).some((part) => SKIP_DIRS.has(part))) continue
       const real = realOrNull(join(root, match))
-      if (real !== null && inside(root, real)) found.add(relative(root, real))
+      // A glob lists directories too; only files are scanned.
+      if (real !== null && inside(root, real) && statSync(real).isFile()) found.add(relative(root, real))
     }
   }
   return [...found].sort()

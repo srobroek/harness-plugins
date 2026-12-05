@@ -1,3 +1,9 @@
+## lsp [1.0.1](https://github.com/srobroek/harness-plugins/compare/lsp--v1.0.0...lsp--v1.0.1) (2026-12-05)
+
+### Bug Fixes
+
+* **lsp:** a failed post-edit check drops the file's baseline so the next edit refreshes it ([#371](https://github.com/srobroek/harness-plugins/issues/371)) ([db0bd24](https://github.com/srobroek/harness-plugins/commit/db0bd243ca536bd0b10c832c253ca019111dff67))
+
 ## lsp [1.0.0](https://github.com/srobroek/harness-plugins/compare/lsp--v0.5.0...lsp--v1.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES

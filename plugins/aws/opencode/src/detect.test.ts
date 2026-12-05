@@ -27,6 +27,7 @@ describe("isAwsProject", () => {
     ["Terraform at the root", { "main.tf": 'provider "aws" {\n  region = "eu-west-1"\n}' }],
     ["Terraform in infra/", { "infra/versions.tf": 'source = "hashicorp/aws"' }],
     ["CloudFormation template", { "template.yaml": "AWSTemplateFormatVersion: '2010-09-09'" }],
+    ["CloudFormation template with a free name in infra/", { "infra/network.yaml": "AWSTemplateFormatVersion: '2010-09-09'" }],
     ["Pulumi stack", { "Pulumi.yaml": "name: x", "Pulumi.dev.yaml": "config:\n  aws:region: us-east-1" }],
     ["npm CDK", { "package.json": '{"dependencies":{"aws-cdk-lib":"2"}}' }],
     ["npm SDK", { "package.json": '{"dependencies":{"@aws-sdk/client-s3":"3"}}' }],
