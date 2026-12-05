@@ -1,3 +1,9 @@
+## child-gates [1.0.3](https://github.com/srobroek/harness-plugins/compare/child-gates--v1.0.2...child-gates--v1.0.3) (2026-12-05)
+
+### Bug Fixes
+
+* **child-gates:** audit fixes for registration lifecycle and placement reads ([#348](https://github.com/srobroek/harness-plugins/issues/348)) ([72db0a6](https://github.com/srobroek/harness-plugins/commit/72db0a64e5846f2a524550d954bbb09ea5aac9e5))
+
 ## child-gates [1.0.2](https://github.com/srobroek/harness-plugins/compare/child-gates--v1.0.1...child-gates--v1.0.2) (2026-12-05)
 
 ### Bug Fixes

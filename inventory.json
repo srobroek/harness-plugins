@@ -903,7 +903,7 @@
     },
     {
       "name": "child-gates",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
       "category": "development",
       "harnesses": {
