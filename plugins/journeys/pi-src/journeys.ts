@@ -6,6 +6,7 @@ import { Type } from "typebox"
 import {
   installFormulas,
   journeysWrites,
+  prunePrompt,
   readIndexParams,
   runJourneys,
 } from "../shared/journeys-tool.ts"
@@ -48,9 +49,7 @@ export default function (pi: ExtensionAPI): void {
       if (resolved.command === "prune" || journeysWrites(resolved)) {
         const action = resolved.command === "index"
           ? `write INDEX.md in ${resolved.journeysDir}`
-          : resolved.yes === true
-            ? `delete selected runs in ${resolved.journeysDir}`
-            : `show prune candidates in ${resolved.journeysDir}`
+          : prunePrompt(resolved)
         if (!(await ctx.ui.confirm("Confirm journeys write", action)))
           return { content: [{ type: "text", text: "journeys_index: write cancelled" }], details: { ok: false } }
       }
