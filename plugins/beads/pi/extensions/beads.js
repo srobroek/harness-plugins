@@ -3880,6 +3880,8 @@ var OVERVIEW_POSTING = [
 // plugins/beads/opencode/src/release-labels.ts
 var RELEASE_MODEL_KEY = "release.model";
 var RELEASE_CURRENT_KEY = "release.current";
+var RELEASE_TAG_PREFIX_KEY = "release.tag_prefix";
+var DEFAULT_TAG_PREFIX = "v";
 var RC_MODEL = "rc";
 var BACKLOG_LABEL = "release:backlog";
 var CUT_METADATA_KEY = "release_cut";
@@ -5575,7 +5577,7 @@ var SLICE_INPUT = {
     to: { type: "string", description: "move: target slice, rc.N or backlog" },
     raiseEpic: { type: "boolean", description: "move: first move an epic whose slice is earlier than the target" },
     slice: { type: "string", description: "cut: rc.N or final" },
-    tag: { type: "string", description: "cut: the pushed tag, e.g. v1.2.0-rc.1; with url, closes the cut bead" },
+    tag: { type: "string", description: "cut: the pushed tag, e.g. v1.2.0-rc.1 (prefix: release.tag_prefix); with url, closes the cut bead" },
     url: { type: "string", description: "cut: the public release URL" }
   },
   required: ["action"],
@@ -5672,8 +5674,11 @@ async function runWrites(deps, writes) {
   }
   return { ran };
 }
-function expectedTag(release, slice) {
-  return slice === "final" ? `v${release}` : `v${release}-rc.${slice}`;
+function validTagPrefix(prefix) {
+  return TAG.test(prefix) && !/\.\.|\/\/|\/\.|\.lock\//.test(prefix);
+}
+function expectedTag(release, slice, prefix = DEFAULT_TAG_PREFIX) {
+  return slice === "final" ? `${prefix}${release}` : `${prefix}${release}-rc.${slice}`;
 }
 var sameWrites = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 async function approve(deps, action, beads, writes) {
@@ -5751,7 +5756,17 @@ async function cut(input, deps) {
     return outcome({ ok: readiness.ok, action: "cut", readiness, ...readiness.ok ? {} : { error: "the slice is not ready to cut" } });
   if (!readiness.ok || readiness.cut === undefined || snapshot.current === undefined)
     return outcome({ ok: false, action: "cut", readiness, error: "the slice is not ready to cut; nothing was written" });
-  const wanted = expectedTag(snapshot.current, slice);
+  const prefix = await readLedgerConfig(deps, RELEASE_TAG_PREFIX_KEY) ?? DEFAULT_TAG_PREFIX;
+  if (typeof prefix === "object")
+    return outcome({ ok: false, action: "cut", readiness, error: `${prefix.failure}; nothing was written` });
+  if (!validTagPrefix(prefix))
+    return outcome({
+      ok: false,
+      action: "cut",
+      readiness,
+      error: `${RELEASE_TAG_PREFIX_KEY} is "${prefix}", which cannot start a git tag name (letters, digits and . _ / + - only, no spaces); nothing was written`
+    });
+  const wanted = expectedTag(snapshot.current, slice, prefix);
   if (tag !== wanted)
     return outcome({ ok: false, action: "cut", readiness, error: `tag must be ${wanted} for this cut, not ${tag}` });
   const ref = `refs/tags/${tag}`;

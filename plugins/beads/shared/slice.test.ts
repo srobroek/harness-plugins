@@ -42,7 +42,7 @@ type Fake = SliceDeps & { calls: string[][]; authorized: string[][] }
  * A ledger answering from `list`, enveloped as the plugin's bd runner asks; writes succeed unless `fail` names one.
  * `afterApproval` is the list bd answers once the host has approved, as if the ledger changed meanwhile.
  */
-function fake(options: { model?: string; list?: unknown[]; afterApproval?: unknown[]; fail?: string; tags?: string } = {}): Fake {
+function fake(options: { model?: string; list?: unknown[]; afterApproval?: unknown[]; fail?: string; tags?: string; prefix?: string } = {}): Fake {
   const calls: string[][] = []
   const authorized: string[][] = []
   const envelope = (data: unknown): BdRunResult => ({ output: JSON.stringify({ schema_version: 1, data }) })
@@ -53,7 +53,8 @@ function fake(options: { model?: string; list?: unknown[]; afterApproval?: unkno
       calls.push(args)
       if (args[0] === "config") {
         const key = args[2]
-        return envelope({ key, value: key === "release.model" ? (options.model ?? "rc") : "1.0.0" })
+        const value = key === "release.model" ? (options.model ?? "rc") : key === "release.tag_prefix" ? (options.prefix ?? "") : "1.0.0"
+        return envelope({ key, value })
       }
       if (args[0] === "list")
         return envelope(authorized.length > 0 && options.afterApproval !== undefined ? options.afterApproval : (options.list ?? CLEAN))
@@ -190,6 +191,61 @@ describe("beads_slice", () => {
       ["close", "c2", "--reason", "Cut v1.0.0-rc.2, released at https://example.test/r"],
     ])
     expect(deps.authorized[0]?.[0]).toBe("c2")
+  })
+
+  describe("release.tag_prefix", () => {
+    const url = "https://example.test/r"
+
+    test("a prefix accepts its rc tag and records it", async () => {
+      const deps = fake({ list: closedList, prefix: "rc/v", tags: "abc123\trefs/tags/rc/v1.0.0-rc.2\n" })
+      const result = await runSlice({ action: "cut", slice: "rc.2", tag: "rc/v1.0.0-rc.2", url }, deps)
+      expect(result.metadata.ok).toBe(true)
+      expect(deps.calls).toContainEqual(["config", "get", "release.tag_prefix", "--json"])
+      expect(writes(deps)[0]).toEqual(["update", "c2", "--set-metadata", "tag=rc/v1.0.0-rc.2", "--set-metadata", `url=${url}`])
+    })
+
+    test("a prefix refuses the default v tag, naming the wanted tag", async () => {
+      const deps = fake({ list: closedList, prefix: "rc/v", tags: "abc123\trefs/tags/v1.0.0-rc.2\n" })
+      const result = await runSlice({ action: "cut", slice: "rc.2", tag: "v1.0.0-rc.2", url }, deps)
+      expect(result.metadata.ok).toBe(false)
+      expect(result.metadata.error).toBe("tag must be rc/v1.0.0-rc.2 for this cut, not v1.0.0-rc.2")
+      expect(deps.calls.some((call) => call[0] === "git")).toBe(false)
+      expect(writes(deps)).toEqual([])
+    })
+
+    test("the final cut uses the prefix", async () => {
+      const finalList = closedList.map((item) => (item.id === "c2" ? { ...item, status: "closed" } : item))
+      const accepted = fake({ list: finalList, prefix: "rc/v", tags: "abc123\trefs/tags/rc/v1.0.0\n" })
+      const ok = await runSlice({ action: "cut", slice: "final", tag: "rc/v1.0.0", url }, accepted)
+      expect(ok.metadata.ok).toBe(true)
+      expect(writes(accepted)[1]).toEqual(["close", "cf", "--reason", `Cut rc/v1.0.0, released at ${url}`])
+      const refused = await runSlice({ action: "cut", slice: "final", tag: "v1.0.0", url }, fake({ list: finalList, prefix: "rc/v" }))
+      expect(refused.metadata.error).toBe("tag must be rc/v1.0.0 for this cut, not v1.0.0")
+    })
+
+    test("an unset prefix keeps the v default", async () => {
+      const result = await runSlice({ action: "cut", slice: "rc.2", tag: "rc/v1.0.0-rc.2", url }, fake({ list: closedList }))
+      expect(result.metadata.error).toBe("tag must be v1.0.0-rc.2 for this cut, not rc/v1.0.0-rc.2")
+    })
+
+    test.each(["rc v", "rc~v", "rc:v", "a..b", "a//b", "a/.b", "x.lock/v", "/v", "-v", "v*", "v^"])(
+      "refuses the invalid prefix %j before git or any write",
+      async (prefix) => {
+        const deps = fake({ list: closedList, prefix })
+        const result = await runSlice({ action: "cut", slice: "rc.2", tag: "v1.0.0-rc.2", url }, deps)
+        expect(result.metadata.ok).toBe(false)
+        expect(result.metadata.error).toContain(`release.tag_prefix is "${prefix}"`)
+        expect(result.metadata.error).toContain("cannot start a git tag name")
+        expect(deps.calls.some((call) => call[0] === "git")).toBe(false)
+        expect(writes(deps)).toEqual([])
+      },
+    )
+
+    test("a prefix is not read for readiness only", async () => {
+      const deps = fake({ list: closedList, prefix: "bad prefix" })
+      const result = await runSlice({ action: "cut", slice: "rc.2" }, deps)
+      expect(result.metadata.ok).toBe(true)
+    })
   })
 
   test("cut refuses a tag that does not name the slice of release.current", async () => {

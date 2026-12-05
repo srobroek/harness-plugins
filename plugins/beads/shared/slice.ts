@@ -13,7 +13,14 @@ import {
   parseTrailingJson,
   runBdAs,
 } from "../opencode/src/gate-admission.ts"
-import { RC_MODEL, RELEASE_CURRENT_KEY, RELEASE_MODEL_KEY, sliceNumber } from "../opencode/src/release-labels.ts"
+import {
+  DEFAULT_TAG_PREFIX,
+  RC_MODEL,
+  RELEASE_CURRENT_KEY,
+  RELEASE_MODEL_KEY,
+  RELEASE_TAG_PREFIX_KEY,
+  sliceNumber,
+} from "../opencode/src/release-labels.ts"
 import { runCommand, shellQuote } from "./preflight.ts"
 import {
   analyze,
@@ -43,7 +50,7 @@ export const SLICE_INPUT = {
     to: { type: "string", description: "move: target slice, rc.N or backlog" },
     raiseEpic: { type: "boolean", description: "move: first move an epic whose slice is earlier than the target" },
     slice: { type: "string", description: "cut: rc.N or final" },
-    tag: { type: "string", description: "cut: the pushed tag, e.g. v1.2.0-rc.1; with url, closes the cut bead" },
+    tag: { type: "string", description: "cut: the pushed tag, e.g. v1.2.0-rc.1 (prefix: release.tag_prefix); with url, closes the cut bead" },
     url: { type: "string", description: "cut: the public release URL" },
   },
   required: ["action"],
@@ -197,9 +204,17 @@ export async function runWrites(deps: SliceDeps, writes: readonly string[][]): P
   return { ran }
 }
 
-/** The tag a cut must name: `v<release>-rc.N`, or `v<release>` for the final cut. */
-export function expectedTag(release: string, slice: number | "final"): string {
-  return slice === "final" ? `v${release}` : `v${release}-rc.${slice}`
+/**
+ * Whether `prefix` can start a git tag name: it begins with a letter or digit and holds only the
+ * characters of {@link TAG}, with no `..`, `//`, `/.` or `.lock/` (git refuses those in a ref).
+ */
+export function validTagPrefix(prefix: string): boolean {
+  return TAG.test(prefix) && !/\.\.|\/\/|\/\.|\.lock\//.test(prefix)
+}
+
+/** The tag a cut must name: `<prefix><release>-rc.N`, or `<prefix><release>` for the final cut. */
+export function expectedTag(release: string, slice: number | "final", prefix: string = DEFAULT_TAG_PREFIX): string {
+  return slice === "final" ? `${prefix}${release}` : `${prefix}${release}-rc.${slice}`
 }
 
 const sameWrites = (a: readonly string[][], b: readonly string[][]): boolean => JSON.stringify(a) === JSON.stringify(b)
@@ -278,7 +293,16 @@ async function cut(input: Input, deps: SliceDeps): Promise<SliceOutcome> {
     return outcome({ ok: readiness.ok, action: "cut", readiness, ...(readiness.ok ? {} : { error: "the slice is not ready to cut" }) })
   if (!readiness.ok || readiness.cut === undefined || snapshot.current === undefined)
     return outcome({ ok: false, action: "cut", readiness, error: "the slice is not ready to cut; nothing was written" })
-  const wanted = expectedTag(snapshot.current, slice)
+  const prefix = (await readLedgerConfig(deps, RELEASE_TAG_PREFIX_KEY)) ?? DEFAULT_TAG_PREFIX
+  if (typeof prefix === "object") return outcome({ ok: false, action: "cut", readiness, error: `${prefix.failure}; nothing was written` })
+  if (!validTagPrefix(prefix))
+    return outcome({
+      ok: false,
+      action: "cut",
+      readiness,
+      error: `${RELEASE_TAG_PREFIX_KEY} is "${prefix}", which cannot start a git tag name (letters, digits and . _ / + - only, no spaces); nothing was written`,
+    })
+  const wanted = expectedTag(snapshot.current, slice, prefix)
   if (tag !== wanted) return outcome({ ok: false, action: "cut", readiness, error: `tag must be ${wanted} for this cut, not ${tag}` })
   const ref = `refs/tags/${tag}`
   const remote = await deps.git(["ls-remote", "--tags", "origin", ref])

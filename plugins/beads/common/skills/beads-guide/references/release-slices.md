@@ -5,8 +5,8 @@ read this file. A ledger opts in when `bd config get release.model` prints `rc`.
 any other ledger these rules do not apply, and no slice label is required.
 
 A release slice is a planning target: the part of release `X.Y.Z` that candidate
-`rc.N` ships. The candidate itself is a real prerelease, tagged `vX.Y.Z-rc.N` by the
-repository's release tool (see the trunk-dev plugin's `trunk-dev-release-setup`
+`rc.N` ships. The candidate itself is a real prerelease, tagged `vX.Y.Z-rc.N` (or
+`<release.tag_prefix>X.Y.Z-rc.N`) by the repository's release tool (see the trunk-dev plugin's `trunk-dev-release-setup`
 skill). Slices are cumulative: candidate N ships every slice from `rc.1` to `rc.N`.
 
 ## Ledger settings
@@ -16,6 +16,7 @@ skill). Slices are cumulative: candidate N ships every slice from `rc.1` to `rc.
 | `release.model` | `rc` | The ledger uses release slices. |
 | `release.current` | `X.Y.Z` | The release that new beads target by default. |
 | `release.gate` | `ci` or `tool` | `ci`: the release CI job checks scope before a cut. `tool`: the person or agent who cuts checks it. The setting installs neither check. |
+| `release.tag_prefix` | text, default `v` | What precedes `X.Y.Z` in the cut tags. Optional. For a repository that tags `rc/vX.Y.Z-rc.N`, set `rc/v`. `beads_slice cut` requires `<prefix>X.Y.Z-rc.N`, or `<prefix>X.Y.Z` for the final cut. The prefix starts with a letter or digit and holds only letters, digits and `. _ / + -`; `cut` refuses any other value. |
 
 Read them with `bd config get <key>`. Only the maintainer changes them.
 
@@ -112,7 +113,7 @@ skip `bd dep remove`.
 4. The maintainer or the release tool cuts the candidate. The release docs of the
    repository name the method: a merged release PR (release-please), a merge to the
    prerelease branch (semantic-release) or a pushed tag.
-5. When the tag `vX.Y.Z-rc.N` exists and its prerelease is public, close the cut
+5. When the tag `<prefix>X.Y.Z-rc.N` (`v` unless `release.tag_prefix` says otherwise) exists and its prerelease is public, close the cut
    bead. Record the tag and the release URL in the cut bead's metadata.
 
 ## Changes after the first candidate
