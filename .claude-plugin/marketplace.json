@@ -48,7 +48,7 @@
       "name": "beads",
       "description": "Beads issue tracking: bd prime session context, shell gates on bd, git and gh commands, store pinning and the Beads skills.",
       "source": "./plugins/beads/claude",
-      "version": "2.6.3",
+      "version": "2.6.4",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/beads",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -183,7 +183,7 @@
       "name": "speckit-beads",
       "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",
       "source": "./plugins/speckit-beads/claude",
-      "version": "3.2.2",
+      "version": "3.2.3",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/speckit-beads",
       "repository": "https://github.com/srobroek/harness-plugins"
