@@ -11,6 +11,8 @@ export const DEFAULT_TIMEOUT_SECONDS = 180
 export const MAX_TIMEOUT_SECONDS = 900
 /** Detector JSON past this many characters is cut, so a large tree cannot flood the context. */
 export const MAX_OUTPUT_CHARS = 60_000
+/** Stderr kept beside a detector verdict that failed: the reason, not a second payload. */
+const MAX_STDERR_CHARS = 4_000
 
 /** The first line of every harness's tool description. */
 export const SCAN_SUMMARY =
@@ -136,10 +138,8 @@ export type ScanResult = {
   text: string
 }
 
-function clip(text: string): string {
-  return text.length > MAX_OUTPUT_CHARS
-    ? `${text.slice(0, MAX_OUTPUT_CHARS)}\n[output cut at ${MAX_OUTPUT_CHARS} characters; scan fewer targets]`
-    : text
+function clip(text: string, limit: number = MAX_OUTPUT_CHARS, advice = "; scan fewer targets"): string {
+  return text.length > limit ? `${text.slice(0, limit)}\n[output cut at ${limit} characters${advice}]` : text
 }
 
 /**
@@ -158,7 +158,7 @@ export function interpretScan(run: SupervisedRun, timeoutSeconds: number): ScanR
           : run.kind === "incomplete"
             ? `impeccable detect exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`
             : "impeccable detect ended without an exit status"
-    return { ok: false, status: run.kind, findings: null, text: [why, stderr].filter(Boolean).join("\n") }
+    return { ok: false, status: run.kind, findings: null, text: [why, clip(stderr, MAX_OUTPUT_CHARS, "")].filter(Boolean).join("\n") }
   }
   const stdout = run.stdout.trim()
   let parsed: unknown
@@ -180,13 +180,20 @@ export function interpretScan(run: SupervisedRun, timeoutSeconds: number): ScanR
         : status === "unscanned"
           ? "impeccable detect: at least one target could not be scanned (exit 1)."
           : `impeccable detect failed (exit ${code}).`
-  const body = json ? stdout : [stdout, stderr].filter(Boolean).join("\n")
+  const failed = status === "unscanned" || status === "failed"
+  // A failed run keeps its stderr reason beside JSON on stdout; the two share one output budget.
+  const reason = failed && json && stderr ? clip(stderr, MAX_STDERR_CHARS, "") : ""
+  const body = json
+    ? [clip(stdout, MAX_OUTPUT_CHARS - MAX_STDERR_CHARS * (reason ? 1 : 0)), reason && `stderr:\n${reason}`]
+        .filter(Boolean)
+        .join("\n")
+    : clip([stdout, stderr].filter(Boolean).join("\n"))
   return {
     ok: status === "clean" || status === "findings",
     status,
     exitCode: code,
     findings,
-    text: body ? `${head}\n${clip(body)}` : head,
+    text: body ? `${head}\n${body}` : head,
   }
 }
 

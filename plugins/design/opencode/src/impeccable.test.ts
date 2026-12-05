@@ -104,6 +104,28 @@ describe("interpretScan", () => {
     expect(interpretScan({ kind: "lost", stdout: "", stderr: "" }, 1).status).toBe("lost")
   })
 
+  test("an unscanned or failed run keeps its stderr reason beside JSON on stdout", () => {
+    const unscanned = interpretScan(exited(1, '[{"antipattern":"x","line":1}]', "ENOENT: no such file ./missing.html"), 1)
+    expect(unscanned).toMatchObject({ ok: false, status: "unscanned", findings: 1 })
+    expect(unscanned.text).toContain('"antipattern"')
+    expect(unscanned.text).toContain("ENOENT: no such file ./missing.html")
+    const failed = interpretScan(exited(3, "[]", "engine crashed"), 1)
+    expect(failed.text).toContain("engine crashed")
+  })
+
+  test("a long stderr is cut to the output cap on every failure path", () => {
+    const noise = "e".repeat(2 * MAX_OUTPUT_CHARS)
+    const timeout = interpretScan({ kind: "timeout", stdout: "", stderr: noise }, 7)
+    expect(timeout.text.length).toBeLessThan(MAX_OUTPUT_CHARS + 500)
+    expect(timeout.text).toContain("7s")
+    expect(timeout.text).toContain("cut at")
+    const beside = interpretScan(exited(1, JSON.stringify(["x".repeat(MAX_OUTPUT_CHARS)]), noise), 1)
+    expect(beside.text.length).toBeLessThan(MAX_OUTPUT_CHARS + 500)
+    expect(beside.text).toContain("eeee")
+    const bare = interpretScan(exited(127, "", noise), 1)
+    expect(bare.text.length).toBeLessThan(MAX_OUTPUT_CHARS + 500)
+  })
+
   test("large output is cut", () => {
     const big = JSON.stringify(Array.from({ length: 5000 }, (_, i) => ({ id: i, text: "x".repeat(20) })))
     const result = interpretScan(exited(2, big), 1)
