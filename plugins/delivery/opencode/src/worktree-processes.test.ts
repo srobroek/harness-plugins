@@ -1,11 +1,31 @@
 import { describe, expect, test } from "bun:test"
 import { realpathSync } from "node:fs"
-import { insideAny, parseLsof, probeRefusal, runLsof, scanLsof, scanProc, statusUids } from "./worktree-processes.ts"
+import { insideAny, parseLsof, probeRefusal, runLsof, scanLsof, scanProc, statusUids, uninspectedNoteOf } from "./worktree-processes.ts"
 
 const enoent = () => Object.assign(new Error("gone"), { code: "ENOENT" })
 const eacces = () => Object.assign(new Error("denied"), { code: "EACCES" })
 
-function fakeFs(procs: Record<string, { cwd?: string | Error; fds?: Record<string, string>; uid?: number }>) {
+type Procs = Record<string, { cwd?: string | Error; fds?: Record<string, string>; uid?: number }>
+
+function fakeFs(procs: Procs) {
+  const base = fakeFsBase(procs)
+  // The leader is the only task: /proc/<pid>/task/<pid>/x is /proc/<pid>/x.
+  const flat = (path: string) => path.replace(/^(\/proc\/\d+)\/task\/\d+\//, "$1/")
+  return {
+    readdir: (path: string) => {
+      const match = /^\/proc\/(\d+)\/task$/.exec(path)
+      if (match) {
+        if (procs[match[1] as string] === undefined) throw enoent()
+        return [match[1] as string]
+      }
+      return base.readdir(flat(path))
+    },
+    readlink: (path: string) => base.readlink(flat(path)),
+    readFile: (path: string) => base.readFile(flat(path)),
+  }
+}
+
+function fakeFsBase(procs: Procs) {
   return {
     readdir: (path: string) => {
       if (path === "/proc") return Object.keys(procs)
@@ -37,14 +57,14 @@ describe("worktree process probe", () => {
     expect(insideAny("/w/ab", ["/w/a"])).toBe(false)
   })
 
-  test("scanProc finds a cwd, an open file, and ignores self and other cwds", () => {
+  test("scanProc finds a cwd, an open file, and ignores self and other cwds", async () => {
     const fs = fakeFs({
       "1": { cwd: "/w/a/sub" },
       "2": { cwd: "/elsewhere", fds: { "3": "/w/a/file.log" } },
       "3": { cwd: "/elsewhere", fds: { "0": "/dev/null" } },
       "4": { cwd: "/w/a" },
     })
-    const result = scanProc(["/w/a"], 4, 1000, fs)
+    const result = await scanProc(["/w/a"], 4, 1000, fs)
     expect(result).toEqual({
       state: "busy",
       users: [
@@ -54,25 +74,25 @@ describe("worktree process probe", () => {
     })
   })
 
-  test("scanProc is clear when nothing uses the roots, and skips exited processes", () => {
-    expect(scanProc(["/w/a"], 99, 1000, fakeFs({ "1": { cwd: "/x" }, "2": {} }))).toEqual({ state: "clear" })
+  test("scanProc is clear when nothing uses the roots, and skips exited processes", async () => {
+    expect(await scanProc(["/w/a"], 99, 1000, fakeFs({ "1": { cwd: "/x" }, "2": {} }))).toEqual({ state: "clear" })
   })
 
-  test("scanProc is unknown for an unreadable process of this user, and skips another user's", () => {
+  test("scanProc lists an EACCES process of this user (status readable) as uninspected, and skips another user's", async () => {
     const procs = { "1": { cwd: eacces(), uid: 1000 } }
-    expect(scanProc(["/w/a"], 99, 1000, fakeFs(procs)).state).toBe("unknown")
-    expect(scanProc(["/w/a"], 99, 1000, fakeFs({ "1": { cwd: eacces(), uid: 0 } }))).toEqual({ state: "clear" })
+    expect(await scanProc(["/w/a"], 99, 1000, fakeFs(procs))).toEqual({ state: "clear", uninspected: [1] })
+    expect(await scanProc(["/w/a"], 99, 1000, fakeFs({ "1": { cwd: eacces(), uid: 0 } }))).toEqual({ state: "clear" })
   })
 
-  test("scanProc cwd: unknown on an unexpected readlink or stat error, skips a confirmed exit", () => {
+  test("scanProc cwd: unknown on an unexpected readlink or stat error, skips a confirmed exit", async () => {
     const eio = () => Object.assign(new Error("io"), { code: "EIO" })
     const base = fakeFs({ "1": { cwd: eacces() } })
-    expect(scanProc(["/w/a"], 99, 1000, { ...base, readFile: () => { throw eio() } }).state).toBe("unknown")
-    expect(scanProc(["/w/a"], 99, 1000, { ...base, readFile: () => { throw enoent() } })).toEqual({ state: "clear" })
-    expect(scanProc(["/w/a"], 99, 1000, fakeFs({ "1": { cwd: eio(), uid: 1000 } })).state).toBe("unknown")
+    expect((await scanProc(["/w/a"], 99, 1000, { ...base, readFile: () => { throw eio() } })).state).toBe("unknown")
+    expect(await scanProc(["/w/a"], 99, 1000, { ...base, readFile: () => { throw enoent() } })).toEqual({ state: "clear" })
+    expect((await scanProc(["/w/a"], 99, 1000, fakeFs({ "1": { cwd: eio(), uid: 1000 } }))).state).toBe("unknown")
   })
 
-  test("scanProc fd: unknown on EACCES or another error for this user's process, skips ENOENT and another user's", () => {
+  test("scanProc fd: EACCES is uninspected, another error for this user's process is unknown, ENOENT and another user's are skipped", async () => {
     const eio = () => Object.assign(new Error("io"), { code: "EIO" })
     const mk = (err: Error, uid: number) => {
       const fs = fakeFs({ "1": { cwd: "/elsewhere", fds: { "3": "/x" }, uid } })
@@ -84,10 +104,18 @@ describe("worktree process probe", () => {
         },
       }
     }
-    expect(scanProc(["/w/a"], 99, 1000, mk(eacces(), 1000)).state).toBe("unknown")
-    expect(scanProc(["/w/a"], 99, 1000, mk(eio(), 1000)).state).toBe("unknown")
-    expect(scanProc(["/w/a"], 99, 1000, mk(enoent(), 1000))).toEqual({ state: "clear" })
-    expect(scanProc(["/w/a"], 99, 1000, mk(eacces(), 0))).toEqual({ state: "clear" })
+    expect(await scanProc(["/w/a"], 99, 1000, mk(eacces(), 1000))).toEqual({ state: "clear", uninspected: [1] })
+    expect((await scanProc(["/w/a"], 99, 1000, mk(eio(), 1000))).state).toBe("unknown")
+    expect(await scanProc(["/w/a"], 99, 1000, mk(enoent(), 1000))).toEqual({ state: "clear" })
+    expect(await scanProc(["/w/a"], 99, 1000, mk(eacces(), 0))).toEqual({ state: "clear" })
+  })
+
+  test("uninspected processes do not hide a busy worktree, and are noted for a clear one", async () => {
+    const fs = fakeFs({ "1": { cwd: eacces(), uid: 1000 }, "2": { cwd: "/w/a", uid: 1000 } })
+    expect(await scanProc(["/w/a"], 99, 1000, fs)).toEqual({ state: "busy", users: [{ pid: 2, how: "cwd", path: "/w/a" }], uninspected: [1] })
+    expect(uninspectedNoteOf({ state: "clear", uninspected: [1, 5] })).toContain("2 process(es)")
+    expect(uninspectedNoteOf({ state: "clear" })).toBeUndefined()
+    expect(uninspectedNoteOf({ state: "unknown", reason: "x" })).toBeUndefined()
   })
 
   test("statusUids reads the real and effective uid, and nothing else", () => {
@@ -95,7 +123,7 @@ describe("worktree process probe", () => {
     expect(statusUids("Name:\tx\n")).toBeUndefined()
   })
 
-  test("scanProc identifies a process by the Uid line of status, not the owner of /proc/<pid>", () => {
+  test("scanProc identifies a process by the Uid line of status, not the owner of /proc/<pid>", async () => {
     // A non-dumpable process of this user: its cwd is EACCES and /proc/<pid> is root-owned (invisible to scanProc).
     const mk = (status: string | Error) => ({
       ...fakeFs({ "1": { cwd: eacces() } }),
@@ -105,17 +133,17 @@ describe("worktree process probe", () => {
       },
     })
     const eio = () => Object.assign(new Error("io"), { code: "EIO" })
-    expect(scanProc(["/w/a"], 99, 1000, mk("Uid:\t1000\t1000\t1000\t1000\n")).state).toBe("unknown")
-    expect(scanProc(["/w/a"], 99, 1000, mk("Uid:\t1000\t0\t0\t0\n")).state).toBe("unknown") // real uid is ours
-    expect(scanProc(["/w/a"], 99, 1000, mk("Uid:\t0\t1000\t0\t0\n")).state).toBe("unknown") // effective uid is ours
-    expect(scanProc(["/w/a"], 99, 1000, mk("Uid:\t0\t0\t0\t0\n"))).toEqual({ state: "clear" }) // positively another user
-    expect(scanProc(["/w/a"], 99, 1000, mk("Name:\tx\n")).state).toBe("unknown") // no Uid line
-    expect(scanProc(["/w/a"], 99, 1000, mk(eio())).state).toBe("unknown") // status unreadable
-    expect(scanProc(["/w/a"], 99, 1000, mk(enoent()))).toEqual({ state: "clear" }) // exited meanwhile
-    expect(scanProc(["/w/a"], 99, undefined, mk("Uid:\t0\t0\t0\t0\n")).state).toBe("unknown") // our own uid unknown
+    expect(await scanProc(["/w/a"], 99, 1000, mk("Uid:\t1000\t1000\t1000\t1000\n"))).toEqual({ state: "clear", uninspected: [1] })
+    expect(await scanProc(["/w/a"], 99, 1000, mk("Uid:\t1000\t0\t0\t0\n"))).toEqual({ state: "clear", uninspected: [1] }) // real uid is ours
+    expect(await scanProc(["/w/a"], 99, 1000, mk("Uid:\t0\t1000\t0\t0\n"))).toEqual({ state: "clear", uninspected: [1] }) // effective uid is ours
+    expect(await scanProc(["/w/a"], 99, 1000, mk("Uid:\t0\t0\t0\t0\n"))).toEqual({ state: "clear" }) // positively another user
+    expect((await scanProc(["/w/a"], 99, 1000, mk("Name:\tx\n"))).state).toBe("unknown") // no Uid line
+    expect((await scanProc(["/w/a"], 99, 1000, mk(eio()))).state).toBe("unknown") // status unreadable
+    expect(await scanProc(["/w/a"], 99, 1000, mk(enoent()))).toEqual({ state: "clear" }) // exited meanwhile
+    expect((await scanProc(["/w/a"], 99, undefined, mk("Uid:\t0\t0\t0\t0\n"))).state).toBe("unknown") // our own uid unknown
   })
 
-  test("scanProc looks at every task when the main thread's cwd is ENOENT", () => {
+  test("scanProc looks at every task when the main thread's cwd is ENOENT", async () => {
     const eio = () => Object.assign(new Error("io"), { code: "EIO" })
     type Task = { cwd?: string | Error; fds?: Record<string, string> }
     const mk = (tasks: Record<string, Task> | Error) => {
@@ -144,21 +172,60 @@ describe("worktree process probe", () => {
       }
     }
     // A worker thread still holds the cwd, or a file, in the worktree.
-    expect(scanProc(["/w/a"], 99, 1000, mk({ "7": { cwd: "/w/a/x" } }))).toEqual({ state: "busy", users: [{ pid: 1, how: "cwd", path: "/w/a/x" }] })
-    expect(scanProc(["/w/a"], 99, 1000, mk({ "7": { cwd: "/e", fds: { "4": "/w/a/f" } } }))).toEqual({ state: "busy", users: [{ pid: 1, how: "fd 4", path: "/w/a/f" }] })
-    expect(scanProc(["/w/a"], 99, 1000, mk({ "7": { cwd: "/e", fds: { "4": "/x" } } }))).toEqual({ state: "clear" })
+    expect(await scanProc(["/w/a"], 99, 1000, mk({ "7": { cwd: "/w/a/x" } }))).toEqual({ state: "busy", users: [{ pid: 1, how: "cwd", path: "/w/a/x" }] })
+    expect(await scanProc(["/w/a"], 99, 1000, mk({ "7": { cwd: "/e", fds: { "4": "/w/a/f" } } }))).toEqual({ state: "busy", users: [{ pid: 1, how: "fd 4", path: "/w/a/f" }] })
+    expect(await scanProc(["/w/a"], 99, 1000, mk({ "7": { cwd: "/e", fds: { "4": "/x" } } }))).toEqual({ state: "clear" })
     // A task that exited meanwhile is skipped; an unreadable task or task listing is unknown.
-    expect(scanProc(["/w/a"], 99, 1000, mk({ "7": {}, "8": { cwd: "/w/a" } })).state).toBe("busy")
-    expect(scanProc(["/w/a"], 99, 1000, mk({ "7": { cwd: eacces() } })).state).toBe("unknown")
-    expect(scanProc(["/w/a"], 99, 1000, mk(eacces())).state).toBe("unknown")
-    expect(scanProc(["/w/a"], 99, 1000, mk(eio())).state).toBe("unknown")
+    expect((await scanProc(["/w/a"], 99, 1000, mk({ "7": {}, "8": { cwd: "/w/a" } }))).state).toBe("busy")
+    expect(await scanProc(["/w/a"], 99, 1000, mk({ "7": { cwd: eacces() } }))).toEqual({ state: "clear", uninspected: [1] })
+    expect(await scanProc(["/w/a"], 99, 1000, mk(eacces()))).toEqual({ state: "clear", uninspected: [1] })
+    expect((await scanProc(["/w/a"], 99, 1000, mk(eio()))).state).toBe("unknown")
     // The task listing is gone as well: the process exited.
-    expect(scanProc(["/w/a"], 99, 1000, mk(enoent()))).toEqual({ state: "clear" })
+    expect(await scanProc(["/w/a"], 99, 1000, mk(enoent()))).toEqual({ state: "clear" })
   })
 
-  test("scanProc is unknown without a procfs", () => {
+  test("scanProc blocks on a worker thread whose cwd is in the worktree while the leader looks clear", async () => {
+    const fs = fakeFs({ "1": { cwd: "/elsewhere", fds: { "0": "/dev/null" }, uid: 1000 } })
+    const withWorker = {
+      ...fs,
+      readdir: (path: string) => (path === "/proc/1/task" ? ["1", "2"] : path === "/proc/1/task/2/fd" ? ["0"] : fs.readdir(path)),
+      readlink: (path: string) => (path === "/proc/1/task/2/cwd" ? "/w/a/x" : fs.readlink(path)),
+    }
+    expect(await scanProc(["/w/a"], 99, 1000, withWorker)).toEqual({ state: "busy", users: [{ pid: 1, how: "cwd", path: "/w/a/x" }] })
+    const fdWorker = { ...withWorker, readlink: (path: string) => (path === "/proc/1/task/2/cwd" ? "/e" : path === "/proc/1/task/2/fd/0" ? "/w/a/f" : fs.readlink(path)) }
+    expect(await scanProc(["/w/a"], 99, 1000, fdWorker)).toEqual({ state: "busy", users: [{ pid: 1, how: "fd 0", path: "/w/a/f" }] })
+  })
+
+  test("scanProc yields to the event loop while scanning", async () => {
+    const procs: Record<string, { cwd: string }> = {}
+    for (let i = 1; i <= 20; i++) procs[String(i)] = { cwd: "/e" }
+    let yields = 0
+    const result = await scanProc(["/w/a"], 99, 1000, fakeFs(procs), "/proc", { yieldEvery: 5, yieldNow: async () => void yields++ })
+    expect(result).toEqual({ state: "clear" })
+    expect(yields).toBeGreaterThan(0)
+  })
+
+  test("scanProc is unknown past its entry budget", async () => {
+    const procs: Record<string, { cwd: string }> = {}
+    for (let i = 1; i <= 50; i++) procs[String(i)] = { cwd: "/e" }
+    const result = await scanProc(["/w/a"], 99, 1000, fakeFs(procs), "/proc", { maxEntries: 40 })
+    expect(result.state).toBe("unknown")
+    expect(await scanProc(["/w/a"], 99, 1000, fakeFs(procs), "/proc", { maxEntries: 10_000 })).toEqual({ state: "clear" })
+  })
+
+  test("scanProc is unknown past its wall-time budget", async () => {
+    const procs: Record<string, { cwd: string }> = {}
+    for (let i = 1; i <= 10; i++) procs[String(i)] = { cwd: "/e" }
+    let clock = 0
+    const now = () => (clock += 1000)
+    const result = await scanProc(["/w/a"], 99, 1000, fakeFs(procs), "/proc", { maxMs: 5000, now })
+    expect(result.state).toBe("unknown")
+    expect(result.state === "unknown" && result.reason).toContain("budget")
+  })
+
+  test("scanProc is unknown without a procfs", async () => {
     const fs = { ...fakeFs({}), readdir: () => { throw enoent() } }
-    expect(scanProc(["/w/a"], 99, 1000, fs).state).toBe("unknown")
+    expect((await scanProc(["/w/a"], 99, 1000, fs)).state).toBe("unknown")
   })
 
   test("parseLsof reads cwd and open-file records inside the roots", () => {

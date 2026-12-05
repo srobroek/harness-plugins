@@ -2343,23 +2343,48 @@ function ownerOf(base, pid, myUid, fs) {
     return { unknown: `${base}/status of pid ${pid} names no uid` };
   return uids.real !== myUid && uids.effective !== myUid ? "other" : "mine";
 }
-function lookAt(base, pid, roots, myUid, fs, mainThread) {
+
+class BudgetError extends Error {
+}
+
+class Meter {
+  limits;
+  entries = 0;
+  sinceYield = 0;
+  started;
+  constructor(limits) {
+    this.limits = limits;
+    this.started = limits.now();
+  }
+  count(n) {
+    const used = Math.max(1, n);
+    this.entries += used;
+    this.sinceYield += used;
+    if (this.entries > this.limits.maxEntries)
+      throw new BudgetError(`more than ${this.limits.maxEntries} /proc entries read`);
+    if (this.limits.now() - this.started > this.limits.maxMs)
+      throw new BudgetError(`more than ${this.limits.maxMs} ms spent`);
+  }
+}
+function lookAt(base, pid, roots, myUid, fs, meter) {
   const unreadable = (what, error) => {
     if (vanished(error))
       return { kind: "skip" };
+    meter.count(1);
     const owner = ownerOf(base, pid, myUid, fs);
     if (owner === "other" || owner === "gone")
       return { kind: "skip" };
+    if (owner === "mine" && errorCode(error) === "EACCES")
+      return { kind: "uninspectable" };
     if (owner === "mine")
       return { kind: "unknown", reason: `${what} of pid ${pid} is unreadable (${errorCode(error) ?? "error"})` };
     return { kind: "unknown", reason: owner.unknown };
   };
   let cwd;
+  meter.count(1);
   try {
     cwd = fs.readlink(`${base}/cwd`).replace(DELETED, "");
   } catch (error) {
-    if (mainThread && errorCode(error) === "ENOENT")
-      return { kind: "nocwd" };
     return unreadable(`${base}/cwd`, error);
   }
   if (insideAny(cwd, roots))
@@ -2370,8 +2395,10 @@ function lookAt(base, pid, roots, myUid, fs, mainThread) {
   } catch (error) {
     return unreadable(`${base}/fd`, error);
   }
+  meter.count(fds.length);
   for (const fd of fds) {
     let target;
+    meter.count(1);
     try {
       target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "");
     } catch (error) {
@@ -2384,44 +2411,76 @@ function lookAt(base, pid, roots, myUid, fs, mainThread) {
   }
   return { kind: "clear" };
 }
-function scanProc(roots, self, myUid, fs = realFs, procRoot = "/proc") {
-  let pids;
-  try {
-    pids = fs.readdir(procRoot).filter((name) => /^\d+$/.test(name));
-  } catch (error) {
-    return { state: "unknown", reason: `${procRoot} is unreadable (${error.message})` };
-  }
+var SCAN_MAX_ENTRIES = 200000;
+var SCAN_MAX_MS = 20000;
+var YIELD_EVERY = 500;
+var yieldToHost = () => new Promise((resolve) => setImmediate(resolve));
+async function scanProc(roots, self, myUid, fs = realFs, procRoot = "/proc", budget = {}) {
+  const meter = new Meter({ maxEntries: budget.maxEntries ?? SCAN_MAX_ENTRIES, maxMs: budget.maxMs ?? SCAN_MAX_MS, now: budget.now ?? Date.now });
+  const yieldNow = budget.yieldNow ?? yieldToHost;
+  const yieldEvery = budget.yieldEvery ?? YIELD_EVERY;
   const users = [];
-  for (const name of pids) {
-    const pid = Number(name);
-    if (pid === self)
-      continue;
-    const base = `${procRoot}/${name}`;
-    let looked = lookAt(base, pid, roots, myUid, fs, true);
-    if (looked.kind === "nocwd") {
-      let tasks = [];
-      looked = { kind: "clear" };
+  const uninspected = [];
+  try {
+    let pids;
+    try {
+      pids = fs.readdir(procRoot).filter((name) => /^\d+$/.test(name));
+    } catch (error) {
+      return { state: "unknown", reason: `${procRoot} is unreadable (${error.message})` };
+    }
+    meter.count(pids.length);
+    for (const name of pids) {
+      const pid = Number(name);
+      if (pid === self)
+        continue;
+      const base = `${procRoot}/${name}`;
+      let tasks;
       try {
         tasks = fs.readdir(`${base}/task`);
       } catch (error) {
         if (vanished(error))
           continue;
-        looked = { kind: "unknown", reason: `${base}/task of pid ${pid} is unreadable (${errorCode(error) ?? "error"})` };
+        meter.count(1);
+        const owner = ownerOf(base, pid, myUid, fs);
+        if (owner === "other" || owner === "gone")
+          continue;
+        if (owner === "mine" && errorCode(error) === "EACCES") {
+          uninspected.push(pid);
+          continue;
+        }
+        return { state: "unknown", reason: owner === "mine" ? `${base}/task of pid ${pid} is unreadable (${errorCode(error) ?? "error"})` : owner.unknown };
       }
+      meter.count(tasks.length);
+      let hidden = false;
+      let found = false;
       for (const task of tasks) {
-        const one = lookAt(`${base}/task/${task}`, pid, roots, myUid, fs, false);
-        if (one.kind === "unknown" || one.kind === "found") {
-          looked = one;
+        if (meter.sinceYield >= yieldEvery) {
+          meter.sinceYield = 0;
+          await yieldNow();
+        }
+        const looked = lookAt(`${base}/task/${task}`, pid, roots, myUid, fs, meter);
+        if (looked.kind === "unknown")
+          return { state: "unknown", reason: looked.reason };
+        if (looked.kind === "uninspectable") {
+          hidden = true;
+          continue;
+        }
+        if (looked.kind === "found") {
+          users.push({ pid, how: looked.how, path: looked.path });
+          found = true;
           break;
         }
       }
+      if (hidden && !found)
+        uninspected.push(pid);
     }
-    if (looked.kind === "unknown")
-      return { state: "unknown", reason: looked.reason };
-    if (looked.kind === "found")
-      users.push({ pid, how: looked.how, path: looked.path });
+  } catch (error) {
+    if (error instanceof BudgetError)
+      return { state: "unknown", reason: `the ${procRoot} scan exceeded its budget (${error.message}) and may be incomplete` };
+    throw error;
   }
-  return users.length === 0 ? { state: "clear" } : { state: "busy", users };
+  const hiddenPids = uninspected.length === 0 ? {} : { uninspected };
+  return users.length === 0 ? { state: "clear", ...hiddenPids } : { state: "busy", users, ...hiddenPids };
 }
 var LSOF_MS = 20000;
 function runLsof(args, exec = execFile) {
@@ -2468,6 +2527,13 @@ var probeWorktreeProcesses = async (roots) => {
     return scanLsof(roots, self);
   return { state: "unknown", reason: `no process probe for ${process.platform}` };
 };
+function uninspectedNoteOf(result) {
+  if (result.state === "unknown" || result.uninspected === undefined || result.uninspected.length === 0)
+    return;
+  const shown = result.uninspected.slice(0, 10).join(", ");
+  const more = result.uninspected.length > 10 ? `, and ${result.uninspected.length - 10} more` : "";
+  return `${result.uninspected.length} process(es) of this user could not be inspected (non-dumpable, such as ssh-agent or gpg-agent; pid ${shown}${more}), so one of them may still use the worktree`;
+}
 function probeRefusal(result) {
   if (result.state === "clear")
     return;
@@ -3476,6 +3542,7 @@ async function cleanupInRepository(params, cwd, deps) {
     if (held !== undefined) {
       return refuse2("worktree.held", held, "no owner, hold, denial or competing remover at the moment of removal; nothing was removed");
     }
+    let uninspectedNote;
     {
       const roots = [...new Set([targetPath, boundary.cwd, receiptPath, physicalPath(receiptPath) ?? receiptPath])];
       let probed;
@@ -3487,6 +3554,7 @@ async function cleanupInRepository(params, cwd, deps) {
       const blocked = probeRefusal(probed);
       if (blocked !== undefined)
         return refuse2("worktree.busy", blocked.observed, blocked.expected);
+      uninspectedNote = uninspectedNoteOf(probed);
     }
     if (deps.finalCheck !== undefined) {
       if (signal?.aborted === true)
@@ -3541,7 +3609,7 @@ async function cleanupInRepository(params, cwd, deps) {
       const why = left.every((line) => line.startsWith(" D ")) ? removalElsewhere(path) : changedAfterProof(left);
       return { ok: false, reason: `${failure.reason}; ${why}` };
     }
-    const unfinished = [];
+    const unfinished = uninspectedNote === undefined ? [] : [uninspectedNote];
     const branch = receipt.branch.name;
     if (registration !== "absent" || pathGone !== "absent") {
       unfinished.push(failure === null ? `worktree ${path} is there again after its removal (registration ${registration}, directory ${pathGone}) and was left alone; absence unverified; no continuation receipt; ${inspectAdvice(path, left)}` : `worktree ${path}: removal attempted and stopped part-way (${failure.reason}); registration ${registration}, directory ${pathGone}; absence unverified; no continuation receipt; ${inspectAdvice(path, left)}`, `local branch ${branch} kept: the worktree's absence is not proven`);

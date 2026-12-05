@@ -39,7 +39,7 @@ import {
   writeReceipt,
 } from "./landing-receipt.ts"
 import { type GitReadAt, retargetRepository } from "./target-repo.ts"
-import { type ProcessProbe, probeRefusal, probeWorktreeProcesses } from "./worktree-processes.ts"
+import { type ProcessProbe, probeRefusal, probeWorktreeProcesses, uninspectedNoteOf } from "./worktree-processes.ts"
 
 
 /**
@@ -1796,6 +1796,7 @@ async function cleanupInRepository(
       return refuse("worktree.held", held, "no owner, hold, denial or competing remover at the moment of removal; nothing was removed")
     }
     // A detached descendant (setsid, nohup) escapes the host's process-group stop and the reports; ask the OS. It can take many seconds, so it runs before the final pinned Git checks below, which must be the last awaited observations.
+    let uninspectedNote: string | undefined
     {
       const roots = [...new Set([targetPath, boundary.cwd, receiptPath, physicalPath(receiptPath) ?? receiptPath])]
       let probed: Awaited<ReturnType<ProcessProbe>>
@@ -1806,6 +1807,7 @@ async function cleanupInRepository(
       }
       const blocked = probeRefusal(probed)
       if (blocked !== undefined) return refuse("worktree.busy", blocked.observed, blocked.expected)
+      uninspectedNote = uninspectedNoteOf(probed)
     }
     // The final check may have waited for locks (the running-reports leases), so the Git proof made before it is stale: the
     // identity (HEAD and branch against the receipt, the checkout marker), the local ref, the boundary, a clean tree with its
@@ -1894,7 +1896,7 @@ async function cleanupInRepository(
     }
     // From here the removal ran, whole or part-way, and nothing refuses: what could not be finished
     // or proved is reported with the result, and only a proven absence gets a continuation receipt.
-    const unfinished: string[] = []
+    const unfinished: string[] = uninspectedNote === undefined ? [] : [uninspectedNote]
     const branch = receipt.branch.name
     if (registration !== "absent" || pathGone !== "absent") {
       unfinished.push(

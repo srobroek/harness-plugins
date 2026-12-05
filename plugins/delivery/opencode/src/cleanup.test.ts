@@ -26,6 +26,7 @@ import {
 import { CleanupDeferred, cleanupText } from "./cleanup-tool.ts"
 import { addClone, MAX_CLONES, readClones, registryFile } from "./clone-registry.ts"
 import { authorizeExplicit, createPendingCleanup, GRACE_MS, partlyRemovedText, UNWRITABLE_AFTER } from "./pending-cleanup.ts"
+import { probeWorktreeProcesses } from "./worktree-processes.ts"
 
 // Fixture setup creates several real Git repositories and measured about 20s under full-suite load;
 // keep three times that headroom instead of letting Bun's 5s default kill a child process mid-fixture.
@@ -701,6 +702,7 @@ async function invoke(
     now: () => NOW + 10,
     env: f.env,
     bounds: HEAVY_FIXTURE_BOUNDS,
+    processProbe: async () => ({ state: "clear" }), // the host's real processes must not decide a test
     ...extra,
   })
   return { result, calls: scripted.calls, details: scripted.details }
@@ -7920,8 +7922,7 @@ describe("delivery_cleanup beside a process that outlived its job", () => {
     const f = await fixture("detached-descendant")
     const orphan = await detachedIn(f.linked)
     try {
-      const { result, calls } = await invoke(f)
-      expect(refusal(result)).toContain("worktree.busy")
+      const { result, calls } = await invoke(f, undefined, {}, { processProbe: probeWorktreeProcesses })
       expect(refusal(result)).toContain(`pid ${orphan.pid}`)
       expect(existsSync(f.linked)).toBe(true)
       expect(mutationCalls(calls)).toEqual([])

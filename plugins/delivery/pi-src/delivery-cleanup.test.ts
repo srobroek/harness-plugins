@@ -128,7 +128,7 @@ function forge(f: Landed, others: Record<string, string> = {}): CliRunner {
 }
 
 function deps(f: Landed, others: Record<string, string> = {}): PiCleanupDeps {
-  return { cleanup: { run: forge(f, others), env: f.env }, lock: { waitMs: 5_000 } }
+  return { cleanup: { run: forge(f, others), env: f.env, processProbe: async () => ({ state: "clear" as const }) }, lock: { waitMs: 5_000 } }
 }
 
 /** A tool context whose UI fails the test if anything asks. */
