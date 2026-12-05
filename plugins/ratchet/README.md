@@ -180,7 +180,7 @@ Manual smoke test in pi, on a scratch copy:
 ## Troubleshooting
 
 - **"This session holds no approval."** Approval lives in the memory of the extension process. After `/reload` or a restart nothing launches and no gate runs until you approve again: the agent calls `ratchet_approve` and you see the same packet. If it equals the last approved packet, the run continues without a new baseline. A finish in that state still writes the report, but skips `final_cases` and the pull request; open it from the run branch.
-- **The Inbox is off or silent.** When `plannotator` is on `PATH`, the Inbox asks first. If it is missing, outside the supported versions (0.29.17 up to 0.30.0), or a reply cannot be read, the pi dialog asks instead. A question in the Inbox can wait up to 12 hours; do not call `ratchet_approve` again while it is open.
+- **The Inbox is off or silent.** When `plannotator` is on `PATH`, the Inbox asks first. If it is missing, outside the supported version (0.29.17 only; another release is not trusted until its replies are checked), or a reply cannot be read, the pi dialog asks instead. A question in the Inbox can wait up to 12 hours; do not call `ratchet_approve` again while it is open.
 - **The measurement never starts.** The detached worker needs `node` on `PATH`. A worker that did not start leaves a completion with the error, and the next poll reports it.
 - **A change was refused.** A file outside `change_paths`, or a changed frozen file, fails the attempt before it is measured. Revert the file. A changed command or grader cannot be approved in place: the run rejects any changed packet, so start a new run with `ratchet_init` and a new run id, then pilot and approve it. A change to the cases needs a new run.
 - **"refused" decisions and missing slots.** With intervals on, each comparison needs at least two samples. Raise `reps` or the number of cases.
@@ -237,7 +237,7 @@ The engine in `pi-src/engine/` has no I/O. Every module takes plain values and r
 
 `requiredSplits` lists the splits the run needs evidence from: `all` without a split, else `train` and `test`. When a target or guard has no comparison for one of them, or intervals are on and the samples are too few, the decision is `refused`. The engine does not guess.
 
-Measurements are binary floating point; a change whose effect equals a budget or minimum effect exactly in decimal may fall on either side of it. The gate compares with a rounding tolerance that scales with the original measurements, which covers one-ULP artifacts, not every decimal tie.
+Measurements are binary floating point. The gate compares with a rounding tolerance of 8 ULP of the measurements that changed. When both the distance of the mean effect from a budget or minimum effect and the spread of the differences are within that tolerance, the test treats the effect as equal to the bound. A change whose effect equals the bound exactly in decimal (70 to 70.7 at a 1% minimum effect) is then flat, with intervals on or off. A measured spread above the tolerance is always kept.
 
 Each reason has a `redacted` form. Reasons that reveal test-split results read `not kept` there, so the analyzer never learns them.
 

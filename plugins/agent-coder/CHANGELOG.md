@@ -1,3 +1,5 @@
+## agent-coder [0.19.2](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.19.1...agent-coder--v0.19.2) (2026-12-05)
+
 ## agent-coder [0.19.1](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.19.0...agent-coder--v0.19.1) (2026-12-05)
 
 ## agent-coder [0.19.0](https://github.com/srobroek/harness-plugins/compare/agent-coder--v0.18.1...agent-coder--v0.19.0) (2026-12-05)

@@ -1,3 +1,9 @@
+## beads [2.6.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.5.1...beads--v2.6.0) (2026-12-05)
+
+### Features
+
+* **beads:** configurable release tag prefix for beads_slice cut ([#330](https://github.com/srobroek/harness-plugins/issues/330)) ([cfb62ef](https://github.com/srobroek/harness-plugins/commit/cfb62ef5160bfb45ed527632849edac414fd874f))
+
 ## beads [2.5.1](https://github.com/srobroek/harness-plugins/compare/beads--v2.5.0...beads--v2.5.1) (2026-12-05)
 
 ## beads [2.5.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.4.1...beads--v2.5.0) (2026-12-05)

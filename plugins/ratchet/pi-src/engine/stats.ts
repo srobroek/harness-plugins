@@ -9,7 +9,7 @@
 
 import { stableMean, stableSd } from "./numeric.ts"
 import type { CaseMeans } from "./rows.ts"
-import { atMostWithin, exceeds } from "./tolerance.ts"
+import { atMostWithin, exceeds, toleranceFor } from "./tolerance.ts"
 
 export type Direction = "higher" | "lower"
 
@@ -26,6 +26,12 @@ export type Comparison = {
    * comparison without its measurement scale would take a one-ULP artifact for an effect.
    */
   scale: number
+  /**
+   * Rounding bound of `mean` and `sd`, when it is tighter than the one of `scale`: for paired samples,
+   * the tolerance of the largest measurement among the pairs that changed (an unchanged pair has an
+   * exact difference of 0, so a large unchanged case does not widen it).
+   */
+  rounding?: number
 }
 
 /** Largest magnitude of the given measurements, ignoring non-finite ones. */
@@ -151,8 +157,9 @@ export function pairedComparison(pairs: readonly PairedDifference[]): Comparison
   const n = orientedDiffs.length
   const m = mean(orientedDiffs)
   const sd = stableSd(orientedDiffs)
-  if (n < 2) return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale }
-  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale }
+  const rounding = toleranceFor(maxMagnitude(pairs.filter((p) => p.diff !== 0).map((p) => p.magnitude)))
+  if (n < 2) return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale, rounding }
+  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale, rounding }
 }
 
 /**
@@ -224,16 +231,29 @@ export function lossUpperBound(c: Comparison, level: number): number {
 // ---------------------------------------------------------------- tests
 
 /**
- * One-sided p-value of H0 "gain <= threshold" against "gain > threshold". With zero standard error
- * the answer is 0 above the threshold and 1 at or below it. NaN without an interval.
+ * A comparison whose distance to `threshold` and whose spread are both rounding: gains that are all 0.7
+ * in decimal (70 to 70.7, 30 to 30.7, 110 to 110.7) against a 0.7 minimum effect. Their t statistic
+ * would be rounding divided by rounding. The tie only ever counts as "not above the bound", so it can
+ * refuse a keep but never cause one; regressions are always tested on the measured spread.
+ */
+function roundingTie(c: Comparison, threshold: number): boolean {
+  const tol = Math.max(c.rounding ?? toleranceFor(c.scale), toleranceFor(threshold))
+  return Math.abs(c.mean - threshold) <= tol && c.se * Math.sqrt(c.n) <= tol
+}
+
+/**
+ * One-sided p-value of H0 "gain <= threshold" against "gain > threshold". With zero standard error,
+ * or a tie in rounding only, the answer is 0 above the threshold and 1 at or below it. NaN without an interval.
  */
 export function pImprovement(c: Comparison, threshold: number): number {
   if (!hasInterval(c)) return Number.NaN
   if (c.se === 0) return exceeds(c.mean, threshold, c.scale) ? 0 : 1
+  // A tie in rounding is at the bound, never above it, whatever the floating-point midpoint says.
+  if (roundingTie(c, threshold)) return 1
   return 1 - tCdf((c.mean - threshold) / c.se, c.df)
 }
 
-/** One-sided p-value of H0 "loss <= 0" against "loss > 0", that is "gain >= 0" against "gain < 0". */
+/** One-sided p-value of H0 "loss <= 0" against "loss > 0", that is "gain >= 0" against "gain < 0". Rounding never hides a loss: any measured spread is tested. */
 export function pRegression(c: Comparison): number {
   if (!hasInterval(c)) return Number.NaN
   if (c.se === 0) return exceeds(-c.mean, 0, c.scale) ? 0 : 1

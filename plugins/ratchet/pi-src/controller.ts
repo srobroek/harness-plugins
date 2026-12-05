@@ -63,7 +63,7 @@ export type Outcome = { ok: boolean; text: string; details?: Record<string, unkn
 
 const fail = (text: string): Outcome => ({ ok: false, text })
 const PUBLICATION_INTERRUPTED =
-  "publication interrupted by reload. The run branch holds the best commit: push it (if not yet pushed) and open the pull request by hand, or start a new run"
+  "publication interrupted by a cancellation or a reload. The run branch holds the best commit: push it (if not yet pushed) and open the pull request by hand, or start a new run"
 const ok = (text: string, details?: Record<string, unknown>): Outcome => ({ ok: true, text, details })
 
 const MAX_RESUME_RERUNS = 2
@@ -1182,8 +1182,7 @@ export class Run {
         const ci = k.intervals && hasInterval(cmp) ? confidenceInterval(cmp, k.level) : null
         const minEffect = k.minEffectFraction * Math.abs(this.mean(base, m.name))
         // The values differ by rounding only when they sit within the scale-aware tolerance of the measurements that produced them.
-        const scale = Math.max(0, ...[...cand, ...base].filter((r) => cases.includes(r.case)).map((r) => Math.abs(r.metrics[m.name] ?? 0)).filter(Number.isFinite))
-        const verdict = targetVerdict(ci, cmp.mean, minEffect, scale)
+        const verdict = targetVerdict(ci, cmp.mean, minEffect, cmp.scale)
         return { name: m.name, verdict, delta: cmp.mean, lower: ci?.lower ?? null, upper: ci?.upper ?? null }
       })
   }
@@ -1409,10 +1408,20 @@ export class Run {
 
   // ------------------------------------------------------------------ frontier
 
-  /** The publication was stopped by a shutdown: clear the marker so a rerun starts clean. */
+  /** The publication was stopped by a cancellation or a shutdown: clear the marker so a rerun starts clean, and say what the remote holds. */
   private interruptedPublication(): Outcome {
     this.abandonPublication()
-    return fail(PUBLICATION_INTERRUPTED)
+    return fail(this.interruptedText())
+  }
+
+  /** What an interrupted publication left on the remote, as far as the run knows. */
+  private interruptedText(): string {
+    const pushed = this.state().pushedSha
+    // An abort cannot stop a push that is already running: the remote state is what `pushedSha` records, or unknown.
+    const where = pushed
+      ? ` ${pushed.slice(0, 12)} was pushed before the interruption; open the pull request by hand, or finish again to open it.`
+      : " No push was recorded; a push that was already running may still have reached the remote, so check the branch there before you push by hand."
+    return `${PUBLICATION_INTERRUPTED}.${where}`
   }
 
   /** The one cleanup of a publication that did not push: clear the request marker and withdraw the pick. A published run keeps both as written. */
@@ -1465,11 +1474,12 @@ export class Run {
         round.reasons = [j.note, ...round.reasons]
         round.redacted = ["not kept"]
       }
-    } else noteFailedChild(f)
+    } else if (round.decision !== "refused") noteFailedChild(f)
     if (joined) {
       f.roundsWithoutNewMember = 0
       s.revertsInRow = 0
-    } else {
+    } else if (round.decision !== "refused") {
+      // A refused round (an incomplete measurement) gave no verdict on the child: it is no failed attempt of the parent and no plateau step.
       f.roundsWithoutNewMember++
       s.revertsInRow++
     }
@@ -1668,7 +1678,7 @@ export class Run {
     const approved = blocked === undefined ? this.approvedRun() : undefined
     const c = approved?.config ?? this.diskConfig()
     const k = this.knobs(c)
-    if (signal?.aborted) return fail(PUBLICATION_INTERRUPTED)
+    if (signal?.aborted) return fail(this.interruptedText())
     let finalResult: ResultSummary | null = null
     let finalStatus: ReportInput["finalStatus"]
     if (c.finalCases.length > 0) {
@@ -1686,14 +1696,14 @@ export class Run {
     }
     const cur = this.state()
     // Never push after an abort: the session is shutting down.
-    if (signal?.aborted) return fail(PUBLICATION_INTERRUPTED)
+    if (signal?.aborted) return fail(this.interruptedText())
     const writeReport = (notes: string[]): string => {
       const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes })) + this.unknownSpendWarning(cur)
       writeTextAtomic(reportPath(this.worktree, this.run), text)
       return text
     }
     const report = writeReport([])
-    if (signal?.aborted) return fail(PUBLICATION_INTERRUPTED)
+    if (signal?.aborted) return fail(this.interruptedText())
     let pr: NonNullable<RunState["published"]>["pr"]
     if (c.pr === "off") pr = { status: "off", detail: "pr is off in the run config" }
     else if (!approved) pr = { status: "skipped", detail: `${blocked}; open the pull request from the run branch` }
@@ -1900,12 +1910,21 @@ export class Run {
       rows.push(...(m.results.branch ?? []))
       const dirty = git(cwd, ["status", "--porcelain", "--untracked-files=no"])
       if (dirty !== "" || git(cwd, ["rev-parse", "HEAD"]) !== pin) return { ok: false, detail: `case ${group.join(", ")} changed tracked files or moved HEAD in the checkout of ${branch}, so later cases would not run on the branch as it is` }
-    }    // The round gate's own validation: a gate that is false, emitted as false or missing fails.
+    }
+    // The round gate's own validation: a gate that is false, emitted as false or missing fails.
     const settings: GateSettings = { ...this.settings(s, c, this.knobs(c), false), split: null }
     const bad = [...new Set(gateFailures(rows, settings).map((f) => f.gate))]
     const missing = missingForRows(expected(c.cases, 1), rows).length
     if (bad.length > 0) return { ok: false, detail: `gate ${bad.join(", ")} false` }
     if (missing > 0 || rows.length === 0) return { ok: false, detail: `${missing || c.cases.length} case(s) produced no scored row` }
-    return { ok: true, detail: `${rows.length} execution(s), every gate held` }
+    // The branch is visible while its gates run: a commit made on it meanwhile was never tested.
+    let tip = ""
+    try {
+      tip = git(s.repo, ["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`])
+    } catch {
+      tip = ""
+    }
+    if (tip !== pin) return { ok: false, detail: `${branch} moved to ${tip === "" ? "nothing" : tip.slice(0, 12)} while its gates ran on ${pin.slice(0, 12)}; the new tip was not tested` }
+    return { ok: true, detail: `${rows.length} execution(s) on ${pin.slice(0, 12)}, every gate held` }
   }
 }

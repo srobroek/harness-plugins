@@ -2,7 +2,7 @@
   "plugins": [
     {
       "name": "agent-coder",
-      "version": "0.19.1",
+      "version": "0.19.2",
       "description": "coder subagent for any code development task (implement, fix, debug, test, build, profile, upgrade deps) with only coding tools and skills.",
       "category": "development",
       "harnesses": {
@@ -90,7 +90,7 @@
     },
     {
       "name": "agent-mechanic",
-      "version": "0.11.3",
+      "version": "0.11.4",
       "description": "mechanic subagent: cheap, exact mechanical edits (renames, bulk edits, formatting, moving code) that run the given check.",
       "category": "development",
       "harnesses": {
@@ -218,7 +218,7 @@
     },
     {
       "name": "agent-reviewer",
-      "version": "0.19.4",
+      "version": "0.19.5",
       "description": "A security review skill: trace untrusted input to sinks, tag CWE ids and check cross-boundary dispatch.",
       "category": "development",
       "harnesses": {
@@ -630,7 +630,7 @@
     },
     {
       "name": "beads",
-      "version": "2.5.1",
+      "version": "2.6.0",
       "description": "Beads issue tracking: bd prime session context, shell gates on bd, git and gh commands, store pinning and the Beads skills.",
       "category": "development",
       "harnesses": {
@@ -698,7 +698,7 @@
     },
     {
       "name": "build",
-      "version": "0.13.3",
+      "version": "0.13.4",
       "description": "External-repository worker subagent: clone, follow the target's conventions, edit, verify, and publish only when delegated.",
       "category": "development",
       "harnesses": {
@@ -2055,7 +2055,7 @@
     },
     {
       "name": "modes",
-      "version": "2.0.4",
+      "version": "2.0.5",
       "description": "Debug, refactor and concept agents with plan-style mode reminders: root-cause diagnosis in a scratch worktree, behaviour-preserving refactoring, and design iteration.",
       "category": "development",
       "harnesses": {
@@ -2428,7 +2428,7 @@
     },
     {
       "name": "ratchet",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "description": "Runs a measurable process through repeated rounds and keeps a change only when it improves the target metrics within the guard budgets.",
       "category": "development",
       "harnesses": {

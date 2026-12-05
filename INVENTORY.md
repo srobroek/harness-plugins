@@ -3,18 +3,18 @@
 
 | Plugin | Version | Category | Scope | Harnesses |
 | --- | --- | --- | --- | --- |
-| agent-coder | 0.19.1 | development | global | opencode, pi |
+| agent-coder | 0.19.2 | development | global | opencode, pi |
 | agent-efficiency | 1.0.0 | development | global | opencode |
-| agent-mechanic | 0.11.3 | development | global | opencode, omp, pi |
+| agent-mechanic | 0.11.4 | development | global | opencode, omp, pi |
 | agent-researcher | 0.15.3 | development | global | opencode, omp, pi |
-| agent-reviewer | 0.19.4 | development | global | opencode, claude, omp, pi |
+| agent-reviewer | 0.19.5 | development | global | opencode, claude, omp, pi |
 | agent-seance | 1.0.0 | development | global | opencode |
 | architecture | 0.15.2 | development | global | opencode, claude, omp, pi |
 | ast-grep | 1.4.0 | development | global | opencode, claude |
 | autopilot | 2.1.1 | development | global | opencode, pi |
 | aws | 0.11.0 | development | global | opencode, claude, omp, pi |
-| beads | 2.5.1 | development | project | opencode, claude, pi |
-| build | 0.13.3 | development | project | opencode, omp, pi |
+| beads | 2.6.0 | development | project | opencode, claude, pi |
+| build | 0.13.4 | development | project | opencode, omp, pi |
 | business-rules | 1.1.0 | development | global | opencode, claude, omp, pi |
 | chezmoi | 1.0.1 | development | global | opencode, claude, pi |
 | child-gates | 1.0.2 | development | global | pi |
@@ -35,13 +35,13 @@
 | lang-typescript | 0.14.0 | development | global | opencode, claude, omp, pi |
 | lsp | 1.0.0 | development | project | opencode |
 | model-roles | 1.0.0 | development | global | opencode |
-| modes | 2.0.4 | development | global | opencode, omp, pi |
+| modes | 2.0.5 | development | global | opencode, omp, pi |
 | parley | 0.5.4 | development | global | opencode, pi |
 | plugin-audit | 0.2.0 | development | project | opencode |
 | project | 2.1.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
 | quality | 0.24.0 | development | global | opencode, claude, omp, pi |
-| ratchet | 1.4.0 | development | global | pi |
+| ratchet | 1.4.1 | development | global | pi |
 | remote-workers | 1.1.0 | development | global | pi |
 | repomix | 0.8.0 | development | global | opencode, claude, pi |
 | secret-store | 2.0.2 | development | global | opencode, pi |

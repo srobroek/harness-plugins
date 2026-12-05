@@ -760,7 +760,7 @@ describe("frontier run on a temporary repository", () => {
     await h.run.abortPublication()
     const out = await flight
     expect(out.ok).toBe(false)
-    expect(out.text).toContain("publication interrupted by reload. The run branch holds the best commit")
+    expect(out.text).toContain("publication interrupted by a cancellation or a reload. The run branch holds the best commit")
     expect(h.run.publishing()).toBe(false)
     expect(calls.filter((c) => (c[0] === "git" && c[1] === "push") || c[0] === "gh")).toEqual([])
     expect(h.run.state().published).toBeUndefined()
@@ -963,6 +963,7 @@ describe("frontier run on a temporary repository", () => {
     abort.abort()
     const out = await pending
     expect(out?.ok).toBe(false)
+    expect(out?.text).toContain("No push was recorded")
     expect(h.run.state().frontier?.pick).toBeUndefined()
     expect(h.run.state().publishRequested).toBe(false)
     expect(h.run.state().published).toBeUndefined()
@@ -983,6 +984,67 @@ describe("frontier run on a temporary repository", () => {
     expect(s.pushedSha).toBe(s.best.sha)
     expect(s.frontier?.pick?.id).toBe("m1")
     expect(s.publishRequested).toBe(false)
+  })
+
+  /**
+   * A publication that pushed and then threw at the forge call (before anything was recorded as published): the real retry
+   * is a second finish. `secondPush` answers the retry's push, as the remote would: 0 when it holds the commit or the
+   * branch is gone, a non-fast-forward rejection when the branch moved elsewhere.
+   */
+  async function pushedThenThrew(name: string, secondPush: { code: number; stderr: string }) {
+    let ghThrows = true
+    let pushes = 0
+    const { h, all } = await deferredFinish(name, { pr: "ready" })
+    const base = h.deps.runCmd as NonNullable<Deps["runCmd"]>
+    h.deps.runCmd = (cmd, args, cwd, env) => {
+      if (cmd === "gh" && ghThrows) {
+        ghThrows = false
+        all.push([cmd, ...args])
+        throw new Error("spawn failed")
+      }
+      if (cmd === "git" && args[0] === "push" && ++pushes > 1) {
+        all.push([cmd, ...args])
+        return { code: secondPush.code, stdout: "", stderr: secondPush.stderr }
+      }
+      return base(cmd, args, cwd, env)
+    }
+    await expect(h.run.publishIfRequested(undefined, pickCtx("m1"))).rejects.toThrow()
+    const s = h.run.state()
+    expect(s.pushedSha).toBe(s.best.sha)
+    expect(s.published).toBeUndefined()
+    // A second finish through the real entry point; a pick dialog that is asked fails the test.
+    const noDialog = { mode: "rpc", hasUI: true, ui: { select: async () => { throw new Error("the pick must not be asked again") }, input: async () => "", custom: async () => undefined as never } }
+    const second = await h.run.finishAndPublish(undefined, noDialog as never)
+    const pushArgs = all.filter((c) => c[1] === "push")
+    return { h, all, second, pushArgs }
+  }
+
+  test("726b.2#13: after a push and a throw, a second finish pushes the same commit again, without force, and opens the pull request without a new pick", async () => {
+    const { h, all, second, pushArgs } = await pushedThenThrew("fd-w6", { code: 0, stderr: "Everything up-to-date" })
+    expect(second.ok).toBe(true)
+    expect(pushArgs).toHaveLength(2)
+    expect(pushArgs[1]).toEqual(pushArgs[0] as string[])
+    expect((pushArgs[1] as string[]).some((a) => a.startsWith("-f") || a.startsWith("--force") || a.startsWith("+"))).toBe(false)
+    expect(all.filter((c) => c[0] === "gh")).toHaveLength(2)
+    expect(h.run.state().published?.pr.status).toBe("opened")
+  })
+
+  test("726b.2#13: when the remote branch moved since the recorded push, the rejected push opens nothing", async () => {
+    const { h, all, second } = await pushedThenThrew("fd-w8", { code: 1, stderr: "! [rejected] (non-fast-forward)" })
+    expect(second.ok).toBe(false)
+    expect(second.text).toContain("git push failed")
+    expect(all.filter((c) => c[0] === "gh")).toHaveLength(1)
+    expect(h.run.state().published?.pr.status).toBe("failed")
+  })
+
+  test("726b.2#11: an interruption says what the remote holds", async () => {
+    const { h } = await deferredFinish("fd-w7", { pr: "ready" })
+    const run = h.run as unknown as { interruptedText(): string }
+    expect(run.interruptedText()).toContain("No push was recorded; a push that was already running may still have reached the remote")
+    const s = h.run.state()
+    s.pushedSha = s.best.sha
+    h.run.save(s)
+    expect(run.interruptedText()).toContain(`${s.best.sha.slice(0, 12)} was pushed before the interruption`)
   })
 
   test("abandoning a publication is one state save that clears the marker and the pick together", async () => {
@@ -1146,6 +1208,8 @@ describe("frontier run on a temporary repository", () => {
     mid.best = { variant: m1.variant, sha: m1.sha }
     git(mid.worktree, "reset", "--hard", m1.sha)
     h.run.save(mid)
+    const attemptsBefore = mid.frontier?.members.find((x) => x.id === "m1")?.attempts
+    const plateauBefore = mid.frontier?.roundsWithoutNewMember
     writeFileSync(join(mid.worktree, "src", "a.txt"), `${++edit}\n`)
     expect(h.run.attempt({ summary: "change", reason: "r" }).ok).toBe(true)
     const pending = h.run.state().pending
@@ -1157,7 +1221,13 @@ describe("frontier run on a temporary repository", () => {
       if (w) h.run.ackWake(w.id)
     }
     const s = h.run.state()
-    expect(s.rounds[s.rounds.length - 1]?.decision).not.toBe("keep")
+    // 726b.2#7: the round's own gate has settled (a re-measurement may be due next), and the round is refused, not a pending round's provisional revert.
+    expect(["remeasure", undefined]).toContain(s.pending?.kind)
+    expect(s.rounds[s.rounds.length - 1]?.finishedAtMs).toBeGreaterThan(0)
+    expect(s.rounds[s.rounds.length - 1]?.decision).toBe("refused")
+    // 726b.2#6: an inconclusive round is no failed attempt of the parent and no plateau step.
+    expect(s.frontier?.members.find((x) => x.id === "m1")?.attempts).toBe(attemptsBefore)
+    expect(s.frontier?.roundsWithoutNewMember).toBe(plateauBefore)
     expect(s.frontier?.members.map((x) => x.id)).toEqual(["m0", "m1"])
     expect(s.frontier?.members.find((x) => x.id === "m1")?.stale).toBe(true)
   })
