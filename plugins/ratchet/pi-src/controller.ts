@@ -1418,28 +1418,23 @@ export class Run {
   /** The one cleanup of a publication that did not push: clear the request marker and withdraw the pick. A published run keeps both as written. */
   private abandonPublication(): void {
     const cur = this.state()
-    if (cur.published) {
+    if (cur.published || cur.pushedSha) {
       if (cur.publishRequested) {
         cur.publishRequested = false
         this.save(cur)
       }
       return
     }
-    if (cur.publishRequested) {
+    // One save clears the request marker and withdraws the pick together.
+    const f = cur.frontier
+    if (f?.pick) {
+      f.pickNote = `the pick of ${f.pick.id} was withdrawn by a cancellation; the user is asked again`
+      f.pick = undefined
+    }
+    if (cur.publishRequested || f) {
       cur.publishRequested = false
       this.save(cur)
     }
-    this.revokePick()
-  }
-
-  /** A cancel is not consent to publish: forget the recorded pick (the results and pick.md stay) so the user is asked again. */
-  private revokePick(): void {
-    const cur = this.state()
-    const f = cur.frontier
-    if (!f?.pick || cur.published) return
-    f.pickNote = `the pick of ${f.pick.id} was withdrawn by a cancellation; the user is asked again`
-    f.pick = undefined
-    this.save(cur)
   }
 
   /** The frontier state in one line for the gate message. */
@@ -1721,6 +1716,12 @@ export class Run {
         forgeRepo: this.deps.forgeRepo,
         approvedDestination: approved.destination ?? null,
         sha: this.state().best.sha,
+        onPushed: () => {
+          // Record the push before any report rewrite or later failure: from here the pick is never revoked.
+          const pushedState = this.state()
+          pushedState.pushedSha = this.state().best.sha
+          this.save(pushedState)
+        },
       })
     }
     // The report keeps what finish did and could not do, so a skipped or failed step is on record.

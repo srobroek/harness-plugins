@@ -3064,6 +3064,7 @@ function openPullRequest(o) {
   const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo);
   if (pushed.code !== 0)
     return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` };
+  o.onPushed?.();
   const body = prBody(o.report);
   const draft = o.mode === "draft" ? ["--draft"] : [];
   const args = d.forge === "gh" ? ["pr", "create", "--repo", d.repo, "--base", o.base, "--head", o.branch, "--title", o.title, "--body", body, ...draft] : ["mr", "create", "-R", d.repo, "--target-branch", o.base, "--source-branch", o.branch, "--title", o.title, "--description", body, "--yes", ...draft];
@@ -6173,27 +6174,22 @@ ${p.text}`, details: { ...out.details, ...p.details } };
   }
   abandonPublication() {
     const cur = this.state();
-    if (cur.published) {
+    if (cur.published || cur.pushedSha) {
       if (cur.publishRequested) {
         cur.publishRequested = false;
         this.save(cur);
       }
       return;
     }
-    if (cur.publishRequested) {
+    const f = cur.frontier;
+    if (f?.pick) {
+      f.pickNote = `the pick of ${f.pick.id} was withdrawn by a cancellation; the user is asked again`;
+      f.pick = undefined;
+    }
+    if (cur.publishRequested || f) {
       cur.publishRequested = false;
       this.save(cur);
     }
-    this.revokePick();
-  }
-  revokePick() {
-    const cur = this.state();
-    const f = cur.frontier;
-    if (!f?.pick || cur.published)
-      return;
-    f.pickNote = `the pick of ${f.pick.id} was withdrawn by a cancellation; the user is asked again`;
-    f.pick = undefined;
-    this.save(cur);
   }
   frontierLine(f, left) {
     const gone = left.length > 0 ? ` Left: ${left.map((m) => m.id).join(", ")}.` : "";
@@ -6460,7 +6456,12 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
         forge: this.deps.forge,
         forgeRepo: this.deps.forgeRepo,
         approvedDestination: approved.destination ?? null,
-        sha: this.state().best.sha
+        sha: this.state().best.sha,
+        onPushed: () => {
+          const pushedState = this.state();
+          pushedState.pushedSha = this.state().best.sha;
+          this.save(pushedState);
+        }
       });
     }
     if (pr.status !== "off")

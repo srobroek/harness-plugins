@@ -591,11 +591,12 @@ describe("frontier run on a temporary repository", () => {
   })
 
   /** A finish asked for during a round's measurement, then the production wake: gate, re-measurement, pick, publish. */
-  async function deferredFinish(name: string, over: Record<string, unknown>) {
+  async function deferredFinish(name: string, over: Record<string, unknown>, onPush?: (cwd: string) => void) {
     const gh: string[][] = []
     const all: string[][] = []
     const runCmd: Deps["runCmd"] = (cmd, args, cwd) => {
       all.push([cmd, ...args])
+      if (cmd === "git" && args[0] === "push") onPush?.(cwd ?? ".")
       if (cmd === "gh") gh.push(args)
       // The pinned push reads the branch tip and the worktree HEAD (#295): answer those from the real repository.
       if (cmd === "git" && args[0] === "rev-parse") {
@@ -966,6 +967,52 @@ describe("frontier run on a temporary repository", () => {
     expect(h.run.state().publishRequested).toBe(false)
     expect(h.run.state().published).toBeUndefined()
     expect(all.filter((c) => c[1] === "push" || c[0] === "gh")).toEqual([])
+  })
+
+  test("a report rewrite that throws after a successful push keeps the pick and records the push", async () => {
+    let report = ""
+    const { h, all } = await deferredFinish("fd-w4", { pr: "ready" }, () => {
+      // The push has gone out; the report rewrite that follows cannot be written.
+      rmSync(report, { force: true })
+      mkdirSync(report)
+    })
+    report = reportPath(h.run.state().worktree, "fd-w4")
+    await expect(h.run.publishIfRequested(undefined, pickCtx("m1"))).rejects.toThrow()
+    expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
+    const s = h.run.state()
+    expect(s.pushedSha).toBe(s.best.sha)
+    expect(s.frontier?.pick?.id).toBe("m1")
+    expect(s.publishRequested).toBe(false)
+  })
+
+  test("abandoning a publication is one state save that clears the marker and the pick together", async () => {
+    const { h } = await deferredFinish("fd-w5", { pr: "ready" })
+    const s = h.run.state()
+    ;(s.frontier as NonNullable<typeof s.frontier>).pick = { id: "m1", channel: "test" }
+    h.run.save(s)
+    expect(h.run.state().publishRequested).toBe(true)
+    const run = h.run as unknown as { abandonPublication(): void; save(s: unknown): void }
+    const realSave = run.save.bind(run)
+    let saves = 0
+    run.save = (x) => {
+      saves++
+      realSave(x)
+    }
+    run.abandonPublication()
+    expect(saves).toBe(1)
+    expect(h.run.state().publishRequested).toBe(false)
+    expect(h.run.state().frontier?.pick).toBeUndefined()
+    // A failing save leaves both fields as they were.
+    const s2 = h.run.state()
+    ;(s2.frontier as NonNullable<typeof s2.frontier>).pick = { id: "m1", channel: "test" }
+    s2.publishRequested = true
+    realSave(s2)
+    run.save = () => {
+      throw new Error("disk full")
+    }
+    expect(() => run.abandonPublication()).toThrow("disk full")
+    expect(h.run.state().publishRequested).toBe(true)
+    expect(h.run.state().frontier?.pick?.id).toBe("m1")
   })
 
   test("aborting the deferred pick dismisses the host dialog through the select signal", async () => {

@@ -142,6 +142,8 @@ export type PrOptions = {
   approvedDestination: string | null
   /** The commit that was measured and approved (for a frontier run, the picked member's commit). The branch tip must still be it; exactly it is pushed. */
   sha?: string
+  /** Called right after the push succeeds, before any later step, so the caller can record that the commit is public. */
+  onPushed?: () => void
 }
 
 /** Why the branch tip or the worktree is not the measured commit, or undefined when both are. */
@@ -165,6 +167,7 @@ export function openPullRequest(o: PrOptions): PrOutcome {
   // origin has exactly one push destination (checked above), so the explicit refspec writes the measured commit there and nowhere else.
   const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo)
   if (pushed.code !== 0) return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` }
+  o.onPushed?.()
   const body = prBody(o.report)
   const draft = o.mode === "draft" ? ["--draft"] : []
   const args =

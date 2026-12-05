@@ -100,6 +100,8 @@ export type RunState = {
   /** The deferred finish was cancelled before its gate: the gate publishes nothing. Cleared when a fresh finish starts. */
   finishCancelled?: boolean
   publishRequested?: boolean
+  /** The commit that was pushed to the remote. Set in the save right after the push; a recorded push keeps the pick. */
+  pushedSha?: string
   published?: { finalNote: string; pr: { status: "opened" | "off" | "skipped" | "failed"; url?: string; detail: string } }
   /** Analyzer run ids that finished without a recoverable cost. Survives a reload; a max_usd cap refuses launches while it is set. */
   unknownSpend?: string[]
