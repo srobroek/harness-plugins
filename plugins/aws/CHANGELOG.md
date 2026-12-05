@@ -1,3 +1,9 @@
+## aws [0.11.1](https://github.com/srobroek/harness-plugins/compare/aws--v0.11.0...aws--v0.11.1) (2026-12-05)
+
+### Bug Fixes
+
+* **aws:** auto mode checks any YAML or JSON file for a CloudFormation marker ([#370](https://github.com/srobroek/harness-plugins/issues/370)) ([fe4240b](https://github.com/srobroek/harness-plugins/commit/fe4240bc2bc1dd48f6c490f892ee688b1404dbba))
+
 ## aws [0.11.0](https://github.com/srobroek/harness-plugins/compare/aws--v0.10.1...aws--v0.11.0) (2026-12-02)
 
 ### Features
