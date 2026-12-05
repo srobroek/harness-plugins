@@ -316,7 +316,12 @@ OpenCode and pi, works on such a ledger and refuses any other:
   writes that ran and the commands that repair the rest.
 - `cut` with `slice` (`rc.N` or `final`) reports the slice's blockers. With `tag` and `url`
   as well, it confirms the tag on `origin`, records both on the cut bead and closes it. The
-  tag must be `v<release.current>-rc.N`, or `v<release.current>` for the final cut. It checks
+  tag must be `<prefix><release.current>-rc.N`, or `<prefix><release.current>` for the final cut.
+  The prefix is the ledger's `release.tag_prefix` (default `v`; for example `rc/v` for tags like
+  `rc/v3.0.0-rc.2`). The resulting tag must be a name that `git check-ref-format` accepts for a
+  tag, and it may hold no whitespace and not start with `-`. The value is read as is: leading
+  or trailing whitespace is refused, not trimmed. `cut` refuses any other value, and refuses a
+  cut whose prefix changed while it waited for approval. It checks
   the blockers again after the approval, right before it writes. The release tool creates the
   tag and the release.
 
