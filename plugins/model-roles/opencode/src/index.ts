@@ -1191,6 +1191,8 @@ export default Plugin.define({
       /** What a landed switch records; failover by default. */
       onSwitched?: () => void,
     ): Promise<"switched" | "late" | "failed"> => {
+      // One switch in flight per session: a second would race the first, whose late landing would overwrite the newer model.
+      if (switching.has(sessionID)) return "late"
       const tracked: Promise<boolean> = Promise.resolve()
         .then(() => ctx.session.switchModel({ sessionID, model }))
         .then(

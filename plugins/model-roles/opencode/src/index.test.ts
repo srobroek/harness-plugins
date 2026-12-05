@@ -1357,6 +1357,27 @@ describe("runtime fallback", () => {
     await cleanup()
   })
 
+  test("a second failure on the same child while its switch is pending starts no second switch", async () => {
+    const host = createHost({ agents: [{ id: "plain" }], models, options: { ...fallbackOptions, switchTimeoutMs: 20 } })
+    host.sessions.set("r", { id: "r" })
+    host.sessions.set("c", { id: "c", parentID: "r", agent: "plain", model: sonnet })
+    host.context.session.switchModel = (payload: unknown) => {
+      host.calls.push({ method: "switchModel", input: payload })
+      return new Promise<undefined>(() => {})
+    }
+    host.storage.set("spawn-role:c", "task")
+    const cleanup = await setup(host)
+    const quota = { type: "provider.quota", message: "You exceeded your current quota", status: 429 }
+    host.emit(failed("c", quota))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    host.emit(failed("c", quota))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await settle()
+    expect(methods(host, "switchModel")).toHaveLength(1)
+    host.close()
+    await cleanup()
+  })
+
   test("a child that overflows is switched to the tier's larger-context candidate for its next request, with one note and a receipt", async () => {
     const host = childHost(windows(200_000, 1_000_000, 2_000_000), wide)
     const cleanup = await setup(host)
