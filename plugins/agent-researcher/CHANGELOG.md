@@ -1,3 +1,5 @@
+## agent-researcher [0.15.3](https://github.com/srobroek/harness-plugins/compare/agent-researcher--v0.15.2...agent-researcher--v0.15.3) (2026-12-05)
+
 ## agent-researcher [0.15.2](https://github.com/srobroek/harness-plugins/compare/agent-researcher--v0.15.1...agent-researcher--v0.15.2) (2026-12-05)
 
 ### Bug Fixes
