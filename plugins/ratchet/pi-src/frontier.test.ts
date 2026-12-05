@@ -760,7 +760,7 @@ describe("frontier run on a temporary repository", () => {
     await h.run.abortPublication()
     const out = await flight
     expect(out.ok).toBe(false)
-    expect(out.text).toContain("publication interrupted by reload. The run branch holds the best commit")
+    expect(out.text).toContain("publication interrupted by a cancellation or a reload. The run branch holds the best commit")
     expect(h.run.publishing()).toBe(false)
     expect(calls.filter((c) => (c[0] === "git" && c[1] === "push") || c[0] === "gh")).toEqual([])
     expect(h.run.state().published).toBeUndefined()
@@ -985,43 +985,62 @@ describe("frontier run on a temporary repository", () => {
     expect(s.publishRequested).toBe(false)
   })
 
-  test("726b.2#13: a forge failure after the push, then a retry, opens the pull request without a second push or a new pick", async () => {
-    let ghFails = true
-    const { h, all } = await deferredFinish("fd-w6", { pr: "ready" })
+  /** A publication that pushed and then threw at the forge call (before anything was recorded as published): the real retry is a second finish. */
+  async function pushedThenThrew(name: string, remoteAt: (pushed: string) => string) {
+    let pushedSha = ""
+    let ghThrows = true
+    const { h, all } = await deferredFinish(name, { pr: "ready" })
     const base = h.deps.runCmd as NonNullable<Deps["runCmd"]>
     h.deps.runCmd = (cmd, args, cwd, env) => {
-      if (cmd !== "gh" || !ghFails) return base(cmd, args, cwd, env)
-      all.push([cmd, ...args])
-      return { code: 1, stdout: "", stderr: "gh: boom" }
+      if (cmd === "git" && args[0] === "push") pushedSha = String(args[2]).split(":")[0] as string
+      if (cmd === "gh" && ghThrows) {
+        ghThrows = false
+        all.push([cmd, ...args])
+        throw new Error("spawn failed")
+      }
+      if (cmd === "git" && args[0] === "ls-remote") {
+        all.push([cmd, ...args])
+        const at = remoteAt(pushedSha)
+        return { code: 0, stdout: at ? `${at}\trefs/heads/x\n` : "", stderr: "" }
+      }
+      return base(cmd, args, cwd, env)
     }
-    const first = await h.run.publishIfRequested(undefined, pickCtx("m1"))
-    expect(first?.ok).toBe(false)
-    expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
-    const s1 = h.run.state()
-    expect(s1.pushedSha).toBe(s1.best.sha)
-    expect(s1.published?.pr.status).toBe("failed")
-    // The retry: a fresh finish request, with no pick answer available (a dialog that is asked fails).
-    ghFails = false
+    await expect(h.run.publishIfRequested(undefined, pickCtx("m1"))).rejects.toThrow()
     const s = h.run.state()
-    s.published = undefined
-    s.publishRequested = true
-    h.run.save(s)
+    expect(s.pushedSha).toBe(s.best.sha)
+    expect(s.published).toBeUndefined()
+    // A second finish through the real entry point; a pick dialog that is asked fails the test.
     const noDialog = { mode: "rpc", hasUI: true, ui: { select: async () => { throw new Error("the pick must not be asked again") }, input: async () => "", custom: async () => undefined as never } }
-    const second = await h.run.publishIfRequested(undefined, noDialog as never)
-    expect(second?.ok).toBe(true)
+    const second = await h.run.finishAndPublish(undefined, noDialog as never)
+    return { h, all, second }
+  }
+
+  test("726b.2#13: after a push and a throw, a second finish opens the pull request without a second push or a new pick", async () => {
+    const { h, all, second } = await pushedThenThrew("fd-w6", (sha) => sha)
+    expect(second.ok).toBe(true)
     expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
+    expect(all.filter((c) => c[1] === "ls-remote")).toHaveLength(1)
     expect(all.filter((c) => c[0] === "gh")).toHaveLength(2)
     expect(h.run.state().published?.pr.status).toBe("opened")
   })
 
+  test("726b.2#13: when the remote branch moved since the recorded push, the second finish pushes nothing and opens nothing", async () => {
+    const { h, all, second } = await pushedThenThrew("fd-w8", () => "b".repeat(40))
+    expect(second.ok).toBe(false)
+    expect(second.text).toContain("not the commit")
+    expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
+    expect(all.filter((c) => c[0] === "gh")).toHaveLength(1)
+    expect(h.run.state().published?.pr.status).toBe("failed")
+  })
+
   test("726b.2#11: an interruption says what the remote holds", async () => {
     const { h } = await deferredFinish("fd-w7", { pr: "ready" })
-    const run = h.run as unknown as { interruptedPublication(): { text: string } }
-    expect(run.interruptedPublication().text).toContain("No push was recorded; a push that was already running may still have reached the remote")
+    const run = h.run as unknown as { interruptedText(): string }
+    expect(run.interruptedText()).toContain("No push was recorded; a push that was already running may still have reached the remote")
     const s = h.run.state()
     s.pushedSha = s.best.sha
     h.run.save(s)
-    expect(run.interruptedPublication().text).toContain(`${s.best.sha.slice(0, 12)} was pushed before the interruption`)
+    expect(run.interruptedText()).toContain(`${s.best.sha.slice(0, 12)} was pushed before the interruption`)
   })
 
   test("abandoning a publication is one state save that clears the marker and the pick together", async () => {

@@ -63,7 +63,7 @@ export type Outcome = { ok: boolean; text: string; details?: Record<string, unkn
 
 const fail = (text: string): Outcome => ({ ok: false, text })
 const PUBLICATION_INTERRUPTED =
-  "publication interrupted by reload. The run branch holds the best commit: push it (if not yet pushed) and open the pull request by hand, or start a new run"
+  "publication interrupted by a cancellation or a reload. The run branch holds the best commit: push it (if not yet pushed) and open the pull request by hand, or start a new run"
 const ok = (text: string, details?: Record<string, unknown>): Outcome => ({ ok: true, text, details })
 
 const MAX_RESUME_RERUNS = 2
@@ -1411,12 +1411,17 @@ export class Run {
   /** The publication was stopped by a cancellation or a shutdown: clear the marker so a rerun starts clean, and say what the remote holds. */
   private interruptedPublication(): Outcome {
     this.abandonPublication()
+    return fail(this.interruptedText())
+  }
+
+  /** What an interrupted publication left on the remote, as far as the run knows. */
+  private interruptedText(): string {
     const pushed = this.state().pushedSha
     // An abort cannot stop a push that is already running: the remote state is what `pushedSha` records, or unknown.
     const where = pushed
       ? ` ${pushed.slice(0, 12)} was pushed before the interruption; open the pull request by hand, or finish again to open it.`
       : " No push was recorded; a push that was already running may still have reached the remote, so check the branch there before you push by hand."
-    return fail(`${PUBLICATION_INTERRUPTED}.${where}`)
+    return `${PUBLICATION_INTERRUPTED}.${where}`
   }
 
   /** The one cleanup of a publication that did not push: clear the request marker and withdraw the pick. A published run keeps both as written. */

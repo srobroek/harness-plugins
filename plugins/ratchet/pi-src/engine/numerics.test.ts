@@ -4,7 +4,7 @@ import { stableMean, stableSd, stableSum } from "./numeric.ts"
 import { decideRatchet, type PolicyInput } from "./policy-ratchet.ts"
 import { mdeJoint, normalCdf, testPower } from "./power.ts"
 import { perCaseMeans, type ResultRow } from "./rows.ts"
-import { evaluateTargets, maxMagnitude, pairedCaseDifferences, pairedComparison, pImprovement, welchComparison } from "./stats.ts"
+import { evaluateTargets, maxMagnitude, pairedCaseDifferences, pairedComparison, pImprovement, pRegression, welchComparison } from "./stats.ts"
 import { pairedOf } from "./test-helpers.ts"
 import { atMostWithin, exceeds, reaches, toleranceFor, ulp } from "./tolerance.ts"
 
@@ -336,10 +336,11 @@ describe("rounding tolerance at a budget or a minimum effect", () => {
     expect(verdict(0.71)).toBe("up")
   })
 
-  test("726b.1: a real spread above the rounding of the measurements is kept", () => {
-    const cmp = pairedOf([0.7, 0.7000001, 0.7], 110)
+  test("726b.1: a real spread is kept: three cases from 1 to 2 beside one unchanged case at 2^50 are still a regression", () => {
+    const big = 2 ** 50
+    const cmp = pairedComparison(pairedCaseDifferences("lower", "m", { a: { m: 2 }, b: { m: 2 }, c: { m: 2 }, d: { m: big } }, { a: { m: 1 }, b: { m: 1 }, c: { m: 1 }, d: { m: big } }))
     expect(cmp.sd).toBeGreaterThan(0)
-    expect(welchComparison("higher", [70.7, 70.7, 70.7], [70, 70, 70]).se).toBe(0)
+    expect(pRegression(cmp)).toBeLessThan(0.05)
     expect(welchComparison("higher", [70.7, 70.70001, 70.7], [70, 70, 70]).se).toBeGreaterThan(0)
   })
 

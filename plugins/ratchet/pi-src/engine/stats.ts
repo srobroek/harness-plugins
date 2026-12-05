@@ -26,6 +26,12 @@ export type Comparison = {
    * comparison without its measurement scale would take a one-ULP artifact for an effect.
    */
   scale: number
+  /**
+   * Rounding bound of `mean` and `sd`, when it is tighter than the one of `scale`: for paired samples,
+   * the tolerance of the largest measurement among the pairs that changed (an unchanged pair has an
+   * exact difference of 0, so a large unchanged case does not widen it).
+   */
+  rounding?: number
 }
 
 /** Largest magnitude of the given measurements, ignoring non-finite ones. */
@@ -142,17 +148,6 @@ export const hasInterval = (c: Comparison): boolean => Number.isFinite(c.se) && 
 export type PairedDifference = { diff: number; magnitude: number }
 
 /**
- * Standard deviation of samples whose values come from measurements of magnitude up to `scale`.
- * A spread within the rounding tolerance of those measurements is rounding, not noise, so it is 0:
- * differences that are all 0.7 in decimal (70 to 70.7, 30 to 30.7, 110 to 110.7) differ by a few
- * ULP in binary, and a nonzero spread there would turn a decimal tie into a significant effect.
- */
-function spreadOf(xs: readonly number[], scale: number): number {
-  const sd = stableSd(xs)
-  return Number.isFinite(sd) && sd <= toleranceFor(scale) ? 0 : sd
-}
-
-/**
  * Mean oriented difference of paired samples, with a Student-t standard error. The comparison's
  * `scale` is derived from the original measurements of the pairs, so it cannot be left out.
  */
@@ -161,9 +156,10 @@ export function pairedComparison(pairs: readonly PairedDifference[]): Comparison
   const scale = maxMagnitude(pairs.map((p) => p.magnitude))
   const n = orientedDiffs.length
   const m = mean(orientedDiffs)
-  const sd = spreadOf(orientedDiffs, scale)
-  if (n < 2) return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale }
-  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale }
+  const sd = stableSd(orientedDiffs)
+  const rounding = toleranceFor(maxMagnitude(pairs.filter((p) => p.diff !== 0).map((p) => p.magnitude)))
+  if (n < 2) return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale, rounding }
+  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale, rounding }
 }
 
 /**
@@ -185,8 +181,8 @@ export function welchComparison(
   if (nA < 2 || nB < 2)
     return { n: Math.min(nA, nB), mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale: scaleOf }
   // Standard errors of the arms, then everything relative to the larger one: no squaring underflows.
-  const seA = spreadOf(candidate, maxMagnitude(candidate)) / Math.sqrt(nA)
-  const seB = spreadOf(reference, maxMagnitude(reference)) / Math.sqrt(nB)
+  const seA = stableSd(candidate) / Math.sqrt(nA)
+  const seB = stableSd(reference) / Math.sqrt(nB)
   const scale = Math.max(seA, seB)
   const n = Math.min(nA, nB)
   if (scale === 0) {
@@ -235,19 +231,29 @@ export function lossUpperBound(c: Comparison, level: number): number {
 // ---------------------------------------------------------------- tests
 
 /**
- * One-sided p-value of H0 "gain <= threshold" against "gain > threshold". With zero standard error
- * the answer is 0 above the threshold and 1 at or below it. NaN without an interval.
+ * A comparison whose distance to `threshold` and whose spread are both rounding: gains that are all 0.7
+ * in decimal (70 to 70.7, 30 to 30.7, 110 to 110.7) against a 0.7 minimum effect. Their t statistic
+ * would be rounding divided by rounding. A measured spread above rounding is never touched.
+ */
+function roundingTie(c: Comparison, threshold: number): boolean {
+  const tol = Math.max(c.rounding ?? toleranceFor(c.scale), toleranceFor(threshold))
+  return Math.abs(c.mean - threshold) <= tol && c.sd <= tol
+}
+
+/**
+ * One-sided p-value of H0 "gain <= threshold" against "gain > threshold". With zero standard error,
+ * or a tie in rounding only, the answer is 0 above the threshold and 1 at or below it. NaN without an interval.
  */
 export function pImprovement(c: Comparison, threshold: number): number {
   if (!hasInterval(c)) return Number.NaN
-  if (c.se === 0) return exceeds(c.mean, threshold, c.scale) ? 0 : 1
+  if (c.se === 0 || roundingTie(c, threshold)) return exceeds(c.mean, threshold, c.scale) ? 0 : 1
   return 1 - tCdf((c.mean - threshold) / c.se, c.df)
 }
 
-/** One-sided p-value of H0 "loss <= 0" against "loss > 0", that is "gain >= 0" against "gain < 0". */
+/** One-sided p-value of H0 "loss <= 0" against "loss > 0", that is "gain >= 0" against "gain < 0". A rounding-only difference is no loss. */
 export function pRegression(c: Comparison): number {
   if (!hasInterval(c)) return Number.NaN
-  if (c.se === 0) return exceeds(-c.mean, 0, c.scale) ? 0 : 1
+  if (c.se === 0 || roundingTie(c, 0)) return exceeds(-c.mean, 0, c.scale) ? 0 : 1
   return tCdf(c.mean / c.se, c.df)
 }
 

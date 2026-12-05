@@ -167,8 +167,13 @@ export function openPullRequest(o: PrOptions): PrOutcome {
   const moved = o.sha ? tipMismatch(o.runner, o.repo, o.branch, o.sha) : undefined
   if (moved) return { status: "skipped", detail: `${moved}; nothing was pushed` }
   // origin has exactly one push destination (checked above), so the explicit refspec writes the measured commit there and nowhere else.
-  // A retry after a recorded push of this same commit resumes at the pull request: the remote branch already holds it.
-  if (!(o.sha && o.alreadyPushed === o.sha)) {
+  // A retry after a recorded push of this same commit resumes at the pull request, but only when the remote branch still holds it.
+  if (o.sha && o.alreadyPushed === o.sha) {
+    const remote = o.runner("git", ["ls-remote", "origin", `refs/heads/${o.branch}`], o.repo)
+    const at = remote.code === 0 ? (remote.stdout.trim().split(/\s+/)[0] ?? "") : ""
+    if (at !== o.sha)
+      return { status: "failed", detail: `the remote branch ${o.branch} is at ${at === "" ? "nothing (or cannot be read)" : at.slice(0, 10)}, not the commit ${o.sha.slice(0, 10)} pushed earlier; nothing was pushed again. Check the remote, then push and open the pull request by hand` }
+  } else {
     const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo)
     if (pushed.code !== 0) return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` }
     o.onPushed?.()

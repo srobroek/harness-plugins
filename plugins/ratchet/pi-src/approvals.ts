@@ -342,11 +342,17 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
       const feedback = async () => (signal?.aborted ? "" : ((await ctx.ui.input("What should change in the setup?", undefined, { signal })) ?? ""))
       if (kind === "custom") {
         // `custom` takes no signal; the view is closed through its own `done` when the signal fires.
-        const choice = await ctx.ui.custom<"approve" | "revise" | "abort" | undefined>((_tui, _theme, _keys, done) => {
-          if (signal?.aborted) queueMicrotask(() => done("abort"))
-          else signal?.addEventListener("abort", () => done("abort"), { once: true })
-          return packetView(req.markdown, done)
-        })
+        let onAbort: (() => void) | undefined
+        const choice = await ctx.ui
+          .custom<"approve" | "revise" | "abort" | undefined>((_tui, _theme, _keys, done) => {
+            onAbort = () => done("abort")
+            if (signal?.aborted) queueMicrotask(onAbort)
+            else signal?.addEventListener("abort", onAbort, { once: true })
+            return packetView(req.markdown, done)
+          })
+          .finally(() => {
+            if (onAbort) signal?.removeEventListener("abort", onAbort)
+          })
         if (signal?.aborted) return { kind: "abort" }
         if (choice === "approve") return { kind: "approve" }
         if (choice === "revise") return { kind: "revise", feedback: await feedback() }

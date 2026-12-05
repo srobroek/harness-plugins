@@ -252,12 +252,17 @@ function piDialogChannel(ctx, setupFile) {
       const kind = dialogKind(ctx);
       const feedback = async () => signal?.aborted ? "" : await ctx.ui.input("What should change in the setup?", undefined, { signal }) ?? "";
       if (kind === "custom") {
+        let onAbort;
         const choice = await ctx.ui.custom((_tui, _theme, _keys, done) => {
+          onAbort = () => done("abort");
           if (signal?.aborted)
-            queueMicrotask(() => done("abort"));
+            queueMicrotask(onAbort);
           else
-            signal?.addEventListener("abort", () => done("abort"), { once: true });
+            signal?.addEventListener("abort", onAbort, { once: true });
           return packetView(req.markdown, done);
+        }).finally(() => {
+          if (onAbort)
+            signal?.removeEventListener("abort", onAbort);
         });
         if (signal?.aborted)
           return { kind: "abort" };
@@ -718,19 +723,16 @@ function orient(direction, rawDifference) {
   return direction === "higher" ? rawDifference : 0 - rawDifference;
 }
 var hasInterval = (c) => Number.isFinite(c.se) && Number.isFinite(c.df);
-function spreadOf(xs, scale) {
-  const sd = stableSd(xs);
-  return Number.isFinite(sd) && sd <= toleranceFor(scale) ? 0 : sd;
-}
 function pairedComparison(pairs) {
   const orientedDiffs = pairs.map((p) => p.diff);
   const scale = maxMagnitude(pairs.map((p) => p.magnitude));
   const n = orientedDiffs.length;
   const m = mean(orientedDiffs);
-  const sd = spreadOf(orientedDiffs, scale);
+  const sd = stableSd(orientedDiffs);
+  const rounding = toleranceFor(maxMagnitude(pairs.filter((p) => p.diff !== 0).map((p) => p.magnitude)));
   if (n < 2)
-    return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale };
-  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale };
+    return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale, rounding };
+  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale, rounding };
 }
 function welchComparison(direction, candidate, reference) {
   const nA = candidate.length;
@@ -741,8 +743,8 @@ function welchComparison(direction, candidate, reference) {
   const scaleOf = maxMagnitude([meanA, meanB]);
   if (nA < 2 || nB < 2)
     return { n: Math.min(nA, nB), mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale: scaleOf };
-  const seA = spreadOf(candidate, maxMagnitude(candidate)) / Math.sqrt(nA);
-  const seB = spreadOf(reference, maxMagnitude(reference)) / Math.sqrt(nB);
+  const seA = stableSd(candidate) / Math.sqrt(nA);
+  const seB = stableSd(reference) / Math.sqrt(nB);
   const scale = Math.max(seA, seB);
   const n = Math.min(nA, nB);
   if (scale === 0) {
@@ -776,17 +778,21 @@ function confidenceInterval(c, level) {
 function lossUpperBound(c, level) {
   return -confidenceInterval(c, level).lower;
 }
+function roundingTie(c, threshold) {
+  const tol = Math.max(c.rounding ?? toleranceFor(c.scale), toleranceFor(threshold));
+  return Math.abs(c.mean - threshold) <= tol && c.sd <= tol;
+}
 function pImprovement(c, threshold) {
   if (!hasInterval(c))
     return Number.NaN;
-  if (c.se === 0)
+  if (c.se === 0 || roundingTie(c, threshold))
     return exceeds(c.mean, threshold, c.scale) ? 0 : 1;
   return 1 - tCdf((c.mean - threshold) / c.se, c.df);
 }
 function pRegression(c) {
   if (!hasInterval(c))
     return Number.NaN;
-  if (c.se === 0)
+  if (c.se === 0 || roundingTie(c, 0))
     return exceeds(-c.mean, 0, c.scale) ? 0 : 1;
   return tCdf(c.mean / c.se, c.df);
 }
@@ -3074,7 +3080,12 @@ function openPullRequest(o) {
   const moved = o.sha ? tipMismatch(o.runner, o.repo, o.branch, o.sha) : undefined;
   if (moved)
     return { status: "skipped", detail: `${moved}; nothing was pushed` };
-  if (!(o.sha && o.alreadyPushed === o.sha)) {
+  if (o.sha && o.alreadyPushed === o.sha) {
+    const remote = o.runner("git", ["ls-remote", "origin", `refs/heads/${o.branch}`], o.repo);
+    const at = remote.code === 0 ? remote.stdout.trim().split(/\s+/)[0] ?? "" : "";
+    if (at !== o.sha)
+      return { status: "failed", detail: `the remote branch ${o.branch} is at ${at === "" ? "nothing (or cannot be read)" : at.slice(0, 10)}, not the commit ${o.sha.slice(0, 10)} pushed earlier; nothing was pushed again. Check the remote, then push and open the pull request by hand` };
+  } else {
     const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo);
     if (pushed.code !== 0)
       return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` };
@@ -4956,7 +4967,7 @@ async function runPilot(opts) {
 // plugins/ratchet/pi-src/controller.ts
 var FINISH_MORE = " Call ratchet_finish to measure final_cases and open the pull request.";
 var fail = (text) => ({ ok: false, text });
-var PUBLICATION_INTERRUPTED = "publication interrupted by reload. The run branch holds the best commit: push it (if not yet pushed) and open the pull request by hand, or start a new run";
+var PUBLICATION_INTERRUPTED = "publication interrupted by a cancellation or a reload. The run branch holds the best commit: push it (if not yet pushed) and open the pull request by hand, or start a new run";
 var ok = (text, details) => ({ ok: true, text, details });
 var MAX_RESUME_RERUNS = 2;
 var NO_PID_GRACE_MS = 5000;
@@ -6184,9 +6195,12 @@ ${p.text}`, details: { ...out.details, ...p.details } };
   }
   interruptedPublication() {
     this.abandonPublication();
+    return fail(this.interruptedText());
+  }
+  interruptedText() {
     const pushed = this.state().pushedSha;
     const where = pushed ? ` ${pushed.slice(0, 12)} was pushed before the interruption; open the pull request by hand, or finish again to open it.` : " No push was recorded; a push that was already running may still have reached the remote, so check the branch there before you push by hand.";
-    return fail(`${PUBLICATION_INTERRUPTED}.${where}`);
+    return `${PUBLICATION_INTERRUPTED}.${where}`;
   }
   abandonPublication() {
     const cur = this.state();
