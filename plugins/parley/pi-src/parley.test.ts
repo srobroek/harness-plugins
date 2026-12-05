@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent"
 import type { Question } from "../shared/questions.ts"
 import { askInput, endInput, resultOutput, waitInput } from "../shared/schema.ts"
-import type { ParleyPanel } from "./panel.ts"
+import type { PanelPlaceholder, ParleyPanel } from "./panel.ts"
 import parley, { MESSAGE_TYPE, ROUND_ENTRY } from "./parley.ts"
 
 const plain = { fg: (_tone: string, text: string) => text, bold: (text: string) => text }
@@ -53,14 +53,15 @@ function context(mode: ExtensionContext["mode"], branch: readonly unknown[] = []
     theme: plain,
     notify: (text: string) => notices.push(text),
     setStatus: (_key: string, text: string | undefined) => status.push(text),
-    custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: unknown) => void) => ParleyPanel) =>
+    custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: unknown) => void) => PanelPlaceholder) =>
       new Promise((resolve) => {
-        const panel = factory({ requestRender: () => {}, terminal: { rows: 40 } }, plain, {}, (value) => {
-          panel.dispose()
-          panels.splice(panels.indexOf(panel), 1)
+        const tui = { requestRender: () => {}, terminal: { rows: 40 }, showOverlay: () => ({ hide() {}, focus() {} }) }
+        const placeholder = factory(tui, plain, {}, (value) => {
+          placeholder.dispose()
+          panels.splice(panels.indexOf(placeholder.panel), 1)
           resolve(value)
         })
-        panels.push(panel)
+        panels.push(placeholder.panel)
       }),
   }
   if (custom === "missing") delete ui.custom
