@@ -1841,11 +1841,17 @@ function stallStep(child, previous, now) {
     return "park";
   return;
 }
-function repeatedError(journal) {
-  const errors = journal.filter((entry) => entry.error !== undefined);
-  const last = errors.at(-1);
-  const before = errors.at(-2);
-  return last && before && last.error === before.error ? last.error : undefined;
+function repeatedErrors(journal, from) {
+  const repeated = [];
+  const lastErrorByBead = new Map;
+  journal.forEach((entry, index) => {
+    if (entry.error === undefined)
+      return;
+    if (index >= from && lastErrorByBead.get(entry.bead) === entry.error)
+      repeated.push({ item: entry.bead ?? entry.error, error: entry.error });
+    lastErrorByBead.set(entry.bead, entry.error);
+  });
+  return repeated;
 }
 function stopReason(state, snapshot, newEntries, parked) {
   if (state.stopRequested)
@@ -1912,13 +1918,11 @@ function tick(previous, snapshot) {
       actions.push({ kind: "park", item: id, reason: `attempted ${count} times without closing` });
     }
   }
-  const repeated = repeatedError(newEntries.length ? snapshot.journal : []);
-  if (repeated !== undefined) {
-    const item = [...newEntries].reverse().find((entry) => entry.error === repeated)?.bead ?? repeated;
-    if (!parked.has(item)) {
-      parked.add(item);
-      actions.push({ kind: "park", item, reason: `same error twice: ${repeated}` });
-    }
+  for (const { item, error } of repeatedErrors(snapshot.journal, previous.journalLength)) {
+    if (parked.has(item))
+      continue;
+    parked.add(item);
+    actions.push({ kind: "park", item, reason: `same error twice: ${error}` });
   }
   const state = {
     ...previous,

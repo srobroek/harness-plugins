@@ -134,12 +134,20 @@ export function stallStep(child: Child, previous: ChildState | undefined, now: n
   return undefined
 }
 
-/** The repeated error signature when the last two error entries match. */
-export function repeatedError(journal: readonly JournalEntry[]): string | undefined {
-  const errors = journal.filter((entry) => entry.error !== undefined)
-  const last = errors.at(-1)
-  const before = errors.at(-2)
-  return last && before && last.error === before.error ? last.error : undefined
+/**
+ * The items whose error signature repeated in the entries from `from` on: an entry with an error
+ * whose previous error entry for the same bead carries the same signature. An item is the bead,
+ * or the signature when the entry names no bead. Each pair is seen once, when its second entry is new.
+ */
+export function repeatedErrors(journal: readonly JournalEntry[], from: number): { item: string; error: string }[] {
+  const repeated: { item: string; error: string }[] = []
+  const lastErrorByBead = new Map<string | undefined, string>()
+  journal.forEach((entry, index) => {
+    if (entry.error === undefined) return
+    if (index >= from && lastErrorByBead.get(entry.bead) === entry.error) repeated.push({ item: entry.bead ?? entry.error, error: entry.error })
+    lastErrorByBead.set(entry.bead, entry.error)
+  })
+  return repeated
 }
 
 /**
@@ -220,13 +228,10 @@ export function tick(previous: RunState, snapshot: Snapshot): TickResult {
       actions.push({ kind: "park", item: id, reason: `attempted ${count} times without closing` })
     }
   }
-  const repeated = repeatedError(newEntries.length ? snapshot.journal : [])
-  if (repeated !== undefined) {
-    const item = [...newEntries].reverse().find((entry) => entry.error === repeated)?.bead ?? repeated
-    if (!parked.has(item)) {
-      parked.add(item)
-      actions.push({ kind: "park", item, reason: `same error twice: ${repeated}` })
-    }
+  for (const { item, error } of repeatedErrors(snapshot.journal, previous.journalLength)) {
+    if (parked.has(item)) continue
+    parked.add(item)
+    actions.push({ kind: "park", item, reason: `same error twice: ${error}` })
   }
   const state: RunState = {
     ...previous,
