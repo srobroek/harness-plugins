@@ -1305,7 +1305,8 @@ export function createLifecycle(deps: LifecycleDeps) {
     for (const lane of lanes) entries.push(await sweepLane(lane, mode))
     const plan = orderEntries(entries)
     await ctx.storage.set("sweep/last", { at: now(), mode, plan })
-    return { plan, text: formatSweep(plan, mode) }
+    const degraded = eventStreamFault === undefined ? "" : `The event stream failed (${eventStreamFault}); lane events are not processed until the host restarts the plugin.\n`
+    return { plan, text: degraded + formatSweep(plan, mode) }
   }
 
   const runSweep = (mode: SweepMode) => {
@@ -1367,13 +1368,27 @@ export function createLifecycle(deps: LifecycleDeps) {
   const registrations: Array<{ dispose: () => Promise<void> }> = []
   const abort = new AbortController()
   let iterator: AsyncIterator<unknown> | undefined
+  let eventStreamFault: string | undefined
 
   const start = async () => {
     iterator = ctx.event.subscribe({ types: [...EVENT_TYPES], signal: abort.signal } as never)[Symbol.asyncIterator]()
     const events = iterator
     void (async () => {
       for (;;) {
-        const next = await events.next().catch(() => ({ done: true as const, value: undefined }))
+        let failed: { error: unknown } | undefined
+        const next = await events.next().catch((error: unknown) => {
+          failed = { error }
+          return { done: true as const, value: undefined }
+        })
+        if (failed !== undefined) {
+          // A rejection during `dispose` is the shutdown itself; any other one is a fault that ends event processing for this instance.
+          if (!disposed && !abort.signal.aborted) {
+            const { error } = failed as { error: unknown }
+            eventStreamFault = error instanceof Error ? error.message : String(error)
+            console.error("subagent-worktree: the event stream failed; lane events are no longer processed:", eventStreamFault)
+          }
+          return
+        }
         if (next.done) return
         try {
           handleEvent(next.value)
@@ -1426,7 +1441,10 @@ export function createLifecycle(deps: LifecycleDeps) {
     }
   }
 
-  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
+  /** Why event processing stopped, or undefined while the stream is live or was ended on purpose. */
+  const eventStreamFailure = () => eventStreamFault
+
+  return { start, dispose, eventStreamFailure, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
 }
 
 export type Lifecycle = ReturnType<typeof createLifecycle>

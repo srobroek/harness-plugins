@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
@@ -137,6 +137,8 @@ async function start(
     lock?: Record<string, unknown>
     /** Run git through this instead of the fake world (a real repository, say). */
     run?: Runner
+    /** Replace the host's event stream with this one (a stream that faults, say). */
+    stream?: (signal: AbortSignal) => AsyncIterable<unknown>
   } = {},
 ) {
   const state: World = options.world ?? {
@@ -184,7 +186,9 @@ async function start(
   // Counts the events the plugin has handled: its loop handles each event synchronously, then asks for the next one.
   const events = { handled: 0 }
   const event = fake.context.event as unknown as { subscribe: (input: unknown) => AsyncIterable<unknown> }
-  const subscribe = event.subscribe.bind(event)
+  const subscribe = options.stream
+    ? (input: unknown) => options.stream?.((input as { signal: AbortSignal }).signal) as AsyncIterable<unknown>
+    : event.subscribe.bind(event)
   event.subscribe = (input) => {
     const iterable = subscribe(input)
     return {
@@ -3389,5 +3393,66 @@ describe("running reports keep a landed lane's worktree", () => {
     expect(stored(fake).state).toBe("removed")
     expect(worktree.filter((entry) => entry.method === "remove")).toEqual([])
     await cleanup()
+  })
+})
+
+describe("the event stream ending", () => {
+  /** A stream whose first `next()` rejects with `error`. */
+  const faulting = (error: unknown) => (): AsyncIterable<unknown> => ({
+    [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(error), return: async () => ({ done: true as const, value: undefined }) }),
+  })
+  /** A stream that waits until the plugin aborts it, then rejects as a cancelled `next()` does. */
+  const abortable = (signal: AbortSignal): AsyncIterable<unknown> => ({
+    [Symbol.asyncIterator]: () => ({
+      next: () =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("aborted")))
+        }),
+      return: async () => ({ done: true as const, value: undefined }),
+    }),
+  })
+  const logged = (errors: { mock: { calls: unknown[][] } }) => errors.mock.calls.map((call) => call.join(" ")).join("\n")
+
+  test("a rejected next() is logged and the instance reports a failed event stream", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const { lifecycle, cleanup } = await start({}, { stream: faulting(new Error("socket reset")) })
+      await until(() => lifecycle().eventStreamFailure() !== undefined)
+      expect(logged(errors)).toContain("the event stream failed")
+      expect(logged(errors)).toContain("socket reset")
+      expect(lifecycle().eventStreamFailure()).toBe("socket reset")
+      const { text } = await lifecycle().sweep("report")
+      expect(text).toContain("The event stream failed (socket reset)")
+      await cleanup()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  test("a rejection that is not an Error is reported by its text", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const { lifecycle, cleanup } = await start({}, { stream: faulting("gone") })
+      await until(() => lifecycle().eventStreamFailure() !== undefined)
+      expect(lifecycle().eventStreamFailure()).toBe("gone")
+      await cleanup()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  test("an abort during shutdown ends event processing quietly", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const { lifecycle, cleanup } = await start({}, { stream: abortable })
+      await settle()
+      expect(lifecycle().eventStreamFailure()).toBeUndefined()
+      await cleanup()
+      await settle()
+      expect(lifecycle().eventStreamFailure()).toBeUndefined()
+      expect(logged(errors)).not.toContain("event stream")
+    } finally {
+      errors.mockRestore()
+    }
   })
 })
