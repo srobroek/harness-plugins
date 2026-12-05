@@ -2054,12 +2054,12 @@ function automationRequest(runId, deadline, binding) {
 function parseArray(text) {
   const start = text.indexOf("[");
   if (start < 0)
-    return [];
+    return;
   try {
     const value = JSON.parse(text.slice(start));
-    return Array.isArray(value) ? value : [];
+    return Array.isArray(value) ? value : undefined;
   } catch {
-    return [];
+    return;
   }
 }
 var ids = (items) => items.map((item) => item?.id).filter((id) => typeof id === "string");
@@ -2072,13 +2072,17 @@ async function readOnce(directory, run, ledger, timeout) {
     run(directory, "bd", ["ready", "--brief", "--json", "--limit", "0"], timeout, env),
     run(directory, "bd", ["blocked", "--json"], timeout, env)
   ]);
-  const beads = parseArray(list.stdout).flatMap((raw) => {
+  const listed = parseArray(list.stdout);
+  const readied = parseArray(ready.stdout);
+  const blockedItems = parseArray(blocked.stdout);
+  const beads = (listed ?? []).flatMap((raw) => {
     const item = raw;
     if (typeof item?.id !== "string" || typeof item.status !== "string")
       return [];
     return [{ id: item.id, status: item.status, parent: item.parent ?? null, ...item.issue_type ? { issue_type: item.issue_type } : {}, labels: item.labels ?? null }];
   });
-  return { beads, ready: ids(parseArray(ready.stdout)), blocked: ids(parseArray(blocked.stdout)), ok: list.ok && ready.ok && blocked.ok };
+  const parsed = listed !== undefined && readied !== undefined && blockedItems !== undefined;
+  return { beads, ready: ids(readied ?? []), blocked: ids(blockedItems ?? []), ok: list.ok && ready.ok && blocked.ok && parsed };
 }
 async function scopeProblem(directory, run, ledger, scopeId, view, timeout) {
   if (!view.beads.some((bead) => bead.id === scopeId))

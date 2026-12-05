@@ -5,14 +5,15 @@ import type { RootIdentity } from "./policy.ts"
 import type { Run } from "./rundir.ts"
 import { type Bead, type Child, inScope, isWorkBead } from "./state.ts"
 
-function parseArray(text: string): unknown[] {
+/** The JSON array in a `bd ... --json` reply (text before the first `[` is a warning), or undefined when the reply is not one. */
+export function parseArray(text: string): unknown[] | undefined {
   const start = text.indexOf("[")
-  if (start < 0) return []
+  if (start < 0) return undefined
   try {
     const value = JSON.parse(text.slice(start))
-    return Array.isArray(value) ? value : []
+    return Array.isArray(value) ? value : undefined
   } catch {
-    return []
+    return undefined
   }
 }
 
@@ -48,7 +49,7 @@ export type ReadOptions = {
   now?: () => number
 }
 
-/** `bd list --all`, `bd ready` and `bd blocked`, as JSON, from `ledger` and no other. */
+/** `bd list --all`, `bd ready` and `bd blocked`, as JSON, from `ledger` and no other. A reply that is not a JSON array makes the read incomplete, not empty. */
 async function readOnce(directory: string, run: Run, ledger: string, timeout: number): Promise<BeadView> {
   const env = ledgerEnv(ledger)
   const [list, ready, blocked] = await Promise.all([
@@ -56,12 +57,16 @@ async function readOnce(directory: string, run: Run, ledger: string, timeout: nu
     run(directory, "bd", ["ready", "--brief", "--json", "--limit", "0"], timeout, env),
     run(directory, "bd", ["blocked", "--json"], timeout, env),
   ])
-  const beads = parseArray(list.stdout).flatMap((raw) => {
+  const listed = parseArray(list.stdout)
+  const readied = parseArray(ready.stdout)
+  const blockedItems = parseArray(blocked.stdout)
+  const beads = (listed ?? []).flatMap((raw) => {
     const item = raw as Partial<Bead>
     if (typeof item?.id !== "string" || typeof item.status !== "string") return []
     return [{ id: item.id, status: item.status, parent: item.parent ?? null, ...(item.issue_type ? { issue_type: item.issue_type } : {}), labels: item.labels ?? null }]
   })
-  return { beads, ready: ids(parseArray(ready.stdout)), blocked: ids(parseArray(blocked.stdout)), ok: list.ok && ready.ok && blocked.ok }
+  const parsed = listed !== undefined && readied !== undefined && blockedItems !== undefined
+  return { beads, ready: ids(readied ?? []), blocked: ids(blockedItems ?? []), ok: list.ok && ready.ok && blocked.ok && parsed }
 }
 
 /**
