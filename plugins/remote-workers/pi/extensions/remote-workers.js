@@ -216,6 +216,7 @@ else
 fi
 emit load "$load"
 emit cpus "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null)"
+emit arch "$(uname -m 2>/dev/null)"
 
 if [ -n "$dir" ] && [ "$mode" != capacity ]; then
   if [ -e "$dir/.git" ]; then
@@ -1300,6 +1301,7 @@ function parseProbe(stdout) {
     diskKb: number(value(lines, "disk_kb")),
     load: number(value(lines, "load")),
     cpus: number(value(lines, "cpus")),
+    arch: value(lines, "arch") || undefined,
     clone
   };
 }
@@ -1617,6 +1619,14 @@ async function doctor(options, remote, home, deps = {}) {
 }
 
 // plugins/remote-workers/pi-src/pick.ts
+function normalizeArch(arch) {
+  const name = arch.trim().toLowerCase();
+  if (name === "amd64" || name === "x64")
+    return "x86_64";
+  if (name === "arm64")
+    return "aarch64";
+  return name;
+}
 function limitProblem(name, value, positive) {
   if (value === undefined)
     return;
@@ -1629,6 +1639,7 @@ function pickMachine(candidates, options = {}) {
   const minFreeGiB = options.minFreeGiB ?? DEFAULT_MIN_FREE_GIB;
   const maxLoadPerCpu = options.maxLoadPerCpu ?? DEFAULT_MAX_LOAD_PER_CPU;
   const cpusPerLane = options.cpusPerLane ?? DEFAULT_CPUS_PER_LANE;
+  const wanted = options.arch === undefined || options.arch.trim() === "" ? undefined : normalizeArch(options.arch);
   const ranked = [];
   const rejected = [];
   for (const candidate of candidates) {
@@ -1639,6 +1650,10 @@ function pickMachine(candidates, options = {}) {
     }
     if (probe.load === undefined || probe.cpus === undefined || probe.cpus <= 0 || probe.diskKb === undefined) {
       rejected.push({ machine: candidate.machine, reason: "the probe has no load, CPU count or free disk" });
+      continue;
+    }
+    if (wanted !== undefined && normalizeArch(probe.arch ?? "") !== wanted) {
+      rejected.push({ machine: candidate.machine, reason: "arch" });
       continue;
     }
     const lanes = options.lanes !== undefined && Object.hasOwn(options.lanes, candidate.machine) ? options.lanes[candidate.machine] ?? 0 : 0;
@@ -1664,7 +1679,7 @@ function pickMachine(candidates, options = {}) {
       lanes
     });
   }
-  ranked.sort((a, b) => b.headroomCpus - a.headroomCpus || a.machine.localeCompare(b.machine));
+  ranked.sort((a, b) => b.headroomCpus - a.headroomCpus || a.lanes - b.lanes || a.machine.localeCompare(b.machine));
   return { ...ranked[0] === undefined ? {} : { machine: ranked[0].machine }, ranked, rejected };
 }
 
@@ -1676,6 +1691,7 @@ var cpusPerLane = Type.Optional(Type.Number({ description: "CPUs one placed lane
 var pickParameters = Type.Object({
   machines: Type.Optional(Type.Array(Type.String(), { description: "Labels to consider; default every connected hc machine" })),
   lanes: Type.Optional(Type.Record(Type.String(), Type.Number(), { description: "Lanes already placed, by label" })),
+  arch: Type.Optional(Type.String({ description: "Only hosts of this architecture, e.g. x86_64 or aarch64 (amd64 and arm64 are accepted); omit when the task names none" })),
   minFreeGiB,
   maxLoadPerCpu,
   cpusPerLane
@@ -1726,7 +1742,7 @@ function remoteAgentsTools(overrides = {}) {
     name: "remote_workers_pick",
     label: "Remote workers: choose a machine",
     description: `Probe hc machines and pick the one with the most spare CPU after load and placed lanes.
-` + "Read-only. Rejects machines below the free-disk limit or that one more lane would push over the load limit. Returns JSON { machine, ranked[], rejected[] }.",
+` + "Read-only. Rejects machines of another `arch`, below the free-disk limit or that one more lane would push over the load limit. Returns JSON { machine, ranked[], rejected[] }.",
     promptSnippet: "Choose which hc machine gets the next remote lane",
     parameters: pickParameters,
     async execute(_id, params, signal) {

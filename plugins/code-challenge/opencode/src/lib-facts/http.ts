@@ -31,11 +31,21 @@ export class HttpError extends Error {
 
 const AGENT = { "user-agent": "opencode-code-challenge" }
 
+/** Two GETs with the same key send the same request. Header names are case-insensitive, so they are lowercased. */
+export function requestKey(url: string, headers: Record<string, string>): string {
+  const sorted = Object.entries(headers)
+    .map(([name, value]) => [name.toLowerCase(), value] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return JSON.stringify([url, sorted])
+}
+
 /** JSON over `fetch` with a shared concurrency limit, a per-request timeout, a body cap and the disk cache. */
 export class Http {
   private active = 0
   private readonly waiting: Array<() => void> = []
   private readonly limit: number
+  /** GETs in flight, by request, so that identical concurrent GETs of one call share one fetch. */
+  private readonly inFlight = new Map<string, Promise<Reply>>()
 
   constructor(private readonly options: HttpOptions) {
     this.limit = options.concurrency ?? CONCURRENCY
@@ -110,14 +120,26 @@ export class Http {
    * GET JSON, cached for the TTL. `headers` (a token) are not part of the cache key. A
    * `projection` reduces the reply to the public facts worth keeping: only its result is cached,
    * and a cached body that fails `valid` is a miss, so what comes back always has the projected shape.
+   * Concurrent GETs with the same URL and headers share one fetch; each caller applies its own projection.
    */
   async get(url: string, headers: Record<string, string> = {}, projection?: Projection): Promise<Reply> {
     const hit = this.options.cache.get(url, projection?.valid)
     if (hit) return hit
-    const raw = await this.send(url, { headers: { accept: "application/json", ...AGENT, ...headers } })
+    const raw = await this.fetchOnce(url, headers)
     const reply: Reply = projection ? { body: projection.project(raw), link: null } : raw
     this.options.cache.put(url, reply)
     return reply
+  }
+
+  private fetchOnce(url: string, headers: Record<string, string>): Promise<Reply> {
+    const key = requestKey(url, headers)
+    const pending = this.inFlight.get(key)
+    if (pending) return pending
+    const started = this.send(url, { headers: { accept: "application/json", ...AGENT, ...headers } }).finally(() => {
+      this.inFlight.delete(key)
+    })
+    this.inFlight.set(key, started)
+    return started
   }
 
   /** POST JSON, never cached: OSV is always fetched fresh. */

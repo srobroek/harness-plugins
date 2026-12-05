@@ -1,3 +1,9 @@
+## code-challenge [2.5.4](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.5.3...code-challenge--v2.5.4) (2026-12-05)
+
+### Bug Fixes
+
+* code-challenge sweep leftovers (agent-reviewer, find-tools, code-challenge, docs, dep-update, tests) ([#379](https://github.com/srobroek/harness-plugins/issues/379)) ([dd3aac7](https://github.com/srobroek/harness-plugins/commit/dd3aac713b3b414588beda2824224a714ed3d83a))
+
 ## code-challenge [2.5.3](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.5.2...code-challenge--v2.5.3) (2026-12-05)
 
 ### Bug Fixes

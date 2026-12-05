@@ -1,3 +1,9 @@
+## remote-workers [1.3.0](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.2.2...remote-workers--v1.3.0) (2026-12-05)
+
+### Features
+
+* **remote-workers:** pick filters by arch and spreads equal hosts by lanes ([#380](https://github.com/srobroek/harness-plugins/issues/380)) ([d264f8a](https://github.com/srobroek/harness-plugins/commit/d264f8a29e7cc43f3793003d891dc797a79c993f))
+
 ## remote-workers [1.2.2](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.2.1...remote-workers--v1.2.2) (2026-12-05)
 
 ### Bug Fixes

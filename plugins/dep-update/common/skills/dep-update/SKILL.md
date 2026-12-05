@@ -89,7 +89,7 @@ the install.
 
 | Tool | Purpose |
 |------|---------|
-| `dep_scan` | Enumerate deps, query PyPI/npm, classify bumps. Transitive lockfile entries are listed, not queried. |
+| `dep_scan` | Enumerate deps, query PyPI/npm, classify bumps. Transitive lockfile entries are counted (`transitive (not queried): N`), not listed or queried; for their names, read the lockfile or run the package manager's tree command. |
 | `dep_apply` | Apply one bump via the package manager under the user's permission rules, then verify the manifest. |
 
 `references/recipes.md` holds what the tools do not: the Go proxy and crates.io

@@ -27,6 +27,8 @@ type ProbeShape = {
   /** `host_name` and `machine_id`; default the machine's, `homeFake` uses home's. */
   host?: string
   id?: string
+  /** The `arch` line (`uname -m`); omitted by default. */
+  arch?: string
 }
 
 function probeText(shape: ProbeShape = {}): string {
@@ -51,6 +53,7 @@ function probeText(shape: ProbeShape = {}): string {
     ["disk_kb", String((shape.diskGiB ?? 50) * 1024 * 1024)],
     ["load", shape.load ?? "0.5"],
     ["cpus", shape.cpus ?? "8"],
+    ...(shape.arch === undefined ? [] : [["arch", shape.arch]]),
     ["gate_plan_state", state],
     ...(state === "reported" ? [["gate_plan_hex", Buffer.from(plan).toString("hex")]] : []),
     ["probe_done", "1"],
@@ -483,6 +486,45 @@ describe("pickMachine", () => {
     expect(pick.rejected.map((entry) => entry.machine)).toEqual(["c", "d", "e"])
     expect(pickMachine([{ machine: "d", probe: parsed({ load: "6", cpus: "8" }) }], { maxLoadPerCpu: 1 }).machine).toBe("d")
     expect(pickMachine([]).machine).toBeUndefined()
+  })
+
+  test("arch keeps hosts of that architecture, normalising x86_64/amd64 and aarch64/arm64", () => {
+    const hosts = [
+      { machine: "intel", probe: parsed({ arch: "x86_64" }) },
+      { machine: "amd", probe: parsed({ arch: "amd64" }) },
+      { machine: "mac", probe: parsed({ arch: "arm64" }) },
+      { machine: "graviton", probe: parsed({ arch: "aarch64" }) },
+      { machine: "unknown", probe: parsed() },
+    ]
+    const arm = pickMachine(hosts, { arch: "aarch64" })
+    expect(arm.ranked.map((entry) => entry.machine)).toEqual(["graviton", "mac"])
+    expect(arm.rejected).toEqual([
+      { machine: "intel", reason: "arch" },
+      { machine: "amd", reason: "arch" },
+      { machine: "unknown", reason: "arch" },
+    ])
+    expect(pickMachine(hosts, { arch: "AMD64" }).ranked.map((entry) => entry.machine)).toEqual(["amd", "intel"])
+    expect(pickMachine(hosts).ranked).toHaveLength(5)
+  })
+
+  test("equal headroom prefers the host with fewer placed lanes, then the name", () => {
+    const tied = pickMachine(
+      [
+        { machine: "a", probe: parsed({ load: "0", cpus: "10.5" }) },
+        { machine: "b", probe: parsed({ load: "0", cpus: "8" }) },
+      ],
+      { lanes: { a: 1 } },
+    )
+    expect(tied.ranked.map((entry) => [entry.machine, entry.headroomCpus, entry.lanes])).toEqual([
+      ["b", 4.4, 0],
+      ["a", 4.4, 1],
+    ])
+    const even = [
+      { machine: "b", probe: parsed() },
+      { machine: "a", probe: parsed() },
+    ]
+    expect(pickMachine(even).machine).toBe("a")
+    expect(pickMachine(even, { lanes: { a: 1 } }).machine).toBe("b")
   })
 
   test("lanes are read from own properties only, and invalid limits reject every machine", () => {

@@ -9,6 +9,7 @@ import {
   catalogUrlFor,
   DEFAULT_CATALOG_URL,
   type LocalInventory,
+  MCP_NOT_READ,
   mcpCounts,
   registryInstall,
   renderScan,
@@ -78,6 +79,12 @@ describe("source isolation", () => {
     expect(result(report, "local")?.hits).toEqual([{ name: "mcp", detail: '{"configured":0}' }])
     expect(result(report, "npm")?.status).toBe("skipped")
     expect(report.gaps).toContainEqual({ source: "npm", kind: "unavailable", reason: "not requested" })
+  })
+
+  test("a host without an MCP inventory reports it as not read, not as zero configured", async () => {
+    const report = await scanSources({ query: "x", sources: ["local"] }, deps({ local: { plugins: async () => ({ data: [] }) } }))
+    expect(result(report, "local")?.hits).toEqual([{ name: "mcp", detail: MCP_NOT_READ }])
+    expect(renderScan(report)).not.toContain("configured")
   })
 
   test("an explicit empty sources list searches nothing", async () => {

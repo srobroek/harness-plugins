@@ -257,6 +257,9 @@ export function mcpCounts(servers: readonly LocalMcp[]): Record<string, number> 
   return counts
 }
 
+/** Shown for a host whose adapter supplies no MCP inventory, so that "not read" is not taken for "none configured". */
+export const MCP_NOT_READ = "not read on this host (no MCP inventory)"
+
 async function scanLocal(local: LocalInventory | undefined): Promise<SourceResult> {
   if (!local) return { source: "local", ok: true, skipped: true, reason: "host inventory unavailable", hits: [] }
   if (local.pi) {
@@ -299,7 +302,8 @@ async function scanLocal(local: LocalInventory | undefined): Promise<SourceResul
       if (name) hits.push(skill.description ? { name: `skill:${name}`, detail: skill.description } : { name: `skill:${name}` })
     }
   } else failures.push(`skill list failed: ${message(skills.reason).slice(0, 200)}`)
-  if (mcp.status === "fulfilled") hits.push({ name: "mcp", detail: JSON.stringify(mcpCounts(listOf<LocalMcp>(mcp.value))) })
+  if (local.mcp === undefined) hits.push({ name: "mcp", detail: MCP_NOT_READ })
+  else if (mcp.status === "fulfilled") hits.push({ name: "mcp", detail: JSON.stringify(mcpCounts(listOf<LocalMcp>(mcp.value))) })
   else failures.push("mcp list failed")
   if (failures.length === 3) return failed("local", failures.join("; "), { failures })
   return { source: "local", ok: true, hits, ...(failures.length ? { failures } : {}) }

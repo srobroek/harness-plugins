@@ -4,7 +4,7 @@
 
 import path from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
-import { FILTER_DRIVER_LISTING, filterDriverOverrides, gitVersionProblem, hardenedGitEnv } from "@srobroek/opencode-lib/safe-git"
+import { FILTER_DRIVER_LISTING, filterDriverOverrides, gitVersionProblem, hardenedGitEnv, parseGitVersion } from "@srobroek/opencode-lib/safe-git"
 import { killChild, type SupervisedRun, supervise } from "@srobroek/opencode-lib/subprocess"
 import { Type } from "typebox"
 import { GIT_READ_SUBCOMMANDS, gitReadArgs } from "./git-read-policy.ts"
@@ -27,9 +27,8 @@ type GitRun = {
 }
 
 /** Forward at most `max` bytes of `source`; on the first byte past it, call `onFull` and end the stream. */
-function capped(source: unknown, max: number, onFull: () => void): unknown {
-  if (!(source instanceof ReadableStream)) return source
-  const reader = (source as ReadableStream<Uint8Array>).getReader()
+function capped(source: ReadableStream<Uint8Array>, max: number, onFull: () => void): ReadableStream<Uint8Array> {
+  const reader = source.getReader()
   let room = max
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -71,16 +70,57 @@ async function runGit(args: readonly string[], cwd: string, signal: AbortSignal 
   return { exitCode: undefined, stdout: run.stdout, stderr: run.stderr, truncated, ended: run.kind }
 }
 
-let supported: Promise<boolean> | undefined
+export type GitSupport = { supported: true } | { supported: false; reason: string }
+type VersionProbe = () => Promise<Pick<GitRun, "exitCode" | "stdout" | "stderr">>
 
-/** Whether the installed git honours the hardening (2.45+); read once per process, and an unreadable version fails closed. */
-function gitSupported(): Promise<boolean> {
-  supported ??= runGit(["--version"], process.cwd(), undefined, 1024).then(
-    (run) => run.exitCode === 0 && gitVersionProblem(run.stdout) === undefined,
-    () => false,
-  )
-  return supported
+const GIT_TOO_OLD = "git 2.45 or newer is required for hardened reads"
+const PROBE_RETRY_FIRST_MS = 1_000
+const PROBE_RETRY_MAX_MS = 30_000
+
+/**
+ * A `git --version` check shared by every call. A parsed version is stable, so a supported or too-old answer is
+ * kept for the process. A probe that could not run or read git is not an answer about the version: it fails closed
+ * with its own cause, is not kept past a backoff (1 s, doubling to 30 s) and is probed again after it.
+ */
+export function createGitSupport(probe: VersionProbe, now: () => number = Date.now): () => Promise<GitSupport> {
+  let settled: GitSupport | undefined
+  let pending: Promise<GitSupport> | undefined
+  let failure: { result: GitSupport; retryAt: number } | undefined
+  let backoff = PROBE_RETRY_FIRST_MS
+
+  const check = async (): Promise<GitSupport> => {
+    let cause: string
+    try {
+      const run = await probe()
+      if (run.exitCode !== 0) {
+        cause = `\`git --version\` ${run.exitCode === undefined ? "did not finish" : `exited ${run.exitCode}`}${run.stderr.trim() === "" ? "" : `: ${run.stderr.trim()}`}`
+      } else if (parseGitVersion(run.stdout) === undefined) {
+        cause = `\`git --version\` printed no version: ${run.stdout.trim().slice(0, 100)}`
+      } else {
+        failure = undefined
+        settled = gitVersionProblem(run.stdout) === undefined ? { supported: true } : { supported: false, reason: GIT_TOO_OLD }
+        return settled
+      }
+    } catch (error) {
+      cause = `git could not be started: ${error instanceof Error ? error.message : String(error)}`
+    }
+    const result: GitSupport = { supported: false, reason: `the git version could not be read (${cause}); the next call retries` }
+    failure = { result, retryAt: now() + backoff }
+    backoff = Math.min(backoff * 2, PROBE_RETRY_MAX_MS)
+    return result
+  }
+
+  return () => {
+    if (settled) return Promise.resolve(settled)
+    if (failure && now() < failure.retryAt) return Promise.resolve(failure.result)
+    pending ??= check().finally(() => {
+      pending = undefined
+    })
+    return pending
+  }
 }
+
+const gitSupport = createGitSupport(() => runGit(["--version"], process.cwd(), undefined, 1024))
 
 /** `-c` options that disable every filter driver configured for `cwd`, or undefined when they cannot be listed. */
 async function filterOverrides(cwd: string, signal: AbortSignal | undefined): Promise<string[] | undefined> {
@@ -101,7 +141,8 @@ function refused(reason: string): GitReadResult {
 export async function gitRead(params: GitReadParams, cwd: string, signal?: AbortSignal): Promise<GitReadResult> {
   const decision = gitReadArgs(params.subcommand, params.args ?? [])
   if (!decision.allowed) return refused(decision.reason)
-  if (!(await gitSupported())) return refused("git 2.45 or newer is required for hardened reads")
+  const support = await gitSupport()
+  if (!support.supported) return refused(support.reason)
   const directory = params.path === undefined ? cwd : path.resolve(cwd, params.path)
   const overrides = await filterOverrides(directory, signal)
   if (overrides === undefined) return refused("the configured filter drivers could not be listed or disabled")
