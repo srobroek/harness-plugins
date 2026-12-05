@@ -4,7 +4,7 @@ import { join } from "node:path"
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@earendil-works/pi-coding-agent"
 import { piAgentDir, withPiAgentDir } from "@srobroek/opencode-lib/testing"
 import type { MergeRequest } from "../shared/flag-cleanup.ts"
-import { SKIP_CI_ADVISORY } from "../shared/skip-ci.ts"
+import { SKIP_CI_ADVISORY, SKIP_CI_GITHUB_MERGE_ADVISORY } from "../shared/skip-ci.ts"
 import { createExtension, type Overrides } from "./trunk-dev.ts"
 
 let root = ""
@@ -57,16 +57,16 @@ describe("trunk-dev pi tool_call", () => {
 })
 
 describe("trunk-dev pi tool_result advisories", () => {
-  const advise = (command: string) => (command.includes("gh pr create") ? ["trunk-dev: advice"] : [])
+  const advise = (command: string) => (command.includes("gh pr merge") ? ["trunk-dev: advice"] : [])
 
   test("appends skip-CI before MR/PR advice in one text block and keeps structured content", async () => {
     const { result } = load({ advise })
-    const command = "gh pr create --title 'feat: x [skip ci]'"
+    const command = "gh pr merge 12 --subject 'feat: x [skip ci]'"
     const structured = { output: "ok", exit_code: 0 }
     expect(await result(bashResult(command, false, structured))).toEqual({
       content: [
         { type: "text", text: "ok" },
-        { type: "text", text: `${SKIP_CI_ADVISORY}\ntrunk-dev: advice` },
+        { type: "text", text: `${SKIP_CI_GITHUB_MERGE_ADVISORY}\ntrunk-dev: advice` },
       ],
       structuredContent: structured,
     })
@@ -74,7 +74,7 @@ describe("trunk-dev pi tool_result advisories", () => {
 
   test("a failed call, a quiet command and a non-bash tool get nothing", async () => {
     const { result } = load({ advise })
-    expect(await result(bashResult("gh pr create --title 'feat: x [skip ci]'", true))).toBeUndefined()
+    expect(await result(bashResult("gh pr merge 12 --subject 'feat: x [skip ci]'", true))).toBeUndefined()
     expect(await result(bashResult("git status"))).toBeUndefined()
     const read: ToolResultEvent = { ...bashResult("git commit -m '[skip ci]'"), toolName: "read", details: undefined }
     expect(await result(read)).toBeUndefined()
