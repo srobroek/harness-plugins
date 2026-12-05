@@ -7,7 +7,7 @@
 | agent-efficiency | 1.0.0 | development | global | opencode |
 | agent-mechanic | 0.11.2 | development | global | opencode, omp, pi |
 | agent-researcher | 0.15.2 | development | global | opencode, omp, pi |
-| agent-reviewer | 0.19.2 | development | global | opencode, claude, omp, pi |
+| agent-reviewer | 0.19.3 | development | global | opencode, claude, omp, pi |
 | agent-seance | 1.0.0 | development | global | opencode |
 | architecture | 0.15.2 | development | global | opencode, claude, omp, pi |
 | ast-grep | 1.4.0 | development | global | opencode, claude |
@@ -21,7 +21,7 @@
 | claude-compat | 0.6.0 | development | project | opencode |
 | code-challenge | 2.4.2 | development | global | opencode, omp, pi |
 | debate | 1.3.2 | productivity | global | opencode, claude, omp, pi |
-| delivery | 1.1.0 | development | global | opencode, pi |
+| delivery | 1.1.1 | development | global | opencode, pi |
 | dep-update | 1.0.0 | development | global | opencode, pi |
 | design | 0.14.2 | development | project | opencode, claude, pi |
 | docs | 0.5.1 | development | global | opencode, omp, pi |
@@ -35,7 +35,7 @@
 | lang-typescript | 0.14.0 | development | global | opencode, claude, omp, pi |
 | lsp | 1.0.0 | development | project | opencode |
 | model-roles | 1.0.0 | development | global | opencode |
-| modes | 2.0.1 | development | global | opencode, omp, pi |
+| modes | 2.0.2 | development | global | opencode, omp, pi |
 | parley | 0.5.2 | development | global | opencode, pi |
 | plugin-audit | 0.2.0 | development | project | opencode |
 | project | 2.1.0 | productivity | global | opencode, claude, omp, pi |
@@ -46,7 +46,7 @@
 | repomix | 0.8.0 | development | global | opencode, claude, pi |
 | secret-store | 2.0.2 | development | global | opencode, pi |
 | session | 1.0.0 | development | global | opencode |
-| speckit-beads | 3.1.0 | development | project | opencode, claude, pi |
+| speckit-beads | 3.2.0 | development | project | opencode, claude, pi |
 | statusline | 0.4.0 | development | global | opencode |
 | subagent-worktree | 0.9.9 | development | global | opencode |
 | toolchain | 0.13.0 | development | global | opencode, claude, omp, pi |

@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto"
 import { lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { withEmbeddedWriteLock } from "@srobroek/opencode-lib/bd-embedded-write-lock"
+import { ledgerEnv } from "@srobroek/opencode-lib/beads-ledger"
 import { readBoundedBytes } from "@srobroek/opencode-lib/bounded-read"
 import type { EventWatchDeps } from "@srobroek/opencode-lib/event-watch"
 import type { Warn } from "@srobroek/opencode-lib/host-log"
@@ -17,7 +18,7 @@ import { classifyScope, deadlineAt, type Invocation, parseInvocation, type RunOp
 import { automationRequest, type TickBinding } from "./automation.ts"
 import { Activity, BD_READ_TIMEOUT_MS, type BeadView, childFrom, commitCount, readBeads, type SessionView } from "./gather.ts"
 import { type JournalEntry, validateEntry } from "./journal.ts"
-import { foreignBead, fsLedgerHost, type LedgerHost, ledgerEnv, resolveLedger } from "./ledger.ts"
+import { foreignBead, fsLedgerHost, type LedgerHost, resolveLedger } from "./ledger.ts"
 import {
   DENY_QUESTION,
   EXTERNAL_DIRECTORY,

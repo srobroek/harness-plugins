@@ -11,6 +11,7 @@
 import { spawnSync } from "node:child_process"
 import { lstatSync, realpathSync, statSync } from "node:fs"
 import { basename, dirname, isAbsolute, resolve } from "node:path"
+import { isDirectory } from "./beads-ledger.ts"
 
 export function configuredStore(options: Readonly<Record<string, unknown>>, projectRoot: string): string | undefined {
   if (!("store" in options)) return undefined
@@ -24,7 +25,7 @@ export function configuredStore(options: Readonly<Record<string, unknown>>, proj
     try {
       metadata = statSync(resolve(store, "metadata.json")).isFile()
     } catch {}
-    if (!metadata && !isDir(resolve(store, "embeddeddolt"))) throw new Error(message)
+    if (!metadata && !isDirectory(resolve(store, "embeddeddolt"))) throw new Error(message)
     return store
   } catch (cause) {
     throw new Error(`${message} (configured path: ${JSON.stringify(value)})`, { cause })
@@ -99,7 +100,7 @@ export function sessionPinCandidates(cwd: string): string[] {
 
 /** The first of `candidates` that is a directory now. */
 export function existingStore(candidates: readonly string[]): string | undefined {
-  return candidates.find(isDir)
+  return candidates.find(isDirectory)
 }
 
 /** The database a checkout provides: the first of its {@link sessionPinCandidates} that exists. */
@@ -132,12 +133,4 @@ export function ambientStore(
   if (found !== undefined) return found
   const db = env.BEADS_DB
   return db !== undefined && db !== "" ? storeFromBeadsDb(db, cwd) : undefined
-}
-
-function isDir(path: string): boolean {
-  try {
-    return statSync(path).isDirectory()
-  } catch {
-    return false
-  }
 }

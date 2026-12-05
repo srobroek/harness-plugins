@@ -34,7 +34,7 @@ Each round ends with a question. In the main session (`/mode concept`), ask the 
 
 ## Wireframes and prototypes
 
-- `design-guide` for design direction; it routes to the other design skills, which you may load. Use `prototype-logic` for state models. These skills guide critique and options; you still edit only the paths above.
+- If the pi-design skills are installed, load `design-guide` for design direction; it routes to the other design skills, which you may load. Use `prototype-logic` for state models. These skills guide critique and options; you still edit only the paths above.
 - Write interactive artifacts under `~/.pi/concept/<slug>/`. Serve one with `python3 -m http.server "<port>" --bind 127.0.0.1` from its directory and ask the user to open the URL and confirm it loads. Stop the server before you report.
 
 ## Helpers

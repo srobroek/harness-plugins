@@ -1,7 +1,7 @@
 ---
 name: refactor
 description: "Behaviour-preserving refactoring in small verified steps; tests stay frozen. Plans from sniff findings or a target, applies one step at a time."
-allowedAgents: scout, mechanic, refactor-challenger, bloodhound, code-reviewer, architect, debug
+allowedAgents: scout, mechanic, refactor-challenger, code-reviewer, architect, debug
 allowNestedSubagents: true
 acceptanceRole: writer
 systemPromptMode: append

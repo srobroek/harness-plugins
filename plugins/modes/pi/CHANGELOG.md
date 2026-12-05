@@ -1,3 +1,9 @@
+## modes [2.0.2](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.1...modes--v2.0.2) (2026-12-05)
+
+### Bug Fixes
+
+* **modes:** agent dependency audit fixes (dead refs, skills check, dgit prompt) ([#308](https://github.com/srobroek/harness-plugins/issues/308)) ([faa9b3b](https://github.com/srobroek/harness-plugins/commit/faa9b3b1dbc0a2c3f5a09312b0032c6e350a9a65))
+
 ## modes [2.0.1](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.0...modes--v2.0.1) (2026-12-05)
 
 ### Bug Fixes

@@ -1,6 +1,6 @@
 /**
  * The parley round panel for pi, and the only module that touches the host's terminal UI: a pi-tui
- * component that `ctx.ui.custom()` shows in place of the editor. The adapter sees it only through
+ * component that `ctx.ui.custom()` shows as a bottom overlay over the editor and widgets. The adapter sees it only through
  * `PanelSurface` and `loadPanelSurface`, so a host with another UI replaces this one module. pi-tui
  * is imported at run time (types only here), so a host without it still loads parley and answers
  * `unavailable`. Card state, keys and answer values come from the shared card state machine
@@ -92,6 +92,88 @@ const COMPLETING = new Set(["ask_image", "ask_file", "path", "tags"])
 /** The pi-tui members the panel uses. `loadPanelSurface` imports them at run time, so a host without them still loads parley. */
 export type TuiKit = Pick<typeof import("@earendil-works/pi-tui"), "Editor" | "parseKey" | "truncateToWidth" | "wrapTextWithAnsi">
 
+/** pi-tui's `CURSOR_MARKER`: where a focused editor puts the hardware cursor. Copied, as pi-tui is imported at run time. */
+const CURSOR_MARKER = "\x1b_pi:c\x07"
+
+/** Kinds whose answer rows mark the recommendation with ★, so a compact card can leave out the “Recommended” line. */
+const STARRED_KINDS: ReadonlySet<string> = new Set(["pick_one", "show_options", "pick_many", "confirm", "thumbs", "review", "show_diff", "emoji_react"])
+
+/**
+ * How many of `total` lines a window of `room` rows shows from line `top`: with `markers`, a “more above” row when
+ * `top` is past the start, and a “more below” row when lines are left after the window.
+ */
+export function windowRows(total: number, room: number, top: number, markers: boolean): number {
+  if (!markers) return Math.min(room, total - top)
+  const above = top > 0 ? 1 : 0
+  const rest = room - above
+  return top + rest >= total ? total - top : Math.max(1, rest - 1)
+}
+
+/**
+ * The first line a window of `room` rows over `total` lines starts at. It keeps the focused card [start, end) whole
+ * when the card fits, moving as little as possible from `current`; otherwise it starts at the card, then moves just
+ * far enough to show the `span` rows from `anchor` (the editor cursor, the active answer or the material page), or
+ * at least the anchor row itself.
+ */
+export function windowTop(
+  total: number,
+  room: number,
+  current: number,
+  start: number,
+  end: number,
+  anchor = -1,
+  span = 1,
+  markers = true,
+): number {
+  const last = Math.max(0, total - 1)
+  const shows = (top: number, from: number, to: number) => from >= top && to <= top + windowRows(total, room, top, markers)
+  const nearest = (from: number, to: number) => {
+    let best: number | undefined
+    for (let top = 0; top <= Math.min(from, last); top++)
+      if (shows(top, from, to) && (best === undefined || Math.abs(top - current) < Math.abs(best - current))) best = top
+    return best
+  }
+  const whole = nearest(start, end)
+  if (whole !== undefined) return whole
+  if (anchor < 0 || shows(start, anchor, anchor + span)) return Math.min(start, last)
+  for (let top = start; top <= Math.min(anchor, last); top++) if (shows(top, anchor, anchor + span)) return top
+  for (let top = start; top <= Math.min(anchor, last); top++) if (shows(top, anchor, anchor + 1)) return top
+  return Math.min(anchor, last)
+}
+
+/** The rows around the cards: the top border, the title, errors, key hints and the bottom border. */
+export interface Chrome {
+  readonly border: string
+  readonly title: readonly string[]
+  readonly errors: readonly string[]
+  /** The last error on one line from its start, where its reason is, for a terminal too short for `errors`. */
+  readonly shortErrors?: readonly string[]
+  readonly hints: readonly string[]
+  /** The hints in one short form, for a terminal too short for `hints`. */
+  readonly shortHints: readonly string[]
+}
+
+/**
+ * The header and footer rows for a terminal of `rows` rows, leaving at least `minBody` rows for the cards. A short
+ * terminal gives up, in turn: the blank rows; all but the first title line, the last error line and the short hints;
+ * then both borders. When even that does not fit, the most compact form is returned.
+ */
+export function fitChrome(rows: number, chrome: Chrome, minBody = 3): { head: string[]; tail: string[] } {
+  const { border, title, errors, hints, shortHints } = chrome
+  const firstTitle = title.slice(0, 1)
+  const lastError = chrome.shortErrors ?? errors.slice(-1)
+  const levels = [
+    { head: [border, ...title, ""], tail: [...errors, "", ...hints, border] },
+    { head: [border, ...title], tail: [...errors, ...hints, border] },
+    { head: [border, ...firstTitle], tail: [...errors, ...shortHints, border] },
+    { head: [...firstTitle], tail: [...errors, ...shortHints] },
+    { head: [border, ...firstTitle], tail: [...lastError, ...shortHints, border] },
+    { head: [...firstTitle], tail: [...lastError, ...shortHints] },
+  ]
+  const fits = levels.find((level) => rows - level.head.length - level.tail.length >= minBody)
+  return fits ?? (levels.at(-1) as { head: string[]; tail: string[] })
+}
+
 /** `parseKey` names shift+letter by the capital letter; the panel's bindings use `shift+<letter>`. */
 export function keyName(parse: TuiKit["parseKey"], data: string): string | undefined {
   const key = parse(data)
@@ -117,7 +199,16 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 const codeLines = (code: string) => code.split("\n").map((line) => `  ${line}`)
 
 export class ParleyPanel implements Component, Focusable {
+  /** pi's fullscreen renderer gives pgup/pgdn to the transcript unless the focused component captures them. */
+  readonly capturesViewportInput = true
   #focused = false
+  /**
+   * Whether pi has focused the panel since it opened. A panel that had focus and lost it to a newer dialog draws
+   * nothing, so its full-width overlay does not cover that dialog; pi gives the focus back when the dialog closes.
+   */
+  #everFocused = false
+  /** While rendering: the focused card is taller than its window, so it drops its optional lines. */
+  #compact = false
   #editing: { readonly id: string; readonly field: Field } | undefined
   #editor: Editor | undefined
   #errors: readonly string[] = []
@@ -127,7 +218,18 @@ export class ParleyPanel implements Component, Focusable {
   #scroll = 0
   /** The first body line shown when the stacked cards are taller than the panel. */
   #top = 0
-  #cache: { width: number; lines: string[] } | undefined
+  /** While rendering: the body line of the focused card's active answer row, and how to read the body's length. */
+  #activeRow = -1
+  /** While rendering: the body line where the focused card's material page starts, the anchor while paging. */
+  #materialRow = -1
+  /** The rows of the card window in the last layout; the focused card's material page fits inside it. */
+  #cardRows = 8
+  /** Whether the last key paged the card's material: the window then follows the material, not the answer row. */
+  #paging = false
+  /** Whether the last key was pgup at the material's start: the window then shows the card from its heading. */
+  #headTop = false
+  #bodyLength: () => number = () => 0
+  #cache: { width: number; rows: number; lines: string[] } | undefined
   readonly #timer: ReturnType<typeof setInterval>
 
   constructor(
@@ -149,6 +251,8 @@ export class ParleyPanel implements Component, Focusable {
   }
 
   set focused(value: boolean) {
+    if (value) this.#everFocused = true
+    if (value !== this.#focused) this.#cache = undefined
     this.#focused = value
     if (this.#editor) this.#editor.focused = value
   }
@@ -319,6 +423,9 @@ export class ParleyPanel implements Component, Focusable {
 
   handleInput(data: string): void {
     const key = keyName(this.kit.parseKey, data)
+    // pgup/pgdn read the card's material; any other key goes back to following the answer row.
+    this.#paging = key === "pageUp" || key === "pageDown"
+    this.#headTop = false
     if (this.#confirming) {
       this.#confirming = false
       if (key === "y" || key === "enter") {
@@ -420,6 +527,8 @@ export class ParleyPanel implements Component, Focusable {
         this.#confirming = true
         return true
       case "pageUp":
+        // Already at the material's start: pgup scrolls the card window up to the card's heading.
+        if (this.#scroll === 0) this.#headTop = true
         this.#scroll = Math.max(0, this.#scroll - this.#bodyRows())
         return true
       case "pageDown":
@@ -436,44 +545,52 @@ export class ParleyPanel implements Component, Focusable {
 
   // Rendering
 
+  /** How many lines of the focused card's material show at once, and how far pgup/pgdn move: they fit the card window. */
   #bodyRows() {
-    return Math.max(6, Math.floor(this.tui.terminal.rows * 0.4))
+    const wanted = Math.max(6, Math.floor(this.tui.terminal.rows * 0.4))
+    // Leave the card window room for the heading, both material markers and an answer row.
+    return Math.max(1, Math.min(wanted, this.#cardRows - 4))
   }
 
-  /** How many lines of stacked cards the panel shows at once; the rest scroll with the focused card. */
-  #viewRows() {
-    return Math.max(8, this.tui.terminal.rows - 8)
+  /** The terminal rows the panel may fill: it shows as a bottom overlay, so pi's widgets and footer do not take any. */
+  #screenRows() {
+    return Math.max(1, this.tui.terminal.rows)
   }
 
-  /** The window of `lines` to show so the focused card's range [start, end) stays in view. */
-  #window(lines: string[], start: number, end: number): string[] {
-    const room = this.#viewRows()
+  /**
+   * The window of `lines` that fits `room` rows and keeps the focused card's range [start, end) in view. When the
+   * card is taller than the window, the `span` rows from `cursor` win: the open editor's cursor row and its border,
+   * or the active answer row.
+   */
+  #window(lines: string[], start: number, end: number, room: number, cursor = -1, span = 1): string[] {
     if (lines.length <= room) {
       this.#top = 0
       return lines
     }
-    // Leave a row for each scroll marker.
-    const inner = room - 2
-    if (start < this.#top || end - start > inner) this.#top = start
-    else if (end > this.#top + inner) this.#top = end - inner
-    this.#top = Math.max(0, Math.min(this.#top, lines.length - inner))
-    const shown = lines.slice(this.#top, this.#top + inner)
-    const below = lines.length - this.#top - shown.length
+    if (room < 3) {
+      this.#top = windowTop(lines.length, room, this.#top, start, end, cursor, span, false)
+      return lines.slice(this.#top, this.#top + room)
+    }
+    this.#top = windowTop(lines.length, room, this.#top, start, end, cursor, span, true)
+    const rows = windowRows(lines.length, room, this.#top, true)
+    const below = lines.length - this.#top - rows
     const dim = (text: string) => this.theme.fg("dim", text)
     return [
-      this.#top > 0 ? dim(`↑ ${plural(this.#top, "more line")} above`) : "",
-      ...shown,
-      below > 0 ? dim(`↓ ${plural(below, "more line")} below`) : "",
+      ...(this.#top > 0 ? [dim(`↑ ${plural(this.#top, "more line")} above`)] : []),
+      ...lines.slice(this.#top, this.#top + rows),
+      ...(below > 0 ? [dim(`↓ ${plural(below, "more line")} below`)] : []),
     ]
   }
 
   render(width: number): string[] {
-    if (this.#cache?.width === width) return this.#cache.lines
+    if (this.#cache?.width === width && this.#cache.rows === this.#screenRows()) return this.#cache.lines
+    if (this.#everFocused && !this.#focused) return this.#store(Math.max(1, width), [])
     const w = Math.max(1, width)
     const out: string[] = []
-    const push = (text: string, indent = "") => {
-      for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length))) out.push(`${indent}${line}`)
+    const wrapInto = (into: string[]) => (text: string, indent = "") => {
+      for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length))) into.push(`${indent}${line}`)
     }
+    const push = wrapInto(out)
     const t = this.theme
     const view = this.host.round()
     if (!view) {
@@ -488,14 +605,60 @@ export class ParleyPanel implements Component, Focusable {
     }).length
     const title = `Parley round ${view.number}${view.title ? ` · ${view.title}` : ""}`
     const status = [countdown(this.#remaining()), `${ready}/${plural(questions.length, "question")} ready`].filter(Boolean).join(" · ")
-    out.push(t.fg("border", "─".repeat(w)))
-    push(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`)
-    out.push("")
-    // Every visible card, stacked like the OpenCode panel, so the user sees the whole round before submitting.
-    const body: string[] = []
-    const bodyPush = (text: string, indent = "") => {
-      for (const line of this.kit.wrapTextWithAnsi(text, Math.max(1, w - indent.length))) body.push(`${indent}${line}`)
+    const border = t.fg("border", "─".repeat(w))
+    const titleLines: string[] = []
+    wrapInto(titleLines)(`${t.fg("accent", t.bold(title))}  ${t.fg("muted", status)}`)
+    // The header, errors, hints and borders stay on screen; the cards get the rows left over. The chrome compacts
+    // until the cards get eight rows, or the focused card's full height up to three quarters of the terminal.
+    const chrome = { border, title: titleLines, ...this.#chrome(wrapInto, single) }
+    const rows = this.#screenRows()
+    const roomFor = ({ head, tail }: { head: string[]; tail: string[] }) => Math.max(1, rows - head.length - tail.length)
+    const lay = (room: number) => {
+      this.#cardRows = room >= 3 ? room - 2 : room
+      return this.#cards(questions, wrapInto, w)
     }
+    const scroll = this.#scroll
+    this.#compact = false
+    let fit = fitChrome(rows, chrome, 8)
+    let cards = lay(roomFor(fit))
+    const focusedRows = cards.end - cards.start + (cards.body.length > cards.end - cards.start ? 2 : 0)
+    const roomier = fitChrome(rows, chrome, Math.max(3, Math.min(focusedRows, Math.floor(rows * 0.75))))
+    if (roomFor(roomier) !== roomFor(fit)) {
+      fit = roomier
+      this.#scroll = scroll
+      cards = lay(roomFor(fit))
+    }
+    // Still too tall: the focused card drops its optional lines so its heading and prompt stay with the answers.
+    if (cards.end - cards.start > this.#cardRows) {
+      this.#compact = true
+      this.#scroll = scroll
+      cards = lay(roomFor(fit))
+    }
+    const { head, tail } = fit
+    const { body, start, end } = cards
+    out.push(...head)
+    // The open editor's cursor and the row under it (the editor's border), else while paging the material page, else
+    // the row the arrow keys are on, must stay on screen.
+    const cursorLine = body.findIndex((line) => line.includes(CURSOR_MARKER))
+    const [anchor, span] =
+      cursorLine >= 0
+        ? [cursorLine, 2]
+        : this.#headTop
+          ? [start, 1]
+          : this.#paging && this.#materialRow >= 0
+            ? [this.#materialRow, this.#bodyRows()]
+            : [this.#activeRow, 1]
+    out.push(...this.#window(body, start, end, roomFor(fit), anchor, span), ...tail)
+    return this.#store(w, out)
+  }
+
+  /** Every visible card, stacked like the OpenCode panel, so the user sees the whole round before submitting. */
+  #cards(questions: readonly Question[], wrapInto: (into: string[]) => (text: string, indent?: string) => void, w: number) {
+    const body: string[] = []
+    this.#activeRow = -1
+    this.#materialRow = -1
+    this.#bodyLength = () => body.length
+    const bodyPush = wrapInto(body)
     let start = 0
     let end = 0
     questions.forEach((question, index) => {
@@ -505,29 +668,43 @@ export class ParleyPanel implements Component, Focusable {
       this.#card(question, index, focused, bodyPush, body, w)
       if (focused) end = body.length
     })
-    out.push(...this.#window(body, start, end))
-    for (const error of this.#errors) push(t.fg("error", `! ${error}`))
-    out.push("")
-    if (this.#confirming) push(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss · any other key keeps it"))
-    else {
-      const editing = this.#editing
-      const question = this.#current()
-      const hints = panelHints(
-        question,
-        single,
-        editing && question
-          ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 }
-          : undefined,
-      )
-      push(t.fg("dim", hints))
+    return { body, start, end }
+  }
+
+  /** The wrapped error lines, the hint (or dismiss-confirmation) lines, and a one-line form of them for short terminals. */
+  #chrome(wrapInto: (into: string[]) => (text: string) => void, single: boolean) {
+    const t = this.theme
+    const errors: string[] = []
+    for (const error of this.#errors) wrapInto(errors)(t.fg("error", `! ${error}`))
+    const last = this.#errors.at(-1)
+    const shortErrors = last === undefined ? [] : [t.fg("error", `! ${last.replace(/\s+/g, " ")}`)]
+    const hints: string[] = []
+    const shortHints: string[] = []
+    if (this.#confirming) {
+      wrapInto(hints)(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss · any other key keeps it"))
+      wrapInto(shortHints)(t.fg("warning", "Dismiss? y dismiss · other key keeps"))
+      return { errors, shortErrors, hints, shortHints }
     }
-    out.push(t.fg("border", "─".repeat(w)))
-    return this.#store(w, out)
+    const editing = this.#editing
+    const question = this.#current()
+    const text = panelHints(
+      question,
+      single,
+      editing && question
+        ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 }
+        : undefined,
+    )
+    wrapInto(hints)(t.fg("dim", text))
+    // The one-line form leads with the submit key, so a cut line still says how to finish the round.
+    const parts = text.split(" · ")
+    const submit = parts.filter((part) => part.includes("submit"))
+    const short = [...submit, ...parts.filter((part) => !part.includes("submit"))].join(" · ")
+    return { errors, shortErrors, hints, shortHints: [t.fg("dim", short)] }
   }
 
   #store(width: number, lines: string[]) {
     const fitted = lines.map((line) => this.kit.truncateToWidth(line, width))
-    this.#cache = { width, lines: fitted }
+    this.#cache = { width, rows: this.#screenRows(), lines: fitted }
     return fitted
   }
 
@@ -560,13 +737,18 @@ export class ParleyPanel implements Component, Focusable {
       `${focused ? t.fg("accent", t.bold(`▶ ${heading}`)) : t.fg("muted", `  ${heading}`)}  ${t.fg(draft.status === "deferred" ? "warning" : "muted", badge(draft, q))}`,
     )
     if ((q.depends_on?.length ?? 0) > 0) push(t.fg("dim", `after: ${q.depends_on?.join(", ")}`))
+    const compact = focused && this.#compact
     const material = this.#material(q, width)
+    // A compact card pages its rationale with its material, so the answer rows stay close to the heading.
+    if (compact && q.rationale)
+      for (const line of this.kit.wrapTextWithAnsi(t.fg("muted", `Why: ${q.rationale}`), Math.max(1, width))) material.push(line)
     // Only the focused card scrolls its material; the others show its start.
     const room = focused ? this.#bodyRows() : 3
     if (material.length > room) {
       const scroll = focused ? Math.min(this.#scroll, material.length - room) : 0
       if (focused) this.#scroll = scroll
       if (scroll > 0) push(t.fg("dim", `↑ ${plural(scroll, "more line")} (pgup)`))
+      if (focused) this.#materialRow = this.#bodyLength()
       out.push(...material.slice(scroll, scroll + room))
       const below = material.length - scroll - room
       if (below > 0) push(t.fg("dim", focused ? `↓ ${plural(below, "more line")} (pgdn)` : `… ${plural(below, "more line")} (tab to read)`))
@@ -575,13 +757,14 @@ export class ParleyPanel implements Component, Focusable {
       out.push(...material)
     }
     const recommended = this.#recommended(q)
-    if (recommended !== undefined) push(t.fg("success", `★ Recommended: ${recommended}`))
+    // A compact card leaves out what its answer rows already show (★).
+    if (recommended !== undefined && !(compact && STARRED_KINDS.has(q.kind))) push(t.fg("success", `★ Recommended: ${recommended}`))
     if (q.kind === "ask_code" && typeof q.recommended === "string" && editText(q, draft) !== q.recommended) {
       push(t.fg("success", "★ Recommended:"))
       for (const line of codeLines(q.recommended)) push(t.fg("muted", line))
     }
-    if (q.rationale) push(t.fg("muted", `Why: ${q.rationale}`))
-    out.push("")
+    if (q.rationale && !compact) push(t.fg("muted", `Why: ${q.rationale}`))
+    if (!compact) out.push("")
     this.#body(q, draft, focused, push, out, width)
     if (this.#editing?.id === q.id && this.#editing.field === "note") {
       push(t.fg("muted", "Note:"))
@@ -608,6 +791,7 @@ export class ParleyPanel implements Component, Focusable {
     const head = `${cursor ? t.fg("accent", "›") : " "} ${marker}${marker === "" ? "" : " "}${cursor ? t.bold(label) : label}`
     const star = extra?.recommended ? ` ${t.fg("success", "★")}` : ""
     const description = extra?.description ? `  ${t.fg("dim", extra.description)}` : ""
+    if (cursor) this.#activeRow = this.#bodyLength()
     push(`${head}${star}${description}`)
   }
 
@@ -669,15 +853,18 @@ export class ParleyPanel implements Component, Focusable {
         return
       case "emoji_react": {
         const emojis = rows(q)
-        push(
-          emojis
-            .map((emoji, index) => {
-              const picked = value?.emoji === emoji
-              const cell = `${picked ? "(•)" : "( )"} ${emoji}${q.recommended === emoji ? "★" : ""}`
-              return cursorAt(index) ? t.fg("accent", `›${cell}`) : ` ${cell}`
-            })
-            .join("  "),
-        )
+        const strip = emojis
+          .map((emoji, index) => {
+            const picked = value?.emoji === emoji
+            const cell = `${picked ? "(•)" : "( )"} ${emoji}${q.recommended === emoji ? "★" : ""}`
+            return cursorAt(index) ? t.fg("accent", `›${cell}`) : ` ${cell}`
+          })
+          .join("  ")
+        // Wrapped here, so the window can follow the wrapped line that holds the arrow keys' emoji.
+        const wrapped = this.kit.wrapTextWithAnsi(strip, Math.max(1, width))
+        const selected = wrapped.findIndex((line) => line.includes("›"))
+        if (focused) this.#activeRow = this.#bodyLength() + Math.max(0, selected)
+        out.push(...wrapped)
         return
       }
       case "confirm":
@@ -761,9 +948,56 @@ export interface PanelSurface {
 }
 
 type Custom = (
-  factory: (tui: PanelTui, theme: PanelTheme, keybindings: unknown, done: (result: undefined) => void) => Component,
+  factory: (tui: PanelTui & OverlayHost, theme: PanelTheme, keybindings: unknown, done: (result: undefined) => void) => Component,
   options: { blocked: { kind: "question"; message: string } },
 ) => unknown
+
+/** The part of pi-tui's overlay API the surface uses. */
+type OverlayHost = { showOverlay(component: Component, options: typeof OVERLAY & { nonCapturing: true }): { hide(): void } }
+
+/**
+ * The panel shows as a full-width overlay at the bottom of the screen. Inline, it would share pi's input dock with
+ * widgets and the footer, and pi's layout cuts a component that is too tall from the bottom: the focused question
+ * and the key hints disappeared behind the widgets.
+ */
+export const OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" } as const
+
+/**
+ * The component pi stacks with its other dialogs while the round is open. It draws nothing, shows the panel as a
+ * non-capturing overlay, and keeps the keyboard focus itself: pi's dialog stack orders it against other dialogs
+ * exactly as when the panel itself was inline. Its focus and keys go to the panel; a panel that lost the focus to a
+ * newer dialog draws nothing, so that dialog shows.
+ */
+export class PanelPlaceholder implements Component, Focusable {
+  /** The placeholder holds the focus, so it claims pgup/pgdn for the panel in pi's fullscreen renderer. */
+  readonly capturesViewportInput = true
+  #disposed = false
+  constructor(
+    readonly panel: ParleyPanel,
+    readonly overlay: { hide(): void },
+  ) {}
+  get focused() {
+    return this.panel.focused
+  }
+  set focused(value: boolean) {
+    this.panel.focused = value
+    this.panel.refresh()
+  }
+  render(): string[] {
+    return []
+  }
+  handleInput(data: string) {
+    this.panel.handleInput(data)
+  }
+  invalidate() {}
+  /** Takes the overlay down and stops the panel; safe to call again. */
+  dispose() {
+    if (this.#disposed) return
+    this.#disposed = true
+    this.overlay.hide()
+    this.panel.dispose()
+  }
+}
 
 const isThenable = (value: unknown): value is PromiseLike<unknown> => typeof (value as { then?: unknown } | null)?.then === "function"
 
@@ -787,11 +1021,18 @@ export function piSurface(kit: TuiKit): PanelSurface {
         shown = (custom as Custom).call(
           ui,
           (tui, theme, _keybindings, done) => {
-            finish = () => done(undefined)
-            panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: () => done(undefined) }, request.state)
+            let placeholder: PanelPlaceholder | undefined
+            // Every close takes the overlay down itself: pi disposes only a placeholder it already mounted.
+            const end = () => {
+              placeholder?.dispose()
+              done(undefined)
+            }
+            finish = end
+            panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: end }, request.state)
+            placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }))
             // Closed before the host built the panel: finish as soon as it shows.
-            if (closing) queueMicrotask(() => done(undefined))
-            return panel
+            if (closing) queueMicrotask(end)
+            return placeholder
           },
           { blocked: { kind: "question", message: request.label } },
         )
