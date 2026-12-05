@@ -149,14 +149,21 @@ export function parseJunit(xml: string): TestCase[] {
   return parseJunitReport(xml).cases
 }
 
-/** Like `parseJunit`, and also counts the stderr lines the report carries. */
-export function parseJunitReport(xml: string): JunitReport {
+/**
+ * Like `parseJunit`, and also counts the stderr lines the report carries. With `stable`, every id carries its suite
+ * when it has one, so ids compare across reports whatever suites each contains (what repeated runs need).
+ */
+export function parseJunitReport(xml: string, stable = false): JunitReport {
   const valid = XMLValidator.validate(xml)
   if (valid !== true) throw new Error(`invalid XML: ${valid.err.msg} (line ${valid.err.line})`)
   const doc = parser.parse(xml) as Node
   if (!("testsuites" in doc) && !("testsuite" in doc)) throw new Error("not a JUnit report: no testsuite element")
   const out: Collected = { cases: [], paths: [], stderrLines: 0 }
   collect(doc, out)
+  if (stable) {
+    // Across runs the key must not depend on which other suites a run contains: the suite is part of the id whenever present.
+    return { cases: out.cases.map((c, i) => (out.paths[i] ? { ...c, id: `${out.paths[i]} :: ${c.id}` } : c)), stderrLines: out.stderrLines }
+  }
   // The same class and name in different suites are different tests; duplicates within one suite still fold.
   const suitesOf = new Map<string, Set<string>>()
   for (const [i, c] of out.cases.entries()) suitesOf.set(c.id, (suitesOf.get(c.id) ?? new Set()).add(out.paths[i] as string))

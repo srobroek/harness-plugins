@@ -134,6 +134,23 @@ const rec = (run: number, report: RunRecord["report"], statuses: Record<string, 
   cases: Object.entries(statuses).map(([id, status]) => ({ id, status, time: run / 10, retries: 0 })),
 })
 
+describe("stable ids across runs", () => {
+  const suite = (name: string, failed: boolean) =>
+    `<testsuite name="${name}"><testcase classname="C" name="t" time="0.1">${failed ? "<failure/>" : ""}</testcase></testsuite>`
+  const run = (n: number, xml: string): RunRecord => ({ run: n, report: "used", cases: parseJunitReport(`<testsuites>${xml}</testsuites>`, true).cases })
+  test("a flake in one suite is still flaky when a run lacks the other suite", () => {
+    const summary = summarizeRuns([
+      run(1, suite("a", false) + suite("b", false)),
+      run(2, suite("a", true)),
+      run(3, suite("a", false) + suite("b", false)),
+    ])
+    expect(summary.flaky.map((t) => t.id)).toEqual(["a :: C :: t"])
+  })
+  test("LCOV validation accepts an indented first SF: record", () => {
+    expect(() => parseCoverage("  SF:a.ts\nDA:1,1\nend_of_record\n", "lcov")).not.toThrow()
+  })
+})
+
 describe("summarizeRuns", () => {
   const records = [
     rec(1, "used", { a: "passed", b: "failed", c: "passed", d: "skipped" }, 1),
@@ -364,7 +381,7 @@ describe("summarizeReports", () => {
       writeFileSync(join(root, "e.xml"), TIMEOUTS)
       const moded = summarizeReports(root, { reports: ["r1.xml", "r2.xml", "e.xml"], modes: ["default", "shuffle-tests", "shuffle-files"] })
       expect(moded.metadata.runStats).toMatchObject([{ fileBytes: ok(false).length }, {}, { fileBytes: TIMEOUTS.length, stderrLines: 4, mode: "shuffle-files" }])
-      expect((moded.metadata.orderDependent as Array<{ id: string }>).map((t) => t.id)).toContain("c :: t")
+      expect((moded.metadata.orderDependent as Array<{ id: string }>).map((t) => t.id)).toContain("s :: c :: t")
       const noisyFlags = (r: { metadata: Record<string, unknown> }) => (r.metadata.runStats as Array<{ noisy: boolean }>).map((x) => x.noisy)
       const lines = summarizeReports(root, { reports: ["r1.xml", "e.xml"], noisyStderrLines: 3 })
       expect(noisyFlags(lines)).toEqual([false, true])

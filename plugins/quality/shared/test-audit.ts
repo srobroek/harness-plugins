@@ -55,7 +55,7 @@ export function summarizeReports(root: string, raw: unknown, temporaryDirectory 
     try {
       const text = readReportFile(root, path, roots)
       record.fileBytes = Buffer.byteLength(text)
-      const parsed = parseJunitReport(text)
+      const parsed = parseJunitReport(text, true)
       record.cases = parsed.cases
       record.stderrLines = parsed.stderrLines
       record.report = "used"

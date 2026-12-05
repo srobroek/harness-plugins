@@ -60,7 +60,7 @@ export function detectCoverageFormat(text: string): CoverageFormat | undefined {
   const head = text.trimStart()
   if (head.startsWith("mode:")) return "gocover"
   if (head.startsWith("<")) return "cobertura"
-  if (/^SF:/m.test(head)) return "lcov"
+  if (/^\s*SF:/m.test(head)) return "lcov"
   return undefined
 }
 
@@ -164,7 +164,7 @@ export function parseCoverage(text: string, format: CoverageFormat | undefined, 
   if (kind === undefined) throw new Error("cannot detect the coverage format; pass format: lcov, cobertura or gocover")
   // An explicit format must still find its own marker; only a blank file is a valid empty report.
   if (text.trim() !== "") {
-    if (kind === "lcov" && !/^SF:/m.test(text)) throw new Error("not an LCOV report: no SF: record")
+    if (kind === "lcov" && !/^\s*SF:/m.test(text)) throw new Error("not an LCOV report: no SF: record")
     if (kind === "gocover" && !text.trimStart().startsWith("mode:")) throw new Error("not a Go cover profile: no mode: header")
   }
   if (kind === "lcov") return parseLcov(text, root)
