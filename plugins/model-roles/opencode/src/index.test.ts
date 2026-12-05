@@ -1430,6 +1430,36 @@ describe("runtime fallback", () => {
     await cleanup()
   })
 
+  test("receipts written out of order keep the newest in persisted history", async () => {
+    const host = childHost(windows(200_000, 1_000_000), fallbackOptions, ["c1", "c2"])
+    const cleanup = await setup(host)
+    // A store whose write lands when the test completes it, so the last write to complete is the one that persists.
+    const writes: Array<{ value: unknown; done: () => void }> = []
+    host.context.storage.set = (key: string, value: unknown) => {
+      if (key !== "receipts") return Promise.resolve(void host.storage.set(key, value))
+      return new Promise<undefined>((resolve) =>
+        writes.push({
+          value,
+          done: () => {
+            host.storage.set(key, value)
+            resolve(undefined)
+          },
+        }),
+      )
+    }
+    host.emit(failed("c1", tooLong))
+    host.emit(failed("c2", tooLong))
+    await settle()
+    // Complete the newest pending write first, then the older ones.
+    for (let i = 0; i < 10 && writes.length > 0; i++) {
+      writes.pop()?.done()
+      await settle()
+    }
+    expect(host.storage.get("receipts") as unknown[]).toHaveLength(2)
+    host.close()
+    await cleanup()
+  })
+
   test("the retry hook leaves an overflow to the host", async () => {
     const host = createHost({ agents: [{ id: "build" }], models: windows(200_000, 1_000_000), options: fallbackOptions })
     const cleanup = await setup(host)

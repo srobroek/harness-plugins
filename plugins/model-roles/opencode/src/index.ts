@@ -901,15 +901,23 @@ export default Plugin.define({
 
     /** The last spawns this plugin routed, newest first. */
     let receipts: Receipt[] = readReceipts(await ctx.storage.get(RECEIPTS_KEY).catch(() => undefined))
+    /** Receipt writes run one after another, each persisting the newest history, so a slow older write cannot land last and drop a newer receipt. */
+    let receiptWrites: Promise<void> = Promise.resolve()
+    const persistReceipts = (): Promise<void> => {
+      receiptWrites = receiptWrites.then(async () => {
+        try {
+          await ctx.storage.set(RECEIPTS_KEY, receipts as never)
+        } catch {
+          // The in-memory receipts still show in the check.
+        }
+      })
+      return receiptWrites
+    }
     const recordReceipt = async (receipt: Receipt) => {
       receipts = pushReceipt(receipts, receipt)
       const asked = receipt.tier === undefined ? "" : ` (tier ${receipt.tier})`
       for (const warning of receipt.warnings) warn(`spawn of '${receipt.agent}'${asked}: ${warning}`)
-      try {
-        await ctx.storage.set(RECEIPTS_KEY, receipts as never)
-      } catch {
-        // The in-memory receipts still show in the check.
-      }
+      await persistReceipts()
     }
 
     /** Record the receipt, and keep its routing facts on the spawn it belongs to. */

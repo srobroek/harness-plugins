@@ -6781,14 +6781,21 @@ ${refs.size}`;
     let receipts = readReceipts(await ctx.storage.get(RECEIPTS_KEY).catch(() => {
       return;
     }));
+    let receiptWrites = Promise.resolve();
+    const persistReceipts = () => {
+      receiptWrites = receiptWrites.then(async () => {
+        try {
+          await ctx.storage.set(RECEIPTS_KEY, receipts);
+        } catch {}
+      });
+      return receiptWrites;
+    };
     const recordReceipt = async (receipt2) => {
       receipts = pushReceipt(receipts, receipt2);
       const asked = receipt2.tier === undefined ? "" : ` (tier ${receipt2.tier})`;
       for (const warning of receipt2.warnings)
         warn(`spawn of '${receipt2.agent}'${asked}: ${warning}`);
-      try {
-        await ctx.storage.set(RECEIPTS_KEY, receipts);
-      } catch {}
+      await persistReceipts();
     };
     const recordSpawnReceipt = async (callID, receipt2) => {
       const spawn = pending.get(callID);
