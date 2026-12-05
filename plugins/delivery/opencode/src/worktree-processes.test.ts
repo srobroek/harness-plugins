@@ -178,7 +178,7 @@ describe("worktree process probe", () => {
     // A task that exited meanwhile is skipped; an unreadable task or task listing is unknown.
     expect((await scanProc(["/w/a"], 99, 1000, mk({ "7": {}, "8": { cwd: "/w/a" } }))).state).toBe("busy")
     expect(await scanProc(["/w/a"], 99, 1000, mk({ "7": { cwd: eacces() } }))).toEqual({ state: "clear", uninspected: [1] })
-    expect(await scanProc(["/w/a"], 99, 1000, mk(eacces()))).toEqual({ state: "clear", uninspected: [1] })
+    expect((await scanProc(["/w/a"], 99, 1000, mk(eacces()))).state).toBe("unknown") // no thread could be inspected
     expect((await scanProc(["/w/a"], 99, 1000, mk(eio()))).state).toBe("unknown")
     // The task listing is gone as well: the process exited.
     expect(await scanProc(["/w/a"], 99, 1000, mk(enoent()))).toEqual({ state: "clear" })
@@ -221,6 +221,39 @@ describe("worktree process probe", () => {
     const result = await scanProc(["/w/a"], 99, 1000, fakeFs(procs), "/proc", { maxMs: 5000, now })
     expect(result.state).toBe("unknown")
     expect(result.state === "unknown" && result.reason).toContain("budget")
+  })
+
+  test("scanProc is unknown when the last lookup crosses the deadline", async () => {
+    let clock = 0
+    const fs = fakeFs({ "1": { cwd: "/e", fds: { "0": "/x" }, uid: 1000 } })
+    const slow = { ...fs, readlink: (path: string) => { const v = fs.readlink(path); if (path.endsWith("/fd/0")) clock = 100; return v } }
+    const result = await scanProc(["/w/a"], 99, 1000, slow, "/proc", { maxMs: 50, now: () => clock })
+    expect(result.state).toBe("unknown")
+    expect(await scanProc(["/w/a"], 99, 1000, fs, "/proc", { maxMs: 50, now: () => clock })).toEqual({ state: "clear" })
+  })
+
+  test("scanProc charges and yields per fd entry within one task, and respects the entry cap", async () => {
+    const fds = Array.from({ length: 1000 }, (_, i) => String(i))
+    let read = 0
+    const base = fakeFs({ "1": { cwd: "/e", uid: 1000 } })
+    const fs = {
+      ...base,
+      entries: (path: string) => {
+        if (!path.endsWith("/fd")) throw enoent()
+        const it = fds[Symbol.iterator]()
+        return { next: () => { read++; return it.next() } }
+      },
+      readlink: (path: string) => (path.includes("/fd/") ? "/x" : base.readlink(path)),
+    }
+    const at: number[] = []
+    const ok = await scanProc(["/w/a"], 99, 1000, fs, "/proc", { yieldNow: async () => void at.push(read) })
+    expect(ok).toEqual({ state: "clear" })
+    expect(at.length).toBeGreaterThanOrEqual(2) // yielded inside the fd loop, not only between tasks
+    expect(at[0]).toBeLessThan(1000)
+    read = 0
+    const capped = await scanProc(["/w/a"], 99, 1000, fs, "/proc", { maxEntries: 300 })
+    expect(capped.state).toBe("unknown")
+    expect(read).toBeLessThanOrEqual(302) // the listing was not read beyond the cap
   })
 
   test("scanProc is unknown without a procfs", async () => {

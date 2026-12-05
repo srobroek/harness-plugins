@@ -3409,8 +3409,9 @@ async function retargetRepository(input, sessionCwd, read, gitlabHosts) {
 
 // plugins/delivery/opencode/src/worktree-processes.ts
 import { execFile } from "child_process";
-import { readdirSync as readdirSync5, readFileSync as readFileSync6, readlinkSync as readlinkSync2, realpathSync as realpathSync5 } from "fs";
+import { opendirSync as opendirSync2, readdirSync as readdirSync5, readFileSync as readFileSync6, readlinkSync as readlinkSync2, realpathSync as realpathSync5 } from "fs";
 import { sep as sep3 } from "path";
+import { performance as performance2 } from "perf_hooks";
 function insideAny(path, roots) {
   return roots.some((root) => path === root || path.startsWith(root.endsWith(sep3) ? root : root + sep3));
 }
@@ -3434,6 +3435,15 @@ function parseLsof(output, roots, self) {
 var DELETED = / \(deleted\)$/;
 var realFs = {
   readdir: (path) => readdirSync5(path),
+  entries: function* (path) {
+    const dir = opendirSync2(path);
+    try {
+      for (let entry = dir.readSync();entry !== null; entry = dir.readSync())
+        yield entry.name;
+    } finally {
+      dir.closeSync();
+    }
+  },
   readlink: (path) => readlinkSync2(path),
   readFile: (path) => readFileSync6(path, "utf8")
 };
@@ -3472,17 +3482,27 @@ class Meter {
     this.limits = limits;
     this.started = limits.now();
   }
+  check() {
+    if (this.limits.now() - this.started > this.limits.maxMs)
+      throw new BudgetError(`more than ${this.limits.maxMs} ms spent`);
+  }
+  async pace() {
+    if (this.sinceYield < this.limits.yieldEvery)
+      return;
+    this.sinceYield = 0;
+    await this.limits.yieldNow();
+    this.check();
+  }
   count(n) {
     const used = Math.max(1, n);
     this.entries += used;
     this.sinceYield += used;
     if (this.entries > this.limits.maxEntries)
       throw new BudgetError(`more than ${this.limits.maxEntries} /proc entries read`);
-    if (this.limits.now() - this.started > this.limits.maxMs)
-      throw new BudgetError(`more than ${this.limits.maxMs} ms spent`);
+    this.check();
   }
 }
-function lookAt(base, pid, roots, myUid, fs, meter) {
+async function lookAt(base, pid, roots, myUid, fs, meter) {
   const unreadable = (what, error) => {
     if (vanished(error))
       return { kind: "skip" };
@@ -3503,18 +3523,29 @@ function lookAt(base, pid, roots, myUid, fs, meter) {
   } catch (error) {
     return unreadable(`${base}/cwd`, error);
   }
+  meter.check();
   if (insideAny(cwd, roots))
     return { kind: "found", how: "cwd", path: cwd };
   let fds;
   try {
-    fds = fs.readdir(`${base}/fd`);
+    fds = fs.entries ? fs.entries(`${base}/fd`) : fs.readdir(`${base}/fd`)[Symbol.iterator]();
   } catch (error) {
     return unreadable(`${base}/fd`, error);
   }
-  meter.count(fds.length);
-  for (const fd of fds) {
-    let target;
+  meter.check();
+  for (;; ) {
+    let next;
+    try {
+      next = fds.next();
+    } catch (error) {
+      return unreadable(`${base}/fd`, error);
+    }
+    if (next.done)
+      break;
+    const fd = next.value;
     meter.count(1);
+    await meter.pace();
+    let target;
     try {
       target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "");
     } catch (error) {
@@ -3522,6 +3553,7 @@ function lookAt(base, pid, roots, myUid, fs, meter) {
         continue;
       return unreadable(`${base}/fd/${fd}`, error);
     }
+    meter.check();
     if (insideAny(target, roots))
       return { kind: "found", how: `fd ${fd}`, path: target };
   }
@@ -3532,9 +3564,13 @@ var SCAN_MAX_MS = 20000;
 var YIELD_EVERY = 500;
 var yieldToHost = () => new Promise((resolve) => setImmediate(resolve));
 async function scanProc(roots, self, myUid, fs = realFs, procRoot = "/proc", budget = {}) {
-  const meter = new Meter({ maxEntries: budget.maxEntries ?? SCAN_MAX_ENTRIES, maxMs: budget.maxMs ?? SCAN_MAX_MS, now: budget.now ?? Date.now });
-  const yieldNow = budget.yieldNow ?? yieldToHost;
-  const yieldEvery = budget.yieldEvery ?? YIELD_EVERY;
+  const meter = new Meter({
+    maxEntries: budget.maxEntries ?? SCAN_MAX_ENTRIES,
+    maxMs: budget.maxMs ?? SCAN_MAX_MS,
+    now: budget.now ?? (() => performance2.now()),
+    yieldNow: budget.yieldNow ?? yieldToHost,
+    yieldEvery: budget.yieldEvery ?? YIELD_EVERY
+  });
   const users = [];
   const uninspected = [];
   try {
@@ -3560,21 +3596,14 @@ async function scanProc(roots, self, myUid, fs = realFs, procRoot = "/proc", bud
         const owner = ownerOf(base, pid, myUid, fs);
         if (owner === "other" || owner === "gone")
           continue;
-        if (owner === "mine" && errorCode(error) === "EACCES") {
-          uninspected.push(pid);
-          continue;
-        }
         return { state: "unknown", reason: owner === "mine" ? `${base}/task of pid ${pid} is unreadable (${errorCode(error) ?? "error"})` : owner.unknown };
       }
       meter.count(tasks.length);
       let hidden = false;
       let found = false;
       for (const task of tasks) {
-        if (meter.sinceYield >= yieldEvery) {
-          meter.sinceYield = 0;
-          await yieldNow();
-        }
-        const looked = lookAt(`${base}/task/${task}`, pid, roots, myUid, fs, meter);
+        await meter.pace();
+        const looked = await lookAt(`${base}/task/${task}`, pid, roots, myUid, fs, meter);
         if (looked.kind === "unknown")
           return { state: "unknown", reason: looked.reason };
         if (looked.kind === "uninspectable") {
@@ -3590,6 +3619,13 @@ async function scanProc(roots, self, myUid, fs = realFs, procRoot = "/proc", bud
       if (hidden && !found)
         uninspected.push(pid);
     }
+  } catch (error) {
+    if (error instanceof BudgetError)
+      return { state: "unknown", reason: `the ${procRoot} scan exceeded its budget (${error.message}) and may be incomplete` };
+    throw error;
+  }
+  try {
+    meter.check();
   } catch (error) {
     if (error instanceof BudgetError)
       return { state: "unknown", reason: `the ${procRoot} scan exceeded its budget (${error.message}) and may be incomplete` };

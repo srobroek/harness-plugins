@@ -12,7 +12,7 @@
  *   thread can unshare its cwd or fd table, or outlive the leader), asynchronously, within 200k entries and 20 s (past that: "unknown"). An unreadable process is identified by the
  *   `Uid:` line of its `status` (never by the owner of `/proc/<pid>`, which is root for a non-dumpable process of
  *   this user): it is skipped only when that names another user, or when it is confirmed gone (ENOENT/ESRCH).
- *   A process of this user whose `status` is readable but whose cwd or fd entries return EACCES is non-dumpable
+ *   A process of this user whose `status` is readable but whose cwd or fd entries return EACCES (a denied `task` listing is "unknown") is non-dumpable
  *   (ssh-agent and gpg-agent set PR_SET_DUMPABLE 0): it cannot be inspected, is skipped, and is listed in `uninspected`
  *   (cleanup notes it). So a non-dumpable process that uses the worktree cannot be seen.
  *   Any other error on a process of this user, or on one that cannot be identified, makes the answer "unknown".
@@ -26,8 +26,9 @@
  */
 
 import { execFile } from "node:child_process"
-import { readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs"
+import { opendirSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs"
 import { sep } from "node:path"
+import { performance } from "node:perf_hooks"
 
 export type WorktreeUser = { pid: number; how: string; path: string }
 export type ProbeResult =
@@ -61,12 +62,22 @@ const DELETED = / \(deleted\)$/
 
 type Fs = {
   readdir: (path: string) => string[]
+  /** Entry names of a directory, read lazily (so a huge `/proc/<pid>/fd` is not listed in full). Defaults to `readdir`. */
+  entries?: (path: string) => Iterator<string>
   readlink: (path: string) => string
   /** The text of a file (`/proc/<pid>/status`). */
   readFile: (path: string) => string
 }
 const realFs: Fs = {
   readdir: (path) => readdirSync(path),
+  entries: function* (path) {
+    const dir = opendirSync(path)
+    try {
+      for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) yield entry.name
+    } finally {
+      dir.closeSync()
+    }
+  },
   readlink: (path) => readlinkSync(path),
   readFile: (path) => readFileSync(path, "utf8"),
 }
@@ -115,15 +126,26 @@ class Meter {
   entries = 0
   sinceYield = 0
   private readonly started: number
-  constructor(private readonly limits: { maxEntries: number; maxMs: number; now: () => number }) {
+  constructor(private readonly limits: { maxEntries: number; maxMs: number; now: () => number; yieldNow: () => Promise<void>; yieldEvery: number }) {
     this.started = limits.now()
+  }
+  /** Throws BudgetError once the wall-time deadline has passed. Called after every I/O step. */
+  check(): void {
+    if (this.limits.now() - this.started > this.limits.maxMs) throw new BudgetError(`more than ${this.limits.maxMs} ms spent`)
+  }
+  /** Lets the host event loop run once `yieldEvery` entries were read since the last yield. */
+  async pace(): Promise<void> {
+    if (this.sinceYield < this.limits.yieldEvery) return
+    this.sinceYield = 0
+    await this.limits.yieldNow()
+    this.check()
   }
   count(n: number): void {
     const used = Math.max(1, n)
     this.entries += used
     this.sinceYield += used
     if (this.entries > this.limits.maxEntries) throw new BudgetError(`more than ${this.limits.maxEntries} /proc entries read`)
-    if (this.limits.now() - this.started > this.limits.maxMs) throw new BudgetError(`more than ${this.limits.maxMs} ms spent`)
+    this.check()
   }
 }
 
@@ -131,7 +153,7 @@ class Meter {
  * One task at `base` (`/proc/<pid>/task/<tid>`): its cwd, then its descriptors. The leader is just one task, and a
  * thread may have unshared its cwd or fd table.
  */
-function lookAt(base: string, pid: number, roots: readonly string[], myUid: number | undefined, fs: Fs, meter: Meter): Looked {
+async function lookAt(base: string, pid: number, roots: readonly string[], myUid: number | undefined, fs: Fs, meter: Meter): Promise<Looked> {
   // After an unexpected error: skip only when the process is confirmed gone or positively another user's.
   const unreadable = (what: string, error: unknown): Looked => {
     if (vanished(error)) return { kind: "skip" }
@@ -151,23 +173,35 @@ function lookAt(base: string, pid: number, roots: readonly string[], myUid: numb
   } catch (error) {
     return unreadable(`${base}/cwd`, error)
   }
+  meter.check()
   if (insideAny(cwd, roots)) return { kind: "found", how: "cwd", path: cwd }
-  let fds: string[]
+  let fds: Iterator<string>
   try {
-    fds = fs.readdir(`${base}/fd`)
+    fds = fs.entries ? fs.entries(`${base}/fd`) : fs.readdir(`${base}/fd`)[Symbol.iterator]()
   } catch (error) {
     return unreadable(`${base}/fd`, error)
   }
-  meter.count(fds.length)
-  for (const fd of fds) {
-    let target: string
+  meter.check()
+  // Charged and paced per entry: the listing is read lazily, so a huge table stops at the cap and yields mid-way.
+  for (;;) {
+    let next: IteratorResult<string>
+    try {
+      next = fds.next()
+    } catch (error) {
+      return unreadable(`${base}/fd`, error)
+    }
+    if (next.done) break
+    const fd = next.value
     meter.count(1)
+    await meter.pace()
+    let target: string
     try {
       target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "")
     } catch (error) {
       if (vanished(error)) continue // that descriptor closed meanwhile
       return unreadable(`${base}/fd/${fd}`, error)
     }
+    meter.check()
     if (insideAny(target, roots)) return { kind: "found", how: `fd ${fd}`, path: target }
   }
   return { kind: "clear" }
@@ -176,8 +210,9 @@ function lookAt(base: string, pid: number, roots: readonly string[], myUid: numb
 export type ScanBudget = {
   maxEntries?: number
   maxMs?: number
+  /** A monotonic clock in ms (default `performance.now`). */
   now?: () => number
-  /** Lets the host event loop run; called regularly during the scan. */
+  /** Lets the host event loop run; called regularly during the scan, also inside one process's fd loop. */
   yieldNow?: () => Promise<void>
   /** Entries read between two yields. */
   yieldEvery?: number
@@ -195,9 +230,13 @@ const yieldToHost = () => new Promise<void>((resolve) => setImmediate(resolve))
  * regularly and answers "unknown" past its entry or wall-time budget. Exported with an injectable fs for tests.
  */
 export async function scanProc(roots: readonly string[], self: number, myUid: number | undefined, fs: Fs = realFs, procRoot = "/proc", budget: ScanBudget = {}): Promise<ProbeResult> {
-  const meter = new Meter({ maxEntries: budget.maxEntries ?? SCAN_MAX_ENTRIES, maxMs: budget.maxMs ?? SCAN_MAX_MS, now: budget.now ?? Date.now })
-  const yieldNow = budget.yieldNow ?? yieldToHost
-  const yieldEvery = budget.yieldEvery ?? YIELD_EVERY
+  const meter = new Meter({
+    maxEntries: budget.maxEntries ?? SCAN_MAX_ENTRIES,
+    maxMs: budget.maxMs ?? SCAN_MAX_MS,
+    now: budget.now ?? (() => performance.now()),
+    yieldNow: budget.yieldNow ?? yieldToHost,
+    yieldEvery: budget.yieldEvery ?? YIELD_EVERY,
+  })
   const users: WorktreeUser[] = []
   const uninspected: number[] = []
   try {
@@ -220,21 +259,15 @@ export async function scanProc(roots: readonly string[], self: number, myUid: nu
         meter.count(1)
         const owner = ownerOf(base, pid, myUid, fs)
         if (owner === "other" || owner === "gone") continue
-        if (owner === "mine" && errorCode(error) === "EACCES") {
-          uninspected.push(pid)
-          continue
-        }
+        // A denied task listing means no thread was inspected: unknown, unlike a denied cwd or fd (non-dumpable).
         return { state: "unknown", reason: owner === "mine" ? `${base}/task of pid ${pid} is unreadable (${errorCode(error) ?? "error"})` : owner.unknown }
       }
       meter.count(tasks.length)
       let hidden = false
       let found = false
       for (const task of tasks) {
-        if (meter.sinceYield >= yieldEvery) {
-          meter.sinceYield = 0
-          await yieldNow()
-        }
-        const looked = lookAt(`${base}/task/${task}`, pid, roots, myUid, fs, meter)
+        await meter.pace()
+        const looked = await lookAt(`${base}/task/${task}`, pid, roots, myUid, fs, meter)
         if (looked.kind === "unknown") return { state: "unknown", reason: looked.reason }
         if (looked.kind === "uninspectable") {
           hidden = true
@@ -248,6 +281,12 @@ export async function scanProc(roots: readonly string[], self: number, myUid: nu
       }
       if (hidden && !found) uninspected.push(pid)
     }
+  } catch (error) {
+    if (error instanceof BudgetError) return { state: "unknown", reason: `the ${procRoot} scan exceeded its budget (${error.message}) and may be incomplete` }
+    throw error
+  }
+  try {
+    meter.check() // the last step may have crossed the deadline
   } catch (error) {
     if (error instanceof BudgetError) return { state: "unknown", reason: `the ${procRoot} scan exceeded its budget (${error.message}) and may be incomplete` }
     throw error
