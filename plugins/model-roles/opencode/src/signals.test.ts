@@ -96,6 +96,15 @@ describe("testRun", () => {
     },
   )
 
+  // A help or version invocation runs no tests; its zero exit is no evidence of passing tests.
+  test.each(["bun test --help", "bun test -h", "cargo nextest run --help", "python -m pytest --version", "cd /repo && bun test --help"])(
+    "ignores %j: a help or version invocation runs no tests",
+    (command) => {
+      expect(run(command, 0)).toBeUndefined()
+      expect(run(command, 1)).toBeUndefined()
+    },
+  )
+
   test("a custom list replaces the defaults", () => {
     expect(testRun("make verify", 0, ["make verify"])).toBe("pass")
     expect(testRun("bun test", 0, ["make verify"])).toBeUndefined()

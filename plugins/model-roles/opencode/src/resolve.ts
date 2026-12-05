@@ -106,8 +106,8 @@ export function isAvailable(ref: ModelRef, available: ReadonlyArray<AvailableMod
 
 /**
  * Resolve a role to its first available, healthy candidate, following `@role` links
- * depth-first. A link back into the current chain is skipped, as is a link to an
- * unknown role. When every available candidate is unhealthy, the one that failed
+ * depth-first. Each role is walked once, at its first link: a link back into the current
+ * chain, a role already walked, and a link to an unknown role are skipped. When every available candidate is unhealthy, the one that failed
  * longest ago wins, so a role never resolves to nothing just because of a cooldown.
  */
 export function resolveRole(
@@ -118,6 +118,8 @@ export function resolveRole(
 ): Resolution {
   if (!Object.hasOwn(roles, role)) return { model: undefined, reason: "unknown-role" }
   let stale: { model: ModelRef; via: string[]; failedAt: number } | undefined
+  // A role that was walked and found nothing has nothing more to give by a second link to it.
+  const walked = new Set<string>([role])
   const walk = (current: string, chain: string[]): { model: ModelRef; via: string[] } | undefined => {
     for (const entry of roles[current] ?? []) {
       const candidate = parseCandidate(entry)
@@ -129,7 +131,8 @@ export function resolveRole(
         if (stale === undefined || failedAt < stale.failedAt) stale = { model: candidate.ref, via: chain, failedAt }
         continue
       }
-      if (chain.includes(candidate.role) || !Object.hasOwn(roles, candidate.role)) continue
+      if (walked.has(candidate.role) || !Object.hasOwn(roles, candidate.role)) continue
+      walked.add(candidate.role)
       const found = walk(candidate.role, [...chain, candidate.role])
       if (found) return found
     }

@@ -3,7 +3,7 @@ import { chmodSync, closeSync, existsSync, fchownSync, fsyncSync, lstatSync, mkd
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { parse } from "jsonc-parser"
-import { BACKUP_SUFFIX, effectiveConfig, findPluginEntry, globalConfigDir, pickConfigFile, projectConfigPaths, readAgents, readTiers, setAgentTier, setTier, writeAgentTier, writeFileAtomic, writeTier } from "./config-edit.ts"
+import { BACKUP_SUFFIX, effectiveConfig, findPluginEntry, globalConfigDir, jsoncError, pickConfigFile, projectConfigPaths, readAgents, readTiers, setAgentTier, setTier, writeAgentTier, writeFileAtomic, writeTier } from "./config-edit.ts"
 
 const SPEC = "github:srobroek/opencode-plugins#main::path:plugins/model-roles"
 
@@ -124,6 +124,30 @@ describe("pickConfigFile and writeTier", () => {
       expect(written).toContain("// keep me")
       expect(written.endsWith("\n")).toBe(true)
       expect(() => writeTier(path.join(dir, "missing"), "cheap", {})).toThrow(/No model-roles plugin entry/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("jsoncError", () => {
+  test("clean JSONC with comments and trailing commas has none; a missing value is located", () => {
+    expect(jsoncError(`{ // c\n "a": [1,], }`)).toBeUndefined()
+    expect(jsoncError(`{\n "a": ,\n}`)).toBe("ValueExpected at line 2, column 7")
+  })
+})
+
+describe("writeTier refuses invalid JSONC", () => {
+  test("a syntax error elsewhere in the file: the file and the backup stay untouched", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "model-roles-config-"))
+    try {
+      const file = path.join(dir, "opencode.jsonc")
+      const broken = `{\n  "other": ,\n  "plugins": [{ "package": "${SPEC}", "options": { "tiers": { "cheap": { "effort": "low" } } } }]\n}\n`
+      writeFileSync(file, broken)
+      expect(() => writeTier(dir, "cheap", { effort: "none" }, SPEC)).toThrow(/syntax error.*line 2, column 12/)
+      expect(() => writeAgentTier(dir, "build", "cheap", SPEC)).toThrow(/syntax error/)
+      expect(readFileSync(file, "utf8")).toBe(broken)
+      expect(existsSync(file + BACKUP_SUFFIX)).toBe(false)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
