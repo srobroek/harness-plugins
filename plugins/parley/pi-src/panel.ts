@@ -166,6 +166,7 @@ export function fitChrome(rows: number, chrome: Chrome, minBody = 3): { head: st
     { head: [border, ...title, ""], tail: [...errors, "", ...hints, border] },
     { head: [border, ...title], tail: [...errors, ...hints, border] },
     { head: [border, ...firstTitle], tail: [...errors, ...shortHints, border] },
+    { head: [...firstTitle], tail: [...errors, ...shortHints] },
     { head: [border, ...firstTitle], tail: [...lastError, ...shortHints, border] },
     { head: [...firstTitle], tail: [...lastError, ...shortHints] },
   ]
@@ -621,7 +622,7 @@ export class ParleyPanel implements Component, Focusable {
     let fit = fitChrome(rows, chrome, 8)
     let cards = lay(roomFor(fit))
     const focusedRows = cards.end - cards.start + (cards.body.length > cards.end - cards.start ? 2 : 0)
-    const roomier = fitChrome(rows, chrome, Math.max(8, Math.min(focusedRows, Math.floor(rows * 0.75))))
+    const roomier = fitChrome(rows, chrome, Math.max(3, Math.min(focusedRows, Math.floor(rows * 0.75))))
     if (roomFor(roomier) !== roomFor(fit)) {
       fit = roomier
       this.#scroll = scroll

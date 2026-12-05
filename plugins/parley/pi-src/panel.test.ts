@@ -39,7 +39,7 @@ const name: Question = { id: "name", title: "Service name", kind: "ask_text" }
 const replicas: Question = { id: "replicas", title: "Replicas", kind: "slider", min: 1, max: 5, recommended: 2 }
 
 /** A round opened through `PiParley`, its panel, and a key driver: no pi, no model. */
-async function open(questions: Question[], state: PanelState = newPanelState(), rows = 40, title?: string) {
+async function open(questions: Question[], state: PanelState = newPanelState(), rows = 40, title?: string, readFiles: (raw: string) => never[] = () => []) {
   const rounds: Round[] = []
   const events: string[] = []
   const parley = new PiParley({
@@ -67,7 +67,7 @@ async function open(questions: Question[], state: PanelState = newPanelState(), 
       submit: (answers) => parley.submit(round.id, answers),
       dismiss: () => parley.dismiss(round.id),
       minimise: () => events.push("minimise"),
-      readFiles: () => [],
+      readFiles,
       findPaths: () => [],
       now: Date.now,
     },
@@ -444,10 +444,29 @@ describe("fitChrome", () => {
     expect(fitChrome(12, chrome, 3).tail.slice(0, 3)).toEqual(chrome.errors)
   })
   test("a short terminal keeps the error's start, where its reason is", () => {
-    const { tail } = fitChrome(10, chrome, 5)
+    const { tail } = fitChrome(9, chrome, 5)
     expect(tail[0]).toStartWith("! No such file")
     expect(tail).not.toContain("three/rows.txt")
   })
+  test("drops the borders before cutting an error", () => {
+    const { tail } = fitChrome(12, chrome, 7)
+    expect(tail.slice(0, 3)).toEqual(chrome.errors)
+  })
+})
+
+test("at 60×12 a failed file answer shows the whole error", async () => {
+  const upload: Question = { id: "up", title: "Upload", kind: "ask_file" }
+  const path = "some/deeply/nested/directory/that/does/not/exist/anywhere/report.csv"
+  const { press, type, screen } = await open([upload], newPanelState(), 12, undefined, (raw) => {
+    throw new Error(`No such file: ${raw}`)
+  })
+  press("e")
+  type(path)
+  press("\r")
+  const shown = screen(60)
+  expect(shown).toContain("No such file")
+  expect(shown.replace(/\n/g, "")).toContain("report.csv")
+  expect(shown.split("\n").length).toBeLessThanOrEqual(12)
 })
 
 test("keyName names shifted letters like the panel's bindings", () => {
