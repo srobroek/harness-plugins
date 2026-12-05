@@ -1,3 +1,9 @@
+## beads [2.3.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.2.0...beads--v2.3.0) (2026-12-05)
+
+### Features
+
+* **beads:** hide the Beads tools and skill without a store ([#309](https://github.com/srobroek/harness-plugins/issues/309)) ([8375f31](https://github.com/srobroek/harness-plugins/commit/8375f314cea217da32c0a3c236d76d661bf83efc))
+
 ## beads [2.2.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.1.1...beads--v2.2.0) (2026-12-05)
 
 ### Features
