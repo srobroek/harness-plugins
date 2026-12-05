@@ -1,3 +1,9 @@
+## beads [2.6.4](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.3...beads--v2.6.4) (2026-12-05)
+
+### Bug Fixes
+
+* **beads:** show the guarded reassign when bd refuses a claim made by this session's old actor ([#346](https://github.com/srobroek/harness-plugins/issues/346)) ([7a87489](https://github.com/srobroek/harness-plugins/commit/7a874897fc80381148ec0aaefe70022323d89229))
+
 ## beads [2.6.3](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.2...beads--v2.6.3) (2026-12-05)
 
 ### Bug Fixes
