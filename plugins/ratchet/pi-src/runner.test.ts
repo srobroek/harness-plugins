@@ -18,6 +18,11 @@ beforeAll(() => {
 })
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
+/** Quote a path as one word for an `sh` command line, whatever characters it holds (an apostrophe in TMPDIR). */
+const shQuote = (p: string): string => `'${p.replaceAll("'", `'\\''`)}'`
+/** Script for `sh -c`: the PID-file path arrives as "$1", never interpolated into the script. */
+const PID_SCRIPT = `'echo $$ > "$1"; sleep 30'`
+
 let counter = 0
 /** Independent of the code under test: a regression of `procAvailable()` on Linux must fail, not skip. */
 const hostHasProc = existsSync("/proc/self/stat") && existsSync("/proc/self/cwd")
@@ -1392,9 +1397,20 @@ describe("review round 10: path components, detached helpers", () => {
     expect(res.results.v1?.length).toBe(1)
   })
 
+  test("a fixture path with an apostrophe reaches the script as a positional argument", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "it's-")))
+    try {
+      const far = join(dir, "far")
+      execFileSync("sh", ["-c", `sh -c ${PID_SCRIPT.replace("sleep 30", "true")} sh ${shQuote(far)}`])
+      expect(Number(readFileSync(far, "utf8").trim())).toBeGreaterThan(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   const helperCases: [string, (far: string) => string][] = [
-    ["environment marker", (far) => `(cd "$RATCHET_OUT" && setsid sh -c 'echo $$ > ${far}; sleep 30' >/dev/null 2>&1 &)`],
-    ["working directory only", (far) => `(cd "$RATCHET_OUT" && env -i setsid /bin/sh -c 'echo $$ > ${far}; sleep 30' >/dev/null 2>&1 &)`],
+    ["environment marker", (far) => `(cd "$RATCHET_OUT" && setsid sh -c ${PID_SCRIPT} sh ${shQuote(far)} >/dev/null 2>&1 &)`],
+    ["working directory only", (far) => `(cd "$RATCHET_OUT" && env -i setsid /bin/sh -c ${PID_SCRIPT} sh ${shQuote(far)} >/dev/null 2>&1 &)`],
   ]
   for (const [name, spawnHelper] of helperCases) {
     // Linux only: finding a helper outside the group needs /proc, and macOS has no setsid (README.md, Runner).
