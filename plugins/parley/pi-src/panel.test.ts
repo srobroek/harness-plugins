@@ -657,6 +657,40 @@ describe("panel surface", () => {
     expect(scrolls).toEqual(["top", "bottom"])
   })
 
+  test("the panel's own keys win over a transcript binding on the same key", async () => {
+    const scrolls: string[] = []
+    const tui = {
+      requestRender: () => {},
+      terminal: { rows: 40 },
+      showOverlay: () => ({ hide() {}, setHidden() {} }),
+      scrollBy: (lines: number) => scrolls.push(`by ${lines}`),
+      scrollToTop: () => scrolls.push("top"),
+    }
+    // Down and ] are panel keys; ctrl+home is not.
+    const bound: Record<string, string[]> = { "tui.altScreen.lineDown": ["\x1b[B"], "tui.altScreen.top": ["]", "\x1b[1;5H"] }
+    const keybindings = { matches: (data: string, id: string) => bound[id]?.includes(data) ?? false }
+    const { parley, round: asked } = await open([db, name])
+    let placeholder: piTui.Component | undefined
+    const ui = {
+      custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: undefined) => void) => piTui.Component) =>
+        new Promise(() => {
+          placeholder = factory(tui, plain, keybindings, () => {})
+        }),
+    }
+    const round = () => {
+      const live = parley.rounds.get(asked.id)
+      return live ? view(live) : undefined
+    }
+    surfaceFrom(piTui)?.open(ui, { ...request([]), host: { ...request([]).host, round } })
+    await tick()
+    placeholder?.handleInput?.("\x1b[B")
+    placeholder?.handleInput?.("]")
+    expect(scrolls).toEqual([])
+    expect((placeholder as unknown as { panel: { render(width: number): string[] } }).panel.render(80).join("\n")).toContain("› ( ) 2. Postgres")
+    placeholder?.handleInput?.("\x1b[1;5H")
+    expect(scrolls).toEqual(["top"])
+  })
+
   test("viewportAction reads only the transcript keys the panel leaves alone", () => {
     const keybindings = piTui.getKeybindings()
     expect(viewportAction(keybindings, "\x1b[1;5H")).toBe("top")

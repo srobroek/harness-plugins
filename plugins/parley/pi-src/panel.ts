@@ -421,7 +421,8 @@ export class ParleyPanel implements Component, Focusable {
 
   // Input
 
-  handleInput(data: string): void {
+  /** Handles a key; false when the panel has no use for it, so the surface may pass it on. */
+  handleInput(data: string): boolean {
     const key = keyName(this.kit.parseKey, data)
     // pgup/pgdn (or [ and ], for keyboards without page keys) read the card's material; any other key goes back to
     // following the answer row.
@@ -431,11 +432,15 @@ export class ParleyPanel implements Component, Focusable {
       this.#confirming = false
       if (key === "y" || key === "enter") {
         this.host.dismiss()
-        return
+        return true
       }
     } else if (this.#editing) this.#editInput(data, key)
-    else if (!this.#cardInput(key)) return
+    else {
+      const used = this.#cardInput(key)
+      if (used !== true) return used === "closed"
+    }
     this.refresh()
+    return true
   }
 
   #editInput(data: string, key: string | undefined) {
@@ -464,8 +469,8 @@ export class ParleyPanel implements Component, Focusable {
     if (this.#editing) this.#lookup()
   }
 
-  /** Handles a key on the focused card; false when the panel does not use it. */
-  #cardInput(key: string | undefined): boolean {
+  /** Handles a key on the focused card; false when the panel does not use it, "closed" when it minimised the panel. */
+  #cardInput(key: string | undefined): boolean | "closed" {
     const single = (this.host.round()?.questions.length ?? 0) === 1
     switch (key) {
       case "tab":
@@ -523,7 +528,7 @@ export class ParleyPanel implements Component, Focusable {
         return true
       case "escape":
         this.host.minimise()
-        return false
+        return "closed"
       case "shift+d":
         this.#confirming = true
         return true
@@ -1020,6 +1025,8 @@ export class PanelPlaceholder implements Component, Focusable {
     return []
   }
   handleInput(data: string) {
+    // The panel's own keys come first; only a key it has no use for reaches the transcript.
+    if (this.panel.handleInput(data)) return
     const viewport = this.viewport
     switch (viewportAction(this.keybindings, data)) {
       case "top":
@@ -1030,8 +1037,6 @@ export class PanelPlaceholder implements Component, Focusable {
         return viewport.scrollBy?.(-1)
       case "lineDown":
         return viewport.scrollBy?.(1)
-      default:
-        this.panel.handleInput(data)
     }
   }
   invalidate() {}

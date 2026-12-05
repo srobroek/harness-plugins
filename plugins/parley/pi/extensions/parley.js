@@ -2783,13 +2783,17 @@ class ParleyPanel {
       this.#confirming = false;
       if (key === "y" || key === "enter") {
         this.host.dismiss();
-        return;
+        return true;
       }
     } else if (this.#editing)
       this.#editInput(data, key);
-    else if (!this.#cardInput(key))
-      return;
+    else {
+      const used = this.#cardInput(key);
+      if (used !== true)
+        return used === "closed";
+    }
     this.refresh();
+    return true;
   }
   #editInput(data, key) {
     const editor = this.#editor;
@@ -2886,7 +2890,7 @@ class ParleyPanel {
         return true;
       case "escape":
         this.host.minimise();
-        return false;
+        return "closed";
       case "shift+d":
         this.#confirming = true;
         return true;
@@ -3321,6 +3325,8 @@ class PanelPlaceholder {
     return [];
   }
   handleInput(data) {
+    if (this.panel.handleInput(data))
+      return;
     const viewport = this.viewport;
     switch (viewportAction(this.keybindings, data)) {
       case "top":
@@ -3331,8 +3337,6 @@ class PanelPlaceholder {
         return viewport.scrollBy?.(-1);
       case "lineDown":
         return viewport.scrollBy?.(1);
-      default:
-        this.panel.handleInput(data);
     }
   }
   invalidate() {}
