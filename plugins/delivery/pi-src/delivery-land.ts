@@ -13,6 +13,7 @@
 // land: the result's `next` names `delivery_cleanup`. OMP's approval mode may ask before the call too.
 
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { type CliRunner, runCli } from "../opencode/src/forge-adapter.ts"
 import { metadataOf } from "../opencode/src/cleanup-tool.ts"
 import { type LandAuthorization, type LandDeps, type LandOutcome, type LandParams, landPullRequest } from "../opencode/src/land.ts"
 import { LAND_ACTION, LAND_INPUT, LAND_OUTPUT, landDescription, landOutput } from "../opencode/src/land-tool.ts"
@@ -99,6 +100,21 @@ export function authorizer(
   }
 }
 
+/**
+ * Whether a forge CLI call may write: `gh pr merge`, `glab mr merge`, an API call with a method other
+ * than GET, or a GraphQL mutation. It errs toward a write, which only keeps a grant spent.
+ */
+export function isForgeWrite(argv: readonly string[]): boolean {
+  const [cli, noun, verb] = argv
+  if (cli !== "gh" && cli !== "glab") return false
+  if ((noun === "pr" || noun === "mr") && verb === "merge") return true
+  if (noun !== "api") return false
+  return argv.some((word, index) => {
+    const method = word === "-X" || word === "--method" ? argv[index + 1] : /^--method=/.test(word) ? word.slice(9) : undefined
+    return (method !== undefined && method.toUpperCase() !== "GET") || /\bmutation\b/.test(word)
+  })
+}
+
 /** One land in the session at `ctx.cwd`, in the host-neutral result form. */
 export async function runLand(
   params: LandParams,
@@ -114,16 +130,20 @@ export async function runLand(
   const authorize = authorizer(ctx, signal, confirm, approvals, (redeemed) => {
     grant = redeemed
   })
+  // Every forge write a land issues passes this runner, so a grant is put back only when none was sent.
+  let wrote = false
+  const baseRun = deps.land?.run ?? runCli
+  const run: CliRunner = (argv, options) => {
+    if (isForgeWrite(argv)) wrote = true
+    return baseRun(argv, options)
+  }
   try {
-    outcome = await landPullRequest(params, { ...deps.land, cwd: ctx.cwd, gitlabHosts, signal, authorize })
+    outcome = await landPullRequest(params, { ...deps.land, run, cwd: ctx.cwd, gitlabHosts, signal, authorize })
   } catch (error) {
     if (!(error instanceof LandUnconfirmed)) throw error
     outcome = { ok: false, reason: error.reason, text: `delivery_land refused: ${error.reason}` }
   }
-  // A refusal with no merge issued and nothing queued wrote nothing to the forge: the grant stays usable.
-  if (grant !== undefined && !outcome.ok && !("mergeIssued" in outcome && outcome.mergeIssued) && !("queued" in outcome && outcome.queued)) {
-    approvals.restore(grant)
-  }
+  if (grant !== undefined && !outcome.ok && !wrote) approvals.restore(grant)
   const output = landOutput(outcome)
   return { output, content: outcome.text, metadata: metadataOf(output) }
 }

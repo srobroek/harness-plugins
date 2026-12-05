@@ -10,7 +10,7 @@ import { LAND_INPUT, LAND_OUTPUT, landDescription } from "../opencode/src/land-t
 import { type LandingReceipt, readReceipt } from "../opencode/src/landing-receipt.ts"
 import { ApprovalStore, MAX_TTL_MS } from "./approvals.ts"
 import { DESCRIPTION as APPROVE_DESCRIPTION, approveTool } from "./delivery-approve.ts"
-import deliveryLand, { authorizer, DESCRIPTION, type LandTool, landTool, type PiLandDeps } from "./delivery-land.ts"
+import deliveryLand, { authorizer, DESCRIPTION, isForgeWrite, type LandTool, landTool, type PiLandDeps } from "./delivery-land.ts"
 
 // Each test builds real Git repositories (a bare remote, a checkout, a linked worktree, a squash
 // merge) and runs real git for everything but the forge reads: 1.1-3.4 s per test, 27-34 s for the
@@ -274,20 +274,39 @@ describe("headless approval", () => {
     expect(approvals.redeem({ ...request, host: "gitlab.example.org" })).toBeDefined()
   })
 
-  test("a land that refuses before writing leaves the grant for a retry; a merge uses it up", async () => {
+  test("a land that refuses before writing leaves the grant for a retry; a merge the forge refused spends it", async () => {
     const f = squashMerged("approve-retry")
     const fake = forge(f, { open: true })
     const approvals = new ApprovalStore()
     const approve = approveTool({ approvals, land: { run: fake.run, env: f.env }, settingsPath: f.settings })
-    await call(approve as LandTool, { pr: 17, expectHeadSha: f.head }, context(f.main, { answer: true }))
-    // The forge refuses the merge: nothing was written, so the grant is put back.
-    const refusing: CliRunner = (argv, cli) => (argv[0] === "gh" && argv[1] === "pr" && argv[2] === "merge" ? Promise.resolve(ok("", 1)) : fake.run(argv, cli))
-    const failed = await call(landTool({ ...deps(f, refusing), approvals }), { pr: 17, expectHeadSha: f.head }, context(f.main, null))
-    expect(failed.output.ok).toBe(false)
+    await call(approve as LandTool, { pr: 17, expectHeadSha: f.head, merge_method: "merge" }, context(f.main, { answer: true }))
+    // Repository policy refuses merge commits after authorization and before any write: the grant is put back.
+    const policy: CliRunner = (argv, cli) => (argv.some((word) => word.includes("allow_merge_commit")) ? Promise.resolve(ok("false\n")) : fake.run(argv, cli))
+    const refused = await call(landTool({ ...deps(f, policy), approvals }), { pr: 17, expectHeadSha: f.head, merge_method: "merge" }, context(f.main, null))
+    expect(refused.output.reason as string).toContain("allow_merge_commit")
     expect(approvals.active()).toHaveLength(1)
-    const landed = await call(landTool({ ...deps(f, fake.run), approvals }), { pr: 17, expectHeadSha: f.head }, context(f.main, null))
-    expect(landed.output.ok).toBe(true)
+    // The merge is sent and the forge refuses it: a write was attempted, so the grant stays spent.
+    const failing: CliRunner = (argv, cli) =>
+      argv[0] === "gh" && argv[1] === "pr" && argv[2] === "merge" ? Promise.resolve(ok("", 1)) : fake.run(argv, cli)
+    const allowing: CliRunner = (argv, cli) => (argv.some((word) => word.includes("allow_merge_commit")) ? Promise.resolve(ok("true\n")) : failing(argv, cli))
+    const failed = await call(landTool({ ...deps(f, allowing), approvals }), { pr: 17, expectHeadSha: f.head, merge_method: "merge" }, context(f.main, null))
+    expect(failed.output.ok).toBe(false)
     expect(approvals.active()).toEqual([])
+  })
+
+  test("forge writes are recognised by their argv", () => {
+    for (const argv of [
+      ["gh", "pr", "merge", "17", "--squash"],
+      ["glab", "mr", "merge", "12"],
+      ["gh", "api", "-X", "PATCH", "repos/o/r"],
+      ["glab", "api", "--method=PUT", "projects/1"],
+      ["gh", "api", "graphql", "-f", "query=mutation($id: ID!) { enqueuePullRequest }"],
+    ]) {
+      expect(isForgeWrite(argv)).toBe(true)
+    }
+    for (const argv of [["gh", "pr", "view", "17"], ["gh", "api", "repos/o/r", "--jq", ".allow_merge_commit"], ["git", "merge"], ["gh", "api", "-X", "GET", "x"]]) {
+      expect(isForgeWrite(argv)).toBe(false)
+    }
   })
 })
 
