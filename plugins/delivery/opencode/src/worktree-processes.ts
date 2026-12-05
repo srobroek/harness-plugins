@@ -9,18 +9,19 @@
  *
  * Limits (also in the plugin's docs):
  * - Linux reads `/proc/<pid>/cwd` and `/proc/<pid>/fd/*`. A process of another user is unreadable and
- *   skipped (only that user's processes, which this user could not stop anyway); an unreadable process of
- *   this user makes the answer "unknown". No `/proc` is "unknown".
+ *   skipped (only that user's processes, which this user could not stop anyway), as is one confirmed gone
+ *   (ENOENT/ESRCH); any other error on a process of this user, or on one that cannot be identified, makes
+ *   the answer "unknown". No `/proc` is "unknown".
  * - macOS runs `lsof` twice: every process's cwd, and `+D <worktree>` for open files. `lsof` shows only
  *   processes the user may inspect, so another user's processes are invisible. A missing or timed-out
- *   `lsof` is "unknown".
+ *   `lsof`, or any stderr diagnostic (an unreadable directory, whatever the exit status), is "unknown".
  * - Any other platform is "unknown".
  * - A process that has no file open and a cwd elsewhere (it will open one later, or holds only a path in memory)
  *   cannot be seen. The check is a snapshot, not a lock.
  */
 
 import { execFile } from "node:child_process"
-import { readdirSync, readlinkSync, statSync } from "node:fs"
+import { readdirSync, readlinkSync, realpathSync, statSync } from "node:fs"
 import { sep } from "node:path"
 
 export type WorktreeUser = { pid: number; how: string; path: string }
@@ -77,26 +78,26 @@ export function scanProc(roots: readonly string[], self: number, myUid: number |
     if (pid === self) continue
     const base = `${procRoot}/${name}`
     const found = (how: string, path: string) => users.push({ pid, how, path })
-    const link = (path: string): string | "gone" | "denied" => {
+    const code = (error: unknown) => (error as NodeJS.ErrnoException).code
+    const vanished = (error: unknown) => code(error) === "ENOENT" || code(error) === "ESRCH"
+    // After an unexpected error on this process: skip it only when it is confirmed gone or positively another user's.
+    const unreadable = (what: string, error: unknown): "skip" | ProbeResult => {
+      if (vanished(error)) return "skip"
       try {
-        return fs.readlink(path).replace(DELETED, "")
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code
-        if (code === "ENOENT" || code === "ESRCH") return "gone"
-        return "denied"
+        if (myUid !== undefined && fs.uid(base) !== myUid) return "skip" // another user's process
+      } catch (statError) {
+        if (vanished(statError)) return "skip" // exited between listing and stat
+        return { state: "unknown", reason: `${base} of pid ${pid} cannot be identified (${code(statError) ?? "error"})` }
       }
+      return { state: "unknown", reason: `${what} of pid ${pid} is unreadable (${code(error) ?? "error"})` }
     }
-    const cwd = link(`${base}/cwd`)
-    if (cwd === "gone") continue
-    if (cwd === "denied") {
-      let mine = false
-      try {
-        mine = myUid !== undefined && fs.uid(base) === myUid
-      } catch {
-        continue // exited between listing and stat
-      }
-      if (mine) return { state: "unknown", reason: `${base}/cwd of pid ${pid} is unreadable` }
-      continue // another user's process
+    let cwd: string
+    try {
+      cwd = fs.readlink(`${base}/cwd`).replace(DELETED, "")
+    } catch (error) {
+      const verdict = unreadable(`${base}/cwd`, error)
+      if (verdict === "skip") continue
+      return verdict
     }
     if (insideAny(cwd, roots)) {
       found("cwd", cwd)
@@ -106,13 +107,21 @@ export function scanProc(roots: readonly string[], self: number, myUid: number |
     try {
       fds = fs.readdir(`${base}/fd`)
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === "ENOENT" || code === "ESRCH") continue
-      return { state: "unknown", reason: `${base}/fd of pid ${pid} is unreadable (${code ?? "error"})` }
+      const verdict = unreadable(`${base}/fd`, error)
+      if (verdict === "skip") continue
+      return verdict
     }
     for (const fd of fds) {
-      const target = link(`${base}/fd/${fd}`)
-      if (target !== "gone" && target !== "denied" && insideAny(target, roots)) {
+      let target: string
+      try {
+        target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "")
+      } catch (error) {
+        if (vanished(error)) continue // that descriptor closed meanwhile
+        const verdict = unreadable(`${base}/fd/${fd}`, error)
+        if (verdict === "skip") break // another user's process: nothing more to read
+        return verdict
+      }
+      if (insideAny(target, roots)) {
         found(`fd ${fd}`, target)
         break
       }
@@ -123,25 +132,40 @@ export function scanProc(roots: readonly string[], self: number, myUid: number |
 
 const LSOF_MS = 20_000
 
-function lsof(args: string[]): Promise<{ ok: true; out: string } | { ok: false; reason: string }> {
+export type LsofRun = (args: string[]) => Promise<{ ok: true; out: string } | { ok: false; reason: string }>
+
+/** Runs lsof and judges its exit status and stderr. Exported for tests. */
+export function runLsof(args: string[], exec: typeof execFile = execFile): ReturnType<LsofRun> {
   return new Promise((resolve) => {
-    execFile("lsof", args, { timeout: LSOF_MS, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" }, (error, stdout) => {
+    exec("lsof", args, { timeout: LSOF_MS, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" }, (error, stdout, stderr) => {
+      const diagnostics = String(stderr ?? "").trim()
+      // Warnings are kept (no `-w`): Apple lsof exits 1 when a `+D` directory is unreadable, and says so on stderr.
+      // Exit 1 with nothing on stderr is a genuine "no match".
+      if (diagnostics !== "") return resolve({ ok: false, reason: `lsof ${args.join(" ")} gave diagnostics, so its scan may be incomplete (${diagnostics.split("\n")[0]?.slice(0, 200)})` })
       if (error === null) return resolve({ ok: true, out: stdout })
-      // lsof exits 1 when nothing matched (and for some unreadable names) but still prints what it found.
-      const code = (error as { code?: unknown }).code
-      if (code === 1) return resolve({ ok: true, out: stdout })
+      if ((error as { code?: unknown }).code === 1) return resolve({ ok: true, out: stdout })
       resolve({ ok: false, reason: `lsof ${args.join(" ")} failed (${error.message.split("\n")[0]})` })
     })
   })
 }
 
-async function scanLsof(roots: readonly string[], self: number): Promise<ProbeResult> {
+function physical(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
+export async function scanLsof(roots: readonly string[], self: number, lsof: LsofRun = runLsof): Promise<ProbeResult> {
   const users: WorktreeUser[] = []
-  const cwds = await lsof(["-w", "-n", "-a", "-d", "cwd", "-F", "pfn"])
+  const cwds = await lsof(["-n", "-a", "-d", "cwd", "-F", "pfn"])
   if (!cwds.ok) return { state: "unknown", reason: cwds.reason }
   users.push(...parseLsof(cwds.out, roots, self))
-  // Open files under the worktree. `+D` walks the tree, so it is the slow call; a timeout is "unknown".
-  const files = await lsof(["-w", "-n", "-F", "pfn", ...roots.flatMap((root) => ["+D", root])])
+  // Open files under the worktree. `+D` walks the tree, so it is the slow call: walk each physical root once
+  // (the spellings /var and /private/var are one directory) and match the output against every spelling.
+  const walked = [...new Set(roots.map(physical))]
+  const files = await lsof(["-n", "-F", "pfn", ...walked.flatMap((root) => ["+D", root])])
   if (!files.ok) return { state: "unknown", reason: files.reason }
   users.push(...parseLsof(files.out, roots, self))
   return users.length === 0 ? { state: "clear" } : { state: "busy", users }

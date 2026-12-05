@@ -1795,6 +1795,18 @@ async function cleanupInRepository(
     if (held !== undefined) {
       return refuse("worktree.held", held, "no owner, hold, denial or competing remover at the moment of removal; nothing was removed")
     }
+    // A detached descendant (setsid, nohup) escapes the host's process-group stop and the reports; ask the OS. It can take many seconds, so it runs before the final pinned Git checks below, which must be the last awaited observations.
+    {
+      const roots = [...new Set([targetPath, boundary.cwd, receiptPath, physicalPath(receiptPath) ?? receiptPath])]
+      let probed: Awaited<ReturnType<ProcessProbe>>
+      try {
+        probed = await (deps.processProbe ?? probeWorktreeProcesses)(roots)
+      } catch (error) {
+        probed = { state: "unknown", reason: error instanceof Error ? error.message : String(error) }
+      }
+      const blocked = probeRefusal(probed)
+      if (blocked !== undefined) return refuse("worktree.busy", blocked.observed, blocked.expected)
+    }
     // The final check may have waited for locks (the running-reports leases), so the Git proof made before it is stale: the
     // identity (HEAD and branch against the receipt, the checkout marker), the local ref, the boundary, a clean tree with its
     // stashes, and the pushed state are proved again here, with the leases held. Only the pull request's merge (immutable, and
@@ -1822,18 +1834,6 @@ async function cleanupInRepository(
       // Last of the awaited observations: HEAD and the branch, read with the pin that the removal below uses.
       const final = await verifyHeadAndBranch(boundary, run, bounds.refReadMs)
       if (final !== null) return final
-    }
-    // A detached descendant (setsid, nohup) escapes the host's process-group stop and the reports; ask the OS.
-    {
-      const roots = [...new Set([targetPath, boundary.cwd, receiptPath, physicalPath(receiptPath) ?? receiptPath])]
-      let probed: Awaited<ReturnType<ProcessProbe>>
-      try {
-        probed = await (deps.processProbe ?? probeWorktreeProcesses)(roots)
-      } catch (error) {
-        probed = { state: "unknown", reason: error instanceof Error ? error.message : String(error) }
-      }
-      const blocked = probeRefusal(probed)
-      if (blocked !== undefined) return refuse("worktree.busy", blocked.observed, blocked.expected)
     }
     // An interrupt that arrived during the final lookup still stops the call; once the removal starts, nothing does.
     if ((signal as AbortSignal | undefined)?.aborted === true)

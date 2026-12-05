@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { insideAny, parseLsof, probeRefusal, scanProc } from "./worktree-processes.ts"
+import { realpathSync } from "node:fs"
+import { insideAny, parseLsof, probeRefusal, runLsof, scanLsof, scanProc } from "./worktree-processes.ts"
 
 const enoent = () => Object.assign(new Error("gone"), { code: "ENOENT" })
 const eacces = () => Object.assign(new Error("denied"), { code: "EACCES" })
@@ -59,6 +60,32 @@ describe("worktree process probe", () => {
     expect(scanProc(["/w/a"], 99, 1000, fakeFs({ "1": { cwd: eacces(), uid: 0 } }))).toEqual({ state: "clear" })
   })
 
+  test("scanProc cwd: unknown on an unexpected readlink or stat error, skips a confirmed exit", () => {
+    const eio = () => Object.assign(new Error("io"), { code: "EIO" })
+    const base = fakeFs({ "1": { cwd: eacces() } })
+    expect(scanProc(["/w/a"], 99, 1000, { ...base, uid: () => { throw eio() } }).state).toBe("unknown")
+    expect(scanProc(["/w/a"], 99, 1000, { ...base, uid: () => { throw enoent() } })).toEqual({ state: "clear" })
+    expect(scanProc(["/w/a"], 99, 1000, fakeFs({ "1": { cwd: eio(), uid: 1000 } })).state).toBe("unknown")
+  })
+
+  test("scanProc fd: unknown on EACCES or another error for this user's process, skips ENOENT and another user's", () => {
+    const eio = () => Object.assign(new Error("io"), { code: "EIO" })
+    const mk = (err: Error, uid: number) => {
+      const fs = fakeFs({ "1": { cwd: "/elsewhere", fds: { "3": "/x" }, uid } })
+      return {
+        ...fs,
+        readlink: (path: string) => {
+          if (path.endsWith("/fd/3")) throw err
+          return fs.readlink(path)
+        },
+      }
+    }
+    expect(scanProc(["/w/a"], 99, 1000, mk(eacces(), 1000)).state).toBe("unknown")
+    expect(scanProc(["/w/a"], 99, 1000, mk(eio(), 1000)).state).toBe("unknown")
+    expect(scanProc(["/w/a"], 99, 1000, mk(enoent(), 1000))).toEqual({ state: "clear" })
+    expect(scanProc(["/w/a"], 99, 1000, mk(eacces(), 0))).toEqual({ state: "clear" })
+  })
+
   test("scanProc is unknown without a procfs", () => {
     const fs = { ...fakeFs({}), readdir: () => { throw enoent() } }
     expect(scanProc(["/w/a"], 99, 1000, fs).state).toBe("unknown")
@@ -76,5 +103,32 @@ describe("worktree process probe", () => {
     expect(probeRefusal({ state: "clear" })).toBeUndefined()
     expect(probeRefusal({ state: "busy", users: [{ pid: 7, how: "cwd", path: "/w/a" }] })?.observed).toContain("pid 7")
     expect(probeRefusal({ state: "unknown", reason: "x" })?.observed).toContain("unavailable")
+  })
+
+  const exec = (code: number | null, stdout: string, stderr: string) =>
+    ((_f: string, _a: string[], _o: unknown, cb: (e: Error | null, o: string, s: string) => void) =>
+      cb(code === null ? null : Object.assign(new Error("exit"), { code }), stdout, stderr)) as never
+
+  test("runLsof: exit 1 with empty stderr is a clean no-match; stderr diagnostics are unknown, even with empty stdout", async () => {
+    expect(await runLsof([], exec(1, "", ""))).toEqual({ ok: true, out: "" })
+    expect(await runLsof([], exec(null, "p1\n", ""))).toEqual({ ok: true, out: "p1\n" })
+    expect((await runLsof(["+D", "/w"], exec(1, "", "lsof: WARNING: can't stat() dir /w/x\n"))).ok).toBe(false)
+    expect((await runLsof([], exec(null, "", "lsof: WARNING: x"))).ok).toBe(false)
+    expect((await runLsof([], exec(2, "", ""))).ok).toBe(false)
+  })
+
+  test("scanLsof walks each physical root once, without -w, and is unknown when a call reports diagnostics", async () => {
+    const calls: string[][] = []
+    const lsof = async (args: string[]) => {
+      calls.push(args)
+      return { ok: true as const, out: "" }
+    }
+    // /tmp and its realpath are one directory: one +D, though both spellings are matched.
+    const real = realpathSync("/tmp")
+    expect(await scanLsof(["/tmp", real], 99, lsof)).toEqual({ state: "clear" })
+    expect(calls.every((args) => !args.includes("-w"))).toBe(true)
+    expect(calls[1]?.filter((arg) => arg === "+D")).toHaveLength(1)
+    const bad = async (args: string[]) => (args.includes("+D") ? { ok: false as const, reason: "diag" } : { ok: true as const, out: "" })
+    expect(await scanLsof(["/w/a"], 99, bad)).toEqual({ state: "unknown", reason: "diag" })
   })
 })

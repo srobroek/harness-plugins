@@ -805,7 +805,7 @@ function ownershipDeferral(ownership) {
 }
 
 // plugins/delivery/opencode/src/cleanup.ts
-import { existsSync, lstatSync as lstatSync4, realpathSync as realpathSync5 } from "fs";
+import { existsSync, lstatSync as lstatSync4, realpathSync as realpathSync6 } from "fs";
 import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep4 } from "path";
 import { isDeepStrictEqual } from "util";
 
@@ -2293,7 +2293,7 @@ async function retargetRepository(input, sessionCwd, read, gitlabHosts) {
 
 // plugins/delivery/opencode/src/worktree-processes.ts
 import { execFile } from "child_process";
-import { readdirSync as readdirSync4, readlinkSync as readlinkSync2, statSync as statSync4 } from "fs";
+import { readdirSync as readdirSync4, readlinkSync as readlinkSync2, realpathSync as realpathSync5, statSync as statSync4 } from "fs";
 import { sep as sep3 } from "path";
 function insideAny(path, roots) {
   return roots.some((root) => path === root || path.startsWith(root.endsWith(sep3) ? root : root + sep3));
@@ -2335,29 +2335,29 @@ function scanProc(roots, self, myUid, fs = realFs, procRoot = "/proc") {
       continue;
     const base = `${procRoot}/${name}`;
     const found = (how, path) => users.push({ pid, how, path });
-    const link = (path) => {
+    const code = (error) => error.code;
+    const vanished = (error) => code(error) === "ENOENT" || code(error) === "ESRCH";
+    const unreadable = (what, error) => {
+      if (vanished(error))
+        return "skip";
       try {
-        return fs.readlink(path).replace(DELETED, "");
-      } catch (error) {
-        const code = error.code;
-        if (code === "ENOENT" || code === "ESRCH")
-          return "gone";
-        return "denied";
+        if (myUid !== undefined && fs.uid(base) !== myUid)
+          return "skip";
+      } catch (statError) {
+        if (vanished(statError))
+          return "skip";
+        return { state: "unknown", reason: `${base} of pid ${pid} cannot be identified (${code(statError) ?? "error"})` };
       }
+      return { state: "unknown", reason: `${what} of pid ${pid} is unreadable (${code(error) ?? "error"})` };
     };
-    const cwd = link(`${base}/cwd`);
-    if (cwd === "gone")
-      continue;
-    if (cwd === "denied") {
-      let mine = false;
-      try {
-        mine = myUid !== undefined && fs.uid(base) === myUid;
-      } catch {
+    let cwd;
+    try {
+      cwd = fs.readlink(`${base}/cwd`).replace(DELETED, "");
+    } catch (error) {
+      const verdict = unreadable(`${base}/cwd`, error);
+      if (verdict === "skip")
         continue;
-      }
-      if (mine)
-        return { state: "unknown", reason: `${base}/cwd of pid ${pid} is unreadable` };
-      continue;
+      return verdict;
     }
     if (insideAny(cwd, roots)) {
       found("cwd", cwd);
@@ -2367,14 +2367,24 @@ function scanProc(roots, self, myUid, fs = realFs, procRoot = "/proc") {
     try {
       fds = fs.readdir(`${base}/fd`);
     } catch (error) {
-      const code = error.code;
-      if (code === "ENOENT" || code === "ESRCH")
+      const verdict = unreadable(`${base}/fd`, error);
+      if (verdict === "skip")
         continue;
-      return { state: "unknown", reason: `${base}/fd of pid ${pid} is unreadable (${code ?? "error"})` };
+      return verdict;
     }
     for (const fd of fds) {
-      const target = link(`${base}/fd/${fd}`);
-      if (target !== "gone" && target !== "denied" && insideAny(target, roots)) {
+      let target;
+      try {
+        target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "");
+      } catch (error) {
+        if (vanished(error))
+          continue;
+        const verdict = unreadable(`${base}/fd/${fd}`, error);
+        if (verdict === "skip")
+          break;
+        return verdict;
+      }
+      if (insideAny(target, roots)) {
         found(`fd ${fd}`, target);
         break;
       }
@@ -2383,26 +2393,37 @@ function scanProc(roots, self, myUid, fs = realFs, procRoot = "/proc") {
   return users.length === 0 ? { state: "clear" } : { state: "busy", users };
 }
 var LSOF_MS = 20000;
-function lsof(args) {
+function runLsof(args, exec = execFile) {
   return new Promise((resolve) => {
-    execFile("lsof", args, { timeout: LSOF_MS, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" }, (error, stdout) => {
+    exec("lsof", args, { timeout: LSOF_MS, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" }, (error, stdout, stderr) => {
+      const diagnostics = String(stderr ?? "").trim();
+      if (diagnostics !== "")
+        return resolve({ ok: false, reason: `lsof ${args.join(" ")} gave diagnostics, so its scan may be incomplete (${diagnostics.split(`
+`)[0]?.slice(0, 200)})` });
       if (error === null)
         return resolve({ ok: true, out: stdout });
-      const code = error.code;
-      if (code === 1)
+      if (error.code === 1)
         return resolve({ ok: true, out: stdout });
       resolve({ ok: false, reason: `lsof ${args.join(" ")} failed (${error.message.split(`
 `)[0]})` });
     });
   });
 }
-async function scanLsof(roots, self) {
+function physical2(path) {
+  try {
+    return realpathSync5(path);
+  } catch {
+    return path;
+  }
+}
+async function scanLsof(roots, self, lsof = runLsof) {
   const users = [];
-  const cwds = await lsof(["-w", "-n", "-a", "-d", "cwd", "-F", "pfn"]);
+  const cwds = await lsof(["-n", "-a", "-d", "cwd", "-F", "pfn"]);
   if (!cwds.ok)
     return { state: "unknown", reason: cwds.reason };
   users.push(...parseLsof(cwds.out, roots, self));
-  const files = await lsof(["-w", "-n", "-F", "pfn", ...roots.flatMap((root) => ["+D", root])]);
+  const walked = [...new Set(roots.map(physical2))];
+  const files = await lsof(["-n", "-F", "pfn", ...walked.flatMap((root) => ["+D", root])]);
   if (!files.ok)
     return { state: "unknown", reason: files.reason };
   users.push(...parseLsof(files.out, roots, self));
@@ -2745,7 +2766,7 @@ function canonicalReceiptPath(raw, cwd, directory) {
   const supplied = resolve6(cwd, raw);
   let parent;
   try {
-    parent = realpathSync5(dirname4(supplied));
+    parent = realpathSync6(dirname4(supplied));
   } catch {
     parent = null;
   }
@@ -2856,7 +2877,7 @@ function worktreePathState(path) {
   if (stat.isSymbolicLink() || !stat.isDirectory())
     return "unsafe";
   try {
-    realpathSync5(path);
+    realpathSync6(path);
     return "directory";
   } catch {
     return "unsafe";
@@ -3424,6 +3445,18 @@ async function cleanupInRepository(params, cwd, deps) {
     if (held !== undefined) {
       return refuse2("worktree.held", held, "no owner, hold, denial or competing remover at the moment of removal; nothing was removed");
     }
+    {
+      const roots = [...new Set([targetPath, boundary.cwd, receiptPath, physicalPath(receiptPath) ?? receiptPath])];
+      let probed;
+      try {
+        probed = await (deps.processProbe ?? probeWorktreeProcesses)(roots);
+      } catch (error) {
+        probed = { state: "unknown", reason: error instanceof Error ? error.message : String(error) };
+      }
+      const blocked = probeRefusal(probed);
+      if (blocked !== undefined)
+        return refuse2("worktree.busy", blocked.observed, blocked.expected);
+    }
     if (deps.finalCheck !== undefined) {
       if (signal?.aborted === true)
         return refuse2("signal", "an abort", "no interrupt before the worktree removal; nothing was removed");
@@ -3436,18 +3469,6 @@ async function cleanupInRepository(params, cwd, deps) {
       const final = await verifyHeadAndBranch(boundary, run, bounds.refReadMs);
       if (final !== null)
         return final;
-    }
-    {
-      const roots = [...new Set([targetPath, boundary.cwd, receiptPath, physicalPath(receiptPath) ?? receiptPath])];
-      let probed;
-      try {
-        probed = await (deps.processProbe ?? probeWorktreeProcesses)(roots);
-      } catch (error) {
-        probed = { state: "unknown", reason: error instanceof Error ? error.message : String(error) };
-      }
-      const blocked = probeRefusal(probed);
-      if (blocked !== undefined)
-        return refuse2("worktree.busy", blocked.observed, blocked.expected);
     }
     if (signal?.aborted === true)
       return refuse2("signal", "an abort", "no interrupt before the worktree removal; nothing was removed");
