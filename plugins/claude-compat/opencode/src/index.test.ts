@@ -143,6 +143,26 @@ test("the first prompt of a new session waits for SessionStart; old sessions and
   await cleanup()
 })
 
+test("a SessionStart lookup that fails before any hook ran is retried on the next prompt", async () => {
+  const dir = project()
+  const fake = fakeFor(dir, { sources: [{ path: MARKETPLACE }], plugins: ["demo"], mcp: "off" })
+  const cleanup = await setupClaudeCompat(fake.context, deps)
+  const session = fake.context.session as unknown as { get: (input: unknown) => Promise<unknown> }
+  const get = session.get.bind(session)
+  let failures = 1
+  session.get = async (input) => {
+    if (failures-- > 0) throw new Error("lookup down")
+    return get(input)
+  }
+  await fake.fire.session("prompt", { sessionID: "ses_a" })
+  expect(fake.calls.filter((c) => c.method === "session.synthetic")).toHaveLength(0)
+  await fake.fire.session("prompt", { sessionID: "ses_a" })
+  expect(fake.calls.filter((c) => c.method === "session.synthetic")).toHaveLength(1)
+  await fake.fire.session("prompt", { sessionID: "ses_a" })
+  expect(fake.calls.filter((c) => c.method === "session.synthetic")).toHaveLength(1)
+  await cleanup()
+})
+
 test("two projects are isolated: project A's plugins never appear in project B", async () => {
   const a = project()
   const b = project()

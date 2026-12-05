@@ -3,7 +3,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { claudeToolInput, claudeToolNames, type HookSpec, hookEnvironment, interpretHook, matcherMatches, parseHooks, runHook } from "./hooks.ts"
+import { claudeToolInput, claudeToolNames, type HookSpec, hookEnvironment, interpretHook, matchedToolName, matcherMatches, parseHooks, runHook } from "./hooks.ts"
 
 // Real hook shells: sub-second alone, stretched by load; 30 s leaves headroom for a loaded machine (AGENTS.md, Testing).
 setDefaultTimeout(30_000)
@@ -62,6 +62,20 @@ describe("matching", () => {
     expect(claudeToolNames("awslabs_echo_shout", new Map([["awslabs.echo", "demo"]]))).toEqual([
       "mcp__awslabs.echo__shout", "mcp__plugin_demo_awslabs.echo__shout",
     ])
+  })
+
+  test("overlapping server names resolve to the longest prefix", () => {
+    const overlapping = new Map([["demo", "a"], ["demo_extra", "b"]])
+    expect(claudeToolNames("demo_extra_lookup", overlapping)[0]).toBe("mcp__demo_extra__lookup")
+    expect(claudeToolNames("demo_lookup", overlapping)[0]).toBe("mcp__demo__lookup")
+  })
+
+  test("the payload tool name is the alias the matcher selected", () => {
+    const names = claudeToolNames("patch", servers)
+    expect(matchedToolName("Write", names)).toBe("Write")
+    expect(matchedToolName("Edit|Write", names)).toBe("Edit")
+    expect(matchedToolName("", names)).toBe("Edit")
+    expect(matchedToolName("*", names)).toBe("Edit")
   })
 
   test("tool input gains Claude field names", () => {

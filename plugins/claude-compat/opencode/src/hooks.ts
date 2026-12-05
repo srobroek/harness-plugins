@@ -100,11 +100,16 @@ export const CLAUDE_TOOL_NAMES: Readonly<Record<string, readonly string[]>> = {
 export function claudeToolNames(tool: string, servers: ReadonlyMap<string, string>): string[] {
   const builtin = CLAUDE_TOOL_NAMES[tool]
   if (builtin) return [...builtin]
-  for (const [server, plugin] of servers)
-    if (tool.startsWith(`${mcpName(server)}_`)) {
-      const name = tool.slice(mcpName(server).length + 1)
-      return [`mcp__${server}__${name}`, `mcp__plugin_${plugin}_${server}__${name}`]
-    }
+  // Overlapping server names (`demo`, `demo_extra`): the longest normalized prefix owns the tool.
+  let best: { server: string; plugin: string; length: number } | undefined
+  for (const [server, plugin] of servers) {
+    const prefix = `${mcpName(server)}_`
+    if (tool.startsWith(prefix) && (best === undefined || prefix.length > best.length)) best = { server, plugin, length: prefix.length }
+  }
+  if (best) {
+    const name = tool.slice(best.length)
+    return [`mcp__${best.server}__${name}`, `mcp__plugin_${best.plugin}_${best.server}__${name}`]
+  }
   return [tool]
 }
 
@@ -116,6 +121,17 @@ export function matcherMatches(matcher: string, names: readonly string[]): boole
     return names.some((name) => pattern.test(name))
   } catch {
     return names.includes(matcher)
+  }
+}
+
+/** The name a hook payload carries: the alias an explicit matcher selected, else the first (canonical) one. */
+export function matchedToolName(matcher: string, names: readonly string[]): string | undefined {
+  if (matcher === "" || matcher === "*") return names[0]
+  try {
+    const pattern = new RegExp(`^(?:${matcher})$`)
+    return names.find((name) => pattern.test(name))
+  } catch {
+    return names.find((name) => name === matcher)
   }
 }
 

@@ -11,6 +11,7 @@ import {
   type HookSpec,
   hookEnvironment,
   interpretHook,
+  matchedToolName,
   matcherMatches,
   runHook,
 } from "./hooks.ts"
@@ -385,7 +386,7 @@ async function registerHooks(ctx: Context, bundle: Bundle, project: string, hook
         if (cwd === undefined) return
         const payload = { ...base(event.sessionID, cwd), tool_name: names[0], tool_input: claudeToolInput(event.tool, event.input), tool_use_id: event.id }
         for (const hook of matching) {
-          const outcome = await run(hook, payload, cwd)
+          const outcome = await run(hook, { ...payload, tool_name: matchedToolName(hook.matcher, names) }, cwd)
           if (outcome.effect === "block") throw new Error(`Blocked by the ${hook.plugin} PreToolUse hook: ${outcome.reason}`)
           if (outcome.effect === "ask")
             await ctx.permission.assert({
@@ -417,7 +418,7 @@ async function registerHooks(ctx: Context, bundle: Bundle, project: string, hook
           tool_use_id: event.id,
         }
         for (const hook of matching) {
-          const outcome = await run(hook, payload, cwd)
+          const outcome = await run(hook, { ...payload, tool_name: matchedToolName(hook.matcher, names) }, cwd)
           if (signal.aborted) return
           if (outcome.effect === "context" || outcome.effect === "block")
             event.result = appendResultText(event.result, `[${hook.plugin} PostToolUse hook] ${outcome.effect === "context" ? outcome.text : outcome.reason}`)
@@ -435,6 +436,7 @@ async function registerHooks(ctx: Context, bundle: Bundle, project: string, hook
   const sessionStart = (sessionID: string, known?: Info): Promise<void> => {
     const existing = starts.get(sessionID)
     if (existing) return existing
+    let executing = false
     const pending = track(
       (async () => {
         const info = known ?? ((await ctx.session.get({ sessionID } as never)) as Info)
@@ -443,6 +445,7 @@ async function registerHooks(ctx: Context, bundle: Bundle, project: string, hook
         const location = info.location?.directory
         const cwd = typeof location === "string" ? (within(project, location) ? location : undefined) : await sessionDirectory(sessionID)
         if (cwd === undefined) return
+        executing = true
         for (const hook of start) {
           if (signal.aborted) return
           const outcome = await run(hook, { ...base(sessionID, cwd), source: "startup" }, cwd)
@@ -459,6 +462,8 @@ async function registerHooks(ctx: Context, bundle: Bundle, project: string, hook
             } as never)
         }
       })().catch((error) => {
+        // Before any hook ran a retry cannot repeat side effects, so let the next prompt try again.
+        if (!executing && starts.get(sessionID) === pending) starts.delete(sessionID)
         if (!signal.aborted) deps.warn(`${ID}: SessionStart hook failed: ${String(error)}`)
       }),
     )
