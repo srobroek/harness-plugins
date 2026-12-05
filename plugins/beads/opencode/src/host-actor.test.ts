@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { actorHost, agentActor, legacyActor } from "@srobroek/opencode-lib/beads-host"
+import { actorHost, agentActor, legacyActor, legacyReassignHint } from "@srobroek/opencode-lib/beads-host"
 import { piActor } from "../../shared/pi-session.ts"
 import { claudeActor, claudeDecision } from "./claude-hook.ts"
 import type { BdRun } from "./gate-admission.ts"
@@ -73,5 +73,52 @@ describe("a session resumed across the upgrade", () => {
       { id: "p-2", actor, store: "/a/.beads" },
       { id: "p-1", actor: legacy, store: "/a/.beads" },
     ])
+  })
+})
+
+describe("the guarded reassign hint for a refused close or heartbeat", () => {
+  const actor = "pi/pace/s1"
+  const legacy = "pi/s1"
+  const move = (id: string) => `bd update ${id} -a ${actor} --if-assignee ${legacy} --if-status in_progress`
+  const close = (id: string, holder: string, caller = actor) =>
+    `cannot close ${id}: assignee is "${holder}", actor is "${caller}"; reclaim or use --force to override`
+  const heartbeat = (id: string, holder: string) => `Error: heartbeat ${id}: issue already claimed by ${holder}`
+
+  test("a close refused over this session's own legacy actor shows the guarded move and the instruction", () => {
+    const hint = legacyReassignHint(close("proj-1", legacy), actor, "pace")
+    expect(hint).toBe(
+      `${move("proj-1")}\nThis claim was made by this session before actors named the host. Run the command above to move it, then retry. Do not work around this with a different BD_ACTOR; ask the user for permission if you are unsure.`,
+    )
+  })
+
+  test("a heartbeat refused over this session's own legacy actor shows the same move", () => {
+    expect(legacyReassignHint(heartbeat("proj-2", legacy), actor, "pace")).toStartWith(`${move("proj-2")}\n`)
+  })
+
+  test("each refused bead gets one command, once", () => {
+    const output = [close("proj-1", legacy), close("proj-3", legacy), heartbeat("proj-1", legacy)].join("\n")
+    const lines = (legacyReassignHint(output, actor, "pace") ?? "").split("\n")
+    expect(lines.slice(0, 2)).toEqual([move("proj-1"), move("proj-3")])
+    expect(lines).toHaveLength(3)
+  })
+
+  test("another holder, another session's legacy actor, or another caller gets no hint", () => {
+    expect(legacyReassignHint(close("proj-1", "pi/other"), actor, "pace")).toBeUndefined()
+    expect(legacyReassignHint(close("proj-1", "pi/s2"), actor, "pace")).toBeUndefined()
+    expect(legacyReassignHint(heartbeat("proj-1", "pi/s2"), actor, "pace")).toBeUndefined()
+    expect(legacyReassignHint(close("proj-1", legacy, "pi/pace/s2"), actor, "pace")).toBeUndefined()
+  })
+
+  test("an unrelated error, an actor without a legacy form, or no actor gets no hint", () => {
+    expect(legacyReassignHint('Error: resolving ID nope-1: no issue found matching "nope-1"', actor, "pace")).toBeUndefined()
+    expect(legacyReassignHint(close("proj-1", legacy), "pi/s1", "pace")).toBeUndefined()
+    expect(legacyReassignHint(close("proj-1", legacy), "pi/other/s1", "pace")).toBeUndefined()
+    expect(legacyReassignHint(close("proj-1", legacy), undefined, "pace")).toBeUndefined()
+  })
+
+  test("an id or actor with shell metacharacters is quoted in the command", () => {
+    const odd = "pi/pace/s 1"
+    const hint = legacyReassignHint(close("proj-1", "pi/s 1", odd), odd, "pace")
+    expect(hint).toStartWith("bd update proj-1 -a 'pi/pace/s 1' --if-assignee 'pi/s 1' --if-status in_progress\n")
   })
 })

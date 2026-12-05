@@ -90,6 +90,38 @@ export function legacyActor(actor: string, host: string = actorHost()): string |
   return [harness, ...rest].join("/")
 }
 
+/** `bd close` refusing a bead another actor holds: `cannot close <id>: assignee is "<holder>", actor is "<actor>"; reclaim or ...`. */
+const CLOSE_REFUSAL = /cannot close (\S+): assignee is "([^"]*)", actor is "([^"]*)"/g
+
+/** `bd heartbeat` refusing a bead another actor holds: `heartbeat <id>: issue already claimed by <holder>`. It does not name the caller. */
+const HEARTBEAT_REFUSAL = /heartbeat (\S+): issue already claimed by (\S+)/g
+
+const SAFE_WORD = /^[A-Za-z0-9][A-Za-z0-9._\/:@+=-]*$/
+
+const shellWord = (word: string): string => (SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
+
+/**
+ * What to show the agent when `bd close` or `bd heartbeat` refused a bead held by this session's own
+ * legacy actor (`legacyActor(actor, host)`): the guarded command that moves the claim, and what to do
+ * with it. `output` is what the shell printed, `actor` the `BD_ACTOR` the command ran under. Any other
+ * holder, any other refusal and a `close` refusal naming another caller give `undefined`: bd's text
+ * stands alone. Nothing here runs the command.
+ */
+export function legacyReassignHint(output: string, actor: string | undefined, host: string = actorHost()): string | undefined {
+  if (actor === undefined || actor === "") return undefined
+  const legacy = legacyActor(actor, host)
+  if (legacy === undefined) return undefined
+  const ids = new Set<string>()
+  for (const [, id, holder, caller] of output.matchAll(CLOSE_REFUSAL))
+    if (id !== undefined && holder === legacy && caller === actor) ids.add(id)
+  for (const [, id, holder] of output.matchAll(HEARTBEAT_REFUSAL)) if (id !== undefined && holder === legacy) ids.add(id)
+  if (ids.size === 0) return undefined
+  const commands = [...ids].map(
+    (id) => `bd update ${shellWord(id)} -a ${shellWord(actor)} --if-assignee ${shellWord(legacy)} --if-status in_progress`,
+  )
+  return `${commands.join("\n")}\nThis claim was made by this session before actors named the host. Run the command above to move it, then retry. Do not work around this with a different BD_ACTOR; ask the user for permission if you are unsure.`
+}
+
 /**
  * The run-scoped actor a subagent writes under: `opencode/<host>/<rootSessionID>/<agent>/<sessionID>`.
  * Claim tooling should match on the final session segment. A main session has none; it writes

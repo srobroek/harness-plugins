@@ -250,6 +250,35 @@ describe("bash decision", () => {
   })
 })
 
+describe("a refused close or heartbeat over this session's pre-host actor", () => {
+  const result = async (text: string) => {
+    const { bash, emit } = setup()
+    const { id } = await bash("bd close proj-1")
+    return (await emit(
+      "tool_result",
+      { type: "tool_result", toolName: "bash", toolCallId: id, input: {}, content: [{ type: "text", text }] },
+      ctxFor(ROOT),
+    )) as { content: Array<{ text: string }> } | undefined
+  }
+
+  test("a close refusal shows the guarded move", async () => {
+    const refusal = 'cannot close proj-1: assignee is "pi/root", actor is "pi/testhost/root"; reclaim or use --force to override'
+    const content = (await result(refusal))?.content
+    expect(content?.[0]?.text).toBe(refusal)
+    expect(content?.[1]?.text).toStartWith("bd update proj-1 -a pi/testhost/root --if-assignee pi/root --if-status in_progress\n")
+    expect(content?.[1]?.text).toContain("This claim was made by this session before actors named the host.")
+  })
+
+  test("a heartbeat refusal shows the guarded move", async () => {
+    const content = (await result("Error: heartbeat proj-1: issue already claimed by pi/root"))?.content
+    expect(content?.[1]?.text).toStartWith("bd update proj-1 -a pi/testhost/root --if-assignee pi/root --if-status in_progress\n")
+  })
+
+  test("another holder's refusal is left as bd printed it", async () => {
+    expect(await result('cannot close proj-1: assignee is "pi/other", actor is "pi/testhost/root"; reclaim or use --force to override')).toBeUndefined()
+  })
+})
+
 describe("file writes", () => {
   const beadsCheckout = join(repo, "checked-out")
   test.each([["write"], ["edit"]])("a child's %s in a Beads checkout needs no claimed bead", async (tool) => {

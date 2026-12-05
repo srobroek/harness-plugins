@@ -206,6 +206,22 @@ message it sends is a `session.synthetic` with `metadata.source: "srobroek.beads
   failed heartbeat ends it and tells the session once. Leases live in plugin storage
   (`leases/<sessionID>`); timers are process-wide, so two plugin instances never renew
   one lease twice, and each instance clears its own on cleanup.
+- **Claims from before actors named the host.** An actor is `<harness>/<host>/<session>...`. A
+  session resumed across the upgrade may hold a claim under its old actor, the same actor without
+  the host segment, and bd refuses `bd close` and `bd heartbeat` on it because the assignee is not
+  `BD_ACTOR`. When a refusal names the session's own pre-host actor as the holder, the plugin adds
+  the command that moves the claim to the tool result (OpenCode and pi; Claude Code has no hook on
+  bd's output):
+
+  ```sh
+  bd update <ID> -a <NEW> --if-assignee <OLD> --if-status in_progress
+  ```
+
+  `<NEW>` is the session's `BD_ACTOR` and `<OLD>` the pre-host actor. The guards make bd move the
+  claim only while it is still held by `<OLD>` and `in_progress`. The agent runs the command, then
+  retries the close or heartbeat. Nothing runs automatically. A bead held by any other actor gets
+  bd's refusal unchanged, and the agent must not switch `BD_ACTOR` to get around it: ask the user
+  when unsure.
 - **Fork notice.** On OpenCode 2.3.0 and later, the experimental `session.fork` hook
   tells a forked session which beads the original holds (at most 10, then "and N more"),
   so it does not assume them. The fork inherits no claims; the original's claims and

@@ -1017,6 +1017,36 @@ function actorHost(env = process.env, hostname = osHostname) {
   }
   return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
 }
+function legacyActor(actor, host = actorHost()) {
+  const [harness, segment, ...rest] = actor.split("/");
+  if (harness === undefined || segment !== host || rest.length === 0)
+    return;
+  return [harness, ...rest].join("/");
+}
+var CLOSE_REFUSAL = /cannot close (\S+): assignee is "([^"]*)", actor is "([^"]*)"/g;
+var HEARTBEAT_REFUSAL = /heartbeat (\S+): issue already claimed by (\S+)/g;
+var SAFE_WORD = /^[A-Za-z0-9][A-Za-z0-9._\/:@+=-]*$/;
+var shellWord = (word) => SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+function legacyReassignHint(output, actor, host = actorHost()) {
+  if (actor === undefined || actor === "")
+    return;
+  const legacy = legacyActor(actor, host);
+  if (legacy === undefined)
+    return;
+  const ids = new Set;
+  for (const [, id, holder, caller] of output.matchAll(CLOSE_REFUSAL))
+    if (id !== undefined && holder === legacy && caller === actor)
+      ids.add(id);
+  for (const [, id, holder] of output.matchAll(HEARTBEAT_REFUSAL))
+    if (id !== undefined && holder === legacy)
+      ids.add(id);
+  if (ids.size === 0)
+    return;
+  const commands = [...ids].map((id) => `bd update ${shellWord(id)} -a ${shellWord(actor)} --if-assignee ${shellWord(legacy)} --if-status in_progress`);
+  return `${commands.join(`
+`)}
+This claim was made by this session before actors named the host. Run the command above to move it, then retry. Do not work around this with a different BD_ACTOR; ask the user for permission if you are unsure.`;
+}
 
 // lib/src/bd-actor-gate.ts
 var ACTOR_VARS = ["BEADS_ACTOR", "BD_ACTOR"];
@@ -6190,7 +6220,9 @@ function setupBeadsPi(pi, deps = {}) {
     const output = event.content.flatMap((part) => part.type === "text" ? [part.text] : []).join(`
 `);
     const contention = contentionAdvisory(output);
-    const advisories = contention === undefined ? call.advisories : [...call.advisories, contention];
+    const env = deps.env ?? process.env;
+    const reassign = legacyReassignHint(output, identityOf(ctx).actor, actorHost(env));
+    const advisories = [...call.advisories, ...contention === undefined ? [] : [contention], ...reassign === undefined ? [] : [reassign]];
     if (advisories.length === 0)
       return;
     return { content: [...event.content, { type: "text", text: advisories.join(`
