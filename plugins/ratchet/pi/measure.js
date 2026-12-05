@@ -126,6 +126,9 @@ function parseResultRows(text, scheduled) {
   }
   return { rows, issues };
 }
+function invalidatesResults(issues) {
+  return issues.some((i) => i.code !== "unscheduled_slot");
+}
 function parseErrorRows(text, scheduled) {
   const wanted = new Set(scheduled.map(slotKey));
   const rows = [];
@@ -943,10 +946,15 @@ function collectOutcome(slots, batch, outDir, exit, wallS) {
     }
     return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues };
   }
+  let chargeOnly;
   if (hasResultsFile) {
     const parsed = parseResultRows(readFileSync3(resultsPath, "utf8"), slots);
     rows = parsed.rows;
     issues.push(...parsed.issues);
+    if (invalidatesResults(parsed.issues)) {
+      chargeOnly = rows;
+      rows = [];
+    }
   }
   if (hasErrorsFile) {
     const parsed = parseErrorRows(readFileSync3(errorsPath, "utf8"), slots);
@@ -954,10 +962,11 @@ function collectOutcome(slots, batch, outDir, exit, wallS) {
     issues.push(...parsed.issues);
   }
   const covered = new Set([...rows, ...errors].map(slotKey));
+  const uncovered = chargeOnly ? { class: "invalid_rows", message: `results.jsonl had invalid lines (${[...new Set(issues.map((i) => i.code))].join(", ")}); none of its rows were scored` } : { class: "missing_row" };
   for (const s of slots)
     if (!covered.has(slotKey(s)))
-      errors.push({ ...s, class: "missing_row" });
-  return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues };
+      errors.push({ ...s, ...uncovered });
+  return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues, ...chargeOnly ? { chargeOnly } : {} };
 }
 function publishRows(file, slots, fresh) {
   const kept = [];
@@ -1747,7 +1756,7 @@ async function runMeasurement(cfg) {
 }
 
 // plugins/ratchet/pi-src/spend-scan.ts
-import { appendFileSync, existsSync as existsSync5, mkdirSync as mkdirSync3, readdirSync as readdirSync4, readFileSync as readFileSync4, statSync as statSync4 } from "fs";
+import { appendFileSync, closeSync, existsSync as existsSync5, fstatSync, mkdirSync as mkdirSync3, openSync, readdirSync as readdirSync4, readFileSync as readFileSync4, readSync, statSync as statSync4 } from "fs";
 import { join as join4 } from "path";
 
 // plugins/ratchet/pi-src/engine/spend.ts
@@ -1845,10 +1854,68 @@ function appendSpend(runDir, rows) {
   appendFileSync(join4(runDir, LEDGER), rows.map((r) => `${JSON.stringify(r)}
 `).join(""));
 }
-function runSpend(runDir, book) {
-  const ledger = totalSpend(readRows(join4(runDir, LEDGER), false), book);
-  const files = totalSpend(allRunRows(runDir), book);
-  return { usd: Math.max(ledger.usd, files.usd), unpriced: [...new Set([...ledger.unpricedModels, ...files.unpricedModels])] };
+function createSpendMeter(runDir, book) {
+  const ledgerPath = join4(runDir, LEDGER);
+  let ino = -1;
+  let offset = 0;
+  let costs = [];
+  let unpriced = new Set;
+  let carryUsd = 0;
+  const consume = () => {
+    if (!existsSync5(ledgerPath))
+      return;
+    const fd = openSync(ledgerPath, "r");
+    try {
+      const stat = fstatSync(fd);
+      ino = stat.ino;
+      const buffer = Buffer.alloc(Math.max(0, stat.size - offset));
+      const read = readSync(fd, buffer, 0, buffer.length, offset);
+      const complete = buffer.subarray(0, read).lastIndexOf(10) + 1;
+      for (const line of buffer.subarray(0, complete).toString("utf8").split(`
+`)) {
+        if (line.trim() === "")
+          continue;
+        let row;
+        try {
+          row = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        const price = priceRow(row, book);
+        if (price.kind === "unpriced")
+          unpriced.add(price.model);
+        else
+          costs.push(price.usd);
+      }
+      offset += complete;
+    } finally {
+      closeSync(fd);
+    }
+  };
+  const ledgerUsd = () => Math.round(compensatedSum(costs) * 1e9) / 1e9;
+  const scanAll = () => {
+    ino = -1;
+    offset = 0;
+    costs = [];
+    unpriced = new Set;
+    consume();
+    const files = totalSpend(allRunRows(runDir), book);
+    carryUsd = Math.max(0, files.usd - ledgerUsd());
+    for (const model of files.unpricedModels)
+      unpriced.add(model);
+  };
+  let started = false;
+  return () => {
+    const stat = existsSync5(ledgerPath) ? statSync4(ledgerPath) : undefined;
+    const replaced = stat !== undefined && (stat.ino !== ino || stat.size < offset);
+    if (!started || replaced) {
+      scanAll();
+      started = true;
+    } else
+      consume();
+    const usd = carryUsd === 0 ? ledgerUsd() : Math.round((ledgerUsd() + carryUsd) * 1e9) / 1e9;
+    return { usd, unpriced: [...unpriced].sort() };
+  };
 }
 
 // plugins/ratchet/pi-src/state.ts
@@ -1865,14 +1932,15 @@ function writeJsonAtomic(file, data) {
 
 // plugins/ratchet/pi-src/measure.ts
 var CHECK_MS = 200;
-function capReason(caps, nowMs) {
+var spendMeterFor = (caps) => createSpendMeter(caps.runDir, { overrides: caps.limits.prices, registry: caps.registry });
+function capReason(caps, nowMs, meter) {
   if (existsSync7(caps.stopFile))
     return "stop_file";
-  const { deadlineAtMs, maxUsd, prices } = caps.limits;
+  const { deadlineAtMs, maxUsd } = caps.limits;
   if (deadlineAtMs !== null && nowMs >= deadlineAtMs)
     return "max_wall";
   if (maxUsd !== null) {
-    const spend = runSpend(caps.runDir, { overrides: prices, registry: caps.registry });
+    const spend = (meter ?? spendMeterFor(caps))();
     if (spend.usd >= maxUsd)
       return "max_usd";
     if (spend.unpriced.length > 0)
@@ -1880,14 +1948,15 @@ function capReason(caps, nowMs) {
   }
   return;
 }
-var stopReason = (spec, nowMs) => capReason(spec, nowMs);
+var stopReason = (spec, nowMs, meter) => capReason(spec, nowMs, meter);
 async function runJob(spec, now = Date.now) {
   const base = { id: spec.id, finishedAtMs: 0 };
   const abort = new AbortController;
   let reason;
+  const meter = spendMeterFor(spec);
   const check = () => {
     if (!reason) {
-      reason = stopReason(spec, now());
+      reason = stopReason(spec, now(), meter);
       if (reason)
         abort.abort();
     }
@@ -1933,5 +2002,6 @@ if (/measure\.(js|ts)$/.test(process.argv[1] ?? ""))
 export {
   capReason,
   runJob,
+  spendMeterFor,
   stopReason
 };
