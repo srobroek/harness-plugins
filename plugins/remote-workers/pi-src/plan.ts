@@ -1,8 +1,8 @@
 /**
  * The child-gates gate plan: what a machine must load for the safety gates to hold there.
  *
- * STUB: the plan's JSON comes from the safety plugin's `child-gates-plan` output, which is still being
- * built. Its shape below is an assumption, read only through {@link parseGatePlan}, so that when the
+ * STUB: the plan's JSON comes from a `child-gates-plan` command that no plugin here ships any more;
+ * the doctor treats the whole check as advisory. Its shape below is an assumption, read only through {@link parseGatePlan}, so that when the
  * real shape lands only this adapter changes. Until a machine has that command, the probe's own
  * approximation stands in (the child-gates extension files with their sha256 and the settings key),
  * converted by {@link approximatePlan}.

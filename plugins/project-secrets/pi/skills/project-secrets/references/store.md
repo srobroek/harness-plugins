@@ -27,9 +27,9 @@ With the secret-store plugin, store every agent-written value with `safety_secre
 supports two backends: a 1Password item that fnox references, and an fnox provider that stores
 values. A project on another secret manager follows that manager's own workflow instead. The tool
 generates the value or runs a command without a shell. It writes the value only through a child's
-stdin, so no command line, environment, log, error or tool result holds it. The safety op-guard
-refuses the shell steps under "Without the tool": any `op item create|edit` or `fnox set` that takes
-its value from the shell.
+stdin, so no command line, environment, log, error or tool result holds it. The shell steps
+under "Without the tool" (any `op item create|edit` or `fnox set` that takes its value from the
+shell) put the value on a command line, so use the tool when it is installed.
 
 - Value: `generate: { charset: "hex" | "base64url" | "alnum" | "ascii-printable", bytes | length }`
   (at least 128 bits), or `command: { argv: ["gh", "auth", "token"], cwd? }`. The user approves
@@ -55,7 +55,7 @@ A failure gives the stage and exit code only and is not retried. After a failed 
 ## Without the tool
 
 Use these steps only when the secret-store plugin is not installed, for example in Claude Code or
-Codex. The safety op-guard refuses them, so with safety installed, install secret-store too.
+Codex. Prefer the tool wherever secret-store is available.
 They cover fnox with the providers in the table. A project on another secret manager follows that
 manager's own documented workflow. Produce the value inside the command with `$(...)` or a pipe.
 

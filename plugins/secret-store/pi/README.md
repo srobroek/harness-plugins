@@ -1,14 +1,13 @@
 # secret-store
 
 One tool, `safety_secret_store`, that stores a new secret without a shell. It ships for OpenCode and
-pi. The [safety](https://github.com/srobroek/harness-plugins/tree/main/plugins/safety) plugin's
-op-guard refuses every shell command that carries a secret value into `op item create|edit` or
-`fnox set`, and its refusals point to this tool, so install the two together. The
+pi. Use it instead of a shell command that carries a secret value into `op item create|edit` or
+`fnox set`. The
 [project-secrets](https://github.com/srobroek/harness-plugins/tree/main/plugins/project-secrets)
 skill's `references/store.md` says when to use it.
 
 The tool, its `safety_secret_store` and `safety_secret_command` permissions and their messages keep
-the names they had in the safety plugin, so existing permission rules and steering still match.
+the names they had in the retired safety plugin, so existing permission rules and steering still match.
 
 ## Install
 Install the Pi package from npm:
@@ -56,8 +55,7 @@ The inputs:
   `op://<vault>/<item>/<field>`.
 - `target: { kind: "fnox-store", provider }` pipes the value on stdin to `fnox set --provider=<p> -- NAME`.
   fnox reads a piped value when it gets no VALUE argument. The tool accepts only a provider whose type
-  keeps a value it is given (age, keychain, the cloud secret managers and the others the safety
-  op-guard counts as a value store). It refuses a value with whitespace at either end, since fnox
+  keeps a value it is given (age, keychain, the cloud secret managers and the other value stores). It refuses a value with whitespace at either end, since fnox
   trims it. This target replaces an existing value.
 - `config` names the fnox config file, `fnox.toml` in the session directory by default. The file must
   exist. The tool resolves it with symlinks followed and passes the canonical path as
@@ -89,8 +87,7 @@ buffers. Copies inside the runtime's pipe buffers stay out of its reach.
 On OpenCode each step asks through `ctx.permission.assert`: `external_directory` for a config
 outside the session, `safety_secret_store` for the store, and `safety_secret_command` for each
 command run. A `permission.hook("evaluate")` hook turns an `allow` for `safety_secret_command` into an
-`ask`, so every run asks. In a subagent session the safety plugin's `subagent-prompts` check denies
-such an ask, or rejects it once raised when this plugin's hook runs after safety's.
+`ask`, so every run asks. In a subagent session the host decides such an ask.
 
 On pi the same three steps open `ctx.ui.confirm`. A session without a dialog (print mode, JSON mode,
 a child session without a UI) stops the call before anything is stored, as does a declined step.

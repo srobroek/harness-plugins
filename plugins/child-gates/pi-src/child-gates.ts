@@ -4,7 +4,7 @@
  *
  * - `session_start` finds the pi-subagents that pi loaded, from the provenance pi reports for its `subagent` and
  *   `subagent_launch` tools (`discovery.ts`), and registers the gates, child-gates itself included, with its registry
- *   and `requireForAllRunners: false`. A local child loads them; a child on a machine runs with the pi-safety installed
+ *   and `requireForAllRunners: false`. A local child loads them; a child on a machine runs with the child gates installed
  *   on that host, since child-gates cannot yet verify a remote host's gates (nicobailon/pi-subagents#3427). A broken
  *   package, an unusable `child-gates` key or a discovery problem adds the sentinel, which fails every local child at
  *   startup.
@@ -33,7 +33,7 @@ import {
 import { type Discovery, discoverRegistries, type GateProblem, LAUNCH_TOOLS, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan, gitIsAncestor } from "./child-gates/local-plan.ts"
 import { DELEGATION_TOOLS, type Placement, parseLaunch, RESUME_FOREIGN, resolvePlacement } from "./child-gates/placement.ts"
-import { createPackageReader, getAgentDir, type PackageReader, readExtraPackages, SETTINGS_KEY, withFailureSentinel } from "./child-gates/registration.ts"
+import { createPackageReader, getAgentDir, type PackageReader, readExtraPackages, retiredNotice, SETTINGS_KEY, withFailureSentinel } from "./child-gates/registration.ts"
 import { SENTINEL_SOURCE } from "./child-gates/sentinel-source.ts"
 import { createHerdrTransport } from "./child-gates/transport.ts"
 
@@ -121,7 +121,7 @@ export function placementRefusal(placement: Placement): string | undefined {
 		case "ambiguous":
 			return `${REFUSED} ${placement.reason}.`
 		case "machine":
-			// A child on a machine runs with the pi-safety installed on that host; keeping hosts in step is the
+			// A child on a machine runs with the child gates installed on that host; keeping hosts in step is the
 			// remote-workers doctor's job. When pi-subagents offers admitPlacement, it asks that callback at launch.
 			return undefined
 	}
@@ -264,7 +264,7 @@ export function createChildGatesExtension({
 			if (!registered && problems.length === 0) problems.push({ package: "pi-subagents", reason: "no registry took child-gates' registration" })
 			const admitsPlacements = registered && discovery.apis.every((api) => api.admitsPlacements)
 			log(
-				`child-gates: registered [${plan.registeredPackages.join(", ") || "none"}] with ${disposers.length} registr${disposers.length === 1 ? "y" : "ies"}; missing [${plan.missingPackages.join(", ") || "none"}]${plan.retiredPackages.length ? `; ignored retired extension package${plan.retiredPackages.length === 1 ? "" : "s"} [${plan.retiredPackages.join(", ")}] (skills only now): remove ${plan.retiredPackages.length === 1 ? "it" : "them"} from child-gates.extraPackages` : ""}${problems.length ? `; launches refused: ${[...problems.map((problem) => `${problem.package}: ${problem.reason}`), ...details].join("; ")}` : ""}`,
+				`child-gates: registered [${plan.registeredPackages.join(", ") || "none"}] with ${disposers.length} registr${disposers.length === 1 ? "y" : "ies"}; missing [${plan.missingPackages.join(", ") || "none"}]${retiredNotice(plan.retiredState) ? `; ${retiredNotice(plan.retiredState)}` : ""}${problems.length ? `; launches refused: ${[...problems.map((problem) => `${problem.package}: ${problem.reason}`), ...details].join("; ")}` : ""}`,
 			)
 			return { sessionId, problems, registered, admitsPlacements, dispose }
 		} catch (error) {
