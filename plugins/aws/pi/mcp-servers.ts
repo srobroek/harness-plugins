@@ -14,7 +14,7 @@ const servers = {
     "args": [
       "--with",
       "botocore[crt]",
-      "awslabs.aws-pricing-mcp-server@1.1.2"
+      "awslabs.aws-pricing-mcp-server@1.1.3"
     ],
     "env": {
       "AWS_REGION": "us-east-1",
