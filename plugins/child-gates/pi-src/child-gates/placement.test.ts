@@ -4,9 +4,9 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import {
 	CHAIN_STEP_FIELDS,
+	io,
 	LAUNCH_TOOL_FIELDS,
 	PI_SUBAGENTS_VERSION,
-	io,
 	type PlacementContext,
 	parseLaunch,
 	parseNameList,
@@ -14,12 +14,12 @@ import {
 	readFrontmatter,
 	resolvePlacement,
 	runnerType,
-	withSnapshot,
 	SCHEDULED_WORKFLOW,
 	SUBAGENT_ACTIONS,
 	SUBAGENT_FIELDS,
 	SUBAGENT_OPTION_FIELDS,
 	TASK_FIELDS,
+	withSnapshot,
 } from "./placement.ts"
 
 /** The pinned pi-subagents devDependency: the tests below fail when its launch shapes change. */
