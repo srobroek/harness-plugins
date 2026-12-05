@@ -474,14 +474,15 @@ describe("finish: review fixes", () => {
     expect(out(calls)).toEqual([])
   })
   test("a config that changes during the holdout is caught just before the push", async () => {
-    const command = `echo METRIC score=10; if [ "$RATCHET_VARIANT" = best ] && [ "$RATCHET_REP" = 2 ]; then sed -E -i 's/"batch": ?false/"batch": true/' "$(git rev-parse --path-format=absolute --git-common-dir)/ratchet/rf11/config.json"; fi`
+    const command = `echo METRIC score=10; if [ "$RATCHET_VARIANT" = best ] && [ "$RATCHET_REP" = 2 ]; then cfg="$(git rev-parse --path-format=absolute --git-common-dir)/ratchet/rf11/config.json"; sed -E 's/"batch": ?false/"batch": true/' "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"; fi` // portable: BSD sed -i needs a suffix argument
     const { h, calls } = await keptRun("rf11", { final_cases: ["f1"], command })
     await h.run.finishAndPublish()
     expect(readFileSync(join(runDir(h.run.worktree, "rf11"), "config.json"), "utf8")).toContain('"batch": true')
     expect(h.run.state().published?.pr.status).toBe("skipped")
     expect(h.run.state().published?.pr.detail).toContain("config.json changed")
     expect(out(calls)).toEqual([])
-  })
+    // Measured on macOS: ~39 s, because every holdout rep spawns git and shell processes (~0.1 s each there); under 30 s on Linux.
+  }, 120_000)
   test("a holdout that cannot compute the required interval is inconclusive, not an estimate", async () => {
     const { h } = await keptRun("rf12", { final_cases: ["f1"], pr: "off", overrides: { intervals: true, interleave: true, baselineRemeasureEvery: 1, reps: 1, minEffectFraction: 0.01 }, command: "sh -c 'echo METRIC score=20'" })
     const res = await h.run.finishAndPublish()
