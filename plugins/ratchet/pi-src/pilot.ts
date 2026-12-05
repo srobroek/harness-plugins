@@ -122,6 +122,7 @@ export async function runPilot(opts: PilotOptions): Promise<PilotResult> {
     presets: PRESET_NAMES.map((name) => ({ name, knobs: knobs[name] })),
     maxRounds: config.stop.maxRounds,
     concurrency: config.concurrency,
+    batch: config.batch,
     wallPerExecutionS,
     usdPerExecution,
   })

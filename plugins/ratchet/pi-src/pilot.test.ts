@@ -58,6 +58,7 @@ describe("pilotTable", () => {
     presets,
     maxRounds: 20,
     concurrency: 1,
+    batch: false,
     wallPerExecutionS: 2,
     usdPerExecution: 0.01,
   }
@@ -81,6 +82,21 @@ describe("pilotTable", () => {
     expect(full?.executionsPerRound).toBe(5)
     expect(full?.roundSeconds).toBeCloseTo(10)
     expect(full?.runUsd).toBeCloseTo(0.05 * 20)
+  })
+  test("a batch of ten cases is one launch per rep and arm but ten rows of spend", () => {
+    const cases = Array.from({ length: 10 }, (_, i) => `c${i}`)
+    const rowsOf = (vals: number[]): ResultRow[] => cases.map((c, i) => ({ case: c, rep: 0, metrics: { score: (vals[i % vals.length] as number) + i }, gates: {}, status: "ok" }))
+    const one = resolveRigor("medium", { reps: 1 }, { metrics: [{ name: "score", role: "target" }], caseCount: 10, hasFinalCases: false })
+    if (!one.ok) throw new Error("rigor")
+    const batchInput = { ...input, runs: [rowsOf([10, 12]), rowsOf([11, 13])], caseCount: 10, presets: [{ name: "medium" as const, knobs: { ...one.knobs, interleave: false, baselineRemeasureEvery: null } }] }
+    const batched = pilotTable({ ...batchInput, batch: true })[0]
+    const perCase = pilotTable({ ...batchInput, batch: false })[0]
+    expect(batched?.executionsPerRound).toBe(1)
+    expect(batched?.roundSeconds).toBeCloseTo(2)
+    expect(batched?.roundUsd).toBeCloseTo(0.1)
+    expect(perCase?.executionsPerRound).toBe(10)
+    expect(perCase?.roundSeconds).toBeCloseTo(20)
+    expect(perCase?.roundUsd).toBeCloseTo(0.1)
   })
   test("refuses a preset that cannot form an interval", () => {
     const one = resolveRigor("medium", { reps: 1 }, { metrics: [{ name: "score", role: "target" }], caseCount: 1, hasFinalCases: false })

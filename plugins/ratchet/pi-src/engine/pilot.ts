@@ -5,7 +5,7 @@
 
 import { mdePaired, mdeWelch } from "./power.ts"
 import type { MetricRole, PresetName, RigorKnobs } from "./rigor.ts"
-import { armsPerRound } from "./rigor.ts"
+import { armsPerRound, executionsPerRound } from "./rigor.ts"
 import type { ResultRow } from "./rows.ts"
 import { maxMagnitude, mean, variance } from "./stats.ts"
 
@@ -41,7 +41,11 @@ export type PilotTableInput = {
   presets: readonly { name: PresetName; knobs: RigorKnobs }[]
   maxRounds: number
   concurrency: number
+  /** Batch mode runs one command launch per arm and rep for all cases; otherwise one per case, arm and rep. */
+  batch: boolean
+  /** Wall time of one command launch. In batch mode that is the whole batch. */
   wallPerExecutionS: number
+  /** Spend of one result row, so a batch of N cases costs N rows. */
   usdPerExecution: number
 }
 
@@ -83,7 +87,8 @@ export function pilotTable(input: PilotTableInput): PresetRow[] {
   const targets = input.metrics.filter((m) => m.role === "target")
   return input.presets.map(({ name, knobs }): PresetRow => {
     const arms = armsPerRound({ interleave: knobs.interleave, remeasureBaseline: knobs.baselineRemeasureEvery !== null, parentIsBaseline: false })
-    const executions = knobs.reps * input.caseCount * arms
+    const rows = executionsPerRound(knobs.reps, input.caseCount, arms)
+    const executions = input.batch ? executionsPerRound(knobs.reps, 1, arms) : rows
     const roundSeconds = (executions * input.wallPerExecutionS) / Math.max(1, knobs.concurrency)
     const base = {
       preset: name,
@@ -91,9 +96,9 @@ export function pilotTable(input: PilotTableInput): PresetRow[] {
       interleave: knobs.interleave,
       executionsPerRound: executions,
       roundSeconds,
-      roundUsd: executions * input.usdPerExecution,
+      roundUsd: rows * input.usdPerExecution,
       runSeconds: roundSeconds * input.maxRounds,
-      runUsd: executions * input.usdPerExecution * input.maxRounds,
+      runUsd: rows * input.usdPerExecution * input.maxRounds,
     }
     if (!knobs.intervals) {
       const threshold: Record<string, number | null> = {}
