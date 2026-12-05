@@ -4152,11 +4152,20 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       clearTimeout(timer);
     }
   };
+  const displace = (directory) => {
+    const prior = reservations.get(directory);
+    if (!prior)
+      return;
+    const call = prior.token.slice(0, prior.token.lastIndexOf("#"));
+    if (reservedBy.get(call)?.token === prior.token)
+      reservedBy.delete(call);
+  };
   const reserve = async (directory, call) => {
     const token = `${call}#${++sequence}`;
     for (;; ) {
       const held = blockingReservation(reservations.get(directory), now(), token);
       if (!held) {
+        displace(directory);
         reservations.set(directory, { token, until: now() + reserveMs });
         reservedBy.set(call, { directory, token });
         return token;
@@ -4164,8 +4173,10 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       if (held.child === undefined || !await hasStarted(held.child)) {
         throw new Error(`subagent-worktree: ${writerRefusal(directory, held.child)}`);
       }
-      if (reservations.get(directory) === held)
+      if (reservations.get(directory) === held) {
+        displace(directory);
         reservations.delete(directory);
+      }
     }
   };
   const ownReservation = (call) => {

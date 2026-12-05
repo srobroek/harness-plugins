@@ -783,11 +783,24 @@ export function createLanes(
    * observed busy is dropped: the live-writer lookup covers it from then on. No await separates the
    * blocking check from the set, so concurrent spawns cannot both reserve.
    */
+  /**
+   * Drop the reverse entry of whichever call held `directory` before it is replaced or deleted, so a
+   * writer interrupted without `execute.after` leaves no `reservedBy` entry behind. The token is
+   * `<call>#<sequence>`, so the holder's call identity is the token up to its last `#`.
+   */
+  const displace = (directory: string) => {
+    const prior = reservations.get(directory)
+    if (!prior) return
+    const call = prior.token.slice(0, prior.token.lastIndexOf("#"))
+    if (reservedBy.get(call)?.token === prior.token) reservedBy.delete(call)
+  }
+
   const reserve = async (directory: string, call: string): Promise<string> => {
     const token = `${call}#${++sequence}`
     for (;;) {
       const held = blockingReservation(reservations.get(directory), now(), token)
       if (!held) {
+        displace(directory)
         reservations.set(directory, { token, until: now() + reserveMs })
         reservedBy.set(call, { directory, token })
         return token
@@ -795,7 +808,10 @@ export function createLanes(
       if (held.child === undefined || !(await hasStarted(held.child))) {
         throw new Error(`subagent-worktree: ${writerRefusal(directory, held.child)}`)
       }
-      if (reservations.get(directory) === held) reservations.delete(directory)
+      if (reservations.get(directory) === held) {
+        displace(directory)
+        reservations.delete(directory)
+      }
     }
   }
 
