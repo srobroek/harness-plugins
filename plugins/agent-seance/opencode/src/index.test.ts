@@ -172,6 +172,33 @@ describe("seance_read", () => {
     await cleanup()
   })
 
+  test("a page boundary inside a credential never leaks a run of the token longer than 4 chars", async () => {
+    const base = fixture()
+    const token = "qzxjkvwpmhgfdsbnrtylcaeu"
+    const leaks = (content: string): boolean => {
+      for (let i = 0; i + 5 <= token.length; i += 1) if (content.includes(token.slice(i, i + 5))) return true
+      return false
+    }
+    let clipped = 0
+    for (let pad = 0; pad < 24; pad += 1) {
+      const { execute, cleanup } = await setup({
+        ...base,
+        sessions: [...(base.sessions ?? []), session("ses_edge", { title: "Edge" })],
+        messages: {
+          ...base.messages,
+          ses_edge: [user("go"), assistant(text(`${"x".repeat(pad)} Authorization: Bearer ${token} ${"tail ".repeat(400)}`)), idle()],
+        },
+      })
+      for (let max = 300; max <= 1200; max += 1) {
+        const result = await execute({ session: "ses_edge", max_chars: max }, context)
+        if (result.content.includes("…[+")) clipped += 1
+        expect(leaks(result.content)).toBe(false)
+      }
+      await cleanup()
+    }
+    expect(clipped).toBeGreaterThan(0)
+  })
+
   test("a small max_chars keeps the match excerpt and the next footer", async () => {
     const base = fixture()
     const { execute, cleanup } = await setup({

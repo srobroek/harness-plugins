@@ -664,6 +664,7 @@ var INPUT_SCHEMA = {
     reasoning: { type: "boolean", description: "read: include reasoning" }
   }
 };
+var clipRedacted = (text, limit) => clip(redactSecrets(text ?? ""), limit);
 var DEFAULT_LIST = 15;
 var DEFAULT_CHARS = 24000;
 var USER_CHARS = 2000;
@@ -736,7 +737,7 @@ async function listPage(env, query, limit) {
   }
 }
 function header(summary) {
-  const title = summary.title ? ` \u2014 ${clip(oneLine(summary.title), 160)}` : "";
+  const title = summary.title ? ` \u2014 ${clipRedacted(oneLine(summary.title), 160)}` : "";
   return `${summary.id}${title}`;
 }
 async function listSessions(env, input) {
@@ -764,7 +765,7 @@ var KIND = { user: "USER", shell: "USER SHELL", skill: "USER SKILL", orphan: "(n
 function renderTurn(turn, index) {
   const lines = [`### [${index}] ${KIND[turn.kind]} \u2014 ${absoluteTime(turn.time)}`];
   if (turn.user.trim())
-    lines.push(clip(turn.user, USER_CHARS));
+    lines.push(clipRedacted(turn.user, USER_CHARS));
   if (turn.attachments.length > 0)
     lines.push(`attachments: ${turn.attachments.join(", ")}`);
   for (const note of turn.notes)
@@ -781,13 +782,13 @@ function renderTurn(turn, index) {
     }
     if (part.type === "text") {
       if (prose > 0)
-        lines.push(clip(part.text, Math.max(prose, 200)));
+        lines.push(clipRedacted(part.text, Math.max(prose, 200)));
       else if (lines[lines.length - 1] !== "[\u2026prose clipped]")
         lines.push("[\u2026prose clipped]");
       prose -= part.text.trim().length;
     } else if (part.type === "reasoning") {
       if (reasoning > 0)
-        lines.push(`[reasoning] ${clip(part.text, Math.max(reasoning, 200))}`);
+        lines.push(`[reasoning] ${clipRedacted(part.text, Math.max(reasoning, 200))}`);
       reasoning -= part.text.length;
     } else {
       const tool = part.trace;
@@ -802,7 +803,7 @@ function renderTurn(turn, index) {
   if (turn.ended && turn.ended !== "succeeded")
     end.push(turn.ended);
   if (turn.error)
-    end.push(`error: ${oneLine(clip(turn.error, 200))}`);
+    end.push(`error: ${oneLine(clipRedacted(turn.error, 200))}`);
   if (turn.finish === "length" || turn.finish === "error")
     end.push(`finish: ${turn.finish}`);
   if (end.length > 0)
@@ -833,7 +834,7 @@ function excerptAround(turn, needle, maxEscaped) {
     const slice = full.slice(start, at + needle.length + window / 2);
     const text = `${start > 0 ? "\u2026" : ""}${oneLine(slice)}${start + slice.length < full.length ? "\u2026" : ""}`;
     if (escapedLength(text) <= maxEscaped || window < 8)
-      return window < 8 ? clip(text, Math.max(1, maxEscaped)) : text;
+      return window < 8 ? clipRedacted(text, Math.max(1, maxEscaped)) : text;
   }
 }
 function needleOf(match) {
@@ -888,7 +889,7 @@ async function readSession(env, input) {
   lines.push(`turns: ${transcript.turns.length} \xB7 compactions: ${transcript.compactions.length} \xB7 messages: ${transcript.messages}`);
   if (from === 0 && transcript.compactions.length > 0) {
     const last = transcript.compactions[transcript.compactions.length - 1];
-    lines.push("", `## Last compaction summary (${absoluteTime(last?.time)}); turns before it are not available`, clip(last?.summary ?? "", Math.min(COMPACTION_CHARS, Math.max(100, Math.floor(budget / 3)))));
+    lines.push("", `## Last compaction summary (${absoluteTime(last?.time)}); turns before it are not available`, clipRedacted(last?.summary ?? "", Math.min(COMPACTION_CHARS, Math.max(100, Math.floor(budget / 3)))));
   }
   if (children.length > 0) {
     lines.push("", `## Child sessions (${children.length}${children.length >= CHILD_LIMIT ? "+" : ""})`);
@@ -936,10 +937,10 @@ async function readSession(env, input) {
         tail = excerptFor();
       const space = Math.max(100, budget - used - escapedLength(tail) - 1);
       let room = space;
-      block = clip(block, room);
+      block = clipRedacted(block, room);
       while (room > 100 && escapedLength(block) > space) {
         room = Math.max(100, Math.floor(room * 0.8));
-        block = clip(block, room);
+        block = clipRedacted(block, room);
       }
     }
     block += tail;

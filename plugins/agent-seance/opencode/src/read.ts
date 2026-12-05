@@ -65,6 +65,9 @@ export type SeanceEnv = {
 
 export type ReadResult = { text: string; metadata: Record<string, unknown> }
 
+/** The one clip rule: redact the complete text field FIRST, then clip, so a cut never leaves a partial credential. */
+const clipRedacted = (text: string, limit: number): string => clip(redactSecrets(text ?? ""), limit)
+
 const DEFAULT_LIST = 15
 const DEFAULT_CHARS = 24000
 const USER_CHARS = 2000
@@ -139,7 +142,7 @@ async function listPage(env: SeanceEnv, query: Record<string, unknown>, limit: n
 }
 
 function header(summary: Summary): string {
-  const title = summary.title ? ` — ${clip(oneLine(summary.title), 160)}` : ""
+  const title = summary.title ? ` — ${clipRedacted(oneLine(summary.title), 160)}` : ""
   return `${summary.id}${title}`
 }
 
@@ -166,7 +169,7 @@ const KIND: Record<Turn["kind"], string> = { user: "USER", shell: "USER SHELL", 
 /** One turn in reading order: request, prose and tool calls as produced, end state. */
 export function renderTurn(turn: Turn, index: number): string {
   const lines = [`### [${index}] ${KIND[turn.kind]} — ${absoluteTime(turn.time)}`]
-  if (turn.user.trim()) lines.push(clip(turn.user, USER_CHARS))
+  if (turn.user.trim()) lines.push(clipRedacted(turn.user, USER_CHARS))
   if (turn.attachments.length > 0) lines.push(`attachments: ${turn.attachments.join(", ")}`)
   for (const note of turn.notes) lines.push(`  · ${note}`)
   let prose = PROSE_CHARS
@@ -179,11 +182,11 @@ export function renderTurn(turn: Turn, index: number): string {
       assistant = true
     }
     if (part.type === "text") {
-      if (prose > 0) lines.push(clip(part.text, Math.max(prose, 200)))
+      if (prose > 0) lines.push(clipRedacted(part.text, Math.max(prose, 200)))
       else if (lines[lines.length - 1] !== "[…prose clipped]") lines.push("[…prose clipped]")
       prose -= part.text.trim().length
     } else if (part.type === "reasoning") {
-      if (reasoning > 0) lines.push(`[reasoning] ${clip(part.text, Math.max(reasoning, 200))}`)
+      if (reasoning > 0) lines.push(`[reasoning] ${clipRedacted(part.text, Math.max(reasoning, 200))}`)
       reasoning -= part.text.length
     } else {
       const tool = part.trace
@@ -194,7 +197,7 @@ export function renderTurn(turn: Turn, index: number): string {
   }
   const end: string[] = []
   if (turn.ended && turn.ended !== "succeeded") end.push(turn.ended)
-  if (turn.error) end.push(`error: ${oneLine(clip(turn.error, 200))}`)
+  if (turn.error) end.push(`error: ${oneLine(clipRedacted(turn.error, 200))}`)
   if (turn.finish === "length" || turn.finish === "error") end.push(`finish: ${turn.finish}`)
   if (end.length > 0) lines.push(`  end: ${end.join(" — ")}`)
   return lines.join("\n")
@@ -226,7 +229,7 @@ function excerptAround(turn: Turn, needle: string, maxEscaped: number): string |
     const start = Math.max(0, at - window / 2)
     const slice = full.slice(start, at + needle.length + window / 2)
     const text = `${start > 0 ? "…" : ""}${oneLine(slice)}${start + slice.length < full.length ? "…" : ""}`
-    if (escapedLength(text) <= maxEscaped || window < 8) return window < 8 ? clip(text, Math.max(1, maxEscaped)) : text
+    if (escapedLength(text) <= maxEscaped || window < 8) return window < 8 ? clipRedacted(text, Math.max(1, maxEscaped)) : text
   }
 }
 
@@ -299,7 +302,7 @@ export async function readSession(env: SeanceEnv, input: ReadInput & { session: 
     lines.push(
       "",
       `## Last compaction summary (${absoluteTime(last?.time)}); turns before it are not available`,
-      clip(last?.summary ?? "", Math.min(COMPACTION_CHARS, Math.max(100, Math.floor(budget / 3)))),
+      clipRedacted(last?.summary ?? "", Math.min(COMPACTION_CHARS, Math.max(100, Math.floor(budget / 3)))),
     )
   }
   if (children.length > 0) {
@@ -344,10 +347,10 @@ export async function readSession(env: SeanceEnv, input: ReadInput & { session: 
       if (!tail) tail = excerptFor()
       const space = Math.max(100, budget - used - escapedLength(tail) - 1)
       let room = space
-      block = clip(block, room)
+      block = clipRedacted(block, room)
       while (room > 100 && escapedLength(block) > space) {
         room = Math.max(100, Math.floor(room * 0.8))
-        block = clip(block, room)
+        block = clipRedacted(block, room)
       }
     }
     block += tail
