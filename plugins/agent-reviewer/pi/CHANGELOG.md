@@ -1,3 +1,5 @@
+## agent-reviewer [0.19.5](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.19.4...agent-reviewer--v0.19.5) (2026-12-05)
+
 ## agent-reviewer [0.19.4](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.19.3...agent-reviewer--v0.19.4) (2026-12-05)
 
 ## agent-reviewer [0.19.3](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.19.2...agent-reviewer--v0.19.3) (2026-12-05)
