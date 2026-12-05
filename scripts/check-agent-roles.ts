@@ -4,7 +4,8 @@
  * tier in its `x-opencode-model-role` request header, declares a value that is neither a
  * tier nor an accepted old role name, or pins a model in a plugin that does not treat it as a fallback. A plugin's
  * `common/agents/roles.json` fragment (`roles.opencode.json` when it ships to OpenCode only), when present, must match the headers. Every agent must
- * declare a positive integer `steps` limit.
+ * declare a positive integer `steps` limit. The per-file rules live in
+ * `lib/src/authoring-lint/agent-roles.ts`; the roles fragment comparison stays here.
  *
  *   bun scripts/check-agent-roles.ts           check plugins/*
  *   bun scripts/check-agent-roles.ts <files>   check the named agent files
@@ -12,38 +13,18 @@
 
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
-import { isModelRole, MODEL_ROLE_HEADER, MODEL_TIERS } from "../lib/src/model-roles.ts"
+import { FALLBACK_MODEL_PLUGINS, lintAgentRoles } from "../lib/src/authoring-lint.ts"
 import { isTranslatedAgentFile } from "./agent-files.ts"
 
 export type Finding = { file: string; reason: string }
 
-/** Plugins whose agent `model` is a fallback, applied only when model-roles is absent. */
-const FALLBACK_MODEL_PLUGINS = ["delivery"]
-
-const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
-
 /** The role an agent file declares, or a finding. */
 export function checkAgent(file: string, text: string, allowModel: boolean): { role?: string; findings: Finding[] } {
-  const match = FRONTMATTER.exec(text.replace(/^\uFEFF/, ""))
-  if (!match) return { findings: [{ file, reason: "no frontmatter" }] }
-  let data: Record<string, unknown>
-  try {
-    const parsed = Bun.YAML.parse(match[1] ?? "")
-    data = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
-  } catch (error) {
-    return { findings: [{ file, reason: `frontmatter does not parse: ${(error as Error).message}` }] }
+  const result = lintAgentRoles(file, text, allowModel)
+  return {
+    ...(result.role === undefined ? {} : { role: result.role }),
+    findings: result.findings.map((finding) => ({ file: finding.file, reason: finding.message })),
   }
-  const findings: Finding[] = []
-  const headers = (data.request as { headers?: Record<string, unknown> } | undefined)?.headers
-  const role = headers?.[MODEL_ROLE_HEADER]
-  if (role === undefined) findings.push({ file, reason: `no request.headers.${MODEL_ROLE_HEADER}` })
-  else if (!isModelRole(role))
-    findings.push({ file, reason: `unknown model tier ${JSON.stringify(role)}; use one of ${MODEL_TIERS.join(", ")}` })
-  if (data.model !== undefined && !allowModel)
-    findings.push({ file, reason: "pins a model; declare a tier and let the agent inherit without model-roles" })
-  if (typeof data.steps !== "number" || !Number.isInteger(data.steps) || data.steps <= 0)
-    findings.push({ file, reason: "steps must be a positive integer" })
-  return { ...(isModelRole(role) ? { role } : {}), findings }
 }
 
 /** Compare a plugin's `common/agents/roles.json` (or `roles.opencode.json`) fragment with the roles its agent files declare. */

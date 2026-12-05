@@ -4,7 +4,7 @@
 | Plugin | Version | Category | Scope | Harnesses |
 | --- | --- | --- | --- | --- |
 | agent-coder | 0.19.2 | development | global | opencode, pi |
-| agent-efficiency | 1.0.0 | development | global | opencode |
+| agent-efficiency | 1.0.1 | development | global | opencode |
 | agent-mechanic | 0.11.4 | development | global | opencode, omp, pi |
 | agent-researcher | 0.15.3 | development | global | opencode, omp, pi |
 | agent-reviewer | 0.19.6 | development | global | opencode, claude, omp, pi |
@@ -19,7 +19,7 @@
 | chezmoi | 1.0.1 | development | global | opencode, claude, pi |
 | child-gates | 1.0.2 | development | global | pi |
 | claude-compat | 0.6.1 | development | project | opencode |
-| code-challenge | 2.5.1 | development | global | opencode, omp, pi |
+| code-challenge | 2.5.2 | development | global | opencode, omp, pi |
 | debate | 1.3.2 | productivity | global | opencode, claude, omp, pi |
 | delivery | 1.2.5 | development | global | opencode, pi |
 | dep-update | 1.0.0 | development | global | opencode, pi |
@@ -28,7 +28,7 @@
 | eli5 | 0.9.0 | productivity | global | opencode, claude, omp, pi |
 | find-tools | 1.0.0 | development | global | opencode, omp, pi |
 | herdr-core | 1.1.0 | development | global | pi |
-| journeys | 0.6.6 | development | project | opencode, claude, pi |
+| journeys | 0.6.7 | development | project | opencode, claude, pi |
 | lang-go | 0.13.0 | development | global | opencode, claude, omp, pi |
 | lang-python | 0.13.0 | development | global | opencode, claude, omp, pi |
 | lang-rust | 0.13.1 | development | global | opencode, claude, omp, pi |

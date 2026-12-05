@@ -11,7 +11,7 @@ Input: `{ ecosystem: "npm" | "pypi" | "crates" | "go", packages: [{ name, versio
 - `latest {version, publishedAt}`, `releases {last12Months, last24Months, monthsSinceLast}`, `deprecated`, `yanked`
 - `licence` (SPDX ids), `downloads {lastWeek, lastMonth, last90Days}`, `dependents`, `dependencies {direct, transitive}`, `size {unpackedBytes, downloadBytes}`, `types`, `modules` (npm: `esm`, `cjs` or `dual`)
 - `repo {url, stars, openIssues, openPullRequests, lastCommit, contributors, archived}`
-- `vulnerabilities {latest[], requested[]}`: OSV ids, fetched fresh on every call
+- `vulnerabilities {latest[], requested[]}`: OSV ids, fetched fresh on every call; `latest` is `null` when the latest version could not be found (the requested version is still checked)
 - `gates {unpatchedCve, licenceNotAllowed, failed[]}`: the two hard gates below, from the latest version's advisories and the licence allowlist
 - `missing[]`: each source that failed, as `<source>: <reason>`
 

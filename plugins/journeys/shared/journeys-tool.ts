@@ -70,6 +70,16 @@ export function readIndexParams(input: unknown): JourneysIndexParams | string {
   return params
 }
 
+/** Retention `journeys.py prune` applies when `--keep` is omitted. */
+export const DEFAULT_PRUNE_KEEP = 20
+
+/** What the user confirms for a prune: the exact journey or all of them, and the retention count. */
+export function prunePrompt(params: JourneysIndexParams): string {
+  const scope = params.journey === undefined ? `ALL journeys in ${params.journeysDir}` : `journey ${params.journey} in ${params.journeysDir}`
+  const keep = `keep the newest ${params.keep ?? DEFAULT_PRUNE_KEEP} runs of each`
+  return params.yes === true ? `delete older run files of ${scope}; ${keep}` : `show prune candidates for ${scope}; ${keep}`
+}
+
 export function indexResource(params: JourneysIndexParams): string {
   if (params.command !== "prune") return `${params.command} ${params.journeysDir}`
   return `prune ${params.journeysDir} ${params.journey ?? "*all*"}`

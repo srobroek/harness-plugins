@@ -244,6 +244,12 @@ function readIndexParams(input) {
   }
   return params;
 }
+var DEFAULT_PRUNE_KEEP = 20;
+function prunePrompt(params) {
+  const scope = params.journey === undefined ? `ALL journeys in ${params.journeysDir}` : `journey ${params.journey} in ${params.journeysDir}`;
+  const keep = `keep the newest ${params.keep ?? DEFAULT_PRUNE_KEEP} runs of each`;
+  return params.yes === true ? `delete older run files of ${scope}; ${keep}` : `show prune candidates for ${scope}; ${keep}`;
+}
 function journeysWrites(params) {
   if (params.command === "lint")
     return false;
@@ -400,7 +406,7 @@ function journeys_default(pi) {
       if ((resolved.command === "prune" || journeysWrites(resolved)) && !ctx.hasUI)
         return { content: [{ type: "text", text: `journeys_index: ${resolved.command} refused because confirmation UI is unavailable` }], details: { ok: false } };
       if (resolved.command === "prune" || journeysWrites(resolved)) {
-        const action = resolved.command === "index" ? `write INDEX.md in ${resolved.journeysDir}` : resolved.yes === true ? `delete selected runs in ${resolved.journeysDir}` : `show prune candidates in ${resolved.journeysDir}`;
+        const action = resolved.command === "index" ? `write INDEX.md in ${resolved.journeysDir}` : prunePrompt(resolved);
         if (!await ctx.ui.confirm("Confirm journeys write", action))
           return { content: [{ type: "text", text: "journeys_index: write cancelled" }], details: { ok: false } };
       }

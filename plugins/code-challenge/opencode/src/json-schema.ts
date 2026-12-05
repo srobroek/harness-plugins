@@ -47,14 +47,14 @@ export function validate(schema: Schema, value: unknown, root: Schema = schema, 
   if (Array.isArray(value)) {
     if (schema.minItems !== undefined && value.length < schema.minItems) errors.push(`${at}: fewer than ${schema.minItems} items`)
     for (const [index, item] of value.entries())
-      if (schema.items) errors.push(...validate(schema.items, item, root, `${at}[${index}]`))
+      if (schema.items) for (const error of validate(schema.items, item, root, `${at}[${index}]`)) errors.push(error)
   }
   if (kind === "object") {
     const record = value as Record<string, unknown>
-    for (const key of schema.required ?? []) if (!(key in record)) errors.push(`${at}: missing ${key}`)
+    for (const key of schema.required ?? []) if (!Object.hasOwn(record, key)) errors.push(`${at}: missing ${key}`)
     for (const [key, entry] of Object.entries(record)) {
-      const property = schema.properties?.[key]
-      if (property) errors.push(...validate(property, entry, root, `${at}.${key}`))
+      const property = schema.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : undefined
+      if (property) for (const error of validate(property, entry, root, `${at}.${key}`)) errors.push(error)
       else if (schema.additionalProperties === false) errors.push(`${at}: unexpected property ${key}`)
     }
   }

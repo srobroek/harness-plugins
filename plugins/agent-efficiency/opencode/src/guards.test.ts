@@ -348,6 +348,15 @@ describe("lead routing and agent changes", () => {
       expect(listed()).toBe(2)
     } finally { await cleanup?.() }
   })
+  test("a failed session lookup is retried, not cached as a root session without routing", async () => {
+    const fake = createFakeContext({ agents: [{ id: "coder" }] })
+    const cleanup = await plugin.setup(fake.context)
+    try {
+      expect((await request(fake)).system).toEqual([])
+      await fake.context.session.create({ id: "root" })
+      expect((await request(fake)).system[0]?.text).toContain("- `coder`:")
+    } finally { await cleanup?.() }
+  })
   test("an agent removed before agent.updated disappears from the routing text", async () => {
     const fake = createFakeContext({ agents: [{ id: "coder" }, { id: "operator" }], sessions: [{ id: "root" }] })
     const cleanup = await plugin.setup(fake.context)
