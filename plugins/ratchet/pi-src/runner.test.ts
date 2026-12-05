@@ -230,7 +230,7 @@ describe("runMeasurement", () => {
     expect(res.errors.v1?.[0]?.case).toBe("a")
   })
 
-  test("a results file with a duplicate slot scores no row and charges both", async () => {
+  test("a results file with a duplicate slot scores no row and charges the one row it keeps", async () => {
     const t = fresh()
     const row = (score: number) => `{"case":"a","rep":0,"metrics":{"score":${score}},"model":"m","usage":{"input":1,"output":1}}`
     const command = `printf '%s\\n%s\\n' '${row(2)}' '${row(0)}' > "$RATCHET_OUT/results.jsonl"`

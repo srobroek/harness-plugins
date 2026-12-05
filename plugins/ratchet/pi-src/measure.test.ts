@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type JobSpec, readDone, spawnLauncher } from "./jobs.ts"
 import { capReason, runJob, spendMeterFor, stopReason } from "./measure.ts"
+import { runSpend } from "./spend-scan.ts"
 
 setDefaultTimeout(30_000)
 
@@ -108,6 +109,18 @@ describe("worker caps", () => {
     const command = `printf '{"case":"%s","rep":0,"metrics":{"x":1},"gates":{},"model":"m","usage":{"input":1000000,"output":0}}\\n' "$RATCHET_CASE" > "$RATCHET_OUT/results.jsonl"`
     const spec = job(command, { maxUsd: 1.5, prices: { m: { input: 1, output: 1 } } })
     expect(await runJob(spec)).toMatchObject({ stopped: true, reason: "max_usd", launched: 2 })
+  })
+  test.each([
+    ["a duplicate slot", `'{"case":"a","rep":0,"metrics":{"x":1},"gates":{},"cost_usd":0.25}' '{"case":"a","rep":0,"metrics":{"x":2},"gates":{},"cost_usd":0.5}'`],
+    ["a malformed line", `'{"case":"a","rep":0,"metrics":{"x":1},"gates":{},"cost_usd":0.25}' 'not json'`],
+  ])("a round whose results file has %s scores no row, records invalid_rows for the slot and still charges", async (_name, lines) => {
+    const spec = job(`printf '%s\\n%s\\n' ${lines} > "$RATCHET_OUT/results.jsonl"`, {}, ["a"])
+    const done = await runJob(spec)
+    expect(done).toMatchObject({ ok: true, launched: 1 })
+    expect(rows(spec)).toEqual([])
+    const errors = readFileSync(join(spec.runDir, "v", "errors.jsonl"), "utf8")
+    expect(errors).toContain("invalid_rows")
+    expect(runSpend(spec.runDir, {}).usd).toBeGreaterThanOrEqual(0.25)
   })
   test("no cap and no stop: the job completes", async () => {
     const spec = job('echo "METRIC x=1"')

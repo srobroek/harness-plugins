@@ -380,6 +380,18 @@ describe("finish: review fixes", () => {
     expect(report).not.toContain("Independent estimate on `final_cases`:\n")
     expect(report).toContain("does not recommend merging")
   })
+  test.each([
+    ["a duplicate slot", "rf5b", `'{"case":"'$RATCHET_CASE'","rep":'$RATCHET_REP',"metrics":{"score":10}}' '{"case":"'$RATCHET_CASE'","rep":'$RATCHET_REP',"metrics":{"score":99}}'`],
+    ["a malformed line", "rf5c", `'{"case":"'$RATCHET_CASE'","rep":'$RATCHET_REP',"metrics":{"score":10}}' 'not json'`],
+  ])("a final_cases results file with %s scores no row, so the holdout is inconclusive, never complete", async (_name, id, lines) => {
+    const { h } = await keptRun(id, { final_cases: ["f1", "f2"], pr: "off", command: `printf '%s\\n%s\\n' ${lines} > "$RATCHET_OUT/results.jsonl"` })
+    const res = await h.run.finishAndPublish()
+    expect(res.text).toContain("incomplete")
+    const report = readFileSync(join(h.run.dir, "report.md"), "utf8")
+    expect(report).toContain("inconclusive")
+    expect(report).not.toContain("Independent estimate on `final_cases`:\n")
+    expect(report).toContain("does not recommend merging")
+  })
   test("a holdout that is within noise carries the no-merge warning", async () => {
     const { h } = await keptRun("rf6", { final_cases: ["f1", "f2"], pr: "off", command: "sh -c 'echo METRIC score=10'" })
     await h.run.finishAndPublish()
