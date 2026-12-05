@@ -7,6 +7,7 @@ import { mdePaired, mdeWelch } from "./power.ts"
 import type { MetricRole, PresetName, RigorKnobs } from "./rigor.ts"
 import { armsPerRound, executionsPerRound } from "./rigor.ts"
 import type { ResultRow } from "./rows.ts"
+import { splitSizes } from "./split.ts"
 import { maxMagnitude, mean, variance } from "./stats.ts"
 
 export type PilotMetric = { name: string; role: MetricRole }
@@ -124,7 +125,7 @@ export function pilotTable(input: PilotTableInput): PresetRow[] {
         threshold[t.name] = finite(knobs.interleave ? mdePaired(sd * Math.SQRT2, knobs.reps, scale, alpha, { tests: targets.length }) : mdeWelch(sd, knobs.reps, sd, knobs.reps, scale, alpha, { tests: targets.length }))
       } else {
         // The gate pairs per-case means over the reps, so the per-case difference has variance 2 sd^2 / reps.
-        const cases = knobs.split.enabled ? Math.max(2, Math.round(input.caseCount * knobs.split.testFraction)) : input.caseCount
+        const cases = knobs.split.enabled ? splitSizes(input.caseCount, knobs.split.testFraction).test : input.caseCount
         threshold[t.name] = finite(mdePaired((sd * Math.SQRT2) / Math.sqrt(knobs.reps), cases, scale, alpha, { tests: targets.length, splits: knobs.split.enabled ? 2 : 1 }))
       }
     }
