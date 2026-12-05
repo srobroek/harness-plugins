@@ -243,6 +243,14 @@ describe("pi list failure", () => {
     expect(report.checks.find((entry) => entry.name === "packages")?.status).toBe("fail")
   })
 
+  test("a failed remote pi list with no valid gate plans is not drift: the updater makes zero calls and the check stays failed", async () => {
+    const updates = recorder()
+    const remote: Transport = { machine: "builder", run: async () => ok(failedList(probeText({ planState: "unavailable" }))) }
+    const report = await doctor({ machine: "builder", fix: true }, remote, homeFake({ planState: "unavailable" }), { update: updates.update })
+    expect(updates.calls).toEqual([])
+    expect(report.checks.find((entry) => entry.name === "packages")?.status).toBe("fail")
+  })
+
   test("a failed pi list still lets the updater run on real version drift", async () => {
     const updates = recorder()
     const remote: Transport = { machine: "builder", run: async () => ok(probeText({ pi: "1.6.0" })) }

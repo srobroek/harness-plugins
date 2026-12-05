@@ -143,7 +143,8 @@ elif command -v pi >/dev/null 2>&1; then
   listdir=$PWD
   if [ -n "$dir" ] && [ -d "$dir" ]; then listdir=$dir; fi
   # The listing's own exit status is kept (pi_list ok|failed): a failed list is not an empty inventory.
-  if pi_list_out=$(cd "$listdir" && pi list 2>/dev/null); then emit pi_list ok; else emit pi_list failed; fi
+  # A failed listing's partial stdout is dropped: it is not an inventory.
+  if pi_list_out=$(cd "$listdir" && pi list 2>/dev/null); then emit pi_list ok; else pi_list_out=""; emit pi_list failed; fi
   printf '%s\\n' "$pi_list_out" | {
     scope=""
     src=""
@@ -1495,9 +1496,9 @@ function sameHostProblem(home, remote) {
     return `identity.home: the machine is the home host (${remote.hostName}); remote-workers never updates home`;
   return;
 }
-function gatePlansDiffer(home, remote) {
+function validPlansDiffer(home, remote) {
   const plans = validPlans(home, remote);
-  return (plans === undefined ? diffPlans(home.approximation, remote.approximation) : diffPlans(plans.home, plans.remote)).length > 0;
+  return plans !== undefined && diffPlans(plans.home, plans.remote).length > 0;
 }
 function skipUpdate(home, before, beforeChecks) {
   if (!failed(beforeChecks))
@@ -1507,7 +1508,7 @@ function skipUpdate(home, before, beforeChecks) {
     return { updated: [], changed: [], homeBehind: homeHint };
   const drift = packageDrift(home, before);
   const listFailed = home.piListFailed || before.piListFailed;
-  if (listFailed && piCheck(home, before).status !== "fail" && !gatePlansDiffer(home, before))
+  if (listFailed && !validPlansDiffer(home, before) && !(before.pi !== "" && compareVersions(before.pi, home.pi) === -1))
     return { updated: [], changed: [] };
   const otherFailures = beforeChecks.some((entry) => entry.name !== "packages" && entry.status === "fail");
   if (drift.length > 0 && drift.every((entry) => entry.project) && !otherFailures)

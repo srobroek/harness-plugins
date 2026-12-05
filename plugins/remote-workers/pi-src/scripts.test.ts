@@ -465,10 +465,11 @@ describe("probe script", () => {
   })
 
   test("a failing pi list is reported as a failed inventory", async () => {
-    writeExecutable(join(bin, "pi"), `case "$1" in --version) echo 1.7.0 ;; list) exit 72 ;; esac\n`)
+    writeExecutable(join(bin, "pi"), `case "$1" in --version) echo 1.7.0 ;; list) printf '  user\\n    npm:partial\\n'; exit 72 ;; esac\n`)
     try {
       const probe = parseProbe((await transport.run(PROBE_SCRIPT, [""], { timeoutMs: 20_000 })).stdout)
       expect(probe?.piListFailed).toBe(true)
+      expect(probe?.packages.size).toBe(0)
       writeExecutable(join(bin, "pi"), `case "$1" in --version) echo 1.7.0 ;; list) echo 'No packages installed.' ;; esac\n`)
       const okProbe = parseProbe((await transport.run(PROBE_SCRIPT, [""], { timeoutMs: 20_000 })).stdout)
       expect(okProbe?.piListFailed).toBe(false)

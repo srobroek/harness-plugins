@@ -409,10 +409,10 @@ export function sameHostProblem(home: Probe, remote: Probe): string | undefined 
   return undefined
 }
 
-/** Whether the two machines' gate plans differ: the valid plans, or the probes' approximations when either is missing. */
-function gatePlansDiffer(home: Probe, remote: Probe): boolean {
+/** Whether both machines have valid gate plans and the plans differ: independent evidence of gate drift. */
+function validPlansDiffer(home: Probe, remote: Probe): boolean {
   const plans = validPlans(home, remote)
-  return (plans === undefined ? diffPlans(home.approximation, remote.approximation) : diffPlans(plans.home, plans.remote)).length > 0
+  return plans !== undefined && diffPlans(plans.home, plans.remote).length > 0
 }
 
 /**
@@ -426,7 +426,9 @@ export function skipUpdate(home: Probe, before: Probe, beforeChecks: readonly Ch
     return { updated: [], changed: [], homeBehind: homeHint }
   const drift = packageDrift(home, before)
   const listFailed = home.piListFailed || before.piListFailed
-  if (listFailed && piCheck(home, before).status !== "fail" && !gatePlansDiffer(home, before))
+  // A failed `pi list` makes the inventory unknown, not empty: the packages check stays failed and visible, and
+  // the updater runs only on independent evidence (differing valid plans, or a remote pi older than home's).
+  if (listFailed && !validPlansDiffer(home, before) && !(before.pi !== "" && compareVersions(before.pi, home.pi) === -1))
     return { updated: [], changed: [] }
   const otherFailures = beforeChecks.some((entry) => entry.name !== "packages" && entry.status === "fail")
   if (drift.length > 0 && drift.every((entry) => entry.project) && !otherFailures)

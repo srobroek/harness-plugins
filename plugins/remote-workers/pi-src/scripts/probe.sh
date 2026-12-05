@@ -55,7 +55,8 @@ elif command -v pi >/dev/null 2>&1; then
   listdir=$PWD
   if [ -n "$dir" ] && [ -d "$dir" ]; then listdir=$dir; fi
   # The listing's own exit status is kept (pi_list ok|failed): a failed list is not an empty inventory.
-  if pi_list_out=$(cd "$listdir" && pi list 2>/dev/null); then emit pi_list ok; else emit pi_list failed; fi
+  # A failed listing's partial stdout is dropped: it is not an inventory.
+  if pi_list_out=$(cd "$listdir" && pi list 2>/dev/null); then emit pi_list ok; else pi_list_out=""; emit pi_list failed; fi
   printf '%s\n' "$pi_list_out" | {
     scope=""
     src=""
