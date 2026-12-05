@@ -39,9 +39,10 @@ function loadPiPluginSettings(path, plugin, fallback) {
 import { Type } from "typebox";
 
 // plugins/authoring/pi-src/lint.ts
-import { existsSync, readdirSync, readFileSync as readFileSync2, statSync } from "fs";
+import { existsSync, lstatSync, readdirSync, readFileSync as readFileSync2 } from "fs";
 import { homedir } from "os";
-import { isAbsolute, join, relative, resolve } from "path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "path";
+import { fileURLToPath } from "url";
 
 // lib/src/authoring-lint.ts
 import path2 from "path";
@@ -458,7 +459,21 @@ function agenticFileKind(file) {
   return;
 }
 var OMP_CHECKED_KINDS = ["skill", "pitfalls", "reference", "agent", "agent-body"];
-function lintAgenticFile(file, text, io) {
+function lintAgentFrontmatterPresent(file, text) {
+  try {
+    if (frontmatterData(text) !== undefined)
+      return [];
+  } catch {
+    return [];
+  }
+  return [{ file, line: 1, rule: "agent-frontmatter", severity: "error", message: "no frontmatter" }];
+}
+function lintAgent(file, text, profile) {
+  const roles = profile === "harness-plugins" ? lintAgentRoles(file, text, FALLBACK_MODEL_PLUGINS.includes(agentPlugin(file) ?? "")).findings : lintAgentFrontmatterPresent(file, text);
+  const parses = !roles.some((finding) => finding.rule === "agent-frontmatter");
+  return [...parses ? lintAgentDescription(file, text) : [], ...roles];
+}
+function lintAgenticFile(file, text, io, profile = "harness-plugins") {
   const kind = agenticFileKind(file);
   if (kind === undefined)
     return [];
@@ -471,12 +486,9 @@ function lintAgenticFile(file, text, io) {
   }
   if (kind === "pitfalls")
     findings.push(...lintPitfalls(file, text));
-  if (kind === "agent" && !TRANSLATED_AGENT.test(file)) {
-    const roles = lintAgentRoles(file, text, FALLBACK_MODEL_PLUGINS.includes(agentPlugin(file) ?? "")).findings;
-    const parses = !roles.some((finding) => finding.rule === "agent-frontmatter");
-    findings.push(...parses ? lintAgentDescription(file, text) : [], ...roles);
-  }
-  if (OMP_CHECKED_KINDS.includes(kind) && !HARNESS_VARIANT.test(file))
+  if (kind === "agent" && !TRANSLATED_AGENT.test(file))
+    findings.push(...lintAgent(file, text, profile));
+  if (profile === "harness-plugins" && OMP_CHECKED_KINDS.includes(kind) && !HARNESS_VARIANT.test(file))
     findings.push(...lintOmpSyntax(file, text));
   const opencode = OPENCODE_VARIANT.test(file);
   if (kind !== "agent-body")
@@ -589,18 +601,23 @@ function writeTargets(tool, input) {
 var SKIPPED_DIRECTORIES = new Set([".git", "node_modules"]);
 var AUTO_LINT_TOOLS = new Set(["write", "edit"]);
 var SETTINGS_KEY = "authoring";
+var UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 function resolveToolPath(path, cwd, home = homedir()) {
-  const bare = path.startsWith("@") ? path.slice(1) : path;
+  const spaced = path.replace(UNICODE_SPACES, " ");
+  const bare = spaced.startsWith("@") ? spaced.slice(1) : spaced;
   if (bare === "~")
     return home;
   if (bare.startsWith("~/"))
     return join(home, bare.slice(2));
+  if (bare.startsWith("file://"))
+    return fileURLToPath(bare);
   return isAbsolute(bare) ? resolve(bare) : resolve(cwd, bare);
 }
 function lintTargets(paths, cwd) {
   const files = new Set;
   const missing = [];
   const skipped = [];
+  const refused = [];
   const walk = (directory) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const entryPath = join(directory, entry.name);
@@ -612,9 +629,18 @@ function lintTargets(paths, cwd) {
   };
   for (const given of paths) {
     const target = resolveToolPath(given, cwd);
+    let stats;
     try {
-      if (statSync(target).isDirectory())
+      stats = lstatSync(target);
+    } catch {
+      missing.push(given);
+      continue;
+    }
+    try {
+      if (stats.isDirectory() && !SKIPPED_DIRECTORIES.has(basename(target)))
         walk(target);
+      else if (!stats.isFile())
+        refused.push(given);
       else if (agenticFileKind(target) !== undefined)
         files.add(target);
       else
@@ -623,9 +649,34 @@ function lintTargets(paths, cwd) {
       missing.push(given);
     }
   }
-  return { files: [...files].sort(), missing, skipped };
+  return { files: [...files].sort(), missing, skipped, refused };
 }
-function lintFiles(files, read = (file) => readFileSync2(file, "utf8"), io = { exists: existsSync }) {
+var REPOSITORY_MARKER = ".git";
+var HARNESS_KIT_CONFIG = "harness-kit.json";
+function isAuthoredSource(relativeFile) {
+  const segments = relativeFile.split(/[\\/]/);
+  if (segments[0] === "shared")
+    return segments[1] === "agents" && segments.length > 2;
+  return segments[0] === "plugins" && segments.length > 3 && (segments[2] === "common" || segments[2] === "agents.src");
+}
+function authoringProfiles(exists = existsSync) {
+  const roots = new Map;
+  const rootOf = (directory) => {
+    if (roots.has(directory))
+      return roots.get(directory);
+    const parent = dirname(directory);
+    const root = exists(join(directory, REPOSITORY_MARKER)) ? directory : parent === directory ? undefined : rootOf(parent);
+    roots.set(directory, root);
+    return root;
+  };
+  return (file) => {
+    const root = rootOf(dirname(file));
+    if (root === undefined || !exists(join(root, HARNESS_KIT_CONFIG)))
+      return "generic";
+    return isAuthoredSource(relative(root, file)) ? "harness-plugins" : "generic";
+  };
+}
+function lintFiles(files, read = (file) => readFileSync2(file, "utf8"), io = { exists: existsSync }, profileOf = authoringProfiles()) {
   const findings = [];
   const unreadable = [];
   for (const file of files) {
@@ -636,7 +687,7 @@ function lintFiles(files, read = (file) => readFileSync2(file, "utf8"), io = { e
       unreadable.push(file);
       continue;
     }
-    findings.push(...lintAgenticFile(file, text, io));
+    findings.push(...lintAgenticFile(file, text, io, profileOf(file)));
   }
   return { findings, unreadable };
 }
@@ -658,7 +709,8 @@ function formatReport(targets, findings, unreadable, cwd) {
     ...targets.missing.map((path) => `${path}: no such file or directory`),
     ...unreadable.map((file) => `${shown(file, cwd)}: could not be read`),
     ...[...errors, ...warnings].map((finding) => formatFinding(finding, cwd)),
-    ...targets.skipped.map((path) => `${path}: not a skill, agent, rule or AGENTS.md/CLAUDE.md file; not linted`)
+    ...targets.skipped.map((path) => `${path}: not a skill, agent, rule or AGENTS.md/CLAUDE.md file; not linted`),
+    ...targets.refused.map((path) => `${path}: not a regular file or a directory the lint enters; not linted`)
   ];
   if (targets.files.length === 0 && targets.missing.length === 0)
     lines.push("No skill, agent, rule or AGENTS.md/CLAUDE.md file found under the given paths.");

@@ -27,7 +27,8 @@ section with each always-on rule in full and one index line for each other rule.
 
 When guidance conflicts, a higher layer wins:
 
-1. the user's request, and the harness or system prompt
+1. the harness or system prompt, then the user's request, which cannot override a system or
+   harness constraint
 2. the repository `AGENTS.md` or `CLAUDE.md`
 3. the global `AGENTS.md` and the always-on rules
 4. rules that a task or a file triggers

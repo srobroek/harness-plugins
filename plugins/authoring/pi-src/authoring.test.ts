@@ -74,6 +74,15 @@ describe("auto-lint", () => {
     expect(setUp({ authoring: { autoLint: false } }).written("skills/broken/SKILL.md", "edit")).toBeUndefined()
   })
 
+  test("lints an edit whose path holds a non-breaking space where the file has a plain one", () => {
+    const { ctx, written } = setUp()
+    const { cwd } = ctx
+    mkdirSync(join(cwd, "my skills", "broken"), { recursive: true })
+    writeFileSync(join(cwd, "my skills", "broken", "SKILL.md"), "---\nname: broken\n---\n\n# Broken\n")
+    const patch = written("my\u00A0skills/broken/SKILL.md", "edit")
+    expect(patch?.content[1]?.text).toContain("my skills/broken/SKILL.md:1 error skill-frontmatter")
+  })
+
   test("warns once about unusable settings and keeps linting", () => {
     const { pi, written } = setUp({ authoring: true })
     expect(written("skills/broken/SKILL.md")?.content[1]?.text).toContain("error skill-frontmatter")

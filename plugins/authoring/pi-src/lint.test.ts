@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Finding } from "@srobroek/opencode-lib/authoring-lint"
 import {
+  authoringProfiles,
   authoringSettings,
   autoLintEnabled,
   autoLintFiles,
   autoLintText,
   formatReport,
+  isAuthoredSource,
   lintTargets,
   resolveToolPath,
   runLint,
@@ -42,6 +45,12 @@ describe("resolveToolPath", () => {
     expect(resolveToolPath("~/.pi/agent/AGENTS.md", "/repo", "/home/u")).toBe("/home/u/.pi/agent/AGENTS.md")
     expect(resolveToolPath("/abs/rules/x.md", "/repo", "/home/u")).toBe("/abs/rules/x.md")
   })
+
+  test("reads Unicode spaces as plain spaces and converts a file URL, as pi's write and edit do", () => {
+    expect(resolveToolPath("my\u00A0skills/a/SKILL.md", "/repo", "/home/u")).toBe("/repo/my skills/a/SKILL.md")
+    expect(resolveToolPath("@~/a\u202Fb/AGENTS.md", "/repo", "/home/u")).toBe("/home/u/a b/AGENTS.md")
+    expect(resolveToolPath("file:///abs/rules/x.md", "/repo", "/home/u")).toBe("/abs/rules/x.md")
+  })
 })
 
 describe("lintTargets", () => {
@@ -59,12 +68,93 @@ describe("lintTargets", () => {
     const root = scratch()
     put(root, "README.md", "# readme\n")
     const targets = lintTargets(["README.md", "gone"], root)
-    expect(targets).toEqual({ files: [], missing: ["gone"], skipped: ["README.md"] })
+    expect(targets).toEqual({ files: [], missing: ["gone"], skipped: ["README.md"], refused: [] })
+  })
+
+  test("refuses a named symbolic link or excluded directory instead of following it", () => {
+    const root = scratch()
+    put(root, "real/SKILL.md", CLEAN_SKILL)
+    put(root, "node_modules/pkg/skills/other/SKILL.md", BROKEN_SKILL)
+    mkdirSync(join(root, "skills/linked"), { recursive: true })
+    symlinkSync(join(root, "real/SKILL.md"), join(root, "skills/linked/SKILL.md"))
+    symlinkSync(join(root, "real"), join(root, "skills/dir-link"))
+    const targets = lintTargets(["skills/linked/SKILL.md", "skills/dir-link", "node_modules"], root)
+    expect(targets).toEqual({ files: [], missing: [], skipped: [], refused: ["skills/linked/SKILL.md", "skills/dir-link", "node_modules"] })
+  })
+
+  test.skipIf(process.platform === "win32")("refuses a named FIFO with a recognised name, so the lint never reads it", () => {
+    const root = scratch()
+    mkdirSync(join(root, "skills/pipe"), { recursive: true })
+    const fifo = spawnSync("mkfifo", [join(root, "skills/pipe/SKILL.md")])
+    expect(fifo.status).toBe(0)
+    expect(lintTargets(["skills/pipe/SKILL.md"], root)).toEqual({ files: [], missing: [], skipped: [], refused: ["skills/pipe/SKILL.md"] })
+    const report = runLint(["skills/pipe/SKILL.md"], root)
+    expect(report).toMatchObject({ failed: false, files: 0 })
+    expect(report.text).toContain("skills/pipe/SKILL.md: not a regular file or a directory the lint enters; not linted")
+  })
+})
+
+/** An OpenCode-form agent with neither a model-roles tier nor `steps`, and Oh My Pi syntax in its body. */
+const BARE_AGENT = "---\ndescription: Reviews a change.\ntools: Read\n---\n\nReview the diff. Load skill://review first.\n"
+const LONG_AGENT = `---\ndescription: ${"Reviews a change. ".repeat(10)}\n---\n\nReview the diff.\n`
+const OMP_SKILL = "---\nname: demo\ndescription: Use when demonstrating the lint.\n---\n\n# Demo\n\nLoad skill://other first.\n"
+
+describe("authoring profile", () => {
+  /** A repository root: a `.git` directory, and `harness-kit.json` when `harnessKit` is set. */
+  function repository(harnessKit: boolean): string {
+    const root = scratch()
+    mkdirSync(join(root, ".git"))
+    if (harnessKit) put(root, "harness-kit.json", "{}\n")
+    return root
+  }
+
+  test("one lint applies the repository contract in a harness-kit repository and the generic checks elsewhere", () => {
+    const repo = repository(true)
+    put(repo, "plugins/demo/agents.src/reviewer.md", BARE_AGENT)
+    put(repo, "plugins/demo/common/skills/demo/SKILL.md", OMP_SKILL)
+    put(repo, "plugins/demo/claude/agents/reviewer.md", BARE_AGENT)
+    const plain = repository(false)
+    put(plain, "agents/reviewer.md", BARE_AGENT)
+    put(plain, "agents/long.md", LONG_AGENT)
+    put(plain, "agents/bare.md", "Review the diff.\n")
+    put(plain, "skills/demo/SKILL.md", OMP_SKILL)
+    const report = runLint([repo, plain], scratch())
+    const errors = report.text.split("\n").filter((line) => line.includes(" error "))
+    expect(errors.map((line) => line.replace(/:\d+ error /, " ").replace(/:.*/, "")).sort()).toEqual(
+      [
+        `${join(repo, "plugins/demo/agents.src/reviewer.md")} agent-model-tier`,
+        `${join(repo, "plugins/demo/agents.src/reviewer.md")} agent-steps`,
+        `${join(repo, "plugins/demo/agents.src/reviewer.md")} omp-syntax`,
+        `${join(repo, "plugins/demo/common/skills/demo/SKILL.md")} omp-syntax`,
+        `${join(plain, "agents/bare.md")} agent-frontmatter`,
+        `${join(plain, "agents/long.md")} agent-description`,
+      ].sort(),
+    )
+  })
+
+  test("is harness-plugins only for an authored source below a root with harness-kit.json", () => {
+    const repo = repository(true)
+    const plain = repository(false)
+    const profileOf = authoringProfiles()
+    expect(profileOf(join(repo, "plugins/demo/common/agents/a.md"))).toBe("harness-plugins")
+    expect(profileOf(join(repo, "plugins/demo/pi/agents/a.md"))).toBe("generic")
+    expect(profileOf(join(plain, "plugins/demo/common/agents/a.md"))).toBe("generic")
+    const nested = join(repo, "vendor/other")
+    mkdirSync(join(nested, ".git"), { recursive: true })
+    expect(profileOf(join(nested, "plugins/demo/common/agents/a.md"))).toBe("generic")
+  })
+
+  test("authored sources are common/, agents.src/ and shared/agents/", () => {
+    expect(isAuthoredSource("plugins/demo/common/skills/s/SKILL.md")).toBe(true)
+    expect(isAuthoredSource("plugins/demo/agents.src/a.md")).toBe(true)
+    expect(isAuthoredSource("shared/agents/pr-reviewer.md")).toBe(true)
+    expect(isAuthoredSource("plugins/demo/omp/agents/a.md")).toBe(false)
+    expect(isAuthoredSource("AGENTS.md")).toBe(false)
   })
 })
 
 describe("formatReport", () => {
-  const targets = { files: ["/repo/skills/demo/SKILL.md"], missing: [], skipped: [] }
+  const targets = { files: ["/repo/skills/demo/SKILL.md"], missing: [], skipped: [], refused: [] }
 
   test("fails on an error and lists errors before warnings", () => {
     const report = formatReport(targets, [finding("warning", "hedge"), finding("error", "skill-frontmatter")], [], "/repo")

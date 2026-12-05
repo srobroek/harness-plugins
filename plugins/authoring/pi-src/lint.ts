@@ -1,10 +1,17 @@
 // The decisions of the authoring extension, as functions over paths, text and settings: which files a
 // lint covers, how findings read, and when auto-lint reports. `authoring.ts` wires them to pi.
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { isAbsolute, join, relative, resolve } from "node:path"
-import { agenticFileKind, type Finding, type LintIo, lintAgenticFile } from "@srobroek/opencode-lib/authoring-lint"
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import {
+  type AuthoringProfile,
+  agenticFileKind,
+  type Finding,
+  type LintIo,
+  lintAgenticFile,
+} from "@srobroek/opencode-lib/authoring-lint"
 import { loadPiPluginSettings } from "@srobroek/opencode-lib/pi-settings"
 import { writeTargets } from "@srobroek/opencode-lib/tool-targets"
 
@@ -17,14 +24,20 @@ export const AUTO_LINT_TOOLS: ReadonlySet<string> = new Set(["write", "edit"])
 /** The settings key under which pi's user settings carry this plugin's options. */
 export const SETTINGS_KEY = "authoring"
 
+/** The Unicode spaces pi's file tools read as a plain space (`UNICODE_SPACES` in pi's `utils/paths.js`). */
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g
+
 /**
- * The absolute path a tool call names, as pi's file tools resolve it: a leading `@` dropped, `~`
- * expanded to `home`, and a relative path resolved against `cwd`.
+ * The absolute path a tool call names, as pi's file tools resolve it (`resolveToCwd`): Unicode
+ * spaces read as plain spaces, a leading `@` dropped, `~` expanded to `home`, a `file://` URL
+ * converted, and a relative path resolved against `cwd`.
  */
 export function resolveToolPath(path: string, cwd: string, home: string = homedir()): string {
-  const bare = path.startsWith("@") ? path.slice(1) : path
+  const spaced = path.replace(UNICODE_SPACES, " ")
+  const bare = spaced.startsWith("@") ? spaced.slice(1) : spaced
   if (bare === "~") return home
   if (bare.startsWith("~/")) return join(home, bare.slice(2))
+  if (bare.startsWith("file://")) return fileURLToPath(bare)
   return isAbsolute(bare) ? resolve(bare) : resolve(cwd, bare)
 }
 
@@ -35,16 +48,20 @@ export type LintTargets = {
   missing: string[]
   /** Files named directly that `agenticFileKind` does not recognise, as given. */
   skipped: string[]
+  /** Paths named directly that are neither a regular file nor a directory the walk may enter, as given. */
+  refused: string[]
 }
 
 /**
- * The agentic files under `paths`. A file counts when `agenticFileKind` recognises it. A directory
- * is walked without following symbolic links and without entering `SKIPPED_DIRECTORIES`.
+ * The agentic files under `paths`. A file counts when it is a regular file that `agenticFileKind`
+ * recognises. Neither a named path nor a directory walk follows a symbolic link or enters
+ * `SKIPPED_DIRECTORIES`, and a FIFO, socket or device is never read.
  */
 export function lintTargets(paths: readonly string[], cwd: string): LintTargets {
   const files = new Set<string>()
   const missing: string[] = []
   const skipped: string[] = []
+  const refused: string[] = []
   const walk = (directory: string): void => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const entryPath = join(directory, entry.name)
@@ -54,22 +71,69 @@ export function lintTargets(paths: readonly string[], cwd: string): LintTargets 
   }
   for (const given of paths) {
     const target = resolveToolPath(given, cwd)
+    let stats: ReturnType<typeof lstatSync>
     try {
-      if (statSync(target).isDirectory()) walk(target)
+      stats = lstatSync(target)
+    } catch {
+      missing.push(given)
+      continue
+    }
+    try {
+      if (stats.isDirectory() && !SKIPPED_DIRECTORIES.has(basename(target))) walk(target)
+      else if (!stats.isFile()) refused.push(given)
       else if (agenticFileKind(target) !== undefined) files.add(target)
       else skipped.push(given)
     } catch {
       missing.push(given)
     }
   }
-  return { files: [...files].sort(), missing, skipped }
+  return { files: [...files].sort(), missing, skipped, refused }
 }
 
-/** The findings for each file in `files`; a file that cannot be read goes to `unreadable`. */
+/** The marker of a repository root: the nearest ancestor holding it bounds the profile lookup. */
+const REPOSITORY_MARKER = ".git"
+
+/** The file whose presence at a repository root marks a harness-plugins-style repository. */
+export const HARNESS_KIT_CONFIG = "harness-kit.json"
+
+/**
+ * Whether `file`, relative to its repository root, lies in an authored source tree of a
+ * harness-plugins-style repository: `plugins/<name>/common/`, `plugins/<name>/agents.src/` or
+ * `shared/agents/`. The harness trees (`claude/`, `omp/`, `pi/`, `opencode/`) hold build output.
+ */
+export function isAuthoredSource(relativeFile: string): boolean {
+  const segments = relativeFile.split(/[\\/]/)
+  if (segments[0] === "shared") return segments[1] === "agents" && segments.length > 2
+  return segments[0] === "plugins" && segments.length > 3 && (segments[2] === "common" || segments[2] === "agents.src")
+}
+
+/**
+ * The lint profile for each file: `harness-plugins` when the nearest repository root above the
+ * file (the nearest ancestor holding `.git`) has a `harness-kit.json` and the file is an authored
+ * source, else `generic`. Roots are cached per directory, so one lint walks each ancestor once.
+ */
+export function authoringProfiles(exists: (path: string) => boolean = existsSync): (file: string) => AuthoringProfile {
+  const roots = new Map<string, string | undefined>()
+  const rootOf = (directory: string): string | undefined => {
+    if (roots.has(directory)) return roots.get(directory)
+    const parent = dirname(directory)
+    const root = exists(join(directory, REPOSITORY_MARKER)) ? directory : parent === directory ? undefined : rootOf(parent)
+    roots.set(directory, root)
+    return root
+  }
+  return (file) => {
+    const root = rootOf(dirname(file))
+    if (root === undefined || !exists(join(root, HARNESS_KIT_CONFIG))) return "generic"
+    return isAuthoredSource(relative(root, file)) ? "harness-plugins" : "generic"
+  }
+}
+
+/** The findings for each file in `files`, under the profile `profileOf` gives it; a file that cannot be read goes to `unreadable`. */
 export function lintFiles(
   files: readonly string[],
   read: (file: string) => string = (file) => readFileSync(file, "utf8"),
   io: LintIo = { exists: existsSync },
+  profileOf: (file: string) => AuthoringProfile = authoringProfiles(),
 ): { findings: Finding[]; unreadable: string[] } {
   const findings: Finding[] = []
   const unreadable: string[] = []
@@ -81,7 +145,7 @@ export function lintFiles(
       unreadable.push(file)
       continue
     }
-    findings.push(...lintAgenticFile(file, text, io))
+    findings.push(...lintAgenticFile(file, text, io, profileOf(file)))
   }
   return { findings, unreadable }
 }
@@ -117,6 +181,7 @@ export function formatReport(targets: LintTargets, findings: readonly Finding[],
     ...unreadable.map((file) => `${shown(file, cwd)}: could not be read`),
     ...[...errors, ...warnings].map((finding) => formatFinding(finding, cwd)),
     ...targets.skipped.map((path) => `${path}: not a skill, agent, rule or AGENTS.md/CLAUDE.md file; not linted`),
+    ...targets.refused.map((path) => `${path}: not a regular file or a directory the lint enters; not linted`),
   ]
   if (targets.files.length === 0 && targets.missing.length === 0) lines.push("No skill, agent, rule or AGENTS.md/CLAUDE.md file found under the given paths.")
   return { text: lines.join("\n"), failed, errors: errors.length, warnings: warnings.length, files: targets.files.length }

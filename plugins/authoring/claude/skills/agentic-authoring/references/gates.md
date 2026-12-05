@@ -34,9 +34,10 @@ The agent reads the refusal and acts on it. A refusal holds:
 3. that the agent asks the user for permission when no safe form fits.
 
 ```text
-Refused: `git push --force` rewrites the remote branch. Push with `git push --force-with-lease`
-after `git fetch`, or push a new branch. Do not retry through a wrapper, eval, another tool or a
-subagent. If neither form fits, ask the user for permission.
+Refused: `git push --force` rewrites the remote branch. Push the work to a new branch instead. To
+rewrite the branch, get the user's approval for the remote commit they reviewed, then run
+`git push --force-with-lease=<branch>:<sha>` with that commit as `<sha>`. Do not retry through a
+wrapper, eval, another tool or a subagent. If neither form fits, ask the user for permission.
 ```
 
 ## Per harness

@@ -31,9 +31,16 @@ precedence and the lint) and one reference per kind under `references/`:
 
 `authoring_lint` takes `paths`, which are files or directories. It lints each skill, pitfalls file,
 skill reference, agent, rule and `AGENTS.md` or `CLAUDE.md` file it finds. The rules come from
-`lintAgenticFile` in `lib/src/authoring-lint.ts`. It skips `.git` and `node_modules`. The result is one summary line and
+`lintAgenticFile` in `lib/src/authoring-lint.ts`. It skips `.git` and `node_modules`, and it lints
+no symbolic link, FIFO or other special file, even when a path names one. The result is one summary line and
 one line per finding. Errors, a missing path and an unreadable file fail the call; warnings
 (emphasis, hedges, model names) are listed without failing it.
+
+Some checks hold only for a repository whose root holds a `harness-kit.json`: the agent model-roles
+tier, model pin and `steps`, and the Oh My Pi syntax check. They run on the authored sources there:
+`plugins/<name>/common/`, `plugins/<name>/agents.src/` and `shared/agents/`. Every other file gets
+the generic checks: frontmatter, description length, relative links and the prose warnings.
+Auto-lint uses the same split.
 
 ## Auto-lint
 

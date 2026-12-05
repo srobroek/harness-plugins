@@ -20,10 +20,13 @@ body loads when the agent is spawned.
 - Give the agent the tools its role needs and no more. A reviewer reads, and an implementer also writes.
 - The pi translation drops each tool that has no pi counterpart. An agent that only OpenCode
   permissions restrict needs a `.pi.md` variant or an explicit tool list.
-- Pin no model. Name a model-roles tier (`cheap`, `standard`, `strong`, `reviewer`, `orchestrate`)
-  in the `x-opencode-model-role` request header. On pi, the model comes from
-  `subagents.agentOverrides.<name>.model` in the user's settings. Only `delivery` keeps fallback models.
-- Set `steps` to a positive integer. `bun run agent-roles` checks the tier, the model and `steps`.
+- In harness-plugins, pin no model. Name a model-roles tier (`cheap`, `standard`, `strong`,
+  `reviewer`, `orchestrate`) in the `x-opencode-model-role` request header. On pi, the model comes
+  from `subagents.agentOverrides.<name>.model` in the user's settings. Only `delivery` keeps fallback models.
+- In harness-plugins, set `steps` to a positive integer. `bun run agent-roles` checks the tier, the
+  model and `steps`. The `authoring_lint` tool runs these checks only on `agents.src/` and
+  `common/agents/` in a repository with a `harness-kit.json`. On any other agent it checks the
+  frontmatter and the description length.
 - Each skill in the `skills:` list of a pi agent ships in the agent's plugin or in a global pi
   package, as `scripts/pi-agents.test.ts` checks. The pi-subagents runner drops an unknown name without a message.
 
