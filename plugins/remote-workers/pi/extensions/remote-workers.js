@@ -88,8 +88,7 @@ printf 'ok\\n'
 // plugins/remote-workers/pi-src/scripts/probe.sh
 var probe_default = `# remote-workers doctor probe. Read-only: prints one tab-separated "key value..." line per fact and ends with
 # "probe_done 1"; output without that line is incomplete and is not read.
-# Arguments: $2 = "capacity" limits the probe to host, disk, load and CPUs (the pick path), skipping pi, the
-# gate plan and the clone. $1 = clone path on this machine (may be empty; "~/" is expanded). pi list and df
+# Arguments: $1 = clone path on this machine (may be empty; "~/" is expanded). pi list and df
 # run there when it exists, else in the current directory (the session directory at home, $HOME over ssh).
 set -u
 export GIT_TERMINAL_PROMPT=0
@@ -122,7 +121,6 @@ hash_file() {
 }
 
 dir=$(expand "\${1:-}")
-mode=\${2:-full}
 emit probe 1
 
 # Host identity, so a saved machine that resolves to the home machine is never updated as a remote.
@@ -136,15 +134,11 @@ if [ -z "$machine_id" ] && command -v ioreg >/dev/null 2>&1; then
 fi
 emit machine_id "$machine_id"
 
-if [ "$mode" = capacity ]; then
-  :
-elif command -v pi >/dev/null 2>&1; then
+if command -v pi >/dev/null 2>&1; then
   emit pi "$(pi --version 2>/dev/null | head -n 1)"
   listdir=$PWD
   if [ -n "$dir" ] && [ -d "$dir" ]; then listdir=$dir; fi
-  # The listing's own exit status is kept (pi_list ok|failed): a failed list is not an empty inventory.
-  if pi_list_out=$(cd "$listdir" && pi list 2>/dev/null); then emit pi_list ok; else emit pi_list failed; fi
-  printf '%s\\n' "$pi_list_out" | {
+  (cd "$listdir" && pi list 2>/dev/null) | {
     scope=""
     src=""
     while IFS= read -r line; do
@@ -175,10 +169,6 @@ else
   emit pi ""
 fi
 
-if [ "$mode" = capacity ]; then
-  emit child_gates_settings no
-  emit gate_plan_state unavailable
-else
 settings="\${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json"
 if [ -f "$settings" ] && grep -q '"child-gates"' "$settings"; then
   emit child_gates_settings yes
@@ -204,7 +194,6 @@ if command -v child-gates-plan >/dev/null 2>&1; then
 else
   emit gate_plan_state unavailable
 fi
-fi
 
 diskdir=$PWD
 if [ -n "$dir" ] && [ -d "$dir" ]; then diskdir=$dir; fi
@@ -217,20 +206,15 @@ fi
 emit load "$load"
 emit cpus "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null)"
 
-if [ -n "$dir" ] && [ "$mode" != capacity ]; then
+if [ -n "$dir" ]; then
   if [ -e "$dir/.git" ]; then
     emit clone present
     emit clone_head "$(git -C "$dir" rev-parse HEAD 2>/dev/null)"
     emit clone_branch "$(git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null)"
-    # The default branch and head come from origin itself (its symbolic HEAD), not from a local origin/HEAD.
-    remote_head=$(git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null)
-    default=$(printf '%s\\n' "$remote_head" | sed -n 's|^ref: refs/heads/\\(.*\\)[[:space:]]HEAD$|\\1|p' | head -n 1)
-    emit clone_default "$default"
-    emit clone_upstream "$(printf '%s\\n' "$remote_head" | awk '$2 == "HEAD" && $1 !~ /^ref:/ { print $1; exit }')"
-    # A failed git status leaves clone_dirty out: unknown is not clean.
-    if status_out=$(git -C "$dir" status --porcelain 2>/dev/null); then
-      if [ -z "$status_out" ]; then emit clone_dirty 0; else emit clone_dirty "$(printf '%s\\n' "$status_out" | wc -l | tr -d ' ')"; fi
-    fi
+    default=$(git -C "$dir" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)
+    emit clone_default "\${default#origin/}"
+    emit clone_upstream "$(git -C "$dir" ls-remote origin HEAD 2>/dev/null | cut -f 1)"
+    emit clone_dirty "$(git -C "$dir" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
   else
     emit clone absent
   fi
@@ -1028,31 +1012,6 @@ function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 var text = (value) => typeof value === "string" ? value : undefined;
-function parseV2(data) {
-  if (!Array.isArray(data.packages) || typeof data.childGates !== "boolean")
-    return;
-  const packages = [];
-  const extensions = [];
-  for (const entry of data.packages) {
-    if (!isRecord2(entry) || !Array.isArray(entry.extensions))
-      return;
-    const source = text(entry.name);
-    const version = text(entry.version) ?? text(entry.commit);
-    if (source === undefined || version === undefined)
-      return;
-    packages.push({ source, version });
-    for (const file of entry.extensions) {
-      if (!isRecord2(file))
-        return;
-      const path = text(file.id);
-      const sha256 = text(file.sha256);
-      if (path === undefined || sha256 === undefined)
-        return;
-      extensions.push({ source, path, sha256 });
-    }
-  }
-  return { origin: "child-gates-plan", packages, extensions, settingsKey: data.childGates };
-}
 function parseGatePlan(json) {
   let data;
   try {
@@ -1060,8 +1019,6 @@ function parseGatePlan(json) {
   } catch {
     return;
   }
-  if (isRecord2(data) && data.version === 2)
-    return parseV2(data);
   if (!isRecord2(data) || !Array.isArray(data.packages) || !Array.isArray(data.extensions))
     return;
   const packages = [];
@@ -1278,7 +1235,7 @@ function parseProbe(stdout) {
     branch: value(lines, "clone_branch") ?? "",
     defaultBranch: value(lines, "clone_default") ?? "",
     upstream: value(lines, "clone_upstream") ?? "",
-    dirty: number(value(lines, "clone_dirty"))
+    dirty: number(value(lines, "clone_dirty")) ?? 0
   } : undefined;
   const childGatesSettings = value(lines, "child_gates_settings") === "yes";
   return {
@@ -1286,7 +1243,6 @@ function parseProbe(stdout) {
     machineId: value(lines, "machine_id") ?? "",
     pi: value(lines, "pi") ?? "",
     packages,
-    piListFailed: value(lines, "pi_list") === "failed",
     extensions,
     childGatesSettings,
     gatePlan: readGatePlanState(value(lines, "gate_plan_state"), value(lines, "gate_plan_hex")),
@@ -1324,10 +1280,6 @@ function packageDrift(home, remote) {
   return comparable(home).filter(([name, version]) => remote.packages.get(name) !== version).map(([name]) => ({ name, project: name.startsWith("project ") }));
 }
 function packagesCheck(home, remote) {
-  if (home.piListFailed)
-    return check("packages", "fail", "pi list failed at home; package parity was not checked");
-  if (remote.piListFailed)
-    return check("packages", "fail", "pi list failed on the machine; package parity was not checked");
   if (home.packages.size === 0)
     return check("packages", "skip", "home lists no pi packages");
   const retired = [...home.packages.keys()].filter(isRetired);
@@ -1391,13 +1343,9 @@ function cloneCheck(remote, path) {
   if (clone.upstream === "")
     return check("clone", "fail", "cannot read origin HEAD from the machine");
   const problems = [];
-  if (clone.dirty === undefined)
-    problems.push("git status failed, so the clone may be dirty");
-  else if (clone.dirty > 0)
+  if (clone.dirty > 0)
     problems.push(`${clone.dirty} changed paths`);
-  if (clone.defaultBranch === "")
-    problems.push("cannot read origin's default branch");
-  else if (clone.branch !== clone.defaultBranch)
+  if (clone.defaultBranch !== "" && clone.branch !== clone.defaultBranch)
     problems.push(`on ${clone.branch || "a detached HEAD"}, not ${clone.defaultBranch}`);
   if (clone.head !== clone.upstream)
     problems.push(`HEAD ${short(clone.head)}, origin HEAD ${short(clone.upstream)}`);
@@ -1725,7 +1673,7 @@ function remoteAgentsTools(overrides = {}) {
         const found = findMachine(machines, name);
         if (typeof found === "string")
           return { machine: name, error: found };
-        const result = await transportOf(found).run(probe_default, ["", "capacity"], { timeoutMs: PROBE_TIMEOUT_MS, signal });
+        const result = await transportOf(found).run(probe_default, [""], { timeoutMs: PROBE_TIMEOUT_MS, signal });
         const read = readProbe(result);
         return "error" in read ? { machine: found.label, error: `the probe did not run: ${read.error}` } : { machine: found.label, probe: read.probe };
       }));

@@ -121,7 +121,7 @@ export function remoteAgentsTools(overrides: Overrides = {}): ToolDefinition[] {
         names.map(async (name) => {
           const found = findMachine(machines, name)
           if (typeof found === "string") return { machine: name, error: found }
-          const result = await transportOf(found).run(PROBE_SCRIPT, ["", "capacity"], { timeoutMs: PROBE_TIMEOUT_MS, signal })
+          const result = await transportOf(found).run(PROBE_SCRIPT, [""], { timeoutMs: PROBE_TIMEOUT_MS, signal })
           const read = readProbe(result)
           return "error" in read
             ? { machine: found.label, error: `the probe did not run: ${read.error}` }
