@@ -1524,6 +1524,30 @@ function applyEffects(
       state.cwd = { kind: "dynamic", problem: { exact: DYNAMIC_CWD } }
       return
     }
+    // An absolute target the shell may not reach, or reaches by another route, leaves the cwd unknown.
+    if (isAbsolute(target.value)) {
+      const physical = args.filter((word) => /^-[LPe@]+$/.test(word.value)).flatMap((word) => [...word.value]).findLast((c) => c === "L" || c === "P") === "P"
+      if (physical && target.value.split("/").includes("..")) {
+        state.cwd = {
+          kind: "dynamic",
+          problem: {
+            part: "`cd -P` with a `..` component resolves symlinks before `..`, so the lock cannot tell which directory a later `bd` write runs in",
+            fix: "Give `cd` a path without `..`, or pass the shell tool's `workdir` parameter.",
+          },
+        }
+        return
+      }
+      if (!isDirectory(target.value)) {
+        state.cwd = {
+          kind: "dynamic",
+          problem: {
+            part: `\`cd ${target.value}\` names a directory that does not exist, so the shell would run a later \`bd\` write in the old directory`,
+            fix: "Create the directory first, or pass the shell tool's `workdir` parameter.",
+          },
+        }
+        return
+      }
+    }
     state.cwd = {
       kind: "known",
       cwd: absolute(target.value, state.cwd.cwd),
