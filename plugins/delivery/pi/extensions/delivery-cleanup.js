@@ -815,8 +815,8 @@ function ownershipDeferral(ownership) {
 }
 
 // plugins/delivery/opencode/src/cleanup.ts
-import { existsSync, lstatSync as lstatSync4, realpathSync as realpathSync5 } from "fs";
-import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep3 } from "path";
+import { existsSync, lstatSync as lstatSync4, realpathSync as realpathSync6 } from "fs";
+import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep4 } from "path";
 import { isDeepStrictEqual } from "util";
 
 // lib/src/checkout-marker.ts
@@ -2301,6 +2301,196 @@ async function retargetRepository(input, sessionCwd, read, gitlabHosts) {
   return { cwd: context.ledger.root, retargeted: true, commonDir: context.commonDir };
 }
 
+// plugins/delivery/opencode/src/worktree-processes.ts
+import { execFile } from "child_process";
+import { readdirSync as readdirSync4, readFileSync as readFileSync4, readlinkSync as readlinkSync2, realpathSync as realpathSync5 } from "fs";
+import { sep as sep3 } from "path";
+function insideAny(path, roots) {
+  return roots.some((root) => path === root || path.startsWith(root.endsWith(sep3) ? root : root + sep3));
+}
+function parseLsof(output, roots, self) {
+  const users = [];
+  let pid = 0;
+  let fd = "";
+  for (const line of output.split(`
+`)) {
+    const tag = line[0];
+    const value = line.slice(1);
+    if (tag === "p")
+      pid = Number(value);
+    else if (tag === "f")
+      fd = value;
+    else if (tag === "n" && pid !== self && pid > 0 && insideAny(value, roots))
+      users.push({ pid, how: fd === "cwd" ? "cwd" : `fd ${fd}`, path: value });
+  }
+  return users;
+}
+var DELETED = / \(deleted\)$/;
+var realFs = {
+  readdir: (path) => readdirSync4(path),
+  readlink: (path) => readlinkSync2(path),
+  readFile: (path) => readFileSync4(path, "utf8")
+};
+function statusUids(status) {
+  const match = /^Uid:\s+(\d+)\s+(\d+)/m.exec(status);
+  return match ? { real: Number(match[1]), effective: Number(match[2]) } : undefined;
+}
+var errorCode = (error) => error.code;
+var vanished = (error) => errorCode(error) === "ENOENT" || errorCode(error) === "ESRCH";
+function ownerOf(base, pid, myUid, fs) {
+  if (myUid === undefined)
+    return { unknown: `pid ${pid} cannot be identified (no uid for this process)` };
+  let text;
+  try {
+    text = fs.readFile(`${base}/status`);
+  } catch (error) {
+    if (vanished(error))
+      return "gone";
+    return { unknown: `${base}/status of pid ${pid} cannot be read (${errorCode(error) ?? "error"})` };
+  }
+  const uids = statusUids(text);
+  if (uids === undefined)
+    return { unknown: `${base}/status of pid ${pid} names no uid` };
+  return uids.real !== myUid && uids.effective !== myUid ? "other" : "mine";
+}
+function lookAt(base, pid, roots, myUid, fs, mainThread) {
+  const unreadable = (what, error) => {
+    if (vanished(error))
+      return { kind: "skip" };
+    const owner = ownerOf(base, pid, myUid, fs);
+    if (owner === "other" || owner === "gone")
+      return { kind: "skip" };
+    if (owner === "mine")
+      return { kind: "unknown", reason: `${what} of pid ${pid} is unreadable (${errorCode(error) ?? "error"})` };
+    return { kind: "unknown", reason: owner.unknown };
+  };
+  let cwd;
+  try {
+    cwd = fs.readlink(`${base}/cwd`).replace(DELETED, "");
+  } catch (error) {
+    if (mainThread && errorCode(error) === "ENOENT")
+      return { kind: "nocwd" };
+    return unreadable(`${base}/cwd`, error);
+  }
+  if (insideAny(cwd, roots))
+    return { kind: "found", how: "cwd", path: cwd };
+  let fds;
+  try {
+    fds = fs.readdir(`${base}/fd`);
+  } catch (error) {
+    return unreadable(`${base}/fd`, error);
+  }
+  for (const fd of fds) {
+    let target;
+    try {
+      target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "");
+    } catch (error) {
+      if (vanished(error))
+        continue;
+      return unreadable(`${base}/fd/${fd}`, error);
+    }
+    if (insideAny(target, roots))
+      return { kind: "found", how: `fd ${fd}`, path: target };
+  }
+  return { kind: "clear" };
+}
+function scanProc(roots, self, myUid, fs = realFs, procRoot = "/proc") {
+  let pids;
+  try {
+    pids = fs.readdir(procRoot).filter((name) => /^\d+$/.test(name));
+  } catch (error) {
+    return { state: "unknown", reason: `${procRoot} is unreadable (${error.message})` };
+  }
+  const users = [];
+  for (const name of pids) {
+    const pid = Number(name);
+    if (pid === self)
+      continue;
+    const base = `${procRoot}/${name}`;
+    let looked = lookAt(base, pid, roots, myUid, fs, true);
+    if (looked.kind === "nocwd") {
+      let tasks = [];
+      looked = { kind: "clear" };
+      try {
+        tasks = fs.readdir(`${base}/task`);
+      } catch (error) {
+        if (vanished(error))
+          continue;
+        looked = { kind: "unknown", reason: `${base}/task of pid ${pid} is unreadable (${errorCode(error) ?? "error"})` };
+      }
+      for (const task of tasks) {
+        const one = lookAt(`${base}/task/${task}`, pid, roots, myUid, fs, false);
+        if (one.kind === "unknown" || one.kind === "found") {
+          looked = one;
+          break;
+        }
+      }
+    }
+    if (looked.kind === "unknown")
+      return { state: "unknown", reason: looked.reason };
+    if (looked.kind === "found")
+      users.push({ pid, how: looked.how, path: looked.path });
+  }
+  return users.length === 0 ? { state: "clear" } : { state: "busy", users };
+}
+var LSOF_MS = 20000;
+function runLsof(args, exec = execFile) {
+  return new Promise((resolve) => {
+    exec("lsof", args, { timeout: LSOF_MS, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" }, (error, stdout, stderr) => {
+      const diagnostics = String(stderr ?? "").trim();
+      if (diagnostics !== "")
+        return resolve({ ok: false, reason: `lsof ${args.join(" ")} gave diagnostics, so its scan may be incomplete (${diagnostics.split(`
+`)[0]?.slice(0, 200)})` });
+      if (error === null)
+        return resolve({ ok: true, out: stdout });
+      if (error.code === 1)
+        return resolve({ ok: true, out: stdout });
+      resolve({ ok: false, reason: `lsof ${args.join(" ")} failed (${error.message.split(`
+`)[0]})` });
+    });
+  });
+}
+function physical2(path) {
+  try {
+    return realpathSync5(path);
+  } catch {
+    return path;
+  }
+}
+async function scanLsof(roots, self, lsof = runLsof) {
+  const users = [];
+  const cwds = await lsof(["-n", "-a", "-d", "cwd", "-F", "pfn"]);
+  if (!cwds.ok)
+    return { state: "unknown", reason: cwds.reason };
+  users.push(...parseLsof(cwds.out, roots, self));
+  const walked = [...new Set(roots.map(physical2))];
+  const files = await lsof(["-n", "-F", "pfn", "-x", "f", ...walked.flatMap((root) => ["+D", root])]);
+  if (!files.ok)
+    return { state: "unknown", reason: files.reason };
+  users.push(...parseLsof(files.out, roots, self));
+  return users.length === 0 ? { state: "clear" } : { state: "busy", users };
+}
+var probeWorktreeProcesses = async (roots) => {
+  const self = process.pid;
+  if (process.platform === "linux")
+    return scanProc(roots, self, process.getuid?.());
+  if (process.platform === "darwin")
+    return scanLsof(roots, self);
+  return { state: "unknown", reason: `no process probe for ${process.platform}` };
+};
+function probeRefusal(result) {
+  if (result.state === "clear")
+    return;
+  if (result.state === "unknown")
+    return { observed: `process probe unavailable: ${result.reason}`, expected: "no process using the worktree, which could not be checked; deferred, nothing was removed" };
+  const shown = result.users.slice(0, 5).map((user) => `pid ${user.pid} (${user.how}: ${user.path})`);
+  const more = result.users.length > 5 ? `, and ${result.users.length - 5} more` : "";
+  return {
+    observed: `a process still uses the worktree: ${shown.join(", ")}${more}`,
+    expected: "no process with its cwd in, or a file open in, the worktree (a detached descendant may have outlived its job); nothing was removed"
+  };
+}
+
 // plugins/delivery/opencode/src/cleanup.ts
 var CLEANUP_BOUNDS = {
   refReadMs: 5000,
@@ -2617,7 +2807,7 @@ function canonicalReceiptPath(raw, cwd, directory) {
   const supplied = resolve6(cwd, raw);
   let parent;
   try {
-    parent = realpathSync5(dirname4(supplied));
+    parent = realpathSync6(dirname4(supplied));
   } catch {
     parent = null;
   }
@@ -2728,7 +2918,7 @@ function worktreePathState(path) {
   if (stat.isSymbolicLink() || !stat.isDirectory())
     return "unsafe";
   try {
-    realpathSync5(path);
+    realpathSync6(path);
     return "directory";
   } catch {
     return "unsafe";
@@ -2947,7 +3137,7 @@ function invocationInsideTarget(cwd, target) {
   const resolved = physicalPath(target);
   if (invocation === null || resolved === null)
     return false;
-  return invocation === resolved || invocation.startsWith(`${resolved}${sep3}`);
+  return invocation === resolved || invocation.startsWith(`${resolved}${sep4}`);
 }
 function recordForTarget(records, expected) {
   for (const item of records) {
@@ -3296,6 +3486,18 @@ async function cleanupInRepository(params, cwd, deps) {
     if (held !== undefined) {
       return refuse2("worktree.held", held, "no owner, hold, denial or competing remover at the moment of removal; nothing was removed");
     }
+    {
+      const roots = [...new Set([targetPath, boundary.cwd, receiptPath, physicalPath(receiptPath) ?? receiptPath])];
+      let probed;
+      try {
+        probed = await (deps.processProbe ?? probeWorktreeProcesses)(roots);
+      } catch (error) {
+        probed = { state: "unknown", reason: error instanceof Error ? error.message : String(error) };
+      }
+      const blocked = probeRefusal(probed);
+      if (blocked !== undefined)
+        return refuse2("worktree.busy", blocked.observed, blocked.expected);
+    }
     if (deps.finalCheck !== undefined) {
       if (signal?.aborted === true)
         return refuse2("signal", "an abort", "no interrupt before the worktree removal; nothing was removed");
@@ -3579,7 +3781,7 @@ import { join as join8 } from "path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 // lib/src/pi-settings.ts
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 var PI_SETTINGS_FILE = "settings.json";
 var isObject4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function loadPiPluginSettings(path, plugin, fallback) {
@@ -3587,7 +3789,7 @@ function loadPiPluginSettings(path, plugin, fallback) {
   const unread = `so its "${plugin}" key was not read`;
   let text;
   try {
-    text = readFileSync4(path, "utf8");
+    text = readFileSync5(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { options: {} };

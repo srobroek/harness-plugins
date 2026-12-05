@@ -39,6 +39,7 @@ import {
   writeReceipt,
 } from "./landing-receipt.ts"
 import { type GitReadAt, retargetRepository } from "./target-repo.ts"
+import { type ProcessProbe, probeRefusal, probeWorktreeProcesses } from "./worktree-processes.ts"
 
 
 /**
@@ -167,6 +168,13 @@ export type CleanupDeps = {
    * the question and the call: a reason refuses the removal. For what can change while `finalCheck` awaits.
    */
   beforeRemoval?: () => string | undefined
+  /**
+   * Whether a process still uses the worktree (cwd inside it, or a file open there), asked after the final
+   * check and before the removal. A detached descendant of a finished job (setsid, nohup) escapes the host's
+   * process-group stop and the running reports. Default: the real probe (`/proc` or `lsof`); a probe that
+   * cannot answer refuses (fail closed).
+   */
+  processProbe?: ProcessProbe
   /**
    * Called once the worktree is removed and its absence proven, outside the removal section, even
    * when a later step (branch deletion, a ref probe) then refuses. It returns notes for what it
@@ -1786,6 +1794,18 @@ async function cleanupInRepository(
     const held = await deps.finalCheck?.(targetPath, [...new Set([receiptPath, physicalPath(receiptPath) ?? receiptPath])])
     if (held !== undefined) {
       return refuse("worktree.held", held, "no owner, hold, denial or competing remover at the moment of removal; nothing was removed")
+    }
+    // A detached descendant (setsid, nohup) escapes the host's process-group stop and the reports; ask the OS. It can take many seconds, so it runs before the final pinned Git checks below, which must be the last awaited observations.
+    {
+      const roots = [...new Set([targetPath, boundary.cwd, receiptPath, physicalPath(receiptPath) ?? receiptPath])]
+      let probed: Awaited<ReturnType<ProcessProbe>>
+      try {
+        probed = await (deps.processProbe ?? probeWorktreeProcesses)(roots)
+      } catch (error) {
+        probed = { state: "unknown", reason: error instanceof Error ? error.message : String(error) }
+      }
+      const blocked = probeRefusal(probed)
+      if (blocked !== undefined) return refuse("worktree.busy", blocked.observed, blocked.expected)
     }
     // The final check may have waited for locks (the running-reports leases), so the Git proof made before it is stale: the
     // identity (HEAD and branch against the receipt, the checkout marker), the local ref, the boundary, a clean tree with its
