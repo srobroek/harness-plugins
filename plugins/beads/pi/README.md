@@ -131,35 +131,36 @@ form, or ask the user for permission. Each rule catches an honest mistake:
 | A command word that expands at run time, such as `$B`, in a command that mentions `bd` | A `bd` call the planner cannot identify. The lock cannot see a call with no `bd` in its text. |
 | A write in a condition, behind `!` or under `time` | A write whose result the condition would misread. |
 
-Three exact shapes pass although a `bd` word appears in them, because the word is a path or a
+Two exact shapes pass although a `bd` word appears in them, because the word is a path or a
 directory and nothing can run it. The lock checks them only after it has decided to refuse the
-command, so a command it already passes costs no filesystem lookup. Each needs a plain simple
-command (no assignment, here-document or `bd` redirect). In a line with a pipe, the line must hold no
-subshell, group or compound command, and every element of the pipeline must be a simple command that
-is not a shell, a shell runner (`xargs`, `parallel`, `watch`, `source`, `eval`) or an expanded command
-word. So `git log -- bd | head` passes, and `git log -- bd | sh`, `(git log -- bd) | sh` and
+command, and neither one looks at the filesystem. Each needs a plain simple command (no assignment,
+here-document or `bd` redirect). In a line with a pipe, the line must hold no subshell, group or
+compound command, and every element of the pipeline must be a simple command that is not a shell, a
+shell runner (`xargs`, `parallel`, `watch`, `source`, `eval`) or an expanded command word. So
+`git log -- bd | head` passes, and `git log -- bd | sh`, `(git log -- bd) | sh` and
 `git log -- bd | (sh)` are refused. Anything outside these shapes keeps its refusal.
 
-- **Script shell.** `sh`, `bash`, `zsh` or `dash` with exactly one operand and no option
-  (`bash -e` and `bash -eu` also pass). The operand is an absolute path with no `.` or `..` segment,
-  and resolving it as written (through links) gives an existing regular file outside `/dev` and
-  `/proc`: `sh /opt/bd/install.sh`, `sh /path/with/bd-tools/x.sh`, `bash /usr/local/bin/bd`. A
-  relative path, a missing file, a directory, a FIFO or a link to `/dev/stdin` is still refused,
-  and so are `sh /x.sh bd close x`, `sh -s bd close x` and `bash -c ...`.
 - **`git`.** `git [-C dir] <subcommand> [options] -- <paths>` with no `-c` or `--config-env` and every
   `bd` word after the `--`. The subcommand is `log` or `show` without `--ext-diff`; `diff` with
   `--no-ext-diff` and without `--ext-diff`; or `status` or `ls-files`. `git log -- bd` passes.
   `blame`, `checkout`, `restore`, `add`, `rm`, `mv` and `grep` can run a filter or pager on the
   paths, `git diff` without `--no-ext-diff` can run an external diff on them, and `git bd close x`
   and `git log bd` run or hand over `bd`; all of those are still refused.
-- **`cd` and `pushd`.** One operand, no option, not inside a `for`, `while` or `until` body, and no
-  word `bd` anywhere later in the same command line: `cd bd && ls` and `cd /x/bd; ls` pass. `cd bd && bd close x` and `cd /missing/bd; bd close x`
-  are still refused, because a failed or `CDPATH`-resolved `cd` leaves the write in another directory.
+- **`cd` and `pushd`.** One operand and no option, as an element of a plain `&&` list: no `;`, `||`,
+  `|`, `&` or newline, and no `if`, loop, group, subshell or `!` anywhere on the line. No word `bd`
+  may appear in a later command of the list. `cd bd && ls` passes. `cd bd; ls`, `cd bd || ls`,
+  `if true; then cd bd; fi`, `cd bd && bd close x` and `cd /missing/bd; bd close x` are still
+  refused, because a skipped, failed or `CDPATH`-resolved `cd` leaves the next command in another
+  directory.
+
+A script is not exempt. `sh /opt/bd/install.sh`, `bash ./bd` and `zsh ./x.sh` with a `bd` word in the
+path are refused as main refuses them, because the lock cannot tell what the script runs. The refusal
+says what to do instead: run the script's other steps with `bash -c '...'` and make each `bd` call its
+own simple command, or ask the user to run the script outside the agent. A path that only has `bd` as
+part of a longer name, such as `sh /path/with/bd-tools/x.sh`, was never refused.
 
 Known gaps, accepted because they need deliberate evasion rather than a mistake:
 
-- A script that passes the script-shell check can run `bd` itself. The lock checks the path, not
-  the file's contents.
 - A redirect into a process substitution such as `> >(sh)` can feed a shell where the lock does not
   look.
 - Git options that expand at run time (`git log $OPT -- bd`) are not judged.

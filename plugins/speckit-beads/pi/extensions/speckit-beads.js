@@ -2428,7 +2428,7 @@ async function startSpec(input, command) {
 // plugins/speckit-beads/opencode/src/spec-start-runtime.ts
 import { spawn } from "child_process";
 import { randomUUID } from "crypto";
-import { realpathSync as realpathSync5 } from "fs";
+import { realpathSync as realpathSync4 } from "fs";
 import { join as join9 } from "path";
 
 // lib/src/bd-embedded-write-lock.ts
@@ -2438,7 +2438,6 @@ import {
   existsSync as existsSync5,
   openSync as openSync3,
   readFileSync as readFileSync5,
-  realpathSync as realpathSync4,
   statSync as statSync5,
   unlinkSync,
   writeSync
@@ -3135,10 +3134,10 @@ function createdRootOf(created, formula) {
 }
 async function runSpecStart(options, signal, commandMs = COMMAND_MS, module = BEADS_LOCK, timers = globalThis) {
   const started = Date.now();
-  const cwd = realpathSync5(options.workspace);
+  const cwd = realpathSync4(options.workspace);
   const env = {
     ...process.env,
-    BEADS_DIR: realpathSync5(join9(cwd, ".beads")),
+    BEADS_DIR: realpathSync4(join9(cwd, ".beads")),
     GIT_TERMINAL_PROMPT: "0",
     SSH_ASKPASS: "/usr/bin/false",
     SSH_ASKPASS_REQUIRE: "force",

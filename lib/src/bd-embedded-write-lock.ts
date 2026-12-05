@@ -43,7 +43,6 @@ import {
   existsSync,
   openSync,
   readFileSync,
-  realpathSync,
   statSync,
   unlinkSync,
   writeSync,
@@ -1251,8 +1250,12 @@ function namesLiteralBeadsDir({ assignments, args }: OtherShape): boolean {
   })
 }
 
-/** The shells whose `<script>` operand names a file. */
+/** The shells that run a script file, whose refusal suggests running the script's contents instead. */
 const SCRIPT_SHELLS: Record<string, true> = { bash: true, dash: true, sh: true, zsh: true }
+
+/** What to do instead of running a script that may run `bd` where the lock cannot see it. */
+export const SCRIPT_FIX =
+  "A script can run `bd` where the lock cannot see it. Run the script's other steps with `bash -c '...'` and make each `bd` call its own simple command, or ask the user to run the script outside the agent."
 
 /** A word that is exactly `bd`, or mentions it as a shell word: the words this gate refuses over. */
 function bdWord(word: ShellWord): boolean {
@@ -1269,19 +1272,14 @@ function bare(word: ShellWord | undefined): word is ShellWord {
   return plain(word) && !word.quoted
 }
 
-/** Loop keywords whose body is not run once: a `cd` there may run again, or not at all, before a write. */
-const LOOP_OPENERS: Record<string, true> = { for: true, until: true, while: true }
-
-/** Whether the item at `index` sits inside the body of a `for`, `while` or `until` loop. */
-function inLoop(items: ShellScan["items"], index: number): boolean {
-  let depth = 0
-  for (const item of items.slice(0, index)) {
-    if (item.kind !== "command") continue
-    const first = item.words[0]?.value ?? ""
-    if (LOOP_OPENERS[first] === true) depth++
-    else if (first === "done") depth = Math.max(0, depth - 1)
-  }
-  return depth > 0
+/**
+ * Whether the command line is a plain `&&` list: every operator is `&&`, and no command opens or closes a group,
+ * loop, condition or case. A `;`, `||`, `|`, `&` or newline, an `if`, a loop or a group anywhere makes it not plain.
+ */
+function plainAndList(items: ShellScan["items"]): boolean {
+  return items.every((item) =>
+    item.kind === "operator" ? item.operator === "&&" : !groupingWord(item.words[0]?.value ?? "") && item.words[0]?.value !== "!",
+  )
 }
 
 /** Where an exempt command sits: its command line's items and its place in them. */
@@ -1330,17 +1328,6 @@ function plainPipeline(context: ExemptContext, source: string): boolean {
   return true
 }
 
-/** Whether a script operand is absolute with no `.` or `..` segment, and resolves as written to a regular file outside `/dev` and `/proc`. */
-function isScriptFile(script: string): boolean {
-  if (!isAbsolute(script) || script.split("/").some((segment) => segment === "." || segment === "..")) return false
-  try {
-    const resolved = realpathSync.native(script)
-    return !/^\/(?:dev|proc)(?:\/|$)/u.test(resolved) && statSync(resolved).isFile()
-  } catch {
-    return false
-  }
-}
-
 /** Whether `word` is `--ext-diff` or an abbreviation git would accept for it (`--ext`, `--ext-d`). */
 function extDiffOption(word: string): boolean {
   const name = word.split("=")[0] ?? ""
@@ -1355,15 +1342,15 @@ function extDiffOption(word: string): boolean {
  * Every shape needs a plain simple command: no assignment, no here-document, no redirection that mentions
  * `bd`, and, in a line with a pipe, a plain pipeline (see {@link plainPipeline}).
  *
- * 1. `sh|bash|zsh|dash <script>`: exactly one operand and no option, apart from `bash -e` and `bash -eu`. The
- *    operand is absolute, with no `.` or `..` segment, and `realpath` on it as written resolves to a regular
- *    file outside `/dev` and `/proc`. A relative script, a missing file, a FIFO or a device keeps the refusal.
- * 2. `git [-C <dir>] <subcommand> [options] -- <paths...>` with no `-c` or `--config-env`, every `bd` word after
+ * 1. `git [-C <dir>] <subcommand> [options] -- <paths...>` with no `-c` or `--config-env`, every `bd` word after
  *    the `--`, and a subcommand that cannot hand a path to a program: `log` or `show` without `--ext-diff`,
  *    `diff` with `--no-ext-diff` and without `--ext-diff`, `status` and `ls-files`. `blame`, `checkout`,
  *    `restore`, `add`, `rm`, `mv` and `grep` can run filters or a pager on the paths and are not exempt.
- * 3. `cd <dir>` or `pushd <dir>` with one operand and no option, outside a `for`, `while` or `until` body,
- *    when no `bd` word appears later in the line.
+ * 2. `cd <dir>` or `pushd <dir>` with one operand and no option, as an element of a plain `&&` list (see
+ *    {@link plainAndList}), when no `bd` word appears later in the line.
+ *
+ * A script (`sh /opt/bd/install.sh`) is not exempt: the lock cannot tell what it runs, so it keeps its
+ * refusal, and nothing here touches the filesystem.
  *
  * `cp`, `mv`, `ls`, `stat`, `wc`, `head`, `tail` and `realpath` already never refuse a `bd` operand, and `tar`
  * refuses only an operand that is exactly `bd`, so there is no refusal there to exempt.
@@ -1376,7 +1363,7 @@ function exemptNameOnly(shape: OtherShape, command: SimpleCommand, source: strin
   const name = head.value
   if (name === "cd" || name === "pushd") {
     const dir = args[0]
-    if (inLoop(context.items, context.index)) return false
+    if (!plainAndList(context.items)) return false
     if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-")) return false
     const ends = [...command.words, ...command.redirects].map((word) => word.end)
     return !mentionsBd(source.slice(Math.max(...ends)))
@@ -1404,18 +1391,22 @@ function exemptNameOnly(shape: OtherShape, command: SimpleCommand, source: strin
         return false
     }
   }
-  if (SCRIPT_SHELLS[name] !== true) return false
-  const flagged = name === "bash" && args.length === 2 && bare(args[0]) && (args[0].value === "-e" || args[0].value === "-eu")
-  const operands = flagged ? args.slice(1) : args
-  const script = operands.length === 1 ? operands[0] : undefined
-  // The filesystem is only probed here, for a command the rest of the lock already refused.
-  return plain(script) && isScriptFile(script.value)
+  return false
 }
 
 /** Why a non-`bd` command may still run `bd` where the lock cannot see it, if it may. */
 function launchOf(shape: OtherShape, command: SimpleCommand, source: string, context: ExemptContext): Problem | undefined {
   const problem = mainLaunchOf(shape, command, source)
-  return problem !== undefined && exemptNameOnly(shape, command, source, context) ? undefined : problem
+  if (problem === undefined || exemptNameOnly(shape, command, source, context)) return undefined
+  // A script run by a shell is refused as any launch is, with a fix that names what to do with a script.
+  const { head, args } = shape
+  const runsScript =
+    head !== undefined &&
+    bare(head) &&
+    SCRIPT_SHELLS[head.value] === true &&
+    !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) &&
+    args.some((word) => !word.value.startsWith("-"))
+  return runsScript && "part" in problem ? { part: problem.part, fix: SCRIPT_FIX } : problem
 }
 
 /** The lock's own decision on a non-`bd` command, before any exemption. */

@@ -54,7 +54,7 @@ function headerView(value) {
 
 // plugins/autopilot/shared/autopilot.ts
 import { randomUUID as randomUUID5 } from "crypto";
-import { lstatSync as lstatSync5, realpathSync as realpathSync4 } from "fs";
+import { lstatSync as lstatSync5, realpathSync as realpathSync3 } from "fs";
 import { join as join7 } from "path";
 
 // lib/src/bd-embedded-write-lock.ts
@@ -64,7 +64,6 @@ import {
   existsSync,
   openSync as openSync3,
   readFileSync,
-  realpathSync as realpathSync3,
   statSync as statSync3,
   unlinkSync,
   writeSync
@@ -3426,7 +3425,7 @@ class RunLockBusy extends Error {
 }
 var realPath = (path) => {
   try {
-    return realpathSync4(path);
+    return realpathSync3(path);
   } catch {
     return;
   }

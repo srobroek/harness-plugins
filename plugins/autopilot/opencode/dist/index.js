@@ -196,7 +196,7 @@ async function registerSkills(skill, paths) {
 
 // plugins/autopilot/shared/autopilot.ts
 import { randomUUID as randomUUID5 } from "crypto";
-import { lstatSync as lstatSync4, realpathSync as realpathSync4 } from "fs";
+import { lstatSync as lstatSync4, realpathSync as realpathSync3 } from "fs";
 import { join as join7 } from "path";
 
 // lib/src/bd-embedded-write-lock.ts
@@ -206,7 +206,6 @@ import {
   existsSync as existsSync2,
   openSync as openSync2,
   readFileSync as readFileSync2,
-  realpathSync as realpathSync3,
   statSync as statSync3,
   unlinkSync,
   writeSync
@@ -3568,7 +3567,7 @@ class RunLockBusy extends Error {
 }
 var realPath = (path) => {
   try {
-    return realpathSync4(path);
+    return realpathSync3(path);
   } catch {
     return;
   }

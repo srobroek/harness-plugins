@@ -2159,7 +2159,7 @@ function claimResultTexts(result) {
 }
 
 // plugins/beads/opencode/src/claims.ts
-import { existsSync as existsSync4, realpathSync as realpathSync5 } from "fs";
+import { existsSync as existsSync4, realpathSync as realpathSync4 } from "fs";
 import { resolve as resolve6 } from "path";
 
 // lib/src/bd-embedded-write-lock.ts
@@ -2169,7 +2169,6 @@ import {
   existsSync as existsSync2,
   openSync as openSync2,
   readFileSync as readFileSync2,
-  realpathSync as realpathSync3,
   statSync as statSync3,
   unlinkSync,
   writeSync
@@ -2883,6 +2882,7 @@ function namesLiteralBeadsDir({ assignments, args }) {
   });
 }
 var SCRIPT_SHELLS = { bash: true, dash: true, sh: true, zsh: true };
+var SCRIPT_FIX = "A script can run `bd` where the lock cannot see it. Run the script's other steps with `bash -c '...'` and make each `bd` call its own simple command, or ask the user to run the script outside the agent.";
 function bdWord(word) {
   return mentionsBd(word.value) || commandName(word) === "bd";
 }
@@ -2892,19 +2892,8 @@ function plain(word) {
 function bare(word) {
   return plain(word) && !word.quoted;
 }
-var LOOP_OPENERS = { for: true, until: true, while: true };
-function inLoop(items, index) {
-  let depth = 0;
-  for (const item of items.slice(0, index)) {
-    if (item.kind !== "command")
-      continue;
-    const first = item.words[0]?.value ?? "";
-    if (LOOP_OPENERS[first] === true)
-      depth++;
-    else if (first === "done")
-      depth = Math.max(0, depth - 1);
-  }
-  return depth > 0;
+function plainAndList(items) {
+  return items.every((item) => item.kind === "operator" ? item.operator === "&&" : !groupingWord(item.words[0]?.value ?? "") && item.words[0]?.value !== "!");
 }
 var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
 function groupingWord(word) {
@@ -2951,16 +2940,6 @@ function plainPipeline(context, source) {
   }
   return true;
 }
-function isScriptFile(script) {
-  if (!isAbsolute4(script) || script.split("/").some((segment) => segment === "." || segment === ".."))
-    return false;
-  try {
-    const resolved = realpathSync3.native(script);
-    return !/^\/(?:dev|proc)(?:\/|$)/u.test(resolved) && statSync3(resolved).isFile();
-  } catch {
-    return false;
-  }
-}
 function extDiffOption(word) {
   const name = word.split("=")[0] ?? "";
   return name.length >= 3 && name.startsWith("--") && "--ext-diff".startsWith(name);
@@ -2976,7 +2955,7 @@ function exemptNameOnly(shape, command, source, context) {
   const name = head.value;
   if (name === "cd" || name === "pushd") {
     const dir = args[0];
-    if (inLoop(context.items, context.index))
+    if (!plainAndList(context.items))
       return false;
     if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-"))
       return false;
@@ -3010,16 +2989,15 @@ function exemptNameOnly(shape, command, source, context) {
         return false;
     }
   }
-  if (SCRIPT_SHELLS[name] !== true)
-    return false;
-  const flagged = name === "bash" && args.length === 2 && bare(args[0]) && (args[0].value === "-e" || args[0].value === "-eu");
-  const operands = flagged ? args.slice(1) : args;
-  const script = operands.length === 1 ? operands[0] : undefined;
-  return plain(script) && isScriptFile(script.value);
+  return false;
 }
 function launchOf(shape, command, source, context) {
   const problem = mainLaunchOf(shape, command, source);
-  return problem !== undefined && exemptNameOnly(shape, command, source, context) ? undefined : problem;
+  if (problem === undefined || exemptNameOnly(shape, command, source, context))
+    return;
+  const { head, args } = shape;
+  const runsScript = head !== undefined && bare(head) && SCRIPT_SHELLS[head.value] === true && !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) && args.some((word) => !word.value.startsWith("-"));
+  return runsScript && "part" in problem ? { part: problem.part, fix: SCRIPT_FIX } : problem;
 }
 function mainLaunchOf(shape, command, source) {
   const { head, args } = shape;
@@ -3687,7 +3665,7 @@ async function decideEmbeddedWrite(parsed, cwd, env, callID, deadline = Date.now
 
 // plugins/beads/opencode/src/gate-admission.ts
 import { randomUUID } from "crypto";
-import { existsSync as existsSync3, realpathSync as realpathSync4, statSync as statSync4 } from "fs";
+import { existsSync as existsSync3, realpathSync as realpathSync3, statSync as statSync4 } from "fs";
 import { dirname as dirname3, join as join3, resolve as resolve5 } from "path";
 
 // lib/src/beads-pin.ts
@@ -4063,7 +4041,7 @@ async function spawnBd(cwd, args, deadline, env) {
 }
 function canonicalStore2(path) {
   try {
-    return realpathSync4(path);
+    return realpathSync3(path);
   } catch {
     return resolve5(path);
   }
@@ -4334,7 +4312,7 @@ function samePath(a, b, cwd) {
   const canonical = (value) => {
     const absolute = resolve6(cwd, value);
     try {
-      return realpathSync5(absolute);
+      return realpathSync4(absolute);
     } catch {
       return absolute;
     }
@@ -5922,12 +5900,12 @@ function storedPrime(value) {
 }
 
 // plugins/beads/opencode/src/session-start.ts
-import { existsSync as existsSync7, readFileSync as readFileSync5, realpathSync as realpathSync7, rmSync } from "fs";
+import { existsSync as existsSync7, readFileSync as readFileSync5, realpathSync as realpathSync6, rmSync } from "fs";
 import { dirname as dirname9, join as join8, resolve as resolve10 } from "path";
 
 // plugins/beads/opencode/src/binary-hooks.ts
 import { spawnSync as spawnSync3 } from "child_process";
-import { closeSync as closeSync3, existsSync as existsSync6, openSync as openSync3, readdirSync as readdirSync2, readFileSync as readFileSync4, readSync as readSync2, realpathSync as realpathSync6, statSync as statSync6 } from "fs";
+import { closeSync as closeSync3, existsSync as existsSync6, openSync as openSync3, readdirSync as readdirSync2, readFileSync as readFileSync4, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "fs";
 import { isAbsolute as isAbsolute6, join as join7, resolve as resolve9, sep } from "path";
 var BINARY_MAGICS = [
   [254, 237, 250, 206],
@@ -6091,7 +6069,7 @@ function localHookDirectory(cwd, git) {
 }
 function realPath(path) {
   try {
-    return realpathSync6(path);
+    return realpathSync5(path);
   } catch {
     return resolve9(path);
   }
@@ -6159,7 +6137,7 @@ function consumeLastPush(store) {
 }
 function canonical(path) {
   try {
-    return realpathSync7(path);
+    return realpathSync6(path);
   } catch {
     return resolve10(path);
   }

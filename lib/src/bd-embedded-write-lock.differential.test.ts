@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { planEmbeddedWrites as planBefore } from "./bd-embedded-write-lock.prerefactor.ts"
-import { NO_WORKAROUND, planEmbeddedWrites } from "./bd-embedded-write-lock.ts"
+import { NO_WORKAROUND, planEmbeddedWrites, SCRIPT_FIX } from "./bd-embedded-write-lock.ts"
 
 // Plans over a scratch store only read two small files each; a loaded machine still needs headroom.
 setDefaultTimeout(30_000)
@@ -32,20 +32,12 @@ symlinkSync("/dev/stdin", join(ROOT, "fifos/bd/stdin"))
 
 /** Commands main refuses because of a name or path, which the exact shapes of `exemptNameOnly` now pass. */
 const EXEMPT: string[] = [
-  `sh ${ROOT}/opt/bd/install.sh`,
-  `bash ${ROOT}/bd`,
-  `bash -e ${ROOT}/opt/bd/install.sh`,
-  `bash -eu ${ROOT}/bd`,
-  `zsh ${ROOT}/opt/bd/install.sh`,
-  `dash ${ROOT}/scripts/bd/x.sh`,
-  `sh ${ROOT}/links/bd`,
   "cd bd",
   "cd bd && ls",
   "cd bd && ls && pwd",
   "pushd bd",
   "cd ./bd && ls",
   "cd ../bd && ls",
-  "cd /x/bd; ls",
   `cd ${ROOT}/bd-dir/bd && ls`,
   "git log -- bd | head",
   "git log -- bd | grep fix",
@@ -59,11 +51,10 @@ const EXEMPT: string[] = [
   "git log -- bd && git status",
   "echo $(git log -- bd)",
   "X=$(cd bd && pwd)",
-  `sh ${ROOT}/bd > bd.log`,
 ]
 
 /** The exempt shapes, written beside a real `bd` write: main refuses only for the name, so the write is now placed. */
-const BESIDE_SHAPES = ["git log -- bd", `sh ${ROOT}/opt/bd/install.sh`, `bash ${ROOT}/bd`]
+const BESIDE_SHAPES = ["git log -- bd", "git status -- bd", "git ls-files -- bd"]
 const BESIDE_SEPARATORS = ["&&", ";"]
 const BESIDE_BODIES = ["bd close x", "bd create y --silent", "bd update z --claim", "bd show x", "BEADS_DIR=/elsewhere/.beads bd close x"]
 const BESIDE: Array<{ command: string; body: string }> = BESIDE_SHAPES.flatMap((shape) =>
@@ -125,6 +116,33 @@ const FIXED: string[] = [
   "git log -- bd/x",
   `sh ${ROOT}/path/with/bd-tools/x.sh`,
   "git grep foo -- bd",
+  // scripts are no longer exempt: each equals main (the refusal text suggests what to do instead)
+  `sh ${ROOT}/opt/bd/install.sh`,
+  `bash ${ROOT}/bd`,
+  `bash -e ${ROOT}/opt/bd/install.sh`,
+  `bash -eu ${ROOT}/bd`,
+  `zsh ${ROOT}/opt/bd/install.sh`,
+  `dash ${ROOT}/scripts/bd/x.sh`,
+  `sh ${ROOT}/links/bd`,
+  `sh ${ROOT}/bd > bd.log`,
+  // cd only passes in a plain && list: each of these equals main
+  "cd bd && git status -- bd",
+  "cd bd; ls",
+  "cd /x/bd; ls",
+  "cd bd || ls",
+  "cd bd & ls",
+  "cd bd\nls",
+  "cd bd && ls; pwd",
+  "if true; then cd bd; fi",
+  "if true; then cd bd && ls; fi",
+  "{ cd bd && ls; }",
+  "(cd bd && ls)",
+  "cd bd | cat",
+  "cd bd && ls | cat",
+  "cd bd && ls || true",
+  "cd bd && ls &",
+  "for d in a; do cd bd && ls; done",
+  "! cd bd && ls",
   // review 7: each refuses on main and must keep refusing
   "git diff --ext-diff -- bd",
   "git diff --ext -- bd",
@@ -346,15 +364,23 @@ describe("write lock against main's, over a corpus of commands", () => {
   test("every other command has main's decision, byte for byte", () => {
     const exempt = new Set([...EXEMPT, ...BESIDE.map((entry) => entry.command)])
     const mismatches: string[] = []
+    let scriptMessages = 0
     for (const command of CORPUS) {
       if (exempt.has(command)) continue
       const before = planBefore(command, root, { BEADS_DIR: store })
       const after = planEmbeddedWrites(command, root, { BEADS_DIR: store })
+      // A script run by a shell is refused by main and here; only the fix in the text differs.
+      if (after.kind === "refused" && after.reason.includes(SCRIPT_FIX)) {
+        expect(before.kind, command).toBe("refused")
+        scriptMessages++
+        continue
+      }
       // Main's reason text plus the closing sentence the lock now adds to every refusal.
       const comparable = after.kind === "refused" ? { ...after, reason: after.reason.replace(` ${NO_WORKAROUND}`, "") } : after
       if (JSON.stringify(before) !== JSON.stringify(comparable)) mismatches.push(command)
     }
     expect(mismatches).toEqual([])
+    expect(scriptMessages).toBeGreaterThan(5)
   })
 
   test("an exempt shape beside a write leaves that write placed under the runner, exactly as the write alone", () => {

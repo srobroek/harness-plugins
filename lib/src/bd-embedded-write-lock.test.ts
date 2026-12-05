@@ -27,6 +27,7 @@ import {
   release,
   resolveBdTargets,
   resolveBunBinary,
+  SCRIPT_FIX,
   setPreflightWaitForTests,
   setProcessStartIdentityForTests,
   withEmbeddedWriteLock,
@@ -695,15 +696,10 @@ describe("compound commands", () => {
     expect(NO_WORKAROUND).toContain("Do not work around this refusal")
   })
 
-  test("a name or path that merely holds bd passes in four exact shapes", async () => {
+  test("a name or path that merely holds bd passes in three exact shapes", async () => {
     for (const command of [
+      // main never refused a script path that only has `bd` inside a longer name
       `sh ${root}/path/with/bd-tools/x.sh`,
-      `sh ${root}/opt/bd/install.sh`,
-      `bash ${root}/bd`,
-      `bash -e ${root}/scripts/bd/x.sh`,
-      `bash -eu ${root}/bd`,
-      `zsh ${root}/opt/bd/install.sh`,
-      `dash ${root}/links/bd`,
       "cp ./bdx ./y",
       "git log -- bd",
       "git show HEAD -- bd/x",
@@ -712,7 +708,6 @@ describe("compound commands", () => {
       "git ls-files -- bd",
       "cd bd && ls",
       "cd ./bd && ls",
-      "cd /x/bd; ls",
       "pushd bd",
       "tar czf out.tgz ./bdx",
       "git log -- bd | head",
@@ -721,10 +716,19 @@ describe("compound commands", () => {
     }
   })
 
+  test("a script run by a shell is refused with the safe form for a script", async () => {
+    for (const command of ["sh /opt/bd/install.sh", `bash -e ${root}/scripts/bd/x.sh`, "zsh ./bd"]) {
+      const reason = await refusal(command)
+      expect(reason, command).toContain(SCRIPT_FIX)
+      expect(reason, command).toContain("bash -c")
+    }
+    expect(await refusal("sh -c 'bd close x'")).not.toContain(SCRIPT_FIX)
+  })
+
   test("a plain unlocked embedded write is still serialised beside an exempt shape", async () => {
     const lock = runnerForm(held)
     expect(await rewritten("bd close bd-1")).toBe(`${lock}bd close bd-1`)
-    expect(await rewritten(`sh ${root}/opt/bd/install.sh && bd close bd-1`)).toBe(`sh ${root}/opt/bd/install.sh && ${lock}bd close bd-1`)
+    expect(await rewritten("git status -- bd && bd close bd-1")).toBe(`git status -- bd && ${lock}bd close bd-1`)
     expect(await rewritten("git log -- bd; bd update bd-1 --claim")).toBe(`git log -- bd; ${lock}bd update bd-1 --claim`)
   })
 
@@ -762,6 +766,20 @@ describe("compound commands", () => {
     ["while true; do pushd /x/bd; done"],
     ["until false; do cd bd; done"],
     ["sh ./bd"],
+    // scripts are not exempt
+    [`sh ${root}/opt/bd/install.sh`],
+    [`bash -e ${root}/scripts/bd/x.sh`],
+    [`dash ${root}/links/bd`],
+    // cd passes only in a plain && list
+    ["cd bd; ls"],
+    ["cd /x/bd; ls"],
+    ["cd bd || ls"],
+    ["cd bd & ls"],
+    ["if true; then cd bd; fi"],
+    ["{ cd bd && ls; }"],
+    ["(cd bd && ls)"],
+    ["cd bd | cat"],
+    ["! cd bd && ls"],
     ["sh ./opt/bd/install.sh"],
     ["sh ./opt/../bd"],
     ["sh /opt/bd/install.sh"],
