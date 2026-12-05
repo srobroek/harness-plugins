@@ -352,6 +352,18 @@ describe("rounding tolerance at a budget or a minimum effect", () => {
     expect(pRegression(welch)).toBeLessThan(0.05)
   })
 
+  test("726b.1: a tie at a floating-point midpoint is never above the bound", () => {
+    const c = { n: 2, mean: 2 + 2 * Number.EPSILON, sd: Math.SQRT2, se: 1, df: 1, scale: 1, rounding: 2 }
+    expect(pImprovement(c, Number.EPSILON)).toBe(1)
+  })
+
+  test("726b.1: a zero-budget guard is not passed by the rounding of a large unchanged case", () => {
+    const big = 2 ** 50
+    const cmp = pairedComparison(pairedCaseDifferences("lower", "m", { a: { m: 2 }, b: { m: 2 }, c: { m: 2 }, d: { m: big } }, { a: { m: 1 }, b: { m: 1 }, c: { m: 1 }, d: { m: big } }))
+    expect(cmp.rounding).toBeLessThan(1e-9)
+    expect(cmp.scale).toBe(big)
+  })
+
   test("paired comparisons carry the largest measurement magnitude", () => {
     const diffs = pairedCaseDifferences("lower", "m", { a: { m: 2.41 }, b: { m: 9 } }, { a: { m: 2.4 }, b: { m: 9 } })
     expect(maxMagnitude(diffs.map((d) => d.magnitude))).toBe(9)

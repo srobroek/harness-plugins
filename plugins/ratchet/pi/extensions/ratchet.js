@@ -785,8 +785,10 @@ function roundingTie(c, threshold) {
 function pImprovement(c, threshold) {
   if (!hasInterval(c))
     return Number.NaN;
-  if (c.se === 0 || roundingTie(c, threshold))
+  if (c.se === 0)
     return exceeds(c.mean, threshold, c.scale) ? 0 : 1;
+  if (roundingTie(c, threshold))
+    return 1;
   return 1 - tCdf((c.mean - threshold) / c.se, c.df);
 }
 function pRegression(c) {
@@ -923,7 +925,8 @@ function checkGuard(splits, limit, options) {
     const loss = -c.mean;
     const lossUpper = options.intervals ? lossUpperBound(c, options.level) : undefined;
     const measured = lossUpper ?? loss;
-    return { split, loss, ...lossUpper === undefined ? {} : { lossUpper }, measured, within: atMostWithin(measured, limit, c.scale) };
+    const within = c.rounding !== undefined ? measured - limit <= c.rounding : atMostWithin(measured, limit, c.scale);
+    return { split, loss, ...lossUpper === undefined ? {} : { lossUpper }, measured, within };
   });
   const used = checks.reduce((m, c) => {
     const ratio = limit === 0 ? !c.within ? Number.POSITIVE_INFINITY : 0 : Math.max(0, c.measured) / limit;
@@ -3067,6 +3070,17 @@ function tipMismatch(runner, repo, branch, sha) {
   }
   return;
 }
+function pushEndpointTip(runner, repo, ref) {
+  const url = runner("git", ["remote", "get-url", "--push", "origin"], repo);
+  const endpoint = url.code === 0 ? url.stdout.trim() : "";
+  if (endpoint === "")
+    return "";
+  const remote = runner("git", ["ls-remote", "--", endpoint, ref], repo);
+  if (remote.code !== 0)
+    return "";
+  return remote.stdout.split(`
+`).map((l) => l.trim().split(/\s+/)).find((f) => f[1] === ref)?.[0] ?? "";
+}
 function openPullRequest(o) {
   if (o.mode === "off")
     return { status: "off", detail: "pr is off in the run config" };
@@ -3082,10 +3096,7 @@ function openPullRequest(o) {
     return { status: "skipped", detail: `${moved}; nothing was pushed` };
   if (o.sha && o.alreadyPushed === o.sha) {
     const ref = `refs/heads/${o.branch}`;
-    const remote = o.runner("git", ["ls-remote", "origin", ref], o.repo);
-    const line = remote.code === 0 ? remote.stdout.split(`
-`).map((l) => l.trim().split(/\s+/)).find((f) => f[1] === ref) : undefined;
-    const at = line?.[0] ?? "";
+    const at = pushEndpointTip(o.runner, o.repo, ref);
     if (at !== o.sha)
       return { status: "failed", detail: `the remote branch ${o.branch} is at ${at === "" ? "nothing (or cannot be read)" : at.slice(0, 10)}, not the commit ${o.sha.slice(0, 10)} pushed earlier; nothing was pushed again. Check the remote, then push and open the pull request by hand` };
   } else {

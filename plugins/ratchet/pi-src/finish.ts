@@ -157,6 +157,21 @@ function tipMismatch(runner: CmdRunner, repo: string, branch: string, sha: strin
   return undefined
 }
 
+/**
+ * The commit `ref` points at on the endpoint `git push origin` writes to, or "" when it is absent or
+ * cannot be read. The push URL is asked, not the fetch URL that `ls-remote origin` would read; the
+ * destination check allows only one push URL.
+ */
+function pushEndpointTip(runner: CmdRunner, repo: string, ref: string): string {
+  const url = runner("git", ["remote", "get-url", "--push", "origin"], repo)
+  const endpoint = url.code === 0 ? url.stdout.trim() : ""
+  if (endpoint === "") return ""
+  const remote = runner("git", ["ls-remote", "--", endpoint, ref], repo)
+  if (remote.code !== 0) return ""
+  // ls-remote matches ref suffixes too: only the line for the exact ref counts.
+  return remote.stdout.split("\n").map((l) => l.trim().split(/\s+/)).find((f) => f[1] === ref)?.[0] ?? ""
+}
+
 export function openPullRequest(o: PrOptions): PrOutcome {
   if (o.mode === "off") return { status: "off", detail: "pr is off in the run config" }
   const resolved = resolveDestination(o.repo, o.runner, { forge: o.forge, repo: o.forgeRepo })
@@ -170,10 +185,7 @@ export function openPullRequest(o: PrOptions): PrOutcome {
   // A retry after a recorded push of this same commit resumes at the pull request, but only when the remote branch still holds it.
   if (o.sha && o.alreadyPushed === o.sha) {
     const ref = `refs/heads/${o.branch}`
-    const remote = o.runner("git", ["ls-remote", "origin", ref], o.repo)
-    // ls-remote matches ref suffixes too: only the line for the exact ref counts.
-    const line = remote.code === 0 ? remote.stdout.split("\n").map((l) => l.trim().split(/\s+/)).find((f) => f[1] === ref) : undefined
-    const at = line?.[0] ?? ""
+    const at = pushEndpointTip(o.runner, o.repo, ref)
     if (at !== o.sha)
       return { status: "failed", detail: `the remote branch ${o.branch} is at ${at === "" ? "nothing (or cannot be read)" : at.slice(0, 10)}, not the commit ${o.sha.slice(0, 10)} pushed earlier; nothing was pushed again. Check the remote, then push and open the pull request by hand` }
   } else {

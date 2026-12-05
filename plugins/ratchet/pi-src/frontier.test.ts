@@ -987,7 +987,7 @@ describe("frontier run on a temporary repository", () => {
   })
 
   /** A publication that pushed and then threw at the forge call (before anything was recorded as published): the real retry is a second finish. */
-  async function pushedThenThrew(name: string, remoteAt: (pushed: string, ref: string) => string) {
+  async function pushedThenThrew(name: string, remoteAt: (pushed: string, ref: string, endpoint: string) => string) {
     let pushedSha = ""
     let ghThrows = true
     const { h, all } = await deferredFinish(name, { pr: "ready" })
@@ -1001,8 +1001,7 @@ describe("frontier run on a temporary repository", () => {
       }
       if (cmd === "git" && args[0] === "ls-remote") {
         all.push([cmd, ...args])
-        const ref = String(args[2])
-        const out = remoteAt(pushedSha, ref)
+        const out = remoteAt(pushedSha, String(args[3]), String(args[2]))
         return { code: 0, stdout: out, stderr: "" }
       }
       return base(cmd, args, cwd, env)
@@ -1047,6 +1046,16 @@ describe("frontier run on a temporary repository", () => {
       expect(all.filter((c) => c[0] === "gh")).toHaveLength(1)
       expect(h.run.state().published?.pr.status).toBe("failed")
     }
+  })
+
+  test("726b.2#13: the retry asks the push endpoint, not the fetch endpoint", async () => {
+    // The fetch endpoint still advertises the pushed commit; the push endpoint has moved on.
+    const push = "git@github.com:o/r.git"
+    const { all, second } = await pushedThenThrew("fd-w11", (sha, ref, endpoint) => (endpoint === push ? `${"d".repeat(40)}\t${ref}\n` : `${sha}\t${ref}\n`))
+    expect(all.filter((c) => c[1] === "ls-remote").map((c) => c[3])).toEqual([push])
+    expect(second.ok).toBe(false)
+    expect(second.text).toContain("not the commit")
+    expect(all.filter((c) => c[0] === "gh")).toHaveLength(1)
   })
 
   test("726b.2#11: an interruption says what the remote holds", async () => {

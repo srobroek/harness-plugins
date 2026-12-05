@@ -247,7 +247,9 @@ function roundingTie(c: Comparison, threshold: number): boolean {
  */
 export function pImprovement(c: Comparison, threshold: number): number {
   if (!hasInterval(c)) return Number.NaN
-  if (c.se === 0 || roundingTie(c, threshold)) return exceeds(c.mean, threshold, c.scale) ? 0 : 1
+  if (c.se === 0) return exceeds(c.mean, threshold, c.scale) ? 0 : 1
+  // A tie in rounding is at the bound, never above it, whatever the floating-point midpoint says.
+  if (roundingTie(c, threshold)) return 1
   return 1 - tCdf((c.mean - threshold) / c.se, c.df)
 }
 
