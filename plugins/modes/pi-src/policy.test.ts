@@ -52,8 +52,8 @@ function piSpelling(rule: AgentPermission): AgentPermission {
   return { ...rule, resource: rule.action === "subagent" && resource === "explore" ? "scout" : resource }
 }
 
-/** OpenCode helpers pi does without: its own session tools cover `seance`. */
-const OPENCODE_ONLY_HELPERS = new Set(["seance"])
+/** OpenCode helpers pi does without: its own session tools cover `seance`; `bloodhound` has no pi package yet (harness-plugins-q883). */
+const OPENCODE_ONLY_HELPERS = new Set(["seance", "bloodhound"])
 
 describe("pi rules and tools stay in step with the agents", () => {
   const GUARDED = new Set(["*", "read", "external_directory", "edit", "shell", "webfetch", "subagent"])
