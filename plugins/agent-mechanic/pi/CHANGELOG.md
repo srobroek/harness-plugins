@@ -1,3 +1,5 @@
+## agent-mechanic [0.11.3](https://github.com/srobroek/harness-plugins/compare/agent-mechanic--v0.11.2...agent-mechanic--v0.11.3) (2026-12-05)
+
 ## agent-mechanic [0.11.2](https://github.com/srobroek/harness-plugins/compare/agent-mechanic--v0.11.1...agent-mechanic--v0.11.2) (2026-12-05)
 
 ### Bug Fixes
