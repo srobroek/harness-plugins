@@ -2561,7 +2561,7 @@ function assess(stats, policy) {
   const { control, unscored } = stats;
   const controlSample = stats.arms.find((s) => s.arm === control);
   const pairs = stats.arms.filter((s) => s.arm !== control && s.n > 0).flatMap((arm) => {
-    const own = stats.paired?.[arm.arm] ?? controlSample;
+    const own = stats.paired === undefined ? controlSample : stats.paired[arm.arm];
     return own === undefined ? [] : [{ arm, control: own }];
   });
   const pairN = (pair) => Math.min(counted(pair.arm), counted(pair.control));

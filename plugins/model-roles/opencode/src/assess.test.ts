@@ -207,6 +207,16 @@ describe("assessmentStats", () => {
     expect(e?.diff).toBeCloseTo(0, 12)
   })
 
+  test("an arm absent from a present paired map has no scored control overlap: no recommendation, no comparison", () => {
+    // B passes all 40 runs; the full control sample fails all 40, but no control run offered B.
+    const stats = group([sample(ARM, 40, 40, 0.5), sample(CONTROL, 40, 0, 0.5)], { paired: {} })
+    const a = assess(stats, POLICY)
+    expect(a).toMatchObject({ decision: "keep", reason: "runs", n: 0 })
+    expect((a as { evidence?: unknown }).evidence).toBeUndefined()
+    // With the map absent altogether, the full control sample is used.
+    expect(assess(group([sample(ARM, 40, 40, 0.5), sample(CONTROL, 40, 0, 0.5)]), POLICY).decision).toBe("recommend")
+  })
+
   test("a different-vendor reviewer after the run scores it; a same-vendor one does not", () => {
     const records = [
       run({ parentID: "a", tests: "none", arm: "openai/gpt-5", at: NOW - 500 }),

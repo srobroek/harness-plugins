@@ -155,7 +155,8 @@ export function assess(stats: GroupStats, policy: AssessPolicy): Assessment {
   const pairs = stats.arms
     .filter((s) => s.arm !== control && s.n > 0)
     .flatMap((arm) => {
-      const own = stats.paired?.[arm.arm] ?? controlSample
+      // A present `paired` map with no entry for the arm means no scored control run offered it: skip the arm.
+      const own = stats.paired === undefined ? controlSample : stats.paired[arm.arm]
       return own === undefined ? [] : [{ arm, control: own }]
     })
   const pairN = (pair: { arm: ArmSample; control: ArmSample }) => Math.min(counted(pair.arm), counted(pair.control))
