@@ -169,6 +169,36 @@ describe("heartbeat timers", () => {
     heartbeats.dispose()
   })
 
+  test("a fence waits for the renewal already running and keeps run from restarting timers until released", async () => {
+    const clock = new FakeClock()
+    let finish: () => void = () => {}
+    const done: string[] = []
+    const heartbeats = new Heartbeats(async (_sessionID, _key, l) => {
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      done.push(l.id)
+    }, clock)
+    heartbeats.run("ses_hb9", { k: lease("hb-1") }, true)
+    await flush()
+    let fenced = false
+    const fence = heartbeats.fence("ses_hb9").then((release) => {
+      fenced = true
+      return release
+    })
+    await flush()
+    expect(fenced).toBe(false)
+    finish()
+    const release = await fence
+    expect(done).toEqual(["hb-1"])
+    heartbeats.run("ses_hb9", { k: lease("hb-1") }, true)
+    expect(heartbeats.active("ses_hb9", "k")).toBe(false)
+    release()
+    heartbeats.run("ses_hb9", { k: lease("hb-1") })
+    expect(heartbeats.active("ses_hb9", "k")).toBe(true)
+    heartbeats.dispose()
+  })
+
   test("a lease missing from the next run is stopped; other sessions are untouched", () => {
     const clock = new FakeClock()
     const heartbeats = new Heartbeats(async () => {}, clock)

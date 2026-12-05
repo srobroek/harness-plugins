@@ -41,15 +41,19 @@ export function plannedStores(command: string, cwd: string, env: NodeJS.ProcessE
  * The actor a subagent wrote under and the stores its shell calls ran against. `legacy` is the same
  * session's actor from before actors named the host ({@link legacyActor}), kept when a scope stored
  * under it is widened, so claims a resumed session made before the upgrade are still found.
+ * `legacyChecked` marks a scope whose claim migration left only claims that stay with `legacy`.
  */
-export type ReconcileScope = { actor: string; stores: string[]; legacy?: string }
+export type ReconcileScope = { actor: string; stores: string[]; legacy?: string; legacyChecked?: true }
 
 /** Read a stored scope back, dropping anything malformed. */
 export function readReconcileScope(value: unknown): ReconcileScope | undefined {
-  const record = value as { actor?: unknown; stores?: unknown; legacy?: unknown } | null | undefined
+  const record = value as { actor?: unknown; stores?: unknown; legacy?: unknown; legacyChecked?: unknown } | null | undefined
   if (typeof record?.actor !== "string" || record.actor === "" || !Array.isArray(record.stores)) return undefined
   const stores = record.stores.filter((store): store is string => typeof store === "string" && store !== "")
-  return typeof record.legacy === "string" && record.legacy !== "" ? { actor: record.actor, stores, legacy: record.legacy } : { actor: record.actor, stores }
+  if (typeof record.legacy !== "string" || record.legacy === "") return { actor: record.actor, stores }
+  return record.legacyChecked === true
+    ? { actor: record.actor, stores, legacy: record.legacy, legacyChecked: true }
+    : { actor: record.actor, stores, legacy: record.legacy }
 }
 
 /** `scope` widened by `stores`, or `scope` itself when they add nothing. */
@@ -67,7 +71,9 @@ export function withStores(scope: ReconcileScope | undefined, actor: string, sto
   const added = stores.filter((store, index) => !known.includes(store) && stores.indexOf(store) === index)
   if (added.length === 0 && scope?.actor === actor) return scope
   const next = [...known, ...added]
-  return legacy === undefined ? { actor, stores: next } : { actor, stores: next, legacy }
+  if (legacy === undefined) return { actor, stores: next }
+  // A store this call adds has not been scanned for the legacy actor's claims yet.
+  return added.length === 0 && scope?.legacyChecked === true ? { actor, stores: next, legacy, legacyChecked: true } : { actor, stores: next, legacy }
 }
 
 /** The bd call that lists what `actor` holds in progress. */

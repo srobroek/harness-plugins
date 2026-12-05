@@ -99,7 +99,7 @@ export const realClock: HeartbeatClock = {
   clearInterval: (timer) => clearInterval(timer as ReturnType<typeof setInterval>),
 }
 
-type Timer = { owner: object; timer: unknown; clock: HeartbeatClock; running: boolean }
+type Timer = { owner: object; timer: unknown; clock: HeartbeatClock; running: boolean; inflight?: Promise<void> }
 
 const REGISTRY: unique symbol = Symbol.for("srobroek.beads.heartbeats") as never
 
@@ -122,15 +122,17 @@ export class Heartbeats {
   readonly #clock: HeartbeatClock
   readonly #beat: (sessionID: string, key: string, lease: Lease) => Promise<void>
   readonly #observer: (task: Promise<void>) => void
-
+  /** Sessions whose timers stay stopped until the fence's release, e.g. while their claims change holder. */
+  readonly #fenced = new Set<string>()
   constructor(beat: (sessionID: string, key: string, lease: Lease) => Promise<void>, clock: HeartbeatClock = realClock, observer: (task: Promise<void>) => void = () => {}) {
     this.#beat = beat
     this.#clock = clock
     this.#observer = observer
   }
 
-  /** Run `sessionID`'s timers for exactly `leases`; `now` also renews each one once. */
+  /** Run `sessionID`'s timers for exactly `leases`; `now` also renews each one once. A fenced session's stay stopped. */
   run(sessionID: string, leases: Leases, now = false): void {
+    if (this.#fenced.has(sessionID)) return
     const prefix = `${sessionID}\0`
     for (const key of [...timers().keys()]) {
       if (key.startsWith(prefix) && leases[key.slice(prefix.length)] === undefined) this.#stop(key)
@@ -150,6 +152,25 @@ export class Heartbeats {
   pause(sessionID: string): void {
     const prefix = `${sessionID}\0`
     for (const key of [...timers().keys()]) if (key.startsWith(prefix)) this.#stop(key)
+  }
+
+  /**
+   * Stop `sessionID`'s timers, wait for every renewal already running (its failure handling included),
+   * and keep {@link run} from starting new ones until the returned release is called.
+   */
+  async fence(sessionID: string): Promise<() => void> {
+    this.#fenced.add(sessionID)
+    const prefix = `${sessionID}\0`
+    const running: Array<Promise<void>> = []
+    for (const [key, entry] of [...timers()]) {
+      if (!key.startsWith(prefix)) continue
+      if (entry.inflight !== undefined) running.push(entry.inflight)
+      this.#stop(key)
+    }
+    await Promise.allSettled(running)
+    return () => {
+      this.#fenced.delete(sessionID)
+    }
   }
 
   /** Whether a timer runs for this lease, in any instance. */
@@ -177,10 +198,14 @@ export class Heartbeats {
     const entry = timers().get(id)
     if (entry === undefined || entry.running) return
     entry.running = true
-    try {
-      await this.#beat(sessionID, key, lease)
-    } finally {
-      entry.running = false
-    }
+    const beat = (async () => {
+      try {
+        await this.#beat(sessionID, key, lease)
+      } finally {
+        entry.running = false
+      }
+    })()
+    entry.inflight = beat
+    await beat
   }
 }

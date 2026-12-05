@@ -544,43 +544,109 @@ describe("beads_slice tool", () => {
 describe("a session resumed across the upgrade", () => {
   const store = join(root, "resumed-store")
   mkdirSync(store)
-  const rows = [
-    { id: "p-1", status: "in_progress", assignee: "pi/root" },
-    { id: "p-2", status: "in_progress", assignee: "pi/root/child" },
-    { id: "p-3", status: "in_progress", assignee: "pi/other-session" },
-  ]
-  async function started(reason: string, session: Session = ROOT) {
+  const granted = { lease_granted_node: "testhost", lease_expires_at: "2026-12-05T12:00:00Z" }
+  /** A stand-in ledger: bd's node id here is `testhost`; a guarded reassign applies only while its guards hold. */
+  function ledger(rows: Array<Record<string, unknown>>, failUpdates = 0) {
     const calls: Array<{ args: string[]; actor: string | undefined }> = []
+    let failures = failUpdates
+    const list = Promise.withResolvers<void>()
+    list.resolve()
+    const gate = { list: list.promise }
+    const run: NonNullable<BeadsPiDeps["run"]> = async (_cwd, args, _deadline, env) => {
+      calls.push({ args, actor: env.BD_ACTOR })
+      if (args[0] === "list") {
+        await gate.list
+        return { output: JSON.stringify(rows) }
+      }
+      if (args[0] === "config") return { output: JSON.stringify({ data: { key: "node_id", value: "testhost" }, schema_version: 1 }) }
+      if (args[0] === "update") {
+        if (failures-- > 0) return { failure: "bd timed out" }
+        const row = rows.find((candidate) => candidate.id === args[1])
+        if (row === undefined || row.assignee !== args[args.indexOf("--if-assignee") + 1]) return { failure: "bd exited with code 13" }
+        row.assignee = args[args.indexOf("--assignee") + 1]
+      }
+      return { output: "" }
+    }
+    return { calls, run, gate }
+  }
+  const rows = () => [
+    { id: "p-1", status: "in_progress", assignee: "pi/root", ...granted },
+    { id: "p-2", status: "in_progress", assignee: "pi/root/child", ...granted },
+    { id: "p-3", status: "in_progress", assignee: "pi/other-session", ...granted },
+  ]
+  async function started(reason: string, session: Session = ROOT, bd = ledger(rows())) {
     const tasks: Array<Promise<unknown>> = []
     const notes: string[] = []
-    const f = setup({
-      pinFor: () => store,
-      run: async (_cwd, args, _deadline, env) => {
-        calls.push({ args, actor: env.BD_ACTOR })
-        return args[0] === "list" ? { output: JSON.stringify(rows) } : { output: "" }
-      },
-      detach: (task) => void tasks.push(task),
-    })
+    const f = setup({ pinFor: () => store, run: bd.run, detach: (task) => void tasks.push(task) })
     await f.emit("session_start", { type: "session_start", reason }, ctxFor(session, notes))
     await Promise.all(tasks)
-    return { calls, notes }
+    return { calls: bd.calls, notes }
   }
 
-  test("a resumed root moves its own and its children's live claims to its host-qualified actor", async () => {
+  test("a resumed root moves its own and its children's claims this node granted to its host-qualified actor", async () => {
     const { calls, notes } = await started("resume")
     expect(calls).toEqual([
       { args: ["list", "--status", "in_progress", "--limit", "0", "--json"], actor: "pi/testhost/root" },
-      { args: ["update", "p-1", "--assignee", "pi/testhost/root", "--if-assignee", "pi/root"], actor: "pi/testhost/root" },
+      { args: ["config", "get", "node_id", "--json"], actor: "pi/testhost/root" },
+      { args: ["update", "p-1", "--assignee", "pi/testhost/root", "--if-assignee", "pi/root", "--if-status", "in_progress"], actor: "pi/testhost/root" },
       { args: ["heartbeat", "p-1"], actor: "pi/testhost/root" },
-      { args: ["update", "p-2", "--assignee", "pi/testhost/root/child", "--if-assignee", "pi/root/child"], actor: "pi/testhost/root/child" },
+      {
+        args: ["update", "p-2", "--assignee", "pi/testhost/root/child", "--if-assignee", "pi/root/child", "--if-status", "in_progress"],
+        actor: "pi/testhost/root/child",
+      },
       { args: ["heartbeat", "p-2"], actor: "pi/testhost/root/child" },
     ])
     expect(notes).toEqual([expect.stringContaining("moved p-1, p-2 from the actor without a host to pi/testhost/root")])
   })
 
+  test("a claim bd recorded no granting node for stays, since pi kept no record of the old actor", async () => {
+    const { calls, notes } = await started("resume", ROOT, ledger([{ id: "p-1", status: "in_progress", assignee: "pi/root" }]))
+    expect(calls.map((call) => call.args[0])).toEqual(["list"])
+    expect(notes).toEqual([expect.stringContaining("p-1 stays with pi/root: bd recorded no granting node")])
+  })
+
   test("a new or forked session and a subagent child run no bd", async () => {
     for (const reason of ["new", "fork"]) expect((await started(reason)).calls).toEqual([])
     expect((await started("startup", CHILD)).calls).toEqual([])
+  })
+
+  test("the first bd command waits for the running migration; a command without bd does not", async () => {
+    const bd = ledger(rows())
+    const list = Promise.withResolvers<void>()
+    bd.gate.list = list.promise
+    // The migration is detached and never joined here: only the bash call's own wait can order it.
+    const f = setup({ pinFor: () => store, run: bd.run, detach: () => {} })
+    await f.emit("session_start", { type: "session_start", reason: "resume" }, ctxFor(ROOT))
+    expect(await f.bash("ls")).toMatchObject({ result: undefined })
+    let closed = false
+    const close = f.bash("bd close p-1 --reason done").then((result) => {
+      closed = true
+      return result
+    })
+    await Bun.sleep(20)
+    expect(closed).toBe(false)
+    list.resolve()
+    const result = await close
+    expect(result.result?.block).not.toBe(true)
+    expect(bd.calls.map((call) => call.args.slice(0, 2).join(" "))).toContain("update p-1")
+  })
+
+  test("a migration that left work is retried by a bd command a minute later", async () => {
+    let clock = 1_000_000
+    const bd = ledger(rows(), 2)
+    const tasks: Array<Promise<unknown>> = []
+    const f = setup({ pinFor: () => store, run: bd.run, detach: (task) => void tasks.push(task), now: () => clock })
+    await f.emit("session_start", { type: "session_start", reason: "resume" }, ctxFor(ROOT))
+    await Promise.all(tasks.splice(0))
+    const lists = () => bd.calls.filter((call) => call.args[0] === "list").length
+    expect(lists()).toBe(1)
+    await f.bash("bd show p-1")
+    expect(lists()).toBe(1)
+    clock += 61_000
+    await f.bash("bd show p-1")
+    await Promise.all(tasks.splice(0))
+    expect(lists()).toBe(2)
+    expect(bd.calls.filter((call) => call.args[0] === "heartbeat").map((call) => call.args[1])).toEqual(["p-1", "p-2"])
   })
 })
 

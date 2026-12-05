@@ -141,6 +141,21 @@ export function internalWriteOwner(): string {
 export const runBdResult: BdRun = (cwd, args, deadline, env) => runBdAs(internalWriteOwner(), cwd, args, deadline, env)
 
 /**
+ * Hold the embedded write lock of the store `env` names while `task` runs; the runner `task` gets joins
+ * that hold, so its writes run back to back. Returns why the hold could not be taken.
+ */
+export async function holdStoreWrites(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  deadline: number,
+  task: (run: BdRun) => Promise<void>,
+): Promise<string | undefined> {
+  const owner = internalWriteOwner()
+  const held = await withEmbeddedWriteLock(cwd, owner, () => task((runCwd, args, runDeadline, runEnv) => runBdAs(owner, runCwd, args, runDeadline, runEnv)), env, deadline)
+  return held.kind === "failed" ? boundedFailure(held.reason) : undefined
+}
+
+/**
  * {@link runBdResult} with a caller-chosen lock owner. A write under an owner that already holds
  * the store (inside `withEmbeddedWriteLock` with the same owner) joins that hold instead of
  * waiting behind it, so one caller can keep the store across a read and several writes.

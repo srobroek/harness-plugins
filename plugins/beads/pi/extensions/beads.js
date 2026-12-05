@@ -3430,6 +3430,11 @@ function internalWriteOwner() {
   return `beads-plugin-run-v2-${randomUUID()}`;
 }
 var runBdResult = (cwd, args, deadline, env) => runBdAs(internalWriteOwner(), cwd, args, deadline, env);
+async function holdStoreWrites(cwd, env, deadline, task) {
+  const owner = internalWriteOwner();
+  const held = await withEmbeddedWriteLock(cwd, owner, () => task((runCwd, args, runDeadline, runEnv) => runBdAs(owner, runCwd, args, runDeadline, runEnv)), env, deadline);
+  return held.kind === "failed" ? boundedFailure(held.reason) : undefined;
+}
 async function runBdAs(owner, cwd, args, deadline, env) {
   const execute = () => spawnBd(cwd, args, deadline, env);
   let result;
@@ -3741,47 +3746,128 @@ function claimEnvironment(claim, base) {
 
 // plugins/beads/opencode/src/legacy-claims.ts
 var listInProgressArgs = () => ["list", "--status", "in_progress", "--limit", "0", "--json"];
-function legacyClaimMoves(rows, actor, host) {
+var reassignArgs = (move) => [
+  "update",
+  move.id,
+  "--assignee",
+  move.to,
+  "--if-assignee",
+  move.from,
+  "--if-status",
+  "in_progress"
+];
+var nonblank = (value) => typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+function needsNode(rows, legacy) {
+  return rows.some((row) => {
+    const record = row;
+    const assignee = record?.assignee;
+    if (typeof assignee !== "string" || assignee !== legacy && !assignee.startsWith(`${legacy}/`))
+      return false;
+    return nonblank(record?.lease_granted_node) !== undefined;
+  });
+}
+function refusal2(assignee, granted, node, host, recorded) {
+  if (assignee.split("/")[1] === host)
+    return { reason: `the actor without a host also reads as an actor of this machine (${host})`, retry: false };
+  if (granted === undefined)
+    return recorded.includes(assignee) ? undefined : { reason: "bd recorded no granting node, and this machine kept no record of that actor", retry: false };
+  if (node === undefined)
+    return { reason: `bd names ${granted} as the granting node, and this machine's bd node id could not be read`, retry: true };
+  if (granted !== node)
+    return { reason: `bd names ${granted} as the granting node, not ${node === "" ? "this unnamed node" : node}`, retry: false };
+  return;
+}
+function planLegacyClaims(rows, actor, host, node, evidence) {
+  const plan = { moves: [], refused: [], renewals: [] };
   const legacy = legacyActor(actor, host);
   if (legacy === undefined || !Array.isArray(rows))
-    return [];
-  const moves = [];
+    return plan;
+  const under = (assignee, base) => assignee === base || evidence.descendants && assignee.startsWith(`${base}/`);
   for (const row of rows) {
     if (row === null || typeof row !== "object" || typeof row.id !== "string" || row.status !== "in_progress")
       continue;
     const assignee = row.assignee;
-    if (typeof assignee !== "string" || assignee !== legacy && !assignee.startsWith(`${legacy}/`))
+    if (typeof assignee !== "string")
       continue;
-    const granted = row.lease_granted_node;
-    if (typeof granted === "string" && granted !== "" && granted !== host)
+    if (under(assignee, actor)) {
+      if (nonblank(row.lease_expires_at) === undefined)
+        plan.renewals.push({ id: row.id, actor: assignee });
       continue;
-    moves.push({ id: row.id, from: assignee, to: `${actor}${assignee.slice(legacy.length)}` });
+    }
+    if (!under(assignee, legacy))
+      continue;
+    const move = { id: row.id, from: assignee, to: `${actor}${assignee.slice(legacy.length)}` };
+    const refused = refusal2(assignee, nonblank(row.lease_granted_node), node, host, evidence.recorded);
+    if (refused === undefined)
+      plan.moves.push(move);
+    else
+      plan.refused.push({ ...move, ...refused });
   }
-  return moves;
+  return plan;
+}
+async function effectiveNodeId(run, cwd, deadline, env) {
+  const fromEnv = nonblank(env.BEADS_NODE_ID);
+  if (fromEnv !== undefined)
+    return fromEnv;
+  const read = await run(cwd, ["config", "get", "node_id", "--json"], deadline, env);
+  if (!("output" in read))
+    return;
+  const value = envelopeData(parseTrailingJson(read.output))?.value;
+  return typeof value === "string" ? value.trim() : undefined;
+}
+function migrationSettled(migration) {
+  return migration.failure === undefined && migration.failures.length === 0 && migration.refused.every((claim) => !claim.retry);
 }
 async function migrateLegacyClaims(input) {
-  const { actor, host, store, run, deadline, base } = input;
-  const result = { moved: [], failures: [] };
-  if (legacyActor(actor, host) === undefined)
+  const { actor, host, store, run, deadline, base, evidence } = input;
+  const hold = input.hold ?? (async (_cwd, _env, _deadline, task) => void await task(run));
+  const result = { moved: [], renewed: [], refused: [], failures: [] };
+  const legacy = legacyActor(actor, host);
+  if (legacy === undefined)
     return result;
   const cwd = dirname6(store);
-  const listed = await run(cwd, listInProgressArgs(), deadline, claimEnvironment({ actor, store }, base));
+  const listEnv = claimEnvironment({ actor, store }, base);
+  const listed = await run(cwd, listInProgressArgs(), deadline, listEnv);
   if (!("output" in listed))
     return { ...result, failure: listed.failure };
   const rows = envelopeData(parseTrailingJson(listed.output));
   if (!Array.isArray(rows))
     return { ...result, failure: "bd list returned malformed data" };
-  for (const move of legacyClaimMoves(rows, actor, host)) {
-    const env = claimEnvironment({ actor: move.to, store }, base);
-    const reassigned = await run(cwd, ["update", move.id, "--assignee", move.to, "--if-assignee", move.from], deadline, env);
-    if (!("output" in reassigned)) {
-      result.failures.push({ move, failure: reassigned.failure });
-      continue;
+  const node = needsNode(rows, legacy) ? await effectiveNodeId(run, cwd, deadline, listEnv) : "";
+  const plan = planLegacyClaims(rows, actor, host, node, evidence);
+  result.refused = plan.refused;
+  const renew = async (held, claim, env) => {
+    let failure;
+    for (let attempt = 0;attempt < 2; attempt++) {
+      const renewed = await held(cwd, ["heartbeat", claim.id], deadline, env);
+      if ("output" in renewed)
+        return;
+      failure = renewed.failure;
     }
-    result.moved.push(move);
-    const renewed = await run(cwd, ["heartbeat", move.id], deadline, env);
-    if (!("output" in renewed))
-      result.failures.push({ move, failure: `reassigned, but the lease was not renewed: ${renewed.failure}` });
+    return failure;
+  };
+  for (const move of plan.moves) {
+    const env = claimEnvironment({ actor: move.to, store }, base);
+    const unheld = await hold(cwd, env, deadline, async (held) => {
+      const reassigned = await held(cwd, reassignArgs(move), deadline, env);
+      if (!("output" in reassigned)) {
+        result.failures.push({ id: move.id, actor: move.from, failure: reassigned.failure });
+        return;
+      }
+      result.moved.push(move);
+      const failure = await renew(held, { id: move.id, actor: move.to }, env);
+      if (failure !== undefined)
+        result.failures.push({ id: move.id, actor: move.to, failure: `reassigned, but the lease was not renewed: ${failure}` });
+    });
+    if (unheld !== undefined)
+      result.failures.push({ id: move.id, actor: move.from, failure: unheld });
+  }
+  for (const claim of plan.renewals) {
+    const failure = await renew(run, claim, claimEnvironment({ actor: claim.actor, store }, base));
+    if (failure === undefined)
+      result.renewed.push(claim);
+    else
+      result.failures.push({ id: claim.id, actor: claim.actor, failure: `the lease was not renewed: ${failure}` });
   }
   return result;
 }
@@ -3789,8 +3875,12 @@ function legacyMigrationNotice(migration, actor) {
   const parts = [];
   if (migration.moved.length > 0)
     parts.push(`moved ${migration.moved.map((move) => move.id).join(", ")} from the actor without a host to ${actor}`);
-  for (const { move, failure } of migration.failures)
-    parts.push(`${move.id} (held by ${move.from}): ${failure}`);
+  if (migration.renewed.length > 0)
+    parts.push(`renewed the lease of ${migration.renewed.map((claim) => claim.id).join(", ")}`);
+  for (const claim of migration.refused)
+    parts.push(`${claim.id} stays with ${claim.from}: ${claim.reason}. If this machine made that claim, move it with \`bd update ${claim.id} --assignee ${claim.to} --if-assignee ${claim.from} --if-status in_progress\`, then \`bd heartbeat ${claim.id}\` as ${claim.to}`);
+  for (const { id, actor: holder, failure } of migration.failures)
+    parts.push(`${id} (held by ${holder}): ${failure}`);
   return parts.length === 0 ? undefined : `Beads claims from before actors named the host: ${parts.join("; ")}`;
 }
 
@@ -4565,6 +4655,9 @@ function sessionLineage(session, readHeader = readSessionHeader, maxDepth = MAX_
 function piActor(lineage, host = actorHost()) {
   const segments = lineage.map((id) => SAFE_SEGMENT.test(id) ? id : id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 128) || "session");
   return `pi/${host}/${segments.join("/")}`;
+}
+function actorCovers(actor, assignee) {
+  return assignee === actor || assignee.startsWith(`${actor}/`);
 }
 var SUBAGENT_CHILD_ENV = "PI_SUBAGENT_CHILD";
 function isSubagentChild(input) {
@@ -5995,6 +6088,8 @@ async function keptAlive(task) {
   }
 }
 var RESUMABLE_STARTS = new Set(["startup", "reload", "resume"]);
+var MIGRATION_RETRY_MS = 60000;
+var BD_WORD2 = /(?:^|[^\w.-])bd(?=$|[^\w.-])/;
 var BEADS_PI_TOOLS = ["beads_preflight", OVERVIEW_TOOL, FORMULAS_TOOL, SLICE_TOOL];
 function isInside(file, directory) {
   const real = (path) => {
@@ -6058,8 +6153,11 @@ function setupBeadsPi(pi, deps = {}) {
   const skillsDirectory = deps.skillsDirectory ?? join11(EXTENSION_DIR, "../skills");
   pi.on("session_start", (event, ctx) => {
     surfaceCwd = ctx.cwd;
-    if (RESUMABLE_STARTS.has(event.reason))
-      detach(migrateResumed(ctx));
+    if (RESUMABLE_STARTS.has(event.reason)) {
+      const { actor, child } = identityOf(ctx);
+      if (!child)
+        startMigration(actor, ctx.cwd, (message, type) => ctx.ui.notify(message, type));
+    }
   });
   pi.on("before_agent_start", (event, ctx) => {
     surfaceCwd = ctx.cwd;
@@ -6091,25 +6189,60 @@ function setupBeadsPi(pi, deps = {}) {
   const detach = deps.detach ?? ((task) => {
     task.catch((error) => console.error("srobroek.beads: claim migration failed", error));
   });
-  const migrateResumed = async (ctx) => {
-    const { actor, child } = identityOf(ctx);
-    if (child)
-      return;
-    const env = actorEnvironment(pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor), actor);
-    const store = bdStoreDir(ctx.cwd, env);
+  const migrations = new Map;
+  const retries = new Map;
+  const migrateResumed = async (actor, cwd, notify) => {
+    retries.delete(actor);
+    const env = actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), actor);
+    const store = bdStoreDir(cwd, env);
     if (store === undefined)
       return;
-    const host = actorHost(deps.env ?? process.env);
-    const migration = await migrateLegacyClaims({ actor, host, store, run: deps.run ?? runBdResult, deadline: now() + RELEASE_CEILING_MS, base: env });
+    const migration = await migrateLegacyClaims({
+      actor,
+      host: actorHost(deps.env ?? process.env),
+      store,
+      run: deps.run ?? runBdResult,
+      deadline: now() + RELEASE_CEILING_MS,
+      base: env,
+      evidence: { recorded: [], descendants: true },
+      hold: deps.run === undefined ? holdStoreWrites : undefined
+    });
+    if (!migrationSettled(migration))
+      retries.set(actor, { at: now() + MIGRATION_RETRY_MS, cwd, notify });
     const notice = legacyMigrationNotice(migration, actor);
     if (notice !== undefined)
-      ctx.ui.notify(notice, migration.failures.length > 0 ? "warning" : "info");
+      notify(notice, migration.failures.length > 0 || migration.refused.length > 0 ? "warning" : "info");
+  };
+  const startMigration = (actor, cwd, notify) => {
+    if (migrations.has(actor))
+      return;
+    const task = migrateResumed(actor, cwd, notify).finally(() => migrations.delete(actor));
+    migrations.set(actor, task);
+    detach(task);
+  };
+  const joinMigrations = async (actor, command) => {
+    if (!BD_WORD2.test(command))
+      return;
+    for (const [root, retry] of retries)
+      if (actorCovers(root, actor) && now() >= retry.at)
+        startMigration(root, retry.cwd, retry.notify);
+    const running = [...migrations].filter(([root]) => actorCovers(root, actor)).map(([, task]) => task);
+    if (running.length === 0)
+      return;
+    let timer;
+    const budget = new Promise((resolve) => {
+      timer = setTimeout(resolve, TOOL_CALL_BUDGET_MS);
+      timer.unref?.();
+    });
+    await Promise.race([Promise.allSettled(running), budget]);
+    clearTimeout(timer);
   };
   const gateBash = async (input, callID, ctx) => {
     const command = input.command;
     if (typeof command !== "string" || command.trim() === "")
       return;
     const { actor } = identityOf(ctx);
+    await joinMigrations(actor, command);
     const cwd = ctx.cwd;
     const selection = selectStore(cwd, baseEnv(), cachedPinFor);
     const decision = await decideShell(command, cwd, {

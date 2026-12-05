@@ -78,15 +78,18 @@ describe("a session resumed across the upgrade", () => {
     ])
   })
 
-  test("a resumed Claude session moves its subagents' pre-upgrade claims at session start", async () => {
+  test("a resumed Claude session moves its subagents' pre-upgrade claims this node granted at session start", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "beads-claude-resume-"))
     mkdirSync(join(cwd, ".beads"))
     const calls: string[][] = []
     const run: BdRun = async (_cwd, args) => {
       calls.push(args)
+      const lease = { lease_expires_at: "2026-12-05T12:00:00Z" }
       const rows = [
-        { id: "p-1", status: "in_progress", assignee: "claude/s/explore/a" },
-        { id: "p-2", status: "in_progress", assignee: "claude/other/explore/a" },
+        { id: "p-1", status: "in_progress", assignee: "claude/s/explore/a", lease_granted_node: "pace", ...lease },
+        { id: "p-2", status: "in_progress", assignee: "claude/other/explore/a", lease_granted_node: "pace", ...lease },
+        // The hook keeps no record of old actors, so a lease without a granting node stays.
+        { id: "p-3", status: "in_progress", assignee: "claude/s/explore/b", ...lease },
       ]
       return { output: args[0] === "list" ? JSON.stringify(rows) : "" }
     }
@@ -94,10 +97,11 @@ describe("a session resumed across the upgrade", () => {
       const env = { PATH: process.env.PATH, BEADS_NODE_ID: "pace" }
       const notice = await migrateResumedSubagentClaims({ source: "resume", session_id: "s" }, cwd, env, { run })
       expect(calls.slice(1)).toEqual([
-        ["update", "p-1", "--assignee", "claude/pace/s/explore/a", "--if-assignee", "claude/s/explore/a"],
+        ["update", "p-1", "--assignee", "claude/pace/s/explore/a", "--if-assignee", "claude/s/explore/a", "--if-status", "in_progress"],
         ["heartbeat", "p-1"],
       ])
       expect(notice).toContain("moved p-1")
+      expect(notice).toContain("p-3 stays with claude/s/explore/b")
       calls.length = 0
       expect(await migrateResumedSubagentClaims({ source: "startup", session_id: "s" }, cwd, env, { run })).toBeUndefined()
       expect(calls).toEqual([])

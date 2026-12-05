@@ -3848,6 +3848,11 @@ function internalWriteOwner() {
   return `beads-plugin-run-v2-${randomUUID()}`;
 }
 var runBdResult = (cwd, args, deadline, env) => runBdAs(internalWriteOwner(), cwd, args, deadline, env);
+async function holdStoreWrites(cwd, env, deadline, task) {
+  const owner = internalWriteOwner();
+  const held = await withEmbeddedWriteLock(cwd, owner, () => task((runCwd, args, runDeadline, runEnv) => runBdAs(owner, runCwd, args, runDeadline, runEnv)), env, deadline);
+  return held.kind === "failed" ? boundedFailure(held.reason) : undefined;
+}
 async function runBdAs(owner, cwd, args, deadline, env) {
   const execute = () => spawnBd(cwd, args, deadline, env);
   let result;
@@ -4912,12 +4917,15 @@ class Heartbeats {
   #clock;
   #beat;
   #observer;
+  #fenced = new Set;
   constructor(beat, clock = realClock, observer = () => {}) {
     this.#beat = beat;
     this.#clock = clock;
     this.#observer = observer;
   }
   run(sessionID, leases, now = false) {
+    if (this.#fenced.has(sessionID))
+      return;
     const prefix = `${sessionID}\x00`;
     for (const key of [...timers().keys()]) {
       if (key.startsWith(prefix) && leases[key.slice(prefix.length)] === undefined)
@@ -4939,6 +4947,22 @@ class Heartbeats {
     for (const key of [...timers().keys()])
       if (key.startsWith(prefix))
         this.#stop(key);
+  }
+  async fence(sessionID) {
+    this.#fenced.add(sessionID);
+    const prefix = `${sessionID}\x00`;
+    const running = [];
+    for (const [key, entry] of [...timers()]) {
+      if (!key.startsWith(prefix))
+        continue;
+      if (entry.inflight !== undefined)
+        running.push(entry.inflight);
+      this.#stop(key);
+    }
+    await Promise.allSettled(running);
+    return () => {
+      this.#fenced.delete(sessionID);
+    };
   }
   active(sessionID, key) {
     return timers().has(timerKey(sessionID, key));
@@ -4962,11 +4986,15 @@ class Heartbeats {
     if (entry === undefined || entry.running)
       return;
     entry.running = true;
-    try {
-      await this.#beat(sessionID, key, lease);
-    } finally {
-      entry.running = false;
-    }
+    const beat = (async () => {
+      try {
+        await this.#beat(sessionID, key, lease);
+      } finally {
+        entry.running = false;
+      }
+    })();
+    entry.inflight = beat;
+    await beat;
   }
 }
 
@@ -5035,23 +5063,64 @@ class IdleReports {
 // plugins/beads/opencode/src/legacy-claims.ts
 import { dirname as dirname7 } from "path";
 var listInProgressArgs = () => ["list", "--status", "in_progress", "--limit", "0", "--json"];
-function legacyClaimMoves(rows, actor, host) {
+var reassignArgs = (move) => [
+  "update",
+  move.id,
+  "--assignee",
+  move.to,
+  "--if-assignee",
+  move.from,
+  "--if-status",
+  "in_progress"
+];
+var nonblank = (value) => typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+function needsNode(rows, legacy) {
+  return rows.some((row) => {
+    const record = row;
+    const assignee = record?.assignee;
+    if (typeof assignee !== "string" || assignee !== legacy && !assignee.startsWith(`${legacy}/`))
+      return false;
+    return nonblank(record?.lease_granted_node) !== undefined;
+  });
+}
+function refusal2(assignee, granted, node, host, recorded) {
+  if (assignee.split("/")[1] === host)
+    return { reason: `the actor without a host also reads as an actor of this machine (${host})`, retry: false };
+  if (granted === undefined)
+    return recorded.includes(assignee) ? undefined : { reason: "bd recorded no granting node, and this machine kept no record of that actor", retry: false };
+  if (node === undefined)
+    return { reason: `bd names ${granted} as the granting node, and this machine's bd node id could not be read`, retry: true };
+  if (granted !== node)
+    return { reason: `bd names ${granted} as the granting node, not ${node === "" ? "this unnamed node" : node}`, retry: false };
+  return;
+}
+function planLegacyClaims(rows, actor, host, node, evidence) {
+  const plan = { moves: [], refused: [], renewals: [] };
   const legacy = legacyActor(actor, host);
   if (legacy === undefined || !Array.isArray(rows))
-    return [];
-  const moves = [];
+    return plan;
+  const under = (assignee, base) => assignee === base || evidence.descendants && assignee.startsWith(`${base}/`);
   for (const row of rows) {
     if (row === null || typeof row !== "object" || typeof row.id !== "string" || row.status !== "in_progress")
       continue;
     const assignee = row.assignee;
-    if (typeof assignee !== "string" || assignee !== legacy && !assignee.startsWith(`${legacy}/`))
+    if (typeof assignee !== "string")
       continue;
-    const granted = row.lease_granted_node;
-    if (typeof granted === "string" && granted !== "" && granted !== host)
+    if (under(assignee, actor)) {
+      if (nonblank(row.lease_expires_at) === undefined)
+        plan.renewals.push({ id: row.id, actor: assignee });
       continue;
-    moves.push({ id: row.id, from: assignee, to: `${actor}${assignee.slice(legacy.length)}` });
+    }
+    if (!under(assignee, legacy))
+      continue;
+    const move = { id: row.id, from: assignee, to: `${actor}${assignee.slice(legacy.length)}` };
+    const refused = refusal2(assignee, nonblank(row.lease_granted_node), node, host, evidence.recorded);
+    if (refused === undefined)
+      plan.moves.push(move);
+    else
+      plan.refused.push({ ...move, ...refused });
   }
-  return moves;
+  return plan;
 }
 function withMovedClaims(entries, store, moves) {
   const next = {};
@@ -5061,29 +5130,69 @@ function withMovedClaims(entries, store, moves) {
   }
   return next;
 }
+async function effectiveNodeId(run, cwd, deadline, env) {
+  const fromEnv = nonblank(env.BEADS_NODE_ID);
+  if (fromEnv !== undefined)
+    return fromEnv;
+  const read = await run(cwd, ["config", "get", "node_id", "--json"], deadline, env);
+  if (!("output" in read))
+    return;
+  const value = envelopeData(parseTrailingJson(read.output))?.value;
+  return typeof value === "string" ? value.trim() : undefined;
+}
+function migrationSettled(migration) {
+  return migration.failure === undefined && migration.failures.length === 0 && migration.refused.every((claim) => !claim.retry);
+}
 async function migrateLegacyClaims(input) {
-  const { actor, host, store, run, deadline, base } = input;
-  const result = { moved: [], failures: [] };
-  if (legacyActor(actor, host) === undefined)
+  const { actor, host, store, run, deadline, base, evidence } = input;
+  const hold = input.hold ?? (async (_cwd, _env, _deadline, task) => void await task(run));
+  const result = { moved: [], renewed: [], refused: [], failures: [] };
+  const legacy = legacyActor(actor, host);
+  if (legacy === undefined)
     return result;
   const cwd = dirname7(store);
-  const listed = await run(cwd, listInProgressArgs(), deadline, claimEnvironment({ actor, store }, base));
+  const listEnv = claimEnvironment({ actor, store }, base);
+  const listed = await run(cwd, listInProgressArgs(), deadline, listEnv);
   if (!("output" in listed))
     return { ...result, failure: listed.failure };
   const rows = envelopeData(parseTrailingJson(listed.output));
   if (!Array.isArray(rows))
     return { ...result, failure: "bd list returned malformed data" };
-  for (const move of legacyClaimMoves(rows, actor, host)) {
-    const env = claimEnvironment({ actor: move.to, store }, base);
-    const reassigned = await run(cwd, ["update", move.id, "--assignee", move.to, "--if-assignee", move.from], deadline, env);
-    if (!("output" in reassigned)) {
-      result.failures.push({ move, failure: reassigned.failure });
-      continue;
+  const node = needsNode(rows, legacy) ? await effectiveNodeId(run, cwd, deadline, listEnv) : "";
+  const plan = planLegacyClaims(rows, actor, host, node, evidence);
+  result.refused = plan.refused;
+  const renew = async (held, claim, env) => {
+    let failure;
+    for (let attempt = 0;attempt < 2; attempt++) {
+      const renewed = await held(cwd, ["heartbeat", claim.id], deadline, env);
+      if ("output" in renewed)
+        return;
+      failure = renewed.failure;
     }
-    result.moved.push(move);
-    const renewed = await run(cwd, ["heartbeat", move.id], deadline, env);
-    if (!("output" in renewed))
-      result.failures.push({ move, failure: `reassigned, but the lease was not renewed: ${renewed.failure}` });
+    return failure;
+  };
+  for (const move of plan.moves) {
+    const env = claimEnvironment({ actor: move.to, store }, base);
+    const unheld = await hold(cwd, env, deadline, async (held) => {
+      const reassigned = await held(cwd, reassignArgs(move), deadline, env);
+      if (!("output" in reassigned)) {
+        result.failures.push({ id: move.id, actor: move.from, failure: reassigned.failure });
+        return;
+      }
+      result.moved.push(move);
+      const failure = await renew(held, { id: move.id, actor: move.to }, env);
+      if (failure !== undefined)
+        result.failures.push({ id: move.id, actor: move.to, failure: `reassigned, but the lease was not renewed: ${failure}` });
+    });
+    if (unheld !== undefined)
+      result.failures.push({ id: move.id, actor: move.from, failure: unheld });
+  }
+  for (const claim of plan.renewals) {
+    const failure = await renew(run, claim, claimEnvironment({ actor: claim.actor, store }, base));
+    if (failure === undefined)
+      result.renewed.push(claim);
+    else
+      result.failures.push({ id: claim.id, actor: claim.actor, failure: `the lease was not renewed: ${failure}` });
   }
   return result;
 }
@@ -5112,7 +5221,9 @@ function readReconcileScope(value) {
   if (typeof record?.actor !== "string" || record.actor === "" || !Array.isArray(record.stores))
     return;
   const stores = record.stores.filter((store) => typeof store === "string" && store !== "");
-  return typeof record.legacy === "string" && record.legacy !== "" ? { actor: record.actor, stores, legacy: record.legacy } : { actor: record.actor, stores };
+  if (typeof record.legacy !== "string" || record.legacy === "")
+    return { actor: record.actor, stores };
+  return record.legacyChecked === true ? { actor: record.actor, stores, legacy: record.legacy, legacyChecked: true } : { actor: record.actor, stores, legacy: record.legacy };
 }
 function withStores(scope, actor, stores, host) {
   let known = [];
@@ -5128,7 +5239,9 @@ function withStores(scope, actor, stores, host) {
   if (added.length === 0 && scope?.actor === actor)
     return scope;
   const next = [...known, ...added];
-  return legacy === undefined ? { actor, stores: next } : { actor, stores: next, legacy };
+  if (legacy === undefined)
+    return { actor, stores: next };
+  return added.length === 0 && scope?.legacyChecked === true ? { actor, stores: next, legacy, legacyChecked: true } : { actor, stores: next, legacy };
 }
 var listHeldArgs = (actor) => ["list", "--assignee", actor, "--status", "in_progress", "--limit", "0", "--json"];
 async function reconcileHeld(scope, run, deadline, base) {
@@ -5506,10 +5619,10 @@ class Lifecycle {
       const next = withStores(stored, actor, stores, host);
       if (next !== stored)
         await this.#deps.ctx.storage.set(key, next);
-      return next.legacy === undefined ? undefined : next;
+      return next.legacy !== undefined && next.legacyChecked !== true;
     });
-    if (resumed !== undefined)
-      await this.#migrateLegacyClaims(sessionID, resumed, host, deadline);
+    if (resumed)
+      await this.#deps.queue(`migrate/${sessionID}`, () => this.#migrateLegacyClaims(sessionID, host, deadline));
     const evicted = await this.#deps.queue(SCOPE_INDEX, async () => {
       const index = readIndex(await this.#deps.ctx.storage.get(SCOPE_INDEX));
       if (index.includes(sessionID))
@@ -5522,44 +5635,69 @@ class Lifecycle {
     for (const id of evicted)
       await this.#deps.ctx.storage.remove(`reconcile/${id}`);
   }
-  async#migrateLegacyClaims(sessionID, scope, host, deadline) {
+  async#migrateLegacyClaims(sessionID, host, deadline) {
     const { ctx, queue, run, env, heartbeats } = this.#deps;
-    heartbeats.pause(sessionID);
-    let complete = true;
-    const moved = [];
-    for (const store of scope.stores) {
-      const migration = await migrateLegacyClaims({ actor: scope.actor, host, store, run, deadline, base: env() });
-      if (migration.failure !== undefined || migration.failures.length > 0)
-        complete = false;
-      if (migration.moved.length > 0)
-        moved.push({ store, moves: migration.moved });
-    }
+    const key = `reconcile/${sessionID}`;
+    const scope = readReconcileScope(await ctx.storage.get(key));
+    const legacy = scope?.legacy;
+    if (scope === undefined || legacy === undefined || scope.legacyChecked === true)
+      return;
     const claimsKey = `claims/${sessionID}`;
     const leaseKey = `leases/${sessionID}`;
-    if (moved.length > 0) {
-      await queue(claimsKey, async () => {
-        const state = readClaimState(await ctx.storage.get(claimsKey));
-        let claims = state.claims;
-        for (const { store, moves } of moved)
-          claims = withMovedClaims(claims, store, moves);
-        const actors = state.actors.includes(scope.actor) ? state.actors : [...state.actors, scope.actor];
-        await ctx.storage.set(claimsKey, { claims, actors });
-      });
-      await queue(leaseKey, async () => {
-        let leases = readLeases(await ctx.storage.get(leaseKey));
-        for (const { store, moves } of moved)
-          leases = withMovedClaims(leases, store, moves);
-        await ctx.storage.set(leaseKey, leases);
-      });
+    const release = await heartbeats.fence(sessionID);
+    let settled = true;
+    let refused = false;
+    try {
+      const moved = [];
+      for (const store of scope.stores) {
+        const migration = await migrateLegacyClaims({
+          actor: scope.actor,
+          host,
+          store,
+          run,
+          deadline,
+          base: env(),
+          evidence: { recorded: [legacy], descendants: false },
+          hold: this.#deps.hold
+        });
+        if (!migrationSettled(migration))
+          settled = false;
+        if (migration.refused.length > 0)
+          refused = true;
+        if (migration.moved.length > 0)
+          moved.push({ store, moves: migration.moved });
+      }
+      if (moved.length > 0) {
+        await queue(claimsKey, async () => {
+          const state = readClaimState(await ctx.storage.get(claimsKey));
+          let claims = state.claims;
+          for (const { store, moves } of moved)
+            claims = withMovedClaims(claims, store, moves);
+          const actors = state.actors.includes(scope.actor) ? state.actors : [...state.actors, scope.actor];
+          await ctx.storage.set(claimsKey, { claims, actors });
+        });
+        await queue(leaseKey, async () => {
+          let leases = readLeases(await ctx.storage.get(leaseKey));
+          for (const { store, moves } of moved) {
+            leases = withMovedClaims(leases, store, moves);
+            for (const move of moves)
+              if (!Object.values(leases).some((lease) => lease.store === store && lease.id === move.id))
+                leases[`${store}\x00${move.id}`] = { id: move.id, actor: move.to, store };
+          }
+          await ctx.storage.set(leaseKey, leases);
+        });
+      }
+    } finally {
+      release();
     }
     heartbeats.run(sessionID, readLeases(await ctx.storage.get(leaseKey)));
-    if (!complete)
+    if (!settled)
       return;
-    const key = `reconcile/${sessionID}`;
     await queue(key, async () => {
       const stored = readReconcileScope(await ctx.storage.get(key));
-      if (stored?.actor === scope.actor && stored.legacy !== undefined)
-        await ctx.storage.set(key, { actor: stored.actor, stores: stored.stores });
+      if (stored?.actor !== scope.actor || stored.legacy === undefined || stored.stores.length !== scope.stores.length)
+        return;
+      await ctx.storage.set(key, refused ? { ...stored, legacyChecked: true } : { actor: stored.actor, stores: stored.stores });
     });
   }
   async#release(sessionID, deadline, ended) {
@@ -7631,6 +7769,7 @@ async function setupBeads(ctx, deps = {}) {
     env: baseEnv,
     queue,
     heartbeats,
+    hold: deps.run === undefined ? holdStoreWrites : undefined,
     nudge: on("beads-stop-nudge"),
     release: on("beads-claim-release"),
     goal: deps.goal ?? (async (sessionID) => ctx.rpc(GoalRpc).get({ sessionID })),

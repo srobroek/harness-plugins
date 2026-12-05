@@ -129,7 +129,7 @@ afterEach(() => {
 let unique = 0
 const sid = (name: string) => `ses_${name}_${++unique}`
 
-type Row = { status: string; assignee?: string; store?: string }
+type Row = { status: string; assignee?: string; store?: string; lease_granted_node?: string }
 
 /** A bd stand-in that remembers who holds what, like the ledger would. */
 function ledger(rows: Record<string, Row> = {}, fallbackHolder?: string) {
@@ -155,10 +155,12 @@ function ledger(rows: Record<string, Row> = {}, fallbackHolder?: string) {
       return { output: JSON.stringify({ data: held.map(([rowId, row]) => ({ id: rowId, issue_type: "task", ...row })), schema_version: 1 }) }
     }
     if (verb === "update" && args.includes("--assignee")) {
-      // A guarded reassign applies only while the row is still held by its --if-assignee, as bd's does.
+      // A guarded reassign applies only while the row is still held, in the status named, by its --if-assignee, as bd's does.
       const row = rows[id]
-      if (row === undefined || (row.assignee ?? "") !== args[args.indexOf("--if-assignee") + 1]) return { failure: "bd exited with code 13: guard mismatch" }
-      rows[id] = { ...row, assignee: args[args.indexOf("--assignee") + 1] as string }
+      const flag = (name: string) => args[args.indexOf(name) + 1]
+      if (row === undefined || (row.assignee ?? "") !== flag("--if-assignee") || (args.includes("--if-status") && row.status !== flag("--if-status")))
+        return { failure: "bd exited with code 13: guard mismatch" }
+      rows[id] = { ...row, assignee: flag("--assignee") as string }
       return { output: "null" }
     }
     if (verb === "update" && args.includes("--status")) {
@@ -171,6 +173,8 @@ function ledger(rows: Record<string, Row> = {}, fallbackHolder?: string) {
       return { output: "null" }
     }
     if (verb === "heartbeat") return { output: JSON.stringify({ data: { id }, schema_version: 1 }) }
+    // No bd node id is set on this machine.
+    if (verb === "config") return { output: JSON.stringify({ data: { key: "node_id", value: "" }, schema_version: 1 }) }
     return { output: "null" }
   }
   return { run, calls, rows, hold }
@@ -1265,37 +1269,87 @@ describe("the reconcile record of a subagent", () => {
   const hidden = "c() { bd update proj-3 --claim; }; c"
   const recordOf = (t: Awaited<ReturnType<typeof start>>, id: string) => t.fake.storage.get(`reconcile/${id}`)
 
-  test("under the pre-upgrade actor moves the live claims to the host-qualified actor before the next shell call", async () => {
+  /** A subagent whose plugin storage, on this host, still names its pre-upgrade actor. */
+  async function resumedChild(proj3: Partial<Row> = {}, rows: Record<string, Row> = {}, run?: (bd: ReturnType<typeof ledger>) => BdRun) {
     const parent = sid("parent")
     const child = sid("child")
     const mine = `opencode/testhost/${parent}/general/${child}`
     const legacy = `opencode/${parent}/general/${child}`
-    const bd = ledger({ "proj-3": { status: "in_progress", assignee: legacy }, "proj-4": { status: "in_progress", assignee: `opencode/${parent}/general/other` } })
-    const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: bd.run })
+    const bd = ledger({ "proj-3": { status: "in_progress", assignee: legacy, ...proj3 }, ...rows })
+    const t = await start([{ id: parent }, { id: child, parentID: parent }], { run: run === undefined ? bd.run : run(bd) })
     mkdirSync(join(t.directory, ".beads"))
     // The store as the plugin records it for a shell call in the session directory.
     const store = join(t.directory, ".beads")
     const key = `${store}\0proj-3`
-    // What the plugin stored for this subagent before the upgrade, on this host.
     t.fake.storage.set(`reconcile/${child}`, { actor: legacy, stores: [store] })
     t.fake.storage.set(`claims/${child}`, { claims: { [key]: { id: "proj-3", actor: legacy, store } }, actors: [legacy] })
     t.fake.storage.set(`leases/${child}`, { [key]: { id: "proj-3", actor: legacy, store } })
+    const lists = () => bd.calls.filter((args) => args[0] === "list").length
+    return { child, mine, legacy, bd, t, store, key, lists }
+  }
+
+  test("under the pre-upgrade actor moves the live claims to the host-qualified actor before the next shell call", async () => {
+    const { child, mine, legacy, bd, t, store, key, lists } = await resumedChild(
+      {},
+      { "proj-4": { status: "in_progress", assignee: `opencode/${sid("parent")}/general/other` } },
+    )
     await t.shell(child, "bd show proj-3", "shown")
-    expect(bd.calls).toContainEqual(["update", "proj-3", "--assignee", mine, "--if-assignee", legacy])
+    expect(bd.calls).toContainEqual(["update", "proj-3", "--assignee", mine, "--if-assignee", legacy, "--if-status", "in_progress"])
     expect(bd.rows["proj-3"]?.assignee).toBe(mine)
     // Another session's pre-upgrade claim is not this one's.
-    expect(bd.rows["proj-4"]?.assignee).toBe(`opencode/${parent}/general/other`)
+    expect(bd.rows["proj-4"]?.assignee).toContain("/general/other")
     expect(t.fake.storage.get(`claims/${child}`)).toEqual({ claims: { [key]: { id: "proj-3", actor: mine, store } }, actors: [legacy, mine] })
     expect(t.fake.storage.get(`leases/${child}`)).toEqual({ [key]: { id: "proj-3", actor: mine, store } })
     expect(recordOf(t, child)).toEqual({ actor: mine, stores: [store] })
     // Done once: the next call lists nothing more.
-    const lists = () => bd.calls.filter((args) => args[0] === "list").length
     const before = lists()
     await t.shell(child, "bd show proj-3", "shown")
     expect(lists()).toBe(before)
     // Its end releases the claim as the actor bd now names.
     await t.emit("session.execution.succeeded", child)
     expect(bd.rows["proj-3"]).toEqual({ status: "open" })
+    await t.cleanup()
+  })
+
+  test("keeps the pre-upgrade actor for a claim another node granted, stops rescanning, and still releases it at the end", async () => {
+    const { child, mine, legacy, bd, t, store, lists } = await resumedChild({ lease_granted_node: "elsewhere" })
+    await t.shell(child, "bd show proj-3", "shown")
+    expect(bd.calls.some((args) => args[0] === "update" && args.includes("--assignee"))).toBe(false)
+    expect(bd.rows["proj-3"]?.assignee).toBe(legacy)
+    expect(recordOf(t, child)).toEqual({ actor: mine, stores: [store], legacy, legacyChecked: true })
+    const before = lists()
+    await t.shell(child, "bd show proj-3", "shown")
+    expect(lists()).toBe(before)
+    await t.emit("session.execution.succeeded", child)
+    expect(bd.rows["proj-3"]).toEqual({ status: "open" })
+    await t.cleanup()
+  })
+
+  test("waits for a renewal already running under the old actor before it reassigns, so that renewal cannot drop the moved lease", async () => {
+    const gate = Promise.withResolvers<void>()
+    const order: string[] = []
+    const { child, mine, legacy, t, key, store } = await resumedChild({}, {}, (bd) => async (cwd, args, deadline, env) => {
+      if (args[0] === "heartbeat" && env.BD_ACTOR === legacy) {
+        order.push("beat")
+        await gate.promise
+        order.push("beat-done")
+        // bd refuses a renewal by anyone but the holder.
+        return bd.rows["proj-3"]?.assignee === legacy ? { output: "" } : { failure: `bd exited with code 1: issue already claimed by ${mine}` }
+      }
+      if (args[0] === "update" && args.includes("--assignee")) order.push("reassign")
+      return bd.run(cwd, args, deadline, env)
+    })
+    await t.emit("session.execution.started", child, {}, false)
+    expect(order).toEqual(["beat"])
+    const call = t.shell(child, "bd show proj-3", "shown")
+    await Bun.sleep(50)
+    expect(order).toEqual(["beat"])
+    gate.resolve()
+    await call
+    await t.settle()
+    expect(order.slice(0, 3)).toEqual(["beat", "beat-done", "reassign"])
+    expect(t.fake.storage.get(`leases/${child}`)).toEqual({ [key]: { id: "proj-3", actor: mine, store } })
+    expect(t.synthetics()).toEqual([])
     await t.cleanup()
   })
 

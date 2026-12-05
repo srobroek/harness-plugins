@@ -34,6 +34,7 @@ import {
   type BdRun,
   EMBEDDED_PIN_ENV,
   environmentForCommand,
+  holdStoreWrites,
   lifecycleBdEnvironment,
   runBdResult,
   staleSkipNotice,
@@ -195,6 +196,8 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     env: baseEnv,
     queue,
     heartbeats,
+    // An injected bd runner takes no real store lock.
+    hold: deps.run === undefined ? holdStoreWrites : undefined,
     nudge: on("beads-stop-nudge"),
     release: on("beads-claim-release"),
     goal: deps.goal ?? (async (sessionID) => ctx.rpc(GoalRpc).get({ sessionID })),

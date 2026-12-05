@@ -17,7 +17,7 @@
 import { randomUUID } from "node:crypto"
 import { appendFileSync } from "node:fs"
 import { actorHost } from "@srobroek/opencode-lib/beads-host"
-import { type BdRun, bdStoreDir, lifecycleBdEnvironment, runBdResult } from "./gate-admission.ts"
+import { type BdRun, bdStoreDir, holdStoreWrites, lifecycleBdEnvironment, runBdResult } from "./gate-admission.ts"
 import { legacyMigrationNotice, migrateLegacyClaims } from "./legacy-claims.ts"
 import { readPrime } from "./prime.ts"
 import { type StartDeps, sessionStartAdvisories } from "./session-start.ts"
@@ -150,7 +150,9 @@ const RESUMED_SOURCES: ReadonlySet<string> = new Set(["resume", "compact"])
 /**
  * A resumed session's subagents may have claimed before actors named the host. Their live
  * claims, under `claude/<session>/`, move to `claude/<host>/<session>/`, so bd lets the
- * subagents close them. Returns the notice for the session context, if any.
+ * subagents close them. The hook keeps no record of old actors, so a claim moves only when bd
+ * names this node as its granting node; the others stay, and the notice names the manual move.
+ * A lease a move dropped is renewed on the next resume. Returns the notice for the session context, if any.
  */
 export async function migrateResumedSubagentClaims(
   input: HookInput,
@@ -164,7 +166,16 @@ export async function migrateResumedSubagentClaims(
   if (store === undefined) return undefined
   const host = actorHost(env)
   const actor = `claude/${host}/${input.session_id}`
-  const migration = await migrateLegacyClaims({ actor, host, store, run: deps.run ?? runBdResult, deadline: Date.now() + TOOL_CALL_BUDGET_MS, base })
+  const migration = await migrateLegacyClaims({
+    actor,
+    host,
+    store,
+    run: deps.run ?? runBdResult,
+    deadline: Date.now() + TOOL_CALL_BUDGET_MS,
+    base,
+    evidence: { recorded: [], descendants: true },
+    hold: deps.run === undefined ? holdStoreWrites : undefined,
+  })
   return legacyMigrationNotice(migration, actor)
 }
 

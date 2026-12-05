@@ -71,14 +71,27 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    `<host>` is `BEADS_NODE_ID`, else the short hostname, so a lease shows which machine
    holds it. A claim made before actors named the host moves to the new actor the next
    time its session runs. After the move, bd lets the session close it. The plugin reassigns the claim
-   with `bd update ID --assignee NEW --if-assignee OLD`. The reassign drops the lease,
-   which a `bd heartbeat ID` as NEW takes back.
+   with `bd update ID --assignee NEW --if-assignee OLD --if-status in_progress`. The reassign drops
+   the lease, which a `bd heartbeat ID` as NEW takes back under the same write-lock hold. No other
+   actor can take the claim in between: bd refuses its `--claim`, a plain `--assignee` and
+   `bd reclaim`. A later scan renews a moved claim that still has no lease.
 
-   Only claims of the session's own old actor and of its descendants move. The old actor
-   is the session's actor without this machine's host segment. A lease whose
-   `lease_granted_node` names another node stays. The trigger depends on the harness:
+   Only claims of the session's own old actor and of its descendants are candidates. The old
+   actor is the session's actor without this machine's host segment. A candidate moves only on
+   positive evidence that this machine made it:
+   - bd names this node as the lease's granting node (`lease_granted_node`). This node is
+     `BEADS_NODE_ID`, else bd's per-machine `node_id` config.
+   - The plugin storage of this host recorded that exact old actor for the session. Only
+     OpenCode has such a record.
+
+   A candidate whose old actor also reads as an actor of this machine stays. That collision
+   occurs when the host label equals the root session id. A claim that stays keeps its old actor,
+   and the notice names the command that moves it by hand. Without a bd node id, pi and Claude Code move nothing. The
+   trigger depends on the harness:
    - OpenCode: a subagent's first shell call, if its reconcile record names the old actor.
-   - pi: a root session's start, reload or resume. Its children's claims move with it.
+     The plugin first waits for any lease renewal that is still running.
+   - pi: a root session's start, reload or resume. Its children's claims move with it. Its first
+     `bd` command waits for the move, and a `bd` command retries an unfinished move after a minute.
    - Claude Code: `SessionStart` of a resumed session, for the claims of its subagents.
 
    Until a claim moves, the session's end also lists it under the old actor, on the same

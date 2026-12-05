@@ -19,8 +19,8 @@ import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-li
 import { type TSchema, Type } from "typebox"
 import { contentionAdvisory } from "../opencode/src/claims.ts"
 import { FORMULAS_DESCRIPTION, FORMULAS_INPUT, FORMULAS_TOOL, runFormulas } from "../opencode/src/formulas.ts"
-import { type BdRun, bdStoreDir, runBdResult } from "../opencode/src/gate-admission.ts"
-import { legacyMigrationNotice, migrateLegacyClaims } from "../opencode/src/legacy-claims.ts"
+import { type BdRun, bdStoreDir, holdStoreWrites, runBdResult } from "../opencode/src/gate-admission.ts"
+import { legacyMigrationNotice, migrateLegacyClaims, migrationSettled } from "../opencode/src/legacy-claims.ts"
 import {
   NO_CURRENT_EPIC,
   OVERVIEW_DESCRIPTION,
@@ -34,7 +34,7 @@ import { RELEASE_CEILING_MS } from "../opencode/src/release.ts"
 import { actorEnvironment, decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "../opencode/src/shell-gates.ts"
 import { pinnedEnvironment, selectionExports, selectStore, withoutInheritedPin } from "../opencode/src/store-pin.ts"
 import { beadsSurfaceFor } from "../opencode/src/surface.ts"
-import { isSubagentChild, piActor, sessionLineage } from "../shared/pi-session.ts"
+import { actorCovers, isSubagentChild, piActor, sessionLineage } from "../shared/pi-session.ts"
 import { APPLY_NOTE, optionsError, type PreflightDeps, runPreflight, systemDeps } from "../shared/preflight.ts"
 import {
   approvalPrompt,
@@ -105,6 +105,12 @@ export type SessionIdentity = { actor: string; child: boolean }
 
 /** The `session_start` reasons whose session may predate this extension: `new` and `fork` make a fresh session id. */
 const RESUMABLE_STARTS: ReadonlySet<string> = new Set(["startup", "reload", "resume"])
+
+/** How long a claim migration that left work waits before a bash call naming `bd` retries it. */
+const MIGRATION_RETRY_MS = 60_000
+
+/** A `bd` word anywhere in a command, quoted or not. */
+const BD_WORD = /(?:^|[^\w.-])bd(?=$|[^\w.-])/
 
 /** Seams for tests; production passes none. */
 export type BeadsPiDeps = {
@@ -211,7 +217,10 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
 
   pi.on("session_start", (event, ctx) => {
     surfaceCwd = ctx.cwd
-    if (RESUMABLE_STARTS.has(event.reason)) detach(migrateResumed(ctx))
+    if (RESUMABLE_STARTS.has(event.reason)) {
+      const { actor, child } = identityOf(ctx)
+      if (!child) startMigration(actor, ctx.cwd, (message, type) => ctx.ui.notify(message, type))
+    }
   })
   // Each run looks the store up afresh, so a store `bd init` just created shows on the next prompt.
   pi.on("before_agent_start", (event, ctx) => {
@@ -245,27 +254,64 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     ((task: Promise<unknown>) => {
       void task.catch((error) => console.error("srobroek.beads: claim migration failed", error))
     })
+  /** In-flight claim migrations, by the root actor they run for. */
+  const migrations = new Map<string, Promise<void>>()
+  /** Root sessions whose last migration left a move or renewal that may still land, and when to try again. */
+  const retries = new Map<string, { at: number; cwd: string; notify: (message: string, type: "info" | "warning") => void }>()
   /**
    * A started, reloaded or resumed session may have claimed before actors named the host. Its
-   * live claims and its descendants' move to its actor, so bd lets it close them. A subagent
-   * child is covered by its root's move.
+   * live claims and its descendants' move to its actor, so bd lets it close them. pi kept no record
+   * of the old actor, so a claim moves only when bd names this node as its granting node. A
+   * subagent child is covered by its root's move.
    */
-  const migrateResumed = async (ctx: ExtensionContext): Promise<void> => {
-    const { actor, child } = identityOf(ctx)
-    if (child) return
-    const env = actorEnvironment(pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor), actor)
-    const store = bdStoreDir(ctx.cwd, env)
+  const migrateResumed = async (actor: string, cwd: string, notify: (message: string, type: "info" | "warning") => void): Promise<void> => {
+    retries.delete(actor)
+    const env = actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), actor)
+    const store = bdStoreDir(cwd, env)
     if (store === undefined) return
-    const host = actorHost(deps.env ?? process.env)
-    const migration = await migrateLegacyClaims({ actor, host, store, run: deps.run ?? runBdResult, deadline: now() + RELEASE_CEILING_MS, base: env })
+    const migration = await migrateLegacyClaims({
+      actor,
+      host: actorHost(deps.env ?? process.env),
+      store,
+      run: deps.run ?? runBdResult,
+      deadline: now() + RELEASE_CEILING_MS,
+      base: env,
+      evidence: { recorded: [], descendants: true },
+      hold: deps.run === undefined ? holdStoreWrites : undefined,
+    })
+    if (!migrationSettled(migration)) retries.set(actor, { at: now() + MIGRATION_RETRY_MS, cwd, notify })
     const notice = legacyMigrationNotice(migration, actor)
-    if (notice !== undefined) ctx.ui.notify(notice, migration.failures.length > 0 ? "warning" : "info")
+    if (notice !== undefined) notify(notice, migration.failures.length > 0 || migration.refused.length > 0 ? "warning" : "info")
+  }
+  const startMigration = (actor: string, cwd: string, notify: (message: string, type: "info" | "warning") => void): void => {
+    if (migrations.has(actor)) return
+    const task = migrateResumed(actor, cwd, notify).finally(() => migrations.delete(actor))
+    migrations.set(actor, task)
+    detach(task)
+  }
+  /**
+   * Before a bash call that names `bd`: start a due retry, then wait (within the call budget) for every
+   * migration that covers this session, so its first `bd close` meets the moved claim.
+   */
+  const joinMigrations = async (actor: string, command: string): Promise<void> => {
+    if (!BD_WORD.test(command)) return
+    for (const [root, retry] of retries) if (actorCovers(root, actor) && now() >= retry.at) startMigration(root, retry.cwd, retry.notify)
+    const running = [...migrations].filter(([root]) => actorCovers(root, actor)).map(([, task]) => task)
+    if (running.length === 0) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const budget = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, TOOL_CALL_BUDGET_MS)
+      timer.unref?.()
+    })
+    await Promise.race([Promise.allSettled(running), budget])
+    clearTimeout(timer)
   }
 
   const gateBash = async (input: { command?: unknown }, callID: string, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> => {
     const command = input.command
     if (typeof command !== "string" || command.trim() === "") return undefined
     const { actor } = identityOf(ctx)
+    await joinMigrations(actor, command)
     const cwd = ctx.cwd
     const selection = selectStore(cwd, baseEnv(), cachedPinFor)
     const decision = await decideShell(command, cwd, {
