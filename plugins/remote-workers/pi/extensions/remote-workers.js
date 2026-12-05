@@ -612,7 +612,7 @@ async function runLong(machine, script, args, options, exec, env, pollMs) {
   const started = await bounded(hcRunArgs(machine, name, script, args));
   const launched = started.error === undefined && started.code === 0 ? parseAddress(started.stdout) : undefined;
   if (launched === undefined) {
-    const why = started.error !== undefined ? started.error : started.code !== 0 ? `hc run failed: ${hcError(started)}` : "hc run returned no terminal address";
+    const why = launchFailure(started, remaining() <= 0 && options.signal?.aborted !== true ? timedOut() : undefined);
     const found = await findTerminal(call, machine, name);
     if (typeof found === "string") {
       const note = found === "absent" ? "" : `; whether a terminal named ${name} was left on ${machine} could not be checked`;
@@ -793,6 +793,13 @@ function decodeScreen(screen) {
   if (stdout === undefined || stderr === undefined)
     return bad("the output is not valid base64");
   return { stdout, stderr };
+}
+function launchFailure(started, deadline) {
+  if (started.error !== undefined)
+    return deadline ?? started.error;
+  if (started.code !== 0)
+    return `hc run failed: ${hcError(started)}`;
+  return "hc run returned no terminal address";
 }
 function hcError(raw) {
   return raw.error ?? lastLine(raw.stderr) ?? lastLine(raw.stdout) ?? `exit ${raw.code}`;
