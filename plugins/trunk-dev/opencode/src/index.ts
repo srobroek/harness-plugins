@@ -18,7 +18,7 @@ export {
     shellMerges
 } from "../../shared/flag-cleanup.js";
 export { ADVICE, decideMrAdvisory } from "../../shared/mr-advisory.js";
-export { SKIP_CI_ADVISORY, skipCiAdvisory } from "../../shared/skip-ci.js";
+export { SKIP_CI_ADVISORY, SKIP_CI_GITHUB_MERGE_ADVISORY, skipCiAdvisory } from "../../shared/skip-ci.js";
 
 export const LAND_TOOL = "delivery_land"
 

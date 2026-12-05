@@ -90,7 +90,10 @@ export type ConfigResult = { ok: true; config: RunConfig } | { ok: false; errors
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
 const isStringList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim() !== "")
+const hasLineBreak = (id: string) => /[\r\n]/.test(id)
 const ROLES: readonly MetricRole[] = ["target", "guard", "gate", "track"]
+/** Longest timeout in seconds whose millisecond delay still fits a Node timer (2^31 - 1 ms); a longer delay fires after 1 ms. */
+export const MAX_TIMEOUT_S = 2_147_483
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 export function validateConfig(raw: unknown): ConfigResult {
@@ -116,6 +119,11 @@ export function validateConfig(raw: unknown): ConfigResult {
   if (!isStringList(finalCases)) errors.push("final_cases must be a list of ids")
   else if (new Set(finalCases).size !== finalCases.length) errors.push("final_cases must not repeat an id")
   else if (isStringList(cases) && finalCases.some((c) => cases.includes(c))) errors.push("final_cases must not overlap cases")
+  // A batch harness reports one id per line, so a line break inside an id cannot be reported back.
+  if (r.batch === true) {
+    if (isStringList(cases) && cases.some(hasLineBreak)) errors.push("cases must not contain a line break in batch mode")
+    if (isStringList(finalCases) && finalCases.some(hasLineBreak)) errors.push("final_cases must not contain a line break in batch mode")
+  }
 
   const policy = r.policy === undefined ? "ratchet" : r.policy
   if (policy !== "ratchet" && policy !== "frontier") errors.push('policy must be "ratchet" or "frontier"')
@@ -160,8 +168,9 @@ export function validateConfig(raw: unknown): ConfigResult {
       const metric: MetricConfig = { name: m.name, role, direction }
       if (role === "guard") {
         if (m.budget === undefined) errors.push(`metric ${m.name}: a guard needs a budget such as 5% or 0.2`)
+        else if (typeof m.budget !== "string" && typeof m.budget !== "number") errors.push(`metric ${m.name}: budget must be a string such as 5% or a number such as 0.2`)
         else {
-          const parsed = parseBudget(m.budget as string | number)
+          const parsed = parseBudget(m.budget)
           if (parsed.ok) {
             metric.budget = parsed.budget
             metric.budgetText = String(m.budget)
@@ -212,7 +221,7 @@ export function validateConfig(raw: unknown): ConfigResult {
   }
 
   const timeoutS = r.timeout_s === undefined ? 600 : r.timeout_s
-  if (typeof timeoutS !== "number" || !(timeoutS > 0)) errors.push("timeout_s must be a positive number")
+  if (typeof timeoutS !== "number" || !(timeoutS > 0) || timeoutS > MAX_TIMEOUT_S) errors.push(`timeout_s must be a positive number of at most ${MAX_TIMEOUT_S} seconds`)
   const concurrency = r.concurrency === undefined ? 1 : r.concurrency
   if (!Number.isInteger(concurrency) || (concurrency as number) < 1) errors.push("concurrency must be an integer of at least 1")
 

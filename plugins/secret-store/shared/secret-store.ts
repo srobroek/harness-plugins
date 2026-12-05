@@ -654,6 +654,11 @@ function unsure(failure: string): string {
   return failure.endsWith("was cancelled") ? "; the write may have completed, so check the store before retrying" : ""
 }
 
+/** The shell command that repeats a reference write: same directory, same pinned config, provider and description. */
+function recoveryCommand(cwd: string, argv: readonly string[]): string {
+  return `cd ${quoted(cwd)} && fnox ${argv.slice(1).map(quoted).join(" ")}`
+}
+
 function quoted(word: string): string {
   return `'${word.replaceAll("'", "'\\''")}'`
 }
@@ -792,7 +797,7 @@ export async function storeSecret(input: unknown, deps: StoreDeps): Promise<Stor
       "fnox set",
     )
     if (recorded !== undefined) {
-      fail(`${recorded} after the 1Password item was created; record it with \`fnox set ${name} ${quoted(reference)} --provider ${provider}\``)
+      fail(`${recorded} after the 1Password item was created; record it with \`${recoveryCommand(common.cwd, fnoxSet([name, reference]))}\``)
     }
     return { name, reference, stored: true }
   } finally {

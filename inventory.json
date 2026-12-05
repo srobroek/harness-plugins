@@ -469,7 +469,7 @@
     },
     {
       "name": "ast-grep",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "description": "Structural code search with the ast-grep CLI, plus when to use Semgrep or rust-analyzer instead.",
       "category": "development",
       "harnesses": {
@@ -593,7 +593,7 @@
     },
     {
       "name": "aws",
-      "version": "0.11.0",
+      "version": "0.11.1",
       "description": "AWS working guidance: route AWS tasks through the AWS MCP Server's guided skills, verify against AWS documentation, and price with the AWS Pricing MCP server.",
       "category": "development",
       "harnesses": {
@@ -665,7 +665,7 @@
     },
     {
       "name": "beads",
-      "version": "2.6.5",
+      "version": "2.6.7",
       "description": "Beads issue tracking: bd prime session context, shell gates on bd, git and gh commands, store pinning and the Beads skills.",
       "category": "development",
       "harnesses": {
@@ -938,7 +938,7 @@
     },
     {
       "name": "child-gates",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
       "category": "development",
       "harnesses": {
@@ -959,7 +959,7 @@
     },
     {
       "name": "claude-compat",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "description": "Load Claude Code plugin repos at runtime: skills, agents, commands, MCP servers and command hooks, per project.",
       "category": "development",
       "harnesses": {
@@ -1556,7 +1556,7 @@
     },
     {
       "name": "find-tools",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Discover and vet plugins, skills and MCP servers across local inventory, catalogs and public registries, without installing anything.",
       "category": "development",
       "harnesses": {
@@ -1707,7 +1707,7 @@
     },
     {
       "name": "lang-go",
-      "version": "0.13.0",
+      "version": "0.13.1",
       "description": "Go skills: build, lint, go test -race, tidy and govulncheck checks, testing and fuzzing, module and package layout, and pprof profiling.",
       "category": "development",
       "harnesses": {
@@ -2047,7 +2047,7 @@
     },
     {
       "name": "lsp",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Append new LSP errors to edit, write and patch results, using the lsp-tools-mcp diagnostics tool.",
       "category": "development",
       "harnesses": {
@@ -2090,7 +2090,7 @@
     },
     {
       "name": "modes",
-      "version": "2.0.5",
+      "version": "2.0.6",
       "description": "Debug, refactor and concept agents with plan-style mode reminders: root-cause diagnosis in a scratch worktree, behaviour-preserving refactoring, and design iteration.",
       "category": "development",
       "harnesses": {
@@ -2463,7 +2463,7 @@
     },
     {
       "name": "ratchet",
-      "version": "1.4.1",
+      "version": "1.4.2",
       "description": "Runs a measurable process through repeated rounds and keeps a change only when it improves the target metrics within the guard budgets.",
       "category": "development",
       "harnesses": {
@@ -2532,7 +2532,7 @@
     },
     {
       "name": "remote-workers",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
       "category": "development",
       "harnesses": {
@@ -2581,7 +2581,7 @@
     },
     {
       "name": "repomix",
-      "version": "0.8.1",
+      "version": "0.8.2",
       "description": "Pack a local or remote repo into one file with repomix for bulk context: external repos, module packs and version diffs.",
       "category": "development",
       "harnesses": {
@@ -2630,7 +2630,7 @@
     },
     {
       "name": "secret-store",
-      "version": "2.0.3",
+      "version": "2.0.4",
       "description": "A tool that stores a new secret in 1Password or a fnox store without a shell, so the value stays out of commands, logs and the transcript.",
       "category": "development",
       "harnesses": {
@@ -2776,7 +2776,7 @@
     },
     {
       "name": "statusline",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "description": "omp-style status line above the OpenCode session composer.",
       "category": "development",
       "harnesses": {
@@ -2818,7 +2818,7 @@
     },
     {
       "name": "toolchain",
-      "version": "0.13.0",
+      "version": "0.13.1",
       "description": "Toolchain defaults as skills: stack, frontend, infrastructure, languages, observability, shell, Terraform, caches, background jobs and worktree coexistence.",
       "category": "development",
       "harnesses": {
@@ -2937,7 +2937,7 @@
     },
     {
       "name": "trunk-dev",
-      "version": "2.1.1",
+      "version": "2.1.2",
       "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
       "category": "development",
       "harnesses": {

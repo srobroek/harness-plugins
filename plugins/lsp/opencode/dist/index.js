@@ -925,14 +925,19 @@ var src_default = Plugin.define({
       if (files.length === 0)
         return;
       const errors = await check(event, files);
-      if (errors === undefined)
+      if (errors === undefined) {
+        for (const path of files)
+          baselines.delete(key(event.sessionID, path));
         return;
+      }
       const report = [];
       files.forEach((path, i) => {
         const current = errors[i];
-        if (current === undefined)
-          return;
         const id = key(event.sessionID, path);
+        if (current === undefined) {
+          baselines.delete(id);
+          return;
+        }
         report.push({ path, errors: newErrors(baselines.get(id), current) });
         remember(id, current);
       });

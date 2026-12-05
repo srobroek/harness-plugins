@@ -26,6 +26,7 @@ import {
   tokenRate,
   truncateEnd,
   truncatePath,
+  usesGit,
 } from "./format.ts"
 
 const tokens = (input: number, output = 0, read = 0, write = 0) => ({
@@ -167,6 +168,24 @@ describe("labels", () => {
       { text: "app", tone: "value" },
     ])
     expect(pathParts("~")).toEqual([{ text: "~", tone: "value" }])
+  })
+  test("truncation measures columns and never splits a wide character or surrogate pair", () => {
+    expect(truncatePath("/日本語", 4)).toBe("…語")
+    expect(truncatePath("/abc", 1)).toBe("…")
+    expect(truncateEnd("日本語の題名", 7)).toBe("日本語…")
+    const clipped = truncateEnd("a😀😀😀😀", 5)
+    expect(clipped).toBe("a😀…")
+    expect(truncatePath("~/😀😀😀😀😀😀", 5)).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/)
+  })
+  test("an unknown VCS status is neutral; only a confirmed zero is success", () => {
+    const seg = (dirty: number | undefined) => renderSegment("git", { sessionID: "s", branch: "main", dirty } as SegmentInput, 40)?.parts.at(-1)?.tone
+    expect(seg(undefined)).toBe("dim")
+    expect(seg(0)).toBe("success")
+    expect(seg(2)).toBe("warning")
+  })
+  test("usesGit is true only when a configured side lists git", () => {
+    expect(usesGit({ left: ["model"], right: ["cost"] })).toBe(false)
+    expect(usesGit({ left: ["model"], right: ["git"] })).toBe(true)
   })
   test("truncateEnd", () => {
     expect(truncateEnd("short", 10)).toBe("short")

@@ -1129,7 +1129,7 @@ function jsonErrors(output) {
   }
   return errors;
 }
-var SAFE_WORD = /^[A-Za-z0-9._\/][A-Za-z0-9._\/:@+=-]*$/;
+var SAFE_WORD = /^[A-Za-z0-9._/][A-Za-z0-9._/:@+=-]*$/;
 var shellWord = (word) => SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 var ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
 var GLOBAL_VALUE_FLAGS = new Set(["--actor", "--database", "--db", "-C", "--directory", "--dolt-auto-commit", "--mem-profile"]);
@@ -2932,6 +2932,29 @@ function applyEffects(shape, state, source, context) {
     if (target === undefined || target.value === "-" || target.expands || DEFERRED_VALUE.test(target.value) || context.scoped) {
       state.cwd = { kind: "dynamic", problem: { exact: DYNAMIC_CWD } };
       return;
+    }
+    if (isAbsolute4(target.value)) {
+      const physical = args.filter((word) => /^-[LPe@]+$/.test(word.value)).flatMap((word) => [...word.value]).findLast((c) => c === "L" || c === "P") === "P";
+      if (physical && target.value.split("/").includes("..")) {
+        state.cwd = {
+          kind: "dynamic",
+          problem: {
+            part: "`cd -P` with a `..` component resolves symlinks before `..`, so the lock cannot tell which directory a later `bd` write runs in",
+            fix: "Give `cd` a path without `..`, or pass the shell tool's `workdir` parameter."
+          }
+        };
+        return;
+      }
+      if (!isDirectory(target.value)) {
+        state.cwd = {
+          kind: "dynamic",
+          problem: {
+            part: `\`cd ${target.value}\` names a directory that does not exist, so the shell would run a later \`bd\` write in the old directory`,
+            fix: "Create the directory first, or pass the shell tool's `workdir` parameter."
+          }
+        };
+        return;
+      }
     }
     state.cwd = {
       kind: "known",

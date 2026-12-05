@@ -30,7 +30,7 @@
       "name": "ast-grep",
       "description": "Structural code search with the ast-grep CLI, plus when to use Semgrep or rust-analyzer instead.",
       "source": "./plugins/ast-grep/claude",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/ast-grep",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -48,7 +48,7 @@
       "name": "aws",
       "description": "AWS working guidance: route AWS tasks through the AWS MCP Server's guided skills, verify against AWS documentation, and price with the AWS Pricing MCP server.",
       "source": "./plugins/aws/claude",
-      "version": "0.11.0",
+      "version": "0.11.1",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/aws",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -57,7 +57,7 @@
       "name": "beads",
       "description": "Beads issue tracking: bd prime session context, shell gates on bd, git and gh commands, store pinning and the Beads skills.",
       "source": "./plugins/beads/claude",
-      "version": "2.6.5",
+      "version": "2.6.7",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/beads",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -120,7 +120,7 @@
       "name": "lang-go",
       "description": "Go skills: build, lint, go test -race, tidy and govulncheck checks, testing and fuzzing, module and package layout, and pprof profiling.",
       "source": "./plugins/lang-go/claude",
-      "version": "0.13.0",
+      "version": "0.13.1",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/lang-go",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -183,7 +183,7 @@
       "name": "repomix",
       "description": "Pack a local or remote repo into one file with repomix for bulk context: external repos, module packs and version diffs.",
       "source": "./plugins/repomix/claude",
-      "version": "0.8.1",
+      "version": "0.8.2",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/repomix",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -201,7 +201,7 @@
       "name": "toolchain",
       "description": "Toolchain defaults as skills: stack, frontend, infrastructure, languages, observability, shell, Terraform, caches, background jobs and worktree coexistence.",
       "source": "./plugins/toolchain/claude",
-      "version": "0.13.0",
+      "version": "0.13.1",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/toolchain",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -210,7 +210,7 @@
       "name": "trunk-dev",
       "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
       "source": "./plugins/trunk-dev/claude",
-      "version": "2.1.1",
+      "version": "2.1.2",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/trunk-dev",
       "repository": "https://github.com/srobroek/harness-plugins"

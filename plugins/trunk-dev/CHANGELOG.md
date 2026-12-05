@@ -1,3 +1,9 @@
+## trunk-dev [2.1.2](https://github.com/srobroek/harness-plugins/compare/trunk-dev--v2.1.1...trunk-dev--v2.1.2) (2026-12-05)
+
+### Bug Fixes
+
+* **trunk-dev:** audit fixes for skip-CI advice and flag cleanup ([#352](https://github.com/srobroek/harness-plugins/issues/352)) ([ae010b0](https://github.com/srobroek/harness-plugins/commit/ae010b0cc6f830eb2b3025c6fb74fdb1523ccc20))
+
 ## trunk-dev [2.1.1](https://github.com/srobroek/harness-plugins/compare/trunk-dev--v2.1.0...trunk-dev--v2.1.1) (2026-12-05)
 
 ### Bug Fixes

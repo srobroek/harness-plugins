@@ -3,6 +3,8 @@
  * Timing-like metric detection decides whether `full` interleaves.
  */
 
+import { splitSizes } from "./split.ts"
+
 export type MetricRole = "target" | "guard" | "gate" | "track"
 
 export type PresetName = "light" | "medium" | "full"
@@ -95,6 +97,9 @@ export function hasTimingLikeMetric(metrics: RigorContext["metrics"]): boolean {
  *
  * An explicit override always wins over the preset's rule.
  */
+/** Cases each side of the held-out split needs for the gate to form an interval on it. */
+const MIN_SPLIT_CASES = 2
+
 export function resolveRigor(
   preset: PresetName,
   overrides: RigorOverrides,
@@ -145,6 +150,13 @@ export function resolveRigor(
   if (!(knobs.level > 0 && knobs.level < 1)) errors.push("level must be between 0 and 1")
   if (!(knobs.minEffectFraction >= 0)) errors.push("minEffectFraction must not be negative")
   if (!(knobs.split.testFraction > 0 && knobs.split.testFraction < 1)) errors.push("testFraction must be between 0 and 1")
+  if (knobs.split.enabled && knobs.intervals && knobs.split.testFraction > 0 && knobs.split.testFraction < 1) {
+    const { train, test } = splitSizes(context.caseCount, knobs.split.testFraction)
+    if (train < MIN_SPLIT_CASES || test < MIN_SPLIT_CASES)
+      errors.push(
+        `testFraction ${knobs.split.testFraction} splits ${context.caseCount} cases into ${train} train and ${test} test; each side needs at least ${MIN_SPLIT_CASES} to form an interval. Change testFraction or the number of cases`,
+      )
+  }
   if (!Number.isInteger(knobs.concurrency) || knobs.concurrency < 1) errors.push("concurrency must be an integer of at least 1")
   if (knobs.baselineRemeasureEvery !== null && (!Number.isInteger(knobs.baselineRemeasureEvery) || knobs.baselineRemeasureEvery < 1))
     errors.push("baselineRemeasureEvery must be null or an integer of at least 1")

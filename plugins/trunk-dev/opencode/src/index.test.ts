@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createFakeContext } from "@srobroek/opencode-lib/testing";
 import type { MergeRequest } from "../../shared/flag-cleanup.ts";
 import { ADVICE } from "../../shared/mr-advisory.ts";
-import { createPlugin, readOptions, SKILL_NAMES, SKIP_CI_ADVISORY, shellAdvisories, shellCwd } from "./index.ts";
+import { createPlugin, readOptions, SKILL_NAMES, SKIP_CI_ADVISORY, SKIP_CI_GITHUB_MERGE_ADVISORY, shellAdvisories, shellCwd } from "./index.ts";
 
 const session = { id: "ses_1", location: { directory: "/project" } }
 const base = { sessionID: "ses_1", agent: "build", messageID: "msg_1" }
@@ -72,7 +72,7 @@ describe("trunk-dev plugin", () => {
     expect(fake.active()).toBe(0)
   })
 
-  test("execute.after appends skip-CI and MR advisories to a successful shell call", async () => {
+  test("execute.after skips skip-CI advice for PR creation and advises on a marked merge", async () => {
     const { fake, plugin } = setup()
     const cleanup = await plugin.setup(fake.context)
     const event = await fake.fire.tool("execute.after", {
@@ -84,8 +84,18 @@ describe("trunk-dev plugin", () => {
       result: shellResult(0),
     })
     const content = String((event as { result: { content: unknown } }).result.content)
-    expect(content).toContain(SKIP_CI_ADVISORY)
+    expect(content).not.toContain(SKIP_CI_ADVISORY)
+    expect(content).not.toContain(SKIP_CI_GITHUB_MERGE_ADVISORY)
     expect(content).toContain("trunk-dev: advice")
+    const merged = await fake.fire.tool("execute.after", {
+      ...base,
+      id: "c3",
+      tool: "shell",
+      input: { command: "gh pr merge 5 --squash --subject 'fix: x [skip ci]'" },
+      status: "completed",
+      result: shellResult(0),
+    })
+    expect(String((merged as { result: { content: unknown } }).result.content)).toContain(SKIP_CI_GITHUB_MERGE_ADVISORY)
     const failed = await fake.fire.tool("execute.after", {
       ...base,
       id: "c2",

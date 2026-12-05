@@ -77,12 +77,15 @@ function isCleanupBeadFor(value: unknown, name: string): boolean {
   const bead = value as { status?: unknown; metadata?: unknown; title?: unknown }
   if (typeof bead.status !== "string" || bead.status.toLowerCase() === "closed") return false
   const metadata = bead.metadata
-  if (metadata && typeof metadata === "object" && (metadata as { trunk_dev_flag?: unknown }).trunk_dev_flag === name)
-    return true
+  // Metadata that names a flag is authoritative: a cleanup for `foo-bar` is never one for `foo`.
+  const tagged = metadata && typeof metadata === "object" ? (metadata as { trunk_dev_flag?: unknown }).trunk_dev_flag : undefined
+  if (typeof tagged === "string") return tagged === name
   if (typeof bead.title !== "string") return false
   const flag = escapeRegExp(name)
+  // A whole flag token: no flag-name character (letters, digits, `_`, `.`, `-`) may touch it.
+  const edge = "(?![A-Za-z0-9_.-])"
   return new RegExp(
-    `\\bremove\\b.*(?:\\bflag\\s+${flag}\\b|(?:^|[\\s\`'"])${flag}[\`'"]?\\s+(?:feature\\s+)?flag\\b)`,
+    `\\bremove\\b.*(?:\\bflag\\s+${flag}${edge}|(?:^|[\\s\`'"])${flag}[\`'"]?\\s+(?:feature\\s+)?flag\\b)`,
     "i",
   ).test(bead.title)
 }
@@ -155,7 +158,14 @@ export function mergedForgeData(stdout: string, forge: ForgeKind): ForgeMerge | 
 }
 
 /** A merge to follow up: which forge, which request, where to run its CLI, and a bead it closed. */
-export type MergeRequest = { forge: ForgeKind; number: string; cwd: string; bead?: string }
+export type MergeRequest = {
+  forge: ForgeKind
+  number: string
+  cwd: string
+  bead?: string
+  /** The repository the command named with `--repo`/`-R`; its number says nothing about the local repository's PRs. */
+  repo?: string
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -190,6 +200,15 @@ export function landedMerge(output: unknown, fallbackCwd: string): MergeRequest 
   return { forge, number, cwd: cwd ?? fallbackCwd, ...(bead === undefined ? {} : { bead }) }
 }
 
+/** The repository a merge command names with `--repo`/`-R` (any spelling), or undefined when it names none. */
+function explicitRepo(args: readonly string[]): string | undefined {
+  const index = args.findIndex((arg) => arg === "-R" || arg === "--repo" || arg.startsWith("--repo=") || arg.startsWith("-R"))
+  if (index < 0) return undefined
+  const word = args[index] as string
+  const value = word === "-R" || word === "--repo" ? args[index + 1] : word.replace(/^(--repo=|-R=?)/, "")
+  return value || "(unreadable)"
+}
+
 /** Every literal `gh pr merge <n>` / `glab mr merge <n>` in a shell command. */
 export function shellMerges(command: string, cwd: string): MergeRequest[] {
   return invocations(command, cwd).flatMap((invocation) => {
@@ -202,7 +221,9 @@ export function shellMerges(command: string, cwd: string): MergeRequest[] {
           : undefined
     if (forge === undefined) return []
     const number = argv.slice(3).find((arg, i) => /^\d+$/.test(arg) && !invocation.expands[i + 3])
-    return number === undefined ? [] : [{ forge, number, cwd: invocation.cwd }]
+    if (number === undefined) return []
+    const repo = explicitRepo(argv.slice(3))
+    return [{ forge, number, cwd: invocation.cwd, ...(repo === undefined ? {} : { repo }) }]
   })
 }
 
@@ -430,6 +451,13 @@ export async function flagCleanupFollowUp(
 ): Promise<string | undefined> {
   const notes: string[] = []
   for (const merge of merges) {
+    if (merge.repo !== undefined) {
+      // The number belongs to another repository; looking it up locally could act on an unrelated request.
+      notes.push(
+        `trunk-dev: flag cleanup skipped for ${merge.forge} merge ${merge.number}: it targets ${merge.repo} explicitly, so its ledger cannot be chosen safely.`,
+      )
+      continue
+    }
     const repo = await repository(merge.cwd, env, runtime.run)
     if (repo === undefined) continue
     const readEnv = bdEnvironment(env, repo.store)
