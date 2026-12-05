@@ -8,11 +8,13 @@
  * "unknown", and the caller defers.
  *
  * Limits (also in the plugin's docs):
- * - Linux reads `/proc/<pid>/cwd` and `/proc/<pid>/fd/*`. A process of another user is unreadable and
- *   skipped (only that user's processes, which this user could not stop anyway), as is one confirmed gone
- *   (ENOENT/ESRCH); any other error on a process of this user, or on one that cannot be identified, makes
- *   the answer "unknown". No `/proc` is "unknown".
- * - macOS runs `lsof` twice: every process's cwd, and `+D <worktree>` for open files. `lsof` shows only
+ * - Linux reads `/proc/<pid>/cwd` and `/proc/<pid>/fd/*`; when the cwd link is ENOENT (the main thread exited, worker
+ *   threads may live on) it reads every `/proc/<pid>/task/<tid>` instead. An unreadable process is identified by the
+ *   `Uid:` line of its `status` (never by the owner of `/proc/<pid>`, which is root for a non-dumpable process of
+ *   this user): it is skipped only when that names another user, or when it is confirmed gone (ENOENT/ESRCH).
+ *   Any other error on a process of this user, or on one that cannot be identified, makes the answer "unknown".
+ *   No `/proc` is "unknown".
+ * - macOS runs `lsof` twice: every process's cwd, and `+D <worktree>` with `-x f` (so nested mounts are walked) for open files. `lsof` shows only
  *   processes the user may inspect, so another user's processes are invisible. A missing or timed-out
  *   `lsof`, or any stderr diagnostic (an unreadable directory, whatever the exit status), is "unknown".
  * - Any other platform is "unknown".
@@ -21,7 +23,7 @@
  */
 
 import { execFile } from "node:child_process"
-import { readdirSync, readlinkSync, realpathSync, statSync } from "node:fs"
+import { readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs"
 import { sep } from "node:path"
 
 export type WorktreeUser = { pid: number; how: string; path: string }
@@ -56,12 +58,90 @@ const DELETED = / \(deleted\)$/
 type Fs = {
   readdir: (path: string) => string[]
   readlink: (path: string) => string
-  uid: (path: string) => number
+  /** The text of a file (`/proc/<pid>/status`). */
+  readFile: (path: string) => string
 }
 const realFs: Fs = {
   readdir: (path) => readdirSync(path),
   readlink: (path) => readlinkSync(path),
-  uid: (path) => statSync(path).uid,
+  readFile: (path) => readFileSync(path, "utf8"),
+}
+
+/** The real and effective uid of a `/proc/<pid>/status` text, or undefined when it has no usable `Uid:` line. Pure. */
+export function statusUids(status: string): { real: number; effective: number } | undefined {
+  const match = /^Uid:\s+(\d+)\s+(\d+)/m.exec(status)
+  return match ? { real: Number(match[1]), effective: Number(match[2]) } : undefined
+}
+
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code
+const vanished = (error: unknown) => errorCode(error) === "ENOENT" || errorCode(error) === "ESRCH"
+
+type Owner = "mine" | "other" | "gone" | { unknown: string }
+
+/**
+ * Whose process `/proc/<pid>` is. The directory's owner is not evidence: a non-dumpable process of this user
+ * has a root-owned `/proc/<pid>` (proc_pid(5)). Only the `Uid:` line of `status` counts, and only a line that
+ * names another user for both the real and the effective uid is "other".
+ */
+function ownerOf(base: string, pid: number, myUid: number | undefined, fs: Fs): Owner {
+  if (myUid === undefined) return { unknown: `pid ${pid} cannot be identified (no uid for this process)` }
+  let text: string
+  try {
+    text = fs.readFile(`${base}/status`)
+  } catch (error) {
+    if (vanished(error)) return "gone"
+    return { unknown: `${base}/status of pid ${pid} cannot be read (${errorCode(error) ?? "error"})` }
+  }
+  const uids = statusUids(text)
+  if (uids === undefined) return { unknown: `${base}/status of pid ${pid} names no uid` }
+  return uids.real !== myUid && uids.effective !== myUid ? "other" : "mine"
+}
+
+type Looked =
+  | { kind: "skip" }
+  | { kind: "clear" }
+  | { kind: "found"; how: string; path: string }
+  | { kind: "unknown"; reason: string }
+  | { kind: "nocwd" }
+
+/**
+ * One task (or the main thread) at `base`: its cwd, then its descriptors. `nocwd` means the cwd link is gone
+ * (ENOENT), which Linux also returns after the main thread exited while other threads live on.
+ */
+function lookAt(base: string, pid: number, roots: readonly string[], myUid: number | undefined, fs: Fs, mainThread: boolean): Looked {
+  // After an unexpected error: skip only when the process is confirmed gone or positively another user's.
+  const unreadable = (what: string, error: unknown): Looked => {
+    if (vanished(error)) return { kind: "skip" }
+    const owner = ownerOf(base, pid, myUid, fs)
+    if (owner === "other" || owner === "gone") return { kind: "skip" }
+    if (owner === "mine") return { kind: "unknown", reason: `${what} of pid ${pid} is unreadable (${errorCode(error) ?? "error"})` }
+    return { kind: "unknown", reason: owner.unknown }
+  }
+  let cwd: string
+  try {
+    cwd = fs.readlink(`${base}/cwd`).replace(DELETED, "")
+  } catch (error) {
+    if (mainThread && errorCode(error) === "ENOENT") return { kind: "nocwd" }
+    return unreadable(`${base}/cwd`, error)
+  }
+  if (insideAny(cwd, roots)) return { kind: "found", how: "cwd", path: cwd }
+  let fds: string[]
+  try {
+    fds = fs.readdir(`${base}/fd`)
+  } catch (error) {
+    return unreadable(`${base}/fd`, error)
+  }
+  for (const fd of fds) {
+    let target: string
+    try {
+      target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "")
+    } catch (error) {
+      if (vanished(error)) continue // that descriptor closed meanwhile
+      return unreadable(`${base}/fd/${fd}`, error)
+    }
+    if (insideAny(target, roots)) return { kind: "found", how: `fd ${fd}`, path: target }
+  }
+  return { kind: "clear" }
 }
 
 /** Scans a procfs for users of `roots`. Synchronous and cheap. Exported with an injectable fs for tests. */
@@ -77,55 +157,27 @@ export function scanProc(roots: readonly string[], self: number, myUid: number |
     const pid = Number(name)
     if (pid === self) continue
     const base = `${procRoot}/${name}`
-    const found = (how: string, path: string) => users.push({ pid, how, path })
-    const code = (error: unknown) => (error as NodeJS.ErrnoException).code
-    const vanished = (error: unknown) => code(error) === "ENOENT" || code(error) === "ESRCH"
-    // After an unexpected error on this process: skip it only when it is confirmed gone or positively another user's.
-    const unreadable = (what: string, error: unknown): "skip" | ProbeResult => {
-      if (vanished(error)) return "skip"
+    let looked = lookAt(base, pid, roots, myUid, fs, true)
+    if (looked.kind === "nocwd") {
+      // The main thread may have exited while worker threads still hold the cwd or files: look at every task.
+      let tasks: string[] = []
+      looked = { kind: "clear" }
       try {
-        if (myUid !== undefined && fs.uid(base) !== myUid) return "skip" // another user's process
-      } catch (statError) {
-        if (vanished(statError)) return "skip" // exited between listing and stat
-        return { state: "unknown", reason: `${base} of pid ${pid} cannot be identified (${code(statError) ?? "error"})` }
-      }
-      return { state: "unknown", reason: `${what} of pid ${pid} is unreadable (${code(error) ?? "error"})` }
-    }
-    let cwd: string
-    try {
-      cwd = fs.readlink(`${base}/cwd`).replace(DELETED, "")
-    } catch (error) {
-      const verdict = unreadable(`${base}/cwd`, error)
-      if (verdict === "skip") continue
-      return verdict
-    }
-    if (insideAny(cwd, roots)) {
-      found("cwd", cwd)
-      continue
-    }
-    let fds: string[]
-    try {
-      fds = fs.readdir(`${base}/fd`)
-    } catch (error) {
-      const verdict = unreadable(`${base}/fd`, error)
-      if (verdict === "skip") continue
-      return verdict
-    }
-    for (const fd of fds) {
-      let target: string
-      try {
-        target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "")
+        tasks = fs.readdir(`${base}/task`)
       } catch (error) {
-        if (vanished(error)) continue // that descriptor closed meanwhile
-        const verdict = unreadable(`${base}/fd/${fd}`, error)
-        if (verdict === "skip") break // another user's process: nothing more to read
-        return verdict
+        if (vanished(error)) continue // the whole process is gone
+        looked = { kind: "unknown", reason: `${base}/task of pid ${pid} is unreadable (${errorCode(error) ?? "error"})` }
       }
-      if (insideAny(target, roots)) {
-        found(`fd ${fd}`, target)
-        break
+      for (const task of tasks) {
+        const one = lookAt(`${base}/task/${task}`, pid, roots, myUid, fs, false)
+        if (one.kind === "unknown" || one.kind === "found") {
+          looked = one
+          break
+        }
       }
     }
+    if (looked.kind === "unknown") return { state: "unknown", reason: looked.reason }
+    if (looked.kind === "found") users.push({ pid, how: looked.how, path: looked.path })
   }
   return users.length === 0 ? { state: "clear" } : { state: "busy", users }
 }
@@ -162,10 +214,11 @@ export async function scanLsof(roots: readonly string[], self: number, lsof: Lso
   const cwds = await lsof(["-n", "-a", "-d", "cwd", "-F", "pfn"])
   if (!cwds.ok) return { state: "unknown", reason: cwds.reason }
   users.push(...parseLsof(cwds.out, roots, self))
-  // Open files under the worktree. `+D` walks the tree, so it is the slow call: walk each physical root once
+  // Open files under the worktree. Apple lsof's `+D` silently skips nested file system mounts unless it gets
+  // `-x f` (verified on macOS 26 with a disk image mounted inside the walked directory). `+D` walks the tree, so it is the slow call: walk each physical root once
   // (the spellings /var and /private/var are one directory) and match the output against every spelling.
   const walked = [...new Set(roots.map(physical))]
-  const files = await lsof(["-n", "-F", "pfn", ...walked.flatMap((root) => ["+D", root])])
+  const files = await lsof(["-n", "-F", "pfn", "-x", "f", ...walked.flatMap((root) => ["+D", root])])
   if (!files.ok) return { state: "unknown", reason: files.reason }
   users.push(...parseLsof(files.out, roots, self))
   return users.length === 0 ? { state: "clear" } : { state: "busy", users }
