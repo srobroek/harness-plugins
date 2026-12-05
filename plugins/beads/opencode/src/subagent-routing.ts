@@ -127,10 +127,10 @@ export function decideRouting(agent: string, beads: ReadonlyArray<BeadRouting>):
   return { kind: "allow" }
 }
 
-/** A caught value as text; never throws (`String(Object.create(null))` does). */
+/** A caught value as text; never throws (`String(Object.create(null))` and a Symbol `message` do). */
 function describeError(error: unknown): string {
   try {
-    return error instanceof Error ? error.message : String(error)
+    return String(error instanceof Error ? error.message : error)
   } catch {
     return "unprintable error"
   }

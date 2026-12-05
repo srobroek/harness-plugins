@@ -282,6 +282,17 @@ describe("registerAgentRouting", () => {
     await cleanup()
   })
 
+  test("refuses with a GateRefusal when an Error's message is a Symbol", async () => {
+    const symbolMessage = () => {
+      const error = new Error("x")
+      Object.defineProperty(error, "message", { value: Symbol("m") })
+      throw error
+    }
+    const { fake, cleanup } = await start(project(), shown([{ id: "proj-a1b" }]), {}, symbolMessage)
+    await expect(fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b"))).rejects.toThrow(/routing decision failed.*Symbol\(m\)/s)
+    await cleanup()
+  })
+
   test("refuses the spawn when reading the bd output throws", async () => {
     const hostile: BdRun = async () => ({ output: { toString: () => "x" } as unknown as string })
     const { fake, cleanup } = await start(project(), hostile)

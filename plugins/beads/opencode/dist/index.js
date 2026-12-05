@@ -7346,7 +7346,7 @@ function decideRouting(agent, beads) {
 }
 function describeError(error) {
   try {
-    return error instanceof Error ? error.message : String(error);
+    return String(error instanceof Error ? error.message : error);
   } catch {
     return "unprintable error";
   }
