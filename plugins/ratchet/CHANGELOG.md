@@ -1,3 +1,19 @@
+## ratchet [1.4.1](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.4.0...ratchet--v1.4.1) (2026-12-05)
+
+### Bug Fixes
+
+* **ratchet:** /ratchet finish cancels an open approval question ([8eadfa3](https://github.com/srobroek/harness-plugins/commit/8eadfa3f001d3bba440b80d0285b2698ff38db09))
+* **ratchet:** a regression is always tested on its measured spread ([4160e18](https://github.com/srobroek/harness-plugins/commit/4160e189e213dfcc7a814c4e9840502e4b5126da)), closes [#317](https://github.com/srobroek/harness-plugins/issues/317)
+* **ratchet:** a retry pushes the pinned commit again instead of probing the remote ([665db71](https://github.com/srobroek/harness-plugins/commit/665db710afc277a76c01fc051383884e9ef02f6a)), closes [#317](https://github.com/srobroek/harness-plugins/issues/317)
+* **ratchet:** an inconclusive frontier round is no failed attempt ([81a4a26](https://github.com/srobroek/harness-plugins/commit/81a4a26544a8800a40097f7e925f8128148e4c94))
+* **ratchet:** check the push endpoint before skipping a push; tighten rounding ([8e5bf89](https://github.com/srobroek/harness-plugins/commit/8e5bf8989521fc7d18cd0f3e42ccdebad5127fcb)), closes [#317](https://github.com/srobroek/harness-plugins/issues/317)
+* **ratchet:** dismiss every approval dialog on abort ([490cd59](https://github.com/srobroek/harness-plugins/commit/490cd59820d5e5803d3b9a6a75f1892a1983d6f2))
+* **ratchet:** keep measured variance; check the remote before skipping a push ([0c975a0](https://github.com/srobroek/harness-plugins/commit/0c975a078a11f0c299d18a8ffb85ba60589319c9)), closes [#317](https://github.com/srobroek/harness-plugins/issues/317) [#13](https://github.com/srobroek/harness-plugins/issues/13)
+* **ratchet:** prune settled publishers; one Inbox version in the README ([c43aa25](https://github.com/srobroek/harness-plugins/commit/c43aa2535925f7eda0c757733812423db869c740))
+* **ratchet:** report an untested branch tip, use the comparison scale, narrow the ssh port exemption ([ec600bf](https://github.com/srobroek/harness-plugins/commit/ec600bf63f0c3a7ccf0fba7051745ce718b34e33))
+* **ratchet:** resume the pull request after a recorded push; say what an interruption left ([0e09f07](https://github.com/srobroek/harness-plugins/commit/0e09f0779b60579542eb3216fd5b9595aa64d66e))
+* **ratchet:** treat a spread within rounding as no spread ([bf00b68](https://github.com/srobroek/harness-plugins/commit/bf00b68ba0c1b12ba911a8ffecbd981ea91a7991))
+
 ## ratchet [1.4.0](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.3.0...ratchet--v1.4.0) (2026-12-05)
 
 ### Features
