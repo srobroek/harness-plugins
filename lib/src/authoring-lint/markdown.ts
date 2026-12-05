@@ -3,6 +3,8 @@
  * function over a file's path and text; the caller reads the file and prints the findings.
  */
 
+import { parseDocument } from "yaml"
+
 export type Severity = "error" | "warning"
 
 export type Finding = {
@@ -20,12 +22,30 @@ export type Finding = {
 /** YAML frontmatter at the start of a file: `---`, the YAML, `---`. */
 export const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
 
+/** The wording of `Bun.YAML.parse` for the `yaml` error codes it has a message for; every other error reads as an unexpected token. */
+const YAML_ERROR_WORDING: Readonly<Record<string, string>> = {
+  TAB_AS_INDENT: "Tab characters cannot be used as indentation",
+  MISSING_CHAR: "Unexpected EOF",
+}
+
+/**
+ * Parse YAML text with the `yaml` package, which runs under Node as well as Bun. The result is the
+ * top-level mapping, `{}` when the YAML is anything else. Duplicate keys are accepted, the last wins.
+ * Throws a `SyntaxError` reading `YAML Parse error: <reason>` when the text does not parse.
+ */
+export function parseYamlMapping(text: string): Record<string, unknown> {
+  const document = parseDocument(text, { uniqueKeys: false })
+  const error = document.errors[0]
+  if (error) throw new SyntaxError(`YAML Parse error: ${YAML_ERROR_WORDING[error.code] ?? "Unexpected token"}`)
+  const parsed: unknown = document.toJS()
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
+}
+
 /** The parsed frontmatter mapping, `{}` when the YAML is not a mapping, `undefined` when there is no frontmatter. Throws when the YAML does not parse. */
 export function frontmatterData(text: string): Record<string, unknown> | undefined {
   const match = FRONTMATTER.exec(text.replace(/^\uFEFF/, ""))
   if (!match) return undefined
-  const parsed = Bun.YAML.parse(match[1] ?? "")
-  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
+  return parseYamlMapping(match[1] ?? "")
 }
 
 /**

@@ -162,7 +162,7 @@ async function bundlePi(dir: string, items: readonly Entry[]): Promise<Output[]>
     const result = await Bun.build({
       entrypoints: [item.source],
       root: path.join(dir, "pi-src"),
-      target: "bun",
+      target: "node",
       format: "esm",
       external: [...HOST_MODULES, ...PI_HOST_MODULES],
       splitting: false,

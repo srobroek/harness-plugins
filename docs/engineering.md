@@ -32,7 +32,7 @@ The build leaves these modules external (`HOST_MODULES` in `scripts/build.ts`): 
 
 OMP loads Pi extensions unchanged. When a plugin lists the `omp` harness, the build also copies each bundle to `plugins/<name>/omp/extensions/<name>.js`. harness-kit lists that directory under `omp.extensions` in the generated `omp/package.json`. A bundle that imports a Pi host module at runtime must also work in OMP; `plugins/code-challenge/pi-src/` imports only types.
 
-Pi's compiled runtime accepts Bun-targeted extension bundles. Pi resolves its host modules from its own copies:
+Pi runs extensions on Node.js (22.19 or newer) as well as in its compiled Bun runtime, so the build targets Node for pi bundles and `pi-src/` and the `lib/` code it imports use no `Bun` global. Pi resolves its host modules from its own copies:
 `@earendil-works/pi-coding-agent`, `@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@earendil-works/pi-tui`, and `typebox`, including subpaths.
 The builder inlines private `@srobroek/opencode-lib/*` imports.
 

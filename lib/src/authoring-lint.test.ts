@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { parseYamlMapping } from "./authoring-lint/markdown.ts"
 import {
   AGENT_DESCRIPTION,
   agenticFileKind,
@@ -96,6 +97,19 @@ describe("lintOmpSyntax", () => {
   })
   test("misses other URLs and plain words", () => {
     expect(lintOmpSyntax("x.md", "See https://example.com, then run bash.")).toEqual([])
+  })
+})
+
+describe("parseYamlMapping", () => {
+  test("parses a mapping, takes the last of a duplicate key, and gives {} for a list or an empty text", () => {
+    expect(parseYamlMapping("name: a\nname: b\nsteps: 3\n")).toEqual({ name: "b", steps: 3 })
+    expect(parseYamlMapping("- a\n- b\n")).toEqual({})
+    expect(parseYamlMapping("")).toEqual({})
+  })
+  test("throws a SyntaxError in the wording the CI scripts print", () => {
+    expect(() => parseYamlMapping("description: a: b")).toThrow(new SyntaxError("YAML Parse error: Unexpected token"))
+    expect(() => parseYamlMapping("name: x\n\tdescription: y")).toThrow("YAML Parse error: Tab characters cannot be used as indentation")
+    expect(() => parseYamlMapping('description: "open')).toThrow("YAML Parse error: Unexpected EOF")
   })
 })
 
