@@ -48,7 +48,7 @@ describe("claudeDecision", () => {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         updatedInput: {
-          command: "unset BEADS_ACTOR; export BD_ACTOR='claude/s1/explore/a1'; bd show proj-1",
+          command: "unset BEADS_ACTOR; export BD_ACTOR='claude/testhost/s1/explore/a1'; bd show proj-1",
           description: "Run it",
           timeout: 120000,
         },
@@ -65,13 +65,13 @@ describe("claudeDecision", () => {
       ...deps(),
       env: { PATH: process.env.PATH, BEADS_ACTOR: "server/me" },
     })
-    expect(output?.hookSpecificOutput.updatedInput?.command).toStartWith("unset BEADS_ACTOR; export BD_ACTOR='claude/s1/explore/a1'; ")
+    expect(output?.hookSpecificOutput.updatedInput?.command).toStartWith("unset BEADS_ACTOR; export BD_ACTOR='claude/testhost/s1/explore/a1'; ")
   })
 
   test("a subagent's command no gate looks at still starts with its actor, so a script it runs writes under it", async () => {
     const output = await claudeDecision(bash("./scripts/file-issues.sh", { agent_id: "a1", agent_type: "explore" }), deps())
     expect(output?.hookSpecificOutput.updatedInput).toEqual({
-      command: "unset BEADS_ACTOR; export BD_ACTOR='claude/s1/explore/a1'; ./scripts/file-issues.sh",
+      command: "unset BEADS_ACTOR; export BD_ACTOR='claude/testhost/s1/explore/a1'; ./scripts/file-issues.sh",
       description: "Run it",
       timeout: 120000,
     })

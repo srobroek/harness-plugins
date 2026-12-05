@@ -130,8 +130,8 @@ describe("a claim run through the embedded-write runner by the agent", () => {
 })
 
 describe("claim tracking", () => {
-  const env = { BEADS_DIR: "/store/.beads", BEADS_ACTOR: "opencode/r/general/s" } as NodeJS.ProcessEnv
-  const ACTOR = "opencode/r/general/s"
+  const env = { BEADS_DIR: "/store/.beads", BEADS_ACTOR: "opencode/testhost/r/general/s" } as NodeJS.ProcessEnv
+  const ACTOR = "opencode/testhost/r/general/s"
   const record = (state: ReturnType<typeof readClaimState>, command: string, output: string) =>
     recordResult(state, command, "/repo", env, output)
 
@@ -201,7 +201,7 @@ describe("host", () => {
     const parents: Record<string, string | undefined> = { c: "b", b: "a", a: undefined }
     const chain = await sessionChain("c", "general", async (id) => ({ parentID: parents[id] }))
     expect(chain).toEqual({ sessionID: "c", parentID: "b", rootID: "a", agent: "general" })
-    expect(agentActor(chain)).toBe("opencode/a/general/c")
+    expect(agentActor(chain)).toBe("opencode/testhost/a/general/c")
     const main = await sessionChain("a", "build", async (id) => ({ parentID: parents[id] }))
     expect(agentActor(main)).toBeUndefined()
     const broken = await sessionChain("c", "general", async () => {

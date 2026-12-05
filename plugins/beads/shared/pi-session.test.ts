@@ -38,21 +38,21 @@ describe("sessionLineage", () => {
 
 describe("piActor", () => {
   test("joins the lineage under pi/", () => {
-    expect(piActor(["root", "child"])).toBe("pi/root/child")
+    expect(piActor(["root", "child"])).toBe("pi/testhost/root/child")
   })
 
   test("an unsafe own id is made safe", () => {
-    expect(piActor(["a b'c"])).toBe("pi/a_b_c")
+    expect(piActor(["a b'c"])).toBe("pi/testhost/a_b_c")
   })
 })
 
 describe("actorCovers", () => {
   test("covers the actor itself and its descendants only", () => {
-    expect(actorCovers("pi/r", "pi/r")).toBe(true)
-    expect(actorCovers("pi/r", "pi/r/c")).toBe(true)
-    expect(actorCovers("pi/r/c", "pi/r")).toBe(false)
-    expect(actorCovers("pi/r", "pi/rr")).toBe(false)
-    expect(actorCovers("pi/r", "sjors")).toBe(false)
+    expect(actorCovers("pi/testhost/r", "pi/testhost/r")).toBe(true)
+    expect(actorCovers("pi/testhost/r", "pi/testhost/r/c")).toBe(true)
+    expect(actorCovers("pi/testhost/r/c", "pi/testhost/r")).toBe(false)
+    expect(actorCovers("pi/testhost/r", "pi/testhost/rr")).toBe(false)
+    expect(actorCovers("pi/testhost/r", "sjors")).toBe(false)
   })
 })
 

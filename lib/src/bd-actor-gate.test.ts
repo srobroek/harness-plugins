@@ -16,7 +16,7 @@ import {
 import { parse } from "./beads-shell.ts"
 
 const emptyEnv = {} as NodeJS.ProcessEnv
-const bdActorEnv = { BD_ACTOR: "opencode/r/general/s" } as NodeJS.ProcessEnv
+const bdActorEnv = { BD_ACTOR: "opencode/testhost/r/general/s" } as NodeJS.ProcessEnv
 const actorEnv = { BEADS_ACTOR: "omp/GateBuilder/backlog" } as NodeJS.ProcessEnv
 
 describe("extractCommand", () => {
@@ -99,7 +99,7 @@ describe("actorValues / environmentForInput", () => {
 describe("agentActor", () => {
   test("names a subagent by root session, agent and its own session", () => {
     expect(agentActor({ sessionID: "ses_child", parentID: "ses_lead", rootID: "ses_root", agent: "build" })).toBe(
-      "opencode/ses_root/build/ses_child",
+      "opencode/testhost/ses_root/build/ses_child",
     )
   })
 

@@ -446,6 +446,8 @@ class Options:
     stale_hours: float = DEFAULT_STALE_HOURS
     max_nodes: int = DEFAULT_MAX_NODES
     actor: str | None = None
+    # The same session's actor from before actors named the host; its claims still pick the current epic.
+    legacy_actor: str | None = None
 
 
 class NoCurrentEpic(Exception):
@@ -454,12 +456,13 @@ class NoCurrentEpic(Exception):
         self.epics = epics
 
 
-def current_roots(ledger: Ledger, actor: str | None, branch: str | None) -> list[str]:
+def current_roots(ledger: Ledger, actor: str | None, branch: str | None, legacy: str | None = None) -> list[str]:
     """A claim under an epic wins, then the branch's epic, then a claim outside any epic; empty when none."""
     claimed: list[str] = []
     loose: list[str] = []
+    holders = {a for a in (actor, legacy) if a}
     for bead, row in ledger.rows.items():
-        if actor is None or row.get("status") != "in_progress" or row.get("assignee") != actor:
+        if not holders or row.get("status") != "in_progress" or row.get("assignee") not in holders:
             continue
         epic = ledger.nearest(bead, ("epic",))
         found, root = (claimed, epic) if epic is not None else (loose, [bead, *ledger.ancestors(bead)][-1])
@@ -486,7 +489,7 @@ def resolve_scope(ledger: Ledger, opts: Options, branch: str | None) -> tuple[st
         if scope not in ledger.rows:
             raise ValueError(f"no bead {scope} in this ledger")
         return scope, [scope]
-    roots = current_roots(ledger, opts.actor, branch)
+    roots = current_roots(ledger, opts.actor, branch, opts.legacy_actor)
     if roots:
         return "current: " + ", ".join(roots), roots
     open_epics = [
@@ -1267,6 +1270,34 @@ def default_actor() -> str | None:
     return None
 
 
+_HOST_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def actor_host() -> str:
+    """The machine an actor names: $BEADS_NODE_ID, else the short hostname, else `unknown` (as the plugin's actorHost)."""
+    import socket
+
+    def clean(value: str | None) -> str | None:
+        if value is None:
+            return None
+        label = re.sub(r"[^A-Za-z0-9._-]", "_", value.strip())[:64]
+        return label if _HOST_SEGMENT.fullmatch(label) else None
+
+    try:
+        short = clean(socket.gethostname().split(".")[0])
+    except OSError:
+        short = None
+    return clean(os.environ.get("BEADS_NODE_ID")) or short or "unknown"
+
+
+def legacy_actor(actor: str, host: str) -> str | None:
+    """`actor` without its host segment, only when that segment is this machine's: the pre-upgrade actor of the same session."""
+    parts = actor.split("/")
+    if len(parts) < 3 or parts[1] != host:
+        return None
+    return "/".join([parts[0], *parts[2:]])
+
+
 def _prune(value: Any) -> Any:
     """Drop None, False, empty lists and empty dicts, recursively; keep 0 and other falsy numbers."""
     if isinstance(value, dict):
@@ -1418,6 +1449,8 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
         stale_hours=args.stale,
         max_nodes=args.max_nodes,
         actor=args.actor or default_actor(),
+        # Only the session's own actor from the environment has a pre-upgrade form; an explicit --actor stays exact.
+        legacy_actor=None if args.actor or default_actor() is None else legacy_actor(default_actor() or "", actor_host()),
     )
     now = now or dt.datetime.now(dt.UTC)
     signal.signal(signal.SIGTERM, terminate)

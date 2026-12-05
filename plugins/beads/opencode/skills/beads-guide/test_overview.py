@@ -126,6 +126,12 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(roots, ["hp-42"])
         self.assertEqual(label, "current: hp-42")
 
+    def test_a_claim_under_the_sessions_pre_upgrade_actor_still_picks_the_current_epic(self) -> None:
+        upgraded = ACTOR.replace("/", "/pace/", 1)
+        _, roots = ov.resolve_scope(ov.Ledger(fixture()), ov.Options(actor=upgraded, legacy_actor=ov.legacy_actor(upgraded, "pace")), "main")
+        self.assertEqual(roots, ["hp-42"])
+        self.assertIsNone(ov.legacy_actor(upgraded, "elsewhere"))
+
     def test_current_falls_back_to_the_branch(self) -> None:
         _, roots = ov.resolve_scope(ov.Ledger(fixture()), ov.Options(actor="pi/nobody"), "pi/agent/hp-42.mermaid")
         self.assertEqual(roots, ["hp-42"])

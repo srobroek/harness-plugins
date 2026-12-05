@@ -13,6 +13,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { ExtensionAPI, ExtensionContext, ToolCallEventResult, ToolLoadoutChanges } from "@earendil-works/pi-coding-agent"
 import { embeddedWriteRunner } from "@srobroek/opencode-lib/bd-embedded-write-lock"
+import { actorHost } from "@srobroek/opencode-lib/beads-host"
 import { existingStore, sessionPinCandidates } from "@srobroek/opencode-lib/beads-store"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import { type TSchema, Type } from "typebox"
@@ -222,7 +223,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     const parentSession = manager.getHeader()?.parentSession
     const header = parentSession === undefined || parentSession === "" ? { id } : { id, parentSession }
     const identity = {
-      actor: piActor(sessionLineage(header, readHeader)),
+      actor: piActor(sessionLineage(header, readHeader), actorHost(deps.env ?? process.env)),
       child: isSubagentChild({ env: deps.env ?? process.env, parentSession, sessionFile: manager.getSessionFile() }),
     }
     identities.set(id, identity)

@@ -67,7 +67,13 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    All its reads in one command share a single 2-second deadline, and a failed read means
    no warning.
 5. Every shell call of a subagent session starts with
-   `unset BEADS_ACTOR; export BD_ACTOR='opencode/<root-session>/<agent>/<session>'`.
+   `unset BEADS_ACTOR; export BD_ACTOR='opencode/<host>/<root-session>/<agent>/<session>'`.
+   `<host>` is `BEADS_NODE_ID`, else the short hostname, so a lease shows which machine
+   holds it. A claim made before actors named the host keeps its old actor. When the
+   session ends, reconciliation also lists claims under that old actor, on the same
+   machine only. Release checks each claim against the actor that made it. On the same
+   machine, `beads_overview`'s current scope and `hygiene.py --mine` also match that old
+   actor; an explicit `--actor` or `--assignee` matches exactly.
    A main session gets no prefix. The prefix is fixed text, not a parse of the command:
    anything the command sets later wins through shell order and bd's precedence
    (`--actor`, then `BEADS_ACTOR`, then `BD_ACTOR`). The actor gate only warns when a
@@ -491,7 +497,7 @@ It ships the skills and the two hooks in `hooks/claude-hooks.json`. Both hooks r
   command that names none of `bd`, `git` and `gh`. A refusal denies the call. A rewrite replaces
   `command`. An advisory becomes context. Every Bash command of a subagent, gated or not,
   starts with
-  `unset BEADS_ACTOR; export BD_ACTOR='claude/<session>/<agent type>/<agent id>';`, so a script
+  `unset BEADS_ACTOR; export BD_ACTOR='claude/<host>/<session>/<agent type>/<agent id>';`, so a script
   it runs writes under that actor. A main session gets no injected actor and writes under the
   actor its own environment or command chooses.
 
@@ -519,7 +525,7 @@ A data-safety refusal blocks the call with `<cause>; <fix>. (beads gate <name>)`
 gets two prefixes:
 
 - The store pin: `export` lines for `BEADS_DIR`, its `HARNESS_BEADS_PIN` marker and an empty
-- The actor: `unset BEADS_ACTOR; export BD_ACTOR='pi/<root session>/.../<this session>';`.
+- The actor: `unset BEADS_ACTOR; export BD_ACTOR='pi/<host>/<root session>/.../<this session>';`.
 
 Every pi session gets its own actor, the interactive root session included. pi runs a
 foreground subagent inside the parent's process. The process environment therefore cannot

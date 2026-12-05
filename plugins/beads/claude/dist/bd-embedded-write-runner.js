@@ -991,6 +991,7 @@ function parsedInvocations2(parsed, executable = "bd") {
   return found;
 }
 // lib/src/beads-host.ts
+import { hostname as osHostname } from "os";
 function gateEnabled(options, gate) {
   const gates = options?.gates;
   if (gates === null || typeof gates !== "object")
@@ -1001,6 +1002,20 @@ function gateEnabled(options, gate) {
   if (value !== null && typeof value === "object")
     return value.enabled !== false;
   return true;
+}
+var HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function actorHost(env = process.env, hostname = osHostname) {
+  const clean = (value) => {
+    const label = value?.trim().replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64);
+    return label !== undefined && HOST_SEGMENT.test(label) ? label : undefined;
+  };
+  let short;
+  try {
+    short = clean(hostname().split(".")[0]);
+  } catch {
+    short = undefined;
+  }
+  return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
 }
 
 // lib/src/bd-actor-gate.ts

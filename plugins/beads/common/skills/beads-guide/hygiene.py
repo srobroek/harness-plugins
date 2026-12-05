@@ -235,7 +235,40 @@ def list_args(filters: dict[str, Any]) -> list[list[str]]:
     elif not filters.get("id"):
         base += ["--status", ",".join(ACTIVE_STATUSES)]
     types = split_list(filters.get("type"))
-    return [base + ["--type", kind] for kind in types] if types else [base]
+    calls = [base + ["--type", kind] for kind in types] if types else [base]
+    # --mine also lists the session's pre-upgrade actor; select_slice merges the results by id.
+    legacy = filters.get("legacy_assignee")
+    if legacy and filters.get("assignee"):
+        calls += [[legacy if word == filters["assignee"] and call[i - 1] == "--assignee" else word for i, word in enumerate(call)] for call in list(calls)]
+    return calls
+
+
+_HOST_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def actor_host() -> str:
+    """The machine an actor names: $BEADS_NODE_ID, else the short hostname, else `unknown` (as the plugin's actorHost)."""
+    import socket
+
+    def clean(value: str | None) -> str | None:
+        if value is None:
+            return None
+        label = re.sub(r"[^A-Za-z0-9._-]", "_", value.strip())[:64]
+        return label if _HOST_SEGMENT.fullmatch(label) else None
+
+    try:
+        short = clean(socket.gethostname().split(".")[0])
+    except OSError:
+        short = None
+    return clean(os.environ.get("BEADS_NODE_ID")) or short or "unknown"
+
+
+def legacy_actor(actor: str, host: str) -> str | None:
+    """`actor` without its host segment, only when that segment is this machine's: the pre-upgrade actor of the same session."""
+    parts = actor.split("/")
+    if len(parts) < 3 or parts[1] != host:
+        return None
+    return "/".join([parts[0], *parts[2:]])
 
 
 def resolve_filters(args: argparse.Namespace, now: dt.datetime) -> dict[str, Any]:
@@ -249,6 +282,9 @@ def resolve_filters(args: argparse.Namespace, now: dt.datetime) -> dict[str, Any
         if not actor:
             raise RuntimeError("--mine needs BD_ACTOR or BEADS_ACTOR")
         filters["assignee"] = actor
+        legacy = legacy_actor(actor, actor_host())
+        if legacy:
+            filters["legacy_assignee"] = legacy
     if filters.get("depth") is not None and int(filters["depth"]) < 1:
         raise RuntimeError("--depth must be 1 or more")
     if filters.get("depth") is not None and not filters.get("under"):
