@@ -474,7 +474,10 @@ esac
     await withStub(
       async (transport) => {
         const result = await transport.run("sleep 3", [], { timeoutMs: 500, long: true })
-        expect(Date.now() - started).toBeLessThan(4_000)
+        // The poll ends at the 500 ms deadline, but cleanup's own `get` (not bound by the deadline) also
+        // sleeps 3 s in this stub, so ~3.5 s is expected. The bound proves the poll did not wait out the
+        // 30 s per-call timeout, with room for a loaded machine.
+        expect(Date.now() - started).toBeLessThan(10_000)
         expect(result.error).toMatch(/^timed out after 500 ms/)
       },
       { getsleep: "3" },
