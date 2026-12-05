@@ -292,12 +292,7 @@ async function runLong(
   const started = await bounded(hcRunArgs(machine, name, script, args))
   const launched = started.error === undefined && started.code === 0 ? parseAddress(started.stdout) : undefined
   if (launched === undefined) {
-    const why =
-      started.error !== undefined
-        ? started.error
-        : started.code !== 0
-          ? `hc run failed: ${hcError(started)}`
-          : "hc run returned no terminal address"
+    const why = launchFailure(started, remaining() <= 0 && options.signal?.aborted !== true ? timedOut() : undefined)
     // The terminal may exist although its reply did not arrive: find it by its name and remove it.
     const found = await findTerminal(call, machine, name)
     if (typeof found === "string") {
@@ -488,6 +483,17 @@ export function decodeScreen(screen: string): { stdout: string; stderr: string; 
   const stderr = decodeBase64(lines.slice(e + 1, n))
   if (stdout === undefined || stderr === undefined) return bad("the output is not valid base64")
   return { stdout, stderr }
+}
+
+/**
+ * Why a launch gave no terminal address. `deadline` is the run's own timeout message when the launch
+ * call timed out because the run's deadline ran out, so the caller sees the deadline, not the slice of
+ * it the launch call was given. Any other launch error keeps its own cause.
+ */
+export function launchFailure(started: RunResult, deadline: string | undefined): string {
+  if (started.error !== undefined) return deadline !== undefined && started.error.startsWith("timed out after ") ? deadline : started.error
+  if (started.code !== 0) return `hc run failed: ${hcError(started)}`
+  return "hc run returned no terminal address"
 }
 
 function hcError(raw: RunResult): string {
