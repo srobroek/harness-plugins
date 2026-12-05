@@ -27,7 +27,7 @@ The `remote_workers_*` tools come with this plugin. Each resolves the machine th
 
 - It clones the repository, or fetches an existing clone of the same origin and fast-forwards its default branch when that is checked out and clean. Otherwise it leaves the checkout alone and returns a warning.
 - It runs the repository's own setup (mise, uv, pnpm, bun, else an executable `.remote-workers/setup`). Setup runs repository code on that machine; provision trusted repositories only.
-- With `.beads`, it runs `bd bootstrap --yes` and fails if the Dolt remote uses ssh. Use an https `repoUrl`, and fix an ssh Dolt remote as the `beads-guide` skill's `references/setup.md` says.
+- With `.beads`, it runs `bd bootstrap --yes` (skipped in Dolt server mode: `dolt_mode` `server` in `.beads/metadata.json`, `shared-server` in `config.yaml`, or `BEADS_DOLT_SERVER_MODE`) and fails if the Dolt remote uses ssh. Use an https `repoUrl`, and fix an ssh Dolt remote as the `beads-guide` skill's `references/setup.md` says.
 - It creates the worktree root.
 - It ends with the gate step of `remote_workers_doctor` `fix` (step 3) and reports it under `gates`.
 - It never writes settings. When pi-subagents' `subagents.machines.<label>.cwd` does not name the clone, `settings.suggestion` is the exact JSON entry to add. Show it to the user, who adds it to pi's user settings or the project's `.pi/settings.json`. Placement and cleanup need it.

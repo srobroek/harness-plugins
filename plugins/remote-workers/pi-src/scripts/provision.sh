@@ -1,5 +1,5 @@
 # remote-workers provision. Idempotent: clones or updates the repository, runs its setup,
-# bootstraps its beads ledger and creates the worktree root.
+# bootstraps its beads ledger (unless the ledger runs in Dolt server mode) and creates the worktree root.
 # Arguments: $1 = repository URL, $2 = clone path, $3 = worktree root ("~/" is expanded in both).
 # Prints tab-separated "key value" lines; the last line is "ok" or "fail<TAB>reason".
 # Tool output goes to stderr, so stdout carries only these lines.
@@ -25,6 +25,22 @@ expand() {
 }
 # Compares remote URLs without a trailing slash or ".git".
 normal() { printf '%s' "$1" | sed -e 's#/*$##' -e 's#\.git$##'; }
+# Whether the repository's beads ledger runs against a Dolt server: BEADS_DOLT_SERVER_MODE or
+# BEADS_DOLT_SHARED_SERVER set truthy, "dolt_mode": "server" in .beads/metadata.json, or
+# "shared-server: true" in .beads/config.yaml. A server holds the data, so there is nothing to bootstrap.
+truthy() {
+  case $(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]') in
+    1 | true | yes | on) return 0 ;;
+  esac
+  return 1
+}
+beads_server_mode() {
+  truthy "${BEADS_DOLT_SERVER_MODE:-}" && return 0
+  truthy "${BEADS_DOLT_SHARED_SERVER:-}" && return 0
+  [ -f .beads/metadata.json ] && grep -Eq '"dolt_mode"[[:space:]]*:[[:space:]]*"server"' .beads/metadata.json && return 0
+  [ -f .beads/config.yaml ] && grep -Eq '^[[:space:]]*(dolt\.)?shared-server:[[:space:]]*(true|yes|on|1)' .beads/config.yaml && return 0
+  return 1
+}
 
 url=$1
 dir=$(expand "$2")
@@ -100,7 +116,9 @@ if [ "$ran" = 0 ]; then
   fi
 fi
 
-if [ -d .beads ]; then
+if [ -d .beads ] && beads_server_mode; then
+  emit beads server
+elif [ -d .beads ]; then
   command -v bd >/dev/null 2>&1 || fail "beads.missing: the repository has a beads ledger and bd is not on PATH"
   bd bootstrap --yes >&2 || fail "beads.bootstrap: bd bootstrap failed"
   remotes=$(bd dolt remote list 2>/dev/null) || remotes=""

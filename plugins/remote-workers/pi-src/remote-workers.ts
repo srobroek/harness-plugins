@@ -138,7 +138,7 @@ export function remoteAgentsTools(overrides: Overrides = {}): ToolDefinition[] {
     name: "remote_workers_provision",
     label: "Remote workers: provision a machine",
     description:
-      "Clone or update a repo on an hc machine, run its setup and bd bootstrap, then bring its pi gates up to date.\n" +
+      "Clone or update a repo on an hc machine, run its setup and bd bootstrap (not in Dolt server mode), then bring its pi gates up to date.\n" +
       "Idempotent. Runs the repository's own setup there (mise, uv, pnpm, bun, else .remote-workers/setup), so use it for trusted repositories only. Never writes settings: when the machine has no subagents.machines cwd, settings.suggestion is the entry to add. Returns JSON { ok, path, worktreeRoot, actions, setup, beads, warnings, gates, settings } or { ok: false, error }.",
     promptSnippet: "Provision an hc machine with a repository clone before placing leaf agents to it",
     parameters: provisionParameters,
