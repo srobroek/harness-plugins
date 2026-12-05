@@ -16,6 +16,7 @@
     "piEntries": {
       "authoring": "authoring"
     },
+    "piTarget": "node",
     "claude": {
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/authoring"
     }

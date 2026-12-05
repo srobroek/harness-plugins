@@ -15,6 +15,8 @@
 //                   omp/extensions/<name>.js when the plugin lists the omp harness (OMP loads Pi extensions)
 //   piScripts       { "<name>": "<pi-src file>" }  bundled to pi/<name>.js: a command the package ships that pi
 //                   does not load as an extension
+//   piTarget        "bun" (default) or "node": the Bun.build target of the plugin's pi bundles (piEntries and
+//                   piScripts). "node" for a bundle that must run without the Bun global.
 //
 // It also composes each `agents.src/<id>.md` into `common/agents/<id>.md` (`<id>.opencode.md`
 // when the plugin also ships to Claude Code, or sets `piAgents: false`), inlining `{{include <fragment>}}` lines from
@@ -63,6 +65,8 @@ const pluginsDir = path.join(root, "plugins")
 
 export type Output = { file: string; contents: string }
 
+export type PiTarget = "bun" | "node"
+
 /** What a plugin's `agent-plugins` key says about its build. */
 export type PluginBuild = {
   /** Whether the plugin ships a Claude Code tree. */
@@ -77,6 +81,11 @@ export type PluginBuild = {
   piEntries: Record<string, string>
   /** `{ script name: pi-src source name }` bundled to `pi/<name>.js`, outside `extensions/`, so pi does not load it. */
   piScripts: Record<string, string>
+  /**
+   * `Bun.build` target of the pi bundles. `node` rewrites `import.meta.main` to a CommonJS check that is
+   * true on import, so it suits only a bundle that has no entry-point guard.
+   */
+  piTarget: PiTarget
   /** Agents translated for Claude Code; every non-primary one when absent. */
   claudeAgents?: string[]
   /**
@@ -111,6 +120,7 @@ export function readBuild(dir: string): PluginBuild | undefined {
   const harnesses = Array.isArray(own.harnesses) ? (own.harnesses as string[]) : []
   const claudeAgents = own.claudeAgents as string[] | undefined
   if (own.piAgents !== undefined && typeof own.piAgents !== "boolean") throw new Error(`${where}: "${CONFIG_KEY}.piAgents" must be a boolean`)
+  if (own.piTarget !== undefined && own.piTarget !== "bun" && own.piTarget !== "node") throw new Error(`${where}: "${CONFIG_KEY}.piTarget" must be "bun" or "node"`)
   return {
     claude: harnesses.includes("claude"),
     harnesses,
@@ -118,6 +128,7 @@ export function readBuild(dir: string): PluginBuild | undefined {
     claudeEntries: map("claudeEntries"),
     piEntries: map("piEntries"),
     piScripts: map("piScripts"),
+    piTarget: own.piTarget ?? "bun",
     ...(claudeAgents === undefined ? {} : { claudeAgents }),
     piAgents: own.piAgents !== false,
   }
@@ -156,13 +167,13 @@ async function bundle(dir: string, items: readonly Entry[], tree: string): Promi
   return outputs
 }
 
-async function bundlePi(dir: string, items: readonly Entry[]): Promise<Output[]> {
+async function bundlePi(dir: string, items: readonly Entry[], target: PiTarget): Promise<Output[]> {
   const outputs: Output[] = []
   for (const item of items) {
     const result = await Bun.build({
       entrypoints: [item.source],
       root: path.join(dir, "pi-src"),
-      target: "node",
+      target,
       format: "esm",
       external: [...HOST_MODULES, ...PI_HOST_MODULES],
       splitting: false,
@@ -211,12 +222,12 @@ export async function buildPlugin(dir: string, build = readBuild(dir)): Promise<
     dist: `${out}.js`,
     source: sourceOf(dir, name, out, "pi-src"),
   }))
-  const piBundles = await bundlePi(dir, pi)
+  const piBundles = await bundlePi(dir, pi, build.piTarget)
   const outputs = [
     ...(await bundle(dir, opencode, "opencode")),
     ...(await bundle(dir, claude, "claude")),
     ...piBundles,
-    ...(await bundlePi(dir, scripts)),
+    ...(await bundlePi(dir, scripts, build.piTarget)),
     ...ompExtensionCopies(dir, build.harnesses, piBundles),
   ]
   for (const item of opencode) {
