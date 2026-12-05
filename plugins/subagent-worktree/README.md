@@ -119,7 +119,11 @@ The release needs all of these:
   - Its session is archived and not running. A release by hand needs no wait; a spawn waits
     `releaseIdleMinutes`, as for an idle session.
   - By hand only: the release interrupted it, and the host reports it idle.
-  - No `subagent` call admitted a resume of it after its last run ended.
+  - No `subagent` call that resumes it is pending. A resume stays pending from its admission until
+    the host answers the `subagent` call, or the parent's run that made the call ends.
+  - No tool call of the writer is in flight. A call stays in flight until the host reports it
+    ended (`execute.after`), or reports idle a run that started before the call. A hung call that
+    a release by hand interrupts no longer counts once the host reports the writer idle.
 
   A running writer is never released on spawn. By hand, it is released only through the interrupt.
   A shell or background job that the writer started may outlive its run. The plugin refuses every
@@ -133,20 +137,36 @@ The release needs all of these:
   the lock.
 
 A release is fenced against the writer running again, from a `subagent` call or from a person
-resuming its session. Before it reads the writer's session state, the release writes a marker
-under `releasing/<sessionID>` and reads it back. It writes its record only while the marker is
-less than 30 seconds old. Every tool call of the writer, and every `subagent` call that resumes
-it, reads the marker and then the record:
+resuming its session. No part of the fence expires with time:
 
-- An admission that finds the marker waits up to 5 seconds for the release to end. When the
-  release lands, the plugin refuses the call; when the release is refused, the call goes ahead. A
-  marker older than 60 seconds is left over from a crash and does not block.
-- An admission that finds neither ran before the marker was written. The host then reports the
-  writer running, so the release is refused.
+- Before it reads the writer's session state, the release writes a marker under
+  `releasing/<sessionID>` and reads it back. The marker holds a token and its holder: the machine,
+  the process ID and the plugin instance.
+- Each tool call of the writer, and each `subagent` call that resumes it, first registers itself
+  under `inflight/<sessionID>/<callID>`. Then it reads the marker, and then the record.
+- The release writes its record only when it still owns the marker and finds no pending
+  registered call. It removes the marker afterwards, even when it is refused. When the record
+  write fails, the plugin keeps the marker until a read shows whether the record exists.
+
+So each side sees the other:
+
+- A call that registered before the marker was written shows up when the release looks for calls
+  in flight, and the release is refused.
+- A call that finds the marker waits up to 5 seconds for the release to end. When the release
+  lands, the plugin refuses the call. When the release is refused, the call goes ahead. A marker
+  that stays longer refuses the call, however old it is.
 - A `subagent` resume reads the record again under the worktree's lock, so a release that took the
   lock first wins.
 - When plugin storage does not keep the marker, the release cannot fence the writer and is
   refused.
+
+A release or a call whose process died leaves its marker or registration behind, and the writer
+stays fenced. To recover, the writer's parent (or one of its ancestors) calls
+`subagent_worktree_merge` with `method: "release"`, the writer's `sessionID` and
+`forceClearMarker: true`. The call clears the marker and the registrations only when no holder may
+still act. It refuses when a holder process on this machine is alive, or when a holder runs on
+another machine. It always clears a registration that the host shows has drained. It releases
+nothing, so call `method: "release"` again afterwards.
 
 The release runs under the worktree's lock and writes a record under `release/<sessionID>` in
 plugin storage. The record names the worktree, the caller and `HEAD`, with the reason and the time.
@@ -210,7 +230,7 @@ plugin instance.
 | `method: "wt-merge"` | Runs `wt -C <worktree> merge <target> --no-squash --no-ff --no-remove --no-hooks`, then removes the checkout through the removal path (see below). |
 | `method: "none"` | Reports the lane status only. |
 | `method: "list"` | Reports every active lane in the caller's project. |
-| `method: "release"` | Frees the lane of a stopped writer, so the parent can spawn a new writer into its worktree (see One writer per worktree). |
+| `method: "release"` | Frees the lane of a stopped writer, so the parent can spawn a new writer into its worktree (see One writer per worktree). With `forceClearMarker: true` it only clears the fence that a dead process left for the writer. |
 | `method: "unfence"` | Clears the fence of your lane (moving its child back failed) after you checked it. Refused while the child runs, or when the lane now names another writer. |
 | `target` | Branch to merge into. Defaults to the branch the caller was on. |
 

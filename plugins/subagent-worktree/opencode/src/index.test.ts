@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Error as ToolError } from "@opencode/plugin/promise/tool"
 import { outsideLocks } from "@srobroek/opencode-lib/lease-lock"
@@ -141,6 +141,8 @@ async function start(
     debounceMs?: number
     /** Writes the state a crash left behind (plugin storage, the git common directory) before the plugin starts. */
     seed?: (fake: FakeContext, common: string) => void
+    admitWaitMs?: number
+    pidAlive?: (pid: number) => boolean
   } = {},
 ): Promise<Setup> {
   const fake = createFakeContext({
@@ -236,7 +238,7 @@ async function start(
     // `wt merge --no-remove` keeps the checkout, so the child stays in it; only the verified removal moves it home.
     if (argv[0] === "wt") expect(fake.sessions.get("ses_fake1")?.location).not.toEqual({ directory: REPO })
     return fakeRun(repo, log)(argv)
-  }, suffix: () => "abc123", lookupMs: 20, directoryExists: options.exists ?? (async () => true), ...(options.now ? { now: options.now } : {}), ...(options.lock ? { lock: options.lock } : {}), ...(options.onLifecycle ? { lifecycle: options.onLifecycle } : {}), ...(options.debounceMs === undefined ? {} : { debounceMs: options.debounceMs }), reserveMs: 60_000 })
+  }, suffix: () => "abc123", lookupMs: 20, directoryExists: options.exists ?? (async () => true), ...(options.now ? { now: options.now } : {}), ...(options.lock ? { lock: options.lock } : {}), ...(options.onLifecycle ? { lifecycle: options.onLifecycle } : {}), ...(options.debounceMs === undefined ? {} : { debounceMs: options.debounceMs }), ...(options.admitWaitMs === undefined ? {} : { admitWaitMs: options.admitWaitMs }), ...(options.pidAlive ? { pidAlive: options.pidAlive } : {}), reserveMs: 60_000 })
   options.seed?.(fake, common)
   const cleanup = (await plugin.setup(fake.context)) as () => Promise<void>
   return { common, fake, repo, log, worktree, cleanup }
@@ -891,7 +893,7 @@ describe("worktree argument", () => {
         await bash(setup)
       })
 
-      test("a subagent resume that reaches the lock after the release is refused under the lock", async () => {
+      test("a subagent resume admitted just before the fence goes up is seen in flight, so the release is refused and the resume runs", async () => {
         const setup = await dead()
         exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
         // The resume passes its admission just before the fence goes up, then waits for the worktree's lock the release holds.
@@ -917,17 +919,37 @@ describe("worktree argument", () => {
             return storageSet(key, value as never)
           },
         })
-        expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
-        await expect(resume).rejects.toThrow(/not resuming ses_dead: ses_dead was released .* while this call waited/)
+        const result = await release(setup, "ses_dead")
+        expect(result.metadata.ok).toBe(false)
+        expect(result.content).toMatch(/a resume of the writer \(call call_\d+\) was admitted and the host has not confirmed its start/)
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+        expect(setup.fake.storage.get("releasing/ses_dead")).toBeUndefined()
+        expect(sessionID((await resume) as { input: unknown })).toBe("ses_dead")
       })
 
-      test("a subagent resume admitted under the lock before the release keeps the writer", async () => {
-        const setup = await dead()
+      test("a subagent resume admitted under the lock before the release keeps the writer at any age, until the host confirms its start", async () => {
+        let clock = NOW
+        const setup = await dead({ now: () => clock })
         exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
         await spawn(setup, { sessionID: "ses_dead", agent: "coder" })
+        // The resume stalls before the host dispatches it; ten idle ages pass.
+        clock += 10 * 30 * MINUTE
         const result = await release(setup, "ses_dead")
-        expect(result.content).toMatch(/a resume of the writer was admitted/)
+        expect(result.content).toMatch(/a resume of the writer \(call call_\d+\) was admitted and the host has not confirmed its start/)
         expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+        // The host answers the call (here: started in the background): the pending resume goes, and the host state decides.
+        await setup.fake.fire.tool("execute.after", { ...completed("ses_dead"), result: { content: "started", metadata: { sessionID: "ses_dead", status: "running" } } })
+        expect([...setup.fake.storage.keys()].filter((key) => key.startsWith("inflight/"))).toEqual([])
+        exists(setup, { busy: clock - MINUTE, updated: clock })
+        expect((await release(setup, "ses_dead")).content).toMatch(/the writer is running/)
+      })
+
+      test("a resume refused after its admission leaves nothing pending", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        setup.fake.storage.set("release/ses_dead", { child: "ses_dead", directory: OTHER, by: PARENT, at: NOW, head: OTHER_HEAD, reason: "x" })
+        await expect(spawn(setup, { sessionID: "ses_dead", agent: "coder" })).rejects.toThrow(/not resuming ses_dead/)
+        expect([...setup.fake.storage.keys()].filter((key) => key.startsWith("inflight/"))).toEqual([])
       })
 
       test("a fence another server left up is waited for, and its release refuses the tool call", async () => {
@@ -940,10 +962,142 @@ describe("worktree argument", () => {
         await expect(bash(setup)).rejects.toThrow(/ses_dead was released/)
       })
 
-      test("a stale fence does not block the writer", async () => {
+      const merge = (setup: Setup, input: Record<string, unknown>, caller = PARENT) => {
+        const tool = setup.fake.tools.get(MERGE_TOOL) as unknown as { execute: (i: unknown, c: unknown) => Promise<{ content: string; metadata: { ok: boolean } }> }
+        return tool.execute({ sessionID: "ses_dead", method: "release", ...input }, { sessionID: caller, agent: "build", messageID: "m", id: "c" })
+      }
+      const forceClear = (setup: Setup, caller = PARENT) => merge(setup, { forceClearMarker: true }, caller)
+      const bashEnded = (setup: Setup) =>
+        setup.fake.fire.tool("execute.after", { tool: "bash", sessionID: "ses_dead", agent: "coder", messageID: "m", id: "t", input: { command: "git commit" }, status: "completed", result: { content: "ok" } })
+      const crashed = { child: "ses_dead", token: "crashed", at: NOW - 24 * 60 * MINUTE, holder: { host: hostname(), pid: 4242, instance: "gone" } }
+
+      test("a marker never expires: a record write that stalls past a minute, on a clock running ahead, still refuses the tool call", async () => {
+        let clock = NOW
+        const setup = await dead({ now: () => clock })
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        const storageSet = setup.fake.context.storage.set.bind(setup.fake.context.storage)
+        const storageGet = setup.fake.context.storage.get.bind(setup.fake.context.storage)
+        let admitted: Promise<unknown> | undefined
+        let seen = () => {}
+        const markerSeen = new Promise<void>((resolve) => {
+          seen = resolve
+        })
+        Object.assign(setup.fake.context.storage, {
+          get: async (key: string) => {
+            const value = await storageGet(key)
+            if (key === "releasing/ses_dead" && admitted !== undefined) seen()
+            return value
+          },
+          set: async (key: string, value: unknown) => {
+            if (key === "release/ses_dead" && admitted === undefined) {
+              // The record write stalls; the writer resumes two minutes later, by a clock that runs ahead.
+              clock += 2 * MINUTE
+              admitted = bash(setup)
+              await markerSeen
+            }
+            return storageSet(key, value as never)
+          },
+        })
+        expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
+        await expect(admitted).rejects.toThrow(/ses_dead was released .* so it may not run tools/)
+        expect(setup.fake.storage.get("releasing/ses_dead")).toBeUndefined()
+        expect([...setup.fake.storage.keys()].filter((key) => key.startsWith("inflight/"))).toEqual([])
+      })
+
+      test("a tool call admitted before the marker holds the writer until it ends, even while the host reports the writer idle", async () => {
         const setup = await dead()
-        setup.fake.storage.set("releasing/ses_dead", { child: "ses_dead", token: "crashed", at: NOW - 61_000 })
+        // The host state lags: it still shows the writer idle while its tool call runs.
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
         await bash(setup)
+        expect(setup.fake.storage.get("inflight/ses_dead/t")).toMatchObject({ child: "ses_dead", call: "t", kind: "tool" })
+        const held = await release(setup, "ses_dead")
+        expect(held.metadata.ok).toBe(false)
+        expect(held.content).toMatch(/a tool call of the writer \(t\) was admitted and has not ended/)
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+        expect(setup.fake.storage.get("releasing/ses_dead")).toBeUndefined()
+        await bashEnded(setup)
+        expect(setup.fake.storage.get("inflight/ses_dead/t")).toBeUndefined()
+        expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
+      })
+
+      test("a tool call that registers just before the marker is written is seen by the release, and then runs", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        const storageSet = setup.fake.context.storage.set.bind(setup.fake.context.storage)
+        let raced: { metadata: { ok: boolean }; content: string } | undefined
+        Object.assign(setup.fake.context.storage, {
+          set: async (key: string, value: unknown) => {
+            await storageSet(key, value as never)
+            // The whole release runs between the call's registration and its read of the marker.
+            if (key === "inflight/ses_dead/t" && raced === undefined) raced = await release(setup, "ses_dead")
+          },
+        })
+        await bash(setup)
+        expect(raced?.metadata.ok).toBe(false)
+        expect(raced?.content).toMatch(/a tool call of the writer \(t\)/)
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+      })
+
+      test("an interrupted tool call, which gets no execute.after, drains once the host reports the interrupted run idle", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 50 * MINUTE, updated: NOW - 31 * MINUTE })
+        // The hung call was admitted during the run that started 40 min ago.
+        await bash(setup)
+        expect(setup.fake.storage.get("inflight/ses_dead/t")).toMatchObject({ busy: NOW - 40 * MINUTE })
+        Object.assign(setup.fake.context.session, {
+          interrupt: async (input: { sessionID: string }) => {
+            setup.fake.calls.push({ method: "session.interrupt", input })
+            exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW, updated: NOW }, { outcome: "interrupted" })
+            return { interrupted: true }
+          },
+        })
+        expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
+        expect(interrupts(setup)).toEqual([{ sessionID: "ses_dead" }])
+      })
+
+      test("a marker a crashed release left refuses the writer's tool calls at any age, until the parent clears it", async () => {
+        const setup = await dead({ admitWaitMs: 0, pidAlive: () => false })
+        setup.fake.storage.set("releasing/ses_dead", crashed)
+        await expect(bash(setup)).rejects.toThrow(/a release of ses_dead is in progress.*forceClearMarker/)
+        expect(setup.fake.storage.get("inflight/ses_dead/t")).toBeUndefined()
+        const cleared = await forceClear(setup)
+        expect(cleared.metadata.ok).toBe(true)
+        expect(cleared.content).toMatch(/cleared the release marker of ses_dead\. ses_dead is not released/)
+        expect(setup.fake.storage.get("releasing/ses_dead")).toBeUndefined()
+        await bash(setup)
+      })
+
+      test("clearing is refused while the marker's holder process lives, or runs on another machine", async () => {
+        const setup = await dead({ pidAlive: (pid) => pid === 4242 })
+        setup.fake.storage.set("releasing/ses_dead", crashed)
+        const alive = await forceClear(setup)
+        expect(alive.metadata.ok).toBe(false)
+        expect(alive.content).toMatch(/the release marker of ses_dead \(its holder is alive\)/)
+        setup.fake.storage.set("releasing/ses_dead", { ...crashed, holder: { ...crashed.holder, host: "elsewhere", pid: 1 } })
+        expect((await forceClear(setup)).content).toMatch(/its holder runs on another machine/)
+        expect(setup.fake.storage.get("releasing/ses_dead")).toMatchObject({ token: "crashed" })
+      })
+
+      test("clearing is refused for this instance's own call in flight, and clears a dead process's entry", async () => {
+        const setup = await dead({ pidAlive: () => false })
+        exists(setup, { busy: NOW - 5 * MINUTE, idle: NOW - 31 * MINUTE, updated: NOW - MINUTE })
+        await bash(setup)
+        expect((await forceClear(setup)).content).toMatch(/the in-flight tool call t \(its holder is alive\)/)
+        await bashEnded(setup)
+        setup.fake.storage.set("inflight/ses_dead/t9", { child: "ses_dead", call: "t9", session: "ses_dead", kind: "tool", holder: crashed.holder, busy: NOW - 5 * MINUTE })
+        const cleared = await forceClear(setup)
+        expect(cleared.metadata.ok).toBe(true)
+        expect(cleared.content).toMatch(/the in-flight tool call t9/)
+        expect(setup.fake.storage.get("inflight/ses_dead/t9")).toBeUndefined()
+      })
+
+      test("only the writer's lineage may clear its fence", async () => {
+        const setup = await dead({ pidAlive: () => false })
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        setup.fake.storage.set("releasing/ses_dead", crashed)
+        setup.fake.sessions.set("ses_stranger", { id: "ses_stranger", projectID: "prj", location: { directory: REPO } })
+        expect((await forceClear(setup, "ses_stranger")).content).toMatch(/only the session that spawned the writer, or one of its parent sessions, can clear its fence/)
+        expect(setup.fake.storage.get("releasing/ses_dead")).toEqual(crashed)
       })
 
       test("a host that does not keep the fence refuses the release", async () => {
