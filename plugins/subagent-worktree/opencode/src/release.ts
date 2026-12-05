@@ -1,13 +1,13 @@
 /**
- * Pure rules for releasing a dead writer's hold on a worktree, so a new writer can take it over.
+ * Pure rules for releasing a stopped writer's hold on a worktree, so a new writer can take it over.
  *
- * A writer child whose server died mid-turn keeps looking running (`time.busy` after `time.idle`)
- * and keeps its lane and its claim on the worktree. Its parent may release it explicitly, but only on
- * positive evidence from the host that nothing of it can write again: its session is deleted. While
- * the session exists, a run, a shell or other background work it started may still be running, in
- * this server or another one, and the plugin cannot see all of them. The release then refuses and
- * asks the user to stop the session and delete it. A released child's lane and claim go to the next
- * writer spawned into the worktree, and the child is never resumed.
+ * A release frees the writer's lane and claim; it never removes the worktree (only a landed lane is removed, by
+ * `finalize`). It rests on the host's own session state, never on elapsed time alone: the writer's session is
+ * deleted (or not found after a restart), archived and not running, idle for a configured time, or, for a manual
+ * release, interrupted by the release itself once it showed no activity for that time. A running writer is never
+ * released, and neither is a dirty or unpushed worktree. Only the writer's parent, or one of that parent's
+ * ancestors, may release it. A released child's lane and claim go to the next writer spawned into the worktree,
+ * and the plugin refuses every later tool call and resume of the released child.
  */
 
 import type { ChildState } from "./lane.ts"
@@ -44,49 +44,108 @@ export function parseRelease(value: unknown): Release | undefined {
   return value as Release
 }
 
+/** What `session.get` says about the writer. Times are epoch milliseconds. */
+export type WriterState = {
+  state: ChildState
+  /** The child's parent: its session's `parentID`, or its lane's parent when the session is deleted. */
+  owner?: string
+  /** `time.busy`, `time.idle` and `time.updated` of the session, when it exists. */
+  busy?: number
+  idle?: number
+  updated?: number
+  /** The session's `outcome`: how its latest execution ended. */
+  outcome?: string
+}
+
 export type ReleaseFacts = {
   caller: string
-  child: {
-    state: ChildState
-    /** The child's parent: its session's `parentID`, or its lane's parent when the session is deleted. */
-    owner?: string
-  }
+  child: WriterState
+  /** The owner's ancestors, nearest first: the sessions above the writer's parent. */
+  ancestors?: readonly string[]
+  now: number
+  /** How long a writer must be idle (or, for a manual release, without activity before it is interrupted). */
+  idleMs: number
+  /** `manual`: the parent called `release`, which may interrupt a stale run. `spawn`: a new writer moves into the worktree. */
+  mode: "manual" | "spawn"
+  /** This release already interrupted the writer. */
+  interrupted?: boolean
   /** Work recorded as holding the worktree (for example a merge in progress), or undefined when none is. */
   holds: string | undefined
   /** The worktree's state: uncommitted changes, and commits its upstream lacks (undefined without an upstream). */
   tree: { dirty: boolean; unpushed: number | undefined } | undefined
 }
 
-export type ReleaseDecision = { release: true } | { release: false; reason: string }
+/** `interrupt`: everything else holds, but the writer still runs; interrupt it and decide again with `interrupted`. */
+export type ReleaseDecision = { release: true; why: string } | { release: false; reason: string; interrupt?: true }
+
+const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`
+
+/** The tree rules: no uncommitted or untracked changes, and an upstream that has every commit. */
+function treeRefusal(tree: ReleaseFacts["tree"]): string | undefined {
+  if (tree === undefined) return "cannot read the worktree"
+  if (tree.dirty) return "the worktree has uncommitted changes; commit and push them, or discard them, first"
+  if (tree.unpushed === undefined) return "the worktree's branch has no upstream; push it (git push -u) first"
+  if (tree.unpushed > 0) return `the worktree has ${tree.unpushed} commit${tree.unpushed === 1 ? "" : "s"} not pushed to its upstream; push first`
+  return undefined
+}
+
+/** A running writer: a manual release may interrupt it once it shows no activity for `idleMs`; nothing else releases it. */
+function runningRefusal(facts: ReleaseFacts): { reason: string; interrupt?: true } {
+  const { child, now, idleMs } = facts
+  const last = child.updated ?? child.busy
+  const quiet = last === undefined ? 0 : now - last
+  if (facts.mode === "spawn") return { reason: "the writer is running" }
+  if (facts.interrupted) {
+    return { reason: "the host still reports the writer running after it was interrupted, so it may run in another server. Stop it there or delete its session, then release again" }
+  }
+  if (quiet >= idleMs) return { reason: `the writer shows no activity for ${minutes(quiet)}; interrupting it`, interrupt: true }
+  return { reason: `the writer is running (last activity ${minutes(quiet)} ago); a release interrupts a run only after ${minutes(idleMs)} without activity. Stop it, or wait, then release again` }
+}
 
 /**
- * Whether a writer child may be released from its worktree. All of these must hold:
- * - the host says the child's session is deleted: an archived, idle or running session may still have
- *   a run, a shell or other background work that writes;
- * - the caller spawned it (its lane names the caller);
+ * Whether the host's own session state shows that the writer stopped. Elapsed time never proves it alone: it
+ * only bounds how long a stopped (idle) session must stay stopped, and when a manual release may interrupt a run.
+ */
+function stopped(facts: ReleaseFacts): { why: string } | { reason: string; interrupt?: true } {
+  const { child, now, idleMs } = facts
+  if (child.state === "deleted") return { why: "its session is deleted" }
+  if (child.state === "unknown") return { reason: "cannot read session state; try again" }
+  // `session.get` reports an archived session as archived even while a run of it has not ended.
+  const running = child.state === "running" || (child.busy !== undefined && (child.idle === undefined || child.busy > child.idle))
+  if (running) return runningRefusal(facts)
+  // A person archived it: a manual release needs no wait.
+  if (child.state === "archived" && facts.mode === "manual") return { why: "its session is archived and not running" }
+  // The host recorded the end of its latest execution.
+  if (facts.mode === "manual" && (facts.interrupted || child.outcome === "interrupted")) return { why: "its run was interrupted and the host reports it idle" }
+  // A session that never finished a run may be a spawn that has not started yet.
+  if (child.idle === undefined) return { reason: "the writer has not finished a run yet" }
+  const idle = now - child.idle
+  const word = child.state === "archived" ? "archived and idle" : "idle"
+  if (idle >= idleMs) return { why: `its session has been ${word} for ${minutes(idle)}` }
+  return { reason: `the writer has been ${word} for only ${minutes(idle)} of ${minutes(idleMs)}, so it may still be resumed. Wait, or archive its session, then release again` }
+}
+
+/**
+ * Whether a writer child may be released from its worktree. The release frees the writer's hold (its lane and
+ * claim go to the next writer); it never removes the worktree. All of these must hold:
+ * - the host's session state shows the writer stopped (`stopped`): deleted, archived and not running, idle for
+ *   `idleMs`, or (manual release only) interrupted;
+ * - the caller spawned it, or is one of its parent's ancestors;
  * - no work is recorded as holding the worktree;
  * - the worktree has no uncommitted or untracked changes, and an upstream that has every commit.
+ * An unknown state, a running writer or a dirty or unpushed worktree is always refused, with the reason.
  */
 export function decideRelease(facts: ReleaseFacts): ReleaseDecision {
   const { child } = facts
   if (child.state === "unknown") return { release: false, reason: "cannot read session state; try again" }
-  if (child.state !== "deleted") {
-    return {
-      release: false,
-      reason:
-        "the writer's session still exists, so a run, shell or background job of it may still write to the worktree. " +
-        "Close any terminal it opened, stop it and delete its session, then release again. " +
-        "Deleting a session stops its run, shell commands, background jobs and subagents in the OpenCode server that runs them",
-    }
-  }
-  if (child.owner !== facts.caller) return { release: false, reason: "only the session that spawned the writer can release it" }
+  const lineage = child.owner === undefined ? [] : [child.owner, ...(facts.ancestors ?? [])]
+  if (!lineage.includes(facts.caller)) return { release: false, reason: "only the session that spawned the writer, or one of its parent sessions, can release it" }
+  const state = stopped(facts)
+  if ("reason" in state && !state.interrupt) return { release: false, reason: state.reason }
   if (facts.holds !== undefined) return { release: false, reason: `work is still running on the worktree: ${facts.holds}. Stop it or wait for it to finish` }
-  const { tree } = facts
-  if (tree === undefined) return { release: false, reason: "cannot read the worktree" }
-  if (tree.dirty) return { release: false, reason: "the worktree has uncommitted changes; commit and push them, or discard them, first" }
-  if (tree.unpushed === undefined) return { release: false, reason: "the worktree's branch has no upstream; push it (git push -u) first" }
-  if (tree.unpushed > 0) {
-    return { release: false, reason: `the worktree has ${tree.unpushed} commit${tree.unpushed === 1 ? "" : "s"} not pushed to its upstream; push first` }
-  }
-  return { release: true }
+  const tree = treeRefusal(facts.tree)
+  if (tree !== undefined) return { release: false, reason: tree }
+  if ("reason" in state) return { release: false, reason: state.reason, interrupt: true }
+  return { release: true, why: state.why }
 }
+

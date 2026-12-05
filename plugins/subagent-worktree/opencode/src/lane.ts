@@ -21,6 +21,8 @@ export type Options = {
   gates: boolean
   /** An empty lane is removed only after its child and parent stayed idle this long. */
   emptyGraceMs: number
+  /** A stopped writer's lane is released only after its session stayed idle this long (and a manual release interrupts only a run quiet this long). */
+  releaseIdleMs: number
 }
 
 const MINUTE = 60_000
@@ -39,6 +41,7 @@ export function readOptions(options: Readonly<Record<string, unknown>> | undefin
     base,
     gates: options?.gates !== false,
     emptyGraceMs: positive(options?.emptyGraceMinutes, 30) * MINUTE,
+    releaseIdleMs: positive(options?.releaseIdleMinutes, 30) * MINUTE,
   }
 }
 

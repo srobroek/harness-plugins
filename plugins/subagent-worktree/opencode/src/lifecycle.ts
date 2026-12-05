@@ -92,11 +92,11 @@ export type FinalizeOptions = {
 /** A clean, removable lane whose child has been idle longer than this is reported for a person (sweep). */
 export const IDLE_REPORT_MS = 7 * 24 * 60 * 60 * 1000
 
-/** The sweep's advice for a removable lane whose child has been idle past `IDLE_REPORT_MS`, else undefined. Only a person releases such a lane. */
+/** The sweep's advice for a removable lane whose child has been idle past `IDLE_REPORT_MS`, else undefined. The sweep never releases a lane itself. */
 export function longIdleReport(input: { child: ChildState; idle: number | undefined; now: number; removable: boolean }): string | undefined {
   const { child, idle, now, removable } = input
   if (child !== "idle" || idle === undefined || !removable || now - idle <= IDLE_REPORT_MS) return undefined
-  return `its subagent session has been idle since ${new Date(idle).toISOString()}; archive or delete the child to release`
+  return `its subagent session has been idle since ${new Date(idle).toISOString()}; release it (subagent_worktree_merge method "release") or archive or delete the child`
 }
 
 export type Finalized =

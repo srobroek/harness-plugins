@@ -745,17 +745,150 @@ describe("worktree argument", () => {
     })
 
     test.each([
-      ["whose last run never ended (its server died)", { busy: NOW - 11 * MINUTE }],
-      ["that is idle", { busy: NOW - 11 * MINUTE, idle: NOW - 10 * MINUTE }],
-      ["that is archived", { busy: NOW - 11 * MINUTE, idle: NOW - 10 * MINUTE, archived: NOW - MINUTE }],
-    ])("a writer %s is not released while its session exists", async (_name, time) => {
+      ["whose last run never ended and that was active 11 min ago", { busy: NOW - 11 * MINUTE, updated: NOW - 11 * MINUTE }, /the writer is running/],
+      ["that has been idle for 10 min", { busy: NOW - 11 * MINUTE, idle: NOW - 10 * MINUTE }, /idle for only 10 min of 30 min/],
+    ])("a writer %s is not released", async (_name, time, reason) => {
       const setup = await dead()
       setup.fake.sessions.set("ses_dead", { id: "ses_dead", parentID: PARENT, projectID: "prj", location: { directory: OTHER }, time })
       const result = await release(setup, "ses_dead")
       expect(result.metadata.ok).toBe(false)
-      expect(result.content).toMatch(/session still exists.*stop it and delete its session, then release again/)
+      expect(result.content).toMatch(reason)
       expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
       expect(interrupts(setup)).toEqual([])
+    })
+
+    describe("a writer whose session still exists", () => {
+      const exists = (setup: Setup, time: Record<string, number>, extra: Record<string, unknown> = {}) =>
+        setup.fake.sessions.set("ses_dead", { id: "ses_dead", parentID: PARENT, projectID: "prj", location: { directory: OTHER }, time, ...extra })
+
+      test.each([
+        ["idle for 31 min", { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE }, {}, /idle for 31 min/],
+        ["archived", { busy: NOW - 3 * MINUTE, idle: NOW - 2 * MINUTE, archived: NOW - MINUTE }, {}, /archived and not running/],
+        ["interrupted a minute ago", { busy: NOW - 3 * MINUTE, idle: NOW - MINUTE }, { outcome: "interrupted" }, /interrupted/],
+      ])("is released without deleting its session when %s, and its worktree stays", async (_name, time, extra, why) => {
+        const setup = await dead()
+        exists(setup, time, extra)
+        const result = await release(setup, "ses_dead")
+        expect(result.metadata.ok).toBe(true)
+        expect(result.content).toMatch(why)
+        expect(setup.fake.sessions.has("ses_dead")).toBe(true)
+        expect(setup.fake.calls.filter((entry) => entry.method === "session.remove")).toEqual([])
+        expect(setup.worktree.calls.filter((entry) => entry.method === "remove")).toEqual([])
+        expect(interrupts(setup)).toEqual([])
+      })
+
+      test("a hung writer is interrupted once it shows no activity for the age, and released when the host reports it idle", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 50 * MINUTE, updated: NOW - 31 * MINUTE })
+        Object.assign(setup.fake.context.session, {
+          interrupt: async (input: { sessionID: string }) => {
+            setup.fake.calls.push({ method: "session.interrupt", input })
+            exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW, updated: NOW }, { outcome: "interrupted" })
+            return { interrupted: true }
+          },
+        })
+        const result = await release(setup, "ses_dead")
+        expect(result.metadata.ok).toBe(true)
+        expect(interrupts(setup)).toEqual([{ sessionID: "ses_dead" }])
+        expect(sessionID(await spawn(setup, { agent: "pinned", worktree: "feat" }))).toBe("ses_fake1")
+        expect(lane(setup.fake, "ses_fake1")?.handedOver).toEqual({ from: "ses_dead", at: NOW })
+      })
+
+      test("a writer the host still reports running after the interrupt is refused, and nothing is recorded", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 50 * MINUTE, updated: NOW - 31 * MINUTE })
+        const result = await release(setup, "ses_dead")
+        expect(result.content).toMatch(/still reports the writer running after it was interrupted/)
+        expect(interrupts(setup)).toEqual([{ sessionID: "ses_dead" }])
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+      })
+
+      test("a hung writer with unpushed work is not interrupted and keeps its lane", async () => {
+        const setup = await dead({ repo: { unpushed: 1 } })
+        exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 50 * MINUTE, updated: NOW - 31 * MINUTE })
+        expect((await release(setup, "ses_dead")).content).toMatch(/1 commit not pushed/)
+        expect(interrupts(setup)).toEqual([])
+        expect(lane(setup.fake, "ses_dead")).toEqual(owned)
+      })
+
+      test("a session that did not spawn the writer, and is not above it, cannot release it", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        setup.fake.sessions.set("ses_stranger", { id: "ses_stranger", projectID: "prj", location: { directory: REPO } })
+        const tool = setup.fake.tools.get(MERGE_TOOL) as unknown as { execute: (i: unknown, c: unknown) => Promise<{ content: string }> }
+        const result = await tool.execute({ sessionID: "ses_dead", method: "release" }, { sessionID: "ses_stranger", agent: "build", messageID: "m", id: "c" })
+        expect(result.content).toMatch(/only the session that spawned the writer, or one of its parent sessions/)
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+      })
+
+      test("the parent's own parent may release it", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        setup.fake.sessions.set(PARENT, { ...(setup.fake.sessions.get(PARENT) as object), parentID: "ses_root" } as never)
+        setup.fake.sessions.set("ses_root", { id: "ses_root", projectID: "prj", location: { directory: REPO } })
+        const tool = setup.fake.tools.get(MERGE_TOOL) as unknown as { execute: (i: unknown, c: unknown) => Promise<{ metadata: { ok: boolean } }> }
+        expect((await tool.execute({ sessionID: "ses_dead", method: "release" }, { sessionID: "ses_root", agent: "build", messageID: "m", id: "c" })).metadata.ok).toBe(true)
+      })
+
+      test("a released writer whose session still exists may not run any tool", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        await release(setup, "ses_dead")
+        await expect(
+          setup.fake.fire.tool("execute.before", { tool: "bash", sessionID: "ses_dead", agent: "coder", messageID: "m", id: "t", input: { command: "git commit" } }),
+        ).rejects.toThrow(/ses_dead was released .* so it may not run tools/)
+      })
+    })
+
+    describe("release on spawn, without a release call", () => {
+      const exists = (setup: Setup, time: Record<string, number>) =>
+        setup.fake.sessions.set("ses_dead", { id: "ses_dead", parentID: PARENT, projectID: "prj", location: { directory: OTHER }, time })
+
+      test("a deleted writer's lane goes to the next writer spawned into the worktree", async () => {
+        const setup = await dead()
+        await spawn(setup, { agent: "pinned", worktree: "feat" })
+        expect(lanes(setup.fake)).toEqual([{ ...owned, id: "ses_dead", child: "ses_fake1", handedOver: { from: "ses_dead", at: NOW } }])
+        expect(claimant(setup)).toBe("ses_fake1")
+        expect(setup.fake.storage.get("release/ses_dead")).toMatchObject({ by: PARENT, reason: "released on spawn: its session is deleted", to: "ses_fake1" })
+        expect(interrupts(setup)).toEqual([])
+      })
+
+      test("an idle writer's lane goes to the next writer once it has been idle for the age", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        await spawn(setup, { agent: "pinned", worktree: "feat" })
+        expect(lane(setup.fake, "ses_fake1")?.handedOver).toEqual({ from: "ses_dead", at: NOW })
+        expect(setup.fake.sessions.has("ses_dead")).toBe(true)
+      })
+
+      test.each([
+        ["idle for less than the age", {}, { busy: NOW - 11 * MINUTE, idle: NOW - 10 * MINUTE }, /idle for only 10 min/],
+        ["with unpushed work", { repo: { unpushed: 2 } }, undefined, /2 commits not pushed/],
+        ["with uncommitted work", { repo: { dirty: true } }, undefined, /uncommitted changes/],
+      ] as const)("a writer %s keeps its lane, and the spawn result says why", async (_name, options, time, reason) => {
+        const setup = await dead(options)
+        if (time) exists(setup, time)
+        await spawn(setup, { agent: "pinned", worktree: "feat" })
+        expect(lane(setup.fake, "ses_dead")).toEqual(owned)
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+        const after = await setup.fake.fire.tool("execute.after", completed("ses_fake1"))
+        expect(JSON.stringify(after)).toMatch(new RegExp(`stays with ses_dead: .*${reason.source}`))
+      })
+
+      test("a live writer refuses the spawn and keeps its lane", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 50 * MINUTE })
+        await expect(spawn(setup, { agent: "pinned", worktree: "feat" })).rejects.toThrow(/already has a live writer session ses_dead/)
+        expect(lane(setup.fake, "ses_dead")).toEqual(owned)
+      })
+
+      test("a spawn by a session outside the writer's lineage does not release its lane", async () => {
+        const setup = await dead()
+        setup.fake.sessions.set("ses_lead2", { id: "ses_lead2", projectID: "prj", location: { directory: REPO }, model: { id: "m", providerID: "p" } })
+        await spawn(setup, { agent: "pinned", worktree: "feat" }, "ses_lead2")
+        expect(lane(setup.fake, "ses_dead")).toEqual(owned)
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+      })
     })
 
     test.each([
@@ -963,6 +1096,11 @@ describe("worktree argument", () => {
           const b = await start({ now: () => NOW, commonDir: async () => a.common, seed: (fake) => Object.assign(fake.context.storage, a.fake.context.storage) })
           const create = b.fake.context.session.create.bind(b.fake.context.session)
           Object.assign(b.fake.context.session, { create: (input: Record<string, unknown>) => create({ ...input, id: "ses_b1" } as never) })
+          // Both servers read one session database: each sees the other's new writer.
+          const getA = a.fake.context.session.get.bind(a.fake.context.session)
+          const getB = b.fake.context.session.get.bind(b.fake.context.session)
+          Object.assign(b.fake.context.session, { get: (input: { sessionID: string }) => (a.fake.sessions.has(input.sessionID) ? getA(input as never) : getB(input as never)) })
+          Object.assign(a.fake.context.session, { get: (input: { sessionID: string }) => (b.fake.sessions.has(input.sessionID) ? getB(input as never) : getA(input as never)) })
           const results = await Promise.allSettled([spawn(a, { agent: "pinned", worktree: "feat" }), spawn(b, { agent: "pinned", worktree: "feat" })])
           const won = results.flatMap((result, index) => (result.status === "fulfilled" ? [index === 0 ? "ses_fake1" : "ses_b1"] : []))
           const refused = results.flatMap((result) => (result.status === "rejected" ? [String(result.reason)] : []))
