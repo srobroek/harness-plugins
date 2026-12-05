@@ -37,7 +37,7 @@
 | model-roles | 1.0.1 | development | global | opencode |
 | modes | 2.0.5 | development | global | opencode, omp, pi |
 | parley | 0.5.5 | development | global | opencode, pi |
-| plugin-audit | 0.2.1 | development | project | opencode |
+| plugin-audit | 0.2.2 | development | project | opencode |
 | project | 2.1.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
 | quality | 0.24.0 | development | global | opencode, claude, omp, pi |
