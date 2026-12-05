@@ -364,6 +364,15 @@ class PreflightRegressionTests(unittest.TestCase):
         self.assertTrue(preflight.hook_runs("mise exec -- uv sync", "uv", ("sync",)))
         self.assertFalse(preflight.hook_runs("printf '%s' uv sync", "uv", ("sync",)))
 
+    def test_hook_runs_shared_forms(self) -> None:
+        forms = json.loads(Path(__file__).with_name("hook-forms.json").read_text(encoding="utf-8"))
+        self.assertGreater(len(forms), 15)
+        for form in forms:
+            with self.subTest(command=form["command"]):
+                self.assertIs(
+                    preflight.hook_runs(form["command"], form["executable"], tuple(form["words"])), form["expected"]
+                )
+
     def test_apply_leaves_env_prefixed_uv_sync_hook_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -488,9 +497,11 @@ class PreflightRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "wt.toml"
             path.write_text(original, encoding="utf-8")
-            with patch.object(preflight, "_next_section_offset", return_value=None):
-                with self.assertRaises(OSError):
-                    preflight.append_provisioning_hook_block(path, '[post-start]\ndeps = "x"\n')
+            with (
+                patch.object(preflight, "_next_section_offset", return_value=None),
+                self.assertRaises(OSError),
+            ):
+                preflight.append_provisioning_hook_block(path, '[post-start]\ndeps = "x"\n')
             self.assertEqual(path.read_text(encoding="utf-8"), original)
 
     def _apply(self, original: str, pyproject: bool = False) -> tuple[str, str]:

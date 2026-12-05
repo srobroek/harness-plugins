@@ -2521,24 +2521,78 @@ async function effectiveHookCommands(ctx, root) {
   }
   return commands;
 }
-var COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&", `
-`]);
 var PRINTING_COMMANDS = new Set(["echo", "printf"]);
-function simpleCommands(tokens) {
+function simpleCommandWords(command) {
   const commands = [[]];
-  for (const token of tokens) {
-    if (COMMAND_SEPARATORS.has(token))
+  let word = "";
+  let started = false;
+  let quote = "";
+  const flush = () => {
+    if (started)
+      commands[commands.length - 1]?.push(word);
+    word = "";
+    started = false;
+  };
+  for (let i = 0;i < command.length; i++) {
+    const ch = command[i];
+    const next = command[i + 1] ?? "";
+    if (quote === "'") {
+      if (ch === "'")
+        quote = "";
+      else
+        word += ch;
+    } else if (quote === '"') {
+      if (ch === '"')
+        quote = "";
+      else if (ch === "\\" && next !== "" && '$`"\\\n'.includes(next)) {
+        i++;
+        if (next !== `
+`)
+          word += next;
+      } else
+        word += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      started = true;
+    } else if (ch === "\\") {
+      if (next === "") {
+        word += ch;
+        started = true;
+      } else if (next === `
+`)
+        i++;
+      else {
+        word += next;
+        i++;
+        started = true;
+      }
+    } else if (ch === " " || ch === "\t" || ch === "\r")
+      flush();
+    else if (ch === "#" && !started) {
+      while (i + 1 < command.length && command[i + 1] !== `
+`)
+        i++;
+    } else if (ch === `
+` || ch === ";" || ch === "|" || ch === "&" && !"<>".includes(command[i - 1] ?? "x")) {
+      flush();
       commands.push([]);
-    else
-      commands[commands.length - 1]?.push(token);
+    } else if ("()<>".includes(ch))
+      flush();
+    else {
+      word += ch;
+      started = true;
+    }
   }
+  if (quote)
+    return;
+  flush();
   return commands;
 }
 function hookRuns(command, executable, words) {
-  const tokens = shellWords(command);
-  if (tokens === undefined)
+  const commands = simpleCommandWords(command);
+  if (commands === undefined)
     return false;
-  return simpleCommands(tokens).some((simple) => {
+  return commands.some((simple) => {
     const head = simple.findIndex((word) => !ASSIGNMENT2.test(word));
     const first = simple[head];
     if (first === undefined || PRINTING_COMMANDS.has(first))

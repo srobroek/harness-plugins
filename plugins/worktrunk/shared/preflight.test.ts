@@ -302,6 +302,14 @@ describe("worktrunk preflight", () => {
     expect(hookRuns("printf '%s' uv sync", "uv", ["sync"])).toBe(false)
   })
 
+  test("hookRuns agrees with the shared hook-forms.json table", () => {
+    const forms = JSON.parse(
+      readFileSync(join(import.meta.dir, "../common/skills/worktrunk-preflight/hook-forms.json"), "utf8"),
+    ) as { command: string; executable: string; words: string[]; expected: boolean }[]
+    expect(forms.length).toBeGreaterThan(15)
+    for (const form of forms) expect([form.command, hookRuns(form.command, form.executable, form.words)]).toEqual([form.command, form.expected])
+  })
+
   test("apply leaves a config with an env-prefixed uv sync hook unchanged", async () => {
     const root = scratch()
     writeFileSync(join(root, "pyproject.toml"), '[project]\nname = "example"\n')

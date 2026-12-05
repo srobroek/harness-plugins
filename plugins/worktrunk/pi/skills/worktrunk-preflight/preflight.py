@@ -583,69 +583,87 @@ def effective_hook_commands(ctx: Context, root: Path) -> dict[str, list[str]]:
     return commands
 
 
-COMMAND_SEPARATORS = {"&&", "||", ";", "|", "&"}
 # Commands that print their arguments instead of running them.
 PRINTING_COMMANDS = {"echo", "printf"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
-def _command_lines(command: str) -> list[str]:
-    """`command` split at each newline outside quotes and comments, so each line is parsed on its own."""
-    lines: list[str] = []
-    current: list[str] = []
+def simple_commands(command: str) -> list[list[str]] | None:
+    """The simple commands of `command` as lists of words, split the way a shell does.
+
+    Only an unquoted `&`, `|`, `;` or newline ends a command (a quoted ';' is a word, a backslash-newline is a
+    continuation), and only an unquoted `#` that starts a word begins a comment (`X=a#b` has none). Redirections
+    and parentheses end a word but not a command. None for an unterminated quote. Mirrors `simpleCommandWords`
+    in shared/preflight.ts.
+    """
+    commands: list[list[str]] = [[]]
+    word: list[str] = []
+    started = False
     quote = ""
-    escaped = False
-    comment = False
-    previous = "\n"
-    for char in command:
-        if comment:
-            if char == "\n":
-                comment = False
-                lines.append("".join(current))
-                current = []
-            else:
-                current.append(char)
-            previous = char
-            continue
-        if escaped:
-            escaped = False
-        elif char == "\\" and quote != "'":
-            escaped = True
-        elif quote:
-            if char == quote:
+    i = 0
+    n = len(command)
+
+    def flush() -> None:
+        nonlocal word, started
+        if started:
+            commands[-1].append("".join(word))
+        word = []
+        started = False
+
+    while i < n:
+        ch = command[i]
+        nxt = command[i + 1] if i + 1 < n else ""
+        if quote == "'":
+            if ch == "'":
                 quote = ""
-        elif char in "'\"":
-            quote = char
-        elif char == "#" and previous in " \t\n;&|(":
-            comment = True
-        elif char == "\n":
-            lines.append("".join(current))
-            current = []
-            previous = char
-            continue
-        current.append(char)
-        previous = char
-    lines.append("".join(current))
-    return lines
+            else:
+                word.append(ch)
+        elif quote == '"':
+            if ch == '"':
+                quote = ""
+            elif ch == "\\" and nxt and nxt in '$`"\\\n':
+                i += 1
+                if nxt != "\n":
+                    word.append(nxt)
+            else:
+                word.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            started = True
+        elif ch == "\\":
+            if not nxt:
+                word.append(ch)
+                started = True
+            elif nxt == "\n":
+                i += 1
+            else:
+                i += 1
+                word.append(nxt)
+                started = True
+        elif ch in " \t\r":
+            flush()
+        elif ch == "#" and not started:
+            while i + 1 < n and command[i + 1] != "\n":
+                i += 1
+        elif ch in "\n;|" or (ch == "&" and (i == 0 or command[i - 1] not in "<>")):
+            flush()
+            commands.append([])
+        elif ch in "()<>":
+            flush()
+        else:
+            word.append(ch)
+            started = True
+        i += 1
+    if quote:
+        return None
+    flush()
+    return commands
 
 
 def hook_runs(command: str, executable: str, words: tuple[str, ...]) -> bool:
-    try:
-        tokens: list[str] = []
-        for line in _command_lines(command):
-            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-            lexer.whitespace_split = True
-            lexer.commenters = "#"
-            tokens.extend(lexer)
-            tokens.append(";")
-    except ValueError:
+    simple = simple_commands(command)
+    if simple is None:
         return False
-    simple: list[list[str]] = [[]]
-    for token in tokens:
-        if token in COMMAND_SEPARATORS:
-            simple.append([])
-        else:
-            simple[-1].append(token)
     for command_words in simple:
         # Any wrapper counts (`env -u X`, `command`, `mise exec --`, the copy wrapper), as before; a command
         # that only prints its words (`echo uv sync`, `printf`, `command -v uv`) does not.

@@ -637,17 +637,64 @@ async function effectiveHookCommands(ctx: PreflightContext, root: string): Promi
   return commands
 }
 
-const COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&", "\n"])
 /** Commands that print their arguments instead of running them. */
 const PRINTING_COMMANDS = new Set(["echo", "printf"])
 
-/** The simple commands of `tokens`, split at the separators that stand alone as words. */
-function simpleCommands(tokens: readonly string[]): string[][] {
+/**
+ * The simple commands of `command` as lists of words, split the way a shell does: only an unquoted `&`, `|`, `;` or
+ * newline ends a command (a quoted `';'` is a word, a backslash-newline is a continuation), and only an unquoted
+ * `#` that starts a word begins a comment (`X=a#b` has none). Redirections and parentheses end a word but not a
+ * command. `undefined` for an unterminated quote. Mirrored by `simple_commands` in `preflight.py`.
+ */
+export function simpleCommandWords(command: string): string[][] | undefined {
   const commands: string[][] = [[]]
-  for (const token of tokens) {
-    if (COMMAND_SEPARATORS.has(token)) commands.push([])
-    else commands[commands.length - 1]?.push(token)
+  let word = ""
+  let started = false
+  let quote = ""
+  const flush = (): void => {
+    if (started) commands[commands.length - 1]?.push(word)
+    word = ""
+    started = false
   }
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i] as string
+    const next = command[i + 1] ?? ""
+    if (quote === "'") {
+      if (ch === "'") quote = ""
+      else word += ch
+    } else if (quote === '"') {
+      if (ch === '"') quote = ""
+      else if (ch === "\\" && next !== "" && '$`"\\\n'.includes(next)) {
+        i++
+        if (next !== "\n") word += next
+      } else word += ch
+    } else if (ch === "'" || ch === '"') {
+      quote = ch
+      started = true
+    } else if (ch === "\\") {
+      if (next === "") {
+        word += ch
+        started = true
+      } else if (next === "\n") i++
+      else {
+        word += next
+        i++
+        started = true
+      }
+    } else if (ch === " " || ch === "\t" || ch === "\r") flush()
+    else if (ch === "#" && !started) {
+      while (i + 1 < command.length && command[i + 1] !== "\n") i++
+    } else if (ch === "\n" || ch === ";" || ch === "|" || (ch === "&" && !"<>".includes(command[i - 1] ?? "x"))) {
+      flush()
+      commands.push([])
+    } else if ("()<>".includes(ch)) flush()
+    else {
+      word += ch
+      started = true
+    }
+  }
+  if (quote) return undefined
+  flush()
   return commands
 }
 
@@ -657,9 +704,9 @@ function simpleCommands(tokens: readonly string[]): string[][] {
  * prints its words (`echo uv sync`, `printf`, `command -v uv`) does not.
  */
 export function hookRuns(command: string, executable: string, words: readonly string[]): boolean {
-  const tokens = shellWords(command)
-  if (tokens === undefined) return false
-  return simpleCommands(tokens).some((simple) => {
+  const commands = simpleCommandWords(command)
+  if (commands === undefined) return false
+  return commands.some((simple) => {
     const head = simple.findIndex((word) => !ASSIGNMENT.test(word))
     const first = simple[head]
     if (first === undefined || PRINTING_COMMANDS.has(first)) return false
