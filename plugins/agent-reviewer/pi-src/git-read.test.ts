@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
-import { GIT_READ, GIT_READ_MAX_BYTES, type GitReadResult, gitRead } from "./git-read.ts"
+import { createGitSupport, GIT_READ, GIT_READ_MAX_BYTES, type GitReadResult, gitRead } from "./git-read.ts"
 import agentReviewer from "./index.ts"
 
 // Real git in temporary repositories: the file runs in about 2.3 s on an M-series Mac (measured 2026-11-25).
@@ -142,4 +142,65 @@ test("the extension registers git_read inactive, for a child's tools list to ena
   const pi = { registerTool: (tool: { name: string; defaultActive?: boolean }) => tools.push(tool), on: () => undefined }
   agentReviewer(pi as unknown as ExtensionAPI)
   expect(tools.map(({ name, defaultActive }) => ({ name, defaultActive }))).toEqual([{ name: GIT_READ, defaultActive: false }])
+})
+
+describe("the git version check", () => {
+  const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" })
+
+  test("a failed probe reports its cause and is probed again after the backoff", async () => {
+    let clock = 0
+    const answers = [() => Promise.reject(new Error("spawn git ENOENT")), () => Promise.resolve(ok("git version 2.47.1\n"))]
+    let probes = 0
+    const support = createGitSupport(() => (answers[probes++] ?? answers[1])?.() as Promise<ReturnType<typeof ok>>, () => clock)
+
+    const first = await support()
+    expect(first).toMatchObject({ supported: false })
+    expect(first.supported === false && first.reason).toContain("ENOENT")
+    expect(first.supported === false && first.reason).not.toContain("2.45")
+
+    clock = 500
+    expect(await support()).toEqual(first)
+    expect(probes).toBe(1)
+
+    clock = 1_000
+    expect(await support()).toEqual({ supported: true })
+    expect(probes).toBe(2)
+    expect(await support()).toEqual({ supported: true })
+    expect(probes).toBe(2)
+  })
+
+  test("repeated failures back off up to a bound", async () => {
+    let clock = 0
+    const probedAt: number[] = []
+    const support = createGitSupport(() => {
+      probedAt.push(clock)
+      return Promise.resolve({ exitCode: 1, stdout: "", stderr: "boom" })
+    }, () => clock)
+    for (; clock <= 200_000; clock += 500) await support()
+    const gaps = probedAt.slice(1).map((at, index) => at - (probedAt[index] as number))
+    expect(gaps.slice(0, 5)).toEqual([1_000, 2_000, 4_000, 8_000, 16_000])
+    expect(Math.max(...gaps)).toBe(30_000)
+  })
+
+  test("an unsupported version is a settled answer, not retried", async () => {
+    let probes = 0
+    const support = createGitSupport(() => {
+      probes++
+      return Promise.resolve(ok("git version 2.39.5\n"))
+    })
+    const result = await support()
+    expect(result).toEqual({ supported: false, reason: "git 2.45 or newer is required for hardened reads" })
+    await support()
+    expect(probes).toBe(1)
+  })
+
+  test("concurrent callers share one probe", async () => {
+    let probes = 0
+    const support = createGitSupport(() => {
+      probes++
+      return Promise.resolve(ok("git version 2.50.0"))
+    })
+    await Promise.all([support(), support(), support()])
+    expect(probes).toBe(1)
+  })
 })
