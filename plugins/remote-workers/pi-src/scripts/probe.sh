@@ -129,6 +129,7 @@ else
 fi
 emit load "$load"
 emit cpus "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null)"
+emit arch "$(uname -m 2>/dev/null)"
 
 if [ -n "$dir" ] && [ "$mode" != capacity ]; then
   if [ -e "$dir/.git" ]; then
