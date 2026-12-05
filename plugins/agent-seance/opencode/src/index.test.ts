@@ -140,6 +140,34 @@ describe("seance_read", () => {
     await cleanup()
   })
 
+  test("match finds text past the display clip and shows an excerpt of the hit", async () => {
+    const base = fixture()
+    const { execute, cleanup } = await setup({
+      ...base,
+      sessions: [...(base.sessions ?? []), session("ses_long", { title: "Long" })],
+      messages: { ...base.messages, ses_long: [user("go"), assistant(text(`${"filler ".repeat(900)} UNIQUENEEDLE tail`)), idle()] },
+    })
+    const result = await execute({ session: "ses_long", match: "uniqueneedle" }, context)
+    expect(result.metadata.shown).toBe(1)
+    expect(result.content).toContain("UNIQUENEEDLE")
+    await cleanup()
+  })
+
+  test("max_chars bounds the whole text, including a long compaction summary", async () => {
+    const base = fixture()
+    const { execute, cleanup } = await setup({
+      ...base,
+      sessions: [...(base.sessions ?? []), session("ses_big", { title: "Big" })],
+      messages: {
+        ...base.messages,
+        ses_big: [{ id: "c", type: "compaction", status: "completed", time: at(), summary: "S".repeat(9000) }, user("go"), assistant(text("ok")), idle()],
+      },
+    })
+    const result = await execute({ session: "ses_big", max_chars: 1000 }, context)
+    expect(result.content.length).toBeLessThanOrEqual(1000)
+    await cleanup()
+  })
+
   test("reads a session outside the project without any permission request", async () => {
     const { fake, execute, cleanup } = await setup()
     const result = await execute({ session: "ses_far" }, context)
