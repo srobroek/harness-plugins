@@ -11,7 +11,8 @@ import { spawn } from "node:child_process"
 /** What one command returned. `code` is null when it could not start, timed out or was killed. */
 export type RunResult = { code: number | null; stdout: string; stderr: string; error?: string }
 
-export type RunOptions = { timeoutMs: number; signal?: AbortSignal }
+/** `long` marks a step that may outlast `hc exec`'s 600 s cap: hcTransport then runs it with `hc run --bg` and polls. */
+export type RunOptions = { timeoutMs: number; signal?: AbortSignal; long?: boolean }
 
 /** Runs a POSIX sh script with positional arguments on one machine. */
 export interface Transport {
@@ -30,6 +31,13 @@ const KILL_GRACE_MS = 1_000
 export const LIST_TIMEOUT_MS = 15_000
 /** `hc exec` ends a program after at most this many seconds. */
 export const HC_MAX_TIMEOUT_S = 600
+/** How often a long step is polled with `hc get`, and how many polls in a row may fail before it is given up. */
+export const POLL_INTERVAL_MS = 2_000
+const POLL_FAILURES = 5
+const HC_CALL_TIMEOUT_MS = 30_000
+/** Lines of history `hc read` returns for a long step. */
+const READ_LINES = 20_000
+let terminalCounter = 0
 /** Extra time the outer process gets, so hc reports its own timeout first. */
 const HC_GRACE_MS = 10_000
 
@@ -203,11 +211,146 @@ function hcBin(env: NodeJS.ProcessEnv): string {
   return env.HC_BIN?.trim() || "hc"
 }
 
-/** Runs scripts on one hc machine through `hc exec --on`. */
-export function hcTransport(machine: Machine, exec: Exec = execBounded, env: NodeJS.ProcessEnv = process.env): Transport {
+/** A unique terminal name: 1-32 of a-z 0-9 - _. */
+export function terminalName(): string {
+  terminalCounter += 1
+  return `rw-${process.pid.toString(36)}-${Date.now().toString(36)}-${terminalCounter.toString(36)}`.slice(0, 32)
+}
+
+/**
+ * The script of a background step. A terminal screen turns tabs into spaces and merges stdout with stderr, so the
+ * script runs in a subshell with both streams in files, and the files are printed base64-encoded between markers.
+ * The shell exits with the script's own code, which `hc get` reports.
+ */
+export function wrapLong(script: string): string {
+  return remoteScript(
+    [
+      'rw_d=$(mktemp -d) || exit 125',
+      '(',
+      script,
+      ') >"$rw_d/out" 2>"$rw_d/err"',
+      "rw_rc=$?",
+      "echo RW-OUT; base64 <\"$rw_d/out\"; echo RW-ERR; base64 <\"$rw_d/err\"; echo RW-END",
+      'rm -rf "$rw_d"',
+      "exit $rw_rc",
+    ].join("\n"),
+  )
+}
+
+/** The `hc run` arguments for a background step: argv only, the script is one `sh -c` word. */
+export function hcRunArgs(machine: string, name: string, script: string, args: readonly string[]): string[] {
+  return ["run", "--on", machine, "--bg", "--json", "--name", name, "--", "sh", "-c", wrapLong(script), "remote-workers", ...args]
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener("abort", done, { once: true })
+  })
+}
+
+/**
+ * Runs a long step on a machine with `hc run --bg`, which has no 600 s cap: starts it, polls `hc get --json`
+ * until it finishes, reads its screen with `hc read --json` and removes the terminal. At the deadline, or on
+ * abort, it kills the terminal and reports that. The output is the terminal's, so stdout and stderr are merged.
+ */
+async function runLong(
+  machine: string,
+  script: string,
+  args: readonly string[],
+  options: RunOptions,
+  exec: Exec,
+  env: NodeJS.ProcessEnv,
+  pollMs: number,
+): Promise<RunResult> {
+  const bin = hcBin(env)
+  const call = (argv: string[]) => exec(bin, argv, { env, timeoutMs: HC_CALL_TIMEOUT_MS, maxBytes: 2 * MAX_OUTPUT_BYTES })
+  const started = await call(hcRunArgs(machine, terminalName(), script, args))
+  if (started.error !== undefined || started.code !== 0)
+    return { code: null, stdout: "", stderr: started.stderr, error: started.error ?? `hc run failed: ${hcError(started)}` }
+  const address = parseAddress(started.stdout)
+  if (address === undefined) return { code: null, stdout: "", stderr: "", error: "hc run returned no terminal address" }
+  const deadline = Date.now() + options.timeoutMs
+  const finish = async (result: RunResult, kill: boolean): Promise<RunResult> => {
+    if (kill) await call(["kill", "--json", address])
+    const read = await call(["read", "--json", "--lines", String(READ_LINES), address])
+    const screen = read.code === 0 ? parseRead(read.stdout) : ""
+    await call(["rm", "--json", address])
+    return { ...result, ...decodeScreen(screen) }
+  }
+  let failures = 0
+  for (;;) {
+    if (options.signal?.aborted) return finish({ code: null, stdout: "", stderr: "", error: "aborted" }, true)
+    if (Date.now() >= deadline)
+      return finish({ code: null, stdout: "", stderr: "", error: `timed out after ${options.timeoutMs} ms; the terminal ${address} was killed` }, true)
+    const got = await call(["get", "--json", address])
+    const info = got.code === 0 && got.error === undefined ? parseJson(got.stdout) : undefined
+    if (info === undefined) {
+      failures += 1
+      if (failures >= POLL_FAILURES)
+        return finish({ code: null, stdout: "", stderr: "", error: `hc get failed ${failures} times: ${hcError(got)}` }, true)
+    } else {
+      failures = 0
+      if (info.state === "finished") {
+        if (typeof info.exit_code === "number") return finish({ code: info.exit_code, stdout: "", stderr: "" }, false)
+        const why = typeof info.reason === "string" ? ` (${info.reason})` : ""
+        return finish({ code: null, stdout: "", stderr: "", error: `the program did not exit${why}` }, false)
+      }
+    }
+    await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())), options.signal)
+  }
+}
+
+function parseJson(text: string): Record<string, unknown> | undefined {
+  try {
+    const data: unknown = JSON.parse(text)
+    return isRecord(data) && !("error" in data) ? data : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function parseAddress(text: string): string | undefined {
+  const address = parseJson(text)?.address
+  return typeof address === "string" && address !== "" ? address : undefined
+}
+
+/** `hc read --json` is `{ complete, how, text }`; a pty ends lines with CRLF. */
+function parseRead(text: string): string {
+  const data = parseJson(text)
+  return typeof data?.text === "string" ? data.text.replaceAll("\r", "") : ""
+}
+
+/** The stdout and stderr of {@link wrapLong}'s markers; a screen without them (a killed step) is the stderr. */
+export function decodeScreen(screen: string): { stdout: string; stderr: string } {
+  const out = screen.indexOf("RW-OUT\n")
+  const err = screen.indexOf("\nRW-ERR\n")
+  const end = screen.indexOf("\nRW-END")
+  if (out < 0 || err < out || end < err) return { stdout: "", stderr: screen }
+  const decode = (part: string) => Buffer.from(part.replace(/\s+/g, ""), "base64").toString("utf8")
+  return { stdout: decode(screen.slice(out + 7, err)), stderr: decode(screen.slice(err + 8, end)) }
+}
+
+function hcError(raw: RunResult): string {
+  return raw.error ?? lastLine(raw.stderr) ?? lastLine(raw.stdout) ?? `exit ${raw.code}`
+}
+
+/** Runs scripts on one hc machine: `hc exec --on` for short probes, `hc run --bg` for a `long` step. */
+export function hcTransport(
+  machine: Machine,
+  exec: Exec = execBounded,
+  env: NodeJS.ProcessEnv = process.env,
+  pollMs: number = POLL_INTERVAL_MS,
+): Transport {
   return {
     machine: machine.label,
     async run(script, args, options) {
+      if (options.long === true) return runLong(machine.label, script, args, options, exec, env, pollMs)
       const raw = await exec(hcBin(env), hcExecArgs(machine.label, script, args, options.timeoutMs), {
         ...options,
         timeoutMs: Math.min(HC_MAX_TIMEOUT_S * 1000, options.timeoutMs) + HC_GRACE_MS,

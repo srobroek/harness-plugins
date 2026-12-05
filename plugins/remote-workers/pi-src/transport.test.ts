@@ -1,9 +1,10 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import {
+  decodeScreen,
   type Exec,
   type ExecOptions,
   execBounded,
@@ -204,6 +205,91 @@ esac
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe("a long step through a stub hc run", () => {
+  // The stub runs the program after `--` in the background and keeps its screen like a pty does: stdout and
+  // stderr merged, tabs turned into spaces. It logs every call to $HOME/calls.
+  const stub = `#!/bin/sh
+echo "$*" >> "$HOME/calls"
+last() { for a; do :; done; printf '%s' "\${a#*/}"; }
+case "$1" in
+  run)
+    shift
+    n=
+    while [ "$1" != "--" ]; do [ "$1" = "--name" ] && n=$2; shift; done
+    shift
+    d="$HOME/term-$n"; mkdir -p "$d"
+    ( "$@" > "$d/raw" 2>&1 < /dev/null; echo $? > "$d/code" ) >/dev/null 2>&1 &
+    echo $! > "$d/pid"
+    printf '{"address":"builder/%s","state":"live"}' "$n" ;;
+  get)
+    d="$HOME/term-$(last "$@")"
+    if [ -f "$d/killed" ]; then printf '{"state":"finished","exit_code":null,"reason":"killed"}'
+    elif [ -f "$d/code" ]; then printf '{"state":"finished","exit_code":%s,"reason":"exited"}' "$(cat "$d/code")"
+    else printf '{"state":"live","exit_code":null}'; fi ;;
+  read)
+    d="$HOME/term-$(last "$@")"
+    printf '{"complete":true,"how":"screen","text":"%s"}' "$(tr '\\t' ' ' < "$d/raw" | sed 's/$/\\\\n/' | tr -d '\\n')" ;;
+  kill) d="$HOME/term-$(last "$@")"; touch "$d/killed"; kill "$(cat "$d/pid")" 2>/dev/null; printf '{}' ;;
+  rm) printf '{"removed":"x"}' ;;
+esac
+`
+  async function withStub<T>(body: (transport: ReturnType<typeof hcTransport>, dir: string) => Promise<T>): Promise<T> {
+    const dir = mkdtempSync(join(tmpdir(), "rw-hcrun-"))
+    try {
+      writeExecutable(join(dir, "hc"), stub)
+      const env = { PATH: process.env.PATH ?? "", HOME: dir, HC_BIN: join(dir, "hc") }
+      const machine = { id: "m", label: "builder", target: "builder", enabled: true }
+      return await body(hcTransport(machine, execBounded, env, 20), dir)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  const calls = (dir: string) => readFileSync(join(dir, "calls"), "utf8").split("\n").filter(Boolean)
+
+  test("success: the exit code, tabs and both streams survive, and the terminal is removed", async () => {
+    await withStub(async (transport, dir) => {
+      const result = await transport.run('printf "ok\\t%s\\n" "$1"; echo oops >&2', ["a b"], { timeoutMs: 10_000, long: true })
+      expect(result).toEqual({ code: 0, stdout: "ok\ta b\n", stderr: "oops\n" })
+      const log = calls(dir)
+      expect(readFileSync(join(dir, "calls"), "utf8")).toMatch(/^run --on builder --bg --json --name rw-[a-z0-9-]+ -- sh -c [\s\S]* remote-workers a b\n/)
+      expect(log.some((line) => line.startsWith("exec"))).toBe(false)
+      expect(log.at(-1)).toMatch(/^rm --json builder\/rw-/)
+      expect(log.some((line) => line.startsWith("kill"))).toBe(false)
+    })
+  })
+
+  test("a non-zero exit is the program's code", async () => {
+    await withStub(async (transport) => {
+      const result = await transport.run("echo partial; exit 7", [], { timeoutMs: 10_000, long: true })
+      expect(result).toEqual({ code: 7, stdout: "partial\n", stderr: "" })
+    })
+  })
+
+  test("the deadline kills the terminal and reports a timeout", async () => {
+    await withStub(async (transport, dir) => {
+      const result = await transport.run("sleep 5", [], { timeoutMs: 300, long: true })
+      expect(result.code).toBeNull()
+      expect(result.error).toMatch(/^timed out after 300 ms; the terminal builder\/rw-.* was killed$/)
+      const log = calls(dir)
+      expect(log.findIndex((line) => line.startsWith("kill"))).toBeGreaterThan(0)
+      expect(log.at(-1)).toMatch(/^rm /)
+    })
+  })
+
+  test("a short step still uses hc exec", async () => {
+    await withStub(async (transport, dir) => {
+      await transport.run("true", [], { timeoutMs: 1_000 })
+      expect(calls(dir)[0]).toMatch(/^exec /)
+    })
+  })
+
+  test("decodeScreen reads the markers, and a screen without them is the stderr", () => {
+    const enc = (text: string) => Buffer.from(text).toString("base64")
+    expect(decodeScreen(`RW-OUT\n${enc("a\tb\n")}\nRW-ERR\n\nRW-END`)).toEqual({ stdout: "a\tb\n", stderr: "" })
+    expect(decodeScreen("boom")).toEqual({ stdout: "", stderr: "boom" })
   })
 })
 

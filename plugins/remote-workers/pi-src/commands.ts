@@ -134,6 +134,7 @@ export async function provision(params: ProvisionParams, transport: Transport, s
   if (typeof paths === "string") return { ok: false, machine: transport.machine, error: `input: ${paths}` }
   const result = await transport.run(PROVISION_SCRIPT, [params.repoUrl, paths.path, paths.worktreeRoot], {
     timeoutMs: PROVISION_TIMEOUT_MS,
+    long: true,
     signal,
   })
   const lines = parseLines(result.stdout)
@@ -177,7 +178,7 @@ export async function updateMachine(transport: Transport, request: UpdateRequest
     request.home.hostName,
     request.home.machineId,
   ]
-  const result = await transport.run(UPDATE_SCRIPT, args, { timeoutMs: UPDATE_TIMEOUT_MS, signal })
+  const result = await transport.run(UPDATE_SCRIPT, args, { timeoutMs: UPDATE_TIMEOUT_MS, signal, long: true })
   const lines = parseLines(result.stdout)
   const failed = failure(transport.machine, lines, result)
   if (failed !== undefined) return failed

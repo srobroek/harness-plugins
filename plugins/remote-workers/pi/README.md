@@ -48,8 +48,13 @@ All tools are idempotent and return JSON. A failure names the failing step, for 
   login`) and `local` are refused. No raw ssh target is accepted.
 - The tools run POSIX `sh` scripts there with `hc exec --on <machine> --json`, as an argv
   list with no shell on the home side. hc reports the exact stdout, stderr and exit code.
-  Set `HC_BIN` to use another `hc` binary. hc ends a program after at most 600 seconds, so a
-  provision or update that runs longer fails with a timeout; run it again, it is idempotent.
+  Set `HC_BIN` to use another `hc` binary. `hc exec` ends a program after at most 600 seconds,
+  which is enough for the short probes and cleanup. Provision (30 minutes) and the pi update
+  in `remote_workers_doctor` with `fix` (15 minutes) run with `hc run --bg` instead, which has
+  no such cap: the tool polls `hc get` until the program exits, reads its output with `hc read`
+  and removes the terminal with `hc rm`. At the deadline it runs `hc kill` and reports a timeout;
+  run the step again, it is idempotent. The output of such a step is the terminal's, so a
+  step's stderr is carried back base64-encoded and stays separate.
 - The scripts run with a fixed `PATH`: `~/.local/bin`, the mise shims, `/opt/homebrew/bin`,
   `/usr/local/bin` and the system directories. Login profiles are not read.
 - Git runs only the `https`, `ssh` and `file` transports (`GIT_ALLOW_PROTOCOL`), whatever a

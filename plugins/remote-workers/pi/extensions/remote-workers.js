@@ -400,6 +400,11 @@ var MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 var KILL_GRACE_MS = 1000;
 var LIST_TIMEOUT_MS = 15000;
 var HC_MAX_TIMEOUT_S = 600;
+var POLL_INTERVAL_MS = 2000;
+var POLL_FAILURES = 5;
+var HC_CALL_TIMEOUT_MS = 30000;
+var READ_LINES = 20000;
+var terminalCounter = 0;
 var HC_GRACE_MS = 1e4;
 var REMOTE_PATH = "$HOME/.local/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 function shQuote(value) {
@@ -559,10 +564,117 @@ ${script}`, "remote-workers", ...args], {
 function hcBin(env) {
   return env.HC_BIN?.trim() || "hc";
 }
-function hcTransport(machine, exec = execBounded, env = process.env) {
+function terminalName() {
+  terminalCounter += 1;
+  return `rw-${process.pid.toString(36)}-${Date.now().toString(36)}-${terminalCounter.toString(36)}`.slice(0, 32);
+}
+function wrapLong(script) {
+  return remoteScript([
+    "rw_d=$(mktemp -d) || exit 125",
+    "(",
+    script,
+    ') >"$rw_d/out" 2>"$rw_d/err"',
+    "rw_rc=$?",
+    'echo RW-OUT; base64 <"$rw_d/out"; echo RW-ERR; base64 <"$rw_d/err"; echo RW-END',
+    'rm -rf "$rw_d"',
+    "exit $rw_rc"
+  ].join(`
+`));
+}
+function hcRunArgs(machine, name, script, args) {
+  return ["run", "--on", machine, "--bg", "--json", "--name", name, "--", "sh", "-c", wrapLong(script), "remote-workers", ...args];
+}
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+async function runLong(machine, script, args, options, exec, env, pollMs) {
+  const bin = hcBin(env);
+  const call = (argv) => exec(bin, argv, { env, timeoutMs: HC_CALL_TIMEOUT_MS, maxBytes: 2 * MAX_OUTPUT_BYTES });
+  const started = await call(hcRunArgs(machine, terminalName(), script, args));
+  if (started.error !== undefined || started.code !== 0)
+    return { code: null, stdout: "", stderr: started.stderr, error: started.error ?? `hc run failed: ${hcError(started)}` };
+  const address = parseAddress(started.stdout);
+  if (address === undefined)
+    return { code: null, stdout: "", stderr: "", error: "hc run returned no terminal address" };
+  const deadline = Date.now() + options.timeoutMs;
+  const finish = async (result, kill) => {
+    if (kill)
+      await call(["kill", "--json", address]);
+    const read = await call(["read", "--json", "--lines", String(READ_LINES), address]);
+    const screen = read.code === 0 ? parseRead(read.stdout) : "";
+    await call(["rm", "--json", address]);
+    return { ...result, ...decodeScreen(screen) };
+  };
+  let failures = 0;
+  for (;; ) {
+    if (options.signal?.aborted)
+      return finish({ code: null, stdout: "", stderr: "", error: "aborted" }, true);
+    if (Date.now() >= deadline)
+      return finish({ code: null, stdout: "", stderr: "", error: `timed out after ${options.timeoutMs} ms; the terminal ${address} was killed` }, true);
+    const got = await call(["get", "--json", address]);
+    const info = got.code === 0 && got.error === undefined ? parseJson(got.stdout) : undefined;
+    if (info === undefined) {
+      failures += 1;
+      if (failures >= POLL_FAILURES)
+        return finish({ code: null, stdout: "", stderr: "", error: `hc get failed ${failures} times: ${hcError(got)}` }, true);
+    } else {
+      failures = 0;
+      if (info.state === "finished") {
+        if (typeof info.exit_code === "number")
+          return finish({ code: info.exit_code, stdout: "", stderr: "" }, false);
+        const why = typeof info.reason === "string" ? ` (${info.reason})` : "";
+        return finish({ code: null, stdout: "", stderr: "", error: `the program did not exit${why}` }, false);
+      }
+    }
+    await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())), options.signal);
+  }
+}
+function parseJson(text) {
+  try {
+    const data = JSON.parse(text);
+    return isRecord(data) && !("error" in data) ? data : undefined;
+  } catch {
+    return;
+  }
+}
+function parseAddress(text) {
+  const address = parseJson(text)?.address;
+  return typeof address === "string" && address !== "" ? address : undefined;
+}
+function parseRead(text) {
+  const data = parseJson(text);
+  return typeof data?.text === "string" ? data.text.replaceAll("\r", "") : "";
+}
+function decodeScreen(screen) {
+  const out = screen.indexOf(`RW-OUT
+`);
+  const err = screen.indexOf(`
+RW-ERR
+`);
+  const end = screen.indexOf(`
+RW-END`);
+  if (out < 0 || err < out || end < err)
+    return { stdout: "", stderr: screen };
+  const decode = (part) => Buffer.from(part.replace(/\s+/g, ""), "base64").toString("utf8");
+  return { stdout: decode(screen.slice(out + 7, err)), stderr: decode(screen.slice(err + 8, end)) };
+}
+function hcError(raw) {
+  return raw.error ?? lastLine(raw.stderr) ?? lastLine(raw.stdout) ?? `exit ${raw.code}`;
+}
+function hcTransport(machine, exec = execBounded, env = process.env, pollMs = POLL_INTERVAL_MS) {
   return {
     machine: machine.label,
     async run(script, args, options) {
+      if (options.long === true)
+        return runLong(machine.label, script, args, options, exec, env, pollMs);
       const raw = await exec(hcBin(env), hcExecArgs(machine.label, script, args, options.timeoutMs), {
         ...options,
         timeoutMs: Math.min(HC_MAX_TIMEOUT_S * 1000, options.timeoutMs) + HC_GRACE_MS,
@@ -692,6 +804,7 @@ async function provision(params, transport, signal) {
     return { ok: false, machine: transport.machine, error: `input: ${paths}` };
   const result = await transport.run(provision_default, [params.repoUrl, paths.path, paths.worktreeRoot], {
     timeoutMs: PROVISION_TIMEOUT_MS,
+    long: true,
     signal
   });
   const lines = parseLines(result.stdout);
@@ -717,7 +830,7 @@ async function updateMachine(transport, request, signal) {
     request.home.hostName,
     request.home.machineId
   ];
-  const result = await transport.run(update_default, args, { timeoutMs: UPDATE_TIMEOUT_MS, signal });
+  const result = await transport.run(update_default, args, { timeoutMs: UPDATE_TIMEOUT_MS, signal, long: true });
   const lines = parseLines(result.stdout);
   const failed = failure(transport.machine, lines, result);
   if (failed !== undefined)
