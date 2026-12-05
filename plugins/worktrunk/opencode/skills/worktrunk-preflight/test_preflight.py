@@ -357,6 +357,9 @@ class PreflightRegressionTests(unittest.TestCase):
         self.assertTrue(preflight.hook_runs("env UV_PROJECT_ENVIRONMENT=.venv-custom uv sync", "uv", ("sync",)))
         self.assertTrue(preflight.hook_runs("FOO=1 uv sync", "uv", ("sync",)))
         self.assertFalse(preflight.hook_runs("echo uv sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-custom uv sync --locked", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("env -i --unset=X -C /tmp uv sync", "uv", ("sync",)))
+        self.assertFalse(preflight.hook_runs("env -u uv echo sync", "uv", ("sync",)))
 
     def test_apply_leaves_env_prefixed_uv_sync_hook_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -366,7 +369,7 @@ class PreflightRegressionTests(unittest.TestCase):
             home = root / "home"
             config = root / ".config" / "wt.toml"
             config.parent.mkdir(parents=True)
-            original = '[post-start]\ndeps = "env UV_PROJECT_ENVIRONMENT=.venv-custom uv sync"\n'
+            original = '[post-start]\ndeps = "env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-custom uv sync --locked"\n'
             config.write_text(original, encoding="utf-8")
             context = FakeContext(root, ignored=())
             output = io.StringIO()

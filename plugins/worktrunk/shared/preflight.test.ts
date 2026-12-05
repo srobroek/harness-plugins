@@ -294,6 +294,9 @@ describe("worktrunk preflight", () => {
     expect(hookRuns("env UV_PROJECT_ENVIRONMENT=.venv-custom uv sync", "uv", ["sync"])).toBe(true)
     expect(hookRuns("FOO=1 uv sync", "uv", ["sync"])).toBe(true)
     expect(hookRuns("echo uv sync", "uv", ["sync"])).toBe(false)
+    expect(hookRuns("env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-custom uv sync --locked", "uv", ["sync"])).toBe(true)
+    expect(hookRuns("env -i --unset=X -C /tmp uv sync", "uv", ["sync"])).toBe(true)
+    expect(hookRuns("env -u uv echo sync", "uv", ["sync"])).toBe(false)
   })
 
   test("apply leaves a config with an env-prefixed uv sync hook unchanged", async () => {
@@ -302,7 +305,7 @@ describe("worktrunk preflight", () => {
     writeFileSync(join(root, "uv.lock"), "version = 1\n")
     const config = join(root, ".config", "wt.toml")
     mkdirSync(join(root, ".config"))
-    const original = '[post-start]\ndeps = "env UV_PROJECT_ENVIRONMENT=.venv-custom uv sync"\n'
+    const original = '[post-start]\ndeps = "env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-custom uv sync --locked"\n'
     writeFileSync(config, original)
     const report = await runPreflight({ only: ["provisioning-hook"], apply: true }, new FakeContext(root, { ignored: [] }))
     expect(report.checks[0]?.status).toBe("pass")

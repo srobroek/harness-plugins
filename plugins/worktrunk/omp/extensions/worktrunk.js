@@ -2523,6 +2523,7 @@ async function effectiveHookCommands(ctx, root) {
 }
 var COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&", `
 `]);
+var ENV_OPTIONS_WITH_VALUE = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"]);
 function simpleCommands(tokens) {
   const commands = [[]];
   for (const token of tokens) {
@@ -2539,8 +2540,19 @@ function hookRuns(command, executable, words) {
     return false;
   return simpleCommands(tokens).some((simple) => {
     let index = 0;
-    while (index < simple.length && (ASSIGNMENT2.test(simple[index]) || simple[index] === "env"))
-      index++;
+    while (index < simple.length) {
+      const word = simple[index];
+      if (ASSIGNMENT2.test(word))
+        index++;
+      else if (word === "env") {
+        index++;
+        while (index < simple.length && simple[index].startsWith("-")) {
+          const option = simple[index];
+          index += ENV_OPTIONS_WITH_VALUE.has(option) ? 2 : 1;
+        }
+      } else
+        break;
+    }
     let words_ = simple.slice(index);
     if (words_[0] === "perl" && words_[1] === "-e" && words_[2] === PROVISIONING_COPY_WRAPPER && /^\d+$/.test(words_[3] ?? ""))
       words_ = words_.slice(4);

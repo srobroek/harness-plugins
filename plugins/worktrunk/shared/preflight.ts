@@ -638,6 +638,8 @@ async function effectiveHookCommands(ctx: PreflightContext, root: string): Promi
 }
 
 const COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&", "\n"])
+/** The `env` options that take the next word as their value. */
+const ENV_OPTIONS_WITH_VALUE = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"])
 
 /** The simple commands of `tokens`, split at the separators that stand alone as words. */
 function simpleCommands(tokens: readonly string[]): string[][] {
@@ -659,7 +661,18 @@ export function hookRuns(command: string, executable: string, words: readonly st
   if (tokens === undefined) return false
   return simpleCommands(tokens).some((simple) => {
     let index = 0
-    while (index < simple.length && (ASSIGNMENT.test(simple[index] as string) || simple[index] === "env")) index++
+    while (index < simple.length) {
+      const word = simple[index] as string
+      if (ASSIGNMENT.test(word)) index++
+      else if (word === "env") {
+        index++
+        // env's own options: `-u NAME`, `-C DIR`, `--unset=NAME`, `-i`, `-`.
+        while (index < simple.length && (simple[index] as string).startsWith("-")) {
+          const option = simple[index] as string
+          index += ENV_OPTIONS_WITH_VALUE.has(option) ? 2 : 1
+        }
+      } else break
+    }
     let words_ = simple.slice(index)
     if (words_[0] === "perl" && words_[1] === "-e" && words_[2] === PROVISIONING_COPY_WRAPPER && /^\d+$/.test(words_[3] ?? "")) words_ = words_.slice(4)
     if (words_[0] !== executable) return false

@@ -584,6 +584,8 @@ def effective_hook_commands(ctx: Context, root: Path) -> dict[str, list[str]]:
 
 
 COMMAND_SEPARATORS = {"&&", "||", ";", "|", "&"}
+# The `env` options that take the next word as their value.
+ENV_OPTIONS_WITH_VALUE = {"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
@@ -646,8 +648,17 @@ def hook_runs(command: str, executable: str, words: tuple[str, ...]) -> bool:
             simple[-1].append(token)
     for command_words in simple:
         index = 0
-        while index < len(command_words) and (ASSIGNMENT.match(command_words[index]) or command_words[index] == "env"):
-            index += 1
+        while index < len(command_words):
+            word = command_words[index]
+            if ASSIGNMENT.match(word):
+                index += 1
+            elif word == "env":
+                index += 1
+                # env's own options: `-u NAME`, `-C DIR`, `--unset=NAME`, `-i`, `-`.
+                while index < len(command_words) and command_words[index].startswith("-"):
+                    index += 2 if command_words[index] in ENV_OPTIONS_WITH_VALUE else 1
+            else:
+                break
         rest = command_words[index:]
         if rest[:3] == ["perl", "-e", PROVISIONING_COPY_WRAPPER] and len(rest) > 3 and rest[3].isdigit():
             rest = rest[4:]
