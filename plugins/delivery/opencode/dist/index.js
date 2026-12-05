@@ -461,31 +461,35 @@ function stillOurs(lock, token, host) {
 }
 function takeOverIfAbandoned(c) {
   if (!abandoned(c.lock, c))
-    return;
+    return false;
   c.afterJudged?.();
   let fd;
   try {
     fd = openSync2(c.steal, "wx");
   } catch (error) {
     if (error.code !== "EEXIST")
-      return;
+      return false;
     if (abandoned(c.steal, c)) {
       try {
         unlinkSync(c.steal);
       } catch {}
     }
-    return;
+    return false;
   }
+  let cleared = false;
   try {
     writeSync(fd, JSON.stringify(recordFor(c, `steal-${randomUUID()}`)));
-    if (abandoned(c.lock, c))
+    if (abandoned(c.lock, c)) {
       unlinkSync(c.lock);
+      cleared = true;
+    }
   } catch {} finally {
     closeSync2(fd);
     try {
       unlinkSync(c.steal);
     } catch {}
   }
+  return cleared;
 }
 function withOwnership(c, token, change) {
   let fd;
@@ -538,7 +542,10 @@ async function withLease(lockPath, options, work) {
   const token = `${process.pid}-${Date.now()}-${randomUUID()}`;
   let attempt = 0;
   let fd;
+  let retryAfterClear = false;
   while (fd === undefined) {
+    const justCleared = retryAfterClear;
+    retryAfterClear = false;
     try {
       fd = openSync2(lockPath, "wx");
       writeSync(fd, JSON.stringify(recordFor(c, token)));
@@ -553,7 +560,10 @@ async function withLease(lockPath, options, work) {
       if (readBounded(lockPath).kind === "unreadable" || readBounded(c.steal).kind === "unreadable") {
         return { kind: "failed", reason: `the lock path ${lockPath} (or its steal lock) is not a small regular file, so its holder cannot be read safely` };
       }
-      takeOverIfAbandoned(c);
+      if (takeOverIfAbandoned(c) && !justCleared) {
+        retryAfterClear = true;
+        continue;
+      }
       if (Date.now() >= deadline) {
         return { kind: "failed", busy: true, reason: `the lock at ${lockPath} stayed held for ${Math.round((options.waitMs ?? WAIT_MS) / 1000 * 10) / 10}s` };
       }
@@ -1516,6 +1526,7 @@ function reportFromCleanup(result) {
     kept: result.report.skipped
   };
 }
+var PARTLY_REMOVED_NOTE = "Delivery does not retry it; the landing receipt stays the receipt of record.";
 async function runInlineCleanup(run) {
   try {
     return reportFromCleanup(await run());
@@ -1527,6 +1538,7 @@ var isCleanupStep = (step) => step === "delivery_cleanup" || step.startsWith("de
 function nextAfterCleanup(next, report) {
   return report?.ok === true ? next.filter((step) => !isCleanupStep(step)) : [...next];
 }
+var INSPECT_AND_SAVE = /\binspect\b.*\bsave any changes\b/is;
 var NEXT_CLEANUP_LINE = /^next: run delivery_cleanup( .*)? to remove the worktree and the local branch\.$/;
 function textAfterCleanup(text, report) {
   if (report.skipped)
@@ -1547,7 +1559,9 @@ function textAfterCleanup(text, report) {
     }
     const left = report.kept !== undefined && report.kept.length > 0 ? `; kept: ${report.kept.join("; ")}` : "";
     if (report.partlyRemoved !== undefined) {
-      return [...kept, `cleanup: removal attempted, partly removed, unverified: ${report.partlyRemoved}${left}.`].join(`
+      const advised = (report.kept ?? []).some((note) => INSPECT_AND_SAVE.test(note));
+      const advice = advised ? "" : ` Inspect ${report.partlyRemoved} and save any changes in it.`;
+      return [...kept, `cleanup: removal attempted, partly removed, unverified: ${report.partlyRemoved}${left}.${advice}`].join(`
 `);
     }
     const branch = report.localRefDeleted === false ? "" : " and its local branch";
@@ -1720,7 +1734,7 @@ function stashesOnBranch(subjects, branch) {
 // plugins/delivery/package.json
 var package_default = {
   name: "delivery",
-  version: "1.2.0",
+  version: "1.2.2",
   description: "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
   private: true,
   type: "module",
@@ -7129,7 +7143,7 @@ function nudgeText(receipt, receiptPath, clone) {
   return `<system-reminder>Landed PR #${receipt.pr.number}: close beads ${receipt.beads.ids.join(", ")} (commands: ${commands.join("; ")}) so its worktree can be cleaned up.</system-reminder>`;
 }
 function partlyRemovedText(receipt, notes) {
-  return `<system-reminder>delivery cleanup of PR #${receipt.pr.number}: removal attempted, partly removed, unverified: ${receipt.worktree.path ?? ""}. ${notes.join("; ")}. Delivery does not retry it; the landing receipt stays the receipt of record.</system-reminder>`;
+  return `<system-reminder>delivery cleanup of PR #${receipt.pr.number}: removal attempted, partly removed, unverified: ${receipt.worktree.path ?? ""}. ${notes.join("; ")}. ${PARTLY_REMOVED_NOTE}</system-reminder>`;
 }
 function pendingReceipts(receipts) {
   const superseded = new Set(receipts.flatMap((receipt) => receipt.supersedes === null ? [] : [receipt.supersedes]));

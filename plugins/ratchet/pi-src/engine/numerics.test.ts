@@ -4,7 +4,7 @@ import { stableMean, stableSd, stableSum } from "./numeric.ts"
 import { decideRatchet, type PolicyInput } from "./policy-ratchet.ts"
 import { mdeJoint, normalCdf, testPower } from "./power.ts"
 import { perCaseMeans, type ResultRow } from "./rows.ts"
-import { evaluateTargets, maxMagnitude, pairedCaseDifferences, pairedComparison, pImprovement, welchComparison } from "./stats.ts"
+import { evaluateTargets, maxMagnitude, pairedCaseDifferences, pairedComparison, pImprovement, pRegression, welchComparison } from "./stats.ts"
 import { pairedOf } from "./test-helpers.ts"
 import { atMostWithin, exceeds, reaches, toleranceFor, ulp } from "./tolerance.ts"
 
@@ -316,6 +316,52 @@ describe("rounding tolerance at a budget or a minimum effect", () => {
     }
     expect(flat(70.7)).toBe("flat")
     expect(flat(70.71)).toBe("up")
+  })
+
+  test("726b.1: paired gains that are all 0.7 in decimal are flat at a 1% minimum effect with intervals on", () => {
+    const reference: Record<string, { score: number }> = {}
+    const candidate: Record<string, { score: number }> = {}
+    const base = [70, 70, 70, 70, 70, 70, 70, 70, 30, 110]
+    base.forEach((b, i) => {
+      reference[`c${i}`] = { score: b }
+      candidate[`c${i}`] = { score: b + 0.7 }
+    })
+    const verdict = (gain: number) => {
+      for (const [i, b] of base.entries()) candidate[`c${i}`] = { score: b + gain }
+      const cmp = pairedComparison(pairedCaseDifferences("higher", "score", candidate, reference))
+      const r = evaluateTargets([{ name: "t", splits: { all: cmp }, minEffect: 0.01 * 70 }], { alpha: 0.05, intervals: true })
+      return r.ok ? r.targets[0]?.verdict : "refused"
+    }
+    expect(verdict(0.7)).toBe("flat")
+    expect(verdict(0.71)).toBe("up")
+  })
+
+  test("726b.1: a real spread is kept: three cases from 1 to 2 beside one unchanged case at 2^50 are still a regression", () => {
+    const big = 2 ** 50
+    const cmp = pairedComparison(pairedCaseDifferences("lower", "m", { a: { m: 2 }, b: { m: 2 }, c: { m: 2 }, d: { m: big } }, { a: { m: 1 }, b: { m: 1 }, c: { m: 1 }, d: { m: big } }))
+    expect(cmp.sd).toBeGreaterThan(0)
+    expect(pRegression(cmp)).toBeLessThan(0.05)
+    expect(welchComparison("higher", [70.7, 70.70001, 70.7], [70, 70, 70]).se).toBeGreaterThan(0)
+  })
+
+  test("726b.1: a changed large case cannot hide a regression either, paired or Welch", () => {
+    const big = 2 ** 50
+    const paired = pairedComparison(pairedCaseDifferences("lower", "m", { a: { m: 2 }, b: { m: 2 }, c: { m: 2 }, d: { m: big + 2 } }, { a: { m: 1 }, b: { m: 1 }, c: { m: 1 }, d: { m: big } }))
+    expect(pRegression(paired)).toBeLessThan(0.05)
+    const welch = welchComparison("lower", [big + 1, big + 1, big + 1, big + 2], [big, big, big, big])
+    expect(pRegression(welch)).toBeLessThan(0.05)
+  })
+
+  test("726b.1: a tie at a floating-point midpoint is never above the bound", () => {
+    const c = { n: 2, mean: 2 + 2 * Number.EPSILON, sd: Math.SQRT2, se: 1, df: 1, scale: 1, rounding: 2 }
+    expect(pImprovement(c, Number.EPSILON)).toBe(1)
+  })
+
+  test("726b.1: a zero-budget guard is not passed by the rounding of a large unchanged case", () => {
+    const big = 2 ** 50
+    const cmp = pairedComparison(pairedCaseDifferences("lower", "m", { a: { m: 2 }, b: { m: 2 }, c: { m: 2 }, d: { m: big } }, { a: { m: 1 }, b: { m: 1 }, c: { m: 1 }, d: { m: big } }))
+    expect(cmp.rounding).toBeLessThan(1e-9)
+    expect(cmp.scale).toBe(big)
   })
 
   test("paired comparisons carry the largest measurement magnitude", () => {

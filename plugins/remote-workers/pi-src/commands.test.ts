@@ -10,6 +10,7 @@ import {
   provision,
   provisionPaths,
   repoName,
+  updateMachine,
 } from "./commands.ts"
 import { compareProbes, doctor, type Probe, parseProbe } from "./doctor.ts"
 import { approximatePlan } from "./plan.ts"
@@ -143,6 +144,26 @@ describe("provision", () => {
       beads: true,
       warnings: ["clone.branch: left as it is"],
     })
+  })
+
+  test("a warning about the run's terminal is carried into the provision and update results", async () => {
+    const warning = "the terminal t1 had exited on its own but could not be confirmed removed (rm failed: busy)"
+    const provisioned = await provision(
+      { machine: "box", repoUrl: "https://example.com/o/r" },
+      fake("box", () => ({ ...ok(lines(["path", "/p"], ["ok"])), cleanupWarning: warning })),
+    )
+    expect(provisioned).toMatchObject({ ok: true, cleanupWarning: warning })
+    const request = { self: false, expected: { hostName: "h", machineId: "m" }, home: { hostName: "x", machineId: "y" } }
+    const updated = await updateMachine(
+      fake("box", () => ({ ...ok(lines(["updated", "pkg"], ["ok"])), cleanupWarning: warning })),
+      request,
+    )
+    expect(updated).toEqual({ ok: true, machine: "box", updated: ["pkg"], cleanupWarning: warning })
+    const failed = await provision(
+      { machine: "box", repoUrl: "https://example.com/o/r" },
+      fake("box", () => ({ code: 1, stdout: lines(["fail", "x"]), stderr: "", cleanupWarning: warning })),
+    )
+    expect(failed).toMatchObject({ ok: false, cleanupWarning: warning })
   })
 
   test("reports the script's fail line and the stderr tail", async () => {
@@ -345,9 +366,9 @@ describe("doctor", () => {
   })
 
   test("an unreachable machine fails reach and skips the rest", async () => {
-    const report = await doctor({ machine: "box" }, "machine \"box\" is not a Herdr saved machine", fake("home", () => ok(PROBE_HOME)))
+    const report = await doctor({ machine: "box" }, "machine \"box\" is not an hc machine", fake("home", () => ok(PROBE_HOME)))
     expect(report.ok).toBe(false)
-    expect(report.checks[0]).toEqual({ name: "reach", status: "fail", detail: 'machine "box" is not a Herdr saved machine' })
+    expect(report.checks[0]).toEqual({ name: "reach", status: "fail", detail: 'machine "box" is not an hc machine' })
     expect(report.checks.slice(1).every((c) => c.status === "skip")).toBe(true)
   })
 

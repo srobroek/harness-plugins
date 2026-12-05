@@ -108,6 +108,46 @@ class LedgerTests(unittest.TestCase):
         rows.append(row("hp-42.render.implement.9", "task", parent="hp-42.render.implement", labels=["feature:implement"]))
         self.assertEqual(ov.Ledger(rows).kind("hp-42.render.implement.9"), "task")
 
+    def test_nested_steps_classify_through_their_parents(self) -> None:
+        rows = [row("a", "epic"), *feature("a.f", "a", "Nested")]
+        ledger = ov.Ledger(rows)
+        self.assertEqual(ledger.kind("a.f.design"), "step")
+        self.assertEqual(ledger.kind("a.f.deliver"), "step")
+        self.assertEqual(ledger.step_of("a.f.deliver"), "deliver")
+
+    def test_cyclic_parent_links_between_steps_are_a_malformed_hierarchy(self) -> None:
+        rows = [
+            row("loop.a", "task", parent="loop.b", labels=["feature:design"]),
+            row("loop.b", "task", parent="loop.c", labels=["feature:implement"]),
+            row("loop.c", "task", parent="loop.a", labels=["feature:docs"]),
+        ]
+        ledger = ov.Ledger(rows)
+        with self.assertRaises(ov.MalformedHierarchy) as caught:
+            ledger.kind("loop.a")
+        self.assertEqual(str(caught.exception), "malformed hierarchy: parent links form a cycle: loop.a -> loop.b -> loop.c -> loop.a")
+        # The failed attempt leaves no half-state: a retry reports the same cycle.
+        with self.assertRaises(ov.MalformedHierarchy):
+            ledger.kind("loop.b")
+
+    def test_a_cycle_among_beads_that_are_not_steps_is_not_an_error(self) -> None:
+        ledger = ov.Ledger([row("x", "task", parent="y"), row("y", "task", parent="x")])
+        self.assertEqual((ledger.kind("x"), ledger.kind("y")), ("task", "task"))
+
+    def test_a_deep_chain_of_steps_classifies_without_recursion(self) -> None:
+        # Deeper than the default recursion limit of 1000.
+        depth = 1500
+        rows = [row("top", "feature")]
+        rows += [row(f"s{i}", "task", parent="top" if i == 0 else f"s{i - 1}", labels=["feature:design"]) for i in range(depth)]
+        ledger = ov.Ledger(rows)
+        self.assertEqual(ledger.kind("s0"), "step")
+        self.assertEqual(ledger.kind(f"s{depth - 1}"), "task")
+
+    def test_a_deep_cycle_of_steps_is_a_malformed_hierarchy(self) -> None:
+        depth = 1500
+        rows = [row(f"s{i}", "task", parent=f"s{(i + 1) % depth}", labels=["feature:design"]) for i in range(depth)]
+        with self.assertRaises(ov.MalformedHierarchy):
+            ov.Ledger(rows).kind("s0")
+
     def test_steps_are_in_formula_order(self) -> None:
         ledger = ov.Ledger(fixture())
         self.assertEqual([ledger.step_name(s) for s in ledger.steps("hp-42.render")], ["design", "implement", "docs", "review", "signoff", "deliver"])
@@ -535,6 +575,24 @@ class MainTests(unittest.TestCase):
         with mock.patch.object(ov, "load_export", side_effect=RuntimeError("boom")), contextlib.redirect_stderr(err):
             self.assertEqual(ov.main(["all"], now=NOW), 2)
         self.assertIn("boom", err.getvalue())
+
+    def test_cyclic_parent_links_exit_2_naming_the_ids(self) -> None:
+        rows = [
+            row("loop.a", "task", parent="loop.b", labels=["feature:design"]),
+            row("loop.b", "task", parent="loop.a", labels=["feature:implement"]),
+        ]
+        err = io.StringIO()
+        with (
+            mock.patch.object(ov, "load_export", return_value=rows),
+            mock.patch.object(ov, "read_git", return_value=ov.GitView(repo="r")),
+            mock.patch.dict("os.environ", {"BEADS_ACTOR": "", "BD_ACTOR": ""}),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(err),
+        ):
+            self.assertEqual(ov.main(["all", "--no-prs"], now=NOW), 2)
+        self.assertIn("malformed hierarchy", err.getvalue())
+        self.assertIn("loop.a", err.getvalue())
+        self.assertIn("loop.b", err.getvalue())
 
     def test_compact_is_one_line_json_without_the_map(self) -> None:
         code, text = self.run_main(["all", "--compact", "--no-prs"])

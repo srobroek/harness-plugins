@@ -3903,7 +3903,7 @@ class PiParley {
           round: round.number,
           round_id: round.id,
           answers: [],
-          pending: round.questions.map((question) => question.id).filter((id) => !round.answers.has(id)),
+          pending: collect(round, { ...ids === undefined ? {} : { ids }, keep: true }).pending,
           channel: "tui"
         };
       const closing = outcome === "aborted" ? "aborted" : outcome === "timeout" && holdsDeadline(round, this.#now()) ? TIMEOUT : undefined;

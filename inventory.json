@@ -504,7 +504,7 @@
     },
     {
       "name": "autopilot",
-      "version": "2.1.1",
+      "version": "2.1.2",
       "description": "Unattended runs: /autopilot arms a no-questions session with a journal, a 4-minute tick and stop conditions.",
       "category": "development",
       "harnesses": {
@@ -630,7 +630,7 @@
     },
     {
       "name": "beads",
-      "version": "2.6.0",
+      "version": "2.6.2",
       "description": "Beads issue tracking: bd prime session context, shell gates on bd, git and gh commands, store pinning and the Beads skills.",
       "category": "development",
       "harnesses": {
@@ -945,7 +945,7 @@
     },
     {
       "name": "code-challenge",
-      "version": "2.4.3",
+      "version": "2.5.0",
       "description": "Challenge code for simplification, performance, stability, hand-rolled code and structure, with evidence for every finding.",
       "category": "development",
       "harnesses": {
@@ -1116,7 +1116,7 @@
     },
     {
       "name": "delivery",
-      "version": "1.2.0",
+      "version": "1.2.2",
       "description": "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
       "category": "development",
       "harnesses": {
@@ -2140,7 +2140,7 @@
     },
     {
       "name": "parley",
-      "version": "0.5.4",
+      "version": "0.5.5",
       "description": "Ask the user rounds of typed questions in a TUI panel, with recommended answers, notes and deferrals.",
       "category": "development",
       "harnesses": {
@@ -2428,7 +2428,7 @@
     },
     {
       "name": "ratchet",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "description": "Runs a measurable process through repeated rounds and keeps a change only when it improves the target metrics within the guard budgets.",
       "category": "development",
       "harnesses": {
@@ -2497,7 +2497,7 @@
     },
     {
       "name": "remote-workers",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
       "category": "development",
       "harnesses": {
@@ -2628,7 +2628,7 @@
     },
     {
       "name": "session",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Read-only handoff from an earlier session: session_resume tool and resume-session skill.",
       "category": "development",
       "harnesses": {
@@ -2762,7 +2762,7 @@
     },
     {
       "name": "subagent-worktree",
-      "version": "0.9.9",
+      "version": "0.9.11",
       "description": "Runs opted-in subagents in their own git worktree and merges their branch back with wt merge.",
       "category": "development",
       "harnesses": {

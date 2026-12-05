@@ -277,6 +277,47 @@ describe("api source", () => {
     expect(calls).toBeLessThanOrEqual(3)
   })
 
+  describe("the host context listing", () => {
+    /** The fake host's client, with `list` answering from `pages` by cursor; the first call has none. A listing that goes on past `MAX_REQUESTS` is a guard that stopped working: it fails with its own error. */
+    const MAX_REQUESTS = 6
+    const hostWith = (pages: Record<string, string | undefined>) => {
+      const fake = createFakeContext()
+      const requests: Array<string | undefined> = []
+      const session = {
+        ...fake.context.session,
+        list: async (input: { cursor?: string }) => {
+          if (requests.length >= MAX_REQUESTS) throw new Error(`test fake: the cursor guard did not stop the listing after ${MAX_REQUESTS} requests`)
+          requests.push(input.cursor)
+          const next = pages[input.cursor ?? ""]
+          return { data: [{ id: `ses_${requests.length}`, projectID: "p", time: { created: 1, updated: 1 }, location: { directory: "/r" } }], cursor: next === undefined ? {} : { next } }
+        },
+      } as unknown as Parameters<typeof ctxSource>[0]
+      return { source: ctxSource(session), requests }
+    }
+    const drain = async (source: ReturnType<typeof ctxSource>) => {
+      const ids: string[] = []
+      for await (const summary of source.roots({})) ids.push(summary.id)
+      return ids
+    }
+
+    test("roots rejects a cursor that repeats, after one extra request", async () => {
+      const { source, requests } = hostWith({ "": "same", same: "same" })
+      await expect(drain(source)).rejects.toThrow("repeated cursor")
+      expect(requests).toEqual([undefined, "same"])
+    })
+
+    test("roots rejects cursors that cycle", async () => {
+      const { source, requests } = hostWith({ "": "a", a: "b", b: "a" })
+      await expect(drain(source)).rejects.toThrow("repeated cursor (a)")
+      expect(requests).toEqual([undefined, "a", "b"])
+    })
+
+    test("roots still follows distinct cursors to the last page", async () => {
+      const { source } = hostWith({ "": "a", a: "b", b: undefined })
+      expect(await drain(source)).toEqual(["ses_1", "ses_2", "ses_3"])
+    })
+  })
+
   test("api and omp sources are opt-in or need a store", () => {
     const fake = createFakeContext()
     const deps = { session: fake.context.session, family: new Set<string>() }

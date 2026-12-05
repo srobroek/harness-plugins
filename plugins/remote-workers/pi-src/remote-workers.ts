@@ -1,9 +1,9 @@
 /**
- * pi-remote-workers: tools for running leaf agents on Herdr saved machines.
+ * pi-remote-workers: tools for running leaf agents on hc machines.
  *
  * `remote_workers_pick`, `remote_workers_provision`, `remote_workers_doctor` and `remote_workers_cleanup` each resolve machines
- * through the Herdr catalog (`herdr machine list --json`), run idempotent scripts there over ssh, and
- * return JSON. The `remote-workers` skill says when to use each one. The only setting remote-workers touches is
+ * through the hc catalog (`hc machine ls --json`), run idempotent scripts there with `hc exec --on`, and
+ * return JSON. The doctor also reads `herdr machine list --json`, because pi-subagents places leaves on Herdr saved machines. The `remote-workers` skill says when to use each one. The only setting remote-workers touches is
  * pi-subagents' own `subagents.machines.<label>.cwd`, which a provision writes when it is missing.
  */
 
@@ -17,10 +17,11 @@ import {
   type Exec,
   execBounded,
   findMachine,
+  hcTransport,
+  listHerdrMachines,
   listMachines,
   localTransport,
   type Machine,
-  sshTransport,
   type Transport,
 } from "./transport.ts"
 
@@ -28,9 +29,11 @@ import {
 export type Overrides = {
   exec?: Exec
   env?: NodeJS.ProcessEnv
-  /** Replaces `herdr machine list --json`. */
+  /** Replaces `hc machine ls --json`. */
   machines?: () => Promise<Machine[] | string>
-  /** Replaces ssh: the transport for a saved machine. */
+  /** Replaces `herdr machine list --json`: the Herdr saved labels and ids, or why they could not be read. */
+  herdrMachines?: () => Promise<string[] | string>
+  /** Replaces `hc exec --on`: the transport for a machine. */
   transport?: (machine: Machine) => Transport
   /** Replaces the home side of the comparisons. */
   home?: (cwd: string) => Transport
@@ -40,13 +43,13 @@ export type Overrides = {
   userSettings?: string
 }
 
-const machine = Type.String({ description: "Herdr saved machine label or id (herdr machine list)" })
+const machine = Type.String({ description: "hc machine name or id (hc machine ls)" })
 const minFreeGiB = Type.Optional(Type.Number({ description: "Free disk the disk check needs, GiB; default 5" }))
 const maxLoadPerCpu = Type.Optional(Type.Number({ description: "Highest load per CPU, lanes included; default 0.8" }))
 const cpusPerLane = Type.Optional(Type.Number({ description: "CPUs one placed lane counts as; default 2" }))
 
 const pickParameters = Type.Object({
-  machines: Type.Optional(Type.Array(Type.String(), { description: "Labels to consider; default every enabled saved machine" })),
+  machines: Type.Optional(Type.Array(Type.String(), { description: "Labels to consider; default every connected hc machine" })),
   lanes: Type.Optional(Type.Record(Type.String(), Type.Number(), { description: "Lanes already placed, by label" })),
   minFreeGiB,
   maxLoadPerCpu,
@@ -82,8 +85,9 @@ export function remoteAgentsTools(overrides: Overrides = {}): ToolDefinition[] {
   const exec = overrides.exec ?? execBounded
   const env = overrides.env ?? process.env
   const catalog = (signal?: AbortSignal) => overrides.machines?.() ?? listMachines({ exec, env, signal })
-  const transportOf = (entry: Machine) => overrides.transport?.(entry) ?? sshTransport(entry, exec, env)
+  const transportOf = (entry: Machine) => overrides.transport?.(entry) ?? hcTransport(entry, exec, env)
   const homeFor = (cwd: string) => overrides.home?.(cwd) ?? localTransport(exec, env, cwd)
+  const herdrCatalog = (signal?: AbortSignal) => overrides.herdrMachines?.() ?? listHerdrMachines({ exec, env, signal })
   const userSettings = () => overrides.userSettings ?? userSettingsPath(env)
 
   /** The saved machine a name resolves to, with the catalog, or why there is none. */
@@ -91,13 +95,13 @@ export function remoteAgentsTools(overrides: Overrides = {}): ToolDefinition[] {
     const machines = await catalog(signal)
     if (typeof machines === "string") return machines
     const found = findMachine(machines, name)
-    return typeof found === "string" ? found : { machine: found, machines }
+    return typeof found === "string" ? found : { machine: found }
   }
 
-  const facts = (requested: string, entry: Machine, machines: readonly Machine[], cwd: string): MachineFacts => ({
+  const facts = (requested: string, entry: Machine, herdr: string[] | string, cwd: string): MachineFacts => ({
     label: entry.label,
     id: entry.id,
-    saved: machines.flatMap((saved) => [saved.label, saved.id]),
+    ...(typeof herdr === "string" ? { herdrError: herdr } : { saved: herdr }),
     placement: placementCwd({ user: userSettings(), project: projectSettingsPath(cwd) }, [requested, entry.label, entry.id]),
   })
 
@@ -105,9 +109,9 @@ export function remoteAgentsTools(overrides: Overrides = {}): ToolDefinition[] {
     name: "remote_workers_pick",
     label: "Remote workers: choose a machine",
     description:
-      "Probe Herdr saved machines and pick the one with the most spare CPU after load and placed lanes.\n" +
+      "Probe hc machines and pick the one with the most spare CPU after load and placed lanes.\n" +
       "Read-only. Rejects machines below the free-disk limit or that one more lane would push over the load limit. Returns JSON { machine, ranked[], rejected[] }.",
-    promptSnippet: "Choose which Herdr machine gets the next remote lane",
+    promptSnippet: "Choose which hc machine gets the next remote lane",
     parameters: pickParameters,
     async execute(_id, params, signal) {
       const machines = await catalog(signal)
@@ -133,9 +137,9 @@ export function remoteAgentsTools(overrides: Overrides = {}): ToolDefinition[] {
     name: "remote_workers_provision",
     label: "Remote workers: provision a machine",
     description:
-      "Clone or update a repo on a Herdr machine, run its setup and bd bootstrap, then bring its pi gates up to date.\n" +
+      "Clone or update a repo on an hc machine, run its setup and bd bootstrap, then bring its pi gates up to date.\n" +
       "Idempotent. Runs the repository's own setup there (mise, uv, pnpm, bun, else .remote-workers/setup), so use it for trusted repositories only. Never writes settings: when the machine has no subagents.machines cwd, settings.suggestion is the entry to add. Returns JSON { ok, path, worktreeRoot, actions, setup, beads, warnings, gates, settings } or { ok: false, error }.",
-    promptSnippet: "Provision a Herdr machine with a repository clone before placing leaf agents to it",
+    promptSnippet: "Provision an hc machine with a repository clone before placing leaf agents to it",
     parameters: provisionParameters,
     async execute(_id, params, signal, _onUpdate, ctx) {
       const resolved = await resolve(params.machine, signal)
@@ -144,7 +148,7 @@ export function remoteAgentsTools(overrides: Overrides = {}): ToolDefinition[] {
       const result = await provision(params as ProvisionParams, transport, signal)
       if (!result.ok) return json(result)
       const gates: GateStep = await gateStep(transport, homeFor(ctx.cwd), result.path, signal, overrides.update)
-      const placement = facts(params.machine, resolved.machine, resolved.machines, ctx.cwd).placement
+      const placement = facts(params.machine, resolved.machine, [], ctx.cwd).placement
       const settings =
         placement.cwd === result.path
           ? { status: "configured", cwd: placement.cwd }
@@ -163,14 +167,14 @@ export function remoteAgentsTools(overrides: Overrides = {}): ToolDefinition[] {
     name: "remote_workers_doctor",
     label: "Remote workers: check a machine",
     description:
-      "Compare a Herdr machine with home: pi, packages, gate plan, clone, disk, load, settings; JSON pass/fail per check.\n" +
+      "Compare an hc machine with home: pi, packages, gate plan, clone, disk, load, settings; JSON pass/fail per check.\n" +
       `Read-only unless fix is set: fix runs pi update --extensions there (and --self when its pi is older), then compares again. Never updates home. ${PROBE_DEFAULTS_DOC} Returns JSON { ok, machine, path, checks[{ name, status, detail }], fix }.`,
-    promptSnippet: "Check, and with fix update, a Herdr machine before launching remote leaves on it",
+    promptSnippet: "Check, and with fix update, an hc machine before launching remote leaves on it",
     parameters: doctorParameters,
     async execute(_id, params, signal, _onUpdate, ctx) {
       const resolved = await resolve(params.machine, signal)
       const remote = typeof resolved === "string" ? resolved : transportOf(resolved.machine)
-      const known = typeof resolved === "string" ? undefined : facts(params.machine, resolved.machine, resolved.machines, ctx.cwd)
+      const known = typeof resolved === "string" ? undefined : facts(params.machine, resolved.machine, await herdrCatalog(signal), ctx.cwd)
       return json(await doctor(params, remote, homeFor(ctx.cwd), { facts: known, update: overrides.update, signal }))
     },
   }
@@ -186,7 +190,7 @@ export function remoteAgentsTools(overrides: Overrides = {}): ToolDefinition[] {
     async execute(_id, params, signal, _onUpdate, ctx) {
       const resolved = await resolve(params.machine, signal)
       if (typeof resolved === "string") return json({ ok: false, machine: params.machine, error: `machine: ${resolved}` })
-      const placement = facts(params.machine, resolved.machine, resolved.machines, ctx.cwd).placement
+      const placement = facts(params.machine, resolved.machine, [], ctx.cwd).placement
       if (placement.error !== undefined) return json({ ok: false, machine: resolved.machine.label, error: `confine.clone: ${placement.error}` })
       return json(await cleanup(params, placement.cwd, transportOf(resolved.machine), signal))
     },

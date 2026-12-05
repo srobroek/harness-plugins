@@ -156,15 +156,19 @@ function stillOurs(lock: string, token: string, host: string): boolean {
   }
 }
 
-/** Take over a hold whose owner is gone, under the steal lock, re-reading the hold while under it. Synchronous throughout. */
-function takeOverIfAbandoned(c: Context): void {
-  if (!abandoned(c.lock, c)) return
+/**
+ * Take over a hold whose owner is gone, under the steal lock, re-reading the hold while under it.
+ * Returns whether this call removed the stale lock file. That is clearance, never acquisition: the
+ * caller still has to win the exclusive create. Synchronous throughout.
+ */
+function takeOverIfAbandoned(c: Context): boolean {
+  if (!abandoned(c.lock, c)) return false
   c.afterJudged?.()
   let fd: number
   try {
     fd = openSync(c.steal, "wx")
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false
     // The steal lock is judged like any hold: a crashed stealer's is cleared.
     if (abandoned(c.steal, c)) {
       try {
@@ -173,11 +177,15 @@ function takeOverIfAbandoned(c: Context): void {
         // Another waiter cleared it first.
       }
     }
-    return
+    return false
   }
+  let cleared = false
   try {
     writeSync(fd, JSON.stringify(recordFor(c, `steal-${randomUUID()}`)))
-    if (abandoned(c.lock, c)) unlinkSync(c.lock)
+    if (abandoned(c.lock, c)) {
+      unlinkSync(c.lock)
+      cleared = true
+    }
   } catch {
     // The hold went away on its own.
   } finally {
@@ -188,6 +196,7 @@ function takeOverIfAbandoned(c: Context): void {
       // Cleared as stale by a waiter; harmless.
     }
   }
+  return cleared
 }
 
 type OwnershipResult = "done" | "busy" | "lost"
@@ -250,7 +259,11 @@ export async function withLease<T>(lockPath: string, options: LeaseOptions, work
   const token = `${process.pid}-${Date.now()}-${randomUUID()}`
   let attempt = 0
   let fd: number | undefined
+  // Set after this loop cleared a stale lock: the next exclusive create runs before the deadline check.
+  let retryAfterClear = false
   while (fd === undefined) {
+    const justCleared = retryAfterClear
+    retryAfterClear = false
     try {
       // Exclusive create is the whole cross-process guarantee.
       fd = openSync(lockPath, "wx")
@@ -265,7 +278,11 @@ export async function withLease<T>(lockPath: string, options: LeaseOptions, work
       if (readBounded(lockPath).kind === "unreadable" || readBounded(c.steal).kind === "unreadable") {
         return { kind: "failed", reason: `the lock path ${lockPath} (or its steal lock) is not a small regular file, so its holder cannot be read safely` }
       }
-      takeOverIfAbandoned(c)
+      if (takeOverIfAbandoned(c) && !justCleared) {
+        // The unlink is not ownership. Retry the exclusive create once before the deadline can report busy.
+        retryAfterClear = true
+        continue
+      }
       if (Date.now() >= deadline) {
         return { kind: "failed", busy: true, reason: `the lock at ${lockPath} stayed held for ${Math.round(((options.waitMs ?? WAIT_MS) / 1000) * 10) / 10}s` }
       }

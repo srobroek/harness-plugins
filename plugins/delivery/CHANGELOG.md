@@ -1,3 +1,15 @@
+## delivery [1.2.2](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.1...delivery--v1.2.2) (2026-12-05)
+
+### Bug Fixes
+
+* **delivery:** tell the operator what to do after a partial inline cleanup ([#341](https://github.com/srobroek/harness-plugins/issues/341)) ([ef34b3e](https://github.com/srobroek/harness-plugins/commit/ef34b3e952749ea6bbe5d24d8ab09fe62da88e09))
+
+## delivery [1.2.1](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.0...delivery--v1.2.1) (2026-12-05)
+
+### Bug Fixes
+
+* **lib:** retry the exclusive create after clearing a stale lease lock ([#332](https://github.com/srobroek/harness-plugins/issues/332)) ([fe42e01](https://github.com/srobroek/harness-plugins/commit/fe42e015c5fe5293b43f9cefc1baaaca1a7107f4))
+
 ## delivery [1.2.0](https://github.com/srobroek/harness-plugins/compare/delivery--v1.1.1...delivery--v1.2.0) (2026-12-05)
 
 ### Features

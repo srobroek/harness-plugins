@@ -7439,6 +7439,13 @@ function decideRouting(agent, beads) {
     };
   return { kind: "allow" };
 }
+function describeError(error) {
+  try {
+    return String(error instanceof Error ? error.message : error);
+  } catch {
+    return "unprintable error";
+  }
+}
 function isReviewSpawn(spawn) {
   return REVIEW_AGENTS.some((reviewer) => agentMatches(spawn.agent, reviewer));
 }
@@ -7461,6 +7468,8 @@ async function registerAgentRouting(ctx, deps = {}) {
   const directory = ctx.location.directory;
   const run = deps.run ?? runBdResult;
   const baseEnv = deps.env ?? (() => process.env);
+  const decide = deps.decide ?? decideRouting;
+  const extractIds = deps.ids ?? beadIdsIn;
   if (!gateEnabled(options, ROUTING_GATE) || bdStoreDir(directory, lifecycleBdEnvironment(directory, baseEnv())) === undefined)
     return async () => {};
   const advisories = new Map;
@@ -7470,19 +7479,32 @@ async function registerAgentRouting(ctx, deps = {}) {
     const spawn = spawnInput(event.input);
     if (spawn === undefined || isOrchestratorSpawn(spawn) || isReviewSpawn(spawn))
       return;
-    let decision = { kind: "allow" };
+    const refuse = (what, error) => {
+      throw new GateRefusal(ROUTING_GATE, `the routing ${what} failed (${describeError(error)})`, "report this as a bug in the beads routing gate; the spawn was not allowed");
+    };
+    let env;
+    let ids;
     try {
-      const env = lifecycleBdEnvironment(directory, baseEnv());
-      const ids = beadIdsIn(spawn.prompt, ledgerPrefix(bdStoreDir(directory, env)));
-      let beads = [];
+      env = lifecycleBdEnvironment(directory, baseEnv());
+      ids = extractIds(spawn.prompt, ledgerPrefix(bdStoreDir(directory, env)));
+    } catch (error) {
+      return refuse("id extraction", error);
+    }
+    let output;
+    try {
       if (ids.length > 0) {
         const result = await run(directory, ["show", ...ids, "--json"], Date.now() + ROUTING_BUDGET_MS, env);
         if ("output" in result)
-          beads = readRouting(result.output);
+          output = result.output;
       }
-      decision = decideRouting(spawn.agent, beads);
     } catch {
       return;
+    }
+    let decision;
+    try {
+      decision = decide(spawn.agent, output === undefined ? [] : readRouting(output));
+    } catch (error) {
+      return refuse("decision", error);
     }
     if (decision.kind === "advise")
       advisories.set(event.id, decision.text);

@@ -82,6 +82,12 @@ export function reportFromCleanup(result: CleanupResult): CleanupReport {
   }
 }
 
+/**
+ * What the background notice says after delivery's own retry stopped part-way through a removal. The inline report does not
+ * say it: a path still present with no continuation receipt can be found and retried by the pending scan.
+ */
+export const PARTLY_REMOVED_NOTE = "Delivery does not retry it; the landing receipt stays the receipt of record."
+
 /** Run cleanup, turning any throw (a denied prompt, a host fault) into a failed report. */
 export async function runInlineCleanup(run: () => Promise<CleanupResult>): Promise<CleanupReport> {
   try {
@@ -98,6 +104,9 @@ const isCleanupStep = (step: string): boolean => step === "delivery_cleanup" || 
 export function nextAfterCleanup(next: readonly string[], report: CleanupReport | undefined): string[] {
   return report?.ok === true ? next.filter((step) => !isCleanupStep(step)) : [...next]
 }
+
+/** A note that already tells the operator to inspect the path and save changes in it. */
+const INSPECT_AND_SAVE = /\binspect\b.*\bsave any changes\b/is
 
 const NEXT_CLEANUP_LINE = /^next: run delivery_cleanup( .*)? to remove the worktree and the local branch\.$/
 
@@ -119,7 +128,10 @@ export function textAfterCleanup(text: string, report: CleanupReport): string {
     }
     const left = report.kept !== undefined && report.kept.length > 0 ? `; kept: ${report.kept.join("; ")}` : ""
     if (report.partlyRemoved !== undefined) {
-      return [...kept, `cleanup: removal attempted, partly removed, unverified: ${report.partlyRemoved}${left}.`].join("\n")
+      // The notes of a real partial removal already say to inspect the path and save changes (`inspectAdvice` in cleanup.ts); say it once.
+      const advised = (report.kept ?? []).some((note) => INSPECT_AND_SAVE.test(note))
+      const advice = advised ? "" : ` Inspect ${report.partlyRemoved} and save any changes in it.`
+      return [...kept, `cleanup: removal attempted, partly removed, unverified: ${report.partlyRemoved}${left}.${advice}`].join("\n")
     }
     const branch = report.localRefDeleted === false ? "" : " and its local branch"
     const tail = left === "" ? "; nothing left to run" : ""

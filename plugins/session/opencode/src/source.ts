@@ -85,6 +85,7 @@ export function ctxSource(session: SessionClient, pageSize = 50): Source {
     complete: false,
     async *roots(query, signal) {
       // The host's default list includes children and archived sessions; always filter.
+      const seen = new Set<string>()
       let page = await session.list(listQuery(query, pageSize) as Parameters<SessionClient["list"]>[0])
       for (;;) {
         signal?.throwIfAborted()
@@ -94,6 +95,8 @@ export function ctxSource(session: SessionClient, pageSize = 50): Source {
         }
         const next = page.cursor?.next
         if (!next) return
+        if (seen.has(next)) throw new Error(`the host returned a repeated cursor (${next}); listing stopped`)
+        seen.add(next)
         page = await session.list({ cursor: next } as Parameters<SessionClient["list"]>[0])
       }
     },

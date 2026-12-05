@@ -1,3 +1,9 @@
+## session [1.0.1](https://github.com/srobroek/harness-plugins/compare/session--v1.0.0...session--v1.0.1) (2026-12-05)
+
+### Bug Fixes
+
+* **session:** stop a context listing whose cursor repeats ([#339](https://github.com/srobroek/harness-plugins/issues/339)) ([a7eec2d](https://github.com/srobroek/harness-plugins/commit/a7eec2d1fcddf222364e3bcc21cd95bdbdde551b))
+
 ## session [1.0.0](https://github.com/srobroek/harness-plugins/compare/session--v0.4.3...session--v1.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES

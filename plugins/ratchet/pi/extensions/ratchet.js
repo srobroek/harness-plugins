@@ -250,12 +250,26 @@ function piDialogChannel(ctx, setupFile) {
         return choice !== undefined && ids.includes(choice) ? { kind: "choose", member: choice } : { kind: "abort" };
       }
       const kind = dialogKind(ctx);
+      const feedback = async () => signal?.aborted ? "" : await ctx.ui.input("What should change in the setup?", undefined, { signal }) ?? "";
       if (kind === "custom") {
-        const choice = await ctx.ui.custom((_tui, _theme, _keys, done) => packetView(req.markdown, done));
+        let onAbort;
+        const choice = await ctx.ui.custom((_tui, _theme, _keys, done) => {
+          onAbort = () => done("abort");
+          if (signal?.aborted)
+            queueMicrotask(onAbort);
+          else
+            signal?.addEventListener("abort", onAbort, { once: true });
+          return packetView(req.markdown, done);
+        }).finally(() => {
+          if (onAbort)
+            signal?.removeEventListener("abort", onAbort);
+        });
+        if (signal?.aborted)
+          return { kind: "abort" };
         if (choice === "approve")
           return { kind: "approve" };
         if (choice === "revise")
-          return { kind: "revise", feedback: await ctx.ui.input("What should change in the setup?") ?? "" };
+          return { kind: "revise", feedback: await feedback() };
         return { kind: "abort" };
       }
       mkdirSync(dirname(setupFile), { recursive: true });
@@ -264,7 +278,7 @@ function piDialogChannel(ctx, setupFile) {
       if (choice === APPROVE)
         return { kind: "approve" };
       if (choice === REVISE)
-        return { kind: "revise", feedback: await ctx.ui.input("What should change in the setup?") ?? "" };
+        return { kind: "revise", feedback: await feedback() };
       return { kind: "abort" };
     }
   }
@@ -715,9 +729,10 @@ function pairedComparison(pairs) {
   const n = orientedDiffs.length;
   const m = mean(orientedDiffs);
   const sd = stableSd(orientedDiffs);
+  const rounding = toleranceFor(maxMagnitude(pairs.filter((p) => p.diff !== 0).map((p) => p.magnitude)));
   if (n < 2)
-    return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale };
-  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale };
+    return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale, rounding };
+  return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale, rounding };
 }
 function welchComparison(direction, candidate, reference) {
   const nA = candidate.length;
@@ -763,11 +778,17 @@ function confidenceInterval(c, level) {
 function lossUpperBound(c, level) {
   return -confidenceInterval(c, level).lower;
 }
+function roundingTie(c, threshold) {
+  const tol = Math.max(c.rounding ?? toleranceFor(c.scale), toleranceFor(threshold));
+  return Math.abs(c.mean - threshold) <= tol && c.se * Math.sqrt(c.n) <= tol;
+}
 function pImprovement(c, threshold) {
   if (!hasInterval(c))
     return Number.NaN;
   if (c.se === 0)
     return exceeds(c.mean, threshold, c.scale) ? 0 : 1;
+  if (roundingTie(c, threshold))
+    return 1;
   return 1 - tCdf((c.mean - threshold) / c.se, c.df);
 }
 function pRegression(c) {
@@ -904,7 +925,8 @@ function checkGuard(splits, limit, options) {
     const loss = -c.mean;
     const lossUpper = options.intervals ? lossUpperBound(c, options.level) : undefined;
     const measured = lossUpper ?? loss;
-    return { split, loss, ...lossUpper === undefined ? {} : { lossUpper }, measured, within: atMostWithin(measured, limit, c.scale) };
+    const within = c.rounding !== undefined ? measured - limit <= c.rounding : atMostWithin(measured, limit, c.scale);
+    return { split, loss, ...lossUpper === undefined ? {} : { lossUpper }, measured, within };
   });
   const used = checks.reduce((m, c) => {
     const ratio = limit === 0 ? !c.within ? Number.POSITIVE_INFINITY : 0 : Math.max(0, c.measured) / limit;
@@ -2960,12 +2982,12 @@ function parseRemote(remoteUrl) {
     return;
   return { host: host.toLowerCase(), path, scheme: m ? m[1].toLowerCase() : "ssh", port: m?.[3] };
 }
-function forgeHost(p, forge) {
+function forgeHost(p, _forge) {
   if (p.scheme === "http")
     return { ok: false, reason: `the remote uses plain http on ${p.host}; the forge CLI host cannot be named unambiguously` };
   if (p.scheme === "https")
     return { ok: true, host: p.port ? `${p.host}:${p.port}` : p.host };
-  if (p.port && !(forge === "gh" && p.host === "github.com"))
+  if (p.port && p.port !== "22")
     return { ok: false, reason: `the remote ${p.host} uses ssh port ${p.port}, so the web host of the forge cannot be told; use an https remote` };
   return { ok: true, host: p.host };
 }
@@ -4941,7 +4963,7 @@ async function runPilot(opts) {
 // plugins/ratchet/pi-src/controller.ts
 var FINISH_MORE = " Call ratchet_finish to measure final_cases and open the pull request.";
 var fail = (text) => ({ ok: false, text });
-var PUBLICATION_INTERRUPTED = "publication interrupted by reload. The run branch holds the best commit: push it (if not yet pushed) and open the pull request by hand, or start a new run";
+var PUBLICATION_INTERRUPTED = "publication interrupted by a cancellation or a reload. The run branch holds the best commit: push it (if not yet pushed) and open the pull request by hand, or start a new run";
 var ok = (text, details) => ({ ok: true, text, details });
 var MAX_RESUME_RERUNS = 2;
 var NO_PID_GRACE_MS = 5000;
@@ -5960,8 +5982,7 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
       const cmp = comparisonFor(m.direction, m.name, cand, base, cases, { singleCase, interleaved: false });
       const ci = k.intervals && hasInterval(cmp) ? confidenceInterval(cmp, k.level) : null;
       const minEffect = k.minEffectFraction * Math.abs(this.mean(base, m.name));
-      const scale = Math.max(0, ...[...cand, ...base].filter((r) => cases.includes(r.case)).map((r) => Math.abs(r.metrics[m.name] ?? 0)).filter(Number.isFinite));
-      const verdict = targetVerdict(ci, cmp.mean, minEffect, scale);
+      const verdict = targetVerdict(ci, cmp.mean, minEffect, cmp.scale);
       return { name: m.name, verdict, delta: cmp.mean, lower: ci?.lower ?? null, upper: ci?.upper ?? null };
     });
   }
@@ -6170,7 +6191,12 @@ ${p.text}`, details: { ...out.details, ...p.details } };
   }
   interruptedPublication() {
     this.abandonPublication();
-    return fail(PUBLICATION_INTERRUPTED);
+    return fail(this.interruptedText());
+  }
+  interruptedText() {
+    const pushed = this.state().pushedSha;
+    const where = pushed ? ` ${pushed.slice(0, 12)} was pushed before the interruption; open the pull request by hand, or finish again to open it.` : " No push was recorded; a push that was already running may still have reached the remote, so check the branch there before you push by hand.";
+    return `${PUBLICATION_INTERRUPTED}.${where}`;
   }
   abandonPublication() {
     const cur = this.state();
@@ -6213,12 +6239,12 @@ ${p.text}`, details: { ...out.details, ...p.details } };
         round.reasons = [j.note, ...round.reasons];
         round.redacted = ["not kept"];
       }
-    } else
+    } else if (round.decision !== "refused")
       noteFailedChild(f);
     if (joined) {
       f.roundsWithoutNewMember = 0;
       s.revertsInRow = 0;
-    } else {
+    } else if (round.decision !== "refused") {
       f.roundsWithoutNewMember++;
       s.revertsInRow++;
     }
@@ -6406,7 +6432,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     const c = approved?.config ?? this.diskConfig();
     const k = this.knobs(c);
     if (signal?.aborted)
-      return fail(PUBLICATION_INTERRUPTED);
+      return fail(this.interruptedText());
     let finalResult = null;
     let finalStatus;
     if (c.finalCases.length > 0) {
@@ -6426,7 +6452,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     }
     const cur = this.state();
     if (signal?.aborted)
-      return fail(PUBLICATION_INTERRUPTED);
+      return fail(this.interruptedText());
     const writeReport = (notes) => {
       const text = buildReportMd(this.reportInput(cur, c, this.resultOf(cur, c, k), finalResult, { finalStatus, notes })) + this.unknownSpendWarning(cur);
       writeTextAtomic(reportPath(this.worktree, this.run), text);
@@ -6434,7 +6460,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     };
     const report = writeReport([]);
     if (signal?.aborted)
-      return fail(PUBLICATION_INTERRUPTED);
+      return fail(this.interruptedText());
     let pr;
     if (c.pr === "off")
       pr = { status: "off", detail: "pr is off in the run config" };
@@ -6649,7 +6675,15 @@ ${failed.length} branch(es) failed their gates; do not merge them as they are.` 
       return { ok: false, detail: `gate ${bad.join(", ")} false` };
     if (missing > 0 || rows.length === 0)
       return { ok: false, detail: `${missing || c.cases.length} case(s) produced no scored row` };
-    return { ok: true, detail: `${rows.length} execution(s), every gate held` };
+    let tip = "";
+    try {
+      tip = git4(s.repo, ["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`]);
+    } catch {
+      tip = "";
+    }
+    if (tip !== pin)
+      return { ok: false, detail: `${branch} moved to ${tip === "" ? "nothing" : tip.slice(0, 12)} while its gates ran on ${pin.slice(0, 12)}; the new tip was not tested` };
+    return { ok: true, detail: `${rows.length} execution(s) on ${pin.slice(0, 12)}, every gate held` };
   }
 }
 
@@ -6869,6 +6903,22 @@ function createRatchet(pi, overrides = {}) {
   const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs);
   let active;
   const publishers = new Set;
+  const approvalWaits = new Map;
+  const withApprovalWait = async (run, signal, ask) => {
+    const ctl = new AbortController;
+    approvalWaits.get(run.run)?.abort();
+    approvalWaits.set(run.run, ctl);
+    try {
+      return await ask(signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal);
+    } finally {
+      if (approvalWaits.get(run.run) === ctl)
+        approvalWaits.delete(run.run);
+    }
+  };
+  const cancelApprovalWait = (run) => {
+    approvalWaits.get(run.run)?.abort();
+    approvalWaits.delete(run.run);
+  };
   let capInitPending = false;
   let registered = false;
   let lastCtx;
@@ -6921,6 +6971,9 @@ function createRatchet(pi, overrides = {}) {
       takeWake: () => {
         const w = run.poll();
         widget();
+        for (const r of publishers)
+          if (r !== run && !r.publishing())
+            publishers.delete(r);
         publishers.add(run);
         run.publishIfRequested(undefined, lastCtx).then((out) => {
           if (out)
@@ -6993,12 +7046,12 @@ function createRatchet(pi, overrides = {}) {
           capInitPending = false;
         }
       });
-      tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.pilot(ctx, signal), noRun));
-      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.approve(ctx, undefined, signal), noRun));
+      tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => withApprovalWait(r, signal, (s) => r.pilot(ctx, s)), noRun));
+      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => withApprovalWait(r, signal, (s) => r.approve(ctx, undefined, s)), noRun));
       tool("ratchet_train_view", "Ratchet train view", "Return the analyzer input for the next round: train rows, history, diff and reverted attempts.", Type.Object({}), () => withRun((r) => r.trainView(), noRun));
       tool("ratchet_attempt", "Ratchet attempt", "Commit the applied change, check paths and hashes, start the measurement and return at once.", Type.Object({ summary: Type.String({ description: "One line: the change" }), reason: Type.String({ description: "Why it should help" }) }), (params) => pendingBlock() ?? withRun((r) => r.attempt(params), noRun));
       tool("ratchet_status", "Ratchet status", "Return the round table, best variant, budgets, spend and stop-rule state.", Type.Object({}), () => withRun((r) => r.status(), noRun));
-      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, ctx, signal) => withRun((r) => r.finishAndPublish(signal, ctx), noRun));
+      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, ctx, signal) => withRun((r) => (cancelApprovalWait(r), r.finishAndPublish(signal, ctx)), noRun));
     }
     pi.setActiveTools([...new Set([...names, ...TOOL_NAMES])]);
   };
@@ -7128,6 +7181,9 @@ function createRatchet(pi, overrides = {}) {
   });
   pi.on("session_shutdown", async () => {
     driver.stop();
+    for (const ctl of approvalWaits.values())
+      ctl.abort();
+    approvalWaits.clear();
     await Promise.all([...new Set([...publishers, ...active ? [active] : []])].map((r) => r.abortPublication()));
   });
   pi.on("turn_end", async () => {
@@ -7210,6 +7266,8 @@ function createRatchet(pi, overrides = {}) {
       if (word === "status" || word === "pause" || word === "resume" || word === "finish" || word === "finalize") {
         if (!run)
           return void ctx.ui.notify("No ratchet run is active.", "warning");
+        if (word === "finish")
+          cancelApprovalWait(run);
         const out = word === "finalize" ? await run.finalize(ctx) : word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : await run.finishAndPublish(undefined, ctx);
         widget();
         if (word === "resume" && out.ok)
