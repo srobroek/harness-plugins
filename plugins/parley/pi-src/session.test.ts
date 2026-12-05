@@ -185,19 +185,29 @@ describe("persistence", () => {
     const gated: Question[] = [
       { id: "gate", title: "Need details?", kind: "confirm", recommended: "yes" },
       { id: "detail", title: "Details", kind: "ask_text", show_if: { id: "gate", equals: { choice: "yes" } } },
+      { id: "named", title: "Name", kind: "ask_text" },
       { id: "aside", title: "Aside", kind: "ask_text" },
+      { id: "extra", title: "Extra", kind: "ask_text" },
     ]
     const first = harness()
     const opened = first.parley.ask({ questions: gated, wait: "none" }, ui)
     await opened
     const round = first.presented[0] as Round
-    expect(first.parley.rounds.submit(round.id, [{ id: "aside", status: "answered", value: { text: "x" } }], false, Date.now()).errors).toEqual([])
-    const waiting = first.parley.wait({ ids: ["gate", "detail"] }, ui)
+    const answers = [
+      { id: "named", status: "answered" as const, value: { text: "n" } },
+      { id: "aside", status: "answered" as const, value: { text: "x" } },
+    ]
+    expect(first.parley.rounds.submit(round.id, answers, false, Date.now()).errors).toEqual([])
+    // In scope: the hidden `detail`, the unanswered `gate` and the answered `named`. Out of scope: the answered
+    // `aside` and the unanswered, visible `extra`, which must not be listed as pending either.
+    const waiting = first.parley.wait({ ids: ["gate", "detail", "named"] }, ui)
     await tick()
     first.parley.suspend()
     const { result } = await waiting
     expect(result).toMatchObject({ status: "unavailable", reason: RELOADED_REASON, pending: ["gate"] })
+    // The reload consumed nothing, the in-scope answer included: a later wait still returns it.
     expect(round.delivered.size).toBe(0)
+    expect((await first.parley.wait({ ids: ["named"], wait: "any", timeout_s: 0 }, ui)).result.answers.map((answer) => answer.id)).toEqual(["named"])
     expect((await first.parley.wait({ wait: "any", timeout_s: 0 }, ui)).result.answers.map((answer) => answer.id)).toEqual(["aside"])
   })
 
