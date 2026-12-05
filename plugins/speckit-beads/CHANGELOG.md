@@ -1,3 +1,9 @@
+## speckit-beads [3.2.3](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.2...speckit-beads--v3.2.3) (2026-12-05)
+
+### Bug Fixes
+
+* **beads:** show the guarded reassign when bd refuses a claim made by this session's old actor ([#346](https://github.com/srobroek/harness-plugins/issues/346)) ([7a87489](https://github.com/srobroek/harness-plugins/commit/7a874897fc80381148ec0aaefe70022323d89229))
+
 ## speckit-beads [3.2.2](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.1...speckit-beads--v3.2.2) (2026-12-05)
 
 ## speckit-beads [3.2.1](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.0...speckit-beads--v3.2.1) (2026-12-05)
