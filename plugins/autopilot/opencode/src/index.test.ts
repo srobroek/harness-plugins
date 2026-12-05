@@ -999,6 +999,24 @@ test("/autopilot resume moves a run to the new session", async () => {
   expect(await denied("question", "ses_lead")).toBeUndefined()
 })
 
+describe("/autopilot resume preconditions", () => {
+  const stateOf = (runId: string) => JSON.parse(readFileSync(join(root, "opencode-scratch", "autopilot", runId, "state.json"), "utf8")) as { phase: string; sessionID: string; deadline?: number; ledger?: string }
+
+  test("a run interrupted in setup is refused, and stays in setup instead of running with no deadline or ledger", async () => {
+    await command("--for 2h")
+    const { runId } = latestState()
+    const prompt = await command("resume", "ses_other")
+    expect(prompt).toContain("still in setup")
+    expect(stateOf(runId)).toMatchObject({ phase: "setup", sessionID: "ses_lead" })
+    expect(await denied("question", "ses_other")).toBeUndefined()
+  })
+
+  test("a session resumes its own run", async () => {
+    await armed()
+    expect(await command("resume", "ses_lead")).toContain("resumed in this session")
+  })
+})
+
 describe("fallback tick", () => {
   type Timer = { callback: () => void; cleared: boolean }
   const timers: Timer[] = []

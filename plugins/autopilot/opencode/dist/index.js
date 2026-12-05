@@ -4005,6 +4005,8 @@ class Autopilot {
             return { ok: false, message: `autopilot: no run ${invocation.runId ?? "latest"} under ${root}.` };
           if (state.phase === "stopped" || state.phase === "stopping")
             return { ok: false, message: `autopilot: run ${state.runId} already stopped (${state.stopReason}); start a new one.` };
+          if (state.phase === "setup")
+            return { ok: false, message: `autopilot: run ${state.runId} is still in setup and was never armed; use /autopilot stop in its session, then start a new run with /autopilot.` };
           for (const [other, armed] of this.armed)
             if (armed.runId === state.runId && other !== sessionID)
               await this.#disarm(other);
