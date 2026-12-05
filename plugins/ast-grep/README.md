@@ -11,7 +11,7 @@ The plugin registers the skill. It ships no MCP server: the old `ast-grep-mcp` s
 about 10 s to start cold and returned every match in full unless the agent passed
 `max_results` (2 MB for one broad Rust pattern), while the CLI answers in well under a
 second and its output is bounded with `head`. Without `ast-grep` on the `PATH` OpenCode
-starts with (or `AST_GREP_PATH`), the plugin logs one warning and the skill falls back to
+starts with, the plugin logs one warning and the skill falls back to
 grep; run `/reload` after installing it. `sg` alone does not count, since on Linux it is
 usually shadow-utils' group command.
 
