@@ -1500,6 +1500,7 @@ function reportFromCleanup(result) {
     kept: result.report.skipped
   };
 }
+var PARTLY_REMOVED_NOTE = "Delivery does not retry it; the landing receipt stays the receipt of record.";
 async function runInlineCleanup(run) {
   try {
     return reportFromCleanup(await run());
@@ -1511,6 +1512,7 @@ var isCleanupStep = (step) => step === "delivery_cleanup" || step.startsWith("de
 function nextAfterCleanup(next, report) {
   return report?.ok === true ? next.filter((step) => !isCleanupStep(step)) : [...next];
 }
+var INSPECT_AND_SAVE = /\binspect\b.*\bsave any changes\b/is;
 var NEXT_CLEANUP_LINE = /^next: run delivery_cleanup( .*)? to remove the worktree and the local branch\.$/;
 function textAfterCleanup(text, report) {
   if (report.skipped)
@@ -1531,7 +1533,9 @@ function textAfterCleanup(text, report) {
     }
     const left = report.kept !== undefined && report.kept.length > 0 ? `; kept: ${report.kept.join("; ")}` : "";
     if (report.partlyRemoved !== undefined) {
-      return [...kept, `cleanup: removal attempted, partly removed, unverified: ${report.partlyRemoved}${left}.`].join(`
+      const advised = (report.kept ?? []).some((note) => INSPECT_AND_SAVE.test(note));
+      const advice = advised ? "" : ` Inspect ${report.partlyRemoved} and save any changes in it.`;
+      return [...kept, `cleanup: removal attempted, partly removed, unverified: ${report.partlyRemoved}${left}.${advice}`].join(`
 `);
     }
     const branch = report.localRefDeleted === false ? "" : " and its local branch";
@@ -7111,7 +7115,7 @@ function nudgeText(receipt, receiptPath, clone) {
   return `<system-reminder>Landed PR #${receipt.pr.number}: close beads ${receipt.beads.ids.join(", ")} (commands: ${commands.join("; ")}) so its worktree can be cleaned up.</system-reminder>`;
 }
 function partlyRemovedText(receipt, notes) {
-  return `<system-reminder>delivery cleanup of PR #${receipt.pr.number}: removal attempted, partly removed, unverified: ${receipt.worktree.path ?? ""}. ${notes.join("; ")}. Delivery does not retry it; the landing receipt stays the receipt of record.</system-reminder>`;
+  return `<system-reminder>delivery cleanup of PR #${receipt.pr.number}: removal attempted, partly removed, unverified: ${receipt.worktree.path ?? ""}. ${notes.join("; ")}. ${PARTLY_REMOVED_NOTE}</system-reminder>`;
 }
 function pendingReceipts(receipts) {
   const superseded = new Set(receipts.flatMap((receipt) => receipt.supersedes === null ? [] : [receipt.supersedes]));
