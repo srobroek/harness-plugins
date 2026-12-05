@@ -6889,6 +6889,22 @@ function createRatchet(pi, overrides = {}) {
   const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs);
   let active;
   const publishers = new Set;
+  const approvalWaits = new Map;
+  const withApprovalWait = async (run, signal, ask) => {
+    const ctl = new AbortController;
+    approvalWaits.get(run.run)?.abort();
+    approvalWaits.set(run.run, ctl);
+    try {
+      return await ask(signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal);
+    } finally {
+      if (approvalWaits.get(run.run) === ctl)
+        approvalWaits.delete(run.run);
+    }
+  };
+  const cancelApprovalWait = (run) => {
+    approvalWaits.get(run.run)?.abort();
+    approvalWaits.delete(run.run);
+  };
   let capInitPending = false;
   let registered = false;
   let lastCtx;
@@ -7013,12 +7029,12 @@ function createRatchet(pi, overrides = {}) {
           capInitPending = false;
         }
       });
-      tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.pilot(ctx, signal), noRun));
-      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.approve(ctx, undefined, signal), noRun));
+      tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => withApprovalWait(r, signal, (s) => r.pilot(ctx, s)), noRun));
+      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => withApprovalWait(r, signal, (s) => r.approve(ctx, undefined, s)), noRun));
       tool("ratchet_train_view", "Ratchet train view", "Return the analyzer input for the next round: train rows, history, diff and reverted attempts.", Type.Object({}), () => withRun((r) => r.trainView(), noRun));
       tool("ratchet_attempt", "Ratchet attempt", "Commit the applied change, check paths and hashes, start the measurement and return at once.", Type.Object({ summary: Type.String({ description: "One line: the change" }), reason: Type.String({ description: "Why it should help" }) }), (params) => pendingBlock() ?? withRun((r) => r.attempt(params), noRun));
       tool("ratchet_status", "Ratchet status", "Return the round table, best variant, budgets, spend and stop-rule state.", Type.Object({}), () => withRun((r) => r.status(), noRun));
-      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, ctx, signal) => withRun((r) => r.finishAndPublish(signal, ctx), noRun));
+      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, ctx, signal) => withRun((r) => (cancelApprovalWait(r), r.finishAndPublish(signal, ctx)), noRun));
     }
     pi.setActiveTools([...new Set([...names, ...TOOL_NAMES])]);
   };
@@ -7148,6 +7164,9 @@ function createRatchet(pi, overrides = {}) {
   });
   pi.on("session_shutdown", async () => {
     driver.stop();
+    for (const ctl of approvalWaits.values())
+      ctl.abort();
+    approvalWaits.clear();
     await Promise.all([...new Set([...publishers, ...active ? [active] : []])].map((r) => r.abortPublication()));
   });
   pi.on("turn_end", async () => {
@@ -7230,6 +7249,8 @@ function createRatchet(pi, overrides = {}) {
       if (word === "status" || word === "pause" || word === "resume" || word === "finish" || word === "finalize") {
         if (!run)
           return void ctx.ui.notify("No ratchet run is active.", "warning");
+        if (word === "finish")
+          cancelApprovalWait(run);
         const out = word === "finalize" ? await run.finalize(ctx) : word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : await run.finishAndPublish(undefined, ctx);
         widget();
         if (word === "resume" && out.ok)

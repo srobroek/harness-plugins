@@ -148,7 +148,24 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
   const driver = new LoopDriver(overrides.timers ?? realTimers, overrides.pollMs)
   let active: Run | undefined
   // Runs whose deferred publication was started here; each is stopped at shutdown even after `active` moved on.
-  const publishers = new Set<Run>()  // A capped ratchet_init was preflighted (or seen in the assistant message) and has not executed yet. pi preflights every
+  const publishers = new Set<Run>()
+  // An open approval question (pilot or setup) per run: `/ratchet finish` and shutdown cancel it, so the tool does not wait on a question that no longer matters.
+  const approvalWaits = new Map<string, AbortController>()
+  const withApprovalWait = async (run: Run, signal: AbortSignal | undefined, ask: (signal: AbortSignal) => Promise<Outcome>): Promise<Outcome> => {
+    const ctl = new AbortController()
+    approvalWaits.get(run.run)?.abort()
+    approvalWaits.set(run.run, ctl)
+    try {
+      return await ask(signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal)
+    } finally {
+      if (approvalWaits.get(run.run) === ctl) approvalWaits.delete(run.run)
+    }
+  }
+  const cancelApprovalWait = (run: Run): void => {
+    approvalWaits.get(run.run)?.abort()
+    approvalWaits.delete(run.run)
+  }
+  // A capped ratchet_init was preflighted (or seen in the assistant message) and has not executed yet. pi preflights every
   // sibling tool call before running any, so a launch beside it would clear `tool_call` while no run is active.
   let capInitPending = false
   let registered = false
@@ -294,8 +311,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
           capInitPending = false
         }
       })
-      tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.pilot(ctx, signal), noRun))
-      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => r.approve(ctx, undefined, signal), noRun))
+      tool("ratchet_pilot", "Ratchet pilot", "Ask the user to confirm the command, then run the baseline twice and return the MDE, time and spend table per rigor preset.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => withApprovalWait(r, signal, (s) => r.pilot(ctx, s)), noRun))
+      tool("ratchet_approve", "Ratchet approve", "Show the setup packet to the user and record the approval; starts the baseline measurement.", Type.Object({}), (_p, ctx, signal) => pendingBlock() ?? withRun((r) => withApprovalWait(r, signal, (s) => r.approve(ctx, undefined, s)), noRun))
       tool("ratchet_train_view", "Ratchet train view", "Return the analyzer input for the next round: train rows, history, diff and reverted attempts.", Type.Object({}), () => withRun((r) => r.trainView(), noRun))
       tool(
         "ratchet_attempt",
@@ -305,7 +322,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         (params: { summary: string; reason: string }) => pendingBlock() ?? withRun((r) => r.attempt(params), noRun),
       )
       tool("ratchet_status", "Ratchet status", "Return the round table, best variant, budgets, spend and stop-rule state.", Type.Object({}), () => withRun((r) => r.status(), noRun))
-      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, ctx, signal) => withRun((r) => r.finishAndPublish(signal, ctx), noRun))
+      tool("ratchet_finish", "Ratchet finish", "Stop the run, write the report, leave the run branch at the best commit, measure final_cases and open the pull request the setup approved.", Type.Object({}), (_p, ctx, signal) => withRun((r) => (cancelApprovalWait(r), r.finishAndPublish(signal, ctx)), noRun))
     }
     pi.setActiveTools([...new Set([...names, ...TOOL_NAMES])])
   }
@@ -455,6 +472,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
 
   pi.on("session_shutdown", async () => {
     driver.stop()
+    for (const ctl of approvalWaits.values()) ctl.abort()
+    approvalWaits.clear()
     // A deferred publication must not outlive the session: it would push after the reload cleared its guard.
     await Promise.all([...new Set([...publishers, ...(active ? [active] : [])])].map((r) => r.abortPublication()))
   })
@@ -540,6 +559,7 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
       const run = active
       if (word === "status" || word === "pause" || word === "resume" || word === "finish" || word === "finalize") {
         if (!run) return void ctx.ui.notify("No ratchet run is active.", "warning")
+        if (word === "finish") cancelApprovalWait(run)
         const out = word === "finalize" ? await run.finalize(ctx) : word === "status" ? run.status() : word === "pause" ? run.pause() : word === "resume" ? run.resume() : await run.finishAndPublish(undefined, ctx)
         widget()
         if (word === "resume" && out.ok) nudge(run)

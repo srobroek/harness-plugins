@@ -375,6 +375,48 @@ describe("the live Inbox is never reached from a test", () => {
   })
 })
 
+describe("726b.2#8: /ratchet finish cancels an open approval question", () => {
+  test("an Inbox setup question left open is cancelled by /ratchet finish, so ratchet_approve returns", async () => {
+    const dir = repo("openq")
+    const reads: number[] = []
+    // A fake Inbox whose question is never answered.
+    const inbox: RatchetDeps["inbox"] = async (args) => {
+      if (args[0] === "--version") return { code: 0, stdout: "plannotator 0.29.17\n", stderr: "" }
+      const payload = JSON.parse(args[3] as string) as { body?: string }
+      const prompt = /:::question\n(.*)\n/.exec(payload.body ?? "")?.[1] ?? ""
+      if (args[2] === "send_message") return { code: 0, stdout: JSON.stringify({ message_id: "m1", thread_id: "t1", replayed: false, cursor: "c0", questions: [{ key: "q-1", kind: "choice", prompt }] }), stderr: "" }
+      reads.push(1)
+      return { code: 0, stdout: JSON.stringify({ thread: { messages: [{ id: "m1", questions: [{ key: "q-1", kind: "choice", prompt: "", state: "open", message_id: "m1" }] }] }, cursor: "c1" }), stderr: "" }
+    }
+    const f = fakePi()
+    createRatchet(f.pi as never, { ...deps, inbox, worktreeRoot: join(root, "openq-wt") })
+    // A pi dialog fallback must not be asked.
+    const ctx = { ...fakeCtx(dir, f.entries), ui: { ...fakeCtx(dir, f.entries).ui, select: async () => { throw new Error("no dialog") } } }
+    await f.commands.get("ratchet")?.handler("make score higher", ctx)
+    const init = await f.tools.get("ratchet_init")?.execute("1", initParams("openq"), undefined, undefined, ctx)
+    if (!init) throw new Error("ratchet_init is not registered")
+    const worktree = (init.details as { worktree: string }).worktree
+    const file = statePath(worktree, "openq")
+    const s = readState(file)
+    if (!s) throw new Error("no state")
+    s.pilot = { baselineMeans: { score: 10 }, table: [], at: 0 }
+    s.phase = "piloted"
+    writeState(file, s)
+    let settled = false
+    const approving = f.tools.get("ratchet_approve")?.execute("2", {}, undefined, undefined, ctx).finally(() => {
+      settled = true
+    })
+    for (let i = 0; i < 100 && reads.length === 0; i++) await new Promise((r) => setTimeout(r, 10))
+    expect(reads.length).toBeGreaterThan(0)
+    expect(settled).toBe(false)
+    await f.commands.get("ratchet")?.handler("finish", ctx)
+    const out = await Promise.race([approving, new Promise<"hung">((r) => setTimeout(() => r("hung"), 5_000))])
+    expect(out).not.toBe("hung")
+    expect(launched.some((j) => JSON.stringify(j).includes("openq"))).toBe(false)
+    expect(readState(file)?.approval).toBeFalsy()
+  })
+})
+
 describe("review fixes: analyzer spend", () => {
   // Same shape and arithmetic as pi-subagents' sumResultsCost (src/shared/utils.js), without nested children.
   const sumResultsCost = (results: { usage: { input: number; output: number; cost: number } }[]) => {
