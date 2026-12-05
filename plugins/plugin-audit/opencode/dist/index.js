@@ -1067,6 +1067,8 @@ var OTHER_HARNESS_DIRS = ["pi", "pi-src", "omp", "claude", "common", "agents.src
 function layoutOf(dir) {
   if (existsSync2(join2(dir, "opencode")))
     return "harness";
+  if (existsSync2(join2(dir, "src")))
+    return "flat";
   return OTHER_HARNESS_DIRS.some((entry) => existsSync2(join2(dir, entry))) ? undefined : "flat";
 }
 function loadPlugin(root, name) {

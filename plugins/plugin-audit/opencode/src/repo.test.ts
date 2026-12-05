@@ -62,6 +62,23 @@ describe("loadRepo", () => {
     }
   })
 
+  test("a flat plugin that also keeps common/ is still read as a flat OpenCode plugin", () => {
+    const root = tmp()
+    try {
+      write(root, "package.json", "{}")
+      write(root, "plugins/legacy/package.json", JSON.stringify({ version: "0.1.0", "opencode-plugins": { scope: "project" } }))
+      write(root, "plugins/legacy/src/index.ts", 'id: "srobroek.legacy"')
+      write(root, "plugins/legacy/common/skills/s/SKILL.md", "# s")
+
+      expect(discoverPlugins(root)).toEqual(["legacy"])
+      const [legacy] = loadRepo(root, ["legacy"]).plugins
+      expect(legacy?.layout).toBe("flat")
+      expect(legacy?.src.map((file) => file.path)).toEqual(["plugins/legacy/src/index.ts"])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test("reads the harness layout: the opencode bundle, plugin scope, and no other-harness plugins", () => {
     const root = tmp()
     try {

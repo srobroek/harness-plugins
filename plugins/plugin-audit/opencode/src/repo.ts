@@ -26,6 +26,8 @@ const OTHER_HARNESS_DIRS = ["pi", "pi-src", "omp", "claude", "common", "agents.s
 
 function layoutOf(dir: string): PluginSnapshot["layout"] | undefined {
   if (existsSync(join(dir, "opencode"))) return "harness"
+  // A flat OpenCode plugin keeps its source in src/; that evidence wins over directories for other harnesses.
+  if (existsSync(join(dir, "src"))) return "flat"
   // A directory that only serves other harnesses is not an OpenCode plugin.
   return OTHER_HARNESS_DIRS.some((entry) => existsSync(join(dir, entry))) ? undefined : "flat"
 }
