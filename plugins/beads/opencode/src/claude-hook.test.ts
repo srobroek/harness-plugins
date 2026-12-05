@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { NO_WORKAROUND } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { type ClaudeDeps, CONTEXT_CAP, claudeDecision, type HookInput, sessionContext, sessionStart } from "./claude-hook.ts"
 
 let root = ""
@@ -75,6 +76,20 @@ describe("claudeDecision", () => {
       description: "Run it",
       timeout: 120000,
     })
+  })
+
+  test("a write-lock refusal ends with the no-workaround sentence, with nothing after it", async () => {
+    const project = join(root, "locked")
+    mkdirSync(join(project, ".beads"), { recursive: true })
+    writeFileSync(join(project, ".beads", "metadata.json"), "{}")
+    const output = await claudeDecision(bash("echo $(bd close proj-1)", { cwd: project }), {
+      ...deps(),
+      env: { PATH: process.env.PATH, BEADS_DIR: join(project, ".beads") },
+    })
+    const hook = output?.hookSpecificOutput as { permissionDecision?: string; permissionDecisionReason?: string } | undefined
+    expect(hook?.permissionDecision).toBe("deny")
+    expect(hook?.permissionDecisionReason).toContain("The Beads write lock cannot run this command")
+    expect(hook?.permissionDecisionReason?.endsWith(NO_WORKAROUND)).toBe(true)
   })
 
   test.each([

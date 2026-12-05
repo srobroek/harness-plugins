@@ -126,7 +126,7 @@ export function writeWaitFromOptions(options: Readonly<Record<string, unknown>> 
 const PREFLIGHT_WAIT_KEY = Symbol.for("com.srobroek.beads.embedded-write-lock.preflight-wait-ms.v1")
 
 function preflightWaitMs(): number {
-  const configured = Reflect.get(globalThis, PREFLIGHT_WAIT_KEY)
+  const configured: unknown = Reflect.get(globalThis, PREFLIGHT_WAIT_KEY)
   return typeof configured === "number" ? configured : PREFLIGHT_WAIT_MS
 }
 
@@ -739,6 +739,10 @@ const SOURCE_FIX =
   "Write each `bd` command directly in this command line instead of inside a string, script or here-document."
 
 /** The shapes the lock does accept, appended to every refusal it explains. */
+/** The last sentence of every refusal the lock emits: the agent is told the safe form, not a way round the lock. */
+export const NO_WORKAROUND =
+  "Do not work around this refusal with a wrapper, `eval`, a substitution, another tool or a subagent; use the safe form above, or ask the user for permission."
+
 const ACCEPTED_SHAPES =
   "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops and redirections; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in such a command, which the lock runs under its serialising runner with a hold of its own."
 
@@ -943,7 +947,7 @@ export function planEmbeddedWrites(
         refuse({ part: `a here-document fed to \`${runner}\` mentions \`bd\``, fix: SOURCE_FIX })
     }
     if (shape.kind === "other") {
-      const launch = launchOf(shape, item, command)
+      const launch = launchOf(shape, item, command, { items, index })
       // The lock still refuses a launch; a literal `BEADS_DIR=` on its line is the foreign-ledger override.
       if (launch !== undefined) refuse(launch, undefined, !namesLiteralBeadsDir(shape))
       else {
@@ -1019,8 +1023,8 @@ export function planEmbeddedWrites(
 }
 
 function unsettledRefusal(problem: Problem): string {
-  if ("exact" in problem) return problem.exact
-  return `The Beads write lock cannot run this command: ${problem.part}. The lock cannot tell which ledger the write lands in, so it was refused rather than run outside the lock. ${problem.fix} ${ACCEPTED_SHAPES}`
+  if ("exact" in problem) return `${problem.exact} ${NO_WORKAROUND}`
+  return `The Beads write lock cannot run this command: ${problem.part}. The lock cannot tell which ledger the write lands in, so it was refused rather than run outside the lock. ${problem.fix} ${ACCEPTED_SHAPES} ${NO_WORKAROUND}`
 }
 
 /** What this bash call may write, or why it cannot run: the stores of {@link planEmbeddedWrites}. */
@@ -1032,8 +1036,8 @@ export function embeddedWriteTargets(command: string, cwd: string, env: NodeJS.P
 }
 
 function refusal(problem: Problem, store: string): string {
-  if ("exact" in problem) return problem.exact
-  return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES}`
+  if ("exact" in problem) return `${problem.exact} ${NO_WORKAROUND}`
+  return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES} ${NO_WORKAROUND}`
 }
 
 /**
@@ -1160,7 +1164,8 @@ function runsBd(source: string): boolean {
   return scan.items.some((item, index) => {
     if (item.kind !== "command") return false
     const shape = shapeOf(item, source)
-    if (shape.kind !== "other" || launchOf(shape, item, source) !== undefined) return true
+    if (shape.kind !== "other" || launchOf(shape, item, source, { items: scan.items, index }) !== undefined)
+      return true
     return (
       item.hereDocuments.some((document) => mentionsBd(document.body)) &&
       pipelineSourceRunner(scan.items, index, source) !== undefined
@@ -1245,8 +1250,215 @@ function namesLiteralBeadsDir({ assignments, args }: OtherShape): boolean {
   })
 }
 
+/** The shells that run a script file, whose refusal suggests running the script's contents instead. */
+const SCRIPT_SHELLS: Record<string, true> = { bash: true, dash: true, sh: true, zsh: true }
+
+/** What to do instead of running a script that may run `bd` where the lock cannot see it. */
+export const SCRIPT_FIX =
+  "A script can run `bd` where the lock cannot see it. Run the script's other steps with `bash -c '...'` and make each `bd` call its own simple command, or ask the user to run the script outside the agent."
+
+/** A word that is exactly `bd`, or mentions it as a shell word: the words this gate refuses over. */
+function bdWord(word: ShellWord): boolean {
+  return mentionsBd(word.value) || commandName(word) === "bd"
+}
+
+/** A word the shell passes on as written: not expanded, quoted or not. */
+function plain(word: ShellWord | undefined): word is ShellWord {
+  return word !== undefined && !word.expands
+}
+
+/** A command or option word written bare, so it means exactly what it says. */
+function bare(word: ShellWord | undefined): word is ShellWord {
+  return plain(word) && !word.quoted
+}
+
+/**
+ * Whether the command line is a plain `&&` list: at least one `&&`, every operator is `&&`, and no command opens or
+ * closes a group, loop, condition or case. A `;`, `||`, `|`, `&` or newline, an `if`, a loop or a group anywhere
+ * makes it not plain, and so does a line with no `&&` at all.
+ */
+function plainAndList(items: ShellScan["items"]): boolean {
+  return (
+    items.some((item) => item.kind === "operator" && item.operator === "&&") &&
+    items.every((item) =>
+      item.kind === "operator" ? item.operator === "&&" : !groupingWord(item.words[0]?.value ?? "") && item.words[0]?.value !== "!",
+    )
+  )
+}
+
+/** Where an exempt command sits: its command line's items and its place in them. */
+type ExemptContext = { items: ShellScan["items"]; index: number }
+
+/** Commands that run a shell or shell source: an exempt command whose output feeds one keeps main's refusal. */
+const SHELL_RUNNING: Record<string, true> = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true }
+
+/** A grouping or compound-command word: `{`, `}`, or a keyword that opens or closes a block. */
+function groupingWord(word: string): boolean {
+  return word === "{" || word === "}" || COMPOUND_OPENERS[word] === true || COMPOUND_CLOSERS[word] === true
+}
+
+/**
+ * Whether the command at `index` is a plain simple command in a plain pipeline. A line with a pipe must hold no
+ * subshell, group or compound command; every element of the pipeline must be a simple command whose word is not
+ * expanded, not a shell or shell runner, and the pipeline must not continue into a non-command.
+ */
+function plainPipeline(context: ExemptContext, source: string): boolean {
+  const { items, index } = context
+  const pipe = (at: number): boolean => {
+    const operator = operatorAt(items, at)
+    return operator === "|" || operator === "|&"
+  }
+  if (!items.some((_, at) => pipe(at))) return true
+  for (const item of items) {
+    if (item.kind === "operator" && ["(", ")", "{", "}"].includes(item.operator)) return false
+    if (item.kind === "command" && groupingWord(item.words[0]?.value ?? "")) return false
+  }
+  let first = index
+  while (pipe(first - 1) && items[first - 2]?.kind === "command") first -= 2
+  let last = index
+  while (pipe(last + 1) && items[last + 2]?.kind === "command") last += 2
+  if (pipe(first - 1) || pipe(last + 1)) return false
+  for (let at = first; at <= last; at += 2) {
+    const item = items[at]
+    if (at === index) continue
+    if (item?.kind !== "command") return false
+    const shape = shapeOf(item, source)
+    if (shape.kind === "runner") return false
+    if (shape.kind === "bd") continue
+    if (shape.head?.expands === true) return false
+    const words = shape.head === undefined ? shape.args : [shape.head, ...shape.args]
+    if (words.some((word) => SHELL_RUNNING[commandName(word)] === true)) return false
+  }
+  return true
+}
+
+/** Whether `word` is `--ext-diff` or an abbreviation git would accept for it (`--ext`, `--ext-d`). */
+function extDiffOption(word: string): boolean {
+  const name = word.split("=")[0] ?? ""
+  return name.length >= 3 && name.startsWith("--") && "--ext-diff".startsWith(name)
+}
+
+/** The commands that may follow an exempt `cd` in its `&&` list: they read and print, and never run an operand. */
+const READ_ONLY_AFTER_CD = new Set(["cat", "du", "file", "grep", "head", "ls", "pwd", "rg", "stat", "tail", "tree", "wc"])
+
+/** `rg` options that run a program: `--pre` (and `--pre-glob`, which goes with it) and `--hostname-bin`. */
+function rgRunsProgram(args: readonly ShellWord[]): boolean {
+  return args.some((word) => word.value.startsWith("--pre") || word.value.startsWith("--hostname-bin"))
+}
+
+/**
+ * Whether `args` are those of a `git` command in an exempt read-only shape: an optional `-C <dir>`, then `log` or
+ * `show` without `--ext-diff`, `diff` with `--no-ext-diff` and without `--ext-diff`, or `status` or `ls-files`, with
+ * no `-c` or `--config-env`. A `bd` word is allowed only after a literal `--`. With `needPaths` the command must
+ * have that `--` (the shape `git log -- bd`); without it, a `--` is optional and no `bd` word may appear at all.
+ */
+function gitReadOnly(args: readonly ShellWord[], needPaths: boolean): boolean {
+  let at = 0
+  while (bare(args[at]) && args[at]?.value === "-C" && plain(args[at + 1])) at += 2
+  const subcommand = args[at]
+  if (!bare(subcommand)) return false
+  const found = args.findIndex((word, index) => index > at && bare(word) && word.value === "--")
+  if (found < 0 && needPaths) return false
+  const dashes = found < 0 ? args.length : found
+  const options = args.slice(at + 1, dashes)
+  if (args.slice(0, dashes).some((word) => bdWord(word) || word.value === "-c" || word.value.startsWith("--config-env"))) return false
+  if (!needPaths && args.slice(dashes).some(bdWord)) return false
+  const extDiff = options.some((word) => extDiffOption(word.value))
+  switch (subcommand.value) {
+    case "log":
+    case "show":
+      return !extDiff
+    case "diff":
+      return !extDiff && options.some((word) => word.value === "--no-ext-diff")
+    case "status":
+    case "ls-files":
+      return true
+    default:
+      return false
+  }
+}
+
+/** Whether a command is on the closed list of read-only commands that may follow an exempt `cd`: see {@link READ_ONLY_AFTER_CD}, and `git` in an exempt shape. */
+function readOnlyAfterCd(shape: OtherShape): boolean {
+  const { head, args, assignments } = shape
+  if (!bare(head) || assignments.length > 0) return false
+  if (head.value === "git") return gitReadOnly(args, false)
+  if (head.value === "rg" && rgRunsProgram(args)) return false
+  return READ_ONLY_AFTER_CD.has(head.value)
+}
+
+/**
+ * Whether every command after `index` in the list is on the closed list of read-only commands. After a `cd` into a
+ * directory that holds a `bd` word, anything else (a wrapper, a shell, a path, a build tool) may run something
+ * found there, so it keeps its refusal.
+ */
+function laterCommandsReadOnly(items: ShellScan["items"], index: number, source: string): boolean {
+  return items.slice(index + 1).every((item) => {
+    if (item.kind !== "command") return true
+    const shape = shapeOf(item, source)
+    // The command word must be the item's first word: a prefix such as `time` or `!` is not a read-only command.
+    return shape.kind === "other" && shape.head === item.words[0] && readOnlyAfterCd(shape)
+  })
+}
+
+/**
+ * The only places the lock lets a `bd` word in a simple command's operands or shell source pass, consulted only
+ * after the rest of the lock has decided to refuse that command. Each is a shape in which the word is a path or
+ * a directory and nothing can run it; everything else keeps the refusal it has always had.
+ *
+ * Every shape needs a plain simple command: no assignment, no here-document, no redirection that mentions
+ * `bd`, and, in a line with a pipe, a plain pipeline (see {@link plainPipeline}).
+ *
+ * 1. `git [-C <dir>] <subcommand> [options] -- <paths...>` with no `-c` or `--config-env`, every `bd` word after
+ *    the `--`, and a subcommand that cannot hand a path to a program: `log` or `show` without `--ext-diff`,
+ *    `diff` with `--no-ext-diff` and without `--ext-diff`, `status` and `ls-files`. `blame`, `checkout`,
+ *    `restore`, `add`, `rm`, `mv` and `grep` can run filters or a pager on the paths and are not exempt.
+ * 2. `cd <dir>` or `pushd <dir>` with one operand and no option, as an element of a plain `&&` list (see
+ *    {@link plainAndList}), when no `bd` word appears later in the line and every later command is on the
+ *    closed list of read-only commands ({@link laterCommandsReadOnly}).
+ *
+ * A script (`sh /opt/bd/install.sh`) is not exempt: the lock cannot tell what it runs, so it keeps its
+ * refusal, and nothing here touches the filesystem.
+ *
+ * `cp`, `mv`, `ls`, `stat`, `wc`, `head`, `tail` and `realpath` already never refuse a `bd` operand, and `tar`
+ * refuses only an operand that is exactly `bd`, so there is no refusal there to exempt.
+ */
+function exemptNameOnly(shape: OtherShape, command: SimpleCommand, source: string, context: ExemptContext): boolean {
+  const { head, args, assignments } = shape
+  if (!bare(head) || assignments.length > 0) return false
+  if (command.redirects.some(bdWord) || command.hereDocuments.length > 0) return false
+  if (!plainPipeline(context, source)) return false
+  const name = head.value
+  if (name === "cd" || name === "pushd") {
+    const dir = args[0]
+    if (!plainAndList(context.items) || !laterCommandsReadOnly(context.items, context.index, source)) return false
+    if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-")) return false
+    const ends = [...command.words, ...command.redirects].map((word) => word.end)
+    return !mentionsBd(source.slice(Math.max(...ends)))
+  }
+  if (name === "git") return gitReadOnly(args, true)
+  return false
+}
+
 /** Why a non-`bd` command may still run `bd` where the lock cannot see it, if it may. */
-function launchOf(shape: OtherShape, command: SimpleCommand, source: string): Problem | undefined {
+function launchOf(shape: OtherShape, command: SimpleCommand, source: string, context: ExemptContext): Problem | undefined {
+  const problem = mainLaunchOf(shape, command, source)
+  if (problem === undefined || exemptNameOnly(shape, command, source, context)) return undefined
+  // A script run by a shell is refused as any launch is, with a fix that names what to do with a script.
+  const { head, args } = shape
+  const runsScript =
+    head !== undefined &&
+    bare(head) &&
+    SCRIPT_SHELLS[basename(head.value)] === true &&
+    !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) &&
+    args.some((word) => !word.value.startsWith("-"))
+  return runsScript && "part" in problem
+    ? { part: `the script given to \`${head.value}\` may run \`bd\`, and the lock cannot see what a script runs`, fix: SCRIPT_FIX }
+    : problem
+}
+
+/** The lock's own decision on a non-`bd` command, before any exemption. */
+function mainLaunchOf(shape: OtherShape, command: SimpleCommand, source: string): Problem | undefined {
   const { head, args } = shape
   if (head === undefined) return undefined
   if (head.expands) {
@@ -2203,7 +2415,7 @@ export async function decideEmbeddedWrite(
     if ("unavailable" in runner) {
       return {
         kind: "block",
-        reason: `${stores.join(", ")} ${stores.length > 1 ? "are embedded stores" : "is an embedded store"}, where two concurrent writers corrupt the Dolt journal, and the Beads write-lock runner that serialises writers could not be located: ${runner.unavailable} The write was refused rather than run unserialised.`,
+        reason: `${stores.join(", ")} ${stores.length > 1 ? "are embedded stores" : "is an embedded store"}, where two concurrent writers corrupt the Dolt journal, and the Beads write-lock runner that serialises writers could not be located: ${runner.unavailable} The write was refused rather than run unserialised. ${NO_WORKAROUND}`,
       }
     }
     // Prove each store is takeable before the call runs, so a stuck holder surfaces
@@ -2214,13 +2426,13 @@ export async function decideEmbeddedWrite(
       const preflight = await hold(store, preflightOwner, Math.max(0, preflightDeadline - Date.now()))
       // A live holder that outlasts the short preflight is ordinary contention: the runner
       // waits for its turn (up to the write wait) instead of refusing the call here.
-      if (preflight.kind === "failed" && preflight.busy !== true) return { kind: "block", reason: preflight.reason }
+      if (preflight.kind === "failed" && preflight.busy !== true) return { kind: "block", reason: `${preflight.reason} ${NO_WORKAROUND}` }
       if (preflight.kind === "failed") continue
       const released = await releasePreflight(store, preflightOwner, preflightDeadline)
-      if (released.kind === "failed") return { kind: "block", reason: released.reason }
+      if (released.kind === "failed") return { kind: "block", reason: `${released.reason} ${NO_WORKAROUND}` }
     }
     return { kind: "rewrite", command: withRunner(parsed.command, plan.writes, runner, writeWaitMs) }
   } catch {
-    return { kind: "block", reason: "embedded write target could not be resolved" }
+    return { kind: "block", reason: `embedded write target could not be resolved. ${NO_WORKAROUND}` }
   }
 }

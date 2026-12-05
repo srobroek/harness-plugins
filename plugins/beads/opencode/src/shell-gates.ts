@@ -28,7 +28,7 @@ import { protectBinaryHookCommands } from "./binary-hooks.ts"
 export const TOOL_CALL_BUDGET_MS = 25_000
 
 export type ShellDecision =
-  | { kind: "block"; gate: string; cause: string; resolution: string }
+  | { kind: "block"; gate: string; cause: string; resolution: string; refusal?: string }
   | { kind: "allow"; command: string; advisories: string[] }
 
 export type ShellGateDeps = {
@@ -48,6 +48,19 @@ const BINARY_HOOKS_NOTE = "# Beads hooks skipped to keep the existing (binary) G
 
 function block(gate: Gate, cause: string, resolution = "inspect the command and retry"): ShellDecision {
   return { kind: "block", gate, cause, resolution }
+}
+
+/**
+ * A refusal whose text every host shows exactly as written, with no resolution, gate name or disable advice
+ * after it: the write lock's refusal ends with its own closing sentence, and nothing may follow that.
+ */
+function blockVerbatim(gate: Gate, refusal: string): ShellDecision {
+  return { kind: "block", gate, cause: refusal, resolution: "", refusal }
+}
+
+/** The text a host shows for a refusal: the verbatim refusal if there is one, else the cause, resolution and gate. */
+export function refusalText(decision: Extract<ShellDecision, { kind: "block" }>): string {
+  return decision.refusal ?? `${decision.cause}; ${decision.resolution}. (beads gate ${decision.gate})`
 }
 
 /**
@@ -126,7 +139,7 @@ async function decide(original: string, cwd: string, deps: ShellGateDeps): Promi
       writeWaitFromOptions(options),
       targets.plan,
     )
-    if (embedded?.kind === "block") return block("bd-embedded-write-lock", embedded.reason)
+    if (embedded?.kind === "block") return blockVerbatim("bd-embedded-write-lock", embedded.reason)
     if (embedded?.kind === "rewrite") command = embedded.command
   }
 

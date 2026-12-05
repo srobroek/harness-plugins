@@ -52,6 +52,13 @@ export class GateRefusal extends Error {
     this.name = "GateRefusal"
     this.gate = gate
   }
+
+  /** A refusal whose text is `text` exactly, with no resolution or disable advice added. */
+  static verbatim(gate: string, text: string): GateRefusal {
+    const refusal = new GateRefusal(gate, text)
+    refusal.message = text
+    return refusal
+  }
 }
 
 /** Where a session sits in its spawn tree. */

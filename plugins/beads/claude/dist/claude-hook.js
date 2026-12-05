@@ -2160,6 +2160,7 @@ var UNCERTAIN_AFTER = { "\n": true, "&": true, ";": true, ";;": true, "||": true
 var RUNNER_SCRIPT2 = /^bd-embedded-write-runner\.(?:js|ts)$/;
 var DYNAMIC_CWD = "This command changes directory to a path only the shell can resolve (a variable, `~`, a glob, `cd -`). Use a literal `cd DIR && bd ...` prefix instead, or pass the shell tool's `workdir` parameter where the harness has one.";
 var SOURCE_FIX = "Write each `bd` command directly in this command line instead of inside a string, script or here-document.";
+var NO_WORKAROUND = "Do not work around this refusal with a wrapper, `eval`, a substitution, another tool or a subagent; use the safe form above, or ask the user for permission.";
 var ACCEPTED_SHAPES = "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops and redirections; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in such a command, which the lock runs under its serialising runner with a hold of its own.";
 var targetKey = (invocation) => [invocation.verb, ...invocation.args, "\x00", ...invocation.globals].join("\x00");
 function resolveBdTargets(command, cwd, env) {
@@ -2240,7 +2241,7 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
         refuse({ part: `a here-document fed to \`${runner}\` mentions \`bd\``, fix: SOURCE_FIX });
     }
     if (shape.kind === "other") {
-      const launch = launchOf(shape, item, command);
+      const launch = launchOf(shape, item, command, { items, index });
       if (launch !== undefined)
         refuse(launch, undefined, !namesLiteralBeadsDir(shape));
       else {
@@ -2313,13 +2314,13 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
 }
 function unsettledRefusal(problem) {
   if ("exact" in problem)
-    return problem.exact;
-  return `The Beads write lock cannot run this command: ${problem.part}. The lock cannot tell which ledger the write lands in, so it was refused rather than run outside the lock. ${problem.fix} ${ACCEPTED_SHAPES}`;
+    return `${problem.exact} ${NO_WORKAROUND}`;
+  return `The Beads write lock cannot run this command: ${problem.part}. The lock cannot tell which ledger the write lands in, so it was refused rather than run outside the lock. ${problem.fix} ${ACCEPTED_SHAPES} ${NO_WORKAROUND}`;
 }
 function refusal(problem, store) {
   if ("exact" in problem)
-    return problem.exact;
-  return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES}`;
+    return `${problem.exact} ${NO_WORKAROUND}`;
+  return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES} ${NO_WORKAROUND}`;
 }
 function commandLooksUp(args) {
   for (const word of args) {
@@ -2411,7 +2412,7 @@ function runsBd(source) {
     if (item.kind !== "command")
       return false;
     const shape = shapeOf(item, source);
-    if (shape.kind !== "other" || launchOf(shape, item, source) !== undefined)
+    if (shape.kind !== "other" || launchOf(shape, item, source, { items: scan.items, index }) !== undefined)
       return true;
     return item.hereDocuments.some((document) => mentionsBd(document.body)) && pipelineSourceRunner(scan.items, index, source) !== undefined;
   });
@@ -2483,7 +2484,152 @@ function namesLiteralBeadsDir({ assignments, args }) {
     return match !== null && match[1] === "" && !word.expands && !DEFERRED_VALUE.test(word.value.slice(match[0].length));
   });
 }
-function launchOf(shape, command, source) {
+var SCRIPT_SHELLS = { bash: true, dash: true, sh: true, zsh: true };
+var SCRIPT_FIX = "A script can run `bd` where the lock cannot see it. Run the script's other steps with `bash -c '...'` and make each `bd` call its own simple command, or ask the user to run the script outside the agent.";
+function bdWord(word) {
+  return mentionsBd(word.value) || commandName(word) === "bd";
+}
+function plain(word) {
+  return word !== undefined && !word.expands;
+}
+function bare(word) {
+  return plain(word) && !word.quoted;
+}
+function plainAndList(items) {
+  return items.some((item) => item.kind === "operator" && item.operator === "&&") && items.every((item) => item.kind === "operator" ? item.operator === "&&" : !groupingWord(item.words[0]?.value ?? "") && item.words[0]?.value !== "!");
+}
+var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
+function groupingWord(word) {
+  return word === "{" || word === "}" || COMPOUND_OPENERS[word] === true || COMPOUND_CLOSERS[word] === true;
+}
+function plainPipeline(context, source) {
+  const { items, index } = context;
+  const pipe = (at) => {
+    const operator = operatorAt(items, at);
+    return operator === "|" || operator === "|&";
+  };
+  if (!items.some((_, at) => pipe(at)))
+    return true;
+  for (const item of items) {
+    if (item.kind === "operator" && ["(", ")", "{", "}"].includes(item.operator))
+      return false;
+    if (item.kind === "command" && groupingWord(item.words[0]?.value ?? ""))
+      return false;
+  }
+  let first = index;
+  while (pipe(first - 1) && items[first - 2]?.kind === "command")
+    first -= 2;
+  let last = index;
+  while (pipe(last + 1) && items[last + 2]?.kind === "command")
+    last += 2;
+  if (pipe(first - 1) || pipe(last + 1))
+    return false;
+  for (let at = first;at <= last; at += 2) {
+    const item = items[at];
+    if (at === index)
+      continue;
+    if (item?.kind !== "command")
+      return false;
+    const shape = shapeOf(item, source);
+    if (shape.kind === "runner")
+      return false;
+    if (shape.kind === "bd")
+      continue;
+    if (shape.head?.expands === true)
+      return false;
+    const words = shape.head === undefined ? shape.args : [shape.head, ...shape.args];
+    if (words.some((word) => SHELL_RUNNING[commandName(word)] === true))
+      return false;
+  }
+  return true;
+}
+function extDiffOption(word) {
+  const name = word.split("=")[0] ?? "";
+  return name.length >= 3 && name.startsWith("--") && "--ext-diff".startsWith(name);
+}
+var READ_ONLY_AFTER_CD = new Set(["cat", "du", "file", "grep", "head", "ls", "pwd", "rg", "stat", "tail", "tree", "wc"]);
+function rgRunsProgram(args) {
+  return args.some((word) => word.value.startsWith("--pre") || word.value.startsWith("--hostname-bin"));
+}
+function gitReadOnly(args, needPaths) {
+  let at = 0;
+  while (bare(args[at]) && args[at]?.value === "-C" && plain(args[at + 1]))
+    at += 2;
+  const subcommand = args[at];
+  if (!bare(subcommand))
+    return false;
+  const found = args.findIndex((word, index) => index > at && bare(word) && word.value === "--");
+  if (found < 0 && needPaths)
+    return false;
+  const dashes = found < 0 ? args.length : found;
+  const options = args.slice(at + 1, dashes);
+  if (args.slice(0, dashes).some((word) => bdWord(word) || word.value === "-c" || word.value.startsWith("--config-env")))
+    return false;
+  if (!needPaths && args.slice(dashes).some(bdWord))
+    return false;
+  const extDiff = options.some((word) => extDiffOption(word.value));
+  switch (subcommand.value) {
+    case "log":
+    case "show":
+      return !extDiff;
+    case "diff":
+      return !extDiff && options.some((word) => word.value === "--no-ext-diff");
+    case "status":
+    case "ls-files":
+      return true;
+    default:
+      return false;
+  }
+}
+function readOnlyAfterCd(shape) {
+  const { head, args, assignments } = shape;
+  if (!bare(head) || assignments.length > 0)
+    return false;
+  if (head.value === "git")
+    return gitReadOnly(args, false);
+  if (head.value === "rg" && rgRunsProgram(args))
+    return false;
+  return READ_ONLY_AFTER_CD.has(head.value);
+}
+function laterCommandsReadOnly(items, index, source) {
+  return items.slice(index + 1).every((item) => {
+    if (item.kind !== "command")
+      return true;
+    const shape = shapeOf(item, source);
+    return shape.kind === "other" && shape.head === item.words[0] && readOnlyAfterCd(shape);
+  });
+}
+function exemptNameOnly(shape, command, source, context) {
+  const { head, args, assignments } = shape;
+  if (!bare(head) || assignments.length > 0)
+    return false;
+  if (command.redirects.some(bdWord) || command.hereDocuments.length > 0)
+    return false;
+  if (!plainPipeline(context, source))
+    return false;
+  const name = head.value;
+  if (name === "cd" || name === "pushd") {
+    const dir = args[0];
+    if (!plainAndList(context.items) || !laterCommandsReadOnly(context.items, context.index, source))
+      return false;
+    if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-"))
+      return false;
+    const ends = [...command.words, ...command.redirects].map((word) => word.end);
+    return !mentionsBd(source.slice(Math.max(...ends)));
+  }
+  if (name === "git")
+    return gitReadOnly(args, true);
+  return false;
+}
+function launchOf(shape, command, source, context) {
+  const problem = mainLaunchOf(shape, command, source);
+  if (problem === undefined || exemptNameOnly(shape, command, source, context))
+    return;
+  const { head, args } = shape;
+  const runsScript = head !== undefined && bare(head) && SCRIPT_SHELLS[basename3(head.value)] === true && !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) && args.some((word) => !word.value.startsWith("-"));
+  return runsScript && "part" in problem ? { part: `the script given to \`${head.value}\` may run \`bd\`, and the lock cannot see what a script runs`, fix: SCRIPT_FIX } : problem;
+}
+function mainLaunchOf(shape, command, source) {
   const { head, args } = shape;
   if (head === undefined)
     return;
@@ -3126,7 +3272,7 @@ async function decideEmbeddedWrite(parsed, cwd, env, callID, deadline = Date.now
     if ("unavailable" in runner) {
       return {
         kind: "block",
-        reason: `${stores.join(", ")} ${stores.length > 1 ? "are embedded stores" : "is an embedded store"}, where two concurrent writers corrupt the Dolt journal, and the Beads write-lock runner that serialises writers could not be located: ${runner.unavailable} The write was refused rather than run unserialised.`
+        reason: `${stores.join(", ")} ${stores.length > 1 ? "are embedded stores" : "is an embedded store"}, where two concurrent writers corrupt the Dolt journal, and the Beads write-lock runner that serialises writers could not be located: ${runner.unavailable} The write was refused rather than run unserialised. ${NO_WORKAROUND}`
       };
     }
     const preflightOwner = `tool-call-preflight:${callID}`;
@@ -3134,16 +3280,16 @@ async function decideEmbeddedWrite(parsed, cwd, env, callID, deadline = Date.now
     for (const store of stores) {
       const preflight = await hold(store, preflightOwner, Math.max(0, preflightDeadline - Date.now()));
       if (preflight.kind === "failed" && preflight.busy !== true)
-        return { kind: "block", reason: preflight.reason };
+        return { kind: "block", reason: `${preflight.reason} ${NO_WORKAROUND}` };
       if (preflight.kind === "failed")
         continue;
       const released = await releasePreflight(store, preflightOwner, preflightDeadline);
       if (released.kind === "failed")
-        return { kind: "block", reason: released.reason };
+        return { kind: "block", reason: `${released.reason} ${NO_WORKAROUND}` };
     }
     return { kind: "rewrite", command: withRunner(parsed.command, plan.writes, runner, writeWaitMs) };
   } catch {
-    return { kind: "block", reason: "embedded write target could not be resolved" };
+    return { kind: "block", reason: `embedded write target could not be resolved. ${NO_WORKAROUND}` };
   }
 }
 
@@ -4095,6 +4241,12 @@ var BINARY_HOOKS_NOTE = "# Beads hooks skipped to keep the existing (binary) Git
 function block(gate, cause, resolution = "inspect the command and retry") {
   return { kind: "block", gate, cause, resolution };
 }
+function blockVerbatim(gate, refusal) {
+  return { kind: "block", gate, cause: refusal, resolution: "", refusal };
+}
+function refusalText(decision) {
+  return decision.refusal ?? `${decision.cause}; ${decision.resolution}. (beads gate ${decision.gate})`;
+}
 function withActorPrefix(command, actor) {
   return `unset BEADS_ACTOR; export BD_ACTOR='${actor.replaceAll("'", "'\\''")}'; ${command}`;
 }
@@ -4140,7 +4292,7 @@ async function decide(original, cwd, deps) {
   if (on("bd-embedded-write-lock")) {
     const embedded = await decideEmbeddedWrite(parsed, cwd, deps.env, deps.callID, deadline, deps.runnerLookup ?? embeddedWriteRunner, writeWaitFromOptions(options), targets.plan);
     if (embedded?.kind === "block")
-      return block("bd-embedded-write-lock", embedded.reason);
+      return blockVerbatim("bd-embedded-write-lock", embedded.reason);
     if (embedded?.kind === "rewrite")
       command = embedded.command;
   }
@@ -4202,7 +4354,7 @@ async function claudeDecision(input, deps) {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: `${decision.cause}; ${decision.resolution}. (beads gate ${decision.gate})`
+        permissionDecisionReason: refusalText(decision)
       }
     };
   const rewritten = decision.command !== command;

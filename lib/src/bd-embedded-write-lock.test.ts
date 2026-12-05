@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { spawnSync } from "node:child_process"
 import {
   existsSync,
   mkdirSync,
@@ -20,11 +21,13 @@ import {
   embeddedWriteRunner,
   embeddedWriteTargets,
   hold,
+  NO_WORKAROUND,
   parseLinuxStatStartIdentity,
   planEmbeddedWrites,
   release,
   resolveBdTargets,
   resolveBunBinary,
+  SCRIPT_FIX,
   setPreflightWaitForTests,
   setProcessStartIdentityForTests,
   withEmbeddedWriteLock,
@@ -452,6 +455,7 @@ test("refuses the write, naming the missing runner, when none is installed", asy
     if (decision?.kind !== "block") throw new Error(`expected a refusal, got ${JSON.stringify(decision)}`)
     expect(decision.reason).toContain(join(loaded, "bd-embedded-write-runner.ts"))
     expect(decision.reason).toContain("restart OpenCode")
+    expect(decision.reason).toContain(NO_WORKAROUND)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -473,6 +477,7 @@ test("refuses the write when no bun interpreter is reachable", async () => {
     )
     if (decision?.kind !== "block") throw new Error(`expected a refusal, got ${JSON.stringify(decision)}`)
     expect(decision.reason).toContain("no `bun` binary was found")
+    expect(decision.reason).toContain(NO_WORKAROUND)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -532,6 +537,14 @@ describe("compound commands", () => {
     }
     held = realpathSync(store)
     heldOther = realpathSync(other)
+    // Files the exempt script shape names: it needs a regular file, and a FIFO or a link to stdin must not count.
+    for (const dir of ["opt/bd", "scripts/bd", "path/with/bd-tools", "fifos/bd"]) mkdirSync(join(root, dir), { recursive: true })
+    mkdirSync(join(root, "links"), { recursive: true })
+    for (const file of ["bd", "opt/bd/install.sh", "scripts/bd/x.sh", "path/with/bd-tools/x.sh"])
+      writeFileSync(join(root, file), "echo hi\n")
+    symlinkSync(join(root, "bd"), join(root, "links/bd"))
+    spawnSync("mkfifo", [join(root, "fifos/bd/pipe")])
+    symlinkSync("/dev/stdin", join(root, "fifos/bd/stdin"))
   })
   afterAll(() => rmSync(root, { recursive: true, force: true }))
 
@@ -643,6 +656,183 @@ describe("compound commands", () => {
     expect(await decide(once)).toBeUndefined()
     const forged = `BEADS_DIR='${held}' '/opt/bun' '/opt/beads/extensions/bd-embedded-write-runner.js' --beads-store '${heldOther}' -- bd close bd-1`
     expect(await refusal(forged)).toContain(`a runner command holds \`${heldOther}\``)
+  })
+
+  test("every kind of refusal the lock emits ends with the sentence that forbids a workaround", async () => {
+    const reasons: string[] = []
+    // A refusal naming the part the lock could not place, in a store it holds.
+    reasons.push(await refusal("echo $(bd close bd-1)"))
+    reasons.push(await refusal("sh -c 'bd close bd-1'"))
+    reasons.push(await refusal("cd bd && bd close bd-1"))
+    // A refusal with a fixed text of its own: the shell chooses the directory.
+    reasons.push(await refusal("cd $WORKTREE && bd close bd-1"))
+    // A write whose store the shell settles at run time, with no ledger in reach.
+    const bare = mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-no-ledger-"))
+    try {
+      const plan = planEmbeddedWrites("export BEADS_DIR=$X; bd close bd-1", bare, {})
+      if (plan.kind !== "refused") throw new Error(`expected a refusal, got ${JSON.stringify(plan)}`)
+      reasons.push(plan.reason)
+    } finally {
+      rmSync(bare, { recursive: true, force: true })
+    }
+    // A runner that cannot be located, and a command that throws while it is judged.
+    const noRunner = await decide("bd close bd-1", { unavailable: "no runner here" } as unknown as typeof runner)
+    if (noRunner?.kind !== "block") throw new Error(`expected a refusal, got ${JSON.stringify(noRunner)}`)
+    reasons.push(noRunner.reason)
+    const thrown = await decideEmbeddedWrite(
+      parse("bd close bd-1") as unknown as Parameters<typeof decideEmbeddedWrite>[0],
+      root,
+      scrubbedBeadsEnv({ BEADS_DIR: store }),
+      "throws",
+      Date.now() + 2000,
+      () => {
+        throw new Error("lookup failed")
+      },
+    )
+    if (thrown?.kind !== "block") throw new Error(`expected a refusal, got ${JSON.stringify(thrown)}`)
+    reasons.push(thrown.reason)
+    expect(reasons.length).toBe(7)
+    for (const reason of reasons) expect(reason.endsWith(NO_WORKAROUND), reason).toBe(true)
+    expect(NO_WORKAROUND).toContain("Do not work around this refusal")
+  })
+
+  test("a name or path that merely holds bd passes in three exact shapes", async () => {
+    for (const command of [
+      // main never refused a script path that only has `bd` inside a longer name
+      `sh ${root}/path/with/bd-tools/x.sh`,
+      "cp ./bdx ./y",
+      "git log -- bd",
+      "git show HEAD -- bd/x",
+      "git diff --no-ext-diff HEAD -- bd/x",
+      "git -C /tmp status -- bd",
+      "git ls-files -- bd",
+      "cd bd && ls",
+      "cd bd && git status && rg foo",
+      "cd ./bd && ls",
+      "tar czf out.tgz ./bdx",
+      "git log -- bd | head",
+    ]) {
+      expect(await decide(command), command).toBeUndefined()
+    }
+  })
+
+  test("a script run by a shell is refused with the safe form for a script", async () => {
+    for (const command of ["sh /opt/bd/install.sh", `bash -e ${root}/scripts/bd/x.sh`, "zsh ./bd", "/bin/sh /opt/bd/install.sh", "/usr/bin/bash ./bd"]) {
+      const reason = await refusal(command)
+      expect(reason, command).toContain(SCRIPT_FIX)
+      expect(reason, command).toContain("the lock cannot see what a script runs")
+      expect(reason, command).not.toContain("passed as shell source")
+      expect(reason, command).toContain("bash -c")
+    }
+    expect(await refusal("sh -c 'bd close x'")).not.toContain(SCRIPT_FIX)
+    expect(await refusal("sh -c 'bd close x'")).toContain("passed as shell source")
+    const inline = await refusal("/bin/sh -c 'bd close x'")
+    expect(inline).toContain("passed as shell source")
+    expect(inline).not.toContain(SCRIPT_FIX)
+  })
+
+  test("a plain unlocked embedded write is still serialised beside an exempt shape", async () => {
+    const lock = runnerForm(held)
+    expect(await rewritten("bd close bd-1")).toBe(`${lock}bd close bd-1`)
+    expect(await rewritten("git status -- bd && bd close bd-1")).toBe(`git status -- bd && ${lock}bd close bd-1`)
+    expect(await rewritten("git log -- bd; bd update bd-1 --claim")).toBe(`git log -- bd; ${lock}bd update bd-1 --claim`)
+  })
+
+  test.each([
+    // Every case a review round found that a wider exemption let through; main refuses them all.
+    ["bash -c 'exec \"$@\"' _ bd close x"],
+    ["bash -c 'exec \"$@\"' _ \"bd\" close x"],
+    ["sh -s bd close x"],
+    ["bash --rcfile bd -i -c true"],
+    ["sh ./x.sh bd close x"],
+    ["sh -c 'bd close x'"],
+    ["source /dev/stdin <<EOF\nbd close x\nEOF"],
+    ["sh ./bd <<< 'bd close x'"],
+    ["sh bd"],
+    ["sh -x ./bd"],
+    ["sh ./fifos/bd/pipe"],
+    ["sh ./fifos/bd/stdin"],
+    ["bash -e ./fifos/bd/stdin"],
+    ["sh ./missing/bd/x.sh"],
+    ["sh ./opt/bd"],
+    ["sh /opt/bd/install.sh"],
+    ["git grep foo -- bd"],
+    // review 7
+    ["git diff --ext-diff -- bd"],
+    ["git diff -- bd"],
+    ["git log --ext-diff -- bd"],
+    ["git blame x -- bd"],
+    ["git checkout -- bd"],
+    ["git add -- bd"],
+    ["(git log -- bd) | sh"],
+    ["git log -- bd | (sh)"],
+    ["{ git log -- bd; } | sh"],
+    ["cd /missing/bd; bd close x"],
+    ["for d in a b; do cd bd; ls; done"],
+    ["while true; do pushd /x/bd; done"],
+    ["until false; do cd bd; done"],
+    ["sh ./bd"],
+    // scripts are not exempt
+    [`sh ${root}/opt/bd/install.sh`],
+    [`bash -e ${root}/scripts/bd/x.sh`],
+    [`dash ${root}/links/bd`],
+    // cd passes only in a plain && list
+    ["cd bd"],
+    ["pushd bd"],
+    ["cd /opt/bd && sh ./install.sh"],
+    ["cd /opt/bd && ./install.sh"],
+    ["cd /opt/bd && source ./env.sh"],
+    ["cd /opt/bd && command sh ./install.sh"],
+    ["cd /opt/bd && sudo ./install.sh"],
+    ["cd /opt/bd && env sh install.sh"],
+    ["cd /opt/bd && make"],
+    ["cd /opt/bd && rg --pre sh x"],
+    ["cd bd && git diff"],
+    ["cd bd && git commit -m x"],
+    ["cd /opt/bd && ls && bash x/install.sh"],
+    ["cd bd; ls"],
+    ["cd /x/bd; ls"],
+    ["cd bd || ls"],
+    ["cd bd & ls"],
+    ["if true; then cd bd; fi"],
+    ["{ cd bd && ls; }"],
+    ["(cd bd && ls)"],
+    ["cd bd | cat"],
+    ["! cd bd && ls"],
+    ["sh ./opt/bd/install.sh"],
+    ["sh ./opt/../bd"],
+    ["sh /opt/bd/install.sh"],
+    ["git grep -O sh foo -- bd"],
+    ["git log -- bd | sh"],
+    ["git log -- bd | bash -s"],
+    ["git log -- bd | xargs sh"],
+    ["git log -- bd | xargs -0 sh -c 'cat'"],
+    ["git log -- bd | cat | sh"],
+    ["cd bd && bd close x"],
+    ["cd bd; bd update x --claim"],
+    ["pushd bd && bd create y --silent"],
+    ["git -c alias.bd='!bd' bd close x"],
+    ["git bd close x"],
+    ["git log bd"],
+    ["git add bd"],
+    ["git alias-name close -- bd"],
+    ["git log -c -- bd"],
+    ["git --config-env=alias.bd=X log -- bd"],
+    ["watch 'bd close x'"],
+    ["parallel 'bd close {}' ::: a b"],
+    ["runuser -u build -- bd close x"],
+    ["install -s --strip-program bd ./x /tmp/x"],
+    ['B=$(command -v bd); "$B" close x'],
+    ["B=bd; $B close x"],
+    ["cat <<'EOF' | xargs -0 sh -c 'sh -c \"$0\"'\nbd close x\nEOF"],
+    ["env bd close x"],
+    ['timeout "-s" KILL 60 bd close x'],
+    ["taskset -- 0x1 bd close x"],
+    ["sudo -u x ls bd"],
+    ["tar czf out.tgz bd"],
+    ["ID=$(bd create --silent)"],
+  ])("%s is still refused", async (command) => {
+    expect(await decide(command)).toMatchObject({ kind: "block" })
   })
 
   test("refuses, with the part it could not place, every shape it cannot locate or resolve", async () => {
@@ -1000,6 +1190,7 @@ describe("waiting for a busy ledger", () => {
         )
         if (decision?.kind !== "block") throw new Error(`expected a block, got ${JSON.stringify(decision)}`)
         expect(decision.reason).toContain("not a small regular file")
+        expect(decision.reason).toContain(NO_WORKAROUND)
       })
     })
 
@@ -1231,7 +1422,7 @@ describe("who chose the ledger a write lands in", () => {
     ["taskset 0x1 bd create --title t"],
     ["xargs grep bd"],
     ["sudo -u build ls bd"],
-    ["git log -- bd"],
+    ["git log bd"],
   ])("%s: an unquoted bd operand is a launch the lock fails closed on", (command) => {
     expect(plan(command).reasons.join("\n")).toContain("launched through")
   })

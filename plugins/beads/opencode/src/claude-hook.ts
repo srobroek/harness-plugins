@@ -20,7 +20,7 @@ import { actorHost } from "@srobroek/opencode-lib/beads-host"
 import { type BdRun, lifecycleBdEnvironment, runBdResult } from "./gate-admission.ts"
 import { readPrime } from "./prime.ts"
 import { type StartDeps, sessionStartAdvisories } from "./session-start.ts"
-import { decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS, withActorPrefix } from "./shell-gates.ts"
+import { decideShell, refusalText, type ShellGateDeps, TOOL_CALL_BUDGET_MS, withActorPrefix } from "./shell-gates.ts"
 import { pinnedEnvironment, selectionExports, selectStore } from "./store-pin.ts"
 
 /** The fields of Claude Code's hook input this hook reads. */
@@ -111,7 +111,7 @@ export async function claudeDecision(input: HookInput, deps: ClaudeDeps): Promis
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: `${decision.cause}; ${decision.resolution}. (beads gate ${decision.gate})`,
+        permissionDecisionReason: refusalText(decision),
       },
     }
   const rewritten = decision.command !== command

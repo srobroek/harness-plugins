@@ -841,6 +841,17 @@ var MIGRATE_SKIPS_STORE_INIT = new Set([
   "legacy-sqlite"
 ]);
 var LIST_PREFIXES = new Set(["then", "else", "do"]);
+var SHELL_INTERPRETERS = {
+  bash: true,
+  dash: true,
+  fish: true,
+  ksh: true,
+  mksh: true,
+  sh: true,
+  zsh: true
+};
+var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
+var READ_ONLY_AFTER_CD = new Set(["cat", "du", "file", "grep", "head", "ls", "pwd", "rg", "stat", "tail", "tree", "wc"]);
 function ageOf(path) {
   try {
     return Date.now() - statSync3(path).mtimeMs;
