@@ -486,11 +486,12 @@ export function decodeScreen(screen: string): { stdout: string; stderr: string; 
 }
 
 /**
- * Why a launch gave no terminal address. `deadline` is the run's own timeout message when the deadline
- * cut the launch off, so the caller sees the deadline, not the slice of it the launch call was given.
+ * Why a launch gave no terminal address. `deadline` is the run's own timeout message when the launch
+ * call timed out because the run's deadline ran out, so the caller sees the deadline, not the slice of
+ * it the launch call was given. Any other launch error keeps its own cause.
  */
-function launchFailure(started: RunResult, deadline: string | undefined): string {
-  if (started.error !== undefined) return deadline ?? started.error
+export function launchFailure(started: RunResult, deadline: string | undefined): string {
+  if (started.error !== undefined) return deadline !== undefined && started.error.startsWith("timed out after ") ? deadline : started.error
   if (started.code !== 0) return `hc run failed: ${hcError(started)}`
   return "hc run returned no terminal address"
 }

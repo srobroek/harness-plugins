@@ -11,6 +11,7 @@ import {
   findMachine,
   hcExecArgs,
   hcTransport,
+  launchFailure,
   listHerdrMachines,
   listMachines,
   localTransport,
@@ -22,6 +23,19 @@ import {
   remoteScript,
   shQuote,
 } from "./transport.ts"
+
+describe("launchFailure", () => {
+  const timedOut = (error: string) => ({ code: null, stdout: "", stderr: "", error })
+  test("a launch call that timed out on the run's deadline reports the deadline", () => {
+    expect(launchFailure(timedOut("timed out after 399 ms"), "timed out after 400 ms")).toBe("timed out after 400 ms")
+  })
+  test("another launch error after the deadline keeps its own cause", () => {
+    expect(launchFailure(timedOut("spawn hc ENOENT"), "timed out after 400 ms")).toBe("spawn hc ENOENT")
+  })
+  test("before the deadline, the launch call's own timeout is kept", () => {
+    expect(launchFailure(timedOut("timed out after 30000 ms"), undefined)).toBe("timed out after 30000 ms")
+  })
+})
 
 // The stub-hc test starts a few sh processes; a loaded machine is slow to start executables.
 setDefaultTimeout(30_000)

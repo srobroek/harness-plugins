@@ -796,7 +796,7 @@ function decodeScreen(screen) {
 }
 function launchFailure(started, deadline) {
   if (started.error !== undefined)
-    return deadline ?? started.error;
+    return deadline !== undefined && started.error.startsWith("timed out after ") ? deadline : started.error;
   if (started.code !== 0)
     return `hc run failed: ${hcError(started)}`;
   return "hc run returned no terminal address";
