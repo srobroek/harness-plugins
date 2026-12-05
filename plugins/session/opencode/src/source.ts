@@ -85,6 +85,7 @@ export function ctxSource(session: SessionClient, pageSize = 50): Source {
     complete: false,
     async *roots(query, signal) {
       // The host's default list includes children and archived sessions; always filter.
+      const seen = new Set<string>()
       let page = await session.list(listQuery(query, pageSize) as Parameters<SessionClient["list"]>[0])
       for (;;) {
         signal?.throwIfAborted()
@@ -94,6 +95,8 @@ export function ctxSource(session: SessionClient, pageSize = 50): Source {
         }
         const next = page.cursor?.next
         if (!next) return
+        if (seen.has(next)) throw new Error(`the host returned a repeated cursor (${next}); listing stopped`)
+        seen.add(next)
         page = await session.list({ cursor: next } as Parameters<SessionClient["list"]>[0])
       }
     },
@@ -168,6 +171,8 @@ export function spawnApiRunner(command: readonly string[] = ["opencode"], args: 
     const run = await supervise(child, { timeoutMs, ...(signal ? { signal } : {}) })
     signal?.throwIfAborted()
     if (run.kind === "timeout") throw new Error(`opencode api get ${path} did not answer within ${timeoutMs} ms`)
+    if (run.kind === "incomplete")
+      throw new Error(`opencode api get ${path} exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`)
     if (run.kind !== "exited") throw new Error(`opencode api get ${path} ended without reporting an exit status`)
     const { exitCode: code, stdout, stderr } = run
     if (code !== 0) throw new Error(`opencode api get ${path} exited ${code}: ${stderr.trim().slice(0, 300)}`)

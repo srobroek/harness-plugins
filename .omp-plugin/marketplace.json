@@ -26,7 +26,7 @@
       "name": "agent-reviewer",
       "description": "A security review skill: trace untrusted input to sinks, tag CWE ids and check cross-boundary dispatch.",
       "source": "./plugins/agent-reviewer/omp",
-      "version": "0.19.5",
+      "version": "0.19.6",
       "category": "development"
     },
     {
@@ -61,7 +61,7 @@
       "name": "code-challenge",
       "description": "Challenge code for simplification, performance, stability, hand-rolled code and structure, with evidence for every finding.",
       "source": "./plugins/code-challenge/omp",
-      "version": "2.4.3",
+      "version": "2.5.1",
       "category": "development"
     },
     {
@@ -159,14 +159,14 @@
       "name": "trunk-dev",
       "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
       "source": "./plugins/trunk-dev/omp",
-      "version": "2.1.0",
+      "version": "2.1.1",
       "category": "development"
     },
     {
       "name": "worktrunk",
       "description": "Worktrunk (wt) skills: work in linked worktrees and run deterministic preflight checks before an agent run or merge.",
       "source": "./plugins/worktrunk/omp",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "category": "development"
     }
   ]

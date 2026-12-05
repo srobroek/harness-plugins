@@ -78,7 +78,8 @@ export function checkRepoUrl(url: string): string | undefined {
   return undefined
 }
 
-export type Failure = { ok: false; machine: string; error: string; stderr?: string[] }
+/** `cleanupWarning`: the terminal that ran a long step could not be confirmed cleaned up; the result stands. */
+export type Failure = { ok: false; machine: string; error: string; stderr?: string[]; cleanupWarning?: string }
 
 /** The failure a run ended with: the script's `fail` line, else the transport's error, else the exit code. */
 export function failure(machine: string, lines: readonly Line[], result: RunResult): Failure | undefined {
@@ -91,7 +92,11 @@ export function failure(machine: string, lines: readonly Line[], result: RunResu
       ? `transport: ${result.error}`
       : `transport: exit ${result.code}${lastLine(result.stderr) ? `: ${lastLine(result.stderr)}` : ""}`)
   const stderr = tail(result.stderr)
-  return { ok: false, machine, error, ...(stderr.length > 0 ? { stderr } : {}) }
+  return { ok: false, machine, error, ...(stderr.length > 0 ? { stderr } : {}), ...warning(result) }
+}
+
+function warning(result: RunResult): { cleanupWarning?: string } {
+  return result.cleanupWarning === undefined ? {} : { cleanupWarning: result.cleanupWarning }
 }
 
 export function values(lines: readonly Line[], key: string): string[] {
@@ -116,6 +121,7 @@ export type ProvisionResult =
       setup: string[]
       beads: boolean
       warnings: string[]
+      cleanupWarning?: string
     }
   | Failure
 
@@ -134,6 +140,7 @@ export async function provision(params: ProvisionParams, transport: Transport, s
   if (typeof paths === "string") return { ok: false, machine: transport.machine, error: `input: ${paths}` }
   const result = await transport.run(PROVISION_SCRIPT, [params.repoUrl, paths.path, paths.worktreeRoot], {
     timeoutMs: PROVISION_TIMEOUT_MS,
+    long: true,
     signal,
   })
   const lines = parseLines(result.stdout)
@@ -148,12 +155,13 @@ export async function provision(params: ProvisionParams, transport: Transport, s
     setup: values(lines, "setup"),
     beads: value(lines, "beads") === "bootstrapped",
     warnings: values(lines, "warn"),
+    ...warning(result),
   }
 }
 
 // --- update ----------------------------------------------------------------
 
-export type UpdateResult = { ok: true; machine: string; updated: string[] } | Failure
+export type UpdateResult = { ok: true; machine: string; updated: string[]; cleanupWarning?: string } | Failure
 
 /** A host's name and machine id as the probe and the update script read them; empty when unknown. */
 export type Identity = { hostName: string; machineId: string }
@@ -177,11 +185,11 @@ export async function updateMachine(transport: Transport, request: UpdateRequest
     request.home.hostName,
     request.home.machineId,
   ]
-  const result = await transport.run(UPDATE_SCRIPT, args, { timeoutMs: UPDATE_TIMEOUT_MS, signal })
+  const result = await transport.run(UPDATE_SCRIPT, args, { timeoutMs: UPDATE_TIMEOUT_MS, signal, long: true })
   const lines = parseLines(result.stdout)
   const failed = failure(transport.machine, lines, result)
   if (failed !== undefined) return failed
-  return { ok: true, machine: transport.machine, updated: values(lines, "updated") }
+  return { ok: true, machine: transport.machine, updated: values(lines, "updated"), ...warning(result) }
 }
 
 // --- cleanup ---------------------------------------------------------------

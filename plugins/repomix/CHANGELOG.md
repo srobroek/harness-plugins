@@ -1,3 +1,9 @@
+## repomix [0.8.1](https://github.com/srobroek/harness-plugins/compare/repomix--v0.8.0...repomix--v0.8.1) (2026-12-05)
+
+### Bug Fixes
+
+* **lib:** settle a subprocess whose pipe a descendant holds, and verify cut-off mutations ([#342](https://github.com/srobroek/harness-plugins/issues/342)) ([8fd6bd8](https://github.com/srobroek/harness-plugins/commit/8fd6bd8df1c19fab2618a0965c620093aa1444c6))
+
 ## repomix [0.8.0](https://github.com/srobroek/harness-plugins/compare/repomix--v0.7.0...repomix--v0.8.0) (2026-12-02)
 
 ### Features

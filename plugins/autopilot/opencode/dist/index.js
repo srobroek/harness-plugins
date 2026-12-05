@@ -3553,6 +3553,7 @@ function parseId(stdout) {
     return;
   }
 }
+var FULL_HEAD = /^[0-9a-f]{40}$/;
 var MAX_REPROMPTS = 2;
 var MAX_REVIEWS_REPORTED = 20;
 var REVIEW_SWEEP = 25;
@@ -3647,6 +3648,20 @@ function applySetup(options, setup) {
   }
   return next;
 }
+function budgetOnly(options) {
+  const budget = options.forMs !== undefined || options.untilTime !== undefined || options.until !== undefined;
+  return budget && options.scope === undefined && options.full === undefined && options.allow === undefined && options.lanes === undefined;
+}
+function fixedSetupChanges(options, setup) {
+  const sameSet = (a, b) => [...new Set(a)].sort().join() === [...new Set(b)].sort().join();
+  const changed = [
+    ["scope", setup.scope !== undefined && setup.scope !== options.scope],
+    ["full", setup.full !== undefined && setup.full !== options.full],
+    ["lanes", setup.lanes !== undefined && setup.lanes !== options.lanes],
+    ["allow", setup.allow !== undefined && !sameSet(setup.allow, options.allow ?? [])]
+  ];
+  return changed.filter(([, differs]) => differs).map(([field]) => field);
+}
 function setupPrompt(runId, invocation, askFallback) {
   const given = JSON.stringify(invocation.options);
   const missing = invocation.missing.length ? invocation.missing.join(", ") : "none";
@@ -3674,6 +3689,7 @@ class Autopilot {
   #serial = new Map;
   #reported = new Set;
   #storageIssues = new Map;
+  #landGrants = new Map;
   constructor(host, deps = {}) {
     this.host = host;
     this.#run = deps.run ?? runCommand;
@@ -3782,6 +3798,7 @@ class Autopilot {
   }
   async#disarm(sessionID) {
     this.armed.delete(sessionID);
+    this.#landGrants.delete(sessionID);
     this.#ticks.stop(sessionID);
     await this.host.storage.remove(`armed/${sessionID}`);
   }
@@ -3789,10 +3806,10 @@ class Autopilot {
     const found = await this.#lineage(sessionID);
     return typeof found === "string" ? found : undefined;
   }
-  async#lineage(sessionID) {
+  async#lineage(sessionID, stopsAt = () => true) {
     let id = sessionID;
     for (let depth = 0;id && depth < 12; depth++) {
-      if (this.armed.has(id))
+      if (this.armed.has(id) && stopsAt(id))
         return id;
       let parent = this.activity.cachedParent(id);
       if (parent === undefined) {
@@ -3833,9 +3850,10 @@ class Autopilot {
     }
   }
   async runningFor(sessionID) {
-    const lead = await this.leadFor(sessionID);
-    return lead === undefined ? undefined : this.#runOf(lead);
+    const lead = await this.#lineage(sessionID, this.#enforces);
+    return typeof lead === "string" ? this.#runOf(lead) : undefined;
   }
+  #enforces = (lead) => this.#runOf(lead) !== undefined;
   #runOf(lead) {
     const armed = this.armed.get(lead);
     const dir = new RunDir(armed.root, armed.runId);
@@ -3848,7 +3866,7 @@ class Autopilot {
     return state?.phase === "running" || state?.phase === "stopping" ? { lead, dir, state } : undefined;
   }
   async#hookOutcome(sessionID) {
-    const lineage = await this.#lineage(sessionID);
+    const lineage = await this.#lineage(sessionID, this.#enforces);
     if (typeof lineage === "string") {
       const running = this.#runOf(lineage);
       return running ? { running } : undefined;
@@ -3902,16 +3920,16 @@ class Autopilot {
   async leadBusy(sessionID) {
     return this.host.busy(sessionID);
   }
-  async command(sessionID, text) {
+  async command(sessionID, text, attended = false) {
     try {
-      return await this.#command(sessionID, text);
+      return await this.#command(sessionID, text, attended);
     } catch (error) {
       if (error instanceof RunFileError || error instanceof RunLockBusy)
         return `autopilot: could not read or update the run: ${errorText(error)}`;
       throw error;
     }
   }
-  async#command(sessionID, text) {
+  async#command(sessionID, text, attended) {
     const invocation = parseInvocation(text);
     const directory = await this.#sessionDirectory(sessionID);
     const root = await autopilotRoot(directory, this.#run);
@@ -3921,8 +3939,11 @@ class Autopilot {
       return "autopilot: not a git repository; the run directory lives under the git common dir.";
     switch (invocation.kind) {
       case "start": {
-        if (this.armed.has(sessionID))
-          return "autopilot: this session already has a run; use /autopilot stop first.";
+        if (this.armed.has(sessionID)) {
+          if (budgetOnly(invocation.options))
+            return this.#extendFromCommand(sessionID, invocation.options, attended);
+          return "autopilot: this session already has a run; use /autopilot stop first, or change its budget with only --for, --until-time or --until.";
+        }
         if (invocation.options.allow?.includes("self-review") && this.host.reviews === undefined)
           return `autopilot: ${NO_SELF_REVIEW}`;
         const now = this.#now();
@@ -3931,6 +3952,10 @@ class Autopilot {
         dir.create();
         await dir.writeState(undefined, newRunState({ runId, sessionID, directory, options: invocation.options, scope: classifyScope(invocation.options.scope), now }));
         await this.#arm(sessionID, { runId, root });
+        if (attended && invocation.options.allow?.includes("merge") === true)
+          this.#landGrants.set(sessionID, { runId, root, armed: false });
+        else
+          this.#landGrants.delete(sessionID);
         return setupPrompt(runId, invocation, this.host.profile.askFallback);
       }
       case "stop": {
@@ -3943,6 +3968,7 @@ class Autopilot {
             return;
           if (state.phase === "running" || state.phase === "setup")
             await dir.writeState(state, { ...state, stopRequested: true });
+          this.#landGrants.delete(sessionID);
           return state.runId;
         });
         if (runId === undefined)
@@ -3964,6 +3990,7 @@ class Autopilot {
             if (armed.runId === state.runId && other !== sessionID)
               await this.#disarm(other);
           const resumed = await dir.writeState(state, { ...state, sessionID, phase: "running", tick: { kind: timer ? "fallback" : "none", token: randomUUID5() } });
+          this.#landGrants.delete(sessionID);
           await this.#arm(sessionID, { runId: state.runId, root });
           return { ok: true, state: resumed, ...state.tick.automationId ? { previous: state.tick.automationId } : {} };
         });
@@ -4042,8 +4069,9 @@ class Autopilot {
       return { done: true, stale: `run ${input.run ?? "?"} is not armed; this automation ends here` };
     if (!dir)
       return { error: "no autopilot run for this session; start one with /autopilot" };
+    const owned = input.action === "arm" && input.setup !== undefined ? await this.#owns(sessionID, dir) : true;
     try {
-      return await this.#exclusive(dir, () => this.#statusLocked(dir, input));
+      return await this.#exclusive(dir, () => this.#statusLocked(dir, input, owned));
     } catch (error) {
       if (error instanceof RunLockBusy)
         return { error: `run lock busy: ${error.message}; try again on the next tick` };
@@ -4067,7 +4095,11 @@ class Autopilot {
       this.#warn("could not journal an issue", { run: dir.runId, error: errorText(error) });
     }
   }
-  async#statusLocked(dir, input) {
+  async#owns(sessionID, dir) {
+    const lead = [...this.armed].find(([, armed]) => armed.runId === dir.runId && armed.root === dir.root)?.[0];
+    return lead !== undefined && await this.#lineage(sessionID) === lead;
+  }
+  async#statusLocked(dir, input, owned) {
     const state = dir.readState();
     if (!state)
       return { error: "no autopilot run for this session; start one with /autopilot" };
@@ -4078,7 +4110,7 @@ class Autopilot {
         return { done: true, stale };
     }
     if (action === "arm")
-      return this.#armRun(dir, state, input);
+      return this.#armRun(dir, state, input, owned);
     if (state.phase === "stopped")
       return { done: true, stopped: state.stopReason, summary: dir.summaryPath };
     if (state.phase === "stopping")
@@ -4120,23 +4152,10 @@ class Autopilot {
       return { ...out, done: true, prompt: `Autopilot is stopping: ${result.stop}. Call autopilot_status with action "stop" and reason "${result.stop}", then print the summary and end.` };
     return { ...out, prompt: tickPrompt(result) };
   }
-  async#armRun(dir, state, input) {
+  async#armRun(dir, state, input, owned) {
     const timer = this.host.profile.ticks === "timer";
-    if (state.phase === "running") {
-      let current = state;
-      if (timer) {
-        if (state.tick.kind !== "fallback" || state.tick.token === undefined)
-          current = await dir.writeState(state, { ...state, tick: { kind: "fallback", token: state.tick.token ?? randomUUID5() } });
-        this.#startFallback(current.sessionID, current.tick.token);
-        return { ok: true, phase: "running", tick: "timer", every: TICK_MS };
-      }
-      if (input.automation_id || state.tick.token === undefined)
-        current = await dir.writeState(state, {
-          ...state,
-          tick: { ...state.tick, token: state.tick.token ?? randomUUID5(), ...input.automation_id ? { kind: "automation", automationId: input.automation_id } : {} }
-        });
-      return { ok: true, phase: "running", automation: automationRequest(current.runId, current.deadline, bindingOf(current)) };
-    }
+    if (state.phase === "running")
+      return this.#rearmRunning(dir, state, input, owned);
     if (state.phase !== "setup")
       return { error: `run is ${state.phase}` };
     const options = applySetup(state.options, input.setup);
@@ -4162,6 +4181,7 @@ class Autopilot {
     };
     const first = tick(next, await this.snapshot(next, dir));
     const armed = await dir.writeState(state, { ...first.state, ticks: 0, idleTicks: 0 });
+    this.#armLandGrant(armed);
     dir.append({ ts: new Date(now).toISOString(), type: "action", summary: `armed: ${JSON.stringify(next.options)}` });
     if (timer) {
       this.#startFallback(armed.sessionID, armed.tick.token);
@@ -4175,7 +4195,194 @@ class Autopilot {
       next: 'Create the automation with tools.opencode.automation_create(automation), then call autopilot_status with action "arm" and automation_id. If creation fails, call action "fallback". No questions from now on.'
     };
   }
+  async#rearmRunning(dir, state, input, owned) {
+    if (input.setup !== undefined && !owned)
+      return { error: `run ${state.runId} does not belong to this session's lineage; only its lead or a session under it can change its budget` };
+    const extended = await this.#extendRun(dir, state, input.setup);
+    if ("error" in extended)
+      return extended;
+    let current = extended.state;
+    const dropped = extended.changed && this.#dropLandGrant(dir, current, "the budget changed through autopilot_status, not the /autopilot command");
+    const budget = extended.changed ? {
+      deadline: current.deadline === undefined ? null : new Date(current.deadline).toISOString(),
+      until: current.options.until ?? null,
+      ...dropped ? { merge: "the delivery_land merge grant was dropped; only /autopilot in this session's terminal can extend it" } : {}
+    } : {};
+    if (this.host.profile.ticks === "timer") {
+      if (current.tick.kind !== "fallback" || current.tick.token === undefined)
+        current = await dir.writeState(current, { ...current, tick: { kind: "fallback", token: current.tick.token ?? randomUUID5() } });
+      this.#startFallback(current.sessionID, current.tick.token);
+      return { ok: true, phase: "running", tick: "timer", every: TICK_MS, ...budget };
+    }
+    if (input.automation_id || current.tick.token === undefined)
+      current = await dir.writeState(current, {
+        ...current,
+        tick: { ...current.tick, token: current.tick.token ?? randomUUID5(), ...input.automation_id ? { kind: "automation", automationId: input.automation_id } : {} }
+      });
+    return {
+      ok: true,
+      phase: "running",
+      ...budget,
+      automation: automationRequest(current.runId, current.deadline, bindingOf(current)),
+      ...extended.changed && current.tick.automationId ? { next: `The budget changed: delete the tick automation ${current.tick.automationId}, create this one, then call autopilot_status with action "arm" and its automation_id.` } : {}
+    };
+  }
+  async#extendRun(dir, state, setup) {
+    if (!setup)
+      return { state, changed: false };
+    const armed = state.options;
+    const fixed = fixedSetupChanges(armed, setup);
+    if (setup.ledger !== undefined && setup.ledger.trim() !== "") {
+      const ledger = resolveLedger({ explicit: setup.ledger, scope: state.scope, directory: state.directory }, this.#ledgers);
+      if (!ledger.ok || ledger.ledger !== state.ledger)
+        fixed.push("ledger");
+    }
+    if (fixed.length)
+      return { error: `run ${state.runId} is running: only the budget (for, until_time) and until can change; ${fixed.join(", ")} differ from the armed values. Stop the run and start a new one to change them.` };
+    const budgetGiven = Boolean(setup.for || setup.until_time);
+    const options = applySetup(armed, { ...setup.for ? { for: setup.for } : {}, ...setup.until_time ? { until_time: setup.until_time } : {}, ...setup.until !== undefined ? { until: setup.until } : {} });
+    if ("error" in options)
+      return options;
+    const now = this.#now();
+    const deadline = !budgetGiven ? state.deadline : options.forMs !== undefined ? now + options.forMs : options.untilTime !== undefined ? deadlineAt(options.untilTime, now) : state.deadline;
+    const until = options.until;
+    if (deadline === state.deadline && until === armed.until)
+      return { state, changed: false };
+    const { deadline: _dropped, ...rest } = state;
+    const { forMs: _for, untilTime: _clock, ...kept } = armed;
+    const budget = budgetGiven ? options : armed;
+    const nextOptions = {
+      ...kept,
+      ...until !== undefined ? { until } : {},
+      ...budget.forMs !== undefined ? { forMs: budget.forMs } : {},
+      ...budget.untilTime !== undefined ? { untilTime: budget.untilTime } : {}
+    };
+    const next = { ...rest, options: nextOptions, ...deadline !== undefined ? { deadline } : {} };
+    const written = await dir.writeState(state, next);
+    const when = (at) => at === undefined ? "none" : new Date(at).toISOString();
+    dir.append({
+      ts: new Date(now).toISOString(),
+      type: "action",
+      summary: `budget changed while running: deadline ${when(state.deadline)} -> ${when(deadline)}${until !== armed.until ? `, until ${JSON.stringify(until ?? "")}` : ""}`
+    });
+    return { state: written, changed: true };
+  }
+  #armLandGrant(state) {
+    const grant = this.#landGrants.get(state.sessionID);
+    if (grant === undefined || grant.runId !== state.runId)
+      return;
+    if (!state.options.allow.includes("merge")) {
+      this.#landGrants.delete(state.sessionID);
+      return;
+    }
+    const { deadline: _old, ...kept } = grant;
+    this.#landGrants.set(state.sessionID, { ...kept, armed: true, ...state.deadline !== undefined ? { deadline: state.deadline } : {} });
+  }
+  async#extendFromCommand(sessionID, options, attended) {
+    const dir = this.#dirFor(sessionID, undefined);
+    if (!dir)
+      return "autopilot: no run in this session.";
+    const setup = {
+      ...options.forMs !== undefined ? { for: `${Math.round(options.forMs / 1000)}s` } : {},
+      ...options.untilTime !== undefined ? { until_time: options.untilTime } : {},
+      ...options.until !== undefined ? { until: options.until } : {}
+    };
+    const extended = await this.#exclusive(dir, async () => {
+      const state = dir.readState();
+      if (state?.phase !== "running")
+        return { error: `run ${dir.runId} is ${state?.phase ?? "missing"}, not running; its budget can change only while it runs` };
+      const result = await this.#extendRun(dir, state, setup);
+      if (!("error" in result) && result.changed)
+        this.#extendLandGrant(dir, result.state, attended);
+      return result;
+    });
+    if ("error" in extended)
+      return `autopilot: ${extended.error}`;
+    const state = extended.state;
+    if (!extended.changed)
+      return `autopilot: run ${state.runId} already has that budget; nothing changed.`;
+    const deadline = state.deadline === undefined ? "none" : new Date(state.deadline).toISOString();
+    const merge = this.#landGrants.get(sessionID)?.runId === state.runId ? " The delivery_land merge grant now runs to the new deadline." : "";
+    const next = this.host.profile.ticks === "timer" ? "The timer ticks go on." : `Delete the tick automation${state.tick.automationId ? ` ${state.tick.automationId}` : ""}, create tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, state.deadline, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id.`;
+    return `Autopilot run ${state.runId} budget changed: deadline ${deadline}, until ${JSON.stringify(state.options.until ?? "")}.${merge} ${next}`;
+  }
+  #dropLandGrant(dir, state, why) {
+    const grant = this.#landGrants.get(state.sessionID);
+    if (grant === undefined || grant.runId !== state.runId)
+      return false;
+    this.#landGrants.delete(state.sessionID);
+    dir.append({ ts: new Date(this.#now()).toISOString(), type: "action", summary: `delivery_land merge grant dropped: ${why}` });
+    return true;
+  }
+  #extendLandGrant(dir, state, attended) {
+    const grant = this.#landGrants.get(state.sessionID);
+    if (grant === undefined || grant.runId !== state.runId)
+      return;
+    if (!attended) {
+      this.#dropLandGrant(dir, state, "the budget change did not come from this session's terminal");
+      return;
+    }
+    if (!grant.armed || grant.deadline !== undefined && this.#now() >= grant.deadline) {
+      this.#dropLandGrant(dir, state, "its budget had already ended, and an ended grant is not revived");
+      return;
+    }
+    this.#armLandGrant(state);
+  }
+  async landDecision(request) {
+    const outcome = await this.#hookOutcome(request.sessionID);
+    if (!outcome)
+      return { effect: "none" };
+    const asked = `${request.host}/${request.resource}@${request.head}`.slice(0, 300);
+    const deny = (dirs, why) => {
+      for (const dir of dirs) {
+        try {
+          dir.append({ ts: new Date(this.#now()).toISOString(), type: "blocker", summary: "delivery_land merge denied", evidence: `${asked}: ${why}`.slice(0, 300) });
+        } catch (error) {
+          this.#warn("could not journal a denied delivery_land", { run: dir.runId, error: errorText(error) });
+        }
+      }
+      const runId = dirs.length === 1 ? dirs[0]?.runId : undefined;
+      return { effect: "deny", message: `autopilot refused delivery_land of ${asked} while the run is unattended: ${why}; logged as a blocker for the user`, ...runId ? { runId } : {} };
+    };
+    if ("unknown" in outcome)
+      return deny(outcome.unknown, "the session lineage could not be read");
+    const { running } = outcome;
+    if (!running.state)
+      return deny([running.dir], `the run state is unreadable (${running.unreadable})`);
+    const refusal = this.#landRefusal(request, running.lead, running.dir, running.state);
+    if (refusal !== undefined)
+      return deny([running.dir], refusal);
+    try {
+      running.dir.append({ ts: new Date(this.#now()).toISOString(), type: "action", summary: "delivery_land merge allowed under --allow merge", evidence: asked });
+    } catch (error) {
+      return { effect: "deny", message: `autopilot could not journal the delivery_land merge of ${asked} (${errorText(error)})`, runId: running.dir.runId };
+    }
+    return { effect: "allow", runId: running.dir.runId };
+  }
+  #landRefusal(request, lead, dir, state) {
+    const grant = this.#landGrants.get(request.sessionID);
+    if (lead !== request.sessionID)
+      return "the run was armed by another session, and only the session that typed --allow merge can grant this merge";
+    if (grant === undefined || grant.runId !== dir.runId || grant.root !== dir.root || !grant.armed)
+      return "this run was not started with --allow merge from this pi session's terminal";
+    if (state.phase !== "running" || state.stopRequested === true)
+      return "the run is stopping";
+    if (!state.options.allow.includes("merge"))
+      return "the run's grants do not include merge";
+    if (grant.deadline !== undefined && this.#now() >= grant.deadline)
+      return `the run's budget ended at ${new Date(grant.deadline).toISOString()}`;
+    if (request.merge === null)
+      return "only a merge is granted, not a landing that writes no merge";
+    if (request.setupAutoDelete)
+      return "the merge grant does not cover enabling deletion-on-merge";
+    if (!FULL_HEAD.test(request.head))
+      return `the head ${JSON.stringify(request.head)} is not one full commit id`;
+    if (!request.approvalVerified || !request.checksVerified)
+      return "the landing did not require an approval and green checks for this head (requireApproval and requireGreenChecks)";
+    return;
+  }
   async#beginStop(dir, state, reason) {
+    this.#landGrants.delete(state.sessionID);
     const now = this.#now();
     const fresh = await this.#readBeads(state);
     const beads = fresh.ok ? countBeads(fresh, state.scope) : state.beads;
@@ -4701,7 +4908,7 @@ class Autopilot {
   async idle(sessionID) {
     if (!this.armed.has(sessionID))
       return;
-    const running = await this.runningFor(sessionID);
+    const running = this.#runOf(sessionID);
     if (!running?.state)
       return;
     const messages = await this.host.messages(sessionID).catch(() => []);
@@ -4721,7 +4928,7 @@ class Autopilot {
   async compacted(sessionID) {
     if (!this.armed.has(sessionID))
       return;
-    const running = await this.runningFor(sessionID);
+    const running = this.#runOf(sessionID);
     if (!running)
       return;
     const status = await this.status(sessionID, { action: "status" });
@@ -4736,9 +4943,9 @@ class Autopilot {
 
 // plugins/autopilot/shared/tools.ts
 var STATUS_DESCRIPTION = `Autopilot run state: rebuilds it from beads, git, child sessions and the journal, evaluates stop conditions.
-` + 'action "status" (default) reports; "arm" ends setup with the answered values and returns the tick automation to create; ' + '"tick" is what the automation calls; "fallback" starts the in-process timer when automation_create failed; "stop" ends the run, writes summary.md and the handoff bead.';
+` + 'action "status" (default) reports; "arm" ends setup with the answered values and returns the tick automation to create (on a running run it changes only the budget and until); ' + '"tick" is what the automation calls; "fallback" starts the in-process timer when automation_create failed; "stop" ends the run, writes summary.md and the handoff bead.';
 var TIMER_STATUS_DESCRIPTION = `Autopilot run state: rebuilds it from beads, git and the journal, evaluates stop conditions.
-` + 'action "status" (default) reports; "arm" ends setup with the answered values and starts the 4-minute tick; ' + '"tick" is what the tick calls; "fallback" restarts the tick; "stop" ends the run, writes summary.md and the handoff bead.';
+` + 'action "status" (default) reports; "arm" ends setup with the answered values and starts the 4-minute tick (on a running run it changes only the budget and until); ' + '"tick" is what the tick calls; "fallback" restarts the tick; "stop" ends the run, writes summary.md and the handoff bead.';
 var LOG_DESCRIPTION = "Append one validated entry (decision, blocker, issue, ambiguity, stop, progress, action) to the autopilot journal.";
 var MERGE_DESCRIPTION = `Merge one PR at one reviewed head, under --allow merge.
 ` + "Requires green checks and an approval for the exact SHA: an APPROVED review by another account, or a PR comment by the author whose first line is 'VERDICT: APPROVE' and that names the SHA. Merges only if the head is still that SHA.";

@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { EMPTY_TREE, hardenedGitEnv } from "@srobroek/opencode-lib/safe-git"
 import {
   branchName,
+  confirmedAbsent,
   createArgs,
   createStrategy,
   failureMessage,
@@ -164,6 +165,102 @@ describe("strategy", () => {
   })
 })
 
+describe("strategy with wt output a process it started kept open", () => {
+  const cutOff = (exitCode: number, stdout = ""): RunResult => ({
+    code: 1,
+    stdout,
+    stderr: `wt exited ${exitCode}, but a process it started kept its output open; the output is incomplete`,
+    incomplete: { exitCode },
+  })
+  const input = { sourceDirectory: "/repo", directory: "/s/brave-cabin", branch: "main" }
+
+  test("create: an exit 0 whose reported worktree exists succeeds", async () => {
+    const seen: string[] = []
+    const exists = async (directory: string) => {
+      seen.push(directory)
+      return true
+    }
+    const strategy = createStrategy({ run: fakeRunner({ "wt switch": cutOff(0, SWITCH_JSON) }).run, error, exists })
+    expect(await strategy.create(input, { signal })).toEqual({ directory: "/wt/repo/brave-cabin" })
+    expect(seen).toEqual(["/wt/repo/brave-cabin"])
+  })
+
+  test.each([
+    ["the reported worktree is missing", SWITCH_JSON],
+    ["the output names no worktree", '{"action":"crea'],
+  ])("create: an exit 0 where %s is unverified, not failed", async (_name, stdout) => {
+    const strategy = createStrategy({ run: fakeRunner({ "wt switch": cutOff(0, stdout) }).run, error, exists: async () => false })
+    const failure = strategy.create(input, { signal })
+    await expect(failure).rejects.toThrow("wt switch unverified: it exited 0, but a process it started kept its output open, and no worktree it reported for /s/brave-cabin exists")
+  })
+
+  test("create: a nonzero exit fails as usual", async () => {
+    const strategy = createStrategy({ run: fakeRunner({ "wt switch": cutOff(1) }).run, error, exists: async () => true })
+    await expect(strategy.create(input, { signal })).rejects.toThrow("wt switch failed (exit 1)")
+  })
+
+  test("remove: an exit 0 whose worktree is confirmed gone succeeds", async () => {
+    const seen: string[] = []
+    const absent = async (path: string) => {
+      seen.push(path)
+      return true
+    }
+    const strategy = createStrategy({ run: fakeRunner({ "wt remove": cutOff(0) }).run, error, exists: async () => true, absent })
+    await strategy.remove({ directory: "/wt/x", force: false }, { signal })
+    expect(seen).toEqual(["/wt/x"])
+  })
+
+  test("remove: an exit 0 whose worktree is not confirmed gone is unverified and names the path", async () => {
+    const strategy = createStrategy({
+      run: fakeRunner({ "wt remove": cutOff(0) }).run,
+      error,
+      exists: async () => true,
+      absent: async () => false,
+    })
+    const failure = strategy.remove({ directory: "/wt/x", force: false }, { signal })
+    await expect(failure).rejects.toThrow(
+      "wt remove unverified: it exited 0, but a process it started kept its output open, and /wt/x is not confirmed gone",
+    )
+    await expect(failure).rejects.toMatchObject({ forceRequired: undefined })
+  })
+
+  test("remove: a nonzero exit fails as usual", async () => {
+    const strategy = createStrategy({ run: fakeRunner({ "wt remove": cutOff(1) }).run, error, exists: async () => true })
+    await expect(strategy.remove({ directory: "/wt/x", force: false }, { signal })).rejects.toThrow("wt remove failed (exit 1)")
+  })
+})
+
+describe("confirmedAbsent", () => {
+  test("ENOENT and ENOTDIR confirm absence; a present path or a stat that fails otherwise does not", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "worktrunk-absent-"))
+    const locked = join(dir, "locked")
+    try {
+      await writeFile(join(dir, "file"), "")
+      await mkdir(join(locked, "inner"), { recursive: true })
+      expect(await confirmedAbsent(join(dir, "missing"))).toBe(true)
+      expect(await confirmedAbsent(join(dir, "file", "child"))).toBe(true)
+      expect(await confirmedAbsent(dir)).toBe(false)
+      // A directory that cannot be searched: stat of its entry fails with EACCES, so the entry's state is unknown.
+      await chmod(locked, 0o000)
+      let denied: string | undefined
+      try {
+        await stat(join(locked, "inner"))
+      } catch (error) {
+        denied = (error as NodeJS.ErrnoException).code
+      }
+      // Root ignores the mode; the EACCES case only holds where the kernel enforces it.
+      if (denied === "EACCES") expect(await confirmedAbsent(join(locked, "inner"))).toBe(false)
+    } finally {
+      try {
+        await chmod(locked, 0o700)
+      } catch {
+        // Never created; nothing to unlock.
+      }
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe("spawnRunner", () => {
   test("captures exit code and both streams", async () => {
     const result = await spawnRunner(["/bin/sh", "-c", "echo out; echo err >&2; exit 3"], signal)
@@ -174,6 +271,30 @@ describe("spawnRunner", () => {
     const pending = spawnRunner(["/bin/sleep", "30"], controller.signal)
     setTimeout(() => controller.abort(), 50)
     await expect(pending).rejects.toBeDefined()
+  }, 60_000)
+  test("a process that keeps the output open leaves code 1 and carries the exit code apart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "worktrunk-incomplete-"))
+    const stop = join(dir, "stop")
+    const done = join(dir, "done")
+    try {
+      // The descendant holds stdout and stderr until the test creates `stop` (or about 60 s pass), then exits by itself.
+      const hold = `{ i=0; while [ ! -e "${stop}" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; : > "${done}"; } &`
+      const result = await spawnRunner(["/bin/sh", "-c", `echo out; ${hold} exit 0`], signal)
+      expect(result).toEqual({
+        code: 1,
+        stdout: "out\n",
+        stderr: "\n/bin/sh exited 0, but a process it started kept its output open; the output is incomplete",
+        incomplete: { exitCode: 0 },
+      })
+    } finally {
+      try {
+        await writeFile(stop, "")
+      } catch {
+        // The descendant ends on its own count.
+      }
+      for (let i = 0; i < 200 && !(await Bun.file(done).exists()); i++) await Bun.sleep(50)
+      await rm(dir, { recursive: true, force: true })
+    }
   }, 60_000)
 })
 

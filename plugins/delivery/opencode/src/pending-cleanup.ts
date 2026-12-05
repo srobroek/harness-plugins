@@ -65,7 +65,7 @@ import {
   writeLanding,
 } from "@srobroek/opencode-lib/worktree-claims"
 import { holdsState, type LockOptions, lockedWorktreeRead, lockedWorktreeRemoval, lockedWrite } from "@srobroek/opencode-lib/worktree-locks"
-import { ownershipDeferral } from "./auto-cleanup.ts"
+import { ownershipDeferral, PARTLY_REMOVED_NOTE } from "./auto-cleanup.ts"
 import {
   CLEANUP_BOUNDS,
   type CleanupDeps,
@@ -163,7 +163,7 @@ export function nudgeText(receipt: LandingReceipt, receiptPath: string, clone?: 
 
 /** What the session is told when delivery's own retry stopped part-way through a removal. Pure. */
 export function partlyRemovedText(receipt: Pick<LandingReceipt, "pr" | "worktree">, notes: readonly string[]): string {
-  return `<system-reminder>delivery cleanup of PR #${receipt.pr.number}: removal attempted, partly removed, unverified: ${receipt.worktree.path ?? ""}. ${notes.join("; ")}. Delivery does not retry it; the landing receipt stays the receipt of record.</system-reminder>`
+  return `<system-reminder>delivery cleanup of PR #${receipt.pr.number}: removal attempted, partly removed, unverified: ${receipt.worktree.path ?? ""}. ${notes.join("; ")}. ${PARTLY_REMOVED_NOTE}</system-reminder>`
 }
 
 /** Pending receipts: not cleaned, not superseded by a later receipt. Pure. */

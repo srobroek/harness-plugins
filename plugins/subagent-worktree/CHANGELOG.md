@@ -1,3 +1,21 @@
+## subagent-worktree [0.9.13](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.12...subagent-worktree--v0.9.13) (2026-12-05)
+
+### Bug Fixes
+
+* **subagent-worktree:** release lanes of stopped writers without deleting their sessions ([#333](https://github.com/srobroek/harness-plugins/issues/333)) ([5e91fc7](https://github.com/srobroek/harness-plugins/commit/5e91fc707f9d581b6a742cc79f986753931e2b70))
+
+## subagent-worktree [0.9.12](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.11...subagent-worktree--v0.9.12) (2026-12-05)
+
+### Bug Fixes
+
+* **lib:** settle a subprocess whose pipe a descendant holds, and verify cut-off mutations ([#342](https://github.com/srobroek/harness-plugins/issues/342)) ([8fd6bd8](https://github.com/srobroek/harness-plugins/commit/8fd6bd8df1c19fab2618a0965c620093aa1444c6))
+
+## subagent-worktree [0.9.11](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.10...subagent-worktree--v0.9.11) (2026-12-05)
+
+### Bug Fixes
+
+* **subagent-worktree:** log an event stream fault instead of treating it as end of stream ([#340](https://github.com/srobroek/harness-plugins/issues/340)) ([2f6390d](https://github.com/srobroek/harness-plugins/commit/2f6390dcd1aa8a73da68ef541968203b81c03e8f))
+
 ## subagent-worktree [0.9.10](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.9...subagent-worktree--v0.9.10) (2026-12-05)
 
 ### Bug Fixes

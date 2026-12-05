@@ -130,7 +130,7 @@ export function countFindings(json: unknown): number | null {
 export type ScanResult = {
   ok: boolean
   /** clean (exit 0), findings (exit 2), unscanned (exit 1), or why no detector verdict exists. */
-  status: "clean" | "findings" | "unscanned" | "failed" | "timeout" | "aborted" | "lost"
+  status: "clean" | "findings" | "unscanned" | "failed" | "timeout" | "aborted" | "lost" | "incomplete"
   exitCode?: number
   findings: number | null
   text: string
@@ -155,7 +155,9 @@ export function interpretScan(run: SupervisedRun, timeoutSeconds: number): ScanR
         ? `impeccable detect did not finish within ${timeoutSeconds}s and was killed`
         : run.kind === "aborted"
           ? "impeccable detect was cancelled"
-          : "impeccable detect ended without an exit status"
+          : run.kind === "incomplete"
+            ? `impeccable detect exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`
+            : "impeccable detect ended without an exit status"
     return { ok: false, status: run.kind, findings: null, text: [why, stderr].filter(Boolean).join("\n") }
   }
   const stdout = run.stdout.trim()

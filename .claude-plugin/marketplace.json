@@ -12,7 +12,7 @@
       "name": "agent-reviewer",
       "description": "A security review skill: trace untrusted input to sinks, tag CWE ids and check cross-boundary dispatch.",
       "source": "./plugins/agent-reviewer/claude",
-      "version": "0.19.5",
+      "version": "0.19.6",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/agent-reviewer",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -48,7 +48,7 @@
       "name": "beads",
       "description": "Beads issue tracking: bd prime session context, shell gates on bd, git and gh commands, store pinning and the Beads skills.",
       "source": "./plugins/beads/claude",
-      "version": "2.6.2",
+      "version": "2.6.3",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/beads",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -84,7 +84,7 @@
       "name": "design",
       "description": "UI and UX design skills: design-system audit, DESIGN.md, rendered-surface review, accessibility audit, motion, microcopy, prototypes, and wireframes.",
       "source": "./plugins/design/claude",
-      "version": "0.14.3",
+      "version": "0.14.4",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/design",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -174,7 +174,7 @@
       "name": "repomix",
       "description": "Pack a local or remote repo into one file with repomix for bulk context: external repos, module packs and version diffs.",
       "source": "./plugins/repomix/claude",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/repomix",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -201,7 +201,7 @@
       "name": "trunk-dev",
       "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
       "source": "./plugins/trunk-dev/claude",
-      "version": "2.1.0",
+      "version": "2.1.1",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/trunk-dev",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -210,7 +210,7 @@
       "name": "worktrunk",
       "description": "Worktrunk (wt) skills: work in linked worktrees and run deterministic preflight checks before an agent run or merge.",
       "source": "./plugins/worktrunk/claude",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/worktrunk",
       "repository": "https://github.com/srobroek/harness-plugins"

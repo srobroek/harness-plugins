@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { createEventBus, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { type AutopilotDecision, type AutopilotLandRequest, autopilotDecision } from "@srobroek/opencode-lib/autopilot-authorize"
+import { withLease } from "@srobroek/opencode-lib/lease-lock"
 import type { SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import type { HostStorage, Json, WriteLock } from "../shared/autopilot.ts"
 import { LOG_INPUT_SCHEMA } from "../shared/journal.ts"
@@ -33,6 +35,7 @@ function fakePi() {
     registerCommand: (name: string, options: Command) => commands.set(name, options),
     sendUserMessage: (text: string, options?: unknown) => userMessages.push({ text, ...(options === undefined ? {} : { options }) }),
     sendMessage: (message: (typeof messages)[number]["message"], options?: (typeof messages)[number]["options"]) => messages.push({ message, ...(options === undefined ? {} : { options }) }),
+    events: createEventBus(),
   } as unknown as ExtensionAPI
   /** Run every handler for `name` in order, as pi does; the first block wins. */
   const emit = async (name: string, event: unknown, ctx: unknown): Promise<unknown> => {
@@ -46,7 +49,7 @@ function fakePi() {
   return { pi, tools, commands, userMessages, messages, emit }
 }
 
-type Session = { id: string; file?: string; parentSession?: string; idle?: boolean; branch?: unknown[]; hasUI?: boolean; confirm?: boolean }
+type Session = { id: string; file?: string; parentSession?: string; idle?: boolean; branch?: unknown[]; hasUI?: boolean; confirm?: boolean; mode?: string }
 
 const REPO = "/repo"
 
@@ -54,6 +57,7 @@ function ctxFor(session: Session) {
   return {
     cwd: REPO,
     hasUI: session.hasUI ?? false,
+    mode: session.mode ?? (session.hasUI === true ? "tui" : "print"),
     ui: { notify: () => {}, confirm: async () => session.confirm ?? false },
     isIdle: () => session.idle ?? true,
     sessionManager: {
@@ -124,7 +128,7 @@ type Setup = ReturnType<typeof fakePi> & { pilot: ReturnType<typeof setupAutopil
 let started: Setup[]
 
 /** One extension runtime on `session`, started as pi starts it. */
-async function start(session: Session = LEAD, storage: HostStorage = fileStorage(agentStore)): Promise<Setup> {
+async function start(session: Session = LEAD, storage: HostStorage = fileStorage(agentStore), now?: () => number): Promise<Setup> {
   const fake = fakePi()
   const warnings: string[] = []
   const pilot = setupAutopilotPi(fake.pi, {
@@ -136,6 +140,7 @@ async function start(session: Session = LEAD, storage: HostStorage = fileStorage
     ticks: new Ticks(clock),
     readPauseMs: 0,
     warn: (message) => void warnings.push(message),
+    ...(now === undefined ? {} : { now }),
   })
   await fake.emit("session_start", { type: "session_start", reason: "startup" }, ctxFor(session))
   const setup = { ...fake, pilot, warnings }
@@ -370,6 +375,228 @@ describe("autopilot_merge authorization", () => {
     const setup = await start()
     await armed(setup, { allow: ["merge"] })
     expect((await tool(setup, "autopilot_merge", params)).text).toContain("refused: the PR's base branch is unreadable")
+  })
+})
+
+describe("delivery_land merges asked on the event bus", () => {
+  const TERMINAL: Session = { ...LEAD, hasUI: true, mode: "tui" }
+  const HEAD = "c".repeat(40)
+  const land = (overrides: Partial<AutopilotLandRequest> = {}): AutopilotLandRequest => ({
+    sessionID: LEAD.id,
+    host: "github.com",
+    resource: "owner/repo#17",
+    head: HEAD,
+    merge: "squash",
+    setupAutoDelete: false,
+    approvalVerified: true,
+    checksVerified: true,
+    ...overrides,
+  })
+  const ask = (setup: Setup, overrides: Partial<AutopilotLandRequest> = {}): Promise<AutopilotDecision> => autopilotDecision(setup.pi.events, land(overrides))
+  /** Start the run with `args` from `session`, then arm it with `answers`. */
+  const run = async (setup: Setup, args: string, session: Session, answers: Record<string, unknown> = {}) => {
+    await command(setup, args, session)
+    return (await tool(setup, "autopilot_status", { action: "arm", setup: { scope: "p-1", full: false, lanes: 3, until: "", ...answers } })).details
+  }
+  const denied = () => journal().filter((entry) => entry.type === "blocker" && entry.summary === "delivery_land merge denied")
+
+  test("unarmed: with no run the answer is none, so delivery asks the user", async () => {
+    const setup = await start()
+    expect(await ask(setup)).toEqual({ effect: "none" })
+    await command(setup, "--for 2h --allow merge", TERMINAL)
+    // Still in setup: nothing is enforced yet.
+    expect(await ask(setup)).toEqual({ effect: "none" })
+  })
+
+  test("allow: --allow merge typed in this session's terminal covers a verified merge of one exact head, journaled", async () => {
+    const setup = await start()
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    expect(await ask(setup)).toEqual({ effect: "allow", runId: expect.any(String) })
+    expect(journal().some((entry) => entry.summary === "delivery_land merge allowed under --allow merge" && entry.evidence === `github.com/owner/repo#17@${HEAD}`)).toBe(true)
+  })
+
+  test("deny: a run without the command-line grant, or one given over RPC or only in the setup answers, is refused and journaled", async () => {
+    const plain = await start()
+    await run(plain, "--for 2h --allow none", TERMINAL)
+    const refused = await ask(plain)
+    expect(refused).toMatchObject({ effect: "deny", message: expect.stringContaining("not started with --allow merge from this pi session's terminal") })
+    expect(denied()).toHaveLength(1)
+
+    const overRpc = await start()
+    await command(overRpc, "stop", TERMINAL)
+    await tool(overRpc, "autopilot_status", { action: "stop" })
+    await run(overRpc, "--for 2h --allow merge", { ...LEAD, hasUI: true, mode: "rpc" })
+    expect((await ask(overRpc)).effect).toBe("deny")
+
+    const answered = await start()
+    await command(answered, "stop", TERMINAL)
+    await tool(answered, "autopilot_status", { action: "stop" })
+    // The model relays setup answers, so a merge grant that only they carry does not cover delivery_land.
+    await run(answered, "--for 2h", TERMINAL, { allow: ["merge"] })
+    expect(state().options.allow).toEqual(["merge"])
+    expect((await ask(answered)).effect).toBe("deny")
+  })
+
+  test("deny: setup answers that drop merge, a child session, deletion-on-merge and an unverified landing are refused", async () => {
+    const dropped = await start()
+    await run(dropped, "--for 2h --allow merge", TERMINAL, { allow: [] })
+    expect((await ask(dropped)).effect).toBe("deny")
+
+    const setup = await start()
+    await command(setup, "stop", TERMINAL)
+    await tool(setup, "autopilot_status", { action: "stop" })
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    expect((await ask(setup, { sessionID: CHILD.id })).effect).toBe("deny")
+    expect(await ask(setup, { setupAutoDelete: true })).toMatchObject({ effect: "deny", message: expect.stringContaining("deletion-on-merge") })
+    expect(await ask(setup, { checksVerified: false })).toMatchObject({ effect: "deny", message: expect.stringContaining("requireGreenChecks") })
+    expect(await ask(setup, { approvalVerified: false })).toMatchObject({ effect: "deny", message: expect.stringContaining("requireApproval") })
+    expect(await ask(setup)).toEqual({ effect: "allow", runId: expect.any(String) })
+  })
+
+  test("wrong head: a head that is not one full commit id is refused", async () => {
+    const setup = await start()
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    expect(await ask(setup, { head: "c".repeat(12) })).toMatchObject({ effect: "deny", message: expect.stringContaining("not one full commit id") })
+    expect(await ask(setup, { head: `${"C".repeat(40)}` })).toMatchObject({ effect: "deny" })
+    expect(denied()).toHaveLength(2)
+  })
+
+  test("expired: past the run's budget, and once a stop is requested, the grant no longer covers a merge", async () => {
+    let now = Date.parse("2026-12-05T10:00:00Z")
+    const setup = await start(LEAD, fileStorage(agentStore), () => now)
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    now += 60 * 60 * 1000
+    expect((await ask(setup)).effect).toBe("allow")
+    now += 61 * 60 * 1000
+    expect(await ask(setup)).toMatchObject({ effect: "deny", message: expect.stringContaining("budget ended at 2026-12-05T12:00:00.000Z") })
+
+    await command(setup, "stop", TERMINAL)
+    expect(await ask(setup)).toMatchObject({ effect: "deny", message: expect.stringContaining("not started with --allow merge") })
+  })
+
+  test("lineage: a child's own run in setup does not hide the running lead's rules from it", async () => {
+    const lead = await start()
+    await run(lead, "--for 2h --allow merge", TERMINAL)
+    const child = await start(CHILD)
+    const said = await command(child, "--for 2h --allow merge", { ...CHILD, hasUI: true, mode: "tui" })
+    expect(child.pilot.armed.has(CHILD.id)).toBe(true)
+    expect(said).not.toContain("already has a run")
+    // The child's entry is still in setup and enforces nothing, so the lead's running run decides.
+    expect(await ask(child, { sessionID: CHILD.id })).toMatchObject({ effect: "deny", message: expect.stringContaining("armed by another session") })
+    expect(await child.emit("tool_call", askCall(), ctxFor(CHILD))).toEqual({ block: true, reason: DENY_QUESTION })
+  })
+
+  test("a budget change queued behind the run lock past the grant's deadline does not revive the grant", async () => {
+    let now = Date.parse("2026-12-05T10:00:00Z")
+    const setup = await start(LEAD, fileStorage(agentStore), () => now)
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    now = Date.parse("2026-12-05T11:59:00Z")
+    let pending: Promise<string> | undefined
+    const lease = await withLease(join(latest(), "run.lock"), { owner: "test/holder", waitMs: 5_000 }, async () => {
+      pending = command(setup, "--for 2h", TERMINAL)
+      // The command waits for this lease while the grant's deadline passes.
+      await Bun.sleep(300)
+      now = Date.parse("2026-12-05T12:01:00Z")
+    })
+    expect(lease.kind).toBe("done")
+    const said = await (pending as Promise<string>)
+    expect(said).toContain("budget changed")
+    expect(said).not.toContain("merge grant now runs")
+    expect(await ask(setup)).toMatchObject({ effect: "deny", message: expect.stringContaining("not started with --allow merge") })
+  })
+
+  test("a budget change the user types as /autopilot in this terminal carries the merge grant to the new deadline", async () => {
+    let now = Date.parse("2026-12-05T10:00:00Z")
+    const setup = await start(LEAD, fileStorage(agentStore), () => now)
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    now += 90 * 60 * 1000
+    const said = await command(setup, "--for 2h", TERMINAL)
+    expect(said).toContain("deadline 2026-12-05T13:30:00.000Z")
+    expect(said).toContain("merge grant now runs to the new deadline")
+    now += 60 * 60 * 1000
+    expect((await ask(setup)).effect).toBe("allow")
+    // Any other field on the command line is not a budget change.
+    expect(await command(setup, "--for 2h --allow merge", TERMINAL)).toContain("already has a run")
+  })
+
+  test("a budget change through the model tool extends the run but drops the merge grant", async () => {
+    let now = Date.parse("2026-12-05T10:00:00Z")
+    const setup = await start(LEAD, fileStorage(agentStore), () => now)
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    now += 30 * 60 * 1000
+    const rearmed = (await tool(setup, "autopilot_status", { action: "arm", setup: { for: "4h" } })).details
+    expect(rearmed).toMatchObject({ ok: true, deadline: "2026-12-05T14:30:00.000Z", merge: expect.stringContaining("dropped") })
+    expect(await ask(setup)).toMatchObject({ effect: "deny", message: expect.stringContaining("not started with --allow merge") })
+    expect(journal().some((entry) => entry.summary.startsWith("delivery_land merge grant dropped"))).toBe(true)
+    // A later terminal extension does not bring it back either.
+    await command(setup, "--for 4h", TERMINAL)
+    expect((await ask(setup)).effect).toBe("deny")
+  })
+
+  test("a budget change over RPC, or after the grant ended, extends the run and leaves the grant dead", async () => {
+    let now = Date.parse("2026-12-05T10:00:00Z")
+    const rpc = await start(LEAD, fileStorage(agentStore), () => now)
+    await run(rpc, "--for 2h --allow merge", TERMINAL)
+    expect(await command(rpc, "--for 4h", { ...LEAD, hasUI: true, mode: "rpc" })).not.toContain("merge grant now runs")
+    expect((await ask(rpc)).effect).toBe("deny")
+    await command(rpc, "stop", TERMINAL)
+    await tool(rpc, "autopilot_status", { action: "stop" })
+
+    await run(rpc, "--for 2h --allow merge", TERMINAL)
+    now += 121 * 60 * 1000
+    expect((await ask(rpc)).effect).toBe("deny")
+    const said = await command(rpc, "--for 2h", TERMINAL)
+    expect(said).toContain("budget changed")
+    expect(said).not.toContain("merge grant now runs")
+    expect(await ask(rpc)).toMatchObject({ effect: "deny", message: expect.stringContaining("not started with --allow merge") })
+  })
+
+  test("a budget change needs the run to belong to the caller's lineage", async () => {
+    const setup = await start(LEAD, fileStorage(agentStore))
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    const runId = (JSON.parse(readFileSync(join(latest(), "state.json"), "utf8")) as { runId: string }).runId
+    const before = (JSON.parse(readFileSync(join(latest(), "state.json"), "utf8")) as { deadline?: number }).deadline
+    const foreign = (await tool(setup, "autopilot_status", { action: "arm", run: runId, setup: { for: "8h" } }, OTHER)).details
+    expect(foreign.error as string).toContain("does not belong to this session's lineage")
+    expect((JSON.parse(readFileSync(join(latest(), "state.json"), "utf8")) as { deadline?: number }).deadline).toBe(before)
+    expect((await ask(setup)).effect).toBe("allow")
+    // A child of the lead is in its lineage, and as the model tool its change drops the grant.
+    expect((await tool(setup, "autopilot_status", { action: "arm", run: runId, setup: { for: "8h" } }, CHILD)).details).toMatchObject({ ok: true })
+    expect((await ask(setup)).effect).toBe("deny")
+  })
+
+  test("a resumed run's grants come from its state file, so they never cover delivery_land", async () => {
+    const first = await start()
+    await run(first, "--for 2h --allow merge", TERMINAL)
+    await first.emit("session_shutdown", { type: "session_shutdown", reason: "quit" }, ctxFor(LEAD))
+    const second = await start()
+    expect((await ask(second)).effect).toBe("deny")
+    await command(second, "resume", TERMINAL)
+    expect((await ask(second)).effect).toBe("deny")
+  })
+})
+
+describe("arming a running run again", () => {
+  test("a new budget replaces the deadline from now, and other changed fields are refused without a change", async () => {
+    let now = Date.parse("2026-12-05T10:00:00Z")
+    const setup = await start(LEAD, fileStorage(agentStore), () => now)
+    await armed(setup)
+    const deadline = () => (JSON.parse(readFileSync(join(latest(), "state.json"), "utf8")) as { deadline?: number }).deadline
+    expect(deadline()).toBe(Date.parse("2026-12-05T12:00:00Z"))
+    now += 30 * 60 * 1000
+    const extended = (await tool(setup, "autopilot_status", { action: "arm", setup: { for: "4h" } })).details
+    expect(extended).toMatchObject({ ok: true, phase: "running", deadline: "2026-12-05T14:30:00.000Z" })
+    expect(deadline()).toBe(Date.parse("2026-12-05T14:30:00Z"))
+    expect(journal().some((entry) => entry.summary.startsWith("budget changed while running"))).toBe(true)
+
+    const widened = (await tool(setup, "autopilot_status", { action: "arm", setup: { for: "8h", allow: ["merge"], lanes: 5 } })).details
+    expect(widened.error as string).toContain("lanes, allow differ from the armed values")
+    expect(deadline()).toBe(Date.parse("2026-12-05T14:30:00Z"))
+    expect(state().options.allow).toEqual([])
+
+    // The armed values repeated are accepted; with no budget the deadline stays.
+    expect((await tool(setup, "autopilot_status", { action: "arm", setup: { scope: "p-1", allow: [], lanes: 3 } })).details).toMatchObject({ ok: true })
+    expect(deadline()).toBe(Date.parse("2026-12-05T14:30:00Z"))
   })
 })
 

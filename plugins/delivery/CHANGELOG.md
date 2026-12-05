@@ -1,3 +1,21 @@
+## delivery [1.2.4](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.3...delivery--v1.2.4) (2026-12-05)
+
+### Bug Fixes
+
+* **autopilot:** approve granted delivery_land merges on pi and extend a running run's budget ([#331](https://github.com/srobroek/harness-plugins/issues/331)) ([e2ef7b7](https://github.com/srobroek/harness-plugins/commit/e2ef7b79bdfc82d7b247368ef534ef3d863a5e07)), closes [#323](https://github.com/srobroek/harness-plugins/issues/323)
+
+## delivery [1.2.3](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.2...delivery--v1.2.3) (2026-12-05)
+
+### Bug Fixes
+
+* **lib:** settle a subprocess whose pipe a descendant holds, and verify cut-off mutations ([#342](https://github.com/srobroek/harness-plugins/issues/342)) ([8fd6bd8](https://github.com/srobroek/harness-plugins/commit/8fd6bd8df1c19fab2618a0965c620093aa1444c6))
+
+## delivery [1.2.2](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.1...delivery--v1.2.2) (2026-12-05)
+
+### Bug Fixes
+
+* **delivery:** tell the operator what to do after a partial inline cleanup ([#341](https://github.com/srobroek/harness-plugins/issues/341)) ([ef34b3e](https://github.com/srobroek/harness-plugins/commit/ef34b3e952749ea6bbe5d24d8ab09fe62da88e09))
+
 ## delivery [1.2.1](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.0...delivery--v1.2.1) (2026-12-05)
 
 ### Bug Fixes

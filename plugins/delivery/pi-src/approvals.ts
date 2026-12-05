@@ -48,7 +48,7 @@ export class ApprovalStore {
    * same host, request, head and merge method, and only if it approved deletion-on-merge when the
    * request sets it up. Expired grants are dropped; a redeemed grant is gone.
    */
-  redeem(request: LandAuthorization): Grant | undefined {
+  redeem(request: Pick<LandAuthorization, "host" | "resource" | "head" | "merge" | "setupAutoDelete">): Grant | undefined {
     const now = this.now()
     this.#drop((held) => held.expiresAt <= now)
     const index = this.#grants.findIndex(

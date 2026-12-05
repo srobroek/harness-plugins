@@ -227,7 +227,7 @@ export function parseSummary(stdout: string): Summary {
 
 export type PackResult = {
   ok: boolean
-  status: "packed" | "failed" | "timeout" | "aborted" | "lost"
+  status: "packed" | "failed" | "timeout" | "aborted" | "lost" | "incomplete"
   path?: string
   summary?: Summary
   text: string
@@ -254,7 +254,9 @@ export function interpretPack(
         ? `repomix did not finish within ${timeoutSeconds}s and was killed`
         : run.kind === "aborted"
           ? "repomix was cancelled"
-          : "repomix ended without an exit status"
+          : run.kind === "incomplete"
+            ? `repomix exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`
+            : "repomix ended without an exit status"
     return { ok: false, status: run.kind, text: [why, tail(run.stderr)].filter(Boolean).join("\n") }
   }
   if (run.exitCode !== 0 || !exists(output)) {

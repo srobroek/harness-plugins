@@ -92,11 +92,11 @@ export type FinalizeOptions = {
 /** A clean, removable lane whose child has been idle longer than this is reported for a person (sweep). */
 export const IDLE_REPORT_MS = 7 * 24 * 60 * 60 * 1000
 
-/** The sweep's advice for a removable lane whose child has been idle past `IDLE_REPORT_MS`, else undefined. Only a person releases such a lane. */
+/** The sweep's advice for a removable lane whose child has been idle past `IDLE_REPORT_MS`, else undefined. The sweep never releases a lane itself. */
 export function longIdleReport(input: { child: ChildState; idle: number | undefined; now: number; removable: boolean }): string | undefined {
   const { child, idle, now, removable } = input
   if (child !== "idle" || idle === undefined || !removable || now - idle <= IDLE_REPORT_MS) return undefined
-  return `its subagent session has been idle since ${new Date(idle).toISOString()}; archive or delete the child to release`
+  return `its subagent session has been idle since ${new Date(idle).toISOString()}; release it (subagent_worktree_merge method "release") or archive or delete the child`
 }
 
 export type Finalized =
@@ -1287,6 +1287,12 @@ export function createLifecycle(deps: LifecycleDeps) {
 
   /** The report for this project's active lanes; with mode "prune" the removable ones are removed. Never forces, never touches a remote. */
   const sweep = async (mode: SweepMode): Promise<{ plan: SweepEntry[]; text: string }> => {
+    const result = await sweepResult(mode)
+    const degraded = eventStreamFault === undefined ? "" : `The event stream failed (${eventStreamFault}); lane events are not processed until the host restarts the plugin.\n`
+    return { plan: result.plan, text: degraded + result.text }
+  }
+
+  const sweepResult = async (mode: SweepMode): Promise<{ plan: SweepEntry[]; text: string }> => {
     try {
       return await sweepUnsafe(mode)
     } catch (error) {
@@ -1367,13 +1373,25 @@ export function createLifecycle(deps: LifecycleDeps) {
   const registrations: Array<{ dispose: () => Promise<void> }> = []
   const abort = new AbortController()
   let iterator: AsyncIterator<unknown> | undefined
+  let eventStreamFault: string | undefined
 
   const start = async () => {
     iterator = ctx.event.subscribe({ types: [...EVENT_TYPES], signal: abort.signal } as never)[Symbol.asyncIterator]()
     const events = iterator
     void (async () => {
       for (;;) {
-        const next = await events.next().catch(() => ({ done: true as const, value: undefined }))
+        let failed = false
+        // Classify and record inside the handler: a `dispose` in a later promise turn cannot hide a fault seen before it.
+        const next = await events.next().catch((error: unknown) => {
+          failed = true
+          // A rejection during `dispose` is the shutdown itself; any other one is a fault that ends event processing for this instance.
+          if (!disposed && !abort.signal.aborted) {
+            eventStreamFault = error instanceof Error ? error.message : String(error)
+            console.error("subagent-worktree: the event stream failed; lane events are no longer processed:", eventStreamFault)
+          }
+          return { done: true as const, value: undefined }
+        })
+        if (failed) return
         if (next.done) return
         try {
           handleEvent(next.value)
@@ -1426,7 +1444,10 @@ export function createLifecycle(deps: LifecycleDeps) {
     }
   }
 
-  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
+  /** Why event processing stopped, or undefined while the stream is live or was ended on purpose. */
+  const eventStreamFailure = () => eventStreamFault
+
+  return { start, dispose, eventStreamFailure, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle }
 }
 
 export type Lifecycle = ReturnType<typeof createLifecycle>

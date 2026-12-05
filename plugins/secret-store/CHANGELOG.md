@@ -1,3 +1,9 @@
+## secret-store [2.0.3](https://github.com/srobroek/harness-plugins/compare/secret-store--v2.0.2...secret-store--v2.0.3) (2026-12-05)
+
+### Bug Fixes
+
+* **lib:** settle a subprocess whose pipe a descendant holds, and verify cut-off mutations ([#342](https://github.com/srobroek/harness-plugins/issues/342)) ([8fd6bd8](https://github.com/srobroek/harness-plugins/commit/8fd6bd8df1c19fab2618a0965c620093aa1444c6))
+
 ## secret-store [2.0.2](https://github.com/srobroek/harness-plugins/compare/secret-store--v2.0.1...secret-store--v2.0.2) (2026-12-05)
 
 ### Bug Fixes

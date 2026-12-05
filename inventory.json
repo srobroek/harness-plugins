@@ -218,7 +218,7 @@
     },
     {
       "name": "agent-reviewer",
-      "version": "0.19.5",
+      "version": "0.19.6",
       "description": "A security review skill: trace untrusted input to sinks, tag CWE ids and check cross-boundary dispatch.",
       "category": "development",
       "harnesses": {
@@ -504,7 +504,7 @@
     },
     {
       "name": "autopilot",
-      "version": "2.1.2",
+      "version": "2.1.3",
       "description": "Unattended runs: /autopilot arms a no-questions session with a journal, a 4-minute tick and stop conditions.",
       "category": "development",
       "harnesses": {
@@ -630,7 +630,7 @@
     },
     {
       "name": "beads",
-      "version": "2.6.2",
+      "version": "2.6.3",
       "description": "Beads issue tracking: bd prime session context, shell gates on bd, git and gh commands, store pinning and the Beads skills.",
       "category": "development",
       "harnesses": {
@@ -924,7 +924,7 @@
     },
     {
       "name": "claude-compat",
-      "version": "0.6.0",
+      "version": "0.6.1",
       "description": "Load Claude Code plugin repos at runtime: skills, agents, commands, MCP servers and command hooks, per project.",
       "category": "development",
       "harnesses": {
@@ -945,7 +945,7 @@
     },
     {
       "name": "code-challenge",
-      "version": "2.4.3",
+      "version": "2.5.1",
       "description": "Challenge code for simplification, performance, stability, hand-rolled code and structure, with evidence for every finding.",
       "category": "development",
       "harnesses": {
@@ -1116,7 +1116,7 @@
     },
     {
       "name": "delivery",
-      "version": "1.2.1",
+      "version": "1.2.4",
       "description": "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
       "category": "development",
       "harnesses": {
@@ -1252,7 +1252,7 @@
     },
     {
       "name": "design",
-      "version": "0.14.3",
+      "version": "0.14.4",
       "description": "UI and UX design skills: design-system audit, DESIGN.md, rendered-surface review, accessibility audit, motion, microcopy, prototypes, and wireframes.",
       "category": "development",
       "harnesses": {
@@ -2175,7 +2175,7 @@
     },
     {
       "name": "plugin-audit",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "description": "Audit this repository's OpenCode plugins for stale versions, docs drift, convention breaks, pending bumps and inconsistency.",
       "category": "development",
       "harnesses": {
@@ -2497,7 +2497,7 @@
     },
     {
       "name": "remote-workers",
-      "version": "1.1.0",
+      "version": "1.2.1",
       "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
       "category": "development",
       "harnesses": {
@@ -2546,7 +2546,7 @@
     },
     {
       "name": "repomix",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "description": "Pack a local or remote repo into one file with repomix for bulk context: external repos, module packs and version diffs.",
       "category": "development",
       "harnesses": {
@@ -2595,7 +2595,7 @@
     },
     {
       "name": "secret-store",
-      "version": "2.0.2",
+      "version": "2.0.3",
       "description": "A tool that stores a new secret in 1Password or a fnox store without a shell, so the value stays out of commands, logs and the transcript.",
       "category": "development",
       "harnesses": {
@@ -2628,7 +2628,7 @@
     },
     {
       "name": "session",
-      "version": "1.0.0",
+      "version": "1.0.2",
       "description": "Read-only handoff from an earlier session: session_resume tool and resume-session skill.",
       "category": "development",
       "harnesses": {
@@ -2762,7 +2762,7 @@
     },
     {
       "name": "subagent-worktree",
-      "version": "0.9.10",
+      "version": "0.9.13",
       "description": "Runs opted-in subagents in their own git worktree and merges their branch back with wt merge.",
       "category": "development",
       "harnesses": {
@@ -2902,7 +2902,7 @@
     },
     {
       "name": "trunk-dev",
-      "version": "2.1.0",
+      "version": "2.1.1",
       "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
       "category": "development",
       "harnesses": {
@@ -3026,7 +3026,7 @@
     },
     {
       "name": "worktrunk",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "Worktrunk (wt) skills: work in linked worktrees and run deterministic preflight checks before an agent run or merge.",
       "category": "development",
       "harnesses": {

@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Fixtures exercise literal Claude placeholders.
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { claudeToolInput, claudeToolNames, type HookSpec, hookEnvironment, interpretHook, matcherMatches, parseHooks, runHook } from "./hooks.ts"
@@ -119,6 +119,33 @@ describe("runHook", () => {
   test("a hook past its deadline is killed and reported, not blocking", async () => {
     const run = await runHook(spec("sleep 5", 200), {}, hookEnvironment(process.env), ROOT)
     expect(run).toEqual({ kind: "failed", reason: "hook timeout: sleep 5" })
+  })
+
+  test("a hook that exits 2 while a process it started holds its pipes past the 2 s drain still blocks", async () => {
+    const base = join(tmpdir(), "opencode")
+    mkdirSync(base, { recursive: true })
+    const dir = mkdtempSync(join(base, "claude-compat-hook-"))
+    const stop = join(dir, "stop")
+    const done = join(dir, "done")
+    // The pipes close after the drain (PIPE_DRAIN_MS) and well before the hook's deadline.
+    const release = setTimeout(() => writeFileSync(stop, ""), 3_000)
+    try {
+      // The descendant holds stdout and stderr until `stop` exists (or about 60 s pass), then exits by itself.
+      const hold = '{ i=0; while [ ! -e "$STOP" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; : > "$DONE"; } &'
+      const env = { ...hookEnvironment(process.env), STOP: stop, DONE: done }
+      const run = await runHook(spec(`echo "denied by fixture" >&2; ${hold} exit 2`, 20_000), {}, env, dir)
+      expect(run).toEqual({ kind: "exited", exitCode: 2, stdout: "", stderr: "denied by fixture\n" })
+      expect(interpretHook("PreToolUse", run)).toEqual({ effect: "block", reason: "denied by fixture" })
+    } finally {
+      clearTimeout(release)
+      try {
+        writeFileSync(stop, "")
+        for (let i = 0; i < 200 && !existsSync(done); i++) await Bun.sleep(50)
+      } catch {
+        // The descendant ends on its own count.
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   const alive = (pid: number) => {

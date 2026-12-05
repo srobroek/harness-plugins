@@ -1,3 +1,9 @@
+## autopilot [2.1.3](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.2...autopilot--v2.1.3) (2026-12-05)
+
+### Bug Fixes
+
+* **autopilot:** approve granted delivery_land merges on pi and extend a running run's budget ([#331](https://github.com/srobroek/harness-plugins/issues/331)) ([e2ef7b7](https://github.com/srobroek/harness-plugins/commit/e2ef7b79bdfc82d7b247368ef534ef3d863a5e07)), closes [#323](https://github.com/srobroek/harness-plugins/issues/323)
+
 ## autopilot [2.1.2](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.1...autopilot--v2.1.2) (2026-12-05)
 
 ### Bug Fixes

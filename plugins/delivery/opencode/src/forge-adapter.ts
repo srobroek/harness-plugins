@@ -512,6 +512,8 @@ export const runCli: CliRunner = async (argv, options) => {
   if (result.kind === "timeout") return failed(`${argv[0]} was killed by the ${timeout}ms timeout`)
   if (result.kind === "aborted") return failed(`${argv[0]} was killed by an abort`)
   if (result.kind === "lost") return failed(`${argv[0]} ended without reporting an exit status`)
+  if (result.kind === "incomplete")
+    return failed(`${argv[0]} exited ${result.exitCode}, but a process it started kept its output open; the output is incomplete`)
   if (result.signalCode !== null) return failed(`${argv[0]} was terminated by ${result.signalCode}`)
   return { ok: true, exitCode: result.exitCode, stdout: out, stderr: err }
 }

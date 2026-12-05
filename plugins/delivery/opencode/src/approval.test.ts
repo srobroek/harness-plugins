@@ -59,7 +59,7 @@ describe("gitlab", () => {
   test("approvals need approved true at the head", () => {
     expect(gitlabApproval({ approved: true, sha: HEAD, approved_by: [{ user: { username: "you" } }] }, HEAD)).toEqual({
       ok: true,
-      evidence: { kind: "gitlab-approvals", approvedBy: ["you"] },
+      evidence: { kind: "gitlab-approvals", approvedBy: ["you"], exactHead: false },
     })
     expect(gitlabApproval({ approved: false, sha: HEAD }, HEAD).ok).toBe(false)
     expect(gitlabApproval({ approved: true, sha: OLD }, HEAD).ok).toBe(false)

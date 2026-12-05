@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os"
 import { extname, join, resolve } from "node:path"
 import { type Exec, MAX_STDERR_BYTES, MAX_STDOUT_BYTES, spawnTool } from "./exec.ts"
-import { detectLanguages, expandFiles, lstatOrNull, missingMarker } from "./files.ts"
+import { detectLanguages, expandFiles, lstatOrNull, missingMarker, type Sample, sampleFiles } from "./files.ts"
 import { type GitState, gitListing, gitState, type Listing } from "./git.ts"
 import { OutputError, parseOutput } from "./parsers.ts"
 import { pinOf } from "./pins.ts"
@@ -119,6 +119,8 @@ type Prepared = {
   git: GitState
   toolsDir: string
   hasGitignore: boolean
+  /** Why automatic language detection saw only part of the tree, or null when it saw all of it or was not used. */
+  detectionPartial: string | null
   /** The file list matched nothing. */
   emptySelection: boolean
   /** Non-ignored files git knows (tracked or untracked), computed once. */
@@ -126,6 +128,18 @@ type Prepared = {
   /** Set when explicit files were named and the repository's ignore files could not be applied to them. */
   ignoreError: string | null
   signal?: AbortSignal
+}
+
+/**
+ * The repository's files for language detection: none when files were named or the listing failed (`partial` then says why).
+ * Outside git, a bounded sample (see `sampleFiles`), not the whole tree; `partial` says why it is short.
+ */
+async function presentFiles(root: string, named: readonly string[], listing: () => Promise<Listing>): Promise<Sample> {
+  if (named.length > 0) return { files: [], partial: null }
+  const known = await listing()
+  if (known.kind === "files") return { files: known.files, partial: null }
+  if (known.kind === "error") return { files: [], partial: `the git file listing failed (${known.reason}), so only the root markers were read` }
+  return sampleFiles(root)
 }
 
 async function prepare(input: ScanInput, deps: ScanDeps, signal?: AbortSignal): Promise<Prepared> {
@@ -153,6 +167,9 @@ async function prepare(input: ScanInput, deps: ScanDeps, signal?: AbortSignal): 
       files = files.filter((f) => set.has(f))
     } else if (known.kind === "error") ignoreError = known.reason
   }
+  // Languages named by the caller need no detection; so do named files.
+  const detect = !(input.languages && input.languages.length > 0) && !nothing
+  const present = detect ? await presentFiles(root, files, listing) : { files: [], partial: null }
   return {
     root,
     exec,
@@ -162,7 +179,8 @@ async function prepare(input: ScanInput, deps: ScanDeps, signal?: AbortSignal): 
     lenses: input.lenses && input.lenses.length > 0 ? input.lenses : LENSES,
     timeoutMs: Math.min(input.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS) * 1000,
     files,
-    languages: input.languages && input.languages.length > 0 ? input.languages : detectLanguages(root, files),
+    languages: input.languages && input.languages.length > 0 ? input.languages : detectLanguages(root, files, present.files),
+    detectionPartial: present.partial,
     git,
     toolsDir: deps.toolsDir ?? (git.kind === "repo" ? join(git.dir, "code-challenge", "tools") : ""),
     hasGitignore: lstatOrNull(join(root, ".gitignore"))?.isFile() === true,
@@ -266,6 +284,16 @@ export async function runScan(input: ScanInput, deps: ScanDeps = {}, signal?: Ab
   const coverage: CoverageEntry[] = []
   const timings: Timing[] = []
   const candidates: Candidate[] = []
+  // A language past the sampling bound gets no recipes, so name the gap once, ahead of the recipes.
+  if (p.detectionPartial !== null) {
+    coverage.push({
+      recipe: "*",
+      tool: "-",
+      language: "-",
+      status: "gap",
+      reason: `language detection is partial: ${p.detectionPartial}, so a language may be missing from \`languages\`; pass explicit \`languages\``,
+    })
+  }
 
   try {
     for (const item of plan(p)) {
@@ -358,6 +386,10 @@ export async function runScan(input: ScanInput, deps: ScanDeps = {}, signal?: Ab
       }
       if (run.kind === "lost") {
         entry("gap", "the process vanished without an exit status")
+        continue
+      }
+      if (run.kind === "incomplete") {
+        entry("gap", `exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`)
         continue
       }
       if (!recipe.acceptedExitCodes.includes(run.exitCode)) {

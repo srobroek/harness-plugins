@@ -646,3 +646,30 @@ describe("spawnRunner refuses to run hardened-git programs under a git it cannot
     expect({ code: result.code, ran }).toEqual({ code: 0, ran: true })
   })
 })
+
+describe("spawnRunner with a process that keeps the command's output open", () => {
+  test("keeps the exit code apart and reports code 124, so no reader trusts the cut-off output", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "subagent-worktree-incomplete-"))
+    const stop = join(dir, "stop")
+    const done = join(dir, "done")
+    try {
+      // The descendant holds stdout and stderr until the test creates `stop` (or about 60 s pass), then exits by itself.
+      const hold = `{ i=0; while [ ! -e "${stop}" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; : > "${done}"; } &`
+      const result = await spawnRunner(["/bin/sh", "-c", `echo merged; ${hold} exit 0`])
+      expect(result).toEqual({
+        code: 124,
+        stdout: "merged\n",
+        stderr: "/bin/sh exited 0, but a process it started kept its output open; the output is incomplete",
+        incomplete: { exitCode: 0 },
+      })
+    } finally {
+      try {
+        await writeFile(stop, "")
+      } catch {
+        // The descendant ends on its own count.
+      }
+      for (let i = 0; i < 200 && !(await Bun.file(done).exists()); i++) await Bun.sleep(50)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})

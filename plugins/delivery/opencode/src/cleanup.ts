@@ -979,7 +979,7 @@ const changedAfterProof = (lines: readonly string[]): string =>
  * command that deletes: a deletion in the status may be the user's own work, and the status lists no
  * ignored file, so no status proves that what is left is only what the removal did not finish.
  */
-const inspectAdvice = (path: string, left: readonly string[] | null): string =>
+export const inspectAdvice = (path: string, left: readonly string[] | null): string =>
   `inspect ${path} and save any changes in it before removing what is left${left !== null && left.length > 0 ? ` (git status there: ${statusSummary(left)})` : ""}`
 
 /**

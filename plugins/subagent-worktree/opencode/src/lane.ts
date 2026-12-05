@@ -21,6 +21,8 @@ export type Options = {
   gates: boolean
   /** An empty lane is removed only after its child and parent stayed idle this long. */
   emptyGraceMs: number
+  /** A stopped writer's lane is released only after its session stayed idle this long (and a manual release interrupts only a run quiet this long). */
+  releaseIdleMs: number
 }
 
 const MINUTE = 60_000
@@ -39,6 +41,7 @@ export function readOptions(options: Readonly<Record<string, unknown>> | undefin
     base,
     gates: options?.gates !== false,
     emptyGraceMs: positive(options?.emptyGraceMinutes, 30) * MINUTE,
+    releaseIdleMs: positive(options?.releaseIdleMinutes, 30) * MINUTE,
   }
 }
 
@@ -237,6 +240,8 @@ export type StartPlan =
   | { kind: "default"; note?: string }
   | { kind: "isolate"; from: string }
   | { kind: "move"; worktree: WorktreeEntry }
+  /** The named worktree is the caller's own: the child starts where the caller is. */
+  | { kind: "join"; worktree: WorktreeEntry }
   | { kind: "refuse"; reason: string }
 
 /**
@@ -269,7 +274,7 @@ export function planStart(facts: {
   if (!lookup.ok) return { kind: "refuse", reason: lookup.reason }
   if (!facts.runnable) return { kind: "default" }
   if (isolation.isolate) return { kind: "isolate", from: lookup.worktree.directory }
-  if (lookup.worktree.directory === facts.current) return { kind: "default" }
+  if (lookup.worktree.directory === facts.current) return { kind: "join", worktree: lookup.worktree }
   return { kind: "move", worktree: lookup.worktree }
 }
 
@@ -745,7 +750,7 @@ export const RESERVATION_MS = 60_000
  * A writer spawn's hold on a worktree, kept in this plugin instance only. Spawns from separate
  * OpenCode server instances are not coordinated: there is no cross-process lock.
  */
-export type Reservation = { token: string; callId: string; child?: string; until: number }
+export type Reservation = { token: string; child?: string; until: number }
 
 /** The unexpired reservation that blocks the spawn holding `token`: one held under another token. */
 export function blockingReservation(reservation: Reservation | undefined, now: number, token: string): Reservation | undefined {

@@ -1,5 +1,5 @@
 import { realpath, stat } from "node:fs/promises"
-import { homedir } from "node:os"
+import { homedir, hostname } from "node:os"
 import { join, resolve } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import type { Context } from "@opencode/plugin/promise/plugin"
@@ -11,6 +11,7 @@ import { createGit, type Git, type Runner, spawnRunner } from "./git.ts"
 import {
   annotation,
   blockingReservation,
+  branchRef,
   childState,
   containingWorktree,
   decideIsolation,
@@ -58,7 +59,28 @@ import {
   writerRefusal,
 } from "./lane.ts"
 import { createLifecycle, type Lifecycle, toMillis } from "./lifecycle.ts"
-import { decideRelease, parseRelease, type Release, releaseKey } from "./release.ts"
+import { processStartedAt } from "./process-start.ts"
+import {
+  type CallRef,
+  callIdentity,
+  decideForceClear,
+  decideRelease,
+  type FenceEntry,
+  type Holder,
+  holderLiveness,
+  type InFlight,
+  inFlightKey,
+  inFlightPrefix,
+  inFlightRefusal,
+  parseInFlight,
+  parseRelease,
+  parseReleasing,
+  type Release,
+  type ReleaseFacts,
+  type Releasing,
+  releaseKey,
+  releasingKey,
+} from "./release.ts"
 
 export * from "./git.ts"
 export * from "./lane.ts"
@@ -72,8 +94,9 @@ export const MERGE_DESCRIPTION =
   "The worktree must be committed and clean, and the target checkout must have no uncommitted or untracked changes to files the lane changes. " +
   'method "keep" (with reason) records that an unmerged lane is kept on purpose, so the idle gate stops nudging about it. method "none" only reports the lane status. method "list" (no sessionID) reports every active lane in the project ' +
   "with commits ahead, uncommitted changes, and orphaned lanes; missing worktrees move their child sessions back. " +
-  'method "release" (with reason) hands the lane of a dead writer you spawned to the next writer spawned into its worktree: ' +
-  "the writer's session must be deleted (stop it and delete it in OpenCode first), and the worktree clean and pushed. " +
+  'method "release" (with reason) hands the lane of a stopped writer that you or one of your subagents spawned to the next writer spawned into its worktree; the worktree stays: ' +
+  "the writer's session must be deleted, archived, idle for releaseIdleMinutes, or quiet that long (it is then interrupted), and the worktree clean and pushed; " +
+  'with forceClearMarker it only clears the fence a dead process left for that writer. ' +
   'method "unfence" clears the fence of your lane when its child is not running.'
 
 export const SWEEP_TOOL = "subagent_worktree_sweep"
@@ -102,10 +125,20 @@ export const MERGE_INPUT = {
     method: { type: "string", enum: ["wt-merge", "none", "list", "keep", "release", "unfence"] },
     target: { type: "string", description: "Defaults to the lane's base branch" },
     reason: { type: "string", description: 'Why the lane is kept (method "keep") or the writer released (method "release")' },
+    forceClearMarker: {
+      type: "boolean",
+      description: 'Method "release" only: clear the release marker and in-flight entries a dead process left for this writer, instead of releasing it',
+    },
   },
 } as const
 
-type MergeInput = { sessionID?: string; method: "wt-merge" | "none" | "list" | "keep" | "release" | "unfence"; target?: string; reason?: string }
+type MergeInput = {
+  sessionID?: string
+  method: "wt-merge" | "none" | "list" | "keep" | "release" | "unfence"
+  target?: string
+  reason?: string
+  forceClearMarker?: boolean
+}
 
 type Session = {
   id: string
@@ -132,6 +165,12 @@ export type Overrides = {
   lock?: Parameters<typeof createLifecycle>[0]["lock"]
   /** Test seam: receives the lifecycle, so a test can await `settle()` instead of sleeping. */
   lifecycle?: (lifecycle: Lifecycle) => void
+  /** How long an admission waits for a release in progress before it refuses. */
+  admitWaitMs?: number
+  /** Whether a process on this machine is alive (default: `process.kill(pid, 0)`). */
+  pidAlive?: (pid: number) => boolean
+  /** The canonical start identity of process `pid` (see `process-start.ts`), or undefined when it cannot be read. */
+  processStarted?: (pid: number) => Promise<string | undefined>
 }
 
 const directoryExists = async (path: string) => {
@@ -142,6 +181,19 @@ const directoryExists = async (path: string) => {
 }
 
 const TIMED_OUT = Symbol("timed out")
+/** How long an admission of a writer waits for a release of it in progress, and how often it looks again. */
+const ADMIT_WAIT_MS = 5_000
+const ADMIT_POLL_MS = 50
+
+/** Whether process `pid` exists: a permission error means it does, only another user owns it. */
+const processAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH"
+  }
+}
 
 const randomSuffix = () => crypto.randomUUID().slice(0, 6)
 
@@ -170,6 +222,9 @@ export function createLanes(
   debounceMs?: number,
   commonDirOverride?: (directory: string) => Promise<string | undefined>,
   lock?: Parameters<typeof createLifecycle>[0]["lock"],
+  admitWaitMs = ADMIT_WAIT_MS,
+  pidAlive: (pid: number) => boolean = processAlive,
+  processStarted: (pid: number) => Promise<string | undefined> = processStartedAt,
 ) {
   /**
    * The lane `child` writes in. A lane keeps the key of the child it was made for (`id`), so a lane handed over to
@@ -412,10 +467,204 @@ export function createLanes(
     }
   }
 
-  /** Skip notes by tool call id, appended to that call's result by `after`. */
+  /** Skip notes by call identity (`callIdentity`), appended to that call's result by `after`. */
   const notes = new Map<string, string>()
-  /** The claim generation each resuming call stamped, so its end can tell another resume from its own. */
+  /** The claim generation each resuming call stamped, by call identity, so its end can tell another resume from its own. */
   const resumeGenerations = new Map<string, number>()
+
+  /** This instance, as the holder of the fence entries it writes. `started` is filled in by `holder` before any write. */
+  const self: Holder = { host: hostname(), pid: process.pid, instance: crypto.randomUUID() }
+  let selfStarted: Promise<void> | undefined
+  /** This instance as a holder, with its process's start time once the OS reported it. */
+  const holder = async (): Promise<Holder> => {
+    selfStarted ??= processStarted(self.pid).then(
+      (started) => {
+        if (started !== undefined) self.started = started
+      },
+      () => {},
+    )
+    await selfStarted
+    return { ...self }
+  }
+  /** The liveness of the holder of a fence entry; `local` answers for an entry of this instance. */
+  const livenessOf = async (value: unknown, local: () => boolean) => {
+    await holder()
+    const recorded = (value as { holder?: { host?: unknown; pid?: unknown } } | undefined)?.holder
+    const pid = recorded?.host === self.host && typeof recorded.pid === "number" && recorded.pid !== self.pid ? recorded.pid : undefined
+    const started = pid === undefined || !pidAlive(pid) ? undefined : await processStarted(pid).catch(() => undefined)
+    return holderLiveness(recorded, self, { local, pidAlive, started: () => started })
+  }
+  /** Releases this instance runs, by child, with their marker's token: an admission here waits on its release instead of polling storage. */
+  const releasing = new Map<string, { token: string; finished: Promise<void> }>()
+  /**
+   * The in-flight entries this instance registered, by call identity (`callIdentity`: caller session, message and
+   * provider call id); only `execute.after` of that exact call, or the refusal of its admission, removes them.
+   */
+  const admitted = new Map<string, string[]>()
+  /** Every key in `admitted`: whether this instance still holds an entry. */
+  const heldKeys = new Set<string>()
+  let fenceSequence = 0
+
+  const removeEntry = async (key: string) => {
+    await Promise.resolve(ctx.storage.remove(key)).catch((error: unknown) => {
+      console.error(`subagent-worktree: could not remove the in-flight entry ${key}:`, errorMessage(error))
+    })
+  }
+  /** Call `ref` ended (or was refused): its in-flight entries go, and no other call's. */
+  const forget = async (ref: CallRef) => {
+    const identity = callIdentity(ref)
+    const keys = admitted.get(identity)
+    if (keys === undefined) return
+    admitted.delete(identity)
+    for (const key of keys) {
+      heldKeys.delete(key)
+      await removeEntry(key)
+    }
+  }
+  const unregister = async (ref: CallRef, key: string) => {
+    const identity = callIdentity(ref)
+    const rest = (admitted.get(identity) ?? []).filter((held) => held !== key)
+    if (rest.length > 0) admitted.set(identity, rest)
+    else admitted.delete(identity)
+    heldKeys.delete(key)
+    await removeEntry(key)
+  }
+
+  /**
+   * The admitted executions of `child` that may still run: every entry but those whose holder is proven dead. Host
+   * idle state never clears one (see `InFlight`). An unreadable entry counts.
+   */
+  const undrained = async (child: string): Promise<Pick<InFlight, "kind" | "call">[]> => {
+    const found: { key: string; value: unknown }[] = []
+    let after: string | undefined
+    do {
+      const page = await ctx.storage.scan({ prefix: inFlightPrefix(child), ...(after === undefined ? {} : { after }) } as never)
+      found.push(...(page.entries as { key: string; value: unknown }[]))
+      after = page.next
+    } while (after !== undefined)
+    const left: Pick<InFlight, "kind" | "call">[] = []
+    for (const { key, value } of found) {
+      const entry = parseInFlight(value)
+      if (entry === undefined) {
+        left.push({ kind: "tool", call: key })
+        continue
+      }
+      if ((await livenessOf(value, () => heldKeys.has(key))) !== "dead") left.push({ kind: entry.kind, call: entry.call })
+    }
+    return left
+  }
+
+  /**
+   * Run `work` as a release of `child` fenced against the writer's execution (see `InFlight` in `release.ts`). The
+   * marker is written and read back before `work` reads the writer's state, and `work` writes the record only through
+   * `commit`, which declines (with the reason) once the marker is no longer this release's, or while an admitted
+   * execution of the writer may still run. The marker never expires: it goes in `finally`, once the record is
+   * published or the release is known to have written none. A host that does not keep the marker cannot fence the
+   * writer, so the release is refused. The caller holds the worktree's lock.
+   */
+  const fencedRelease = async <T>(
+    child: string,
+    refuse: (why: string) => T,
+    work: (commit: (record: Release) => Promise<string | undefined>) => Promise<T>,
+  ): Promise<T> => {
+    const marker: Releasing = { child, token: `${self.instance}-${++fenceSequence}`, at: now(), holder: await holder() }
+    const ours = async () => parseReleasing(await ctx.storage.get(releasingKey(child)))?.token === marker.token
+    let done = () => {}
+    const finished = new Promise<void>((resolve) => {
+      done = resolve
+    })
+    const local = { token: marker.token, finished }
+    releasing.set(child, local)
+    /** `writing`: the record write started and did not return, so whether it was published is not known yet. */
+    let phase = "none" as "none" | "writing" | "written"
+    try {
+      try {
+        await ctx.storage.set(releasingKey(child), marker)
+        if (!(await ours())) return refuse(`the host did not keep the release marker of ${child}, so the release cannot fence its execution`)
+      } catch (error) {
+        return refuse(`cannot store the release marker of ${child}, so the release cannot fence its execution: ${errorMessage(error)}`)
+      }
+      return await work(async (record) => {
+        if (!(await ours())) return `another release of ${child} replaced this release's fence; release again`
+        // After the marker: an admission registered before it is seen here; one after it sees the marker.
+        const pending = inFlightRefusal(await undrained(child))
+        if (pending !== undefined) return pending
+        phase = "writing"
+        await ctx.storage.set(releaseKey(child), record)
+        phase = "written"
+        return undefined
+      })
+    } finally {
+      let settled = phase !== "writing"
+      if (!settled) {
+        // The record write failed: clear the marker only once a read shows whether the record was published.
+        settled = await Promise.resolve(ctx.storage.get(releaseKey(child))).then(
+          () => true,
+          () => false,
+        )
+      }
+      if (settled && (await ours().catch(() => false))) {
+        await Promise.resolve(ctx.storage.remove(releasingKey(child))).catch((error: unknown) => {
+          console.error(`subagent-worktree: could not remove the release marker of ${child}:`, errorMessage(error))
+        })
+      } else if (!settled) {
+        console.error(`subagent-worktree: kept the release marker of ${child}: cannot tell whether its release record was written`)
+      }
+      if (releasing.get(child) === local) releasing.delete(child)
+      done()
+    }
+  }
+
+  /** Whether `session` is a root session (no parent). */
+  const admissionState = async (session: string) => {
+    const facts = await writerFacts(session)
+    return { root: facts.state !== "unknown" && facts.state !== "deleted" && facts.parentID === undefined }
+  }
+
+  /**
+   * Admit an execution of `child` (its own tool call, or a `subagent` call that resumes it): its release record when it
+   * was released, else undefined. The call is registered under `inFlightKey` (its session, message, call id and a token
+   * of its own) before the marker is read, then the record, so a release either sees the call or the call sees the
+   * release (see `InFlight`). While a marker stands, of any age, the call waits up to `admitWaitMs`, then refuses. An
+   * admitted call keeps its entry until `execute.after` of that exact call, or until its process is gone.
+   */
+  const admitExecution = async (entry: Omit<InFlight, "holder" | "token">): Promise<Release | undefined> => {
+    const { child } = entry
+    const ref: CallRef = { session: entry.session, message: entry.message, call: entry.call }
+    const identity = callIdentity(ref)
+    const deadline = Date.now() + admitWaitMs
+    for (;;) {
+      const token = `${self.instance}-${++fenceSequence}`
+      const key = inFlightKey(child, ref, token)
+      admitted.set(identity, [...(admitted.get(identity) ?? []), key])
+      heldKeys.add(key)
+      await ctx.storage.set(key, { ...entry, token, holder: await holder() } satisfies InFlight)
+      const marker = await ctx.storage.get(releasingKey(child))
+      const released = parseRelease(await ctx.storage.get(releaseKey(child)))
+      if (released) {
+        await unregister(ref, key)
+        return released
+      }
+      if (marker === undefined || marker === null) return undefined
+      // A release is in progress, or one that did not finish left its marker: never admitted while it stands.
+      await unregister(ref, key)
+      const left = deadline - Date.now()
+      if (left <= 0) {
+        throw new Error(
+          `subagent-worktree: a release of ${child} is in progress, so it may not run now; try again once the release ends. A release whose process died leaves its marker: its parent clears it with method "release" and forceClearMarker.`,
+        )
+      }
+      const local = releasing.get(child)?.finished
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        ...(local ? [local] : []),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, local ? left : Math.min(ADMIT_POLL_MS, left))
+        }),
+      ])
+      clearTimeout(timer)
+    }
+  }
 
   /** What changed in `directory` since a release recorded `head`: uncommitted changes, unpushed commits or another HEAD; undefined when nothing did. */
   const treeSince = async (directory: string, head: string): Promise<string | undefined> => {
@@ -436,14 +685,23 @@ export function createLanes(
    * record still names the released writer and the worktree is clean, pushed and at the released HEAD. A lane
    * that was handed over before takes a new writer only through a release of its current writer.
    */
-  const handOver = async (directory: string, child: string, parent: string) => {
+  const handOver = async (directory: string, child: string, parent: string): Promise<string | undefined> => {
     let owned: Lane | undefined
     for (const lane of await scan()) {
       if (lane.state === "active" && (await normalize(lane.directory)) === directory) owned = lane
     }
     if (owned === undefined || owned.child === child) return
-    const release = parseRelease(await ctx.storage.get(releaseKey(owned.child)))
-    if (release === undefined || release.directory !== directory) {
+    let release = parseRelease(await ctx.storage.get(releaseKey(owned.child)))
+    if (release === undefined) {
+      // No manual release: release the lane here when its writer stopped (see `release.ts`), or keep it, with the reason.
+      const auto = await releaseOnSpawn(owned, directory, parent)
+      if ("reason" in auto) {
+        if (owned.handedOver === undefined) return `subagent-worktree: the lane of ${directory} stays with ${owned.child}: ${auto.reason}.`
+        throw new Error(`${directory} was handed to ${owned.child}, whose lane it is, and it was not released: ${auto.reason}. Send ${owned.child} a follow-up (pass sessionID: "${owned.child}"), or release ${owned.child} first.`)
+      }
+      release = auto.release
+    }
+    if (release.directory !== directory) {
       if (owned.handedOver === undefined) return
       throw new Error(
         `${directory} was handed to ${owned.child}, whose lane it is. Send ${owned.child} a follow-up (pass sessionID: "${owned.child}"), or release ${owned.child} first.`,
@@ -481,10 +739,29 @@ export function createLanes(
     await ctx.storage.set(releaseKey(release.child), { ...release, to: child }).catch((error) => {
       console.error(`subagent-worktree: could not record the handover of ${release.child} to ${child}:`, errorMessage(error))
     })
+    return undefined
   }
+
+  /**
+   * Release `owned`'s writer for the writer `parent` is spawning into `directory`, without a manual release call: only
+   * when `decideRelease` (mode `spawn`) allows it, so a running writer, a dirty or unpushed worktree or another lineage
+   * keeps the lane. The caller holds the worktree's lock. Nothing is interrupted and the worktree stays.
+   */
+  const releaseOnSpawn = async (owned: Lane, directory: string, parent: string): Promise<{ release: Release } | { reason: string }> =>
+    fencedRelease(owned.child, (reason): { release: Release } | { reason: string } => ({ reason }), async (commit) => {
+      const decision = decideRelease(await releaseFacts(owned.child, owned, parent, directory, owned.parentDir, "spawn"))
+      if (!decision.release) return { reason: decision.reason }
+      const head = await git.head(directory)
+      if (head === undefined) return { reason: `cannot read HEAD in ${directory}` }
+      const record: Release = { child: owned.child, directory, by: parent, at: now(), head, reason: `released on spawn: ${decision.why}` }
+      const declined = await commit(record)
+      return declined === undefined ? { release: record } : { reason: declined }
+    })
 
   /** Worktrees reserved by an in-flight writer spawn, by canonical path; see `Reservation`. */
   const reservations = new Map<string, Reservation>()
+  /** The reservation each call took, by call identity (`callIdentity`), with its token: only that call's end touches it. */
+  const reservedBy = new Map<string, { directory: string; token: string }>()
   let sequence = 0
 
   /** Whether a session's latest execution has started, as `session.get` reports `time.busy`. */
@@ -503,27 +780,53 @@ export function createLanes(
   }
 
   /**
-   * Take the reservation on `directory` for call `callId`, or refuse. A reservation whose child was
+   * Take the reservation on `directory` for the call with identity `call`, or refuse. A reservation whose child was
    * observed busy is dropped: the live-writer lookup covers it from then on. No await separates the
    * blocking check from the set, so concurrent spawns cannot both reserve.
    */
-  const reserve = async (directory: string, callId: string): Promise<string> => {
-    const token = `${callId}#${++sequence}`
+  /**
+   * Drop the reverse entry of whichever call held `directory` before it is replaced or deleted, so a
+   * writer interrupted without `execute.after` leaves no `reservedBy` entry behind. The token is
+   * `<call>#<sequence>`, so the holder's call identity is the token up to its last `#`.
+   */
+  const displace = (directory: string) => {
+    const prior = reservations.get(directory)
+    if (!prior) return
+    const call = prior.token.slice(0, prior.token.lastIndexOf("#"))
+    if (reservedBy.get(call)?.token === prior.token) reservedBy.delete(call)
+  }
+
+  const reserve = async (directory: string, call: string): Promise<string> => {
+    const token = `${call}#${++sequence}`
     for (;;) {
       const held = blockingReservation(reservations.get(directory), now(), token)
       if (!held) {
-        reservations.set(directory, { token, callId, until: now() + reserveMs })
+        displace(directory)
+        reservations.set(directory, { token, until: now() + reserveMs })
+        reservedBy.set(call, { directory, token })
         return token
       }
       if (held.child === undefined || !(await hasStarted(held.child))) {
         throw new Error(`subagent-worktree: ${writerRefusal(directory, held.child)}`)
       }
-      if (reservations.get(directory) === held) reservations.delete(directory)
+      if (reservations.get(directory) === held) {
+        displace(directory)
+        reservations.delete(directory)
+      }
     }
   }
 
-  const release = (callId: string) => {
-    for (const [directory, reservation] of reservations) if (reservation.callId === callId) reservations.delete(directory)
+  /** The reservation call `call` took and still holds under its own token, if any. */
+  const ownReservation = (call: string) => {
+    const taken = reservedBy.get(call)
+    const reservation = taken && reservations.get(taken.directory)
+    return taken && reservation?.token === taken.token ? { directory: taken.directory, reservation } : undefined
+  }
+  /** Call `call` ended or was refused: its own reservation goes, and no other call's, even one with the same provider id. */
+  const release = (call: string) => {
+    const own = ownReservation(call)
+    reservedBy.delete(call)
+    if (own) reservations.delete(own.directory)
   }
 
   const begin = async (event: {
@@ -535,22 +838,25 @@ export function createLanes(
     input: unknown
   }) => {
     if (event.tool !== SUBAGENT_TOOL) return
+    /** This exact call: provider call ids repeat across sessions and messages, so its notes and holds are keyed by all three. */
+    const key = callIdentity({ session: event.sessionID, message: event.messageID, call: event.id })
     const input = readSubagentInput(event.input)
     if (!input) return
     event.input = withoutWorktree(event.input)
     if (input.sessionID !== undefined) {
       const child = input.sessionID
-      // A released child's session is deleted, so the host cannot run it; the record keeps the refusal clear.
-      const released = parseRelease(await ctx.storage.get(releaseKey(child)))
+      // A released child may not run again; a release in progress is waited for (see `admitExecution`). The resume
+      // stays registered as in flight until the host answers this call, so no release takes the writer meanwhile.
+      const released = await admitExecution({ child, call: event.id, session: event.sessionID, message: event.messageID, kind: "resume" })
       if (released) {
         throw new Error(
           `subagent-worktree: not resuming ${child}: ${child} was released from ${released.directory}${released.to ? ` and the worktree handed to ${released.to}` : ""}, so it may not write again. Start a new subagent instead.`,
         )
       }
       const generation = await markResumed(input.sessionID)
-      if (generation !== undefined) resumeGenerations.set(event.id, generation)
+      if (generation !== undefined) resumeGenerations.set(key, generation)
       const note = resumeWorktreeNote(input)
-      if (note) notes.set(event.id, note)
+      if (note) notes.set(key, note)
       return revive(event, input.sessionID, input.prompt)
     }
 
@@ -586,7 +892,7 @@ export function createLanes(
       const directory = start.lookup.worktree.directory
       const writer = !sessionIsReadOnly(agent.permissions, parent.permissions)
       // Reserve before any lookup so a concurrent spawn cannot read a snapshot that predates this one.
-      if (writer) hold = { directory, token: await reserve(directory, event.id), writer }
+      if (writer) hold = { directory, token: await reserve(directory, key), writer }
       const guard = decideWriterGuard({
         writer,
         directory,
@@ -594,7 +900,7 @@ export function createLanes(
         sessions: await sessionsIn(parent.projectID, directory),
       })
       if (guard.kind === "refuse") throw new Error(`subagent-worktree: ${guard.reason}`)
-      if (guard.warn) notes.set(event.id, guard.warn)
+      if (guard.warn) notes.set(key, guard.warn)
     }
     /**
      * After a wait (permission prompt), confirm this call still owns the worktree. Replaced by another
@@ -605,7 +911,10 @@ export function createLanes(
       const status = reservationStatus(reservations.get(hold.directory), now(), hold.token)
       if (status === "held") return
       if (status === "replaced") throw new Error(`subagent-worktree: ${hold.directory}: ${FENCED_REASON}`)
-      reservations.set(hold.directory, { token: hold.token, callId: event.id, until: now() + reserveMs })
+      // Drop an expired holder's reverse entry, then re-take the slot and restore this call's own, with no await between.
+      displace(hold.directory)
+      reservations.set(hold.directory, { token: hold.token, until: now() + reserveMs })
+      reservedBy.set(key, { directory: hold.directory, token: hold.token })
       const fresh = decideWriterGuard({
         writer: hold.writer,
         directory: hold.directory,
@@ -613,31 +922,38 @@ export function createLanes(
         sessions: await sessionsIn(parent.projectID, hold.directory),
       })
       if (fresh.kind === "refuse") throw new Error(`subagent-worktree: ${fresh.reason}`)
-      if (fresh.warn) notes.set(event.id, fresh.warn)
+      if (fresh.warn) notes.set(key, fresh.warn)
       const after = reservationStatus(reservations.get(hold.directory), now(), hold.token)
       if (after === "replaced") throw new Error(`subagent-worktree: ${hold.directory}: ${FENCED_REASON}`)
     }
-    if (plan.kind === "default") {
+    // A reader that joins the caller's worktree starts where the caller is, as the host would start it.
+    if (plan.kind === "default" || (plan.kind === "join" && !hold?.writer)) {
       await fence()
-      if (plan.note) notes.set(event.id, plan.note)
+      if (plan.kind === "default" && plan.note) notes.set(key, plan.note)
       return
     }
     if (!agent) return
 
     await assertSubagent(event, agent.id)
-    if (plan.kind === "move") {
+    if (plan.kind === "move" || plan.kind === "join") {
       await fence()
       let child: string | undefined
+      // A writer joining the caller's own worktree stays in the caller's directory; a move goes to the worktree's root.
+      const into = plan.kind === "join" ? parent.location.directory : plan.worktree.directory
       try {
-        // Under the worktree's removal lock, so no removal takes the directory away between the move and the turn's start.
+        // Under the worktree's removal lock, so no removal takes the directory away between the move and the turn's
+        // start, and so the handover to a writer (named in either way) is the locked one.
         await lifecycle.spawnInto(plan.worktree.directory, parent.location.directory, async () => {
           child = await createChild(event, input, agent, parent)
           const reserved = hold && reservations.get(hold.directory)
           if (reserved && hold && reserved.token === hold.token) reserved.child = child
-          await ctx.session.move({ sessionID: child, directory: plan.worktree.directory } as never)
-          if (hold?.writer) await handOver(hold.directory, child, event.sessionID)
+          await ctx.session.move({ sessionID: child, directory: into } as never)
+          if (hold?.writer) {
+            const kept = await handOver(hold.directory, child, event.sessionID)
+            if (kept) notes.set(key, [notes.get(key), kept].filter(Boolean).join("\n"))
+          }
         })
-        event.input = { ...(event.input as object), sessionID: child, prompt: startPrompt(input.prompt, plan.worktree) }
+        event.input = { ...(event.input as object), sessionID: child, prompt: plan.kind === "join" ? input.prompt : startPrompt(input.prompt, plan.worktree) }
       } catch (error) {
         if (child) await ctx.session.remove({ sessionID: child } as never).catch(() => {})
         throw new Error(`subagent-worktree: ${errorMessage(error)}`)
@@ -646,7 +962,7 @@ export function createLanes(
     }
 
     if (await git.isUnborn(plan.from)) {
-      notes.set(event.id, UNBORN_NOTE)
+      notes.set(key, UNBORN_NOTE)
       return
     }
     const worktree = await provision(parent, input.description || input.agent, plan.from, input.worktree !== undefined)
@@ -676,10 +992,22 @@ export function createLanes(
   /** A failed spawn releases its reservation; a finished one releases it in `after`. */
   const before: typeof begin = async (event) => {
     try {
+      // A released writer's session may still exist (idle, archived or interrupted): it must never write again. This
+      // fences host resumes too: a release in progress is waited for, and one that read the writer idle wins. A root
+      // session has no parent to release it, so it needs no fence.
+      const root = (await admissionState(event.sessionID)).root
+      const released = root ? undefined : await admitExecution({ child: event.sessionID, call: event.id, session: event.sessionID, message: event.messageID, kind: "tool" })
+      if (released) {
+        throw new Error(
+          `subagent-worktree: ${event.sessionID} was released from ${released.directory}${released.to ? ` and the worktree handed to ${released.to}` : ""}, so it may not run tools. Stop here; the parent session starts a new subagent instead.`,
+        )
+      }
       await begin(event)
     } catch (error) {
-      release(event.id)
-      resumeGenerations.delete(event.id)
+      const ref = { session: event.sessionID, message: event.messageID, call: event.id }
+      release(callIdentity(ref))
+      resumeGenerations.delete(callIdentity(ref))
+      await forget(ref)
       throw error
     }
   }
@@ -808,6 +1136,11 @@ export function createLanes(
     // Waits for a removal already under way, and fences any that collected its facts before this. The location
     // check and the bookkeeping run inside that same lock, on the lane as the last removal left it.
     return lifecycle.noteResume(active.directory, active.parentDir, async (held) => {
+      // Again under the lock every release of the worktree holds: a release that won the lock first wins.
+      const released = parseRelease(await ctx.storage.get(releaseKey(child)))
+      if (released) {
+        throw new Error(`subagent-worktree: not resuming ${child}: ${child} was released from ${released.directory} while this call waited, so it may not write again. Start a new subagent instead.`)
+      }
       const fresh = await load(child)
       // Retired or still `removing` while this call waited: `revive` finishes the removal and gives a fresh worktree; nothing is admitted here.
       if (fresh?.state !== "active" || !(await confirmLocation(fresh, held))) return false
@@ -912,27 +1245,32 @@ export function createLanes(
   }
 
   const after = async (
-    event: { tool: string; input: unknown; id?: string } & (
+    event: { tool: string; input: unknown; id?: string; sessionID?: string; messageID?: string } & (
       | { status: "completed"; result: Result }
       | { status: "error"; error: InstanceType<typeof ToolError> }
     ),
   ) => {
+    // That exact call ended: its in-flight entries (its own, and the resume it carried) go first, for every tool.
+    const ref = event.id !== undefined && event.sessionID !== undefined && event.messageID !== undefined ? { session: event.sessionID, message: event.messageID, call: event.id } : undefined
+    if (ref) await forget(ref)
     if (event.tool !== SUBAGENT_TOOL) return
+    // Without its full identity a call cannot be told from another with the same provider id: it touches no bookkeeping.
+    const key = ref && callIdentity(ref)
     const reported = (event.status === "completed" ? event.result.metadata : event.error.metadata) as { status?: unknown } | undefined
-    if (event.id !== undefined) {
+    if (key !== undefined) {
       if (event.status === "completed" && reported?.status === "running") {
         // A background child keeps the worktree reserved until a later check sees it busy, or the hold expires.
         const started = (event.result.metadata as { sessionID?: unknown } | undefined)?.sessionID
-        if (typeof started === "string") {
-          for (const reservation of reservations.values()) if (reservation.callId === event.id) reservation.child = started
-        }
-      } else release(event.id)
+        const own = ownReservation(key)
+        if (own && typeof started === "string") own.reservation.child = started
+        reservedBy.delete(key)
+      } else release(key)
     }
-    const skipped = event.id === undefined ? undefined : notes.get(event.id)
-    const ownGeneration = event.id === undefined ? undefined : resumeGenerations.get(event.id)
-    if (event.id !== undefined) {
-      notes.delete(event.id)
-      resumeGenerations.delete(event.id)
+    const skipped = key === undefined ? undefined : notes.get(key)
+    const ownGeneration = key === undefined ? undefined : resumeGenerations.get(key)
+    if (key !== undefined) {
+      notes.delete(key)
+      resumeGenerations.delete(key)
     }
     if (skipped) {
       if (event.status === "completed") event.result = { ...event.result, content: appendContent(event.result.content, skipped) }
@@ -1077,7 +1415,7 @@ export function createLanes(
     const lookup = Promise.resolve(ctx.session.get({ sessionID: child } as never)) as Promise<unknown>
     const state = await childState(lookup, lookupMs, child)
     const raw = (state === "unknown" ? undefined : await lookup.catch(() => undefined)) as
-      | { parentID?: unknown; location?: { directory?: unknown }; time?: Record<string, unknown> }
+      | { parentID?: unknown; outcome?: unknown; location?: { directory?: unknown }; time?: Record<string, unknown> }
       | undefined
     const time = raw?.time ?? {}
     const busy = toMillis(time.busy)
@@ -1086,6 +1424,7 @@ export function createLanes(
     return {
       state,
       ...(typeof raw?.parentID === "string" ? { parentID: raw.parentID } : {}),
+      ...(typeof raw?.outcome === "string" ? { outcome: raw.outcome } : {}),
       ...(typeof raw?.location?.directory === "string" ? { directory: raw.location.directory } : {}),
       ...(busy === undefined ? {} : { busy }),
       ...(idle === undefined ? {} : { idle }),
@@ -1093,11 +1432,120 @@ export function createLanes(
     }
   }
 
+  /** The sessions above `owner`, nearest first, as far as the host can read them (bounded). */
+  const ancestorsOf = async (owner: string | undefined): Promise<string[]> => {
+    const found: string[] = []
+    let at = owner === undefined ? undefined : (await getSession(owner))?.parentID
+    while (at !== undefined && found.length < 16 && !found.includes(at)) {
+      found.push(at)
+      at = (await getSession(at))?.parentID
+    }
+    return found
+  }
+
+  /** Everything `decideRelease` reads about writer `child` in `directory`, as the caller holds the worktree's lock. */
+  const releaseFacts = async (
+    child: string,
+    lane: Lane | undefined,
+    caller: string,
+    directory: string,
+    checkout: string,
+    mode: "manual" | "spawn",
+    interrupted = false,
+  ): Promise<ReleaseFacts> => {
+    const facts = await writerFacts(child)
+    // Read after the marker: an admission registered before it shows here, and one after it waits on the marker.
+    const inFlight = await undrained(child)
+    const owner = facts.parentID ?? lane?.parent
+    const common = await commonDirOf(checkout)
+    const holds = common === undefined ? "the git common directory cannot be found, so running work cannot be ruled out" : holdsState(common, directory, now())
+    const porcelain = await git.porcelain(directory)
+    const tree = porcelain === undefined ? undefined : { dirty: porcelain !== "", unpushed: await git.unpushed(directory) }
+    const { state, busy, idle, updated, outcome } = facts
+    return {
+      caller,
+      child: { state, ...(owner === undefined ? {} : { owner }), ...(busy === undefined ? {} : { busy }), ...(idle === undefined ? {} : { idle }), ...(updated === undefined ? {} : { updated }), ...(outcome === undefined ? {} : { outcome }) },
+      ancestors: await ancestorsOf(owner),
+      now: now(),
+      idleMs: options.releaseIdleMs,
+      mode,
+      ...(interrupted ? { interrupted } : {}),
+      holds,
+      tree,
+      ...(inFlight.length > 0 ? { inFlight } : {}),
+    }
+  }
+
   /**
-   * `method: "release"`: hand the worktree of a deleted writer `child` to the next writer (see `release.ts`).
+   * `method: "release"`: hand the worktree of a stopped writer `child` to the next writer (see `release.ts`).
    * Runs under the worktree's lock, like a spawn into it, so the record and a handover never interleave.
-   * A deleted session cannot run again, so nothing is interrupted and no resume can race the release.
+   * A writer that shows no activity for `releaseIdleMs` is interrupted first, and released only when the host then
+   * reports it stopped. The worktree stays; the plugin refuses every later tool call and resume of the child.
    */
+  /**
+   * `method: "release"` with `forceClearMarker`: an operator's recovery from a release or a call whose process died and
+   * left its fence entry, which never expires. Clears the release marker of `child` and its in-flight entries, all or
+   * none: refused while any holder may still act (alive, or on another machine). Host idle state does not count: a
+   * call the host interrupted may still write while its process lives. Only the writer's parent or one of its
+   * ancestors may ask. It releases nothing.
+   */
+  const forceClearFence = async (child: string, tool: { sessionID: string; agent: string; messageID: string; id: string }): Promise<Result> => {
+    const refuse = (why: string): Result => ({ content: `${MERGE_TOOL}: fence of ${child} not cleared: ${why}`, metadata: { ok: false, reason: why } })
+    const lane = await load(child)
+    await ctx.permission.assert({
+      sessionID: tool.sessionID,
+      agent: tool.agent,
+      action: MERGE_TOOL,
+      resources: [lane?.branch ?? child],
+      source: { type: "tool", messageID: tool.messageID, id: tool.id },
+    } as never)
+    const facts = await writerFacts(child)
+    const owner = facts.parentID ?? lane?.parent
+    const lineage = owner === undefined ? [] : [owner, ...(await ancestorsOf(owner))]
+    if (!lineage.includes(tool.sessionID)) return refuse("only the session that spawned the writer, or one of its parent sessions, can clear its fence")
+    const clear = async (): Promise<Result> => {
+      const entries: (FenceEntry & { value: unknown })[] = []
+      const marker = await ctx.storage.get(releasingKey(child))
+      if (marker !== undefined && marker !== null) {
+        const token = parseReleasing(marker)?.token
+        const liveness = await livenessOf(marker, () => token !== undefined && releasing.get(child)?.token === token)
+        entries.push({ key: releasingKey(child), what: `the release marker of ${child}`, liveness, value: marker })
+      }
+      let after: string | undefined
+      do {
+        const page = await ctx.storage.scan({ prefix: inFlightPrefix(child), ...(after === undefined ? {} : { after }) } as never)
+        for (const { key, value } of page.entries as { key: string; value: unknown }[]) {
+          const entry = parseInFlight(value)
+          const what = entry === undefined ? `the unreadable in-flight entry ${key}` : `the in-flight ${entry.kind} call ${entry.call}`
+          // The holder's liveness alone decides: an idle host session never proves a call stopped.
+          const liveness = await livenessOf(value, () => heldKeys.has(key))
+          entries.push({ key, what, liveness, value })
+        }
+        after = page.next
+      } while (after !== undefined)
+      if (entries.length === 0) return { content: `${MERGE_TOOL}: ${child} has no release marker and no call in flight; nothing to clear.`, metadata: { ok: true, cleared: [] } }
+      const decision = decideForceClear(entries)
+      if ("refuse" in decision) return refuse(decision.refuse)
+      const cleared: string[] = []
+      for (const entry of entries) {
+        // Under the worktree's lock no release writes a marker; an in-flight key belongs to one call only.
+        if (JSON.stringify(await ctx.storage.get(entry.key)) !== JSON.stringify(entry.value)) continue
+        await ctx.storage.remove(entry.key)
+        cleared.push(entry.what)
+      }
+      return {
+        content: `${MERGE_TOOL}: cleared ${cleared.length ? cleared.join("; ") : "nothing (the entries changed meanwhile)"}. ${child} is not released; release it as usual.`,
+        metadata: { ok: true, cleared },
+      }
+    }
+    const caller = await getSession(tool.sessionID)
+    const where = lane?.state === "active" ? lane.directory : facts.directory
+    const found = caller === undefined || where === undefined ? undefined : await locate(caller.location.directory, where)
+    // Under the lock every release of the worktree holds, so no live release starts while the marker is read and removed.
+    if (caller !== undefined && found?.lookup.ok) return lifecycle.spawnInto(found.lookup.worktree.directory, caller.location.directory, clear)
+    return clear()
+  }
+
   const releaseWriter = async (child: string, reason: string, tool: { sessionID: string; agent: string; messageID: string; id: string }): Promise<Result> => {
     const refuse = (why: string): Result => ({ content: `${MERGE_TOOL}: not released: ${why}`, metadata: { ok: false, reason: why } })
     const lane = await load(child)
@@ -1120,22 +1568,24 @@ export function createLanes(
     return lifecycle.spawnInto(directory, checkout, async () => {
       // Read again under the lock: a release queued behind another must not overwrite its record.
       if (parseRelease(await ctx.storage.get(releaseKey(child)))) return refuse(`${child} is already released`)
-      const facts = await writerFacts(child)
-      const owner = facts.parentID ?? lane?.parent
-      const common = await commonDirOf(checkout)
-      const holds = common === undefined ? "the git common directory cannot be found, so running work cannot be ruled out" : holdsState(common, directory, now())
-      const porcelain = await git.porcelain(directory)
-      const tree = porcelain === undefined ? undefined : { dirty: porcelain !== "", unpushed: await git.unpushed(directory) }
-      const decision = decideRelease({ caller: tool.sessionID, child: { state: facts.state, ...(owner === undefined ? {} : { owner }) }, holds, tree })
-      if (!decision.release) return refuse(decision.reason)
-      const head = await git.head(directory)
-      if (head === undefined) return refuse(`cannot read HEAD in ${directory}`)
-      const record: Release = { child, directory, by: tool.sessionID, at: now(), head, reason }
-      await ctx.storage.set(releaseKey(child), record)
-      return {
-        content: `${MERGE_TOOL}: released ${child} from ${directory} at ${head.slice(0, 12)} (its session is deleted). Spawn the next writer with worktree "${directory}"${lane?.state === "active" ? `; it takes over the lane on ${lane.branch}` : ""}.`,
-        metadata: { ok: true, release: record },
-      }
+      return fencedRelease(child, refuse, async (commit) => {
+        const facts = await releaseFacts(child, lane, tool.sessionID, directory, checkout, "manual")
+        let decision = decideRelease(facts)
+        if (!decision.release && decision.interrupt) {
+          await Promise.resolve(ctx.session.interrupt({ sessionID: child } as never)).catch(() => undefined)
+          decision = decideRelease(await releaseFacts(child, lane, tool.sessionID, directory, checkout, "manual", true))
+        }
+        if (!decision.release) return refuse(decision.reason)
+        const head = await git.head(directory)
+        if (head === undefined) return refuse(`cannot read HEAD in ${directory}`)
+        const record: Release = { child, directory, by: tool.sessionID, at: now(), head, reason }
+        const declined = await commit(record)
+        if (declined !== undefined) return refuse(declined)
+        return {
+          content: `${MERGE_TOOL}: released ${child} from ${directory} at ${head.slice(0, 12)} (${decision.why}). Spawn the next writer with worktree "${directory}"${lane?.state === "active" ? `; it takes over the lane on ${lane.branch}` : ""}.`,
+          metadata: { ok: true, release: record },
+        }
+      })
     })
   }
 
@@ -1162,7 +1612,10 @@ export function createLanes(
     if (!input.sessionID) {
       return { content: `${MERGE_TOOL}: sessionID is required for method "${input.method}"`, metadata: { ok: false } }
     }
-    if (input.method === "release") return releaseWriter(input.sessionID, input.reason?.trim() || "released by its parent", tool)
+    if (input.method === "release") {
+      if (input.forceClearMarker === true) return forceClearFence(input.sessionID, tool)
+      return releaseWriter(input.sessionID, input.reason?.trim() || "released by its parent", tool)
+    }
     let lane = await load(input.sessionID)
     if (input.method === "unfence") {
       await ctx.permission.assert({
@@ -1248,9 +1701,38 @@ export function createLanes(
     // `wt merge --no-remove` keeps the checkout: the child stays where it is, and the removal below decides.
     const result = await git.run(argv)
     const output = tail(`${result.stdout}\n${result.stderr}`)
-    if (result.code !== 0) {
+    // A process `wt merge` started kept its output open: its exit code stands, but an exit 0 counts as
+    // merged only once the checkout is still on the lane branch and the target contains that branch's
+    // tip, read after the merge (wt may have rebased it).
+    const exitCode = result.incomplete?.exitCode ?? result.code
+    if (exitCode === 0 && result.incomplete) {
+      const checkedOut = await git.headRef(lane.directory)
+      const source = branchRef(lane.branch)
+      const tip = source === undefined ? undefined : await git.branchTip(lane.directory, source)
+      const ref = branchRef(decision.target)
+      const problem =
+        source === undefined || checkedOut !== source
+          ? `source mismatch: the checkout is on ${checkedOut?.replace(/^refs\/heads\//, "") ?? "a detached HEAD"}, not ${lane.branch}`
+          : tip === undefined || ref === undefined || !(await git.branchContains(lane.directory, tip, ref))
+            ? `${decision.target} was not seen to contain the tip of ${lane.branch}${tip ? ` (${tip})` : ""}`
+            : undefined
+      if (problem !== undefined) {
+        return {
+          content: [
+            `${MERGE_TOOL}: merge unverified: wt merge exited 0, but a process it started kept its output open, and ${problem}. The worktree is kept at ${lane.directory}.`,
+            `Check ${decision.target} (git -C ${lane.directory} log ${decision.target}) before you call ${MERGE_TOOL} again.`,
+            `$ ${argv.join(" ")}`,
+            output,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          metadata: { ok: false, unverified: true, code: exitCode, reason: problem },
+        }
+      }
+    }
+    if (exitCode !== 0) {
       const conflict = isConflict(output)
-      const what = result.code === 127 ? "wt is not installed" : conflict ? "merge conflict" : `wt merge exited ${result.code}`
+      const what = result.code === 127 ? "wt is not installed" : conflict ? "merge conflict" : `wt merge exited ${exitCode}`
       return {
         content: [
           `${MERGE_TOOL}: not merged (${what}). The worktree is kept at ${lane.directory} on branch ${lane.branch}.`,
@@ -1260,7 +1742,7 @@ export function createLanes(
         ]
           .filter(Boolean)
           .join("\n"),
-        metadata: { ok: false, conflict, code: result.code },
+        metadata: { ok: false, conflict, code: exitCode },
       }
     }
     const summary = `${MERGE_TOOL}: merged ${lane.branch} into ${decision.target} (${status?.ahead ?? 0} commits, --no-squash --no-ff).\n$ ${argv.join(" ")}\n${output}`
@@ -1311,7 +1793,7 @@ export function createPlugin(overrides: Overrides = {}) {
     async setup(ctx) {
       const options = readOptions(ctx.options)
       const git = createGit(overrides.run ?? spawnRunner)
-      const lanes = createLanes(ctx, options, git, overrides.suffix ?? randomSuffix, overrides.lookupMs, overrides.directoryExists, overrides.now, overrides.reserveMs, overrides.debounceMs, overrides.commonDir, overrides.lock)
+      const lanes = createLanes(ctx, options, git, overrides.suffix ?? randomSuffix, overrides.lookupMs, overrides.directoryExists, overrides.now, overrides.reserveMs, overrides.debounceMs, overrides.commonDir, overrides.lock, overrides.admitWaitMs, overrides.pidAlive, overrides.processStarted)
       overrides.lifecycle?.(lanes.lifecycle)
       const registrations: { dispose: () => Promise<void> }[] = []
       const cleanup = async () => {
