@@ -127,7 +127,7 @@ export function writeWaitFromOptions(options: Readonly<Record<string, unknown>> 
 const PREFLIGHT_WAIT_KEY = Symbol.for("com.srobroek.beads.embedded-write-lock.preflight-wait-ms.v1")
 
 function preflightWaitMs(): number {
-  const configured = Reflect.get(globalThis, PREFLIGHT_WAIT_KEY)
+  const configured: unknown = Reflect.get(globalThis, PREFLIGHT_WAIT_KEY)
   return typeof configured === "number" ? configured : PREFLIGHT_WAIT_MS
 }
 
