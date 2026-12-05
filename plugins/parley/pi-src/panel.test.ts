@@ -723,6 +723,15 @@ describe("panel surface", () => {
     expect(panel.render(80).join("\n")).toContain("svc")
   })
 
+  test("editorUses keeps the editor's input bindings over a transcript binding on the same key", async () => {
+    const { panel, press } = await open([name])
+    press("e")
+    const bound: Record<string, string[]> = { "tui.input.newLine": ["\n"], "tui.altScreen.lineDown": ["\n"] }
+    const keybindings = { matches: (data: string, id: string) => bound[id]?.includes(data) ?? false, getResolvedBindings: () => bound }
+    expect(panel.editorUses("\n", keybindings)).toBe(true)
+    expect(panel.editorUses("\x1b[1;5H", keybindings)).toBe(false)
+  })
+
   test("viewportAction reads only the transcript keys the panel leaves alone", () => {
     const keybindings = piTui.getKeybindings()
     expect(viewportAction(keybindings, "\x1b[1;5H")).toBe("top")

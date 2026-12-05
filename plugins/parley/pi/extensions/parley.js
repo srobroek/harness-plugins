@@ -2790,7 +2790,7 @@ class ParleyPanel {
     const manager = keybindings;
     if (typeof manager?.matches !== "function" || typeof manager.getResolvedBindings !== "function")
       return true;
-    return Object.keys(manager.getResolvedBindings()).some((id) => id.startsWith("tui.editor.") && manager.matches?.(data, id) === true);
+    return Object.keys(manager.getResolvedBindings()).some((id) => (id.startsWith("tui.editor.") || id.startsWith("tui.input.")) && manager.matches?.(data, id) === true);
   }
   handleInput(data) {
     const key = keyName(this.kit.parseKey, data);

@@ -429,8 +429,8 @@ export class ParleyPanel implements Component, Focusable {
   // Input
 
   /**
-   * Whether an open answer or note editor uses `data`: typed text, the editor's own bindings (`tui.editor.*` in
-   * `keybindings`) and the panel's editing keys. False when no editor is open.
+   * Whether an open answer or note editor uses `data`: typed text, the editor's own bindings (`tui.editor.*` and
+   * `tui.input.*` in `keybindings`) and the panel's editing keys. False when no editor is open.
    */
   editorUses(data: string, keybindings: unknown): boolean {
     if (!this.#editing) return false
@@ -440,7 +440,9 @@ export class ParleyPanel implements Component, Focusable {
     if (![...data].some((char) => (char.codePointAt(0) ?? 0) < 32 || char === "\u007f")) return true
     const manager = keybindings as Partial<Keybindings & { getResolvedBindings(): Record<string, unknown> }> | undefined
     if (typeof manager?.matches !== "function" || typeof manager.getResolvedBindings !== "function") return true
-    return Object.keys(manager.getResolvedBindings()).some((id) => id.startsWith("tui.editor.") && manager.matches?.(data, id) === true)
+    return Object.keys(manager.getResolvedBindings()).some(
+      (id) => (id.startsWith("tui.editor.") || id.startsWith("tui.input.")) && manager.matches?.(data, id) === true,
+    )
   }
 
   /** Handles a key; false when the panel has no use for it, so the surface may pass it on. */
