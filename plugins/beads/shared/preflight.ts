@@ -481,9 +481,9 @@ export function isSshRemote(url: string): boolean {
 }
 
 const REMOTE_HOST = String.raw`(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])`
-const REMOTE_PATH = String.raw`[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*`
+const REMOTE_PATH = `[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*`
 const SSH_SCHEME = new RegExp(String.raw`^(?:git\+ssh|ssh)://(?:[A-Za-z0-9._~-]+@)?(${REMOTE_HOST})/(${REMOTE_PATH})$`, "i")
-const SSH_SCP = new RegExp(String.raw`^[A-Za-z0-9._~-]+@(${REMOTE_HOST}):(${REMOTE_PATH})$`)
+const SSH_SCP = new RegExp(`^[A-Za-z0-9._~-]+@(${REMOTE_HOST}):(${REMOTE_PATH})$`)
 
 /**
  * The https form of an ssh Dolt remote, or `undefined` when the remote is not ssh or its https
