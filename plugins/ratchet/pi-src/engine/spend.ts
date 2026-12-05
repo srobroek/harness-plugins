@@ -27,14 +27,31 @@ export type RowPrice =
  * rounded: thousands of sub-nano-USD costs would otherwise drift past a cap the true total is under.
  */
 export function compensatedSum(values: Iterable<number>): number {
-  let sum = 0
-  let c = 0
-  for (const v of values) {
-    const t = sum + v
-    c += Math.abs(sum) >= Math.abs(v) ? sum - t + v : v - t + sum
-    sum = t
+  const running = new RunningSum()
+  for (const v of values) running.add(v)
+  return running.total()
+}
+
+/** The same Neumaier sum, kept as values arrive, so a total costs no pass over the values already added. */
+export class RunningSum {
+  private sum = 0
+  private compensation = 0
+
+  add(v: number): void {
+    const t = this.sum + v
+    this.compensation += Math.abs(this.sum) >= Math.abs(v) ? this.sum - t + v : v - t + this.sum
+    this.sum = t
   }
-  return sum + c
+
+  total(): number {
+    return this.sum + this.compensation
+  }
+
+  /** The total as if `extra` were added as well; the sum itself stays as it is. */
+  totalWith(extra: number): number {
+    const t = this.sum + extra
+    return t + (this.compensation + (Math.abs(this.sum) >= Math.abs(extra) ? this.sum - t + extra : extra - t + this.sum))
+  }
 }
 
 const isPrice = (p: ModelPrice | undefined): p is ModelPrice =>
