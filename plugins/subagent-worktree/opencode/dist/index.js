@@ -3284,6 +3284,12 @@ function createLifecycle(deps) {
     return { ...entry, verdict: "keep", reason: done.reason, ...needsPerson(done) ? { needsPerson: true } : {} };
   };
   const sweep = async (mode) => {
+    const result = await sweepResult(mode);
+    const degraded = eventStreamFault === undefined ? "" : `The event stream failed (${eventStreamFault}); lane events are not processed until the host restarts the plugin.
+`;
+    return { plan: result.plan, text: degraded + result.text };
+  };
+  const sweepResult = async (mode) => {
     try {
       return await sweepUnsafe(mode);
     } catch (error) {
@@ -3303,9 +3309,7 @@ function createLifecycle(deps) {
       entries.push(await sweepLane(lane, mode));
     const plan = orderEntries(entries);
     await ctx.storage.set("sweep/last", { at: now(), mode, plan });
-    const degraded = eventStreamFault === undefined ? "" : `The event stream failed (${eventStreamFault}); lane events are not processed until the host restarts the plugin.
-`;
-    return { plan, text: degraded + formatSweep(plan, mode) };
+    return { plan, text: formatSweep(plan, mode) };
   };
   const runSweep = (mode) => {
     const next = sweepChain.then(() => sweep(mode));
@@ -3365,19 +3369,17 @@ function createLifecycle(deps) {
     const events = iterator;
     (async () => {
       for (;; ) {
-        let failed;
+        let failed = false;
         const next = await events.next().catch((error) => {
-          failed = { error };
-          return { done: true, value: undefined };
-        });
-        if (failed !== undefined) {
+          failed = true;
           if (!disposed && !abort.signal.aborted) {
-            const { error } = failed;
             eventStreamFault = error instanceof Error ? error.message : String(error);
             console.error("subagent-worktree: the event stream failed; lane events are no longer processed:", eventStreamFault);
           }
+          return { done: true, value: undefined };
+        });
+        if (failed)
           return;
-        }
         if (next.done)
           return;
         try {

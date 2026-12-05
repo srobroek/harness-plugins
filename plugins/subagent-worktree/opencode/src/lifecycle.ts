@@ -1287,6 +1287,12 @@ export function createLifecycle(deps: LifecycleDeps) {
 
   /** The report for this project's active lanes; with mode "prune" the removable ones are removed. Never forces, never touches a remote. */
   const sweep = async (mode: SweepMode): Promise<{ plan: SweepEntry[]; text: string }> => {
+    const result = await sweepResult(mode)
+    const degraded = eventStreamFault === undefined ? "" : `The event stream failed (${eventStreamFault}); lane events are not processed until the host restarts the plugin.\n`
+    return { plan: result.plan, text: degraded + result.text }
+  }
+
+  const sweepResult = async (mode: SweepMode): Promise<{ plan: SweepEntry[]; text: string }> => {
     try {
       return await sweepUnsafe(mode)
     } catch (error) {
@@ -1305,8 +1311,7 @@ export function createLifecycle(deps: LifecycleDeps) {
     for (const lane of lanes) entries.push(await sweepLane(lane, mode))
     const plan = orderEntries(entries)
     await ctx.storage.set("sweep/last", { at: now(), mode, plan })
-    const degraded = eventStreamFault === undefined ? "" : `The event stream failed (${eventStreamFault}); lane events are not processed until the host restarts the plugin.\n`
-    return { plan, text: degraded + formatSweep(plan, mode) }
+    return { plan, text: formatSweep(plan, mode) }
   }
 
   const runSweep = (mode: SweepMode) => {
@@ -1375,20 +1380,18 @@ export function createLifecycle(deps: LifecycleDeps) {
     const events = iterator
     void (async () => {
       for (;;) {
-        let failed: { error: unknown } | undefined
+        let failed = false
+        // Classify and record inside the handler: a `dispose` in a later promise turn cannot hide a fault seen before it.
         const next = await events.next().catch((error: unknown) => {
-          failed = { error }
-          return { done: true as const, value: undefined }
-        })
-        if (failed !== undefined) {
+          failed = true
           // A rejection during `dispose` is the shutdown itself; any other one is a fault that ends event processing for this instance.
           if (!disposed && !abort.signal.aborted) {
-            const { error } = failed as { error: unknown }
             eventStreamFault = error instanceof Error ? error.message : String(error)
             console.error("subagent-worktree: the event stream failed; lane events are no longer processed:", eventStreamFault)
           }
-          return
-        }
+          return { done: true as const, value: undefined }
+        })
+        if (failed) return
         if (next.done) return
         try {
           handleEvent(next.value)
