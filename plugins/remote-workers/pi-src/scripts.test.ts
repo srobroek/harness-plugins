@@ -72,6 +72,8 @@ beforeAll(() => {
     PI_CODING_AGENT_DIR: join(home, "agent"),
   }
   transport = localTransport(execBounded, env, home)
+  // The probe's gitlab.aws.dev check must never touch the network in tests; a test replaces this stub to simulate a failure.
+  writeExecutable(join(bin, "ssh"), 'echo "Welcome to GitLab, @test!"\n')
 })
 
 afterAll(() => {
@@ -416,6 +418,63 @@ describe("update script", () => {
     }
     const without = parseProbe((await transport.run(PROBE_SCRIPT, [""], { timeoutMs: 20_000 })).stdout)
     expect(without?.gatePlan).toEqual({ state: "unavailable" })
+  })
+})
+
+describe("probe environment facts", () => {
+  const probeEnv = async (extra: Record<string, string> = {}, dir = "") => {
+    const local = localTransport(execBounded, { ...env, ...extra }, home)
+    const probe = parseProbe((await local.run(PROBE_SCRIPT, [dir], { timeoutMs: 30_000 })).stdout)
+    return probe?.env
+  }
+  const serverClone = (name: string, metadata: string) => {
+    const dir = join(root, name)
+    mkdirSync(join(dir, ".beads"), { recursive: true })
+    writeFileSync(join(dir, ".beads/metadata.json"), metadata)
+    return dir
+  }
+
+  test("reports the server-mode variable, gitlab and sccache", async () => {
+    expect(await probeEnv()).toMatchObject({ serverMode: "", gitlab: "ok", dolt: { state: "unconfigured" } })
+    writeExecutable(join(bin, "sccache"), "exit 0\n")
+    try {
+      expect(await probeEnv({ BEADS_DOLT_SERVER_MODE: "1" })).toMatchObject({ serverMode: "1", sccache: true })
+    } finally {
+      rmSync(join(bin, "sccache"))
+      rmSync(join(bin, "sccache.body"), { force: true })
+    }
+  })
+
+  test("a failing ssh login is reported as failed, not as an error", async () => {
+    writeExecutable(join(bin, "ssh"), "echo 'Permission denied (publickey).' >&2\nexit 255\n")
+    try {
+      expect((await probeEnv())?.gitlab).toBe("failed")
+    } finally {
+      writeExecutable(join(bin, "ssh"), 'echo "Welcome to GitLab, @test!"\n')
+    }
+  })
+
+  test.skipIf(Bun.which("nc") === null)("checks the Dolt server named in metadata.json with a connect", async () => {
+    const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } })
+    const port = server.port
+    try {
+      const dir = serverClone("dolt-up", `{"dolt_mode": "server", "dolt_server_host": "127.0.0.1", "dolt_server_port": ${port}}`)
+      expect((await probeEnv({}, dir))?.dolt).toEqual({ state: "reachable", target: `127.0.0.1:${port}` })
+    } finally {
+      server.stop(true)
+    }
+    const dir = serverClone("dolt-down", `{"dolt_mode": "server", "dolt_server_host": "127.0.0.1", "dolt_server_port": ${port}}`)
+    expect((await probeEnv({}, dir))?.dolt).toEqual({ state: "unreachable", target: `127.0.0.1:${port}` })
+  })
+
+  test("embedded metadata leaves the Dolt check unconfigured", async () => {
+    const dir = serverClone("dolt-embedded", '{"dolt_mode": "embedded"}')
+    expect((await probeEnv({}, dir))?.dolt).toEqual({ state: "unconfigured", target: "" })
+  })
+
+  test("the capacity probe skips them", async () => {
+    const probe = parseProbe((await transport.run(PROBE_SCRIPT, ["", "capacity"], { timeoutMs: 20_000 })).stdout)
+    expect(probe?.env).toEqual({ serverMode: undefined, gitlab: undefined })
   })
 })
 

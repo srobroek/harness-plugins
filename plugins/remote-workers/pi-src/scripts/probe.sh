@@ -150,6 +150,60 @@ if [ -n "$dir" ] && [ "$mode" != capacity ]; then
   fi
 fi
 
+# The environment checks (advisory: the doctor reports them and never fails or blocks on them). Each is bounded
+# by a connect timeout, and a failing one is reported as a state, never as a nonzero exit.
+if [ "$mode" != capacity ]; then
+  truthy() {
+    case $(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]') in
+      1 | true | yes | on) return 0 ;;
+    esac
+    return 1
+  }
+  bounded() {
+    if command -v timeout >/dev/null 2>&1; then timeout 10 "$@"; else "$@"; fi
+  }
+  json_field() { sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" "$2" | head -n 1; }
+
+  emit beads_server_mode "${BEADS_DOLT_SERVER_MODE:-}"
+
+  # The Dolt server of the repository's beads ledger: host and port from the environment, else .beads/metadata.json
+  # (dolt_server_host, dolt_server_port), else 127.0.0.1:3307. Only checked when the ledger runs in server mode.
+  meta=""
+  if [ -n "$dir" ] && [ -f "$dir/.beads/metadata.json" ]; then meta=$dir/.beads/metadata.json; fi
+  server=0
+  if truthy "${BEADS_DOLT_SERVER_MODE:-}" || truthy "${BEADS_DOLT_SHARED_SERVER:-}"; then server=1; fi
+  if [ -n "$meta" ] && grep -Eq '"dolt_mode"[[:space:]]*:[[:space:]]*"server"' "$meta"; then server=1; fi
+  if [ "$server" = 0 ]; then
+    emit dolt_server unconfigured
+  else
+    host=${BEADS_DOLT_SERVER_HOST:-}
+    port=${BEADS_DOLT_SERVER_PORT:-}
+    if [ -n "$meta" ]; then
+      [ -n "$host" ] || host=$(json_field dolt_server_host "$meta")
+      [ -n "$port" ] || port=$(json_field dolt_server_port "$meta")
+    fi
+    : "${host:=127.0.0.1}" "${port:=3307}"
+    if ! command -v nc >/dev/null 2>&1; then
+      emit dolt_server unchecked "$host:$port"
+    elif bounded nc -z -w 3 "$host" "$port" >/dev/null 2>&1; then
+      emit dolt_server reachable "$host:$port"
+    else
+      emit dolt_server unreachable "$host:$port"
+    fi
+  fi
+
+  # Push access to gitlab.aws.dev: an ssh login that answers (GitLab greets with "Welcome to GitLab").
+  if ! command -v ssh >/dev/null 2>&1; then
+    emit gitlab_push unavailable
+  elif greeting=$(bounded ssh -T -o BatchMode=yes -o ConnectTimeout=5 git@gitlab.aws.dev 2>&1) || case $greeting in *"Welcome to GitLab"*) true ;; *) false ;; esac; then
+    emit gitlab_push ok
+  else
+    emit gitlab_push failed
+  fi
+
+  if command -v sccache >/dev/null 2>&1; then emit sccache yes; else emit sccache no; fi
+fi
+
 # The completion marker: a probe without it (cut off, timed out) is never read.
 emit probe_done 1
 exit 0

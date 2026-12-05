@@ -2,7 +2,8 @@
  * The doctor: probe home and a machine with the same read-only script, compare them, and with `fix`
  * bring the machine's pi packages (and pi itself when it is older) up to date, probe again and report
  * what changed. Home is never updated by a tool; when home is the side that is behind, the report says
- * so. Capacity (cores against load, free disk and lanes already placed) uses built-in defaults that
+ * so. The report is advice: nothing launches or refuses a launch on `ok`, and the environment checks (Dolt,
+ * gitlab.aws.dev, sccache, server mode) only ever pass, warn or skip. Capacity (cores against load, free disk and lanes already placed) uses built-in defaults that
  * only arguments override.
  */
 
@@ -53,6 +54,18 @@ export type Probe = {
   /** `uname -m` as reported, e.g. `x86_64` or `arm64`. */
   arch?: string
   clone?: Clone | "absent"
+  /** The advisory environment facts the probe reported. */
+  env?: EnvFacts
+}
+
+/** What the probe found about the machine's environment; none of it can fail a doctor run. */
+export type EnvFacts = {
+  /** `BEADS_DOLT_SERVER_MODE` as set on the machine; empty when unset. */
+  serverMode?: string
+  dolt?: { state: string; target: string }
+  /** `ok`, `failed` or `unavailable`. */
+  gitlab?: string
+  sccache?: boolean
 }
 
 function number(text: string | undefined): number | undefined {
@@ -123,6 +136,18 @@ export function parseProbe(stdout: string): Probe | undefined {
     cpus: number(value(lines, "cpus")),
     arch: value(lines, "arch") || undefined,
     clone,
+    env: readEnv(lines),
+  }
+}
+
+function readEnv(lines: ReturnType<typeof parseLines>): EnvFacts {
+  const dolt = lines.find((line) => line.key === "dolt_server")
+  const sccache = value(lines, "sccache")
+  return {
+    serverMode: value(lines, "beads_server_mode"),
+    ...(dolt === undefined ? {} : { dolt: { state: dolt.values[0] ?? "", target: dolt.values[1] ?? "" } }),
+    gitlab: value(lines, "gitlab_push"),
+    ...(sccache === undefined ? {} : { sccache: sccache === "yes" }),
   }
 }
 
@@ -332,6 +357,48 @@ export function machineSettingsCheck(facts: MachineFacts): Check {
     : check("machine-settings", "warn", notes.join("; "))
 }
 
+const SKIP_NOT_REPORTED = "the probe did not report it"
+
+/**
+ * The advisory environment checks. They only ever `pass`, `warn` or `skip`: a problem is reported for the
+ * user and never fails the doctor or blocks a launch.
+ */
+export function doltCheck(remote: Probe): Check {
+  const dolt = remote.env?.dolt
+  if (dolt === undefined) return check("dolt", "skip", SKIP_NOT_REPORTED)
+  if (dolt.state === "reachable") return check("dolt", "pass", `the Dolt server at ${dolt.target} accepts connections`)
+  if (dolt.state === "unreachable") return check("dolt", "warn", `the Dolt server at ${dolt.target} did not accept a connection`)
+  if (dolt.state === "unchecked") return check("dolt", "skip", `nc is not on the machine's PATH; ${dolt.target} was not tried`)
+  return check("dolt", "skip", "the repository's beads do not run in server mode")
+}
+
+export function gitlabCheck(remote: Probe): Check {
+  const state = remote.env?.gitlab
+  if (state === "ok") return check("gitlab", "pass", "ssh to gitlab.aws.dev answers")
+  if (state === "failed") return check("gitlab", "warn", "ssh -T git@gitlab.aws.dev failed: pushes to gitlab.aws.dev will not work from the machine")
+  if (state === "unavailable") return check("gitlab", "skip", "ssh is not on the machine's PATH")
+  return check("gitlab", "skip", SKIP_NOT_REPORTED)
+}
+
+export function sccacheCheck(remote: Probe): Check {
+  const found = remote.env?.sccache
+  if (found === undefined) return check("sccache", "skip", SKIP_NOT_REPORTED)
+  return found ? check("sccache", "pass", "sccache is on the machine's PATH") : check("sccache", "warn", "sccache is not on the machine's PATH; Rust builds are uncached")
+}
+
+export function serverModeCheck(remote: Probe): Check {
+  const mode = remote.env?.serverMode
+  if (mode === undefined) return check("beads-server-mode", "skip", SKIP_NOT_REPORTED)
+  return mode === ""
+    ? check("beads-server-mode", "skip", "BEADS_DOLT_SERVER_MODE is not set on the machine")
+    : check("beads-server-mode", "pass", `BEADS_DOLT_SERVER_MODE=${mode}`)
+}
+
+/** The advisory checks of one machine. */
+export function envChecks(remote: Probe): Check[] {
+  return [serverModeCheck(remote), doltCheck(remote), gitlabCheck(remote), sccacheCheck(remote)]
+}
+
 /** The checks that compare home with the machine. */
 export function gateChecks(home: Probe, remote: Probe): Check[] {
   return [piCheck(home, remote), packagesCheck(home, remote), childGatesCheck(home, remote)]
@@ -345,6 +412,7 @@ export function compareProbes(home: Probe, remote: Probe, options: DoctorOptions
     cloneCheck(remote, options.path),
     diskCheck(remote, options.minFreeGiB),
     loadCheck(remote, options, options.lanes),
+    ...envChecks(remote),
   ]
 }
 
@@ -368,7 +436,7 @@ export type FixReport = {
 export type DoctorReport = { ok: boolean; machine: string; path?: string; checks: Check[]; fix?: FixReport }
 
 const COMPARED = ["pi", "packages", "child-gates"] as const
-const REMOTE_ONLY = ["clone", "disk", "load"] as const
+const REMOTE_ONLY = ["clone", "disk", "load", "beads-server-mode", "dolt", "gitlab", "sccache"] as const
 
 function report(machine: string, path: string | undefined, checks: Check[], fix?: FixReport): DoctorReport {
   return {

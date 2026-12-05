@@ -44,6 +44,9 @@ Run `remote_workers_doctor` with `machine`, the clone `path` and `fix: true` on 
 | `child-gates` | advisory: `warn` on gate-plan drift or an unreadable plan, `skip` when neither side has a plan command; never fails and never blocks a launch |
 | `clone` | the clone is clean, on its default branch, at origin's HEAD |
 | `disk`, `load` | as in step 1, with `lanes` already placed |
+| `beads-server-mode`, `dolt`, `gitlab`, `sccache` | advisory, `pass`, `warn` or `skip` only: `BEADS_DOLT_SERVER_MODE` set on the machine; the clone's Dolt server (from `.beads/metadata.json`, server mode only) accepts a TCP connect; `ssh -T git@gitlab.aws.dev` answers; `sccache` is on PATH |
+
+The report is advice: the doctor never launches or blocks a launch, and a `fail` is yours to act on.
 | `machine-settings` | `warn` only: the machine has no `subagents.machines` cwd (the detail holds the entry to add), the machine is not a Herdr saved machine, or an entry names a label Herdr has not saved |
 
 With `fix`, when `pi` or `packages` differ, it runs `pi update --extensions` on the machine, and `pi update --self` first when the machine's pi is older, then probes and compares again. `fix.changed` lists what the update changed, and `fix.stillBehind` says the machine still differs. When home is the side that is behind, nothing is updated: `fix.homeBehind` tells you to run `pi update --extensions` and `/reload` at home. Do that yourself only if the user asks; no tool updates home.

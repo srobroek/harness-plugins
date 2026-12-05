@@ -238,6 +238,60 @@ if [ -n "$dir" ] && [ "$mode" != capacity ]; then
   fi
 fi
 
+# The environment checks (advisory: the doctor reports them and never fails or blocks on them). Each is bounded
+# by a connect timeout, and a failing one is reported as a state, never as a nonzero exit.
+if [ "$mode" != capacity ]; then
+  truthy() {
+    case $(printf '%s' "\${1:-}" | tr '[:upper:]' '[:lower:]') in
+      1 | true | yes | on) return 0 ;;
+    esac
+    return 1
+  }
+  bounded() {
+    if command -v timeout >/dev/null 2>&1; then timeout 10 "$@"; else "$@"; fi
+  }
+  json_field() { sed -n "s/.*\\"$1\\"[[:space:]]*:[[:space:]]*\\"\\{0,1\\}\\([^\\",}]*\\)\\"\\{0,1\\}.*/\\1/p" "$2" | head -n 1; }
+
+  emit beads_server_mode "\${BEADS_DOLT_SERVER_MODE:-}"
+
+  # The Dolt server of the repository's beads ledger: host and port from the environment, else .beads/metadata.json
+  # (dolt_server_host, dolt_server_port), else 127.0.0.1:3307. Only checked when the ledger runs in server mode.
+  meta=""
+  if [ -n "$dir" ] && [ -f "$dir/.beads/metadata.json" ]; then meta=$dir/.beads/metadata.json; fi
+  server=0
+  if truthy "\${BEADS_DOLT_SERVER_MODE:-}" || truthy "\${BEADS_DOLT_SHARED_SERVER:-}"; then server=1; fi
+  if [ -n "$meta" ] && grep -Eq '"dolt_mode"[[:space:]]*:[[:space:]]*"server"' "$meta"; then server=1; fi
+  if [ "$server" = 0 ]; then
+    emit dolt_server unconfigured
+  else
+    host=\${BEADS_DOLT_SERVER_HOST:-}
+    port=\${BEADS_DOLT_SERVER_PORT:-}
+    if [ -n "$meta" ]; then
+      [ -n "$host" ] || host=$(json_field dolt_server_host "$meta")
+      [ -n "$port" ] || port=$(json_field dolt_server_port "$meta")
+    fi
+    : "\${host:=127.0.0.1}" "\${port:=3307}"
+    if ! command -v nc >/dev/null 2>&1; then
+      emit dolt_server unchecked "$host:$port"
+    elif bounded nc -z -w 3 "$host" "$port" >/dev/null 2>&1; then
+      emit dolt_server reachable "$host:$port"
+    else
+      emit dolt_server unreachable "$host:$port"
+    fi
+  fi
+
+  # Push access to gitlab.aws.dev: an ssh login that answers (GitLab greets with "Welcome to GitLab").
+  if ! command -v ssh >/dev/null 2>&1; then
+    emit gitlab_push unavailable
+  elif greeting=$(bounded ssh -T -o BatchMode=yes -o ConnectTimeout=5 git@gitlab.aws.dev 2>&1) || case $greeting in *"Welcome to GitLab"*) true ;; *) false ;; esac; then
+    emit gitlab_push ok
+  else
+    emit gitlab_push failed
+  fi
+
+  if command -v sccache >/dev/null 2>&1; then emit sccache yes; else emit sccache no; fi
+fi
+
 # The completion marker: a probe without it (cut off, timed out) is never read.
 emit probe_done 1
 exit 0
@@ -1303,7 +1357,18 @@ function parseProbe(stdout) {
     load: number(value(lines, "load")),
     cpus: number(value(lines, "cpus")),
     arch: value(lines, "arch") || undefined,
-    clone
+    clone,
+    env: readEnv(lines)
+  };
+}
+function readEnv(lines) {
+  const dolt = lines.find((line) => line.key === "dolt_server");
+  const sccache = value(lines, "sccache");
+  return {
+    serverMode: value(lines, "beads_server_mode"),
+    ...dolt === undefined ? {} : { dolt: { state: dolt.values[0] ?? "", target: dolt.values[1] ?? "" } },
+    gitlab: value(lines, "gitlab_push"),
+    ...sccache === undefined ? {} : { sccache: sccache === "yes" }
   };
 }
 function check(name, status, detail) {
@@ -1450,6 +1515,44 @@ function machineSettingsCheck(facts) {
   }
   return notes.length === 0 ? check("machine-settings", "pass", `subagents.machines.${facts.label}.cwd is ${own}`) : check("machine-settings", "warn", notes.join("; "));
 }
+var SKIP_NOT_REPORTED = "the probe did not report it";
+function doltCheck(remote) {
+  const dolt = remote.env?.dolt;
+  if (dolt === undefined)
+    return check("dolt", "skip", SKIP_NOT_REPORTED);
+  if (dolt.state === "reachable")
+    return check("dolt", "pass", `the Dolt server at ${dolt.target} accepts connections`);
+  if (dolt.state === "unreachable")
+    return check("dolt", "warn", `the Dolt server at ${dolt.target} did not accept a connection`);
+  if (dolt.state === "unchecked")
+    return check("dolt", "skip", `nc is not on the machine's PATH; ${dolt.target} was not tried`);
+  return check("dolt", "skip", "the repository's beads do not run in server mode");
+}
+function gitlabCheck(remote) {
+  const state = remote.env?.gitlab;
+  if (state === "ok")
+    return check("gitlab", "pass", "ssh to gitlab.aws.dev answers");
+  if (state === "failed")
+    return check("gitlab", "warn", "ssh -T git@gitlab.aws.dev failed: pushes to gitlab.aws.dev will not work from the machine");
+  if (state === "unavailable")
+    return check("gitlab", "skip", "ssh is not on the machine's PATH");
+  return check("gitlab", "skip", SKIP_NOT_REPORTED);
+}
+function sccacheCheck(remote) {
+  const found = remote.env?.sccache;
+  if (found === undefined)
+    return check("sccache", "skip", SKIP_NOT_REPORTED);
+  return found ? check("sccache", "pass", "sccache is on the machine's PATH") : check("sccache", "warn", "sccache is not on the machine's PATH; Rust builds are uncached");
+}
+function serverModeCheck(remote) {
+  const mode = remote.env?.serverMode;
+  if (mode === undefined)
+    return check("beads-server-mode", "skip", SKIP_NOT_REPORTED);
+  return mode === "" ? check("beads-server-mode", "skip", "BEADS_DOLT_SERVER_MODE is not set on the machine") : check("beads-server-mode", "pass", `BEADS_DOLT_SERVER_MODE=${mode}`);
+}
+function envChecks(remote) {
+  return [serverModeCheck(remote), doltCheck(remote), gitlabCheck(remote), sccacheCheck(remote)];
+}
 function gateChecks(home, remote) {
   return [piCheck(home, remote), packagesCheck(home, remote), childGatesCheck(home, remote)];
 }
@@ -1459,11 +1562,12 @@ function compareProbes(home, remote, options = {}) {
     ...gateChecks(home, remote),
     cloneCheck(remote, options.path),
     diskCheck(remote, options.minFreeGiB),
-    loadCheck(remote, options, options.lanes)
+    loadCheck(remote, options, options.lanes),
+    ...envChecks(remote)
   ];
 }
 var COMPARED = ["pi", "packages", "child-gates"];
-var REMOTE_ONLY = ["clone", "disk", "load"];
+var REMOTE_ONLY = ["clone", "disk", "load", "beads-server-mode", "dolt", "gitlab", "sccache"];
 function report(machine, path, checks, fix) {
   return {
     ok: checks.every((entry) => entry.status !== "fail"),
