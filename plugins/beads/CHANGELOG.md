@@ -1,3 +1,9 @@
+## beads [2.4.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.3.2...beads--v2.4.0) (2026-12-05)
+
+### Features
+
+* **beads:** add the beads_slice tool and the release-slices preflight check ([#307](https://github.com/srobroek/harness-plugins/issues/307)) ([a223206](https://github.com/srobroek/harness-plugins/commit/a223206f65902d7dff42b8fdf7324211be133347))
+
 ## beads [2.3.2](https://github.com/srobroek/harness-plugins/compare/beads--v2.3.1...beads--v2.3.2) (2026-12-05)
 
 ### Bug Fixes
