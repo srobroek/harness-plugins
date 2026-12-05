@@ -118,35 +118,33 @@ Reads pass in these cases. The runner checks every write's store path again just
 `bd` starts.
 
 The lock refuses only what it cannot wrap in its runner, because two unserialised writers
-corrupt an embedded store. It fails closed: a command it cannot place, and does not know only
-names `bd`, is refused. A `bd` that appears only as a name or a path is not a write and is not
-refused. Each exemption below covers exactly one operand position, and anything ambiguous refuses.
-Each rule catches an honest mistake:
+corrupt an embedded store. Each rule catches an honest mistake:
 
 | Refused | The mistake it catches |
 | --- | --- |
-| `bd` inside `$(...)`, backticks or `<(...)`. The message names the safe form: `bd create ... --silent > "$f" && ID=$(cat "$f")`, or one direct `bd` call. | A write the lock cannot rewrite, often an id captured with `bd create --silent`. A read in a substitution is refused too. |
-| `bd` in inline shell source: an `sh -c` string, the arguments of `eval`, `watch`, `parallel`, `su`, `script`, `screen` or `tmux`; a here-document or here-string fed to a shell, or sitting in a pipeline with a shell that is a command word (`cat <<EOF \| xargs -0 sh -c ...`); a literal `echo` or `printf` piped into a shell that reads its script from stdin (`echo 'bd close x' \| sh`, `\| bash -s`) or into a wrapped `sh -c` (`printf 'bd close x\0' \| xargs -0 sh -c ...`). A shell counts only as a command word, after any wrappers, never as an argument (`printf '%s\n' bd \| grep sh` passes). | A write in shell source that runs outside the lock. |
-| An unquoted `bd` operand of any command not on the name-only list, with no arity modelled: `env bd`, `sudo -u x ls bd`, `timeout 60 bd`, `taskset 0x1 bd`, `flock F bd`, `runuser -u u -- bd`, `xargs bd`, `find -exec bd`, `install --strip-program bd`, `git bd close x`, `sh -s bd close x`, `bash -c 'exec "$@"' _ bd close x`, `bash --rcfile bd -i -c true`, `sh ./x.sh bd close x`, and any unknown command | A write that the command starts where the lock cannot wrap it. |
-| A command word that expands at run time, such as `$B` or `"$B"`, in a command line that mentions `bd` (`B=bd; $B close x`, `B=$(command -v bd); "$B" close x`) | A `bd` call the planner cannot identify. |
+| `bd` inside `$(...)`, backticks or `<(...)` | A write the lock cannot see, often an id captured with `bd create --silent`. |
+| `bd` in `sh -c`, `eval` or a here-document fed to a shell | A write in shell source that runs outside the lock. |
+| `bd` after a launcher | A write that `env`, `xargs`, `timeout` or `flock` starts where the lock cannot wrap it. |
+| A command word that expands at run time, such as `$B`, in a command that mentions `bd` | A `bd` call the planner cannot identify. The lock cannot see a call with no `bd` in its text. |
 | A write in a condition, behind `!` or under `time` | A write whose result the condition would misread. |
 
-These pass, because a name is not a write. Each is one exemption:
+Four exact shapes pass although a `bd` word appears in them, because the word is a path or a
+directory and nothing runs it. Anything else keeps the refusal above, including a near miss:
 
-- the script-file operand of `sh`, `bash`, `zsh` or `dash`, when it is the first operand and only
-  `-e`, `-u`, `-x`, `-o pipefail`, `--norc` or `--noprofile` come before it, and the script-file
-  operand of `source` or `.`: `sh /opt/bd/install.sh`, `sh /path/with/bd-tools/x.sh`, `bash ./bd`. Any
-  other option (`-c`, `-s`, `-i`, `--rcfile`, `--init-file`, `-O`, an unknown one) and every operand
-  after the script go through the operand rule.
-- for `git` with no `-c` or `--config-env` option (which can define an alias that runs a program),
-  the operands after a literal `--`: `git log -- bd`, `git diff HEAD -- bd/x`. An operand before
-  the `--` is judged like any other, so `git bd close x` and `git log bd` are refused.
-- a `bd` operand of a command that never runs an operand as a program (the name-only list): `cd`,
-  `pushd`, `ls`, `tar`, `stat`, `realpath`, `readlink`, `wc`, `head`, `tail`, `diff`, `grep`, `rg`,
-  `cat`, `cp`, `mv`, `ln`, `chmod`, `rm`, `sha256sum`, `echo`, `printf`, `which`, `type` and similar,
-  so `cd bd && ls`, `ls bd`, `tar czf out.tgz bd` and `cp ./bdx ./y` pass
-- `find` without `-exec`, `-execdir`, `-ok` or `-okdir`
-- an expanded command word in a command line that does not mention `bd`
+- `sh`, `bash`, `zsh` or `dash` with exactly one operand and no option, a plain word with a `/`
+  that is not `-` and not under `/dev/` or `/proc/`: `sh /opt/bd/install.sh`,
+  `sh /path/with/bd-tools/x.sh`, `bash ./bd`. `bash -e <script>` and `bash -eu <script>` also pass.
+  `sh ./x.sh bd close x`, `sh -s bd close x` and `bash -c ...` are still refused.
+- `git [-C dir] <subcommand> [options] -- <paths>` for the built-in subcommands `log`, `diff`,
+  `show`, `blame`, `status`, `ls-files`, `checkout`, `restore`, `add`, `rm`, `mv` and `grep`, with no
+  `-c` or `--config-env` and every `bd` word after the `--`: `git log -- bd`. Git does not let an
+  alias shadow a built-in, so a configured alias cannot reach this shape. `git bd close x` and
+  `git log bd` are still refused.
+- `cd <dir>` or `pushd <dir>` with one operand: `cd bd && ls`.
+- `cp`, `mv`, `ls`, `stat`, `wc`, `head`, `tail`, `realpath` (and `ln`, `chmod`, `sha256sum` and
+  the like) on a `bd` path: `cp ./bdx ./y`. These commands never run an operand, and the lock has
+  never refused them. `tar czf out.tgz bd` is still refused, because a bare `bd` operand of a command
+  that is not on that list can be a program to run.
 
 `tool.hook("execute.after")` records successful claims per session in plugin
 storage, confirming each claim from the claim command's own `--json` output (a claim

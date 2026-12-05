@@ -2243,12 +2243,10 @@ var NAME_ONLY = {
   "[[": true,
   basename: true,
   cat: true,
-  cd: true,
   chmod: true,
   chown: true,
   cmp: true,
   cp: true,
-  diff: true,
   dirname: true,
   du: true,
   echo: true,
@@ -2266,21 +2264,19 @@ var NAME_ONLY = {
   md5sum: true,
   mkdir: true,
   mv: true,
-  printf: true,
-  pushd: true,
   readlink: true,
   realpath: true,
-  rg: true,
   rm: true,
   sha1sum: true,
   sha256sum: true,
   shasum: true,
   stat: true,
   strings: true,
-  tail: true,
-  tar: true,
-  test: true,
   touch: true,
+  printf: true,
+  rg: true,
+  tail: true,
+  test: true,
   true: true,
   type: true,
   wc: true,
@@ -2297,10 +2293,12 @@ var SHELL_INTERPRETERS = {
   zsh: true
 };
 var SOURCE_RUNNERS = {
+  ".": true,
   eval: true,
   parallel: true,
   screen: true,
   script: true,
+  source: true,
   su: true,
   tmux: true,
   watch: true
@@ -2361,7 +2359,7 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
   if (scan.substitutions.some(runsBd)) {
     refuse({
       part: "`bd` runs inside a command substitution (`$(...)`, backticks or `<(...)`), which the lock cannot rewrite",
-      fix: 'Run that `bd` as its own simple command instead, and read what it printed from a file: `bd create ... --silent > "$f" && ID=$(cat "$f")`. Or make it one direct `bd` call, piping its output on (`bd show X --json | jq ...`).'
+      fix: "Run that `bd` at the top level of the command instead: pipe its output on (`bd show X --json | jq ...`), or redirect it to a file and read the file."
     });
   }
   const scopes = [
@@ -2399,9 +2397,6 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
       if (runner !== undefined)
         refuse({ part: `a here-document fed to \`${runner}\` mentions \`bd\``, fix: SOURCE_FIX });
     }
-    const piped = pipedLiteralBd(items, index, command);
-    if (piped !== undefined)
-      refuse({ part: `a literal \`bd\` is piped into \`${piped}\` as shell source, which runs it where the lock cannot see it`, fix: SOURCE_FIX });
     if (shape.kind === "other") {
       const launch = launchOf(shape, item, command);
       if (launch !== undefined)
@@ -2576,54 +2571,18 @@ function runsBd(source) {
     const shape = shapeOf(item, source);
     if (shape.kind !== "other" || launchOf(shape, item, source) !== undefined)
       return true;
-    if (pipedLiteralBd(scan.items, index, source) !== undefined)
-      return true;
     return item.hereDocuments.some((document) => mentionsBd(document.body)) && pipelineSourceRunner(scan.items, index, source) !== undefined;
   });
 }
-function interpreterOf(shape) {
-  const { head, args } = shape;
-  if (head === undefined)
-    return;
-  const words = [head, ...args];
-  const at = words.findIndex((word) => !word.quoted && !word.expands && SHELL_INTERPRETERS[commandName(word)] === true);
-  const word = words[at];
-  if (word === undefined)
-    return;
-  return { word, values: ["bash", ...words.slice(at + 1).map((arg) => arg.value)] };
-}
-function inlineSource(shape, command) {
+function sourceRunner(shape) {
   const { head, args } = shape;
   if (head === undefined)
     return;
   if (!head.quoted && !head.expands && SOURCE_RUNNERS[commandName(head)] === true)
-    return { runner: head, source: args.map((word) => word.value).join(`
-`) };
-  const interpreter = interpreterOf(shape);
-  if (interpreter === undefined)
-    return;
-  const inline = interpreterCommandString(interpreter.values);
-  if (inline !== undefined)
-    return { runner: interpreter.word, source: inline };
-  if (!readsScriptFromStdin(interpreter.values))
-    return;
-  const stdin = stdinSource(command);
-  return stdin === undefined ? undefined : { runner: interpreter.word, source: stdin };
+    return head;
+  return [head, ...args].find((word) => !word.quoted && !word.expands && SHELL_INTERPRETERS[commandName(word)] === true);
 }
-function executedShell(shape) {
-  const { head, args } = shape;
-  if (head === undefined || head.expands)
-    return;
-  const isShell = (word) => !word.quoted && !word.expands && SHELL_INTERPRETERS[commandName(word)] === true;
-  if (isShell(head))
-    return { word: head, values: ["bash", ...args.map((arg) => arg.value)] };
-  if (LAUNCHERS[commandName(head)] !== true)
-    return;
-  const at = args.findIndex(isShell);
-  const word = args[at];
-  return word === undefined ? undefined : { word, values: ["bash", ...args.slice(at + 1).map((arg) => arg.value)] };
-}
-function pipelineOf(items, index) {
+function pipelineSourceRunner(items, index, source) {
   const pipe = (at) => {
     const operator = operatorAt(items, at);
     return operator === "|" || operator === "|&";
@@ -2634,55 +2593,18 @@ function pipelineOf(items, index) {
   let last = index;
   while (pipe(last + 1) && items[last + 2]?.kind === "command")
     last += 2;
-  const members = [];
-  for (let at = first;at <= last; at += 2)
-    members.push(at);
-  return members;
-}
-function pipedLiteralBd(items, index, source) {
-  const item = items[index];
-  if (item?.kind !== "command")
-    return;
-  const shape = shapeOf(item, source);
-  const shell = shape.kind === "other" ? executedShell(shape) : undefined;
-  if (shape.kind !== "other" || shell === undefined)
-    return;
-  const viaWrapper = shell.word !== shape.head;
-  const takesString = viaWrapper && shell.values.some((value) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(value));
-  if (!readsScriptFromStdin(shell.values) && !takesString)
-    return;
-  for (const at of pipelineOf(items, index)) {
-    if (at >= index)
-      break;
-    const producer = items[at];
-    if (producer?.kind !== "command")
-      continue;
-    const made = shapeOf(producer, source);
-    const name = made.kind === "other" && made.head !== undefined ? commandName(made.head) : "";
-    if ((name === "echo" || name === "printf") && made.kind === "other" && made.args.some((word) => mentionsBd(word.value)))
-      return shell.word.value;
-  }
-  return;
-}
-function pipelineSourceRunner(items, index, source) {
-  for (const at of pipelineOf(items, index)) {
+  for (let at = first;at <= last; at += 2) {
     const item = items[at];
     if (item?.kind !== "command")
       continue;
     const shape = shapeOf(item, source);
-    if (shape.kind !== "other")
-      continue;
-    const head = shape.head;
-    if (head !== undefined && !head.quoted && !head.expands && SOURCE_RUNNERS[commandName(head)] === true)
-      return head.value;
-    const shell = executedShell(shape);
-    if (shell !== undefined)
-      return shell.word.value;
+    const runner = shape.kind === "other" ? sourceRunner(shape) : undefined;
+    if (runner !== undefined)
+      return runner.value;
   }
   return;
 }
 var LAUNCHERS = {
-  caffeinate: true,
   chronic: true,
   chrt: true,
   command: true,
@@ -2693,8 +2615,6 @@ var LAUNCHERS = {
   ionice: true,
   nice: true,
   nohup: true,
-  parallel: true,
-  runuser: true,
   setsid: true,
   stdbuf: true,
   sudo: true,
@@ -2702,7 +2622,6 @@ var LAUNCHERS = {
   time: true,
   timeout: true,
   unbuffer: true,
-  watch: true,
   xargs: true
 };
 var FIND_EXEC = { "-exec": true, "-execdir": true, "-ok": true, "-okdir": true };
@@ -2723,47 +2642,63 @@ function namesLiteralBeadsDir({ assignments, args }) {
   });
 }
 var SCRIPT_SHELLS = { bash: true, dash: true, sh: true, zsh: true };
-var SCRIPT_SHELL_FLAGS = new Set(["-e", "-u", "-x", "--norc", "--noprofile"]);
-function scriptOperandIndex(args) {
-  for (let i = 0;i < args.length; i++) {
-    const value = args[i]?.value ?? "";
-    if (SCRIPT_SHELL_FLAGS.has(value))
-      continue;
-    if (value === "-o" && args[i + 1]?.value === "pipefail") {
-      i++;
-      continue;
-    }
-    return value.startsWith("-") || value.startsWith("+") ? undefined : i;
-  }
-  return;
+var GIT_PATH_SUBCOMMANDS = new Set([
+  "add",
+  "blame",
+  "checkout",
+  "diff",
+  "grep",
+  "log",
+  "ls-files",
+  "mv",
+  "restore",
+  "rm",
+  "show",
+  "status"
+]);
+function bdWord(word) {
+  return mentionsBd(word.value) || commandName(word) === "bd";
 }
-function programOperands(name, args) {
-  if (name === "git" && !args.some((word) => word.value === "-c" || word.value.startsWith("--config-env"))) {
-    const end = args.findIndex((word) => word.value === "--" && !word.quoted);
-    return end < 0 ? args : args.slice(0, end);
-  }
+function plain(word) {
+  return word !== undefined && !word.expands;
+}
+function bare(word) {
+  return plain(word) && !word.quoted;
+}
+function exemptNameOnly(shape, command) {
+  const { head, args, assignments } = shape;
+  if (!bare(head) || assignments.length > 0)
+    return false;
+  if (command.redirects.some(bdWord) || command.hereDocuments.length > 0)
+    return false;
+  const name = head.value;
   if (SCRIPT_SHELLS[name] === true) {
-    const script = scriptOperandIndex(args);
-    return script === undefined ? args : args.filter((_, at) => at !== script);
+    const flagged = name === "bash" && args.length === 2 && bare(args[0]) && (args[0].value === "-e" || args[0].value === "-eu");
+    const operands = flagged ? args.slice(1) : args;
+    const script = operands.length === 1 ? operands[0] : undefined;
+    return plain(script) && script.value.includes("/") && script.value !== "-" && !script.value.startsWith("/dev/") && !script.value.startsWith("/proc/");
   }
-  if (name === "source" || name === ".")
-    return args.slice(1);
-  return args;
-}
-function wrapperLaunchesBd(shape) {
-  const { head, args } = shape;
-  if (head === undefined || head.expands)
+  if (name === "cd" || name === "pushd")
+    return args.length === 1 && plain(args[0]) && !args[0].value.startsWith("-");
+  if (name !== "git")
     return false;
-  const name = commandName(head);
-  if (NAME_ONLY[name] === true || name === "command" && commandLooksUp(args))
+  let at = 0;
+  while (bare(args[at]) && args[at]?.value === "-C" && plain(args[at + 1]))
+    at += 2;
+  const subcommand = args[at];
+  if (!bare(subcommand) || !GIT_PATH_SUBCOMMANDS.has(subcommand.value))
     return false;
-  if (name === "find" && !args.some((word) => FIND_EXEC[word.value] === true))
+  const dashes = args.findIndex((word, index) => index > at && bare(word) && word.value === "--");
+  if (dashes < 0)
     return false;
-  return programOperands(name, args).some((word) => !word.quoted && !word.expands && commandName(word) === "bd");
+  const before = args.slice(0, dashes);
+  return !before.some((word) => bdWord(word) || word.value === "-c" || word.value.startsWith("--config-env"));
 }
 function launchOf(shape, command, source) {
-  const { head } = shape;
+  const { head, args } = shape;
   if (head === undefined)
+    return;
+  if (exemptNameOnly(shape, command))
     return;
   if (head.expands) {
     if (!mentionsBd(source))
@@ -2773,14 +2708,17 @@ function launchOf(shape, command, source) {
       fix: "Spell `bd` literally as the command word."
     };
   }
-  const inline = inlineSource(shape, command);
-  if (inline !== undefined && mentionsBd(inline.source)) {
+  const runner = sourceRunner(shape);
+  if (runner !== undefined && [head, ...args, ...command.redirects].some((word) => BD_WORD.test(word.value))) {
     return {
-      part: `\`bd\` is passed as shell source to \`${inline.runner.value}\`, which runs it where the lock cannot see it`,
+      part: `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`,
       fix: SOURCE_FIX
     };
   }
-  if (!wrapperLaunchesBd(shape))
+  const name = commandName(head);
+  if (NAME_ONLY[name] === true || name === "command" && commandLooksUp(args))
+    return;
+  if (!args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd"))
     return;
   return {
     part: `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`,

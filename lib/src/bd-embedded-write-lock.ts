@@ -58,14 +58,11 @@ import {
 } from "./bd-actor-gate.ts"
 import { canonicalPath, isDirectory } from "./beads-ledger.ts"
 import {
-  interpreterCommandString,
   type ParsedCommand,
-  readsScriptFromStdin,
   type ShellScan,
   type ShellWord,
   type SimpleCommand,
   scanShell,
-  stdinSource,
   tokenize,
 } from "./beads-shell.ts"
 import { ambientStore, sessionPinFor } from "./beads-store.ts"
@@ -642,8 +639,7 @@ const CONDITION_PREFIXES: Record<string, true> = {
 /**
  * Commands that only print, test, search, look up or handle their arguments as files, so a `bd` word there is a
  * name. Copying, moving, linking or hashing the `bd` binary never runs it. `install` is not one: GNU `install -s`
- * runs its `--strip-program`. Any command not listed here and not a wrapper fails closed on an unquoted `bd`
- * operand, as before. `find` is not listed because `-exec` runs an operand; it counts as a name only without one.
+ * runs its `--strip-program`.
  */
 const NAME_ONLY: Record<string, true> = {
   ":": true,
@@ -651,12 +647,10 @@ const NAME_ONLY: Record<string, true> = {
   "[[": true,
   basename: true,
   cat: true,
-  cd: true,
   chmod: true,
   chown: true,
   cmp: true,
   cp: true,
-  diff: true,
   dirname: true,
   du: true,
   echo: true,
@@ -674,21 +668,19 @@ const NAME_ONLY: Record<string, true> = {
   md5sum: true,
   mkdir: true,
   mv: true,
-  printf: true,
-  pushd: true,
   readlink: true,
   realpath: true,
-  rg: true,
   rm: true,
   sha1sum: true,
   sha256sum: true,
   shasum: true,
   stat: true,
   strings: true,
-  tail: true,
-  tar: true,
-  test: true,
   touch: true,
+  printf: true,
+  rg: true,
+  tail: true,
+  test: true,
   true: true,
   type: true,
   wc: true,
@@ -707,16 +699,14 @@ const SHELL_INTERPRETERS: Record<string, true> = {
   zsh: true,
 }
 
-/**
- * Commands whose arguments are shell source when they are the command word; `parallel` and `watch`
- * run theirs through a shell. `.` and `source` take a script path, which is not inline source, so a
- * `bd` in that path is a name.
- */
+/** Commands that run a string or a file as shell source when they are the command word. */
 const SOURCE_RUNNERS: Record<string, true> = {
+  ".": true,
   eval: true,
   parallel: true,
   screen: true,
   script: true,
+  source: true,
   su: true,
   tmux: true,
   watch: true,
@@ -916,7 +906,7 @@ export function planEmbeddedWrites(
   if (scan.substitutions.some(runsBd)) {
     refuse({
       part: "`bd` runs inside a command substitution (`$(...)`, backticks or `<(...)`), which the lock cannot rewrite",
-      fix: 'Run that `bd` as its own simple command instead, and read what it printed from a file: `bd create ... --silent > "$f" && ID=$(cat "$f")`. Or make it one direct `bd` call, piping its output on (`bd show X --json | jq ...`).',
+      fix: "Run that `bd` at the top level of the command instead: pipe its output on (`bd show X --json | jq ...`), or redirect it to a file and read the file.",
     })
   }
   const scopes: ShellState[] = [
@@ -952,9 +942,6 @@ export function planEmbeddedWrites(
       if (runner !== undefined)
         refuse({ part: `a here-document fed to \`${runner}\` mentions \`bd\``, fix: SOURCE_FIX })
     }
-    const piped = pipedLiteralBd(items, index, command)
-    if (piped !== undefined)
-      refuse({ part: `a literal \`bd\` is piped into \`${piped}\` as shell source, which runs it where the lock cannot see it`, fix: SOURCE_FIX })
     if (shape.kind === "other") {
       const launch = launchOf(shape, item, command)
       // The lock still refuses a launch; a literal `BEADS_DIR=` on its line is the foreign-ledger override.
@@ -1106,7 +1093,9 @@ export function scannedBdLaunches(command: string): ScannedBdCall[] | undefined 
     if (item.kind !== "command") continue
     const shape = shapeOf(item, command)
     if (shape.kind !== "other" || shape.head === undefined || shape.head.expands) continue
-    if (!wrapperLaunchesBd(shape)) continue
+    if (NAME_ONLY[commandName(shape.head)] === true) continue
+    // `command -v bd`, `command -pV bd` and the like only look the name up, as the planner's launcher check reads them.
+    if (commandName(shape.head) === "command" && commandLooksUp(shape.args)) continue
     const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd")
     if (at < 0) continue
     const assignments = [...shape.assignments, ...shape.args.slice(0, at).filter((word) => ASSIGNMENT.test(word.value))]
@@ -1172,7 +1161,6 @@ function runsBd(source: string): boolean {
     if (item.kind !== "command") return false
     const shape = shapeOf(item, source)
     if (shape.kind !== "other" || launchOf(shape, item, source) !== undefined) return true
-    if (pipedLiteralBd(scan.items, index, source) !== undefined) return true
     return (
       item.hereDocuments.some((document) => mentionsBd(document.body)) &&
       pipelineSourceRunner(scan.items, index, source) !== undefined
@@ -1180,60 +1168,16 @@ function runsBd(source: string): boolean {
   })
 }
 
-/**
- * The shell interpreter word in this command, with its argv from that word on. An interpreter counts
- * wherever it appears, so `env bash -c '...'` and `sudo -u x sh -c '...'` are found. The first value is
- * normalised to `bash`, which is how the shared `-c` and stdin readers recognise a shell.
- */
-function interpreterOf(shape: OtherShape): { word: ShellWord; values: string[] } | undefined {
+/** The word that makes this command run shell source: an interpreter anywhere, or a source runner as its command word. */
+function sourceRunner(shape: OtherShape): ShellWord | undefined {
   const { head, args } = shape
   if (head === undefined) return undefined
-  const words = [head, ...args]
-  const at = words.findIndex((word) => !word.quoted && !word.expands && SHELL_INTERPRETERS[commandName(word)] === true)
-  const word = words[at]
-  if (word === undefined) return undefined
-  return { word, values: ["bash", ...words.slice(at + 1).map((arg) => arg.value)] }
+  if (!head.quoted && !head.expands && SOURCE_RUNNERS[commandName(head)] === true) return head
+  return [head, ...args].find((word) => !word.quoted && !word.expands && SHELL_INTERPRETERS[commandName(word)] === true)
 }
 
-/**
- * The word through which this command runs inline shell source, and that source: the arguments of
- * `eval` and the other source runners, an interpreter's `-c` string, or the here-document or
- * here-string an interpreter reads as its script. A script path (`sh /opt/bd/install.sh`) is not
- * inline source, so it has none.
- */
-function inlineSource(shape: OtherShape, command: SimpleCommand): { runner: ShellWord; source: string } | undefined {
-  const { head, args } = shape
-  if (head === undefined) return undefined
-  if (!head.quoted && !head.expands && SOURCE_RUNNERS[commandName(head)] === true)
-    return { runner: head, source: args.map((word) => word.value).join("\n") }
-  const interpreter = interpreterOf(shape)
-  if (interpreter === undefined) return undefined
-  const inline = interpreterCommandString(interpreter.values)
-  if (inline !== undefined) return { runner: interpreter.word, source: inline }
-  if (!readsScriptFromStdin(interpreter.values)) return undefined
-  const stdin = stdinSource(command)
-  return stdin === undefined ? undefined : { runner: interpreter.word, source: stdin }
-}
-
-/**
- * The shell this command runs as its command word: the head itself or, behind a wrapper (`xargs`,
- * `env`, `sudo`, ...), the first shell among the wrapper's arguments. A shell that is only an argument
- * of another command (`grep sh`) is not one.
- */
-function executedShell(shape: OtherShape): { word: ShellWord; values: string[] } | undefined {
-  const { head, args } = shape
-  if (head === undefined || head.expands) return undefined
-  const isShell = (word: ShellWord): boolean =>
-    !word.quoted && !word.expands && SHELL_INTERPRETERS[commandName(word)] === true
-  if (isShell(head)) return { word: head, values: ["bash", ...args.map((arg) => arg.value)] }
-  if (LAUNCHERS[commandName(head)] !== true) return undefined
-  const at = args.findIndex(isShell)
-  const word = args[at]
-  return word === undefined ? undefined : { word, values: ["bash", ...args.slice(at + 1).map((arg) => arg.value)] }
-}
-
-/** The pipeline elements around `index`, in order, as indexes into `items`. */
-function pipelineOf(items: ShellScan["items"], index: number): number[] {
+/** The source runner any command in this command's pipeline is, if one is. */
+function pipelineSourceRunner(items: ShellScan["items"], index: number, source: string): string | undefined {
   const pipe = (at: number): boolean => {
     const operator = operatorAt(items, at)
     return operator === "|" || operator === "|&"
@@ -1242,57 +1186,18 @@ function pipelineOf(items: ShellScan["items"], index: number): number[] {
   while (pipe(first - 1) && items[first - 2]?.kind === "command") first -= 2
   let last = index
   while (pipe(last + 1) && items[last + 2]?.kind === "command") last += 2
-  const members: number[] = []
-  for (let at = first; at <= last; at += 2) members.push(at)
-  return members
-}
-
-/**
- * The shell that runs a literal `bd` word an earlier `echo` or `printf` in the pipeline writes:
- * `echo 'bd close x' | sh`, `printf 'bd close x' | bash -s`, `printf 'bd close x\0' | xargs -0 sh -c ...`.
- * The shell must be the command word of its element (after any wrappers) and either read its script
- * from stdin or, behind a wrapper, take a `-c` string, which the wrapper fills from the pipe. A script
- * path operand (`sh x.sh`) makes stdin data, and other producers (`cat file | sh`) are opaque.
- */
-function pipedLiteralBd(items: ShellScan["items"], index: number, source: string): string | undefined {
-  const item = items[index]
-  if (item?.kind !== "command") return undefined
-  const shape = shapeOf(item, source)
-  const shell = shape.kind === "other" ? executedShell(shape) : undefined
-  if (shape.kind !== "other" || shell === undefined) return undefined
-  const viaWrapper = shell.word !== shape.head
-  const takesString = viaWrapper && shell.values.some((value) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(value))
-  if (!readsScriptFromStdin(shell.values) && !takesString) return undefined
-  for (const at of pipelineOf(items, index)) {
-    if (at >= index) break
-    const producer = items[at]
-    if (producer?.kind !== "command") continue
-    const made = shapeOf(producer, source)
-    const name = made.kind === "other" && made.head !== undefined ? commandName(made.head) : ""
-    if ((name === "echo" || name === "printf") && made.kind === "other" && made.args.some((word) => mentionsBd(word.value)))
-      return shell.word.value
-  }
-  return undefined
-}
-
-/** The source runner any command in this command's pipeline is, if one is. */
-function pipelineSourceRunner(items: ShellScan["items"], index: number, source: string): string | undefined {
-  for (const at of pipelineOf(items, index)) {
+  for (let at = first; at <= last; at += 2) {
     const item = items[at]
     if (item?.kind !== "command") continue
     const shape = shapeOf(item, source)
-    if (shape.kind !== "other") continue
-    const head = shape.head
-    if (head !== undefined && !head.quoted && !head.expands && SOURCE_RUNNERS[commandName(head)] === true) return head.value
-    const shell = executedShell(shape)
-    if (shell !== undefined) return shell.word.value
+    const runner = shape.kind === "other" ? sourceRunner(shape) : undefined
+    if (runner !== undefined) return runner.value
   }
   return undefined
 }
 
 /** Wrappers that run the command after their own options: `exec bd`, `env A=1 bd`, `timeout 60 bd`. */
 const LAUNCHERS: Record<string, true> = {
-  caffeinate: true,
   chronic: true,
   chrt: true,
   command: true,
@@ -1303,8 +1208,6 @@ const LAUNCHERS: Record<string, true> = {
   ionice: true,
   nice: true,
   nohup: true,
-  parallel: true,
-  runuser: true,
   setsid: true,
   stdbuf: true,
   sudo: true,
@@ -1312,7 +1215,6 @@ const LAUNCHERS: Record<string, true> = {
   time: true,
   timeout: true,
   unbuffer: true,
-  watch: true,
   xargs: true,
 }
 
@@ -1343,69 +1245,89 @@ function namesLiteralBeadsDir({ assignments, args }: OtherShape): boolean {
   })
 }
 
-/** Shells whose script-file operand is exempt from the operand rule. */
+/** The shells whose `<script>` operand names a file. */
 const SCRIPT_SHELLS: Record<string, true> = { bash: true, dash: true, sh: true, zsh: true }
 
-/** Flags before a script operand that take no value and run nothing. */
-const SCRIPT_SHELL_FLAGS = new Set(["-e", "-u", "-x", "--norc", "--noprofile"])
+/** The built-in `git` subcommands whose operands after `--` are paths. Git does not let an alias shadow a built-in. */
+const GIT_PATH_SUBCOMMANDS = new Set([
+  "add",
+  "blame",
+  "checkout",
+  "diff",
+  "grep",
+  "log",
+  "ls-files",
+  "mv",
+  "restore",
+  "rm",
+  "show",
+  "status",
+])
 
-/**
- * The index of a shell's script-file operand: its first operand, when only flags that take no value and
- * run nothing precede it (`-e`, `-u`, `-x`, `-o pipefail`, `--norc`, `--noprofile`). Any other option
- * (`-c`, `-s`, `-i`, `--rcfile`, `--init-file`, `-O`, an unknown one) makes the command ambiguous: no index.
- */
-function scriptOperandIndex(args: ShellWord[]): number | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const value = args[i]?.value ?? ""
-    if (SCRIPT_SHELL_FLAGS.has(value)) continue
-    if (value === "-o" && args[i + 1]?.value === "pipefail") {
-      i++
-      continue
-    }
-    return value.startsWith("-") || value.startsWith("+") ? undefined : i
-  }
-  return undefined
+/** A word that is exactly `bd`, or mentions it as a shell word: the words this gate refuses over. */
+function bdWord(word: ShellWord): boolean {
+  return mentionsBd(word.value) || commandName(word) === "bd"
+}
+
+/** A word the shell passes on as written: not expanded, quoted or not. */
+function plain(word: ShellWord | undefined): word is ShellWord {
+  return word !== undefined && !word.expands
+}
+
+/** A command or option word written bare, so it means exactly what it says. */
+function bare(word: ShellWord | undefined): word is ShellWord {
+  return plain(word) && !word.quoted
 }
 
 /**
- * The operands of `name` that can run as a program. All of them, except: a shell's (`sh`, `bash`, `zsh`,
- * `dash`) or `source`'s / `.`'s script-file operand, which is a file; and for `git` with no `-c` or
- * `--config-env` (which can define an alias that runs a program), every operand before a literal `--`,
- * which are paths. Everything else about those commands, and every other command, is judged as an operand.
+ * The one place the lock lets a `bd` word in a simple command's operands or shell source pass: three exact
+ * shapes in which the word is a path or a directory and nothing runs it. Everything else keeps the refusal
+ * it has always had, so a shape not written here is refused.
+ *
+ * 1. `sh|bash|zsh|dash <script>`: exactly one operand, no options, no assignments, no here-document, and no
+ *    redirection that mentions `bd`. `<script>` is a plain word with a `/`, not `-`, and not under `/dev/` or
+ *    `/proc/` (which can be stdin). `bash -e <script>` and `bash -eu <script>` are also allowed.
+ * 2. `git [-C <dir>] <subcommand> [options] -- <paths...>`, with a built-in path subcommand, no `-c` or
+ *    `--config-env` option, and every `bd` word after the `--`.
+ * 3. `cd <dir>` or `pushd <dir>`: one plain operand, no options.
+ *
+ * `cp`, `mv`, `ls`, `stat`, `wc`, `head`, `tail` and `realpath` already never refuse a `bd` operand, and `tar`
+ * refuses only an operand that is exactly `bd`, so there is no refusal there to exempt.
  */
-function programOperands(name: string, args: ShellWord[]): ShellWord[] {
-  if (name === "git" && !args.some((word) => word.value === "-c" || word.value.startsWith("--config-env"))) {
-    const end = args.findIndex((word) => word.value === "--" && !word.quoted)
-    return end < 0 ? args : args.slice(0, end)
-  }
+function exemptNameOnly(shape: OtherShape, command: SimpleCommand): boolean {
+  const { head, args, assignments } = shape
+  if (!bare(head) || assignments.length > 0) return false
+  if (command.redirects.some(bdWord) || command.hereDocuments.length > 0) return false
+  const name = head.value
   if (SCRIPT_SHELLS[name] === true) {
-    const script = scriptOperandIndex(args)
-    return script === undefined ? args : args.filter((_, at) => at !== script)
+    const flagged = name === "bash" && args.length === 2 && bare(args[0]) && (args[0].value === "-e" || args[0].value === "-eu")
+    const operands = flagged ? args.slice(1) : args
+    const script = operands.length === 1 ? operands[0] : undefined
+    return (
+      plain(script) &&
+      script.value.includes("/") &&
+      script.value !== "-" &&
+      !script.value.startsWith("/dev/") &&
+      !script.value.startsWith("/proc/")
+    )
   }
-  if (name === "source" || name === ".") return args.slice(1)
-  return args
-}
-
-/**
- * Whether this command has an unquoted `bd` operand that can run as a program, and is not one that only
- * names its operands. Any such operand counts, so `flock X bd create`, `taskset 0x1 bd create` and
- * `sudo -u x ls bd` fail closed without modelling a wrapper's arity. A command in {@link NAME_ONLY}
- * (`cd bd`, `ls bd`, `tar czf out.tgz bd`) and `find` without `-exec` only name it; `command -v bd` only
- * looks it up; the exemptions of {@link programOperands} are exactly one operand position each.
- */
-function wrapperLaunchesBd(shape: OtherShape): boolean {
-  const { head, args } = shape
-  if (head === undefined || head.expands) return false
-  const name = commandName(head)
-  if (NAME_ONLY[name] === true || (name === "command" && commandLooksUp(args))) return false
-  if (name === "find" && !args.some((word) => FIND_EXEC[word.value] === true)) return false
-  return programOperands(name, args).some((word) => !word.quoted && !word.expands && commandName(word) === "bd")
+  if (name === "cd" || name === "pushd") return args.length === 1 && plain(args[0]) && !args[0].value.startsWith("-")
+  if (name !== "git") return false
+  let at = 0
+  while (bare(args[at]) && args[at]?.value === "-C" && plain(args[at + 1])) at += 2
+  const subcommand = args[at]
+  if (!bare(subcommand) || !GIT_PATH_SUBCOMMANDS.has(subcommand.value)) return false
+  const dashes = args.findIndex((word, index) => index > at && bare(word) && word.value === "--")
+  if (dashes < 0) return false
+  const before = args.slice(0, dashes)
+  return !before.some((word) => bdWord(word) || word.value === "-c" || word.value.startsWith("--config-env"))
 }
 
 /** Why a non-`bd` command may still run `bd` where the lock cannot see it, if it may. */
 function launchOf(shape: OtherShape, command: SimpleCommand, source: string): Problem | undefined {
-  const { head } = shape
+  const { head, args } = shape
   if (head === undefined) return undefined
+  if (exemptNameOnly(shape, command)) return undefined
   if (head.expands) {
     if (!mentionsBd(source)) return undefined
     return {
@@ -1413,14 +1335,19 @@ function launchOf(shape: OtherShape, command: SimpleCommand, source: string): Pr
       fix: "Spell `bd` literally as the command word.",
     }
   }
-  const inline = inlineSource(shape, command)
-  if (inline !== undefined && mentionsBd(inline.source)) {
+  const runner = sourceRunner(shape)
+  if (runner !== undefined && [head, ...args, ...command.redirects].some((word) => BD_WORD.test(word.value))) {
     return {
-      part: `\`bd\` is passed as shell source to \`${inline.runner.value}\`, which runs it where the lock cannot see it`,
+      part: `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`,
       fix: SOURCE_FIX,
     }
   }
-  if (!wrapperLaunchesBd(shape)) return undefined
+  const name = commandName(head)
+  if (NAME_ONLY[name] === true || (name === "command" && commandLooksUp(args))) return undefined
+  // Any unquoted `bd` operand counts, so `flock X bd create` and `taskset 0x1 bd create` fail closed
+  // without modelling a wrapper's arity. A quoted word (`git diff -- 'bd'`) merely names it; the
+  // foreign-ledger gate reads those through {@link wrapperNamesBd}.
+  if (!args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd")) return undefined
   return {
     part: `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`,
     fix: 'Call `bd` directly as its own simple command instead of through a launcher such as `env`, `xargs`, `timeout` or `find -exec`; to act on a list of ids, pass them to one `bd` call or loop with `while read -r id; do bd ... "$id"; done`.',

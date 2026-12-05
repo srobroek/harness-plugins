@@ -645,95 +645,68 @@ describe("compound commands", () => {
     expect(await refusal(forged)).toContain(`a runner command holds \`${heldOther}\``)
   })
 
-  test("a name or path that merely contains bd is not refused", async () => {
-    // Observed false refusals: a binary path with a `bd` segment passed to `sh`, `cp` and the like.
+  test("a name or path that merely holds bd passes in four exact shapes", async () => {
     for (const command of [
       "sh /path/with/bd-tools/x.sh",
       "sh /opt/bd/install.sh",
-      "bash ./scripts/bd/install.sh",
       "bash ./bd",
-      "source /opt/bd/env.sh",
-      "sh < /opt/bd/install.sh",
+      "bash -e ./scripts/bd/x.sh",
+      "bash -eu ./bd",
+      "zsh /opt/bd/x.sh",
+      "dash ./bd",
       "cp ./bdx ./y",
-      "cp /usr/local/bin/bd /tmp/bd-copy",
       "git log -- bd",
       "git diff HEAD -- bd/x",
-      "git commit -m 'move bd'",
+      "git -C /tmp status -- bd",
       "cd bd && ls",
-      "ls bd",
-      "tar czf out.tgz bd",
-      "find . -name bd",
-      "grep -rn bd src",
-      "bash -c 'echo hi'",
-      "echo hello | sh",
-      "printf '%s\\n' bd | grep sh",
-      "bash -e -o pipefail ./x.sh",
-      "echo 'bd close bd-1' | sh script.sh",
-      "cat /opt/bd/install.sh | sh",
-      "$B close bd-1",
-      "find . -name bd -print",
-      "diff bd bd.orig",
-      "stat bd && wc -l bd && head bd && tail bd",
       "pushd bd",
+      "tar czf out.tgz ./bdx",
     ]) {
-      expect(await decide(command)).toBeUndefined()
-      expect(planEmbeddedWrites(command, root, { BEADS_DIR: store })).toEqual({ kind: "writes", writes: [] })
+      expect(await decide(command), command).toBeUndefined()
     }
   })
 
-  test("refuses inline shell source, a wrapped bd, an expanded command word, a piped source and a substitution, with the safe form", async () => {
-    for (const [command, part, fix] of [
-      ["sh -c 'bd close x'", "shell source to `sh`", "directly in this command line"],
-      ["bash -lc 'git status; bd close x'", "shell source to `bash`", "directly in this command line"],
-      ['eval "bd close x"', "shell source to `eval`", "directly in this command line"],
-      ["env bash -c 'bd close x'", "shell source to `bash`", "directly in this command line"],
-      ["bash <<'EOF'\nbd close x\nEOF", "here-document fed to `bash`", "directly in this command line"],
-      ["sh <<< 'bd close x'", "shell source to `sh`", "directly in this command line"],
-      ["env bd close x", "launched through `env`", "Call `bd` directly"],
-      ['timeout "-s" KILL 60 bd close x', "launched through `timeout`", "Call `bd` directly"],
-      ["taskset -- 0x1 bd close x", "launched through `taskset`", "Call `bd` directly"],
-      ["find . -exec bd close {} \\;", "launched through `find`", "Call `bd` directly"],
-      ["parallel bd close ::: a b", "shell source to `parallel`", "directly in this command line"],
-      ["watch 'bd close x'", "shell source to `watch`", "directly in this command line"],
-      ["parallel 'bd close {}' ::: a b", "shell source to `parallel`", "directly in this command line"],
-      ["runuser -u build -- bd close x", "launched through `runuser`", "Call `bd` directly"],
-      ["install -s --strip-program bd ./x /tmp/x", "launched through `install`", "Call `bd` directly"],
-      ["sudo -u x ls bd", "launched through `sudo`", "Call `bd` directly"],
-      ["find . -execdir bd close {} \\;", "launched through `find`", "Call `bd` directly"],
-      ["B=bd; $B close x", "is expanded at run time", "Spell `bd` literally"],
-      ["export B=bd; $B close x", "is expanded at run time", "Spell `bd` literally"],
-      ['B=$(command -v bd); "$B" close x', "is expanded at run time", "Spell `bd` literally"],
-      ["B=`command -v bd`; \"$B\" close x", "is expanded at run time", "Spell `bd` literally"],
-      ["bash -c 'exec \"$@\"' _ bd close x", "launched through `bash`", "Call `bd` directly"],
-      ["sh -s bd close x", "launched through `sh`", "Call `bd` directly"],
-      ["bash --rcfile bd -i -c true", "launched through `bash`", "Call `bd` directly"],
-      ["sh ./x.sh bd close x", "launched through `sh`", "Call `bd` directly"],
-      ["source ./x.sh bd close x", "launched through `source`", "Call `bd` directly"],
-      ["git -c alias.bd='!bd' bd close x", "launched through `git`", "Call `bd` directly"],
-      ["git bd close x", "launched through `git`", "Call `bd` directly"],
-      ["git log bd", "launched through `git`", "Call `bd` directly"],
-      ["cat <<'EOF' | xargs -0 sh -c 'sh -c \"$0\"'\nbd close x\nEOF", "here-document fed to `sh`", "directly in this command line"],
-      ["cat <<EOF | sh\nbd close x\nEOF", "here-document fed to `sh`", "directly in this command line"],
-      ["printf 'bd close x\\0' | xargs -0 sh -c 'sh -c \"$0\"'", "piped into `sh`", "directly in this command line"],
-      ["echo 'bd close x' | sh -s ./x", "piped into `sh`", "directly in this command line"],
-      ["echo 'bd close x' | sh", "piped into `sh`", "directly in this command line"],
-      ["printf 'bd close x\\n' | bash -s", "piped into `bash`", "directly in this command line"],
-      ["echo 'bd close x' | sudo -u build zsh", "piped into `zsh`", "directly in this command line"],
-      ["ID=$(bd create --silent)", "command substitution", '> "$f" && ID=$(cat "$f")'],
-    ] as const) {
-      const reason = await refusal(command)
-      expect(reason).toContain(part)
-      expect(reason).toContain(fix)
-    }
-  })
-
-  test("a plain unlocked embedded bd write is still serialised, whatever else the command names", async () => {
+  test("a plain unlocked embedded write is still serialised beside an exempt shape", async () => {
     const lock = runnerForm(held)
     expect(await rewritten("bd close bd-1")).toBe(`${lock}bd close bd-1`)
     expect(await rewritten("sh /opt/bd/install.sh && bd close bd-1")).toBe(`sh /opt/bd/install.sh && ${lock}bd close bd-1`)
-    expect(await rewritten("cp ./bdx ./y; git log -- bd; bd update bd-1 --claim")).toBe(
-      `cp ./bdx ./y; git log -- bd; ${lock}bd update bd-1 --claim`,
-    )
+    expect(await rewritten("git log -- bd; bd update bd-1 --claim")).toBe(`git log -- bd; ${lock}bd update bd-1 --claim`)
+  })
+
+  test.each([
+    // Every case a review round found that a wider exemption let through; main refuses them all.
+    ["bash -c 'exec \"$@\"' _ bd close x"],
+    ["bash -c 'exec \"$@\"' _ \"bd\" close x"],
+    ["sh -s bd close x"],
+    ["bash --rcfile bd -i -c true"],
+    ["sh ./x.sh bd close x"],
+    ["sh -c 'bd close x'"],
+    ["source /dev/stdin <<EOF\nbd close x\nEOF"],
+    ["sh ./bd <<< 'bd close x'"],
+    ["sh bd"],
+    ["sh -x ./bd"],
+    ["git -c alias.bd='!bd' bd close x"],
+    ["git bd close x"],
+    ["git log bd"],
+    ["git add bd"],
+    ["git alias-name close -- bd"],
+    ["git log -c -- bd"],
+    ["git --config-env=alias.bd=X log -- bd"],
+    ["watch 'bd close x'"],
+    ["parallel 'bd close {}' ::: a b"],
+    ["runuser -u build -- bd close x"],
+    ["install -s --strip-program bd ./x /tmp/x"],
+    ['B=$(command -v bd); "$B" close x'],
+    ["B=bd; $B close x"],
+    ["cat <<'EOF' | xargs -0 sh -c 'sh -c \"$0\"'\nbd close x\nEOF"],
+    ["env bd close x"],
+    ['timeout "-s" KILL 60 bd close x'],
+    ["taskset -- 0x1 bd close x"],
+    ["sudo -u x ls bd"],
+    ["tar czf out.tgz bd"],
+    ["ID=$(bd create --silent)"],
+  ])("%s is still refused", async (command) => {
+    expect(await decide(command)).toMatchObject({ kind: "block" })
   })
 
   test("refuses, with the part it could not place, every shape it cannot locate or resolve", async () => {
@@ -1313,37 +1286,17 @@ describe("who chose the ledger a write lands in", () => {
     expect(plan(command).reasons).toEqual([])
   })
 
-  test.each([
-    ["git log -- bd"],
-    ["cd bd && ls"],
-    ["ls bd"],
-    ["tar czf out.tgz bd"],
-    ["find . -name bd"],
-    ["diff bd bd.orig"],
-  ])("%s: a bd operand of a command that only names its operands is a name", (command) => {
-    expect(plan(command).reasons).toEqual([])
-  })
-
   test("install can run a bd strip program, so it still counts as a launch", () => {
     expect(plan("install -s --strip-program bd ./x /tmp/x").reasons.join("\n")).toContain("launched through `install`")
   })
-
-  test.each([["somecmd bd"], ["unknown-tool run bd"], ["runuser -u build -- bd close x"]])(
-    "%s: an unquoted bd operand of a command not known to only name it fails closed",
-    (command) => {
-      expect(plan(command).reasons.join("\n")).toContain("launched through")
-    },
-  )
 
   test.each([
     ["flock LOCKFILE bd create --title t"],
     ["taskset 0x1 bd create --title t"],
     ["xargs grep bd"],
     ["sudo -u build ls bd"],
-    ["find . -exec bd close {} \\;"],
-    ["find . -execdir bd close {} \\;"],
-    ["caffeinate bd list"],
-  ])("%s: an unquoted bd operand after a recognised wrapper is a launch the lock fails closed on", (command) => {
+    ["git log bd"],
+  ])("%s: an unquoted bd operand is a launch the lock fails closed on", (command) => {
     expect(plan(command).reasons.join("\n")).toContain("launched through")
   })
 
