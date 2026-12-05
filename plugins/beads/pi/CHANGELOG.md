@@ -1,3 +1,5 @@
+## beads [2.5.1](https://github.com/srobroek/harness-plugins/compare/beads--v2.5.0...beads--v2.5.1) (2026-12-05)
+
 ## beads [2.5.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.4.1...beads--v2.5.0) (2026-12-05)
 
 ### Features
