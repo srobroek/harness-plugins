@@ -1254,13 +1254,13 @@ export function createLanes(
     // tip, read after the merge (wt may have rebased it).
     const exitCode = result.incomplete?.exitCode ?? result.code
     if (exitCode === 0 && result.incomplete) {
-      const checkedOut = await git.branch(lane.directory)
+      const checkedOut = await git.headRef(lane.directory)
       const source = branchRef(lane.branch)
       const tip = source === undefined ? undefined : await git.branchTip(lane.directory, source)
       const ref = branchRef(decision.target)
       const problem =
-        checkedOut !== lane.branch
-          ? `source mismatch: the checkout is on ${checkedOut ?? "a detached HEAD"}, not ${lane.branch}`
+        source === undefined || checkedOut !== source
+          ? `source mismatch: the checkout is on ${checkedOut?.replace(/^refs\/heads\//, "") ?? "a detached HEAD"}, not ${lane.branch}`
           : tip === undefined || ref === undefined || !(await git.branchContains(lane.directory, tip, ref))
             ? `${decision.target} was not seen to contain the tip of ${lane.branch}${tip ? ` (${tip})` : ""}`
             : undefined

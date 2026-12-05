@@ -133,6 +133,8 @@ export function createGit(run: Runner) {
     isUnborn: async (directory: string) => isUnbornHead(await readHeadFacts(run, directory)),
     /** The checked-out branch, or undefined on a detached HEAD. */
     branch: (directory: string) => git(directory, "symbolic-ref", "--quiet", "--short", "HEAD"),
+    /** The full ref HEAD points at (`refs/heads/<name>`), or undefined on a detached HEAD; unlike `branch`, a tag of the same name cannot shorten it to `heads/<name>`. */
+    headRef: (directory: string) => git(directory, "symbolic-ref", "--quiet", "HEAD"),
     isLocalBranch: async (directory: string, name: string) =>
       (await git(directory, "show-ref", "--verify", "--quiet", `refs/heads/${name}`)) !== undefined,
     createBranch: async (directory: string, name: string) =>

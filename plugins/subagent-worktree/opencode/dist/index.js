@@ -1598,6 +1598,7 @@ function createGit(run) {
     commit: (directory, ref) => git(directory, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`),
     isUnborn: async (directory) => isUnbornHead(await readHeadFacts(run, directory)),
     branch: (directory) => git(directory, "symbolic-ref", "--quiet", "--short", "HEAD"),
+    headRef: (directory) => git(directory, "symbolic-ref", "--quiet", "HEAD"),
     isLocalBranch: async (directory, name) => await git(directory, "show-ref", "--verify", "--quiet", `refs/heads/${name}`) !== undefined,
     createBranch: async (directory, name) => await git(directory, "switch", "--quiet", "-c", name) !== undefined,
     deleteBranch: async (directory, name) => await git(directory, "branch", "--quiet", "-d", name) !== undefined,
@@ -4486,11 +4487,11 @@ Not repaired (nothing was moved): ${failed.join("; ")}.` : ""),
 ${result.stderr}`);
     const exitCode = result.incomplete?.exitCode ?? result.code;
     if (exitCode === 0 && result.incomplete) {
-      const checkedOut = await git2.branch(lane2.directory);
+      const checkedOut = await git2.headRef(lane2.directory);
       const source = branchRef(lane2.branch);
       const tip = source === undefined ? undefined : await git2.branchTip(lane2.directory, source);
       const ref = branchRef(decision.target);
-      const problem = checkedOut !== lane2.branch ? `source mismatch: the checkout is on ${checkedOut ?? "a detached HEAD"}, not ${lane2.branch}` : tip === undefined || ref === undefined || !await git2.branchContains(lane2.directory, tip, ref) ? `${decision.target} was not seen to contain the tip of ${lane2.branch}${tip ? ` (${tip})` : ""}` : undefined;
+      const problem = source === undefined || checkedOut !== source ? `source mismatch: the checkout is on ${checkedOut?.replace(/^refs\/heads\//, "") ?? "a detached HEAD"}, not ${lane2.branch}` : tip === undefined || ref === undefined || !await git2.branchContains(lane2.directory, tip, ref) ? `${decision.target} was not seen to contain the tip of ${lane2.branch}${tip ? ` (${tip})` : ""}` : undefined;
       if (problem !== undefined) {
         return {
           content: [

@@ -35,6 +35,10 @@ type Repo = {
   merge: RunResult
   /** Whether `merge-base --is-ancestor` finds the lane tip in the target; defaults to true. */
   contained?: boolean
+  /** A tag shares the lane branch's name, so `symbolic-ref --short` answers `heads/<name>`. */
+  tagShadow?: boolean
+  /** The commit `refs/heads/main` points at; the lane tip is `c…c`. */
+  mainTip?: string
   laneFiles: string[]
   /** Uncommitted and untracked files in the target checkout, by directory. */
   local: Record<string, { changed: string[]; untracked: string[] }>
@@ -72,9 +76,15 @@ function fakeRun(repo: Repo, log: string[][]) {
     if (cmd.startsWith("rev-parse --verify")) return ok(`${repo.heads[dir] ?? BASE}\n`)
     if (cmd === "symbolic-ref --quiet --short HEAD") {
       const branch = repo.branch[dir]
-      return branch ? ok(`${branch}\n`) : fail
+      // A tag of the same name makes git shorten the branch to `heads/<name>`.
+      return branch ? ok(`${repo.tagShadow ? "heads/" : ""}${branch}\n`) : fail
+    }
+    if (cmd === "symbolic-ref --quiet HEAD") {
+      const branch = repo.branch[dir]
+      return branch ? ok(`refs/heads/${branch}\n`) : fail
     }
     if (cmd === "show-ref --verify --hash refs/remotes/origin/main") return ok(`${BASE}\n`)
+    if (cmd === "show-ref --verify --hash refs/heads/main") return ok(`${repo.mainTip ?? "c".repeat(40)}\n`)
     if (cmd.startsWith("show-ref --verify --hash refs/heads/")) return ok(`${"c".repeat(40)}\n`)
     if (cmd.startsWith("show-ref")) return fail
     if (cmd.startsWith("check-ref-format --branch ")) return args[2]?.startsWith("-") ? fail : ok(args[2] ?? "")
@@ -2285,7 +2295,8 @@ describe(MERGE_TOOL, () => {
     const laneRef = "refs/heads/subagent-write-hello-abc123"
 
     test("an exit 0 whose target contains the lane branch tip read after the merge is merged, and the lane retires", async () => {
-      const setup = await start({ repo: { merge: cutOff(0) } })
+      const mainTip = "d".repeat(40)
+      const setup = await start({ repo: { merge: cutOff(0), mainTip } })
       await spawn(setup)
       setup.repo.ahead = 2
       const result = await run(setup, { sessionID: "ses_fake1", method: "wt-merge" })
@@ -2293,11 +2304,23 @@ describe(MERGE_TOOL, () => {
       expect(result.content).toContain("merged subagent-write-hello-abc123 into main")
       const after = setup.log.slice(setup.log.findIndex((argv) => argv[0] === "wt")).map((argv) => argv.join(" "))
       // The exact lane ref, read after `wt merge` (which may rebase it), against the exact target ref.
-      expect(after).toContain(`git -C ${directory} symbolic-ref --quiet --short HEAD`)
+      expect(after).toContain(`git -C ${directory} symbolic-ref --quiet HEAD`)
       expect(after).toContain(`git -C ${directory} show-ref --verify --hash ${laneRef}`)
       expect(after).toContain(`git -C ${directory} show-ref --verify --hash refs/heads/main`)
-      const tip = "c".repeat(40)
-      expect(after).toContain(`git -C ${directory} merge-base --is-ancestor ${tip} ${tip}`)
+      // The lane tip is the ancestor, the target tip the descendant.
+      expect(after).toContain(`git -C ${directory} merge-base --is-ancestor ${"c".repeat(40)} ${mainTip}`)
+      expect(lane(setup.fake)?.state).toBe("merged")
+    })
+
+    test("a tag that shares the lane branch's name does not make a cut-off merge a source mismatch", async () => {
+      const setup = await start({ repo: { merge: cutOff(0) } })
+      await spawn(setup)
+      setup.repo.ahead = 2
+      // The tag appears after the lane was made, so only the post-merge check sees `heads/<name>`.
+      setup.repo.tagShadow = true
+      const result = await run(setup, { sessionID: "ses_fake1", method: "wt-merge" })
+      expect(result.metadata.ok).toBe(true)
+      expect(result.content).toContain("merged subagent-write-hello-abc123 into main")
       expect(lane(setup.fake)?.state).toBe("merged")
     })
 
