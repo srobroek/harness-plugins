@@ -13,7 +13,7 @@ import {
   parseTrailingJson,
   runBdAs,
 } from "../opencode/src/gate-admission.ts"
-import { RC_MODEL, RELEASE_CURRENT_KEY, RELEASE_MODEL_KEY, sliceNumber } from "../opencode/src/release-labels.ts"
+import { DEFAULT_TAG_PREFIX, RC_MODEL, RELEASE_CURRENT_KEY, RELEASE_TAG_PREFIX_KEY, RELEASE_MODEL_KEY, sliceNumber } from "../opencode/src/release-labels.ts"
 import { runCommand, shellQuote } from "./preflight.ts"
 import {
   analyze,
@@ -197,9 +197,9 @@ export async function runWrites(deps: SliceDeps, writes: readonly string[][]): P
   return { ran }
 }
 
-/** The tag a cut must name: `v<release>-rc.N`, or `v<release>` for the final cut. */
-export function expectedTag(release: string, slice: number | "final"): string {
-  return slice === "final" ? `v${release}` : `v${release}-rc.${slice}`
+/** The tag a cut must name: `<prefix><release>-rc.N`, or `<prefix><release>` for the final cut; the prefix defaults to `v`. */
+export function expectedTag(release: string, slice: number | "final", prefix: string = DEFAULT_TAG_PREFIX): string {
+  return slice === "final" ? `${prefix}${release}` : `${prefix}${release}-rc.${slice}`
 }
 
 const sameWrites = (a: readonly string[][], b: readonly string[][]): boolean => JSON.stringify(a) === JSON.stringify(b)
@@ -278,7 +278,9 @@ async function cut(input: Input, deps: SliceDeps): Promise<SliceOutcome> {
     return outcome({ ok: readiness.ok, action: "cut", readiness, ...(readiness.ok ? {} : { error: "the slice is not ready to cut" }) })
   if (!readiness.ok || readiness.cut === undefined || snapshot.current === undefined)
     return outcome({ ok: false, action: "cut", readiness, error: "the slice is not ready to cut; nothing was written" })
-  const wanted = expectedTag(snapshot.current, slice)
+  const prefix = await readLedgerConfig(deps, RELEASE_TAG_PREFIX_KEY)
+  if (typeof prefix === "object") return outcome({ ok: false, action: "cut", readiness, error: prefix.failure })
+  const wanted = expectedTag(snapshot.current, slice, prefix ?? DEFAULT_TAG_PREFIX)
   if (tag !== wanted) return outcome({ ok: false, action: "cut", readiness, error: `tag must be ${wanted} for this cut, not ${tag}` })
   const ref = `refs/tags/${tag}`
   const remote = await deps.git(["ls-remote", "--tags", "origin", ref])

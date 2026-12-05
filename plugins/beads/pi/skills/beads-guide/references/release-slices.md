@@ -15,6 +15,7 @@ skill). Slices are cumulative: candidate N ships every slice from `rc.1` to `rc.
 | --- | --- | --- |
 | `release.model` | `rc` | The ledger uses release slices. |
 | `release.current` | `X.Y.Z` | The release that new beads target by default. |
+| `release.tag_prefix` | text, default `v` | Optional. The text before the version in a cut tag: `beads_slice` cut requires `<prefix>X.Y.Z-rc.N`, or `<prefix>X.Y.Z` for the final cut. Set `rc/v` for tags like `rc/v3.0.0-rc.2`. |
 | `release.gate` | `ci` or `tool` | `ci`: the release CI job checks scope before a cut. `tool`: the person or agent who cuts checks it. The setting installs neither check. |
 
 Read them with `bd config get <key>`. Only the maintainer changes them.
@@ -112,7 +113,7 @@ skip `bd dep remove`.
 4. The maintainer or the release tool cuts the candidate. The release docs of the
    repository name the method: a merged release PR (release-please), a merge to the
    prerelease branch (semantic-release) or a pushed tag.
-5. When the tag `vX.Y.Z-rc.N` exists and its prerelease is public, close the cut
+5. When the tag `<prefix>X.Y.Z-rc.N` (`release.tag_prefix`, default `v`) exists and its prerelease is public, close the cut
    bead. Record the tag and the release URL in the cut bead's metadata.
 
 ## Changes after the first candidate

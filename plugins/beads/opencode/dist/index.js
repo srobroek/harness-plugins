@@ -6033,6 +6033,8 @@ function sessionStartAdvisories(directory, deps) {
 // plugins/beads/opencode/src/release-labels.ts
 var RELEASE_MODEL_KEY = "release.model";
 var RELEASE_CURRENT_KEY = "release.current";
+var RELEASE_TAG_PREFIX_KEY = "release.tag_prefix";
+var DEFAULT_TAG_PREFIX = "v";
 var RC_MODEL = "rc";
 var BACKLOG_LABEL = "release:backlog";
 var CUT_METADATA_KEY = "release_cut";
@@ -7095,8 +7097,8 @@ async function runWrites(deps, writes) {
   }
   return { ran };
 }
-function expectedTag(release, slice) {
-  return slice === "final" ? `v${release}` : `v${release}-rc.${slice}`;
+function expectedTag(release, slice, prefix = DEFAULT_TAG_PREFIX) {
+  return slice === "final" ? `${prefix}${release}` : `${prefix}${release}-rc.${slice}`;
 }
 var sameWrites = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 async function approve(deps, action, beads, writes) {
@@ -7174,7 +7176,10 @@ async function cut(input, deps) {
     return outcome({ ok: readiness.ok, action: "cut", readiness, ...readiness.ok ? {} : { error: "the slice is not ready to cut" } });
   if (!readiness.ok || readiness.cut === undefined || snapshot.current === undefined)
     return outcome({ ok: false, action: "cut", readiness, error: "the slice is not ready to cut; nothing was written" });
-  const wanted = expectedTag(snapshot.current, slice);
+  const prefix = await readLedgerConfig(deps, RELEASE_TAG_PREFIX_KEY);
+  if (typeof prefix === "object")
+    return outcome({ ok: false, action: "cut", readiness, error: prefix.failure });
+  const wanted = expectedTag(snapshot.current, slice, prefix ?? DEFAULT_TAG_PREFIX);
   if (tag !== wanted)
     return outcome({ ok: false, action: "cut", readiness, error: `tag must be ${wanted} for this cut, not ${tag}` });
   const ref = `refs/tags/${tag}`;

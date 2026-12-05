@@ -42,7 +42,7 @@ type Fake = SliceDeps & { calls: string[][]; authorized: string[][] }
  * A ledger answering from `list`, enveloped as the plugin's bd runner asks; writes succeed unless `fail` names one.
  * `afterApproval` is the list bd answers once the host has approved, as if the ledger changed meanwhile.
  */
-function fake(options: { model?: string; list?: unknown[]; afterApproval?: unknown[]; fail?: string; tags?: string } = {}): Fake {
+function fake(options: { model?: string; list?: unknown[]; afterApproval?: unknown[]; fail?: string; tags?: string; tagPrefix?: string } = {}): Fake {
   const calls: string[][] = []
   const authorized: string[][] = []
   const envelope = (data: unknown): BdRunResult => ({ output: JSON.stringify({ schema_version: 1, data }) })
@@ -53,7 +53,7 @@ function fake(options: { model?: string; list?: unknown[]; afterApproval?: unkno
       calls.push(args)
       if (args[0] === "config") {
         const key = args[2]
-        return envelope({ key, value: key === "release.model" ? (options.model ?? "rc") : "1.0.0" })
+        return envelope({ key, value: key === "release.model" ? (options.model ?? "rc") : key === "release.tag_prefix" ? (options.tagPrefix ?? "") : "1.0.0" })
       }
       if (args[0] === "list")
         return envelope(authorized.length > 0 && options.afterApproval !== undefined ? options.afterApproval : (options.list ?? CLEAN))
@@ -198,6 +198,17 @@ describe("beads_slice", () => {
     expect(result.metadata.error).toBe("tag must be v1.0.0-rc.2 for this cut, not v9.9.9")
     expect(deps.calls.some((call) => call[0] === "git")).toBe(false)
     expect(writes(deps)).toEqual([])
+  })
+
+  test("cut with release.tag_prefix accepts the prefixed tag and refuses the default one", async () => {
+    const tagPrefix = "rc/v"
+    const ok = fake({ list: closedList, tagPrefix, tags: "abc123\trefs/tags/rc/v1.0.0-rc.2\n" })
+    const accepted = await runSlice({ action: "cut", slice: "rc.2", tag: "rc/v1.0.0-rc.2", url: "https://example.test/r" }, ok)
+    expect(accepted.metadata.ok).toBe(true)
+    const bad = fake({ list: closedList, tagPrefix, tags: "abc123\trefs/tags/v1.0.0-rc.2\n" })
+    const refused = await runSlice({ action: "cut", slice: "rc.2", tag: "v1.0.0-rc.2", url: "https://example.test/r" }, bad)
+    expect(refused.metadata.error).toBe("tag must be rc/v1.0.0-rc.2 for this cut, not v1.0.0-rc.2")
+    expect(writes(bad)).toEqual([])
   })
 
   test("cut checks readiness again after the remote lookup and approval, and writes nothing when it no longer holds", async () => {
