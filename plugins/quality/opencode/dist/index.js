@@ -668,7 +668,7 @@ async function setupStandards(ctx, options) {
 }
 
 // plugins/quality/shared/audit-util.ts
-import { readFileSync as readFileSync3, realpathSync as realpathSync2, statSync } from "fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync as readFileSync3, realpathSync as realpathSync2 } from "fs";
 import { tmpdir } from "os";
 import { isAbsolute, join as join3, relative, resolve, sep } from "path";
 var TEXT_CAP = 4000;
@@ -739,9 +739,17 @@ function readReportFile(sessionDirectory, path, roots = reportRoots(sessionDirec
   }
   if (!roots.some((root) => inside(root, real)))
     throw new PathError(`${path} is outside the session and allowed report directories`);
-  if (statSync(real).size > MAX_REPORT_BYTES)
-    throw new Error(`${path} is larger than ${MAX_REPORT_BYTES / 1024 / 1024} MB`);
-  return readFileSync3(real, "utf8");
+  const fd = openSync(real, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile())
+      throw new Error(`${path} is not a regular file`);
+    if (info.size > MAX_REPORT_BYTES)
+      throw new Error(`${path} is larger than ${MAX_REPORT_BYTES / 1024 / 1024} MB`);
+    return readFileSync3(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 // node_modules/fast-xml-parser/src/util.js
@@ -4435,20 +4443,11 @@ function parseLcov(text, root) {
   const files = new Map;
   let current;
   let hasBranches = false;
-  const perLine = new Map;
-  const flush = () => {
-    for (const [no, c] of perLine)
-      if (current !== undefined)
-        addBranches(current, Number(no), c.covered, c.total);
-    perLine.clear();
-  };
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith("SF:")) {
-      flush();
       current = file(files, normalizePath(line.slice(3), root));
     } else if (line === "end_of_record") {
-      flush();
       current = undefined;
     } else if (current !== undefined && line.startsWith("DA:")) {
       const [no, hits] = line.slice(3).split(",");
@@ -4456,16 +4455,22 @@ function parseLcov(text, root) {
       if (Number.isInteger(n))
         mark(current.lines, n, Number(hits) > 0);
     } else if (current !== undefined && line.startsWith("BRDA:")) {
-      const [no, , , taken] = line.slice(5).split(",");
+      const [no, block, branch, taken] = line.slice(5).split(",");
       hasBranches = true;
-      const c = perLine.get(no) ?? { covered: 0, total: 0 };
-      c.total++;
-      if (taken !== "-" && Number(taken) > 0)
-        c.covered++;
-      perLine.set(no, c);
+      current.branchIds ??= new Map;
+      mark(current.branchIds, `${no},${block},${branch}`, taken !== "-" && Number(taken) > 0);
     }
   }
-  flush();
+  for (const entry of files.values()) {
+    for (const [id, hit] of entry.branchIds ?? []) {
+      const n = Number(id.slice(0, id.indexOf(",")));
+      const c = entry.branches.get(n) ?? { covered: 0, total: 0 };
+      c.total++;
+      if (hit)
+        c.covered++;
+      entry.branches.set(n, c);
+    }
+  }
   return { format: "lcov", files, hasBranches };
 }
 var xml = new XMLParser({
@@ -4530,6 +4535,12 @@ function parseCoverage(text, format, root) {
   const kind = format ?? detectCoverageFormat(text);
   if (kind === undefined)
     throw new Error("cannot detect the coverage format; pass format: lcov, cobertura or gocover");
+  if (text.trim() !== "") {
+    if (kind === "lcov" && !/^SF:/m.test(text))
+      throw new Error("not an LCOV report: no SF: record");
+    if (kind === "gocover" && !text.trimStart().startsWith("mode:"))
+      throw new Error("not a Go cover profile: no mode: header");
+  }
   if (kind === "lcov")
     return parseLcov(text, root);
   if (kind === "cobertura")
@@ -4571,7 +4582,14 @@ function compareCoverage(baseline, candidate) {
     const lines = baseLines.filter((n) => cand.lines.get(n) !== true).sort((a, b) => a - b);
     const branches = [];
     let lostBranchCount = 0;
-    if (bothBranches) {
+    if (bothBranches && base.branchIds !== undefined && cand.branchIds !== undefined) {
+      for (const [id, hit] of [...base.branchIds].sort()) {
+        if (!hit || cand.branchIds.get(id) === true)
+          continue;
+        branches.push(id.replaceAll(",", ":"));
+        lostBranchCount++;
+      }
+    } else if (bothBranches) {
       for (const [n, count] of [...base.branches].sort((x, y) => x[0] - y[0])) {
         const now = cand.branches.get(n);
         if (count.covered > (now?.covered ?? 0)) {
@@ -4691,10 +4709,10 @@ function nestedStderrLines(node) {
   }
   return lines;
 }
-function collect(node, out) {
+function collect(node, out, suites = []) {
   if (Array.isArray(node)) {
     for (const item of node)
-      collect(item, out);
+      collect(item, out, suites);
     return;
   }
   if (!isNode(node))
@@ -4706,8 +4724,13 @@ function collect(node, out) {
       out.stderrLines += stderrLines(value);
       continue;
     }
+    if (key === "testsuite") {
+      for (const item of Array.isArray(value) ? value : [value])
+        collect(item, out, [...suites, isNode(item) ? String(item["@_name"] ?? "") : ""]);
+      continue;
+    }
     if (key !== "testcase") {
-      collect(value, out);
+      collect(value, out, suites);
       continue;
     }
     for (const raw of value) {
@@ -4719,6 +4742,7 @@ function collect(node, out) {
       const time = Number.parseFloat(String(tc["@_time"] ?? "0"));
       const status = caseStatus(tc);
       out.stderrLines += nestedStderrLines(tc);
+      out.paths.push(suites.filter(Boolean).join(" > "));
       out.cases.push({
         id: file ? `${file} :: ${label}` : label,
         status,
@@ -4736,9 +4760,13 @@ function parseJunitReport(xml) {
   const doc = parser.parse(xml);
   if (!("testsuites" in doc) && !("testsuite" in doc))
     throw new Error("not a JUnit report: no testsuite element");
-  const out = { cases: [], stderrLines: 0 };
+  const out = { cases: [], paths: [], stderrLines: 0 };
   collect(doc, out);
-  return out;
+  const suitesOf = new Map;
+  for (const [i, c] of out.cases.entries())
+    suitesOf.set(c.id, (suitesOf.get(c.id) ?? new Set).add(out.paths[i]));
+  const cases = out.cases.map((c, i) => (suitesOf.get(c.id)?.size ?? 0) > 1 ? { ...c, id: `${out.paths[i]} :: ${c.id}` } : c);
+  return { cases, stderrLines: out.stderrLines };
 }
 
 // plugins/quality/shared/mutation.ts
@@ -4841,6 +4869,9 @@ function parseMutation(text, format) {
   const kind = format ?? detectMutationFormat(data);
   if (kind === undefined || !isObj(data))
     throw new Error("cannot detect the mutation format; pass format: mutation-testing, cargo-mutants or gremlins");
+  const shape = { "mutation-testing": isObj(data.files), "cargo-mutants": Array.isArray(data.outcomes), gremlins: Array.isArray(data.files) };
+  if (!shape[kind])
+    throw new Error(`not a ${kind} report: the required top-level ${kind === "cargo-mutants" ? "outcomes array" : kind === "gremlins" ? "files array" : "files object"} is missing`);
   if (kind === "mutation-testing")
     return parseMutationTesting(data);
   if (kind === "cargo-mutants")
@@ -5157,6 +5188,15 @@ function summarizeReports(root, raw, temporaryDirectory = opencodeTempDir()) {
 }
 var COVERAGE_FORMATS = ["lcov", "cobertura", "gocover"];
 var MUTATION_FORMATS = ["mutation-testing", "cargo-mutants", "gremlins"];
+function side(name, parse) {
+  try {
+    return parse();
+  } catch (error) {
+    if (error instanceof PathError)
+      throw error;
+    throw new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
 function compareReports(root, input, temporaryDirectory = opencodeTempDir()) {
   const fail = (message) => ({ content: `${TEST_COMPARE_TOOL}: ${message}`, metadata: { error: message } });
   if (input.kind !== "coverage" && input.kind !== "mutation")
@@ -5172,11 +5212,11 @@ function compareReports(root, input, temporaryDirectory = opencodeTempDir()) {
     const candText = readReportFile(root, input.candidate, roots);
     if (input.kind === "coverage") {
       const format = input.format;
-      const result = compareCoverage(parseCoverage(baseText, format, root), parseCoverage(candText, format, root));
+      const result = compareCoverage(side("baseline", () => parseCoverage(baseText, format, root)), side("candidate", () => parseCoverage(candText, format, root)));
       return { content: formatCoverage(result), metadata: { ...result } };
     }
     const format = input.format;
-    const result = compareMutation(parseMutation(baseText, format), parseMutation(candText, format));
+    const result = compareMutation(side("baseline", () => parseMutation(baseText, format)), side("candidate", () => parseMutation(candText, format)));
     const cap = (list) => list.slice(0, 200);
     return {
       content: formatMutation(result),

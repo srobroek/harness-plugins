@@ -121,6 +121,8 @@ export function parseMutation(text: string, format: MutationFormat | undefined):
   const kind = format ?? detectMutationFormat(data)
   if (kind === undefined || !isObj(data))
     throw new Error("cannot detect the mutation format; pass format: mutation-testing, cargo-mutants or gremlins")
+  const shape = { "mutation-testing": isObj(data.files), "cargo-mutants": Array.isArray(data.outcomes), gremlins: Array.isArray(data.files) }
+  if (!shape[kind]) throw new Error(`not a ${kind} report: the required top-level ${kind === "cargo-mutants" ? "outcomes array" : kind === "gremlins" ? "files array" : "files object"} is missing`)
   if (kind === "mutation-testing") return parseMutationTesting(data)
   if (kind === "cargo-mutants") return parseCargoMutants(data)
   return parseGremlins(data)

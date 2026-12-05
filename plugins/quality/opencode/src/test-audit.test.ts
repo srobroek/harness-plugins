@@ -23,6 +23,14 @@ function outsideScratch(): string {
 }
 
 describe("parseJunit", () => {
+  test("the same class and case name in different suites stay separate cases", () => {
+    const xml = `<testsuites><testsuite name="desktop"><testcase classname="Login" name="works" time="1"/></testsuite><testsuite name="mobile"><testcase classname="Login" name="works" time="1"><failure message="x"/></testcase></testsuite></testsuites>`
+    const cases = parseJunit(xml)
+    expect(cases.map((c) => [c.id, c.status])).toEqual([["desktop :: Login :: works", "passed"], ["mobile :: Login :: works", "failed"]])
+    const twice = parseJunit(`<testsuite name="s"><testcase classname="A" name="b" time="1"/><testcase classname="A" name="b" time="1"/></testsuite>`)
+    expect(twice.map((c) => c.id)).toEqual(["A :: b", "A :: b"])
+  })
+
   test("pytest: failure, error, skipped", () => {
     expect(parseJunit(PYTEST).map((c) => [c.id, c.status])).toEqual([
       ["test_a.TestX :: test_ok", "passed"],
@@ -408,6 +416,15 @@ describe("readReportFile", () => {
       rmSync(outside, { recursive: true, force: true })
     }
   })
+  test("a named pipe is refused without blocking", () => {
+    const session = outsideScratch()
+    try {
+      expect(Bun.spawnSync(["mkfifo", join(session, "pipe")]).exitCode).toBe(0)
+      expect(() => readReportFile(session, "pipe")).toThrow(/not a regular file/)
+    } finally {
+      rmSync(session, { recursive: true, force: true })
+    }
+  })
   test("compactRanges", () => {
     expect(compactRanges([7, 1, 2, 3, 3, 9])).toBe("1-3,7,9")
   })
@@ -442,12 +459,42 @@ const COB = (hits: number, cond: string) => `<?xml version="1.0" ?>
 </lines></class></classes></package></packages></coverage>`
 
 describe("coverage", () => {
+  test("LCOV keeps branch identity: swapped coverage on one line is a loss, complementary records merge", () => {
+    const rec = (taken: [string, string]) => `SF:a.ts\nDA:1,1\nBRDA:1,0,0,${taken[0]}\nBRDA:1,0,1,${taken[1]}\nend_of_record\n`
+    const first = rec(["1", "-"])
+    const swapped = rec(["-", "1"])
+    const result = compareCoverage(parseCoverage(first, "lcov"), parseCoverage(swapped, "lcov"))
+    expect(result.lost).toHaveLength(1)
+    expect(result.lost[0]?.branches).toEqual(["1:0:0"])
+    const merged = parseCoverage(first + swapped, "lcov")
+    expect(merged.files.get("a.ts")?.branches.get(1)).toEqual({ covered: 2, total: 2 })
+  })
+
+  test("an explicit format must match the data: another format is an error, not an empty 100% report", () => {
+    const go = "mode: set\nx/a.go:1.1,3.2 1 1\n"
+    expect(() => parseCoverage(go, "lcov")).toThrow(/not an LCOV report/)
+    expect(() => parseCoverage(LCOV_A, "gocover")).toThrow(/not a Go cover profile/)
+    expect(parseCoverage("", "lcov").files.size).toBe(0)
+  })
+
+  test("a comparison names the side whose report does not match the format", () => {
+    const session = outsideScratch()
+    try {
+      writeFileSync(join(session, "a.info"), LCOV_A)
+      writeFileSync(join(session, "b.out"), "mode: set\nx/a.go:1.1,3.2 1 1\n")
+      const result = compareReports(session, { kind: "coverage", baseline: "a.info", candidate: "b.out", format: "lcov" })
+      expect(result.content).toMatch(/candidate: not an LCOV report/)
+    } finally {
+      rmSync(session, { recursive: true, force: true })
+    }
+  })
+
   test("LCOV: lost lines and branches, disappeared file, totals", () => {
     const c = compareCoverage(parseCoverage(LCOV_A, undefined), parseCoverage(LCOV_B, "lcov"))
     expect(c.lines.baseline).toEqual({ covered: 4, total: 5, percent: 80 })
     expect(c.lines.candidate).toEqual({ covered: 2, total: 4, percent: 50 })
     expect(c.branches?.baseline.covered).toBe(1)
-    expect(c.lost).toEqual([{ file: "src/a.ts", lines: [2, 3], branches: ["2 (1/2 -> 0/2)"], lostLineCount: 2, lostBranchCount: 1 }])
+    expect(c.lost).toEqual([{ file: "src/a.ts", lines: [2, 3], branches: ["2:0:0"], lostLineCount: 2, lostBranchCount: 1 }])
     expect(c.disappeared).toEqual([{ file: "src/gone.ts", coveredLines: 1 }])
     const text = formatCoverage(c)
     expect(text).toContain("lines 2-3")
@@ -534,6 +581,13 @@ const stryker = (statuses: string[], extra = "") =>
       },
     },
   })
+
+test("an explicit mutation format must match the data", () => {
+  const gremlins = JSON.stringify({ go_module: "m", files: [{ file_name: "a.go", mutations: [{ type: "X", line: 1, column: 1, status: "LIVED" }] }] })
+  expect(() => parseMutation(gremlins, "cargo-mutants")).toThrow(/not a cargo-mutants report/)
+  expect(() => parseMutation(gremlins, "mutation-testing")).toThrow(/not a mutation-testing report/)
+  expect(parseMutation(gremlins, "gremlins").mutants.size).toBe(1)
+})
 
 describe("mutation", () => {
   test("mutation-testing schema: keyed by position, not by id", () => {
