@@ -260,9 +260,50 @@ describe("headless approval", () => {
     expect(result.output.reason as string).toContain("rpc mode")
     expect(approvals.active()).toEqual([])
   })
+
+  test("a grant binds the canonical GitLab host the remote resolves to, not another host with the same MR and head", async () => {
+    const f = squashMerged("approve-gitlab")
+    const hosted = join(f.root, "gitlab-settings.json")
+    writeFileSync(hosted, JSON.stringify({ delivery: { gitlabHosts: ["gitlab.example.org"] } }))
+    const approvals = new ApprovalStore()
+    const approve = approveTool({ approvals, land: { run: forge(f, { host: "gitlab.example.org" }).run, env: f.env }, settingsPath: hosted })
+    const approved = await call(approve as LandTool, { pr: 17, expectHeadSha: f.head }, context(f.main, { answer: true }))
+    expect(approved.output).toMatchObject({ ok: true, host: "gitlab.example.org", resource: "owner/repo#17" })
+    const request = { resource: "owner/repo#17", forge: "gitlab", head: f.head, merge: "squash", setupAutoDelete: false } as const
+    expect(approvals.redeem({ ...request, host: "gitlab.other.org" })).toBeUndefined()
+    expect(approvals.redeem({ ...request, host: "gitlab.example.org" })).toBeDefined()
+  })
+
+  test("a land that refuses before writing leaves the grant for a retry; a merge uses it up", async () => {
+    const f = squashMerged("approve-retry")
+    const fake = forge(f, { open: true })
+    const approvals = new ApprovalStore()
+    const approve = approveTool({ approvals, land: { run: fake.run, env: f.env }, settingsPath: f.settings })
+    await call(approve as LandTool, { pr: 17, expectHeadSha: f.head }, context(f.main, { answer: true }))
+    // The forge refuses the merge: nothing was written, so the grant is put back.
+    const refusing: CliRunner = (argv, cli) => (argv[0] === "gh" && argv[1] === "pr" && argv[2] === "merge" ? Promise.resolve(ok("", 1)) : fake.run(argv, cli))
+    const failed = await call(landTool({ ...deps(f, refusing), approvals }), { pr: 17, expectHeadSha: f.head }, context(f.main, null))
+    expect(failed.output.ok).toBe(false)
+    expect(approvals.active()).toHaveLength(1)
+    const landed = await call(landTool({ ...deps(f, fake.run), approvals }), { pr: 17, expectHeadSha: f.head }, context(f.main, null))
+    expect(landed.output.ok).toBe(true)
+    expect(approvals.active()).toEqual([])
+  })
 })
 
 describe("approval store", () => {
+  test("restore puts back an unexpired grant unless a newer one replaced it", () => {
+    let now = 0
+    const store = new ApprovalStore(() => now)
+    const head = "a".repeat(40)
+    const issued = store.issue({ host: "github.com", resource: "o/r#1", head, merge: "squash", setupAutoDelete: false }, 1_000)
+    store.redeem({ host: "github.com", resource: "o/r#1", forge: "github", head, merge: "squash", setupAutoDelete: false })
+    store.restore(issued)
+    expect(store.active()).toHaveLength(1)
+    now = 2_000
+    store.restore(issued)
+    expect(store.active()).toEqual([])
+  })
   const head = "a".repeat(40)
   const request = (over: object = {}) =>
     ({ host: "github.com", resource: "o/r#1", forge: "github", head, merge: "squash", setupAutoDelete: false, ...over }) as Parameters<

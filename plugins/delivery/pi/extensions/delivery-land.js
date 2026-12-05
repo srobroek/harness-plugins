@@ -3938,6 +3938,13 @@ class ApprovalStore {
     const [grant] = this.#grants.splice(index, 1);
     return grant;
   }
+  restore(grant) {
+    if (grant.expiresAt <= this.now())
+      return;
+    if (this.#grants.some((held) => held.host === grant.host && held.resource === grant.resource))
+      return;
+    this.#grants.push(grant);
+  }
   active() {
     const now = this.now();
     return this.#grants.filter((held) => held.expiresAt > now);
@@ -4097,13 +4104,16 @@ function confirmation(request, writes) {
     message: `delivery_land will ${writes} on ${request.forge}, then prove the landing and write a landing receipt.`
   };
 }
-function authorizer(ctx, signal, confirm = true, approvals = processApprovals) {
+function authorizer(ctx, signal, confirm = true, approvals = processApprovals, redeemed) {
   return async (request) => {
     const writes = forgeWrites(request);
     if (writes === null || !confirm)
       return;
-    if (approvals.redeem(request) !== undefined)
+    const grant = approvals.redeem(request);
+    if (grant !== undefined) {
+      redeemed?.(grant);
       return;
+    }
     if (!ctx.hasUI || ctx.mode !== "tui") {
       const observed = ctx.hasUI ? `pi's ${ctx.mode} mode, whose dialogs a program may answer` : "no UI";
       throw new LandUnconfirmed(`confirmation: observed ${observed} to ask whether to ${writes}, and no delivery_approve grant for ${request.resource} at ${request.head} on ${request.host}; expected an interactive pi session, or a grant from delivery_approve issued in one; nothing was merged or written`);
@@ -4120,12 +4130,20 @@ function authorizer(ctx, signal, confirm = true, approvals = processApprovals) {
 }
 async function runLand(params, ctx, signal, deps = {}, gitlabHosts = [], confirm = true) {
   let outcome;
+  const approvals = deps.approvals ?? processApprovals;
+  let grant;
+  const authorize = authorizer(ctx, signal, confirm, approvals, (redeemed) => {
+    grant = redeemed;
+  });
   try {
-    outcome = await landPullRequest(params, { ...deps.land, cwd: ctx.cwd, gitlabHosts, signal, authorize: authorizer(ctx, signal, confirm, deps.approvals ?? processApprovals) });
+    outcome = await landPullRequest(params, { ...deps.land, cwd: ctx.cwd, gitlabHosts, signal, authorize });
   } catch (error) {
     if (!(error instanceof LandUnconfirmed))
       throw error;
     outcome = { ok: false, reason: error.reason, text: `delivery_land refused: ${error.reason}` };
+  }
+  if (grant !== undefined && !outcome.ok && !(("mergeIssued" in outcome) && outcome.mergeIssued) && !(("queued" in outcome) && outcome.queued)) {
+    approvals.restore(grant);
   }
   const output = landOutput(outcome);
   return { output, content: outcome.text, metadata: metadataOf(output) };

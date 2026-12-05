@@ -16,7 +16,7 @@ import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-w
 import { metadataOf } from "../opencode/src/cleanup-tool.ts"
 import { type LandAuthorization, type LandDeps, type LandOutcome, type LandParams, landPullRequest } from "../opencode/src/land.ts"
 import { LAND_ACTION, LAND_INPUT, LAND_OUTPUT, landDescription, landOutput } from "../opencode/src/land-tool.ts"
-import { type ApprovalStore, processApprovals } from "./approvals.ts"
+import { type ApprovalStore, type Grant, processApprovals } from "./approvals.ts"
 import { approveTool } from "./delivery-approve.ts"
 import { callSettings, type NeutralToolResult, schema, toToolResult } from "./host.ts"
 
@@ -71,11 +71,17 @@ export function authorizer(
   signal: AbortSignal | undefined,
   confirm = true,
   approvals: ApprovalStore = processApprovals,
+  /** Receives the grant a call redeemed, so the caller can put it back when nothing was written. */
+  redeemed?: (grant: Grant) => void,
 ) {
   return async (request: LandAuthorization): Promise<void> => {
     const writes = forgeWrites(request)
     if (writes === null || !confirm) return
-    if (approvals.redeem(request) !== undefined) return
+    const grant = approvals.redeem(request)
+    if (grant !== undefined) {
+      redeemed?.(grant)
+      return
+    }
     if (!ctx.hasUI || ctx.mode !== "tui") {
       const observed = ctx.hasUI ? `pi's ${ctx.mode} mode, whose dialogs a program may answer` : "no UI"
       throw new LandUnconfirmed(
@@ -103,11 +109,20 @@ export async function runLand(
   confirm = true,
 ): Promise<NeutralToolResult> {
   let outcome: LandOutcome
+  const approvals = deps.approvals ?? processApprovals
+  let grant: Grant | undefined
+  const authorize = authorizer(ctx, signal, confirm, approvals, (redeemed) => {
+    grant = redeemed
+  })
   try {
-    outcome = await landPullRequest(params, { ...deps.land, cwd: ctx.cwd, gitlabHosts, signal, authorize: authorizer(ctx, signal, confirm, deps.approvals ?? processApprovals) })
+    outcome = await landPullRequest(params, { ...deps.land, cwd: ctx.cwd, gitlabHosts, signal, authorize })
   } catch (error) {
     if (!(error instanceof LandUnconfirmed)) throw error
     outcome = { ok: false, reason: error.reason, text: `delivery_land refused: ${error.reason}` }
+  }
+  // A refusal with no merge issued and nothing queued wrote nothing to the forge: the grant stays usable.
+  if (grant !== undefined && !outcome.ok && !("mergeIssued" in outcome && outcome.mergeIssued) && !("queued" in outcome && outcome.queued)) {
+    approvals.restore(grant)
   }
   const output = landOutput(outcome)
   return { output, content: outcome.text, metadata: metadataOf(output) }

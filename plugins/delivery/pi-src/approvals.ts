@@ -64,6 +64,16 @@ export class ApprovalStore {
     return grant
   }
 
+  /**
+   * Puts back a redeemed grant whose land refused before it wrote anything, so a retry needs no new
+   * approval. It keeps its expiry, and a newer grant for the same request wins.
+   */
+  restore(grant: Grant): void {
+    if (grant.expiresAt <= this.now()) return
+    if (this.#grants.some((held) => held.host === grant.host && held.resource === grant.resource)) return
+    this.#grants.push(grant)
+  }
+
   /** The grants still valid, for a status line or a test. */
   active(): readonly Grant[] {
     const now = this.now()

@@ -492,7 +492,12 @@ The pi tools differ from the OpenCode tools in these ways:
 
   One `delivery_land` in the same pi process uses it instead of asking. The grant lives
   only in that process's memory, so a subagent cannot create or reuse one. It expires
-  after `ttlMinutes`: 60 by default, at most 1440.
+  after `ttlMinutes`: 60 by default, at most 1440. A refused land that wrote nothing to
+  the forge leaves the grant for a retry.
+  The terminal UI is a transport, not proof of a person. A process that starts its own
+  `pi` in a terminal it controls can approve there, as it could confirm a land there,
+  and a child with a shell can run `gh pr merge` itself. The grant keeps a subagent
+  from using the lead's approvals. It is no sandbox.
 - `"delivery": {"confirm": false}` in the user `settings.json` skips the dialog, the
   grant and the refusal. With it, every land writes unasked, also from a subagent.
 - The OMP approval mode gates both tools as `exec`, so OMP can also ask before a call.
