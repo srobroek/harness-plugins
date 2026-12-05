@@ -1,3 +1,9 @@
+## subagent-worktree [0.9.13](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.12...subagent-worktree--v0.9.13) (2026-12-05)
+
+### Bug Fixes
+
+* **subagent-worktree:** release lanes of stopped writers without deleting their sessions ([#333](https://github.com/srobroek/harness-plugins/issues/333)) ([5e91fc7](https://github.com/srobroek/harness-plugins/commit/5e91fc707f9d581b6a742cc79f986753931e2b70))
+
 ## subagent-worktree [0.9.12](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.11...subagent-worktree--v0.9.12) (2026-12-05)
 
 ### Bug Fixes
