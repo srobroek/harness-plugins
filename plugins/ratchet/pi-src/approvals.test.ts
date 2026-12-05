@@ -140,4 +140,55 @@ describe("piDialogChannel", () => {
     expect(await piDialogChannel(ctx, "/unused").ask(req)).toEqual({ kind: "abort" })
     expect(selected).toBe(false)
   })
+  test("726b.2#5: an abort closes the tui view through its done callback", async () => {
+    const ctl = new AbortController()
+    let closed: string | undefined
+    const ctx = {
+      mode: "tui",
+      hasUI: true,
+      ui: {
+        select: async () => "Approve",
+        input: async () => "",
+        // The fake view stays open until its done callback is called, as pi's custom() does.
+        custom: <T,>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (r: T) => void) => unknown) =>
+          new Promise<T>((resolve) => {
+            factory(undefined, undefined, undefined, (r) => {
+              closed = String(r)
+              resolve(r)
+            })
+          }),
+      },
+    }
+    const pending = piDialogChannel(ctx, "/unused").ask(req, ctl.signal)
+    ctl.abort()
+    expect(await pending).toEqual({ kind: "abort" })
+    await Promise.resolve()
+    expect(closed).toBe("abort")
+  })
+  test("726b.2#5: the feedback input after revise gets the abort signal", async () => {
+    const ctl = new AbortController()
+    let inputSignal: AbortSignal | undefined
+    const ctx = {
+      mode: "rpc",
+      hasUI: true,
+      ui: {
+        select: async () => "Revise (with feedback)",
+        input: (_t: string, _p?: string, opts?: { signal?: AbortSignal }) => {
+          inputSignal = opts?.signal
+          return new Promise<string | undefined>((resolve) => opts?.signal?.addEventListener("abort", () => resolve(undefined)))
+        },
+        custom: async () => undefined as never,
+      },
+    }
+    const dir = mkdtempSync(join(tmpdir(), "ratchet-appr-"))
+    try {
+      const pending = piDialogChannel(ctx, join(dir, "s.md")).ask(req, ctl.signal)
+      await new Promise((r) => setTimeout(r, 5))
+      expect(inputSignal).toBe(ctl.signal)
+      ctl.abort()
+      expect(await pending).toEqual({ kind: "abort" })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

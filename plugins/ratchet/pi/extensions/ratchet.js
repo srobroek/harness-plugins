@@ -250,12 +250,21 @@ function piDialogChannel(ctx, setupFile) {
         return choice !== undefined && ids.includes(choice) ? { kind: "choose", member: choice } : { kind: "abort" };
       }
       const kind = dialogKind(ctx);
+      const feedback = async () => signal?.aborted ? "" : await ctx.ui.input("What should change in the setup?", undefined, { signal }) ?? "";
       if (kind === "custom") {
-        const choice = await ctx.ui.custom((_tui, _theme, _keys, done) => packetView(req.markdown, done));
+        const choice = await ctx.ui.custom((_tui, _theme, _keys, done) => {
+          if (signal?.aborted)
+            queueMicrotask(() => done("abort"));
+          else
+            signal?.addEventListener("abort", () => done("abort"), { once: true });
+          return packetView(req.markdown, done);
+        });
+        if (signal?.aborted)
+          return { kind: "abort" };
         if (choice === "approve")
           return { kind: "approve" };
         if (choice === "revise")
-          return { kind: "revise", feedback: await ctx.ui.input("What should change in the setup?") ?? "" };
+          return { kind: "revise", feedback: await feedback() };
         return { kind: "abort" };
       }
       mkdirSync(dirname(setupFile), { recursive: true });
@@ -264,7 +273,7 @@ function piDialogChannel(ctx, setupFile) {
       if (choice === APPROVE)
         return { kind: "approve" };
       if (choice === REVISE)
-        return { kind: "revise", feedback: await ctx.ui.input("What should change in the setup?") ?? "" };
+        return { kind: "revise", feedback: await feedback() };
       return { kind: "abort" };
     }
   }

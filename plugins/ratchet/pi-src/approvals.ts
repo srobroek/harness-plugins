@@ -235,7 +235,7 @@ export type DialogContext = {
   hasUI: boolean
   ui: {
     select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>
-    input(title: string, placeholder?: string): Promise<string | undefined>
+    input(title: string, placeholder?: string, opts?: { signal?: AbortSignal }): Promise<string | undefined>
     custom<T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (r: T) => void) => unknown): Promise<T>
   }
 }
@@ -338,10 +338,18 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
         return choice !== undefined && ids.includes(choice) ? { kind: "choose", member: choice } : { kind: "abort" }
       }
       const kind = dialogKind(ctx)
+      // Feedback after `revise` is asked with the same signal, so an abort dismisses it too.
+      const feedback = async () => (signal?.aborted ? "" : ((await ctx.ui.input("What should change in the setup?", undefined, { signal })) ?? ""))
       if (kind === "custom") {
-        const choice = await ctx.ui.custom<"approve" | "revise" | "abort" | undefined>((_tui, _theme, _keys, done) => packetView(req.markdown, done))
+        // `custom` takes no signal; the view is closed through its own `done` when the signal fires.
+        const choice = await ctx.ui.custom<"approve" | "revise" | "abort" | undefined>((_tui, _theme, _keys, done) => {
+          if (signal?.aborted) queueMicrotask(() => done("abort"))
+          else signal?.addEventListener("abort", () => done("abort"), { once: true })
+          return packetView(req.markdown, done)
+        })
+        if (signal?.aborted) return { kind: "abort" }
         if (choice === "approve") return { kind: "approve" }
-        if (choice === "revise") return { kind: "revise", feedback: (await ctx.ui.input("What should change in the setup?")) ?? "" }
+        if (choice === "revise") return { kind: "revise", feedback: await feedback() }
         return { kind: "abort" }
       }
       // The confirm text carries everything the user decides on, so what is approved is what is shown. The file is an audit copy only.
@@ -349,7 +357,7 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
       writeFileSync(setupFile, req.markdown)
       const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [APPROVE, REVISE, ABORT], { signal })
       if (choice === APPROVE) return { kind: "approve" }
-      if (choice === REVISE) return { kind: "revise", feedback: (await ctx.ui.input("What should change in the setup?")) ?? "" }
+      if (choice === REVISE) return { kind: "revise", feedback: await feedback() }
       return { kind: "abort" }
     }
   }
