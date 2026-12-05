@@ -13,7 +13,7 @@ export const GATE_PLAN_COMMAND = "child-gates-plan"
 export const GATE_PLAN_ARGS = "--json"
 
 /** One package the gates need, with its npm version or git commit. */
-export type PlanPackage = { source: string; version: string }
+export type PlanPackage = { source: string; version: string; filteredOff?: boolean }
 /** One extension file the gates load, by package and relative path, with its sha256. */
 export type PlanExtension = { source: string; path: string; sha256: string }
 
@@ -33,7 +33,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined)
 
 /**
- * STUB adapter: reads the assumed `child-gates-plan --json` shape
+ * The v2 plan `child-gates-plan --json` emits: `{ version: 2, childGates, packages: [{ name, version | commit,
+ * extensions: [{ id, sha256 }] }], ... }`. A package is its `name`, an extension file its `id`.
+ */
+function parseV2(data: Record<string, unknown>): GatePlan | undefined {
+  if (!Array.isArray(data.packages) || typeof data.childGates !== "boolean") return undefined
+  const packages: PlanPackage[] = []
+  const extensions: PlanExtension[] = []
+  for (const entry of data.packages) {
+    if (!isRecord(entry) || !Array.isArray(entry.extensions)) return undefined
+    const source = text(entry.name)
+    const version = text(entry.version) ?? text(entry.commit)
+    if (source === undefined || version === undefined) return undefined
+    packages.push(typeof entry.filteredOff === "boolean" ? { source, version, filteredOff: entry.filteredOff } : { source, version })
+    for (const file of entry.extensions) {
+      if (!isRecord(file)) return undefined
+      const path = text(file.id)
+      const sha256 = text(file.sha256)
+      if (path === undefined || sha256 === undefined) return undefined
+      extensions.push({ source, path, sha256 })
+    }
+  }
+  return { origin: "child-gates-plan", packages, extensions, settingsKey: data.childGates }
+}
+
+/**
+ * Adapter for the older stub shape: reads the assumed `child-gates-plan --json` shape
  * `{ packages: [{ source, version | commit }], extensions: [{ source, path, sha256 }], settingsKey }`
  * (`settings: { childGates }` is accepted for `settingsKey`). Undefined for anything else, so a plan
  * that does not parse is never read as an empty one.
@@ -45,6 +70,7 @@ export function parseGatePlan(json: string): GatePlan | undefined {
   } catch {
     return undefined
   }
+  if (isRecord(data) && data.version === 2) return parseV2(data)
   if (!isRecord(data) || !Array.isArray(data.packages) || !Array.isArray(data.extensions)) return undefined
   const packages: PlanPackage[] = []
   for (const entry of data.packages) {
@@ -101,10 +127,16 @@ export type PlanDifference = { kind: "package" | "extension" | "settings"; name:
 export function diffPlans(home: GatePlan, machine: GatePlan): PlanDifference[] {
   const out: PlanDifference[] = []
   const versions = new Map(machine.packages.map((entry) => [entry.source, entry.version]))
+  const filters = new Map(machine.packages.map((entry) => [entry.source, entry.filteredOff]))
   for (const entry of home.packages) {
     const there = versions.get(entry.source)
     if (there === undefined) out.push({ kind: "package", name: entry.source, field: "installed", home: "yes", machine: "no" })
     else if (there !== entry.version) out.push({ kind: "package", name: entry.source, field: "version", home: entry.version, machine: there })
+    else {
+      const filtered = filters.get(entry.source)
+      if (entry.filteredOff !== undefined && filtered !== entry.filteredOff)
+        out.push({ kind: "package", name: entry.source, field: "filteredOff", home: String(entry.filteredOff), machine: String(filtered ?? "unknown") })
+    }
   }
   const hashes = new Map(machine.extensions.map((entry) => [`${entry.source}\t${entry.path}`, entry.sha256]))
   for (const entry of home.extensions) {
