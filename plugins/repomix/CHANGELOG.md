@@ -1,3 +1,9 @@
+## repomix [0.8.2](https://github.com/srobroek/harness-plugins/compare/repomix--v0.8.1...repomix--v0.8.2) (2026-12-05)
+
+### Bug Fixes
+
+* **repomix:** an already-cancelled pack prepares nothing and never launches ([#373](https://github.com/srobroek/harness-plugins/issues/373)) ([0d7ef63](https://github.com/srobroek/harness-plugins/commit/0d7ef637a3a1a05162ec06079421e05a297123e4))
+
 ## repomix [0.8.1](https://github.com/srobroek/harness-plugins/compare/repomix--v0.8.0...repomix--v0.8.1) (2026-12-05)
 
 ### Bug Fixes

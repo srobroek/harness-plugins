@@ -239,7 +239,7 @@ describe("storeSecret into 1Password", () => {
   test("a fnox failure after the item exists names the reference command to finish with", async () => {
     const { deps } = fake({}, { "/bin/fnox": () => ({ kind: "exited", exitCode: 2 }) })
     await expect(storeSecret({ name: "A", target: onePassword, generate: hex }, deps)).rejects.toThrow(
-      "fnox set A 'proj api/credential' --provider op",
+      "cd '/project' && fnox '--config=/project/fnox.toml' 'set' '--provider=op' '--' 'A' 'proj api/credential'",
     )
   })
 

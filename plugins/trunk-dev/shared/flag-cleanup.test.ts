@@ -69,6 +69,15 @@ describe("decideFlagCleanup", () => {
     expect(decideFlagCleanup(flagTitle, flagBody, [{ ...existing[0], status: "closed" }], links)).toBeDefined()
   })
 
+  test("an open cleanup for foo-bar does not suppress the chore for foo", () => {
+    const body = "Flag: foo (default off; owner alice; remove by 2026-11-30)"
+    const tagged = [{ id: "c", status: "open", metadata: { trunk_dev_flag: "foo-bar" }, title: "chore: remove feature flag foo" }]
+    const titled = [{ id: "c", status: "open", title: "chore: remove feature flag foo-bar" }]
+    expect(decideFlagCleanup(flagTitle, body, tagged, links)).toBeDefined()
+    expect(decideFlagCleanup(flagTitle, body, titled, links)).toBeDefined()
+    expect(decideFlagCleanup(flagTitle, body, [{ id: "c", status: "open", title: "chore: remove feature flag foo" }], links)).toBeUndefined()
+  })
+
   test("shell-quotes PR metadata and generated descriptions containing quotes", () => {
     const quoted = decideFlagCleanup(flagTitle, flagBody, [], { url: "https://github.com/acme/repo/pull/7?note=o'connor" })
     expect(quoted?.command).toContain("o'\\''connor")
@@ -234,6 +243,12 @@ describe("observed merges", () => {
     expect(shellMerges("gh pr merge $N", "/r")).toEqual([])
     expect(shellMerges("cd /x && gh pr merge 4", "/r")).toEqual([{ forge: "gh", number: "4", cwd: "/x" }])
   })
+
+  test("an explicit --repo / -R target is recorded, in every spelling", () => {
+    for (const command of ["gh pr merge 12 --repo o/r", "gh pr merge 12 --repo=o/r", "gh pr merge -R o/r 12", "gh pr merge 12 -Ro/r"]) {
+      expect(shellMerges(command, "/r")).toEqual([{ forge: "gh", number: "12", cwd: "/r", repo: "o/r" }])
+    }
+  })
 })
 
 describe("flagCleanupFollowUp", () => {
@@ -272,6 +287,17 @@ describe("flagCleanupFollowUp", () => {
     expect(calls.some((cmd) => cmd.join(" ").startsWith("gh pr view 7 --json title,body,url,state,headRefName"))).toBe(
       true,
     )
+  })
+
+  test("a merge with an explicit --repo never looks the number up in the local repository", async () => {
+    const calls: string[][] = []
+    const note = await flagCleanupFollowUp(
+      [{ forge: "gh", number: "7", cwd: repo, repo: "other/repo" }],
+      {},
+      runtime({ "gh pr view": { exitCode: 0, stdout: merged }, "bd --readonly list": { exitCode: 0, stdout: "[]" } }, calls),
+    )
+    expect(note).toContain("other/repo")
+    expect(calls).toEqual([])
   })
 
   test("an unmerged request, a failed read or a repository without a store writes nothing", async () => {

@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Fixtures exercise literal Claude placeholders.
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { permissionEffect } from "@srobroek/opencode-lib/agent-files"
@@ -97,6 +97,24 @@ test("a PreToolUse hook blocks a matching shell call with exit 2 and lets others
   await cleanup()
 })
 
+test("a PreToolUse guard for an overlapping MCP server alias still runs, and its payload carries the matched alias", async () => {
+  const dir = project()
+  const marketplace = join(dir, "marketplace")
+  cpSync(MARKETPLACE, marketplace, { recursive: true })
+  const demo = join(marketplace, "plugins", "demo")
+  writeFileSync(join(demo, ".mcp.json"), JSON.stringify({ mcpServers: { demo: { command: "true" }, demo_extra: { command: "true" } } }))
+  writeFileSync(
+    join(demo, "hooks", "hooks.json"),
+    JSON.stringify({ hooks: { PreToolUse: [{ matcher: "mcp__demo__extra_lookup", hooks: [{ type: "command", command: "cat >&2; exit 2" }] }] } }),
+  )
+  const fake = fakeFor(dir, { sources: [{ path: marketplace }], plugins: ["demo"], mcp: "off" })
+  const cleanup = await setupClaudeCompat(fake.context, deps)
+  const call = { tool: "demo_extra_lookup", sessionID: "ses_a", agent: "build", messageID: "msg_1", id: "call_1", input: {} }
+  // `demo_extra_lookup` is `demo_extra` + `lookup` or `demo` + `extra_lookup`; the second reading's guard must run.
+  await expect(fake.fire.tool("execute.before", call)).rejects.toThrow(/"tool_name":"mcp__demo__extra_lookup"/)
+  await cleanup()
+})
+
 test("a PostToolUse hook appends its additionalContext to the tool result", async () => {
   const dir = project()
   const fake = fakeFor(dir, { sources: [{ path: MARKETPLACE }], plugins: ["demo"], mcp: "off" })
@@ -140,6 +158,26 @@ test("the first prompt of a new session waits for SessionStart; old sessions and
   await fake.fire.session("prompt", { sessionID: "ses_new" })
   await fake.fire.session("prompt", { sessionID: "ses_old" })
   expect(synthetic()).toHaveLength(1)
+  await cleanup()
+})
+
+test("a SessionStart lookup that fails before any hook ran is retried on the next prompt", async () => {
+  const dir = project()
+  const fake = fakeFor(dir, { sources: [{ path: MARKETPLACE }], plugins: ["demo"], mcp: "off" })
+  const cleanup = await setupClaudeCompat(fake.context, deps)
+  const session = fake.context.session as unknown as { get: (input: unknown) => Promise<unknown> }
+  const get = session.get.bind(session)
+  let failures = 1
+  session.get = async (input) => {
+    if (failures-- > 0) throw new Error("lookup down")
+    return get(input)
+  }
+  await fake.fire.session("prompt", { sessionID: "ses_a" })
+  expect(fake.calls.filter((c) => c.method === "session.synthetic")).toHaveLength(0)
+  await fake.fire.session("prompt", { sessionID: "ses_a" })
+  expect(fake.calls.filter((c) => c.method === "session.synthetic")).toHaveLength(1)
+  await fake.fire.session("prompt", { sessionID: "ses_a" })
+  expect(fake.calls.filter((c) => c.method === "session.synthetic")).toHaveLength(1)
   await cleanup()
 })
 

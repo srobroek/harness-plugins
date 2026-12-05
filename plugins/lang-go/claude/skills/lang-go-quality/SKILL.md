@@ -23,7 +23,7 @@ then continue; later steps on code that does not build only add noise.
 | Vulnerabilities | `go tool govulncheck ./...` (a `tool` directive in `go.mod`) |
 | Format fix | `golangci-lint fmt`, or `gofmt -w .` |
 | API break (libraries) | `go tool go-apidiff <base-ref>` on PRs and at release |
-| Docs | `go doc ./...` renders; lint doc comments through golangci-lint (`revive` `exported`, `godoclint`) |
+| Docs | `go doc <package>` renders one package (`go list ./...` lists them); lint doc comments through golangci-lint (`revive` `exported`, `godoclint`) |
 | Dead code (executables) | `go tool deadcode -test ./...` |
 
 The scaffold's `golangci-lint` v2 config includes `errcheck`, `govet`, `ineffassign`,

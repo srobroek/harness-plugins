@@ -1,3 +1,9 @@
+## toolchain [0.13.1](https://github.com/srobroek/harness-plugins/compare/toolchain--v0.13.0...toolchain--v0.13.1) (2026-12-05)
+
+### Bug Fixes
+
+* **toolchain:** coexistence-worktree uses the built-in wt step prune forms ([#366](https://github.com/srobroek/harness-plugins/issues/366)) ([02b9cb1](https://github.com/srobroek/harness-plugins/commit/02b9cb10a6280f1abb53047a60710e2691f68923))
+
 ## toolchain [0.13.0](https://github.com/srobroek/harness-plugins/compare/toolchain--v0.12.0...toolchain--v0.13.0) (2026-12-02)
 
 ### Features

@@ -1,3 +1,9 @@
+## modes [2.0.6](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.5...modes--v2.0.6) (2026-12-05)
+
+### Bug Fixes
+
+* **modes:** repeating the current /mode keeps the pending reminder ([#368](https://github.com/srobroek/harness-plugins/issues/368)) ([952255d](https://github.com/srobroek/harness-plugins/commit/952255d6ea39254a09db5e3f8a64196775c52a47))
+
 ## modes [2.0.5](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.4...modes--v2.0.5) (2026-12-05)
 
 ## modes [2.0.4](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.3...modes--v2.0.4) (2026-12-05)

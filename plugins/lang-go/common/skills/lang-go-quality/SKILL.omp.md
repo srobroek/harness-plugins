@@ -19,7 +19,7 @@ failure, fix it, rerun that step, then continue; later steps on code that does n
 | Vulnerabilities | `go tool govulncheck ./...` when configured in `go.mod` |
 | Format fix | `golangci-lint fmt`, or `gofmt -w .` when requested |
 | API break (libraries) | `go tool go-apidiff <base-ref>` on PRs and at release |
-| Docs | `go doc ./...`; lint doc comments through golangci-lint (`revive` `exported`, `godoclint`) |
+| Docs | `go doc <package>` (`go list ./...` lists them); lint doc comments through golangci-lint (`revive` `exported`, `godoclint`) |
 | Dead code (executables) | `go tool deadcode -test ./...` |
 
 The scaffold's golangci-lint v2 config includes `errcheck`, `govet`, `ineffassign`, `staticcheck`,

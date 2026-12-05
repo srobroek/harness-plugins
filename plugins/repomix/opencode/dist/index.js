@@ -553,6 +553,9 @@ var spawnRepomix = async (argv, { cwd, timeoutMs, signal }) => {
   }
 };
 async function runPack(params, target, runner, signal, deps = {}) {
+  const cancelled = () => signal?.aborted === true;
+  if (cancelled())
+    return { ok: false, status: "aborted", text: "repomix was cancelled" };
   const root = deps.root ?? join3(tmpdir(), "srobroek", "repomix");
   const now = deps.now?.() ?? Date.now();
   mkdirSync(root, { recursive: true });
@@ -572,6 +575,8 @@ async function runPack(params, target, runner, signal, deps = {}) {
   });
   try {
     const argv = packArgv(runner, params, target, config, output);
+    if (cancelled())
+      return { ok: false, status: "aborted", text: "repomix was cancelled" };
     const result = await (deps.exec ?? spawnRepomix)(argv, { cwd: run, timeoutMs: params.timeoutSeconds * 1000, signal });
     return interpretPack(result, output, params.style, params.timeoutSeconds, exists);
   } finally {

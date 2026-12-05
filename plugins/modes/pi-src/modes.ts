@@ -155,7 +155,8 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
         return
       }
       if (next.tools !== undefined) pi.setActiveTools([...next.tools])
-      pending = [...(next.left === undefined ? [] : [leaveReminder(next.left)]), ...(next.entered === undefined ? [] : [entering(next.entered)])]
+      // A no-op transition (the current mode again, or off with no mode) keeps the reminder still waiting for the next turn.
+      if (next.left !== undefined || next.entered !== undefined) pending = [...(next.left === undefined ? [] : [leaveReminder(next.left)]), ...(next.entered === undefined ? [] : [entering(next.entered)])]
       if (next.state !== state) pi.appendEntry(STATE_ENTRY, next.state)
       state = next.state
       ctx.ui.notify(next.notice, "info")

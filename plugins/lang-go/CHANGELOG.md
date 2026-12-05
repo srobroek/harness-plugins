@@ -1,3 +1,9 @@
+## lang-go [0.13.1](https://github.com/srobroek/harness-plugins/compare/lang-go--v0.13.0...lang-go--v0.13.1) (2026-12-05)
+
+### Bug Fixes
+
+* **lang-go:** document go doc <package>, not go doc ./... ([#367](https://github.com/srobroek/harness-plugins/issues/367)) ([df151b7](https://github.com/srobroek/harness-plugins/commit/df151b7bec275caa799f71a14c349a3e3eac5be1))
+
 ## lang-go [0.13.0](https://github.com/srobroek/harness-plugins/compare/lang-go--v0.12.0...lang-go--v0.13.0) (2026-12-02)
 
 ### Features

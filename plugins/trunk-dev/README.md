@@ -51,7 +51,7 @@ of the MR advisories stay enabled. Use `mr-advisory` to disable all MR advisorie
 
 | Advisory | Fires on |
 | --- | --- |
-| Skip-CI | `git commit`, `glab mr …` or `gh pr …` whose words or here-document contain `[skip ci]`, `[ci skip]`, `[no ci]` or `[skip actions]`, case-insensitive. Forges skip the pipeline even for a marker quoted as prose. |
+| Skip-CI | A `git commit` whose words or here-document contain `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]` or `[actions skip]` (GitHub Actions; GitLab reads only the first two); a `gh pr merge` `--subject`/`--body` with a GitHub marker (it becomes the merge commit message); a `glab mr` `--title` with `[skip ci]` or `[ci skip]`. A PR title or body and an MR description are not read. The forges skip the pipeline even for a marker quoted as prose. |
 | Title | `glab mr create`/`gh pr create` with a literal title that is not a Conventional Commit. |
 | Flag line | A `feat` or breaking create without a `Flag:` line, or with `Flag: none` and no reason. `Flag: none -- <reason>` is valid. A body from a file, stdin or an expansion gets a reminder to review it. |
 | Squash | `glab mr merge`/`gh pr merge` without `--squash`/`-s` in a release repository. |

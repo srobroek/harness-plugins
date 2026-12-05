@@ -1,3 +1,9 @@
+## ast-grep [1.4.1](https://github.com/srobroek/harness-plugins/compare/ast-grep--v1.4.0...ast-grep--v1.4.1) (2026-12-05)
+
+### Bug Fixes
+
+* **ast-grep:** drop the AST_GREP_PATH override the skills never read ([#375](https://github.com/srobroek/harness-plugins/issues/375)) ([e5021f7](https://github.com/srobroek/harness-plugins/commit/e5021f758bfdd8320ff41b14e8f9441680a06722))
+
 ## ast-grep [1.4.0](https://github.com/srobroek/harness-plugins/compare/ast-grep--v1.3.2...ast-grep--v1.4.0) (2026-12-02)
 
 ### Features

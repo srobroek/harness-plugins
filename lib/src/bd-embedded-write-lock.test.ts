@@ -859,6 +859,8 @@ describe("compound commands", () => {
       expect(reason).toContain(part)
       expect(reason).toContain("Accepted:")
     }
+    expect(await refusal("cd /does/not/exist; bd close bd-1")).toContain("does not exist")
+    expect(await refusal("cd -P /a/link/../proj && bd close bd-1")).toContain("`cd -P` with a `..`")
     expect(await refusal("cd $WORKTREE; git pull && bd close bd-1")).toContain(
       "pass the shell tool's `workdir` parameter",
     )
