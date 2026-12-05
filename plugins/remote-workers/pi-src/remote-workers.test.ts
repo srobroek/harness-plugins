@@ -14,7 +14,7 @@ const PROBE = (pi = "1.7.0", load = "0.5") =>
 const MACHINES: Machine[] = [
   { id: "m-1", label: "builder", target: "builder.example", enabled: true },
   { id: "m-2", label: "spare", target: "spare.example", enabled: true },
-  { id: "m-3", label: "off", target: "off.example", enabled: false },
+  { id: "m-3", label: "off", target: "off.example", enabled: false, state: "needs-login" },
 ]
 
 function fake(machine: string, answer: (script: string, args: readonly string[]) => RunResult): Transport & { args: (readonly string[])[] } {
@@ -60,8 +60,8 @@ describe("extension", () => {
     const tools = remoteAgentsTools({ machines: async () => MACHINES, transport: () => fake("x", () => ok("")) })
     const provision = await call(tools, "remote_workers_provision", { machine: "ghost", repoUrl: "https://example.com/o/r" })
     expect(provision.json.ok).toBe(false)
-    expect(String(provision.json.error)).toContain("not a Herdr saved machine")
-    expect((await call(tools, "remote_workers_cleanup", { machine: "off", worktree: "/w" })).json.error).toContain("disabled")
+    expect(String(provision.json.error)).toContain("not an hc machine")
+    expect((await call(tools, "remote_workers_cleanup", { machine: "off", worktree: "/w" })).json.error).toContain("not connected")
   })
 
   test("cleanup sends the configured clone and its default root, and refuses without one", async () => {
@@ -89,6 +89,7 @@ describe("extension", () => {
       const homes: string[] = []
       const tools = remoteAgentsTools({
         machines: async () => MACHINES,
+        herdrMachines: async () => ["builder", "m-1"],
         transport: () => fake("builder", () => ok(PROBE())),
         home: (cwd) => {
           homes.push(cwd)
@@ -104,6 +105,33 @@ describe("extension", () => {
       expect(settings?.status).toBe("warn")
       expect(settings?.detail).toContain("no subagents.machines.builder.cwd")
       expect(settings?.detail).toContain("labels Herdr has not saved: gone")
+    } finally {
+      file.done()
+    }
+  })
+
+  test("doctor flags an hc machine that Herdr has not saved, and a Herdr catalog it cannot read", async () => {
+    const file = settingsFile()
+    try {
+      writeFileSync(file.path, JSON.stringify({ subagents: { machines: { builder: { cwd: "/srv/r" } } } }))
+      const run = async (herdrMachines: () => Promise<string[] | string>) => {
+        const tools = remoteAgentsTools({
+          machines: async () => MACHINES,
+          herdrMachines,
+          transport: () => fake("builder", () => ok(PROBE())),
+          home: () => fake("home", () => ok(PROBE())),
+          userSettings: file.path,
+        })
+        const doctor = await call(tools, "remote_workers_doctor", { machine: "builder" })
+        return (doctor.json.checks as { name: string; status: string; detail: string }[]).find((entry) => entry.name === "machine-settings")
+      }
+      const unsaved = await run(async () => ["spare"])
+      expect(unsaved?.status).toBe("warn")
+      expect(unsaved?.detail).toContain("not a Herdr saved machine")
+      const unread = await run(async () => "herdr machine list failed: no server")
+      expect(unread?.status).toBe("warn")
+      expect(unread?.detail).toContain("herdr machine list failed: no server")
+      expect((await run(async () => ["builder"]))?.status).toBe("pass")
     } finally {
       file.done()
     }

@@ -290,18 +290,19 @@ export function loadCheck(remote: Probe, limits: Limits = {}, lanes = 0): Check 
   return perCpu <= max ? check("load", "pass", text) : check("load", "fail", `${text}, above ${max}`)
 }
 
-/** What doctor knows about the Herdr catalog and pi-subagents' `subagents.machines` settings. */
+/** What doctor knows about the hc machine, the Herdr saved machines pi-subagents places on, and pi-subagents' `subagents.machines` settings. */
 export type MachineFacts = {
-  /** The machine's label and id in the Herdr catalog. */
+  /** The machine's name and id in hc. */
   label: string
   id?: string
-  /** Every saved label and id. */
-  saved: readonly string[]
+  /** Every Herdr saved label and id; absent when `herdr machine list` could not be read (see `herdrError`). */
+  saved?: readonly string[]
+  herdrError?: string
   /** The placement lookup for this machine: its cwd, every `subagents.machines` key, or the read error. */
   placement: Placement
 }
 
-/** Flags a saved machine without a `subagents.machines` cwd, and entries whose label Herdr has not saved. */
+/** Flags a machine without a `subagents.machines` cwd, and entries whose label Herdr has not saved. */
 export function machineSettingsCheck(facts: MachineFacts): Check {
   const notes: string[] = facts.placement.error === undefined ? [] : [facts.placement.error]
   const own = facts.placement.cwd
@@ -309,9 +310,14 @@ export function machineSettingsCheck(facts: MachineFacts): Check {
     notes.push(
       `no subagents.machines.${facts.label}.cwd; remote-workers never writes settings: add ${JSON.stringify(cwdSuggestion(facts.label, "<clone path>"))} to pi's user or project settings`,
     )
-  const saved = new Set(facts.saved)
-  const orphans = facts.placement.keys.filter((label) => label !== "local" && !saved.has(label))
-  if (orphans.length > 0) notes.push(`subagents.machines entries for labels Herdr has not saved: ${orphans.join(", ")}`)
+  if (facts.saved === undefined) notes.push(`cannot check pi-subagents placement: ${facts.herdrError ?? "no Herdr catalog"}`)
+  else {
+    const saved = new Set(facts.saved)
+    if (!saved.has(facts.label) && (facts.id === undefined || !saved.has(facts.id)))
+      notes.push(`${facts.label} is an hc machine but not a Herdr saved machine, so pi-subagents cannot place leaves there (herdr machine list)`)
+    const orphans = facts.placement.keys.filter((label) => label !== "local" && !saved.has(label))
+    if (orphans.length > 0) notes.push(`subagents.machines entries for labels Herdr has not saved: ${orphans.join(", ")}`)
+  }
   return notes.length === 0
     ? check("machine-settings", "pass", `subagents.machines.${facts.label}.cwd is ${own}`)
     : check("machine-settings", "warn", notes.join("; "))
@@ -340,6 +346,8 @@ export type FixReport = {
   /** The gate checks whose status or detail changed with the update. */
   changed: Change[]
   error?: string
+  /** The update's terminal could not be confirmed removed on the machine; the update's result stands. */
+  cleanupWarning?: string
   /** Set when the machine still differs after the update. */
   stillBehind?: boolean
   /** Project-scope packages that differ: fix does not update them (see {@link PROJECT_DRIFT_HINT}). */
@@ -439,11 +447,12 @@ export async function syncGates(
     },
     signal,
   )
-  if (!updated.ok) return { probe: before, fix: { updated: [], changed: [], error: updated.error } }
+  const cleanupWarning = updated.cleanupWarning === undefined ? {} : { cleanupWarning: updated.cleanupWarning }
+  if (!updated.ok) return { probe: before, fix: { updated: [], changed: [], error: updated.error, ...cleanupWarning } }
   const again = await remote.run(PROBE_SCRIPT, [path ?? ""], { timeoutMs: PROBE_TIMEOUT_MS, signal })
   const read = readProbe(again)
   if ("error" in read)
-    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${read.error}` } }
+    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${read.error}`, ...cleanupWarning } }
   const after = read.probe
   const afterChecks = gateChecks(home, after)
   const changed: Change[] = []
@@ -461,6 +470,7 @@ export async function syncGates(
     fix: {
       updated: updated.updated,
       changed,
+      ...cleanupWarning,
       ...(failed(afterChecks) ? { stillBehind: true } : {}),
       ...(hint === undefined ? {} : { homeBehind: hint }),
       ...(projectDrift.length === 0 ? {} : { projectDrift }),
@@ -524,7 +534,7 @@ export async function doctor(
   const machine = typeof remote === "string" ? options.machine : remote.machine
   if (problem !== undefined) return report(machine, path, [check("input", "fail", problem)])
   const settings =
-    deps.facts === undefined ? check("machine-settings", "skip", "no Herdr catalog facts") : machineSettingsCheck(deps.facts)
+    deps.facts === undefined ? check("machine-settings", "skip", "no machine facts") : machineSettingsCheck(deps.facts)
   const unreached = (reason: string) =>
     report(machine, path, [
       check("reach", "fail", reason),

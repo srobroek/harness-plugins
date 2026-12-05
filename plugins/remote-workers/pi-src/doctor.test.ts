@@ -392,6 +392,10 @@ describe("machine settings", () => {
     const orphan = machineSettingsCheck({ ...base, placement: { cwd: "/r", keys: ["builder", "old"] } })
     expect(orphan.detail).toBe("subagents.machines entries for labels Herdr has not saved: old")
     expect(machineSettingsCheck({ ...base, placement: { error: "bad file", keys: [] } }).detail).toBe("bad file")
+    const unsaved = machineSettingsCheck({ ...base, saved: ["other"], placement: { cwd: "/r", keys: ["builder"] } })
+    expect(unsaved.detail).toContain("builder is an hc machine but not a Herdr saved machine")
+    const unread = machineSettingsCheck({ label: "builder", herdrError: "no server", placement: { cwd: "/r", keys: [] } })
+    expect(unread).toMatchObject({ status: "warn", detail: "cannot check pi-subagents placement: no server" })
   })
 
   test("reads the cwd as pi-subagents placement does: key order per file, project over user, parent project dirs", () => {

@@ -398,48 +398,44 @@ printf 'ok\\n'
 import { spawn } from "child_process";
 var MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 var KILL_GRACE_MS = 1000;
-var HERDR_LIST_TIMEOUT_MS = 15000;
+var LIST_TIMEOUT_MS = 15000;
+var HC_MAX_TIMEOUT_S = 600;
+var POLL_INTERVAL_MS = 2000;
+var POLL_FAILURES = 5;
+var HC_CALL_TIMEOUT_MS = 30000;
+var READ_LINES = 20000;
+var terminalCounter = 0;
+var HC_GRACE_MS = 1e4;
 var REMOTE_PATH = "$HOME/.local/bin:$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-var SSH_OPTIONS = [
-  "-T",
-  "-o",
-  "BatchMode=yes",
-  "-o",
-  "NumberOfPasswordPrompts=0",
-  "-o",
-  "StrictHostKeyChecking=yes",
-  "-o",
-  "ConnectTimeout=10",
-  "-o",
-  "ConnectionAttempts=1",
-  "-o",
-  "ForwardAgent=no",
-  "-o",
-  "ServerAliveInterval=15",
-  "-o",
-  "ServerAliveCountMax=4",
-  "-o",
-  "SendEnv=-*"
-];
 function shQuote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
-function shellScriptCommand(script, args) {
-  return ["sh", "-c", shQuote(script), "remote-workers", ...args.map(shQuote)].join(" ");
+function remoteScript(script) {
+  return `PATH="${REMOTE_PATH}"; export PATH
+${script}`;
 }
-function remoteCommand(script, args) {
-  return shellScriptCommand(`PATH="${REMOTE_PATH}"; export PATH
-${script}`, args);
+function hcExecArgs(machine, script, args, timeoutMs) {
+  const seconds = Math.max(1, Math.min(HC_MAX_TIMEOUT_S, Math.ceil(timeoutMs / 1000)));
+  return ["exec", "--json", "--on", machine, "--timeout", String(seconds), "--", "sh", "-c", remoteScript(script), "remote-workers", ...args];
 }
-function identityAgentArgs(sock) {
-  return sock ? ["-o", "IdentityAgent=SSH_AUTH_SOCK"] : [];
-}
-function sshArgs(target, command, env) {
-  const agent = identityAgentArgs(env.SSH_AUTH_SOCK);
-  return [...SSH_OPTIONS, ...agent, "--", target, command];
-}
-function sshEnv(env) {
-  return { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", ...env.HOME ? { HOME: env.HOME } : {}, ...env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: env.SSH_AUTH_SOCK } : {} };
+function parseExecResult(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { code: null, stdout: "", stderr: "", error: "hc exec returned no JSON" };
+  }
+  if (!isRecord(data) || typeof data.stdout !== "string" || typeof data.stderr !== "string")
+    return { code: null, stdout: "", stderr: "", error: "hc exec returned an unexpected result" };
+  const stdout = Buffer.from(data.stdout, "base64").toString("utf8");
+  const stderr = Buffer.from(data.stderr, "base64").toString("utf8");
+  if (data.timed_out === true)
+    return { code: null, stdout, stderr, error: "timed out on the machine" };
+  if (data.truncated === true)
+    return { code: null, stdout, stderr, error: "the output exceeded hc's limit" };
+  if (typeof data.code !== "number")
+    return { code: null, stdout, stderr, error: `the program did not exit${typeof data.signal === "string" ? ` (signal ${data.signal})` : ""}` };
+  return { code: data.code, stdout, stderr };
 }
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -448,27 +444,38 @@ function parseMachines(text) {
   const data = JSON.parse(text);
   const list = Array.isArray(data) ? data : isRecord(data) && Array.isArray(data.machines) ? data.machines : undefined;
   if (list === undefined)
-    throw new Error("herdr machine list --json returned no machine list");
+    throw new Error("hc machine ls --json returned no machine list");
   return list.map((entry, index) => {
-    if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.label !== "string" || typeof entry.target !== "string" || typeof entry.enabled !== "boolean")
-      throw new Error(`herdr machine list --json entry ${index} is not { id, label, target, enabled }`);
-    return { id: entry.id, label: entry.label, target: entry.target, enabled: entry.enabled };
+    if (!isRecord(entry) || typeof entry.name !== "string" || typeof entry.id !== "string" || typeof entry.target !== "string" || typeof entry.state !== "string")
+      throw new Error(`hc machine ls --json entry ${index} is not { name, id, target, state }`);
+    return { id: entry.id, label: entry.name, target: entry.target, enabled: entry.state === "connected", state: entry.state };
+  });
+}
+function parseHerdrMachines(text) {
+  const data = JSON.parse(text);
+  const list = Array.isArray(data) ? data : isRecord(data) && Array.isArray(data.machines) ? data.machines : undefined;
+  if (list === undefined)
+    throw new Error("herdr machine list --json returned no machine list");
+  return list.flatMap((entry, index) => {
+    if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.label !== "string")
+      throw new Error(`herdr machine list --json entry ${index} is not { id, label }`);
+    return [entry.label, entry.id];
   });
 }
 function findMachine(machines, name) {
   if (name === "local")
-    return 'machine "local" is this machine; remote-workers works on Herdr saved machines only';
+    return 'machine "local" is this machine; remote-workers works on hc machines only';
   const byId = machines.find((entry) => entry.id === name);
   const matches = byId === undefined ? machines.filter((entry) => entry.label === name) : [byId];
   if (matches.length > 1)
-    return `machine label ${JSON.stringify(name)} is ambiguous in Herdr; use its profile id`;
+    return `machine name ${JSON.stringify(name)} is ambiguous in hc; use its id`;
   const machine = matches[0];
   if (machine === undefined)
-    return `machine ${JSON.stringify(name)} is not a Herdr saved machine (herdr machine list)`;
+    return `machine ${JSON.stringify(name)} is not an hc machine (hc machine ls)`;
   if (!machine.enabled)
-    return `machine ${JSON.stringify(name)} is disabled in Herdr (herdr machine enable)`;
-  if (machine.target.trim() === "" || machine.target.startsWith("-"))
-    return `machine ${JSON.stringify(name)} has no usable ssh target in Herdr`;
+    return `machine ${JSON.stringify(name)} is not connected in hc (state ${machine.state ?? "unknown"}; hc machine ls)`;
+  if (machine.label.trim() === "" || machine.label.startsWith("-"))
+    return `machine ${JSON.stringify(name)} has no usable hc name`;
   return machine;
 }
 var execBounded = (file, args, options) => new Promise((resolve) => {
@@ -554,25 +561,281 @@ ${script}`, "remote-workers", ...args], {
     })
   };
 }
-function sshTransport(machine, exec = execBounded, env = process.env) {
+function hcBin(env) {
+  return env.HC_BIN?.trim() || "hc";
+}
+function terminalName() {
+  terminalCounter += 1;
+  return `rw-${process.pid.toString(36)}-${Date.now().toString(36)}-${terminalCounter.toString(36)}`.slice(0, 32);
+}
+function wrapLong(script) {
+  return remoteScript([
+    "rw_d=$(mktemp -d) || exit 125",
+    "(",
+    script,
+    ') >"$rw_d/out" 2>"$rw_d/err"',
+    "rw_rc=$?",
+    'echo RW-OUT; base64 <"$rw_d/out"; echo RW-ERR; base64 <"$rw_d/err"; echo RW-END',
+    'rm -rf "$rw_d"',
+    "exit $rw_rc"
+  ].join(`
+`));
+}
+function hcRunArgs(machine, name, script, args) {
+  return ["run", "--on", machine, "--bg", "--json", "--name", name, "--", "sh", "-c", wrapLong(script), "remote-workers", ...args];
+}
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+async function runLong(machine, script, args, options, exec, env, pollMs) {
+  const bin = hcBin(env);
+  const deadline = Date.now() + options.timeoutMs;
+  const remaining = () => deadline - Date.now();
+  const call = (argv) => exec(bin, argv, { env, timeoutMs: HC_CALL_TIMEOUT_MS, maxBytes: 2 * MAX_OUTPUT_BYTES });
+  const bounded = (argv) => exec(bin, argv, {
+    env,
+    timeoutMs: Math.max(1, Math.min(HC_CALL_TIMEOUT_MS, remaining())),
+    signal: options.signal,
+    maxBytes: 2 * MAX_OUTPUT_BYTES
+  });
+  const fail = (error, stderr = "") => ({ code: null, stdout: "", stderr, error });
+  const timedOut = () => `timed out after ${options.timeoutMs} ms`;
+  const name = terminalName();
+  const started = await bounded(hcRunArgs(machine, name, script, args));
+  const launched = started.error === undefined && started.code === 0 ? parseAddress(started.stdout) : undefined;
+  if (launched === undefined) {
+    const why = started.error !== undefined ? started.error : started.code !== 0 ? `hc run failed: ${hcError(started)}` : "hc run returned no terminal address";
+    const found = await findTerminal(call, machine, name);
+    if (typeof found === "string") {
+      const note = found === "absent" ? "" : `; whether a terminal named ${name} was left on ${machine} could not be checked`;
+      return fail(`${why}${note}`, started.stderr);
+    }
+    const cleanup = await cleanUp(call, found.address);
+    return fail(`${why}; ${describeCleanup(found.address, cleanup)}`, started.stderr);
+  }
+  const address = launched;
+  const finish = async (result, kill) => {
+    const cleanup = { stop: kill ? "unconfirmed" : "exited", removed: false, notes: [] };
+    let screen = "";
+    let complete = false;
+    if (kill)
+      Object.assign(cleanup, await cleanUp(call, address, { remove: false }));
+    const read = await call(["read", "--json", "--lines", String(READ_LINES), address]);
+    const data = read.code === 0 && read.error === undefined ? parseJson(read.stdout) : undefined;
+    if (typeof data?.text === "string")
+      screen = data.text.replaceAll(`\r
+`, `
+`);
+    complete = data?.complete === true;
+    const removal = await cleanUp(call, address, { kill: false, stopped: kill ? cleanup.stop !== "unconfirmed" : true });
+    cleanup.removed = removal.removed;
+    cleanup.notes.push(...removal.notes);
+    let merged = result;
+    if (result.error === undefined) {
+      const decoded = complete ? decodeScreen(screen) : { stdout: "", stderr: screen, error: "hc read did not return the whole screen" };
+      merged = decoded.error === undefined ? { ...result, stdout: decoded.stdout, stderr: decoded.stderr } : { code: null, stdout: "", stderr: decoded.stderr, error: `unreadable output of terminal ${address}: ${decoded.error}` };
+    } else {
+      merged = { ...result, stderr: screen };
+    }
+    if (kill)
+      merged = { ...merged, error: `${merged.error}; ${describeCleanup(address, cleanup)}` };
+    else if (cleanup.notes.length > 0 || !cleanup.removed)
+      merged = { ...merged, cleanupWarning: describeCleanup(address, cleanup) };
+    return merged;
+  };
+  let failures = 0;
+  for (;; ) {
+    if (options.signal?.aborted)
+      return finish(fail("aborted"), true);
+    if (remaining() <= 0)
+      return finish(fail(timedOut()), true);
+    const got = await bounded(["get", "--json", address]);
+    if (options.signal?.aborted)
+      return finish(fail("aborted"), true);
+    if (remaining() <= 0)
+      return finish(fail(timedOut()), true);
+    const info = got.code === 0 && got.error === undefined ? parseJson(got.stdout) : undefined;
+    if (info === undefined) {
+      failures += 1;
+      if (failures >= POLL_FAILURES)
+        return finish(fail(`hc get failed ${failures} times: ${hcError(got)}`), true);
+    } else {
+      failures = 0;
+      if (info.state === "finished") {
+        if (typeof info.exit_code === "number")
+          return finish({ code: info.exit_code, stdout: "", stderr: "" }, false);
+        const why = typeof info.reason === "string" ? ` (${info.reason})` : "";
+        return finish(fail(`the program did not exit${why}`), false);
+      }
+    }
+    await sleep(Math.min(pollMs, Math.max(0, remaining())), options.signal);
+  }
+}
+async function findTerminal(call, machine, name) {
+  const got = await call(["get", "--json", name]);
+  const direct = got.code === 0 && got.error === undefined ? parseAddress(got.stdout) : undefined;
+  if (direct !== undefined)
+    return { address: direct };
+  const listed = await call(["ls", "--all", "--json"]);
+  if (listed.code !== 0 || listed.error !== undefined)
+    return "unknown";
+  const data = parseJson(listed.stdout);
+  if (data === undefined || !Array.isArray(data.terminals))
+    return "unknown";
+  if (Array.isArray(data.machines)) {
+    const entry = data.machines.find((row) => isRecord(row) && row.name === machine);
+    if (isRecord(entry) && entry.state !== "connected")
+      return "unknown";
+  }
+  for (const row of data.terminals) {
+    if (!isRecord(row) || typeof row.address !== "string")
+      continue;
+    if (row.name === name || row.address === name || row.address.endsWith(`/${name}`))
+      return { address: row.address };
+  }
+  return "absent";
+}
+function sameTerminal(reply, address) {
+  return typeof reply === "string" && reply !== "" && (reply === address || address.endsWith(`/${reply}`) || reply.endsWith(`/${address}`));
+}
+async function cleanUp(call, address, options = {}) {
+  const notes = [];
+  const reply = (result) => result.code === 0 && result.error === undefined ? parseJson(result.stdout) : undefined;
+  let stop = options.stopped === true ? "exited" : "unconfirmed";
+  if (options.kill !== false) {
+    const killed = await call(["kill", "--json", address]);
+    const killReply = reply(killed);
+    const acknowledged = sameTerminal(killReply?.address, address);
+    if (!acknowledged)
+      notes.push(`kill failed: ${killReply !== undefined ? "hc did not acknowledge it" : hcError(killed)}`);
+    for (let attempt = 0;attempt < 5 && stop === "unconfirmed"; attempt++) {
+      const info = reply(await call(["get", "--json", address]));
+      if (info?.state === "finished")
+        stop = info.reason === "killed" ? acknowledged ? "killed" : "stopped" : "exited";
+      else if (attempt < 4)
+        await sleep(200);
+    }
+    if (stop === "unconfirmed")
+      notes.push("it was not confirmed stopped");
+  }
+  if (options.remove === false)
+    return { stop, removed: false, notes };
+  if (stop === "unconfirmed") {
+    notes.push("it was not removed because it was not confirmed stopped");
+    return { stop, removed: false, notes };
+  }
+  const gone = await call(["rm", "--json", address]);
+  const goneReply = reply(gone);
+  const removedOk = sameTerminal(goneReply?.removed, address);
+  if (!removedOk)
+    notes.push(`rm failed: ${goneReply !== undefined ? "hc did not acknowledge the removal" : hcError(gone)}`);
+  return { stop, removed: removedOk, notes };
+}
+function describeCleanup(address, cleanup) {
+  const state = {
+    killed: "was killed",
+    exited: "had exited on its own",
+    stopped: "was confirmed stopped",
+    unconfirmed: "could not be confirmed killed"
+  }[cleanup.stop];
+  const parts = [`the terminal ${address} ${state}`];
+  if (cleanup.stop !== "unconfirmed")
+    parts.push(cleanup.removed ? "and removed" : "but could not be confirmed removed");
+  const text = parts.join(" ");
+  return cleanup.notes.length === 0 ? text : `${text} (${cleanup.notes.join("; ")})`;
+}
+function parseJson(text) {
+  try {
+    const data = JSON.parse(text);
+    return isRecord(data) && !("error" in data) ? data : undefined;
+  } catch {
+    return;
+  }
+}
+function parseAddress(text) {
+  const address = parseJson(text)?.address;
+  return typeof address === "string" && address !== "" ? address : undefined;
+}
+var BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+function decodeBase64(lines) {
+  const kept = lines.filter((line) => line !== "");
+  if (kept.some((line) => !/^[A-Za-z0-9+/]+={0,2}$/.test(line)))
+    return;
+  const joined = kept.join("");
+  if (!BASE64.test(joined))
+    return;
+  const bytes = Buffer.from(joined, "base64");
+  return bytes.toString("base64") === joined ? bytes.toString("utf8") : undefined;
+}
+function decodeScreen(screen) {
+  const bad = (error) => ({ stdout: "", stderr: screen, error });
+  const lines = screen.split(`
+`);
+  const at = (marker) => lines.flatMap((line, index) => line === marker ? [index] : []);
+  const [out, err, end] = [at("RW-OUT"), at("RW-ERR"), at("RW-END")];
+  if (out.length !== 1 || err.length !== 1 || end.length !== 1)
+    return bad(`expected one RW-OUT, RW-ERR and RW-END line, found ${out.length}, ${err.length} and ${end.length}`);
+  const [o, e, n] = [out[0], err[0], end[0]];
+  if (!(o < e && e < n))
+    return bad("the RW-OUT, RW-ERR and RW-END lines are out of order");
+  if (lines.slice(n + 1).some((line) => line !== ""))
+    return bad("output after the RW-END line");
+  const stdout = decodeBase64(lines.slice(o + 1, e));
+  const stderr = decodeBase64(lines.slice(e + 1, n));
+  if (stdout === undefined || stderr === undefined)
+    return bad("the output is not valid base64");
+  return { stdout, stderr };
+}
+function hcError(raw) {
+  return raw.error ?? lastLine(raw.stderr) ?? lastLine(raw.stdout) ?? `exit ${raw.code}`;
+}
+function hcTransport(machine, exec = execBounded, env = process.env, pollMs = POLL_INTERVAL_MS) {
   return {
     machine: machine.label,
-    run: (script, args, options) => exec("ssh", sshArgs(machine.target, remoteCommand(script, args), env), { ...options, env: sshEnv(env) })
+    async run(script, args, options) {
+      if (options.long === true)
+        return runLong(machine.label, script, args, options, exec, env, pollMs);
+      const raw = await exec(hcBin(env), hcExecArgs(machine.label, script, args, options.timeoutMs), {
+        ...options,
+        timeoutMs: Math.min(HC_MAX_TIMEOUT_S * 1000, options.timeoutMs) + HC_GRACE_MS,
+        env,
+        maxBytes: 2 * MAX_OUTPUT_BYTES
+      });
+      if (raw.error !== undefined || raw.code !== 0)
+        return { ...raw, code: null, error: raw.error ?? `hc exec failed: ${lastLine(raw.stderr) ?? `exit ${raw.code}`}` };
+      return parseExecResult(raw.stdout);
+    }
   };
 }
 async function listMachines(deps = {}) {
   const exec = deps.exec ?? execBounded;
   const env = deps.env ?? process.env;
+  const listed = await exec(hcBin(env), ["machine", "ls", "--json"], { env, timeoutMs: LIST_TIMEOUT_MS, signal: deps.signal });
+  if (listed.code !== 0)
+    return `hc machine ls failed: ${listed.error ?? lastLine(listed.stderr) ?? `exit ${listed.code}`}`;
+  try {
+    return parseMachines(listed.stdout);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+async function listHerdrMachines(deps = {}) {
+  const exec = deps.exec ?? execBounded;
+  const env = deps.env ?? process.env;
   const herdr = env.HERDR_BIN?.trim() || "herdr";
-  const listed = await exec(herdr, ["machine", "list", "--json"], {
-    env,
-    timeoutMs: HERDR_LIST_TIMEOUT_MS,
-    signal: deps.signal
-  });
+  const listed = await exec(herdr, ["machine", "list", "--json"], { env, timeoutMs: LIST_TIMEOUT_MS, signal: deps.signal });
   if (listed.code !== 0)
     return `herdr machine list failed: ${listed.error ?? lastLine(listed.stderr) ?? `exit ${listed.code}`}`;
   try {
-    return parseMachines(listed.stdout);
+    return parseHerdrMachines(listed.stdout);
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -647,7 +910,10 @@ function failure(machine, lines, result) {
     return;
   const error = failed?.values.join("\t") ?? (result.error !== undefined ? `transport: ${result.error}` : `transport: exit ${result.code}${lastLine(result.stderr) ? `: ${lastLine(result.stderr)}` : ""}`);
   const stderr = tail(result.stderr);
-  return { ok: false, machine, error, ...stderr.length > 0 ? { stderr } : {} };
+  return { ok: false, machine, error, ...stderr.length > 0 ? { stderr } : {}, ...warning(result) };
+}
+function warning(result) {
+  return result.cleanupWarning === undefined ? {} : { cleanupWarning: result.cleanupWarning };
 }
 function values(lines, key) {
   return lines.filter((line) => line.key === key).map((line) => line.values.join("\t"));
@@ -669,6 +935,7 @@ async function provision(params, transport, signal) {
     return { ok: false, machine: transport.machine, error: `input: ${paths}` };
   const result = await transport.run(provision_default, [params.repoUrl, paths.path, paths.worktreeRoot], {
     timeoutMs: PROVISION_TIMEOUT_MS,
+    long: true,
     signal
   });
   const lines = parseLines(result.stdout);
@@ -683,7 +950,8 @@ async function provision(params, transport, signal) {
     actions: values(lines, "action"),
     setup: values(lines, "setup"),
     beads: value(lines, "beads") === "bootstrapped",
-    warnings: values(lines, "warn")
+    warnings: values(lines, "warn"),
+    ...warning(result)
   };
 }
 async function updateMachine(transport, request, signal) {
@@ -694,12 +962,12 @@ async function updateMachine(transport, request, signal) {
     request.home.hostName,
     request.home.machineId
   ];
-  const result = await transport.run(update_default, args, { timeoutMs: UPDATE_TIMEOUT_MS, signal });
+  const result = await transport.run(update_default, args, { timeoutMs: UPDATE_TIMEOUT_MS, signal, long: true });
   const lines = parseLines(result.stdout);
   const failed = failure(transport.machine, lines, result);
   if (failed !== undefined)
     return failed;
-  return { ok: true, machine: transport.machine, updated: values(lines, "updated") };
+  return { ok: true, machine: transport.machine, updated: values(lines, "updated"), ...warning(result) };
 }
 function defaultWorktreeRoot(clone) {
   return `${clone.replace(/\/+$/, "")}.worktrees`;
@@ -1102,10 +1370,16 @@ function machineSettingsCheck(facts) {
   const own = facts.placement.cwd;
   if (own === undefined && facts.placement.error === undefined)
     notes.push(`no subagents.machines.${facts.label}.cwd; remote-workers never writes settings: add ${JSON.stringify(cwdSuggestion(facts.label, "<clone path>"))} to pi's user or project settings`);
-  const saved = new Set(facts.saved);
-  const orphans = facts.placement.keys.filter((label) => label !== "local" && !saved.has(label));
-  if (orphans.length > 0)
-    notes.push(`subagents.machines entries for labels Herdr has not saved: ${orphans.join(", ")}`);
+  if (facts.saved === undefined)
+    notes.push(`cannot check pi-subagents placement: ${facts.herdrError ?? "no Herdr catalog"}`);
+  else {
+    const saved = new Set(facts.saved);
+    if (!saved.has(facts.label) && (facts.id === undefined || !saved.has(facts.id)))
+      notes.push(`${facts.label} is an hc machine but not a Herdr saved machine, so pi-subagents cannot place leaves there (herdr machine list)`);
+    const orphans = facts.placement.keys.filter((label) => label !== "local" && !saved.has(label));
+    if (orphans.length > 0)
+      notes.push(`subagents.machines entries for labels Herdr has not saved: ${orphans.join(", ")}`);
+  }
   return notes.length === 0 ? check("machine-settings", "pass", `subagents.machines.${facts.label}.cwd is ${own}`) : check("machine-settings", "warn", notes.join("; "));
 }
 function gateChecks(home, remote) {
@@ -1180,12 +1454,13 @@ async function syncGates(remote, home, before, path, signal, update = updateMach
     expected: { hostName: before.hostName, machineId: before.machineId },
     home: { hostName: home.hostName, machineId: home.machineId }
   }, signal);
+  const cleanupWarning = updated.cleanupWarning === undefined ? {} : { cleanupWarning: updated.cleanupWarning };
   if (!updated.ok)
-    return { probe: before, fix: { updated: [], changed: [], error: updated.error } };
+    return { probe: before, fix: { updated: [], changed: [], error: updated.error, ...cleanupWarning } };
   const again = await remote.run(probe_default, [path ?? ""], { timeoutMs: PROBE_TIMEOUT_MS, signal });
   const read = readProbe(again);
   if ("error" in read)
-    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${read.error}` } };
+    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${read.error}`, ...cleanupWarning } };
   const after = read.probe;
   const afterChecks = gateChecks(home, after);
   const changed = [];
@@ -1201,6 +1476,7 @@ async function syncGates(remote, home, before, path, signal, update = updateMach
     fix: {
       updated: updated.updated,
       changed,
+      ...cleanupWarning,
       ...failed(afterChecks) ? { stillBehind: true } : {},
       ...hint === undefined ? {} : { homeBehind: hint },
       ...projectDrift.length === 0 ? {} : { projectDrift }
@@ -1239,7 +1515,7 @@ async function doctor(options, remote, home, deps = {}) {
   const machine = typeof remote === "string" ? options.machine : remote.machine;
   if (problem !== undefined)
     return report(machine, path, [check("input", "fail", problem)]);
-  const settings = deps.facts === undefined ? check("machine-settings", "skip", "no Herdr catalog facts") : machineSettingsCheck(deps.facts);
+  const settings = deps.facts === undefined ? check("machine-settings", "skip", "no machine facts") : machineSettingsCheck(deps.facts);
   const unreached = (reason) => report(machine, path, [
     check("reach", "fail", reason),
     ...[...COMPARED, ...REMOTE_ONLY].map((name) => check(name, "skip", "the machine was not reached")),
@@ -1321,12 +1597,12 @@ function pickMachine(candidates, options = {}) {
 }
 
 // plugins/remote-workers/pi-src/remote-workers.ts
-var machine = Type.String({ description: "Herdr saved machine label or id (herdr machine list)" });
+var machine = Type.String({ description: "hc machine name or id (hc machine ls)" });
 var minFreeGiB = Type.Optional(Type.Number({ description: "Free disk the disk check needs, GiB; default 5" }));
 var maxLoadPerCpu = Type.Optional(Type.Number({ description: "Highest load per CPU, lanes included; default 0.8" }));
 var cpusPerLane = Type.Optional(Type.Number({ description: "CPUs one placed lane counts as; default 2" }));
 var pickParameters = Type.Object({
-  machines: Type.Optional(Type.Array(Type.String(), { description: "Labels to consider; default every enabled saved machine" })),
+  machines: Type.Optional(Type.Array(Type.String(), { description: "Labels to consider; default every connected hc machine" })),
   lanes: Type.Optional(Type.Record(Type.String(), Type.Number(), { description: "Lanes already placed, by label" })),
   minFreeGiB,
   maxLoadPerCpu,
@@ -1357,28 +1633,29 @@ function remoteAgentsTools(overrides = {}) {
   const exec = overrides.exec ?? execBounded;
   const env = overrides.env ?? process.env;
   const catalog = (signal) => overrides.machines?.() ?? listMachines({ exec, env, signal });
-  const transportOf = (entry) => overrides.transport?.(entry) ?? sshTransport(entry, exec, env);
+  const transportOf = (entry) => overrides.transport?.(entry) ?? hcTransport(entry, exec, env);
   const homeFor = (cwd) => overrides.home?.(cwd) ?? localTransport(exec, env, cwd);
+  const herdrCatalog = (signal) => overrides.herdrMachines?.() ?? listHerdrMachines({ exec, env, signal });
   const userSettings = () => overrides.userSettings ?? userSettingsPath(env);
   const resolve = async (name, signal) => {
     const machines = await catalog(signal);
     if (typeof machines === "string")
       return machines;
     const found = findMachine(machines, name);
-    return typeof found === "string" ? found : { machine: found, machines };
+    return typeof found === "string" ? found : { machine: found };
   };
-  const facts = (requested, entry, machines, cwd) => ({
+  const facts = (requested, entry, herdr, cwd) => ({
     label: entry.label,
     id: entry.id,
-    saved: machines.flatMap((saved) => [saved.label, saved.id]),
+    ...typeof herdr === "string" ? { herdrError: herdr } : { saved: herdr },
     placement: placementCwd({ user: userSettings(), project: projectSettingsPath(cwd) }, [requested, entry.label, entry.id])
   });
   const pickTool = {
     name: "remote_workers_pick",
     label: "Remote workers: choose a machine",
-    description: `Probe Herdr saved machines and pick the one with the most spare CPU after load and placed lanes.
+    description: `Probe hc machines and pick the one with the most spare CPU after load and placed lanes.
 ` + "Read-only. Rejects machines below the free-disk limit or that one more lane would push over the load limit. Returns JSON { machine, ranked[], rejected[] }.",
-    promptSnippet: "Choose which Herdr machine gets the next remote lane",
+    promptSnippet: "Choose which hc machine gets the next remote lane",
     parameters: pickParameters,
     async execute(_id, params, signal) {
       const machines = await catalog(signal);
@@ -1400,9 +1677,9 @@ function remoteAgentsTools(overrides = {}) {
   const provisionTool = {
     name: "remote_workers_provision",
     label: "Remote workers: provision a machine",
-    description: `Clone or update a repo on a Herdr machine, run its setup and bd bootstrap, then bring its pi gates up to date.
+    description: `Clone or update a repo on an hc machine, run its setup and bd bootstrap, then bring its pi gates up to date.
 ` + "Idempotent. Runs the repository's own setup there (mise, uv, pnpm, bun, else .remote-workers/setup), so use it for trusted repositories only. Never writes settings: when the machine has no subagents.machines cwd, settings.suggestion is the entry to add. Returns JSON { ok, path, worktreeRoot, actions, setup, beads, warnings, gates, settings } or { ok: false, error }.",
-    promptSnippet: "Provision a Herdr machine with a repository clone before placing leaf agents to it",
+    promptSnippet: "Provision an hc machine with a repository clone before placing leaf agents to it",
     parameters: provisionParameters,
     async execute(_id, params, signal, _onUpdate, ctx) {
       const resolved = await resolve(params.machine, signal);
@@ -1413,7 +1690,7 @@ function remoteAgentsTools(overrides = {}) {
       if (!result.ok)
         return json(result);
       const gates = await gateStep(transport, homeFor(ctx.cwd), result.path, signal, overrides.update);
-      const placement = facts(params.machine, resolved.machine, resolved.machines, ctx.cwd).placement;
+      const placement = facts(params.machine, resolved.machine, [], ctx.cwd).placement;
       const settings = placement.cwd === result.path ? { status: "configured", cwd: placement.cwd } : {
         status: placement.cwd === undefined ? "missing" : "different",
         ...placement.cwd === undefined ? {} : { cwd: placement.cwd },
@@ -1427,14 +1704,14 @@ function remoteAgentsTools(overrides = {}) {
   const doctorTool = {
     name: "remote_workers_doctor",
     label: "Remote workers: check a machine",
-    description: `Compare a Herdr machine with home: pi, packages, gate plan, clone, disk, load, settings; JSON pass/fail per check.
+    description: `Compare an hc machine with home: pi, packages, gate plan, clone, disk, load, settings; JSON pass/fail per check.
 ` + `Read-only unless fix is set: fix runs pi update --extensions there (and --self when its pi is older), then compares again. Never updates home. ${PROBE_DEFAULTS_DOC} Returns JSON { ok, machine, path, checks[{ name, status, detail }], fix }.`,
-    promptSnippet: "Check, and with fix update, a Herdr machine before launching remote leaves on it",
+    promptSnippet: "Check, and with fix update, an hc machine before launching remote leaves on it",
     parameters: doctorParameters,
     async execute(_id, params, signal, _onUpdate, ctx) {
       const resolved = await resolve(params.machine, signal);
       const remote = typeof resolved === "string" ? resolved : transportOf(resolved.machine);
-      const known = typeof resolved === "string" ? undefined : facts(params.machine, resolved.machine, resolved.machines, ctx.cwd);
+      const known = typeof resolved === "string" ? undefined : facts(params.machine, resolved.machine, await herdrCatalog(signal), ctx.cwd);
       return json(await doctor(params, remote, homeFor(ctx.cwd), { facts: known, update: overrides.update, signal }));
     }
   };
@@ -1449,7 +1726,7 @@ function remoteAgentsTools(overrides = {}) {
       const resolved = await resolve(params.machine, signal);
       if (typeof resolved === "string")
         return json({ ok: false, machine: params.machine, error: `machine: ${resolved}` });
-      const placement = facts(params.machine, resolved.machine, resolved.machines, ctx.cwd).placement;
+      const placement = facts(params.machine, resolved.machine, [], ctx.cwd).placement;
       if (placement.error !== undefined)
         return json({ ok: false, machine: resolved.machine.label, error: `confine.clone: ${placement.error}` });
       return json(await cleanup(params, placement.cwd, transportOf(resolved.machine), signal));
