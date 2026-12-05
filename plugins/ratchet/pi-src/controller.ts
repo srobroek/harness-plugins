@@ -1726,7 +1726,6 @@ export class Run {
         forgeRepo: this.deps.forgeRepo,
         approvedDestination: approved.destination ?? null,
         sha: this.state().best.sha,
-        alreadyPushed: this.state().pushedSha,
         onPushed: () => {
           // Record the push before any report rewrite or later failure: from here the pick is never revoked.
           const pushedState = this.state()

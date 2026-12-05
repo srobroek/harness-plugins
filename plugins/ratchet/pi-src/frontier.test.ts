@@ -986,23 +986,25 @@ describe("frontier run on a temporary repository", () => {
     expect(s.publishRequested).toBe(false)
   })
 
-  /** A publication that pushed and then threw at the forge call (before anything was recorded as published): the real retry is a second finish. */
-  async function pushedThenThrew(name: string, remoteAt: (pushed: string, ref: string, endpoint: string) => string) {
-    let pushedSha = ""
+  /**
+   * A publication that pushed and then threw at the forge call (before anything was recorded as published): the real retry
+   * is a second finish. `secondPush` answers the retry's push, as the remote would: 0 when it holds the commit or the
+   * branch is gone, a non-fast-forward rejection when the branch moved elsewhere.
+   */
+  async function pushedThenThrew(name: string, secondPush: { code: number; stderr: string }) {
     let ghThrows = true
+    let pushes = 0
     const { h, all } = await deferredFinish(name, { pr: "ready" })
     const base = h.deps.runCmd as NonNullable<Deps["runCmd"]>
     h.deps.runCmd = (cmd, args, cwd, env) => {
-      if (cmd === "git" && args[0] === "push") pushedSha = String(args[2]).split(":")[0] as string
       if (cmd === "gh" && ghThrows) {
         ghThrows = false
         all.push([cmd, ...args])
         throw new Error("spawn failed")
       }
-      if (cmd === "git" && args[0] === "ls-remote") {
+      if (cmd === "git" && args[0] === "push" && ++pushes > 1) {
         all.push([cmd, ...args])
-        const out = remoteAt(pushedSha, String(args[3]), String(args[2]))
-        return { code: 0, stdout: out, stderr: "" }
+        return { code: secondPush.code, stdout: "", stderr: secondPush.stderr }
       }
       return base(cmd, args, cwd, env)
     }
@@ -1013,49 +1015,26 @@ describe("frontier run on a temporary repository", () => {
     // A second finish through the real entry point; a pick dialog that is asked fails the test.
     const noDialog = { mode: "rpc", hasUI: true, ui: { select: async () => { throw new Error("the pick must not be asked again") }, input: async () => "", custom: async () => undefined as never } }
     const second = await h.run.finishAndPublish(undefined, noDialog as never)
-    return { h, all, second }
+    const pushArgs = all.filter((c) => c[1] === "push")
+    return { h, all, second, pushArgs }
   }
 
-  test("726b.2#13: after a push and a throw, a second finish opens the pull request without a second push or a new pick", async () => {
-    const { h, all, second } = await pushedThenThrew("fd-w6", (sha, ref) => `${"c".repeat(40)}\trefs/heads/other/${ref.slice(11)}\n${sha}\t${ref}\n`)
+  test("726b.2#13: after a push and a throw, a second finish pushes the same commit again, without force, and opens the pull request without a new pick", async () => {
+    const { h, all, second, pushArgs } = await pushedThenThrew("fd-w6", { code: 0, stderr: "Everything up-to-date" })
     expect(second.ok).toBe(true)
-    expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
-    expect(all.filter((c) => c[1] === "ls-remote")).toHaveLength(1)
+    expect(pushArgs).toHaveLength(2)
+    expect(pushArgs[1]).toEqual(pushArgs[0] as string[])
+    expect((pushArgs[1] as string[]).some((a) => a.startsWith("-f") || a.startsWith("--force") || a.startsWith("+"))).toBe(false)
     expect(all.filter((c) => c[0] === "gh")).toHaveLength(2)
     expect(h.run.state().published?.pr.status).toBe("opened")
   })
 
-  test("726b.2#13: when the remote branch moved since the recorded push, the second finish pushes nothing and opens nothing", async () => {
-    const { h, all, second } = await pushedThenThrew("fd-w8", (_sha, ref) => `${"b".repeat(40)}\t${ref}\n`)
+  test("726b.2#13: when the remote branch moved since the recorded push, the rejected push opens nothing", async () => {
+    const { h, all, second } = await pushedThenThrew("fd-w8", { code: 1, stderr: "! [rejected] (non-fast-forward)" })
     expect(second.ok).toBe(false)
-    expect(second.text).toContain("not the commit")
-    expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
+    expect(second.text).toContain("git push failed")
     expect(all.filter((c) => c[0] === "gh")).toHaveLength(1)
     expect(h.run.state().published?.pr.status).toBe("failed")
-  })
-
-  test("726b.2#13: a deleted remote branch, or the commit only under a suffix-matching ref, stops the second finish", async () => {
-    for (const [name, at] of [
-      ["fd-w9", () => ""],
-      ["fd-w10", (sha: string, ref: string) => `${sha}\trefs/heads/other/${ref.slice(11)}\n`],
-    ] as const) {
-      const { h, all, second } = await pushedThenThrew(name, at)
-      expect(second.ok).toBe(false)
-      expect(second.text).toContain("is at nothing")
-      expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
-      expect(all.filter((c) => c[0] === "gh")).toHaveLength(1)
-      expect(h.run.state().published?.pr.status).toBe("failed")
-    }
-  })
-
-  test("726b.2#13: the retry asks the push endpoint, not the fetch endpoint", async () => {
-    // The fetch endpoint still advertises the pushed commit; the push endpoint has moved on.
-    const push = "git@github.com:o/r.git"
-    const { all, second } = await pushedThenThrew("fd-w11", (sha, ref, endpoint) => (endpoint === push ? `${"d".repeat(40)}\t${ref}\n` : `${sha}\t${ref}\n`))
-    expect(all.filter((c) => c[1] === "ls-remote").map((c) => c[3])).toEqual([push])
-    expect(second.ok).toBe(false)
-    expect(second.text).toContain("not the commit")
-    expect(all.filter((c) => c[0] === "gh")).toHaveLength(1)
   })
 
   test("726b.2#11: an interruption says what the remote holds", async () => {

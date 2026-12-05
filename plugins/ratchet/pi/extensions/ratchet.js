@@ -3070,17 +3070,6 @@ function tipMismatch(runner, repo, branch, sha) {
   }
   return;
 }
-function pushEndpointTip(runner, repo, ref) {
-  const url = runner("git", ["remote", "get-url", "--push", "origin"], repo);
-  const endpoint = url.code === 0 ? url.stdout.trim() : "";
-  if (endpoint === "")
-    return "";
-  const remote = runner("git", ["ls-remote", "--", endpoint, ref], repo);
-  if (remote.code !== 0)
-    return "";
-  return remote.stdout.split(`
-`).map((l) => l.trim().split(/\s+/)).find((f) => f[1] === ref)?.[0] ?? "";
-}
 function openPullRequest(o) {
   if (o.mode === "off")
     return { status: "off", detail: "pr is off in the run config" };
@@ -3094,17 +3083,10 @@ function openPullRequest(o) {
   const moved = o.sha ? tipMismatch(o.runner, o.repo, o.branch, o.sha) : undefined;
   if (moved)
     return { status: "skipped", detail: `${moved}; nothing was pushed` };
-  if (o.sha && o.alreadyPushed === o.sha) {
-    const ref = `refs/heads/${o.branch}`;
-    const at = pushEndpointTip(o.runner, o.repo, ref);
-    if (at !== o.sha)
-      return { status: "failed", detail: `the remote branch ${o.branch} is at ${at === "" ? "nothing (or cannot be read)" : at.slice(0, 10)}, not the commit ${o.sha.slice(0, 10)} pushed earlier; nothing was pushed again. Check the remote, then push and open the pull request by hand` };
-  } else {
-    const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo);
-    if (pushed.code !== 0)
-      return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` };
-    o.onPushed?.();
-  }
+  const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo);
+  if (pushed.code !== 0)
+    return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` };
+  o.onPushed?.();
   const body = prBody(o.report);
   const draft = o.mode === "draft" ? ["--draft"] : [];
   const args = d.forge === "gh" ? ["pr", "create", "--repo", d.repo, "--base", o.base, "--head", o.branch, "--title", o.title, "--body", body, ...draft] : ["mr", "create", "-R", d.repo, "--target-branch", o.base, "--source-branch", o.branch, "--title", o.title, "--description", body, "--yes", ...draft];
@@ -6501,7 +6483,6 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
         forgeRepo: this.deps.forgeRepo,
         approvedDestination: approved.destination ?? null,
         sha: this.state().best.sha,
-        alreadyPushed: this.state().pushedSha,
         onPushed: () => {
           const pushedState = this.state();
           pushedState.pushedSha = this.state().best.sha;

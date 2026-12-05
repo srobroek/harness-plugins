@@ -144,8 +144,6 @@ export type PrOptions = {
   sha?: string
   /** Called right after the push succeeds, before any later step, so the caller can record that the commit is public. */
   onPushed?: () => void
-  /** The commit an earlier attempt already pushed to this branch. When it is `sha`, the push is not repeated and only the pull request step runs. */
-  alreadyPushed?: string
 }
 
 /** Why the branch tip or the worktree is not the measured commit, or undefined when both are. */
@@ -155,21 +153,6 @@ function tipMismatch(runner: CmdRunner, repo: string, branch: string, sha: strin
     if (r.code !== 0 || r.stdout.trim() !== sha) return `${what} is at ${r.stdout.trim().slice(0, 10) || "unknown"}, not the measured commit ${sha.slice(0, 10)}`
   }
   return undefined
-}
-
-/**
- * The commit `ref` points at on the endpoint `git push origin` writes to, or "" when it is absent or
- * cannot be read. The push URL is asked, not the fetch URL that `ls-remote origin` would read; the
- * destination check allows only one push URL.
- */
-function pushEndpointTip(runner: CmdRunner, repo: string, ref: string): string {
-  const url = runner("git", ["remote", "get-url", "--push", "origin"], repo)
-  const endpoint = url.code === 0 ? url.stdout.trim() : ""
-  if (endpoint === "") return ""
-  const remote = runner("git", ["ls-remote", "--", endpoint, ref], repo)
-  if (remote.code !== 0) return ""
-  // ls-remote matches ref suffixes too: only the line for the exact ref counts.
-  return remote.stdout.split("\n").map((l) => l.trim().split(/\s+/)).find((f) => f[1] === ref)?.[0] ?? ""
 }
 
 export function openPullRequest(o: PrOptions): PrOutcome {
@@ -182,17 +165,11 @@ export function openPullRequest(o: PrOptions): PrOutcome {
   const moved = o.sha ? tipMismatch(o.runner, o.repo, o.branch, o.sha) : undefined
   if (moved) return { status: "skipped", detail: `${moved}; nothing was pushed` }
   // origin has exactly one push destination (checked above), so the explicit refspec writes the measured commit there and nowhere else.
-  // A retry after a recorded push of this same commit resumes at the pull request, but only when the remote branch still holds it.
-  if (o.sha && o.alreadyPushed === o.sha) {
-    const ref = `refs/heads/${o.branch}`
-    const at = pushEndpointTip(o.runner, o.repo, ref)
-    if (at !== o.sha)
-      return { status: "failed", detail: `the remote branch ${o.branch} is at ${at === "" ? "nothing (or cannot be read)" : at.slice(0, 10)}, not the commit ${o.sha.slice(0, 10)} pushed earlier; nothing was pushed again. Check the remote, then push and open the pull request by hand` }
-  } else {
-    const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo)
-    if (pushed.code !== 0) return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` }
-    o.onPushed?.()
-  }
+  // A retry pushes the same commit again, without force, through origin's own push transport: a remote that already
+  // holds it is unchanged, and a branch that moved elsewhere rejects the push, so nothing is opened from it.
+  const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo)
+  if (pushed.code !== 0) return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` }
+  o.onPushed?.()
   const body = prBody(o.report)
   const draft = o.mode === "draft" ? ["--draft"] : []
   const args =
