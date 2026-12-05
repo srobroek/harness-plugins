@@ -82,10 +82,11 @@ Requires Git 2.38 or newer: the content proof compares the landed tree with
   account, it can instead be a comment by that account whose first line is
   `VERDICT: APPROVE` and whose body names the head SHA. On GitLab the approvals
   API must report `approved: true` at the head. GitLab does not tie an approval
-  to a commit.
-- `requireGreenChecks` requires every `gh pr checks` entry to pass (or be
-  skipped), with at least one check present. On GitLab the head pipeline must have
-  succeeded on the head.
+  to a commit, so an autopilot run does not count a GitLab approval as verified.
+- `requireGreenChecks` requires every check run and commit status on the head commit
+  to pass (or be skipped), with at least one present. On GitHub they are read by
+  commit SHA, not by PR number, so a push after the head was bound changes nothing.
+  On GitLab the head pipeline must have succeeded on the head.
 - A squash uses the PR title as the commit subject.
 - Merge queues need a paid GitHub plan or a public repository. On a private repository
   whose plan has none, the rules read fails with `(HTTP 403)` and "Upgrade to GitHub Pro or
@@ -515,10 +516,16 @@ The pi tools differ from the OpenCode tools in these ways:
   request with a fresh nonce. The reply echoes these values:
   - the nonce
   - the session id
-  - the run id
   - `owner/repo#n@sha`
 
   A reply that does not match exactly refuses the land, and so does a second reply.
+  An allow also reports the id of the run that granted it, and an allow without one
+  refuses the land. Delivery has no run id of its own to compare, so it does not match
+  the id.
+- Same-user processes are out of scope. An agent shell that drives the terminal UI
+  through Herdr pane controls runs as the user. So does a shell that writes
+  autopilot's run store. Such a process can already run `gh pr merge` with the user's
+  credentials. Neither the terminal UI check nor the run store is meant to stop it.
 - `"delivery": {"confirm": false}` in the user `settings.json` skips the dialog, the
   grant and the refusal outside an autopilot run. With it, every such land writes
   unasked, also from a subagent.

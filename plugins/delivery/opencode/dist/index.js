@@ -4739,19 +4739,60 @@ function githubApproval(payload, head, options) {
     reason: `approval: observed ${stale} APPROVED review(s), none for head ${head}${options.commentVerdict ? ', and no author "VERDICT: APPROVE" comment naming it' : ""}; expected an approval artifact on the PR for the exact head`
   };
 }
-function githubChecks(payload) {
+function pages(payload, pick) {
   if (!Array.isArray(payload))
-    return { ok: false, reason: "checks: observed no check list, expected gh pr checks --json output" };
-  if (payload.length === 0)
-    return { ok: false, reason: "checks: observed no checks, expected at least one passing check for the head" };
-  const bad = payload.filter((check) => !["pass", "skipping"].includes(str(check, "bucket") ?? ""));
-  if (bad.length > 0) {
-    const listed = bad.slice(0, 8).map((check) => `${str(check, "name") ?? "?"}=${str(check, "bucket") ?? str(check, "state") ?? "?"}`);
-    return { ok: false, reason: `checks: observed ${listed.join(", ")}, expected every check to pass` };
+    return;
+  const out = [];
+  for (const page of payload) {
+    const items = Array.isArray(page) ? page : pick(page);
+    if (Array.isArray(items))
+      out.push(...items);
+    else if (page !== null && typeof page === "object")
+      out.push(page);
+    else
+      return;
   }
-  return { ok: true, evidence: { checks: payload.length } };
+  return out;
 }
 var PASSING_RUN = new Set(["success", "neutral", "skipped"]);
+function commitChecks(input) {
+  const runs = pages(input.runs, (page) => own2(page, "check_runs"));
+  const statusPages = Array.isArray(input.status) ? input.status : [input.status];
+  const statuses = statusPages.flatMap((page) => {
+    const list = own2(page, "statuses");
+    return Array.isArray(list) ? list : [];
+  });
+  if (runs === undefined || !statusPages.every((page) => Array.isArray(own2(page, "statuses")))) {
+    return { ok: false, reason: "checks: observed an unreadable check-run or status list, expected the commit's check-runs and status" };
+  }
+  const green = new Set;
+  const bad = [];
+  for (const run of runs) {
+    const name = str(run, "name") ?? "?";
+    const conclusion = str(run, "conclusion");
+    if (str(run, "status") === "completed" && conclusion !== null && PASSING_RUN.has(conclusion))
+      green.add(name);
+    else
+      bad.push(`${name}=${conclusion ?? str(run, "status") ?? "?"}`);
+  }
+  for (const status of statuses) {
+    const name = str(status, "context") ?? "?";
+    if (str(status, "state") === "success")
+      green.add(name);
+    else
+      bad.push(`${name}=${str(status, "state") ?? "?"}`);
+  }
+  if (runs.length + statuses.length === 0)
+    return { ok: false, reason: "checks: observed no check runs or statuses, expected at least one passing check for the head" };
+  if (bad.length > 0)
+    return { ok: false, reason: `checks: observed ${bad.slice(0, 8).join(", ")}, expected every check to pass` };
+  if (input.requireKnown && input.required === undefined)
+    return { ok: false, reason: "checks: branch protection or rulesets unreadable, so the required contexts are unknown; refusing" };
+  const missing = (input.required ?? []).filter((context) => !green.has(context));
+  if (missing.length > 0)
+    return { ok: false, reason: `checks: required ${missing.join(", ")} not present and passing` };
+  return { ok: true, evidence: { checks: runs.length + statuses.length, required: input.required?.length ?? null } };
+}
 
 // plugins/delivery/opencode/src/approval.ts
 function parse(argv, result, allowExit = false) {
@@ -4780,7 +4821,7 @@ function gitlabApproval(approvals, head) {
     return { ok: false, reason: `approval: observed sha ${sha}, expected head ${head}` };
   const by = own2(approvals, "approved_by");
   const names = Array.isArray(by) ? by.map((entry) => str(own2(entry, "user"), "username")).filter(Boolean) : [];
-  return { ok: true, evidence: { kind: "gitlab-approvals", approvedBy: names } };
+  return { ok: true, evidence: { kind: "gitlab-approvals", approvedBy: names, exactHead: false } };
 }
 function gitlabChecks(mr, head) {
   const pipeline = own2(mr, "head_pipeline");
@@ -4811,9 +4852,16 @@ async function readApproval(run, bound) {
 }
 async function readChecks(run, bound) {
   if (bound.forge === "github") {
-    const argv = ["gh", "pr", "checks", bound.number, "--repo", bound.cliRepo, "--json", "name,state,bucket"];
-    const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }), true);
-    return payload.ok ? githubChecks(payload.value) : payload;
+    const read = async (endpoint) => {
+      const argv = ["gh", "api", `repos/${bound.nameWithOwner}/commits/${bound.head}/${endpoint}`, "--hostname", bound.forgeHost, "--paginate", "--slurp"];
+      return parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }));
+    };
+    const [runs, status] = await Promise.all([read("check-runs"), read("status")]);
+    if (!runs.ok)
+      return runs;
+    if (!status.ok)
+      return status;
+    return commitChecks({ runs: runs.value, status: status.value, required: undefined });
   }
   const project = encodeURIComponent(bound.nameWithOwner);
   const argv = ["glab", "api", `projects/${project}/merge_requests/${bound.number}`, "--hostname", bound.forgeHost];
@@ -6036,7 +6084,7 @@ async function landPullRequest(params, deps = {}) {
     head,
     merge: alreadyMerged ? null : landMethod,
     setupAutoDelete: params.setupAutoDelete === true,
-    approvalVerified: preconditions.approval !== undefined,
+    approvalVerified: preconditions.approval !== undefined && preconditions.approval.exactHead !== false,
     checksVerified: preconditions.checks !== undefined
   });
   const notes = [];

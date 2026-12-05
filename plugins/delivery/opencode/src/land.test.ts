@@ -237,8 +237,12 @@ type Answers = {
   onBase?: CliResult
   /** The version `git --version` prints; 2.45.1 when unset. */
   gitVersion?: string
-  /** What the checks read (`gh pr checks` or the GitLab merge request API) answers. */
+  /** What the checks read (GitHub's `commits/<sha>/check-runs` or the GitLab merge request API) answers. */
   checks?: CliResult
+  /** GitHub check runs by commit, over `checks`, to tell the head's checks from another commit's. */
+  checksByCommit?: Record<string, CliResult>
+  /** What GitHub's `commits/<sha>/status` answers; no statuses when unset. */
+  statuses?: CliResult
 }
 
 /**
@@ -284,7 +288,9 @@ function runner(answers: Answers, canonical: string): { run: CliRunner; calls: C
     if (command === "git worktree list --porcelain") return completed(answers.worktrees ?? "")
     if (argv[1] === "pr" && argv[2] === "view" && argv.includes("author,reviews,comments"))
       return answers.approval ?? completed("{}")
-    if (argv[1] === "pr" && argv[2] === "checks") return answers.checks ?? completed("[]")
+    const checkRuns = argv[1] === "api" ? argv.map((part) => /\/commits\/([0-9a-f]+)\/check-runs$/.exec(part)?.[1]).find(Boolean) : undefined
+    if (checkRuns !== undefined) return answers.checksByCommit?.[checkRuns] ?? answers.checks ?? completed(JSON.stringify([{ total_count: 0, check_runs: [] }]))
+    if (argv[1] === "api" && argv.some((part) => /\/commits\/[0-9a-f]+\/status$/.test(part))) return answers.statuses ?? completed(JSON.stringify([{ statuses: [] }]))
     if (argv[0] === "git" && argv.includes("merge-base") && argv.includes("--is-ancestor"))
       return (argv.at(-1) === TIP_OID ? answers.onBase : undefined) ?? answers.ancestor ?? completed("")
     // No fork point: the rebase proof that reads one is shown against real commits elsewhere.
@@ -3040,7 +3046,7 @@ describe("delivery_land approval and checks preconditions", () => {
         comments: [],
       }),
     )
-  const greenChecks = completed(JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass" }]))
+  const greenChecks = completed(JSON.stringify([{ total_count: 1, check_runs: [{ name: "ci", status: "completed", conclusion: "success" }] }]))
   const open = { prView: [completed(githubPr()), completed(mergedGithubPr())] }
 
   test("an approval for the exact head and green checks let the merge through, recorded as evidence", async () => {
@@ -3052,7 +3058,7 @@ describe("delivery_land approval and checks preconditions", () => {
     expect(calls.filter((call) => merged(call.argv))).toHaveLength(1)
     expect(outcome.receipt.proof.evidence.preconditions).toEqual({
       approval: { kind: "review", reviewer: "reviewer", commit: HEAD_OID },
-      checks: { checks: 1 },
+      checks: { checks: 1, required: null },
     })
     const approvalRead = calls.find((call) => call.argv.includes("author,reviews,comments"))
     expect(approvalRead?.argv).toContain("github.com/srobroek/omp-plugins")
@@ -3071,13 +3077,33 @@ describe("delivery_land approval and checks preconditions", () => {
     expect(files()).toEqual([])
   })
 
-  test("a failing check refuses before the merge, even though gh exits non-zero", async () => {
-    const red = completed(JSON.stringify([{ name: "ci", state: "FAILURE", bucket: "fail" }]), 1)
+  test("a failing check run or commit status on the head refuses before the merge", async () => {
+    const red = completed(JSON.stringify([{ total_count: 1, check_runs: [{ name: "ci", status: "completed", conclusion: "failure" }] }]))
     const { outcome, calls } = await land({ ...open, checks: red }, { ...REVIEWED, requireGreenChecks: true })
     expect(outcome.ok).toBe(false)
     if (outcome.ok) return
-    expect(outcome.reason).toContain("ci=fail")
+    expect(outcome.reason).toContain("ci=failure")
     expect(calls.some((call) => merged(call.argv))).toBe(false)
+
+    const pending = completed(JSON.stringify([{ statuses: [{ context: "lint", state: "pending" }] }]))
+    const status = await land({ ...open, checks: greenChecks, statuses: pending }, { ...REVIEWED, requireGreenChecks: true })
+    expect(status.outcome.ok).toBe(false)
+    if (status.outcome.ok) return
+    expect(status.outcome.reason).toContain("lint=pending")
+  })
+
+  test("checks are read for the bound head's commit, so green checks on an older head do not count", async () => {
+    const { outcome, calls } = await land({ ...open, checksByCommit: { [BASE_OID]: greenChecks } }, { ...REVIEWED, requireGreenChecks: true })
+    expect(outcome.ok).toBe(false)
+    if (outcome.ok) return
+    expect(outcome.reason).toContain("no check runs or statuses")
+    expect(calls.some((call) => merged(call.argv))).toBe(false)
+    const reads = calls.filter((call) => call.argv[1] === "api" && call.argv.some((part) => part.includes("/commits/")))
+    expect(reads.map((call) => call.argv[2])).toEqual([
+      `repos/srobroek/omp-plugins/commits/${HEAD_OID}/check-runs`,
+      `repos/srobroek/omp-plugins/commits/${HEAD_OID}/status`,
+    ])
+    expect(calls.some((call) => call.argv[1] === "pr" && call.argv[2] === "checks")).toBe(false)
   })
 
   test("an already MERGED request is proved without reading approvals or checks", async () => {
@@ -3086,7 +3112,7 @@ describe("delivery_land approval and checks preconditions", () => {
       { requireApproval: true, requireGreenChecks: true },
     )
     expect(outcome.ok).toBe(true)
-    expect(calls.some((call) => call.argv.includes("author,reviews,comments") || call.argv[2] === "checks")).toBe(false)
+    expect(calls.some((call) => call.argv.includes("author,reviews,comments") || call.argv.some((part) => part.includes("/commits/")))).toBe(false)
   })
 
   test("authorize sees the resource before any write, and a refusal writes nothing", async () => {
@@ -3123,6 +3149,38 @@ describe("delivery_land approval and checks preconditions", () => {
     ])
     expect(calls.some((call) => merged(call.argv))).toBe(false)
     expect(readdirSync(receipts)).toEqual([])
+  })
+})
+
+describe("delivery_land exact-head facts for an unattended merge", () => {
+  test("a GitLab approval is read but not passed on as verified, since GitLab does not bind it to the head", async () => {
+    const { canonical, receipts } = repository()
+    const { run } = runner(
+      {
+        remoteUrl: "ssh://git@altssh.gitlab.com:443/group/sub/project.git",
+        prView: [completed(gitlabMr({ state: "opened", merge_commit_sha: null })), completed(gitlabMr())],
+        approval: completed(JSON.stringify({ approved: true, sha: HEAD_OID, approved_by: [{ user: { username: "rev" } }] })),
+        checks: completed(JSON.stringify({ head_pipeline: { id: 7, status: "success", sha: HEAD_OID } })),
+      },
+      canonical,
+    )
+    const seen: Array<{ approvalVerified: boolean; checksVerified: boolean }> = []
+    const attempt = landPullRequest(
+      { pr: 12, ...REVIEWED, requireApproval: true, requireGreenChecks: true },
+      {
+        run,
+        cwd: canonical,
+        now: () => NOW,
+        receiptsDirectory: receipts,
+        env: {},
+        authorize: async (request) => {
+          seen.push(request)
+          throw new Error("stop before the merge")
+        },
+      },
+    )
+    await expect(attempt).rejects.toThrow("stop before the merge")
+    expect(seen).toMatchObject([{ forge: "gitlab", approvalVerified: false, checksVerified: true }])
   })
 })
 

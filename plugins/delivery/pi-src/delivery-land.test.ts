@@ -157,14 +157,21 @@ function forge(f: Fixture, options: { open?: boolean; host?: string; approval?: 
 
 /** The approval and check reads `requireApproval` and `requireGreenChecks` make, or undefined for any other argv; "unreadable" fails the read. */
 function preconditionRead(f: Fixture, argv: readonly string[], options: { approval?: "approved" | "unreadable"; checks?: "green" | "unreadable" }): CliResult | undefined {
-  if (argv[0] !== "gh" || argv[1] !== "pr") return undefined
+  if (argv[0] !== "gh") return undefined
+  if (argv[1] === "api" && options.checks !== undefined) {
+    const commit = /^repos\/owner\/repo\/commits\/([0-9a-f]{40})\/(check-runs|status)$/.exec(argv[2] ?? "")
+    if (commit !== null) {
+      if (options.checks === "unreadable") return { ok: true, exitCode: 0, stdout: "not json", stderr: "" }
+      // Only the bound head has checks: a read by PR, or of another commit, finds none.
+      const green = commit[1] === f.head
+      if (commit[2] === "status") return ok(JSON.stringify([{ statuses: [] }]))
+      return ok(JSON.stringify([{ total_count: green ? 1 : 0, check_runs: green ? [{ name: "ci", status: "completed", conclusion: "success" }] : [] }]))
+    }
+  }
+  if (argv[1] !== "pr") return undefined
   if (argv[2] === "view" && argv.includes("author,reviews,comments") && options.approval !== undefined) {
     if (options.approval === "unreadable") return { ok: true, exitCode: 1, stdout: "", stderr: "HTTP 502" }
     return ok(JSON.stringify({ author: { login: "dev" }, reviews: [{ state: "APPROVED", author: { login: "rev" }, commit: { oid: f.head } }], comments: [] }))
-  }
-  if (argv[2] === "checks" && options.checks !== undefined) {
-    if (options.checks === "unreadable") return { ok: true, exitCode: 1, stdout: "not json", stderr: "" }
-    return ok(JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass" }]))
   }
   return undefined
 }
@@ -513,7 +520,7 @@ describe("a running autopilot on the event bus", () => {
     expect(bus.seen).toHaveLength(1)
     expect(bus.seen[0]).toMatchObject({ approvalVerified: true, checksVerified: true })
     expect(fake.calls.some((argv) => argv.includes("author,reviews,comments"))).toBe(true)
-    expect(fake.calls.some((argv) => argv[1] === "pr" && argv[2] === "checks")).toBe(true)
+    expect(fake.calls.some((argv) => argv[1] === "api" && argv[2] === `repos/owner/repo/commits/${f.head}/check-runs`)).toBe(true)
   })
 
   test("a failed approval or checks read refuses before authorization, so it never reaches autopilot as verified", async () => {
