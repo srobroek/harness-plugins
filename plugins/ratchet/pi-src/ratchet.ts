@@ -229,6 +229,8 @@ export function createRatchet(pi: ExtensionAPI, overrides: RatchetDeps = {}): vo
         widget()
         // A finish asked for during a measurement runs its final measurement and pull request after the gate, once.
         // The run stays in `publishers` until it settles, so a replaced run is still stopped at shutdown.
+        // A run whose publication settled after its own poll returned is dropped here, at the next poll.
+        for (const r of publishers) if (r !== run && !r.publishing()) publishers.delete(r)
         publishers.add(run)
         void run
           .publishIfRequested(undefined, lastCtx)

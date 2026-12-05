@@ -6962,6 +6962,9 @@ function createRatchet(pi, overrides = {}) {
       takeWake: () => {
         const w = run.poll();
         widget();
+        for (const r of publishers)
+          if (r !== run && !r.publishing())
+            publishers.delete(r);
         publishers.add(run);
         run.publishIfRequested(undefined, lastCtx).then((out) => {
           if (out)

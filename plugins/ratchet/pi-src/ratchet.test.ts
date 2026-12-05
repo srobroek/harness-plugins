@@ -964,6 +964,8 @@ describe("a live publication", () => {
     writeFileSync(spec.doneFile, JSON.stringify({ id: spec.id, ok: true, launched: 1, stopped: false, issues: [], finishedAtMs: Date.now() }))
     for (let i = 0; i < 100 && asked === 0; i++) await new Promise((r) => setTimeout(r, 50))
     expect(asked).toBe(1)
+    // 726b.2#14: a re-attach makes `active` a fresh Run that is not publishing, so only `publishers` can still block init and stop the flight.
+    await Promise.all((f.handlers.get("session_start") ?? []).map((h) => h({ type: "session_start" }, ctx)))
     const refused = await f.tools.get("ratchet_init")?.execute("3", initParams("pickhold2"), undefined, undefined, ctx)
     expect(refused?.isError).toBe(true)
     expect(refused?.content[0]?.text).toContain("run pickhold is publishing")
