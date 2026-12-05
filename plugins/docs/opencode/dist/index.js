@@ -129,13 +129,10 @@ function serversFrom(source, env) {
 }
 var docsManifest = __mcp_default;
 var OFF_BY_DEFAULT = offByDefault(docsManifest);
-function docsServers(env = process.env) {
-  return serversFrom(docsManifest, env);
-}
 var EXTRA = { context7: { oauth: false, pool: true }, openaiDeveloperDocs: { oauth: false, pool: true } };
-async function setupDocs(ctx, env = process.env) {
+async function setupDocs(ctx, env = process.env, source = docsManifest) {
   const options = parseMcpOptions(ctx.options);
-  const { registration } = await registerMcp(ctx, docsServers(env), options, { off: OFF_BY_DEFAULT, extra: EXTRA, env });
+  const { registration } = await registerMcp(ctx, serversFrom(source, env), options, { off: offByDefault(source), extra: EXTRA, env });
   return () => registration.dispose();
 }
 var src_default = Plugin.define({
@@ -145,7 +142,6 @@ var src_default = Plugin.define({
 export {
   OFF_BY_DEFAULT,
   src_default as default,
-  docsServers,
   offByDefault,
   serversFrom,
   setupDocs
