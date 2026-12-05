@@ -1,3 +1,24 @@
+## ratchet [1.4.0](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.3.0...ratchet--v1.4.0) (2026-12-05)
+
+### Features
+
+* **ratchet:** frontier policy in the pi plugin ([223a1a8](https://github.com/srobroek/harness-plugins/commit/223a1a85088951f612a8b911a2be81299cb843dd))
+* **ratchet:** wire the frontier policy into the pi controller (wip, tests and docs follow) ([cebf494](https://github.com/srobroek/harness-plugins/commit/cebf494db048a55ff253042a1c5fad966c90c67c))
+
+### Bug Fixes
+
+* **ratchet:** a cancel withdraws the saved pick; abort dismisses the pick dialog ([8cd4efe](https://github.com/srobroek/harness-plugins/commit/8cd4efe91a56397b68696b626574a9cf469953cf))
+* **ratchet:** carry cancellation across the frontier pick and clean up a failed pick ([1d72971](https://github.com/srobroek/harness-plugins/commit/1d72971fcc7b1b2348331df76c8ea522043fd01e))
+* **ratchet:** check the abort signal around the frontier pick before publishing ([fb3665d](https://github.com/srobroek/harness-plugins/commit/fb3665d8afd85b6a17af8c786b97dbc162e2a8f9))
+* **ratchet:** cover the frontier publish path in the live-publisher set ([ac6d413](https://github.com/srobroek/harness-plugins/commit/ac6d4139d6659ea448776dc9d9a1aec937815ea4))
+* **ratchet:** frontier re-measurement, pick, publish and ref-sync fixes from review round 2 ([aed8ae2](https://github.com/srobroek/harness-plugins/commit/aed8ae29996bbc7c74c0f89c80717da89be92924))
+* **ratchet:** measure a stale parent afresh and label stale members (review round 4) ([49a0eb2](https://github.com/srobroek/harness-plugins/commit/49a0eb2ba08dfd8dfd5fdfff447829a5eafe3b2b))
+* **ratchet:** one cleanup clears the pick and the publish marker on every pre-push exit ([5ad0b49](https://github.com/srobroek/harness-plugins/commit/5ad0b498c96733bfc3fdd36367b950f4348e9cbf))
+* **ratchet:** own member refs, structured pick, validated re-measure, deferred finish pick ([edb9202](https://github.com/srobroek/harness-plugins/commit/edb9202458b9a276398f9a3648f448ea5f44d879))
+* **ratchet:** persist a cancelled deferred finish and carry its signal to the pick and push ([c82e9a9](https://github.com/srobroek/harness-plugins/commit/c82e9a9f7b5c5bf353cc89c5a43f37e7bffd179d))
+* **ratchet:** record the push before report writes and revoke the pick atomically ([58c121d](https://github.com/srobroek/harness-plugins/commit/58c121d51bf717d61a3281847f39790abcd4cfbe))
+* **ratchet:** stale frontier members, baseline self-contrast, refs wording (review round 3) ([b5d8df8](https://github.com/srobroek/harness-plugins/commit/b5d8df8c95ef9ed9839db6f1fa5b7dc79d7c4b67))
+
 ## ratchet [1.3.0](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.2.0...ratchet--v1.3.0) (2026-12-04)
 
 ### Features
