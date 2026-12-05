@@ -636,7 +636,7 @@ describe("decideWriterGuard", () => {
 })
 
 describe("blockingReservation and holdsReservation", () => {
-  const held = { token: "t1", callId: "call_1", child: "ses_a", until: 1000 }
+  const held = { token: "t1", child: "ses_a", until: 1000 }
   test("blocks another token before expiry", () => {
     expect(blockingReservation(held, 999, "t2")).toBe(held)
   })

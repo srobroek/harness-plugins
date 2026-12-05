@@ -3417,6 +3417,63 @@ function createLifecycle(deps) {
   return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle };
 }
 
+// plugins/subagent-worktree/opencode/src/process-start.ts
+import { readFile } from "fs/promises";
+var CANONICAL = /^(linux:[0-9a-f-]+:\d+|ps:\d+)$/;
+function isCanonicalStart(stamp) {
+  return stamp !== undefined && CANONICAL.test(stamp);
+}
+function startDiffers(recorded, now) {
+  return isCanonicalStart(recorded) && isCanonicalStart(now) && recorded !== now;
+}
+function statStartTicks(stat) {
+  const close = stat.lastIndexOf(")");
+  if (close < 0)
+    return;
+  const ticks = stat.slice(close + 1).trim().split(/\s+/)[19];
+  return ticks !== undefined && /^\d+$/.test(ticks) ? ticks : undefined;
+}
+function linuxStart(bootId, stat) {
+  const boot = bootId.trim().toLowerCase();
+  const ticks = statStartTicks(stat);
+  return /^[0-9a-f-]+$/.test(boot) && ticks !== undefined ? `linux:${boot}:${ticks}` : undefined;
+}
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function psStart(lstart) {
+  const match = /^[A-Z][a-z]{2} ([A-Z][a-z]{2}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/.exec(lstart.trim());
+  if (!match)
+    return;
+  const [, month, day, hours, minutes, seconds, year] = match;
+  const index = MONTHS.indexOf(month);
+  if (index < 0)
+    return;
+  const at = Date.UTC(Number(year), index, Number(day), Number(hours), Number(minutes), Number(seconds));
+  return Number.isNaN(at) ? undefined : `ps:${at / 1000}`;
+}
+var PS_TIMEOUT_MS = 5000;
+async function psLstart(pid) {
+  const child = Bun.spawn(["ps", "-o", "lstart=", "-p", String(pid)], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...Bun.env, LC_ALL: "C", LANG: "C", TZ: "UTC0" }
+  });
+  const run = await supervise(child, { timeoutMs: PS_TIMEOUT_MS });
+  return run.kind === "exited" && run.exitCode === 0 ? run.stdout : undefined;
+}
+async function processStartedAt(pid, platform = process.platform) {
+  try {
+    if (platform === "linux") {
+      const [boot, stat] = await Promise.all([readFile("/proc/sys/kernel/random/boot_id", "utf8"), readFile(`/proc/${pid}/stat`, "utf8")]);
+      return linuxStart(boot, stat);
+    }
+    const lstart = await psLstart(pid);
+    return lstart === undefined ? undefined : psStart(lstart);
+  } catch {
+    return;
+  }
+}
+
 // plugins/subagent-worktree/opencode/src/release.ts
 var RELEASE_PREFIX = "release/";
 function releaseKey(child) {
@@ -3489,7 +3546,7 @@ function holderLiveness(holder, self, probe) {
     return "dead";
   if (parsed.host !== self.host)
     return "unknown";
-  const reused = (now) => parsed.started !== undefined && now !== undefined && now !== parsed.started;
+  const reused = (now) => startDiffers(parsed.started, now);
   if (parsed.pid === self.pid) {
     if (reused(self.started))
       return "dead";
@@ -3638,11 +3695,6 @@ var processAlive2 = (pid) => {
   } catch (error) {
     return error.code !== "ESRCH";
   }
-};
-var processStartedAt = async (pid) => {
-  const run = await spawnRunner(["ps", "-o", "lstart=", "-p", String(pid)]);
-  const started = run.stdout.trim();
-  return run.code === 0 && started !== "" ? started : undefined;
 };
 var randomSuffix = () => crypto.randomUUID().slice(0, 6);
 var normalize = (path) => realpath(path).catch(() => resolve4(path));
@@ -4086,6 +4138,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     return declined === undefined ? { release: record } : { reason: declined };
   });
   const reservations = new Map;
+  const reservedBy = new Map;
   let sequence = 0;
   const hasStarted = async (child) => {
     let timer;
@@ -4099,12 +4152,13 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       clearTimeout(timer);
     }
   };
-  const reserve = async (directory, callId) => {
-    const token = `${callId}#${++sequence}`;
+  const reserve = async (directory, call) => {
+    const token = `${call}#${++sequence}`;
     for (;; ) {
       const held = blockingReservation(reservations.get(directory), now(), token);
       if (!held) {
-        reservations.set(directory, { token, callId, until: now() + reserveMs });
+        reservations.set(directory, { token, until: now() + reserveMs });
+        reservedBy.set(call, { directory, token });
         return token;
       }
       if (held.child === undefined || !await hasStarted(held.child)) {
@@ -4114,14 +4168,21 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
         reservations.delete(directory);
     }
   };
-  const release2 = (callId) => {
-    for (const [directory, reservation] of reservations)
-      if (reservation.callId === callId)
-        reservations.delete(directory);
+  const ownReservation = (call) => {
+    const taken = reservedBy.get(call);
+    const reservation = taken && reservations.get(taken.directory);
+    return taken && reservation?.token === taken.token ? { directory: taken.directory, reservation } : undefined;
+  };
+  const release2 = (call) => {
+    const own = ownReservation(call);
+    reservedBy.delete(call);
+    if (own)
+      reservations.delete(own.directory);
   };
   const begin = async (event) => {
     if (event.tool !== SUBAGENT_TOOL)
       return;
+    const key = callIdentity({ session: event.sessionID, message: event.messageID, call: event.id });
     const input = readSubagentInput(event.input);
     if (!input)
       return;
@@ -4134,10 +4195,10 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       }
       const generation = await markResumed(input.sessionID);
       if (generation !== undefined)
-        resumeGenerations.set(event.id, generation);
+        resumeGenerations.set(key, generation);
       const note = resumeWorktreeNote(input);
       if (note)
-        notes.set(event.id, note);
+        notes.set(key, note);
       return revive(event, input.sessionID, input.prompt);
     }
     const parent = await getSession(event.sessionID);
@@ -4174,7 +4235,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       const directory = start.lookup.worktree.directory;
       const writer = !sessionIsReadOnly(agent.permissions, parent.permissions);
       if (writer)
-        hold = { directory, token: await reserve(directory, event.id), writer };
+        hold = { directory, token: await reserve(directory, key), writer };
       const guard = decideWriterGuard({
         writer,
         directory,
@@ -4184,7 +4245,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       if (guard.kind === "refuse")
         throw new Error(`subagent-worktree: ${guard.reason}`);
       if (guard.warn)
-        notes.set(event.id, guard.warn);
+        notes.set(key, guard.warn);
     }
     const fence = async () => {
       if (!hold)
@@ -4194,7 +4255,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
         return;
       if (status === "replaced")
         throw new Error(`subagent-worktree: ${hold.directory}: ${FENCED_REASON}`);
-      reservations.set(hold.directory, { token: hold.token, callId: event.id, until: now() + reserveMs });
+      reservations.set(hold.directory, { token: hold.token, until: now() + reserveMs });
       const fresh = decideWriterGuard({
         writer: hold.writer,
         directory: hold.directory,
@@ -4204,7 +4265,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       if (fresh.kind === "refuse")
         throw new Error(`subagent-worktree: ${fresh.reason}`);
       if (fresh.warn)
-        notes.set(event.id, fresh.warn);
+        notes.set(key, fresh.warn);
       const after = reservationStatus(reservations.get(hold.directory), now(), hold.token);
       if (after === "replaced")
         throw new Error(`subagent-worktree: ${hold.directory}: ${FENCED_REASON}`);
@@ -4212,7 +4273,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     if (plan.kind === "default" || plan.kind === "join" && !hold?.writer) {
       await fence();
       if (plan.kind === "default" && plan.note)
-        notes.set(event.id, plan.note);
+        notes.set(key, plan.note);
       return;
     }
     if (!agent)
@@ -4232,7 +4293,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
           if (hold?.writer) {
             const kept = await handOver(hold.directory, child, event.sessionID);
             if (kept)
-              notes.set(event.id, [notes.get(event.id), kept].filter(Boolean).join(`
+              notes.set(key, [notes.get(key), kept].filter(Boolean).join(`
 `));
           }
         });
@@ -4245,7 +4306,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       return;
     }
     if (await git2.isUnborn(plan.from)) {
-      notes.set(event.id, UNBORN_NOTE);
+      notes.set(key, UNBORN_NOTE);
       return;
     }
     const worktree = await provision(parent, input.description || input.agent, plan.from, input.worktree !== undefined);
@@ -4281,9 +4342,10 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       }
       await begin(event);
     } catch (error) {
-      release2(event.id);
-      resumeGenerations.delete(event.id);
-      await forget({ session: event.sessionID, message: event.messageID, call: event.id });
+      const ref = { session: event.sessionID, message: event.messageID, call: event.id };
+      release2(callIdentity(ref));
+      resumeGenerations.delete(callIdentity(ref));
+      await forget(ref);
       throw error;
     }
   };
@@ -4476,28 +4538,28 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     return { lane: retired ?? await load(lane2.child) ?? lane2 };
   };
   const after = async (event) => {
-    if (event.id !== undefined && event.sessionID !== undefined && event.messageID !== undefined) {
-      await forget({ session: event.sessionID, message: event.messageID, call: event.id });
-    }
+    const ref = event.id !== undefined && event.sessionID !== undefined && event.messageID !== undefined ? { session: event.sessionID, message: event.messageID, call: event.id } : undefined;
+    if (ref)
+      await forget(ref);
     if (event.tool !== SUBAGENT_TOOL)
       return;
+    const key = ref && callIdentity(ref);
     const reported = event.status === "completed" ? event.result.metadata : event.error.metadata;
-    if (event.id !== undefined) {
+    if (key !== undefined) {
       if (event.status === "completed" && reported?.status === "running") {
         const started = event.result.metadata?.sessionID;
-        if (typeof started === "string") {
-          for (const reservation of reservations.values())
-            if (reservation.callId === event.id)
-              reservation.child = started;
-        }
+        const own = ownReservation(key);
+        if (own && typeof started === "string")
+          own.reservation.child = started;
+        reservedBy.delete(key);
       } else
-        release2(event.id);
+        release2(key);
     }
-    const skipped = event.id === undefined ? undefined : notes.get(event.id);
-    const ownGeneration = event.id === undefined ? undefined : resumeGenerations.get(event.id);
-    if (event.id !== undefined) {
-      notes.delete(event.id);
-      resumeGenerations.delete(event.id);
+    const skipped = key === undefined ? undefined : notes.get(key);
+    const ownGeneration = key === undefined ? undefined : resumeGenerations.get(key);
+    if (key !== undefined) {
+      notes.delete(key);
+      resumeGenerations.delete(key);
     }
     if (skipped) {
       if (event.status === "completed")

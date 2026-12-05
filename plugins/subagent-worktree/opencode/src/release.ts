@@ -11,6 +11,7 @@
  */
 
 import type { ChildState } from "./lane.ts"
+import { startDiffers } from "./process-start.ts"
 
 const RELEASE_PREFIX = "release/"
 
@@ -98,8 +99,8 @@ export function callIdentity(ref: CallRef): string {
 }
 
 /**
- * The plugin instance that wrote a fence entry: its machine, process and instance. `started` is the process's start
- * time as the OS reports it, so a reused pid is not taken for the holder.
+ * The plugin instance that wrote a fence entry: its machine, process and instance. `started` is the process's
+ * canonical start identity (`process-start.ts`), so a reused pid is not taken for the holder.
  */
 export type Holder = { host: string; pid: number; instance: string; started?: string }
 
@@ -149,13 +150,14 @@ export type LivenessProbe = { local: () => boolean; pidAlive: (pid: number) => b
  * The liveness of `holder` as seen by `self`. This instance answers for itself with `local` (whether it still holds
  * the entry); another instance in this process counts as alive; another process on this machine is alive while its
  * pid runs. A pid whose process started at another time than the holder recorded is a reused pid: the holder is dead.
- * A start time either side cannot read proves nothing, so the holder counts as alive. Host idle state is never asked.
+ * Only canonical start identities (`process-start.ts`) are compared; a legacy, unreadable or missing one proves
+ * nothing, so the holder counts as alive. Host idle state is never asked.
  */
 export function holderLiveness(holder: unknown, self: Holder, probe: LivenessProbe): HolderLiveness {
   const parsed = parseHolder(holder)
   if (parsed === undefined) return "dead"
   if (parsed.host !== self.host) return "unknown"
-  const reused = (now: string | undefined) => parsed.started !== undefined && now !== undefined && now !== parsed.started
+  const reused = (now: string | undefined) => startDiffers(parsed.started, now)
   if (parsed.pid === self.pid) {
     if (reused(self.started)) return "dead"
     return parsed.instance === self.instance ? (probe.local() ? "alive" : "dead") : "alive"

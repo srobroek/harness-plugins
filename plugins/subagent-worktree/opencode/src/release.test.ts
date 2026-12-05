@@ -135,7 +135,10 @@ describe("inFlightKey and callIdentity", () => {
 })
 
 describe("holderLiveness and decideForceClear", () => {
-  const self = { ...holder, started: "Mon" }
+  const SUN = "ps:1796378400"
+  const MON = "ps:1796464800"
+  const TUE = "linux:8a1e1c3e-0000-4000-8000-000000000001:4242"
+  const self = { ...holder, started: MON }
   const probe = (local: boolean, alive: boolean, started?: string) => ({ local: () => local, pidAlive: () => alive, started: () => started })
 
   test("this instance answers for itself; another instance in this process is alive; another process is probed; another machine is unknown", () => {
@@ -149,13 +152,20 @@ describe("holderLiveness and decideForceClear", () => {
   })
 
   test("a pid whose process started at another time is a reused pid; a start time nobody can read proves nothing", () => {
-    expect(holderLiveness({ ...self, pid: 11, started: "Sun" }, self, probe(false, true, "Sun"))).toBe("alive")
-    expect(holderLiveness({ ...self, pid: 11, started: "Sun" }, self, probe(false, true, "Tue"))).toBe("dead")
-    expect(holderLiveness({ ...self, pid: 11, started: "Sun" }, self, probe(false, true))).toBe("alive")
-    expect(holderLiveness({ ...holder, pid: 11 }, self, probe(false, true, "Tue"))).toBe("alive")
+    expect(holderLiveness({ ...self, pid: 11, started: SUN }, self, probe(false, true, SUN))).toBe("alive")
+    expect(holderLiveness({ ...self, pid: 11, started: SUN }, self, probe(false, true, TUE))).toBe("dead")
+    expect(holderLiveness({ ...self, pid: 11, started: SUN }, self, probe(false, true))).toBe("alive")
+    expect(holderLiveness({ ...holder, pid: 11 }, self, probe(false, true, TUE))).toBe("alive")
     // This pid, started before this process: an earlier process that had the same pid.
-    expect(holderLiveness({ ...self, instance: "i0", started: "Sun" }, self, probe(true, true))).toBe("dead")
-    expect(holderLiveness({ ...self, instance: "i0", started: "Sun" }, holder, probe(true, true))).toBe("alive")
+    expect(holderLiveness({ ...self, instance: "i0", started: SUN }, self, probe(true, true))).toBe("dead")
+    expect(holderLiveness({ ...self, instance: "i0", started: SUN }, holder, probe(true, true))).toBe("alive")
+  })
+
+  test("a legacy local-time stamp cannot be compared, so its holder counts as alive", () => {
+    // Older releases recorded `ps -o lstart=` in the host's TZ: the same live process reads differently under another one.
+    expect(holderLiveness({ ...self, pid: 11, started: "Mon Dec  1 10:00:00 2026" }, self, probe(false, true, TUE))).toBe("alive")
+    expect(holderLiveness({ ...self, pid: 11, started: SUN }, self, probe(false, true, "Mon Dec  1 19:00:00 2026"))).toBe("alive")
+    expect(holderLiveness({ ...self, instance: "i0", started: "Sun Nov 30 10:00:00 2026" }, self, probe(true, true))).toBe("alive")
   })
 
   test("clears every entry only when no holder may act", () => {

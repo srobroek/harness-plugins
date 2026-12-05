@@ -309,7 +309,8 @@ describe("execute.before", () => {
     const event = await spawn(setup, { agent: "coder" }, "ses_in_other")
     expect((event.input as { sessionID?: string }).sessionID).toBeUndefined()
     expect(setup.worktree.calls).toEqual([])
-    const result = await setup.fake.fire.tool("execute.after", completed("ses_x"))
+    // The same call ends: the host reports it from the session that made it.
+    const result = await setup.fake.fire.tool("execute.after", { ...completed("ses_x"), sessionID: "ses_in_other" })
     expect((result.result as { content: string }).content).toContain("uncommitted changes to tracked files")
     expect((result.result as { content: string }).content).toContain("Passing `worktree` forces a lane.")
     await spawn(setup, { agent: "coder", worktree: "feat" }, "ses_in_other")
@@ -1069,28 +1070,36 @@ describe("worktree argument", () => {
 
       test("an entry left by another process holds the writer while that process runs, and not once it exited or its pid was reused", async () => {
         let alive = true
-        let started = "Mon Dec  1 10:00:00 2026"
+        let started = "ps:1796378400"
         const setup = await dead({ pidAlive: (pid) => pid === 4242 && alive, processStarted: async (pid) => (pid === 4242 ? started : undefined) })
+        exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 31 * MINUTE })
+        setup.fake.storage.set("inflight/ses_dead/old", leftBy("ps:1796378400"))
+        expect((await release(setup, "ses_dead")).content).toMatch(/a tool call of the writer \(t9\)/)
+        expect((await forceClear(setup)).content).toMatch(/the in-flight tool call t9 \(its holder is alive\)/)
+        // The pid now names a process that started later: the holder is gone.
+        started = "ps:1796461200"
+        expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
+      })
+
+      test("an entry with a legacy local-time start stamp cannot be compared, so its live pid holds the writer", async () => {
+        const setup = await dead({ pidAlive: (pid) => pid === 4242, processStarted: async () => "ps:1796461200" })
         exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 31 * MINUTE })
         setup.fake.storage.set("inflight/ses_dead/old", leftBy("Mon Dec  1 10:00:00 2026"))
         expect((await release(setup, "ses_dead")).content).toMatch(/a tool call of the writer \(t9\)/)
         expect((await forceClear(setup)).content).toMatch(/the in-flight tool call t9 \(its holder is alive\)/)
-        // The pid now names a process that started later: the holder is gone.
-        started = "Tue Dec  2 09:00:00 2026"
-        expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
       })
 
       test("an entry whose process exited no longer holds the writer", async () => {
-        const setup = await dead({ pidAlive: () => false, processStarted: async () => "Mon Dec  1 10:00:00 2026" })
+        const setup = await dead({ pidAlive: () => false, processStarted: async () => "ps:1796378400" })
         exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 31 * MINUTE })
-        setup.fake.storage.set("inflight/ses_dead/old", leftBy("Mon Dec  1 10:00:00 2026"))
+        setup.fake.storage.set("inflight/ses_dead/old", leftBy("ps:1796378400"))
         expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
       })
 
       test("a holder whose start time cannot be read counts as alive", async () => {
         const setup = await dead({ pidAlive: (pid) => pid === 4242, processStarted: async () => undefined })
         exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 31 * MINUTE })
-        setup.fake.storage.set("inflight/ses_dead/old", leftBy("Mon Dec  1 10:00:00 2026"))
+        setup.fake.storage.set("inflight/ses_dead/old", leftBy("ps:1796378400"))
         expect((await release(setup, "ses_dead")).content).toMatch(/a tool call of the writer \(t9\)/)
       })
 
@@ -1605,6 +1614,57 @@ describe("worktree argument", () => {
       expect(sessionID(await a)).toBe("ses_fake1")
     })
 
+    /** Holds every `session.list` until the returned `open` runs; `listed` resolves at the first one. */
+    const gateList = (setup: Setup) => {
+      let open: () => void = () => {}
+      const gate = new Promise<void>((resolve) => {
+        open = resolve
+      })
+      let listing: () => void = () => {}
+      const listed = new Promise<void>((resolve) => {
+        listing = resolve
+      })
+      const list = setup.fake.context.session.list.bind(setup.fake.context.session)
+      Object.assign(setup.fake.context.session, {
+        list: async (input: never) => {
+          listing()
+          await gate
+          return list(input)
+        },
+      })
+      return { open, listed }
+    }
+    const third = (setup: Setup) => setup.fake.fire.tool("execute.before", { ...call({ agent: "pinned", worktree: "feat" }), id: "call_3" })
+
+    test("a refused spawn with the same provider call id in another message leaves the pending reservation in place", async () => {
+      const setup = await start()
+      const { open, listed } = gateList(setup)
+      const a = first(setup)
+      await listed
+      // (PARENT, msg_2, call_1) collides with the pending spawn's provider id; its refusal must release only its own hold.
+      await expect(setup.fake.fire.tool("execute.before", { ...call({ agent: "pinned", worktree: "feat" }), messageID: "msg_2" })).rejects.toThrow(/writer spawn in progress/)
+      await expect(third(setup)).rejects.toThrow(/writer spawn in progress/)
+      open()
+      expect(sessionID(await a)).toBe("ses_fake1")
+    })
+
+    test("a background completion with the same provider call id in another message does not attach its child to another reservation", async () => {
+      const setup = await start()
+      setup.fake.sessions.set("ses_other", { id: "ses_other", projectID: "prj", location: { directory: OTHER }, time: { busy: 2000 } })
+      const { open, listed } = gateList(setup)
+      const a = first(setup)
+      await listed
+      // A busy child tied to the pending reservation would drop it; this completion is (PARENT, msg_2, call_1), not that spawn.
+      await setup.fake.fire.tool("execute.after", {
+        ...completed("ses_other"),
+        messageID: "msg_2",
+        result: { content: "started", metadata: { sessionID: "ses_other", status: "running" } } as Record<string, unknown>,
+      })
+      await expect(third(setup)).rejects.toThrow(/writer spawn in progress/)
+      open()
+      expect(sessionID(await a)).toBe("ses_fake1")
+    })
+
     test("a background child keeps the worktree reserved until it is observed busy", async () => {
       const setup = await start()
       await first(setup)
@@ -1905,6 +1965,21 @@ describe("execute.after", () => {
     await setup.fake.fire.tool("execute.before", { ...call({ sessionID: "ses_fake1", prompt: "second" }), id: "call_b" })
     clock += 10
     const event = await setup.fake.fire.tool("execute.after", { ...completed("ses_fake1"), id: "call_a" })
+    expect((event.result as { content: string }).content).not.toContain('state="removed"')
+    expect(setup.worktree.calls.filter((entry) => entry.method === "remove")).toEqual([])
+    expect(lane(setup.fake)?.state).toBe("active")
+  })
+
+  test("a second resume with the same provider call id in another message keeps the lane when the first call ends", async () => {
+    let clock = 1_000_000
+    const setup = await start({ now: () => clock })
+    await spawn(setup)
+    await setup.fake.fire.tool("execute.before", call({ sessionID: "ses_fake1", prompt: "long job" }))
+    clock += 10
+    // Provider call ids repeat across messages: this call is (PARENT, msg_2, call_1), not the first one.
+    await setup.fake.fire.tool("execute.before", { ...call({ sessionID: "ses_fake1", prompt: "second" }), messageID: "msg_2" })
+    clock += 10
+    const event = await setup.fake.fire.tool("execute.after", completed("ses_fake1"))
     expect((event.result as { content: string }).content).not.toContain('state="removed"')
     expect(setup.worktree.calls.filter((entry) => entry.method === "remove")).toEqual([])
     expect(lane(setup.fake)?.state).toBe("active")

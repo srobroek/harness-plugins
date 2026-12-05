@@ -58,6 +58,7 @@ import {
   writerRefusal,
 } from "./lane.ts"
 import { createLifecycle, type Lifecycle, toMillis } from "./lifecycle.ts"
+import { processStartedAt } from "./process-start.ts"
 import {
   type CallRef,
   callIdentity,
@@ -167,7 +168,7 @@ export type Overrides = {
   admitWaitMs?: number
   /** Whether a process on this machine is alive (default: `process.kill(pid, 0)`). */
   pidAlive?: (pid: number) => boolean
-  /** The start time the OS reports for process `pid`, or undefined when it cannot be read (default: `ps -o lstart=`). */
+  /** The canonical start identity of process `pid` (see `process-start.ts`), or undefined when it cannot be read. */
   processStarted?: (pid: number) => Promise<string | undefined>
 }
 
@@ -191,13 +192,6 @@ const processAlive = (pid: number) => {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH"
   }
-}
-
-/** The start time `ps` reports for process `pid`, or undefined when it cannot be read. */
-const processStartedAt = async (pid: number): Promise<string | undefined> => {
-  const run = await spawnRunner(["ps", "-o", "lstart=", "-p", String(pid)])
-  const started = run.stdout.trim()
-  return run.code === 0 && started !== "" ? started : undefined
 }
 
 const randomSuffix = () => crypto.randomUUID().slice(0, 6)
@@ -472,9 +466,9 @@ export function createLanes(
     }
   }
 
-  /** Skip notes by tool call id, appended to that call's result by `after`. */
+  /** Skip notes by call identity (`callIdentity`), appended to that call's result by `after`. */
   const notes = new Map<string, string>()
-  /** The claim generation each resuming call stamped, so its end can tell another resume from its own. */
+  /** The claim generation each resuming call stamped, by call identity, so its end can tell another resume from its own. */
   const resumeGenerations = new Map<string, number>()
 
   /** This instance, as the holder of the fence entries it writes. `started` is filled in by `holder` before any write. */
@@ -765,6 +759,8 @@ export function createLanes(
 
   /** Worktrees reserved by an in-flight writer spawn, by canonical path; see `Reservation`. */
   const reservations = new Map<string, Reservation>()
+  /** The reservation each call took, by call identity (`callIdentity`), with its token: only that call's end touches it. */
+  const reservedBy = new Map<string, { directory: string; token: string }>()
   let sequence = 0
 
   /** Whether a session's latest execution has started, as `session.get` reports `time.busy`. */
@@ -783,16 +779,17 @@ export function createLanes(
   }
 
   /**
-   * Take the reservation on `directory` for call `callId`, or refuse. A reservation whose child was
+   * Take the reservation on `directory` for the call with identity `call`, or refuse. A reservation whose child was
    * observed busy is dropped: the live-writer lookup covers it from then on. No await separates the
    * blocking check from the set, so concurrent spawns cannot both reserve.
    */
-  const reserve = async (directory: string, callId: string): Promise<string> => {
-    const token = `${callId}#${++sequence}`
+  const reserve = async (directory: string, call: string): Promise<string> => {
+    const token = `${call}#${++sequence}`
     for (;;) {
       const held = blockingReservation(reservations.get(directory), now(), token)
       if (!held) {
-        reservations.set(directory, { token, callId, until: now() + reserveMs })
+        reservations.set(directory, { token, until: now() + reserveMs })
+        reservedBy.set(call, { directory, token })
         return token
       }
       if (held.child === undefined || !(await hasStarted(held.child))) {
@@ -802,8 +799,17 @@ export function createLanes(
     }
   }
 
-  const release = (callId: string) => {
-    for (const [directory, reservation] of reservations) if (reservation.callId === callId) reservations.delete(directory)
+  /** The reservation call `call` took and still holds under its own token, if any. */
+  const ownReservation = (call: string) => {
+    const taken = reservedBy.get(call)
+    const reservation = taken && reservations.get(taken.directory)
+    return taken && reservation?.token === taken.token ? { directory: taken.directory, reservation } : undefined
+  }
+  /** Call `call` ended or was refused: its own reservation goes, and no other call's, even one with the same provider id. */
+  const release = (call: string) => {
+    const own = ownReservation(call)
+    reservedBy.delete(call)
+    if (own) reservations.delete(own.directory)
   }
 
   const begin = async (event: {
@@ -815,6 +821,8 @@ export function createLanes(
     input: unknown
   }) => {
     if (event.tool !== SUBAGENT_TOOL) return
+    /** This exact call: provider call ids repeat across sessions and messages, so its notes and holds are keyed by all three. */
+    const key = callIdentity({ session: event.sessionID, message: event.messageID, call: event.id })
     const input = readSubagentInput(event.input)
     if (!input) return
     event.input = withoutWorktree(event.input)
@@ -829,9 +837,9 @@ export function createLanes(
         )
       }
       const generation = await markResumed(input.sessionID)
-      if (generation !== undefined) resumeGenerations.set(event.id, generation)
+      if (generation !== undefined) resumeGenerations.set(key, generation)
       const note = resumeWorktreeNote(input)
-      if (note) notes.set(event.id, note)
+      if (note) notes.set(key, note)
       return revive(event, input.sessionID, input.prompt)
     }
 
@@ -867,7 +875,7 @@ export function createLanes(
       const directory = start.lookup.worktree.directory
       const writer = !sessionIsReadOnly(agent.permissions, parent.permissions)
       // Reserve before any lookup so a concurrent spawn cannot read a snapshot that predates this one.
-      if (writer) hold = { directory, token: await reserve(directory, event.id), writer }
+      if (writer) hold = { directory, token: await reserve(directory, key), writer }
       const guard = decideWriterGuard({
         writer,
         directory,
@@ -875,7 +883,7 @@ export function createLanes(
         sessions: await sessionsIn(parent.projectID, directory),
       })
       if (guard.kind === "refuse") throw new Error(`subagent-worktree: ${guard.reason}`)
-      if (guard.warn) notes.set(event.id, guard.warn)
+      if (guard.warn) notes.set(key, guard.warn)
     }
     /**
      * After a wait (permission prompt), confirm this call still owns the worktree. Replaced by another
@@ -886,7 +894,7 @@ export function createLanes(
       const status = reservationStatus(reservations.get(hold.directory), now(), hold.token)
       if (status === "held") return
       if (status === "replaced") throw new Error(`subagent-worktree: ${hold.directory}: ${FENCED_REASON}`)
-      reservations.set(hold.directory, { token: hold.token, callId: event.id, until: now() + reserveMs })
+      reservations.set(hold.directory, { token: hold.token, until: now() + reserveMs })
       const fresh = decideWriterGuard({
         writer: hold.writer,
         directory: hold.directory,
@@ -894,14 +902,14 @@ export function createLanes(
         sessions: await sessionsIn(parent.projectID, hold.directory),
       })
       if (fresh.kind === "refuse") throw new Error(`subagent-worktree: ${fresh.reason}`)
-      if (fresh.warn) notes.set(event.id, fresh.warn)
+      if (fresh.warn) notes.set(key, fresh.warn)
       const after = reservationStatus(reservations.get(hold.directory), now(), hold.token)
       if (after === "replaced") throw new Error(`subagent-worktree: ${hold.directory}: ${FENCED_REASON}`)
     }
     // A reader that joins the caller's worktree starts where the caller is, as the host would start it.
     if (plan.kind === "default" || (plan.kind === "join" && !hold?.writer)) {
       await fence()
-      if (plan.kind === "default" && plan.note) notes.set(event.id, plan.note)
+      if (plan.kind === "default" && plan.note) notes.set(key, plan.note)
       return
     }
     if (!agent) return
@@ -922,7 +930,7 @@ export function createLanes(
           await ctx.session.move({ sessionID: child, directory: into } as never)
           if (hold?.writer) {
             const kept = await handOver(hold.directory, child, event.sessionID)
-            if (kept) notes.set(event.id, [notes.get(event.id), kept].filter(Boolean).join("\n"))
+            if (kept) notes.set(key, [notes.get(key), kept].filter(Boolean).join("\n"))
           }
         })
         event.input = { ...(event.input as object), sessionID: child, prompt: plan.kind === "join" ? input.prompt : startPrompt(input.prompt, plan.worktree) }
@@ -934,7 +942,7 @@ export function createLanes(
     }
 
     if (await git.isUnborn(plan.from)) {
-      notes.set(event.id, UNBORN_NOTE)
+      notes.set(key, UNBORN_NOTE)
       return
     }
     const worktree = await provision(parent, input.description || input.agent, plan.from, input.worktree !== undefined)
@@ -976,9 +984,10 @@ export function createLanes(
       }
       await begin(event)
     } catch (error) {
-      release(event.id)
-      resumeGenerations.delete(event.id)
-      await forget({ session: event.sessionID, message: event.messageID, call: event.id })
+      const ref = { session: event.sessionID, message: event.messageID, call: event.id }
+      release(callIdentity(ref))
+      resumeGenerations.delete(callIdentity(ref))
+      await forget(ref)
       throw error
     }
   }
@@ -1222,25 +1231,26 @@ export function createLanes(
     ),
   ) => {
     // That exact call ended: its in-flight entries (its own, and the resume it carried) go first, for every tool.
-    if (event.id !== undefined && event.sessionID !== undefined && event.messageID !== undefined) {
-      await forget({ session: event.sessionID, message: event.messageID, call: event.id })
-    }
+    const ref = event.id !== undefined && event.sessionID !== undefined && event.messageID !== undefined ? { session: event.sessionID, message: event.messageID, call: event.id } : undefined
+    if (ref) await forget(ref)
     if (event.tool !== SUBAGENT_TOOL) return
+    // Without its full identity a call cannot be told from another with the same provider id: it touches no bookkeeping.
+    const key = ref && callIdentity(ref)
     const reported = (event.status === "completed" ? event.result.metadata : event.error.metadata) as { status?: unknown } | undefined
-    if (event.id !== undefined) {
+    if (key !== undefined) {
       if (event.status === "completed" && reported?.status === "running") {
         // A background child keeps the worktree reserved until a later check sees it busy, or the hold expires.
         const started = (event.result.metadata as { sessionID?: unknown } | undefined)?.sessionID
-        if (typeof started === "string") {
-          for (const reservation of reservations.values()) if (reservation.callId === event.id) reservation.child = started
-        }
-      } else release(event.id)
+        const own = ownReservation(key)
+        if (own && typeof started === "string") own.reservation.child = started
+        reservedBy.delete(key)
+      } else release(key)
     }
-    const skipped = event.id === undefined ? undefined : notes.get(event.id)
-    const ownGeneration = event.id === undefined ? undefined : resumeGenerations.get(event.id)
-    if (event.id !== undefined) {
-      notes.delete(event.id)
-      resumeGenerations.delete(event.id)
+    const skipped = key === undefined ? undefined : notes.get(key)
+    const ownGeneration = key === undefined ? undefined : resumeGenerations.get(key)
+    if (key !== undefined) {
+      notes.delete(key)
+      resumeGenerations.delete(key)
     }
     if (skipped) {
       if (event.status === "completed") event.result = { ...event.result, content: appendContent(event.result.content, skipped) }
