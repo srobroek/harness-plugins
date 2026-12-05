@@ -1,3 +1,9 @@
+## lang-rust [0.13.1](https://github.com/srobroek/harness-plugins/compare/lang-rust--v0.13.0...lang-rust--v0.13.1) (2026-12-05)
+
+### Bug Fixes
+
+* **safety:** retire the safety gates and make child-gate drift advisory ([#293](https://github.com/srobroek/harness-plugins/issues/293)) ([40cc654](https://github.com/srobroek/harness-plugins/commit/40cc65407c87adade0a3687de2fb4a7ff177cb00))
+
 ## lang-rust [0.13.0](https://github.com/srobroek/harness-plugins/compare/lang-rust--v0.12.0...lang-rust--v0.13.0) (2026-12-02)
 
 ### Features
