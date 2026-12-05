@@ -3026,7 +3026,10 @@ class ParleyPanel {
     const question = this.#current();
     const text = panelHints(question, single, editing && question ? { field: editing.field, enterSaves: !enterIsNewline(question, editing.field), suggestions: this.#suggestions.length > 0 } : undefined);
     wrapInto(hints)(t.fg("dim", text));
-    return { errors, hints, shortHints: hints.slice(0, 1) };
+    const parts = text.split(" \xB7 ");
+    const submit = parts.filter((part) => part.includes("submit"));
+    const short = [...submit, ...parts.filter((part) => !part.includes("submit"))].join(" \xB7 ");
+    return { errors, hints, shortHints: [t.fg("dim", short)] };
   }
   #store(width, lines) {
     const fitted = lines.map((line) => this.kit.truncateToWidth(line, width));

@@ -689,7 +689,11 @@ export class ParleyPanel implements Component, Focusable {
         : undefined,
     )
     wrapInto(hints)(t.fg("dim", text))
-    return { errors, hints, shortHints: hints.slice(0, 1) }
+    // The one-line form leads with the submit key, so a cut line still says how to finish the round.
+    const parts = text.split(" · ")
+    const submit = parts.filter((part) => part.includes("submit"))
+    const short = [...submit, ...parts.filter((part) => !part.includes("submit"))].join(" · ")
+    return { errors, hints, shortHints: [t.fg("dim", short)] }
   }
 
   #store(width: number, lines: string[]) {

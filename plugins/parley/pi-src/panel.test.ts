@@ -374,6 +374,12 @@ describe("ParleyPanel keyboard", () => {
     expect(seen.size).toBe(60)
   })
 
+  test("at 60×12 a multi-question round still shows how to submit", async () => {
+    const { screen } = await open([db, checks, name], newPanelState(), 12)
+    expect(screen(60)).toContain("ctrl+s submit")
+    expect(screen(60).split("\n").length).toBeLessThanOrEqual(12)
+  })
+
   test("a panel that lost focus to a newer dialog draws nothing until it gets the focus back", async () => {
     const { panel, screen } = await open([db, name])
     panel.focused = true
