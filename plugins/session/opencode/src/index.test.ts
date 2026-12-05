@@ -278,13 +278,15 @@ describe("api source", () => {
   })
 
   describe("the host context listing", () => {
-    /** The fake host's client, with `list` answering from `pages` by cursor; the first call has none. */
+    /** The fake host's client, with `list` answering from `pages` by cursor; the first call has none. A listing that goes on past `MAX_REQUESTS` is a guard that stopped working: it fails with its own error. */
+    const MAX_REQUESTS = 6
     const hostWith = (pages: Record<string, string | undefined>) => {
       const fake = createFakeContext()
       const requests: Array<string | undefined> = []
       const session = {
         ...fake.context.session,
         list: async (input: { cursor?: string }) => {
+          if (requests.length >= MAX_REQUESTS) throw new Error(`test fake: the cursor guard did not stop the listing after ${MAX_REQUESTS} requests`)
           requests.push(input.cursor)
           const next = pages[input.cursor ?? ""]
           return { data: [{ id: `ses_${requests.length}`, projectID: "p", time: { created: 1, updated: 1 }, location: { directory: "/r" } }], cursor: next === undefined ? {} : { next } }
