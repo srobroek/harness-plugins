@@ -1502,6 +1502,7 @@ var isCleanupStep = (step) => step === "delivery_cleanup" || step.startsWith("de
 function nextAfterCleanup(next, report) {
   return report?.ok === true ? next.filter((step) => !isCleanupStep(step)) : [...next];
 }
+var INSPECT_AND_SAVE = /\binspect\b.*\bsave any changes\b/i;
 var NEXT_CLEANUP_LINE = /^next: run delivery_cleanup( .*)? to remove the worktree and the local branch\.$/;
 function textAfterCleanup(text, report) {
   if (report.skipped)
@@ -1522,7 +1523,9 @@ function textAfterCleanup(text, report) {
     }
     const left = report.kept !== undefined && report.kept.length > 0 ? `; kept: ${report.kept.join("; ")}` : "";
     if (report.partlyRemoved !== undefined) {
-      return [...kept, `cleanup: removal attempted, partly removed, unverified: ${report.partlyRemoved}${left}. Inspect ${report.partlyRemoved} and save any changes in it. ${PARTLY_REMOVED_NOTE}`].join(`
+      const advised = (report.kept ?? []).some((note) => INSPECT_AND_SAVE.test(note));
+      const advice = advised ? "" : ` Inspect ${report.partlyRemoved} and save any changes in it.`;
+      return [...kept, `cleanup: removal attempted, partly removed, unverified: ${report.partlyRemoved}${left}.${advice}`].join(`
 `);
     }
     const branch = report.localRefDeleted === false ? "" : " and its local branch";
