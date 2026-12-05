@@ -1,3 +1,9 @@
+## quality [0.24.0](https://github.com/srobroek/harness-plugins/compare/quality--v0.23.0...quality--v0.24.0) (2026-12-05)
+
+### Features
+
+* **beads:** fold the beads skills into one beads-guide skill ([#306](https://github.com/srobroek/harness-plugins/issues/306)) ([dac13cb](https://github.com/srobroek/harness-plugins/commit/dac13cb58841044c37e63d22aa40a1b7cdc70f54))
+
 ## quality [0.23.0](https://github.com/srobroek/harness-plugins/compare/quality--v0.22.0...quality--v0.23.0) (2026-12-02)
 
 ### Features
