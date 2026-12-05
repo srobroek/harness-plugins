@@ -659,7 +659,7 @@ export function hookRuns(command: string, executable: string, words: readonly st
   if (tokens === undefined) return false
   return simpleCommands(tokens).some((simple) => {
     let index = 0
-    while (index < simple.length && ASSIGNMENT.test(simple[index] as string)) index++
+    while (index < simple.length && (ASSIGNMENT.test(simple[index] as string) || simple[index] === "env")) index++
     let words_ = simple.slice(index)
     if (words_[0] === "perl" && words_[1] === "-e" && words_[2] === PROVISIONING_COPY_WRAPPER && /^\d+$/.test(words_[3] ?? "")) words_ = words_.slice(4)
     if (words_[0] !== executable) return false

@@ -646,7 +646,7 @@ def hook_runs(command: str, executable: str, words: tuple[str, ...]) -> bool:
             simple[-1].append(token)
     for command_words in simple:
         index = 0
-        while index < len(command_words) and ASSIGNMENT.match(command_words[index]):
+        while index < len(command_words) and (ASSIGNMENT.match(command_words[index]) or command_words[index] == "env"):
             index += 1
         rest = command_words[index:]
         if rest[:3] == ["perl", "-e", PROVISIONING_COPY_WRAPPER] and len(rest) > 3 and rest[3].isdigit():

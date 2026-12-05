@@ -2539,7 +2539,7 @@ function hookRuns(command, executable, words) {
     return false;
   return simpleCommands(tokens).some((simple) => {
     let index = 0;
-    while (index < simple.length && ASSIGNMENT2.test(simple[index]))
+    while (index < simple.length && (ASSIGNMENT2.test(simple[index]) || simple[index] === "env"))
       index++;
     let words_ = simple.slice(index);
     if (words_[0] === "perl" && words_[1] === "-e" && words_[2] === PROVISIONING_COPY_WRAPPER && /^\d+$/.test(words_[3] ?? ""))

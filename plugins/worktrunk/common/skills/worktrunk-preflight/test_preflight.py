@@ -353,6 +353,28 @@ class PreflightRegressionTests(unittest.TestCase):
             self.assertEqual(result.status, "fail")
             self.assertIn('deps = "uv sync"', result.detail)
 
+    def test_hook_runs_skips_env_prefix(self) -> None:
+        self.assertTrue(preflight.hook_runs("env UV_PROJECT_ENVIRONMENT=.venv-custom uv sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("FOO=1 uv sync", "uv", ("sync",)))
+        self.assertFalse(preflight.hook_runs("echo uv sync", "uv", ("sync",)))
+
+    def test_apply_leaves_env_prefixed_uv_sync_hook_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "pyproject.toml").write_text("[project]\nname = \"example\"\n", encoding="utf-8")
+            (root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+            home = root / "home"
+            config = root / ".config" / "wt.toml"
+            config.parent.mkdir(parents=True)
+            original = '[post-start]\ndeps = "env UV_PROJECT_ENVIRONMENT=.venv-custom uv sync"\n'
+            config.write_text(original, encoding="utf-8")
+            context = FakeContext(root, ignored=())
+            output = io.StringIO()
+            with patch.object(preflight, "Context", return_value=context), patch.object(Path, "home", return_value=home), contextlib.redirect_stdout(output):
+                preflight.main(["--only", "provisioning-hook", "--apply", "--json"])
+            self.assertEqual(json.loads(output.getvalue())["checks"][0]["status"], "pass")
+            self.assertEqual(config.read_text(encoding="utf-8"), original)
+
     def test_provisioning_hook_accepts_pre_start_with_blocking_note(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -290,6 +290,25 @@ describe("worktrunk preflight", () => {
     })
   })
 
+  test("hookRuns skips env and assignment prefixes but not echo", () => {
+    expect(hookRuns("env UV_PROJECT_ENVIRONMENT=.venv-custom uv sync", "uv", ["sync"])).toBe(true)
+    expect(hookRuns("FOO=1 uv sync", "uv", ["sync"])).toBe(true)
+    expect(hookRuns("echo uv sync", "uv", ["sync"])).toBe(false)
+  })
+
+  test("apply leaves a config with an env-prefixed uv sync hook unchanged", async () => {
+    const root = scratch()
+    writeFileSync(join(root, "pyproject.toml"), '[project]\nname = "example"\n')
+    writeFileSync(join(root, "uv.lock"), "version = 1\n")
+    const config = join(root, ".config", "wt.toml")
+    mkdirSync(join(root, ".config"))
+    const original = '[post-start]\ndeps = "env UV_PROJECT_ENVIRONMENT=.venv-custom uv sync"\n'
+    writeFileSync(config, original)
+    const report = await runPreflight({ only: ["provisioning-hook"], apply: true }, new FakeContext(root, { ignored: [] }))
+    expect(report.checks[0]?.status).toBe("pass")
+    expect(readFileSync(config, "utf8")).toBe(original)
+  })
+
   test("a uv project requires uv sync", async () => {
     const root = scratch()
     writeFileSync(join(root, "pyproject.toml"), '[project]\nname = "example"\n')
