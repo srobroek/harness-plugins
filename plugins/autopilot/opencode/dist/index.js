@@ -4113,8 +4113,12 @@ class Autopilot {
     if (!dir)
       return { error: "no autopilot run for this session; start one with /autopilot" };
     const owned = input.action === "arm" && input.setup !== undefined ? await this.#owns(sessionID, dir) : true;
+    const tick = input.action === "tick";
     try {
-      return await this.#exclusive(dir, () => this.#statusLocked(dir, input, owned));
+      const result = await this.#exclusive(dir, () => this.#statusLocked(dir, input, owned));
+      if (tick && this.#stopFailures.get(dir.runId)?.runFile === true)
+        this.#stopFailures.delete(dir.runId);
+      return result;
     } catch (error) {
       if (error instanceof RunLockBusy)
         return { error: `run lock busy: ${error.message}; try again on the next tick` };
@@ -4124,12 +4128,18 @@ class Autopilot {
         this.#journalIssue(dir, `a state write lost to another writer and was not applied: ${error.message}`);
         return { error: `state moved on under this call (${error.message}); call again to act on the latest state`, stale: true };
       }
-      const message = this.#report(dir, error);
-      return {
-        error: message,
-        prompt: `Autopilot cannot use its run files: ${message}. It logged this as a blocker. Do not treat the run as finished; fix or report the file, then continue.`
-      };
+      return this.#runFileFailure(dir, error, tick);
     }
+  }
+  #runFileFailure(dir, error, tick) {
+    const message = this.#report(dir, error);
+    const failure = tick ? this.#countStopFailure(dir, message, true) : undefined;
+    if (failure?.gaveUp === true)
+      return { error: message, done: true, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, message) };
+    return {
+      error: message,
+      prompt: `Autopilot cannot use its run files: ${message}. It logged this as a blocker. Do not treat the run as finished; fix or report the file, then continue.`
+    };
   }
   #journalIssue(dir, summary) {
     try {
@@ -4448,14 +4458,19 @@ class Autopilot {
     return this.#finishStop(dir, stopping);
   }
   async#finishStop(dir, stopping) {
+    await this.#interruptReviews(dir, stopping.sessionID);
     const result = await this.#writeStopArtifacts(dir, stopping);
     if (result.done === true) {
       this.#stopFailures.delete(dir.runId);
       return result;
     }
     const error = String(result.error ?? "the stop did not finish");
+    const failure = this.#countStopFailure(dir, error, false);
+    return failure.gaveUp ? { ...result, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, error) } : result;
+  }
+  #countStopFailure(dir, error, runFile) {
     const previous = this.#stopFailures.get(dir.runId);
-    const failure = { error, count: previous?.error === error ? previous.count + 1 : 1, gaveUp: previous?.gaveUp === true };
+    const failure = { error, count: previous?.error === error ? previous.count + 1 : 1, gaveUp: previous?.gaveUp === true, runFile };
     if (!failure.gaveUp && failure.count >= MAX_STOP_FAILURES) {
       failure.gaveUp = true;
       try {
@@ -4465,7 +4480,7 @@ class Autopilot {
       }
     }
     this.#stopFailures.set(dir.runId, failure);
-    return failure.gaveUp ? { ...result, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, error) } : result;
+    return failure;
   }
   async#writeStopArtifacts(dir, stopping) {
     let state = stopping;
@@ -4500,7 +4515,6 @@ class Autopilot {
       }
       state = await dir.writeState(state, { ...state, stop: { ...state.stop ?? progress, summary: true, handoff } });
     }
-    await this.#interruptReviews(dir, state.sessionID);
     const stopped = await dir.writeState(state, { ...state, phase: "stopped" });
     await this.#disarm(stopped.sessionID);
     return {
@@ -4945,6 +4959,12 @@ class Autopilot {
     const again = verifyExport(exportDir, manifestHash);
     if (!again.ok)
       return abandon(`the export changed before the prompt (${again.reason})`);
+    const recorded = await this.#launchBlocked(dir, lead);
+    if (recorded !== undefined) {
+      if (!await interrupt(recorded))
+        hold.keep = true;
+      return abandon(`${recorded} while the review was recorded; it was interrupted and not prompted`);
+    }
     try {
       await reviews.prompt({ sessionID: child.id, text: prompt, metadata: reviewMetadata(pointer) });
     } catch (error) {

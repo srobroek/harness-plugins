@@ -373,7 +373,7 @@ export class Autopilot {
   /** The in-memory `--allow merge` grants for delivery_land, by the session that started the run. */
   readonly #landGrants = new Map<string, LandGrant>()
   /** Consecutive failed stop attempts by run, with the error they share; `gaveUp` once the ticks stopped retrying. */
-  readonly #stopFailures = new Map<string, { error: string; count: number; gaveUp: boolean }>()
+  readonly #stopFailures = new Map<string, { error: string; count: number; gaveUp: boolean; runFile: boolean }>()
 
   constructor(
     readonly host: AutopilotHost,
@@ -821,8 +821,11 @@ export class Autopilot {
     if (!dir && input.action === "tick") return { done: true, stale: `run ${input.run ?? "?"} is not armed; this automation ends here` }
     if (!dir) return { error: "no autopilot run for this session; start one with /autopilot" }
     const owned = input.action === "arm" && input.setup !== undefined ? await this.#owns(sessionID, dir) : true
+    const tick = input.action === "tick"
     try {
-      return await this.#exclusive(dir, () => this.#statusLocked(dir, input, owned))
+      const result = await this.#exclusive(dir, () => this.#statusLocked(dir, input, owned))
+      if (tick && this.#stopFailures.get(dir.runId)?.runFile === true) this.#stopFailures.delete(dir.runId)
+      return result
     } catch (error) {
       if (error instanceof RunLockBusy) return { error: `run lock busy: ${error.message}; try again on the next tick` }
       if (!(error instanceof RunFileError)) throw error
@@ -832,11 +835,22 @@ export class Autopilot {
         this.#journalIssue(dir, `a state write lost to another writer and was not applied: ${error.message}`)
         return { error: `state moved on under this call (${error.message}); call again to act on the latest state`, stale: true }
       }
-      const message = this.#report(dir, error)
-      return {
-        error: message,
-        prompt: `Autopilot cannot use its run files: ${message}. It logged this as a blocker. Do not treat the run as finished; fix or report the file, then continue.`,
-      }
+      return this.#runFileFailure(dir, error, tick)
+    }
+  }
+
+  /**
+   * The answer to a run file that could not be used. A tick counts the error with the stop failures
+   * ({@link #countStopFailure}), so run files that stay unusable end the ticks after {@link MAX_STOP_FAILURES} with
+   * {@link stopFailedPrompt} instead of prompting the lead on every tick.
+   */
+  #runFileFailure(dir: RunDir, error: RunFileError, tick: boolean): Record<string, unknown> {
+    const message = this.#report(dir, error)
+    const failure = tick ? this.#countStopFailure(dir, message, true) : undefined
+    if (failure?.gaveUp === true) return { error: message, done: true, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, message) }
+    return {
+      error: message,
+      prompt: `Autopilot cannot use its run files: ${message}. It logged this as a blocker. Do not treat the run as finished; fix or report the file, then continue.`,
     }
   }
 
@@ -1196,17 +1210,29 @@ export class Autopilot {
    * One stop attempt ({@link #writeStopArtifacts}), counted: a finished stop clears the count, and a failure adds to it
    * while the error stays the same. At {@link MAX_STOP_FAILURES} the plugin journals a blocker once and gives up on
    * retrying from ticks; from then on a failed attempt carries `stopFailed` and {@link stopFailedPrompt}, never a claim
-   * that the stop finished, and a manual `stop` still retries.
+   * that the stop finished, and a manual `stop` still retries. Every attempt first sweeps the lead's reviewers
+   * ({@link #interruptReviews}), so a stop whose artifacts keep failing still interrupts them.
    */
   async #finishStop(dir: RunDir, stopping: RunState): Promise<Record<string, unknown>> {
+    await this.#interruptReviews(dir, stopping.sessionID)
     const result = await this.#writeStopArtifacts(dir, stopping)
     if (result.done === true) {
       this.#stopFailures.delete(dir.runId)
       return result
     }
     const error = String(result.error ?? "the stop did not finish")
+    const failure = this.#countStopFailure(dir, error, false)
+    return failure.gaveUp ? { ...result, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, error) } : result
+  }
+
+  /**
+   * Add one failure with `error` to the run's consecutive-failure count, which restarts when the error changes. At
+   * {@link MAX_STOP_FAILURES} it journals a blocker once and marks the count given up. `runFile` marks a failure of the
+   * run files on the tick path, whose count a tick that reads them again clears.
+   */
+  #countStopFailure(dir: RunDir, error: string, runFile: boolean): { count: number; gaveUp: boolean } {
     const previous = this.#stopFailures.get(dir.runId)
-    const failure = { error, count: previous?.error === error ? previous.count + 1 : 1, gaveUp: previous?.gaveUp === true }
+    const failure = { error, count: previous?.error === error ? previous.count + 1 : 1, gaveUp: previous?.gaveUp === true, runFile }
     if (!failure.gaveUp && failure.count >= MAX_STOP_FAILURES) {
       failure.gaveUp = true
       try {
@@ -1216,7 +1242,7 @@ export class Autopilot {
       }
     }
     this.#stopFailures.set(dir.runId, failure)
-    return failure.gaveUp ? { ...result, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, error) } : result
+    return failure
   }
 
   /**
@@ -1257,7 +1283,6 @@ export class Autopilot {
       }
       state = await dir.writeState(state, { ...state, stop: { ...(state.stop ?? progress), summary: true, handoff } })
     }
-    await this.#interruptReviews(dir, state.sessionID)
     const stopped = await dir.writeState(state, { ...state, phase: "stopped" })
     await this.#disarm(stopped.sessionID)
     return {
@@ -1694,9 +1719,10 @@ export class Autopilot {
 
   /**
    * The last step of a review start: create the reviewer, store its pointer and prompt it, checking the run under the
-   * lock ({@link #launchBlocked}) before the create, after it, and after the prompt. A stop that lands while the create
-   * runs gets the new reviewer interrupted and never prompted. The pointer is stored before the prompt, so a stop whose
-   * sweep runs after the second check finds the reviewer; one that lands during the prompt is caught by the third check.
+   * lock ({@link #launchBlocked}) before the create, after it, after the pointer lands in storage, and after the prompt.
+   * A stop that lands while the create runs gets the new reviewer interrupted and never prompted. A stop whose sweep ran
+   * while storage still held the pointer back could not see it, so the third check interrupts the reviewer and never
+   * prompts it. One that lands during the prompt finds the stored pointer, and the fourth check catches it too.
    */
   async #launchReviewer(input: { reviews: ReviewHost; lead: string; dir: RunDir; hold: { keep: boolean }; pr: string; sha: string; cwd: string; nonce: string; prompt: string; manifestHash: string; exportDir: string }): Promise<string> {
     const { reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir } = input
@@ -1754,6 +1780,13 @@ export class Autopilot {
     // Immediately before the prompt: a change to the export since the check above refuses the review.
     const again = verifyExport(exportDir, manifestHash)
     if (!again.ok) return abandon(`the export changed before the prompt (${again.reason})`)
+    // Known gap, accepted: a stop that lands between this check and the host's prompt call still gets the reviewer
+    // prompted, and only the check after the prompt interrupts it. Closing it needs a prompt the host can cancel.
+    const recorded = await this.#launchBlocked(dir, lead)
+    if (recorded !== undefined) {
+      if (!(await interrupt(recorded))) hold.keep = true
+      return abandon(`${recorded} while the review was recorded; it was interrupted and not prompted`)
+    }
     try {
       await reviews.prompt({ sessionID: child.id, text: prompt, metadata: reviewMetadata(pointer) })
     } catch (error) {

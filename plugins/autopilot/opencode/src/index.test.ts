@@ -1426,10 +1426,17 @@ describe("a stop whose artifacts fail to write", () => {
   })
 
   test("a stop that keeps failing with the same error ends the scheduler after three ticks with a stop-failed prompt, and stays stopping", async () => {
-    const { automation } = (await armed()) as unknown as { automation: Parameters<typeof runScheduler>[0] }
+    const { automation } = (await armed({ allow: ["self-review"] })) as unknown as { automation: Parameters<typeof runScheduler>[0] }
+    // A reviewer still running, started shortly before the first tick so its own deadline does not interrupt it: every
+    // stop attempt interrupts it, not only one whose artifacts landed.
+    const sha = "1".padStart(40, "0")
+    const firstTickAt = NOW + 2 * 3_600_000 + 2 * 60_000
+    fake.sessions.set("ses_rev1", { id: "ses_rev1", parentID: "ses_lead", agent: "code-reviewer", metadata: { source: "autopilot", pr: "5", sha, nonce: "n" } })
+    fake.storage.set(`review-session/ses_lead/5@${sha}`, { pr: "5", sha, session: "ses_rev1", nonce: "n", promptHash: "a".repeat(64), manifestHash: "b".repeat(64), at: firstTickAt - 60_000 })
     failCreates = 1_000
-    const result = await runScheduler(automation, NOW + 2 * 3_600_000 + 2 * 60_000)
+    const result = await runScheduler(automation, firstTickAt)
     expect(result).toMatchObject({ ended: "done", ticks: 3 })
+    expect(fake.calls.filter((call) => call.method === "session.interrupt").map((call) => (call.input as { sessionID: string }).sessionID)).toContain("ses_rev1")
     expect(result.sent).toHaveLength(3)
     expect(result.sent[1]).toContain("could not finish")
     expect(result.sent[2]).toContain("Autopilot stop failed")
@@ -1451,6 +1458,21 @@ describe("a stop whose artifacts fail to write", () => {
     const out = await status({ action: "stop", reason: "done" })
     expect(out).toMatchObject({ phase: "stopping", stopFailed: true, prompt: expect.stringContaining("Autopilot stop failed") })
     expect(out.done).toBeUndefined()
+  })
+
+  test("run files that stay unusable end the scheduler after three ticks with a stop-failed prompt", async () => {
+    const { automation } = (await armed()) as unknown as { automation: Parameters<typeof runScheduler>[0] }
+    failCreates = 1
+    expect(await status({ action: "stop", reason: "done" })).toMatchObject({ phase: "stopping" })
+    const latestFile = `state.${latestState().generation}.json`
+    writeFileSync(join(latest(), latestFile), "{ not json")
+    const result = await runScheduler(automation, NOW + TICK_MS)
+    expect(result).toMatchObject({ ended: "done", ticks: 3 })
+    expect(result.sent).toHaveLength(3)
+    expect(result.sent[1]).toContain("cannot use its run files")
+    expect(result.sent[2]).toContain("Autopilot stop failed")
+    expect(result.sent[2]).toContain(latestFile)
+    expect(result.sent[2]).not.toContain("Autopilot stopped")
   })
 
   test("stop failures whose error changes keep the ticks retrying", async () => {
@@ -1976,6 +1998,37 @@ describe("autopilot_review", () => {
       prompting.release()
       expect(await started).toMatch(/^refused: .*prompted; it was interrupted/)
       expect(fake.storage.has(pointerKey())).toBe(true)
+    })
+
+    test("a stop whose sweep runs while the pointer is being stored gets the reviewer interrupted and never prompted", async () => {
+      await armed({ allow: ["self-review"] })
+      const storage = fake.context.storage as unknown as { set: (key: string, value: unknown) => Promise<void> }
+      const set = storage.set
+      let enter!: () => void
+      let release!: () => void
+      const entered = new Promise<void>((resolve) => (enter = resolve))
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      storage.set = async (key, value) => {
+        if (key === pointerKey()) {
+          enter()
+          await gate
+        }
+        return set(key, value)
+      }
+      const started = review()
+      await entered
+      // The sweep runs before the pointer is visible, so it finds no reviewer.
+      expect(await status({ action: "stop", reason: "done" })).toMatchObject({ done: true })
+      expect(interruptedSessions()).toEqual([])
+      release()
+      const out = await started
+      expect(prompts()).toEqual([])
+      expect(out).toMatch(/^refused: .*recorded; it was interrupted and not prompted/)
+      expect(creates()).toHaveLength(1)
+      const removed = fake.calls.filter((call) => call.method === "session.remove").map((call) => (call.input as { sessionID: string }).sessionID)
+      expect(removed).toHaveLength(1)
+      expect(interruptedSessions()).toEqual(removed)
+      expect(fake.storage.has(pointerKey())).toBe(false)
     })
 
     test("a stop that finishes before the reviewer is created leaves the review refused and starts no reviewer", async () => {
