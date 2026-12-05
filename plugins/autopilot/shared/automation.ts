@@ -1,6 +1,6 @@
 /** The Code Mode program the tick automation runs, and the automation request. Pure. */
 
-import { TICK_EVERY, TICK_MS } from "./state.ts"
+import { TICK_EVERY } from "./state.ts"
 
 /**
  * Runs with no model on every trigger, with `input = { state, now, runs, args }`. It asks
@@ -30,18 +30,18 @@ export type AutomationRequest = {
   name: string
   trigger: { type: "every"; every: string }
   action: { type: "code"; code: string; args: { run: string; token: string; session: string } }
-  expires?: string
 }
 
-/** How long the scheduler keeps ticking after the deadline: one full tick interval plus a minute, so a tick can still find the run past its deadline and stop it. */
-export const EXPIRY_GRACE_MS = TICK_MS + 60_000
-
-/** The `tools.opencode.automation_create` input for a run bound to `binding`. */
-export function automationRequest(runId: string, deadline: number | undefined, binding: TickBinding): AutomationRequest {
+/**
+ * The `tools.opencode.automation_create` input for a run bound to `binding`. It has no expiry: only a tick that
+ * returns `done` ends it, and a tick returns `done` only once the run stopped or the tick went stale. A fixed expiry
+ * past the deadline would cut off the retries of a stop that has not finished, leaving the run `stopping` with its
+ * hooks armed.
+ */
+export function automationRequest(runId: string, binding: TickBinding): AutomationRequest {
   return {
     name: `autopilot ${runId}`,
     trigger: { type: "every", every: TICK_EVERY },
     action: { type: "code", code: TICK_CODE, args: { run: runId, token: binding.token, session: binding.session } },
-    ...(deadline !== undefined ? { expires: new Date(deadline + EXPIRY_GRACE_MS).toISOString() } : {}),
   }
 }

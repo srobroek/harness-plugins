@@ -9,6 +9,7 @@ import type { LedgerHost } from "../../shared/ledger.ts"
 import { DENY_QUESTION, REPROMPT } from "../../shared/policy.ts"
 import { reviewManifestKey, verifyExport } from "../../shared/review-export.ts"
 import { type Run, RunDir, RunFileError, runCommand } from "../../shared/rundir.ts"
+import { TICK_MS } from "../../shared/state.ts"
 import { HANDOFF_LABEL } from "../../shared/summary.ts"
 import { type Clock, Ticks } from "../../shared/timer.ts"
 import { setupAutopilot } from "./index.ts"
@@ -298,7 +299,8 @@ describe("/autopilot", () => {
 
   test("arming returns the 4-minute tick automation for this run", async () => {
     const result = await armed()
-    expect(result.automation).toMatchObject({ trigger: { type: "every", every: "4 minutes" }, action: { type: "code" }, expires: new Date(NOW + 2 * 3_600_000 + 5 * 60_000).toISOString() })
+    expect(result.automation).toMatchObject({ trigger: { type: "every", every: "4 minutes" }, action: { type: "code" } })
+    expect(result.automation).not.toHaveProperty("expires")
     expect(journal().map((entry) => entry.type)).toEqual(["action"])
   })
 })
@@ -1020,6 +1022,13 @@ describe("/autopilot resume preconditions", () => {
     expect(await denied("question", "ses_other")).toBeUndefined()
   })
 
+  test("the refusal for a run in setup points at finishing its setup, not at a stop that needs a ledger", async () => {
+    await command("--for 2h")
+    const prompt = await command("resume", "ses_other")
+    expect(prompt).toContain("finish its setup in its own session ses_lead")
+    expect(prompt).not.toContain("/autopilot stop")
+  })
+
   test("a session that already has a run does not take a second one, and the first stays armed", async () => {
     await armed()
     const first = latestState().runId
@@ -1358,7 +1367,41 @@ describe("the tick automation after a resume", () => {
   })
 })
 
+/**
+ * The tick automation as OpenCode's scheduler runs it: the automation's code every `TICK_MS` from `firstTickAt`,
+ * on the plugin's injected clock, until a tick returns `done` or the automation's own expiry passes.
+ */
+async function runScheduler(automation: { expires?: string; action: { code: string; args: Record<string, unknown> } }, firstTickAt: number) {
+  type Program = (input: unknown, tools: unknown) => Promise<{ done?: boolean; send?: { prompt: string }; state?: unknown }>
+  const program = new Function("input", "tools", `return (async () => {\n${automation.action.code}\n})()`) as Program
+  const sent: string[] = []
+  let state: unknown
+  for (let n = 0; n < 40; n++) {
+    const at = firstTickAt + n * TICK_MS
+    if (automation.expires !== undefined && at >= Date.parse(automation.expires)) return { ended: "expired", sent, ticks: n }
+    skewMs = at - NOW
+    const out = await program({ state, now: at, runs: n, args: automation.action.args }, { autopilot_status: async (input: unknown) => status(input as Record<string, unknown>) })
+    if (out.send) sent.push(out.send.prompt)
+    if (out.done) return { ended: "done", sent, ticks: n + 1 }
+    state = out.state
+  }
+  return { ended: "still ticking", sent, ticks: 40 }
+}
+
 describe("a stop whose artifacts fail to write", () => {
+  test("a stop whose first post-deadline tick fails is retried by the scheduler until it finishes, and the closing prompt is sent", async () => {
+    const { automation } = (await armed()) as unknown as { automation: Parameters<typeof runScheduler>[0] }
+    failCreates = 1
+    // The first tick after the 2 h deadline lands 2 minutes late; the next one is due 4 minutes after it.
+    const result = await runScheduler(automation, NOW + 2 * 3_600_000 + 2 * 60_000)
+    expect(result).toMatchObject({ ended: "done", ticks: 2 })
+    expect(result.sent).toHaveLength(2)
+    expect(result.sent[0]).toContain("could not finish")
+    expect(result.sent[1]).toContain("Autopilot stopped: budget or deadline reached")
+    expect(latestState().phase).toBe("stopped")
+    expect(await denied("question", "ses_lead")).toBeUndefined()
+  })
+
   test("a tick that decides the stop writes the artifacts itself and tells the lead the run is over", async () => {
     await armed()
     beads = { list: [{ id: "p-1", status: "closed" }], ready: [], blocked: [] }
@@ -1376,7 +1419,7 @@ describe("a stop whose artifacts fail to write", () => {
     expect(first).toMatchObject({ phase: "stopping" })
     expect(first.done).toBeUndefined()
     expect(latestState().phase).toBe("stopping")
-    expect(await status(tickInput())).toMatchObject({ done: true, handoff: "t-99" })
+    expect(await status(tickInput())).toMatchObject({ done: true, handoff: "t-99", prompt: expect.stringContaining("Autopilot stopped: scope finished") })
     expect(latestState().phase).toBe("stopped")
   })
 
@@ -1804,6 +1847,52 @@ describe("autopilot_review", () => {
     forge(headSha, { base: { sha: headSha, ref: "trunk" }, changed_files: 3 })
     expect(await review()).toMatch(/^refused: .*GitHub reports/)
     expect(creates()).toEqual([])
+  })
+
+  describe("a stop racing a review start", () => {
+    const interruptedSessions = () => fake.calls.filter((call) => call.method === "session.interrupt").map((call) => (call.input as { sessionID: string }).sessionID)
+    /** Holds `target[method]` until the returned `release` is called; `entered` resolves once a call is waiting. */
+    function hold<T extends object>(target: T, method: keyof T & string) {
+      let enter!: () => void
+      let release!: () => void
+      const entered = new Promise<void>((resolve) => (enter = resolve))
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      const original = target[method] as unknown as (input: unknown) => Promise<unknown>
+      ;(target as Record<string, unknown>)[method] = async (input: unknown) => {
+        enter()
+        await gate
+        return original(input)
+      }
+      return { entered, release }
+    }
+
+    test("a deadline tick that arrives while the reviewer is being created waits for the launch and then interrupts that reviewer", async () => {
+      await armed({ allow: ["self-review"] })
+      const creating = hold(fake.context.session as unknown as Record<string, unknown>, "create")
+      const started = review()
+      await creating.entered
+      skewMs = 2 * 3_600_000 + 1_000
+      const ticked = status(tickInput())
+      await settle()
+      creating.release()
+      const [out, tickOut] = await Promise.all([started, ticked])
+      expect(JSON.parse(out)).toMatchObject({ started: true })
+      expect(tickOut).toMatchObject({ done: true })
+      expect(interruptedSessions()).toEqual([pointer().session])
+    })
+
+    test("a stop that finishes before the reviewer is created leaves the review refused and starts no reviewer", async () => {
+      await armed({ allow: ["self-review"] })
+      const checking = hold(fake.context.agent as unknown as Record<string, unknown>, "get")
+      const started = review()
+      await checking.entered
+      expect(await status({ action: "stop", reason: "done" })).toMatchObject({ done: true })
+      checking.release()
+      expect(await started).toStartWith("refused:")
+      expect(creates()).toEqual([])
+      expect(prompts()).toEqual([])
+      expect(fake.storage.has(pointerKey())).toBe(false)
+    })
   })
 
   describe("the once-only claim", () => {

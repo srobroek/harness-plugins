@@ -173,6 +173,12 @@ export function stoppedPrompt(reason: string, stopped: Record<string, unknown>):
   return `Autopilot stopped: ${reason}. The summary and the handoff bead are written and the hooks are disarmed.${handoff} Print the summary below and end.${summary}`
 }
 
+/** `stopped` with the closing prompt when it finished the stop, so a retried tick ends the lead's turn the way the first one does. */
+function withClosingPrompt(stopped: Record<string, unknown>): Record<string, unknown> {
+  if (stopped.done !== true) return stopped
+  return { ...stopped, prompt: stoppedPrompt(typeof stopped.stopped === "string" ? stopped.stopped : "stop requested", stopped) }
+}
+
 /** The `id` of the JSON object in `bd ... --json` output, or `undefined`. */
 export function parseId(stdout: string): string | undefined {
   try {
@@ -708,7 +714,7 @@ export class Autopilot {
             return { ok: false, message: `autopilot: run ${state.runId} already stopped (${state.stopReason}); start a new one.` }
           // Arming is the only step from setup to running: it derives the deadline and binds the ledger, which a resume cannot.
           if (state.phase === "setup")
-            return { ok: false, message: `autopilot: run ${state.runId} is still in setup and was never armed; use /autopilot stop in its session, then start a new run with /autopilot.` }
+            return { ok: false, message: `autopilot: run ${state.runId} is still in setup and was never armed; finish its setup in its own session ${state.sessionID} (autopilot_status with action "arm"), then resume it, or start a new run with /autopilot.` }
           // Start refuses a session that has a run; so does resume, or the occupant would lose its only pointer.
           const occupant = this.armed.get(sessionID)
           if (occupant !== undefined && occupant.runId !== state.runId)
@@ -734,7 +740,7 @@ export class Autopilot {
                 ...(bound.previous
                   ? [`Delete the previous tick automation first: tools.opencode.automation_delete({ id: "${bound.previous}" }). Its ticks no longer count either way.`]
                   : []),
-                `Create the tick automation with tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, state.deadline, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id; on failure call autopilot_status with action "fallback".`,
+                `Create the tick automation with tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id; on failure call autopilot_status with action "fallback".`,
               ]),
           `Status: ${JSON.stringify(status)}`,
         ].join("\n")
@@ -847,7 +853,10 @@ export class Autopilot {
     }
     if (action === "arm") return this.#armRun(dir, state, input, owned)
     if (state.phase === "stopped") return { done: true, stopped: state.stopReason, summary: dir.summaryPath }
-    if (state.phase === "stopping") return this.#finishStop(dir, state)
+    if (state.phase === "stopping") {
+      const finished = await this.#finishStop(dir, state)
+      return action === "tick" ? withClosingPrompt(finished) : finished
+    }
     if (action === "stop") return this.#beginStop(dir, state, input.reason ?? "stop requested")
     if (action === "fallback") {
       const token = state.tick.token ?? randomUUID()
@@ -891,8 +900,7 @@ export class Autopilot {
    * `done`, so the scheduler keeps ticking and the next tick retries.
    */
   async #stopFromTick(dir: RunDir, state: RunState, reason: string): Promise<Record<string, unknown>> {
-    const stopped = await this.#beginStop(dir, state, reason)
-    return stopped.done === true ? { ...stopped, prompt: stoppedPrompt(reason, stopped) } : stopped
+    return withClosingPrompt(await this.#beginStop(dir, state, reason))
   }
 
   async #armRun(dir: RunDir, state: RunState, input: StatusInput, owned: boolean): Promise<Record<string, unknown>> {
@@ -929,7 +937,7 @@ export class Autopilot {
       ok: true,
       phase: "running",
       ping: first.ping,
-      automation: automationRequest(armed.runId, deadline, bindingOf(armed)),
+      automation: automationRequest(armed.runId, bindingOf(armed)),
       next: 'Create the automation with tools.opencode.automation_create(automation), then call autopilot_status with action "arm" and automation_id. If creation fails, call action "fallback". No questions from now on.',
     }
   }
@@ -968,7 +976,7 @@ export class Autopilot {
       ok: true,
       phase: "running",
       ...budget,
-      automation: automationRequest(current.runId, current.deadline, bindingOf(current)),
+      automation: automationRequest(current.runId, bindingOf(current)),
       ...(extended.changed && current.tick.automationId
         ? { next: `The budget changed: delete the tick automation ${current.tick.automationId}, create this one, then call autopilot_status with action "arm" and its automation_id.` }
         : {}),
@@ -1061,7 +1069,7 @@ export class Autopilot {
     const next =
       this.host.profile.ticks === "timer"
         ? "The timer ticks go on."
-        : `Delete the tick automation${state.tick.automationId ? ` ${state.tick.automationId}` : ""}, create tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, state.deadline, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id.`
+        : `Delete the tick automation${state.tick.automationId ? ` ${state.tick.automationId}` : ""}, create tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id.`
     return `Autopilot run ${state.runId} budget changed: deadline ${deadline}, until ${JSON.stringify(state.options.until ?? "")}.${merge} ${next}`
   }
 
@@ -1614,6 +1622,22 @@ export class Autopilot {
     const nonce = randomUUID()
     const prompt = buildReviewPrompt({ pr, sha, dir: exported.dir, manifestHash, nonce, delimiter, diff })
 
+    // Create, record and prompt the reviewer inside the run's critical section, where a stop or a resume also runs: either
+    // the pointer exists when that stop interrupts the lead's reviewers, or the launch sees the stop and starts nothing.
+    try {
+      return await this.#exclusive(dir, () => this.#launchReviewer({ reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir: exported.dir }))
+    } catch (error) {
+      if (error instanceof RunLockBusy) return `refused: run lock busy (${error.message}); start the review again`
+      throw error
+    }
+  }
+
+  /** The last step of a review start, run under the run lock: re-checks the run is still this lead's, then creates the reviewer, stores its pointer and prompts it. */
+  async #launchReviewer(input: { reviews: ReviewHost; lead: string; dir: RunDir; hold: { keep: boolean }; pr: string; sha: string; cwd: string; nonce: string; prompt: string; manifestHash: string; exportDir: string }): Promise<string> {
+    const { reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir } = input
+    const current = dir.readState()
+    if (current?.phase !== "running" || current.stopRequested === true || current.sessionID !== lead || this.armed.get(lead)?.runId !== dir.runId)
+      return "refused: the run stopped or moved to another session while the review was prepared; no reviewer was started"
     const key = reviewPointerKey(lead, pr, sha)
     const child = await reviews
       .create({
@@ -1650,7 +1674,7 @@ export class Autopilot {
       return abandon(`could not record the review (${errorText(error)})`)
     }
     // Immediately before the prompt: a change to the export since the check above refuses the review.
-    const again = verifyExport(exported.dir, manifestHash)
+    const again = verifyExport(exportDir, manifestHash)
     if (!again.ok) return abandon(`the export changed before the prompt (${again.reason})`)
     try {
       await reviews.prompt({ sessionID: child.id, text: prompt, metadata: reviewMetadata(pointer) })

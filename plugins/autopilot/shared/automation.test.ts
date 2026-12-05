@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
 import { automationRequest, TICK_CODE } from "./automation.ts"
-import { TICK_MS } from "./state.ts"
 
 type Program = (input: unknown, tools: unknown) => Promise<unknown>
 const program = new Function("input", "tools", `return (async () => {\n${TICK_CODE}\n})()`) as Program
@@ -53,23 +52,15 @@ describe("tick program", () => {
 })
 
 describe("automationRequest", () => {
-  test("ticks every 4 minutes and expires a tick interval and a minute after the deadline", () => {
-    const deadline = Date.UTC(2026, 10, 20, 18, 0)
-    expect(automationRequest("r1", deadline, { token: "k1", session: "ses_lead" })).toEqual({
+  test("ticks every 4 minutes with the code, the run and the binding it was created for", () => {
+    expect(automationRequest("r1", { token: "k1", session: "ses_lead" })).toEqual({
       name: "autopilot r1",
       trigger: { type: "every", every: "4 minutes" },
       action: { type: "code", code: TICK_CODE, args: { run: "r1", token: "k1", session: "ses_lead" } },
-      expires: "2026-11-20T18:05:00.000Z",
     })
   })
 
-  test("keeps the scheduler for at least one full tick interval after the deadline", () => {
-    const deadline = Date.UTC(2026, 10, 20, 18, 0)
-    const { expires } = automationRequest("r1", deadline, { token: "k1", session: "ses_lead" })
-    expect(Date.parse(expires as string) - deadline).toBeGreaterThanOrEqual(TICK_MS)
-  })
-
-  test("has no expiry without a deadline", () => {
-    expect(automationRequest("r1", undefined, { token: "k1", session: "ses_lead" })).not.toHaveProperty("expires")
+  test("never expires: only a tick that returns done ends it, so a stop that has not finished keeps its retries", () => {
+    expect(automationRequest("r1", { token: "k1", session: "ses_lead" })).not.toHaveProperty("expires")
   })
 })

@@ -2041,13 +2041,11 @@ var TICK_CODE = [
   "return { state: { ticks, skipped }, send: { prompt: out.prompt } };"
 ].join(`
 `);
-var EXPIRY_GRACE_MS = TICK_MS + 60000;
-function automationRequest(runId, deadline, binding) {
+function automationRequest(runId, binding) {
   return {
     name: `autopilot ${runId}`,
     trigger: { type: "every", every: TICK_EVERY },
-    action: { type: "code", code: TICK_CODE, args: { run: runId, token: binding.token, session: binding.session } },
-    ...deadline !== undefined ? { expires: new Date(deadline + EXPIRY_GRACE_MS).toISOString() } : {}
+    action: { type: "code", code: TICK_CODE, args: { run: runId, token: binding.token, session: binding.session } }
   };
 }
 
@@ -3422,6 +3420,11 @@ function stoppedPrompt(reason, stopped) {
 ${stopped.summary}` : "";
   return `Autopilot stopped: ${reason}. The summary and the handoff bead are written and the hooks are disarmed.${handoff} Print the summary below and end.${summary}`;
 }
+function withClosingPrompt(stopped) {
+  if (stopped.done !== true)
+    return stopped;
+  return { ...stopped, prompt: stoppedPrompt(typeof stopped.stopped === "string" ? stopped.stopped : "stop requested", stopped) };
+}
 function parseId(stdout) {
   try {
     const value = JSON.parse(stdout.slice(Math.max(0, stdout.indexOf("{"))));
@@ -3862,7 +3865,7 @@ class Autopilot {
           if (state.phase === "stopped" || state.phase === "stopping")
             return { ok: false, message: `autopilot: run ${state.runId} already stopped (${state.stopReason}); start a new one.` };
           if (state.phase === "setup")
-            return { ok: false, message: `autopilot: run ${state.runId} is still in setup and was never armed; use /autopilot stop in its session, then start a new run with /autopilot.` };
+            return { ok: false, message: `autopilot: run ${state.runId} is still in setup and was never armed; finish its setup in its own session ${state.sessionID} (autopilot_status with action "arm"), then resume it, or start a new run with /autopilot.` };
           const occupant = this.armed.get(sessionID);
           if (occupant !== undefined && occupant.runId !== state.runId)
             return { ok: false, message: `autopilot: this session already has run ${occupant.runId}; use /autopilot stop first, then resume run ${state.runId}.` };
@@ -3886,7 +3889,7 @@ class Autopilot {
           `Autopilot run ${state.runId} resumed in this session. Load the ${SKILL} skill and follow it; no questions.`,
           ...timer ? [TIMER_TICKS] : [
             ...bound.previous ? [`Delete the previous tick automation first: tools.opencode.automation_delete({ id: "${bound.previous}" }). Its ticks no longer count either way.`] : [],
-            `Create the tick automation with tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, state.deadline, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id; on failure call autopilot_status with action "fallback".`
+            `Create the tick automation with tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id; on failure call autopilot_status with action "fallback".`
           ],
           `Status: ${JSON.stringify(status)}`
         ].join(`
@@ -3995,8 +3998,10 @@ class Autopilot {
       return this.#armRun(dir, state, input, owned);
     if (state.phase === "stopped")
       return { done: true, stopped: state.stopReason, summary: dir.summaryPath };
-    if (state.phase === "stopping")
-      return this.#finishStop(dir, state);
+    if (state.phase === "stopping") {
+      const finished = await this.#finishStop(dir, state);
+      return action === "tick" ? withClosingPrompt(finished) : finished;
+    }
     if (action === "stop")
       return this.#beginStop(dir, state, input.reason ?? "stop requested");
     if (action === "fallback") {
@@ -4037,8 +4042,7 @@ class Autopilot {
     return { ...out, prompt: tickPrompt(result) };
   }
   async#stopFromTick(dir, state, reason) {
-    const stopped = await this.#beginStop(dir, state, reason);
-    return stopped.done === true ? { ...stopped, prompt: stoppedPrompt(reason, stopped) } : stopped;
+    return withClosingPrompt(await this.#beginStop(dir, state, reason));
   }
   async#armRun(dir, state, input, owned) {
     const timer = this.host.profile.ticks === "timer";
@@ -4079,7 +4083,7 @@ class Autopilot {
       ok: true,
       phase: "running",
       ping: first.ping,
-      automation: automationRequest(armed.runId, deadline, bindingOf(armed)),
+      automation: automationRequest(armed.runId, bindingOf(armed)),
       next: 'Create the automation with tools.opencode.automation_create(automation), then call autopilot_status with action "arm" and automation_id. If creation fails, call action "fallback". No questions from now on.'
     };
   }
@@ -4111,7 +4115,7 @@ class Autopilot {
       ok: true,
       phase: "running",
       ...budget,
-      automation: automationRequest(current.runId, current.deadline, bindingOf(current)),
+      automation: automationRequest(current.runId, bindingOf(current)),
       ...extended.changed && current.tick.automationId ? { next: `The budget changed: delete the tick automation ${current.tick.automationId}, create this one, then call autopilot_status with action "arm" and its automation_id.` } : {}
     };
   }
@@ -4191,7 +4195,7 @@ class Autopilot {
       return `autopilot: run ${state.runId} already has that budget; nothing changed.`;
     const deadline = state.deadline === undefined ? "none" : new Date(state.deadline).toISOString();
     const merge = this.#landGrants.get(sessionID)?.runId === state.runId ? " The delivery_land merge grant now runs to the new deadline." : "";
-    const next = this.host.profile.ticks === "timer" ? "The timer ticks go on." : `Delete the tick automation${state.tick.automationId ? ` ${state.tick.automationId}` : ""}, create tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, state.deadline, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id.`;
+    const next = this.host.profile.ticks === "timer" ? "The timer ticks go on." : `Delete the tick automation${state.tick.automationId ? ` ${state.tick.automationId}` : ""}, create tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id.`;
     return `Autopilot run ${state.runId} budget changed: deadline ${deadline}, until ${JSON.stringify(state.options.until ?? "")}.${merge} ${next}`;
   }
   #dropLandGrant(dir, state, why) {
@@ -4696,6 +4700,19 @@ class Autopilot {
       return "refused: the diff contains the prompt delimiter; start again";
     const nonce = randomUUID5();
     const prompt = buildReviewPrompt({ pr, sha, dir: exported.dir, manifestHash, nonce, delimiter, diff });
+    try {
+      return await this.#exclusive(dir, () => this.#launchReviewer({ reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir: exported.dir }));
+    } catch (error) {
+      if (error instanceof RunLockBusy)
+        return `refused: run lock busy (${error.message}); start the review again`;
+      throw error;
+    }
+  }
+  async#launchReviewer(input) {
+    const { reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir } = input;
+    const current = dir.readState();
+    if (current?.phase !== "running" || current.stopRequested === true || current.sessionID !== lead || this.armed.get(lead)?.runId !== dir.runId)
+      return "refused: the run stopped or moved to another session while the review was prepared; no reviewer was started";
     const key = reviewPointerKey(lead, pr, sha);
     const child = await reviews.create({
       parentID: lead,
@@ -4723,7 +4740,7 @@ class Autopilot {
     } catch (error) {
       return abandon(`could not record the review (${errorText(error)})`);
     }
-    const again = verifyExport(exported.dir, manifestHash);
+    const again = verifyExport(exportDir, manifestHash);
     if (!again.ok)
       return abandon(`the export changed before the prompt (${again.reason})`);
     try {
