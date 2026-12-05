@@ -5,7 +5,7 @@
  */
 
 import type { RunConfig } from "./config.ts"
-import { type PresetRow, pilotTable } from "./engine/pilot.ts"
+import { type PilotPreset, type PresetRow, pilotTable } from "./engine/pilot.ts"
 import { PRESET_NAMES, type PresetName, type RigorKnobs, resolveRigor } from "./engine/rigor.ts"
 import type { ResultRow, ResultRow as Row } from "./engine/rows.ts"
 import { checkSpendLimitPriceable, type ModelPrice, totalSpend } from "./engine/spend.ts"
@@ -40,7 +40,8 @@ export type PilotResult =
       ok: true
       table: PresetRow[]
       baselineMeans: Record<string, number>
-      knobs: Record<PresetName, RigorKnobs>
+      /** The knobs of each preset that is valid; a refused preview has none. */
+      knobs: Partial<Record<PresetName, RigorKnobs>>
       issues: string[]
       wallPerExecutionS: number
       usdPerExecution: number
@@ -56,7 +57,8 @@ export function pilotCases(cases: readonly string[], max = PILOT_MAX_CASES): str
 export async function runPilot(opts: PilotOptions): Promise<PilotResult> {
   const { config } = opts
   const metricNames = config.metrics.map((m) => m.name)
-  const knobs = {} as Record<PresetName, RigorKnobs>
+  const knobs: Partial<Record<PresetName, RigorKnobs>> = {}
+  const invalidPreviews: Partial<Record<PresetName, string>> = {}
   const errors: string[] = []
   for (const name of PRESET_NAMES) {
     const r = resolveRigor(name, config.overrides, {
@@ -66,8 +68,10 @@ export async function runPilot(opts: PilotOptions): Promise<PilotResult> {
       concurrency: config.concurrency,
     })
     if (r.ok) knobs[name] = r.knobs
-    else errors.push(...r.errors.map((e) => `${name}: ${e}`))
+    else if (name === config.preset) errors.push(...r.errors.map((e) => `${name}: ${e}`))
+    else invalidPreviews[name] = r.errors.join("; ")
   }
+  // Only the selected preset has to be valid: another one is a preview and is refused in the table.
   if (errors.length > 0) return { ok: false, errors }
 
   const commit = opts.commit ?? "baseline"
@@ -119,7 +123,10 @@ export async function runPilot(opts: PilotOptions): Promise<PilotResult> {
     runs,
     metrics: config.metrics,
     caseCount: config.cases.length,
-    presets: PRESET_NAMES.map((name) => ({ name, knobs: knobs[name] })),
+    presets: PRESET_NAMES.map((name): PilotPreset => {
+      const known = knobs[name]
+      return known ? { name, knobs: known } : { name, invalid: invalidPreviews[name] ?? "invalid knobs" }
+    }),
     maxRounds: config.stop.maxRounds,
     concurrency: config.concurrency,
     batch: config.batch,

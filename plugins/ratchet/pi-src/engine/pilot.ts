@@ -18,7 +18,7 @@ export type NoiseStat = { mean: number; sd: number; n: number; scale: number }
 export type PresetRow = {
   preset: PresetName
   ok: boolean
-  /** Why the preset cannot form an interval, when `ok` is false. */
+  /** Why the preset is refused, when `ok` is false: it cannot form an interval, or its knobs are invalid. */
   refusal?: string
   reps: number
   interleave: boolean
@@ -33,13 +33,16 @@ export type PresetRow = {
   runUsd: number
 }
 
+/** A preset to report: its knobs, or the reason its knobs are invalid, which refuses it without a measurement. */
+export type PilotPreset = { name: PresetName; knobs: RigorKnobs } | { name: PresetName; invalid: string }
+
 export type PilotTableInput = {
   /** The baseline measured twice: one array of rows per measurement. */
   runs: readonly (readonly ResultRow[])[]
   metrics: readonly PilotMetric[]
   caseCount: number
   /** Cases the held-out test split would hold for each preset that splits (0 when none). */
-  presets: readonly { name: PresetName; knobs: RigorKnobs }[]
+  presets: readonly PilotPreset[]
   maxRounds: number
   concurrency: number
   /** Batch mode runs one command launch per arm and rep for all cases; otherwise one per case, arm and rep. */
@@ -86,7 +89,23 @@ const finite = (x: number): number | null => (Number.isFinite(x) ? x : null)
 export function pilotTable(input: PilotTableInput): PresetRow[] {
   const noise = noiseSummary(input.runs)
   const targets = input.metrics.filter((m) => m.role === "target")
-  return input.presets.map(({ name, knobs }): PresetRow => {
+  return input.presets.map((preset): PresetRow => {
+    if ("invalid" in preset)
+      return {
+        preset: preset.name,
+        ok: false,
+        refusal: preset.invalid,
+        reps: 0,
+        interleave: false,
+        executionsPerRound: 0,
+        kind: "mde",
+        threshold: Object.fromEntries(targets.map((t) => [t.name, null])),
+        roundSeconds: 0,
+        roundUsd: 0,
+        runSeconds: 0,
+        runUsd: 0,
+      }
+    const { name, knobs } = preset
     const arms = armsPerRound({ interleave: knobs.interleave, remeasureBaseline: knobs.baselineRemeasureEvery !== null, parentIsBaseline: false })
     const rows = executionsPerRound(knobs.reps, input.caseCount, arms)
     const executions = input.batch ? executionsPerRound(knobs.reps, 1, arms) : rows

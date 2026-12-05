@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { validateConfig } from "./config.ts"
@@ -29,6 +29,8 @@ printf '{"case":"%s","rep":%s,"metrics":{"score":%s}${model},"status":"ok"}\\n' 
   )
   return `sh "${path}"`
 }
+
+const tenCases = Array.from({ length: 10 }, (_, i) => `c${i}`)
 
 function config(dir: string, withModel: boolean, extra: Record<string, unknown> = {}) {
   const parsed = validateConfig({
@@ -124,5 +126,35 @@ describe("runPilot", () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.errors.join(" ")).toContain("acme/unpriced")
+  })
+  test("a preview preset that cannot split is refused without aborting the pilot", async () => {
+    const dir = mkdtempSync(join(root, "c-"))
+    mkdirSync(join(dir, "wt"))
+    const result = await runPilot({
+      config: config(dir, false, { rigor: "light", cases: tenCases, overrides: { testFraction: 0.01 } }),
+      cwd: join(dir, "wt"),
+      runDir: join(dir, "run"),
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const byPreset = Object.fromEntries(result.table.map((r) => [r.preset, r]))
+    expect(byPreset.light?.ok).toBe(true)
+    expect(byPreset.medium?.ok).toBe(true)
+    expect(byPreset.full?.ok).toBe(false)
+    expect(byPreset.full?.refusal).toContain("testFraction 0.01")
+    expect(result.knobs.full).toBeUndefined()
+  })
+  test("the selected preset must be valid: an invalid one aborts the pilot before any measurement", async () => {
+    const dir = mkdtempSync(join(root, "d-"))
+    mkdirSync(join(dir, "wt"))
+    const result = await runPilot({
+      config: config(dir, false, { rigor: "full", cases: tenCases, overrides: { testFraction: 0.01 } }),
+      cwd: join(dir, "wt"),
+      runDir: join(dir, "run"),
+    })
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.errors.join(" ")).toContain("full: testFraction 0.01")
+    expect(existsSync(join(dir, "run"))).toBe(false)
   })
 })
