@@ -27,6 +27,8 @@ export function neutralizeMarkup(text: string): string {
 
 const SECRETS: readonly RegExp[] = [
   /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bASIA[0-9A-Z]{16}\b/g,
+  /\bgithub_pat_\w{20,}/g,
   /\bgh[pousr]_\w{20,}/g,
   /\bsk-[\w-]{20,}/g,
   /\bxox[abp]-[\w-]{10,}/g,
