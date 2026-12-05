@@ -148,13 +148,17 @@ shell runner (`xargs`, `parallel`, `watch`, `source`, `eval`) or an expanded com
   and `git log bd` run or hand over `bd`; all of those are still refused.
 - **`cd` and `pushd`.** One operand and no option, as an element of a plain `&&` list: the line has
   at least one `&&`, no `;`, `||`, `|`, `&` or newline, and no `if`, loop, group, subshell or `!`.
-  No word `bd` may appear in a later command of the list, and every later command must be an
-  ordinary one: not a shell, `xargs`, `source` or `.`, and not a command word that is a path
-  (`./x`, `/x/y`, `x/y`) or an expansion. `cd bd && ls` passes. A lone `cd bd`, `cd bd; ls`,
-  `cd bd || ls`, `if true; then cd bd; fi`, `cd bd && bd close x`, `cd /missing/bd; bd close x`
-  and `cd /opt/bd && sh ./install.sh` are still refused, because a skipped, failed or
-  `CDPATH`-resolved `cd` leaves the next command in another directory, where a script or program
-  found there would run.
+  No word `bd` may appear in a later command of the list, and every later command must be on a
+  closed list of read-only commands: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `stat`, `file`, `tree`,
+  `du`, `grep`, `rg` (not with `--pre`, `--pre-glob` or `--hostname-bin`, which run a program), and
+  `git` in the exempt shapes above (`log`, `show`, `diff --no-ext-diff`, `status`, `ls-files`, with no
+  `-c`). Anything else keeps its refusal: a wrapper (`command`, `sudo`, `env`, `nohup`, `time`), a
+  shell, a build tool (`make`, `npm`), a path (`./x`, `/x/y`), an expansion or a variable assignment.
+  `cd bd && ls` and `cd bd && git status` pass. A lone `cd bd`, `cd bd; ls`, `cd bd || ls`,
+  `if true; then cd bd; fi`, `cd bd && bd close x`, `cd /missing/bd; bd close x`,
+  `cd /opt/bd && sh ./install.sh`, `cd /opt/bd && command sh ./install.sh` and
+  `cd /opt/bd && make` are still refused, because a skipped, failed or `CDPATH`-resolved `cd` leaves
+  the next command in another directory, where a script or program found there would run.
 
 A script is not exempt. `sh /opt/bd/install.sh`, `bash ./bd` and `zsh ./x.sh` with a `bd` word in the
 path are refused as main refuses them, because the lock cannot tell what the script runs; the refusal

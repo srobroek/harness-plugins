@@ -707,6 +707,7 @@ describe("compound commands", () => {
       "git -C /tmp status -- bd",
       "git ls-files -- bd",
       "cd bd && ls",
+      "cd bd && git status && rg foo",
       "cd ./bd && ls",
       "tar czf out.tgz ./bdx",
       "git log -- bd | head",
@@ -716,7 +717,7 @@ describe("compound commands", () => {
   })
 
   test("a script run by a shell is refused with the safe form for a script", async () => {
-    for (const command of ["sh /opt/bd/install.sh", `bash -e ${root}/scripts/bd/x.sh`, "zsh ./bd"]) {
+    for (const command of ["sh /opt/bd/install.sh", `bash -e ${root}/scripts/bd/x.sh`, "zsh ./bd", "/bin/sh /opt/bd/install.sh", "/usr/bin/bash ./bd"]) {
       const reason = await refusal(command)
       expect(reason, command).toContain(SCRIPT_FIX)
       expect(reason, command).toContain("the lock cannot see what a script runs")
@@ -725,6 +726,9 @@ describe("compound commands", () => {
     }
     expect(await refusal("sh -c 'bd close x'")).not.toContain(SCRIPT_FIX)
     expect(await refusal("sh -c 'bd close x'")).toContain("passed as shell source")
+    const inline = await refusal("/bin/sh -c 'bd close x'")
+    expect(inline).toContain("passed as shell source")
+    expect(inline).not.toContain(SCRIPT_FIX)
   })
 
   test("a plain unlocked embedded write is still serialised beside an exempt shape", async () => {
@@ -778,6 +782,13 @@ describe("compound commands", () => {
     ["cd /opt/bd && sh ./install.sh"],
     ["cd /opt/bd && ./install.sh"],
     ["cd /opt/bd && source ./env.sh"],
+    ["cd /opt/bd && command sh ./install.sh"],
+    ["cd /opt/bd && sudo ./install.sh"],
+    ["cd /opt/bd && env sh install.sh"],
+    ["cd /opt/bd && make"],
+    ["cd /opt/bd && rg --pre sh x"],
+    ["cd bd && git diff"],
+    ["cd bd && git commit -m x"],
     ["cd /opt/bd && ls && bash x/install.sh"],
     ["cd bd; ls"],
     ["cd /x/bd; ls"],

@@ -2661,19 +2661,6 @@ function bare(word) {
 function plainAndList(items) {
   return items.some((item) => item.kind === "operator" && item.operator === "&&") && items.every((item) => item.kind === "operator" ? item.operator === "&&" : !groupingWord(item.words[0]?.value ?? "") && item.words[0]?.value !== "!");
 }
-function laterCommandsOrdinary(items, index, source) {
-  return items.slice(index + 1).every((item) => {
-    if (item.kind !== "command")
-      return true;
-    const shape = shapeOf(item, source);
-    if (shape.kind !== "other")
-      return false;
-    const head = shape.head;
-    if (head === undefined)
-      return true;
-    return !head.expands && !head.value.includes("/") && SHELL_RUNNING[commandName(head)] !== true;
-  });
-}
 var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
 function groupingWord(word) {
   return word === "{" || word === "}" || COMPOUND_OPENERS[word] === true || COMPOUND_CLOSERS[word] === true;
@@ -2723,6 +2710,58 @@ function extDiffOption(word) {
   const name = word.split("=")[0] ?? "";
   return name.length >= 3 && name.startsWith("--") && "--ext-diff".startsWith(name);
 }
+var READ_ONLY_AFTER_CD = new Set(["cat", "du", "file", "grep", "head", "ls", "pwd", "rg", "stat", "tail", "tree", "wc"]);
+function rgRunsProgram(args) {
+  return args.some((word) => word.value.startsWith("--pre") || word.value.startsWith("--hostname-bin"));
+}
+function gitReadOnly(args, needPaths) {
+  let at = 0;
+  while (bare(args[at]) && args[at]?.value === "-C" && plain(args[at + 1]))
+    at += 2;
+  const subcommand = args[at];
+  if (!bare(subcommand))
+    return false;
+  const found = args.findIndex((word, index) => index > at && bare(word) && word.value === "--");
+  if (found < 0 && needPaths)
+    return false;
+  const dashes = found < 0 ? args.length : found;
+  const options = args.slice(at + 1, dashes);
+  if (args.slice(0, dashes).some((word) => bdWord(word) || word.value === "-c" || word.value.startsWith("--config-env")))
+    return false;
+  if (!needPaths && args.slice(dashes).some(bdWord))
+    return false;
+  const extDiff = options.some((word) => extDiffOption(word.value));
+  switch (subcommand.value) {
+    case "log":
+    case "show":
+      return !extDiff;
+    case "diff":
+      return !extDiff && options.some((word) => word.value === "--no-ext-diff");
+    case "status":
+    case "ls-files":
+      return true;
+    default:
+      return false;
+  }
+}
+function readOnlyAfterCd(shape) {
+  const { head, args, assignments } = shape;
+  if (!bare(head) || assignments.length > 0)
+    return false;
+  if (head.value === "git")
+    return gitReadOnly(args, false);
+  if (head.value === "rg" && rgRunsProgram(args))
+    return false;
+  return READ_ONLY_AFTER_CD.has(head.value);
+}
+function laterCommandsReadOnly(items, index, source) {
+  return items.slice(index + 1).every((item) => {
+    if (item.kind !== "command")
+      return true;
+    const shape = shapeOf(item, source);
+    return shape.kind === "other" && shape.head === item.words[0] && readOnlyAfterCd(shape);
+  });
+}
 function exemptNameOnly(shape, command, source, context) {
   const { head, args, assignments } = shape;
   if (!bare(head) || assignments.length > 0)
@@ -2734,40 +2773,15 @@ function exemptNameOnly(shape, command, source, context) {
   const name = head.value;
   if (name === "cd" || name === "pushd") {
     const dir = args[0];
-    if (!plainAndList(context.items) || !laterCommandsOrdinary(context.items, context.index, source))
+    if (!plainAndList(context.items) || !laterCommandsReadOnly(context.items, context.index, source))
       return false;
     if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-"))
       return false;
     const ends = [...command.words, ...command.redirects].map((word) => word.end);
     return !mentionsBd(source.slice(Math.max(...ends)));
   }
-  if (name === "git") {
-    let at = 0;
-    while (bare(args[at]) && args[at]?.value === "-C" && plain(args[at + 1]))
-      at += 2;
-    const subcommand = args[at];
-    if (!bare(subcommand))
-      return false;
-    const dashes = args.findIndex((word, index) => index > at && bare(word) && word.value === "--");
-    if (dashes < 0)
-      return false;
-    const options = args.slice(at + 1, dashes);
-    if (args.slice(0, dashes).some((word) => bdWord(word) || word.value === "-c" || word.value.startsWith("--config-env")))
-      return false;
-    const extDiff = options.some((word) => extDiffOption(word.value));
-    switch (subcommand.value) {
-      case "log":
-      case "show":
-        return !extDiff;
-      case "diff":
-        return !extDiff && options.some((word) => word.value === "--no-ext-diff");
-      case "status":
-      case "ls-files":
-        return true;
-      default:
-        return false;
-    }
-  }
+  if (name === "git")
+    return gitReadOnly(args, true);
   return false;
 }
 function launchOf(shape, command, source, context) {
@@ -2775,7 +2789,7 @@ function launchOf(shape, command, source, context) {
   if (problem === undefined || exemptNameOnly(shape, command, source, context))
     return;
   const { head, args } = shape;
-  const runsScript = head !== undefined && bare(head) && SCRIPT_SHELLS[head.value] === true && !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) && args.some((word) => !word.value.startsWith("-"));
+  const runsScript = head !== undefined && bare(head) && SCRIPT_SHELLS[basename3(head.value)] === true && !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) && args.some((word) => !word.value.startsWith("-"));
   return runsScript && "part" in problem ? { part: `the script given to \`${head.value}\` may run \`bd\`, and the lock cannot see what a script runs`, fix: SCRIPT_FIX } : problem;
 }
 function mainLaunchOf(shape, command, source) {

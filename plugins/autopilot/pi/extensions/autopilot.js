@@ -706,6 +706,7 @@ var SHELL_INTERPRETERS = {
   zsh: true
 };
 var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
+var READ_ONLY_AFTER_CD = new Set(["cat", "du", "file", "grep", "head", "ls", "pwd", "rg", "stat", "tail", "tree", "wc"]);
 function ageOf(path) {
   try {
     return Date.now() - statSync3(path).mtimeMs;

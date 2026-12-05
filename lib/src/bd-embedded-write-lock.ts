@@ -1286,22 +1286,6 @@ function plainAndList(items: ShellScan["items"]): boolean {
   )
 }
 
-/**
- * Whether every command after `index` in the list is an ordinary command: not a shell, a shell runner, `source`
- * or `.`, and its command word is not a path (`./x`, `/x/y`, `x/y`) or an expansion. After a `cd` into a
- * directory that holds a `bd` word, only an ordinary command is known not to run something found there.
- */
-function laterCommandsOrdinary(items: ShellScan["items"], index: number, source: string): boolean {
-  return items.slice(index + 1).every((item) => {
-    if (item.kind !== "command") return true
-    const shape = shapeOf(item, source)
-    if (shape.kind !== "other") return false
-    const head = shape.head
-    if (head === undefined) return true
-    return !head.expands && !head.value.includes("/") && SHELL_RUNNING[commandName(head)] !== true
-  })
-}
-
 /** Where an exempt command sits: its command line's items and its place in them. */
 type ExemptContext = { items: ShellScan["items"]; index: number }
 
@@ -1354,6 +1338,69 @@ function extDiffOption(word: string): boolean {
   return name.length >= 3 && name.startsWith("--") && "--ext-diff".startsWith(name)
 }
 
+/** The commands that may follow an exempt `cd` in its `&&` list: they read and print, and never run an operand. */
+const READ_ONLY_AFTER_CD = new Set(["cat", "du", "file", "grep", "head", "ls", "pwd", "rg", "stat", "tail", "tree", "wc"])
+
+/** `rg` options that run a program: `--pre` (and `--pre-glob`, which goes with it) and `--hostname-bin`. */
+function rgRunsProgram(args: readonly ShellWord[]): boolean {
+  return args.some((word) => word.value.startsWith("--pre") || word.value.startsWith("--hostname-bin"))
+}
+
+/**
+ * Whether `args` are those of a `git` command in an exempt read-only shape: an optional `-C <dir>`, then `log` or
+ * `show` without `--ext-diff`, `diff` with `--no-ext-diff` and without `--ext-diff`, or `status` or `ls-files`, with
+ * no `-c` or `--config-env`. A `bd` word is allowed only after a literal `--`. With `needPaths` the command must
+ * have that `--` (the shape `git log -- bd`); without it, a `--` is optional and no `bd` word may appear at all.
+ */
+function gitReadOnly(args: readonly ShellWord[], needPaths: boolean): boolean {
+  let at = 0
+  while (bare(args[at]) && args[at]?.value === "-C" && plain(args[at + 1])) at += 2
+  const subcommand = args[at]
+  if (!bare(subcommand)) return false
+  const found = args.findIndex((word, index) => index > at && bare(word) && word.value === "--")
+  if (found < 0 && needPaths) return false
+  const dashes = found < 0 ? args.length : found
+  const options = args.slice(at + 1, dashes)
+  if (args.slice(0, dashes).some((word) => bdWord(word) || word.value === "-c" || word.value.startsWith("--config-env"))) return false
+  if (!needPaths && args.slice(dashes).some(bdWord)) return false
+  const extDiff = options.some((word) => extDiffOption(word.value))
+  switch (subcommand.value) {
+    case "log":
+    case "show":
+      return !extDiff
+    case "diff":
+      return !extDiff && options.some((word) => word.value === "--no-ext-diff")
+    case "status":
+    case "ls-files":
+      return true
+    default:
+      return false
+  }
+}
+
+/** Whether a command is on the closed list of read-only commands that may follow an exempt `cd`: see {@link READ_ONLY_AFTER_CD}, and `git` in an exempt shape. */
+function readOnlyAfterCd(shape: OtherShape): boolean {
+  const { head, args, assignments } = shape
+  if (!bare(head) || assignments.length > 0) return false
+  if (head.value === "git") return gitReadOnly(args, false)
+  if (head.value === "rg" && rgRunsProgram(args)) return false
+  return READ_ONLY_AFTER_CD.has(head.value)
+}
+
+/**
+ * Whether every command after `index` in the list is on the closed list of read-only commands. After a `cd` into a
+ * directory that holds a `bd` word, anything else (a wrapper, a shell, a path, a build tool) may run something
+ * found there, so it keeps its refusal.
+ */
+function laterCommandsReadOnly(items: ShellScan["items"], index: number, source: string): boolean {
+  return items.slice(index + 1).every((item) => {
+    if (item.kind !== "command") return true
+    const shape = shapeOf(item, source)
+    // The command word must be the item's first word: a prefix such as `time` or `!` is not a read-only command.
+    return shape.kind === "other" && shape.head === item.words[0] && readOnlyAfterCd(shape)
+  })
+}
+
 /**
  * The only places the lock lets a `bd` word in a simple command's operands or shell source pass, consulted only
  * after the rest of the lock has decided to refuse that command. Each is a shape in which the word is a path or
@@ -1367,8 +1414,8 @@ function extDiffOption(word: string): boolean {
  *    `diff` with `--no-ext-diff` and without `--ext-diff`, `status` and `ls-files`. `blame`, `checkout`,
  *    `restore`, `add`, `rm`, `mv` and `grep` can run filters or a pager on the paths and are not exempt.
  * 2. `cd <dir>` or `pushd <dir>` with one operand and no option, as an element of a plain `&&` list (see
- *    {@link plainAndList}), when no `bd` word appears later in the line and every later command is an
- *    ordinary one ({@link laterCommandsOrdinary}).
+ *    {@link plainAndList}), when no `bd` word appears later in the line and every later command is on the
+ *    closed list of read-only commands ({@link laterCommandsReadOnly}).
  *
  * A script (`sh /opt/bd/install.sh`) is not exempt: the lock cannot tell what it runs, so it keeps its
  * refusal, and nothing here touches the filesystem.
@@ -1384,34 +1431,12 @@ function exemptNameOnly(shape: OtherShape, command: SimpleCommand, source: strin
   const name = head.value
   if (name === "cd" || name === "pushd") {
     const dir = args[0]
-    if (!plainAndList(context.items) || !laterCommandsOrdinary(context.items, context.index, source)) return false
+    if (!plainAndList(context.items) || !laterCommandsReadOnly(context.items, context.index, source)) return false
     if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-")) return false
     const ends = [...command.words, ...command.redirects].map((word) => word.end)
     return !mentionsBd(source.slice(Math.max(...ends)))
   }
-  if (name === "git") {
-    let at = 0
-    while (bare(args[at]) && args[at]?.value === "-C" && plain(args[at + 1])) at += 2
-    const subcommand = args[at]
-    if (!bare(subcommand)) return false
-    const dashes = args.findIndex((word, index) => index > at && bare(word) && word.value === "--")
-    if (dashes < 0) return false
-    const options = args.slice(at + 1, dashes)
-    if (args.slice(0, dashes).some((word) => bdWord(word) || word.value === "-c" || word.value.startsWith("--config-env"))) return false
-    const extDiff = options.some((word) => extDiffOption(word.value))
-    switch (subcommand.value) {
-      case "log":
-      case "show":
-        return !extDiff
-      case "diff":
-        return !extDiff && options.some((word) => word.value === "--no-ext-diff")
-      case "status":
-      case "ls-files":
-        return true
-      default:
-        return false
-    }
-  }
+  if (name === "git") return gitReadOnly(args, true)
   return false
 }
 
@@ -1424,7 +1449,7 @@ function launchOf(shape: OtherShape, command: SimpleCommand, source: string, con
   const runsScript =
     head !== undefined &&
     bare(head) &&
-    SCRIPT_SHELLS[head.value] === true &&
+    SCRIPT_SHELLS[basename(head.value)] === true &&
     !args.some((word) => /^-[A-Za-z]*[cs][A-Za-z]*$/u.test(word.value)) &&
     args.some((word) => !word.value.startsWith("-"))
   return runsScript && "part" in problem
