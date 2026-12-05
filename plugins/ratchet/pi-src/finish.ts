@@ -44,11 +44,11 @@ export function parseRemote(remoteUrl: string): { host: string; path: string; sc
 }
 
 /** The host the forge CLI is bound to, or why it cannot be named without ambiguity. */
-export function forgeHost(p: { host: string; scheme: string; port?: string }, forge: Forge): { ok: true; host: string } | { ok: false; reason: string } {
+export function forgeHost(p: { host: string; scheme: string; port?: string }, _forge: Forge): { ok: true; host: string } | { ok: false; reason: string } {
   if (p.scheme === "http") return { ok: false, reason: `the remote uses plain http on ${p.host}; the forge CLI host cannot be named unambiguously` }
   if (p.scheme === "https") return { ok: true, host: p.port ? `${p.host}:${p.port}` : p.host }
-  // ssh, git or scp form: the port is the ssh port, not the web port.
-  if (p.port && !(forge === "gh" && p.host === "github.com")) return { ok: false, reason: `the remote ${p.host} uses ssh port ${p.port}, so the web host of the forge cannot be told; use an https remote` }
+  // ssh, git or scp form: the port is the ssh port, not the web port. Port 22 is the ssh default, so it names nothing.
+  if (p.port && p.port !== "22") return { ok: false, reason: `the remote ${p.host} uses ssh port ${p.port}, so the web host of the forge cannot be told; use an https remote` }
   return { ok: true, host: p.host }
 }
 
@@ -165,6 +165,8 @@ export function openPullRequest(o: PrOptions): PrOutcome {
   const moved = o.sha ? tipMismatch(o.runner, o.repo, o.branch, o.sha) : undefined
   if (moved) return { status: "skipped", detail: `${moved}; nothing was pushed` }
   // origin has exactly one push destination (checked above), so the explicit refspec writes the measured commit there and nowhere else.
+  // A retry pushes the same commit again, without force, through origin's own push transport: a remote that already
+  // holds it is unchanged, and a branch that moved elsewhere rejects the push, so nothing is opened from it.
   const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo)
   if (pushed.code !== 0) return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` }
   o.onPushed?.()

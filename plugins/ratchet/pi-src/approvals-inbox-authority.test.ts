@@ -96,6 +96,39 @@ describe("Inbox approval and the in-memory authority", () => {
     expect(deps.authority.verify("ia4", "run")).toBeUndefined()
     expect(launched).toHaveLength(0)
   })
+  test("726b.2#4: a late pilot Approve after the run finished runs no pilot and records nothing", async () => {
+    let finish = () => {}
+    const { run, deps, launched } = setup("ia5", "Approve", () => finish())
+    const pilotBefore = run.state().pilot
+    finish = () => {
+      const s = run.state()
+      s.phase = "finished"
+      run.save(s)
+    }
+    const out = await run.pilot(ctx as never)
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("late answer is ignored")
+    expect(deps.authority.verify("ia5", "pilot")).toBeUndefined()
+    expect(run.state().pilot).toEqual(pilotBefore)
+    expect(launched).toHaveLength(0)
+  })
+  test("726b.2#4: an Approve for this setup while another setup was approved meanwhile is refused", async () => {
+    let approveOther = () => {}
+    const { run, deps, launched } = setup("ia6", "Approve", () => approveOther())
+    approveOther = () => {
+      // Another session approved a different setup key and started the run while the question was open.
+      const s = run.state()
+      s.phase = "running"
+      s.approval = { key: "f".repeat(64), atMs: 1 }
+      run.save(s)
+    }
+    const out = await run.approve(ctx as never)
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("differs from the one this run was approved with")
+    expect(run.state().approval?.key).toBe("f".repeat(64))
+    expect(deps.authority.verify("ia6", "run")).toBeUndefined()
+    expect(launched).toHaveLength(0)
+  })
   test("after a reload the Inbox is asked again, and its answer restores the approval without a new baseline", async () => {
     const { run, deps, launched } = setup("ia3", "Approve")
     await run.approve(ctx as never)
