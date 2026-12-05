@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { devNull, tmpdir } from "node:os"
 import { join } from "node:path"
-import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent"
+import { createEventBus, type ExtensionAPI, type ExtensionToolContext } from "@earendil-works/pi-coding-agent"
+import { type AutopilotDecision, type AutopilotLandRequest, answerAutopilotAuthorize } from "@srobroek/opencode-lib/autopilot-authorize"
 import { TOOL_FIRST_LINE } from "../../../scripts/check-descriptions.ts"
 import { type CliResult, type CliRunner, runCli, SAFE_GIT_ARGS } from "../opencode/src/forge-adapter.ts"
 import { LAND_INPUT, LAND_OUTPUT, landDescription } from "../opencode/src/land-tool.ts"
@@ -449,6 +450,74 @@ describe("merging an open PR", () => {
     expect(merges).toHaveLength(1)
     expect(merges[0]).toEqual(expect.arrayContaining(["gh", "pr", "merge", "--squash", "--match-head-commit", f.head]))
     expect(existsSync(result.output.receiptPath as string)).toBe(true)
+  })
+})
+
+describe("a running autopilot on the event bus", () => {
+  const SESSION = "lead-session"
+  /** A context of the pi session `SESSION`. */
+  const inSession = (ctx: ExtensionToolContext) => ({ ...ctx, sessionManager: { getSessionId: () => SESSION } }) as unknown as ExtensionToolContext
+  /** A bus whose answerer records each request and gives `decision`. */
+  const answering = (decision: AutopilotDecision) => {
+    const events = createEventBus()
+    const seen: AutopilotLandRequest[] = []
+    answerAutopilotAuthorize(events, async (request) => {
+      seen.push(request)
+      return decision
+    })
+    return { events, seen }
+  }
+
+  test("an allow merges that exact PR and head with no dialog", async () => {
+    const f = squashMerged("autopilot-allow")
+    const fake = forge(f, { open: true })
+    const bus = answering({ effect: "allow" })
+    const asked: Asked = []
+    const result = await call(landTool({ ...deps(f, fake.run), events: bus.events, approvals: new ApprovalStore() }), { pr: 17, expectHeadSha: f.head }, inSession(context(f.main, { answer: false }, asked)))
+    expect(result.output).toMatchObject({ ok: true, mergeSha: f.merge })
+    expect(asked).toEqual([])
+    expect(bus.seen).toEqual([
+      { sessionID: SESSION, host: "github.com", resource: "owner/repo#17", head: f.head, merge: "squash", setupAutoDelete: false, approvalVerified: false, checksVerified: false },
+    ])
+    expect(fake.merges()[0]).toEqual(expect.arrayContaining(["--match-head-commit", f.head]))
+  })
+
+  test("a deny refuses with autopilot's message, opens no dialog and issues no merge", async () => {
+    const f = squashMerged("autopilot-deny")
+    const fake = forge(f, { open: true })
+    const bus = answering({ effect: "deny", message: "not granted" })
+    const asked: Asked = []
+    const result = await call(landTool({ ...deps(f, fake.run), events: bus.events, approvals: new ApprovalStore() }), { pr: 17, expectHeadSha: f.head }, inSession(context(f.main, { answer: true }, asked)))
+    expect(result.output.ok).toBe(false)
+    expect(result.output.reason as string).toContain("autopilot: not granted")
+    expect(asked).toEqual([])
+    expect(fake.merges()).toEqual([])
+    expect(receiptFiles(f)).toEqual([])
+  })
+
+  test("with no run armed (none), or no bus, the user is asked as before", async () => {
+    const f = squashMerged("autopilot-none")
+    const fake = forge(f, { open: true })
+    const bus = answering({ effect: "none" })
+    const asked: Asked = []
+    const result = await call(landTool({ ...deps(f, fake.run), events: bus.events, approvals: new ApprovalStore() }), { pr: 17, expectHeadSha: f.head }, inSession(context(f.main, { answer: false }, asked)))
+    expect(bus.seen).toHaveLength(1)
+    expect(asked).toHaveLength(1)
+    expect(result.output.reason as string).toContain("declined")
+    const request = { host: "github.com", resource: "o/r#1", forge: "github" as const, head: "a".repeat(40), merge: "squash" as const, setupAutoDelete: false }
+    const quiet = { events: undefined, sessionID: SESSION, approvalVerified: true, checksVerified: true }
+    const headless = context(f.main, null)
+    await expect(authorizer(headless, undefined, true, new ApprovalStore(), undefined, quiet)(request)).rejects.toThrow(/no UI/)
+  })
+
+  test("a PR whose head is not expectHeadSha is refused before autopilot is asked", async () => {
+    const f = squashMerged("autopilot-wrong-head")
+    const fake = forge(f, { open: true })
+    const bus = answering({ effect: "allow" })
+    const result = await call(landTool({ ...deps(f, fake.run), events: bus.events, approvals: new ApprovalStore() }), { pr: 17, expectHeadSha: "b".repeat(40) }, inSession(context(f.main, null)))
+    expect(result.output.ok).toBe(false)
+    expect(bus.seen).toEqual([])
+    expect(fake.merges()).toEqual([])
   })
 })
 

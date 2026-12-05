@@ -9,13 +9,13 @@ import { MERGE_METHODS } from "./policy.ts"
 
 export const STATUS_DESCRIPTION =
   "Autopilot run state: rebuilds it from beads, git, child sessions and the journal, evaluates stop conditions.\n" +
-  'action "status" (default) reports; "arm" ends setup with the answered values and returns the tick automation to create; ' +
+  'action "status" (default) reports; "arm" ends setup with the answered values and returns the tick automation to create (on a running run it changes only the budget and until); ' +
   '"tick" is what the automation calls; "fallback" starts the in-process timer when automation_create failed; "stop" ends the run, writes summary.md and the handoff bead.'
 
 /** The status description where the plugin's own timer ticks the run (pi has no automations). */
 export const TIMER_STATUS_DESCRIPTION =
   "Autopilot run state: rebuilds it from beads, git and the journal, evaluates stop conditions.\n" +
-  'action "status" (default) reports; "arm" ends setup with the answered values and starts the 4-minute tick; ' +
+  'action "status" (default) reports; "arm" ends setup with the answered values and starts the 4-minute tick (on a running run it changes only the budget and until); ' +
   '"tick" is what the tick calls; "fallback" restarts the tick; "stop" ends the run, writes summary.md and the handoff bead.'
 
 export const LOG_DESCRIPTION = "Append one validated entry (decision, blocker, issue, ambiguity, stop, progress, action) to the autopilot journal."

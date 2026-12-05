@@ -10,6 +10,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { type AutopilotDecision, answerAutopilotAuthorize } from "@srobroek/opencode-lib/autopilot-authorize"
 import type { Warn } from "@srobroek/opencode-lib/host-log"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import { Autopilot, type AutopilotHost, type Deps, type HostStorage, type PermissionEvaluation } from "../shared/autopilot.ts"
@@ -173,6 +174,16 @@ export function setupAutopilotPi(pi: ExtensionAPI, deps: AutopilotPiDeps = {}): 
     }
   }
 
+  /**
+   * delivery_land's question before its merge dialog, on this process's event bus. Storage that cannot be read
+   * denies: an unattended run may be waiting behind it.
+   */
+  answerAutopilotAuthorize(pi.events, async (request): Promise<AutopilotDecision> => {
+    const failure = (await refreshed()) ?? unavailable
+    if (failure !== undefined) return { effect: "deny", message: failure }
+    return pilot.landDecision(request)
+  })
+
   pi.on("session_start", async (_event, ctx) => {
     track(ctx)
     try {
@@ -226,7 +237,9 @@ export function setupAutopilotPi(pi: ExtensionAPI, deps: AutopilotPiDeps = {}): 
     description: COMMAND_DESCRIPTION,
     handler: async (args, ctx) => {
       track(ctx)
-      const text = await pilot.command(sessionOf(ctx), args)
+      // Only a person at pi's own terminal types here: an RPC client (how a subagent runs) or print mode may be a program.
+      const attended = ctx.hasUI && ctx.mode === "tui"
+      const text = await pilot.command(sessionOf(ctx), args, attended)
       sendPrompt(pi, text)
     },
   })

@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto"
 import { lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
+import type { AutopilotDecision, AutopilotLandRequest } from "@srobroek/opencode-lib/autopilot-authorize"
 import { withEmbeddedWriteLock } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import { ledgerEnv } from "@srobroek/opencode-lib/beads-ledger"
 import { readBoundedBytes } from "@srobroek/opencode-lib/bounded-read"
@@ -177,6 +178,15 @@ export function parseId(stdout: string): string | undefined {
 
 type Armed = { runId: string; root: string }
 
+/**
+ * A `--allow merge` that the user typed in this process's own terminal, held only in memory. It covers
+ * delivery_land merges of that one run in that session, once the run is armed and until its budget ends.
+ * No file or environment variable sets it, so a subagent process cannot mint or replay one.
+ */
+type LandGrant = { runId: string; root: string; armed: boolean; deadline?: number }
+
+const FULL_HEAD = /^[0-9a-f]{40}$/
+
 /** The permission hook's payload. */
 export type PermissionEvaluation = { sessionID: string; action: string; resources: ReadonlyArray<string>; effect: "allow" | "deny" | "ask"; message?: string }
 
@@ -290,6 +300,18 @@ export function applySetup(options: RunOptions, setup: StatusInput["setup"]): Ru
   return next
 }
 
+/** The setup fields of `setup` that differ from a running run's armed `options`; those may not change mid-run. */
+export function fixedSetupChanges(options: RunOptions, setup: NonNullable<StatusInput["setup"]>): string[] {
+  const sameSet = (a: readonly string[], b: readonly string[]) => [...new Set(a)].sort().join() === [...new Set(b)].sort().join()
+  const changed: Array<[string, boolean]> = [
+    ["scope", setup.scope !== undefined && setup.scope !== options.scope],
+    ["full", setup.full !== undefined && setup.full !== options.full],
+    ["lanes", setup.lanes !== undefined && setup.lanes !== options.lanes],
+    ["allow", setup.allow !== undefined && !sameSet(setup.allow, options.allow ?? [])],
+  ]
+  return changed.filter(([, differs]) => differs).map(([field]) => field)
+}
+
 /** The prompt `/autopilot` sends to start the setup round; `askFallback` names the host's way to ask without parley. */
 export function setupPrompt(runId: string, invocation: Extract<Invocation, { kind: "start" }>, askFallback: string): string {
   const given = JSON.stringify(invocation.options)
@@ -320,6 +342,8 @@ export class Autopilot {
   readonly #reported = new Set<string>()
   /** Storage reads that failed, by run and what was read; cleared when the same read works again. Surfaced by status. */
   readonly #storageIssues = new Map<string, Map<string, string>>()
+  /** The in-memory `--allow merge` grants for delivery_land, by the session that started the run. */
+  readonly #landGrants = new Map<string, LandGrant>()
 
   constructor(
     readonly host: AutopilotHost,
@@ -450,6 +474,7 @@ export class Autopilot {
 
   async #disarm(sessionID: string): Promise<void> {
     this.armed.delete(sessionID)
+    this.#landGrants.delete(sessionID)
     this.#ticks.stop(sessionID)
     await this.host.storage.remove(`armed/${sessionID}`)
   }
@@ -601,16 +626,20 @@ export class Autopilot {
 
   // --- commands -------------------------------------------------------------------------------
 
-  async command(sessionID: string, text: string): Promise<string> {
+  /**
+   * `attended` says the host proved the command came from a person at this process's own terminal (pi's
+   * TUI); only then does `--allow merge` on the command line also grant delivery_land merges.
+   */
+  async command(sessionID: string, text: string, attended = false): Promise<string> {
     try {
-      return await this.#command(sessionID, text)
+      return await this.#command(sessionID, text, attended)
     } catch (error) {
       if (error instanceof RunFileError || error instanceof RunLockBusy) return `autopilot: could not read or update the run: ${errorText(error)}`
       throw error
     }
   }
 
-  async #command(sessionID: string, text: string): Promise<string> {
+  async #command(sessionID: string, text: string, attended: boolean): Promise<string> {
     const invocation = parseInvocation(text)
     const directory = await this.#sessionDirectory(sessionID)
     const root = await autopilotRoot(directory, this.#run)
@@ -626,6 +655,8 @@ export class Autopilot {
         dir.create()
         await dir.writeState(undefined, newRunState({ runId, sessionID, directory, options: invocation.options, scope: classifyScope(invocation.options.scope), now }))
         await this.#arm(sessionID, { runId, root })
+        if (attended && invocation.options.allow?.includes("merge") === true) this.#landGrants.set(sessionID, { runId, root, armed: false })
+        else this.#landGrants.delete(sessionID)
         return setupPrompt(runId, invocation, this.host.profile.askFallback)
       }
       case "stop": {
@@ -635,6 +666,7 @@ export class Autopilot {
           const state = dir.readState()
           if (!state) return undefined
           if (state.phase === "running" || state.phase === "setup") await dir.writeState(state, { ...state, stopRequested: true })
+          this.#landGrants.delete(sessionID)
           return state.runId
         })
         if (runId === undefined) return "autopilot: no run in this session."
@@ -655,6 +687,8 @@ export class Autopilot {
             return { ok: false, message: `autopilot: run ${state.runId} already stopped (${state.stopReason}); start a new one.` }
           for (const [other, armed] of this.armed) if (armed.runId === state.runId && other !== sessionID) await this.#disarm(other)
           const resumed = await dir.writeState(state, { ...state, sessionID, phase: "running", tick: { kind: timer ? "fallback" : "none", token: randomUUID() } })
+          // A resumed run's grants come from its state file, so they never cover delivery_land.
+          this.#landGrants.delete(sessionID)
           await this.#arm(sessionID, { runId: state.runId, root })
           return { ok: true, state: resumed, ...(state.tick.automationId ? { previous: state.tick.automationId } : {}) }
         })
@@ -815,18 +849,31 @@ export class Autopilot {
   async #armRun(dir: RunDir, state: RunState, input: StatusInput): Promise<Record<string, unknown>> {
     const timer = this.host.profile.ticks === "timer"
     if (state.phase === "running") {
-      let current = state
+      const extended = await this.#extendRun(dir, state, input.setup)
+      if ("error" in extended) return extended
+      let current = extended.state
+      if (extended.changed) this.#armLandGrant(current)
+      const budget = extended.changed ? { deadline: current.deadline === undefined ? null : new Date(current.deadline).toISOString(), until: current.options.until ?? null } : {}
       if (timer) {
-        if (state.tick.kind !== "fallback" || state.tick.token === undefined) current = await dir.writeState(state, { ...state, tick: { kind: "fallback", token: state.tick.token ?? randomUUID() } })
+        if (current.tick.kind !== "fallback" || current.tick.token === undefined)
+          current = await dir.writeState(current, { ...current, tick: { kind: "fallback", token: current.tick.token ?? randomUUID() } })
         this.#startFallback(current.sessionID, current.tick.token)
-        return { ok: true, phase: "running", tick: "timer", every: TICK_MS }
+        return { ok: true, phase: "running", tick: "timer", every: TICK_MS, ...budget }
       }
-      if (input.automation_id || state.tick.token === undefined)
-        current = await dir.writeState(state, {
-          ...state,
-          tick: { ...state.tick, token: state.tick.token ?? randomUUID(), ...(input.automation_id ? { kind: "automation" as const, automationId: input.automation_id } : {}) },
+      if (input.automation_id || current.tick.token === undefined)
+        current = await dir.writeState(current, {
+          ...current,
+          tick: { ...current.tick, token: current.tick.token ?? randomUUID(), ...(input.automation_id ? { kind: "automation" as const, automationId: input.automation_id } : {}) },
         })
-      return { ok: true, phase: "running", automation: automationRequest(current.runId, current.deadline, bindingOf(current)) }
+      return {
+        ok: true,
+        phase: "running",
+        ...budget,
+        automation: automationRequest(current.runId, current.deadline, bindingOf(current)),
+        ...(extended.changed && current.tick.automationId
+          ? { next: `The budget changed: delete the tick automation ${current.tick.automationId}, create this one, then call autopilot_status with action "arm" and its automation_id.` }
+          : {}),
+      }
     }
     if (state.phase !== "setup") return { error: `run is ${state.phase}` }
     const options = applySetup(state.options, input.setup)
@@ -849,6 +896,7 @@ export class Autopilot {
     }
     const first = tick(next, await this.snapshot(next, dir))
     const armed = await dir.writeState(state, { ...first.state, ticks: 0, idleTicks: 0 })
+    this.#armLandGrant(armed)
     dir.append({ ts: new Date(now).toISOString(), type: "action", summary: `armed: ${JSON.stringify(next.options)}` })
     if (timer) {
       this.#startFallback(armed.sessionID, armed.tick.token)
@@ -864,11 +912,121 @@ export class Autopilot {
   }
 
   /**
+   * `arm` on a running run: the budget (`for` or `until_time`, from now) and the `until` condition may change, so a
+   * user can extend a run without stopping it. The rest of the setup is fixed while the run is armed: a field that
+   * differs from the armed value refuses the call and changes nothing, so a grant cannot widen mid-run. A field
+   * repeated with its armed value is accepted.
+   */
+  async #extendRun(dir: RunDir, state: RunState, setup: StatusInput["setup"]): Promise<{ state: RunState; changed: boolean } | { error: string }> {
+    if (!setup) return { state, changed: false }
+    const armed = state.options
+    const fixed = fixedSetupChanges(armed, setup)
+    if (setup.ledger !== undefined && setup.ledger.trim() !== "") {
+      const ledger = resolveLedger({ explicit: setup.ledger, scope: state.scope, directory: state.directory }, this.#ledgers)
+      if (!ledger.ok || ledger.ledger !== state.ledger) fixed.push("ledger")
+    }
+    if (fixed.length)
+      return { error: `run ${state.runId} is running: only the budget (for, until_time) and until can change; ${fixed.join(", ")} differ from the armed values. Stop the run and start a new one to change them.` }
+    const budgetGiven = Boolean(setup.for || setup.until_time)
+    const options = applySetup(armed, { ...(setup.for ? { for: setup.for } : {}), ...(setup.until_time ? { until_time: setup.until_time } : {}), ...(setup.until !== undefined ? { until: setup.until } : {}) })
+    if ("error" in options) return options
+    const now = this.#now()
+    const deadline = !budgetGiven ? state.deadline : options.forMs !== undefined ? now + options.forMs : options.untilTime !== undefined ? deadlineAt(options.untilTime, now) : state.deadline
+    const until = options.until
+    if (deadline === state.deadline && until === armed.until) return { state, changed: false }
+    const { deadline: _dropped, ...rest } = state
+    const { forMs: _for, untilTime: _clock, ...kept } = armed
+    const budget = budgetGiven ? options : armed
+    const nextOptions: RunState["options"] = {
+      ...kept,
+      ...(until !== undefined ? { until } : {}),
+      ...(budget.forMs !== undefined ? { forMs: budget.forMs } : {}),
+      ...(budget.untilTime !== undefined ? { untilTime: budget.untilTime } : {}),
+    }
+    const next: RunState = { ...rest, options: nextOptions, ...(deadline !== undefined ? { deadline } : {}) }
+    const written = await dir.writeState(state, next)
+    const when = (at: number | undefined) => (at === undefined ? "none" : new Date(at).toISOString())
+    dir.append({
+      ts: new Date(now).toISOString(),
+      type: "action",
+      summary: `budget changed while running: deadline ${when(state.deadline)} -> ${when(deadline)}${until !== armed.until ? `, until ${JSON.stringify(until ?? "")}` : ""}`,
+    })
+    return { state: written, changed: true }
+  }
+
+  /**
+   * Carry an arm into the session's in-memory delivery_land grant: it starts to count once the run is armed, keeps
+   * the deadline this process computed, and is dropped when the armed grants lack merge.
+   */
+  #armLandGrant(state: RunState): void {
+    const grant = this.#landGrants.get(state.sessionID)
+    if (grant === undefined || grant.runId !== state.runId) return
+    if (!state.options.allow.includes("merge")) {
+      this.#landGrants.delete(state.sessionID)
+      return
+    }
+    const { deadline: _old, ...kept } = grant
+    this.#landGrants.set(state.sessionID, { ...kept, armed: true, ...(state.deadline !== undefined ? { deadline: state.deadline } : {}) })
+  }
+
+  /**
+   * delivery_land's question before its merge dialog on pi. Outside a run the answer is `none` and the tool asks
+   * the user. In a run it is `allow` only for the run this process started in the same session from its own
+   * terminal with `--allow merge` (the in-memory grant), while that run is running and within its budget, and only
+   * for a merge of one exact head that the landing required approval and green checks for. Anything else is
+   * denied and journaled as a blocker, so no dialog waits for a user who is not there.
+   */
+  async landDecision(request: AutopilotLandRequest): Promise<AutopilotDecision> {
+    const outcome = await this.#hookOutcome(request.sessionID)
+    if (!outcome) return { effect: "none" }
+    const asked = `${request.host}/${request.resource}@${request.head}`.slice(0, 300)
+    const deny = (dirs: readonly RunDir[], why: string): AutopilotDecision => {
+      for (const dir of dirs) {
+        try {
+          dir.append({ ts: new Date(this.#now()).toISOString(), type: "blocker", summary: "delivery_land merge denied", evidence: `${asked}: ${why}`.slice(0, 300) })
+        } catch (error) {
+          this.#warn("could not journal a denied delivery_land", { run: dir.runId, error: errorText(error) })
+        }
+      }
+      return { effect: "deny", message: `autopilot refused delivery_land of ${asked} while the run is unattended: ${why}; logged as a blocker for the user` }
+    }
+    if ("unknown" in outcome) return deny(outcome.unknown, "the session lineage could not be read")
+    const { running } = outcome
+    if (!running.state) return deny([running.dir], `the run state is unreadable (${running.unreadable})`)
+    const refusal = this.#landRefusal(request, running.lead, running.dir, running.state)
+    if (refusal !== undefined) return deny([running.dir], refusal)
+    try {
+      running.dir.append({ ts: new Date(this.#now()).toISOString(), type: "action", summary: "delivery_land merge allowed under --allow merge", evidence: asked })
+    } catch (error) {
+      // An allow that cannot be journaled is not given: the record is what the user reviews.
+      return { effect: "deny", message: `autopilot could not journal the delivery_land merge of ${asked} (${errorText(error)})` }
+    }
+    return { effect: "allow" }
+  }
+
+  /** Why the run does not cover `request`, or undefined when its in-memory grant does. */
+  #landRefusal(request: AutopilotLandRequest, lead: string, dir: RunDir, state: RunState): string | undefined {
+    const grant = this.#landGrants.get(request.sessionID)
+    if (lead !== request.sessionID) return "the run was armed by another session, and only the session that typed --allow merge can grant this merge"
+    if (grant === undefined || grant.runId !== dir.runId || grant.root !== dir.root || !grant.armed)
+      return "this run was not started with --allow merge from this pi session's terminal"
+    if (state.phase !== "running" || state.stopRequested === true) return "the run is stopping"
+    if (!state.options.allow.includes("merge")) return "the run's grants do not include merge"
+    if (grant.deadline !== undefined && this.#now() >= grant.deadline) return `the run's budget ended at ${new Date(grant.deadline).toISOString()}`
+    if (request.merge === null) return "only a merge is granted, not a landing that writes no merge"
+    if (request.setupAutoDelete) return "the merge grant does not cover enabling deletion-on-merge"
+    if (!FULL_HEAD.test(request.head)) return `the head ${JSON.stringify(request.head)} is not one full commit id`
+    if (!request.approvalVerified || !request.checksVerified) return "the landing did not require an approval and green checks for this head (requireApproval and requireGreenChecks)"
+    return undefined
+  }
+
+  /**
    * Decide the stop: move to `stopping` with the stop entry journaled and the journal length the
    * artifacts will render, then write them. Callers hold the run lock, and `autopilot_log` takes
    * the same lock, so an entry is either in that snapshot or written after the stop was decided.
    */
   async #beginStop(dir: RunDir, state: RunState, reason: string): Promise<Record<string, unknown>> {
+    this.#landGrants.delete(state.sessionID)
     const now = this.#now()
     const fresh = await this.#readBeads(state)
     const beads = fresh.ok ? countBeads(fresh, state.scope) : state.beads

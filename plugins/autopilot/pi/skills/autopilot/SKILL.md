@@ -136,6 +136,13 @@ returns a refusal in these cases:
 - A required check is not green, the tool cannot read branch protection or
   rulesets, or the base branch uses a merge queue. Log a blocker and park the item.
 
+A base branch with a merge queue lands through `delivery_land` instead. Pass
+`expectHeadSha`, and set `requireApproval` and `requireGreenChecks` to true. The
+run lets it merge without a dialog only when the user typed `--allow merge` on
+the `/autopilot` command line in this terminal. A grant given only in the setup
+answers, or a resumed run, does not cover it. Any other land is refused and
+logged; park that item.
+
 When the tool says merged, report the merge. The
 tool re-reads the PR to confirm the merge. A deployment (stack create, update or delete) needs
 `--allow deploy`.

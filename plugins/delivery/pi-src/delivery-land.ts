@@ -13,6 +13,7 @@
 // land: the result's `next` names `delivery_cleanup`. OMP's approval mode may ask before the call too.
 
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { type AuthorizeEvents, autopilotDecision } from "@srobroek/opencode-lib/autopilot-authorize"
 import { metadataOf } from "../opencode/src/cleanup-tool.ts"
 import { type CliRunner, runCli } from "../opencode/src/forge-adapter.ts"
 import { type LandAuthorization, type LandDeps, type LandOutcome, type LandParams, landPullRequest } from "../opencode/src/land.ts"
@@ -34,6 +35,8 @@ export type PiLandDeps = {
   settingsPath?: string
   /** The grant store `delivery_approve` fills; a host passes none, so the process's store is used. */
   approvals?: ApprovalStore
+  /** This pi process's event bus, where a running autopilot answers before the merge dialog. */
+  events?: AuthorizeEvents
 }
 
 /** A forge write the user did not confirm; the call refuses with `reason` and nothing written. */
@@ -61,8 +64,16 @@ export function confirmation(request: LandAuthorization, writes: string): { titl
 }
 
 /**
+ * The autopilot question of one call. The bus is the pi process's own: a subagent runs in its own process and
+ * cannot answer here, and no file or environment variable takes part.
+ */
+export type AutopilotAsk = { events: AuthorizeEvents | undefined; sessionID: string; approvalVerified: boolean; checksVerified: boolean }
+
+/**
  * The authorization of one call. A grant from `delivery_approve` that covers the write lets it go ahead
- * unasked, and is used up. Otherwise the user must confirm in pi's terminal UI: a dialog answered over
+ * unasked, and is used up. Then a running autopilot answers on the event bus: it allows a merge the run
+ * started from this session's terminal with `--allow merge` covers, and denies anything else in a run, with
+ * no dialog either way. Otherwise the user must confirm in pi's terminal UI: a dialog answered over
  * RPC (how a subagent runs) cannot be proven to be a person, so it is refused like a session without a
  * UI, as is a decline or a stop while asking. With `confirm` off (`"delivery": {"confirm": false}` in
  * the user settings) every write goes ahead unasked.
@@ -74,6 +85,8 @@ export function authorizer(
   approvals: ApprovalStore = processApprovals,
   /** Receives the grant a call redeemed, so the caller can put it back when nothing was written. */
   redeemed?: (grant: Grant) => void,
+  /** Where to ask a running autopilot before the dialog: this process's event bus, the session, and what the land verified. */
+  autopilot?: AutopilotAsk,
 ) {
   return async (request: LandAuthorization): Promise<void> => {
     const writes = forgeWrites(request)
@@ -82,6 +95,20 @@ export function authorizer(
     if (grant !== undefined) {
       redeemed?.(grant)
       return
+    }
+    if (autopilot !== undefined) {
+      const decision = await autopilotDecision(autopilot.events, {
+        sessionID: autopilot.sessionID,
+        host: request.host,
+        resource: request.resource,
+        head: request.head,
+        merge: request.merge,
+        setupAutoDelete: request.setupAutoDelete,
+        approvalVerified: autopilot.approvalVerified,
+        checksVerified: autopilot.checksVerified,
+      })
+      if (decision.effect === "allow") return
+      if (decision.effect === "deny") throw new LandUnconfirmed(`autopilot: ${decision.message}; nothing was merged or written`)
     }
     if (!ctx.hasUI || ctx.mode !== "tui") {
       const observed = ctx.hasUI ? `pi's ${ctx.mode} mode, whose dialogs a program may answer` : "no UI"
@@ -119,7 +146,7 @@ export function isForgeWrite(argv: readonly string[]): boolean {
 /** One land in the session at `ctx.cwd`, in the host-neutral result form. */
 export async function runLand(
   params: LandParams,
-  ctx: Pick<ExtensionContext, "cwd" | "hasUI" | "ui" | "mode">,
+  ctx: Pick<ExtensionContext, "cwd" | "hasUI" | "ui" | "mode"> & { sessionManager?: { getSessionId(): string } },
   signal: AbortSignal | undefined,
   deps: PiLandDeps = {},
   gitlabHosts: readonly string[] = [],
@@ -128,9 +155,21 @@ export async function runLand(
   let outcome: LandOutcome
   const approvals = deps.approvals ?? processApprovals
   let grant: Grant | undefined
-  const authorize = authorizer(ctx, signal, confirm, approvals, (redeemed) => {
-    grant = redeemed
-  })
+  const sessionID = ctx.sessionManager?.getSessionId()
+  const autopilot: AutopilotAsk | undefined =
+    sessionID === undefined
+      ? undefined
+      : { events: deps.events, sessionID, approvalVerified: params.requireApproval === true, checksVerified: params.requireGreenChecks === true }
+  const authorize = authorizer(
+    ctx,
+    signal,
+    confirm,
+    approvals,
+    (redeemed) => {
+      grant = redeemed
+    },
+    autopilot,
+  )
   // Every forge write a land issues passes this runner, so a grant is put back only when none was sent.
   let wrote = false
   const baseRun = deps.land?.run ?? runCli
@@ -169,7 +208,7 @@ export function landTool(deps: PiLandDeps = {}): LandTool {
 }
 
 export default function deliveryLand(pi: ExtensionAPI): void {
-  pi.registerTool(landTool())
+  pi.registerTool(landTool({ events: pi.events }))
   // Both tools share this bundle's grant store; a grant issued here is redeemed only here.
   pi.registerTool(approveTool())
 }

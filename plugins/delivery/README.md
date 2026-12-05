@@ -498,6 +498,12 @@ The pi tools differ from the OpenCode tools in these ways:
   `pi` in a terminal it controls can approve there, as it could confirm a land there,
   and a child with a shell can run `gh pr merge` itself. The grant keeps a subagent
   from using the lead's approvals. It is no sandbox.
+- A running autopilot run answers before the dialog, on the pi process's event bus.
+  It skips the dialog only under `--allow merge`, typed by the user on the
+  `/autopilot` command line in this session's terminal UI. It also needs the land
+  to check an approval and green checks for the head. Any other land in a run is refused without
+  a dialog, and autopilot journals it as a blocker. With no run armed, the user is
+  asked as before. A subagent runs in its own process and cannot answer on that bus.
 - `"delivery": {"confirm": false}` in the user `settings.json` skips the dialog, the
   grant and the refusal. With it, every land writes unasked, also from a subagent.
 - The OMP approval mode gates both tools as `exec`, so OMP can also ask before a call.

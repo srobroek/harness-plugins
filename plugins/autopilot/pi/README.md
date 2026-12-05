@@ -126,6 +126,17 @@ the actions due. Its actions are:
 
 Code Mode can call `autopilot_status`, and the tick automation calls it.
 
+`arm` on a running run changes only the budget and `until`. A new `for` or
+`until_time` replaces the deadline, counted from now, and the change is
+journaled. A change to any other field is refused, and nothing changes. The
+fixed fields are:
+
+- scope
+- `full`
+- lanes
+- allow
+- ledger
+
 `autopilot_log` appends one validated journal entry. Each entry has one of
 these types:
 
@@ -389,6 +400,7 @@ gates to cover the lanes, list this extension for every child in pi's
 | Every permission `ask` denied and journaled | pi has no permission rules. A dialog that another extension opens while a run is armed is journaled as a blocker. The plugin cannot answer or close it. |
 | `external_directory` allowed for lane worktrees and the review export | Not needed: pi has no directory permission. |
 | `autopilot_merge` checked by the permission hook | The plugin decides as the hook decides an `ask`. In a running run, `--allow merge` allows the merge, and without it the merge is denied and journaled. Outside a run, the user confirms in a dialog. A session that cannot show one is refused. |
+| No OpenCode counterpart: `delivery_land`'s merge dialog | `delivery_land` asks a running run on the pi process's event bus before it opens the dialog. The run allows the merge only when the user typed `--allow merge` on the `/autopilot` command line in this session's terminal UI. The grant is held in memory, never read from a file. It allows only while the run is running and within its budget. It allows only a land that names one full head and needs an approval and green checks for it. Any other land in a run is denied without a dialog and journaled. A resumed run, or a merge grant given only in the setup answers, does not cover it. |
 | Re-prompt after a turn that ends in a question | Ported on `agent_settled`, as a plugin message that starts a turn. A turn the user aborted is not re-prompted. |
 | Notice after compaction | Ported on `session_compact`, delivered after the current turn. |
 | Tick automation | pi has no automations. Arming and `/autopilot resume` start the plugin's in-process timer for the lead session. It ticks every 4 minutes and skips while the session is busy. `pi -p` exits after its prompt, so a print-mode run gets no ticks. |
