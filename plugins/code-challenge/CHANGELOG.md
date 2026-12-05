@@ -1,3 +1,9 @@
+## code-challenge [2.5.3](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.5.2...code-challenge--v2.5.3) (2026-12-05)
+
+### Bug Fixes
+
+* **code-challenge:** challenge_scan runs on Node ([#358](https://github.com/srobroek/harness-plugins/issues/358)) ([0c2b0df](https://github.com/srobroek/harness-plugins/commit/0c2b0df2991617074e5fa80e11258eb7a3922ffc))
+
 ## code-challenge [2.5.2](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.5.1...code-challenge--v2.5.2) (2026-12-05)
 
 ### Bug Fixes
