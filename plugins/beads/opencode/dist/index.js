@@ -7034,7 +7034,6 @@ function systemSliceDeps(cwd, env, authorize) {
     ...authorize === undefined ? {} : { authorize }
   };
 }
-var TAG = /^[A-Za-z0-9][A-Za-z0-9._/+-]*$/;
 var HTTP_URL = /^https?:\/\/\S+$/;
 function outcome(details) {
   const head = details.ok ? `${SLICE_TOOL}: ok` : `${SLICE_TOOL}: ${details.error ?? "not ok"}`;
@@ -7097,8 +7096,47 @@ async function runWrites(deps, writes) {
   }
   return { ran };
 }
-function validTagPrefix(prefix) {
-  return TAG.test(prefix) && !/\.\.|\/\/|\/\.|\.lock\//.test(prefix);
+function tagNameProblem(name) {
+  if (name === "")
+    return "it is empty";
+  if (/\s/u.test(name) || [...name].some((char) => char <= "\x1F" || char === "\x7F"))
+    return "it holds whitespace or a control character";
+  const forbidden = /[~^:?*[\\]/.exec(name);
+  if (forbidden !== null)
+    return `it holds "${forbidden[0]}"`;
+  if (name.includes(".."))
+    return 'it holds ".."';
+  if (name.includes("@{"))
+    return 'it holds "@{"';
+  if (name === "@")
+    return 'it is "@"';
+  if (name.startsWith("-"))
+    return 'it starts with "-"';
+  if (name.startsWith("/") || name.endsWith("/") || name.includes("//"))
+    return "it has an empty path component";
+  if (name.endsWith("."))
+    return 'it ends with "."';
+  for (const part of name.split("/")) {
+    if (part.startsWith("."))
+      return `the path component "${part}" starts with "."`;
+    if (part.endsWith(".lock"))
+      return `the path component "${part}" ends with ".lock"`;
+  }
+  return;
+}
+async function readTagPrefix(deps) {
+  const result = await deps.bd(["config", "get", RELEASE_TAG_PREFIX_KEY, "--json"]);
+  if ("failure" in result)
+    return { failure: `bd config get ${RELEASE_TAG_PREFIX_KEY}: ${result.failure}` };
+  const data = envelopeData(parseTrailingJson(result.output));
+  const value = typeof data === "object" && data !== null ? data.value : undefined;
+  if (typeof value !== "string")
+    return { failure: `bd config get ${RELEASE_TAG_PREFIX_KEY} --json returned an unrecognized JSON shape` };
+  if (value === "")
+    return DEFAULT_TAG_PREFIX;
+  if (value !== value.trim())
+    return { failure: `${RELEASE_TAG_PREFIX_KEY} is ${JSON.stringify(value)}, which has leading or trailing whitespace` };
+  return value;
 }
 function expectedTag(release, slice, prefix = DEFAULT_TAG_PREFIX) {
   return slice === "final" ? `${prefix}${release}` : `${prefix}${release}-rc.${slice}`;
@@ -7167,8 +7205,13 @@ async function cut(input, deps) {
   const { tag, url } = input;
   if (tag === undefined !== (url === undefined))
     return refuse("cut", "cut takes tag and url together");
-  if (tag !== undefined && (typeof tag !== "string" || !TAG.test(tag)))
-    return refuse("cut", "tag must be a git tag name");
+  if (tag !== undefined && typeof tag !== "string")
+    return refuse("cut", "tag must be a string");
+  if (tag !== undefined) {
+    const problem = tagNameProblem(tag);
+    if (problem !== undefined)
+      return refuse("cut", `tag must be a git tag name: ${problem}`);
+  }
   if (url !== undefined && (typeof url !== "string" || !HTTP_URL.test(url)))
     return refuse("cut", "url must be an http(s) URL");
   const snapshot = await readSnapshot(deps);
@@ -7179,17 +7222,18 @@ async function cut(input, deps) {
     return outcome({ ok: readiness.ok, action: "cut", readiness, ...readiness.ok ? {} : { error: "the slice is not ready to cut" } });
   if (!readiness.ok || readiness.cut === undefined || snapshot.current === undefined)
     return outcome({ ok: false, action: "cut", readiness, error: "the slice is not ready to cut; nothing was written" });
-  const prefix = await readLedgerConfig(deps, RELEASE_TAG_PREFIX_KEY) ?? DEFAULT_TAG_PREFIX;
+  const prefix = await readTagPrefix(deps);
   if (typeof prefix === "object")
     return outcome({ ok: false, action: "cut", readiness, error: `${prefix.failure}; nothing was written` });
-  if (!validTagPrefix(prefix))
+  const wanted = expectedTag(snapshot.current, slice, prefix);
+  const wantedProblem = tagNameProblem(wanted);
+  if (wantedProblem !== undefined)
     return outcome({
       ok: false,
       action: "cut",
       readiness,
-      error: `${RELEASE_TAG_PREFIX_KEY} is "${prefix}", which cannot start a git tag name (letters, digits and . _ / + - only, no spaces); nothing was written`
+      error: `${RELEASE_TAG_PREFIX_KEY} is "${prefix}", which makes the tag ${JSON.stringify(wanted)}, and that is not a git tag name: ${wantedProblem}; nothing was written`
     });
-  const wanted = expectedTag(snapshot.current, slice, prefix);
   if (tag !== wanted)
     return outcome({ ok: false, action: "cut", readiness, error: `tag must be ${wanted} for this cut, not ${tag}` });
   const ref = `refs/tags/${tag}`;
@@ -7214,6 +7258,16 @@ async function cut(input, deps) {
     const recheck = cutReadiness(fresh, slice);
     if (!recheck.ok || recheck.cut !== id || fresh.current !== snapshot.current)
       return outcome({ ok: false, action: "cut", readiness: recheck, error: "the slice is no longer ready to cut; nothing was written" });
+    const freshPrefix = await readTagPrefix(deps);
+    if (typeof freshPrefix === "object")
+      return outcome({ ok: false, action: "cut", readiness: recheck, error: `${freshPrefix.failure}; nothing was written` });
+    if (freshPrefix !== prefix)
+      return outcome({
+        ok: false,
+        action: "cut",
+        readiness: recheck,
+        error: `${RELEASE_TAG_PREFIX_KEY} changed from "${prefix}" to "${freshPrefix}" after approval, so ${tag} may no longer be the tag for this cut; nothing was written`
+      });
     const report = await runWrites(deps, writes);
     const failed = report.failed !== undefined;
     return outcome({

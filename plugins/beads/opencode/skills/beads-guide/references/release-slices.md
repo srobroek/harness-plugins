@@ -16,7 +16,7 @@ skill). Slices are cumulative: candidate N ships every slice from `rc.1` to `rc.
 | `release.model` | `rc` | The ledger uses release slices. |
 | `release.current` | `X.Y.Z` | The release that new beads target by default. |
 | `release.gate` | `ci` or `tool` | `ci`: the release CI job checks scope before a cut. `tool`: the person or agent who cuts checks it. The setting installs neither check. |
-| `release.tag_prefix` | text, default `v` | What precedes `X.Y.Z` in the cut tags. Optional. For a repository that tags `rc/vX.Y.Z-rc.N`, set `rc/v`. `beads_slice cut` requires `<prefix>X.Y.Z-rc.N`, or `<prefix>X.Y.Z` for the final cut. The prefix starts with a letter or digit and holds only letters, digits and `. _ / + -`; `cut` refuses any other value. |
+| `release.tag_prefix` | text, default `v` | What precedes `X.Y.Z` in the cut tags. Optional. For a repository that tags `rc/vX.Y.Z-rc.N`, set `rc/v`. `beads_slice cut` requires `<prefix>X.Y.Z-rc.N`, or `<prefix>X.Y.Z` for the final cut. The resulting tag follows git's tag-name rules (`git check-ref-format`), holds no whitespace and does not start with `-`. The value is read as is: leading or trailing whitespace is refused, not trimmed. `cut` refuses any other value, and refuses a cut whose prefix changed while it waited for approval. |
 
 Read them with `bd config get <key>`. Only the maintainer changes them.
 

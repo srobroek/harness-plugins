@@ -42,7 +42,7 @@ type Fake = SliceDeps & { calls: string[][]; authorized: string[][] }
  * A ledger answering from `list`, enveloped as the plugin's bd runner asks; writes succeed unless `fail` names one.
  * `afterApproval` is the list bd answers once the host has approved, as if the ledger changed meanwhile.
  */
-function fake(options: { model?: string; list?: unknown[]; afterApproval?: unknown[]; fail?: string; tags?: string; prefix?: string } = {}): Fake {
+function fake(options: { model?: string; list?: unknown[]; afterApproval?: unknown[]; fail?: string; tags?: string; prefix?: string; prefixAfterApproval?: string } = {}): Fake {
   const calls: string[][] = []
   const authorized: string[][] = []
   const envelope = (data: unknown): BdRunResult => ({ output: JSON.stringify({ schema_version: 1, data }) })
@@ -53,7 +53,7 @@ function fake(options: { model?: string; list?: unknown[]; afterApproval?: unkno
       calls.push(args)
       if (args[0] === "config") {
         const key = args[2]
-        const value = key === "release.model" ? (options.model ?? "rc") : key === "release.tag_prefix" ? (options.prefix ?? "") : "1.0.0"
+        const value = key === "release.model" ? (options.model ?? "rc") : key === "release.tag_prefix" ? (authorized.length > 0 && options.prefixAfterApproval !== undefined ? options.prefixAfterApproval : (options.prefix ?? "")) : "1.0.0"
         return envelope({ key, value })
       }
       if (args[0] === "list")
@@ -228,18 +228,72 @@ describe("beads_slice", () => {
       expect(result.metadata.error).toBe("tag must be v1.0.0-rc.2 for this cut, not rc/v1.0.0-rc.2")
     })
 
-    test.each(["rc v", "rc~v", "rc:v", "a..b", "a//b", "a/.b", "x.lock/v", "/v", "-v", "v*", "v^"])(
-      "refuses the invalid prefix %j before git or any write",
+    test.each(["rc v", "rc~v", "rc:v", "a..b", "a//b", "a/.b", "x.lock/v", "/v", "-v", "v*", "v^", "v@{", "a\\b", "rc\tv", "\u00a0v"])(
+      "refuses the prefix %j that git refuses in a tag, before git or any write",
       async (prefix) => {
+        const trimmed = prefix !== prefix.trim()
         const deps = fake({ list: closedList, prefix })
         const result = await runSlice({ action: "cut", slice: "rc.2", tag: "v1.0.0-rc.2", url }, deps)
         expect(result.metadata.ok).toBe(false)
-        expect(result.metadata.error).toContain(`release.tag_prefix is "${prefix}"`)
-        expect(result.metadata.error).toContain("cannot start a git tag name")
+        expect(result.metadata.error).toContain(trimmed ? "leading or trailing whitespace" : `release.tag_prefix is "${prefix}"`)
+        if (!trimmed) expect(result.metadata.error).toContain("not a git tag name")
         expect(deps.calls.some((call) => call[0] === "git")).toBe(false)
         expect(writes(deps)).toEqual([])
       },
     )
+
+    test.each([" rc/v ", "rc/v ", " rc/v", " ", "\t"])("refuses the prefix %j with leading, trailing or only whitespace, not trimmed to another", async (prefix) => {
+      const deps = fake({ list: closedList, prefix, tags: "abc123\trefs/tags/rc/v1.0.0-rc.2\n" })
+      for (const tag of ["rc/v1.0.0-rc.2", "v1.0.0-rc.2"]) {
+        const result = await runSlice({ action: "cut", slice: "rc.2", tag, url }, deps)
+        expect(result.metadata.ok).toBe(false)
+        expect(result.metadata.error).toContain("leading or trailing whitespace")
+      }
+      expect(deps.calls.some((call) => call[0] === "git")).toBe(false)
+      expect(writes(deps)).toEqual([])
+    })
+
+    test.each(["_v", "プレビュー/v", "rc-", "a.b/v", "release#", "rel("])("accepts the prefix %j, which git allows in a tag", async (prefix) => {
+      const tag = `${prefix}1.0.0-rc.2`
+      const deps = fake({ list: closedList, prefix, tags: `abc123\trefs/tags/${tag}\n` })
+      const result = await runSlice({ action: "cut", slice: "rc.2", tag, url }, deps)
+      expect(result.metadata.ok).toBe(true)
+      expect(writes(deps)[0]).toEqual(["update", "c2", "--set-metadata", `tag=${tag}`, "--set-metadata", `url=${url}`])
+    })
+
+    test("a tag with whitespace or a character git refuses is refused as a tag name, with the reason", async () => {
+      for (const [tag, reason] of [
+        ["v1 .0", "it holds whitespace or a control character"],
+        ["v1^0", 'it holds "^"'],
+        ["v1..0", 'it holds ".."'],
+        ["v1.0.lock", 'the path component "v1.0.lock" ends with ".lock"'],
+      ] as const) {
+        const result = await runSlice({ action: "cut", slice: "rc.2", tag, url }, fake({ list: closedList }))
+        expect(result.metadata.error).toBe(`tag must be a git tag name: ${reason}`)
+      }
+    })
+
+    test("a prefix that changes during the approval refuses the cut, naming both prefixes, with no write", async () => {
+      const deps = fake({ list: closedList, prefix: "rc/v", prefixAfterApproval: "v", tags: "abc123\trefs/tags/rc/v1.0.0-rc.2\n" })
+      const result = await runSlice({ action: "cut", slice: "rc.2", tag: "rc/v1.0.0-rc.2", url }, deps)
+      expect(result.metadata.ok).toBe(false)
+      expect(result.metadata.error).toContain('release.tag_prefix changed from "rc/v" to "v" after approval')
+      expect(writes(deps)).toEqual([])
+    })
+
+    test("a prefix that becomes unset during the approval counts as the default v", async () => {
+      const deps = fake({ list: closedList, prefix: "rc/v", prefixAfterApproval: "", tags: "abc123\trefs/tags/rc/v1.0.0-rc.2\n" })
+      const result = await runSlice({ action: "cut", slice: "rc.2", tag: "rc/v1.0.0-rc.2", url }, deps)
+      expect(result.metadata.error).toContain('changed from "rc/v" to "v"')
+      expect(writes(deps)).toEqual([])
+    })
+
+    test("a prefix that becomes invalid during the approval refuses the cut", async () => {
+      const deps = fake({ list: closedList, prefix: "rc/v", prefixAfterApproval: " rc/v", tags: "abc123\trefs/tags/rc/v1.0.0-rc.2\n" })
+      const result = await runSlice({ action: "cut", slice: "rc.2", tag: "rc/v1.0.0-rc.2", url }, deps)
+      expect(result.metadata.error).toContain("leading or trailing whitespace")
+      expect(writes(deps)).toEqual([])
+    })
 
     test("a prefix is not read for readiness only", async () => {
       const deps = fake({ list: closedList, prefix: "bad prefix" })
