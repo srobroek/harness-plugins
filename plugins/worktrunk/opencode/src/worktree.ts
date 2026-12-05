@@ -7,8 +7,11 @@ import { supervise } from "@srobroek/opencode-lib/subprocess"
 
 export const STRATEGY_ID = "worktrunk"
 
-/** The result of running one command to completion. */
-export type RunResult = { code: number; stdout: string; stderr: string }
+/**
+ * The result of running one command to completion. `incomplete` carries the exit code of a command that exited while a
+ * process it started kept its output open: `code` is then 1, so no reader trusts the cut-off output.
+ */
+export type RunResult = { code: number; stdout: string; stderr: string; incomplete?: { exitCode: number } }
 export type Runner = (argv: string[], signal: AbortSignal) => Promise<RunResult>
 
 /** Raised by the strategy; the host turns `forceRequired` into a force confirmation. */
@@ -24,7 +27,7 @@ export const spawnRunner: Runner = async (argv, signal) => {
   signal.throwIfAborted()
   if (run.kind === "incomplete") {
     const why = `${argv[0]} exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`
-    return { code: 1, stdout: run.stdout, stderr: `${run.stderr}\n${why}` }
+    return { code: 1, stdout: run.stdout, stderr: `${run.stderr}\n${why}`, incomplete: { exitCode: run.exitCode } }
   }
   if (run.kind !== "exited")
     return { code: 1, stdout: run.stdout, stderr: `${run.stderr}\n${argv[0]} ended without reporting an exit status` }
@@ -86,7 +89,9 @@ export function parseJsonOutput(stdout: string): unknown {
       if (!candidate.startsWith("{") && !candidate.startsWith("[")) continue
       try {
         return JSON.parse(candidate)
-      } catch {}
+      } catch {
+        // Not this line; try the one before it.
+      }
     }
   }
   return undefined
@@ -155,20 +160,35 @@ async function directoryExists(directory: string): Promise<boolean> {
 export function createStrategy(options: StrategyOptions): WorktreeDefinition {
   const run = options.run ?? spawnRunner
   const exists = options.exists ?? directoryExists
-  const exec = async (argv: string[], signal: AbortSignal, forceRequired?: (output: string) => boolean) => {
-    const result = await run(argv, signal)
+  const check = (argv: string[], result: RunResult, forceRequired?: (output: string) => boolean) => {
     if (result.code !== 0) {
       throw options.error(failureMessage(argv, result), forceRequired?.(`${result.stderr}\n${result.stdout}`))
     }
     return result.stdout
   }
+  const exec = async (argv: string[], signal: AbortSignal) => check(argv, await run(argv, signal))
+  // A process `wt` started kept its output open: an exit 0 counts only once its effect is seen on disk.
+  const cutOff = "it exited 0, but a process it started kept its output open"
   return {
     id: STRATEGY_ID,
     async create(input: WorktreeCreateInput, { signal }) {
       const base =
         input.branch ??
         (await exec(["git", "-C", input.sourceDirectory, "rev-parse", "--verify", "HEAD"], signal)).trim()
-      const stdout = await exec(["wt", ...createArgs({ ...input, base })], signal)
+      const argv = ["wt", ...createArgs({ ...input, base })]
+      const result = await run(argv, signal)
+      if (result.incomplete?.exitCode === 0) {
+        const created = (() => {
+          try {
+            return parseSwitchOutput(result.stdout)
+          } catch {
+            return undefined
+          }
+        })()
+        if (created !== undefined && (await exists(created.directory))) return created
+        throw options.error(`wt switch unverified: ${cutOff}, and no worktree it reported for ${input.directory} exists`)
+      }
+      const stdout = check(argv, result)
       try {
         return parseSwitchOutput(stdout)
       } catch (error) {
@@ -177,7 +197,13 @@ export function createStrategy(options: StrategyOptions): WorktreeDefinition {
     },
     async remove(input: WorktreeRemoveInput, { signal }) {
       if (!(await exists(input.directory))) return
-      await exec(["wt", ...removeArgs(input)], signal, removeNeedsForce)
+      const argv = ["wt", ...removeArgs(input)]
+      const result = await run(argv, signal)
+      if (result.incomplete?.exitCode === 0) {
+        if (!(await exists(input.directory))) return
+        throw options.error(`wt remove unverified: ${cutOff}, and ${input.directory} still exists`)
+      }
+      check(argv, result, removeNeedsForce)
     },
     async list(sourceDirectory, { signal }) {
       const stdout = await exec(["wt", ...listArgs(sourceDirectory)], signal)

@@ -164,6 +164,61 @@ describe("strategy", () => {
   })
 })
 
+describe("strategy with wt output a process it started kept open", () => {
+  const cutOff = (exitCode: number, stdout = ""): RunResult => ({
+    code: 1,
+    stdout,
+    stderr: `wt exited ${exitCode}, but a process it started kept its output open; the output is incomplete`,
+    incomplete: { exitCode },
+  })
+  const input = { sourceDirectory: "/repo", directory: "/s/brave-cabin", branch: "main" }
+
+  test("create: an exit 0 whose reported worktree exists succeeds", async () => {
+    const seen: string[] = []
+    const exists = async (directory: string) => {
+      seen.push(directory)
+      return true
+    }
+    const strategy = createStrategy({ run: fakeRunner({ "wt switch": cutOff(0, SWITCH_JSON) }).run, error, exists })
+    expect(await strategy.create(input, { signal })).toEqual({ directory: "/wt/repo/brave-cabin" })
+    expect(seen).toEqual(["/wt/repo/brave-cabin"])
+  })
+
+  test.each([
+    ["the reported worktree is missing", SWITCH_JSON],
+    ["the output names no worktree", '{"action":"crea'],
+  ])("create: an exit 0 where %s is unverified, not failed", async (_name, stdout) => {
+    const strategy = createStrategy({ run: fakeRunner({ "wt switch": cutOff(0, stdout) }).run, error, exists: async () => false })
+    const failure = strategy.create(input, { signal })
+    await expect(failure).rejects.toThrow("wt switch unverified: it exited 0, but a process it started kept its output open, and no worktree it reported for /s/brave-cabin exists")
+  })
+
+  test("create: a nonzero exit fails as usual", async () => {
+    const strategy = createStrategy({ run: fakeRunner({ "wt switch": cutOff(1) }).run, error, exists: async () => true })
+    await expect(strategy.create(input, { signal })).rejects.toThrow("wt switch failed (exit 1)")
+  })
+
+  test("remove: an exit 0 whose worktree is gone succeeds", async () => {
+    let checks = 0
+    const exists = async () => ++checks === 1
+    const strategy = createStrategy({ run: fakeRunner({ "wt remove": cutOff(0) }).run, error, exists })
+    await strategy.remove({ directory: "/wt/x", force: false }, { signal })
+    expect(checks).toBe(2)
+  })
+
+  test("remove: an exit 0 whose worktree still exists is unverified and names the path", async () => {
+    const strategy = createStrategy({ run: fakeRunner({ "wt remove": cutOff(0) }).run, error, exists: async () => true })
+    const failure = strategy.remove({ directory: "/wt/x", force: false }, { signal })
+    await expect(failure).rejects.toThrow("wt remove unverified: it exited 0, but a process it started kept its output open, and /wt/x still exists")
+    await expect(failure).rejects.toMatchObject({ forceRequired: undefined })
+  })
+
+  test("remove: a nonzero exit fails as usual", async () => {
+    const strategy = createStrategy({ run: fakeRunner({ "wt remove": cutOff(1) }).run, error, exists: async () => true })
+    await expect(strategy.remove({ directory: "/wt/x", force: false }, { signal })).rejects.toThrow("wt remove failed (exit 1)")
+  })
+})
+
 describe("spawnRunner", () => {
   test("captures exit code and both streams", async () => {
     const result = await spawnRunner(["/bin/sh", "-c", "echo out; echo err >&2; exit 3"], signal)
@@ -174,6 +229,30 @@ describe("spawnRunner", () => {
     const pending = spawnRunner(["/bin/sleep", "30"], controller.signal)
     setTimeout(() => controller.abort(), 50)
     await expect(pending).rejects.toBeDefined()
+  }, 60_000)
+  test("a process that keeps the output open leaves code 1 and carries the exit code apart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "worktrunk-incomplete-"))
+    const stop = join(dir, "stop")
+    const done = join(dir, "done")
+    try {
+      // The descendant holds stdout and stderr until the test creates `stop` (or about 60 s pass), then exits by itself.
+      const hold = `{ i=0; while [ ! -e "${stop}" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; : > "${done}"; } &`
+      const result = await spawnRunner(["/bin/sh", "-c", `echo out; ${hold} exit 0`], signal)
+      expect(result).toEqual({
+        code: 1,
+        stdout: "out\n",
+        stderr: "\n/bin/sh exited 0, but a process it started kept its output open; the output is incomplete",
+        incomplete: { exitCode: 0 },
+      })
+    } finally {
+      try {
+        await writeFile(stop, "")
+      } catch {
+        // The descendant ends on its own count.
+      }
+      for (let i = 0; i < 200 && !(await Bun.file(done).exists()); i++) await Bun.sleep(50)
+      await rm(dir, { recursive: true, force: true })
+    }
   }, 60_000)
 })
 

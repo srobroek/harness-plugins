@@ -11,6 +11,7 @@ import { createGit, type Git, type Runner, spawnRunner } from "./git.ts"
 import {
   annotation,
   blockingReservation,
+  branchRef,
   childState,
   containingWorktree,
   decideIsolation,
@@ -1248,9 +1249,30 @@ export function createLanes(
     // `wt merge --no-remove` keeps the checkout: the child stays where it is, and the removal below decides.
     const result = await git.run(argv)
     const output = tail(`${result.stdout}\n${result.stderr}`)
-    if (result.code !== 0) {
+    // A process `wt merge` started kept its output open: its exit code stands, but an exit 0 counts as
+    // merged only once the target is seen to contain the lane's head.
+    const exitCode = result.incomplete?.exitCode ?? result.code
+    if (exitCode === 0 && result.incomplete) {
+      const head = await git.head(lane.directory)
+      const ref = branchRef(decision.target)
+      const contained = head !== undefined && ref !== undefined && (await git.branchContains(lane.directory, head, ref))
+      if (!contained) {
+        return {
+          content: [
+            `${MERGE_TOOL}: merge unverified: wt merge exited 0, but a process it started kept its output open, and ${decision.target} was not seen to contain the head of ${lane.branch}${head ? ` (${head})` : ""}. The worktree is kept at ${lane.directory} on branch ${lane.branch}.`,
+            `Check ${decision.target} (git -C ${lane.directory} log ${decision.target}) before you call ${MERGE_TOOL} again.`,
+            `$ ${argv.join(" ")}`,
+            output,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          metadata: { ok: false, unverified: true, code: exitCode },
+        }
+      }
+    }
+    if (exitCode !== 0) {
       const conflict = isConflict(output)
-      const what = result.code === 127 ? "wt is not installed" : conflict ? "merge conflict" : `wt merge exited ${result.code}`
+      const what = result.code === 127 ? "wt is not installed" : conflict ? "merge conflict" : `wt merge exited ${exitCode}`
       return {
         content: [
           `${MERGE_TOOL}: not merged (${what}). The worktree is kept at ${lane.directory} on branch ${lane.branch}.`,
@@ -1260,7 +1282,7 @@ export function createLanes(
         ]
           .filter(Boolean)
           .join("\n"),
-        metadata: { ok: false, conflict, code: result.code },
+        metadata: { ok: false, conflict, code: exitCode },
       }
     }
     const summary = `${MERGE_TOOL}: merged ${lane.branch} into ${decision.target} (${status?.ahead ?? 0} commits, --no-squash --no-ff).\n$ ${argv.join(" ")}\n${output}`

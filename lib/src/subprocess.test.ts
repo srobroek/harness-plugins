@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -22,6 +22,32 @@ function stream(text: string): ReadableStream<Uint8Array> {
 function fake(overrides: Partial<SupervisedChild> = {}): SupervisedChild & { kills: unknown[] } {
   const kills: unknown[] = []
   return { pid: 999_999, exited: never, kill: (signal) => kills.push(signal), kills, ...overrides }
+}
+
+/**
+ * Shell for a descendant that holds the pipes it inherited until `<dir>/stop` exists (or about
+ * 60 s pass), runs `last`, then writes `<dir>/done` and exits by itself: the test ends it without a pid.
+ */
+function holdUntilStop(dir: string, last = ""): string {
+  return `{ i=0; while [ ! -e "${join(dir, "stop")}" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; ${last}: > "${join(dir, "done")}"; } &`
+}
+
+/** Let a {@link holdUntilStop} descendant go and wait up to 10 s for it to finish; whether it did. Never throws. */
+async function letGo(dir: string): Promise<boolean> {
+  try {
+    writeFileSync(join(dir, "stop"), "")
+  } catch {
+    return false
+  }
+  for (let i = 0; i < 200 && !existsSync(join(dir, "done")); i++) await Bun.sleep(50)
+  return existsSync(join(dir, "done"))
+}
+
+function busyWait(done: () => boolean, capMs: number): void {
+  const until = Date.now() + capMs
+  while (!done() && Date.now() < until) {
+    // A stalled event loop: no timer or I/O callback runs here.
+  }
 }
 
 describe("supervise", () => {
@@ -129,27 +155,76 @@ describe("supervise", () => {
     expect(child.kills).toEqual([])
   })
 
+  test("the drain runs on its own timer: a poll interval longer than the drain does not stretch it", async () => {
+    const open = new ReadableStream<Uint8Array>({ start() {} })
+    const child = fake({ exited: Promise.resolve(0), stdout: open })
+    const started = Date.now()
+    const run = await supervise(child, { drainMs: 200, pollMs: 60_000, alive: () => true })
+    const elapsed = Date.now() - started
+    expect(run.kind).toBe("incomplete")
+    // Timers may fire a millisecond early; 2 s over the drain is headroom for a loaded machine.
+    expect(elapsed).toBeGreaterThanOrEqual(195)
+    expect(elapsed).toBeLessThan(2_200)
+  })
+
+  test("an event loop stalled past the drain does not cut off output whose EOF is queued behind it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "supervise-"))
+    try {
+      const child = Bun.spawn(["/bin/sh", "-c", `echo x; ${holdUntilStop(dir)}`], { stdout: "pipe", stderr: "pipe" })
+      await child.exited
+      const running = supervise(child, { drainMs: 50 })
+      // Microtasks only, so the drain timer is armed but cannot fire yet.
+      for (let i = 0; i < 5; i++) await Promise.resolve()
+      const armed = Date.now()
+      busyWait(() => Date.now() - armed > 100, 1_000)
+      // Still stalled: the descendant lets the pipes go, and their EOF queues behind the expired drain timer.
+      writeFileSync(join(dir, "stop"), "")
+      busyWait(() => existsSync(join(dir, "done")), 20_000)
+      busyWait(() => false, 300)
+      expect(await running).toEqual({ kind: "exited", exitCode: 0, signalCode: null, stdout: "x\n", stderr: "" })
+    } finally {
+      await letGo(dir)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("with no deadline, a descendant holding the pipes leaves the run incomplete and running", async () => {
     const dir = mkdtempSync(join(tmpdir(), "supervise-"))
-    const pidFile = join(dir, "pid")
-    let descendant = 0
     try {
-      const child = Bun.spawn(["/bin/sh", "-c", `echo before; sleep 30 & echo $! > "${pidFile}"`], {
+      const child = Bun.spawn(["/bin/sh", "-c", `echo before; ${holdUntilStop(dir)}`], {
         stdout: "pipe",
         stderr: "pipe",
         detached: true,
       })
       const started = Date.now()
       const run = await supervise(child, { drainMs: 200, group: true })
-      descendant = Number(readFileSync(pidFile, "utf8").trim())
       expect(run).toEqual({ kind: "incomplete", exitCode: 0, signalCode: null, stdout: "before\n", stderr: "" })
       // The exit is at most one loaded poll late; the drain then bounds the wait.
       expect(Date.now() - started).toBeLessThan(5_000)
-      // The drain kills nothing: the descendant is not this call's to end.
-      expect(processAlive(descendant)).toBe(true)
+      // The drain kills nothing: the descendant is still waiting, and finishes once let go.
+      expect(existsSync(join(dir, "done"))).toBe(false)
+      expect(await letGo(dir)).toBe(true)
     } finally {
-      // This test started the descendant (through its child), so it ends it.
-      if (descendant > 0) process.kill(descendant, "SIGKILL")
+      await letGo(dir)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("a run with a deadline waits past the drain for its pipes and keeps the whole output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "supervise-"))
+    try {
+      const child = Bun.spawn(["/bin/sh", "-c", `echo early; ${holdUntilStop(dir, "echo late; ")}`], {
+        stdout: "pipe",
+        stderr: "pipe",
+        detached: true,
+      })
+      // The pipes close well after the drain and well before the deadline.
+      const release = setTimeout(() => writeFileSync(join(dir, "stop"), ""), 600)
+      const run = await supervise(child, { timeoutMs: 20_000, drainMs: 100, group: true })
+      clearTimeout(release)
+      expect(run).toEqual({ kind: "exited", exitCode: 0, signalCode: null, stdout: "early\nlate\n", stderr: "" })
+    } finally {
+      await letGo(dir)
       rmSync(dir, { recursive: true, force: true })
     }
   })

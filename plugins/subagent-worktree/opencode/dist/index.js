@@ -279,6 +279,7 @@ import { constants as constants2 } from "os";
 var EXIT_GRACE_MS = 2000;
 var EXIT_POLL_MS = 100;
 var PIPE_DRAIN_MS = 2000;
+var DRAIN_EXTRA_TURNS = 2;
 function goneWatch(graceMs, pollMs) {
   const polls = Math.max(1, Math.ceil(graceMs / Math.max(1, pollMs)));
   let since = null;
@@ -359,7 +360,7 @@ function supervise(child, options = {}) {
     const gone = goneWatch(grace, pollMs);
     let deadline;
     let graceTimer;
-    let drainer;
+    let drainTimer;
     const settle = (run) => {
       if (settled)
         return;
@@ -367,7 +368,7 @@ function supervise(child, options = {}) {
       clearTimeout(deadline);
       clearTimeout(graceTimer);
       clearInterval(poller);
-      clearInterval(drainer);
+      clearTimeout(drainTimer);
       signal?.removeEventListener("abort", onAbort);
       resolve(run);
     };
@@ -391,7 +392,8 @@ function supervise(child, options = {}) {
         end("lost");
     }, pollMs);
     unref(poller);
-    if (timeoutMs !== undefined && timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+    const bounded = timeoutMs !== undefined && timeoutMs > 0 && Number.isFinite(timeoutMs);
+    if (bounded) {
       deadline = setTimeout(() => end("timeout"), timeoutMs);
       if (options.unref)
         unref(deadline);
@@ -401,19 +403,26 @@ function supervise(child, options = {}) {
       onAbort();
     child.exited.then((exitCode) => {
       exitSeen = true;
-      if (ended !== null || settled)
+      if (bounded || ended !== null || settled)
         return;
-      const drained = goneWatch(drainMs, pollMs);
-      drainer = setInterval(() => {
-        if (ended !== null || settled || !drained(false))
+      let turns = 0;
+      const drain = () => {
+        if (ended !== null || settled)
           return;
+        if (turns++ < DRAIN_EXTRA_TURNS) {
+          drainTimer = setTimeout(drain, 0);
+          if (options.unref)
+            unref(drainTimer);
+          return;
+        }
         out.cancel();
         err.cancel();
         const signalCode = signalName(child.signalCode);
         settle({ kind: "incomplete", exitCode, signalCode, stdout: out.snapshot(), stderr: err.snapshot() });
-      }, pollMs);
+      };
+      drainTimer = setTimeout(drain, drainMs);
       if (options.unref)
-        unref(drainer);
+        unref(drainTimer);
     }, () => {
       return;
     });
@@ -1535,8 +1544,13 @@ var spawnRunner = async (argv, options) => {
     if (run.kind === "exited")
       return { code: run.exitCode, stdout: run.stdout, stderr: run.stderr };
     const why = run.kind === "timeout" ? `timed out after ${GIT_TIMEOUT_MS / 1000}s` : run.kind === "incomplete" ? `exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete` : "ended without an exit status";
-    return { code: 124, stdout: run.stdout, stderr: `${run.stderr}
-${argv[0]} ${why}`.trim() };
+    return {
+      code: 124,
+      stdout: run.stdout,
+      stderr: `${run.stderr}
+${argv[0]} ${why}`.trim(),
+      ...run.kind === "incomplete" ? { incomplete: { exitCode: run.exitCode } } : {}
+    };
   } catch (error) {
     return { code: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
   }
@@ -4470,9 +4484,27 @@ Not repaired (nothing was moved): ${failed.join("; ")}.` : ""),
     const result = await git2.run(argv);
     const output = tail(`${result.stdout}
 ${result.stderr}`);
-    if (result.code !== 0) {
+    const exitCode = result.incomplete?.exitCode ?? result.code;
+    if (exitCode === 0 && result.incomplete) {
+      const head = await git2.head(lane2.directory);
+      const ref = branchRef(decision.target);
+      const contained = head !== undefined && ref !== undefined && await git2.branchContains(lane2.directory, head, ref);
+      if (!contained) {
+        return {
+          content: [
+            `${MERGE_TOOL}: merge unverified: wt merge exited 0, but a process it started kept its output open, and ${decision.target} was not seen to contain the head of ${lane2.branch}${head ? ` (${head})` : ""}. The worktree is kept at ${lane2.directory} on branch ${lane2.branch}.`,
+            `Check ${decision.target} (git -C ${lane2.directory} log ${decision.target}) before you call ${MERGE_TOOL} again.`,
+            `$ ${argv.join(" ")}`,
+            output
+          ].filter(Boolean).join(`
+`),
+          metadata: { ok: false, unverified: true, code: exitCode }
+        };
+      }
+    }
+    if (exitCode !== 0) {
       const conflict = isConflict(output);
-      const what = result.code === 127 ? "wt is not installed" : conflict ? "merge conflict" : `wt merge exited ${result.code}`;
+      const what = result.code === 127 ? "wt is not installed" : conflict ? "merge conflict" : `wt merge exited ${exitCode}`;
       return {
         content: [
           `${MERGE_TOOL}: not merged (${what}). The worktree is kept at ${lane2.directory} on branch ${lane2.branch}.`,
@@ -4481,7 +4513,7 @@ ${result.stderr}`);
           output
         ].filter(Boolean).join(`
 `),
-        metadata: { ok: false, conflict, code: result.code }
+        metadata: { ok: false, conflict, code: exitCode }
       };
     }
     const summary = `${MERGE_TOOL}: merged ${lane2.branch} into ${decision.target} (${status?.ahead ?? 0} commits, --no-squash --no-ff).

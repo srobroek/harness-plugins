@@ -33,7 +33,8 @@ type Repo = {
   unpushed?: number
   upstream?: boolean
   merge: RunResult
-  /** Files the lane changes against its target. */
+  /** Whether `merge-base --is-ancestor` finds the lane tip in the target; defaults to true. */
+  contained?: boolean
   laneFiles: string[]
   /** Uncommitted and untracked files in the target checkout, by directory. */
   local: Record<string, { changed: string[]; untracked: string[] }>
@@ -78,7 +79,7 @@ function fakeRun(repo: Repo, log: string[][]) {
     if (cmd.startsWith("show-ref")) return fail
     if (cmd.startsWith("check-ref-format --branch ")) return args[2]?.startsWith("-") ? fail : ok(args[2] ?? "")
     // After the merge the lane tip is an ancestor of the target.
-    if (cmd.startsWith("merge-base --is-ancestor")) return ok()
+    if (cmd.startsWith("merge-base --is-ancestor")) return repo.contained === false ? fail : ok()
     if (cmd.startsWith("switch --quiet -c ")) {
       repo.branch[dir] = args[3]
       return ok()
@@ -2270,6 +2271,50 @@ describe(MERGE_TOOL, () => {
     expect(result.content).toContain("kept at /wt/subagent-write-hello-abc123")
     expect(lane(setup.fake)?.state).toBe("active")
     expect(setup.worktree.calls.map((entry) => entry.method)).toEqual(["create"])
+  })
+
+  describe("wt merge whose output a process it started kept open", () => {
+    const cutOff = (exitCode: number): RunResult => ({
+      code: 124,
+      stdout: "Merged",
+      stderr: `wt exited ${exitCode}, but a process it started kept its output open; the output is incomplete`,
+      incomplete: { exitCode },
+    })
+
+    test("an exit 0 whose target contains the lane head is merged, and the lane retires", async () => {
+      const setup = await start({ repo: { merge: cutOff(0) } })
+      await spawn(setup)
+      setup.repo.ahead = 2
+      const result = await run(setup, { sessionID: "ses_fake1", method: "wt-merge" })
+      expect(result.metadata.ok).toBe(true)
+      expect(result.content).toContain("merged subagent-write-hello-abc123 into main")
+      const directory = "/wt/subagent-write-hello-abc123"
+      expect(setup.log.some((argv) => argv.join(" ").startsWith(`git -C ${directory} merge-base --is-ancestor`))).toBe(true)
+      expect(lane(setup.fake)?.state).toBe("merged")
+    })
+
+    test("an exit 0 whose target is not seen to contain the lane head is unverified, and the lane stays", async () => {
+      const setup = await start({ repo: { merge: cutOff(0), contained: false } })
+      await spawn(setup)
+      setup.repo.ahead = 2
+      const result = await run(setup, { sessionID: "ses_fake1", method: "wt-merge" })
+      expect(result.metadata).toEqual({ ok: false, unverified: true, code: 0 })
+      expect(result.content).toContain("merge unverified: wt merge exited 0")
+      expect(result.content).not.toContain("not merged")
+      expect(result.content).toContain("kept at /wt/subagent-write-hello-abc123")
+      expect(lane(setup.fake)?.state).toBe("active")
+      expect(setup.worktree.calls.map((entry) => entry.method)).toEqual(["create"])
+    })
+
+    test("a nonzero exit is not merged and reports the exit code wt gave", async () => {
+      const setup = await start({ repo: { merge: cutOff(1) } })
+      await spawn(setup)
+      setup.repo.ahead = 1
+      const result = await run(setup, { sessionID: "ses_fake1", method: "wt-merge" })
+      expect(result.metadata).toEqual({ ok: false, conflict: false, code: 1 })
+      expect(result.content).toContain("not merged (wt merge exited 1)")
+      expect(lane(setup.fake)?.state).toBe("active")
+    })
   })
 
   test("refuses when the target checkout has local changes to files the lane changes", async () => {

@@ -14,6 +14,7 @@ import { constants } from "os";
 var EXIT_GRACE_MS = 2000;
 var EXIT_POLL_MS = 100;
 var PIPE_DRAIN_MS = 2000;
+var DRAIN_EXTRA_TURNS = 2;
 function goneWatch(graceMs, pollMs) {
   const polls = Math.max(1, Math.ceil(graceMs / Math.max(1, pollMs)));
   let since = null;
@@ -94,7 +95,7 @@ function supervise(child, options = {}) {
     const gone = goneWatch(grace, pollMs);
     let deadline;
     let graceTimer;
-    let drainer;
+    let drainTimer;
     const settle = (run) => {
       if (settled)
         return;
@@ -102,7 +103,7 @@ function supervise(child, options = {}) {
       clearTimeout(deadline);
       clearTimeout(graceTimer);
       clearInterval(poller);
-      clearInterval(drainer);
+      clearTimeout(drainTimer);
       signal?.removeEventListener("abort", onAbort);
       resolve(run);
     };
@@ -126,7 +127,8 @@ function supervise(child, options = {}) {
         end("lost");
     }, pollMs);
     unref(poller);
-    if (timeoutMs !== undefined && timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+    const bounded = timeoutMs !== undefined && timeoutMs > 0 && Number.isFinite(timeoutMs);
+    if (bounded) {
       deadline = setTimeout(() => end("timeout"), timeoutMs);
       if (options.unref)
         unref(deadline);
@@ -136,19 +138,26 @@ function supervise(child, options = {}) {
       onAbort();
     child.exited.then((exitCode) => {
       exitSeen = true;
-      if (ended !== null || settled)
+      if (bounded || ended !== null || settled)
         return;
-      const drained = goneWatch(drainMs, pollMs);
-      drainer = setInterval(() => {
-        if (ended !== null || settled || !drained(false))
+      let turns = 0;
+      const drain = () => {
+        if (ended !== null || settled)
           return;
+        if (turns++ < DRAIN_EXTRA_TURNS) {
+          drainTimer = setTimeout(drain, 0);
+          if (options.unref)
+            unref(drainTimer);
+          return;
+        }
         out.cancel();
         err.cancel();
         const signalCode = signalName(child.signalCode);
         settle({ kind: "incomplete", exitCode, signalCode, stdout: out.snapshot(), stderr: err.snapshot() });
-      }, pollMs);
+      };
+      drainTimer = setTimeout(drain, drainMs);
       if (options.unref)
-        unref(drainer);
+        unref(drainTimer);
     }, () => {
       return;
     });

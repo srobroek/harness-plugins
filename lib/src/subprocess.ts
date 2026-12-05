@@ -21,9 +21,9 @@ export type SupervisedChild = {
 }
 
 /**
- * `exited`: the exit event arrived and the pipes drained. `incomplete`: the child exited, but a
- * pipe was still open when the drain ended (a descendant inherited it), so the output is cut
- * short; nothing was killed. `timeout` and `aborted`: the child was killed. `lost`: the child
+ * `exited`: the exit event arrived and the pipes drained. `incomplete`: a run with no deadline
+ * whose child exited, but a pipe was still open when the drain ended (a descendant inherited it),
+ * so the output is cut short; nothing was killed. `timeout` and `aborted`: the child was killed. `lost`: the child
  * disappeared and no exit status was reported, so the run is not an observation of anything.
  */
 export type SupervisedRun =
@@ -41,7 +41,10 @@ export type SuperviseOptions = {
   group?: boolean
   /** How long to wait for the exit and the pipes once the child is killed or found gone. */
   graceMs?: number
-  /** How long to wait for the pipes to close once the child has exited; then the run is `incomplete`. */
+  /**
+   * With no deadline, how long to wait for the pipes to close once the child has exited; then the
+   * run is `incomplete`. A run with a deadline waits for its pipes until the deadline instead.
+   */
   drainMs?: number
   /** How often to check that the child still exists. */
   pollMs?: number
@@ -59,6 +62,12 @@ export const EXIT_POLL_MS = 100
  * the exit is held by a descendant, and only an event-loop stall can delay a real EOF.
  */
 export const PIPE_DRAIN_MS = 2_000
+/**
+ * Timer turns the drain waits after `drainMs` before it calls the output cut off. After a
+ * stall Bun runs an expired timer before the pipe EOF the stall queued, and delivers that
+ * EOF within one more timer turn (15 of 15 measured runs); the second turn is margin.
+ */
+const DRAIN_EXTRA_TURNS = 2
 
 /**
  * Decides, one poll at a time, that a child is gone without its exit being reported: it
@@ -147,10 +156,12 @@ function capture(stream: unknown): Capture {
 /**
  * Collect a spawned child's piped stdout and stderr and its exit status. Never throws
  * and always settles: at the latest `graceMs` after the deadline or abort, after the
- * child is found gone with no exit reported, or `drainMs` after the exit while a pipe is
- * still open. Ending the run cancels the pipe readers, so a descendant that inherited
- * them cannot hold the call open either. The drain kills nothing: the child is already
- * done, and a descendant it left running is not this call's to end.
+ * child is found gone with no exit reported, or, in a run with no deadline, `drainMs`
+ * (plus a few timer turns) after the exit while a pipe is still open. The drain has its
+ * own timer, started at the exit, so `pollMs` does not stretch it. Ending the run cancels
+ * the pipe readers, so a descendant that inherited them cannot hold the call open either.
+ * The drain kills nothing: the child is already done, and a descendant it left running
+ * is not this call's to end.
  *
  * Timers start synchronously, so a caller may write the child's stdin after calling this.
  */
@@ -170,14 +181,14 @@ export function supervise(child: SupervisedChild, options: SuperviseOptions = {}
     const gone = goneWatch(grace, pollMs)
     let deadline: ReturnType<typeof setTimeout> | undefined
     let graceTimer: ReturnType<typeof setTimeout> | undefined
-    let drainer: ReturnType<typeof setInterval> | undefined
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
     const settle = (run: SupervisedRun): void => {
       if (settled) return
       settled = true
       clearTimeout(deadline)
       clearTimeout(graceTimer)
       clearInterval(poller)
-      clearInterval(drainer)
+      clearTimeout(drainTimer)
       signal?.removeEventListener("abort", onAbort)
       resolve(run)
     }
@@ -198,7 +209,8 @@ export function supervise(child: SupervisedChild, options: SuperviseOptions = {}
       if (gone(alive(child.pid))) end("lost")
     }, pollMs)
     unref(poller)
-    if (timeoutMs !== undefined && timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+    const bounded = timeoutMs !== undefined && timeoutMs > 0 && Number.isFinite(timeoutMs)
+    if (bounded) {
       deadline = setTimeout(() => end("timeout"), timeoutMs)
       if (options.unref) unref(deadline)
     }
@@ -207,18 +219,24 @@ export function supervise(child: SupervisedChild, options: SuperviseOptions = {}
     child.exited.then(
       (exitCode) => {
         exitSeen = true
-        if (ended !== null || settled) return
-        // The same wall-time-and-poll-count test as `gone`, so a stalled event loop with
-        // the EOF already queued behind it does not cut the output short.
-        const drained = goneWatch(drainMs, pollMs)
-        drainer = setInterval(() => {
-          if (ended !== null || settled || !drained(false)) return
+        // A run with a deadline waits for its pipes until that deadline; only an unbounded one drains.
+        if (bounded || ended !== null || settled) return
+        let turns = 0
+        const drain = (): void => {
+          if (ended !== null || settled) return
+          // A stalled event loop runs this expired timer before the EOF it queued (DRAIN_EXTRA_TURNS).
+          if (turns++ < DRAIN_EXTRA_TURNS) {
+            drainTimer = setTimeout(drain, 0)
+            if (options.unref) unref(drainTimer)
+            return
+          }
           out.cancel()
           err.cancel()
           const signalCode = signalName(child.signalCode)
           settle({ kind: "incomplete", exitCode, signalCode, stdout: out.snapshot(), stderr: err.snapshot() })
-        }, pollMs)
-        if (options.unref) unref(drainer)
+        }
+        drainTimer = setTimeout(drain, drainMs)
+        if (options.unref) unref(drainTimer)
       },
       () => undefined,
     )
