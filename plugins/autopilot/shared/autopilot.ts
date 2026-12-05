@@ -847,6 +847,9 @@ export class Autopilot {
    */
   async #runFileFailure(dir: RunDir, error: RunFileError, tick: boolean, lead: string): Promise<Record<string, unknown>> {
     const message = this.#report(dir, error)
+    // A tick from an automation whose session no longer holds this run (left behind by a resume elsewhere) neither
+    // counts nor sweeps: the run is checked against this instance's arming, not against the run files it cannot read.
+    if (tick && this.armed.get(lead)?.runId !== dir.runId) return { error: message, done: true, stale: `run ${dir.runId} is not armed for this session; this automation ends here` }
     const failure = tick ? this.#countStopFailure(dir, message, true) : undefined
     if (failure?.gaveUp === true) {
       await this.#interruptReviews(dir, lead)

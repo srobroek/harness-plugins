@@ -1384,6 +1384,20 @@ describe("the tick automation after a resume", () => {
     expect(latestState()).toEqual(before)
   })
 
+  test("a stale tick after a resume ends on unreadable run files without sweeping the old session's reviewers", async () => {
+    const armedResult = (await armed({ allow: ["self-review"] })) as unknown as Armed
+    const old = armedResult.automation.action.args
+    await status({ action: "arm", automation_id: "aut_old" })
+    await command("resume", "ses_other")
+    // A reviewer in the old session that this run no longer owns.
+    const sha = "3".padStart(40, "0")
+    fake.sessions.set("ses_rev3", { id: "ses_rev3", parentID: "ses_lead", agent: "code-reviewer", metadata: { source: "autopilot", pr: "7", sha, nonce: "n" } })
+    fake.storage.set(`review-session/ses_lead/7@${sha}`, { pr: "7", sha, session: "ses_rev3", nonce: "n", promptHash: "a".repeat(64), manifestHash: "b".repeat(64), at: NOW })
+    writeFileSync(join(latest(), `state.${latestState().generation}.json`), "{ not json")
+    for (let attempt = 0; attempt < 3; attempt++) expect(await status({ action: "tick", ...old }, "ses_lead")).toMatchObject({ done: true, stale: expect.any(String) })
+    expect(fake.calls.filter((call) => call.method === "session.interrupt").map((call) => (call.input as { sessionID: string }).sessionID)).not.toContain("ses_rev3")
+  })
+
   test("a tick for the current automation still runs", async () => {
     const armedResult = (await armed()) as unknown as Armed
     expect(await status({ action: "tick", ...armedResult.automation.action.args })).toHaveProperty("prompt")

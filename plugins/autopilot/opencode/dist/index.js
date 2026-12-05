@@ -4133,6 +4133,8 @@ class Autopilot {
   }
   async#runFileFailure(dir, error, tick, lead) {
     const message = this.#report(dir, error);
+    if (tick && this.armed.get(lead)?.runId !== dir.runId)
+      return { error: message, done: true, stale: `run ${dir.runId} is not armed for this session; this automation ends here` };
     const failure = tick ? this.#countStopFailure(dir, message, true) : undefined;
     if (failure?.gaveUp === true) {
       await this.#interruptReviews(dir, lead);
