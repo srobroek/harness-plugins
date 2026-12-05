@@ -1,4 +1,4 @@
-import { type Dirent, lstatSync, readdirSync, realpathSync, type Stats, statSync } from "node:fs"
+import { type Dirent, lstatSync, opendirSync, readdirSync, realpathSync, type Stats, statSync } from "node:fs"
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { readText } from "./read.ts"
 import { LANGUAGES, type Language } from "./types.ts"
@@ -75,40 +75,67 @@ function walk(dir: string, root: string, out: Set<string>): void {
   }
 }
 
-/** Language detection outside git reads at most this many files, and descends at most this many directory levels. */
+/** Language detection outside git reads at most this many files and directory entries, and descends at most this many directory levels. */
 export const MAX_SAMPLE_FILES = 5000
+export const MAX_SAMPLE_ENTRIES = 20000
 export const MAX_SAMPLE_DEPTH = 6
+
+/** The files a sample found, and why it stopped short of the whole tree (null when it saw all of it). */
+export type Sample = { files: string[]; partial: string | null }
+
+/** Up to `limit` entries of `dir` in name order, and whether the directory holds more. Never reads the rest of a large directory. */
+function readDirectory(dir: string, limit: number): { entries: Dirent[]; more: boolean } {
+  const handle = opendirSync(dir)
+  try {
+    const entries: Dirent[] = []
+    for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
+      if (entries.length >= limit) return { entries: sortByName(entries), more: true }
+      entries.push(entry)
+    }
+    return { entries: sortByName(entries), more: false }
+  } finally {
+    handle.closeSync()
+  }
+}
+
+const sortByName = (entries: Dirent[]): Dirent[] => entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 
 /**
  * Root-relative files for language detection where git cannot list them: a breadth-first walk that
- * skips `SKIP_DIRS` and symlinks, reads directories in name order, and stops after `maxFiles` files
- * or below `maxDepth` directory levels. A directory that cannot be read is skipped.
+ * skips `SKIP_DIRS` and symlinks and reads directories in name order. It stops after `maxFiles`
+ * files, after `maxEntries` directory entries (files, directories and skipped ones alike, so empty
+ * or huge directories cost work too), or below `maxDepth` directory levels, and says which in
+ * `partial`. A directory that cannot be read is skipped.
  */
-export function sampleFiles(root: string, maxFiles = MAX_SAMPLE_FILES, maxDepth = MAX_SAMPLE_DEPTH): string[] {
+export function sampleFiles(root: string, maxFiles = MAX_SAMPLE_FILES, maxDepth = MAX_SAMPLE_DEPTH, maxEntries = MAX_SAMPLE_ENTRIES): Sample {
   const files: string[] = []
+  let budget = maxEntries
   let level = [root]
   for (let depth = 0; level.length > 0 && depth <= maxDepth; depth++) {
     const next: string[] = []
     for (const dir of level) {
-      let entries: Dirent[]
+      if (budget <= 0) return { files, partial: `it read ${maxEntries} directory entries and stopped` }
+      let read: { entries: Dirent[]; more: boolean }
       try {
-        entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+        read = readDirectory(dir, budget)
       } catch {
         continue
       }
-      for (const entry of entries) {
+      budget -= read.entries.length
+      for (const entry of read.entries) {
         if (entry.isSymbolicLink()) continue
         if (entry.isDirectory()) {
           if (!SKIP_DIRS.has(entry.name)) next.push(join(dir, entry.name))
         } else {
           files.push(relative(root, join(dir, entry.name)))
-          if (files.length >= maxFiles) return files
+          if (files.length >= maxFiles) return { files, partial: `it read ${maxFiles} files and stopped` }
         }
       }
+      if (read.more) return { files, partial: `it read ${maxEntries} directory entries and stopped` }
     }
     level = next
   }
-  return files
+  return { files, partial: level.length > 0 ? `it did not descend below ${maxDepth} directory levels` : null }
 }
 
 /**

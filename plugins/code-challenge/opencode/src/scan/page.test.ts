@@ -57,7 +57,7 @@ describe("the summary", () => {
     const parsed = JSON.parse(formatScan(report(crowded())))
     expect(Object.keys(parsed).slice(0, 5)).toEqual(["root", "languages", "depth", "selection", "totals"])
     expect(parsed.languages).toEqual(["ts", "python"])
-    expect(parsed.selection).toMatchObject({ total: 311, matched: 311, page: 1, pageSize: 100, pages: 4, returned: 100, nextPage: 2 })
+    expect(parsed.selection).toMatchObject({ total: 311, matched: 311, page: 1, pageSize: 500, pages: 1, returned: 311, nextPage: null })
     expect(parsed.totals.byTarget).toEqual({
       aaa: 300,
       "lib/src": 3,
@@ -135,6 +135,17 @@ describe("paging", () => {
     expect(seen).toEqual(ordered)
   })
 
+  test("a default call returns up to 500 candidates in round-robin order and is truncated only above 500", () => {
+    const many = (n: number): Candidate[] => Array.from({ length: n }, (_, i) => hit(`d${i % 3}/pkg/f${String(i).padStart(4, "0")}.ts`))
+    const at500 = JSON.parse(formatScan(report(many(500))))
+    expect(at500.selection).toMatchObject({ total: 500, pageSize: 500, pages: 1, returned: 500, nextPage: null })
+    expect([at500.candidateCount, at500.truncated]).toEqual([500, false])
+    expect(at500.candidates.slice(0, 3).map((c: Candidate) => targetOf(c.file))).toEqual(["d0/pkg", "d1/pkg", "d2/pkg"])
+    const at501 = JSON.parse(formatScan(report(many(501))))
+    expect(at501.selection).toMatchObject({ total: 501, pages: 2, returned: 500, nextPage: 2 })
+    expect([at501.candidateCount, at501.truncated]).toEqual([501, true])
+  })
+
   test("formatScan pages with the view it is given", () => {
     const parsed = JSON.parse(formatScan(report(crowded()), { page: 4, pageSize: 100 }))
     expect(parsed.selection).toMatchObject({ page: 4, returned: 11, nextPage: null })
@@ -142,11 +153,11 @@ describe("paging", () => {
   })
 
   test("keeps candidateCount and truncated for callers of the earlier shape", () => {
-    const first = JSON.parse(formatScan(report(crowded())))
+    const first = JSON.parse(formatScan(report(crowded()), { page: 1, pageSize: 100 }))
     expect([first.candidateCount, first.truncated]).toEqual([311, true])
     const last = JSON.parse(formatScan(report(crowded()), { page: 4, pageSize: 100 }))
     expect([last.candidateCount, last.truncated]).toEqual([311, true])
-    const whole = JSON.parse(formatScan(report(crowded()), { page: 1, pageSize: 500 }))
+    const whole = JSON.parse(formatScan(report(crowded())))
     expect([whole.candidateCount, whole.truncated]).toEqual([311, false])
     // The count is the whole scan; a narrowing that fits one page is not truncated.
     const narrowed = JSON.parse(formatScan(report(crowded()), { page: 1, pageSize: 100, lens: "performance" }))
@@ -156,7 +167,7 @@ describe("paging", () => {
 
 describe("paging input", () => {
   test("defaults, validates and refuses unknown values", () => {
-    expect(readScanView({})).toEqual({ page: 1, pageSize: 100, lens: undefined, rule: undefined, path: undefined })
+    expect(readScanView({})).toEqual({ page: 1, pageSize: 500, lens: undefined, rule: undefined, path: undefined })
     expect(readScanView({ page: 3, pageSize: 50, lens: "performance", rule: "r", path: "lib" })).toEqual({
       page: 3,
       pageSize: 50,
@@ -202,11 +213,34 @@ describe("language detection", () => {
     mkdirSync(join(root, "a", "b", "c"), { recursive: true })
     mkdirSync(join(root, "node_modules", "dep"), { recursive: true })
     for (const f of ["top1.ts", "top2.ts", "a/mid.ts", "a/b/c/deep.py", "node_modules/dep/x.go"]) writeFileSync(join(root, f), "x\n")
-    expect(sampleFiles(root).sort()).toEqual(["a/b/c/deep.py", "a/mid.ts", "top1.ts", "top2.ts"])
-    expect(sampleFiles(root, 100, 1).sort()).toEqual(["a/mid.ts", "top1.ts", "top2.ts"])
-    expect(sampleFiles(root, 100, 0).sort()).toEqual(["top1.ts", "top2.ts"])
+    const whole = sampleFiles(root)
+    expect(whole.files.sort()).toEqual(["a/b/c/deep.py", "a/mid.ts", "top1.ts", "top2.ts"])
+    expect(whole.partial).toBeNull()
+    const shallow = sampleFiles(root, 100, 1)
+    expect(shallow.files.sort()).toEqual(["a/mid.ts", "top1.ts", "top2.ts"])
+    expect(shallow.partial).toMatch(/did not descend below 1 directory levels/)
+    expect(sampleFiles(root, 100, 0).files.sort()).toEqual(["top1.ts", "top2.ts"])
     // Breadth first, in name order: the root's files come before any subdirectory's.
-    expect(sampleFiles(root, 3)).toEqual(["top1.ts", "top2.ts", "a/mid.ts"])
+    const capped = sampleFiles(root, 3)
+    expect(capped.files).toEqual(["top1.ts", "top2.ts", "a/mid.ts"])
+    expect(capped.partial).toMatch(/read 3 files/)
+  })
+
+  test("outside git the sample stops after a budget of directory entries, empty directories included", () => {
+    const root = temp()
+    for (let i = 0; i < 20; i++) mkdirSync(join(root, `d${String(i).padStart(2, "0")}`))
+    writeFileSync(join(root, "d19", "late.py"), "x\n")
+    const sample = sampleFiles(root, 100, 6, 10)
+    expect(sample.files).toEqual([])
+    expect(sample.partial).toMatch(/read 10 directory entries/)
+    // A single large directory is cut at the budget too, not read whole.
+    const wide = temp()
+    for (let i = 0; i < 30; i++) writeFileSync(join(wide, `f${i}.ts`), "x\n")
+    const cut = sampleFiles(wide, 100, 6, 10)
+    expect(cut.files).toHaveLength(10)
+    expect(cut.partial).toMatch(/read 10 directory entries/)
+    // A budget that exactly covers the tree is not a partial sample.
+    expect(sampleFiles(wide, 100, 6, 30).partial).toBeNull()
   })
 
   test("a Python file below the depth bound is not detected outside git", async () => {
@@ -217,6 +251,22 @@ describe("language detection", () => {
     writeFileSync(join(deep, "tool.py"), "print(1)\n")
     const result = await runScan({ root }, { exec: fakeExec({}), which: () => null })
     expect(result.languages).toEqual(["ts"])
+    // The miss is reported, with the way out.
+    const gap = result.coverage.find((c) => c.recipe === "*")
+    expect(gap).toMatchObject({ status: "gap", tool: "-", language: "-" })
+    expect(gap?.reason).toMatch(/language detection is partial: it did not descend below 6 directory levels.*pass explicit `languages`/)
+    const named = await runScan({ root, languages: ["ts", "python"] }, { exec: fakeExec({}), which: () => null })
+    expect(named.coverage.some((c) => c.recipe === "*")).toBe(false)
+  })
+
+  test("a complete sample reports no detection gap", async () => {
+    const root = temp()
+    writeFileSync(join(root, "package.json"), "{}")
+    mkdirSync(join(root, "src"))
+    writeFileSync(join(root, "src", "a.py"), "x\n")
+    const result = await runScan({ root }, { exec: fakeExec({}), which: () => null })
+    expect(result.languages).toEqual(["ts", "python"])
+    expect(result.coverage.some((c) => c.recipe === "*")).toBe(false)
   })
 
   test("detectLanguages adds the present sources to the root markers, and named files stand alone", () => {

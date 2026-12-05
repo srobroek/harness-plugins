@@ -25,7 +25,8 @@ export const SCAN_DESCRIPTION =
   "bunx/uvx/go runs download and run pinned packages. Pass allowCode only for a repository the user trusts. " +
   "Hits carry lens, tool, rule, file, line, message, ruleEnabledInRepo. Quick depth skips build-backed analyzers. " +
   "The result opens with languages, totals per target directory, lens and rule, and selection counts, then one page " +
-  "of candidates (lens, rule, path narrow it; page, pageSize walk it; every call re-runs the analyzers). " +
+  "of up to 500 candidates, round-robin across target directories (lens, rule, path narrow it; page, pageSize " +
+  "walk it; every call re-runs the analyzers). A coverage gap with recipe \"*\" means language detection was partial: pass languages. " +
   "With runId, raw output goes to <git-dir>/code-challenge/<runId>/scan/."
 
 export const SCAN_INPUT = {

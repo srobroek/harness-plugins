@@ -3,7 +3,8 @@ import type { Candidate, Lens } from "./types.ts"
 /** Paging and totals for `challenge_scan`: pure functions over a finished candidate list. */
 
 export const NO_FILE_TARGET = "(no file)"
-export const DEFAULT_PAGE_SIZE = 100
+/** As many candidates as the scan returned before paging, so a default call loses nothing; `pageSize` opts into smaller pages. */
+export const DEFAULT_PAGE_SIZE = 500
 export const MAX_PAGE_SIZE = 500
 
 /** Which candidates a page draws from; every field narrows. `path` is a root-relative file or directory. */

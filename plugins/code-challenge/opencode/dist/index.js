@@ -2547,7 +2547,7 @@ async function sessionDirectory(ctx, sessionID, tool) {
 
 // plugins/code-challenge/opencode/src/scan/page.ts
 var NO_FILE_TARGET = "(no file)";
-var DEFAULT_PAGE_SIZE = 100;
+var DEFAULT_PAGE_SIZE = 500;
 var MAX_PAGE_SIZE = 500;
 function targetOf(file) {
   if (file === null)
@@ -2902,7 +2902,7 @@ var spawnTool = async (argv, options) => {
 };
 
 // plugins/code-challenge/opencode/src/scan/files.ts
-import { lstatSync as lstatSync3, readdirSync as readdirSync4, realpathSync as realpathSync3, statSync as statSync3 } from "fs";
+import { lstatSync as lstatSync3, opendirSync, readdirSync as readdirSync4, realpathSync as realpathSync3, statSync as statSync3 } from "fs";
 import { extname, isAbsolute as isAbsolute2, join as join7, relative, resolve as resolve3, sep } from "path";
 
 // lib/src/bounded-read.ts
@@ -3018,20 +3018,40 @@ function walk(dir, root, out) {
   }
 }
 var MAX_SAMPLE_FILES = 5000;
+var MAX_SAMPLE_ENTRIES = 20000;
 var MAX_SAMPLE_DEPTH = 6;
-function sampleFiles(root, maxFiles = MAX_SAMPLE_FILES, maxDepth = MAX_SAMPLE_DEPTH) {
+function readDirectory(dir, limit) {
+  const handle = opendirSync(dir);
+  try {
+    const entries = [];
+    for (let entry = handle.readSync();entry !== null; entry = handle.readSync()) {
+      if (entries.length >= limit)
+        return { entries: sortByName(entries), more: true };
+      entries.push(entry);
+    }
+    return { entries: sortByName(entries), more: false };
+  } finally {
+    handle.closeSync();
+  }
+}
+var sortByName = (entries) => entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+function sampleFiles(root, maxFiles = MAX_SAMPLE_FILES, maxDepth = MAX_SAMPLE_DEPTH, maxEntries = MAX_SAMPLE_ENTRIES) {
   const files = [];
+  let budget = maxEntries;
   let level = [root];
   for (let depth = 0;level.length > 0 && depth <= maxDepth; depth++) {
     const next = [];
     for (const dir of level) {
-      let entries;
+      if (budget <= 0)
+        return { files, partial: `it read ${maxEntries} directory entries and stopped` };
+      let read;
       try {
-        entries = readdirSync4(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+        read = readDirectory(dir, budget);
       } catch {
         continue;
       }
-      for (const entry of entries) {
+      budget -= read.entries.length;
+      for (const entry of read.entries) {
         if (entry.isSymbolicLink())
           continue;
         if (entry.isDirectory()) {
@@ -3040,13 +3060,15 @@ function sampleFiles(root, maxFiles = MAX_SAMPLE_FILES, maxDepth = MAX_SAMPLE_DE
         } else {
           files.push(relative(root, join7(dir, entry.name)));
           if (files.length >= maxFiles)
-            return files;
+            return { files, partial: `it read ${maxFiles} files and stopped` };
         }
       }
+      if (read.more)
+        return { files, partial: `it read ${maxEntries} directory entries and stopped` };
     }
     level = next;
   }
-  return files;
+  return { files, partial: level.length > 0 ? `it did not descend below ${maxDepth} directory levels` : null };
 }
 function expandFiles(root, patterns) {
   const found = new Set;
@@ -3992,12 +4014,12 @@ var firstLine = (text) => text.trim().split(`
 var slug = (id) => id.replace(/[^\w.-]/g, "_");
 async function presentFiles(root, named, listing) {
   if (named.length > 0)
-    return [];
+    return { files: [], partial: null };
   const known = await listing();
   if (known.kind === "files")
-    return known.files;
+    return { files: known.files, partial: null };
   if (known.kind === "error")
-    return [];
+    return { files: [], partial: null };
   return sampleFiles(root);
 }
 async function prepare(input, deps, signal) {
@@ -4026,6 +4048,8 @@ async function prepare(input, deps, signal) {
     } else if (known.kind === "error")
       ignoreError = known.reason;
   }
+  const detect = !(input.languages && input.languages.length > 0) && !nothing;
+  const present = detect ? await presentFiles(root, files, listing) : { files: [], partial: null };
   return {
     root,
     exec,
@@ -4035,7 +4059,8 @@ async function prepare(input, deps, signal) {
     lenses: input.lenses && input.lenses.length > 0 ? input.lenses : LENSES,
     timeoutMs: Math.min(input.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS) * 1000,
     files,
-    languages: input.languages && input.languages.length > 0 ? input.languages : detectLanguages(root, files, nothing ? [] : await presentFiles(root, files, listing)),
+    languages: input.languages && input.languages.length > 0 ? input.languages : detectLanguages(root, files, present.files),
+    detectionPartial: present.partial,
     git,
     toolsDir: deps.toolsDir ?? (git.kind === "repo" ? join12(git.dir, "code-challenge", "tools") : ""),
     hasGitignore: lstatOrNull(join12(root, ".gitignore"))?.isFile() === true,
@@ -4118,6 +4143,15 @@ async function runScan(input, deps = {}, signal) {
   const coverage = [];
   const timings = [];
   const candidates = [];
+  if (p.detectionPartial !== null) {
+    coverage.push({
+      recipe: "*",
+      tool: "-",
+      language: "-",
+      status: "gap",
+      reason: `language detection is partial: ${p.detectionPartial}, so a language may be missing from \`languages\`; pass explicit \`languages\``
+    });
+  }
   try {
     for (const item of plan(p)) {
       const { recipe } = item;
@@ -4256,7 +4290,7 @@ async function runScan(input, deps = {}, signal) {
 // plugins/code-challenge/opencode/src/scan/index.ts
 var SCAN_TOOL = "challenge_scan";
 var SCAN_DESCRIPTION = `Run existing static analyzers in a lens profile and return normalised code-challenge candidates.
-` + "By default only recipes that execute no repository or downloaded code run; the others are coverage gaps that " + "name what they would run. allowCode=true also runs them: clippy builds the crate (build scripts, proc macros; " + "writes target/), golangci-lint and deadcode compile Go, knip and import-linter load repo config code, and one-off " + "bunx/uvx/go runs download and run pinned packages. Pass allowCode only for a repository the user trusts. " + "Hits carry lens, tool, rule, file, line, message, ruleEnabledInRepo. Quick depth skips build-backed analyzers. " + "The result opens with languages, totals per target directory, lens and rule, and selection counts, then one page " + "of candidates (lens, rule, path narrow it; page, pageSize walk it; every call re-runs the analyzers). " + "With runId, raw output goes to <git-dir>/code-challenge/<runId>/scan/.";
+` + "By default only recipes that execute no repository or downloaded code run; the others are coverage gaps that " + "name what they would run. allowCode=true also runs them: clippy builds the crate (build scripts, proc macros; " + "writes target/), golangci-lint and deadcode compile Go, knip and import-linter load repo config code, and one-off " + "bunx/uvx/go runs download and run pinned packages. Pass allowCode only for a repository the user trusts. " + "Hits carry lens, tool, rule, file, line, message, ruleEnabledInRepo. Quick depth skips build-backed analyzers. " + "The result opens with languages, totals per target directory, lens and rule, and selection counts, then one page " + "of up to 500 candidates, round-robin across target directories (lens, rule, path narrow it; page, pageSize " + 'walk it; every call re-runs the analyzers). A coverage gap with recipe "*" means language detection was partial: pass languages. ' + "With runId, raw output goes to <git-dir>/code-challenge/<runId>/scan/.";
 var SCAN_INPUT = {
   type: "object",
   properties: {
