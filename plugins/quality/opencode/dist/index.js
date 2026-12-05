@@ -4435,7 +4435,7 @@ function detectCoverageFormat(text) {
     return "gocover";
   if (head.startsWith("<"))
     return "cobertura";
-  if (/^SF:/m.test(head))
+  if (/^\s*SF:/m.test(head))
     return "lcov";
   return;
 }
@@ -4536,7 +4536,7 @@ function parseCoverage(text, format, root) {
   if (kind === undefined)
     throw new Error("cannot detect the coverage format; pass format: lcov, cobertura or gocover");
   if (text.trim() !== "") {
-    if (kind === "lcov" && !/^SF:/m.test(text))
+    if (kind === "lcov" && !/^\s*SF:/m.test(text))
       throw new Error("not an LCOV report: no SF: record");
     if (kind === "gocover" && !text.trimStart().startsWith("mode:"))
       throw new Error("not a Go cover profile: no mode: header");
@@ -4753,7 +4753,7 @@ function collect(node, out, suites = []) {
     }
   }
 }
-function parseJunitReport(xml) {
+function parseJunitReport(xml, stable = false) {
   const valid = XMLValidator.validate(xml);
   if (valid !== true)
     throw new Error(`invalid XML: ${valid.err.msg} (line ${valid.err.line})`);
@@ -4762,6 +4762,9 @@ function parseJunitReport(xml) {
     throw new Error("not a JUnit report: no testsuite element");
   const out = { cases: [], paths: [], stderrLines: 0 };
   collect(doc, out);
+  if (stable) {
+    return { cases: out.cases.map((c, i) => out.paths[i] ? { ...c, id: `${out.paths[i]} :: ${c.id}` } : c), stderrLines: out.stderrLines };
+  }
   const suitesOf = new Map;
   for (const [i, c] of out.cases.entries())
     suitesOf.set(c.id, (suitesOf.get(c.id) ?? new Set).add(out.paths[i]));
@@ -5172,7 +5175,7 @@ function summarizeReports(root, raw, temporaryDirectory = opencodeTempDir()) {
     try {
       const text = readReportFile(root, path, roots);
       record.fileBytes = Buffer.byteLength(text);
-      const parsed = parseJunitReport(text);
+      const parsed = parseJunitReport(text, true);
       record.cases = parsed.cases;
       record.stderrLines = parsed.stderrLines;
       record.report = "used";
