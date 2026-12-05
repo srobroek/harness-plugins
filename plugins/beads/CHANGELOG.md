@@ -1,3 +1,9 @@
+## beads [2.6.1](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.0...beads--v2.6.1) (2026-12-05)
+
+### Bug Fixes
+
+* **beads:** refuse a spawn when the routing decision throws ([#327](https://github.com/srobroek/harness-plugins/issues/327)) ([a208f50](https://github.com/srobroek/harness-plugins/commit/a208f50baa901290e64c8e8d473f822b8b720bd4))
+
 ## beads [2.6.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.5.1...beads--v2.6.0) (2026-12-05)
 
 ### Features
