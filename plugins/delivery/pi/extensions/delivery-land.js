@@ -169,7 +169,7 @@ var package_default = {
     ],
     scope: "global",
     piAgents: false,
-    discrepancies: "pi (and OMP, which loads the pi bundles) gets delivery_land, an explicit delivery_cleanup for the session's repository, the delivery-git-workflow skill, and the orchestrator and shepherd agents: a merge asks the user first and is refused without a UI. The agents have neither tool: the shepherd checks read-only that a PR is ready to land, and the interactive lead runs delivery_land and then delivery_cleanup in the target clone. No cleanup runs after a land, and there is no retry or clone registry. The other five agents and delivery-fan-out are OpenCode only.",
+    discrepancies: "pi (and OMP, which loads the pi bundles) gets delivery_land, delivery_approve (a one-merge grant held in the pi process, for a run with no person at the terminal), an explicit delivery_cleanup for the session's repository, the delivery-git-workflow skill, and the orchestrator and shepherd agents: a merge asks the user first and is refused without a UI or in RPC mode unless a delivery_approve grant covers it. The agents have neither tool: the shepherd checks read-only that a PR is ready to land, and the interactive lead runs delivery_land and then delivery_cleanup in the target clone. No cleanup runs after a land, and there is no retry or clone registry. The other five agents and delivery-fan-out are OpenCode only.",
     companions: [
       {
         package: "pi-subagents",
@@ -3194,6 +3194,16 @@ async function resolveLandingTarget(params, git, cwd, forgeEnv, gitlabHosts) {
     forgeCommandEnv
   };
 }
+async function approvalTarget(params, deps) {
+  const run = deps.run ?? runCli;
+  const env = deps.env ?? process.env;
+  const gitEnv = gitObservationEnvironment(env);
+  const git = (argv, input) => gitOutput(run, deps.cwd, argv, gitEnv, input);
+  const resolved = await resolveLandingTarget(params, git, deps.cwd, forgeEnvironment(env), deps.gitlabHosts ?? []);
+  if ("reason" in resolved)
+    return resolved;
+  return { host: resolved.forgeHost, nameWithOwner: resolved.nameWithOwner, forge: resolved.forge };
+}
 async function landPullRequest(params, deps = {}) {
   const { signal } = deps;
   const baseRun = deps.run ?? runCli;
@@ -3363,6 +3373,7 @@ async function landPullRequest(params, deps = {}) {
   if (unasked !== null)
     return unasked;
   await deps.authorize?.({
+    host: forgeHost,
     resource: `${nameWithOwner}#${number}`,
     forge,
     head,
@@ -3901,6 +3912,46 @@ function landOutput(outcome, cleanup) {
   };
 }
 
+// plugins/delivery/pi-src/approvals.ts
+var MAX_TTL_MS = 24 * 60 * 60 * 1000;
+var DEFAULT_TTL_MS = 60 * 60 * 1000;
+
+class ApprovalStore {
+  now;
+  #grants = [];
+  constructor(now = () => performance.now()) {
+    this.now = now;
+  }
+  issue(grant, ttlMs = DEFAULT_TTL_MS) {
+    const life = Math.min(Math.max(1, ttlMs), MAX_TTL_MS);
+    const issued = { ...grant, host: grant.host.toLowerCase(), expiresAt: this.now() + life };
+    this.#drop((held) => held.host === issued.host && held.resource === issued.resource);
+    this.#grants.push(issued);
+    return issued;
+  }
+  redeem(request) {
+    const now = this.now();
+    this.#drop((held) => held.expiresAt <= now);
+    const index = this.#grants.findIndex((held) => held.host === request.host.toLowerCase() && held.resource === request.resource && held.head === request.head && held.merge === request.merge && (held.setupAutoDelete || !request.setupAutoDelete));
+    if (index === -1)
+      return;
+    const [grant] = this.#grants.splice(index, 1);
+    return grant;
+  }
+  active() {
+    const now = this.now();
+    return this.#grants.filter((held) => held.expiresAt > now);
+  }
+  #drop(matches) {
+    for (let index = this.#grants.length - 1;index >= 0; index--) {
+      const held = this.#grants[index];
+      if (held !== undefined && matches(held))
+        this.#grants.splice(index, 1);
+    }
+  }
+}
+var processApprovals = new ApprovalStore;
+
 // plugins/delivery/pi-src/host.ts
 import { join as join6 } from "path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -3947,6 +3998,9 @@ function callSettings(ctx, path) {
     ctx.ui.notify(settings.warning, "warning");
   return { gitlabHosts: settings.gitlabHosts, confirm: settings.confirm };
 }
+function callGitlabHosts(ctx, path) {
+  return callSettings(ctx, path).gitlabHosts;
+}
 function toToolResult(result) {
   return {
     content: [{ type: "text", text: result.content }],
@@ -3956,8 +4010,72 @@ function toToolResult(result) {
 }
 var schema = (value) => value;
 
+// plugins/delivery/pi-src/delivery-approve.ts
+var APPROVE_ACTION = "delivery_approve";
+var APPROVE_INPUT = {
+  type: "object",
+  properties: {
+    pr: { type: ["integer", "string"], description: "PR or MR number" },
+    expectHeadSha: { type: "string", description: "The full 40-character head commit the approval covers" },
+    merge_method: { type: "string", enum: [...MERGE_METHODS], description: "default squash" },
+    setupAutoDelete: { type: "boolean", description: "Also approve enabling deletion-on-merge" },
+    repo: { type: "string", description: '"<owner>/<name>"; defaults to the remote URL path' },
+    remote: { type: "string", description: 'Forge remote; default "origin"' },
+    ttlMinutes: { type: "integer", minimum: 1, maximum: MAX_TTL_MS / 60000, description: "How long the approval lasts; default 60" }
+  },
+  required: ["pr", "expectHeadSha"],
+  additionalProperties: false
+};
+var FULL_SHA = /^[0-9a-f]{40}$/;
+var DESCRIPTION = `Approve one later delivery_land merge ahead of time, for a run without a person at the terminal.
+` + "Asks the user in pi's terminal UI; refused in RPC, print or JSON mode. The approval binds the forge host, the PR, the exact head and the merge method, is used by one delivery_land in this pi process, lives only in this process's memory and expires after ttlMinutes (default 60, at most 1440).";
+var refused = (reason) => ({
+  output: { ok: false, reason },
+  content: `delivery_approve refused: ${reason}`,
+  metadata: { ok: false }
+});
+async function runApprove(params, ctx, signal, gitlabHosts, deps = {}) {
+  if (!ctx.hasUI || ctx.mode !== "tui") {
+    return refused(`mode: observed ${ctx.hasUI ? `pi's ${ctx.mode} mode, whose dialogs a program may answer` : "no UI"}, expected pi's terminal UI, where the user confirms; nothing was approved`);
+  }
+  const number = typeof params.pr === "number" ? String(params.pr) : String(params.pr ?? "").trim();
+  if (!/^[1-9][0-9]*$/.test(number))
+    return refused(`pr: observed ${JSON.stringify(params.pr)}, expected a positive integer`);
+  const head = String(params.expectHeadSha ?? "").trim().toLowerCase();
+  if (!FULL_SHA.test(head))
+    return refused(`expectHeadSha: observed ${JSON.stringify(params.expectHeadSha)}, expected a full 40-character commit`);
+  const merge = params.merge_method ?? "squash";
+  if (!MERGE_METHODS.includes(merge)) {
+    return refused(`merge_method: observed ${JSON.stringify(params.merge_method)}, expected one of ${MERGE_METHODS.join(", ")}`);
+  }
+  const target = await approvalTarget({ repo: params.repo, remote: params.remote }, { ...deps.land, cwd: ctx.cwd, gitlabHosts });
+  if ("reason" in target)
+    return refused(`${target.reason}; nothing was approved`);
+  const resource = `${target.nameWithOwner}#${number}`;
+  const minutes = params.ttlMinutes ?? DEFAULT_TTL_MS / 60000;
+  const autoDelete = params.setupAutoDelete === true;
+  const what = `${merge}-merge ${resource} on ${target.host} at ${head.slice(0, 12)}${autoDelete ? " and enable deletion-on-merge" : ""}`;
+  const confirmed = await ctx.ui.confirm("Approve a later merge?", `Let delivery_land in this pi session ${what} without asking again, once, within ${minutes} minutes.`, { signal });
+  if (signal?.aborted === true)
+    return refused("signal: observed an abort while asking the user; nothing was approved");
+  if (!confirmed)
+    return refused("confirmation: observed the user declined; nothing was approved");
+  const grant = (deps.approvals ?? processApprovals).issue({ host: target.host, resource, head, merge, setupAutoDelete: autoDelete }, minutes * 60000);
+  const output = { ok: true, host: grant.host, resource, head, merge_method: merge, setupAutoDelete: autoDelete, ttlMinutes: minutes };
+  return { output, content: `delivery_approve: approved one delivery_land to ${what}, for ${minutes} minutes in this pi process.`, metadata: { ok: true } };
+}
+function approveTool(deps = {}) {
+  return {
+    name: APPROVE_ACTION,
+    label: "Delivery: approve a later merge",
+    description: DESCRIPTION,
+    parameters: schema(APPROVE_INPUT),
+    execute: async (_id, params, signal, _onUpdate, ctx) => toToolResult(await runApprove(params, ctx, signal, callGitlabHosts(ctx, deps.settingsPath), deps))
+  };
+}
+
 // plugins/delivery/pi-src/delivery-land.ts
-var DESCRIPTION = landDescription("On pi a merge or setupAutoDelete asks the user first (unless the delivery setting confirm is false) and is refused in a session without a UI; proving an already MERGED request asks nothing. " + "No cleanup runs after the land: call delivery_cleanup once next lists it; a landing of another repository is cleaned up from a session in that clone.");
+var DESCRIPTION2 = landDescription("On pi a merge or setupAutoDelete asks the user first (unless the delivery setting confirm is false) and is refused in a session without a UI; proving an already MERGED request asks nothing. " + "No cleanup runs after the land: call delivery_cleanup once next lists it; a landing of another repository is cleaned up from a session in that clone.");
 
 class LandUnconfirmed extends Error {
   reason;
@@ -3979,13 +4097,16 @@ function confirmation(request, writes) {
     message: `delivery_land will ${writes} on ${request.forge}, then prove the landing and write a landing receipt.`
   };
 }
-function authorizer(ctx, signal, confirm = true) {
+function authorizer(ctx, signal, confirm = true, approvals = processApprovals) {
   return async (request) => {
     const writes = forgeWrites(request);
     if (writes === null || !confirm)
       return;
-    if (!ctx.hasUI) {
-      throw new LandUnconfirmed(`confirmation: observed no UI to ask whether to ${writes}, expected a session that can ask the user; pi's delivery_land writes to the forge only after the user confirms, so land it from an interactive session; nothing was merged or written`);
+    if (approvals.redeem(request) !== undefined)
+      return;
+    if (!ctx.hasUI || ctx.mode !== "tui") {
+      const observed = ctx.hasUI ? `pi's ${ctx.mode} mode, whose dialogs a program may answer` : "no UI";
+      throw new LandUnconfirmed(`confirmation: observed ${observed} to ask whether to ${writes}, and no delivery_approve grant for ${request.resource} at ${request.head} on ${request.host}; expected an interactive pi session, or a grant from delivery_approve issued in one; nothing was merged or written`);
     }
     const { title, message } = confirmation(request, writes);
     const confirmed = await ctx.ui.confirm(title, message, { signal });
@@ -4000,7 +4121,7 @@ function authorizer(ctx, signal, confirm = true) {
 async function runLand(params, ctx, signal, deps = {}, gitlabHosts = [], confirm = true) {
   let outcome;
   try {
-    outcome = await landPullRequest(params, { ...deps.land, cwd: ctx.cwd, gitlabHosts, signal, authorize: authorizer(ctx, signal, confirm) });
+    outcome = await landPullRequest(params, { ...deps.land, cwd: ctx.cwd, gitlabHosts, signal, authorize: authorizer(ctx, signal, confirm, deps.approvals ?? processApprovals) });
   } catch (error) {
     if (!(error instanceof LandUnconfirmed))
       throw error;
@@ -4013,7 +4134,7 @@ function landTool(deps = {}) {
   return {
     name: LAND_ACTION,
     label: "Delivery: land a reviewed PR",
-    description: DESCRIPTION,
+    description: DESCRIPTION2,
     parameters: schema(LAND_INPUT),
     outputSchema: schema(LAND_OUTPUT),
     approval: "exec",
@@ -4025,9 +4146,10 @@ function landTool(deps = {}) {
 }
 function deliveryLand(pi) {
   pi.registerTool(landTool());
+  pi.registerTool(approveTool());
 }
 export {
-  DESCRIPTION,
+  DESCRIPTION2 as DESCRIPTION,
   LandUnconfirmed,
   authorizer,
   confirmation,

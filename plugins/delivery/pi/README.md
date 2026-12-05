@@ -431,8 +431,9 @@ Limits, stated plainly:
 
 The pi package (`@srobroek/pi-delivery`, `plugins/delivery/pi`) ships these parts:
 
-- `delivery_land`, in `extensions/delivery-land.js`. It runs the same
-  `landPullRequest` as the OpenCode tool, with the same input, output and text.
+- `delivery_land` and `delivery_approve`, in `extensions/delivery-land.js`.
+  `delivery_land` runs the same `landPullRequest` as the OpenCode tool, with the same
+  input, output and text.
 - `delivery_cleanup`, in `extensions/delivery-cleanup.js`, for an explicit call. It
   runs the same `cleanupDelivery` as the OpenCode tool, with the same input and text.
   It holds the worktree lock that every delivery remover and `subagent-worktree` take.
@@ -478,11 +479,22 @@ The pi tools differ from the OpenCode tools in these ways:
 
 - Before `delivery_land` writes to the forge, it asks the user to confirm. A write is
   a merge or `setupAutoDelete`. The dialog names the request, the head and the method.
-  A session without a UI (a subagent, `pi -p`) cannot answer, so the tool refuses the
-  call there and writes nothing. Proof of an already MERGED request writes only the
-  local receipt and asks nothing. Set
-  `"delivery": {"confirm": false}` in the user `settings.json` to skip the dialog and
-  the refusal: every land then writes unasked, also from a session without a UI.
+  Only pi's terminal UI can answer it. In a session without a UI (`pi -p`), the call is
+  refused and nothing is written. An RPC session, which is how pi-subagents runs a
+  subagent, is refused too, because a program may answer an RPC dialog. Proof of an
+  already MERGED request writes only the local receipt and asks nothing.
+- `delivery_approve` approves one later merge ahead of time, for a run with no person
+  at the terminal. It asks in pi's terminal UI and is refused in any other mode. The
+  grant names these:
+  - the forge host and the PR
+  - the exact head
+  - the merge method
+
+  One `delivery_land` in the same pi process uses it instead of asking. The grant lives
+  only in that process's memory, so a subagent cannot create or reuse one. It expires
+  after `ttlMinutes`: 60 by default, at most 1440.
+- `"delivery": {"confirm": false}` in the user `settings.json` skips the dialog, the
+  grant and the refusal. With it, every land writes unasked, also from a subagent.
 - The OMP approval mode gates both tools as `exec`, so OMP can also ask before a call.
 - No cleanup runs after a land, and nothing retries one. Call `delivery_cleanup` while
   `next` lists it.

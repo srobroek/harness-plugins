@@ -8,6 +8,8 @@ import { TOOL_FIRST_LINE } from "../../../scripts/check-descriptions.ts"
 import { type CliResult, type CliRunner, runCli, SAFE_GIT_ARGS } from "../opencode/src/forge-adapter.ts"
 import { LAND_INPUT, LAND_OUTPUT, landDescription } from "../opencode/src/land-tool.ts"
 import { type LandingReceipt, readReceipt } from "../opencode/src/landing-receipt.ts"
+import { ApprovalStore, MAX_TTL_MS } from "./approvals.ts"
+import { DESCRIPTION as APPROVE_DESCRIPTION, approveTool } from "./delivery-approve.ts"
 import deliveryLand, { authorizer, DESCRIPTION, type LandTool, landTool, type PiLandDeps } from "./delivery-land.ts"
 
 // Each test builds real Git repositories (a bare remote, a checkout, a linked worktree, a squash
@@ -173,6 +175,7 @@ function context(cwd: string, ui: { answer: boolean } | null, asked: Asked = [])
   return {
     cwd,
     hasUI: ui !== null,
+    mode: ui === null ? "print" : "tui",
     ui: {
       confirm: async (title: string, message: string) => {
         if (ui === null) throw new Error("a session without a UI was asked")
@@ -196,10 +199,10 @@ const receiptFiles = (f: Fixture): string[] =>
   existsSync(f.receipts) ? readdirSync(f.receipts, { recursive: true, encoding: "utf8" }).filter((file) => /[\\/][^\\/]+\.json$/.test(`/${file}`) && !file.includes("pending-")) : []
 
 describe("registration", () => {
-  test("the extension registers one tool, delivery_land, with the OpenCode schemas and OMP's exec tier", () => {
+  test("the extension registers delivery_land, with the OpenCode schemas and OMP's exec tier, and delivery_approve", () => {
     const tools: LandTool[] = []
     deliveryLand({ registerTool: (tool: LandTool) => void tools.push(tool) } as unknown as ExtensionAPI)
-    expect(tools.map((tool) => tool.name)).toEqual(["delivery_land"])
+    expect(tools.map((tool) => tool.name)).toEqual(["delivery_land", "delivery_approve"])
     const [tool] = tools as [LandTool]
     expect(tool.parameters).toBe(LAND_INPUT as never)
     expect(tool.outputSchema).toBe(LAND_OUTPUT as never)
@@ -211,6 +214,81 @@ describe("registration", () => {
     const first = DESCRIPTION.split("\n", 1)[0] ?? ""
     expect(first).toBe(landDescription("").split("\n", 1)[0] as string)
     expect(first.length).toBeLessThanOrEqual(TOOL_FIRST_LINE)
+    expect((APPROVE_DESCRIPTION.split("\n", 1)[0] ?? "").length).toBeLessThanOrEqual(TOOL_FIRST_LINE)
+  })
+})
+
+describe("headless approval", () => {
+  const rpc = (cwd: string, asked: Asked = []) =>
+    ({ ...context(cwd, { answer: true }, asked), mode: "rpc" }) as unknown as ExtensionToolContext
+
+  test("an RPC session (a subagent) is refused, even when its dialog answers yes", async () => {
+    const f = squashMerged("rpc")
+    const fake = forge(f, { open: true })
+    const asked: Asked = []
+    const result = await call(landTool({ ...deps(f, fake.run), approvals: new ApprovalStore() }), { pr: 17, expectHeadSha: f.head }, rpc(f.main, asked))
+    expect(result.output.ok).toBe(false)
+    expect(result.output.reason as string).toContain("rpc mode")
+    expect(asked).toEqual([])
+    expect(fake.merges()).toEqual([])
+  })
+
+  test("delivery_approve in the terminal UI lets one later land merge without a UI, at that head only", async () => {
+    const f = squashMerged("approved")
+    const fake = forge(f, { open: true })
+    const approvals = new ApprovalStore()
+    const asked: Asked = []
+    const approve = approveTool({ approvals, land: { run: fake.run, env: f.env }, settingsPath: f.settings })
+    const approved = await call(approve as LandTool, { pr: 17, expectHeadSha: f.head }, context(f.main, { answer: true }, asked))
+    expect(approved.output).toMatchObject({ ok: true, host: "github.com", resource: "owner/repo#17", head: f.head, merge_method: "squash" })
+    expect(asked).toHaveLength(1)
+    // Another head is not covered.
+    const other = await call(landTool({ ...deps(f, fake.run), approvals }), { pr: 17, expectHeadSha: OTHER_HEAD }, context(f.main, null))
+    expect(other.output.ok).toBe(false)
+    const landed = await call(landTool({ ...deps(f, fake.run), approvals }), { pr: 17, expectHeadSha: f.head }, context(f.main, null))
+    expect(landed.output).toMatchObject({ ok: true, mergeSha: f.merge })
+    expect(fake.merges()).toHaveLength(1)
+    expect(approvals.active()).toEqual([])
+  })
+
+  test("delivery_approve is refused outside the terminal UI and issues nothing", async () => {
+    const f = squashMerged("approve-rpc")
+    const approvals = new ApprovalStore()
+    const approve = approveTool({ approvals, land: { run: forge(f).run, env: f.env }, settingsPath: f.settings })
+    const result = await call(approve as LandTool, { pr: 17, expectHeadSha: f.head }, rpc(f.main))
+    expect(result.output.ok).toBe(false)
+    expect(result.output.reason as string).toContain("rpc mode")
+    expect(approvals.active()).toEqual([])
+  })
+})
+
+describe("approval store", () => {
+  const head = "a".repeat(40)
+  const request = (over: object = {}) =>
+    ({ host: "github.com", resource: "o/r#1", forge: "github", head, merge: "squash", setupAutoDelete: false, ...over }) as Parameters<
+      ReturnType<typeof authorizer>
+    >[0]
+  const grant = { host: "GitHub.com", resource: "o/r#1", head, merge: "squash", setupAutoDelete: false }
+
+  test("a grant covers only its host, request, head and method, once", () => {
+    const store = new ApprovalStore(() => 0)
+    store.issue(grant)
+    for (const over of [{ host: "gitlab.com" }, { resource: "o/r#2" }, { head: "b".repeat(40) }, { merge: "rebase" }, { setupAutoDelete: true }]) {
+      expect(store.redeem(request(over))).toBeUndefined()
+    }
+    expect(store.redeem(request())).toBeDefined()
+    expect(store.redeem(request())).toBeUndefined()
+  })
+
+  test("expiry runs on the store's monotonic clock, and a lifetime is capped at one day", () => {
+    let now = 1_000
+    const store = new ApprovalStore(() => now)
+    store.issue(grant, 60_000)
+    now += 60_000
+    expect(store.redeem(request())).toBeUndefined()
+    store.issue(grant, 10 * MAX_TTL_MS)
+    now += MAX_TTL_MS
+    expect(store.redeem(request())).toBeUndefined()
   })
 })
 
@@ -316,12 +394,14 @@ describe("settings", () => {
         return false
       },
     } as unknown as ExtensionToolContext["ui"]
-    const request = { resource: "o/r#1", head: "abc", merge: "squash", setupAutoDelete: false, forge: "github" } as unknown as Parameters<ReturnType<typeof authorizer>>[0]
-    await expect(authorizer({ hasUI: true, ui }, undefined, false)(request)).resolves.toBeUndefined()
-    await expect(authorizer({ hasUI: false, ui }, undefined, false)(request)).resolves.toBeUndefined()
+    const request = { host: "github.com", resource: "o/r#1", head: "abc", merge: "squash", setupAutoDelete: false, forge: "github" } as unknown as Parameters<ReturnType<typeof authorizer>>[0]
+    const tui = { hasUI: true, ui, mode: "tui" } as const
+    const headless = { hasUI: false, ui, mode: "print" } as const
+    await expect(authorizer(tui, undefined, false)(request)).resolves.toBeUndefined()
+    await expect(authorizer(headless, undefined, false)(request)).resolves.toBeUndefined()
     expect(asked).toBe(0)
-    await expect(authorizer({ hasUI: true, ui }, undefined)(request)).rejects.toThrow(/declined/)
-    await expect(authorizer({ hasUI: false, ui }, undefined)(request)).rejects.toThrow(/no UI/)
+    await expect(authorizer(tui, undefined)(request)).rejects.toThrow(/declined/)
+    await expect(authorizer(headless, undefined)(request)).rejects.toThrow(/no UI/)
     expect(asked).toBe(1)
   })
   test("the delivery key's gitlabHosts reach the landing: a remote on that host is read with glab", async () => {

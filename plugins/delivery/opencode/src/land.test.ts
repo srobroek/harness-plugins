@@ -3083,6 +3083,7 @@ describe("delivery_land approval and checks preconditions", () => {
     await expect(denied).rejects.toThrow("rejected")
     expect(seen).toEqual([
       {
+        host: "github.com",
         resource: "srobroek/omp-plugins#470",
         forge: "github",
         head: HEAD_OID,
