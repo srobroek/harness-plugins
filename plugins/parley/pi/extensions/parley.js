@@ -2777,7 +2777,7 @@ class ParleyPanel {
   }
   handleInput(data) {
     const key = keyName(this.kit.parseKey, data);
-    this.#paging = key === "pageUp" || key === "pageDown";
+    this.#paging = key === "pageUp" || key === "pageDown" || key === "[" || key === "]";
     this.#headTop = false;
     if (this.#confirming) {
       this.#confirming = false;
@@ -2891,11 +2891,13 @@ class ParleyPanel {
         this.#confirming = true;
         return true;
       case "pageUp":
+      case "[":
         if (this.#scroll === 0)
           this.#headTop = true;
         this.#scroll = Math.max(0, this.#scroll - this.#bodyRows());
         return true;
       case "pageDown":
+      case "]":
         this.#scroll += this.#bodyRows();
         return true;
       default:
@@ -3083,13 +3085,13 @@ class ParleyPanel {
       if (focused)
         this.#scroll = scroll;
       if (scroll > 0)
-        push(t.fg("dim", `\u2191 ${plural(scroll, "more line")} (pgup)`));
+        push(t.fg("dim", `\u2191 ${plural(scroll, "more line")} (pgup or [)`));
       if (focused)
         this.#materialRow = this.#bodyLength();
       out.push(...material.slice(scroll, scroll + room));
       const below = material.length - scroll - room;
       if (below > 0)
-        push(t.fg("dim", focused ? `\u2193 ${plural(below, "more line")} (pgdn)` : `\u2026 ${plural(below, "more line")} (tab to read)`));
+        push(t.fg("dim", focused ? `\u2193 ${plural(below, "more line")} (pgdn or ])` : `\u2026 ${plural(below, "more line")} (tab to read)`));
     } else {
       if (focused)
         this.#scroll = 0;

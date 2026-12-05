@@ -423,8 +423,9 @@ export class ParleyPanel implements Component, Focusable {
 
   handleInput(data: string): void {
     const key = keyName(this.kit.parseKey, data)
-    // pgup/pgdn read the card's material; any other key goes back to following the answer row.
-    this.#paging = key === "pageUp" || key === "pageDown"
+    // pgup/pgdn (or [ and ], for keyboards without page keys) read the card's material; any other key goes back to
+    // following the answer row.
+    this.#paging = key === "pageUp" || key === "pageDown" || key === "[" || key === "]"
     this.#headTop = false
     if (this.#confirming) {
       this.#confirming = false
@@ -526,12 +527,15 @@ export class ParleyPanel implements Component, Focusable {
       case "shift+d":
         this.#confirming = true
         return true
+      // [ and ] page too: a MacBook keyboard has no page keys, only fn+↑ and fn+↓.
       case "pageUp":
+      case "[":
         // Already at the material's start: pgup scrolls the card window up to the card's heading.
         if (this.#scroll === 0) this.#headTop = true
         this.#scroll = Math.max(0, this.#scroll - this.#bodyRows())
         return true
       case "pageDown":
+      case "]":
         this.#scroll += this.#bodyRows()
         return true
       default:
@@ -747,11 +751,11 @@ export class ParleyPanel implements Component, Focusable {
     if (material.length > room) {
       const scroll = focused ? Math.min(this.#scroll, material.length - room) : 0
       if (focused) this.#scroll = scroll
-      if (scroll > 0) push(t.fg("dim", `↑ ${plural(scroll, "more line")} (pgup)`))
+      if (scroll > 0) push(t.fg("dim", `↑ ${plural(scroll, "more line")} (pgup or [)`))
       if (focused) this.#materialRow = this.#bodyLength()
       out.push(...material.slice(scroll, scroll + room))
       const below = material.length - scroll - room
-      if (below > 0) push(t.fg("dim", focused ? `↓ ${plural(below, "more line")} (pgdn)` : `… ${plural(below, "more line")} (tab to read)`))
+      if (below > 0) push(t.fg("dim", focused ? `↓ ${plural(below, "more line")} (pgdn or ])` : `… ${plural(below, "more line")} (tab to read)`))
     } else {
       if (focused) this.#scroll = 0
       out.push(...material)

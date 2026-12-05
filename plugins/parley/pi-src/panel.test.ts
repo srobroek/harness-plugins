@@ -341,6 +341,21 @@ describe("ParleyPanel keyboard", () => {
     }
   })
 
+  test("[ and ] page a card like pgup and pgdn, for keyboards without page keys", async () => {
+    const body = Array.from({ length: 24 }, (_, i) => `Plan line ${i + 1}.`).join("\n")
+    const review: Question = { id: "plan", title: "Plan", kind: "review", body }
+    const { press, screen } = await open([review, name], newPanelState(), 12)
+    expect(screen()).toContain("pgdn or ]")
+    const seen = new Set<string>()
+    for (let page = 0; page < 30; page++) {
+      for (const match of screen().matchAll(/Plan line (\d+)\./g)) seen.add(match[1] as string)
+      press("]")
+    }
+    expect(seen.size).toBe(24)
+    press("[")
+    expect(screen()).toContain("pgup or [")
+  })
+
   test("pgup at the material's start scrolls the card up to its clipped heading", async () => {
     const del: Question = {
       id: "del",
