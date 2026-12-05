@@ -23,6 +23,14 @@ const shQuote = (p: string): string => `'${p.replaceAll("'", `'\\''`)}'`
 /** Script for `sh -c`: the PID-file path arrives as "$1", never interpolated into the script. */
 const PID_SCRIPT = `'echo $$ > "$1"; sleep 30'`
 
+/**
+ * The one command that writes a shell's PID to `far`: the daemon fixtures and the apostrophe test share it,
+ * so the path always travels as a positional argument, never inside the script.
+ */
+function pidScriptCall(shell: string, far: string, then = "sleep 30"): string {
+  return `${shell} -c ${PID_SCRIPT.replace("sleep 30", then)} sh ${shQuote(far)}`
+}
+
 let counter = 0
 /** Independent of the code under test: a regression of `procAvailable()` on Linux must fail, not skip. */
 const hostHasProc = existsSync("/proc/self/stat") && existsSync("/proc/self/cwd")
@@ -1401,7 +1409,7 @@ describe("review round 10: path components, detached helpers", () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "it's-")))
     try {
       const far = join(dir, "far")
-      execFileSync("sh", ["-c", `sh -c ${PID_SCRIPT.replace("sleep 30", "true")} sh ${shQuote(far)}`])
+      execFileSync("sh", ["-c", pidScriptCall("sh", far, "true")])
       expect(Number(readFileSync(far, "utf8").trim())).toBeGreaterThan(0)
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -1409,8 +1417,8 @@ describe("review round 10: path components, detached helpers", () => {
   })
 
   const helperCases: [string, (far: string) => string][] = [
-    ["environment marker", (far) => `(cd "$RATCHET_OUT" && setsid sh -c ${PID_SCRIPT} sh ${shQuote(far)} >/dev/null 2>&1 &)`],
-    ["working directory only", (far) => `(cd "$RATCHET_OUT" && env -i setsid /bin/sh -c ${PID_SCRIPT} sh ${shQuote(far)} >/dev/null 2>&1 &)`],
+    ["environment marker", (far) => `(cd "$RATCHET_OUT" && setsid ${pidScriptCall("sh", far)} >/dev/null 2>&1 &)`],
+    ["working directory only", (far) => `(cd "$RATCHET_OUT" && env -i setsid ${pidScriptCall("/bin/sh", far)} >/dev/null 2>&1 &)`],
   ]
   for (const [name, spawnHelper] of helperCases) {
     // Linux only: finding a helper outside the group needs /proc, and macOS has no setsid (README.md, Runner).
