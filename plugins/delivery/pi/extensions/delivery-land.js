@@ -4136,9 +4136,10 @@ function isForgeWrite(argv) {
     return true;
   if (noun !== "api")
     return false;
+  const graphql = argv[2] === "graphql";
   return argv.some((word, index) => {
     const method = word === "-X" || word === "--method" ? argv[index + 1] : /^--method=/.test(word) ? word.slice(9) : undefined;
-    return method !== undefined && method.toUpperCase() !== "GET" || /\bmutation\b/.test(word);
+    return method !== undefined && method.toUpperCase() !== "GET" || graphql && /^query=\s*mutation\b/.test(word);
   });
 }
 async function runLand(params, ctx, signal, deps = {}, gitlabHosts = [], confirm = true) {

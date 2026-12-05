@@ -109,9 +109,10 @@ export function isForgeWrite(argv: readonly string[]): boolean {
   if (cli !== "gh" && cli !== "glab") return false
   if ((noun === "pr" || noun === "mr") && verb === "merge") return true
   if (noun !== "api") return false
+  const graphql = argv[2] === "graphql"
   return argv.some((word, index) => {
     const method = word === "-X" || word === "--method" ? argv[index + 1] : /^--method=/.test(word) ? word.slice(9) : undefined
-    return (method !== undefined && method.toUpperCase() !== "GET") || /\bmutation\b/.test(word)
+    return (method !== undefined && method.toUpperCase() !== "GET") || (graphql && /^query=\s*mutation\b/.test(word))
   })
 }
 

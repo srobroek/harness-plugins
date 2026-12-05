@@ -304,7 +304,14 @@ describe("headless approval", () => {
     ]) {
       expect(isForgeWrite(argv)).toBe(true)
     }
-    for (const argv of [["gh", "pr", "view", "17"], ["gh", "api", "repos/o/r", "--jq", ".allow_merge_commit"], ["git", "merge"], ["gh", "api", "-X", "GET", "x"]]) {
+    for (const argv of [
+      ["gh", "pr", "view", "17"],
+      ["gh", "api", "repos/o/r", "--jq", ".allow_merge_commit"],
+      ["gh", "api", "repos/o/r/rules/branches/mutation"],
+      ["gh", "api", "graphql", "-f", "query=query { repository { ref(qualifiedName: \"mutation\") { name } } }", "-f", "ref=refs/heads/mutation"],
+      ["git", "merge"],
+      ["gh", "api", "-X", "GET", "x"],
+    ]) {
       expect(isForgeWrite(argv)).toBe(false)
     }
   })
