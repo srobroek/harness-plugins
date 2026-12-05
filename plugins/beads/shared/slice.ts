@@ -210,12 +210,11 @@ export async function runWrites(deps: SliceDeps, writes: readonly string[][]): P
  */
 export function tagNameProblem(name: string): string | undefined {
   if (name === "") return "it is empty"
-  if (/\s/u.test(name) || [...name].some((char) => char <= "\u001f" || char === "\u007f")) return "it holds whitespace or a control character"
+  if (/[\s\p{White_Space}]/u.test(name) || [...name].some((char) => char <= "\u001f" || char === "\u007f")) return "it holds whitespace or a control character"
   const forbidden = /[~^:?*[\\]/.exec(name)
   if (forbidden !== null) return `it holds "${forbidden[0]}"`
   if (name.includes("..")) return 'it holds ".."'
   if (name.includes("@{")) return 'it holds "@{"'
-  if (name === "@") return 'it is "@"'
   if (name.startsWith("-")) return 'it starts with "-"'
   if (name.startsWith("/") || name.endsWith("/") || name.includes("//")) return "it has an empty path component"
   if (name.endsWith(".")) return 'it ends with "."'

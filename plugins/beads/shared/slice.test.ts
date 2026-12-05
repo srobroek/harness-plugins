@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { BdRunResult } from "../opencode/src/gate-admission.ts"
-import { runSlice, type SliceDeps } from "./slice.ts"
+import { runSlice, type SliceDeps, tagNameProblem } from "./slice.ts"
 
 const CLEAN = [
   { id: "e", issue_type: "epic", status: "open", labels: ["rc.2", "release:1.0.0"] },
@@ -228,7 +228,7 @@ describe("beads_slice", () => {
       expect(result.metadata.error).toBe("tag must be v1.0.0-rc.2 for this cut, not rc/v1.0.0-rc.2")
     })
 
-    test.each(["rc v", "rc~v", "rc:v", "a..b", "a//b", "a/.b", "x.lock/v", "/v", "-v", "v*", "v^", "v@{", "a\\b", "rc\tv", "\u00a0v"])(
+    test.each(["rc v", "rc~v", "rc:v", "a..b", "a//b", "a/.b", "x.lock/v", "/v", "-v", "v*", "v^", "v@{", "a\\b", "rc\tv", "\u00a0v", "\u0085v", "rc\u0085v"])(
       "refuses the prefix %j that git refuses in a tag, before git or any write",
       async (prefix) => {
         const trimmed = prefix !== prefix.trim()
@@ -241,6 +241,13 @@ describe("beads_slice", () => {
         expect(writes(deps)).toEqual([])
       },
     )
+
+    test("tagNameProblem follows git where it accepts, and refuses every Unicode whitespace", () => {
+      // git check-ref-format accepts refs/tags/@; only a bare @ ref is invalid.
+      expect(tagNameProblem("@")).toBeUndefined()
+      // \s misses U+0085 NEXT LINE, which git accepts; our no-whitespace rule refuses it.
+      expect(tagNameProblem("v1.0.0\u0085")).toBe("it holds whitespace or a control character")
+    })
 
     test.each([" rc/v ", "rc/v ", " rc/v", " ", "\t"])("refuses the prefix %j with leading, trailing or only whitespace, not trimmed to another", async (prefix) => {
       const deps = fake({ list: closedList, prefix, tags: "abc123\trefs/tags/rc/v1.0.0-rc.2\n" })

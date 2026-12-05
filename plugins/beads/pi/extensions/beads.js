@@ -5676,7 +5676,7 @@ async function runWrites(deps, writes) {
 function tagNameProblem(name) {
   if (name === "")
     return "it is empty";
-  if (/\s/u.test(name) || [...name].some((char) => char <= "\x1F" || char === "\x7F"))
+  if (/[\s\p{White_Space}]/u.test(name) || [...name].some((char) => char <= "\x1F" || char === "\x7F"))
     return "it holds whitespace or a control character";
   const forbidden = /[~^:?*[\\]/.exec(name);
   if (forbidden !== null)
@@ -5685,8 +5685,6 @@ function tagNameProblem(name) {
     return 'it holds ".."';
   if (name.includes("@{"))
     return 'it holds "@{"';
-  if (name === "@")
-    return 'it is "@"';
   if (name.startsWith("-"))
     return 'it starts with "-"';
   if (name.startsWith("/") || name.endsWith("/") || name.includes("//"))
