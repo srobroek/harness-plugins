@@ -1,3 +1,9 @@
+## model-roles [1.0.1](https://github.com/srobroek/harness-plugins/compare/model-roles--v1.0.0...model-roles--v1.0.1) (2026-12-05)
+
+### Bug Fixes
+
+* **model-roles:** code-challenge sweep group 2 ([#354](https://github.com/srobroek/harness-plugins/issues/354)) ([a97706f](https://github.com/srobroek/harness-plugins/commit/a97706f3281c1d33d5295921a2f0c6b272144ec2))
+
 ## model-roles [1.0.0](https://github.com/srobroek/harness-plugins/compare/model-roles--v0.13.0...model-roles--v1.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES
