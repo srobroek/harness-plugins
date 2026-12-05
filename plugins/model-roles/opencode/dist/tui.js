@@ -308,6 +308,7 @@ function resolveRole(roles, available, role, health = () => {
   if (!Object.hasOwn(roles, role))
     return { model: undefined, reason: "unknown-role" };
   let stale;
+  const walked = new Set([role]);
   const walk = (current, chain) => {
     for (const entry of roles[current] ?? []) {
       const candidate = parseCandidate(entry);
@@ -323,8 +324,9 @@ function resolveRole(roles, available, role, health = () => {
           stale = { model: candidate.ref, via: chain, failedAt };
         continue;
       }
-      if (chain.includes(candidate.role) || !Object.hasOwn(roles, candidate.role))
+      if (walked.has(candidate.role) || !Object.hasOwn(roles, candidate.role))
         continue;
+      walked.add(candidate.role);
       const found = walk(candidate.role, [...chain, candidate.role]);
       if (found)
         return found;
@@ -931,18 +933,21 @@ function costLabel(entry) {
 }
 function expandRole(roles, name) {
   const out = [];
-  const walk = (current, chain) => {
+  const walked = new Set([name]);
+  const walk = (current) => {
     for (const entry of roles[current] ?? []) {
       const candidate = parseCandidate(entry);
       if (candidate === undefined)
         continue;
       if (candidate.kind === "model")
         out.push(entry);
-      else if (!chain.includes(candidate.role) && Object.hasOwn(roles, candidate.role))
-        walk(candidate.role, [...chain, candidate.role]);
+      else if (!walked.has(candidate.role) && Object.hasOwn(roles, candidate.role)) {
+        walked.add(candidate.role);
+        walk(candidate.role);
+      }
     }
   };
-  walk(name, [name]);
+  walk(name);
   return out;
 }
 function buildTiers(settings, models, refs) {
@@ -2402,14 +2407,17 @@ var best = (list) => [...list].sort((a, b) => b.lower - a.lower)[0];
 function assess(stats, policy) {
   const { control, unscored } = stats;
   const controlSample = stats.arms.find((s) => s.arm === control);
-  const others = stats.arms.filter((s) => s.arm !== control && s.n > 0);
-  const controlN = controlSample === undefined ? 0 : counted(controlSample);
-  const ready = others.filter((s) => counted(s) >= policy.minN);
-  if (controlSample === undefined || controlN < policy.minN || ready.length === 0) {
-    const most = Math.max(0, ...others.map(counted));
-    return { decision: "keep", reason: "runs", control, n: Math.min(controlN, most), minN: policy.minN, margin: policy.margin, unscored };
+  const pairs = stats.arms.filter((s) => s.arm !== control && s.n > 0).flatMap((arm) => {
+    const own = stats.paired?.[arm.arm] ?? controlSample;
+    return own === undefined ? [] : [{ arm, control: own }];
+  });
+  const pairN = (pair) => Math.min(counted(pair.arm), counted(pair.control));
+  const ready = pairs.filter((pair) => pairN(pair) >= policy.minN);
+  if (ready.length === 0) {
+    const most = Math.max(0, ...pairs.map(pairN));
+    return { decision: "keep", reason: "runs", control, n: most, minN: policy.minN, margin: policy.margin, unscored };
   }
-  const evidence = ready.map((s) => evidenceOf(s, controlSample));
+  const evidence = ready.map((pair) => evidenceOf(pair.arm, pair.control));
   const clears = evidence.filter((e) => e.lower > policy.margin);
   const qualifying = clears.filter((e) => costOk(e, policy.costTolerance));
   const previous = stats.adoption?.to === control && stats.adoption.from !== control ? stats.adoption.from : undefined;
@@ -2421,9 +2429,9 @@ function assess(stats, policy) {
     return { decision: "recommend", control, arm: pick.arm, evidence: pick, unscored };
   const costly = best(clears);
   if (costly !== undefined)
-    return { decision: "keep", reason: "cost", control, n: Math.min(controlN, costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored };
+    return { decision: "keep", reason: "cost", control, n: Math.min(costly.controlN, costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored };
   const closest = best(evidence);
-  return { decision: "keep", reason: "interval", control, n: Math.min(controlN, closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored };
+  return { decision: "keep", reason: "interval", control, n: Math.min(closest.controlN, closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored };
 }
 var vendorOfLabel = (label) => {
   const parsed = parseCandidate(label);
@@ -2449,6 +2457,41 @@ var knownCost = (r) => {
   const c = r.cost;
   return typeof c !== "number" || !Number.isFinite(c) || r.v === undefined && c === 0 ? undefined : c;
 };
+var addRun = (sample, run) => {
+  sample.n++;
+  sample.sumW += run.w;
+  sample.sumW2 += run.w * run.w;
+  sample.sumWR += run.w * run.value;
+  if (run.cost !== undefined) {
+    sample.costRuns++;
+    sample.sumWCost += run.w * run.cost;
+    sample.sumWRCost += run.w * run.value;
+  }
+};
+var emptySample = (arm) => ({ arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 });
+function armSamples(runs, control) {
+  const arms = new Map;
+  const paired = {};
+  const sampleOf = (arm) => {
+    const found = arms.get(arm) ?? emptySample(arm);
+    arms.set(arm, found);
+    return found;
+  };
+  for (const run of runs) {
+    if (run.arm === control) {
+      addRun(sampleOf(run.arm), run);
+      for (const offered of run.eligible) {
+        if (offered === control)
+          continue;
+        const sample = paired[offered] ?? emptySample(control);
+        paired[offered] = sample;
+        addRun(sample, run);
+      }
+    } else if (run.eligible.includes(control))
+      addRun(sampleOf(run.arm), run);
+  }
+  return { arms: [...arms.values()], paired };
+}
 function assessmentStats(records, options) {
   const window = options.days !== undefined && Number.isFinite(options.days) && options.days > 0 ? options.days : REPORT_DEFAULT_DAYS;
   const since = options.now - window * DAY_MS2;
@@ -2474,7 +2517,7 @@ function assessmentStats(records, options) {
       continue;
     const tier = r.tier ?? NO_TIER;
     const key = JSON.stringify([tier, r.agent]);
-    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, arms: new Map, unscored: 0 };
+    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, runs: [], unscored: 0 };
     groups.set(key, group);
     if (r.at > group.newest.at)
       group.newest = r;
@@ -2488,19 +2531,7 @@ function assessmentStats(records, options) {
       group.unscored++;
       continue;
     }
-    const w = 1 / p;
-    const s = group.arms.get(r.arm) ?? { arm: r.arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 };
-    s.n++;
-    s.sumW += w;
-    s.sumW2 += w * w;
-    s.sumWR += w * value;
-    const cost = knownCost(r);
-    if (cost !== undefined) {
-      s.costRuns++;
-      s.sumWCost += w * cost;
-      s.sumWRCost += w * value;
-    }
-    group.arms.set(r.arm, s);
+    group.runs.push({ arm: r.arm, eligible: r.eligible, w: 1 / p, value, cost: knownCost(r) });
   }
   const latest = new Map;
   for (const a of options.adoptions ?? [])
@@ -2508,11 +2539,14 @@ function assessmentStats(records, options) {
       latest.set(a.tier, a);
   return [...groups.values()].map((g) => {
     const adoption = latest.get(g.tier);
+    const control = g.newest.eligible[0];
+    const { arms, paired } = armSamples(g.runs, control);
     return {
       tier: g.tier,
       agent: g.agent,
-      control: g.newest.eligible[0],
-      arms: [...g.arms.values()],
+      control,
+      arms,
+      paired,
       unscored: g.unscored,
       ...adoption === undefined ? {} : { adoption }
     };
