@@ -332,6 +332,15 @@ describe("plugin", () => {
     expect(fake.active()).toBe(0)
   })
 
+  test("a failed session lookup is retried, so a child session is trimmed once the lookup works", async () => {
+    const fake = createFakeContext({ sessions: [{ id: "ses_root" }] })
+    const cleanup = await plugin.setup(fake.context)
+    expect((await fake.fire.session("context", context("ses_late", "pr-reviewer"))).system).toEqual(system())
+    await fake.context.session.create({ id: "ses_late", parentID: "ses_root" })
+    expect((await fake.fire.session("context", context("ses_late", "pr-reviewer"))).system).not.toEqual(system())
+    await cleanup?.()
+  })
+
   test("leanDrop global-instructions also drops the global AGENTS.md", async () => {
     const fake = createFakeContext({
       options: { leanDrop: ["global-instructions", "identity", "worktree"] },

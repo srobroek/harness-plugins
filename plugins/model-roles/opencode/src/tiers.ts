@@ -291,18 +291,22 @@ export function costLabel(entry: ModelClass | undefined): string {
   return price === "" ? "metered, cost unknown" : `metered, ${price}`
 }
 
-/** Every model entry of `name`, `@links` expanded depth-first, in order. */
+/** Every model entry of `name`, `@links` expanded depth-first, in order. Each linked tier is expanded once, at its first link. */
 export function expandRole(roles: Readonly<Record<string, ReadonlyArray<string>>>, name: string): string[] {
   const out: string[] = []
-  const walk = (current: string, chain: string[]) => {
+  const walked = new Set<string>([name])
+  const walk = (current: string) => {
     for (const entry of roles[current] ?? []) {
       const candidate = parseCandidate(entry)
       if (candidate === undefined) continue
       if (candidate.kind === "model") out.push(entry)
-      else if (!chain.includes(candidate.role) && Object.hasOwn(roles, candidate.role)) walk(candidate.role, [...chain, candidate.role])
+      else if (!walked.has(candidate.role) && Object.hasOwn(roles, candidate.role)) {
+        walked.add(candidate.role)
+        walk(candidate.role)
+      }
     }
   }
-  walk(name, [name])
+  walk(name)
   return out
 }
 

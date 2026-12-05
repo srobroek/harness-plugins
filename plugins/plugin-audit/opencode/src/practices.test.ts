@@ -122,4 +122,9 @@ describe("checkPractices", () => {
       expect.objectContaining({ code: "stale-model", file: "plugins/demo/agents/a.md" }),
     ])
   })
+
+  test("a harness-layout plugin is not held to the packaging rules of its generated bundle", () => {
+    const harness = plugin("demo", { "agent-plugins": { scope: "global" }, exports: undefined, files: undefined }, { layout: "harness", src: CLEAN_SRC })
+    expect(checkPractices(harness)).toEqual([])
+  })
 })

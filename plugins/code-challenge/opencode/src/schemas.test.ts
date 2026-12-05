@@ -126,6 +126,21 @@ describe("shipped JSON schemas", () => {
     expect(validate(decision, { ...line, kind: "guess" }).length).toBeGreaterThan(0)
   })
 
+  test("keys inherited from Object.prototype are unexpected properties, not declared ones", () => {
+    expect(validate(decision, { ...line, constructor: "x" })).toContainEqual(expect.stringContaining("unexpected property constructor"))
+    expect(validate(report, JSON.parse(`{"toString": 1, "__proto__": 1}`))).toContainEqual(expect.stringContaining("unexpected property toString"))
+    expect(validate(report, JSON.parse(`{"__proto__": 1}`))).toContainEqual(expect.stringContaining("unexpected property __proto__"))
+  })
+
+  test("a required field that only exists on the prototype is missing", () => {
+    expect(validate({ type: "object", required: ["toString"] }, {})).toEqual(["$: missing toString"])
+  })
+
+  test("a very large invalid array reports errors without overflowing the stack", () => {
+    const schema: Schema = { type: "object", properties: { list: { type: "array", items: { type: "string" } } } }
+    expect(validate(schema, { list: new Array(300_000).fill(1) })).toHaveLength(300_000)
+  })
+
   test("schemas.md links both schema files, and they sit beside it", () => {
     const text = readFileSync(join(references, "schemas.md"), "utf8")
     for (const name of ["report.schema.json", "decisions.schema.json"]) {

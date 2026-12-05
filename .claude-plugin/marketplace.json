@@ -93,7 +93,7 @@
       "name": "design",
       "description": "UI and UX design skills: design-system audit, DESIGN.md, rendered-surface review, accessibility audit, motion, microcopy, prototypes, and wireframes.",
       "source": "./plugins/design/claude",
-      "version": "0.14.4",
+      "version": "0.14.5",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/design",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -111,7 +111,7 @@
       "name": "journeys",
       "description": "Author, validate and maintain user journeys: seven skills, the journeys.py helper, and the journey-scribe and journey-validator subagents.",
       "source": "./plugins/journeys/claude",
-      "version": "0.6.6",
+      "version": "0.6.7",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/journeys",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -174,7 +174,7 @@
       "name": "quality",
       "description": "Code design and review guidance, a code-quality policy, testing standards and a test audit, performance profiling, and throwaway logic prototypes.",
       "source": "./plugins/quality/claude",
-      "version": "0.24.0",
+      "version": "0.24.1",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/quality",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -192,7 +192,7 @@
       "name": "speckit-beads",
       "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",
       "source": "./plugins/speckit-beads/claude",
-      "version": "3.2.4",
+      "version": "3.2.5",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/speckit-beads",
       "repository": "https://github.com/srobroek/harness-plugins"

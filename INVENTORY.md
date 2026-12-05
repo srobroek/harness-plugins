@@ -4,7 +4,7 @@
 | Plugin | Version | Category | Scope | Harnesses |
 | --- | --- | --- | --- | --- |
 | agent-coder | 0.19.2 | development | global | opencode, pi |
-| agent-efficiency | 1.0.0 | development | global | opencode |
+| agent-efficiency | 1.0.1 | development | global | opencode |
 | agent-mechanic | 0.11.4 | development | global | opencode, omp, pi |
 | agent-researcher | 0.15.3 | development | global | opencode, omp, pi |
 | agent-reviewer | 0.19.6 | development | global | opencode, claude, omp, pi |
@@ -20,34 +20,34 @@
 | chezmoi | 1.0.1 | development | global | opencode, claude, pi |
 | child-gates | 1.0.2 | development | global | pi |
 | claude-compat | 0.6.1 | development | project | opencode |
-| code-challenge | 2.5.1 | development | global | opencode, omp, pi |
+| code-challenge | 2.5.3 | development | global | opencode, omp, pi |
 | debate | 1.3.2 | productivity | global | opencode, claude, omp, pi |
 | delivery | 1.2.5 | development | global | opencode, pi |
 | dep-update | 1.0.0 | development | global | opencode, pi |
-| design | 0.14.4 | development | project | opencode, claude, pi |
+| design | 0.14.5 | development | project | opencode, claude, pi |
 | docs | 0.5.1 | development | global | opencode, omp, pi |
 | eli5 | 0.9.0 | productivity | global | opencode, claude, omp, pi |
 | find-tools | 1.0.0 | development | global | opencode, omp, pi |
-| herdr-core | 1.1.0 | development | global | pi |
-| journeys | 0.6.6 | development | project | opencode, claude, pi |
+| herdr-core | 1.1.1 | development | global | pi |
+| journeys | 0.6.7 | development | project | opencode, claude, pi |
 | lang-go | 0.13.0 | development | global | opencode, claude, omp, pi |
 | lang-python | 0.13.0 | development | global | opencode, claude, omp, pi |
 | lang-rust | 0.13.1 | development | global | opencode, claude, omp, pi |
 | lang-typescript | 0.14.0 | development | global | opencode, claude, omp, pi |
 | lsp | 1.0.0 | development | project | opencode |
-| model-roles | 1.0.0 | development | global | opencode |
+| model-roles | 1.0.1 | development | global | opencode |
 | modes | 2.0.5 | development | global | opencode, omp, pi |
 | parley | 0.5.5 | development | global | opencode, pi |
-| plugin-audit | 0.2.1 | development | project | opencode |
+| plugin-audit | 0.2.2 | development | project | opencode |
 | project | 2.1.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
-| quality | 0.24.0 | development | global | opencode, claude, omp, pi |
+| quality | 0.24.1 | development | global | opencode, claude, omp, pi |
 | ratchet | 1.4.1 | development | global | pi |
 | remote-workers | 1.2.1 | development | global | pi |
 | repomix | 0.8.1 | development | global | opencode, claude, pi |
 | secret-store | 2.0.3 | development | global | opencode, pi |
 | session | 1.0.2 | development | global | opencode |
-| speckit-beads | 3.2.4 | development | project | opencode, claude, pi |
+| speckit-beads | 3.2.5 | development | project | opencode, claude, pi |
 | statusline | 0.4.0 | development | global | opencode |
 | subagent-worktree | 0.9.13 | development | global | opencode |
 | toolchain | 0.13.0 | development | global | opencode, claude, omp, pi |

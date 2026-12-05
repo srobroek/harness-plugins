@@ -11,6 +11,7 @@ export const OPTIONAL_PEER = {
 export function plugin(name: string, manifest: Json = {}, extra: Partial<PluginSnapshot> = {}): PluginSnapshot {
   return {
     name,
+    layout: "flat",
     manifest: {
       private: true,
       type: "module",

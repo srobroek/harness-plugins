@@ -18,21 +18,24 @@ export async function setupLead(ctx: Context): Promise<() => Promise<void>> {
   const cached = new Map<string, Promise<string | undefined>>()
   const stop = onSessionDeleted(ctx, (sessionID) => cached.delete(sessionID), () => cached.clear())
   const forSession = async (sessionID: string): Promise<string | undefined> => {
-    try {
-      const session = await ctx.session.get({ sessionID })
-      if (session.parentID != null) return undefined
-      const agents = await ctx.agent.list()
-      // OpenCode 2.2.7+ returns a partial list while plugins load; "agent.updated" clears the cache.
-      // The shared fake uses the editor's array shape; the client wraps it in data.
-      const listed: readonly { id: string }[] = Array.isArray(agents) ? agents : agents.data
-      return filterLeadRouting(text, new Set(listed.map((agent) => agent.id)))
-    } catch { return undefined }
+    const session = await ctx.session.get({ sessionID })
+    if (session.parentID != null) return undefined
+    const agents = await ctx.agent.list()
+    // OpenCode 2.2.7+ returns a partial list while plugins load; "agent.updated" clears the cache.
+    // The shared fake uses the editor's array shape; the client wraps it in data.
+    const listed: readonly { id: string }[] = Array.isArray(agents) ? agents : agents.data
+    return filterLeadRouting(text, new Set(listed.map((agent) => agent.id)))
   }
   const inject = async (event: { sessionID: string; tools: object; system: Array<{ type: "text"; text: string }> }) => {
     if (!("subagent" in event.tools)) return
     let known = cached.get(event.sessionID)
     if (!known) {
-      known = forSession(event.sessionID)
+      const attempt: Promise<string | undefined> = forSession(event.sessionID).catch(() => {
+        // A failed lookup is not an answer: forget it so the next request asks again.
+        if (cached.get(event.sessionID) === attempt) cached.delete(event.sessionID)
+        return undefined
+      })
+      known = attempt
       cached.set(event.sessionID, known)
     }
     const routing = await known

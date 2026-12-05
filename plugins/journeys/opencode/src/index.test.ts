@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { permissionEffect } from "@srobroek/opencode-lib/agent-files"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
-import { type Exec, installFormulas, JOURNEYS_SCRIPT, journeysWrites, runJourneys } from "../../shared/journeys-tool.ts"
+import { type Exec, installFormulas, JOURNEYS_SCRIPT, journeysWrites, prunePrompt, runJourneys } from "../../shared/journeys-tool.ts"
 import { AGENT_IDS, type AgentFile, loadAgents, type Permission, parseAgentFile, shapeAgent } from "./agents.ts"
 import { createPlugin, indexResource, readIndexParams, SKILL_NAMES } from "./index.ts"
 
@@ -70,6 +70,47 @@ describe("runJourneys", () => {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  test("a run whose steps are not a mapping is reported, and the other journeys are still linted", async () => {
+    const root = tempRoot("journeys-lint-steps-")
+    try {
+      const first = seedJourney(root)
+      seedJourney(root, "J2-other")
+      writeFileSync(join(first, "runs", "r1.md"), "---\njourney: J1\nresult: pass\nsteps: S1\n---\n")
+      writeFileSync(join(root, "J2-other", "journey.md"), "---\nid: J2\ntitle: Other\nversion: 1\nstatus: bogus\nlast_reviewed: 2026-01-01\n---\n")
+      const result = await runJourneys(root, { command: "lint", journeysDir: root })
+      expect(result).toMatchObject({ exitCode: 1 })
+      expect(result.stdout).toContain("J1-login/runs/r1.md: steps must be a mapping")
+      expect(result.stdout).toContain("J2-other/journey.md: status `bogus`")
+      expect(result.stderr).not.toContain("Traceback")
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("a required field that is present but blank is a lint error", async () => {
+    const root = tempRoot("journeys-lint-blank-")
+    try {
+      const journey = seedJourney(root)
+      writeFileSync(join(journey, "journey.md"), "---\nid:\ntitle:\nversion:\nstatus:\nlast_reviewed:\n---\n")
+      const result = await runJourneys(root, { command: "lint", journeysDir: root })
+      expect(result).toMatchObject({ exitCode: 1 })
+      for (const key of ["id", "title", "version", "status", "last_reviewed"]) expect(result.stdout).toContain(`frontmatter \`${key}\` is blank`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("the confirmation names the journey or the whole directory, and the retention count", () => {
+    const one = prunePrompt({ command: "prune", journeysDir: "/j", journey: "J07-login", keep: 3, yes: true })
+    const all = prunePrompt({ command: "prune", journeysDir: "/j", yes: true })
+    expect(one).toContain("J07-login")
+    expect(one).toContain("keep the newest 3")
+    expect(all).toContain("ALL journeys")
+    expect(all).toContain("keep the newest 20")
+    expect(prunePrompt({ command: "prune", journeysDir: "/j", keep: 0 })).toContain("keep the newest 0")
+    expect(one).not.toEqual(all)
   })
 
   test("a run that outlasts its bound is unrun, not a failed exit", async () => {

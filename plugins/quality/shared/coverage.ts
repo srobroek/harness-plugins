@@ -11,6 +11,8 @@ export type CoverageFormat = "lcov" | "cobertura" | "gocover"
 export type FileCoverage = {
   lines: Map<number, boolean>
   branches: Map<number, { covered: number; total: number }>
+  /** LCOV only: covered per `line,block,branch`, ORed across records. Present when the file has BRDA records. */
+  branchIds?: Map<string, boolean>
 }
 
 export type CoverageReport = {
@@ -58,7 +60,7 @@ export function detectCoverageFormat(text: string): CoverageFormat | undefined {
   const head = text.trimStart()
   if (head.startsWith("mode:")) return "gocover"
   if (head.startsWith("<")) return "cobertura"
-  if (/^SF:/m.test(head)) return "lcov"
+  if (/^\s*SF:/m.test(head)) return "lcov"
   return undefined
 }
 
@@ -67,33 +69,33 @@ export function parseLcov(text: string, root?: string): CoverageReport {
   const files = new Map<string, FileCoverage>()
   let current: FileCoverage | undefined
   let hasBranches = false
-  const perLine = new Map<string, { covered: number; total: number }>()
-  const flush = (): void => {
-    for (const [no, c] of perLine) if (current !== undefined) addBranches(current, Number(no), c.covered, c.total)
-    perLine.clear()
-  }
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim()
     if (line.startsWith("SF:")) {
-      flush()
       current = file(files, normalizePath(line.slice(3), root))
     } else if (line === "end_of_record") {
-      flush()
       current = undefined
     } else if (current !== undefined && line.startsWith("DA:")) {
       const [no, hits] = line.slice(3).split(",")
       const n = Number(no)
       if (Number.isInteger(n)) mark(current.lines, n, Number(hits) > 0)
     } else if (current !== undefined && line.startsWith("BRDA:")) {
-      const [no, , , taken] = line.slice(5).split(",")
+      const [no, block, branch, taken] = line.slice(5).split(",")
       hasBranches = true
-      const c = perLine.get(no as string) ?? { covered: 0, total: 0 }
-      c.total++
-      if (taken !== "-" && Number(taken) > 0) c.covered++
-      perLine.set(no as string, c)
+      current.branchIds ??= new Map()
+      mark(current.branchIds, `${no},${block},${branch}`, taken !== "-" && Number(taken) > 0)
     }
   }
-  flush()
+  // Per-line counts follow from the branch identities, so complementary records of one file add up.
+  for (const entry of files.values()) {
+    for (const [id, hit] of entry.branchIds ?? []) {
+      const n = Number(id.slice(0, id.indexOf(",")))
+      const c = entry.branches.get(n) ?? { covered: 0, total: 0 }
+      c.total++
+      if (hit) c.covered++
+      entry.branches.set(n, c)
+    }
+  }
   return { format: "lcov", files, hasBranches }
 }
 
@@ -160,6 +162,11 @@ export function parseGoCover(text: string, root?: string): CoverageReport {
 export function parseCoverage(text: string, format: CoverageFormat | undefined, root?: string): CoverageReport {
   const kind = format ?? detectCoverageFormat(text)
   if (kind === undefined) throw new Error("cannot detect the coverage format; pass format: lcov, cobertura or gocover")
+  // An explicit format must still find its own marker; only a blank file is a valid empty report.
+  if (text.trim() !== "") {
+    if (kind === "lcov" && !/^\s*SF:/m.test(text)) throw new Error("not an LCOV report: no SF: record")
+    if (kind === "gocover" && !text.trimStart().startsWith("mode:")) throw new Error("not a Go cover profile: no mode: header")
+  }
   if (kind === "lcov") return parseLcov(text, root)
   if (kind === "cobertura") return parseCobertura(text, root)
   return parseGoCover(text, root)
@@ -216,7 +223,14 @@ export function compareCoverage(baseline: CoverageReport, candidate: CoverageRep
     const lines = baseLines.filter((n) => cand.lines.get(n) !== true).sort((a, b) => a - b)
     const branches: string[] = []
     let lostBranchCount = 0
-    if (bothBranches) {
+    if (bothBranches && base.branchIds !== undefined && cand.branchIds !== undefined) {
+      // Same branch identities on both sides: a branch lost is one covered before and not now, wherever else coverage moved.
+      for (const [id, hit] of [...base.branchIds].sort()) {
+        if (!hit || cand.branchIds.get(id) === true) continue
+        branches.push(id.replaceAll(",", ":"))
+        lostBranchCount++
+      }
+    } else if (bothBranches) {
       for (const [n, count] of [...base.branches].sort((x, y) => x[0] - y[0])) {
         const now = cand.branches.get(n)
         if (count.covered > (now?.covered ?? 0)) {

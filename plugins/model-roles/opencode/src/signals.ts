@@ -86,6 +86,9 @@ function items(command: string): Item[] | undefined {
   return out
 }
 
+/** Flags that make a test runner print usage or its version instead of running tests. */
+const INFO_FLAGS: ReadonlySet<string> = new Set(["--help", "-h", "--version"])
+
 /** Whether `words` is only setup: assignments, `export NAME=value…`, or `cd <path>`, after any leading assignments. */
 function isSetup(words: readonly string[]): boolean {
   let rest = words
@@ -142,11 +145,12 @@ export function parseTestCommand(command: string, testCommands: readonly string[
   let rest = last
   while (rest[0] !== undefined && ASSIGNMENT.test(rest[0])) rest = rest.slice(1)
   if (!forms(rest).some((form) => testCommands.some((tc) => startsWithCommand(form, tc)))) return undefined
+  if (rest.some((word) => INFO_FLAGS.has(word))) return undefined
   return { setupFirst: joins[joins.length - 1] === "&&" }
 }
 
 /**
- * The result of a test run: undefined when `command` is no test run, its exit status is unknown,
+ * The result of a test run: undefined when `command` is no test run or only asks for help or the version, its exit status is unknown,
  * or a failure could be the `&&` setup's rather than the test's.
  */
 export function testRun(command: string, exitStatus: number | undefined, testCommands: readonly string[]): "pass" | "fail" | undefined {

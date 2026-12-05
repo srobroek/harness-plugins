@@ -61,7 +61,7 @@
       "name": "code-challenge",
       "description": "Challenge code for simplification, performance, stability, hand-rolled code and structure, with evidence for every finding.",
       "source": "./plugins/code-challenge/omp",
-      "version": "2.5.1",
+      "version": "2.5.3",
       "category": "development"
     },
     {
@@ -145,7 +145,7 @@
       "name": "quality",
       "description": "Code design and review guidance, a code-quality policy, testing standards and a test audit, performance profiling, and throwaway logic prototypes.",
       "source": "./plugins/quality/omp",
-      "version": "0.24.0",
+      "version": "0.24.1",
       "category": "development"
     },
     {

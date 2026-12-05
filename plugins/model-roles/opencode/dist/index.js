@@ -523,6 +523,7 @@ function resolveRole(roles, available, role, health = () => {
   if (!Object.hasOwn(roles, role))
     return { model: undefined, reason: "unknown-role" };
   let stale;
+  const walked = new Set([role]);
   const walk = (current, chain) => {
     for (const entry of roles[current] ?? []) {
       const candidate = parseCandidate(entry);
@@ -538,8 +539,9 @@ function resolveRole(roles, available, role, health = () => {
           stale = { model: candidate.ref, via: chain, failedAt };
         continue;
       }
-      if (chain.includes(candidate.role) || !Object.hasOwn(roles, candidate.role))
+      if (walked.has(candidate.role) || !Object.hasOwn(roles, candidate.role))
         continue;
+      walked.add(candidate.role);
       const found = walk(candidate.role, [...chain, candidate.role]);
       if (found)
         return found;
@@ -1146,18 +1148,21 @@ function costLabel(entry) {
 }
 function expandRole(roles, name) {
   const out = [];
-  const walk = (current, chain) => {
+  const walked = new Set([name]);
+  const walk = (current) => {
     for (const entry of roles[current] ?? []) {
       const candidate = parseCandidate(entry);
       if (candidate === undefined)
         continue;
       if (candidate.kind === "model")
         out.push(entry);
-      else if (!chain.includes(candidate.role) && Object.hasOwn(roles, candidate.role))
-        walk(candidate.role, [...chain, candidate.role]);
+      else if (!walked.has(candidate.role) && Object.hasOwn(roles, candidate.role)) {
+        walked.add(candidate.role);
+        walk(candidate.role);
+      }
     }
   };
-  walk(name, [name]);
+  walk(name);
   return out;
 }
 function buildTiers(settings, models, refs) {
@@ -2555,14 +2560,17 @@ var best = (list) => [...list].sort((a, b) => b.lower - a.lower)[0];
 function assess(stats, policy) {
   const { control, unscored } = stats;
   const controlSample = stats.arms.find((s) => s.arm === control);
-  const others = stats.arms.filter((s) => s.arm !== control && s.n > 0);
-  const controlN = controlSample === undefined ? 0 : counted(controlSample);
-  const ready = others.filter((s) => counted(s) >= policy.minN);
-  if (controlSample === undefined || controlN < policy.minN || ready.length === 0) {
-    const most = Math.max(0, ...others.map(counted));
-    return { decision: "keep", reason: "runs", control, n: Math.min(controlN, most), minN: policy.minN, margin: policy.margin, unscored };
+  const pairs = stats.arms.filter((s) => s.arm !== control && s.n > 0).flatMap((arm) => {
+    const own = stats.paired === undefined ? controlSample : stats.paired[arm.arm];
+    return own === undefined ? [] : [{ arm, control: own }];
+  });
+  const pairN = (pair) => Math.min(counted(pair.arm), counted(pair.control));
+  const ready = pairs.filter((pair) => pairN(pair) >= policy.minN);
+  if (ready.length === 0) {
+    const most = Math.max(0, ...pairs.map(pairN));
+    return { decision: "keep", reason: "runs", control, n: most, minN: policy.minN, margin: policy.margin, unscored };
   }
-  const evidence = ready.map((s) => evidenceOf(s, controlSample));
+  const evidence = ready.map((pair) => evidenceOf(pair.arm, pair.control));
   const clears = evidence.filter((e) => e.lower > policy.margin);
   const qualifying = clears.filter((e) => costOk(e, policy.costTolerance));
   const previous = stats.adoption?.to === control && stats.adoption.from !== control ? stats.adoption.from : undefined;
@@ -2574,9 +2582,9 @@ function assess(stats, policy) {
     return { decision: "recommend", control, arm: pick.arm, evidence: pick, unscored };
   const costly = best(clears);
   if (costly !== undefined)
-    return { decision: "keep", reason: "cost", control, n: Math.min(controlN, costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored };
+    return { decision: "keep", reason: "cost", control, n: Math.min(costly.controlN, costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored };
   const closest = best(evidence);
-  return { decision: "keep", reason: "interval", control, n: Math.min(controlN, closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored };
+  return { decision: "keep", reason: "interval", control, n: Math.min(closest.controlN, closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored };
 }
 var vendorOfLabel = (label) => {
   const parsed = parseCandidate(label);
@@ -2602,6 +2610,41 @@ var knownCost = (r) => {
   const c = r.cost;
   return typeof c !== "number" || !Number.isFinite(c) || r.v === undefined && c === 0 ? undefined : c;
 };
+var addRun = (sample, run) => {
+  sample.n++;
+  sample.sumW += run.w;
+  sample.sumW2 += run.w * run.w;
+  sample.sumWR += run.w * run.value;
+  if (run.cost !== undefined) {
+    sample.costRuns++;
+    sample.sumWCost += run.w * run.cost;
+    sample.sumWRCost += run.w * run.value;
+  }
+};
+var emptySample = (arm) => ({ arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 });
+function armSamples(runs, control) {
+  const arms = new Map;
+  const paired = {};
+  const sampleOf = (arm) => {
+    const found = arms.get(arm) ?? emptySample(arm);
+    arms.set(arm, found);
+    return found;
+  };
+  for (const run of runs) {
+    if (run.arm === control) {
+      addRun(sampleOf(run.arm), run);
+      for (const offered of run.eligible) {
+        if (offered === control)
+          continue;
+        const sample = paired[offered] ?? emptySample(control);
+        paired[offered] = sample;
+        addRun(sample, run);
+      }
+    } else if (run.eligible.includes(control))
+      addRun(sampleOf(run.arm), run);
+  }
+  return { arms: [...arms.values()], paired };
+}
 function assessmentStats(records, options) {
   const window = options.days !== undefined && Number.isFinite(options.days) && options.days > 0 ? options.days : REPORT_DEFAULT_DAYS;
   const since = options.now - window * DAY_MS2;
@@ -2627,7 +2670,7 @@ function assessmentStats(records, options) {
       continue;
     const tier = r.tier ?? NO_TIER;
     const key = JSON.stringify([tier, r.agent]);
-    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, arms: new Map, unscored: 0 };
+    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, runs: [], unscored: 0 };
     groups.set(key, group);
     if (r.at > group.newest.at)
       group.newest = r;
@@ -2641,19 +2684,7 @@ function assessmentStats(records, options) {
       group.unscored++;
       continue;
     }
-    const w = 1 / p;
-    const s = group.arms.get(r.arm) ?? { arm: r.arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 };
-    s.n++;
-    s.sumW += w;
-    s.sumW2 += w * w;
-    s.sumWR += w * value;
-    const cost = knownCost(r);
-    if (cost !== undefined) {
-      s.costRuns++;
-      s.sumWCost += w * cost;
-      s.sumWRCost += w * value;
-    }
-    group.arms.set(r.arm, s);
+    group.runs.push({ arm: r.arm, eligible: r.eligible, w: 1 / p, value, cost: knownCost(r) });
   }
   const latest = new Map;
   for (const a of options.adoptions ?? [])
@@ -2661,11 +2692,14 @@ function assessmentStats(records, options) {
       latest.set(a.tier, a);
   return [...groups.values()].map((g) => {
     const adoption = latest.get(g.tier);
+    const control = g.newest.eligible[0];
+    const { arms, paired } = armSamples(g.runs, control);
     return {
       tier: g.tier,
       agent: g.agent,
-      control: g.newest.eligible[0],
-      arms: [...g.arms.values()],
+      control,
+      arms,
+      paired,
       unscored: g.unscored,
       ...adoption === undefined ? {} : { adoption }
     };
@@ -4530,6 +4564,43 @@ var ParseErrorCode;
   ParseErrorCode[ParseErrorCode["InvalidEscapeCharacter"] = 15] = "InvalidEscapeCharacter";
   ParseErrorCode[ParseErrorCode["InvalidCharacter"] = 16] = "InvalidCharacter";
 })(ParseErrorCode || (ParseErrorCode = {}));
+function printParseErrorCode(code) {
+  switch (code) {
+    case 1:
+      return "InvalidSymbol";
+    case 2:
+      return "InvalidNumberFormat";
+    case 3:
+      return "PropertyNameExpected";
+    case 4:
+      return "ValueExpected";
+    case 5:
+      return "ColonExpected";
+    case 6:
+      return "CommaExpected";
+    case 7:
+      return "CloseBraceExpected";
+    case 8:
+      return "CloseBracketExpected";
+    case 9:
+      return "EndOfFileExpected";
+    case 10:
+      return "InvalidCommentToken";
+    case 11:
+      return "UnexpectedEndOfComment";
+    case 12:
+      return "UnexpectedEndOfString";
+    case 13:
+      return "UnexpectedEndOfNumber";
+    case 14:
+      return "InvalidUnicode";
+    case 15:
+      return "InvalidEscapeCharacter";
+    case 16:
+      return "InvalidCharacter";
+  }
+  return "<unknown ParseErrorCode>";
+}
 function modify(text, path, value, options) {
   return setProperty(text, path, value, options);
 }
@@ -4564,7 +4635,18 @@ function globalConfigDir(env, home) {
     return env.OPENCODE_CONFIG_DIR;
   return path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "opencode");
 }
-var parse2 = (text) => parseTree2(text, [], { allowTrailingComma: true, disallowComments: false });
+var PARSE_OPTIONS = { allowTrailingComma: true, disallowComments: false };
+var parse2 = (text) => parseTree2(text, [], PARSE_OPTIONS);
+function jsoncError(text) {
+  const errors = [];
+  parseTree2(text, errors, PARSE_OPTIONS);
+  const first = errors[0];
+  if (first === undefined)
+    return;
+  const before = text.slice(0, first.offset).split(`
+`);
+  return `${printParseErrorCode(first.error)} at line ${before.length}, column ${(before[before.length - 1]?.length ?? 0) + 1}`;
+}
 function findPluginEntry(text, spec) {
   const named = (value) => spec === undefined ? PLUGIN_SPEC.test(value) : value === spec;
   const root = parse2(text);
@@ -4689,9 +4771,15 @@ function writeEntry(dir, edit, spec) {
   const file = pickConfigFile(readConfigFiles(dir), spec);
   if (file === undefined)
     throw new Error(`No model-roles plugin entry in ${CONFIG_NAMES.map((n) => path.join(dir, n)).join(" or ")}; add the plugin to the global config first.`);
+  const sourceError = jsoncError(file.text);
+  if (sourceError !== undefined)
+    throw new Error(`${file.path} has a syntax error (${sourceError}); nothing was saved. Fix it by hand, then save again.`);
   const next = edit(file.text);
   if (next === undefined)
     throw new Error(`No model-roles plugin entry in ${file.path}.`);
+  const editedError = jsoncError(next);
+  if (editedError !== undefined)
+    throw new Error(`The edit would leave ${file.path} with a syntax error (${editedError}); nothing was saved.`);
   const warning = next === file.text ? undefined : writeFileAtomic(file.path, next.endsWith(`
 `) ? next : `${next}
 `);
@@ -5793,6 +5881,7 @@ function items(command) {
   }
   return out;
 }
+var INFO_FLAGS = new Set(["--help", "-h", "--version"]);
 function isSetup(words) {
   let rest = words;
   while (rest[0] !== undefined && ASSIGNMENT.test(rest[0]))
@@ -5844,6 +5933,8 @@ function parseTestCommand(command, testCommands) {
   while (rest[0] !== undefined && ASSIGNMENT.test(rest[0]))
     rest = rest.slice(1);
   if (!forms(rest).some((form) => testCommands.some((tc) => startsWithCommand(form, tc))))
+    return;
+  if (rest.some((word) => INFO_FLAGS.has(word)))
     return;
   return { setupFirst: joins[joins.length - 1] === "&&" };
 }
@@ -6600,13 +6691,11 @@ ${refs.size}`;
       if (target === undefined)
         return say(contextNote(failed, limit, tier));
       let resumable;
-      if (overflow.isChild && sessionID !== undefined) {
-        try {
-          await ctx.session.switchModel({ sessionID, model: target });
+      if (overflow.isChild && overflow.movedOn !== true && sessionID !== undefined) {
+        const outcome = await switchWithin(sessionID, target, role, () => {
           noteFailover(sessionID, target, role, failed);
-          await outcomes.failover(sessionID);
-          resumable = sessionID;
-          await recordReceipt({
+          outcomes.failover(sessionID).catch(() => {});
+          recordReceipt({
             at: Date.now(),
             agent: overflow.agent ?? "",
             source: "agent",
@@ -6615,8 +6704,12 @@ ${refs.size}`;
             rule: "model-default",
             fallbacks: [`${modelLabel(failed)}: ${CONTEXT_FALLBACK_REASON}`],
             warnings: []
-          });
-        } catch {}
+          }).catch(() => {});
+        });
+        if (outcome === "switched")
+          resumable = sessionID;
+        else if (outcome === "late")
+          warn(`session ${sessionID}: switching to ${modelLabel(target)} after a context overflow is still pending.`);
       }
       await say(contextSwitchNote({ failed, limit, target, targetLimit: limits.get(healthKey(target)), tier, resumable }));
     };
@@ -6688,14 +6781,21 @@ ${refs.size}`;
     let receipts = readReceipts(await ctx.storage.get(RECEIPTS_KEY).catch(() => {
       return;
     }));
+    let receiptWrites = Promise.resolve();
+    const persistReceipts = () => {
+      receiptWrites = receiptWrites.then(async () => {
+        try {
+          await ctx.storage.set(RECEIPTS_KEY, receipts);
+        } catch {}
+      });
+      return receiptWrites;
+    };
     const recordReceipt = async (receipt2) => {
       receipts = pushReceipt(receipts, receipt2);
       const asked = receipt2.tier === undefined ? "" : ` (tier ${receipt2.tier})`;
       for (const warning of receipt2.warnings)
         warn(`spawn of '${receipt2.agent}'${asked}: ${warning}`);
-      try {
-        await ctx.storage.set(RECEIPTS_KEY, receipts);
-      } catch {}
+      persistReceipts();
     };
     const recordSpawnReceipt = async (callID, receipt2) => {
       const spawn = pending.get(callID);
@@ -6886,7 +6986,11 @@ ${refs.size}`;
         return;
       }
     };
-    const onSessionFailed = async (sessionID, error) => {
+    const movedOffModel = async (session, agents, failed) => {
+      const current = await runningModel(session, agents);
+      return current !== undefined && healthKey(current) !== healthKey(failed);
+    };
+    const onSessionFailed = async (sessionID, error, requested) => {
       if (!runtime.runtimeFallback)
         return;
       const kind = classifyFailure(error);
@@ -6895,7 +6999,7 @@ ${refs.size}`;
       const session = await ctx.session.get({ sessionID });
       const agents = await listAgents();
       const agent = agents.find((a) => a.id === session.agent);
-      const failed = modelFromError(error.message ?? "") ?? await runningModel(session, agents);
+      const failed = modelFromError(error.message ?? "") ?? requested ?? await runningModel(session, agents);
       if (failed === undefined) {
         warn(`session ${sessionID} failed (${kind}) on an unknown model; nothing marked unhealthy`);
         return;
@@ -6906,20 +7010,20 @@ ${refs.size}`;
       const role = spawnRole ?? (agent === undefined ? undefined : roleOf(agent, options.agents, options.implicit));
       if (kind === "context-length") {
         const notifyTo = isChild ? session.parentID : sessionID;
-        return onContextOverflow({ sessionID, notifyTo, failed, role, spawnRole, agent: session.agent, isChild });
+        const movedOn = isChild && await movedOffModel(session, agents, failed);
+        return onContextOverflow({ sessionID, notifyTo, failed, role, spawnRole, agent: session.agent, isChild, movedOn });
       }
       const target = cooldownMs > 0 ? fallbackTarget(options, available, view(), role, failed) : undefined;
       const facts = { failed, kind, cooldownMs, target };
       if (isChild) {
         childFailures.set(session.parentID, Date.now());
         let resumable = cooldownMs > 0 ? undefined : sessionID;
-        if (spawnRole !== undefined && target !== undefined) {
-          try {
-            await ctx.session.switchModel({ sessionID, model: target.model });
-            noteFailover(sessionID, target.model, spawnRole);
-            await outcomes.failover(sessionID);
+        if (spawnRole !== undefined && target !== undefined && !await movedOffModel(session, agents, failed)) {
+          const outcome = await switchWithin(sessionID, target.model, spawnRole);
+          if (outcome === "switched")
             resumable = sessionID;
-          } catch {}
+          else if (outcome === "late")
+            warn(`session ${sessionID}: switching to ${modelLabel(target.model)} is still pending.`);
         }
         const note = subagentNote({ ...facts, agent: session.agent, spawnRole, resumable });
         await announce({
@@ -8062,12 +8166,12 @@ ${refs.size}`;
           const sessionID = data.sessionID;
           idleReports.take(sessionID, endedAt(event));
           unhold(sessionID);
-          settleRequest(requestLog, sessionID, endedAt(event));
+          const requested = settleRequest(requestLog, sessionID, endedAt(event));
           const error = data.error;
           await outcomes.signals(sessionID, NO_SIGNALS);
           await outcomes.end(sessionID, `failed:${classifyFailure(error) ?? "other"}`, finishedAt(event));
           pruneChildModels();
-          await queue(() => claimEvent(noticeState, eventID(event), Date.now()) ? onSessionFailed(sessionID, error) : Promise.resolve()).catch((error) => warn(`fallback after a failed execution did not complete`, { error: String(error) }));
+          await queue(() => claimEvent(noticeState, eventID(event), Date.now()) ? onSessionFailed(sessionID, error, requested) : Promise.resolve()).catch((error) => warn(`fallback after a failed execution did not complete`, { error: String(error) }));
           return;
         }
         if (type === SUCCEEDED_EVENT) {
@@ -8138,6 +8242,7 @@ ${refs.size}`;
             requestLog.delete(sessionID);
             firstTokens.forget(sessionID);
             executionOf.delete(sessionID);
+            triedModels.delete(sessionID);
             forgetSession(noticeState, sessionID);
             idleReports.forget(sessionID);
             if (unhold(sessionID) !== undefined) {
@@ -8393,6 +8498,7 @@ export {
   isExpensive,
   isExpensiveClass,
   isTransient,
+  jsoncError,
   judgeModelOverride,
   judgeSpawn,
   lineupRank,

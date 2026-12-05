@@ -48,4 +48,8 @@ describe("checkConsistency", () => {
     const dev = { "opencode-plugins": { scope: "global" }, devDependencies: { "@srobroek/opencode-lib": "workspace:*" } }
     expect(checkConsistency(repo({ plugins: [plugin("a", dev), plugin("b", dev)] }))).toEqual([])
   })
+
+  test("the harness layout declares its scope under agent-plugins", () => {
+    expect(checkConsistency(repo({ plugins: [plugin("demo", { "agent-plugins": { scope: "project" } }, { layout: "harness" })] }))).toEqual([])
+  })
 })

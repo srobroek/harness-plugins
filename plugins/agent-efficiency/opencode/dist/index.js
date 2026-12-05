@@ -1743,23 +1743,24 @@ async function setupLead(ctx) {
   const cached = new Map;
   const stop = onSessionDeleted(ctx, (sessionID) => cached.delete(sessionID), () => cached.clear());
   const forSession = async (sessionID) => {
-    try {
-      const session = await ctx.session.get({ sessionID });
-      if (session.parentID != null)
-        return;
-      const agents = await ctx.agent.list();
-      const listed = Array.isArray(agents) ? agents : agents.data;
-      return filterLeadRouting(text, new Set(listed.map((agent) => agent.id)));
-    } catch {
+    const session = await ctx.session.get({ sessionID });
+    if (session.parentID != null)
       return;
-    }
+    const agents = await ctx.agent.list();
+    const listed = Array.isArray(agents) ? agents : agents.data;
+    return filterLeadRouting(text, new Set(listed.map((agent) => agent.id)));
   };
   const inject = async (event) => {
     if (!("subagent" in event.tools))
       return;
     let known = cached.get(event.sessionID);
     if (!known) {
-      known = forSession(event.sessionID);
+      const attempt = forSession(event.sessionID).catch(() => {
+        if (cached.get(event.sessionID) === attempt)
+          cached.delete(event.sessionID);
+        return;
+      });
+      known = attempt;
       cached.set(event.sessionID, known);
     }
     const routing = await known;
@@ -2279,13 +2280,14 @@ var src_default = Plugin.define({
     const lean2 = parseLeanOptions(options);
     if (lean2 !== undefined) {
       const child = new Map;
+      const stopEvicting = onSessionDeleted(ctx, (sessionID) => child.delete(sessionID));
       const globalDirs = withRealPaths(globalConfigDirs(process.env, homedir2()));
       const isChild = async (sessionID) => {
         try {
           const session = await ctx.session.get({ sessionID });
           return typeof session?.parentID === "string";
         } catch {
-          return false;
+          return;
         }
       };
       const trim = async (event) => {
@@ -2293,10 +2295,15 @@ var src_default = Plugin.define({
           return;
         let known = child.get(event.sessionID);
         if (known === undefined) {
-          known = isChild(event.sessionID);
+          const attempt = isChild(event.sessionID).then((answer) => {
+            if (answer === undefined && child.get(event.sessionID) === attempt)
+              child.delete(event.sessionID);
+            return answer;
+          });
+          known = attempt;
           child.set(event.sessionID, known);
         }
-        if (await known)
+        if (await known === true)
           event.system.splice(0, event.system.length, ...leanSystem(event.system, lean2.drop, globalDirs));
       };
       const hooks = [
@@ -2307,6 +2314,7 @@ var src_default = Plugin.define({
       disposers.push(async () => {
         for (const hook of hooks)
           await hook.dispose();
+        await stopEvicting();
         child.clear();
       });
     }
