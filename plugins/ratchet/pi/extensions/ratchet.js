@@ -1366,6 +1366,34 @@ function sampleBeta(a, b, uniform) {
   return x / (x + y);
 }
 
+// plugins/ratchet/pi-src/engine/split.ts
+import { createHash as createHash3 } from "crypto";
+var hash = (id) => createHash3("sha256").update(id).digest("hex");
+function makeSplit(cases, strata, testFraction) {
+  const groups = new Map;
+  for (const id of cases) {
+    const label = strata[id] ?? "";
+    groups.set(label, [...groups.get(label) ?? [], id]);
+  }
+  const ordered = [...groups.keys()].sort().flatMap((label) => groups.get(label).sort((a, b) => hash(a) < hash(b) ? -1 : 1));
+  const train = [];
+  const test = [];
+  let acc = 0;
+  for (const id of ordered) {
+    acc += testFraction;
+    if (acc >= 1 - 0.000000001) {
+      test.push(id);
+      acc -= 1;
+    } else
+      train.push(id);
+  }
+  return { train: train.sort(), test: test.sort() };
+}
+function splitSizes(caseCount, testFraction) {
+  const { train, test } = makeSplit(Array.from({ length: caseCount }, (_, i) => String(i)), {}, testFraction);
+  return { train: train.length, test: test.length };
+}
+
 // plugins/ratchet/pi-src/engine/rigor.ts
 var PRESET_NAMES = ["light", "medium", "full"];
 function isTimingLike(name) {
@@ -1381,6 +1409,7 @@ function defaultDirection(name) {
 function hasTimingLikeMetric(metrics) {
   return metrics.some((m) => (m.role === "target" || m.role === "guard") && isTimingLike(m.name));
 }
+var MIN_SPLIT_CASES = 2;
 function resolveRigor(preset, overrides, context) {
   const timing = hasTimingLikeMetric(context.metrics);
   const base = {
@@ -1438,6 +1467,11 @@ function resolveRigor(preset, overrides, context) {
     errors.push("minEffectFraction must not be negative");
   if (!(knobs.split.testFraction > 0 && knobs.split.testFraction < 1))
     errors.push("testFraction must be between 0 and 1");
+  if (knobs.split.enabled && knobs.intervals && knobs.split.testFraction > 0 && knobs.split.testFraction < 1) {
+    const { train, test } = splitSizes(context.caseCount, knobs.split.testFraction);
+    if (train < MIN_SPLIT_CASES || test < MIN_SPLIT_CASES)
+      errors.push(`testFraction ${knobs.split.testFraction} splits ${context.caseCount} cases into ${train} train and ${test} test; each side needs at least ${MIN_SPLIT_CASES} to form an interval. Change testFraction or the number of cases`);
+  }
   if (!Number.isInteger(knobs.concurrency) || knobs.concurrency < 1)
     errors.push("concurrency must be an integer of at least 1");
   if (knobs.baselineRemeasureEvery !== null && (!Number.isInteger(knobs.baselineRemeasureEvery) || knobs.baselineRemeasureEvery < 1))
@@ -1450,6 +1484,9 @@ function armsPerRound(opts) {
 }
 function remeasuresBaselineInRound(knobs, round) {
   return knobs.baselineRemeasureEvery !== null && round % knobs.baselineRemeasureEvery === 0;
+}
+function executionsPerRound(reps, caseCount, arms) {
+  return reps * caseCount * arms;
 }
 
 // plugins/ratchet/pi-src/engine/stop.ts
@@ -1505,7 +1542,9 @@ var DEFAULT_FRONTIER = { cap: 5, parent: "least-explored", remeasureEvery: 5, ba
 var frontierSettings = (c) => ({ ...DEFAULT_FRONTIER, ...c.frontier });
 var isRecord = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 var isStringList = (v) => Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim() !== "");
+var hasLineBreak = (id) => /[\r\n]/.test(id);
 var ROLES = ["target", "guard", "gate", "track"];
+var MAX_TIMEOUT_S = 2147483;
 var RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 function validateConfig(raw) {
   const errors = [];
@@ -1537,6 +1576,12 @@ function validateConfig(raw) {
     errors.push("final_cases must not repeat an id");
   else if (isStringList(cases) && finalCases.some((c) => cases.includes(c)))
     errors.push("final_cases must not overlap cases");
+  if (r.batch === true) {
+    if (isStringList(cases) && cases.some(hasLineBreak))
+      errors.push("cases must not contain a line break in batch mode");
+    if (isStringList(finalCases) && finalCases.some(hasLineBreak))
+      errors.push("final_cases must not contain a line break in batch mode");
+  }
   const policy = r.policy === undefined ? "ratchet" : r.policy;
   if (policy !== "ratchet" && policy !== "frontier")
     errors.push('policy must be "ratchet" or "frontier"');
@@ -1588,6 +1633,8 @@ function validateConfig(raw) {
       if (role === "guard") {
         if (m.budget === undefined)
           errors.push(`metric ${m.name}: a guard needs a budget such as 5% or 0.2`);
+        else if (typeof m.budget !== "string" && typeof m.budget !== "number")
+          errors.push(`metric ${m.name}: budget must be a string such as 5% or a number such as 0.2`);
         else {
           const parsed = parseBudget(m.budget);
           if (parsed.ok) {
@@ -1651,8 +1698,8 @@ function validateConfig(raw) {
           errors.push(`prices.${model} needs numeric input and output (USD per million tokens)`);
   }
   const timeoutS = r.timeout_s === undefined ? 600 : r.timeout_s;
-  if (typeof timeoutS !== "number" || !(timeoutS > 0))
-    errors.push("timeout_s must be a positive number");
+  if (typeof timeoutS !== "number" || !(timeoutS > 0) || timeoutS > MAX_TIMEOUT_S)
+    errors.push(`timeout_s must be a positive number of at most ${MAX_TIMEOUT_S} seconds`);
   const concurrency = r.concurrency === undefined ? 1 : r.concurrency;
   if (!Number.isInteger(concurrency) || concurrency < 1)
     errors.push("concurrency must be an integer of at least 1");
@@ -1813,6 +1860,9 @@ function parseResultRows(text, scheduled) {
     rows.push(row);
   }
   return { rows, issues };
+}
+function invalidatesResults(issues) {
+  return issues.some((i) => i.code !== "unscheduled_slot");
 }
 function parseErrorRows(text, scheduled) {
   const wanted = new Set(scheduled.map(slotKey));
@@ -2146,30 +2196,6 @@ function buildReportMd(input) {
   lines.push("");
   return lines.join(`
 `);
-}
-
-// plugins/ratchet/pi-src/engine/split.ts
-import { createHash as createHash3 } from "crypto";
-var hash = (id) => createHash3("sha256").update(id).digest("hex");
-function makeSplit(cases, strata, testFraction) {
-  const groups = new Map;
-  for (const id of cases) {
-    const label = strata[id] ?? "";
-    groups.set(label, [...groups.get(label) ?? [], id]);
-  }
-  const ordered = [...groups.keys()].sort().flatMap((label) => groups.get(label).sort((a, b) => hash(a) < hash(b) ? -1 : 1));
-  const train = [];
-  const test = [];
-  let acc = 0;
-  for (const id of ordered) {
-    acc += testFraction;
-    if (acc >= 1 - 0.000000001) {
-      test.push(id);
-      acc -= 1;
-    } else
-      train.push(id);
-  }
-  return { train: train.sort(), test: test.sort() };
 }
 
 // plugins/ratchet/pi-src/engine/verdict.ts
@@ -3674,10 +3700,15 @@ function collectOutcome(slots, batch, outDir, exit, wallS) {
     }
     return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues };
   }
+  let chargeOnly;
   if (hasResultsFile) {
     const parsed = parseResultRows(readFileSync5(resultsPath, "utf8"), slots);
     rows = parsed.rows;
     issues.push(...parsed.issues);
+    if (invalidatesResults(parsed.issues)) {
+      chargeOnly = rows;
+      rows = [];
+    }
   }
   if (hasErrorsFile) {
     const parsed = parseErrorRows(readFileSync5(errorsPath, "utf8"), slots);
@@ -3685,10 +3716,11 @@ function collectOutcome(slots, batch, outDir, exit, wallS) {
     issues.push(...parsed.issues);
   }
   const covered = new Set([...rows, ...errors].map(slotKey));
+  const uncovered = chargeOnly ? { class: "invalid_rows", message: `results.jsonl had invalid lines (${[...new Set(issues.map((i) => i.code))].join(", ")}); none of its rows were scored` } : { class: "missing_row" };
   for (const s of slots)
     if (!covered.has(slotKey(s)))
-      errors.push({ ...s, class: "missing_row" });
-  return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues };
+      errors.push({ ...s, ...uncovered });
+  return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues, ...chargeOnly ? { chargeOnly } : {} };
 }
 function publishRows(file, slots, fresh) {
   const kept = [];
@@ -4262,6 +4294,7 @@ async function runMeasurement(cfg) {
     issues: [],
     traceViolations: [],
     launched: 0,
+    launchSeconds: [],
     stopped: false
   };
   const measured = new Set(schedule.map((u) => u.variant));
@@ -4391,6 +4424,7 @@ async function runMeasurement(cfg) {
         ownedRecords.delete(recPath);
       }
       const wallS = (performance.now() - started) / 1000;
+      out.launchSeconds.push(wallS);
       writeFileSync4(join5(outDir, "stdout.log"), exit.stdout);
       writeFileSync4(join5(outDir, "stderr.log"), exit.stderr);
       outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS);
@@ -4478,19 +4512,32 @@ async function runMeasurement(cfg) {
 }
 
 // plugins/ratchet/pi-src/spend-scan.ts
-import { appendFileSync, existsSync as existsSync7, mkdirSync as mkdirSync5, readdirSync as readdirSync4, readFileSync as readFileSync6, statSync as statSync4 } from "fs";
+import { appendFileSync, closeSync, existsSync as existsSync7, fstatSync, mkdirSync as mkdirSync5, openSync, readdirSync as readdirSync4, readFileSync as readFileSync6, readSync, statSync as statSync4 } from "fs";
 import { join as join6 } from "path";
 
 // plugins/ratchet/pi-src/engine/spend.ts
 function compensatedSum(values) {
-  let sum = 0;
-  let c = 0;
-  for (const v of values) {
-    const t = sum + v;
-    c += Math.abs(sum) >= Math.abs(v) ? sum - t + v : v - t + sum;
-    sum = t;
+  const running = new RunningSum;
+  for (const v of values)
+    running.add(v);
+  return running.total();
+}
+
+class RunningSum {
+  sum = 0;
+  compensation = 0;
+  add(v) {
+    const t = this.sum + v;
+    this.compensation += Math.abs(this.sum) >= Math.abs(v) ? this.sum - t + v : v - t + this.sum;
+    this.sum = t;
   }
-  return sum + c;
+  total() {
+    return this.sum + this.compensation;
+  }
+  totalWith(extra) {
+    const t = this.sum + extra;
+    return t + (this.compensation + (Math.abs(this.sum) >= Math.abs(extra) ? this.sum - t + extra : extra - t + this.sum));
+  }
 }
 var isPrice = (p) => p !== undefined && Number.isFinite(p.input) && Number.isFinite(p.output) && p.input >= 0 && p.output >= 0;
 function priceRow(row, book) {
@@ -4579,25 +4626,116 @@ function appendSpend(runDir, rows) {
   if (rows.length === 0)
     return;
   mkdirSync5(runDir, { recursive: true });
-  appendFileSync(join6(runDir, LEDGER), rows.map((r) => `${JSON.stringify(r)}
+  const ledger = join6(runDir, LEDGER);
+  const prefix = endsWithoutNewline(ledger) ? `
+` : "";
+  appendFileSync(ledger, prefix + rows.map((r) => `${JSON.stringify(r)}
 `).join(""));
+}
+function endsWithoutNewline(file) {
+  if (!existsSync7(file))
+    return false;
+  const fd = openSync(file, "r");
+  try {
+    const size = fstatSync(fd).size;
+    if (size === 0)
+      return false;
+    const last = Buffer.alloc(1);
+    readSync(fd, last, 0, 1, size - 1);
+    return last[0] !== 10;
+  } finally {
+    closeSync(fd);
+  }
+}
+var roundUsd = (usd) => Math.round(usd * 1e9) / 1e9;
+function createSpendMeter(runDir, book) {
+  const ledgerPath = join6(runDir, LEDGER);
+  let ino = -1;
+  let offset = 0;
+  let ledger = new RunningSum;
+  let ledgerUnpriced = new Set;
+  let tail;
+  let filesUsd = 0;
+  let filesUnpriced = [];
+  const priceLine = (line) => {
+    if (line.trim() === "")
+      return;
+    try {
+      return priceRow(JSON.parse(line), book);
+    } catch {
+      return;
+    }
+  };
+  const consume = () => {
+    tail = undefined;
+    if (!existsSync7(ledgerPath))
+      return;
+    const fd = openSync(ledgerPath, "r");
+    try {
+      const stat = fstatSync(fd);
+      ino = stat.ino;
+      const buffer = Buffer.alloc(Math.max(0, stat.size - offset));
+      const read = readSync(fd, buffer, 0, buffer.length, offset);
+      const complete = buffer.subarray(0, read).lastIndexOf(10) + 1;
+      for (const line of buffer.subarray(0, complete).toString("utf8").split(`
+`)) {
+        const price = priceLine(line);
+        if (price === undefined)
+          continue;
+        if (price.kind === "unpriced")
+          ledgerUnpriced.add(price.model);
+        else
+          ledger.add(price.usd);
+      }
+      offset += complete;
+      tail = priceLine(buffer.subarray(complete, read).toString("utf8"));
+    } finally {
+      closeSync(fd);
+    }
+  };
+  const scanAll = () => {
+    ino = -1;
+    offset = 0;
+    ledger = new RunningSum;
+    ledgerUnpriced = new Set;
+    consume();
+    const files = totalSpend(allRunRows(runDir), book);
+    filesUsd = files.usd;
+    filesUnpriced = files.unpricedModels;
+  };
+  let started = false;
+  return () => {
+    const stat = existsSync7(ledgerPath) ? statSync4(ledgerPath) : undefined;
+    const replaced = stat === undefined ? ino !== -1 : stat.ino !== ino || stat.size < offset;
+    if (!started || replaced) {
+      scanAll();
+      started = true;
+    } else
+      consume();
+    const ledgerUsd = roundUsd(ledger.totalWith(tail === undefined || tail.kind === "unpriced" ? 0 : tail.usd));
+    const unpriced = new Set([...ledgerUnpriced, ...filesUnpriced]);
+    if (tail?.kind === "unpriced")
+      unpriced.add(tail.model);
+    return { usd: Math.max(ledgerUsd, filesUsd), unpriced: [...unpriced].sort() };
+  };
 }
 function runSpend(runDir, book) {
   const ledger = totalSpend(readRows(join6(runDir, LEDGER), false), book);
   const files = totalSpend(allRunRows(runDir), book);
-  return { usd: Math.max(ledger.usd, files.usd), unpriced: [...new Set([...ledger.unpricedModels, ...files.unpricedModels])] };
+  return { usd: Math.max(ledger.usd, files.usd), unpriced: [...new Set([...ledger.unpricedModels, ...files.unpricedModels])].sort() };
 }
 
 // plugins/ratchet/pi-src/measure.ts
 var CHECK_MS = 200;
-function capReason(caps, nowMs) {
+var spendMeterFor = (caps) => createSpendMeter(caps.runDir, { overrides: caps.limits.prices, registry: caps.registry });
+function capReason(caps, nowMs, meter) {
   if (existsSync8(caps.stopFile))
     return "stop_file";
-  const { deadlineAtMs, maxUsd, prices } = caps.limits;
+  const { deadlineAtMs, maxUsd } = caps.limits;
   if (deadlineAtMs !== null && nowMs >= deadlineAtMs)
     return "max_wall";
   if (maxUsd !== null) {
-    const spend = runSpend(caps.runDir, { overrides: prices, registry: caps.registry });
+    const spend = (meter ?? spendMeterFor(caps))();
     if (spend.usd >= maxUsd)
       return "max_usd";
     if (spend.unpriced.length > 0)
@@ -4605,14 +4743,15 @@ function capReason(caps, nowMs) {
   }
   return;
 }
-var stopReason = (spec, nowMs) => capReason(spec, nowMs);
+var stopReason = (spec, nowMs, meter) => capReason(spec, nowMs, meter);
 async function runJob(spec, now = Date.now) {
   const base = { id: spec.id, finishedAtMs: 0 };
   const abort = new AbortController;
   let reason;
+  const meter = spendMeterFor(spec);
   const check = () => {
     if (!reason) {
-      reason = stopReason(spec, now());
+      reason = stopReason(spec, now(), meter);
       if (reason)
         abort.abort();
     }
@@ -4818,9 +4957,26 @@ var finite = (x) => Number.isFinite(x) ? x : null;
 function pilotTable(input) {
   const noise = noiseSummary(input.runs);
   const targets = input.metrics.filter((m) => m.role === "target");
-  return input.presets.map(({ name, knobs }) => {
+  return input.presets.map((preset) => {
+    if ("invalid" in preset)
+      return {
+        preset: preset.name,
+        ok: false,
+        refusal: preset.invalid,
+        reps: 0,
+        interleave: false,
+        executionsPerRound: 0,
+        kind: "mde",
+        threshold: Object.fromEntries(targets.map((t) => [t.name, null])),
+        roundSeconds: 0,
+        roundUsd: 0,
+        runSeconds: 0,
+        runUsd: 0
+      };
+    const { name, knobs } = preset;
     const arms = armsPerRound({ interleave: knobs.interleave, remeasureBaseline: knobs.baselineRemeasureEvery !== null, parentIsBaseline: false });
-    const executions = knobs.reps * input.caseCount * arms;
+    const rows = executionsPerRound(knobs.reps, input.caseCount, arms);
+    const executions = input.batch ? executionsPerRound(knobs.reps, 1, arms) : rows;
     const roundSeconds = executions * input.wallPerExecutionS / Math.max(1, knobs.concurrency);
     const base = {
       preset: name,
@@ -4828,9 +4984,9 @@ function pilotTable(input) {
       interleave: knobs.interleave,
       executionsPerRound: executions,
       roundSeconds,
-      roundUsd: executions * input.usdPerExecution,
+      roundUsd: rows * input.usdPerExecution,
       runSeconds: roundSeconds * input.maxRounds,
-      runUsd: executions * input.usdPerExecution * input.maxRounds
+      runUsd: rows * input.usdPerExecution * input.maxRounds
     };
     if (!knobs.intervals) {
       const threshold = {};
@@ -4856,7 +5012,7 @@ function pilotTable(input) {
       if (singleCase) {
         threshold[t.name] = finite(knobs.interleave ? mdePaired(sd * Math.SQRT2, knobs.reps, scale, alpha, { tests: targets.length }) : mdeWelch(sd, knobs.reps, sd, knobs.reps, scale, alpha, { tests: targets.length }));
       } else {
-        const cases = knobs.split.enabled ? Math.max(2, Math.round(input.caseCount * knobs.split.testFraction)) : input.caseCount;
+        const cases = knobs.split.enabled ? splitSizes(input.caseCount, knobs.split.testFraction).test : input.caseCount;
         threshold[t.name] = finite(mdePaired(sd * Math.SQRT2 / Math.sqrt(knobs.reps), cases, scale, alpha, { tests: targets.length, splits: knobs.split.enabled ? 2 : 1 }));
       }
     }
@@ -4876,6 +5032,7 @@ async function runPilot(opts) {
   const { config } = opts;
   const metricNames = config.metrics.map((m) => m.name);
   const knobs = {};
+  const invalidPreviews = {};
   const errors = [];
   for (const name of PRESET_NAMES) {
     const r = resolveRigor(name, config.overrides, {
@@ -4886,8 +5043,10 @@ async function runPilot(opts) {
     });
     if (r.ok)
       knobs[name] = r.knobs;
-    else
+    else if (name === config.preset)
       errors.push(...r.errors.map((e) => `${name}: ${e}`));
+    else
+      invalidPreviews[name] = r.errors.join("; ");
   }
   if (errors.length > 0)
     return { ok: false, errors };
@@ -4938,16 +5097,20 @@ async function runPilot(opts) {
     errors.push(`max_usd is set but no price covers: ${spendCheck.unpricedModels.join(", ")}. Add prices to the config or remove max_usd`);
   if (errors.length > 0)
     return { ok: false, errors };
-  const wallRows = rows.flatMap((r) => r.metrics.wall_s === undefined ? [] : [r.metrics.wall_s]);
-  const wallPerExecutionS = wallRows.length > 0 ? wallRows.reduce((a, b) => a + b, 0) / wallRows.length : 0;
+  const meanLaunchS = measured.launchSeconds.length > 0 ? measured.launchSeconds.reduce((a, b) => a + b, 0) / measured.launchSeconds.length : 0;
+  const wallPerExecutionS = config.batch && cases.length > 0 ? meanLaunchS * config.cases.length / cases.length : meanLaunchS;
   const usdPerExecution = rows.length > 0 ? totalSpend(rows, book).usd / rows.length : 0;
   const table = pilotTable({
     runs,
     metrics: config.metrics,
     caseCount: config.cases.length,
-    presets: PRESET_NAMES.map((name) => ({ name, knobs: knobs[name] })),
+    presets: PRESET_NAMES.map((name) => {
+      const known = knobs[name];
+      return known ? { name, knobs: known } : { name, invalid: invalidPreviews[name] ?? "invalid knobs" };
+    }),
     maxRounds: config.stop.maxRounds,
     concurrency: config.concurrency,
+    batch: config.batch,
     wallPerExecutionS,
     usdPerExecution
   });
@@ -6517,7 +6680,8 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     const now = () => this.deps.now();
     const elapsed = activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs });
     const caps = { stopFile: join7(this.dir, "final.stop"), runDir: this.dir, limits: { deadlineAtMs: now() + Math.max(0, c.stop.maxWallMs - elapsed), maxUsd: c.stop.maxUsd, prices: this.priceTable(c) }, registry: this.deps.registry };
-    const already = capReason(caps, now());
+    const meter = spendMeterFor(caps);
+    const already = capReason(caps, now(), meter);
     if (already)
       return { result: null, status: { state: "skipped", note: `final_cases were not measured: the ${already} limit was already reached, so no budget remains.` } };
     const inputs = { frozen: { patterns: this.frozenPatterns(c), hashes: treeFrozen(approved.frozen) }, baseline: approved.baselineSha };
@@ -6529,7 +6693,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
     let reason;
     const check = () => {
       if (!reason) {
-        reason = capReason(caps, now());
+        reason = capReason(caps, now(), meter);
         if (reason)
           abort.abort();
       }

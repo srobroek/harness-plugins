@@ -151,6 +151,19 @@ describe("rigor overrides", () => {
     expect(knobs("full", { testFraction: 0.25 }, llmCtx).split.testFraction).toBe(0.25)
   })
 
+  test.each([0.01, 0.15, 0.99])("a testFraction of %p that leaves a split side under 2 cases is refused with the actual counts", (testFraction) => {
+    const r = resolveRigor("full", { testFraction }, { metrics: [{ name: "score", role: "target" }], caseCount: 10, hasFinalCases: false })
+    expect(r.ok).toBe(false)
+    const message = !r.ok ? r.errors.join() : ""
+    expect(message).toContain("testFraction")
+    expect(message).toMatch(/\d+ train and \d+ test/)
+  })
+
+  test("a testFraction that leaves 2 cases on each side is accepted", () => {
+    expect(resolveRigor("full", { testFraction: 0.2 }, { metrics: [{ name: "score", role: "target" }], caseCount: 10, hasFinalCases: false }).ok).toBe(true)
+    expect(resolveRigor("full", { testFraction: 0.8 }, { metrics: [{ name: "score", role: "target" }], caseCount: 10, hasFinalCases: false }).ok).toBe(true)
+  })
+
   test("intervals can be switched on for light", () => {
     expect(knobs("light", { intervals: true }).intervals).toBe(true)
   })

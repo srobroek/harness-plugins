@@ -5,8 +5,9 @@
 
 import { mdePaired, mdeWelch } from "./power.ts"
 import type { MetricRole, PresetName, RigorKnobs } from "./rigor.ts"
-import { armsPerRound } from "./rigor.ts"
+import { armsPerRound, executionsPerRound } from "./rigor.ts"
 import type { ResultRow } from "./rows.ts"
+import { splitSizes } from "./split.ts"
 import { maxMagnitude, mean, variance } from "./stats.ts"
 
 export type PilotMetric = { name: string; role: MetricRole }
@@ -17,7 +18,7 @@ export type NoiseStat = { mean: number; sd: number; n: number; scale: number }
 export type PresetRow = {
   preset: PresetName
   ok: boolean
-  /** Why the preset cannot form an interval, when `ok` is false. */
+  /** Why the preset is refused, when `ok` is false: it cannot form an interval, or its knobs are invalid. */
   refusal?: string
   reps: number
   interleave: boolean
@@ -32,16 +33,23 @@ export type PresetRow = {
   runUsd: number
 }
 
+/** A preset to report: its knobs, or the reason its knobs are invalid, which refuses it without a measurement. */
+export type PilotPreset = { name: PresetName; knobs: RigorKnobs } | { name: PresetName; invalid: string }
+
 export type PilotTableInput = {
   /** The baseline measured twice: one array of rows per measurement. */
   runs: readonly (readonly ResultRow[])[]
   metrics: readonly PilotMetric[]
   caseCount: number
   /** Cases the held-out test split would hold for each preset that splits (0 when none). */
-  presets: readonly { name: PresetName; knobs: RigorKnobs }[]
+  presets: readonly PilotPreset[]
   maxRounds: number
   concurrency: number
+  /** Batch mode runs one command launch per arm and rep for all cases; otherwise one per case, arm and rep. */
+  batch: boolean
+  /** Wall time of one command launch. In batch mode that is the whole batch. */
   wallPerExecutionS: number
+  /** Spend of one result row, so a batch of N cases costs N rows. */
   usdPerExecution: number
 }
 
@@ -81,9 +89,26 @@ const finite = (x: number): number | null => (Number.isFinite(x) ? x : null)
 export function pilotTable(input: PilotTableInput): PresetRow[] {
   const noise = noiseSummary(input.runs)
   const targets = input.metrics.filter((m) => m.role === "target")
-  return input.presets.map(({ name, knobs }): PresetRow => {
+  return input.presets.map((preset): PresetRow => {
+    if ("invalid" in preset)
+      return {
+        preset: preset.name,
+        ok: false,
+        refusal: preset.invalid,
+        reps: 0,
+        interleave: false,
+        executionsPerRound: 0,
+        kind: "mde",
+        threshold: Object.fromEntries(targets.map((t) => [t.name, null])),
+        roundSeconds: 0,
+        roundUsd: 0,
+        runSeconds: 0,
+        runUsd: 0,
+      }
+    const { name, knobs } = preset
     const arms = armsPerRound({ interleave: knobs.interleave, remeasureBaseline: knobs.baselineRemeasureEvery !== null, parentIsBaseline: false })
-    const executions = knobs.reps * input.caseCount * arms
+    const rows = executionsPerRound(knobs.reps, input.caseCount, arms)
+    const executions = input.batch ? executionsPerRound(knobs.reps, 1, arms) : rows
     const roundSeconds = (executions * input.wallPerExecutionS) / Math.max(1, knobs.concurrency)
     const base = {
       preset: name,
@@ -91,9 +116,9 @@ export function pilotTable(input: PilotTableInput): PresetRow[] {
       interleave: knobs.interleave,
       executionsPerRound: executions,
       roundSeconds,
-      roundUsd: executions * input.usdPerExecution,
+      roundUsd: rows * input.usdPerExecution,
       runSeconds: roundSeconds * input.maxRounds,
-      runUsd: executions * input.usdPerExecution * input.maxRounds,
+      runUsd: rows * input.usdPerExecution * input.maxRounds,
     }
     if (!knobs.intervals) {
       const threshold: Record<string, number | null> = {}
@@ -119,7 +144,7 @@ export function pilotTable(input: PilotTableInput): PresetRow[] {
         threshold[t.name] = finite(knobs.interleave ? mdePaired(sd * Math.SQRT2, knobs.reps, scale, alpha, { tests: targets.length }) : mdeWelch(sd, knobs.reps, sd, knobs.reps, scale, alpha, { tests: targets.length }))
       } else {
         // The gate pairs per-case means over the reps, so the per-case difference has variance 2 sd^2 / reps.
-        const cases = knobs.split.enabled ? Math.max(2, Math.round(input.caseCount * knobs.split.testFraction)) : input.caseCount
+        const cases = knobs.split.enabled ? splitSizes(input.caseCount, knobs.split.testFraction).test : input.caseCount
         threshold[t.name] = finite(mdePaired((sd * Math.SQRT2) / Math.sqrt(knobs.reps), cases, scale, alpha, { tests: targets.length, splits: knobs.split.enabled ? 2 : 1 }))
       }
     }

@@ -140,6 +140,8 @@ describe("runMeasurement", () => {
     const t = fresh()
     const res = await runMeasurement(config({ ...t, reps: 3 }))
     expect(res.launched).toBe(3)
+    expect(res.launchSeconds).toHaveLength(3)
+    expect(res.launchSeconds.every((x) => x > 0)).toBe(true)
     const rows = res.results.v1 ?? []
     expect(rows.map((r) => r.rep)).toEqual([0, 1, 2])
     expect(rows.map((r) => r.metrics.score)).toEqual([13, 10, 12])
@@ -214,6 +216,7 @@ describe("runMeasurement", () => {
     const command = `while read c; do echo "{\\"case\\":\\"$c\\",\\"rep\\":$RATCHET_REP,\\"metrics\\":{\\"m\\":1}}"; done < "$RATCHET_CASES_FILE" > "$RATCHET_OUT/results.jsonl"; echo x >> "$LAUNCH_LOG"`
     const res = await runMeasurement(config({ ...t, command, batch: true, cases: ["a", "b", "c"], reps: 2 }))
     expect(res.launched).toBe(2)
+    expect(res.launchSeconds).toHaveLength(2)
     expect(res.results.v1).toHaveLength(6)
     expect(launches(t.dir)).toHaveLength(2)
   })
@@ -225,6 +228,26 @@ describe("runMeasurement", () => {
     expect(res.results.v1).toEqual([])
     expect(res.issues.length).toBeGreaterThan(0)
     expect(res.errors.v1?.[0]?.case).toBe("a")
+  })
+
+  test("a results file with a duplicate slot scores no row and charges the one row it keeps", async () => {
+    const t = fresh()
+    const row = (score: number) => `{"case":"a","rep":0,"metrics":{"score":${score}},"model":"m","usage":{"input":1,"output":1}}`
+    const command = `printf '%s\\n%s\\n' '${row(2)}' '${row(0)}' > "$RATCHET_OUT/results.jsonl"`
+    const spent: ResultRow[] = []
+    const res = await runMeasurement(config({ ...t, command, batch: true, cases: ["a"], reps: 1, onSpend: (rows) => spent.push(...rows) }))
+    expect(res.results.v1).toEqual([])
+    expect(res.issues.map((i) => i.code)).toEqual(["duplicate_slot"])
+    expect(res.errors.v1?.map((e) => [e.case, e.class])).toEqual([["a", "invalid_rows"]])
+    expect(spent).toHaveLength(1)
+  })
+
+  test("a malformed line beside a good row scores none of the rows", async () => {
+    const t = fresh()
+    const command = `printf '%s\\n%s\\n' '{"case":"a","rep":0,"metrics":{"m":1}}' 'not json' > "$RATCHET_OUT/results.jsonl"`
+    const res = await runMeasurement(config({ ...t, command, batch: true, cases: ["a"], reps: 1 }))
+    expect(res.results.v1).toEqual([])
+    expect(res.errors.v1?.[0]?.class).toBe("invalid_rows")
   })
 
   test("a stop request launches nothing new", async () => {

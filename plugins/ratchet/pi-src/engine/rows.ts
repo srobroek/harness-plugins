@@ -165,6 +165,15 @@ export function parseResultRows(text: string, scheduled: readonly Slot[]): Parse
   return { rows, issues }
 }
 
+/**
+ * Whether the issues of a `results.jsonl` make every row in it untrustworthy. A duplicate slot or a
+ * malformed line leaves a surviving row that may not be the one the harness meant. A row for an
+ * unscheduled slot cannot change what a scheduled slot holds, so it alone does not.
+ */
+export function invalidatesResults(issues: readonly RowIssue[]): boolean {
+  return issues.some((i) => i.code !== "unscheduled_slot")
+}
+
 /** Parse `errors.jsonl`. An error row needs a slot and a `class`. */
 export function parseErrorRows(text: string, scheduled: readonly Slot[]): ParsedRows<ErrorRow> {
   const wanted = new Set(scheduled.map(slotKey))
