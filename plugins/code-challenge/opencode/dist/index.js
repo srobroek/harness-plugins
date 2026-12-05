@@ -2307,8 +2307,7 @@ class HttpError extends Error {
 }
 var AGENT = { "user-agent": "opencode-code-challenge" };
 function requestKey(url, headers) {
-  const sorted = Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-  return JSON.stringify([url, sorted]);
+  return JSON.stringify([url, [...new Headers(headers)]]);
 }
 
 class Http {
@@ -2394,11 +2393,12 @@ class Http {
     return reply;
   }
   fetchOnce(url, headers) {
-    const key = requestKey(url, headers);
+    const effective = { accept: "application/json", ...AGENT, ...headers };
+    const key = requestKey(url, effective);
     const pending = this.inFlight.get(key);
     if (pending)
       return pending;
-    const started = this.send(url, { headers: { accept: "application/json", ...AGENT, ...headers } }).finally(() => {
+    const started = this.send(url, { headers: effective }).finally(() => {
       this.inFlight.delete(key);
     });
     this.inFlight.set(key, started);

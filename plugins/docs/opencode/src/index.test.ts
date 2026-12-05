@@ -31,6 +31,27 @@ test("a changed manifest changes the servers: nothing is written a second time",
   expect(offByDefault(changed)).toEqual(["openaiDeveloperDocs"])
 })
 
+test("setupDocs registers the servers of the manifest it is given: a changed URL, a changed default and an added server", async () => {
+  const changed: DocsManifest = {
+    mcpServers: {
+      context7: { url: "https://moved.example/mcp", optionalHeaders: { "X-KEY": "MOVED_KEY" } },
+      openaiDeveloperDocs: { url: "https://docs.example/mcp" },
+      added: { url: "https://added.example/mcp", enabled: false },
+    },
+  }
+  const env = { MOVED_KEY: "k", CONTEXT7_API_KEY: "ignored" }
+  const byDefault = createFakeContext()
+  await setupDocs(byDefault.context, env, changed)
+  expect([...byDefault.mcp.keys()]).toEqual(["context7", "openaiDeveloperDocs"])
+  expect(byDefault.mcp.get("context7")).toMatchObject({ type: "remote", url: "https://moved.example/mcp", headers: { "X-KEY": "k" }, oauth: false, pool: true })
+  expect(byDefault.mcp.get("openaiDeveloperDocs")).toMatchObject({ type: "remote", url: "https://docs.example/mcp", oauth: false, pool: true })
+  const enabled = createFakeContext({ options: { mcpServers: { added: true } } })
+  await setupDocs(enabled.context, {}, changed)
+  expect([...enabled.mcp.keys()]).toEqual(["context7", "openaiDeveloperDocs", "added"])
+  expect(enabled.mcp.get("added")).toMatchObject({ type: "remote", url: "https://added.example/mcp" })
+  expect(enabled.mcp.get("context7")?.headers).toBeUndefined()
+})
+
 test("adds context7 in every project and disposes it", async () => {
   const fake = createFakeContext()
   const cleanup = await plugin.setup(fake.context)

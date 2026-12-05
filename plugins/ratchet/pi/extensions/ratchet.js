@@ -4977,7 +4977,7 @@ function pilotTable(input) {
     const arms = armsPerRound({ interleave: knobs.interleave, remeasureBaseline: knobs.baselineRemeasureEvery !== null, parentIsBaseline: false });
     const rows = executionsPerRound(knobs.reps, input.caseCount, arms);
     const executions = input.batch ? executionsPerRound(knobs.reps, 1, arms) : rows;
-    const roundSeconds = executions * input.wallPerExecutionS / Math.max(1, knobs.concurrency);
+    const roundSeconds = executions * input.wallPerExecutionS;
     const base = {
       preset: name,
       reps: knobs.reps,
@@ -5109,7 +5109,6 @@ async function runPilot(opts) {
       return known ? { name, knobs: known } : { name, invalid: invalidPreviews[name] ?? "invalid knobs" };
     }),
     maxRounds: config.stop.maxRounds,
-    concurrency: config.concurrency,
     batch: config.batch,
     wallPerExecutionS,
     usdPerExecution

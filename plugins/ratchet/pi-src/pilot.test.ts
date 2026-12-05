@@ -74,7 +74,6 @@ describe("pilotTable", () => {
     caseCount: 1,
     presets,
     maxRounds: 20,
-    concurrency: 1,
     batch: false,
     wallPerExecutionS: 2,
     usdPerExecution: 0.01,
@@ -114,6 +113,15 @@ describe("pilotTable", () => {
     expect(perCase?.executionsPerRound).toBe(10)
     expect(perCase?.roundSeconds).toBeCloseTo(20)
     expect(perCase?.roundUsd).toBeCloseTo(0.1)
+  })
+  test("a round is as long as its launches run one after another, whatever the configured concurrency", () => {
+    const light = resolveRigor("light", {}, { metrics: [{ name: "score", role: "target" }], caseCount: 1, hasFinalCases: false, concurrency: 4 })
+    if (!light.ok) throw new Error("rigor")
+    const knobs = { ...light.knobs, interleave: false, baselineRemeasureEvery: null }
+    expect(knobs.concurrency).toBe(4)
+    const row = pilotTable({ ...input, batch: true, wallPerExecutionS: 4, presets: [{ name: "light", knobs }] })[0]
+    expect(row?.executionsPerRound).toBe(knobs.reps)
+    expect(row?.roundSeconds).toBeCloseTo(knobs.reps * 4)
   })
   test("refuses a preset that cannot form an interval", () => {
     const one = resolveRigor("medium", { reps: 1 }, { metrics: [{ name: "score", role: "target" }], caseCount: 1, hasFinalCases: false })

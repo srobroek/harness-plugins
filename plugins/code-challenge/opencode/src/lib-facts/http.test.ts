@@ -55,6 +55,17 @@ describe("Http.get", () => {
     expect(calls).toHaveLength(4)
   })
 
+  test("a header that replaces a default and one that appends to it are different requests", async () => {
+    const { http, calls, settle } = setup()
+    const pending = [
+      http.get("https://x.test/p", { accept: "text/plain" }),
+      http.get("https://x.test/p", { Accept: "text/plain" }),
+    ]
+    await settle()
+    await Promise.all(pending)
+    expect(calls).toHaveLength(2)
+  })
+
   test("each caller applies its own projection to the shared reply", async () => {
     const { http, calls, settle } = setup(() => new Response(JSON.stringify({ a: 1, b: 2 })))
     const only = (key: string) => ({ project: (reply: { body: unknown }) => (reply.body as Record<string, number>)[key], valid: () => true })
@@ -92,5 +103,9 @@ describe("requestKey", () => {
   test("ignores header order and case", () => {
     expect(requestKey("u", { Authorization: "t", Accept: "a" })).toBe(requestKey("u", { accept: "a", authorization: "t" }))
     expect(requestKey("u", { authorization: "t" })).not.toBe(requestKey("u", { authorization: "s" }))
+  })
+  test("a name written in two cases is one combined header, as fetch sends it", () => {
+    expect(requestKey("u", { accept: "a", Accept: "b" })).toBe(requestKey("u", { Accept: "a", accept: "b" }))
+    expect(requestKey("u", { accept: "a", Accept: "b" })).not.toBe(requestKey("u", { accept: "b" }))
   })
 })
