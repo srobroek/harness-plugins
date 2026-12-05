@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { UpdateRequest, UpdateResult } from "./commands.ts"
-import { decodePlanHex, doctor, gateStep, machineSettingsCheck, type Probe, parseProbe, readProbe } from "./doctor.ts"
+import { cloneCheck, decodePlanHex, doctor, gateStep, machineSettingsCheck, type Probe, packagesCheck, parseProbe, readProbe } from "./doctor.ts"
 import { pickMachine } from "./pick.ts"
 import { compareVersions, diffPlans, type GatePlan, parseGatePlan } from "./plan.ts"
 import { remoteLeafPreamble } from "./preamble.ts"
@@ -27,6 +27,8 @@ type ProbeShape = {
   /** `host_name` and `machine_id`; default the machine's, `homeFake` uses home's. */
   host?: string
   id?: string
+  /** The `arch` line (`uname -m`); omitted by default. */
+  arch?: string
 }
 
 function probeText(shape: ProbeShape = {}): string {
@@ -51,6 +53,7 @@ function probeText(shape: ProbeShape = {}): string {
     ["disk_kb", String((shape.diskGiB ?? 50) * 1024 * 1024)],
     ["load", shape.load ?? "0.5"],
     ["cpus", shape.cpus ?? "8"],
+    ...(shape.arch === undefined ? [] : [["arch", shape.arch]]),
     ["gate_plan_state", state],
     ...(state === "reported" ? [["gate_plan_hex", Buffer.from(plan).toString("hex")]] : []),
     ["probe_done", "1"],
@@ -225,6 +228,37 @@ describe("project package drift", () => {
     expect(updates.calls).toEqual([])
     expect(report.fix).toMatchObject({ projectDrift: ["project npm:local"], stillBehind: true })
     expect(report.checks.find((entry) => entry.name === "packages")?.detail).toContain("project packages are not updated by fix")
+  })
+})
+
+describe("pi list failure", () => {
+  const failedList = (text: string) => text.replace(/pkg\t.*\n/, "").replace("probe_done\t1\n", "pi_list\tfailed\nprobe_done\t1\n")
+  const homeWithFailedList = (): Transport => ({
+    machine: "home",
+    run: async () => ok(failedList(probeText()).replace("builder", "home").replace("id-builder", "id-home")),
+  })
+
+  test("a failed home pi list fails the parity check but does not run the updater when versions and plans match", async () => {
+    const updates = recorder()
+    const remote: Transport = { machine: "builder", run: async () => ok(probeText()) }
+    const report = await doctor({ machine: "builder", fix: true }, remote, homeWithFailedList(), { update: updates.update })
+    expect(updates.calls).toEqual([])
+    expect(report.checks.find((entry) => entry.name === "packages")?.status).toBe("fail")
+  })
+
+  test("a failed remote pi list with no valid gate plans is not drift: the updater makes zero calls and the check stays failed", async () => {
+    const updates = recorder()
+    const remote: Transport = { machine: "builder", run: async () => ok(failedList(probeText({ planState: "unavailable" }))) }
+    const report = await doctor({ machine: "builder", fix: true }, remote, homeFake({ planState: "unavailable" }), { update: updates.update })
+    expect(updates.calls).toEqual([])
+    expect(report.checks.find((entry) => entry.name === "packages")?.status).toBe("fail")
+  })
+
+  test("a failed pi list still lets the updater run on real version drift", async () => {
+    const updates = recorder()
+    const remote: Transport = { machine: "builder", run: async () => ok(probeText({ pi: "1.6.0" })) }
+    await doctor({ machine: "builder", fix: true }, remote, homeWithFailedList(), { update: updates.update })
+    expect(updates.calls.length).toBeGreaterThan(0)
   })
 })
 
@@ -454,6 +488,45 @@ describe("pickMachine", () => {
     expect(pickMachine([]).machine).toBeUndefined()
   })
 
+  test("arch keeps hosts of that architecture, normalising x86_64/amd64 and aarch64/arm64", () => {
+    const hosts = [
+      { machine: "intel", probe: parsed({ arch: "x86_64" }) },
+      { machine: "amd", probe: parsed({ arch: "amd64" }) },
+      { machine: "mac", probe: parsed({ arch: "arm64" }) },
+      { machine: "graviton", probe: parsed({ arch: "aarch64" }) },
+      { machine: "unknown", probe: parsed() },
+    ]
+    const arm = pickMachine(hosts, { arch: "aarch64" })
+    expect(arm.ranked.map((entry) => entry.machine)).toEqual(["graviton", "mac"])
+    expect(arm.rejected).toEqual([
+      { machine: "intel", reason: "arch" },
+      { machine: "amd", reason: "arch" },
+      { machine: "unknown", reason: "arch" },
+    ])
+    expect(pickMachine(hosts, { arch: "AMD64" }).ranked.map((entry) => entry.machine)).toEqual(["amd", "intel"])
+    expect(pickMachine(hosts).ranked).toHaveLength(5)
+  })
+
+  test("equal headroom prefers the host with fewer placed lanes, then the name", () => {
+    const tied = pickMachine(
+      [
+        { machine: "a", probe: parsed({ load: "0", cpus: "10.5" }) },
+        { machine: "b", probe: parsed({ load: "0", cpus: "8" }) },
+      ],
+      { lanes: { a: 1 } },
+    )
+    expect(tied.ranked.map((entry) => [entry.machine, entry.headroomCpus, entry.lanes])).toEqual([
+      ["b", 4.4, 0],
+      ["a", 4.4, 1],
+    ])
+    const even = [
+      { machine: "b", probe: parsed() },
+      { machine: "a", probe: parsed() },
+    ]
+    expect(pickMachine(even).machine).toBe("a")
+    expect(pickMachine(even, { lanes: { a: 1 } }).machine).toBe("b")
+  })
+
   test("lanes are read from own properties only, and invalid limits reject every machine", () => {
     const busy = parsed({ load: "6", cpus: "8" })
     expect(pickMachine([{ machine: "constructor", probe: busy }], { lanes: {} }).machine).toBeUndefined()
@@ -482,5 +555,78 @@ describe("remoteLeafPreamble", () => {
   test("the skill's reference carries the same preamble", () => {
     const reference = readFileSync(join(import.meta.dir, "../common/skills/remote-workers/references/remote-leaf-preamble.md"), "utf8")
     expect(reference).toContain(remoteLeafPreamble({ machine: "<label>" }).trimEnd())
+  })
+})
+
+describe("probe evidence (audit)", () => {
+  const withLines = (...rows: string[]) => probeText().replace("probe_done\t1\n", `${rows.join("\n")}\nprobe_done\t1\n`)
+  const clone = (...rows: string[]) => {
+    const probe = parseProbe(withLines("clone\tpresent", ...rows))
+    if (probe === undefined) throw new Error("fixture does not parse")
+    return cloneCheck(probe, "/work/clone")
+  }
+  const good = ["clone_head\taaa", "clone_branch\tmain", "clone_default\tmain", "clone_upstream\taaa", "clone_dirty\t0"]
+  const without = (key: string) => good.filter((row) => !row.startsWith(key))
+
+  test("a clone with every readiness fact passes", () => {
+    expect(clone(...good).status).toBe("pass")
+  })
+
+  test("a missing default branch is not a pass", () => {
+    expect(clone(...without("clone_default")).status).toBe("fail")
+  })
+
+  test("a missing dirty count is not a clean clone", () => {
+    const check = clone(...without("clone_dirty"))
+    expect(check.status).toBe("fail")
+    expect(check.detail).toContain("git status")
+  })
+
+  test("a failed pi list is a failed package check, not a skipped one", () => {
+    const failed = parseProbe(withLines("pi_list\tfailed").replace(/pkg\t.*\n/, ""))
+    const home = parsed()
+    if (failed === undefined) throw new Error("fixture does not parse")
+    const check = packagesCheck(home, failed)
+    expect(check.status).toBe("fail")
+    expect(check.detail).toContain("pi list")
+    const homeFailed = packagesCheck({ ...failed, packages: new Map() }, parsed())
+    expect(homeFailed.status).toBe("fail")
+  })
+
+  test("a successful empty home list stays a skip", () => {
+    const empty = parseProbe(withLines("pi_list\tok").replace(/pkg\t.*\n/, ""))
+    if (empty === undefined) throw new Error("fixture does not parse")
+    expect(packagesCheck(empty, parsed()).status).toBe("skip")
+  })
+
+  test("parseGatePlan reads the v2 plan child-gates-plan emits", () => {
+    const v2 = JSON.stringify({
+      version: 2,
+      childGates: true,
+      packages: [{ name: "npm:@srobroek/pi-x", version: "1.0.0", extensions: [{ id: "npm:@srobroek/pi-x-0", sha256: "ab" }], filteredOff: false }],
+      missingPackages: [],
+      brokenPackages: [],
+      problemCount: 0,
+    })
+    const plan = parseGatePlan(v2)
+    expect(plan?.settingsKey).toBe(true)
+    expect(plan?.packages).toEqual([{ source: "npm:@srobroek/pi-x", version: "1.0.0", filteredOff: false }])
+    expect(plan?.extensions).toEqual([{ source: "npm:@srobroek/pi-x", path: "npm:@srobroek/pi-x-0", sha256: "ab" }])
+    expect(parseGatePlan(v2.replace('"childGates":true', '"childGates":"yes"'))).toBeUndefined()
+  })
+
+  test("a v2 plan keeps filteredOff and diffPlans compares it", () => {
+    const plan = (filteredOff: boolean) =>
+      parseGatePlan(JSON.stringify({ version: 2, childGates: true, packages: [{ name: "npm:x", version: "1", extensions: [], filteredOff }] }))
+    const home = plan(false)
+    const machine = plan(true)
+    if (home === undefined || machine === undefined) throw new Error("fixture does not parse")
+    expect(diffPlans(home, home)).toEqual([])
+    expect(diffPlans(home, machine)).toEqual([{ kind: "package", name: "npm:x", field: "filteredOff", home: "false", machine: "true" }])
+  })
+
+  test("a v2 plan piped through the probe is valid", () => {
+    const plan = JSON.stringify({ version: 2, childGates: true, packages: [], missingPackages: [], brokenPackages: [], problemCount: 0 })
+    expect(parsed({ plan }).gatePlan.state).toBe("valid")
   })
 })

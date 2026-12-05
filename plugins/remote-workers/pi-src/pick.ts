@@ -1,7 +1,8 @@
 /**
  * Machine choice: the machine with the most spare CPU after its load and the lanes already placed
  * there, among those with enough free disk. The limits are built-in defaults that only arguments
- * override; remote-workers keeps no settings of its own.
+ * override; remote-workers keeps no settings of its own. Equal headroom goes to the host with fewer
+ * placed lanes, so consecutive picks that pass `lanes` back spread out.
  */
 
 import { DEFAULT_CPUS_PER_LANE, DEFAULT_MAX_LOAD_PER_CPU, DEFAULT_MIN_FREE_GIB, type Limits, type Probe } from "./doctor.ts"
@@ -11,6 +12,16 @@ export type Candidate = { machine: string; probe?: Probe; error?: string }
 export type PickOptions = Limits & {
   /** Lanes already placed, by machine label. */
   lanes?: Readonly<Record<string, number>>
+  /** Only hosts of this architecture qualify; `x86_64`/`amd64` and `aarch64`/`arm64` are the same pair of names. */
+  arch?: string
+}
+
+/** The canonical architecture name: x86_64 or aarch64 for the common aliases, else the lowercased text. */
+export function normalizeArch(arch: string): string {
+  const name = arch.trim().toLowerCase()
+  if (name === "amd64" || name === "x64") return "x86_64"
+  if (name === "arm64") return "aarch64"
+  return name
 }
 
 export type Ranked = { machine: string; headroomCpus: number; loadPerCpu: number; freeGiB: number; lanes: number }
@@ -37,6 +48,7 @@ export function pickMachine(candidates: readonly Candidate[], options: PickOptio
   const minFreeGiB = options.minFreeGiB ?? DEFAULT_MIN_FREE_GIB
   const maxLoadPerCpu = options.maxLoadPerCpu ?? DEFAULT_MAX_LOAD_PER_CPU
   const cpusPerLane = options.cpusPerLane ?? DEFAULT_CPUS_PER_LANE
+  const wanted = options.arch === undefined || options.arch.trim() === "" ? undefined : normalizeArch(options.arch)
   const ranked: Ranked[] = []
   const rejected: Rejected[] = []
   for (const candidate of candidates) {
@@ -47,6 +59,10 @@ export function pickMachine(candidates: readonly Candidate[], options: PickOptio
     }
     if (probe.load === undefined || probe.cpus === undefined || probe.cpus <= 0 || probe.diskKb === undefined) {
       rejected.push({ machine: candidate.machine, reason: "the probe has no load, CPU count or free disk" })
+      continue
+    }
+    if (wanted !== undefined && normalizeArch(probe.arch ?? "") !== wanted) {
+      rejected.push({ machine: candidate.machine, reason: "arch" })
       continue
     }
     const lanes = options.lanes !== undefined && Object.hasOwn(options.lanes, candidate.machine) ? (options.lanes[candidate.machine] ?? 0) : 0
@@ -72,6 +88,6 @@ export function pickMachine(candidates: readonly Candidate[], options: PickOptio
       lanes,
     })
   }
-  ranked.sort((a, b) => b.headroomCpus - a.headroomCpus || a.machine.localeCompare(b.machine))
+  ranked.sort((a, b) => b.headroomCpus - a.headroomCpus || a.lanes - b.lanes || a.machine.localeCompare(b.machine))
   return { ...(ranked[0] === undefined ? {} : { machine: ranked[0].machine }), ranked, rejected }
 }

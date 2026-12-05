@@ -1,3 +1,9 @@
+## dep-update [1.0.1](https://github.com/srobroek/harness-plugins/compare/dep-update--v1.0.0...dep-update--v1.0.1) (2026-12-05)
+
+### Bug Fixes
+
+* code-challenge sweep leftovers (agent-reviewer, find-tools, code-challenge, docs, dep-update, tests) ([#379](https://github.com/srobroek/harness-plugins/issues/379)) ([dd3aac7](https://github.com/srobroek/harness-plugins/commit/dd3aac713b3b414588beda2824224a714ed3d83a))
+
 ## dep-update [1.0.0](https://github.com/srobroek/harness-plugins/compare/dep-update--v0.8.0...dep-update--v1.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES

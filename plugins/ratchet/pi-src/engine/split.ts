@@ -30,3 +30,9 @@ export function makeSplit(cases: readonly string[], strata: Readonly<Record<stri
   }
   return { train: train.sort(), test: test.sort() }
 }
+
+/** Train and test sizes `makeSplit` gives `caseCount` cases. The running fraction runs over the whole ordering, so strata do not change the counts. */
+export function splitSizes(caseCount: number, testFraction: number): { train: number; test: number } {
+  const { train, test } = makeSplit(Array.from({ length: caseCount }, (_, i) => String(i)), {}, testFraction)
+  return { train: train.length, test: test.length }
+}

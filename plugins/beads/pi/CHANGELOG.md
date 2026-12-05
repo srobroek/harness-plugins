@@ -1,3 +1,9 @@
+## beads [2.6.7](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.6...beads--v2.6.7) (2026-12-05)
+
+### Bug Fixes
+
+* **child-gates:** audit fixes for registration lifecycle and placement reads ([#348](https://github.com/srobroek/harness-plugins/issues/348)) ([72db0a6](https://github.com/srobroek/harness-plugins/commit/72db0a64e5846f2a524550d954bbb09ea5aac9e5))
+
 ## beads [2.6.6](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.5...beads--v2.6.6) (2026-12-05)
 
 ### Bug Fixes

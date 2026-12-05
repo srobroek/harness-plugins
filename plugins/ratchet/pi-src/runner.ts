@@ -18,6 +18,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { StringDecoder } from "node:string_decoder"
 import {
   type ErrorRow,
+  invalidatesResults,
   parseErrorRows,
   parseResultRows,
   type ResultRow,
@@ -172,6 +173,8 @@ export type MeasurementResult = {
   traceViolations: TraceFinding[]
   /** Executions started. */
   launched: number
+  /** Elapsed seconds of each launch, from start to the process group's end. Not the `wall_s` of any row. */
+  launchSeconds: number[]
   /** True when a stop request or an abort kept the runner from finishing the schedule. */
   stopped: boolean
 }
@@ -405,10 +408,16 @@ function collectOutcome(slots: Slot[], batch: boolean, outDir: string, exit: Exi
     return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues }
   }
   // Canonical files win over METRIC lines: an explicit error is never scored from partial output.
+  let chargeOnly: ResultRow[] | undefined
   if (hasResultsFile) {
     const parsed = parseResultRows(readFileSync(resultsPath, "utf8"), slots)
     rows = parsed.rows
     issues.push(...parsed.issues)
+    // A results file with a duplicate or malformed line cannot say which row is the real one: score none of it, but charge what it reports.
+    if (invalidatesResults(parsed.issues)) {
+      chargeOnly = rows
+      rows = []
+    }
   }
   if (hasErrorsFile) {
     const parsed = parseErrorRows(readFileSync(errorsPath, "utf8"), slots)
@@ -416,8 +425,11 @@ function collectOutcome(slots: Slot[], batch: boolean, outDir: string, exit: Exi
     issues.push(...parsed.issues)
   }
   const covered = new Set([...rows, ...errors].map(slotKey))
-  for (const s of slots) if (!covered.has(slotKey(s))) errors.push({ ...s, class: "missing_row" })
-  return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues }
+  const uncovered = chargeOnly
+    ? { class: "invalid_rows", message: `results.jsonl had invalid lines (${[...new Set(issues.map((i) => i.code))].join(", ")}); none of its rows were scored` }
+    : { class: "missing_row" }
+  for (const s of slots) if (!covered.has(slotKey(s))) errors.push({ ...s, ...uncovered })
+  return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues, ...(chargeOnly ? { chargeOnly } : {}) }
 }
 
 /** Replace the rows of `slots` in a JSONL file with `fresh`, keeping every other line. Atomic. */
@@ -1183,6 +1195,7 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     issues: [],
     traceViolations: [],
     launched: 0,
+    launchSeconds: [],
     stopped: false,
   }
   // A staged measurement holds only the variants it measures: an empty staged directory for an arm that
@@ -1333,6 +1346,7 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
         ownedRecords.delete(recPath)
       }
       const wallS = (performance.now() - started) / 1000
+      out.launchSeconds.push(wallS)
       writeFileSync(join(outDir, "stdout.log"), exit.stdout)
       writeFileSync(join(outDir, "stderr.log"), exit.stderr)
       outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)

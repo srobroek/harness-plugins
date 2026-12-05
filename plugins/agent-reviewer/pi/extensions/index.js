@@ -396,8 +396,6 @@ var GIT_READ_MAX_BYTES = 50 * 1024;
 var MAX_STDERR_BYTES = 8 * 1024;
 var MAX_CONFIG_LISTING_BYTES = 1024 * 1024;
 function capped(source, max, onFull) {
-  if (!(source instanceof ReadableStream))
-    return source;
   const reader = source.getReader();
   let room = max;
   return new ReadableStream({
@@ -445,11 +443,47 @@ async function runGit(args, cwd, signal, maxBytes) {
     return { exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr, truncated };
   return { exitCode: undefined, stdout: run.stdout, stderr: run.stderr, truncated, ended: run.kind };
 }
-var supported;
-function gitSupported() {
-  supported ??= runGit(["--version"], process.cwd(), undefined, 1024).then((run) => run.exitCode === 0 && gitVersionProblem(run.stdout) === undefined, () => false);
-  return supported;
+var GIT_TOO_OLD = "git 2.45 or newer is required for hardened reads";
+var PROBE_RETRY_FIRST_MS = 1000;
+var PROBE_RETRY_MAX_MS = 30000;
+function createGitSupport(probe, now = Date.now) {
+  let settled;
+  let pending;
+  let failure;
+  let backoff = PROBE_RETRY_FIRST_MS;
+  const check = async () => {
+    let cause;
+    try {
+      const run = await probe();
+      if (run.exitCode !== 0) {
+        cause = `\`git --version\` ${run.exitCode === undefined ? "did not finish" : `exited ${run.exitCode}`}${run.stderr.trim() === "" ? "" : `: ${run.stderr.trim()}`}`;
+      } else if (parseGitVersion(run.stdout) === undefined) {
+        cause = `\`git --version\` printed no version: ${run.stdout.trim().slice(0, 100)}`;
+      } else {
+        failure = undefined;
+        settled = gitVersionProblem(run.stdout) === undefined ? { supported: true } : { supported: false, reason: GIT_TOO_OLD };
+        return settled;
+      }
+    } catch (error) {
+      cause = `git could not be started: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    const result = { supported: false, reason: `the git version could not be read (${cause}); the next call retries` };
+    failure = { result, retryAt: now() + backoff };
+    backoff = Math.min(backoff * 2, PROBE_RETRY_MAX_MS);
+    return result;
+  };
+  return () => {
+    if (settled)
+      return Promise.resolve(settled);
+    if (failure && now() < failure.retryAt)
+      return Promise.resolve(failure.result);
+    pending ??= check().finally(() => {
+      pending = undefined;
+    });
+    return pending;
+  };
 }
+var gitSupport = createGitSupport(() => runGit(["--version"], process.cwd(), undefined, 1024));
 async function filterOverrides(cwd, signal) {
   const listing = await runGit(FILTER_DRIVER_LISTING, cwd, signal, MAX_CONFIG_LISTING_BYTES);
   if (listing.truncated)
@@ -465,8 +499,9 @@ async function gitRead(params, cwd, signal) {
   const decision = gitReadArgs(params.subcommand, params.args ?? []);
   if (!decision.allowed)
     return refused(decision.reason);
-  if (!await gitSupported())
-    return refused("git 2.45 or newer is required for hardened reads");
+  const support = await gitSupport();
+  if (!support.supported)
+    return refused(support.reason);
   const directory = params.path === undefined ? cwd : path.resolve(cwd, params.path);
   const overrides = await filterOverrides(directory, signal);
   if (overrides === undefined)

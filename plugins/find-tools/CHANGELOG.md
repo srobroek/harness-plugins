@@ -1,3 +1,9 @@
+## find-tools [1.0.1](https://github.com/srobroek/harness-plugins/compare/find-tools--v1.0.0...find-tools--v1.0.1) (2026-12-05)
+
+### Bug Fixes
+
+* **find-tools:** an explicit empty sources list searches nothing ([#374](https://github.com/srobroek/harness-plugins/issues/374)) ([b9b60ba](https://github.com/srobroek/harness-plugins/commit/b9b60ba08a0492c09c123eba0453c7aa802698b5))
+
 ## find-tools [1.0.0](https://github.com/srobroek/harness-plugins/compare/find-tools--v0.6.2...find-tools--v1.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES

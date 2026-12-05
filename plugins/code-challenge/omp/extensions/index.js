@@ -1910,12 +1910,17 @@ class HttpError extends Error {
   }
 }
 var AGENT = { "user-agent": "opencode-code-challenge" };
+function requestKey(url, headers) {
+  const sorted = Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return JSON.stringify([url, sorted]);
+}
 
 class Http {
   options;
   active = 0;
   waiting = [];
   limit;
+  inFlight = new Map;
   constructor(options) {
     this.options = options;
     this.limit = options.concurrency ?? CONCURRENCY;
@@ -1987,10 +1992,21 @@ class Http {
     const hit = this.options.cache.get(url, projection?.valid);
     if (hit)
       return hit;
-    const raw = await this.send(url, { headers: { accept: "application/json", ...AGENT, ...headers } });
+    const raw = await this.fetchOnce(url, headers);
     const reply = projection ? { body: projection.project(raw), link: null } : raw;
     this.options.cache.put(url, reply);
     return reply;
+  }
+  fetchOnce(url, headers) {
+    const key = requestKey(url, headers);
+    const pending = this.inFlight.get(key);
+    if (pending)
+      return pending;
+    const started = this.send(url, { headers: { accept: "application/json", ...AGENT, ...headers } }).finally(() => {
+      this.inFlight.delete(key);
+    });
+    this.inFlight.set(key, started);
+    return started;
   }
   post(url, payload) {
     return this.send(url, {

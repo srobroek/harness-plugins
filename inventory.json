@@ -218,7 +218,7 @@
     },
     {
       "name": "agent-reviewer",
-      "version": "0.19.6",
+      "version": "0.19.7",
       "description": "A security review skill: trace untrusted input to sinks, tag CWE ids and check cross-boundary dispatch.",
       "category": "development",
       "harnesses": {
@@ -630,7 +630,7 @@
     },
     {
       "name": "beads",
-      "version": "2.6.6",
+      "version": "2.6.7",
       "description": "Beads issue tracking: bd prime session context, shell gates on bd, git and gh commands, store pinning and the Beads skills.",
       "category": "development",
       "harnesses": {
@@ -903,7 +903,7 @@
     },
     {
       "name": "child-gates",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "description": "Registers the safety and Beads gate packages in every native pi-subagents child, and refuses a launch whose gates are not in force.",
       "category": "development",
       "harnesses": {
@@ -945,7 +945,7 @@
     },
     {
       "name": "code-challenge",
-      "version": "2.5.3",
+      "version": "2.5.4",
       "description": "Challenge code for simplification, performance, stability, hand-rolled code and structure, with evidence for every finding.",
       "category": "development",
       "harnesses": {
@@ -1215,7 +1215,7 @@
     },
     {
       "name": "dep-update",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Classify dependency updates by semver safety and apply confirmed patch and minor bumps.",
       "category": "development",
       "harnesses": {
@@ -1412,7 +1412,7 @@
     },
     {
       "name": "docs",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "description": "Library and API documentation MCP servers for OpenCode: Context7, plus the OpenAI developer docs server on request.",
       "category": "development",
       "harnesses": {
@@ -1521,7 +1521,7 @@
     },
     {
       "name": "find-tools",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Discover and vet plugins, skills and MCP servers across local inventory, catalogs and public registries, without installing anything.",
       "category": "development",
       "harnesses": {
@@ -2428,7 +2428,7 @@
     },
     {
       "name": "ratchet",
-      "version": "1.4.1",
+      "version": "1.4.2",
       "description": "Runs a measurable process through repeated rounds and keeps a change only when it improves the target metrics within the guard budgets.",
       "category": "development",
       "harnesses": {
@@ -2497,7 +2497,7 @@
     },
     {
       "name": "remote-workers",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
       "category": "development",
       "harnesses": {

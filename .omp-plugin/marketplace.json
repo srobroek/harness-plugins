@@ -26,7 +26,7 @@
       "name": "agent-reviewer",
       "description": "A security review skill: trace untrusted input to sinks, tag CWE ids and check cross-boundary dispatch.",
       "source": "./plugins/agent-reviewer/omp",
-      "version": "0.19.6",
+      "version": "0.19.7",
       "category": "development"
     },
     {
@@ -61,7 +61,7 @@
       "name": "code-challenge",
       "description": "Challenge code for simplification, performance, stability, hand-rolled code and structure, with evidence for every finding.",
       "source": "./plugins/code-challenge/omp",
-      "version": "2.5.3",
+      "version": "2.5.4",
       "category": "development"
     },
     {
@@ -75,7 +75,7 @@
       "name": "docs",
       "description": "Library and API documentation MCP servers for OpenCode: Context7, plus the OpenAI developer docs server on request.",
       "source": "./plugins/docs/omp",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "category": "development"
     },
     {
@@ -89,7 +89,7 @@
       "name": "find-tools",
       "description": "Discover and vet plugins, skills and MCP servers across local inventory, catalogs and public registries, without installing anything.",
       "source": "./plugins/find-tools/omp",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "development"
     },
     {

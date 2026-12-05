@@ -1,3 +1,9 @@
+## agent-reviewer [0.19.7](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.19.6...agent-reviewer--v0.19.7) (2026-12-05)
+
+### Bug Fixes
+
+* code-challenge sweep leftovers (agent-reviewer, find-tools, code-challenge, docs, dep-update, tests) ([#379](https://github.com/srobroek/harness-plugins/issues/379)) ([dd3aac7](https://github.com/srobroek/harness-plugins/commit/dd3aac713b3b414588beda2824224a714ed3d83a))
+
 ## agent-reviewer [0.19.6](https://github.com/srobroek/harness-plugins/compare/agent-reviewer--v0.19.5...agent-reviewer--v0.19.6) (2026-12-05)
 
 ### Bug Fixes
