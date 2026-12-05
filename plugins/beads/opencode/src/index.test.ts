@@ -921,6 +921,47 @@ fi
     await cleanup()
   })
 
+  test("appends the guarded reassign when bd refuses a close over this session's pre-host actor", async () => {
+    const { fake, cleanup } = await start(scratch())
+    const before = shellCall("bd close proj-1 --reason done", "ses_child")
+    await fake.fire.tool("execute.before", before)
+    const refusal = `cannot close proj-1: assignee is "opencode/ses_root/general/ses_child", actor is "${GENERATED}"; reclaim or use --force to override`
+    const event = await fake.fire.tool("execute.after", completed(before, refusal, 1))
+    expect(String(event.result.content)).toContain(refusal)
+    expect(String(event.result.content)).toContain(
+      `bd update proj-1 -a ${GENERATED} --if-assignee opencode/ses_root/general/ses_child --if-status in_progress`,
+    )
+    expect(String(event.result.content)).toContain("This claim was made by this session before actors named the host.")
+    await cleanup()
+  })
+
+  test("adds no reassign to a successful command or a read that prints a refusal, and repeats the ledger of the refused one", async () => {
+    const { fake, cleanup } = await start(scratch())
+    const legacy = "opencode/ses_root/general/ses_child"
+    const refusal = `cannot close proj-1: assignee is "${legacy}", actor is "${GENERATED}"; reclaim or use --force to override`
+    const run = async (command: string, exit: number, id: string) => {
+      const before = shellCall(command, "ses_child", id)
+      await fake.fire.tool("execute.before", before)
+      return String((await fake.fire.tool("execute.after", completed(before, refusal, exit))).result.content)
+    }
+    expect(await run("bd close proj-1", 0, "c1")).toBe(refusal)
+    expect(await run("bd show proj-1", 1, "c2")).toBe(refusal)
+    expect(await run("bd --db /a/.beads close proj-1", 1, "c3")).toContain(
+      `bd --db /a/.beads update proj-1 -a ${GENERATED} --if-assignee ${legacy} --if-status in_progress`,
+    )
+    await cleanup()
+  })
+
+  test("leaves bd's refusal alone when another actor holds the bead", async () => {
+    const { fake, cleanup } = await start(scratch())
+    const before = shellCall("bd close proj-1 --reason done", "ses_child")
+    await fake.fire.tool("execute.before", before)
+    const refusal = `cannot close proj-1: assignee is "opencode/ses_other/general/ses_child", actor is "${GENERATED}"; reclaim or use --force to override`
+    const event = await fake.fire.tool("execute.after", completed(before, refusal, 1))
+    expect(String(event.result.content)).toBe(refusal)
+    await cleanup()
+  })
+
   test("appends the actor advisory for a subagent write whose command names only a dynamic actor", async () => {
     const { fake, cleanup } = await start(scratch())
     const before = shellCall('BEADS_ACTOR="$WHO" BD_ACTOR="$WHO" bd close proj-1 --reason done', "ses_child")

@@ -8,6 +8,7 @@ import {
   agentActor,
   GateRefusal,
   gateEnabled,
+  legacyReassignHint,
   type Options,
   type SessionChain,
   sessionChain,
@@ -339,6 +340,17 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
           advisories.push(stale)
         }
       }
+      // bd refused a close or heartbeat on a claim this session made under its actor from before the host was named.
+      const own = actorEnvironment(pinnedEnvironment(call.cwd, baseEnv(), cachedPinFor), call.injected)
+      const exit = shellExit(result)
+      const reassign = legacyReassignHint({
+        command: call.command,
+        output,
+        failed: exit !== undefined && exit !== 0,
+        actor: own.BEADS_ACTOR ?? own.BD_ACTOR,
+        host: actorHost(baseEnv()),
+      })
+      if (reassign !== undefined) advisories.push(reassign)
       if (on("beads-claim-tracking") && isMutatingBdCommand(call.command) && shellExit(result) !== 0) {
         const failed = inspectClaim(call.command, call.cwd, actorEnvironment(pinnedEnvironment(call.cwd, baseEnv(), cachedPinFor), call.injected), {
           injected: call.injected,

@@ -1017,6 +1017,8 @@ function actorHost(env = process.env, hostname = osHostname) {
   }
   return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
 }
+var GLOBAL_VALUE_FLAGS = new Set(["--actor", "--database", "--db", "-C", "--directory", "--dolt-auto-commit", "--mem-profile"]);
+var LEDGER_FLAGS = new Set(["--database", "--db", "-C", "--directory"]);
 
 // lib/src/bd-actor-gate.ts
 var ACTOR_VARS = ["BEADS_ACTOR", "BD_ACTOR"];
@@ -3326,7 +3328,7 @@ var BOUNDED_VERBS = {
   unclaim: true,
   update: true
 };
-var GLOBAL_VALUE_FLAGS = {
+var GLOBAL_VALUE_FLAGS2 = {
   "-C": true,
   "--directory": true,
   "--db": true,
@@ -3342,7 +3344,7 @@ function isBoundedWrite(argv) {
       return false;
     if (!arg.startsWith("-"))
       return BOUNDED_VERBS[arg] === true;
-    if (GLOBAL_VALUE_FLAGS[arg] === true)
+    if (GLOBAL_VALUE_FLAGS2[arg] === true)
       i++;
   }
   return false;
