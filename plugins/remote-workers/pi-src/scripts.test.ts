@@ -74,6 +74,8 @@ beforeAll(() => {
   transport = localTransport(execBounded, env, home)
   // The probe's gitlab.aws.dev check must never touch the network in tests; a test replaces this stub to simulate a failure.
   writeExecutable(join(bin, "ssh"), 'echo "Welcome to GitLab, @test!"\n')
+  // A pass-through `timeout`, so the bounded network checks run on hosts without coreutils (stock macOS).
+  writeExecutable(join(bin, "timeout"), 'shift\nexec "$@"\n')
 })
 
 afterAll(() => {
@@ -442,6 +444,20 @@ describe("probe environment facts", () => {
     } finally {
       rmSync(join(bin, "sccache"))
       rmSync(join(bin, "sccache.body"), { force: true })
+    }
+  })
+
+  // Without `timeout` no advisory network check runs: both are reported as unbounded and the probe completes.
+  // The PATH is the test bin plus the base system dirs; skipped where those already hold a `timeout` (Linux).
+  test.skipIf(Bun.which("timeout", { PATH: "/usr/bin:/bin" }) !== null)("without timeout the network checks are skipped", async () => {
+    rmSync(join(bin, "timeout"))
+    try {
+      const dir = serverClone("dolt-unbounded", '{"dolt_mode": "server", "dolt_server_host": "192.0.2.1", "dolt_server_port": 3307}')
+      const probed = await probeEnv({ PATH: `${bin}:/usr/bin:/bin` }, dir)
+      expect(probed?.gitlab).toBe("unbounded")
+      expect(probed?.dolt?.state).toBe(Bun.which("nc", { PATH: "/usr/bin:/bin" }) === null ? "unchecked" : "unbounded")
+    } finally {
+      writeExecutable(join(bin, "timeout"), 'shift\nexec "$@"\n')
     }
   })
 
