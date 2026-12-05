@@ -573,6 +573,12 @@ var UNTRACKED = new Set(["lib"]);
 function releaseTag(name, version) {
   return `${name}--v${version}`;
 }
+function releasedVersion(repo, plugin) {
+  if (repo.releaseTool === "semantic-release") {
+    return typeof plugin.manifest.version === "string" ? plugin.manifest.version : undefined;
+  }
+  return repo.releaseManifest?.[`plugins/${plugin.name}`];
+}
 function checkBumps(repo, unreleased) {
   const findings = [];
   for (const plugin of repo.plugins) {
@@ -580,13 +586,18 @@ function checkBumps(repo, unreleased) {
       continue;
     const key = `plugins/${plugin.name}`;
     const base = { category: "bumps", plugin: plugin.name };
-    const manifestVersion = repo.releaseManifest?.[key];
+    const manifestVersion = releasedVersion(repo, plugin);
     const packageVersion = plugin.manifest.version;
-    if (manifestVersion === undefined) {
+    if (repo.releaseTool === "semantic-release") {
+      if (manifestVersion === undefined) {
+        findings.push({ ...base, severity: "error", code: "version-missing", message: "package.json has no version", file: `plugins/${plugin.name}/package.json` });
+        continue;
+      }
+    } else if (manifestVersion === undefined) {
       findings.push({ ...base, severity: "error", code: "release-manifest", message: `no ${key} entry in .release-please-manifest.json`, file: ".release-please-manifest.json" });
       continue;
     }
-    if (packageVersion !== manifestVersion) {
+    if (repo.releaseTool !== "semantic-release" && packageVersion !== manifestVersion) {
       findings.push({
         ...base,
         severity: "error",
@@ -596,7 +607,7 @@ function checkBumps(repo, unreleased) {
       });
     }
     const packages = repo.releaseConfig?.packages ?? {};
-    if (!(key in packages)) {
+    if (repo.releaseTool !== "semantic-release" && !(key in packages)) {
       findings.push({ ...base, severity: "error", code: "release-config", message: `no ${key} package in release-please-config.json`, file: "release-please-config.json" });
     }
     const count = unreleased.get(plugin.name);
@@ -617,6 +628,10 @@ var CATEGORIES = ["versions", "docs", "practices", "bumps", "consistency"];
 var SEVERITY_ORDER = { error: 0, warn: 1, info: 2 };
 var ROOT = "(root)";
 var REPO = "(repo)";
+function pluginScope(manifest) {
+  const scope = objectAt(manifest, "agent-plugins").scope ?? objectAt(manifest, "opencode-plugins").scope;
+  return typeof scope === "string" ? scope : undefined;
+}
 var DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "peerDependencies"];
 function objectAt(source, key) {
   const value = source[key];
@@ -647,14 +662,14 @@ function checkConsistency(repo) {
   const findings = [];
   const base = { category: "consistency" };
   for (const plugin of repo.plugins) {
-    const scope = objectAt(plugin.manifest, "opencode-plugins").scope;
+    const scope = pluginScope(plugin.manifest);
     if (typeof scope !== "string" || !SCOPES.includes(scope)) {
       findings.push({
         ...base,
         plugin: plugin.name,
         severity: "error",
         code: "scope-missing",
-        message: `"opencode-plugins".scope must be one of ${SCOPES.join(", ")}`,
+        message: `"agent-plugins".scope (or "opencode-plugins".scope) must be one of ${SCOPES.join(", ")}`,
         file: `plugins/${plugin.name}/package.json`
       });
     }
@@ -669,7 +684,7 @@ function checkConsistency(repo) {
         findings.push({ ...base, plugin: plugin.name, severity: "warn", code, message: `no ${what}` });
     }
   }
-  const peers = variants(repo.plugins.map((plugin) => ({
+  const peers = variants(repo.plugins.filter((plugin) => plugin.layout === "flat").map((plugin) => ({
     plugin: plugin.name,
     spec: String(objectAt(plugin.manifest, "peerDependencies")["@opencode/plugin"] ?? "(none)")
   })));
@@ -968,15 +983,8 @@ function exportsMain(manifest) {
   const exports = manifest.exports;
   return typeof exports === "string" ? exports : objectAt(manifest, "exports")["."];
 }
-function checkPractices(plugin) {
-  const { name, manifest } = plugin;
-  const internal = objectAt(manifest, "opencode-plugins").scope === "internal";
-  if (internal && !exportTargets(manifest).some((target) => target.startsWith("./dist/")))
-    return [];
-  const base = { category: "practices", plugin: name, file: `plugins/${name}/package.json` };
-  const findings = [];
-  const error = (code, message, file = base.file) => findings.push({ ...base, severity: "error", code, message, file });
-  const warn = (code, message, file) => findings.push({ ...base, severity: "warn", code, message, file });
+function checkPackaging(plugin, error) {
+  const { manifest } = plugin;
   if (manifest.private !== true)
     error("private", 'package.json must set "private": true');
   if (manifest.type !== "module")
@@ -1000,15 +1008,27 @@ function checkPractices(plugin) {
     if (hook in scripts)
       error("lifecycle", `scripts.${hook} is not allowed; the bundle is committed`);
   }
+}
+function checkPractices(plugin) {
+  const { name, manifest } = plugin;
+  const internal = pluginScope(manifest) === "internal";
+  if (internal && !exportTargets(manifest).some((target) => target.startsWith("./dist/")))
+    return [];
+  const base = { category: "practices", plugin: name, file: `plugins/${name}/package.json` };
+  const findings = [];
+  const error = (code, message, file = base.file) => findings.push({ ...base, severity: "error", code, message, file });
+  const warn = (code, message, file) => findings.push({ ...base, severity: "warn", code, message, file });
+  if (plugin.layout === "flat")
+    checkPackaging(plugin, error);
   const sources = plugin.src;
-  if (sources.some((file) => LIB_IMPORT.test(file.text)) && objectAt(manifest, "devDependencies")["@srobroek/opencode-lib"] !== "workspace:*") {
+  if (plugin.layout === "flat" && sources.some((file) => LIB_IMPORT.test(file.text)) && objectAt(manifest, "devDependencies")["@srobroek/opencode-lib"] !== "workspace:*") {
     error("lib-dep", '@srobroek/opencode-lib must be a "workspace:*" devDependency');
   }
   const ids = sources.flatMap((file) => [...file.text.matchAll(/["'`](srobroek\.[a-z0-9-]+)["'`]/g)].map((m) => m[1]));
   if (ids.length === 0)
     error("plugin-id-missing", 'no "srobroek.<name>" id literal in src/');
   else if (!ids.includes(`srobroek.${name}`))
-    error("plugin-id", `plugin id ${ids[0]} must be srobroek.${name}`, `plugins/${name}/src`);
+    error("plugin-id", `plugin id ${ids[0]} must be srobroek.${name}`, plugin.layout === "flat" ? `plugins/${name}/src` : `plugins/${name}/opencode/src`);
   const prefix = `${name.replaceAll("-", "_")}_`;
   for (const file of sources) {
     for (const match of file.text.matchAll(TOOL_NAME)) {
@@ -1043,22 +1063,32 @@ function filesUnder(dir, keep) {
     return [];
   return readdirSync2(dir, { recursive: true }).filter((relative) => keep(relative)).sort().map((relative) => ({ path: relative.split("\\").join("/"), text: readFileSync2(join2(dir, relative), "utf8") }));
 }
+var OTHER_HARNESS_DIRS = ["pi", "pi-src", "omp", "claude", "common", "agents.src"];
+function layoutOf(dir) {
+  if (existsSync2(join2(dir, "opencode")))
+    return "harness";
+  return OTHER_HARNESS_DIRS.some((entry) => existsSync2(join2(dir, entry))) ? undefined : "flat";
+}
 function loadPlugin(root, name) {
   const dir = join2(root, "plugins", name);
+  const layout = layoutOf(dir) ?? "flat";
+  const bundle = layout === "harness" ? join2(dir, "opencode") : dir;
+  const shown = layout === "harness" ? `plugins/${name}/opencode` : `plugins/${name}`;
   const isTest = (relative) => /\.test\.tsx?$/.test(relative);
-  const src = filesUnder(join2(dir, "src"), (relative) => /\.tsx?$/.test(relative));
+  const src = filesUnder(join2(bundle, "src"), (relative) => /\.tsx?$/.test(relative));
   const tests = src.map((file) => file.path.slice(file.path.lastIndexOf("/") + 1)).filter((name) => /\.test\.ts$/.test(name)).sort();
   return {
     name,
+    layout,
     manifest: readJson(join2(dir, "package.json")),
-    src: src.filter((file) => !isTest(file.path)).map((file) => ({ path: `plugins/${name}/src/${file.path}`, text: file.text })),
-    skills: filesUnder(join2(dir, "skills"), (relative) => relative.endsWith(".md")).map((file) => ({
-      path: `plugins/${name}/skills/${file.path}`,
+    src: src.filter((file) => !isTest(file.path)).map((file) => ({ path: `${shown}/src/${file.path}`, text: file.text })),
+    skills: filesUnder(join2(bundle, "skills"), (relative) => relative.endsWith(".md")).map((file) => ({
+      path: `${shown}/skills/${file.path}`,
       text: file.text
     })),
-    agents: existsSync2(join2(dir, "agents")) ? readdirSync2(join2(dir, "agents")).filter((entry) => entry.endsWith(".md")).sort().map((entry) => ({ path: `plugins/${name}/agents/${entry}`, text: readFileSync2(join2(dir, "agents", entry), "utf8") })) : [],
-    hasSkillsDir: existsSync2(join2(dir, "skills")),
-    hasAgentsDir: existsSync2(join2(dir, "agents")),
+    agents: existsSync2(join2(bundle, "agents")) ? readdirSync2(join2(bundle, "agents")).filter((entry) => entry.endsWith(".md")).sort().map((entry) => ({ path: `${shown}/agents/${entry}`, text: readFileSync2(join2(bundle, "agents", entry), "utf8") })) : [],
+    hasSkillsDir: existsSync2(join2(bundle, "skills")),
+    hasAgentsDir: existsSync2(join2(bundle, "agents")),
     hasReadme: existsSync2(join2(dir, "README.md")),
     hasChangelog: existsSync2(join2(dir, "CHANGELOG.md")),
     tests
@@ -1068,19 +1098,21 @@ function discoverPlugins(root) {
   const pluginsDir = join2(root, "plugins");
   if (!existsSync2(pluginsDir))
     return [];
-  return readdirSync2(pluginsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && existsSync2(join2(pluginsDir, entry.name, "package.json"))).map((entry) => entry.name).sort();
+  return readdirSync2(pluginsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && existsSync2(join2(pluginsDir, entry.name, "package.json")) && layoutOf(join2(pluginsDir, entry.name)) !== undefined).map((entry) => entry.name).sort();
 }
 function loadRepo(root, only) {
   const names = discoverPlugins(root).filter((name) => only === undefined || only.includes(name));
   const biome = readText2(join2(root, "biome.json"));
   const releaseConfig = readText2(join2(root, "release-please-config.json"));
   const releaseManifest = readText2(join2(root, ".release-please-manifest.json"));
+  const semanticRelease = releaseConfig === undefined && ["mjs", "js", "cjs"].some((ext) => existsSync2(join2(root, `release.config.${ext}`)));
   return {
     root: readJson(join2(root, "package.json")),
     biome,
     plugins: names.map((name) => loadPlugin(root, name)),
     releaseConfig: releaseConfig === undefined ? undefined : JSON.parse(releaseConfig),
-    releaseManifest: releaseManifest === undefined ? undefined : JSON.parse(releaseManifest)
+    releaseManifest: releaseManifest === undefined ? undefined : JSON.parse(releaseManifest),
+    ...semanticRelease ? { releaseTool: "semantic-release" } : {}
   };
 }
 
@@ -1191,7 +1223,7 @@ async function runAudit(repo, root, options) {
     const unreleased = new Map;
     if (options.git !== false) {
       for (const plugin of repo.plugins) {
-        const version = repo.releaseManifest?.[`plugins/${plugin.name}`];
+        const version = releasedVersion(repo, plugin);
         if (version === undefined || plugin.name === "lib")
           continue;
         unreleased.set(plugin.name, await unreleasedCommits(root, plugin.name, releaseTag(plugin.name, version), options.signal));
@@ -1280,6 +1312,7 @@ export {
   loadRepo,
   plainVersion,
   releaseTag,
+  releasedVersion,
   runAudit,
   unreleasedCommits
 };

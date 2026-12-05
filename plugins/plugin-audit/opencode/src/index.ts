@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import { queryRegistry } from "@srobroek/opencode-lib/dep-bump"
 import { registerSkills } from "@srobroek/opencode-lib/skill-files"
-import { checkBumps, releaseTag } from "./bumps.ts"
+import { checkBumps, releasedVersion, releaseTag } from "./bumps.ts"
 import { checkConsistency } from "./consistency.ts"
 import { checkDocs } from "./docs.ts"
 import { unreleasedCommits } from "./git.ts"
@@ -13,7 +13,7 @@ import { discoverPlugins, loadRepo } from "./repo.ts"
 import { formatReport } from "./report.ts"
 import { checkVersions, type Lookup } from "./versions.ts"
 
-export { checkBumps, releaseTag } from "./bumps.ts"
+export { checkBumps, releasedVersion, releaseTag } from "./bumps.ts"
 export { checkConsistency } from "./consistency.ts"
 export { checkDocs } from "./docs.ts"
 export { unreleasedCommits } from "./git.ts"
@@ -50,7 +50,7 @@ export async function runAudit(repo: RepoSnapshot, root: string, options: AuditO
     const unreleased = new Map<string, number | null>()
     if (options.git !== false) {
       for (const plugin of repo.plugins) {
-        const version = repo.releaseManifest?.[`plugins/${plugin.name}`]
+        const version = releasedVersion(repo, plugin)
         if (version === undefined || plugin.name === "lib") continue
         unreleased.set(plugin.name, await unreleasedCommits(root, plugin.name, releaseTag(plugin.name, version), options.signal))
       }
