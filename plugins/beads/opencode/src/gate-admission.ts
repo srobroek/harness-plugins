@@ -180,6 +180,7 @@ async function spawnBd(cwd: string, args: string[], deadline: number, env: NodeJ
     if (read) proc.unref()
     const run = await supervise(proc, { timeoutMs: Math.min(BD_COMMAND_CEILING_MS, remaining), unref: read })
     if (run.kind === "timeout") return { failure: "bd command timed out" }
+    if (run.kind === "incomplete") return { failure: `bd exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete` }
     if (run.kind !== "exited") return { failure: "bd ended without reporting an exit status" }
     const { exitCode: code, stdout: out, stderr } = run
     if (code === 0) return { output: out }

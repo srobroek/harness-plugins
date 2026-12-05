@@ -21,12 +21,14 @@ export type SupervisedChild = {
 }
 
 /**
- * `exited`: the exit event arrived and the pipes drained. `timeout` and `aborted`: the
- * child was killed. `lost`: the child disappeared and no exit status was reported, so
- * the run is not an observation of anything.
+ * `exited`: the exit event arrived and the pipes drained. `incomplete`: the child exited, but a
+ * pipe was still open when the drain ended (a descendant inherited it), so the output is cut
+ * short; nothing was killed. `timeout` and `aborted`: the child was killed. `lost`: the child
+ * disappeared and no exit status was reported, so the run is not an observation of anything.
  */
 export type SupervisedRun =
   | { kind: "exited"; exitCode: number; signalCode: string | null; stdout: string; stderr: string }
+  | { kind: "incomplete"; exitCode: number; signalCode: string | null; stdout: string; stderr: string }
   | { kind: "timeout"; stdout: string; stderr: string }
   | { kind: "aborted"; stdout: string; stderr: string }
   | { kind: "lost"; stdout: string; stderr: string }
@@ -39,6 +41,8 @@ export type SuperviseOptions = {
   group?: boolean
   /** How long to wait for the exit and the pipes once the child is killed or found gone. */
   graceMs?: number
+  /** How long to wait for the pipes to close once the child has exited; then the run is `incomplete`. */
+  drainMs?: number
   /** How often to check that the child still exists. */
   pollMs?: number
   /** Let the process exit while this child is still being waited on (its timers are unreferenced). */
@@ -49,6 +53,12 @@ export type SuperviseOptions = {
 
 export const EXIT_GRACE_MS = 2_000
 export const EXIT_POLL_MS = 100
+/**
+ * Bun delivers a child's pipe EOF before its exit event: across 690 runs at load ~19 (git,
+ * sh, 3 MB of output) no pipe closed after the exit was reported. A pipe still open after
+ * the exit is held by a descendant, and only an event-loop stall can delay a real EOF.
+ */
+export const PIPE_DRAIN_MS = 2_000
 
 /**
  * Decides, one poll at a time, that a child is gone without its exit being reported: it
@@ -136,14 +146,17 @@ function capture(stream: unknown): Capture {
 
 /**
  * Collect a spawned child's piped stdout and stderr and its exit status. Never throws
- * and always settles: at the latest `graceMs` after the deadline or abort, or after the
- * child is found gone with no exit reported. Ending the run cancels the pipe readers, so
- * a descendant that inherited them cannot hold the call open either.
+ * and always settles: at the latest `graceMs` after the deadline or abort, after the
+ * child is found gone with no exit reported, or `drainMs` after the exit while a pipe is
+ * still open. Ending the run cancels the pipe readers, so a descendant that inherited
+ * them cannot hold the call open either. The drain kills nothing: the child is already
+ * done, and a descendant it left running is not this call's to end.
  *
  * Timers start synchronously, so a caller may write the child's stdin after calling this.
  */
 export function supervise(child: SupervisedChild, options: SuperviseOptions = {}): Promise<SupervisedRun> {
   const grace = Math.max(0, options.graceMs ?? EXIT_GRACE_MS)
+  const drainMs = Math.max(0, options.drainMs ?? PIPE_DRAIN_MS)
   const pollMs = Math.max(1, options.pollMs ?? EXIT_POLL_MS)
   const alive = options.alive ?? processAlive
   const group = options.group ?? false
@@ -157,12 +170,14 @@ export function supervise(child: SupervisedChild, options: SuperviseOptions = {}
     const gone = goneWatch(grace, pollMs)
     let deadline: ReturnType<typeof setTimeout> | undefined
     let graceTimer: ReturnType<typeof setTimeout> | undefined
+    let drainer: ReturnType<typeof setInterval> | undefined
     const settle = (run: SupervisedRun): void => {
       if (settled) return
       settled = true
       clearTimeout(deadline)
       clearTimeout(graceTimer)
       clearInterval(poller)
+      clearInterval(drainer)
       signal?.removeEventListener("abort", onAbort)
       resolve(run)
     }
@@ -190,8 +205,20 @@ export function supervise(child: SupervisedChild, options: SuperviseOptions = {}
     signal?.addEventListener("abort", onAbort, { once: true })
     if (signal?.aborted) onAbort()
     child.exited.then(
-      () => {
+      (exitCode) => {
         exitSeen = true
+        if (ended !== null || settled) return
+        // The same wall-time-and-poll-count test as `gone`, so a stalled event loop with
+        // the EOF already queued behind it does not cut the output short.
+        const drained = goneWatch(drainMs, pollMs)
+        drainer = setInterval(() => {
+          if (ended !== null || settled || !drained(false)) return
+          out.cancel()
+          err.cancel()
+          const signalCode = signalName(child.signalCode)
+          settle({ kind: "incomplete", exitCode, signalCode, stdout: out.snapshot(), stderr: err.snapshot() })
+        }, pollMs)
+        if (options.unref) unref(drainer)
       },
       () => undefined,
     )

@@ -168,6 +168,8 @@ export function spawnApiRunner(command: readonly string[] = ["opencode"], args: 
     const run = await supervise(child, { timeoutMs, ...(signal ? { signal } : {}) })
     signal?.throwIfAborted()
     if (run.kind === "timeout") throw new Error(`opencode api get ${path} did not answer within ${timeoutMs} ms`)
+    if (run.kind === "incomplete")
+      throw new Error(`opencode api get ${path} exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`)
     if (run.kind !== "exited") throw new Error(`opencode api get ${path} ended without reporting an exit status`)
     const { exitCode: code, stdout, stderr } = run
     if (code !== 0) throw new Error(`opencode api get ${path} exited ${code}: ${stderr.trim().slice(0, 300)}`)

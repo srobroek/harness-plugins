@@ -324,7 +324,7 @@ export type RunOptions = {
 
 export type RunResult =
   | { kind: "exited"; exitCode: number; stdout?: Uint8Array; stderr?: Uint8Array }
-  | { kind: "overflow" | "timeout" | "aborted" | "lost" | "unstarted" | "relay" }
+  | { kind: "overflow" | "timeout" | "aborted" | "lost" | "incomplete" | "unstarted" | "relay" }
 
 /** Runs `argv` with no shell; stderr is discarded unless `captureStderr` is set. */
 export type Runner = (argv: string[], options: RunOptions) => Promise<RunResult>
@@ -629,6 +629,7 @@ function outcome(result: RunResult, stage: string): string | undefined {
   if (result.kind === "aborted") return `${stage} was cancelled`
   if (result.kind === "unstarted") return `${stage} could not start`
   if (result.kind === "relay") return `${stage} could not be fed its input`
+  if (result.kind === "incomplete") return `${stage} left its output incomplete`
   return `${stage} ended without an exit status`
 }
 

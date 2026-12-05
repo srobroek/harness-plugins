@@ -694,7 +694,12 @@ export async function runCommand(
   const run = await supervise(child, { timeoutMs: timeoutSeconds * 1000, signal: options.signal })
   if (run.kind === "timeout") return commandResult(124, "", "", { ...extra, timedOut: true })
   if (run.kind === "exited") return commandResult(run.exitCode, run.stdout, run.stderr, extra)
-  const why = run.kind === "aborted" ? "the check was cancelled" : "the command ended without reporting an exit status"
+  const why =
+    run.kind === "aborted"
+      ? "the check was cancelled"
+      : run.kind === "incomplete"
+        ? `the command exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`
+        : "the command ended without reporting an exit status"
   return commandResult(1, run.stdout, run.stderr === "" ? why : run.stderr, extra)
 }
 

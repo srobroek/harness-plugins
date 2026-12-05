@@ -54,7 +54,12 @@ export const spawnRunner: Runner = async (argv, options) => {
     })
     const run = await supervise(child, argv[0] === "git" ? { timeoutMs: GIT_TIMEOUT_MS } : {})
     if (run.kind === "exited") return { code: run.exitCode, stdout: run.stdout, stderr: run.stderr }
-    const why = run.kind === "timeout" ? `timed out after ${GIT_TIMEOUT_MS / 1_000}s` : "ended without an exit status"
+    const why =
+      run.kind === "timeout"
+        ? `timed out after ${GIT_TIMEOUT_MS / 1_000}s`
+        : run.kind === "incomplete"
+          ? `exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`
+          : "ended without an exit status"
     return { code: 124, stdout: run.stdout, stderr: `${run.stderr}\n${argv[0]} ${why}`.trim() }
   } catch (error) {
     return { code: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) }

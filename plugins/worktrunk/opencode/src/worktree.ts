@@ -22,6 +22,10 @@ export const spawnRunner: Runner = async (argv, signal) => {
   const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", signal, env: hardenedGitEnv(Bun.env) })
   const run = await supervise(child, { signal })
   signal.throwIfAborted()
+  if (run.kind === "incomplete") {
+    const why = `${argv[0]} exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`
+    return { code: 1, stdout: run.stdout, stderr: `${run.stderr}\n${why}` }
+  }
   if (run.kind !== "exited")
     return { code: 1, stdout: run.stdout, stderr: `${run.stderr}\n${argv[0]} ended without reporting an exit status` }
   return { code: run.exitCode, stdout: run.stdout, stderr: run.stderr }

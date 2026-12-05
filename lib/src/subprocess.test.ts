@@ -115,6 +115,56 @@ describe("supervise", () => {
     expect(run.kind).toBe("timeout")
   })
 
+  test("with no deadline, an exited child whose pipe stays open settles as incomplete", async () => {
+    const open = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("partial"))
+      },
+    })
+    const child = fake({ exited: Promise.resolve(0), stdout: open })
+    const started = Date.now()
+    const run = await supervise(child, { drainMs: 20, pollMs: 5, alive: () => true })
+    expect(run).toEqual({ kind: "incomplete", exitCode: 0, signalCode: null, stdout: "partial", stderr: "" })
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(child.kills).toEqual([])
+  })
+
+  test("with no deadline, a descendant holding the pipes leaves the run incomplete and running", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "supervise-"))
+    const pidFile = join(dir, "pid")
+    let descendant = 0
+    try {
+      const child = Bun.spawn(["/bin/sh", "-c", `echo before; sleep 30 & echo $! > "${pidFile}"`], {
+        stdout: "pipe",
+        stderr: "pipe",
+        detached: true,
+      })
+      const started = Date.now()
+      const run = await supervise(child, { drainMs: 200, group: true })
+      descendant = Number(readFileSync(pidFile, "utf8").trim())
+      expect(run).toEqual({ kind: "incomplete", exitCode: 0, signalCode: null, stdout: "before\n", stderr: "" })
+      // The exit is at most one loaded poll late; the drain then bounds the wait.
+      expect(Date.now() - started).toBeLessThan(5_000)
+      // The drain kills nothing: the descendant is not this call's to end.
+      expect(processAlive(descendant)).toBe(true)
+    } finally {
+      // This test started the descendant (through its child), so it ends it.
+      if (descendant > 0) process.kill(descendant, "SIGKILL")
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("a descendant that closes the pipes within the drain leaves the output complete", async () => {
+    const child = Bun.spawn(["/bin/sh", "-c", "(sleep 0.2; echo late) &"], { stdout: "pipe", stderr: "pipe" })
+    expect(await supervise(child, { drainMs: 10_000 })).toEqual({
+      kind: "exited",
+      exitCode: 0,
+      signalCode: null,
+      stdout: "late\n",
+      stderr: "",
+    })
+  })
+
   test("an already-aborted signal ends the child at once", async () => {
     const controller = new AbortController()
     controller.abort()

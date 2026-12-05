@@ -360,6 +360,10 @@ export async function runScan(input: ScanInput, deps: ScanDeps = {}, signal?: Ab
         entry("gap", "the process vanished without an exit status")
         continue
       }
+      if (run.kind === "incomplete") {
+        entry("gap", `exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`)
+        continue
+      }
       if (!recipe.acceptedExitCodes.includes(run.exitCode)) {
         entry("gap", `exit ${run.exitCode}: ${firstLine(run.stderr || run.stdout)}`)
         continue

@@ -5,7 +5,7 @@
 import path from "node:path"
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { FILTER_DRIVER_LISTING, filterDriverOverrides, gitVersionProblem, hardenedGitEnv } from "@srobroek/opencode-lib/safe-git"
-import { killChild, supervise } from "@srobroek/opencode-lib/subprocess"
+import { killChild, type SupervisedRun, supervise } from "@srobroek/opencode-lib/subprocess"
 import { Type } from "typebox"
 import { GIT_READ_SUBCOMMANDS, gitReadArgs } from "./git-read-policy.ts"
 
@@ -18,7 +18,13 @@ const MAX_STDERR_BYTES = 8 * 1024
 /** A config listing larger than this fails closed rather than leave a filter driver enabled. */
 const MAX_CONFIG_LISTING_BYTES = 1024 * 1024
 
-type GitRun = { exitCode: number | undefined; stdout: string; stderr: string; truncated: boolean; ended?: "timeout" | "aborted" | "lost" }
+type GitRun = {
+  exitCode: number | undefined
+  stdout: string
+  stderr: string
+  truncated: boolean
+  ended?: Exclude<SupervisedRun["kind"], "exited">
+}
 
 /** Forward at most `max` bytes of `source`; on the first byte past it, call `onFull` and end the stream. */
 function capped(source: unknown, max: number, onFull: () => void): unknown {
@@ -106,7 +112,12 @@ export async function gitRead(params: GitReadParams, cwd: string, signal?: Abort
     return { text: `${run.stdout}\n${note}`, isError: false, details: { args, exitCode: null, truncated: true } }
   }
   if (run.exitCode === undefined) {
-    const why = run.ended === "timeout" ? `timed out after ${GIT_READ_TIMEOUT_MS / 1_000}s` : "ended without an exit status"
+    const why =
+      run.ended === "timeout"
+        ? `timed out after ${GIT_READ_TIMEOUT_MS / 1_000}s`
+        : run.ended === "incomplete"
+          ? "exited, but a process it started kept its output open; the output is incomplete"
+          : "ended without an exit status"
     return { text: `git ${args.join(" ")} ${why}.\n${run.stderr}`.trim(), isError: true, details: { args, exitCode: null, truncated: false } }
   }
   const stderr = run.stderr.trim()

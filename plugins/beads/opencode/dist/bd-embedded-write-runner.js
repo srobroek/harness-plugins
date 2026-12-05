@@ -3309,6 +3309,7 @@ async function decideEmbeddedWrite(parsed, cwd, env, callID, deadline = Date.now
 import { constants as constants2 } from "os";
 var EXIT_GRACE_MS = 2000;
 var EXIT_POLL_MS = 100;
+var PIPE_DRAIN_MS = 2000;
 function goneWatch(graceMs, pollMs) {
   const polls = Math.max(1, Math.ceil(graceMs / Math.max(1, pollMs)));
   let since = null;
@@ -3375,6 +3376,7 @@ function capture(stream) {
 }
 function supervise(child, options = {}) {
   const grace = Math.max(0, options.graceMs ?? EXIT_GRACE_MS);
+  const drainMs = Math.max(0, options.drainMs ?? PIPE_DRAIN_MS);
   const pollMs = Math.max(1, options.pollMs ?? EXIT_POLL_MS);
   const alive = options.alive ?? processAlive;
   const group = options.group ?? false;
@@ -3388,6 +3390,7 @@ function supervise(child, options = {}) {
     const gone = goneWatch(grace, pollMs);
     let deadline;
     let graceTimer;
+    let drainer;
     const settle = (run) => {
       if (settled)
         return;
@@ -3395,6 +3398,7 @@ function supervise(child, options = {}) {
       clearTimeout(deadline);
       clearTimeout(graceTimer);
       clearInterval(poller);
+      clearInterval(drainer);
       signal?.removeEventListener("abort", onAbort);
       resolve(run);
     };
@@ -3426,8 +3430,21 @@ function supervise(child, options = {}) {
     signal?.addEventListener("abort", onAbort, { once: true });
     if (signal?.aborted)
       onAbort();
-    child.exited.then(() => {
+    child.exited.then((exitCode) => {
       exitSeen = true;
+      if (ended !== null || settled)
+        return;
+      const drained = goneWatch(drainMs, pollMs);
+      drainer = setInterval(() => {
+        if (ended !== null || settled || !drained(false))
+          return;
+        out.cancel();
+        err.cancel();
+        const signalCode = signalName(child.signalCode);
+        settle({ kind: "incomplete", exitCode, signalCode, stdout: out.snapshot(), stderr: err.snapshot() });
+      }, pollMs);
+      if (options.unref)
+        unref(drainer);
     }, () => {
       return;
     });
