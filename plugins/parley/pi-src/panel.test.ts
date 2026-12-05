@@ -78,7 +78,7 @@ async function open(questions: Question[], state: PanelState = newPanelState(), 
   }
   const type = (text: string) => press(...text)
   const screen = (width = 80) => panel.render(width).join("\n")
-  return { parley, panel, asked, press, type, screen, events, terminal, renders: () => renders }
+  return { parley, panel, asked, press, type, screen, events, terminal, round, renders: () => renders }
 }
 
 describe("ParleyPanel keyboard", () => {
@@ -357,6 +357,23 @@ describe("ParleyPanel keyboard", () => {
     expect(screen(30).split("\n").length).toBeLessThanOrEqual(12)
   })
 
+  test("at 80×24 every word of a long rationale on a tall options card can be paged to", async () => {
+    const words = Array.from({ length: 60 }, (_, i) => `w${i + 1}`)
+    const options = Array.from({ length: 6 }, (_, i) => ({ id: `o${i}`, label: `Option ${i + 1}`, description: `What option ${i + 1} means in a sentence.` }))
+    const pick: Question = { id: "pick", title: "Pick one", kind: "show_options", options, recommended: "o1", rationale: words.join(" ") }
+    const { press, screen } = await open([pick, name], newPanelState(), 24)
+    const seen = new Set<string>()
+    const collect = () => {
+      for (const match of screen().matchAll(/\bw(\d+)\b/g)) seen.add(match[1] as string)
+    }
+    collect()
+    for (let page = 0; page < 20; page++) {
+      press("\x1b[6~")
+      collect()
+    }
+    expect(seen.size).toBe(60)
+  })
+
   test("a panel that lost focus to a newer dialog draws nothing until it gets the focus back", async () => {
     const { panel, screen } = await open([db, name])
     panel.focused = true
@@ -463,11 +480,21 @@ describe("panel surface", () => {
   }
 
   test("stacks with pi's dialogs and shows the panel as a bottom overlay that takes the focus", async () => {
-    const { tui, ui } = piScreen()
-    const gone: boolean[] = []
-    surfaceFrom(piTui)?.open(ui, { ...request(gone), host: { ...request(gone).host, round: () => undefined } })
+    const { tui, ui, placeholder } = piScreen()
+    const { parley, round: asked } = await open([db, name])
+    const round = () => {
+      const live = parley.rounds.get(asked.id)
+      return live ? view(live) : undefined
+    }
+    surfaceFrom(piTui)?.open(ui, { ...request([]), host: { ...request([]).host, round } })
     await tick()
     expect(tui.hasOverlayEntries).toBe(true)
+    const shown = placeholder() as unknown as { focused: boolean; panel: { render(width: number): string[] } }
+    expect(shown.focused).toBe(true)
+    const lines = shown.panel.render(80)
+    expect(lines.join("\n")).toContain("Q1 Database")
+    expect(lines.at(-2)).toContain("D dismiss")
+    expect(lines.at(-1)).toMatch(/^─+$/)
   })
 
   test("a newer dialog hides the panel, and closing it gives the panel the focus back", async () => {

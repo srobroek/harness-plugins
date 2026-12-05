@@ -725,7 +725,11 @@ export class ParleyPanel implements Component, Focusable {
       `${focused ? t.fg("accent", t.bold(`▶ ${heading}`)) : t.fg("muted", `  ${heading}`)}  ${t.fg(draft.status === "deferred" ? "warning" : "muted", badge(draft, q))}`,
     )
     if ((q.depends_on?.length ?? 0) > 0) push(t.fg("dim", `after: ${q.depends_on?.join(", ")}`))
+    const compact = focused && this.#compact
     const material = this.#material(q, width)
+    // A compact card pages its rationale with its material, so the answer rows stay close to the heading.
+    if (compact && q.rationale)
+      for (const line of this.kit.wrapTextWithAnsi(t.fg("muted", `Why: ${q.rationale}`), Math.max(1, width))) material.push(line)
     // Only the focused card scrolls its material; the others show its start.
     const room = focused ? this.#bodyRows() : 3
     if (material.length > room) {
@@ -741,17 +745,13 @@ export class ParleyPanel implements Component, Focusable {
       out.push(...material)
     }
     const recommended = this.#recommended(q)
-    // A compact card leaves out what its answer rows already show (★) and keeps the rationale to one line.
-    const compact = focused && this.#compact
+    // A compact card leaves out what its answer rows already show (★).
     if (recommended !== undefined && !(compact && STARRED_KINDS.has(q.kind))) push(t.fg("success", `★ Recommended: ${recommended}`))
     if (q.kind === "ask_code" && typeof q.recommended === "string" && editText(q, draft) !== q.recommended) {
       push(t.fg("success", "★ Recommended:"))
       for (const line of codeLines(q.recommended)) push(t.fg("muted", line))
     }
-    if (q.rationale) {
-      if (compact) out.push(this.kit.truncateToWidth(t.fg("muted", `Why: ${q.rationale.replace(/\s+/g, " ")}`), Math.max(1, width)))
-      else push(t.fg("muted", `Why: ${q.rationale}`))
-    }
+    if (q.rationale && !compact) push(t.fg("muted", `Why: ${q.rationale}`))
     if (!compact) out.push("")
     this.#body(q, draft, focused, push, out, width)
     if (this.#editing?.id === q.id && this.#editing.field === "note") {

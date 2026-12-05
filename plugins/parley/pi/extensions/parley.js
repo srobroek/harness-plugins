@@ -3064,7 +3064,11 @@ class ParleyPanel {
     push(`${focused ? t.fg("accent", t.bold(`\u25B6 ${heading}`)) : t.fg("muted", `  ${heading}`)}  ${t.fg(draft.status === "deferred" ? "warning" : "muted", badge(draft, q))}`);
     if ((q.depends_on?.length ?? 0) > 0)
       push(t.fg("dim", `after: ${q.depends_on?.join(", ")}`));
+    const compact = focused && this.#compact;
     const material = this.#material(q, width);
+    if (compact && q.rationale)
+      for (const line of this.kit.wrapTextWithAnsi(t.fg("muted", `Why: ${q.rationale}`), Math.max(1, width)))
+        material.push(line);
     const room = focused ? this.#bodyRows() : 3;
     if (material.length > room) {
       const scroll = focused ? Math.min(this.#scroll, material.length - room) : 0;
@@ -3084,7 +3088,6 @@ class ParleyPanel {
       out.push(...material);
     }
     const recommended = this.#recommended(q);
-    const compact = focused && this.#compact;
     if (recommended !== undefined && !(compact && STARRED_KINDS.has(q.kind)))
       push(t.fg("success", `\u2605 Recommended: ${recommended}`));
     if (q.kind === "ask_code" && typeof q.recommended === "string" && editText(q, draft) !== q.recommended) {
@@ -3092,12 +3095,8 @@ class ParleyPanel {
       for (const line of codeLines(q.recommended))
         push(t.fg("muted", line));
     }
-    if (q.rationale) {
-      if (compact)
-        out.push(this.kit.truncateToWidth(t.fg("muted", `Why: ${q.rationale.replace(/\s+/g, " ")}`), Math.max(1, width)));
-      else
-        push(t.fg("muted", `Why: ${q.rationale}`));
-    }
+    if (q.rationale && !compact)
+      push(t.fg("muted", `Why: ${q.rationale}`));
     if (!compact)
       out.push("");
     this.#body(q, draft, focused, push, out, width);
