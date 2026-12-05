@@ -292,6 +292,10 @@ def mermaid_text(text: Any, limit: int | None = TITLE_MAX) -> str:
 # ----------------------------------------------------------------------- ledger
 
 
+class MalformedHierarchy(RuntimeError):
+    """Parent links that loop back on themselves, so no bead above them can be classified."""
+
+
 class Ledger:
     """Rows of `bd export` with parent, step and blocking structure."""
 
@@ -342,6 +346,34 @@ class Ledger:
         """epic, feature, step, gate or task."""
         if bead in self._kind:
             return self._kind[bead]
+        # A step's kind depends on its parent's, so walk up first, without recursion: a deep
+        # chain of step-labelled beads must not hit the recursion limit. Classify top down.
+        chain, seen, node = [bead], {bead}, bead
+        while self._needs_parent_kind(node):
+            parent = self.parent[node]
+            if parent in self._kind:
+                break
+            if parent in seen:
+                loop = [*chain[chain.index(parent) :], parent]
+                raise MalformedHierarchy(f"malformed hierarchy: parent links form a cycle: {' -> '.join(loop)}")
+            chain.append(parent)
+            seen.add(parent)
+            node = parent
+        for each in reversed(chain):
+            self._kind[each] = self._classify(each)
+        return self._kind[bead]
+
+    def _needs_parent_kind(self, bead: str) -> bool:
+        """Whether _classify reads the parent's kind for this bead: the step test."""
+        issue_type = self.rows.get(bead, {}).get("issue_type")
+        if issue_type in ("gate", "epic", "feature"):
+            return False
+        if issue_type == "molecule" and any(self.is_step_of(child, bead) for child in self.children.get(bead, [])):
+            return False
+        parent = self.parent.get(bead)
+        return parent is not None and parent in self.rows and self.step_name(bead) is not None
+
+    def _classify(self, bead: str) -> str:
         row = self.rows.get(bead, {})
         issue_type = row.get("issue_type")
         if issue_type == "gate":
@@ -354,7 +386,6 @@ class Ledger:
             found = "step"
         else:
             found = "task"
-        self._kind[bead] = found
         return found
 
     def is_step_of(self, child: str, root: str) -> bool:
@@ -1459,6 +1490,14 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
     except RuntimeError as error:
         print(f"beads overview: {error}", file=sys.stderr)
         return 2
+    try:
+        return report(ledger, opts, args, now)
+    except MalformedHierarchy as error:
+        print(f"beads overview: {error}", file=sys.stderr)
+        return 2
+
+
+def report(ledger: Ledger, opts: Options, args: argparse.Namespace, now: dt.datetime) -> int:
     git = read_git()
     try:
         _label, roots = resolve_scope(ledger, opts, git.branch)

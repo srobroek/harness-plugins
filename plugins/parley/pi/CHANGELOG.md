@@ -1,3 +1,9 @@
+## parley [0.5.5](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.4...parley--v0.5.5) (2026-12-05)
+
+### Bug Fixes
+
+* **parley:** a reloaded round lists only the visible questions it waits on ([#334](https://github.com/srobroek/harness-plugins/issues/334)) ([3bb2e59](https://github.com/srobroek/harness-plugins/commit/3bb2e5928bc0adfc9ae46be320fc36ba2294b720))
+
 ## parley [0.5.4](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.3...parley--v0.5.4) (2026-12-05)
 
 ### Bug Fixes

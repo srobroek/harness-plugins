@@ -1,3 +1,9 @@
+## subagent-worktree [0.9.10](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.9...subagent-worktree--v0.9.10) (2026-12-05)
+
+### Bug Fixes
+
+* **lib:** retry the exclusive create after clearing a stale lease lock ([#332](https://github.com/srobroek/harness-plugins/issues/332)) ([fe42e01](https://github.com/srobroek/harness-plugins/commit/fe42e015c5fe5293b43f9cefc1baaaca1a7107f4))
+
 ## subagent-worktree [0.9.9](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.8...subagent-worktree--v0.9.9) (2026-12-02)
 
 ### Bug Fixes

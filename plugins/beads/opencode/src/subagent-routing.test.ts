@@ -137,9 +137,15 @@ describe("registerAgentRouting", () => {
     input: { agent, prompt, description: "d" },
   })
 
-  const start = async (directory: string, run: BdRun, options: Record<string, unknown> = {}) => {
+  const start = async (
+    directory: string,
+    run: BdRun,
+    options: Record<string, unknown> = {},
+    decide?: typeof decideRouting,
+    ids?: (prompt: string, prefix?: string) => string[],
+  ) => {
     const fake = createFakeContext({ directory, options })
-    const cleanup = await registerAgentRouting(fake.context, { run, env })
+    const cleanup = await registerAgentRouting(fake.context, { run, env, decide, ids })
     return { fake, cleanup }
   }
 
@@ -238,6 +244,59 @@ describe("registerAgentRouting", () => {
     await fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b"))
     await fake.fire.tool("execute.before", spawn("mechanic", "no bead here"))
     expect(calls).toHaveLength(1)
+    await cleanup()
+  })
+
+  test("refuses the spawn when the routing decision throws", async () => {
+    const boom = () => {
+      throw new Error("decision bug")
+    }
+    const { fake, cleanup } = await start(project(), shown([{ id: "proj-a1b" }]), {}, boom)
+    await expect(fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b"))).rejects.toThrow(/routing decision failed.*decision bug/s)
+    await cleanup()
+  })
+
+  test("fails open when a bd lookup rejects", async () => {
+    const rejecting: BdRun = async () => {
+      throw new Error("spawn bd ENOENT")
+    }
+    const { fake, cleanup } = await start(project(), rejecting)
+    await fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b"))
+    await cleanup()
+  })
+
+  test("refuses the spawn when id extraction throws", async () => {
+    const { fake, cleanup } = await start(project(), shown([{ id: "proj-a1b" }]), {}, undefined, () => {
+      throw new Error("extract bug")
+    })
+    await expect(fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b"))).rejects.toThrow(/id extraction failed.*extract bug/s)
+    await cleanup()
+  })
+
+  test("refuses with a GateRefusal even when the thrown value cannot be printed", async () => {
+    const unprintable = () => {
+      throw Object.create(null)
+    }
+    const { fake, cleanup } = await start(project(), shown([{ id: "proj-a1b" }]), {}, unprintable)
+    await expect(fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b"))).rejects.toThrow(/routing decision failed.*unprintable/s)
+    await cleanup()
+  })
+
+  test("refuses with a GateRefusal when an Error's message is a Symbol", async () => {
+    const symbolMessage = () => {
+      const error = new Error("x")
+      Object.defineProperty(error, "message", { value: Symbol("m") })
+      throw error
+    }
+    const { fake, cleanup } = await start(project(), shown([{ id: "proj-a1b" }]), {}, symbolMessage)
+    await expect(fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b"))).rejects.toThrow(/routing decision failed.*Symbol\(m\)/s)
+    await cleanup()
+  })
+
+  test("refuses the spawn when reading the bd output throws", async () => {
+    const hostile: BdRun = async () => ({ output: { toString: () => "x" } as unknown as string })
+    const { fake, cleanup } = await start(project(), hostile)
+    await expect(fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b"))).rejects.toThrow(/routing decision failed/)
     await cleanup()
   })
 

@@ -11,9 +11,9 @@
 | agent-seance | 1.0.0 | development | global | opencode |
 | architecture | 0.15.2 | development | global | opencode, claude, omp, pi |
 | ast-grep | 1.4.0 | development | global | opencode, claude |
-| autopilot | 2.1.1 | development | global | opencode, pi |
+| autopilot | 2.1.2 | development | global | opencode, pi |
 | aws | 0.11.0 | development | global | opencode, claude, omp, pi |
-| beads | 2.6.0 | development | project | opencode, claude, pi |
+| beads | 2.6.2 | development | project | opencode, claude, pi |
 | build | 0.13.4 | development | project | opencode, omp, pi |
 | business-rules | 1.1.0 | development | global | opencode, claude, omp, pi |
 | chezmoi | 1.0.1 | development | global | opencode, claude, pi |
@@ -21,7 +21,7 @@
 | claude-compat | 0.6.0 | development | project | opencode |
 | code-challenge | 2.4.3 | development | global | opencode, omp, pi |
 | debate | 1.3.2 | productivity | global | opencode, claude, omp, pi |
-| delivery | 1.2.0 | development | global | opencode, pi |
+| delivery | 1.2.1 | development | global | opencode, pi |
 | dep-update | 1.0.0 | development | global | opencode, pi |
 | design | 0.14.3 | development | project | opencode, claude, pi |
 | docs | 0.5.1 | development | global | opencode, omp, pi |
@@ -36,7 +36,7 @@
 | lsp | 1.0.0 | development | project | opencode |
 | model-roles | 1.0.0 | development | global | opencode |
 | modes | 2.0.5 | development | global | opencode, omp, pi |
-| parley | 0.5.4 | development | global | opencode, pi |
+| parley | 0.5.5 | development | global | opencode, pi |
 | plugin-audit | 0.2.0 | development | project | opencode |
 | project | 2.1.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
@@ -48,7 +48,7 @@
 | session | 1.0.0 | development | global | opencode |
 | speckit-beads | 3.2.2 | development | project | opencode, claude, pi |
 | statusline | 0.4.0 | development | global | opencode |
-| subagent-worktree | 0.9.9 | development | global | opencode |
+| subagent-worktree | 0.9.10 | development | global | opencode |
 | toolchain | 0.13.0 | development | global | opencode, claude, omp, pi |
 | trunk-dev | 2.1.0 | development | global | opencode, claude, omp, pi |
 | whats-new | 1.0.1 | development | global | opencode, pi |

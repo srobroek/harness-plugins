@@ -1,3 +1,9 @@
+## autopilot [2.1.2](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.1...autopilot--v2.1.2) (2026-12-05)
+
+### Bug Fixes
+
+* **lib:** retry the exclusive create after clearing a stale lease lock ([#332](https://github.com/srobroek/harness-plugins/issues/332)) ([fe42e01](https://github.com/srobroek/harness-plugins/commit/fe42e015c5fe5293b43f9cefc1baaaca1a7107f4))
+
 ## autopilot [2.1.1](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.0...autopilot--v2.1.1) (2026-12-05)
 
 ## autopilot [2.1.0](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.0.0...autopilot--v2.1.0) (2026-12-05)
