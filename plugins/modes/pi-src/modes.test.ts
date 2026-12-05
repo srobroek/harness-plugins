@@ -289,10 +289,12 @@ describe("the status tool", () => {
   })
 })
 
-describe("/mode narrowing versus agent tool inheritance", () => {
+describe("/mode narrowing versus agent tool inheritance (extension isolation)", () => {
   // `/mode` narrows only the session it runs in: `setActiveTools` and the guard state live in that session's
   // extension instance. A child is a separate session with its own instance and its own, empty branch, so it
   // takes its tools from its agent definition and Pi's defaults, never from the parent's narrowed list.
+  // These tests pin the extension's isolation. They cannot show that pi-subagents does not copy the parent's
+  // active tools into a child: no cheap seam launches a real child here.
   test("a child of a /mode session keeps the full tool set and no guard when its agent is not a mode agent", async () => {
     const parent = fakePi()
     await parent.mode("refactor")
