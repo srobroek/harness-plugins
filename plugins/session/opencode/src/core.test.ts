@@ -50,6 +50,8 @@ describe("text", () => {
   test("obvious secrets are redacted", () => {
     const text = [
       "AKIAABCDEFGHIJKLMNOP",
+      "ASIAABCDEFGHIJKLMNOP",
+      "github_pat_11ABCDEFG0abcdefghijkl_mnop",
       "ghp_abcdefghijklmnopqrstuvwxyz0123",
       "sk-abcdefghijklmnopqrstuv",
       "xoxb-1234567890-abcdef",
@@ -57,8 +59,8 @@ describe("text", () => {
       "-----BEGIN RSA PRIVATE KEY-----",
     ].join("\n")
     const out = redactSecrets(text)
-    expect(out).not.toMatch(/AKIA|ghp_|sk-a|xoxb|abcdefghijklmnopqrstuvwxyz|BEGIN RSA/)
-    expect(out.match(/\[redacted\]/g)).toHaveLength(6)
+    expect(out).not.toMatch(/AKIA|ASIA|github_pat_|ghp_|sk-a|xoxb|abcdefghijklmnopqrstuvwxyz|BEGIN RSA/)
+    expect(out.match(/\[redacted\]/g)).toHaveLength(8)
     expect(neutralize("<b>sk-abcdefghijklmnopqrstuv")).toBe("&lt;b>[redacted]")
   })
 
