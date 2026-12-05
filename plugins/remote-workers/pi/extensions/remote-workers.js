@@ -273,6 +273,9 @@ if [ "$mode" != capacity ]; then
     : "\${host:=127.0.0.1}" "\${port:=3307}"
     if ! command -v nc >/dev/null 2>&1; then
       emit dolt_server unchecked "$host:$port"
+    elif ! command -v timeout >/dev/null 2>&1; then
+      # nc resolves the host before its -w timer starts, so without \`timeout\` nothing bounds a stalled lookup.
+      emit dolt_server unbounded "$host:$port"
     elif bounded nc -z -w 3 "$host" "$port" >/dev/null 2>&1; then
       emit dolt_server reachable "$host:$port"
     else
@@ -1529,6 +1532,8 @@ function doltCheck(remote) {
     return check("dolt", "warn", `the Dolt server at ${dolt.target} did not accept a connection`);
   if (dolt.state === "unchecked")
     return check("dolt", "skip", `nc is not on the machine's PATH; ${dolt.target} was not tried`);
+  if (dolt.state === "unbounded")
+    return check("dolt", "skip", `timeout is not on the machine's PATH, so ${dolt.target} was not tried`);
   return check("dolt", "skip", "the repository's beads do not run in server mode");
 }
 function gitlabCheck(remote) {

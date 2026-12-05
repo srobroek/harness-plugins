@@ -369,6 +369,7 @@ export function doltCheck(remote: Probe): Check {
   if (dolt.state === "reachable") return check("dolt", "pass", `the Dolt server at ${dolt.target} accepts connections`)
   if (dolt.state === "unreachable") return check("dolt", "warn", `the Dolt server at ${dolt.target} did not accept a connection`)
   if (dolt.state === "unchecked") return check("dolt", "skip", `nc is not on the machine's PATH; ${dolt.target} was not tried`)
+  if (dolt.state === "unbounded") return check("dolt", "skip", `timeout is not on the machine's PATH, so ${dolt.target} was not tried`)
   return check("dolt", "skip", "the repository's beads do not run in server mode")
 }
 
