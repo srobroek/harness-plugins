@@ -39,6 +39,7 @@ import {
   writeReceipt,
 } from "./landing-receipt.ts"
 import { type GitReadAt, retargetRepository } from "./target-repo.ts"
+import { type ProcessProbe, probeRefusal, probeWorktreeProcesses } from "./worktree-processes.ts"
 
 
 /**
@@ -167,6 +168,13 @@ export type CleanupDeps = {
    * the question and the call: a reason refuses the removal. For what can change while `finalCheck` awaits.
    */
   beforeRemoval?: () => string | undefined
+  /**
+   * Whether a process still uses the worktree (cwd inside it, or a file open there), asked after the final
+   * check and before the removal. A detached descendant of a finished job (setsid, nohup) escapes the host's
+   * process-group stop and the running reports. Default: the real probe (`/proc` or `lsof`); a probe that
+   * cannot answer refuses (fail closed).
+   */
+  processProbe?: ProcessProbe
   /**
    * Called once the worktree is removed and its absence proven, outside the removal section, even
    * when a later step (branch deletion, a ref probe) then refuses. It returns notes for what it
@@ -1814,6 +1822,18 @@ async function cleanupInRepository(
       // Last of the awaited observations: HEAD and the branch, read with the pin that the removal below uses.
       const final = await verifyHeadAndBranch(boundary, run, bounds.refReadMs)
       if (final !== null) return final
+    }
+    // A detached descendant (setsid, nohup) escapes the host's process-group stop and the reports; ask the OS.
+    {
+      const roots = [...new Set([targetPath, boundary.cwd, receiptPath, physicalPath(receiptPath) ?? receiptPath])]
+      let probed: Awaited<ReturnType<ProcessProbe>>
+      try {
+        probed = await (deps.processProbe ?? probeWorktreeProcesses)(roots)
+      } catch (error) {
+        probed = { state: "unknown", reason: error instanceof Error ? error.message : String(error) }
+      }
+      const blocked = probeRefusal(probed)
+      if (blocked !== undefined) return refuse("worktree.busy", blocked.observed, blocked.expected)
     }
     // An interrupt that arrived during the final lookup still stops the call; once the removal starts, nothing does.
     if ((signal as AbortSignal | undefined)?.aborted === true)

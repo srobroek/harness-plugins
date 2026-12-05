@@ -31,7 +31,7 @@ import { authorizeExplicit, createPendingCleanup, GRACE_MS, partlyRemovedText, U
 // keep three times that headroom instead of letting Bun's 5s default kill a child process mid-fixture.
 setDefaultTimeout(60_000)
 
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import {
   appendFileSync,
   chmodSync,
@@ -7892,5 +7892,64 @@ describe("delivery_cleanup round 2", () => {
     const { result } = await invoke(f)
     if (!result.ok) throw new Error(result.reason)
     expect(result.localRefDeleted).toBe(true)
+  })
+})
+
+describe("delivery_cleanup beside a process that outlived its job", () => {
+  /** A detached descendant (own session, as setsid or a daemon makes it) whose cwd is `cwd`. */
+  async function detachedIn(cwd: string): Promise<{ pid: number; stop: () => void }> {
+    const child = spawn("sleep", ["300"], { cwd, detached: true, stdio: "ignore" })
+    await new Promise<void>((resolvePromise, reject) => {
+      child.once("spawn", () => resolvePromise())
+      child.once("error", reject)
+    })
+    child.unref()
+    return {
+      pid: child.pid as number,
+      stop: () => {
+        try {
+          child.kill("SIGKILL")
+        } catch {
+          // already exited
+        }
+      },
+    }
+  }
+
+  test("a detached process with its cwd in the worktree blocks the removal", async () => {
+    const f = await fixture("detached-descendant")
+    const orphan = await detachedIn(f.linked)
+    try {
+      const { result, calls } = await invoke(f)
+      expect(refusal(result)).toContain("worktree.busy")
+      expect(refusal(result)).toContain(`pid ${orphan.pid}`)
+      expect(existsSync(f.linked)).toBe(true)
+      expect(mutationCalls(calls)).toEqual([])
+    } finally {
+      orphan.stop()
+    }
+  })
+
+  test("with no process using the worktree the removal proceeds", async () => {
+    const f = await fixture("no-descendant")
+    const { result } = await invoke(f)
+    expect(result.ok).toBe(true)
+    expect(existsSync(f.linked)).toBe(false)
+  })
+
+  test("a probe that cannot answer defers the removal", async () => {
+    const f = await fixture("probe-unavailable")
+    const { result, calls } = await invoke(f, undefined, {}, { processProbe: async () => ({ state: "unknown", reason: "no /proc" }) })
+    expect(refusal(result)).toContain("worktree.busy")
+    expect(refusal(result)).toContain("process probe unavailable: no /proc")
+    expect(existsSync(f.linked)).toBe(true)
+    expect(mutationCalls(calls)).toEqual([])
+  })
+
+  test("a probe that throws defers the removal", async () => {
+    const f = await fixture("probe-throws")
+    const { result } = await invoke(f, undefined, {}, { processProbe: async () => { throw new Error("boom") } })
+    expect(refusal(result)).toContain("process probe unavailable: boom")
+    expect(existsSync(f.linked)).toBe(true)
   })
 })

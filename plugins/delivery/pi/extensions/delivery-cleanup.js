@@ -806,7 +806,7 @@ function ownershipDeferral(ownership) {
 
 // plugins/delivery/opencode/src/cleanup.ts
 import { existsSync, lstatSync as lstatSync4, realpathSync as realpathSync5 } from "fs";
-import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep3 } from "path";
+import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep4 } from "path";
 import { isDeepStrictEqual } from "util";
 
 // lib/src/checkout-marker.ts
@@ -2291,6 +2291,144 @@ async function retargetRepository(input, sessionCwd, read, gitlabHosts) {
   return { cwd: context.ledger.root, retargeted: true, commonDir: context.commonDir };
 }
 
+// plugins/delivery/opencode/src/worktree-processes.ts
+import { execFile } from "child_process";
+import { readdirSync as readdirSync4, readlinkSync as readlinkSync2, statSync as statSync4 } from "fs";
+import { sep as sep3 } from "path";
+function insideAny(path, roots) {
+  return roots.some((root) => path === root || path.startsWith(root.endsWith(sep3) ? root : root + sep3));
+}
+function parseLsof(output, roots, self) {
+  const users = [];
+  let pid = 0;
+  let fd = "";
+  for (const line of output.split(`
+`)) {
+    const tag = line[0];
+    const value = line.slice(1);
+    if (tag === "p")
+      pid = Number(value);
+    else if (tag === "f")
+      fd = value;
+    else if (tag === "n" && pid !== self && pid > 0 && insideAny(value, roots))
+      users.push({ pid, how: fd === "cwd" ? "cwd" : `fd ${fd}`, path: value });
+  }
+  return users;
+}
+var DELETED = / \(deleted\)$/;
+var realFs = {
+  readdir: (path) => readdirSync4(path),
+  readlink: (path) => readlinkSync2(path),
+  uid: (path) => statSync4(path).uid
+};
+function scanProc(roots, self, myUid, fs = realFs, procRoot = "/proc") {
+  let pids;
+  try {
+    pids = fs.readdir(procRoot).filter((name) => /^\d+$/.test(name));
+  } catch (error) {
+    return { state: "unknown", reason: `${procRoot} is unreadable (${error.message})` };
+  }
+  const users = [];
+  for (const name of pids) {
+    const pid = Number(name);
+    if (pid === self)
+      continue;
+    const base = `${procRoot}/${name}`;
+    const found = (how, path) => users.push({ pid, how, path });
+    const link = (path) => {
+      try {
+        return fs.readlink(path).replace(DELETED, "");
+      } catch (error) {
+        const code = error.code;
+        if (code === "ENOENT" || code === "ESRCH")
+          return "gone";
+        return "denied";
+      }
+    };
+    const cwd = link(`${base}/cwd`);
+    if (cwd === "gone")
+      continue;
+    if (cwd === "denied") {
+      let mine = false;
+      try {
+        mine = myUid !== undefined && fs.uid(base) === myUid;
+      } catch {
+        continue;
+      }
+      if (mine)
+        return { state: "unknown", reason: `${base}/cwd of pid ${pid} is unreadable` };
+      continue;
+    }
+    if (insideAny(cwd, roots)) {
+      found("cwd", cwd);
+      continue;
+    }
+    let fds;
+    try {
+      fds = fs.readdir(`${base}/fd`);
+    } catch (error) {
+      const code = error.code;
+      if (code === "ENOENT" || code === "ESRCH")
+        continue;
+      return { state: "unknown", reason: `${base}/fd of pid ${pid} is unreadable (${code ?? "error"})` };
+    }
+    for (const fd of fds) {
+      const target = link(`${base}/fd/${fd}`);
+      if (target !== "gone" && target !== "denied" && insideAny(target, roots)) {
+        found(`fd ${fd}`, target);
+        break;
+      }
+    }
+  }
+  return users.length === 0 ? { state: "clear" } : { state: "busy", users };
+}
+var LSOF_MS = 20000;
+function lsof(args) {
+  return new Promise((resolve) => {
+    execFile("lsof", args, { timeout: LSOF_MS, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" }, (error, stdout) => {
+      if (error === null)
+        return resolve({ ok: true, out: stdout });
+      const code = error.code;
+      if (code === 1)
+        return resolve({ ok: true, out: stdout });
+      resolve({ ok: false, reason: `lsof ${args.join(" ")} failed (${error.message.split(`
+`)[0]})` });
+    });
+  });
+}
+async function scanLsof(roots, self) {
+  const users = [];
+  const cwds = await lsof(["-w", "-n", "-a", "-d", "cwd", "-F", "pfn"]);
+  if (!cwds.ok)
+    return { state: "unknown", reason: cwds.reason };
+  users.push(...parseLsof(cwds.out, roots, self));
+  const files = await lsof(["-w", "-n", "-F", "pfn", ...roots.flatMap((root) => ["+D", root])]);
+  if (!files.ok)
+    return { state: "unknown", reason: files.reason };
+  users.push(...parseLsof(files.out, roots, self));
+  return users.length === 0 ? { state: "clear" } : { state: "busy", users };
+}
+var probeWorktreeProcesses = async (roots) => {
+  const self = process.pid;
+  if (process.platform === "linux")
+    return scanProc(roots, self, process.getuid?.());
+  if (process.platform === "darwin")
+    return scanLsof(roots, self);
+  return { state: "unknown", reason: `no process probe for ${process.platform}` };
+};
+function probeRefusal(result) {
+  if (result.state === "clear")
+    return;
+  if (result.state === "unknown")
+    return { observed: `process probe unavailable: ${result.reason}`, expected: "no process using the worktree, which could not be checked; deferred, nothing was removed" };
+  const shown = result.users.slice(0, 5).map((user) => `pid ${user.pid} (${user.how}: ${user.path})`);
+  const more = result.users.length > 5 ? `, and ${result.users.length - 5} more` : "";
+  return {
+    observed: `a process still uses the worktree: ${shown.join(", ")}${more}`,
+    expected: "no process with its cwd in, or a file open in, the worktree (a detached descendant may have outlived its job); nothing was removed"
+  };
+}
+
 // plugins/delivery/opencode/src/cleanup.ts
 var CLEANUP_BOUNDS = {
   refReadMs: 5000,
@@ -2937,7 +3075,7 @@ function invocationInsideTarget(cwd, target) {
   const resolved = physicalPath(target);
   if (invocation === null || resolved === null)
     return false;
-  return invocation === resolved || invocation.startsWith(`${resolved}${sep3}`);
+  return invocation === resolved || invocation.startsWith(`${resolved}${sep4}`);
 }
 function recordForTarget(records, expected) {
   for (const item of records) {
@@ -3298,6 +3436,18 @@ async function cleanupInRepository(params, cwd, deps) {
       const final = await verifyHeadAndBranch(boundary, run, bounds.refReadMs);
       if (final !== null)
         return final;
+    }
+    {
+      const roots = [...new Set([targetPath, boundary.cwd, receiptPath, physicalPath(receiptPath) ?? receiptPath])];
+      let probed;
+      try {
+        probed = await (deps.processProbe ?? probeWorktreeProcesses)(roots);
+      } catch (error) {
+        probed = { state: "unknown", reason: error instanceof Error ? error.message : String(error) };
+      }
+      const blocked = probeRefusal(probed);
+      if (blocked !== undefined)
+        return refuse2("worktree.busy", blocked.observed, blocked.expected);
     }
     if (signal?.aborted === true)
       return refuse2("signal", "an abort", "no interrupt before the worktree removal; nothing was removed");
