@@ -203,6 +203,19 @@ describe("an existing run moves under its epic only with consent", () => {
     expect(ledger.writes()).toEqual([])
   })
 
+  test("resuming by root alone keeps the run's recorded epic, even one without a spec_id, and reports its blockers", async () => {
+    const waits: Link[] = [{ id: "other-epic", status: "open", dependency_type: "blocks" }]
+    const epic = featureEpic({ spec_id: undefined, dependencies: waits })
+    const run = legacyRun({ parent: "epic", title: `${spec} (speckit-lean)` })
+    const ledger = store([epic, run])
+    const named = await startSpec({ ...resume, root: "run", epic: "epic" }, ledger.command)
+    expect(named.warnings).toEqual([expect.stringContaining("waits on open other-epic")])
+    const bare = await startSpec({ ...resume, root: "run" }, ledger.command)
+    expect(bare).toMatchObject({ status: "READY", root: "run", epic: "epic" })
+    expect(bare.warnings).toEqual(named.warnings)
+    expect(ledger.writes()).toEqual([])
+  })
+
   test("a run already under its epic and titled after its spec resumes without a question or a write", async () => {
     const run = legacyRun({ parent: "epic", title: `${spec} (speckit-lean)` })
     const ledger = store([featureEpic(), run])

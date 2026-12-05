@@ -119,7 +119,7 @@ test("npx runs only after the user confirms the download", async () => {
   expect(declined.details).toMatchObject({ ok: false, status: "cancelled" })
   expect(runs).toEqual([])
   const accepted = await call(
-    { targets: ["src"], viewport: "375x812" },
+    { targets: ["src"] },
     {
       hasUI: true,
       ui: {
@@ -132,7 +132,7 @@ test("npx runs only after the user confirms the download", async () => {
   )
   expect(accepted.details).toMatchObject({ ok: true, status: "clean", runner: "npx" })
   expect(questions[0]).toContain("/project/src")
-  expect(runs).toEqual([["npx", "--yes", "impeccable", "detect", "--json", "--viewport", "375x812", "/project/src"]])
+  expect(runs).toEqual([["npx", "--yes", "impeccable", "detect", "--json", "/project/src"]])
 })
 
 test("invalid input is reported without running anything", async () => {
