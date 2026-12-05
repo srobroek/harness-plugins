@@ -1011,6 +1011,21 @@ describe("/autopilot resume preconditions", () => {
     expect(await denied("question", "ses_other")).toBeUndefined()
   })
 
+  test("a session that already has a run does not take a second one, and the first stays armed", async () => {
+    await armed()
+    const first = latestState().runId
+    await command("--for 2h", "ses_other")
+    await status({ action: "arm", setup: { scope: "p-1", full: false, allow: [], lanes: 3, until: "" } }, "ses_other")
+    const second = latestState().runId
+    expect(second).not.toBe(first)
+    const prompt = await command(`resume ${second}`, "ses_lead")
+    expect(prompt).toContain("already has run")
+    expect(stateOf(second)).toMatchObject({ phase: "running", sessionID: "ses_other" })
+    expect(stateOf(first)).toMatchObject({ phase: "running", sessionID: "ses_lead" })
+    expect(await denied("question", "ses_lead")).toBe(DENY_QUESTION)
+    expect(await denied("question", "ses_other")).toBe(DENY_QUESTION)
+  })
+
   test("a session resumes its own run", async () => {
     await armed()
     expect(await command("resume", "ses_lead")).toContain("resumed in this session")

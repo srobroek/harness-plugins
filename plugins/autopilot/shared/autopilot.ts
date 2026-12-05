@@ -711,6 +711,10 @@ export class Autopilot {
           // Arming is the only step from setup to running: it derives the deadline and binds the ledger, which a resume cannot.
           if (state.phase === "setup")
             return { ok: false, message: `autopilot: run ${state.runId} is still in setup and was never armed; use /autopilot stop in its session, then start a new run with /autopilot.` }
+          // Start refuses a session that has a run; so does resume, or the occupant would lose its only pointer.
+          const occupant = this.armed.get(sessionID)
+          if (occupant !== undefined && occupant.runId !== state.runId)
+            return { ok: false, message: `autopilot: this session already has run ${occupant.runId}; use /autopilot stop first, then resume run ${state.runId}.` }
           for (const [other, armed] of this.armed) if (armed.runId === state.runId && other !== sessionID) await this.#disarm(other)
           const resumed = await dir.writeState(state, { ...state, sessionID, phase: "running", tick: { kind: timer ? "fallback" : "none", token: randomUUID() } })
           // A resumed run's grants come from its state file, so they never cover delivery_land.
