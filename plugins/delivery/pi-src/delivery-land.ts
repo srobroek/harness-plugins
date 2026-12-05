@@ -14,8 +14,11 @@
 
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { metadataOf } from "../opencode/src/cleanup-tool.ts"
+import { type CliRunner, runCli } from "../opencode/src/forge-adapter.ts"
 import { type LandAuthorization, type LandDeps, type LandOutcome, type LandParams, landPullRequest } from "../opencode/src/land.ts"
 import { LAND_ACTION, LAND_INPUT, LAND_OUTPUT, landDescription, landOutput } from "../opencode/src/land-tool.ts"
+import { type ApprovalStore, type Grant, processApprovals } from "./approvals.ts"
+import { approveTool } from "./delivery-approve.ts"
 import { callSettings, type NeutralToolResult, schema, toToolResult } from "./host.ts"
 
 export const DESCRIPTION = landDescription(
@@ -29,6 +32,8 @@ export type PiLandDeps = {
   land?: Omit<LandDeps, "cwd" | "signal" | "authorize" | "gitlabHosts">
   /** The user settings file whose `delivery` key may name GitLab hosts; a host passes none, so the default path is read. */
   settingsPath?: string
+  /** The grant store `delivery_approve` fills; a host passes none, so the process's store is used. */
+  approvals?: ApprovalStore
 }
 
 /** A forge write the user did not confirm; the call refuses with `reason` and nothing written. */
@@ -56,17 +61,32 @@ export function confirmation(request: LandAuthorization, writes: string): { titl
 }
 
 /**
- * The authorization of one call: a forge write goes ahead only once the user confirms it; without a
- * UI to ask, or when the user declines or the call is stopped while asking, it is refused. With
- * `confirm` off (`"delivery": {"confirm": false}` in the user settings) every write goes ahead unasked.
+ * The authorization of one call. A grant from `delivery_approve` that covers the write lets it go ahead
+ * unasked, and is used up. Otherwise the user must confirm in pi's terminal UI: a dialog answered over
+ * RPC (how a subagent runs) cannot be proven to be a person, so it is refused like a session without a
+ * UI, as is a decline or a stop while asking. With `confirm` off (`"delivery": {"confirm": false}` in
+ * the user settings) every write goes ahead unasked.
  */
-export function authorizer(ctx: Pick<ExtensionContext, "hasUI" | "ui">, signal: AbortSignal | undefined, confirm = true) {
+export function authorizer(
+  ctx: Pick<ExtensionContext, "hasUI" | "ui" | "mode">,
+  signal: AbortSignal | undefined,
+  confirm = true,
+  approvals: ApprovalStore = processApprovals,
+  /** Receives the grant a call redeemed, so the caller can put it back when nothing was written. */
+  redeemed?: (grant: Grant) => void,
+) {
   return async (request: LandAuthorization): Promise<void> => {
     const writes = forgeWrites(request)
     if (writes === null || !confirm) return
-    if (!ctx.hasUI) {
+    const grant = approvals.redeem(request)
+    if (grant !== undefined) {
+      redeemed?.(grant)
+      return
+    }
+    if (!ctx.hasUI || ctx.mode !== "tui") {
+      const observed = ctx.hasUI ? `pi's ${ctx.mode} mode, whose dialogs a program may answer` : "no UI"
       throw new LandUnconfirmed(
-        `confirmation: observed no UI to ask whether to ${writes}, expected a session that can ask the user; pi's delivery_land writes to the forge only after the user confirms, so land it from an interactive session; nothing was merged or written`,
+        `confirmation: observed ${observed} to ask whether to ${writes}, and no delivery_approve grant for ${request.resource} at ${request.head} on ${request.host}; expected an interactive pi session, or a grant from delivery_approve issued in one; nothing was merged or written`,
       )
     }
     const { title, message } = confirmation(request, writes)
@@ -80,22 +100,51 @@ export function authorizer(ctx: Pick<ExtensionContext, "hasUI" | "ui">, signal: 
   }
 }
 
+/**
+ * Whether a forge CLI call may write: `gh pr merge`, `glab mr merge`, an API call with a method other
+ * than GET, or a GraphQL mutation. It errs toward a write, which only keeps a grant spent.
+ */
+export function isForgeWrite(argv: readonly string[]): boolean {
+  const [cli, noun, verb] = argv
+  if (cli !== "gh" && cli !== "glab") return false
+  if ((noun === "pr" || noun === "mr") && verb === "merge") return true
+  if (noun !== "api") return false
+  const graphql = argv[2] === "graphql"
+  return argv.some((word, index) => {
+    const method = word === "-X" || word === "--method" ? argv[index + 1] : /^--method=/.test(word) ? word.slice(9) : undefined
+    return (method !== undefined && method.toUpperCase() !== "GET") || (graphql && /^query=\s*mutation\b/.test(word))
+  })
+}
+
 /** One land in the session at `ctx.cwd`, in the host-neutral result form. */
 export async function runLand(
   params: LandParams,
-  ctx: Pick<ExtensionContext, "cwd" | "hasUI" | "ui">,
+  ctx: Pick<ExtensionContext, "cwd" | "hasUI" | "ui" | "mode">,
   signal: AbortSignal | undefined,
   deps: PiLandDeps = {},
   gitlabHosts: readonly string[] = [],
   confirm = true,
 ): Promise<NeutralToolResult> {
   let outcome: LandOutcome
+  const approvals = deps.approvals ?? processApprovals
+  let grant: Grant | undefined
+  const authorize = authorizer(ctx, signal, confirm, approvals, (redeemed) => {
+    grant = redeemed
+  })
+  // Every forge write a land issues passes this runner, so a grant is put back only when none was sent.
+  let wrote = false
+  const baseRun = deps.land?.run ?? runCli
+  const run: CliRunner = (argv, options) => {
+    if (isForgeWrite(argv)) wrote = true
+    return baseRun(argv, options)
+  }
   try {
-    outcome = await landPullRequest(params, { ...deps.land, cwd: ctx.cwd, gitlabHosts, signal, authorize: authorizer(ctx, signal, confirm) })
+    outcome = await landPullRequest(params, { ...deps.land, run, cwd: ctx.cwd, gitlabHosts, signal, authorize })
   } catch (error) {
     if (!(error instanceof LandUnconfirmed)) throw error
     outcome = { ok: false, reason: error.reason, text: `delivery_land refused: ${error.reason}` }
   }
+  if (grant !== undefined && !outcome.ok && !wrote) approvals.restore(grant)
   const output = landOutput(outcome)
   return { output, content: outcome.text, metadata: metadataOf(output) }
 }
@@ -121,4 +170,6 @@ export function landTool(deps: PiLandDeps = {}): LandTool {
 
 export default function deliveryLand(pi: ExtensionAPI): void {
   pi.registerTool(landTool())
+  // Both tools share this bundle's grant store; a grant issued here is redeemed only here.
+  pi.registerTool(approveTool())
 }

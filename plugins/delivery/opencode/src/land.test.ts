@@ -17,6 +17,8 @@ import { devNull, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import pkg from "../../package.json" with { type: "json" }
+import { ApprovalStore } from "../../pi-src/approvals.ts"
+import { authorizer } from "../../pi-src/delivery-land.ts"
 import { parseWorktreeList } from "./cleanup.ts"
 import { type CliResult, type CliRunner, runCli, SAFE_GIT_ARGS } from "./forge-adapter.ts"
 import {
@@ -1392,6 +1394,32 @@ describe("delivery_land", () => {
     for (const call of calls.filter((call) => call.argv[0] === "gh" && call.argv.includes("--repo"))) {
       expect(call.argv[call.argv.indexOf("--repo") + 1]).toBe("github.com/srobroek/omp-plugins")
       expect(call.env?.GH_HOST).toBe("github.com")
+    }
+  })
+
+  test("a land through a GitLab alias hands authorize the canonical host, so only a grant for that host covers it", async () => {
+    for (const [granted, landed] of [
+      ["gitlab.com", true],
+      ["gitlab.example.org", false],
+    ] as const) {
+      const { canonical, receipts } = repository()
+      const { run, calls } = runner(
+        {
+          remoteUrl: "ssh://git@altssh.gitlab.com:443/group/sub/project.git",
+          prView: [completed(gitlabMr({ state: "opened", merge_commit_sha: null })), completed(gitlabMr())],
+        },
+        canonical,
+      )
+      const approvals = new ApprovalStore()
+      approvals.issue({ host: granted, resource: "group/sub/project#12", head: HEAD_OID, merge: "squash", setupAutoDelete: false })
+      const headless = { hasUI: false, mode: "print", ui: {} } as unknown as Parameters<typeof authorizer>[0]
+      const attempt = landPullRequest(
+        { pr: 12, ...REVIEWED },
+        { run, cwd: canonical, now: () => NOW, receiptsDirectory: receipts, env: {}, authorize: authorizer(headless, undefined, true, approvals) },
+      )
+      if (landed) expect((await attempt).ok).toBe(true)
+      else await expect(attempt).rejects.toThrow(/on gitlab\.com/)
+      expect(calls.some((call) => merged(call.argv))).toBe(landed)
     }
   })
 
@@ -3083,6 +3111,7 @@ describe("delivery_land approval and checks preconditions", () => {
     await expect(denied).rejects.toThrow("rejected")
     expect(seen).toEqual([
       {
+        host: "github.com",
         resource: "srobroek/omp-plugins#470",
         forge: "github",
         head: HEAD_OID,
