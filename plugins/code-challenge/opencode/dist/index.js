@@ -2205,8 +2205,10 @@ async function collectPackage(ecosystem, request, collector) {
   const version = newest?.version || registry?.version || null;
   const publishedAt = newest?.publishedAt ?? registry?.publishedAt ?? null;
   if (version === null) {
+    const asked = requested ? await attempt("osv", () => osvVulnerabilities(http, ecosystem, name, [requested])) : undefined;
     return {
       ...blank(request.name, requested),
+      ...asked ? { vulnerabilities: { latest: null, requested: asked[0] ?? [] } } : {},
       missing: [...missing, "latest version unknown: nothing else could be looked up"],
       gates: { unpatchedCve: null, licenceNotAllowed: null, failed: [] }
     };
@@ -2222,7 +2224,7 @@ async function collectPackage(ecosystem, request, collector) {
   const repo = slug ? await repoFacts(slug, collector, attempt, missing) : null;
   const licence = detail && detail.licences.length > 0 ? detail.licences : registry?.licence ? [registry.licence] : null;
   const vulnerabilities = osv ? { latest: osv[0] ?? [], requested: requested ? osv[1] ?? [] : null } : null;
-  const unpatchedCve = vulnerabilities ? vulnerabilities.latest.length > 0 : null;
+  const unpatchedCve = vulnerabilities ? (vulnerabilities.latest?.length ?? 0) > 0 : null;
   const licenceNotAllowed = licenceBlocked(licence);
   return {
     name: request.name,
@@ -4494,17 +4496,19 @@ function validate(schema, value, root = schema, at = "$") {
       errors.push(`${at}: fewer than ${schema.minItems} items`);
     for (const [index, item] of value.entries())
       if (schema.items)
-        errors.push(...validate(schema.items, item, root, `${at}[${index}]`));
+        for (const error of validate(schema.items, item, root, `${at}[${index}]`))
+          errors.push(error);
   }
   if (kind === "object") {
     const record = value;
     for (const key of schema.required ?? [])
-      if (!(key in record))
+      if (!Object.hasOwn(record, key))
         errors.push(`${at}: missing ${key}`);
     for (const [key, entry] of Object.entries(record)) {
-      const property = schema.properties?.[key];
+      const property = schema.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : undefined;
       if (property)
-        errors.push(...validate(property, entry, root, `${at}.${key}`));
+        for (const error of validate(property, entry, root, `${at}.${key}`))
+          errors.push(error);
       else if (schema.additionalProperties === false)
         errors.push(`${at}: unexpected property ${key}`);
     }

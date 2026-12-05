@@ -32,7 +32,7 @@ export type PackageFacts = {
   /** npm only, read from `type`, `module`, `main` and `exports`. */
   modules: "esm" | "cjs" | "dual" | null
   /** OSV ids, fetched fresh on every call. `requested` is `null` when no version was asked for. */
-  vulnerabilities: { latest: string[]; requested: string[] | null } | null
+  vulnerabilities: { latest: string[] | null; requested: string[] | null } | null
   gates: {
     /** The latest version still carries an OSV advisory. */
     unpatchedCve: boolean | null
