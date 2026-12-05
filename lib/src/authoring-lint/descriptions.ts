@@ -75,13 +75,13 @@ export function lintSkillDescription(file: string, text: string): Finding[] {
     : []
 }
 
-/** Findings for an agent description over AGENT_DESCRIPTION. It returns none for frontmatter that does not parse: `agent-frontmatter` reports that file. */
+/** Findings for an agent description over AGENT_DESCRIPTION, or an `agent-frontmatter` error when the frontmatter does not parse. */
 export function lintAgentDescription(file: string, text: string): Finding[] {
   let data: Record<string, unknown> | undefined
   try {
     data = frontmatterData(text)
-  } catch {
-    return []
+  } catch (error) {
+    return [{ file, line: 1, rule: "agent-frontmatter", severity: "error", message: `frontmatter does not parse: ${(error as Error).message}` }]
   }
   const length = typeof data?.description === "string" ? data.description.length : 0
   return length > AGENT_DESCRIPTION

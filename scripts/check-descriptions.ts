@@ -17,7 +17,8 @@
  * no host, model or network is involved; everything else is read from the files. The per-file
  * rules live in `lib/src/authoring-lint/descriptions.ts`; this script walks the plugins.
  *
- *   bun scripts/check-descriptions.ts
+ *   bun scripts/check-descriptions.ts                check plugins/*
+ *   bun scripts/check-descriptions.ts <plugins-dir>  check another plugins directory
  */
 
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
@@ -112,8 +113,10 @@ async function pluginTools(root: string, plugin: string, directory: string): Pro
   const module = (await import(entry)) as { default?: { setup?: (context: unknown) => Promise<unknown> } }
   if (typeof module.default?.setup !== "function") return []
   const fake = createFakeContext({ directory })
+  // SAFETY: the fake context is a plain object; complete() only adds the missing domains to it.
   complete(fake.context as unknown as Record<string, unknown>)
   const cleanup = await module.default.setup(fake.context)
+  // SAFETY: every registered tool carries name, description, input and options, the fields ToolInfo reads.
   const tools = [...fake.tools.values()] as unknown as ToolInfo[]
   if (typeof cleanup === "function") await (cleanup as () => Promise<void>)()
   return tools
@@ -143,7 +146,7 @@ export async function checkPlugins(root: string): Promise<Finding[]> {
 }
 
 if (import.meta.main) {
-  const root = path.join(import.meta.dir, "..", "plugins")
+  const root = process.argv[2] ?? path.join(import.meta.dir, "..", "plugins")
   const findings = unexempted(await checkPlugins(root))
   for (const finding of findings) console.error(`${finding.where}: ${finding.reason}`)
   if (findings.length > 0) {

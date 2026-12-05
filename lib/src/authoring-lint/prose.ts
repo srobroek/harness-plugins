@@ -31,7 +31,8 @@ export function lintEmphasis(file: string, text: string): Finding[] {
 }
 
 const HEDGE = /\b(?:should|might|try to|consider|if possible|as appropriate|where relevant)\b/gi
-const QUOTED = /"[^"]*"|“[^”]*”/g
+/** Double, curly and single-quoted text. A single quote opens or closes only at a word boundary, so an apostrophe (`don't`) is no quote. */
+const QUOTED = /"[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'[^'\n]*'(?!\w)/g
 const BLOCKQUOTE = /^\s*>/
 
 /** Hedge words in an instruction line, one warning per line. The rule skips blockquotes and quoted text. */
@@ -66,6 +67,8 @@ const MODEL_NAME = new RegExp(
 const PROVIDER_MODEL_ID = new RegExp(String.raw`(?<![@\w/.-])(?:${PROVIDERS.join("|")})\/(?=[\w.:-]*\d)[\w.:-]*\w`, "g")
 /** Link targets and bare URLs, which name models in paths rather than in prose. */
 const URLS = /\]\([^)]*\)|https?:\/\/\S+/g
+/** A scoped npm package (`@google/gemini-cli`), whose name is a package, not a model. */
+const NPM_SCOPED_PACKAGE = /@[\w.-]+\/[\w.-]*\w/g
 
 /** Whether `file` lies under a `docs/` or `lib/` directory and not under a shipped `skills/`, `agents/`, `agents.src/`, `rules/` or `common/` directory below it. */
 export function isUnshippedDocFile(file: string): boolean {
@@ -79,9 +82,10 @@ export function lintModelName(file: string, text: string): Finding[] {
   if (isUnshippedDocFile(file)) return []
   const findings: Finding[] = []
   for (const { line, text: content } of instructionLines(text)) {
-    const prose = content.replace(URLS, (url) => " ".repeat(url.length))
+    const blank = (span: string) => " ".repeat(span.length)
+    const prose = content.replace(URLS, blank).replace(NPM_SCOPED_PACKAGE, blank)
     const ids = [...prose.matchAll(PROVIDER_MODEL_ID)]
-    const rest = prose.replace(PROVIDER_MODEL_ID, (id) => " ".repeat(id.length))
+    const rest = prose.replace(PROVIDER_MODEL_ID, blank)
     const names = [...ids, ...rest.matchAll(MODEL_NAME)].sort((a, b) => a.index - b.index).map((match) => match[0])
     if (names.length > 0)
       findings.push({

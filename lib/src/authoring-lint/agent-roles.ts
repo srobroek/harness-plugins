@@ -13,6 +13,16 @@ export type AgentRolesResult = {
   findings: Finding[]
 }
 
+/** Plugins whose agent `model` is a fallback, applied only when model-roles is absent. */
+export const FALLBACK_MODEL_PLUGINS: readonly string[] = ["delivery"]
+
+/** The plugin an agent source or shipped agent belongs to: the path segment after the last `plugins`, or `undefined`. */
+export function agentPlugin(file: string): string | undefined {
+  const segments = file.split(/[\\/]/)
+  const at = segments.lastIndexOf("plugins")
+  return at >= 0 && at < segments.length - 2 ? segments[at + 1] : undefined
+}
+
 /** The role an agent file declares, and its findings. `allowModel` accepts a `model` the plugin treats as a fallback. */
 export function lintAgentRoles(file: string, text: string, allowModel: boolean): AgentRolesResult {
   const finding = (rule: string, message: string): Finding => ({ file, line: 1, rule, severity: "error", message })

@@ -42,12 +42,35 @@ export const HARNESS_VARIANT = /\.(omp|pi)\.md$/
 /** A harness-kit variant that only the OpenCode tree receives. */
 export const OPENCODE_VARIANT = /\.opencode\.md$/
 
-/** A markdown code fence opening or closing line. */
-export const FENCE = /^\s*(?:```|~~~)/
+const OPEN_FENCE = /^\s*(`{3,}|~{3,})(.*)$/
+const CLOSE_FENCE = /^\s*(`{3,}|~{3,})[ \t]*$/
+
+/**
+ * For each line, whether it is a fence line or inside fenced code. A fence closes only on a bare
+ * line of the same character at least as long as the opening, so a three-backtick example inside
+ * a four-backtick fence stays code. A backtick fence whose info string holds a backtick is no fence.
+ */
+export function fencedLines(lines: readonly string[]): boolean[] {
+  let fence: { char: string; length: number } | undefined
+  return lines.map((line) => {
+    if (fence !== undefined) {
+      const closes = CLOSE_FENCE.exec(line)?.[1]
+      if (closes?.startsWith(fence.char) && closes.length >= fence.length) fence = undefined
+      return true
+    }
+    const opens = OPEN_FENCE.exec(line)
+    if (opens?.[1] === undefined || (opens[1].startsWith("`") && opens[2]?.includes("`"))) return false
+    fence = { char: opens[1].charAt(0), length: opens[1].length }
+    return true
+  })
+}
+
+/** An inline code span: a complete backtick run, then the text up to the next complete run of the same length. */
+const CODE_SPAN = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g
 
 /** `text` with its inline code spans removed. */
 export function withoutCodeSpans(text: string): string {
-  return text.replace(/(`+)[^`]*?\1/g, "")
+  return text.replace(CODE_SPAN, "")
 }
 
 export type ProseLine = {
@@ -72,14 +95,10 @@ export function instructionLines(text: string): ProseLine[] {
     const end = lines.findIndex((line, at) => at > 0 && /^---[ \t]*$/.test(line))
     if (end > 0) index = end + 1
   }
-  let fenced = false
+  const fenced = fencedLines(lines)
   for (; index < lines.length; index++) {
     const line = lines[index] ?? ""
-    if (FENCE.test(line)) {
-      fenced = !fenced
-      continue
-    }
-    if (fenced || line.trim() === "" || HEADING.test(line) || HTML_COMMENT.test(line)) continue
+    if (fenced[index] || line.trim() === "" || HEADING.test(line) || HTML_COMMENT.test(line)) continue
     out.push({ line: index + 1, text: withoutCodeSpans(line) })
   }
   return out

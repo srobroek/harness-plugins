@@ -4,7 +4,7 @@
  */
 
 import path from "node:path"
-import { FENCE, type Finding } from "./markdown.ts"
+import { type Finding, fencedLines, withoutCodeSpans } from "./markdown.ts"
 
 type OmpCheck = { pattern: RegExp; message: (match: string) => string }
 
@@ -66,14 +66,11 @@ const DEFINITION_LINK = /^\s{0,3}\[[^\]]+\]:\s*<?([^\s#<>]+)>?/g
 /** Relative markdown links in `file` whose target, joined to the file's directory, `exists` reports missing. The rule skips code spans and fenced code. */
 export function lintRelativeLinks(file: string, text: string, exists: (target: string) => boolean): Finding[] {
   const findings: Finding[] = []
-  let fenced = false
-  text.split(/\r?\n/).forEach((line, index) => {
-    if (FENCE.test(line)) {
-      fenced = !fenced
-      return
-    }
-    if (fenced) return
-    const content = line.replace(/(`+)[^`]*?\1/g, "")
+  const lines = text.split(/\r?\n/)
+  const fenced = fencedLines(lines)
+  lines.forEach((line, index) => {
+    if (fenced[index]) return
+    const content = withoutCodeSpans(line)
     for (const match of [...content.matchAll(INLINE_LINK), ...content.matchAll(DEFINITION_LINK)]) {
       const target = match[1] ?? ""
       if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("/")) continue

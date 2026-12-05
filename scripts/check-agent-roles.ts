@@ -13,13 +13,10 @@
 
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
-import { lintAgentRoles } from "../lib/src/authoring-lint.ts"
+import { FALLBACK_MODEL_PLUGINS, lintAgentRoles } from "../lib/src/authoring-lint.ts"
 import { isTranslatedAgentFile } from "./agent-files.ts"
 
 export type Finding = { file: string; reason: string }
-
-/** Plugins whose agent `model` is a fallback, applied only when model-roles is absent. */
-const FALLBACK_MODEL_PLUGINS = ["delivery"]
 
 /** The role an agent file declares, or a finding. */
 export function checkAgent(file: string, text: string, allowModel: boolean): { role?: string; findings: Finding[] } {

@@ -3,7 +3,6 @@ import {
   AGENT_DESCRIPTION,
   agenticFileKind,
   CONTEXT_BLOCK,
-  EMPHASIS_MESSAGE,
   instructionLines,
   isUnshippedDocFile,
   lintAgentDescription,
@@ -76,8 +75,8 @@ describe("lintAgentDescription", () => {
     expect(rules(lintAgentDescription("a.md", agent(`description: ${long(AGENT_DESCRIPTION + 1)}`)))).toEqual(["agent-description"])
     expect(lintAgentDescription("a.md", agent(`description: ${long(AGENT_DESCRIPTION)}`))).toEqual([])
   })
-  test("skips frontmatter that does not parse", () => {
-    expect(lintAgentDescription("a.md", agent("description: [unclosed"))).toEqual([])
+  test("reports frontmatter that does not parse as an agent-frontmatter error", () => {
+    expect(lintAgentDescription("a.md", agent("description: bad: YAML")).map((f) => [f.rule, f.severity])).toEqual([["agent-frontmatter", "error"]])
   })
 })
 
@@ -175,7 +174,13 @@ describe("lintEmphasis", () => {
       [2, "MUST, NEVER"],
       [3, "CRITICAL"],
     ])
-    expect(findings.every((f) => f.severity === "warning" && f.message === EMPHASIS_MESSAGE)).toBe(true)
+    expect(
+      findings.every(
+        (f) =>
+          f.severity === "warning" &&
+          f.message === "Current models overtrigger on emphasis; use a plain instruction, with the reason in one clause.",
+      ),
+    ).toBe(true)
   })
   test("misses lower-case and title-case words", () => {
     expect(lintEmphasis("x.md", "You must run it. Never skip. Always check. Important detail.")).toEqual([])
@@ -205,6 +210,16 @@ describe("lintHedge", () => {
   })
   test("skips code spans, fenced code, blockquotes and quoted text", () => {
     expect(lintHedge("x.md", 'Use `should` here.\n```\nyou might\n```\n> you should\nSay "try to" verbatim.')).toEqual([])
+    expect(lintHedge("x.md", "Say 'try to' verbatim.\nSay \u2018try to\u2019 verbatim.\nSay \u201ctry to\u201d verbatim.")).toEqual([])
+  })
+  test("treats an apostrophe as no quote", () => {
+    expect(lintHedge("x.md", "Don't try to fix it; it's fine.").map((f) => f.match)).toEqual(["try to"])
+  })
+  test("skips a code span that holds a shorter backtick run", () => {
+    expect(lintHedge("x.md", "Run ``echo `should` now`` first.")).toEqual([])
+  })
+  test("keeps a three-backtick line inside a four-backtick fence as code", () => {
+    expect(lintHedge("x.md", "````md\n```\nyou should\n```\nyou might\n````\nRun it.")).toEqual([])
   })
 })
 
@@ -222,6 +237,7 @@ describe("lintModelName", () => {
   })
   test("misses npm scopes and provider pairs in prose", () => {
     expect(lintModelName("x.md", "Run npx @google/design.md; an OpenAI/provider abstraction; Anthropic/Claude models.")).toEqual([])
+    expect(lintModelName("x.md", "Install @google/gemini-cli or @anthropic/claude-3-tools.")).toEqual([])
   })
   test("skips code spans, fenced code, URLs and unshipped docs or lib files", () => {
     expect(lintModelName("x.md", "Pin `claude-opus-4`.\n```\ngpt-5\n```\n[x](https://h/claude-3)")).toEqual([])
@@ -249,7 +265,9 @@ describe("agenticFileKind", () => {
     expect(agenticFileKind("p/common/rules/r.md")).toBe("rule")
     expect(agenticFileKind("AGENTS.md")).toBe("steering")
     expect(agenticFileKind("x/CLAUDE.md")).toBe("steering")
-    expect(agenticFileKind("p/skills/s/references/other.md")).toBeUndefined()
+    expect(agenticFileKind("p/skills/s/references/other.md")).toBe("reference")
+    expect(agenticFileKind("p/docs/references/other.md")).toBeUndefined()
+    expect(agenticFileKind("shared/agents/pr-reviewer.md")).toBe("agent-body")
     expect(agenticFileKind("p/common/agents/roles.json")).toBeUndefined()
   })
 })
@@ -267,6 +285,30 @@ describe("lintAgenticFile", () => {
   test("runs the agent rules, but not on a translated agent", () => {
     expect(rules(lintAgenticFile("p/agents/a.md", agent("description: d"), none))).toEqual(["agent-model-tier", "agent-steps"])
     expect(lintAgenticFile("p/agents/a.claude.md", agent("description: d"), none)).toEqual([])
+  })
+  test("reports agent frontmatter that does not parse once, as an error", () => {
+    const findings = lintAgenticFile("p/agents/a.md", agent("description: bad: YAML"), none)
+    expect(findings.map((f) => [f.rule, f.severity])).toEqual([["agent-frontmatter", "error"]])
+  })
+  test("accepts the delivery plugin's fallback model pins, and no other plugin's", () => {
+    const pinned = agent(`${GOOD_AGENT}\nmodel: "amazon-bedrock/global.anthropic.claude-sonnet-5-5#medium"`)
+    expect(rules(lintAgenticFile("plugins/delivery/agents.src/implementer.md", pinned, none))).toEqual([])
+    expect(rules(lintAgenticFile("plugins/delivery/common/agents/implementer.md", pinned, none))).toEqual([])
+    expect(rules(lintAgenticFile("plugins/other/agents.src/implementer.md", pinned, none))).toEqual(["agent-model-pin"])
+  })
+  test("checks a shared agent body for omp syntax and prose, not frontmatter or links", () => {
+    const body = "<!-- part: body -->\nYou review. Use skill://x. You should [b](gone.md).\n"
+    expect(rules(lintAgenticFile("shared/agents/pr-reviewer.md", body, none))).toEqual(["omp-syntax", "hedge"])
+  })
+  test("runs the steering and prose rules on a skill reference", () => {
+    const text = "Use skill://x. You should [b](gone.md).\n"
+    expect(rules(lintAgenticFile("p/skills/s/references/guide.md", text, none))).toEqual(["omp-syntax", "relative-link", "hedge"])
+    expect(rules(lintAgenticFile("p/skills/s/references/guide.omp.md", text, none))).toEqual(["relative-link", "hedge"])
+  })
+  test("skips links in a code span with a shorter backtick run and in a four-backtick fence", () => {
+    const text = "Run ``[a](gone.md) ` x`` now.\n````md\n```\n[b](gone.md)\n```\n[c](gone.md)\n````\n"
+    expect(lintAgenticFile("p/skills/s/references/guide.md", text, none)).toEqual([])
+    expect(lintRelativeLinks("s/SKILL.md", text, () => false)).toEqual([])
   })
   test("skips omp syntax in an OMP or pi variant and outside skills and agents", () => {
     expect(lintAgenticFile("p/agents/a.omp.md", "Use skill://x.", none)).toEqual([])
