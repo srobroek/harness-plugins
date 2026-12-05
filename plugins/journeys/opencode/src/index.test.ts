@@ -225,7 +225,7 @@ describe("installFormulas", () => {
       chmodSync(formulas, 0)
       expect(installFormulas(repo, false, "/", source)).toEqual({ ok: false, text: `ERROR required formula missing or unsafe: ${missing}` })
     } finally {
-      chmodSync(formulas, 0o755)
+      chmodSync(formulas, 0o755) // check-test-executables: directory permission, not a script
       rmSync(source, { recursive: true, force: true })
       rmSync(repo, { recursive: true, force: true })
     }
@@ -241,7 +241,7 @@ describe("installFormulas", () => {
       const first = join(realpathSync(repo), ".beads", "formulas", "journey-step-agentic-verification.formula.toml")
       expect(installFormulas(repo, false, "/", source)).toEqual({ ok: false, text: `ERROR unsafe formula destinations: ${first} (EACCES)` })
     } finally {
-      chmodSync(formulas, 0o755)
+      chmodSync(formulas, 0o755) // check-test-executables: directory permission, not a script
       rmSync(source, { recursive: true, force: true })
       rmSync(repo, { recursive: true, force: true })
     }

@@ -185,7 +185,7 @@ describe("installFormulas and symlinks", () => {
       }
       expect(message).toBe(`cannot read formula destination (EACCES): ${join(formulas, `${FORMULAS[0]}.formula.toml`)}`)
     } finally {
-      chmodSync(formulas, 0o755)
+      chmodSync(formulas, 0o755) // check-test-executables: directory permission, not a script
     }
   })
 
@@ -217,7 +217,7 @@ describe("installFormulas and symlinks", () => {
     try {
       expect(() => installFormulas(repo, src)).toThrow(`required formula missing or unsafe: ${join(src, name)} (EACCES)`)
     } finally {
-      chmodSync(src, 0o755)
+      chmodSync(src, 0o755) // check-test-executables: directory permission, not a script
     }
   })
 

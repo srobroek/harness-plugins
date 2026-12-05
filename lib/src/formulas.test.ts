@@ -289,7 +289,7 @@ describe("installFormulas first-refusal order", () => {
       const result = installFormulas({ workspace: repo, cwd: "/", names: NAMES, sourceDir: shipped, refusals: "first" })
       expect(result.failure).toEqual({ kind: "source-unreadable", paths: [join(shipped, "alpha.formula.toml")], code: "EACCES" })
     } finally {
-      chmodSync(shipped, 0o755)
+      chmodSync(shipped, 0o755) // check-test-executables: directory permission, not a script
       rmSync(root, { recursive: true, force: true })
     }
   })
@@ -325,7 +325,7 @@ describe("installFormulas with a formulas directory that cannot be searched", ()
       expect(installFormulas(options).failure).toEqual({ kind: "source-missing", paths: [missing] })
       expect(installFormulas({ ...options, refusals: "collect" }).failure).toEqual({ kind: "source-missing", paths: [missing] })
     } finally {
-      chmodSync(formulas, 0o755)
+      chmodSync(formulas, 0o755) // check-test-executables: directory permission, not a script
       rmSync(root, { recursive: true, force: true })
     }
   })
@@ -346,7 +346,7 @@ describe("installFormulas never throws on filesystem state", () => {
       for (const refusals of ["unsafe-first", "first", "collect"] as const)
         expect(installFormulas({ ...options, refusals }).failure).toEqual({ kind: "source-missing", paths: [missing] })
     } finally {
-      chmodSync(formulas, 0o755)
+      chmodSync(formulas, 0o755) // check-test-executables: directory permission, not a script
       rmSync(root, { recursive: true, force: true })
     }
   })
@@ -365,7 +365,7 @@ describe("installFormulas never throws on filesystem state", () => {
         expect(result.text).toBe(`cannot read formula destination (EACCES): ${alpha}`)
       }
     } finally {
-      chmodSync(formulas, 0o755)
+      chmodSync(formulas, 0o755) // check-test-executables: directory permission, not a script
       rmSync(root, { recursive: true, force: true })
     }
   })
@@ -391,11 +391,11 @@ describe("installFormulas never throws on filesystem state", () => {
     const formulas = join(repo, ".beads", "formulas")
     try {
       mkdirSync(formulas, { recursive: true })
-      chmodSync(formulas, 0o555)
+      chmodSync(formulas, 0o555) // check-test-executables: directory permission, not a script
       const result = installFormulas({ workspace: repo, cwd: "/", names: NAMES, sourceDir: join(root, "shipped") })
       expect(result.failure).toEqual({ kind: "destination-unwritable", paths: [join(formulas, "alpha.formula.toml")], code: "EACCES", copied: [] })
     } finally {
-      chmodSync(formulas, 0o755)
+      chmodSync(formulas, 0o755) // check-test-executables: directory permission, not a script
       rmSync(root, { recursive: true, force: true })
     }
   })
