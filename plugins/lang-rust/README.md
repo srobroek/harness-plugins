@@ -14,8 +14,7 @@ Replaces the former `rust` plugin, ported from the omp-plugins `rust` plugin. Th
 when the project adopts nextest, it also runs `cargo test --doc` separately. The `cargo install`
 and `RUSTFLAGS` linker advice is in `lang-rust-ci`;
 `ops-no-global-cargo-target` skill covers a global target directory (the advisory's
-per-worktree advice contradicted its repository-scoped target). The migration-edit gate is in the
-[safety](../safety/README.md#migration-edit) plugin.
+per-worktree advice contradicted its repository-scoped target).
 
 ## Install
 Install the Pi package from npm:

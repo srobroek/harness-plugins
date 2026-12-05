@@ -34,24 +34,24 @@ The `remote_workers_*` tools come with this plugin. Each resolves the machine th
 
 ## 3. Doctor, before every batch
 
-Run `remote_workers_doctor` with `machine`, the clone `path` and `fix: true` on every target before a batch of leaves, and again whenever child-gates refuses a machine launch for drift. It prints `pass`, `fail`, `warn` or `skip` per check:
+Run `remote_workers_doctor` with `machine`, the clone `path` and `fix: true` on every target before a batch of leaves, and again when a machine launch fails. It prints `pass`, `fail`, `warn` or `skip` per check:
 
 | Check | Passes when |
 |---|---|
 | `reach` | the machine's probe exited 0 and printed its completion marker |
 | `pi` | `pi --version` matches home |
 | `packages` | every pi package home lists is on the machine at the same version or commit |
-| `child-gates` | both sides report a valid gate plan and the machine's covers home's: packages, extension sha256 and the `child-gates` settings key. A missing or invalid plan fails |
+| `child-gates` | advisory: `warn` on gate-plan drift or an unreadable plan, `skip` when neither side has a plan command; never fails and never blocks a launch |
 | `clone` | the clone is clean, on its default branch, at origin's HEAD |
 | `disk`, `load` | as in step 1, with `lanes` already placed |
 | `machine-settings` | `warn` only: the machine has no `subagents.machines` cwd (the detail holds the entry to add), or an entry names a label Herdr has not saved |
 
-With `fix`, when the gates differ, it runs `pi update --extensions` on the machine, and `pi update --self` first when the machine's pi is older, then probes and compares again. `fix.changed` lists what the update changed, and `fix.stillBehind` says the machine still differs. When home is the side that is behind, nothing is updated: `fix.homeBehind` tells you to run `pi update --extensions` and `/reload` at home. Do that yourself only if the user asks; no tool updates home.
+With `fix`, when `pi` or `packages` differ, it runs `pi update --extensions` on the machine, and `pi update --self` first when the machine's pi is older, then probes and compares again. `fix.changed` lists what the update changed, and `fix.stillBehind` says the machine still differs. When home is the side that is behind, nothing is updated: `fix.homeBehind` tells you to run `pi update --extensions` and `/reload` at home. Do that yourself only if the user asks; no tool updates home.
 
 - `identity.home`, `identity.mismatch` or `identity.unknown` in `fix.error`: the update script checked the host on its own connection and found home, a different host than the one probed, or no readable identity, so nothing was updated. Fix the Herdr entry; never work around it.
 - `fix.projectDrift`: project packages differ, and fix does not update them. Trust the clone, then run `pi update --extensions` in it on the machine.
 
-Do not launch while a check fails.
+Do not launch while a check fails. A `warn` does not block.
 
 ## 4. Launch leaves
 
@@ -63,7 +63,7 @@ subagent({ agent: "<leaf agent>", machine: "<label>", task: "<preamble><brief>" 
 
 - `cwd` defaults to the machine's `subagents.machines.<label>.cwd`. A relative `cwd` joins it.
 - Start every leaf's task with the remote leaf preamble: [references/remote-leaf-preamble.md](references/remote-leaf-preamble.md).
-- The leaf runs that machine's pi, packages and credentials. child-gates attests the machine's gate plan before a machine launch. On a refusal, run step 3 with `fix`; never work around it.
+- The leaf runs that machine's pi, packages and credentials. Gate drift is advisory; run step 3 when a leaf misbehaves.
 - pi-subagents refuses managed worktrees for machine placement. The leaf creates its own (step 6).
 
 ## 5. Brokered delegation

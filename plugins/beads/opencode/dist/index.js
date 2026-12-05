@@ -2692,6 +2692,22 @@ function operatorAt(items, index) {
   const item = items[index];
   return item?.kind === "operator" ? item.operator : undefined;
 }
+function scannedBdCalls(command) {
+  const scan = scanShell(command);
+  if (!scan.complete)
+    return;
+  const calls = [];
+  for (const item of scan.items) {
+    if (item.kind !== "command")
+      continue;
+    const shape = shapeOf(item, command);
+    if (shape.kind === "bd")
+      calls.push({ argv: shape.args, assignments: shape.assignments });
+    else if (shape.kind === "runner")
+      calls.push({ argv: shape.child.slice(1), assignments: shape.assignments });
+  }
+  return calls;
+}
 function shapeOf(command, source) {
   const { words } = command;
   let i = 0;
@@ -5823,6 +5839,340 @@ function sessionStartAdvisories(directory, deps) {
   return advisories;
 }
 
+// plugins/beads/opencode/src/release-labels.ts
+var RELEASE_MODEL_KEY = "release.model";
+var RC_MODEL = "rc";
+var BACKLOG_LABEL = "release:backlog";
+var CUT_METADATA_KEY = "release_cut";
+var SLICE = /^rc\.([1-9][0-9]*)$/;
+var RELEASE = /^release:([0-9]+\.[0-9]+\.[0-9]+)$/;
+var DEPRECATED = [
+  /^rc[0-9]+$/,
+  /^rc\.?[0-9]+-candidate$/,
+  /^post-rc\.?[0-9]+$/,
+  /^release:rc\.?[0-9]+$/,
+  /^release:[0-9]+\.[0-9]+\.[0-9]+-rc\.?[0-9]+$/,
+  /^release-blocking$/,
+  /-blocker$/
+];
+function sliceNumber(label) {
+  const match = SLICE.exec(label);
+  return match?.[1] === undefined ? undefined : Number(match[1]);
+}
+function releaseVersion(label) {
+  return RELEASE.exec(label)?.[1];
+}
+function isDeprecatedSliceLabel(label) {
+  return DEPRECATED.some((pattern) => pattern.test(label));
+}
+function isReleaseLabel(label) {
+  return sliceNumber(label) !== undefined || releaseVersion(label) !== undefined || label === BACKLOG_LABEL || label.startsWith("release:") || label.startsWith("rc.") || isDeprecatedSliceLabel(label);
+}
+function readSlice(labels, isCut = false) {
+  const problems = [];
+  const slices = labels.filter((label) => sliceNumber(label) !== undefined);
+  const releases = labels.filter((label) => releaseVersion(label) !== undefined);
+  const backlog = labels.includes(BACKLOG_LABEL);
+  for (const label of labels) {
+    if (isDeprecatedSliceLabel(label))
+      problems.push(`deprecated label ${label}`);
+    else if (label.startsWith("release:") && label !== BACKLOG_LABEL && releaseVersion(label) === undefined)
+      problems.push(`malformed release label ${label}`);
+    else if (label.startsWith("rc.") && sliceNumber(label) === undefined)
+      problems.push(`malformed slice label ${label}`);
+  }
+  if (slices.length > 1)
+    problems.push(`more than one slice label: ${slices.join(", ")}`);
+  if (releases.length > 1)
+    problems.push(`more than one release label: ${releases.join(", ")}`);
+  const release = releases[0] === undefined ? undefined : releaseVersion(releases[0]);
+  const slice = slices[0] === undefined ? undefined : sliceNumber(slices[0]);
+  if (isCut) {
+    if (slice !== undefined)
+      problems.push("a cut bead carries no rc.N label");
+    if (backlog)
+      problems.push(`a cut bead carries no ${BACKLOG_LABEL} label`);
+    if (release === undefined) {
+      problems.push("a cut bead needs a release:X.Y.Z label");
+      return { state: { kind: "none" }, problems };
+    }
+    return { state: { kind: "cut", release }, problems };
+  }
+  if (backlog) {
+    if (slice !== undefined || release !== undefined)
+      problems.push(`${BACKLOG_LABEL} stands alone, without rc.N or release:X.Y.Z`);
+    return { state: { kind: "backlog" }, problems };
+  }
+  if (slice !== undefined && release === undefined)
+    problems.push(`rc.${slice} needs a release:X.Y.Z label`);
+  if (slice === undefined && release !== undefined)
+    problems.push(`release:${release} needs an rc.N label`);
+  if (slice !== undefined && release !== undefined)
+    return { state: { kind: "sliced", slice, release }, problems };
+  return { state: { kind: "none" }, problems };
+}
+
+// plugins/beads/opencode/src/bd-create-slice-advisory.ts
+var LOOKUP_TIMEOUT_MS = 2000;
+var CREATE_VERBS = { create: true, new: true };
+var SLICED_TYPES = { epic: true, feature: true, bug: true, task: true };
+var TYPE_ALIASES = { enhancement: "feature", feat: "feature" };
+var DEFAULT_TYPE = "task";
+var TRUE_VALUES = { true: true, "1": true, t: true, T: true, TRUE: true, True: true };
+var BOOLEAN_LONG = {
+  "--allow-empty-description": true,
+  "--dry-run": true,
+  "--ephemeral": true,
+  "--force": true,
+  "--help": true,
+  "--no-history": true,
+  "--no-inherit-labels": true,
+  "--silent": true,
+  "--stdin": true,
+  "--validate": true,
+  "--cpu-profile": true,
+  "--global": true,
+  "--ignore-schema-skew": true,
+  "--json": true,
+  "--no-color": true,
+  "--quiet": true,
+  "--readonly": true,
+  "--sandbox": true,
+  "--verbose": true
+};
+var BOOLEAN_SHORT = { h: "--help", q: "--quiet", v: "--verbose" };
+var SHORT_VALUE = {
+  a: "--assignee",
+  d: "--description",
+  e: "--estimate",
+  f: "--file",
+  l: "--labels",
+  p: "--priority",
+  s: "--status",
+  t: "--type",
+  C: "--directory"
+};
+var LONG_ALIASES = { "--label": "--labels" };
+var SELECTORS = ["--directory", "--db", "--database"];
+function readCreateArgs(words) {
+  const values = new Map;
+  const booleans = new Map;
+  const add = (flag, value) => values.set(flag, [...values.get(flag) ?? [], value]);
+  let bundled = false;
+  for (let index = 0;index < words.length; index++) {
+    const token = words[index];
+    if (token === "--")
+      break;
+    if (token.startsWith("--")) {
+      const equals = token.indexOf("=");
+      const written = equals < 0 ? token : token.slice(0, equals);
+      const flag = LONG_ALIASES[written] ?? written;
+      if (BOOLEAN_LONG[flag] === true)
+        booleans.set(flag, equals < 0 || TRUE_VALUES[token.slice(equals + 1)] === true);
+      else if (equals >= 0)
+        add(flag, token.slice(equals + 1));
+      else if (index + 1 < words.length)
+        add(flag, words[++index]);
+      continue;
+    }
+    if (!/^-[A-Za-z]/.test(token))
+      continue;
+    const letters = token.slice(1);
+    const explicit = /^([A-Za-z])=(.*)$/.exec(letters);
+    const letter = explicit === null ? letters : explicit[1];
+    if (letter.length > 1) {
+      bundled = true;
+      continue;
+    }
+    const booleanName = BOOLEAN_SHORT[letter];
+    if (booleanName !== undefined) {
+      booleans.set(booleanName, explicit === null || TRUE_VALUES[explicit[2]] === true);
+      continue;
+    }
+    const flag = SHORT_VALUE[letter] ?? `-${letter}`;
+    if (explicit !== null)
+      add(flag, explicit[2]);
+    else if (index + 1 < words.length)
+      add(flag, words[++index]);
+  }
+  const last = (flag) => values.get(flag)?.at(-1);
+  const rawType = (last("--type") ?? DEFAULT_TYPE).toLowerCase();
+  const selectors = [];
+  for (const flag of SELECTORS) {
+    const value = last(flag);
+    if (value !== undefined)
+      selectors.push(flag, value);
+  }
+  if (booleans.get("--global") === true)
+    selectors.push("--global");
+  const labelValues = values.get("--labels") ?? [];
+  return {
+    parent: last("--parent") || undefined,
+    noInheritLabels: booleans.get("--no-inherit-labels") === true,
+    type: TYPE_ALIASES[rawType] ?? rawType,
+    labels: [...new Set(labelValues.flatMap(splitLabels))],
+    csvQuoted: labelValues.some((value) => /["\\]|[^\x20-\x7e]/.test(value)),
+    metadata: last("--metadata"),
+    graph: last("--graph"),
+    file: last("--file"),
+    help: booleans.get("--help") === true,
+    dryRun: booleans.get("--dry-run") === true,
+    selectors,
+    directory: last("--directory"),
+    bundled
+  };
+}
+function splitLabels(value) {
+  return value.split(",").map((label) => label.trim()).filter((label) => label !== "");
+}
+function metadataIsCut(metadata) {
+  let value = metadata;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return;
+    }
+  }
+  if (value === undefined || value === null)
+    return false;
+  if (typeof value !== "object" || Array.isArray(value))
+    return;
+  const cut = value[CUT_METADATA_KEY];
+  return cut !== undefined && cut !== null && cut !== "";
+}
+function sliceLabelProblems(bead) {
+  const reading = readSlice(bead.labels, bead.isCut);
+  if (bead.isCut) {
+    return reading.problems.length === 0 ? [] : [`a cut bead (metadata ${CUT_METADATA_KEY}) carries release:X.Y.Z and no rc.N: ${reading.problems.join(", ")}`];
+  }
+  if (!bead.parented && SLICED_TYPES[bead.type] === true) {
+    if (reading.problems.length > 0)
+      return [`release labels: ${reading.problems.join(", ")}`];
+    if (reading.state.kind === "none")
+      return [`a ${bead.type} without a parent needs its slice: -l rc.N,release:X.Y.Z, or -l release:backlog`];
+    return [];
+  }
+  if (bead.labels.some(isReleaseLabel) && reading.problems.length > 0)
+    return [`release labels: ${reading.problems.join(", ")}`];
+  return [];
+}
+function skipsCreate(shape) {
+  return shape.help || shape.dryRun || shape.bundled || shape.csvQuoted || shape.file !== undefined || shape.graph !== undefined || shape.metadata?.startsWith("@") === true;
+}
+function problemsOf(shape) {
+  if (skipsCreate(shape))
+    return [];
+  const isCut = metadataIsCut(shape.metadata);
+  if (isCut === undefined)
+    return [];
+  const problems = [];
+  if (shape.parent !== undefined && !shape.noInheritLabels)
+    problems.push("`bd create --parent` copies the parent's labels, slice labels included; add --no-inherit-labels, and give the child its own rc.N,release:X.Y.Z or release:backlog labels only when it needs a slice of its own");
+  problems.push(...sliceLabelProblems({ type: shape.type, labels: shape.labels, isCut, parented: shape.parent !== undefined }));
+  return problems;
+}
+function cachedReleaseModel(read, cache = new Map) {
+  return (site, deadline) => {
+    const hit = cache.get(site.key);
+    if (hit !== undefined)
+      return hit;
+    const pending = read(site, deadline).catch(() => {
+      return;
+    }).then((value) => {
+      if (value === undefined && cache.get(site.key) === pending)
+        cache.delete(site.key);
+      return value;
+    });
+    cache.set(site.key, pending);
+    return pending;
+  };
+}
+var modelCache = new Map;
+async function bdConfigGet(site, deadline) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0)
+    return;
+  let proc;
+  try {
+    proc = Bun.spawn(["bd", ...site.dbArgs, "config", "get", RELEASE_MODEL_KEY], {
+      cwd: site.cwd,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...site.env, BD_NO_PAGER: "1", BD_NON_INTERACTIVE: "1" }
+    });
+  } catch {
+    return;
+  }
+  const run = await supervise(proc, { timeoutMs: remaining });
+  if (run.kind !== "exited" || run.exitCode !== 0)
+    return;
+  return run.stdout.trim().split(`
+`, 1)[0]?.trim() ?? "";
+}
+var readReleaseModel = cachedReleaseModel(bdConfigGet, modelCache);
+function releaseModelSite(target, env) {
+  if (target === undefined || "unresolved" in target || target.store === undefined)
+    return;
+  return { key: target.store, cwd: target.cwd, env: { ...env, BEADS_DIR: target.store }, dbArgs: [] };
+}
+function isLiteralWord(word, source) {
+  const raw = source.slice(word.start, word.end);
+  if (/^'[^']*'$/.test(raw))
+    return true;
+  return !word.expands && !/[$`]/.test(raw);
+}
+async function boundedLookup(lookup, site, limit) {
+  const remaining = limit - Date.now();
+  if (remaining <= 0)
+    return;
+  let timer;
+  const timeout = new Promise((done) => {
+    timer = setTimeout(() => done(undefined), remaining);
+  });
+  try {
+    return await Promise.race([lookup(site, limit).catch(() => {
+      return;
+    }), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function bdCreateSliceAdvisory(command, env, options) {
+  const lookup = options.lookup ?? readReleaseModel;
+  const limit = Math.min(options.deadline, Date.now() + LOOKUP_TIMEOUT_MS);
+  const notes = [];
+  const stores = new Map;
+  for (const call of scannedBdCalls(command) ?? []) {
+    const words = call.argv.map((word) => word.value);
+    const invocation = invocationFromArgv(words);
+    if (invocation === undefined || CREATE_VERBS[invocation.verb] !== true)
+      continue;
+    if (!call.argv.every((word) => isLiteralWord(word, command)))
+      continue;
+    const shape = readCreateArgs(words);
+    if (readCreateArgs(invocation.args).selectors.length > 0)
+      continue;
+    const problems = problemsOf(shape);
+    if (problems.length === 0)
+      continue;
+    const site = releaseModelSite(options.targets.get(invocation), env);
+    if (site === undefined)
+      continue;
+    let sliced = stores.get(site.key);
+    if (sliced === undefined) {
+      sliced = boundedLookup(lookup, site, limit).then((model) => model === RC_MODEL);
+      stores.set(site.key, sliced);
+    }
+    if (await sliced)
+      notes.push(...problems);
+  }
+  if (notes.length === 0)
+    return;
+  return `Release slices (${RELEASE_MODEL_KEY}=${RC_MODEL}): this bd create does not follow the slice rules: ${notes.join("; ")}. ` + "This advisory does not block the command. Fix the bead with `bd label add|remove ID ...` as the beads-ledger skill's references/release-slices.md describes.";
+}
+
 // plugins/beads/opencode/src/shell-gates.ts
 var TOOL_CALL_BUDGET_MS = 25000;
 var BINARY_HOOKS_NOTE = "# Beads hooks skipped to keep the existing (binary) Git hooks intact.";
@@ -5861,6 +6211,7 @@ async function decide(original, cwd, deps) {
     }
   }
   const targets = resolveBdTargets(command, cwd, deps.env);
+  const planned = command;
   const parsed = parse(command);
   if (on("bd-actor-gate") && deps.actor !== undefined && !parsed.unknown) {
     const env = actorEnvironment(deps.env, deps.actor);
@@ -5876,6 +6227,13 @@ async function decide(original, cwd, deps) {
       return block("bd-embedded-write-lock", embedded.reason);
     if (embedded?.kind === "rewrite")
       command = embedded.command;
+  }
+  if (on("bd-create-slice-advisory") && !parsed.unknown) {
+    try {
+      const slice = await bdCreateSliceAdvisory(planned, deps.env, { targets, lookup: deps.releaseModel, deadline });
+      if (slice !== undefined)
+        advisories.push(slice);
+    } catch {}
   }
   if (deps.actor !== undefined)
     command = withActorPrefix(command, deps.actor);

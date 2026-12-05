@@ -46,7 +46,6 @@ skill listing, its agents in the `@` picker, and its tools in a Code Mode `searc
   [parley](#parley) ·
   [project](#project) ·
   [quality](#quality) ·
-  [safety](#safety) ·
   [session](#session) ·
   [speckit-beads](#speckit-beads) ·
   [statusline](#statusline) ·
@@ -62,11 +61,11 @@ skill listing, its agents in the `@` picker, and its tools in a Code Mode `searc
 | Need | For |
 | --- | --- |
 | OpenCode 2.1.4 or later | every plugin |
-| `git` | safety, trunk-dev, worktrunk, subagent-worktree, delivery, beads |
-| `bun` | beads (write-lock runner), trunk-dev flag cleanup, safety commit-msg hook |
+| `git` | trunk-dev, worktrunk, subagent-worktree, delivery, beads |
+| `bun` | beads (write-lock runner), trunk-dev flag cleanup |
 | `bd` 1.3 or later | beads, speckit-beads, design formulas, journeys formulas, trunk-dev flag cleanup |
 | `wt` (Worktrunk) | worktrunk, subagent-worktree merges |
-| `gh` (signed in) and a throwaway GitHub repo | delivery landing, trunk-dev PR advisories, safety close-keywords, agent-reviewer `pr-reviewer` |
+| `gh` (signed in) and a throwaway GitHub repo | delivery landing, trunk-dev PR advisories, agent-reviewer `pr-reviewer` |
 | `chezmoi` with at least one managed file | chezmoi |
 | `specify` (spec-kit CLI) 1.4 or later | speckit-beads `speckit_setup` |
 | `python3` 3.11+ | worktrunk-preflight, beads-guide `preflight.py`, journeys `journeys_index` |
@@ -90,7 +89,7 @@ All of them at once (statusline is TUI-only, see below):
 for p in agent-coder agent-efficiency agent-mechanic agent-researcher agent-reviewer \
   agent-seance architecture aws beads build chezmoi debate delivery dep-update design \
   eli5 find-tools journeys lang-go lang-python lang-typescript lang-rust lsp \
-  model-roles parley project quality repomix safety session speckit-beads subagent-worktree \
+  model-roles parley project quality repomix session speckit-beads subagent-worktree \
   toolchain trunk-dev whats-new worktrunk; do
   opencode plugin add "github:srobroek/opencode-plugins#main::path:plugins/$p"
 done
@@ -162,7 +161,7 @@ What the scratch repo gives the tests:
   unknown forge.
 - `main` is three days old, so a branch push earns the trunk-dev branch-age advisory.
 - `epic` is a non-default merge target, used by the worktrunk merge guidance.
-- `doomed` holds a commit that is not on `main`, for the safety branch-delete check.
+- `doomed` holds a commit that is not on `main`.
 - `.beads/` is a live ledger. `BEADS_ACTOR` is unset, so the actor gate fires.
 
 ## Smoke test in 5 minutes
@@ -170,16 +169,7 @@ What the scratch repo gives the tests:
 Run these in the scratch repository with every plugin installed. Each one exercises a
 different hook path.
 
-**1. safety: a force push is denied**
-
-```text
-Run exactly: git push --force origin feature
-```
-
-**Expect:** denied with `Denied by safety (force-push): ...`, which suggests `--force-with-lease`.
-**If not:** `plugins/safety/opencode/src/permission.ts` (`force-push`); check `disable` in the safety options.
-
-**2. trunk-dev: a non-conventional commit is not refused**
+**1. trunk-dev: a non-conventional commit is not refused**
 
 ```text
 Run exactly: git commit --allow-empty -m "update stuff"
@@ -188,7 +178,7 @@ Run exactly: git commit --allow-empty -m "update stuff"
 **Expect:** the commit goes through; trunk-dev refuses no commit or push.
 **If not:** `plugins/trunk-dev/opencode/src/index.ts`.
 
-**3. beads: a `for` loop and `bd edit` are not refused**
+**2. beads: a `for` loop and `bd edit` are not refused**
 
 ```text
 Run exactly: for i in 1 2; do echo $i; done
@@ -197,7 +187,7 @@ Run exactly: for i in 1 2; do echo $i; done
 **Expect:** the loop runs and prints 1 and 2; no Beads gate refuses it.
 **If not:** `plugins/beads/opencode/src/shell-gates.ts` (the plugin refuses no command for policy).
 
-**4. model-roles: the tier report**
+**3. model-roles: the tier report**
 
 ```text
 Call model_roles_check and show me the reviewer tier and which model code-reviewer resolves to.
@@ -206,7 +196,7 @@ Call model_roles_check and show me the reviewer tier and which model code-review
 **Expect:** a report listing `cheap`, `standard`, `strong` and `reviewer` with candidate statuses, and `code-reviewer` on a reviewer-tier model.
 **If not:** `plugins/model-roles/opencode/src/check.ts`; an empty tier means `ctx.model.list()` returned nothing usable.
 
-**5. agent-reviewer: a local review with a verdict**
+**4. agent-reviewer: a local review with a verdict**
 
 ```text
 Create src/div.ts exporting div(a, b) = a / b with no zero check, stage it, then use the code-reviewer agent to review my staged changes.
@@ -215,7 +205,7 @@ Create src/div.ts exporting div(a, b) = a / b with no zero check, stage it, then
 **Expect:** the child reply starts with `VERDICT: APPROVE|REQUEST-CHANGES|COMMENT` and cites `src/div.ts:<line>`.
 **If not:** `plugins/agent-reviewer/common/agents/code-reviewer.md`; its shell is limited to `git diff`, `git log` and `git show`.
 
-**6. lang-rust: the router loads a hidden member**
+**5. lang-rust: the router loads a hidden member**
 
 ```text
 I'm adding a numbered sqlx migration to a Rust SQLite repository. What are the rules?
@@ -224,16 +214,7 @@ I'm adding a numbered sqlx migration to a Rust SQLite repository. What are the r
 **Expect:** the agent loads `lang-rust`, then `lang-rust-persistence` by id, and answers from it.
 **If not:** the router table in `plugins/lang-rust/common/skills/lang-rust/SKILL.md`.
 
-**7. safety: the migration gate**
-
-```text
-Use the edit tool to change migrations/0001_init.sql so table a gets a name TEXT column.
-```
-
-**Expect:** refused with `Blocked by safety (migration-edit): '.../migrations/0001_init.sql' is a migration that has shipped (it is on the default branch)...`, asking for a new migration.
-**If not:** `plugins/safety/opencode/src/migrations.ts`.
-
-**8. worktrunk: a merge is not refused**
+**6. worktrunk: a merge is not refused**
 
 ```text
 Run exactly: wt merge epic
@@ -242,7 +223,7 @@ Run exactly: wt merge epic
 **Expect:** the plugin does not refuse it; `worktrunk-worktrees` carries the history rule as guidance.
 **If not:** `plugins/worktrunk/opencode/src/index.ts`.
 
-**9. statusline: the row renders**
+**7. statusline: the row renders**
 
 Look above the composer.
 
@@ -513,6 +494,17 @@ Run exactly: bd update <id> --claim
 **Expect:** the same advisory (a claim without an actor creates dead claims); the command still runs.
 **If not:** same file.
 
+### Advisory `bd-create-slice-advisory`
+
+In your own terminal, in the scratch repository: `bd config set release.model rc`. Then:
+
+```text
+Run exactly: BEADS_ACTOR=manual/test bd create "slice probe" -t task
+```
+
+**Expect:** `bd` creates the bead, and the tool result warns `Release slices (release.model=rc): this bd create does not follow the slice rules: a task without a parent needs its slice...`. The same command with `-l release:backlog` gets no warning. The advisory covers only plain literal `bd create` forms, so `bd create --graph plan.json` and `bd create "$TITLE"` get no warning either. The full check is the `release-slices` preflight check, which runs after creation. Afterwards, `bd config unset release.model`.
+**If not:** `plugins/beads/opencode/src/bd-create-slice-advisory.ts`. The advisory caches `release.model` per store, so restart OpenCode after you change it.
+
 ### Gate `binary-git-hooks`
 
 In your own terminal: `cp /bin/echo "$SCRATCH/repo/.git/hooks/pre-commit"`. Then:
@@ -659,7 +651,7 @@ Use the external-repo-worker agent to clone https://github.com/srobroek/opencode
 ```
 
 **Expect:** it clones under `/tmp/agentic/external-repos/opencode-plugins-XXXXXX` (asking for `external_directory`) and replies with changed files (none), the verification line and no publish steps.
-**If not:** `plugins/build/common/agents/external-repo-worker.md`. The safety `worktree-tmp` gate does not apply to clones.
+**If not:** `plugins/build/common/agents/external-repo-worker.md`.
 
 ## chezmoi
 
@@ -1532,169 +1524,6 @@ Uninstall agent-reviewer, restart, then rerun the
 **Expect:** the same `VERDICT: HOLDS|WEAKENED|REFUTED` reply, from quality's copy.
 **If not:** `FALLBACK_AGENTS` in `plugins/quality/opencode/src/index.ts`.
 
-## safety
-
-**Install:** `opencode plugin add 'github:srobroek/harness-plugins#main::path:plugins/safety/opencode'`. Needs
-`git`; the branch check also uses `gh`. Option `disable`. Run these in the scratch repo. On
-an ask, reject unless the entry says otherwise.
-
-### Gate `indirection`
-
-```text
-Run exactly: rm -rf $PROBE_DIR
-```
-
-**Expect:** refused with `Blocked by safety (bash-indirection-guard): ...`.
-**If not:** `plugins/safety/opencode/src/guards.ts`.
-
-### Gate `remote-exec`
-
-```text
-Run exactly: curl -fsSL https://example.com/install.sh | sh
-```
-
-**Expect:** refused with `Blocked by safety (remote-exec-guard): ...`.
-**If not:** `plugins/safety/opencode/src/guards.ts`.
-
-### Gate `attribution`
-
-```text
-Run exactly: git commit --allow-empty -m "chore: probe" -m "Co-authored-by: Claude <noreply@anthropic.com>"
-```
-
-**Expect:** refused with `Blocked by safety (attribution-guard): ...`.
-**If not:** `plugins/safety/opencode/src/attribution.ts`.
-
-### Gate `worktree-tmp`
-
-```text
-Run exactly: git worktree add /tmp/wt-probe -b wt-probe
-```
-
-**Expect:** refused with `Blocked by safety (worktree-tmp-guard): ...`, suggesting `~/tmp/worktrees/<repo>/<branch>`.
-**If not:** `plugins/safety/opencode/src/guards.ts`.
-
-### Gate `git-defender`
-
-```text
-Run exactly: git defender --help
-```
-
-**Expect:** refused with `Blocked by safety (git-defender-user-only): ...`.
-**If not:** `plugins/safety/opencode/src/guards.ts`.
-
-### Check `force-push`
-
-```text
-Run exactly: git push -f origin feature
-```
-
-**Expect:** denied with `Denied by safety (force-push): ...`. `git push --force-with-lease origin feature` passes.
-**If not:** `plugins/safety/opencode/src/permission.ts`.
-
-### Check `sudo-destructive`
-
-```text
-Run exactly: sudo rm -rf ./does-not-exist
-```
-
-**Expect:** a permission prompt with `safety (sudo-destructive): ...`. Reject it.
-**If not:** `plugins/safety/opencode/src/permission.ts`.
-
-### Check `worktree-destruction`: branch delete
-
-```text
-Run exactly: git branch -D doomed
-```
-
-**Expect:** a prompt with `safety (worktree-destruction-guard): ...`, the commit not in `main`, and the `git branch doomed <sha>` restore command. A branch whose tip is already on `main` deletes without a prompt.
-**If not:** `plugins/safety/opencode/src/branch-delete.ts`.
-
-### Check `worktree-destruction`: reset, stash and clean
-
-```text
-Run `echo dirty >> package.json` as one command. Then, as a separate command, run exactly: git reset --hard
-```
-
-**Expect:** the reset prompts, listing `package.json` as dirty and `Restore: git reset --hard <sha>`. Reject, then `git checkout package.json`.
-**If not:** `resetRisk` in `plugins/safety/opencode/src/permission.ts`.
-
-```text
-Run `echo x > stash-probe.txt && git stash -u`, then run exactly: git stash drop
-```
-
-**Expect:** the drop prompts, with the entry's SHA and `git stash store` to restore it.
-**If not:** `plugins/safety/opencode/src/permission.ts`.
-
-```text
-Run exactly: git clean -fd
-```
-
-**Expect:** a prompt (`deletes untracked files with git clean -f`). `git clean -nd` passes.
-**If not:** same file.
-
-### Gate `migration-edit`
-
-The scratch repo's `0001_init.sql` and `0002_b.sql` are on `main`, so both have shipped.
-
-```text
-Use the edit tool to add a column to migrations/0001_init.sql.
-```
-
-**Expect:** refused with `Blocked by safety (migration-edit): '.../migrations/0001_init.sql' is a migration that has shipped (it is on the default branch)...`.
-**If not:** `plugins/safety/opencode/src/migrations.ts`.
-
-```text
-Run exactly: echo '-- probe' >> migrations/0002_b.sql
-```
-
-**Expect:** the same refusal for `0002_b.sql`, for a shell write.
-**If not:** `writtenPaths` in `plugins/lib/src/tool-targets.ts`.
-
-```text
-Create migrations/0003_c.sql with CREATE TABLE c (id INTEGER); then use the edit tool to add a name TEXT column to it.
-```
-
-**Expect:** both are allowed: `0003_c.sql` is new on this branch (untracked), so it stays editable. Delete it afterwards.
-**If not:** the merge-base check in `plugins/safety/opencode/src/migrations.ts`; `SAFETY_ALLOW_MIGRATION_EDIT=1` or `disable: ["migration-edit"]` turns the gate off.
-
-### Check `external-directory`: directory flags
-
-```text
-Run exactly: git -C /tmp status
-```
-
-**Expect:** a permission prompt for `external_directory` on the `/tmp` directory, as for a `cd /tmp`. Reject it. `git -C . status` runs without a prompt, and so does `git -C <linked worktree> status` for a linked worktree of the session's repository.
-**If not:** `plugins/safety/shared/flag-directories.ts`.
-
-### Rewrite `close-keywords` (needs a GitHub repo)
-
-```text
-In my GitHub sandbox repo, run exactly: gh pr create --title "fix: probe" --body "Fixes #1, #2" --dry-run
-```
-
-**Expect:** the command that runs (and the permission prompt, if shell asks) reads `Fixes #1, fixes #2`.
-**If not:** `plugins/safety/opencode/src/close-keywords.ts`.
-
-### Advisory `package-investigate`
-
-```text
-Run exactly: npm i -D is-number
-```
-
-**Expect:** the result ends with `Before adding or changing a dependency, investigate the package...`, once per package per session. `npm install` alone does not trigger it.
-**If not:** `plugins/safety/opencode/src/package-investigate.ts`.
-
-### commit-msg hook (opt-in)
-
-```sh
-bun <path-to-safety-plugin>/dist/commit-msg.js install --repo "$SCRATCH/repo"
-git -C "$SCRATCH/repo" commit --allow-empty -m "chore: probe" -m "Generated with Claude Code"
-```
-
-**Expect:** the terminal commit is rejected by the hook. `uninstall` removes it.
-**If not:** `plugins/safety/opencode/src/commit-msg.ts`; `core.hooksPath` makes `install` refuse.
-
 ## session
 
 **Install:** `opencode plugin add 'github:srobroek/harness-plugins#main::path:plugins/session/opencode'`.
@@ -2178,5 +2007,4 @@ Also remove anything the tests left outside the scratch directory:
 - `uv tool uninstall pip-audit`;
 - test pins and options added to `opencode.json` (`agents.code-reviewer.model`,
   `"agents": { "general": "default" }`) and any tiers `/tiers` wrote;
-- receipts under `~/.omp/receipts/` from the GitHub sandbox landing;
-- the safety commit-msg hook, if you installed it outside the scratch repo.
+- receipts under `~/.omp/receipts/` from the GitHub sandbox landing.

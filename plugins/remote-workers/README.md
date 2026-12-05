@@ -100,15 +100,15 @@ Parameters: `machine`, optional `path`, `fix`, `lanes`, `minFreeGiB`, `maxLoadPe
 | `reach` | the machine ran the probe |
 | `pi` | `pi --version` is the same |
 | `packages` | every package of `pi list` at home is on the machine at the same version (npm) or commit (git) |
-| `child-gates` | both sides report a valid gate plan, and the machine's covers home's: each package at the same version, each extension file with the same sha256, and the `child-gates` settings key when home has it. An unavailable or invalid plan on either side fails |
+| `child-gates` | advisory, never `fail`: `pass` when both sides report a valid gate plan and the machine's covers home's (each package at the same version, each extension file with the same sha256, the `child-gates` settings key when home has it); `warn` on drift or when one side has no valid plan; `skip` when neither side has a `child-gates-plan` command |
 | `clone` | the clone at `path` is clean, on its default branch and at `origin` HEAD; `skip` without `path` |
 | `disk` | free space at `path` (or the login directory) is at least `minFreeGiB` |
 | `load` | the 1-minute load plus `lanes` placed lanes, per CPU, is at most `maxLoadPerCpu` |
 | `machine-settings` | `warn` when the machine has no `subagents.machines` cwd, with the entry to add, or an entry names a label Herdr has not saved; never fails |
 
-`ok` is true when no check fails.
+`ok` is true when no check fails. A `warn` or `skip` never fails it, and gate drift never blocks a launch.
 
-With `fix: true`, when the `pi`, `packages` or `child-gates` checks fail, it runs
+With `fix: true`, when the `pi` or `packages` checks fail, it runs
 `pi update --extensions` on the machine, with `pi update --self` first when the machine's
 pi is older than home's. Then it probes again and reports `fix`: `updated`, the checks that
 `changed` (before and after), `stillBehind` when the machine still differs, and `error` when
@@ -126,18 +126,18 @@ The update runs from `$HOME` with `--no-approve`, so it reaches user packages on
 packages that differ are listed in `fix.projectDrift`; trust the clone and run
 `pi update --extensions` in it yourself. Project-only drift runs no update.
 
-### The gate plan (stub)
+### The gate plan (advisory)
 
-The `child-gates` check reads the gate plan from the safety plugin's `child-gates-plan
---json` output. That output is still being built, so its shape is an assumption, read only
+The `child-gates` check reads a gate plan from a `child-gates-plan --json` command when a
+machine has one on PATH. The child-gates package ships `child-gates-plan.js` but exposes no CLI binary, and no plugin in this repository ships that command, so the check is
+usually `skip`. Its shape is an assumption, read only
 through one adapter (`parseGatePlan` in `pi-src/plan.ts`). The probe reports three distinct
 states: `unavailable` (no command), `invalid` (it exited nonzero, or its output is not a
 plan) and `valid`, which includes a valid empty plan. The output is sent as hex of its exact
 bytes and parsed as strict UTF-8 JSON, so nothing is stripped on the way. Only two valid
 plans can pass. The
 probe's approximation from the installed child-gates files, their packages and the settings
-key appears in a failing check's detail as a diagnostic, and never passes the check. Until
-the safety plugin ships the command, the `child-gates` check fails.
+key appears in a `warn` check's detail as a diagnostic, and never passes the check.
 
 ## remote_workers_cleanup
 
@@ -160,8 +160,8 @@ It leaves the branch in place.
 
 ## Limits
 
-- The gate-plan adapter follows an assumed shape until the safety plugin ships
-  `child-gates-plan`. The authoritative check is child-gates' own attestation at launch.
+- The gate-plan adapter follows an assumed shape, and no plugin here ships
+  `child-gates-plan`. The `child-gates` check is advisory and no launch gate reads it.
 - The clone check reads `origin` HEAD with `git ls-remote` on the machine, so it needs that
   machine's credentials for the repository.
 - `pi update --extensions` moves the machine to the latest package versions, not to home's.

@@ -14,13 +14,13 @@ Install it in the top-level pi session. It does nothing unless pi has installed 
 which must export `./required-child-extensions`.
 
 Install one copy only: `pi-subagents` refuses a second registration. `@srobroek/pi-safety` 3.x
-shipped this extension too; remove that version, or filter out its `extensions/child-gates.js`,
-before installing this package.
+shipped this extension too; remove it before installing this package. The package is retired: child-gates
+ignores a listed or installed `@srobroek/pi-safety` with a notice and never blocks a launch for it.
 
 ## How it works
 
 pi-subagents' foreground children load no ambient extensions. A child runs without cc-safety-net and
-without the safety extension unless both are required child extensions. This package's pi
+the Beads gates unless they are required child extensions. This package's pi
 extension, `pi/extensions/child-gates.js` (from `pi-src/child-gates.ts`), registers them through
 pi-subagents' API
 ([Required host extensions](https://github.com/nicobailon/pi-subagents/blob/main/docs/agents.md#required-host-extensions)).
@@ -32,12 +32,11 @@ user, in this load order:
 
 1. `cc-safety-net`
 2. the packages in `child-gates.extraPackages` (below)
-3. `@srobroek/pi-safety`
-4. `@srobroek/pi-child-gates` (this package)
-5. `@srobroek/pi-beads-enforcer`
-6. `@srobroek/pi-trunk-dev-policy`
-7. `@srobroek/pi-worktrunk-merge-policy`
-8. `context-mode`
+3. `@srobroek/pi-child-gates` (this package)
+4. `@srobroek/pi-beads-enforcer`
+5. `@srobroek/pi-trunk-dev-policy`
+6. `@srobroek/pi-worktrunk-merge-policy`
+7. `context-mode`
 
 The extra packages load before pi-beads-enforcer. It prefixes every bash command with store exports,
 and a gate that reads the literal command has to see it first. A package that pi did not install is
@@ -96,7 +95,7 @@ To recover, fix the entry and run `/reload`, or restart pi.
 ### Runners and machines
 
 child-gates registers the gates with `requireForAllRunners: false`. A local child loads them. A
-child on a machine runs with the gates of the pi-safety installed on that host. The remote-workers
+child on a machine runs with the gates installed on that host. The remote-workers
 doctor keeps hosts in step. child-gates does not check them. Checking a host again waits on
 [nicobailon/pi-subagents#3427](https://github.com/nicobailon/pi-subagents/issues/3427).
 
@@ -245,9 +244,8 @@ These limits come from pi-subagents 0.90.0:
   extensions that it saved at its own launch. Launches stay refused for any other
   source: no source, a file outside pi-subagents, or another inline name.
 - A child that inherited no gates starts its own children with no gates, the same as its parent.
-  That happens only when the top-level session runs without child-gates. The safety extension
-  warns about that at session start and in `/safety`. The fix is to load child-gates in the
-  top-level session.
+  That happens only when the top-level session runs without child-gates. The fix is to load
+  child-gates in the top-level session.
 - child-gates trusts the label. pi builds the inline source from the name of the factory. A
   trusted SDK host can name its own factory `pi-subagents:fanout-child`, and then it gets the
   child behavior. Pi treats such a host as trusted code.

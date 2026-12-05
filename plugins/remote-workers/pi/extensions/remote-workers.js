@@ -993,15 +993,26 @@ function piCheck(home, remote) {
   return check("pi", "fail", `pi: home ${home.pi}, machine ${remote.pi}${behind ? "; home is behind: run `pi update --self` and `/reload` at home" : ""}`);
 }
 var PROJECT_DRIFT_HINT = "project packages are not updated by fix (it runs pi update --extensions --no-approve from $HOME); trust the clone, then run `pi update --extensions` in it";
+var RETIRED_PACKAGES = ["@srobroek/pi-safety"];
+function isRetired(key) {
+  const source = key.slice(key.indexOf(" ") + 1);
+  return RETIRED_PACKAGES.some((name) => source === `npm:${name}` || source.startsWith(`npm:${name}@`));
+}
+function comparable(home) {
+  return [...home.packages].filter(([name]) => !isRetired(name));
+}
 function packageDrift(home, remote) {
-  return [...home.packages].filter(([name, version]) => remote.packages.get(name) !== version).map(([name]) => ({ name, project: name.startsWith("project ") }));
+  return comparable(home).filter(([name, version]) => remote.packages.get(name) !== version).map(([name]) => ({ name, project: name.startsWith("project ") }));
 }
 function packagesCheck(home, remote) {
   if (home.packages.size === 0)
     return check("packages", "skip", "home lists no pi packages");
+  const retired = [...home.packages.keys()].filter(isRetired);
+  const advisory = retired.length === 0 ? "" : `; advisory: ${retired.join(", ")} is retired and not compared (remove it from home's pi settings)`;
+  const listed = comparable(home);
   const problems = [];
   let behind = false;
-  for (const [name, version] of home.packages) {
+  for (const [name, version] of listed) {
     const there = remote.packages.get(name);
     if (there === undefined)
       problems.push(`${name}: missing`);
@@ -1011,10 +1022,11 @@ function packagesCheck(home, remote) {
         behind = true;
     }
   }
-  if (problems.length === 0)
-    return check("packages", "pass", `${home.packages.size} packages match`);
+  if (problems.length === 0) {
+    return retired.length === 0 ? check("packages", "pass", `${listed.length} packages match`) : check("packages", "warn", `${listed.length} packages match${advisory}`);
+  }
   const project = packageDrift(home, remote).some((entry) => entry.project) ? `; ${PROJECT_DRIFT_HINT}` : "";
-  return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}${project}`);
+  return check("packages", "fail", `${problems.join("; ")}${behind ? `; ${HOME_UPDATE_HINT}` : ""}${project}${advisory}`);
 }
 function validPlans(home, remote) {
   return home.gatePlan.state === "valid" && remote.gatePlan.state === "valid" ? { home: home.gatePlan.plan, remote: remote.gatePlan.plan } : undefined;
@@ -1027,15 +1039,17 @@ function planProblem(side, state) {
 function childGatesCheck(home, remote) {
   const plans = validPlans(home, remote);
   if (plans === undefined) {
+    if (home.gatePlan.state === "unavailable" && remote.gatePlan.state === "unavailable")
+      return check("child-gates", "skip", "no child-gates-plan command on either side; gate drift is advisory only");
     const problems = [planProblem("home", home.gatePlan), planProblem("machine", remote.gatePlan)].filter((entry) => entry !== undefined);
     const approximated = diffPlans(home.approximation, remote.approximation);
     const note = approximated.length === 0 ? "approximation (diagnostic only): no differences" : `approximation (diagnostic only): ${approximated.map(describeDifference).join("; ")}`;
-    return check("child-gates", "fail", `the gate plan cannot be verified: ${problems.join("; ")}; ${note}`);
+    return check("child-gates", "warn", `the gate plan cannot be verified: ${problems.join("; ")}; ${note}`);
   }
   const differences = diffPlans(plans.home, plans.remote);
   if (differences.length === 0)
     return check("child-gates", "pass", `plan: ${plans.home.packages.length} packages, ${plans.home.extensions.length} files match`);
-  return check("child-gates", "fail", `plan: ${differences.map(describeDifference).join("; ")}`);
+  return check("child-gates", "warn", `plan: ${differences.map(describeDifference).join("; ")}`);
 }
 function planDifferences(home, remote) {
   const plans = validPlans(home, remote);
@@ -1195,7 +1209,7 @@ async function syncGates(remote, home, before, path, signal, update = updateMach
 }
 function homeHintFor(home, remote) {
   const piBehind = home.pi !== "" && remote.pi !== "" && compareVersions(home.pi, remote.pi) === -1;
-  const packagesBehind = [...home.packages].some(([name, version]) => {
+  const packagesBehind = comparable(home).some(([name, version]) => {
     const there = remote.packages.get(name);
     return there !== undefined && compareVersions(version, there) === -1;
   });
@@ -1242,7 +1256,7 @@ async function doctor(options, remote, home, deps = {}) {
   const homeRead = readProbe(here);
   const homeProbe = "probe" in homeRead ? homeRead.probe : undefined;
   if (homeProbe === undefined) {
-    const checks = compareProbes(remoteProbe, remoteProbe, options).map((entry) => COMPARED.includes(entry.name) ? check(entry.name, "fail", `the home probe did not run: ${probeError(here)}`) : entry);
+    const checks = compareProbes(remoteProbe, remoteProbe, options).map((entry) => COMPARED.includes(entry.name) ? check(entry.name, entry.name === "child-gates" ? "warn" : "fail", `the home probe did not run: ${probeError(here)}`) : entry);
     return report(machine, path, [...checks, settings]);
   }
   let fix;
