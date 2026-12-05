@@ -99,7 +99,9 @@ Each tick carries a token and the session that the run is bound to. After
 end that automation, and the resume prompt names the old automation for
 deletion.
 
-A stop first moves the run to `stopping`, and the plugin then writes
+A tick that decides to stop does the stop itself, so a failed delivery of the
+stop prompt cannot leave the run `running` with no ticks. A stop first moves the
+run to `stopping`, and the plugin then writes
 `summary.md` and the handoff bead. If either write fails, the run stays
 `stopping`. The next tick or status call retries the missing one. The plugin
 looks up the handoff bead by title before it creates one, so it never creates

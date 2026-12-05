@@ -214,8 +214,10 @@ The run stops when any of these happens:
 - six ticks pass without progress
 - everything left is blocked or parked
 
-To stop, call `autopilot_status` with `action: "stop"` and a `reason`. The call
-does these things:
+When a tick decides to stop, the plugin stops the run itself and sends you the
+result: print the summary and end the turn. To stop for another reason, call
+`autopilot_status` with `action: "stop"` and a `reason`. A stop does these
+things:
 
 - writes `summary.md`
 - creates the `autopilot-handoff` bead

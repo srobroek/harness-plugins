@@ -1273,6 +1273,35 @@ describe("the tick automation after a resume", () => {
 })
 
 describe("a stop whose artifacts fail to write", () => {
+  test("a tick that decides the stop writes the artifacts itself and tells the lead the run is over", async () => {
+    await armed()
+    beads = { list: [{ id: "p-1", status: "closed" }], ready: [], blocked: [] }
+    const result = await status(tickInput())
+    expect(result).toMatchObject({ done: true, stop: "scope finished", handoff: "t-99", prompt: expect.stringContaining("Autopilot stopped: scope finished") })
+    expect(latestState().phase).toBe("stopped")
+    expect(existsSync(join(latest(), "summary.md"))).toBe(true)
+  })
+
+  test("a tick whose stop does not finish leaves the run stopping and does not end the scheduler", async () => {
+    await armed()
+    beads = { list: [{ id: "p-1", status: "closed" }], ready: [], blocked: [] }
+    failCreates = 1
+    const first = await status(tickInput())
+    expect(first).toMatchObject({ phase: "stopping" })
+    expect(first.done).toBeUndefined()
+    expect(latestState().phase).toBe("stopping")
+    expect(await status(tickInput())).toMatchObject({ done: true, handoff: "t-99" })
+    expect(latestState().phase).toBe("stopped")
+  })
+
+  test("a stop logged to the journal survives a tick whose stop does not finish", async () => {
+    await armed()
+    await log({ type: "stop", summary: "PR open" })
+    failCreates = 1
+    expect(await status(tickInput())).toMatchObject({ phase: "stopping" })
+    expect(await status(tickInput())).toMatchObject({ done: true, stopped: "logged: PR open" })
+  })
+
   test("stays stopping, retries the handoff on the next tick and creates it once", async () => {
     await armed()
     failCreates = 1

@@ -166,6 +166,13 @@ export function staleTick(state: Pick<RunState, "tick" | "sessionID">, input: { 
 /** The title of a run's handoff bead, which is also how a retried stop finds it. */
 export const handoffTitle = (runId: string) => `Autopilot handoff: run ${runId}`
 
+/** What a tick that finished a stop sends the lead: the run is over, so print the summary and end. */
+export function stoppedPrompt(reason: string, stopped: Record<string, unknown>): string {
+  const handoff = typeof stopped.handoff === "string" ? ` Handoff bead: ${stopped.handoff}.` : ""
+  const summary = typeof stopped.summary === "string" ? `\n\n${stopped.summary}` : ""
+  return `Autopilot stopped: ${reason}. The summary and the handoff bead are written and the hooks are disarmed.${handoff} Print the summary below and end.${summary}`
+}
+
 /** The `id` of the JSON object in `bd ... --json` output, or `undefined`. */
 export function parseId(stdout: string): string | undefined {
   try {
@@ -845,8 +852,9 @@ export class Autopilot {
     if (action === "tick" && (await this.leadBusy(state.sessionID))) return { skip: "lead session busy" }
     const result = tick(state, await this.snapshot(state, dir))
     // Only a tick advances the run; a status read reports and leaves every signal for the next tick.
+    let advanced = state
     if (action === "tick") {
-      await dir.writeState(state, result.state)
+      advanced = await dir.writeState(state, result.state)
       for (const due of result.actions)
         if (due.kind === "park") dir.append({ ts: new Date(this.#now()).toISOString(), type: "blocker", summary: due.reason, bead: due.item, parked: true })
     }
@@ -864,9 +872,18 @@ export class Autopilot {
       ...(reviews.length ? { reviews } : {}),
       ...(storageErrors.length ? { storageErrors } : {}),
     }
-    if (result.stop !== undefined && action === "tick")
-      return { ...out, done: true, prompt: `Autopilot is stopping: ${result.stop}. Call autopilot_status with action "stop" and reason "${result.stop}", then print the summary and end.` }
+    if (result.stop !== undefined && action === "tick") return { ...out, ...(await this.#stopFromTick(dir, advanced, result.stop)) }
     return { ...out, prompt: tickPrompt(result) }
+  }
+
+  /**
+   * The tick that decides a stop carries it out: the journal cursor it just saved has consumed the signal, so a stop
+   * left to the model's next call could be lost. A stop that does not finish stays `stopping` and the result has no
+   * `done`, so the scheduler keeps ticking and the next tick retries.
+   */
+  async #stopFromTick(dir: RunDir, state: RunState, reason: string): Promise<Record<string, unknown>> {
+    const stopped = await this.#beginStop(dir, state, reason)
+    return stopped.done === true ? { ...stopped, prompt: stoppedPrompt(reason, stopped) } : stopped
   }
 
   async #armRun(dir: RunDir, state: RunState, input: StatusInput, owned: boolean): Promise<Record<string, unknown>> {

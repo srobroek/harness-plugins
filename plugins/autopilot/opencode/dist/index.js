@@ -3556,6 +3556,13 @@ function staleTick(state, input) {
   return;
 }
 var handoffTitle = (runId) => `Autopilot handoff: run ${runId}`;
+function stoppedPrompt(reason, stopped) {
+  const handoff = typeof stopped.handoff === "string" ? ` Handoff bead: ${stopped.handoff}.` : "";
+  const summary = typeof stopped.summary === "string" ? `
+
+${stopped.summary}` : "";
+  return `Autopilot stopped: ${reason}. The summary and the handoff bead are written and the hooks are disarmed.${handoff} Print the summary below and end.${summary}`;
+}
 function parseId(stdout) {
   try {
     const value = JSON.parse(stdout.slice(Math.max(0, stdout.indexOf("{"))));
@@ -4139,8 +4146,9 @@ class Autopilot {
     if (action === "tick" && await this.leadBusy(state.sessionID))
       return { skip: "lead session busy" };
     const result = tick(state, await this.snapshot(state, dir));
+    let advanced = state;
     if (action === "tick") {
-      await dir.writeState(state, result.state);
+      advanced = await dir.writeState(state, result.state);
       for (const due of result.actions)
         if (due.kind === "park")
           dir.append({ ts: new Date(this.#now()).toISOString(), type: "blocker", summary: due.reason, bead: due.item, parked: true });
@@ -4160,8 +4168,12 @@ class Autopilot {
       ...storageErrors.length ? { storageErrors } : {}
     };
     if (result.stop !== undefined && action === "tick")
-      return { ...out, done: true, prompt: `Autopilot is stopping: ${result.stop}. Call autopilot_status with action "stop" and reason "${result.stop}", then print the summary and end.` };
+      return { ...out, ...await this.#stopFromTick(dir, advanced, result.stop) };
     return { ...out, prompt: tickPrompt(result) };
+  }
+  async#stopFromTick(dir, state, reason) {
+    const stopped = await this.#beginStop(dir, state, reason);
+    return stopped.done === true ? { ...stopped, prompt: stoppedPrompt(reason, stopped) } : stopped;
   }
   async#armRun(dir, state, input, owned) {
     const timer = this.host.profile.ticks === "timer";
