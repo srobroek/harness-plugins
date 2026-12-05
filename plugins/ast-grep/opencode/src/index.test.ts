@@ -49,10 +49,9 @@ test("onPath looks in each PATH directory, with PATHEXT on Windows", () => {
   expect(onPath("ast-grep", {}, executable, "linux")).toBe(false)
 })
 
-test("astGrepAvailable accepts ast-grep or AST_GREP_PATH, not sg alone", () => {
+test("astGrepAvailable accepts ast-grep on PATH only, not sg and not an AST_GREP_PATH override", () => {
   const has = (names: string[]) => (path: string) => names.some((name) => path.endsWith(`/${name}`))
   expect(astGrepAvailable({ PATH: "/bin" }, has(["ast-grep"]), "linux")).toBe(true)
   expect(astGrepAvailable({ PATH: "/bin" }, has(["sg"]), "linux")).toBe(false)
-  expect(astGrepAvailable({ PATH: "/bin", AST_GREP_PATH: "sg" }, has([]), "linux")).toBe(true)
-  expect(astGrepAvailable({ PATH: "/bin", AST_GREP_PATH: " " }, has([]), "linux")).toBe(false)
+  expect(astGrepAvailable({ PATH: "/bin", AST_GREP_PATH: "/opt/ast-grep" }, has([]), "linux")).toBe(false)
 })
