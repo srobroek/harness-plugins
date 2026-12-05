@@ -292,6 +292,10 @@ def mermaid_text(text: Any, limit: int | None = TITLE_MAX) -> str:
 # ----------------------------------------------------------------------- ledger
 
 
+class MalformedHierarchy(RuntimeError):
+    """Parent links that loop back on themselves, so no bead above them can be classified."""
+
+
 class Ledger:
     """Rows of `bd export` with parent, step and blocking structure."""
 
@@ -320,6 +324,7 @@ class Ledger:
         for kids in self.children.values():
             kids.sort(key=natural_key)
         self._kind: dict[str, str] = {}
+        self._classifying: list[str] = []  # beads whose kind is being decided, outermost first
 
     def status(self, bead: str) -> str:
         return str(self.rows.get(bead, {}).get("status", "open"))
@@ -342,6 +347,18 @@ class Ledger:
         """epic, feature, step, gate or task."""
         if bead in self._kind:
             return self._kind[bead]
+        if bead in self._classifying:
+            loop = [*self._classifying[self._classifying.index(bead) :], bead]
+            raise MalformedHierarchy(f"malformed hierarchy: parent links form a cycle: {' -> '.join(loop)}")
+        self._classifying.append(bead)
+        try:
+            found = self._classify(bead)
+        finally:
+            self._classifying.pop()
+        self._kind[bead] = found
+        return found
+
+    def _classify(self, bead: str) -> str:
         row = self.rows.get(bead, {})
         issue_type = row.get("issue_type")
         if issue_type == "gate":
@@ -354,7 +371,6 @@ class Ledger:
             found = "step"
         else:
             found = "task"
-        self._kind[bead] = found
         return found
 
     def is_step_of(self, child: str, root: str) -> bool:
@@ -1459,6 +1475,14 @@ def main(argv: list[str] | None = None, now: dt.datetime | None = None) -> int:
     except RuntimeError as error:
         print(f"beads overview: {error}", file=sys.stderr)
         return 2
+    try:
+        return report(ledger, opts, args, now)
+    except MalformedHierarchy as error:
+        print(f"beads overview: {error}", file=sys.stderr)
+        return 2
+
+
+def report(ledger: Ledger, opts: Options, args: argparse.Namespace, now: dt.datetime) -> int:
     git = read_git()
     try:
         _label, roots = resolve_scope(ledger, opts, git.branch)
