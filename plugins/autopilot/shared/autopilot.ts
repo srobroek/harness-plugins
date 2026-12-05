@@ -22,6 +22,7 @@ import {
   DENY_QUESTION,
   EXTERNAL_DIRECTORY,
   endsWithQuestion,
+  grantedLandAsk,
   grantedMergeAsk,
   identifyRoot,
   isAskTool,
@@ -177,7 +178,15 @@ export function parseId(stdout: string): string | undefined {
 type Armed = { runId: string; root: string }
 
 /** The permission hook's payload. */
-export type PermissionEvaluation = { sessionID: string; action: string; resources: ReadonlyArray<string>; effect: "allow" | "deny" | "ask"; message?: string }
+/** `facts` are what a pi tool checked before it asks (see `grantedLandAsk`); an OpenCode ask carries none. */
+export type PermissionEvaluation = {
+  sessionID: string
+  action: string
+  resources: ReadonlyArray<string>
+  effect: "allow" | "deny" | "ask"
+  message?: string
+  facts?: Readonly<Record<string, unknown>>
+}
 
 /** How many turns in a row that end in a question get a re-prompt before the plugin waits for the next tick. */
 export const MAX_REPROMPTS = 2
@@ -287,6 +296,18 @@ export function applySetup(options: RunOptions, setup: StatusInput["setup"]): Ru
     }
   }
   return next
+}
+
+/** The setup fields of `setup` that differ from a running run's armed `options`; those may not change mid-run. */
+export function fixedSetupChanges(options: RunOptions, setup: NonNullable<StatusInput["setup"]>): string[] {
+  const sameSet = (a: readonly string[], b: readonly string[]) => [...new Set(a)].sort().join() === [...new Set(b)].sort().join()
+  const changed: Array<[string, boolean]> = [
+    ["scope", setup.scope !== undefined && setup.scope !== options.scope],
+    ["full", setup.full !== undefined && setup.full !== options.full],
+    ["lanes", setup.lanes !== undefined && setup.lanes !== options.lanes],
+    ["allow", setup.allow !== undefined && !sameSet(setup.allow, options.allow ?? [])],
+  ]
+  return changed.filter(([, differs]) => differs).map(([field]) => field)
 }
 
 /** The prompt `/autopilot` sends to start the setup round; `askFallback` names the host's way to ask without parley. */
@@ -814,18 +835,30 @@ export class Autopilot {
   async #armRun(dir: RunDir, state: RunState, input: StatusInput): Promise<Record<string, unknown>> {
     const timer = this.host.profile.ticks === "timer"
     if (state.phase === "running") {
-      let current = state
+      const extended = await this.#extendRun(dir, state, input.setup)
+      if ("error" in extended) return extended
+      let current = extended.state
+      const budget = extended.changed ? { deadline: current.deadline === undefined ? null : new Date(current.deadline).toISOString(), until: current.options.until ?? null } : {}
       if (timer) {
-        if (state.tick.kind !== "fallback" || state.tick.token === undefined) current = await dir.writeState(state, { ...state, tick: { kind: "fallback", token: state.tick.token ?? randomUUID() } })
+        if (current.tick.kind !== "fallback" || current.tick.token === undefined)
+          current = await dir.writeState(current, { ...current, tick: { kind: "fallback", token: current.tick.token ?? randomUUID() } })
         this.#startFallback(current.sessionID, current.tick.token)
-        return { ok: true, phase: "running", tick: "timer", every: TICK_MS }
+        return { ok: true, phase: "running", tick: "timer", every: TICK_MS, ...budget }
       }
-      if (input.automation_id || state.tick.token === undefined)
-        current = await dir.writeState(state, {
-          ...state,
-          tick: { ...state.tick, token: state.tick.token ?? randomUUID(), ...(input.automation_id ? { kind: "automation" as const, automationId: input.automation_id } : {}) },
+      if (input.automation_id || current.tick.token === undefined)
+        current = await dir.writeState(current, {
+          ...current,
+          tick: { ...current.tick, token: current.tick.token ?? randomUUID(), ...(input.automation_id ? { kind: "automation" as const, automationId: input.automation_id } : {}) },
         })
-      return { ok: true, phase: "running", automation: automationRequest(current.runId, current.deadline, bindingOf(current)) }
+      return {
+        ok: true,
+        phase: "running",
+        ...budget,
+        automation: automationRequest(current.runId, current.deadline, bindingOf(current)),
+        ...(extended.changed && current.tick.automationId
+          ? { next: `The budget changed: delete the tick automation ${current.tick.automationId}, create this one, then call autopilot_status with action "arm" and its automation_id.` }
+          : {}),
+      }
     }
     if (state.phase !== "setup") return { error: `run is ${state.phase}` }
     const options = applySetup(state.options, input.setup)
@@ -860,6 +893,49 @@ export class Autopilot {
       automation: automationRequest(armed.runId, deadline, bindingOf(armed)),
       next: 'Create the automation with tools.opencode.automation_create(automation), then call autopilot_status with action "arm" and automation_id. If creation fails, call action "fallback". No questions from now on.',
     }
+  }
+
+  /**
+   * `arm` on a running run: the budget (`for` or `until_time`, from now) and the `until` condition may change, so a
+   * user can extend a run without stopping it. The rest of the setup is fixed while the run is armed: a field that
+   * differs from the armed value refuses the call and changes nothing, so a grant cannot widen mid-run. A field
+   * repeated with its armed value is accepted.
+   */
+  async #extendRun(dir: RunDir, state: RunState, setup: StatusInput["setup"]): Promise<{ state: RunState; changed: boolean } | { error: string }> {
+    if (!setup) return { state, changed: false }
+    const armed = state.options
+    const fixed = fixedSetupChanges(armed, setup)
+    if (setup.ledger !== undefined && setup.ledger.trim() !== "") {
+      const ledger = resolveLedger({ explicit: setup.ledger, scope: state.scope, directory: state.directory }, this.#ledgers)
+      if (!ledger.ok || ledger.ledger !== state.ledger) fixed.push("ledger")
+    }
+    if (fixed.length)
+      return { error: `run ${state.runId} is running: only the budget (for, until_time) and until can change; ${fixed.join(", ")} differ from the armed values. Stop the run and start a new one to change them.` }
+    const options = applySetup(armed, { ...(setup.for ? { for: setup.for } : {}), ...(setup.until_time ? { until_time: setup.until_time } : {}), ...(setup.until !== undefined ? { until: setup.until } : {}) })
+    if ("error" in options) return options
+    const now = this.#now()
+    const budgetGiven = Boolean(setup.for || setup.until_time)
+    const deadline = !budgetGiven ? state.deadline : options.forMs !== undefined ? now + options.forMs : options.untilTime !== undefined ? deadlineAt(options.untilTime, now) : state.deadline
+    const until = options.until
+    if (deadline === state.deadline && until === armed.until) return { state, changed: false }
+    const { deadline: _dropped, ...rest } = state
+    const { forMs: _for, untilTime: _clock, ...kept } = armed
+    const budget = budgetGiven ? options : armed
+    const nextOptions: RunState["options"] = {
+      ...kept,
+      ...(until !== undefined ? { until } : {}),
+      ...(budget.forMs !== undefined ? { forMs: budget.forMs } : {}),
+      ...(budget.untilTime !== undefined ? { untilTime: budget.untilTime } : {}),
+    }
+    const next: RunState = { ...rest, options: nextOptions, ...(deadline !== undefined ? { deadline } : {}) }
+    const written = await dir.writeState(state, next)
+    const when = (at: number | undefined) => (at === undefined ? "none" : new Date(at).toISOString())
+    dir.append({
+      ts: new Date(now).toISOString(),
+      type: "action",
+      summary: `budget changed while running: deadline ${when(state.deadline)} -> ${when(deadline)}${until !== armed.until ? `, until ${JSON.stringify(until ?? "")}` : ""}`,
+    })
+    return { state: written, changed: true }
   }
 
   /**
@@ -1081,13 +1157,15 @@ export class Autopilot {
 
   /**
    * The asks a run answers itself: `<root>/*` of a worktree the run recorded and the project
-   * still lists, `autopilot_merge` for one PR and SHA under `--allow merge`, and the one review
+   * still lists, `autopilot_merge` for one PR and SHA under `--allow merge`, a checked `delivery_land`
+   * merge under the same grant, and the one review
    * export directory the run made last. That directory is model-writable; its integrity rests on
    * the export's manifest, not on this allow.
    */
   async #autoAllowed(event: PermissionEvaluation, state: RunState, dir: RunDir): Promise<boolean> {
     const asked = { action: event.action, effect: event.effect, resources: event.resources }
     if (grantedMergeAsk({ ...asked, allow: state.options.allow })) return true
+    if (grantedLandAsk({ ...asked, facts: event.facts, allow: state.options.allow })) return true
     if (event.action === EXTERNAL_DIRECTORY && reviewExportAsk({ ...asked, root: await this.#currentExport(dir), canon: realPath })) return true
     if (event.action !== EXTERNAL_DIRECTORY || !state.worktrees?.length) return false
     const { listed } = await this.host.worktrees()

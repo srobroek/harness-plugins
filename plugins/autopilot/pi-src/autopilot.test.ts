@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { createEventBus, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { autopilotDecision } from "@srobroek/opencode-lib/autopilot-authorize"
 import type { SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import type { HostStorage, Json, WriteLock } from "../shared/autopilot.ts"
 import { LOG_INPUT_SCHEMA } from "../shared/journal.ts"
@@ -24,7 +25,9 @@ function fakePi() {
   const commands = new Map<string, Command>()
   const userMessages: { text: string; options?: unknown }[] = []
   const messages: { message: { customType: string; content: string; display?: boolean }; options?: { triggerTurn?: boolean; deliverAs?: string } }[] = []
+  const events = createEventBus()
   const pi = {
+    events,
     on: (name: string, handler: Handler) => {
       handlers.set(name, [...(handlers.get(name) ?? []), handler])
       return () => {}
@@ -43,7 +46,7 @@ function fakePi() {
     }
     return last
   }
-  return { pi, tools, commands, userMessages, messages, emit }
+  return { pi, events, tools, commands, userMessages, messages, emit }
 }
 
 type Session = { id: string; file?: string; parentSession?: string; idle?: boolean; branch?: unknown[]; hasUI?: boolean; confirm?: boolean }
@@ -370,6 +373,91 @@ describe("autopilot_merge authorization", () => {
     const setup = await start()
     await armed(setup, { allow: ["merge"] })
     expect((await tool(setup, "autopilot_merge", params)).text).toContain("refused: the PR's base branch is unreadable")
+  })
+})
+
+describe("another extension's approval on the event bus", () => {
+  const head = "b".repeat(40)
+  const checked = { merge: "squash", setupAutoDelete: false, approvalVerified: true, checksVerified: true }
+  const land = (sessionID: string, facts: Record<string, unknown> = checked, resources = [`o/r#7@${head}`]) => ({ sessionID, action: "delivery_land", resources, facts })
+
+  test("with no run armed nothing is decided, so the tool asks the user itself", async () => {
+    const setup = await start()
+    expect(await autopilotDecision(setup.events, land("lead"))).toEqual({ effect: "none" })
+  })
+
+  test("under --allow merge a checked landing is allowed for the lead and its child, with no dialog", async () => {
+    const setup = await start()
+    await armed(setup, { allow: ["merge"] })
+    expect(await autopilotDecision(setup.events, land("lead"))).toEqual({ effect: "allow" })
+    const child = await start(CHILD)
+    expect(await autopilotDecision(child.events, land("child"))).toEqual({ effect: "allow" })
+  })
+
+  test("a landing the grant does not cover is denied and journaled, never left to a dialog", async () => {
+    const plain = await start()
+    await armed(plain)
+    expect(await autopilotDecision(plain.events, land("lead"))).toMatchObject({ effect: "deny" })
+    expect(journal().some((entry) => entry.type === "blocker" && entry.summary === "permission ask denied: delivery_land")).toBe(true)
+  })
+
+  test("under --allow merge, a landing without checked approval and checks, with deletion-on-merge or without a full head is denied", async () => {
+    const setup = await start()
+    await armed(setup, { allow: ["merge"] })
+    for (const facts of [
+      { ...checked, approvalVerified: false },
+      { ...checked, checksVerified: false },
+      { ...checked, setupAutoDelete: true },
+      { ...checked, merge: null },
+    ])
+      expect(await autopilotDecision(setup.events, land("lead", facts))).toMatchObject({ effect: "deny" })
+    expect(await autopilotDecision(setup.events, land("lead", checked, ["o/r#7@abc"]))).toMatchObject({ effect: "deny" })
+    expect(await autopilotDecision(setup.events, land("lead", checked, [`o/r#7@${head}`, `o/r#8@${head}`]))).toMatchObject({ effect: "deny" })
+  })
+
+  test("an unrelated session is left to ask its user", async () => {
+    const setup = await start()
+    await armed(setup, { allow: ["merge"] })
+    const other = await start(OTHER)
+    expect(await autopilotDecision(other.events, land("other"))).toEqual({ effect: "none" })
+  })
+})
+
+describe("arming a running run again", () => {
+  const deadline = () => (JSON.parse(readFileSync(join(latest(), "state.json"), "utf8")) as { deadline?: number }).deadline
+
+  test("a new budget replaces the deadline, from now, and is journaled", async () => {
+    const setup = await start()
+    await armed(setup, { allow: ["merge"] })
+    const first = deadline() as number
+    const out = (await tool(setup, "autopilot_status", { action: "arm", setup: { scope: "p-1", full: false, allow: ["merge"], lanes: 3, for: "6h" } })).details
+    const extended = deadline() as number
+    expect(extended - first).toBeGreaterThan(3.9 * 3_600_000)
+    expect(out).toMatchObject({ ok: true, phase: "running", deadline: new Date(extended).toISOString() })
+    expect(journal().some((entry) => entry.type === "action" && entry.summary.startsWith("budget changed while running"))).toBe(true)
+    expect(state().phase).toBe("running")
+  })
+
+  test("a clock budget sets the next occurrence of that time", async () => {
+    const setup = await start()
+    await armed(setup)
+    await tool(setup, "autopilot_status", { action: "arm", setup: { until_time: "23:59" } })
+    const at = new Date(deadline() as number)
+    expect([at.getHours(), at.getMinutes()]).toEqual([23, 59])
+  })
+
+  test("a grant, scope, lanes or full that differs refuses and changes nothing; the same values pass", async () => {
+    const setup = await start()
+    await armed(setup)
+    const first = deadline()
+    for (const change of [{ allow: ["merge"] }, { scope: "p-2" }, { lanes: 5 }, { full: true }]) {
+      const out = (await tool(setup, "autopilot_status", { action: "arm", setup: { ...change, for: "9h" } })).details
+      expect(out.error).toContain("only the budget")
+    }
+    expect(deadline()).toBe(first)
+    expect(state().options.allow).toEqual([])
+    expect((await tool(setup, "autopilot_status", { action: "arm", setup: { scope: "p-1", full: false, allow: [], lanes: 3 } })).details).toMatchObject({ ok: true })
+    expect(deadline()).toBe(first)
   })
 })
 

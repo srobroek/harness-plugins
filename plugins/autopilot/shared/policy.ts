@@ -56,6 +56,8 @@ export type Canon = (path: string) => string | undefined
 
 export const EXTERNAL_DIRECTORY = "external_directory"
 export const MERGE_ACTION = "autopilot_merge"
+/** delivery's landing tool, whose pi form asks autopilot before its own merge dialog. */
+export const LAND_ACTION = "delivery_land"
 
 /**
  * Whether an `external_directory` ask is for exactly `<root>/*` of one of the run's confirmed
@@ -117,6 +119,25 @@ export function grantedMergeAsk(input: { action: string; effect: Effect; resourc
   return rest.length === 0 && resource !== undefined && /^\d+@[0-9a-f]{40}$/.test(resource)
 }
 
+/**
+ * Whether a `delivery_land` ask is covered by the `merge` grant: one `<owner>/<name>#<number>@<sha>` resource, a
+ * merge (not only the proof of a MERGED request), no deletion-on-merge setting, and the facts delivery checked on
+ * the forge for that head: an approval and green checks, the same bar `autopilot_merge` holds a merge to.
+ */
+export function grantedLandAsk(input: {
+  action: string
+  effect: Effect
+  resources: ReadonlyArray<string>
+  facts?: Readonly<Record<string, unknown>> | undefined
+  allow: readonly string[]
+}): boolean {
+  if (input.effect !== "ask" || input.action !== LAND_ACTION || !input.allow.includes("merge")) return false
+  const [resource, ...rest] = input.resources
+  if (rest.length !== 0 || resource === undefined || !/^[^\s#@]+#\d+@[0-9a-f]{40}$/.test(resource)) return false
+  const facts = input.facts ?? {}
+  return typeof facts.merge === "string" && facts.setupAutoDelete === false && facts.approvalVerified === true && facts.checksVerified === true
+}
+
 const text = (holder: unknown, key: string): string | undefined => str(holder, key) ?? undefined
 
 export const MERGE_METHODS = ["squash", "rebase", "merge"] as const
@@ -137,7 +158,7 @@ export type Witnessed = { granted: boolean; approvedSha: string | undefined }
 
 /** Whether a witnessed review stands in for the forge approval of `sha`: the grant is set and the record approves exactly that head. */
 export function witnessedApproval(witnessed: Witnessed | undefined, sha: string): boolean {
-  return witnessed !== undefined && witnessed.granted && witnessed.approvedSha !== undefined && witnessed.approvedSha.toLowerCase() === sha.toLowerCase()
+  return witnessed?.granted === true && witnessed.approvedSha !== undefined && witnessed.approvedSha.toLowerCase() === sha.toLowerCase()
 }
 
 /**

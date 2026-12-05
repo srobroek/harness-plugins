@@ -74,9 +74,9 @@ it:
     that export in its storage, compares real paths, and requires the
     directory to be a plain directory, not a symlink. A wildcard, a `..`
     climb, a sibling, `review/` itself, an older export and a symlink leading
-    outside do not match. The allow is for the directory, not for reads: the
-    ask carries no read/write distinction, and where the user's rules allow
-    `edit` for a path, this ask is the only prompt in the way. The directory
+    outside do not match. The allow covers the directory. The ask carries no
+    read/write distinction, so it also covers writes: where the user's rules
+    allow `edit` for a path, this ask is the only prompt in the way. The directory
     is model-writable. What a reviewer reads is trusted only through the
     export's manifest hash, not through this permission.
   Shell, edit, MCP and deploy asks stay denied.
@@ -123,6 +123,11 @@ the actions due. Its actions are:
 - `tick`
 - `fallback`
 - `stop`
+
+`arm` on a running run changes only the budget (`setup.for` or
+`setup.until_time`, from now) and `setup.until`, and journals the change. When
+another setup field differs from its armed value, the plugin refuses the call
+and changes nothing. A grant cannot widen while nobody watches the run.
 
 Code Mode can call `autopilot_status`, and the tick automation calls it.
 
@@ -236,12 +241,17 @@ lines with a random delimiter, marked as untrusted, and the closing line
 at once. Plugin storage keeps only a pointer (`pr`, `sha`, session, nonce,
 prompt hash, manifest hash, start time), never a verdict.
 
-`autopilot_status` (and `autopilot_merge`) resolve each review from the host:
-the session's parent, agent and metadata match; the transcript holds exactly
-one user message and its hash is the prompt's; there is no synthetic message,
-agent switch or later activity; the last idle and the session outcome are
-`succeeded`; and the reviewer's final assistant text, outside any code fence,
-ends in a verdict line naming `sha`. A follow-up message, a failed or
+`autopilot_status` (and `autopilot_merge`) resolve each review from the host.
+A review counts only when all of these hold:
+
+- The session's parent, agent and metadata match.
+- The transcript holds exactly one user message, and its hash is the prompt's.
+- No synthetic message, agent switch or later activity follows.
+- The last idle and the session outcome are `succeeded`.
+- The reviewer's final assistant text, outside any code fence, ends in a
+  verdict line naming `sha`.
+
+A follow-up message, a failed or
 interrupted turn or a verdict for another SHA voids it. A reviewer that is not
 done 30 minutes after the start is interrupted and voided, and so is a reviewer
 whose transcript shows it finished later than that. The verdict line must be the
@@ -389,6 +399,7 @@ gates to cover the lanes, list this extension for every child in pi's
 | Every permission `ask` denied and journaled | pi has no permission rules. A dialog that another extension opens while a run is armed is journaled as a blocker. The plugin cannot answer or close it. |
 | `external_directory` allowed for lane worktrees and the review export | Not needed: pi has no directory permission. |
 | `autopilot_merge` checked by the permission hook | The plugin decides as the hook decides an `ask`. In a running run, `--allow merge` allows the merge, and without it the merge is denied and journaled. Outside a run, the user confirms in a dialog. A session that cannot show one is refused. |
+| `delivery_land` asks through the permission hook, which denies it | Before its own merge dialog, delivery's pi tool asks the plugin on pi's event bus (`srobroek.autopilot.authorize.v1`). In a running run, `--allow merge` allows a landing of a full head with `requireApproval` and `requireGreenChecks` checked and no `setupAutoDelete`, with no dialog, and so lands a merge-queue base that `autopilot_merge` refuses. Any other landing the plugin denies and journals, so no dialog waits on an unattended run. Outside a run delivery asks the user as before. |
 | Re-prompt after a turn that ends in a question | Ported on `agent_settled`, as a plugin message that starts a turn. A turn the user aborted is not re-prompted. |
 | Notice after compaction | Ported on `session_compact`, delivered after the current turn. |
 | Tick automation | pi has no automations. Arming and `/autopilot resume` start the plugin's in-process timer for the lead session. It ticks every 4 minutes and skips while the session is busy. `pi -p` exits after its prompt, so a print-mode run gets no ticks. |

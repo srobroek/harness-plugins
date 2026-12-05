@@ -1764,6 +1764,7 @@ function holdsLane(agent) {
 }
 var EXTERNAL_DIRECTORY = "external_directory";
 var MERGE_ACTION = "autopilot_merge";
+var LAND_ACTION = "delivery_land";
 function ownWorktreeAsk(input) {
   if (input.effect !== "ask" || input.action !== EXTERNAL_DIRECTORY)
     return false;
@@ -1804,6 +1805,15 @@ function grantedMergeAsk(input) {
   const [resource, ...rest] = input.resources;
   return rest.length === 0 && resource !== undefined && /^\d+@[0-9a-f]{40}$/.test(resource);
 }
+function grantedLandAsk(input) {
+  if (input.effect !== "ask" || input.action !== LAND_ACTION || !input.allow.includes("merge"))
+    return false;
+  const [resource, ...rest] = input.resources;
+  if (rest.length !== 0 || resource === undefined || !/^[^\s#@]+#\d+@[0-9a-f]{40}$/.test(resource))
+    return false;
+  const facts = input.facts ?? {};
+  return typeof facts.merge === "string" && facts.setupAutoDelete === false && facts.approvalVerified === true && facts.checksVerified === true;
+}
 var text = (holder, key) => str(holder, key) ?? undefined;
 var MERGE_METHODS = ["squash", "rebase", "merge"];
 function methodRefusal(repo, method) {
@@ -1813,7 +1823,7 @@ function methodRefusal(repo, method) {
   return own(repo, flag) === true ? undefined : `method ${method} is not allowed by the repository (or its settings were unreadable)`;
 }
 function witnessedApproval(witnessed, sha) {
-  return witnessed !== undefined && witnessed.granted && witnessed.approvedSha !== undefined && witnessed.approvedSha.toLowerCase() === sha.toLowerCase();
+  return witnessed?.granted === true && witnessed.approvedSha !== undefined && witnessed.approvedSha.toLowerCase() === sha.toLowerCase();
 }
 function mergeRefusal(input) {
   const sha = input.sha.toLowerCase();
@@ -3631,6 +3641,16 @@ function applySetup(options, setup) {
   }
   return next;
 }
+function fixedSetupChanges(options, setup) {
+  const sameSet = (a, b) => [...new Set(a)].sort().join() === [...new Set(b)].sort().join();
+  const changed = [
+    ["scope", setup.scope !== undefined && setup.scope !== options.scope],
+    ["full", setup.full !== undefined && setup.full !== options.full],
+    ["lanes", setup.lanes !== undefined && setup.lanes !== options.lanes],
+    ["allow", setup.allow !== undefined && !sameSet(setup.allow, options.allow ?? [])]
+  ];
+  return changed.filter(([, differs]) => differs).map(([field]) => field);
+}
 function setupPrompt(runId, invocation, askFallback) {
   const given = JSON.stringify(invocation.options);
   const missing = invocation.missing.length ? invocation.missing.join(", ") : "none";
@@ -4107,19 +4127,29 @@ class Autopilot {
   async#armRun(dir, state, input) {
     const timer = this.host.profile.ticks === "timer";
     if (state.phase === "running") {
-      let current = state;
+      const extended = await this.#extendRun(dir, state, input.setup);
+      if ("error" in extended)
+        return extended;
+      let current = extended.state;
+      const budget = extended.changed ? { deadline: current.deadline === undefined ? null : new Date(current.deadline).toISOString(), until: current.options.until ?? null } : {};
       if (timer) {
-        if (state.tick.kind !== "fallback" || state.tick.token === undefined)
-          current = await dir.writeState(state, { ...state, tick: { kind: "fallback", token: state.tick.token ?? randomUUID5() } });
+        if (current.tick.kind !== "fallback" || current.tick.token === undefined)
+          current = await dir.writeState(current, { ...current, tick: { kind: "fallback", token: current.tick.token ?? randomUUID5() } });
         this.#startFallback(current.sessionID, current.tick.token);
-        return { ok: true, phase: "running", tick: "timer", every: TICK_MS };
+        return { ok: true, phase: "running", tick: "timer", every: TICK_MS, ...budget };
       }
-      if (input.automation_id || state.tick.token === undefined)
-        current = await dir.writeState(state, {
-          ...state,
-          tick: { ...state.tick, token: state.tick.token ?? randomUUID5(), ...input.automation_id ? { kind: "automation", automationId: input.automation_id } : {} }
+      if (input.automation_id || current.tick.token === undefined)
+        current = await dir.writeState(current, {
+          ...current,
+          tick: { ...current.tick, token: current.tick.token ?? randomUUID5(), ...input.automation_id ? { kind: "automation", automationId: input.automation_id } : {} }
         });
-      return { ok: true, phase: "running", automation: automationRequest(current.runId, current.deadline, bindingOf(current)) };
+      return {
+        ok: true,
+        phase: "running",
+        ...budget,
+        automation: automationRequest(current.runId, current.deadline, bindingOf(current)),
+        ...extended.changed && current.tick.automationId ? { next: `The budget changed: delete the tick automation ${current.tick.automationId}, create this one, then call autopilot_status with action "arm" and its automation_id.` } : {}
+      };
     }
     if (state.phase !== "setup")
       return { error: `run is ${state.phase}` };
@@ -4158,6 +4188,46 @@ class Autopilot {
       automation: automationRequest(armed.runId, deadline, bindingOf(armed)),
       next: 'Create the automation with tools.opencode.automation_create(automation), then call autopilot_status with action "arm" and automation_id. If creation fails, call action "fallback". No questions from now on.'
     };
+  }
+  async#extendRun(dir, state, setup) {
+    if (!setup)
+      return { state, changed: false };
+    const armed = state.options;
+    const fixed = fixedSetupChanges(armed, setup);
+    if (setup.ledger !== undefined && setup.ledger.trim() !== "") {
+      const ledger = resolveLedger({ explicit: setup.ledger, scope: state.scope, directory: state.directory }, this.#ledgers);
+      if (!ledger.ok || ledger.ledger !== state.ledger)
+        fixed.push("ledger");
+    }
+    if (fixed.length)
+      return { error: `run ${state.runId} is running: only the budget (for, until_time) and until can change; ${fixed.join(", ")} differ from the armed values. Stop the run and start a new one to change them.` };
+    const options = applySetup(armed, { ...setup.for ? { for: setup.for } : {}, ...setup.until_time ? { until_time: setup.until_time } : {}, ...setup.until !== undefined ? { until: setup.until } : {} });
+    if ("error" in options)
+      return options;
+    const now = this.#now();
+    const budgetGiven = Boolean(setup.for || setup.until_time);
+    const deadline = !budgetGiven ? state.deadline : options.forMs !== undefined ? now + options.forMs : options.untilTime !== undefined ? deadlineAt(options.untilTime, now) : state.deadline;
+    const until = options.until;
+    if (deadline === state.deadline && until === armed.until)
+      return { state, changed: false };
+    const { deadline: _dropped, ...rest } = state;
+    const { forMs: _for, untilTime: _clock, ...kept } = armed;
+    const budget = budgetGiven ? options : armed;
+    const nextOptions = {
+      ...kept,
+      ...until !== undefined ? { until } : {},
+      ...budget.forMs !== undefined ? { forMs: budget.forMs } : {},
+      ...budget.untilTime !== undefined ? { untilTime: budget.untilTime } : {}
+    };
+    const next = { ...rest, options: nextOptions, ...deadline !== undefined ? { deadline } : {} };
+    const written = await dir.writeState(state, next);
+    const when = (at) => at === undefined ? "none" : new Date(at).toISOString();
+    dir.append({
+      ts: new Date(now).toISOString(),
+      type: "action",
+      summary: `budget changed while running: deadline ${when(state.deadline)} -> ${when(deadline)}${until !== armed.until ? `, until ${JSON.stringify(until ?? "")}` : ""}`
+    });
+    return { state: written, changed: true };
   }
   async#beginStop(dir, state, reason) {
     const now = this.#now();
@@ -4345,6 +4415,8 @@ class Autopilot {
   async#autoAllowed(event, state, dir) {
     const asked = { action: event.action, effect: event.effect, resources: event.resources };
     if (grantedMergeAsk({ ...asked, allow: state.options.allow }))
+      return true;
+    if (grantedLandAsk({ ...asked, facts: event.facts, allow: state.options.allow }))
       return true;
     if (event.action === EXTERNAL_DIRECTORY && reviewExportAsk({ ...asked, root: await this.#currentExport(dir), canon: realPath }))
       return true;
@@ -4720,9 +4792,9 @@ class Autopilot {
 
 // plugins/autopilot/shared/tools.ts
 var STATUS_DESCRIPTION = `Autopilot run state: rebuilds it from beads, git, child sessions and the journal, evaluates stop conditions.
-` + 'action "status" (default) reports; "arm" ends setup with the answered values and returns the tick automation to create; ' + '"tick" is what the automation calls; "fallback" starts the in-process timer when automation_create failed; "stop" ends the run, writes summary.md and the handoff bead.';
+` + 'action "status" (default) reports; "arm" ends setup with the answered values and returns the tick automation to create (on a running run it changes only the budget and until); ' + '"tick" is what the automation calls; "fallback" starts the in-process timer when automation_create failed; "stop" ends the run, writes summary.md and the handoff bead.';
 var TIMER_STATUS_DESCRIPTION = `Autopilot run state: rebuilds it from beads, git and the journal, evaluates stop conditions.
-` + 'action "status" (default) reports; "arm" ends setup with the answered values and starts the 4-minute tick; ' + '"tick" is what the tick calls; "fallback" restarts the tick; "stop" ends the run, writes summary.md and the handoff bead.';
+` + 'action "status" (default) reports; "arm" ends setup with the answered values and starts the 4-minute tick (on a running run it changes only the budget and until); ' + '"tick" is what the tick calls; "fallback" restarts the tick; "stop" ends the run, writes summary.md and the handoff bead.';
 var LOG_DESCRIPTION = "Append one validated entry (decision, blocker, issue, ambiguity, stop, progress, action) to the autopilot journal.";
 var MERGE_DESCRIPTION = `Merge one PR at one reviewed head, under --allow merge.
 ` + "Requires green checks and an approval for the exact SHA: an APPROVED review by another account, or a PR comment by the author whose first line is 'VERDICT: APPROVE' and that names the SHA. Merges only if the head is still that SHA.";

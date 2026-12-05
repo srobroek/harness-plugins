@@ -10,6 +10,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { type AutopilotDecision, answerAutopilotAuthorize } from "@srobroek/opencode-lib/autopilot-authorize"
 import type { Warn } from "@srobroek/opencode-lib/host-log"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import { Autopilot, type AutopilotHost, type Deps, type HostStorage, type PermissionEvaluation } from "../shared/autopilot.ts"
@@ -172,6 +173,21 @@ export function setupAutopilotPi(pi: ExtensionAPI, deps: AutopilotPiDeps = {}): 
       return `autopilot could not read its storage, so it cannot tell whether a run is armed (${errorText(error)})`
     }
   }
+
+  /**
+   * Another extension's approval (delivery_land's merge), asked on the event bus before it opens a dialog. A running
+   * run answers as for its own asks: allow what its grants cover, deny and journal the rest. With no run the tool
+   * asks the user itself. Storage that cannot be read denies: an unattended run may be waiting behind it.
+   */
+  answerAutopilotAuthorize(pi.events, async ({ sessionID, action, resources, facts }): Promise<AutopilotDecision> => {
+    const failure = (await refreshed()) ?? unavailable
+    if (failure !== undefined) return { effect: "deny", message: failure }
+    const event: PermissionEvaluation = { sessionID, action, resources, effect: "ask", ...(facts === undefined ? {} : { facts }) }
+    await pilot.evaluate(event)
+    if (event.effect === "allow") return { effect: "allow" }
+    if (event.effect === "deny") return { effect: "deny", message: event.message ?? `autopilot denied ${action}` }
+    return { effect: "none" }
+  })
 
   pi.on("session_start", async (_event, ctx) => {
     track(ctx)
