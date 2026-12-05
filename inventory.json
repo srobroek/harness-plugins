@@ -1412,7 +1412,7 @@
     },
     {
       "name": "docs",
-      "version": "0.5.2",
+      "version": "0.5.3",
       "description": "Library and API documentation MCP servers for OpenCode: Context7, plus the OpenAI developer docs server on request.",
       "category": "development",
       "harnesses": {
