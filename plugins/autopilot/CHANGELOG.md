@@ -1,3 +1,9 @@
+## autopilot [2.1.4](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.3...autopilot--v2.1.4) (2026-12-05)
+
+### Bug Fixes
+
+* **beads:** show the guarded reassign when bd refuses a claim made by this session's old actor ([#346](https://github.com/srobroek/harness-plugins/issues/346)) ([7a87489](https://github.com/srobroek/harness-plugins/commit/7a874897fc80381148ec0aaefe70022323d89229))
+
 ## autopilot [2.1.3](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.2...autopilot--v2.1.3) (2026-12-05)
 
 ### Bug Fixes
