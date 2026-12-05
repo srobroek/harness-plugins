@@ -228,7 +228,7 @@ case "$1" in
     if [ -f "$HOME/noaddr" ]; then printf '{}'; else printf '{"address":"builder/%s","state":"live"}' "$n"; fi ;;
   get)
     d="$HOME/term-$(last "$@")"
-    case "$(raw "$@")" in */*) ;; *) printf '{"address":"builder/%s","state":"live"}' "$(last "$@")"; exit 0 ;; esac
+    case "$(raw "$@")" in */*) ;; *) [ -f "$HOME/getfail" ] && { printf '{"error":"unreachable"}'; exit 1; }; printf '{"address":"builder/%s","state":"live"}' "$(last "$@")"; exit 0 ;; esac
     [ -f "$HOME/getsleep" ] && sleep "$(cat "$HOME/getsleep")"
     if [ -f "$d/killed" ]; then printf '{"state":"finished","exit_code":null,"reason":"killed"}'
     elif [ -f "$d/code" ]; then printf '{"state":"finished","exit_code":%s,"reason":"exited"}' "$(cat "$d/code")"
@@ -238,8 +238,13 @@ case "$1" in
     [ -f "$HOME/screen.json" ] && { cat "$HOME/screen.json"; exit 0; }
     printf '{"complete":true,"how":"screen","text":"%s"}' "$(tr '\\t' ' ' < "$d/raw" | sed 's/$/\\\\n/' | tr -d '\\n')" ;;
   kill) [ -f "$HOME/killfail" ] && { printf '{"error":"nope"}'; exit 1; }
-    d="$HOME/term-$(last "$@")"; touch "$d/killed"; kill "$(cat "$d/pid")" 2>/dev/null; printf '{}' ;;
-  rm) if [ -f "$HOME/rmfail" ]; then printf '{"error":"busy"}'; exit 1; fi; printf '{"removed":"x"}' ;;
+    d="$HOME/term-$(last "$@")"; touch "$d/killed"; kill "$(cat "$d/pid")" 2>/dev/null
+    if [ -f "$HOME/killempty" ]; then printf '{}'; else printf '{"address":"builder/%s","state":"finished","reason":"killed"}' "$(last "$@")"; fi ;;
+  rm) if [ -f "$HOME/rmfail" ]; then printf '{"error":"busy"}'; exit 1; fi
+    if [ -f "$HOME/rmempty" ]; then printf '{}'; exit 0; fi
+    if [ -f "$HOME/rmother" ]; then printf '{"removed":"other"}'; exit 0; fi
+    printf '{"removed":"builder/%s"}' "$(last "$@")" ;;
+  ls) if [ -f "$HOME/lsfile" ]; then n=$(ls -d "$HOME"/term-* | head -1); sed "s/NAME/\${n##*/term-}/g" "$HOME/lsfile"; else printf '{"terminals":[]}'; fi ;;
 esac
 `
   async function withStub<T>(
@@ -373,9 +378,80 @@ esac
         const result = await transport.run("echo ok", [], { timeoutMs: 10_000, long: true })
         expect(result.code).toBe(0)
         expect(result.stdout).toBe("ok\n")
-        expect(result.stderr).toMatch(/remote-workers: the terminal builder\/rw-\S+ was killed but could not be confirmed removed/)
+        expect(result.stderr).toBe("")
+        expect(result.cleanupWarning).toMatch(/^the terminal builder\/rw-\S+ had exited on its own but could not be confirmed removed \(rm failed/)
       },
       { rmfail: "1" },
+    )
+  })
+
+  test("an rm reply that does not name the terminal is not a removal", async () => {
+    for (const flag of ["rmempty", "rmother"]) {
+      await withStub(
+        async (transport) => {
+          const result = await transport.run("echo ok", [], { timeoutMs: 10_000, long: true })
+          expect(result).toMatchObject({ code: 0, stdout: "ok\n" })
+          expect(result.cleanupWarning).toContain("could not be confirmed removed (rm failed: hc did not acknowledge the removal)")
+        },
+        { [flag]: "1" },
+      )
+    }
+  })
+
+  test("a kill reply that does not name the terminal is not a confirmed kill", async () => {
+    await withStub(
+      async (transport) => {
+        const result = await transport.run("sleep 5", [], { timeoutMs: 300, long: true })
+        expect(result.error).toContain("kill failed: hc did not acknowledge it")
+        expect(result.error).toMatch(/had exited on its own/)
+        expect(result.error).not.toMatch(/was killed/)
+      },
+      { killempty: "1" },
+    )
+  })
+
+  test("a successful removal leaves no warning", async () => {
+    await withStub(async (transport) => {
+      const result = await transport.run("echo ok", [], { timeoutMs: 10_000, long: true })
+      expect(result.cleanupWarning).toBeUndefined()
+    })
+  })
+
+  const ls = (machineState: string, terminals: unknown[], machinesFirst = true) =>
+    JSON.stringify(
+      machinesFirst
+        ? { machines: [{ name: "builder", state: machineState }], terminals }
+        : { terminals, machines: [{ name: "builder", state: machineState }] },
+    )
+
+  test("an orphan is found in the terminals of hc ls --all, whatever the key order", async () => {
+    for (const machinesFirst of [true, false]) {
+      await withStub(
+        async (transport, dir) => {
+          const result = await transport.run("sleep 2", [], { timeoutMs: 10_000, long: true })
+          expect(result.error).toMatch(/^hc run returned no terminal address; the terminal builder\/rw-\S+ was killed and removed$/)
+          expect(calls(dir).some((line) => line === "ls --all --json")).toBe(true)
+        },
+        { noaddr: "1", getfail: "1", lsfile: ls("connected", [{ address: "builder/NAME", name: "NAME" }], machinesFirst) },
+      )
+    }
+  })
+
+  test("an unreachable machine's listing is uncertainty, not absence", async () => {
+    await withStub(
+      async (transport) => {
+        const result = await transport.run("sleep 2", [], { timeoutMs: 10_000, long: true })
+        expect(result.error).toMatch(/could not be checked/)
+        expect(result.error).not.toMatch(/was killed/)
+      },
+      { noaddr: "1", getfail: "1", lsfile: ls("disconnected", []) },
+    )
+    await withStub(
+      async (transport) => {
+        const result = await transport.run("sleep 2", [], { timeoutMs: 10_000, long: true })
+        expect(result.error).toMatch(/could not be checked/)
+      },
+      { noaddr: "1", getfail: "1", lsfile: JSON.stringify({ machines: [], other: [] }) },
     )
   })
 
@@ -421,6 +497,33 @@ esac
       await transport.run("true", [], { timeoutMs: 1_000 })
       expect(calls(dir)[0]).toMatch(/^exec /)
     })
+  })
+
+  test("decodeScreen keeps an embedded CR and allows only empty padding after RW-END", () => {
+    const enc = (text: string) => Buffer.from(text).toString("base64")
+    expect(decodeScreen(`RW-OUT\n${enc("a")}\nRW-ERR\nRW-END\n\n`)).toEqual({ stdout: "a", stderr: "" })
+    expect(decodeScreen(`RW-OUT\n${enc("a")}\nRW-ERR\nRW-END\n   \n`).error).toMatch(/after the RW-END/)
+    expect(decodeScreen(`RW-OUT\n${enc("a")}\r\nRW-ERR\nRW-END`).error).toBeDefined()
+    expect(decodeScreen(`RW-OUT\n${enc("a")}\nRW-ERR\nRW-END\r`).error).toMatch(/expected one/)
+  })
+
+  test("only CRLF line endings of the screen are normalized", async () => {
+    const e = (text: string) => Buffer.from(text).toString("base64")
+    await withStub(
+      async (transport) => {
+        const ok = await transport.run("echo hi", [], { timeoutMs: 10_000, long: true })
+        expect(ok).toMatchObject({ code: 0, stdout: "a" })
+      },
+      { "screen.json": screenJson(`RW-OUT\r\n${e("a")}\r\nRW-ERR\r\nRW-END\r\n`) },
+    )
+    await withStub(
+      async (transport) => {
+        const bad = await transport.run("echo hi", [], { timeoutMs: 10_000, long: true })
+        expect(bad.code).toBeNull()
+        expect(bad.error).toMatch(/unreadable output/)
+      },
+      { "screen.json": screenJson(`RW-OUT\n${e("a")}\rX\nRW-ERR\nRW-END\n`) },
+    )
   })
 
   test("decodeScreen reads the markers, and a screen without them is the stderr", () => {

@@ -613,7 +613,7 @@ async function runLong(machine, script, args, options, exec, env, pollMs) {
   const launched = started.error === undefined && started.code === 0 ? parseAddress(started.stdout) : undefined;
   if (launched === undefined) {
     const why = started.error !== undefined ? started.error : started.code !== 0 ? `hc run failed: ${hcError(started)}` : "hc run returned no terminal address";
-    const found = await findTerminal(call, name);
+    const found = await findTerminal(call, machine, name);
     if (typeof found === "string") {
       const note = found === "absent" ? "" : `; whether a terminal named ${name} was left on ${machine} could not be checked`;
       return fail(`${why}${note}`, started.stderr);
@@ -623,7 +623,7 @@ async function runLong(machine, script, args, options, exec, env, pollMs) {
   }
   const address = launched;
   const finish = async (result, kill) => {
-    const cleanup = { killed: !kill, removed: false, notes: [] };
+    const cleanup = { stop: kill ? "unconfirmed" : "exited", removed: false, notes: [] };
     let screen = "";
     let complete = false;
     if (kill)
@@ -631,9 +631,11 @@ async function runLong(machine, script, args, options, exec, env, pollMs) {
     const read = await call(["read", "--json", "--lines", String(READ_LINES), address]);
     const data = read.code === 0 && read.error === undefined ? parseJson(read.stdout) : undefined;
     if (typeof data?.text === "string")
-      screen = data.text.replaceAll("\r", "");
+      screen = data.text.replaceAll(`\r
+`, `
+`);
     complete = data?.complete === true;
-    const removal = await cleanUp(call, address, { kill: false, stopped: kill ? cleanup.killed : true });
+    const removal = await cleanUp(call, address, { kill: false, stopped: kill ? cleanup.stop !== "unconfirmed" : true });
     cleanup.removed = removal.removed;
     cleanup.notes.push(...removal.notes);
     let merged = result;
@@ -645,9 +647,8 @@ async function runLong(machine, script, args, options, exec, env, pollMs) {
     }
     if (kill)
       merged = { ...merged, error: `${merged.error}; ${describeCleanup(address, cleanup)}` };
-    else if (cleanup.notes.length > 0)
-      merged = { ...merged, stderr: `${merged.stderr}remote-workers: ${describeCleanup(address, cleanup)}
-` };
+    else if (cleanup.notes.length > 0 || !cleanup.removed)
+      merged = { ...merged, cleanupWarning: describeCleanup(address, cleanup) };
     return merged;
   };
   let failures = 0;
@@ -678,24 +679,23 @@ async function runLong(machine, script, args, options, exec, env, pollMs) {
     await sleep(Math.min(pollMs, Math.max(0, remaining())), options.signal);
   }
 }
-async function findTerminal(call, name) {
+async function findTerminal(call, machine, name) {
   const got = await call(["get", "--json", name]);
   const direct = got.code === 0 && got.error === undefined ? parseAddress(got.stdout) : undefined;
   if (direct !== undefined)
     return { address: direct };
-  const listed = await call(["ls", "--json"]);
+  const listed = await call(["ls", "--all", "--json"]);
   if (listed.code !== 0 || listed.error !== undefined)
     return "unknown";
-  let data;
-  try {
-    data = JSON.parse(listed.stdout);
-  } catch {
+  const data = parseJson(listed.stdout);
+  if (data === undefined || !Array.isArray(data.terminals))
     return "unknown";
+  if (Array.isArray(data.machines)) {
+    const entry = data.machines.find((row) => isRecord(row) && row.name === machine);
+    if (isRecord(entry) && entry.state !== "connected")
+      return "unknown";
   }
-  const rows = Array.isArray(data) ? data : isRecord(data) ? Object.values(data).find(Array.isArray) : undefined;
-  if (!Array.isArray(rows))
-    return "unknown";
-  for (const row of rows) {
+  for (const row of data.terminals) {
     if (!isRecord(row) || typeof row.address !== "string")
       continue;
     if (row.name === name || row.address === name || row.address.endsWith(`/${name}`))
@@ -703,38 +703,46 @@ async function findTerminal(call, name) {
   }
   return "absent";
 }
+function sameTerminal(reply, address) {
+  return typeof reply === "string" && reply !== "" && (reply === address || address.endsWith(`/${reply}`) || reply.endsWith(`/${address}`));
+}
 async function cleanUp(call, address, options = {}) {
   const notes = [];
-  const ok = (result) => result.code === 0 && result.error === undefined && parseJson(result.stdout) !== undefined;
-  let stopped = options.stopped ?? false;
+  const reply = (result) => result.code === 0 && result.error === undefined ? parseJson(result.stdout) : undefined;
+  let stop = options.stopped === true ? "exited" : "unconfirmed";
   if (options.kill !== false) {
     const killed = await call(["kill", "--json", address]);
-    if (!ok(killed))
-      notes.push(`kill failed: ${hcError(killed)}`);
-    for (let attempt = 0;attempt < 5 && !stopped; attempt++) {
-      const got = await call(["get", "--json", address]);
-      stopped = got.code === 0 && got.error === undefined && parseJson(got.stdout)?.state === "finished";
-      if (!stopped && attempt < 4)
+    const killReply = reply(killed);
+    const acknowledged = sameTerminal(killReply?.address, address);
+    if (!acknowledged)
+      notes.push(`kill failed: ${killReply !== undefined ? "hc did not acknowledge it" : hcError(killed)}`);
+    for (let attempt = 0;attempt < 5 && stop === "unconfirmed"; attempt++) {
+      const info = reply(await call(["get", "--json", address]));
+      if (info?.state === "finished")
+        stop = acknowledged && info.reason === "killed" ? "killed" : "exited";
+      else if (attempt < 4)
         await sleep(200);
     }
-    if (!stopped)
+    if (stop === "unconfirmed")
       notes.push("it was not confirmed stopped");
   }
   if (options.remove === false)
-    return { killed: stopped, removed: false, notes };
-  if (!stopped) {
+    return { stop, removed: false, notes };
+  if (stop === "unconfirmed") {
     notes.push("it was not removed because it was not confirmed stopped");
-    return { killed: false, removed: false, notes };
+    return { stop, removed: false, notes };
   }
-  const removed = await call(["rm", "--json", address]);
-  const removedOk = ok(removed);
+  const gone = await call(["rm", "--json", address]);
+  const goneReply = reply(gone);
+  const removedOk = sameTerminal(goneReply?.removed, address);
   if (!removedOk)
-    notes.push(`rm failed: ${hcError(removed)}`);
-  return { killed: stopped, removed: removedOk, notes };
+    notes.push(`rm failed: ${goneReply !== undefined ? "hc did not acknowledge the removal" : hcError(gone)}`);
+  return { stop, removed: removedOk, notes };
 }
 function describeCleanup(address, cleanup) {
-  const parts = [`the terminal ${address} ${cleanup.killed ? "was killed" : "could not be confirmed killed"}`];
-  if (cleanup.killed)
+  const state = { killed: "was killed", exited: "had exited on its own", unconfirmed: "could not be confirmed killed" }[cleanup.stop];
+  const parts = [`the terminal ${address} ${state}`];
+  if (cleanup.stop !== "unconfirmed")
     parts.push(cleanup.removed ? "and removed" : "but could not be confirmed removed");
   const text = parts.join(" ");
   return cleanup.notes.length === 0 ? text : `${text} (${cleanup.notes.join("; ")})`;
@@ -773,7 +781,7 @@ function decodeScreen(screen) {
   const [o, e, n] = [out[0], err[0], end[0]];
   if (!(o < e && e < n))
     return bad("the RW-OUT, RW-ERR and RW-END lines are out of order");
-  if (lines.slice(n + 1).some((line) => line.trim() !== ""))
+  if (lines.slice(n + 1).some((line) => line !== ""))
     return bad("output after the RW-END line");
   const stdout = decodeBase64(lines.slice(o + 1, e));
   const stderr = decodeBase64(lines.slice(e + 1, n));
@@ -897,7 +905,10 @@ function failure(machine, lines, result) {
     return;
   const error = failed?.values.join("\t") ?? (result.error !== undefined ? `transport: ${result.error}` : `transport: exit ${result.code}${lastLine(result.stderr) ? `: ${lastLine(result.stderr)}` : ""}`);
   const stderr = tail(result.stderr);
-  return { ok: false, machine, error, ...stderr.length > 0 ? { stderr } : {} };
+  return { ok: false, machine, error, ...stderr.length > 0 ? { stderr } : {}, ...warning(result) };
+}
+function warning(result) {
+  return result.cleanupWarning === undefined ? {} : { cleanupWarning: result.cleanupWarning };
 }
 function values(lines, key) {
   return lines.filter((line) => line.key === key).map((line) => line.values.join("\t"));
@@ -934,7 +945,8 @@ async function provision(params, transport, signal) {
     actions: values(lines, "action"),
     setup: values(lines, "setup"),
     beads: value(lines, "beads") === "bootstrapped",
-    warnings: values(lines, "warn")
+    warnings: values(lines, "warn"),
+    ...warning(result)
   };
 }
 async function updateMachine(transport, request, signal) {
@@ -950,7 +962,7 @@ async function updateMachine(transport, request, signal) {
   const failed = failure(transport.machine, lines, result);
   if (failed !== undefined)
     return failed;
-  return { ok: true, machine: transport.machine, updated: values(lines, "updated") };
+  return { ok: true, machine: transport.machine, updated: values(lines, "updated"), ...warning(result) };
 }
 function defaultWorktreeRoot(clone) {
   return `${clone.replace(/\/+$/, "")}.worktrees`;
@@ -1437,12 +1449,13 @@ async function syncGates(remote, home, before, path, signal, update = updateMach
     expected: { hostName: before.hostName, machineId: before.machineId },
     home: { hostName: home.hostName, machineId: home.machineId }
   }, signal);
+  const cleanupWarning = updated.cleanupWarning === undefined ? {} : { cleanupWarning: updated.cleanupWarning };
   if (!updated.ok)
-    return { probe: before, fix: { updated: [], changed: [], error: updated.error } };
+    return { probe: before, fix: { updated: [], changed: [], error: updated.error, ...cleanupWarning } };
   const again = await remote.run(probe_default, [path ?? ""], { timeoutMs: PROBE_TIMEOUT_MS, signal });
   const read = readProbe(again);
   if ("error" in read)
-    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${read.error}` } };
+    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${read.error}`, ...cleanupWarning } };
   const after = read.probe;
   const afterChecks = gateChecks(home, after);
   const changed = [];
@@ -1458,6 +1471,7 @@ async function syncGates(remote, home, before, path, signal, update = updateMach
     fix: {
       updated: updated.updated,
       changed,
+      ...cleanupWarning,
       ...failed(afterChecks) ? { stillBehind: true } : {},
       ...hint === undefined ? {} : { homeBehind: hint },
       ...projectDrift.length === 0 ? {} : { projectDrift }

@@ -346,6 +346,8 @@ export type FixReport = {
   /** The gate checks whose status or detail changed with the update. */
   changed: Change[]
   error?: string
+  /** The update's terminal could not be confirmed removed on the machine; the update's result stands. */
+  cleanupWarning?: string
   /** Set when the machine still differs after the update. */
   stillBehind?: boolean
   /** Project-scope packages that differ: fix does not update them (see {@link PROJECT_DRIFT_HINT}). */
@@ -445,11 +447,12 @@ export async function syncGates(
     },
     signal,
   )
-  if (!updated.ok) return { probe: before, fix: { updated: [], changed: [], error: updated.error } }
+  const cleanupWarning = updated.cleanupWarning === undefined ? {} : { cleanupWarning: updated.cleanupWarning }
+  if (!updated.ok) return { probe: before, fix: { updated: [], changed: [], error: updated.error, ...cleanupWarning } }
   const again = await remote.run(PROBE_SCRIPT, [path ?? ""], { timeoutMs: PROBE_TIMEOUT_MS, signal })
   const read = readProbe(again)
   if ("error" in read)
-    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${read.error}` } }
+    return { probe: before, fix: { updated: updated.updated, changed: [], error: `the probe after the update did not run: ${read.error}`, ...cleanupWarning } }
   const after = read.probe
   const afterChecks = gateChecks(home, after)
   const changed: Change[] = []
@@ -467,6 +470,7 @@ export async function syncGates(
     fix: {
       updated: updated.updated,
       changed,
+      ...cleanupWarning,
       ...(failed(afterChecks) ? { stillBehind: true } : {}),
       ...(hint === undefined ? {} : { homeBehind: hint }),
       ...(projectDrift.length === 0 ? {} : { projectDrift }),

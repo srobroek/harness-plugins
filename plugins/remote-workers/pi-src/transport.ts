@@ -9,7 +9,8 @@
 import { spawn } from "node:child_process"
 
 /** What one command returned. `code` is null when it could not start, timed out or was killed. */
-export type RunResult = { code: number | null; stdout: string; stderr: string; error?: string }
+/** `cleanupWarning` says a cleanup step of a finished long step could not be confirmed; the step's result stands. */
+export type RunResult = { code: number | null; stdout: string; stderr: string; error?: string; cleanupWarning?: string }
 
 /** `long` marks a step that may outlast `hc exec`'s 600 s cap: hcTransport then runs it with `hc run --bg` and polls. */
 export type RunOptions = { timeoutMs: number; signal?: AbortSignal; long?: boolean }
@@ -255,7 +256,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /** What cleaning up a terminal could confirm. */
-type Cleanup = { killed: boolean; removed: boolean; notes: string[] }
+type Cleanup = { stop: "killed" | "exited" | "unconfirmed"; removed: boolean; notes: string[] }
 
 /**
  * Runs a long step on a machine with `hc run --bg`, which has no 600 s cap: starts it, polls `hc get --json`
@@ -298,7 +299,7 @@ async function runLong(
           ? `hc run failed: ${hcError(started)}`
           : "hc run returned no terminal address"
     // The terminal may exist although its reply did not arrive: find it by its name and remove it.
-    const found = await findTerminal(call, name)
+    const found = await findTerminal(call, machine, name)
     if (typeof found === "string") {
       const note = found === "absent" ? "" : `; whether a terminal named ${name} was left on ${machine} could not be checked`
       return fail(`${why}${note}`, started.stderr)
@@ -308,15 +309,16 @@ async function runLong(
   }
   const address = launched
   const finish = async (result: RunResult, kill: boolean): Promise<RunResult> => {
-    const cleanup: Cleanup = { killed: !kill, removed: false, notes: [] }
+    const cleanup: Cleanup = { stop: kill ? "unconfirmed" : "exited", removed: false, notes: [] }
     let screen = ""
     let complete = false
     if (kill) Object.assign(cleanup, await cleanUp(call, address, { remove: false }))
     const read = await call(["read", "--json", "--lines", String(READ_LINES), address])
     const data = read.code === 0 && read.error === undefined ? parseJson(read.stdout) : undefined
-    if (typeof data?.text === "string") screen = data.text.replaceAll("\r", "")
+    // Only CRLF line endings are normalized; a lone \r stays and fails the validation.
+    if (typeof data?.text === "string") screen = data.text.replaceAll("\r\n", "\n")
     complete = data?.complete === true
-    const removal = await cleanUp(call, address, { kill: false, stopped: kill ? cleanup.killed : true })
+    const removal = await cleanUp(call, address, { kill: false, stopped: kill ? cleanup.stop !== "unconfirmed" : true })
     cleanup.removed = removal.removed
     cleanup.notes.push(...removal.notes)
     let merged: RunResult = result
@@ -330,7 +332,7 @@ async function runLong(
       merged = { ...result, stderr: screen }
     }
     if (kill) merged = { ...merged, error: `${merged.error}; ${describeCleanup(address, cleanup)}` }
-    else if (cleanup.notes.length > 0) merged = { ...merged, stderr: `${merged.stderr}remote-workers: ${describeCleanup(address, cleanup)}\n` }
+    else if (cleanup.notes.length > 0 || !cleanup.removed) merged = { ...merged, cleanupWarning: describeCleanup(address, cleanup) }
     return merged
   }
   let failures = 0
@@ -359,26 +361,32 @@ async function runLong(
 
 type CallFn = (argv: string[]) => Promise<RunResult>
 
-/** The terminal called `name`, "absent" when hc lists none by that name, or "unknown" when it could not tell. */
-async function findTerminal(call: CallFn, name: string): Promise<string | { address: string }> {
+/**
+ * The terminal called `name` on `machine`, "absent" when `hc ls --all` lists none by that name, or "unknown" when it
+ * could not tell: the listing failed, has no `terminals` array, or shows the machine not connected.
+ */
+async function findTerminal(call: CallFn, machine: string, name: string): Promise<string | { address: string }> {
   const got = await call(["get", "--json", name])
   const direct = got.code === 0 && got.error === undefined ? parseAddress(got.stdout) : undefined
   if (direct !== undefined) return { address: direct }
-  const listed = await call(["ls", "--json"])
+  const listed = await call(["ls", "--all", "--json"])
   if (listed.code !== 0 || listed.error !== undefined) return "unknown"
-  let data: unknown
-  try {
-    data = JSON.parse(listed.stdout)
-  } catch {
-    return "unknown"
+  const data = parseJson(listed.stdout)
+  if (data === undefined || !Array.isArray(data.terminals)) return "unknown"
+  if (Array.isArray(data.machines)) {
+    const entry = data.machines.find((row) => isRecord(row) && row.name === machine)
+    if (isRecord(entry) && entry.state !== "connected") return "unknown"
   }
-  const rows = Array.isArray(data) ? data : isRecord(data) ? Object.values(data).find(Array.isArray) : undefined
-  if (!Array.isArray(rows)) return "unknown"
-  for (const row of rows) {
+  for (const row of data.terminals) {
     if (!isRecord(row) || typeof row.address !== "string") continue
     if (row.name === name || row.address === name || row.address.endsWith(`/${name}`)) return { address: row.address }
   }
   return "absent"
+}
+
+/** Whether hc's reply names this terminal: the same address, with or without a `machine/` prefix. */
+function sameTerminal(reply: unknown, address: string): boolean {
+  return typeof reply === "string" && reply !== "" && (reply === address || address.endsWith(`/${reply}`) || reply.endsWith(`/${address}`))
 }
 
 /**
@@ -391,32 +399,38 @@ async function cleanUp(
   options: { kill?: boolean; remove?: boolean; stopped?: boolean } = {},
 ): Promise<Cleanup> {
   const notes: string[] = []
-  const ok = (result: RunResult) => result.code === 0 && result.error === undefined && parseJson(result.stdout) !== undefined
-  let stopped = options.stopped ?? false
+  const reply = (result: RunResult) => (result.code === 0 && result.error === undefined ? parseJson(result.stdout) : undefined)
+  let stop: Cleanup["stop"] = options.stopped === true ? "exited" : "unconfirmed"
   if (options.kill !== false) {
+    // hc answers `kill` with the terminal's record; only a reply that names this terminal acknowledges it.
     const killed = await call(["kill", "--json", address])
-    if (!ok(killed)) notes.push(`kill failed: ${hcError(killed)}`)
-    for (let attempt = 0; attempt < 5 && !stopped; attempt++) {
-      const got = await call(["get", "--json", address])
-      stopped = got.code === 0 && got.error === undefined && parseJson(got.stdout)?.state === "finished"
-      if (!stopped && attempt < 4) await sleep(200)
+    const killReply = reply(killed)
+    const acknowledged = sameTerminal(killReply?.address, address)
+    if (!acknowledged) notes.push(`kill failed: ${killReply !== undefined ? "hc did not acknowledge it" : hcError(killed)}`)
+    for (let attempt = 0; attempt < 5 && stop === "unconfirmed"; attempt++) {
+      const info = reply(await call(["get", "--json", address]))
+      if (info?.state === "finished") stop = acknowledged && info.reason === "killed" ? "killed" : "exited"
+      else if (attempt < 4) await sleep(200)
     }
-    if (!stopped) notes.push("it was not confirmed stopped")
+    if (stop === "unconfirmed") notes.push("it was not confirmed stopped")
   }
-  if (options.remove === false) return { killed: stopped, removed: false, notes }
-  if (!stopped) {
+  if (options.remove === false) return { stop, removed: false, notes }
+  if (stop === "unconfirmed") {
     notes.push("it was not removed because it was not confirmed stopped")
-    return { killed: false, removed: false, notes }
+    return { stop, removed: false, notes }
   }
-  const removed = await call(["rm", "--json", address])
-  const removedOk = ok(removed)
-  if (!removedOk) notes.push(`rm failed: ${hcError(removed)}`)
-  return { killed: stopped, removed: removedOk, notes }
+  // hc answers `rm` with {"removed": <address>}; any other reply, even a JSON object, confirms nothing.
+  const gone = await call(["rm", "--json", address])
+  const goneReply = reply(gone)
+  const removedOk = sameTerminal(goneReply?.removed, address)
+  if (!removedOk) notes.push(`rm failed: ${goneReply !== undefined ? "hc did not acknowledge the removal" : hcError(gone)}`)
+  return { stop, removed: removedOk, notes }
 }
 
 function describeCleanup(address: string, cleanup: Cleanup): string {
-  const parts = [`the terminal ${address} ${cleanup.killed ? "was killed" : "could not be confirmed killed"}`]
-  if (cleanup.killed) parts.push(cleanup.removed ? "and removed" : "but could not be confirmed removed")
+  const state = { killed: "was killed", exited: "had exited on its own", unconfirmed: "could not be confirmed killed" }[cleanup.stop]
+  const parts = [`the terminal ${address} ${state}`]
+  if (cleanup.stop !== "unconfirmed") parts.push(cleanup.removed ? "and removed" : "but could not be confirmed removed")
   const text = parts.join(" ")
   return cleanup.notes.length === 0 ? text : `${text} (${cleanup.notes.join("; ")})`
 }
@@ -462,7 +476,8 @@ export function decodeScreen(screen: string): { stdout: string; stderr: string; 
     return bad(`expected one RW-OUT, RW-ERR and RW-END line, found ${out.length}, ${err.length} and ${end.length}`)
   const [o, e, n] = [out[0] as number, err[0] as number, end[0] as number]
   if (!(o < e && e < n)) return bad("the RW-OUT, RW-ERR and RW-END lines are out of order")
-  if (lines.slice(n + 1).some((line) => line.trim() !== "")) return bad("output after the RW-END line")
+  // The terminal pads the screen with empty lines; anything else after the end marker, even spaces, is output.
+  if (lines.slice(n + 1).some((line) => line !== "")) return bad("output after the RW-END line")
   const stdout = decodeBase64(lines.slice(o + 1, e))
   const stderr = decodeBase64(lines.slice(e + 1, n))
   if (stdout === undefined || stderr === undefined) return bad("the output is not valid base64")
