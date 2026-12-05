@@ -41,6 +41,7 @@ describe.skipIf(process.getuid?.() === 0)("installFormulas against the pre-refac
       {
         beadsFile: "not a beads workspace: <root>/repo has no .beads/ (run bd init there first)",
         unwritable: (path, code, copied) => `cannot write formula destination (${code}): ${path}${copied.length > 0 ? `; already copied: ${copied.join(", ")}` : ""}`,
+        unreadable: (path, code) => `shipped formula unreadable (${code}): ${path}`,
       },
     )
     if (process.env.GRID_DUMP) writeFileSync(process.env.GRID_DUMP, mismatches.join("\n"))

@@ -37,6 +37,7 @@ describe.skipIf(process.getuid?.() === 0)("speckit-beads installFormulas against
       {
         beadsFile: "formula destination is not a directory: <root>/repo/.beads/formulas",
         unwritable: (path, code, copied) => `cannot write formula destination (${code}): ${path}${copied.length > 0 ? `; already copied: ${copied.join(", ")}` : ""}`,
+        unreadable: (path, code) => `required formula missing or unsafe: ${path} (${code})`,
       },
     )
     if (process.env.GRID_DUMP) writeFileSync(process.env.GRID_DUMP, mismatches.join("\n"))

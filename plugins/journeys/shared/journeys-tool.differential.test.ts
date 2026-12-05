@@ -61,6 +61,8 @@ describe.skipIf(process.getuid?.() === 0)("journeys installFormulas against the 
       {
         beadsFile: "ERROR not a Beads workspace: <root>/repo",
         unwritable: (path, code, copied) => `ERROR cannot write formula destination: ${path} (${code})${copied.length > 0 ? `; already copied: ${copied.join(", ")}` : ""}`,
+        // Both grid formulas are required ones, so the required wording.
+        unreadable: (path, code) => `ERROR required formula missing or unsafe: ${path} (${code})`,
       },
       sourceReadFirst,
     )

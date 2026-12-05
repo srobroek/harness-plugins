@@ -249,6 +249,8 @@ export type Wording = {
   beadsFile: string
   /** The refusal when a directory or file cannot be written; `copied` are the formulas written before it. */
   unwritable: (path: string, code: string, copied: string[]) => string
+  /** The refusal when a shipped file cannot be read: the new code checks every shipped file before writing. */
+  unreadable: (path: string, code: string) => string
 }
 
 /** What a case did that the wording of a refusal depends on. */
@@ -264,10 +266,10 @@ function rawRefusalMismatch(before: Observed & { raw: true }, text: string, befo
   const written = unwritableTarget(before, context, beforeRoot)
   // With a shipped file unreadable too, the new code refuses that file before writing anything.
   const [unreadable] = unreadableSources(context)
-  if (written !== undefined && unreadable !== undefined)
-    return text.includes("EACCES") && text.includes(unreadable)
-      ? undefined
-      : `old failed writing ${written}; expected a refusal of ${unreadable} (EACCES) but new said ${text}`
+  if (written !== undefined && unreadable !== undefined) {
+    const expected = wording.unreadable(unreadable, "EACCES")
+    return text === expected ? undefined : `old failed writing ${written}; expected ${expected} but new said ${text}`
+  }
   if (written !== undefined) {
     const expected = wording.unwritable(written, before.code, context.copied)
     return text === expected ? undefined : `old failed writing ${written} (${before.code}); expected ${expected} but new said ${text}`
