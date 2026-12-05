@@ -153,6 +153,42 @@ describe("seance_read", () => {
     await cleanup()
   })
 
+  test("the match excerpt never leaks a credential whose Bearer label falls outside the slice", async () => {
+    const base = fixture()
+    const token = "abcdefghijklmnopqrstuvwxyz0123456789SECRETTAIL"
+    const { execute, cleanup } = await setup({
+      ...base,
+      sessions: [...(base.sessions ?? []), session("ses_bear", { title: "Bearer" })],
+      messages: {
+        ...base.messages,
+        ses_bear: [user("go"), assistant(text(`${"filler ".repeat(900)} Authorization: Bearer ${token} MARKERHIT tail`)), idle()],
+      },
+    })
+    for (const needle of ["markerhit", "authorization"]) {
+      const result = await execute({ session: "ses_bear", match: needle }, context)
+      expect(result.content).not.toContain("abcdefghijklmnop")
+      expect(result.content).not.toContain("SECRETTAIL")
+    }
+    await cleanup()
+  })
+
+  test("a small max_chars keeps the match excerpt and the next footer", async () => {
+    const base = fixture()
+    const { execute, cleanup } = await setup({
+      ...base,
+      sessions: [...(base.sessions ?? []), session("ses_fit", { title: "Fit" })],
+      messages: {
+        ...base.messages,
+        ses_fit: [user("go"), assistant(text(`${"filler ".repeat(900)} UNIQUENEEDLE tail`)), idle(), user("go again UNIQUENEEDLE"), assistant(text("x")), idle()],
+      },
+    })
+    const result = await execute({ session: "ses_fit", match: "uniqueneedle", max_chars: 1000 }, context)
+    expect(result.content.length).toBeLessThanOrEqual(1000)
+    expect(result.content).toContain("UNIQUENEEDLE")
+    expect(result.content).toContain("next: from=1")
+    await cleanup()
+  })
+
   test("max_chars bounds the whole text, including a long compaction summary", async () => {
     const base = fixture()
     const { execute, cleanup } = await setup({
