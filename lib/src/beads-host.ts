@@ -122,7 +122,7 @@ function jsonErrors(output: string): string[] {
   return errors
 }
 
-const SAFE_WORD = /^[A-Za-z0-9._\/][A-Za-z0-9._\/:@+=-]*$/
+const SAFE_WORD = /^[A-Za-z0-9._/][A-Za-z0-9._/:@+=-]*$/
 
 const shellWord = (word: string): string => (SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
 

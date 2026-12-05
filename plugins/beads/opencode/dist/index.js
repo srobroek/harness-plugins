@@ -1106,7 +1106,7 @@ function jsonErrors(output) {
   }
   return errors;
 }
-var SAFE_WORD = /^[A-Za-z0-9._\/][A-Za-z0-9._\/:@+=-]*$/;
+var SAFE_WORD = /^[A-Za-z0-9._/][A-Za-z0-9._/:@+=-]*$/;
 var shellWord = (word) => SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 var ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
 var GLOBAL_VALUE_FLAGS = new Set(["--actor", "--database", "--db", "-C", "--directory", "--dolt-auto-commit", "--mem-profile"]);
@@ -7241,9 +7241,9 @@ function shellQuote2(value) {
 var SERVER_MODES = new Set(["server", "shared", "proxied", "proxy", "sql-server", "global"]);
 var EMBEDDED_MODES = new Set(["", "direct", "embedded", "local"]);
 var REMOTE_HOST = String.raw`(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])`;
-var REMOTE_PATH = String.raw`[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*`;
+var REMOTE_PATH = `[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*`;
 var SSH_SCHEME = new RegExp(String.raw`^(?:git\+ssh|ssh)://(?:[A-Za-z0-9._~-]+@)?(${REMOTE_HOST})/(${REMOTE_PATH})$`, "i");
-var SSH_SCP = new RegExp(String.raw`^[A-Za-z0-9._~-]+@(${REMOTE_HOST}):(${REMOTE_PATH})$`);
+var SSH_SCP = new RegExp(`^[A-Za-z0-9._~-]+@(${REMOTE_HOST}):(${REMOTE_PATH})$`);
 async function runCommand(command, timeoutSeconds, env, options = {}) {
   const [name = "", ...args] = command;
   const extra = { command, timeoutSeconds };

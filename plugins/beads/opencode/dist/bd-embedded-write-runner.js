@@ -1129,7 +1129,7 @@ function jsonErrors(output) {
   }
   return errors;
 }
-var SAFE_WORD = /^[A-Za-z0-9._\/][A-Za-z0-9._\/:@+=-]*$/;
+var SAFE_WORD = /^[A-Za-z0-9._/][A-Za-z0-9._/:@+=-]*$/;
 var shellWord = (word) => SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 var ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
 var GLOBAL_VALUE_FLAGS = new Set(["--actor", "--database", "--db", "-C", "--directory", "--dolt-auto-commit", "--mem-profile"]);
