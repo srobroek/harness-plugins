@@ -271,7 +271,7 @@ describe("language detection", () => {
       expect(sample.files).toEqual(["top.ts"])
       expect(sample.partial).toBe("1 directory could not be read")
     } finally {
-      chmodSync(locked, 0o755)
+      chmodSync(locked, 0o755) // check-test-executables: directory permission, not a script
     }
   })
 
