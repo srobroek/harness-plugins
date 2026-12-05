@@ -3,7 +3,7 @@
 
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   type AuthoringProfile,
@@ -60,6 +60,11 @@ function inSkippedDirectory(target: string): boolean {
   return target.split(/[\\/]/).some((segment) => SKIPPED_DIRECTORIES.has(segment))
 }
 
+/** Whether a `relative()` result leaves its base: it is `..`, starts with `..` and a separator, or is absolute. A child named `..skills` stays inside. */
+function leavesBase(rel: string): boolean {
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)
+}
+
 /** The nearest ancestor of `target` that holds a `.git`, or `undefined` when there is none. */
 function repositoryRootOf(target: string, exists: (path: string) => boolean): string | undefined {
   for (let directory = dirname(target); ; directory = dirname(directory)) {
@@ -74,9 +79,9 @@ function repositoryRootOf(target: string, exists: (path: string) => boolean): st
  * above the boundary are trusted, and a target under neither has only its last component checked.
  */
 function followsSymlink(target: string, cwd: string): boolean {
-  const below = (base: string): boolean => !relative(base, target).startsWith("..") && !isAbsolute(relative(base, target))
+  const below = (base: string): boolean => !leavesBase(relative(base, target))
   const base = below(cwd) ? cwd : (repositoryRootOf(target, existsSync) ?? dirname(target))
-  const segments = relative(base, target).split(/[\\/]/).filter(Boolean)
+  const segments = relative(base, target).split(sep).filter(Boolean)
   let current = base
   for (const segment of segments) {
     current = join(current, segment)
@@ -185,7 +190,7 @@ export function lintFiles(
 /** `file` relative to `cwd` when it lies below it, else as given. */
 function shown(file: string, cwd: string): string {
   const rel = relative(cwd, file)
-  return rel === "" || rel.startsWith("..") || isAbsolute(rel) ? file : rel
+  return rel === "" || leavesBase(rel) ? file : rel
 }
 
 /** One finding as one line: `path:line severity rule: message`. */

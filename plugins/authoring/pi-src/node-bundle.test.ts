@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 
 // Starting node and loading the bundle takes about 1 s; allow 30 s on a loaded machine.
 setDefaultTimeout(30_000)
@@ -65,7 +66,16 @@ describe.skipIf(nodeMissing)("the built pi bundle under node", () => {
   test("reports malformed frontmatter as a finding, not a runtime failure", () => {
     const result = lintUnderNode({ "skills/demo/SKILL.md": "---\nname: demo\ndescription: a: b\n---\n" }, ["skills"])
     expect(result.text).toContain("frontmatter is not valid YAML")
+    expect(result.text).toContain("YAML Parse error: Nested mappings are not allowed in compact mappings")
     expect(result.text).not.toContain("Bun")
+    expect(result.details.errors).toBeGreaterThan(0)
+  })
+
+  test("importing the bundle runs no command and exits 0", () => {
+    const run = spawnSync("node", ["--input-type=module", "-e", "await import(process.argv[1])", pathToFileURL(BUNDLE).href], { cwd: tmpdir(), encoding: "utf8" })
+    expect(run.stdout).toBe("")
+    expect(run.stderr.replace(/\(node:\d+\) \[MODULE_TYPELESS_PACKAGE_JSON\][\s\S]*/, "")).toBe("")
+    expect(run.status).toBe(0)
   })
 })
 

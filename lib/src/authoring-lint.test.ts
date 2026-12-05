@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { parseYamlMapping } from "./authoring-lint/markdown.ts"
+import { parseYamlMapping, parseYamlMappingWithPackage } from "./authoring-lint/markdown.ts"
 import {
   AGENT_DESCRIPTION,
   agenticFileKind,
@@ -102,14 +102,24 @@ describe("lintOmpSyntax", () => {
 
 describe("parseYamlMapping", () => {
   test("parses a mapping, takes the last of a duplicate key, and gives {} for a list or an empty text", () => {
-    expect(parseYamlMapping("name: a\nname: b\nsteps: 3\n")).toEqual({ name: "b", steps: 3 })
-    expect(parseYamlMapping("- a\n- b\n")).toEqual({})
-    expect(parseYamlMapping("")).toEqual({})
+    for (const parse of [parseYamlMapping, parseYamlMappingWithPackage]) {
+      expect(parse("name: a\nname: b\nsteps: 3\n")).toEqual({ name: "b", steps: 3 })
+      expect(parse("- a\n- b\n")).toEqual({})
+      expect(parse("")).toEqual({})
+    }
   })
-  test("throws a SyntaxError in the wording the CI scripts print", () => {
+  test("under Bun throws the SyntaxError wording of Bun.YAML.parse that the CI scripts print", () => {
+    expect(typeof Bun).toBe("object")
     expect(() => parseYamlMapping("description: a: b")).toThrow(new SyntaxError("YAML Parse error: Unexpected token"))
     expect(() => parseYamlMapping("name: x\n\tdescription: y")).toThrow("YAML Parse error: Tab characters cannot be used as indentation")
     expect(() => parseYamlMapping('description: "open')).toThrow("YAML Parse error: Unexpected EOF")
+  })
+  test("without Bun throws a SyntaxError with the first line of the yaml package's message", () => {
+    expect(() => parseYamlMappingWithPackage("description: a: b")).toThrow(
+      new SyntaxError("YAML Parse error: Nested mappings are not allowed in compact mappings at line 1, column 14:"),
+    )
+    expect(() => parseYamlMappingWithPackage("name: x\n\tdescription: y")).toThrow("YAML Parse error: Tabs are not allowed as indentation")
+    expect(() => parseYamlMappingWithPackage('description: "open')).toThrow('YAML Parse error: Missing closing "quote')
   })
 })
 

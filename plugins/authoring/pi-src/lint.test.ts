@@ -82,6 +82,16 @@ describe("lintTargets", () => {
     expect(targets).toEqual({ files: [], missing: [], skipped: [], refused: ["skills/linked/SKILL.md", "skills/dir-link", "node_modules"] })
   })
 
+  test("treats a child named ..skills as below cwd, not as outside it", () => {
+    const root = scratch()
+    put(root, "real/demo/SKILL.md", CLEAN_SKILL)
+    put(root, "..plain/demo/SKILL.md", CLEAN_SKILL)
+    symlinkSync(join(root, "real"), join(root, "..skills"))
+    expect(lintTargets(["..skills/demo/SKILL.md"], root).refused).toEqual(["..skills/demo/SKILL.md"])
+    expect(lintTargets(["..plain/demo/SKILL.md"], root).files).toEqual([join(root, "..plain/demo/SKILL.md")])
+    expect(lintTargets(["../outside/SKILL.md"], root).missing).toEqual(["../outside/SKILL.md"])
+  })
+
   test("refuses a named path under a symbolic link below cwd, and under one below its repository root", () => {
     const root = scratch()
     mkdirSync(join(root, ".git"))

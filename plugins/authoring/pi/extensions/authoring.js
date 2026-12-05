@@ -6986,7 +6986,7 @@ import { Type } from "typebox";
 // plugins/authoring/pi-src/lint.ts
 import { existsSync, lstatSync, readdirSync, readFileSync as readFileSync2 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // lib/src/authoring-lint.ts
@@ -7065,17 +7065,19 @@ var $visitAsync = visit.visitAsync;
 
 // lib/src/authoring-lint/markdown.ts
 var FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
-var YAML_ERROR_WORDING = {
-  TAB_AS_INDENT: "Tab characters cannot be used as indentation",
-  MISSING_CHAR: "Unexpected EOF"
-};
-function parseYamlMapping(text) {
+function mappingOf(parsed) {
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+}
+function parseYamlMappingWithPackage(text) {
   const document = $parseDocument(text, { uniqueKeys: false });
   const error = document.errors[0];
   if (error)
-    throw new SyntaxError(`YAML Parse error: ${YAML_ERROR_WORDING[error.code] ?? "Unexpected token"}`);
-  const parsed = document.toJS();
-  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    throw new SyntaxError(`YAML Parse error: ${error.message.split(`
+`)[0]}`);
+  return mappingOf(document.toJS());
+}
+function parseYamlMapping(text) {
+  return typeof Bun === "undefined" ? parseYamlMappingWithPackage(text) : mappingOf(Bun.YAML.parse(text));
 }
 function frontmatterData(text) {
   const match = FRONTMATTER.exec(text.replace(/^\uFEFF/, ""));
@@ -7618,6 +7620,9 @@ function resolveToolPath(path, cwd, home = homedir()) {
 function inSkippedDirectory(target) {
   return target.split(/[\\/]/).some((segment) => SKIPPED_DIRECTORIES.has(segment));
 }
+function leavesBase(rel) {
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
 function repositoryRootOf(target, exists) {
   for (let directory = dirname(target);; directory = dirname(directory)) {
     if (exists(join(directory, REPOSITORY_MARKER)))
@@ -7627,9 +7632,9 @@ function repositoryRootOf(target, exists) {
   }
 }
 function followsSymlink(target, cwd) {
-  const below = (base) => !relative(base, target).startsWith("..") && !isAbsolute(relative(base, target));
+  const below = (base) => !leavesBase(relative(base, target));
   const base = below(cwd) ? cwd : repositoryRootOf(target, existsSync) ?? dirname(target);
-  const segments = relative(base, target).split(/[\\/]/).filter(Boolean);
+  const segments = relative(base, target).split(sep).filter(Boolean);
   let current = base;
   for (const segment of segments) {
     current = join(current, segment);
@@ -7719,7 +7724,7 @@ function lintFiles(files, read = (file) => readFileSync2(file, "utf8"), io = { e
 }
 function shown(file, cwd) {
   const rel = relative(cwd, file);
-  return rel === "" || rel.startsWith("..") || isAbsolute(rel) ? file : rel;
+  return rel === "" || leavesBase(rel) ? file : rel;
 }
 function formatFinding(finding, cwd) {
   return `${shown(finding.file, cwd)}:${finding.line} ${finding.severity} ${finding.rule}: ${finding.message}`;
