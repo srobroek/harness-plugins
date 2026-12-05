@@ -3,8 +3,8 @@
  * behind `LedgerHost`, so tests drive them without a disk.
  */
 
-import { realpathSync, statSync } from "node:fs"
 import { dirname, isAbsolute, join, resolve } from "node:path"
+import { canonicalPath, isLedgerDirectory } from "@srobroek/opencode-lib/beads-ledger"
 import { sessionPinFor } from "@srobroek/opencode-lib/beads-store"
 import { type BoundedRead, readBounded } from "@srobroek/opencode-lib/bounded-read"
 import type { Scope } from "./args.ts"
@@ -109,28 +109,11 @@ export function foreignBead(ledger: string, beadId: string, host: LedgerHost): s
   return `${beadId} belongs to ${routed.ledger}, not this run's ledger ${ledger}`
 }
 
-/** The environment a `bd` run for `ledger` gets: its ledger, whatever the session inherited. */
-export const ledgerEnv = (ledger: string): Record<string, string> => ({ BEADS_DIR: ledger })
-
-const isDir = (path: string): boolean => {
-  try {
-    return statSync(path).isDirectory()
-  } catch {
-    return false
-  }
-}
-
 /** The real file system. */
 export const fsLedgerHost: LedgerHost = {
   sessionLedger: (directory) => sessionPinFor(directory),
-  isLedger: (path) => isAbsolute(path) && isDir(path) && (isDir(join(path, "embeddeddolt")) || readBounded(join(path, "metadata.json")).kind === "text" || readBounded(join(path, "config.yaml")).kind === "text" || readBounded(join(path, "redirect")).kind === "text"),
-  canonical: (path) => {
-    try {
-      return realpathSync(path)
-    } catch {
-      return resolve(path)
-    }
-  },
+  isLedger: isLedgerDirectory,
+  canonical: canonicalPath,
   readRoutes: (ledger) => readBounded(join(ledger, "routes.jsonl")),
   readRedirect: (ledger) => readBounded(join(ledger, "redirect")),
 }

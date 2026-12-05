@@ -43,7 +43,6 @@ import {
   existsSync,
   openSync,
   readFileSync,
-  realpathSync,
   statSync,
   unlinkSync,
   writeSync,
@@ -57,6 +56,7 @@ import {
   globalValue,
   invocationFromArgv,
 } from "./bd-actor-gate.ts"
+import { canonicalPath, isDirectory } from "./beads-ledger.ts"
 import {
   type ParsedCommand,
   type ShellScan,
@@ -489,30 +489,12 @@ function absolute(path: string, cwd: string): string {
   return isAbsolute(path) ? path : resolve(cwd, path)
 }
 
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory()
-  } catch {
-    return false
-  }
-}
-
 /**
- * The canonical spelling of a store path.
- *
- * A symlinked or `..`-laden path names the same database as its resolved form, so
- * without this two spellings would take two locks on one journal.
+ * The canonical spelling of a store path: without it two spellings would take two locks on one
+ * journal.
  */
-function canonical(path: string): string {
-  try {
-    return realpathSync(path)
-  } catch {
-    return resolve(path)
-  }
-}
-
 function canonicalStore(store: string | undefined): string | undefined {
-  return store === undefined ? undefined : canonical(store)
+  return store === undefined ? undefined : canonicalPath(store)
 }
 
 function embedded(store: string): boolean {
@@ -962,7 +944,7 @@ export function planEmbeddedWrites(
         unresolvedWrite = true
         unresolved?.(child)
         refuse(resolved.problem)
-      } else if (resolved.store !== undefined && embeddedStore(resolved.store) && resolved.store !== canonical(shape.store)) {
+      } else if (resolved.store !== undefined && embeddedStore(resolved.store) && resolved.store !== canonicalPath(shape.store)) {
         refuse(
           {
             part: `a runner command holds \`${shape.store}\` while its \`bd ${child.verb}\` writes \`${resolved.store}\``,
