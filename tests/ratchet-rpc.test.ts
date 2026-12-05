@@ -21,7 +21,7 @@ type Msg = { id?: string; type: string; command?: string; success?: boolean; dat
  * Read JSON lines from `reader` until `until` accepts one, the stream ends or `timeoutMs` passes. The deadline
  * interrupts a pending read, so a silent child cannot hold the caller; the read is then cancelled.
  */
-export async function collect(reader: ReadableStreamDefaultReader<Uint8Array>, timeoutMs: number, until: (m: Msg) => boolean): Promise<Msg[]> {
+export async function collect(reader: { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> }, timeoutMs: number, until: (m: Msg) => boolean): Promise<Msg[]> {
   const seen: Msg[] = []
   const decoder = new TextDecoder()
   let buffer = ""
