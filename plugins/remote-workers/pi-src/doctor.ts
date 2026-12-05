@@ -409,6 +409,12 @@ export function sameHostProblem(home: Probe, remote: Probe): string | undefined 
   return undefined
 }
 
+/** Whether the two machines' gate plans differ: the valid plans, or the probes' approximations when either is missing. */
+function gatePlansDiffer(home: Probe, remote: Probe): boolean {
+  const plans = validPlans(home, remote)
+  return (plans === undefined ? diffPlans(home.approximation, remote.approximation) : diffPlans(plans.home, plans.remote)).length > 0
+}
+
 /**
  * Why the update does not run, as the fix report: the gates match, only home is behind, only project
  * packages differ, or the machine is the home host or of unknown identity. Undefined when it runs.
@@ -419,6 +425,9 @@ export function skipUpdate(home: Probe, before: Probe, beforeChecks: readonly Ch
   if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
     return { updated: [], changed: [], homeBehind: homeHint }
   const drift = packageDrift(home, before)
+  const listFailed = home.piListFailed || before.piListFailed
+  if (listFailed && piCheck(home, before).status !== "fail" && !gatePlansDiffer(home, before))
+    return { updated: [], changed: [] }
   const otherFailures = beforeChecks.some((entry) => entry.name !== "packages" && entry.status === "fail")
   if (drift.length > 0 && drift.every((entry) => entry.project) && !otherFailures)
     return { updated: [], changed: [], projectDrift: drift.map((entry) => entry.name), stillBehind: true }

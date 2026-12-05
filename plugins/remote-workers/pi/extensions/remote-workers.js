@@ -1040,7 +1040,7 @@ function parseV2(data) {
     const version = text(entry.version) ?? text(entry.commit);
     if (source === undefined || version === undefined)
       return;
-    packages.push({ source, version });
+    packages.push(typeof entry.filteredOff === "boolean" ? { source, version, filteredOff: entry.filteredOff } : { source, version });
     for (const file of entry.extensions) {
       if (!isRecord2(file))
         return;
@@ -1102,12 +1102,18 @@ function approximatePlan(packages, extensions, settingsKey) {
 function diffPlans(home, machine) {
   const out = [];
   const versions = new Map(machine.packages.map((entry) => [entry.source, entry.version]));
+  const filters = new Map(machine.packages.map((entry) => [entry.source, entry.filteredOff]));
   for (const entry of home.packages) {
     const there = versions.get(entry.source);
     if (there === undefined)
       out.push({ kind: "package", name: entry.source, field: "installed", home: "yes", machine: "no" });
     else if (there !== entry.version)
       out.push({ kind: "package", name: entry.source, field: "version", home: entry.version, machine: there });
+    else {
+      const filtered = filters.get(entry.source);
+      if (entry.filteredOff !== undefined && filtered !== entry.filteredOff)
+        out.push({ kind: "package", name: entry.source, field: "filteredOff", home: String(entry.filteredOff), machine: String(filtered ?? "unknown") });
+    }
   }
   const hashes = new Map(machine.extensions.map((entry) => [`${entry.source}	${entry.path}`, entry.sha256]));
   for (const entry of home.extensions) {
@@ -1489,6 +1495,10 @@ function sameHostProblem(home, remote) {
     return `identity.home: the machine is the home host (${remote.hostName}); remote-workers never updates home`;
   return;
 }
+function gatePlansDiffer(home, remote) {
+  const plans = validPlans(home, remote);
+  return (plans === undefined ? diffPlans(home.approximation, remote.approximation) : diffPlans(plans.home, plans.remote)).length > 0;
+}
 function skipUpdate(home, before, beforeChecks) {
   if (!failed(beforeChecks))
     return { updated: [], changed: [] };
@@ -1496,6 +1506,9 @@ function skipUpdate(home, before, beforeChecks) {
   if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
     return { updated: [], changed: [], homeBehind: homeHint };
   const drift = packageDrift(home, before);
+  const listFailed = home.piListFailed || before.piListFailed;
+  if (listFailed && piCheck(home, before).status !== "fail" && !gatePlansDiffer(home, before))
+    return { updated: [], changed: [] };
   const otherFailures = beforeChecks.some((entry) => entry.name !== "packages" && entry.status === "fail");
   if (drift.length > 0 && drift.every((entry) => entry.project) && !otherFailures)
     return { updated: [], changed: [], projectDrift: drift.map((entry) => entry.name), stillBehind: true };

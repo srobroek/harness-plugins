@@ -228,6 +228,29 @@ describe("project package drift", () => {
   })
 })
 
+describe("pi list failure", () => {
+  const failedList = (text: string) => text.replace(/pkg\t.*\n/, "").replace("probe_done\t1\n", "pi_list\tfailed\nprobe_done\t1\n")
+  const homeWithFailedList = (): Transport => ({
+    machine: "home",
+    run: async () => ok(failedList(probeText()).replace("builder", "home").replace("id-builder", "id-home")),
+  })
+
+  test("a failed home pi list fails the parity check but does not run the updater when versions and plans match", async () => {
+    const updates = recorder()
+    const remote: Transport = { machine: "builder", run: async () => ok(probeText()) }
+    const report = await doctor({ machine: "builder", fix: true }, remote, homeWithFailedList(), { update: updates.update })
+    expect(updates.calls).toEqual([])
+    expect(report.checks.find((entry) => entry.name === "packages")?.status).toBe("fail")
+  })
+
+  test("a failed pi list still lets the updater run on real version drift", async () => {
+    const updates = recorder()
+    const remote: Transport = { machine: "builder", run: async () => ok(probeText({ pi: "1.6.0" })) }
+    await doctor({ machine: "builder", fix: true }, remote, homeWithFailedList(), { update: updates.update })
+    expect(updates.calls.length).toBeGreaterThan(0)
+  })
+})
+
 describe("retired packages", () => {
   const safety = "pkg\tuser\tnpm:@srobroek/pi-safety\t1.0.0\n"
   const withSafety = (text: string) => text.replace("probe_done\t1\n", `${safety}probe_done\t1\n`)
@@ -537,9 +560,19 @@ describe("probe evidence (audit)", () => {
     })
     const plan = parseGatePlan(v2)
     expect(plan?.settingsKey).toBe(true)
-    expect(plan?.packages).toEqual([{ source: "npm:@srobroek/pi-x", version: "1.0.0" }])
+    expect(plan?.packages).toEqual([{ source: "npm:@srobroek/pi-x", version: "1.0.0", filteredOff: false }])
     expect(plan?.extensions).toEqual([{ source: "npm:@srobroek/pi-x", path: "npm:@srobroek/pi-x-0", sha256: "ab" }])
     expect(parseGatePlan(v2.replace('"childGates":true', '"childGates":"yes"'))).toBeUndefined()
+  })
+
+  test("a v2 plan keeps filteredOff and diffPlans compares it", () => {
+    const plan = (filteredOff: boolean) =>
+      parseGatePlan(JSON.stringify({ version: 2, childGates: true, packages: [{ name: "npm:x", version: "1", extensions: [], filteredOff }] }))
+    const home = plan(false)
+    const machine = plan(true)
+    if (home === undefined || machine === undefined) throw new Error("fixture does not parse")
+    expect(diffPlans(home, home)).toEqual([])
+    expect(diffPlans(home, machine)).toEqual([{ kind: "package", name: "npm:x", field: "filteredOff", home: "false", machine: "true" }])
   })
 
   test("a v2 plan piped through the probe is valid", () => {
