@@ -1,6 +1,6 @@
 /** The practices check: the AGENTS.md conventions every shipped plugin follows. */
 
-import { type Finding, objectAt, type PluginSnapshot } from "./model.ts"
+import { type Finding, objectAt, type PluginSnapshot, pluginScope } from "./model.ts"
 
 /** A model id from an older generation than the newest the repo ships. */
 const STALE_MODELS = ["-4-5", "claude-3", "claude-4", "gpt-4", "gpt-5"]
@@ -21,21 +21,9 @@ function exportsMain(manifest: Record<string, unknown>): string | undefined {
   return typeof exports === "string" ? exports : (objectAt(manifest, "exports")["."] as string | undefined)
 }
 
-/**
- * Findings for one plugin. Internal packages that ship no dist bundle (such as lib) are
- * skipped; every other plugin is held to the packaging rules.
- */
-export function checkPractices(plugin: PluginSnapshot): Finding[] {
-  const { name, manifest } = plugin
-  const internal = objectAt(manifest, "opencode-plugins").scope === "internal"
-  if (internal && !exportTargets(manifest).some((target) => target.startsWith("./dist/"))) return []
-  const base = { category: "practices", plugin: name, file: `plugins/${name}/package.json` } as const
-  const findings: Finding[] = []
-  const error = (code: string, message: string, file: string = base.file) =>
-    findings.push({ ...base, severity: "error", code, message, file })
-  const warn = (code: string, message: string, file: string) =>
-    findings.push({ ...base, severity: "warn", code, message, file })
-
+/** The packaging rules for a flat plugin, whose package.json is authored. The harness layout generates its bundle manifest. */
+function checkPackaging(plugin: PluginSnapshot, error: (code: string, message: string) => void): void {
+  const { manifest } = plugin
   if (manifest.private !== true) error("private", 'package.json must set "private": true')
   if (manifest.type !== "module") error("type", 'package.json must set "type": "module"')
   const main = exportsMain(manifest)
@@ -56,9 +44,31 @@ export function checkPractices(plugin: PluginSnapshot): Finding[] {
   for (const hook of ["prepare", "prepack"]) {
     if (hook in scripts) error("lifecycle", `scripts.${hook} is not allowed; the bundle is committed`)
   }
+}
+
+/**
+ * Findings for one plugin. Internal packages that ship no dist bundle (such as lib) are
+ * skipped; every other plugin is held to the packaging rules.
+ */
+export function checkPractices(plugin: PluginSnapshot): Finding[] {
+  const { name, manifest } = plugin
+  const internal = pluginScope(manifest) === "internal"
+  if (internal && !exportTargets(manifest).some((target) => target.startsWith("./dist/"))) return []
+  const base = { category: "practices", plugin: name, file: `plugins/${name}/package.json` } as const
+  const findings: Finding[] = []
+  const error = (code: string, message: string, file: string = base.file) =>
+    findings.push({ ...base, severity: "error", code, message, file })
+  const warn = (code: string, message: string, file: string) =>
+    findings.push({ ...base, severity: "warn", code, message, file })
+
+  if (plugin.layout === "flat") checkPackaging(plugin, error)
 
   const sources = plugin.src
-  if (sources.some((file) => LIB_IMPORT.test(file.text)) && objectAt(manifest, "devDependencies")["@srobroek/opencode-lib"] !== "workspace:*") {
+  if (
+    plugin.layout === "flat" &&
+    sources.some((file) => LIB_IMPORT.test(file.text)) &&
+    objectAt(manifest, "devDependencies")["@srobroek/opencode-lib"] !== "workspace:*"
+  ) {
     error("lib-dep", '@srobroek/opencode-lib must be a "workspace:*" devDependency')
   }
 
@@ -66,7 +76,7 @@ export function checkPractices(plugin: PluginSnapshot): Finding[] {
   const ids = sources.flatMap((file) => [...file.text.matchAll(/["'`](srobroek\.[a-z0-9-]+)["'`]/g)].map((m) => m[1] as string))
   if (ids.length === 0) error("plugin-id-missing", 'no "srobroek.<name>" id literal in src/')
   else if (!ids.includes(`srobroek.${name}`))
-    error("plugin-id", `plugin id ${ids[0]} must be srobroek.${name}`, `plugins/${name}/src`)
+    error("plugin-id", `plugin id ${ids[0]} must be srobroek.${name}`, plugin.layout === "flat" ? `plugins/${name}/src` : `plugins/${name}/opencode/src`)
 
   const prefix = `${name.replaceAll("-", "_")}_`
   for (const file of sources) {

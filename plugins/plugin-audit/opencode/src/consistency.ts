@@ -1,6 +1,6 @@
 /** The consistency check: what must agree across plugins, and what each plugin must ship next to its code. */
 
-import { type Finding, objectAt, REPO, type RepoSnapshot, ROOT } from "./model.ts"
+import { type Finding, objectAt, pluginScope, REPO, type RepoSnapshot, ROOT } from "./model.ts"
 
 const SCOPES = ["global", "project", "internal"]
 
@@ -20,14 +20,14 @@ export function checkConsistency(repo: RepoSnapshot): Finding[] {
   const base = { category: "consistency" as const }
 
   for (const plugin of repo.plugins) {
-    const scope = objectAt(plugin.manifest, "opencode-plugins").scope
+    const scope = pluginScope(plugin.manifest)
     if (typeof scope !== "string" || !SCOPES.includes(scope)) {
       findings.push({
         ...base,
         plugin: plugin.name,
         severity: "error",
         code: "scope-missing",
-        message: `"opencode-plugins".scope must be one of ${SCOPES.join(", ")}`,
+        message: `"agent-plugins".scope (or "opencode-plugins".scope) must be one of ${SCOPES.join(", ")}`,
         file: `plugins/${plugin.name}/package.json`,
       })
     }
@@ -42,8 +42,9 @@ export function checkConsistency(repo: RepoSnapshot): Finding[] {
     }
   }
 
+  // The harness layout generates each bundle's peer range, so only flat manifests declare one to compare.
   const peers = variants(
-    repo.plugins.map((plugin) => ({
+    repo.plugins.filter((plugin) => plugin.layout === "flat").map((plugin) => ({
       plugin: plugin.name,
       spec: String(objectAt(plugin.manifest, "peerDependencies")["@opencode/plugin"] ?? "(none)"),
     })),

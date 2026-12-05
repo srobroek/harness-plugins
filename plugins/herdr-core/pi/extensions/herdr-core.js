@@ -232,11 +232,16 @@ async function closeInspector(hc, context) {
   fs.rmSync(bindingPath(context.target.asyncDir, context.target.index), { force: true });
   return result(showing ? `Closed the hc side terminal ${binding.terminal} for ${label(context.target)}. The subagent run was not stopped.` : `The hc side terminal ${binding.terminal} shows another run, so it stays open; removed the binding for ${label(context.target)}.`);
 }
+function execHcStderr(stderr, error) {
+  if (stderr || !error)
+    return stderr;
+  return error.message.slice(0, 1000);
+}
 function execHc(bin = "hc", timeoutMs = 15000) {
   return (args, signal) => new Promise((resolve) => {
     execFile(bin, args, { timeout: timeoutMs, signal, maxBuffer: 4 * 1024 * 1024, env: process.env }, (error, stdout, stderr) => {
       const code = error ? typeof error.code === "number" ? error.code : null : 0;
-      resolve({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? (error ? error.message : "")) });
+      resolve({ code, stdout: String(stdout ?? ""), stderr: execHcStderr(String(stderr ?? ""), error) });
     });
   });
 }
@@ -251,13 +256,17 @@ const start = (t) => {
   seq = t.seq; banner(t);
   const c = spawn(t.executable, t.argv, { cwd: t.cwd, stdio: "inherit" });
   child = c;
-  c.on("error", (e) => { process.stdout.write("Inspector failed to start: " + e.message + "\n"); });
-  c.on("exit", (code, signal) => {
+  const settle = (how) => {
     if (child !== c) return;
     child = null;
     if (pending) { const next = pending; pending = null; start(next); return; }
-    process.stdout.write("\n\x1b[2mInspector ended (" + (signal ?? "exit " + code) + "). Waiting for the next inspect; Ctrl+C closes this pane.\x1b[0m\n");
+    process.stdout.write("\n\x1b[2mInspector ended (" + how + "). Waiting for the next inspect; Ctrl+C closes this pane.\x1b[0m\n");
+  };
+  c.on("error", (e) => {
+    process.stdout.write("Inspector failed to start: " + e.message + "\n");
+    if (c.pid === undefined) settle("did not start");
   });
+  c.on("exit", (code, signal) => settle(signal ?? "exit " + code));
 };
 const tick = () => {
   const t = read();

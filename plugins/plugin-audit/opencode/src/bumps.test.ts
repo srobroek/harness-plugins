@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { checkBumps, releaseTag } from "./bumps.ts"
+import { checkBumps, releasedVersion, releaseTag } from "./bumps.ts"
 import { plugin, repo } from "./test-fixtures.ts"
 
 const config = { packages: { "plugins/demo": {}, "plugins/lib": {} } }
@@ -58,5 +58,14 @@ describe("checkBumps", () => {
       expect.objectContaining({ severity: "info", code: "tag-missing", message: expect.stringContaining("demo--v0.2.0") }),
     ])
     expect(checkBumps(repo(base), new Map())).toEqual([])
+  })
+
+  test("a semantic-release repository takes the package version as released and has no manifest to miss", () => {
+    const demo = plugin("demo", { version: "0.2.0" }, { layout: "harness" })
+    const base = repo({ plugins: [demo], releaseTool: "semantic-release" })
+    expect(releasedVersion(base, demo)).toBe("0.2.0")
+    expect(checkBumps(base, new Map([["demo", 3]]))).toEqual([
+      expect.objectContaining({ severity: "info", code: "unreleased", message: expect.stringContaining("demo--v0.2.0") }),
+    ])
   })
 })

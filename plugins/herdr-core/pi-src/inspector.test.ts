@@ -7,6 +7,7 @@ import {
   bindingPath,
   createHcInspector,
   defaultStateDir,
+  execHc,
   type Hc,
   type HcResult,
   HOST_SOURCE,
@@ -228,5 +229,40 @@ describe("the side terminal's host loop", () => {
     } finally {
       host.kill("SIGTERM")
     }
+  })
+
+  test("starts the next target after one failed to spawn", async () => {
+    const dir = join(root, "host-spawn-failure")
+    mkdirSync(dir)
+    const file = join(dir, "target.json")
+    const target = (seq: string, executable: string, argv: string[]) =>
+      writeFileSync(file, JSON.stringify({ seq, runId: seq, cwd: dir, executable, argv }))
+    target("A", join(dir, "no-such-inspector"), [])
+
+    const host = spawn("node", ["--input-type=module", "-e", HOST_SOURCE, file], { stdio: ["ignore", "pipe", "pipe"] })
+    let out = ""
+    host.stdout.on("data", (d) => {
+      out += String(d)
+    })
+    const until = async (text: string) => {
+      const deadline = Date.now() + 10_000
+      while (!out.includes(text) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
+      return out.includes(text)
+    }
+    try {
+      expect(await until("Inspector failed to start")).toBe(true)
+      target("B", "node", ["-e", "console.log('inspector-B')"])
+      expect(await until("inspector-B")).toBe(true)
+    } finally {
+      host.kill("SIGTERM")
+    }
+  })
+})
+
+describe("execHc", () => {
+  test("reports why a missing binary did not run", async () => {
+    const result = await execHc(join(root, "no-such-hc"))(["get"])
+    expect(result.code).toBeNull()
+    expect(result.stderr).toContain("ENOENT")
   })
 })

@@ -10,9 +10,16 @@ categories:
 - `practices`: the packaging and naming conventions in AGENTS.md, exact version pins in skills, and
   shipped agents on an older model generation.
 - `bumps`: `package.json` versions that disagree with `.release-please-manifest.json`, plugins missing
-  from the release-please files, and commits since each release tag.
+  from the release-please files, and commits since each release tag. A repository that releases with
+  semantic-release (a `release.config.*` file, no release-please files) takes each plugin's
+  `package.json` version as released.
 - `consistency`: a missing scope, README, CHANGELOG or tests, and the `@opencode/plugin` peer range
   or a devDependency pinned differently across plugins.
+
+It reads two layouts. In the harness layout (this repository) a plugin's OpenCode bundle sits in
+`plugins/<name>/opencode/` with the scope in `agent-plugins.scope`; plugins that ship no `opencode/`
+directory are skipped, and the packaging rules for the generated bundle manifest are not applied. In
+the flat layout, `src/`, `skills/` and `agents/` sit in the plugin directory.
 
 ## Install
 
