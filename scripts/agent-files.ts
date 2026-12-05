@@ -19,10 +19,4 @@ export function isTranslatedAgentFile(name: string): boolean {
   return TRANSLATED_AGENT_SUFFIXES.some((suffix) => name.endsWith(suffix))
 }
 
-/**
- * A common file's two names: plain (`x.md`), which harness-kit copies into every harness tree, and
- * its OpenCode variant (`x.opencode.md`), which only the OpenCode tree gets, under the plain name.
- */
-export function openCodeForms(file: string): [plain: string, openCode: string] {
-  return [file, file.replace(/(\.[^./]+)$/, ".opencode$1")]
-}
+export { openCodeForms } from "../lib/src/authoring-lint/markdown.ts"

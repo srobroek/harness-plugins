@@ -3,8 +3,8 @@
  * Keep what our plugins add to every model request small. Fails when:
  *
  * - a tool's first description line runs past TOOL_FIRST_LINE characters (Code Mode
- *   lists only that line, cut at 120), or its input schema past SCHEMA characters
- *   (CODEMODE_SCHEMA for a Code Mode tool, whose schema reaches the model only through
+ *   lists only that line, cut at 120), or its input schema past TOOL_SCHEMA characters
+ *   (CODEMODE_TOOL_SCHEMA for a Code Mode tool, whose schema reaches the model only through
  *   `search` or as a catalog signature, never in every request);
  * - a tool opts out of Code Mode (`codemode: false`) without a
  *   `check-descriptions: direct <reason>` comment in the plugin's source;
@@ -14,7 +14,8 @@
  *   CONTEXT_BLOCK characters.
  *
  * Tools are read by running each plugin's `setup` against the in-memory fake context, so
- * no host, model or network is involved; everything else is read from the files.
+ * no host, model or network is involved; everything else is read from the files. The per-file
+ * rules live in `lib/src/authoring-lint/descriptions.ts`; this script walks the plugins.
  *
  *   bun scripts/check-descriptions.ts
  */
@@ -22,16 +23,19 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import {
+  type Finding as LintFinding,
+  lintAgentDescription,
+  lintContextBlock,
+  lintSkillDescription,
+  lintTool,
+  type ToolInfo,
+} from "../lib/src/authoring-lint.ts"
 import { parseSkillFile } from "../lib/src/skill-files.ts"
 import { createFakeContext } from "../lib/src/testing.ts"
 import { isTranslatedAgentFile, openCodeForms } from "./agent-files.ts"
 
-export const TOOL_FIRST_LINE = 120
-const SCHEMA = 1500
-const CODEMODE_SCHEMA = 3000
-export const SKILL_DESCRIPTION = 160
-export const AGENT_DESCRIPTION = 150
-export const CONTEXT_BLOCK = 1000
+export { AGENT_DESCRIPTION, CONTEXT_BLOCK, SKILL_DESCRIPTION, TOOL_FIRST_LINE, type ToolInfo } from "../lib/src/authoring-lint.ts"
 
 /** Findings that are accepted for now, by `<kind>:<name>`, each with the reason. */
 const EXEMPT: Record<string, string> = {
@@ -43,70 +47,27 @@ const DIRECT_COMMENT = /check-descriptions:\s*direct\s+\S/
 
 export type Finding = { key: string; where: string; reason: string }
 
-export type ToolInfo = {
-  name: string
-  description?: unknown
-  input?: unknown
-  options?: { codemode?: boolean }
-}
+const keyed = (key: string, findings: LintFinding[]): Finding[] =>
+  findings.map((finding) => ({ key, where: finding.file, reason: finding.message }))
 
 /** Findings for one registered tool. `direct` says the plugin source justifies `codemode: false`. */
 export function checkTool(plugin: string, tool: ToolInfo, direct: boolean): Finding[] {
-  const key = `tool:${tool.name}`
-  const where = `plugins/${plugin} tool ${tool.name}`
-  const findings: Finding[] = []
-  const first = String(tool.description ?? "").split("\n", 1)[0]?.trim() ?? ""
-  if (first.length > TOOL_FIRST_LINE)
-    findings.push({
-      key,
-      where,
-      reason: `first description line is ${first.length} characters (max ${TOOL_FIRST_LINE}); move detail to later lines`,
-    })
-  const schema = JSON.stringify(tool.input ?? {}).length
-  const limit = tool.options?.codemode === false ? SCHEMA : CODEMODE_SCHEMA
-  if (schema > limit)
-    findings.push({ key, where, reason: `input schema is ${schema} characters (max ${limit}); trim property descriptions` })
-  if (tool.options?.codemode === false && !direct)
-    findings.push({
-      key,
-      where,
-      reason: "codemode: false puts the full schema in every request; justify it with a `check-descriptions: direct <reason>` comment",
-    })
-  return findings
+  return keyed(`tool:${tool.name}`, lintTool(`plugins/${plugin} tool ${tool.name}`, tool, direct))
 }
 
 /** Findings for one `SKILL.md`. */
 export function checkSkill(file: string, text: string): Finding[] {
-  const skill = parseSkillFile(text)
-  const length = skill.description?.length ?? 0
-  return length > SKILL_DESCRIPTION
-    ? [{ key: `skill:${skill.name}`, where: file, reason: `description is ${length} characters (max ${SKILL_DESCRIPTION})` }]
-    : []
+  return keyed(`skill:${parseSkillFile(text).name}`, lintSkillDescription(file, text))
 }
-
-const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
 
 /** Findings for one agent file. */
 export function checkAgent(file: string, text: string): Finding[] {
-  const data = Bun.YAML.parse(FRONTMATTER.exec(text.replace(/^\uFEFF/, ""))?.[1] ?? "") as { description?: unknown } | null
-  const length = typeof data?.description === "string" ? data.description.length : 0
-  return length > AGENT_DESCRIPTION
-    ? [{ key: `agent:${path.basename(file, ".md")}`, where: file, reason: `description is ${length} characters (max ${AGENT_DESCRIPTION})` }]
-    : []
+  return keyed(`agent:${path.basename(file, ".md")}`, lintAgentDescription(file, text))
 }
 
 /** Findings for one context-hook instructions block. */
 export function checkBlock(plugin: string, name: string, text: string): Finding[] {
-  const length = text.trim().length
-  return length > CONTEXT_BLOCK
-    ? [
-        {
-          key: `block:${plugin}/${name}`,
-          where: `plugins/${plugin}/opencode/instructions/${name}`,
-          reason: `context block is ${length} characters (max ${CONTEXT_BLOCK}); move detail into a skill`,
-        },
-      ]
-    : []
+  return keyed(`block:${plugin}/${name}`, lintContextBlock(`plugins/${plugin}/opencode/instructions/${name}`, text))
 }
 
 /** Drop the exempt findings, and report an exemption that no longer matches a finding. */
