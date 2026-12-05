@@ -97,7 +97,7 @@ The Pi agents load these required companion packages in their child sessions:
 
 Install the required Pi packages: `pi-lens`, `pi-web-access`, `@srobroek/pi-code-quality`, `@srobroek/pi-repomix`, `@srobroek/pi-dep-update`, and `@srobroek/pi-whats-new`. Configure the `context7` Pi MCP server in `~/.pi/agent/mcp.json`.
 
-Pi-lens keeps `ast_grep_search` and `ast_grep_outline` inactive until `pi_lens_activate_tools` runs; activation takes effect on the next turn. Agents carry no `tools` allowlist, so a child's tool selection is unset (Pi's configured defaults plus the extensions it loads explicitly); ambient MCP servers reach only runner-launched (background) children, and `mcp:context7` is no longer selected (harness-plugins-pous.6).
+Pi-lens keeps `ast_grep_search` and `ast_grep_outline` inactive until `pi_lens_activate_tools` runs; activation takes effect on the next turn. Agents carry no `tools` allowlist, so a child's tool selection is unset (Pi's configured defaults plus the extensions it loads explicitly); `mcp.json` servers such as `context7` reach a child with omitted `tools`, while servers an ambient parent extension registers reach only runner-launched (background) children. `mcp:context7` is no longer selected; an explicit `tools` override must name it (verified in harness-plugins-pous.6).
 
 These agents are read-only by prompt instruction, not by tool restriction. To get a review or challenge as a file, pass the `output` option of the `subagent` call: pi-subagents saves the agent's final reply to that path. Give an absolute path for a file in the project; pi-subagents puts a relative `output` path under the run's artifact directory.
 

@@ -288,3 +288,58 @@ describe("the status tool", () => {
     expect(await pi.call("write", { path: "src/a.ts" })).toBeUndefined()
   })
 })
+
+describe("/mode narrowing versus agent tool inheritance (extension isolation)", () => {
+  // `/mode` narrows only the session it runs in: `setActiveTools` and the guard state live in that session's
+  // extension instance. A child is a separate session with its own instance and its own, empty branch, so it
+  // takes its tools from its agent definition and Pi's defaults, never from the parent's narrowed list.
+  // These tests pin the extension's isolation. They cannot show that pi-subagents does not copy the parent's
+  // active tools into a child: no cheap seam launches a real child here.
+  test("a child of a /mode session keeps the full tool set and no guard when its agent is not a mode agent", async () => {
+    const parent = fakePi()
+    await parent.mode("refactor")
+    expect(parent.active()).toEqual([...MODE_TOOLS.refactor])
+    expect(await parent.call("write", { path: "src/a.test.ts" })).toMatchObject({ block: true })
+
+    const child = fakePi({ prompt: '<active_agent name="coder"/>', parent: "/s/root.jsonl" })
+    await child.emit("session_start")
+    await child.emit("before_agent_start")
+    expect(child.active()).toEqual(USER_TOOLS)
+    expect(await child.call("ast_grep_replace", {})).toBeUndefined()
+    expect(await child.call("write", { path: "src/a.test.ts" })).toBeUndefined()
+  })
+
+  test("a mode agent's child runs as its own mode, not the parent's, and its tool list is not narrowed", async () => {
+    const parent = fakePi()
+    await parent.mode("refactor")
+
+    const child = fakePi({ prompt: '<active_agent name="debug"/>', parent: "/s/root.jsonl" })
+    await child.emit("session_start")
+    await child.emit("before_agent_start")
+    // Only the status tool is added; the tools stay what the child was launched with.
+    expect(child.active()).toEqual([...USER_TOOLS, STATUS_TOOL])
+    // The guard, not the active list, bounds the child: a tool outside MODE_TOOLS is refused and an allowed one passes.
+    expect(MODE_TOOLS.debug).not.toContain("ast_grep_replace")
+    expect(await child.call("ast_grep_replace", {})).toEqual({ block: true, reason: "`ast_grep_replace` is not available in Debug mode" })
+    // Debug may write scratch, which Refactor (the parent's mode) may not.
+    expect(await child.call("write", { path: join(scratch, "a.ts") })).toBeUndefined()
+    expect(await parent.call("write", { path: join(scratch, "a.ts") })).toMatchObject({ block: true })
+  })
+
+  test("/mode off gives the parent its tools back and leaves a child unaffected", async () => {
+    const parent = fakePi()
+    const child = fakePi({ prompt: '<active_agent name="coder"/>', parent: "/s/root.jsonl" })
+    await parent.mode("concept")
+    await parent.mode("off")
+    expect(parent.active()).toEqual(USER_TOOLS)
+    expect(child.active()).toEqual(USER_TOOLS)
+  })
+
+  test("the mode agents carry no tools list, so MODE_TOOLS is not an agent allowlist", () => {
+    for (const id of ["debug", "refactor", "concept"] as const) {
+      const file = readFileSync(join(import.meta.dir, "..", "common", "agents", `${id}.pi.md`), "utf8")
+      const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(file)?.[1] ?? ""
+      expect(frontmatter).not.toMatch(/^tools:/m)
+    }
+  })
+})
