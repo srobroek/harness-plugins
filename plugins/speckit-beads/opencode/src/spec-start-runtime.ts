@@ -152,11 +152,14 @@ export async function runSpecStart(
     }
     let stdout = ""
     let stderr = ""
-    child.stdout.on("data", (bytes) => {
-      stdout += bytes.toString()
+    // One decoder per stream, so a character split across two chunks stays whole.
+    child.stdout.setEncoding("utf8")
+    child.stderr.setEncoding("utf8")
+    child.stdout.on("data", (text: string) => {
+      stdout += text
     })
-    child.stderr.on("data", (bytes) => {
-      stderr += bytes.toString()
+    child.stderr.on("data", (text: string) => {
+      stderr += text
     })
     child.on("error", (error) => {
       settle()
