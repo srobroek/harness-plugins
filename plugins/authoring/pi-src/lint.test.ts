@@ -61,7 +61,7 @@ describe("lintTargets", () => {
     put(root, "node_modules/pkg/skills/other/SKILL.md", BROKEN_SKILL)
     put(root, ".git/rules/x.md", "# x\n")
     put(root, "docs/notes.md", "# notes\n")
-    expect(lintTargets([root], "/").files).toEqual([steering, skill].sort())
+    expect(lintTargets([root], root).files).toEqual([steering, skill].sort())
   })
 
   test("reports missing paths and named files that are not agentic", () => {
@@ -80,6 +80,33 @@ describe("lintTargets", () => {
     symlinkSync(join(root, "real"), join(root, "skills/dir-link"))
     const targets = lintTargets(["skills/linked/SKILL.md", "skills/dir-link", "node_modules"], root)
     expect(targets).toEqual({ files: [], missing: [], skipped: [], refused: ["skills/linked/SKILL.md", "skills/dir-link", "node_modules"] })
+  })
+
+  test("refuses a named path under a symbolic link below cwd, and under one below its repository root", () => {
+    const root = scratch()
+    mkdirSync(join(root, ".git"))
+    put(root, "real/demo/SKILL.md", CLEAN_SKILL)
+    symlinkSync(join(root, "real"), join(root, "linked-skills"))
+    const named = ["linked-skills/demo/SKILL.md", "linked-skills/demo", "linked-skills"]
+    expect(lintTargets(named, root)).toEqual({ files: [], missing: [], skipped: [], refused: named })
+    const outside = scratch()
+    expect(lintTargets([join(root, named[0] as string)], outside).refused).toEqual([join(root, named[0] as string)])
+    expect(lintTargets(["real/demo/SKILL.md"], root).files).toEqual([join(root, "real/demo/SKILL.md")])
+  })
+
+  test("refuses a named path with a .git or node_modules component, even when it is not the last", () => {
+    const root = scratch()
+    put(root, "node_modules/pkg/skills/other/SKILL.md", BROKEN_SKILL)
+    put(root, ".git/skills/hook/SKILL.md", BROKEN_SKILL)
+    const named = ["node_modules/pkg/skills", "node_modules/pkg/skills/other/SKILL.md", ".git/skills/hook/SKILL.md"]
+    expect(lintTargets(named, root)).toEqual({ files: [], missing: [], skipped: [], refused: named })
+  })
+
+  test("auto-lint still follows a symbolic link", () => {
+    const root = scratch()
+    put(root, "real/demo/SKILL.md", CLEAN_SKILL)
+    symlinkSync(join(root, "real"), join(root, "linked-skills"))
+    expect(autoLintFiles("write", { path: "linked-skills/demo/SKILL.md" }, false, root)).toEqual([join(root, "linked-skills/demo/SKILL.md")])
   })
 
   test.skipIf(process.platform === "win32")("refuses a named FIFO with a recognised name, so the lint never reads it", () => {

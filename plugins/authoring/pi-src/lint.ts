@@ -3,7 +3,7 @@
 
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   type AuthoringProfile,
@@ -14,6 +14,9 @@ import {
 } from "@srobroek/opencode-lib/authoring-lint"
 import { loadPiPluginSettings } from "@srobroek/opencode-lib/pi-settings"
 import { writeTargets } from "@srobroek/opencode-lib/tool-targets"
+
+/** The marker of a repository root: the nearest ancestor holding it bounds the profile lookup and the symlink check. */
+const REPOSITORY_MARKER = ".git"
 
 /** Directories a directory walk never enters: version control and installed dependencies hold no authored assets. */
 export const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([".git", "node_modules"])
@@ -52,10 +55,41 @@ export type LintTargets = {
   refused: string[]
 }
 
+/** Whether `target` has a `SKIPPED_DIRECTORIES` name as any of its path components. */
+function inSkippedDirectory(target: string): boolean {
+  return target.split(/[\\/]/).some((segment) => SKIPPED_DIRECTORIES.has(segment))
+}
+
+/** The nearest ancestor of `target` that holds a `.git`, or `undefined` when there is none. */
+function repositoryRootOf(target: string, exists: (path: string) => boolean): string | undefined {
+  for (let directory = dirname(target); ; directory = dirname(directory)) {
+    if (exists(join(directory, REPOSITORY_MARKER))) return directory
+    if (dirname(directory) === directory) return undefined
+  }
+}
+
+/**
+ * Whether `target` or one of its ancestors below the boundary is a symbolic link. The boundary is
+ * `cwd` when the target lies below it, else the repository root above the target. Ancestors at or
+ * above the boundary are trusted, and a target under neither has only its last component checked.
+ */
+function followsSymlink(target: string, cwd: string): boolean {
+  const below = (base: string): boolean => !relative(base, target).startsWith("..") && !isAbsolute(relative(base, target))
+  const base = below(cwd) ? cwd : (repositoryRootOf(target, existsSync) ?? dirname(target))
+  const segments = relative(base, target).split(/[\\/]/).filter(Boolean)
+  let current = base
+  for (const segment of segments) {
+    current = join(current, segment)
+    if (lstatSync(current).isSymbolicLink()) return true
+  }
+  return false
+}
+
 /**
  * The agentic files under `paths`. A file counts when it is a regular file that `agenticFileKind`
- * recognises. Neither a named path nor a directory walk follows a symbolic link or enters
- * `SKIPPED_DIRECTORIES`, and a FIFO, socket or device is never read.
+ * recognises. A named path is refused when it, or an ancestor below `cwd` or its repository root, is
+ * a symbolic link, or when `SKIPPED_DIRECTORIES` names one of its components. A directory walk neither
+ * follows a symbolic link nor enters `SKIPPED_DIRECTORIES`, and a FIFO, socket or device is never read.
  */
 export function lintTargets(paths: readonly string[], cwd: string): LintTargets {
   const files = new Set<string>()
@@ -79,7 +113,8 @@ export function lintTargets(paths: readonly string[], cwd: string): LintTargets 
       continue
     }
     try {
-      if (stats.isDirectory() && !SKIPPED_DIRECTORIES.has(basename(target))) walk(target)
+      if (inSkippedDirectory(target) || followsSymlink(target, cwd)) refused.push(given)
+      else if (stats.isDirectory()) walk(target)
       else if (!stats.isFile()) refused.push(given)
       else if (agenticFileKind(target) !== undefined) files.add(target)
       else skipped.push(given)
@@ -89,9 +124,6 @@ export function lintTargets(paths: readonly string[], cwd: string): LintTargets 
   }
   return { files: [...files].sort(), missing, skipped, refused }
 }
-
-/** The marker of a repository root: the nearest ancestor holding it bounds the profile lookup. */
-const REPOSITORY_MARKER = ".git"
 
 /** The file whose presence at a repository root marks a harness-plugins-style repository. */
 export const HARNESS_KIT_CONFIG = "harness-kit.json"

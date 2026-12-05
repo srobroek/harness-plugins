@@ -31,8 +31,10 @@ precedence and the lint) and one reference per kind under `references/`:
 
 `authoring_lint` takes `paths`, which are files or directories. It lints each skill, pitfalls file,
 skill reference, agent, rule and `AGENTS.md` or `CLAUDE.md` file it finds. The rules come from
-`lintAgenticFile` in `lib/src/authoring-lint.ts`. It skips `.git` and `node_modules`, and it lints
-no symbolic link, FIFO or other special file, even when a path names one. The result is one summary line and
+`lintAgenticFile` in `lib/src/authoring-lint.ts`. It skips `.git` and `node_modules`, and it refuses
+a path that has either as a component. It lints no FIFO or other special file. It lints no symbolic link
+and no path below one under the session directory or repository root, even when a path names one.
+Auto-lint of a file the agent writes follows symbolic links. The result is one summary line and
 one line per finding. Errors, a missing path and an unreadable file fail the call; warnings
 (emphasis, hedges, model names) are listed without failing it.
 
