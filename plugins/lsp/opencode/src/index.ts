@@ -86,12 +86,19 @@ export default Plugin.define({
         .slice(0, MAX_FILES)
       if (files.length === 0) return
       const errors = await check(event, files)
-      if (errors === undefined) return
+      if (errors === undefined) {
+        for (const path of files) baselines.delete(key(event.sessionID, path))
+        return
+      }
       const report: FileErrors[] = []
       files.forEach((path, i) => {
         const current = errors[i]
-        if (current === undefined) return
         const id = key(event.sessionID, path)
+        // A failed check leaves the old baseline stale; drop it so the next edit refreshes it.
+        if (current === undefined) {
+          baselines.delete(id)
+          return
+        }
         report.push({ path, errors: newErrors(baselines.get(id), current) })
         remember(id, current)
       })
