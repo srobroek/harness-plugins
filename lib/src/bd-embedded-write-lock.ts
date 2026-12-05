@@ -636,22 +636,47 @@ const CONDITION_PREFIXES: Record<string, true> = {
   time: true,
 }
 
-/** Commands that only print, test, search or look up their arguments, so a `bd` word there is a name. */
+/**
+ * Commands that only print, test, search, look up or handle their arguments as files, so a `bd` word there is a
+ * name. Copying, moving, linking or hashing the `bd` binary never runs it. `install` is not one: GNU `install -s`
+ * runs its `--strip-program`.
+ */
 const NAME_ONLY: Record<string, true> = {
   ":": true,
   "[": true,
   "[[": true,
+  basename: true,
   cat: true,
+  chmod: true,
+  chown: true,
+  cmp: true,
+  cp: true,
+  dirname: true,
+  du: true,
   echo: true,
   egrep: true,
   false: true,
   fgrep: true,
+  file: true,
   grep: true,
   hash: true,
   head: true,
   help: true,
+  ln: true,
   ls: true,
   man: true,
+  md5sum: true,
+  mkdir: true,
+  mv: true,
+  readlink: true,
+  realpath: true,
+  rm: true,
+  sha1sum: true,
+  sha256sum: true,
+  shasum: true,
+  stat: true,
+  strings: true,
+  touch: true,
   printf: true,
   rg: true,
   tail: true,
