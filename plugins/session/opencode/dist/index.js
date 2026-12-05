@@ -1146,7 +1146,6 @@ function tokenize(segment) {
 function scanShell(source, options = {}) {
   const items = [];
   const substitutions = [];
-  const executableSubstitutions = [];
   let complete = true;
   let command = { kind: "command", words: [], redirects: [], hereDocuments: [] };
   let word;
@@ -1201,19 +1200,17 @@ function scanShell(source, options = {}) {
     endCommand();
     items.push({ kind: "operator", operator: value });
   };
-  const substitution = (expansion, unquoted = false, base = 0) => {
+  const substitution = (expansion, unquoted = false) => {
     if (expansion.inner !== undefined) {
-      const innerAt = base + (expansion.innerStart ?? 0);
-      if (expansion.executable) {
+      if (expansion.executable)
         substitutions.push(expansion.inner);
-        executableSubstitutions.push({ source: expansion.inner, start: innerAt });
-      } else {
+      else {
         if (!options.executableSubstitutionsOnly)
           substitutions.push(expansion.inner);
         const own = unquoted && expansion.doubleQuoted !== true;
         const nested = own ? parameterBodySubstitutions(expansion.inner) : bodySubstitutions(expansion.inner);
         for (const found of nested)
-          substitution(found, own, innerAt);
+          substitution(found, own);
       }
     }
     if (!expansion.closed)
@@ -1243,7 +1240,7 @@ function scanShell(source, options = {}) {
       document.owner.hereDocuments.push({ body, quoted: document.quoted });
       if (!document.quoted)
         for (const found of bodySubstitutions(body))
-          substitution(found, false, bodyStart);
+          substitution(found);
       if (bodyEnd < 0) {
         complete = false;
         return source.length;
@@ -1325,7 +1322,6 @@ function scanShell(source, options = {}) {
       const close = closingIndex(source, i + 2, "(", ")");
       const end = close < 0 ? source.length : close;
       substitutions.push(source.slice(i + 2, end));
-      executableSubstitutions.push({ source: source.slice(i + 2, end), start: i + 2 });
       if (close < 0)
         complete = false;
       append(i, source.slice(i, close < 0 ? end : end + 1), false, true);
@@ -1406,7 +1402,7 @@ function scanShell(source, options = {}) {
   endCommand();
   if (pending.length > 0)
     complete = false;
-  return { items, substitutions, executableSubstitutions, complete };
+  return { items, substitutions, complete };
 }
 function expansionAt(text, at, inDouble = false) {
   if (text[at] === "`") {
@@ -1417,7 +1413,6 @@ function expansionAt(text, at, inDouble = false) {
     return {
       end: closed ? j + 1 : text.length,
       inner: text.slice(at + 1, Math.min(j, text.length)),
-      innerStart: at + 1,
       executable: true,
       expands: true,
       closed
@@ -1430,7 +1425,6 @@ function expansionAt(text, at, inDouble = false) {
     return {
       end: closed ? close + 1 : text.length,
       inner: text.slice(at + 2, closed ? close : text.length),
-      innerStart: at + 2,
       executable: next === "(" && text[at + 2] !== "(",
       expands: true,
       closed
@@ -1508,14 +1502,7 @@ function parameterBodySubstitutions(body) {
       const close = closingIndex(body, j + 2, "(", ")");
       const closed = close >= 0;
       const end = closed ? close + 1 : body.length;
-      found.push({
-        end,
-        inner: body.slice(j + 2, closed ? close : body.length),
-        innerStart: j + 2,
-        executable: true,
-        expands: true,
-        closed
-      });
+      found.push({ end, inner: body.slice(j + 2, closed ? close : body.length), executable: true, expands: true, closed });
       j = end - 1;
     }
   }

@@ -124,12 +124,6 @@ export type ShellScan = {
    * appears: unquoted, inside double quotes, or in an unquoted here-document body.
    */
   substitutions: string[]
-  /**
-   * The executable ones among them (`$(...)`, backticks, `<(...)`, `>(...)`), with the offset in
-   * the scanned source where each one's inner source starts, so a caller can edit it in place.
-   * A substitution nested inside another executable one is not listed: scan its source in turn.
-   */
-  executableSubstitutions: { source: string; start: number }[]
   /** False when a quote, substitution or here-document is left open. */
   complete: boolean
 }
@@ -137,8 +131,6 @@ export type ShellScan = {
 type Expansion = {
   end: number
   inner?: string
-  /** Offset of `inner` in the text the expansion was read from. */
-  innerStart?: number
   expands: boolean
   closed: boolean
   executable?: boolean
@@ -158,7 +150,6 @@ type Expansion = {
 export function scanShell(source: string, options: { executableSubstitutionsOnly?: boolean } = {}): ShellScan {
   const items: (SimpleCommand | ShellOperator)[] = []
   const substitutions: string[] = []
-  const executableSubstitutions: { source: string; start: number }[] = []
   let complete = true
   let command: SimpleCommand = { kind: "command", words: [], redirects: [], hereDocuments: [] }
   let word: { start: number; value: string; quoted: boolean; expands: boolean } | undefined
@@ -212,13 +203,10 @@ export function scanShell(source: string, options: { executableSubstitutionsOnly
     endCommand()
     items.push({ kind: "operator", operator: value })
   }
-  const substitution = (expansion: Expansion, unquoted = false, base = 0): void => {
+  const substitution = (expansion: Expansion, unquoted = false): void => {
     if (expansion.inner !== undefined) {
-      const innerAt = base + (expansion.innerStart ?? 0)
-      if (expansion.executable) {
-        substitutions.push(expansion.inner)
-        executableSubstitutions.push({ source: expansion.inner, start: innerAt })
-      } else {
+      if (expansion.executable) substitutions.push(expansion.inner)
+      else {
         // The raw body is the source by default; callers that want only code skip it.
         if (!options.executableSubstitutionsOnly) substitutions.push(expansion.inner)
         // Unquoted, the body follows expansion rules, not command rules: quotes are honoured
@@ -227,7 +215,7 @@ export function scanShell(source: string, options: { executableSubstitutionsOnly
         // `"${X:-'$(cmd)'}"` runs `cmd`.
         const own = unquoted && expansion.doubleQuoted !== true
         const nested = own ? parameterBodySubstitutions(expansion.inner) : bodySubstitutions(expansion.inner)
-        for (const found of nested) substitution(found, own, innerAt)
+        for (const found of nested) substitution(found, own)
       }
     }
     if (!expansion.closed) complete = false
@@ -254,7 +242,7 @@ export function scanShell(source: string, options: { executableSubstitutionsOnly
       const body = source.slice(bodyStart, bodyEnd < 0 ? source.length : bodyEnd)
       document.owner.hereDocuments.push({ body, quoted: document.quoted })
       // An unquoted body expands its substitutions in this shell, whatever reads it.
-      if (!document.quoted) for (const found of bodySubstitutions(body)) substitution(found, false, bodyStart)
+      if (!document.quoted) for (const found of bodySubstitutions(body)) substitution(found)
       if (bodyEnd < 0) {
         complete = false
         return source.length
@@ -328,7 +316,6 @@ export function scanShell(source: string, options: { executableSubstitutionsOnly
       const close = closingIndex(source, i + 2, "(", ")")
       const end = close < 0 ? source.length : close
       substitutions.push(source.slice(i + 2, end))
-      executableSubstitutions.push({ source: source.slice(i + 2, end), start: i + 2 })
       if (close < 0) complete = false
       append(i, source.slice(i, close < 0 ? end : end + 1), false, true)
       i = end
@@ -410,7 +397,7 @@ export function scanShell(source: string, options: { executableSubstitutionsOnly
   flush(source.length)
   endCommand()
   if (pending.length > 0) complete = false
-  return { items, substitutions, executableSubstitutions, complete }
+  return { items, substitutions, complete }
 }
 
 /** The expansion a `$` or backtick at `at` starts, and where it ends. */
@@ -422,7 +409,6 @@ function expansionAt(text: string, at: number, inDouble = false): Expansion {
     return {
       end: closed ? j + 1 : text.length,
       inner: text.slice(at + 1, Math.min(j, text.length)),
-      innerStart: at + 1,
       executable: true,
       expands: true,
       closed,
@@ -435,7 +421,6 @@ function expansionAt(text: string, at: number, inDouble = false): Expansion {
     return {
       end: closed ? close + 1 : text.length,
       inner: text.slice(at + 2, closed ? close : text.length),
-      innerStart: at + 2,
       executable: next === "(" && text[at + 2] !== "(",
       expands: true,
       closed,
@@ -516,14 +501,7 @@ function parameterBodySubstitutions(body: string): Expansion[] {
       const close = closingIndex(body, j + 2, "(", ")")
       const closed = close >= 0
       const end = closed ? close + 1 : body.length
-      found.push({
-        end,
-        inner: body.slice(j + 2, closed ? close : body.length),
-        innerStart: j + 2,
-        executable: true,
-        expands: true,
-        closed,
-      })
+      found.push({ end, inner: body.slice(j + 2, closed ? close : body.length), executable: true, expands: true, closed })
       j = end - 1
     }
   }

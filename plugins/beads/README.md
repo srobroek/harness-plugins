@@ -31,12 +31,10 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
 3. Each `bd` write to an embedded store is rewritten to run under
    `bd-embedded-write-runner`, which holds the store's write lock for exactly the
    life of the `bd` process. Two concurrent writers corrupt the Dolt journal, so this
-   serialisation stays: a write inside `$(...)`, backticks or `<(...)` gets its runner
-   inside the substitution, and a write the lock cannot place (behind `env`, `xargs`,
-   `timeout`, `flock` or `find -exec`, in the string of `sh -c` or `eval`, or in a shell
-   here-document) is refused with the safe form. A command that only names `bd` is not a
-   write and is not refused on that ground. The lock files are shared with the omp plugin.
-   An unparseable command that holds no `bd` write passes untouched.
+   serialisation stays, and it fails closed on a `bd` the planner cannot place (behind
+   `exec`, `env`, `xargs`, a shell string or a substitution), because an unserialised
+   write risks the database. The lock files are shared with the omp plugin. An
+   unparseable command that holds no `bd` write passes untouched.
 4. The slice advisory runs after the write lock. It warns about a `bd create` that breaks a
    release-slice rule in a ledger whose `bd config get release.model` prints `rc`. It never
    changes the lock's decision, and any error in it only drops the warning. The command
@@ -111,6 +109,7 @@ The lock refuses these writes, because the store they land in is not settled:
   `export BEADS_DIR=$X`, even when no ledger is in reach.
 - A write after an `export`, `unset` or `BEADS_DIR=` that may not run: behind `&&` or
   `||`, or inside `if`, `case` or a loop.
+- A write that the planner cannot read, such as inside `$(...)`.
 - A write whose store changed between the check and the run: a link that moved, or a
   directory replaced by a link to another store. The runner also stops when the store no
   longer resolves. It stops before `bd` starts, and the command needs a second run.
@@ -118,24 +117,26 @@ The lock refuses these writes, because the store they land in is not settled:
 Reads pass in these cases. The runner checks every write's store path again just before
 `bd` starts.
 
-The lock serialises every `bd` write to an embedded store, because two unserialised writers
-corrupt the Dolt journal. A name alone is not grounds for refusal: `sh /opt/bd/install.sh`,
-`git log -- bd`, `cd bd` and `cp ./bdx ./y` pass. Only the shapes below are judged, and only
-when an embedded store is in reach; a write whose store the shell settles at run time is refused even when none is.
-Reads pass in every shape.
+The lock refuses only what it cannot wrap in its runner, because two unserialised writers
+corrupt an embedded store. A `bd` that appears only as a name or a path is not a write and
+is not refused. Each rule catches an honest mistake:
 
-| Shape the planner checks | What it does | The honest mistake it catches |
-| --- | --- | --- |
-| A plain `bd` write, alone or in a pipe, `;`, `&&`, `\|\|`, group, loop or redirection | Rewritten to run under the runner | A write with no lock on it. |
-| A write inside `$(...)`, backticks or `<(...)`, such as `ID=$(bd create --silent)` | Runner placed inside the substitution, in the shell state of that point. Refused when its store is unsettled, or under backticks around a path that needs quoting (use `$(...)`) | A write that would run outside the lock. |
-| A write behind `env`, `xargs`, `timeout`, `flock`, `sudo`, `nice`, `find -exec` and similar, matched where the launcher runs it, not as any operand | Refused, naming the safe form: literal assignments plus a direct `bd`, one `bd` call with all ids, or a `while read -r id; do bd ...; done` loop | A write the lock cannot wrap in its runner. |
-| A write in the string of `sh -c` or `eval`, or in a here-document or here-string fed to a shell | Refused when the source is readable and holds an embedded write: move the write onto the outer command line. `sh script.sh`, `eval "$X"` and an unclosed string run as written | Same. |
-| A command word that this call assigned `bd` (`B=bd; $B close x`) | Refused for a write; spell `bd` literally | A write through a name the lock cannot see. |
-| A write whose store the shell chooses at run time (`export BEADS_DIR=$X`, `cd $DIR`, `-C $DIR`, a relative `-C` after a `cd`), or after an `export`, `unset`, `cd` or `BEADS_DIR=` that may not run | Refused, even when no ledger is in reach | The write may land in another store than the agent means. |
-| A write in a condition, behind `!` or under `time` | Refused | The runner's exit status would steer the condition as if `bd` had answered. |
-| An unclosed quote, `$(` or here-document in a command that names `bd` | Refused | A typo. The lock cannot find where each write starts. |
-| A runner command holding one store while its `bd` writes another | Refused | A rewritten command copied and edited, so the hold guards the wrong store. |
-| No runner, a store busy past the wait, or a store that changed between the check and the run | Refused | The write would run unserialised, or into another store than the one checked. |
+| Refused | The mistake it catches |
+| --- | --- |
+| `bd` inside `$(...)`, backticks or `<(...)`. The message names the safe form: `bd create ... --silent > "$f" && ID=$(cat "$f")`, or one direct `bd` call. | A write the lock cannot rewrite, often an id captured with `bd create --silent`. A read in a substitution is refused too. |
+| `bd` in inline shell source: an `sh -c` or `bash -lc` string, the arguments of `eval`, or a here-document or here-string fed to a shell | A write in shell source that runs outside the lock. |
+| An unquoted `bd` word after a recognised wrapper: `env`, `sudo`, `timeout`, `taskset`, `flock`, `nice`, `nohup`, `xargs`, `parallel`, `watch`, `caffeinate` and the like, or `find -exec`. No arity is modelled, so `sudo -u x ls bd` is refused as well. | A write that the wrapper starts where the lock cannot wrap it. |
+| A command word that expands at run time, such as `$B`, when the same command line assigns `bd` to a variable (`B=bd`, `B='bd'`, `export B=bd`) | A `bd` call the planner cannot identify. |
+| A write in a condition, behind `!` or under `time` | A write whose result the condition would misread. |
+
+These pass, because a name is not a write:
+
+- a script path given to a shell or to `source`: `sh /opt/bd/install.sh`,
+  `sh /path/with/bd-tools/x.sh`, `bash ./bd`
+- a `bd` operand of any command that is not a recognised wrapper: `git log -- bd`,
+  `cd bd && ls`, `ls bd`, `tar czf out.tgz bd`, `which bd`, `grep bd`
+- the `bd` binary handled as a file: `cp ./bdx ./y`, `mv`, `ln`, `chmod` or `sha256sum` on it
+- an expanded command word in a command line that assigns no `bd` to a variable
 
 `tool.hook("execute.after")` records successful claims per session in plugin
 storage, confirming each claim from the claim command's own `--json` output (a claim
@@ -320,7 +321,12 @@ OpenCode and pi, works on such a ledger and refuses any other:
   writes that ran and the commands that repair the rest.
 - `cut` with `slice` (`rc.N` or `final`) reports the slice's blockers. With `tag` and `url`
   as well, it confirms the tag on `origin`, records both on the cut bead and closes it. The
-  tag must be `v<release.current>-rc.N`, or `v<release.current>` for the final cut. It checks
+  tag must be `<prefix><release.current>-rc.N`, or `<prefix><release.current>` for the final cut.
+  The prefix is the ledger's `release.tag_prefix` (default `v`; for example `rc/v` for tags like
+  `rc/v3.0.0-rc.2`). The resulting tag must be a name that `git check-ref-format` accepts for a
+  tag, and it may hold no whitespace and not start with `-`. The value is read as is: leading
+  or trailing whitespace is refused, not trimmed. `cut` refuses any other value, and refuses a
+  cut whose prefix changed while it waited for approval. It checks
   the blockers again after the approval, right before it writes. The release tool creates the
   tag and the release.
 

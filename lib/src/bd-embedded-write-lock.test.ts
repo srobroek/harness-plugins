@@ -128,7 +128,7 @@ test.skipIf(!BD_ON_PATH)(
   { timeout: 30_000 },
 )
 
-test("refuses a write in a condition or behind `!` or `time`, whose runner status would steer control flow", () => {
+test("refuses control and timing wrappers instead of bypassing the embedded lock", () => {
   const root = mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-wrapper-"))
   const store = join(root, ".beads")
   const env = { BEADS_DIR: store }
@@ -141,6 +141,15 @@ test("refuses a write in a condition or behind `!` or `time`, whose runner statu
       "if bd update bead-1 --claim; then :; fi",
       "while bd update bead-1 --claim; do :; done",
       "until bd update bead-1 --claim; do :; done",
+      "env -u BEADS_DIR bd update bead-1 --claim",
+      "env -u BEADS_DOLT_SHARED_SERVER bd update bead-1 --claim",
+      "env --unset BEADS_DIR bd update bead-1 --claim",
+      "env --unset BEADS_DOLT_SHARED_SERVER bd update bead-1 --claim",
+      "env -uBEADS_DIR bd update bead-1 --claim",
+      "env -uBEADS_DOLT_SHARED_SERVER bd update bead-1 --claim",
+      "env --unset=BEADS_DIR bd update bead-1 --claim",
+      "env --unset=BEADS_DOLT_SHARED_SERVER bd update bead-1 --claim",
+      "env -i bd update bead-1 --claim",
     ]) {
       const result = embeddedWriteTargets(command, root, env)
       expect(result.kind).toBe("refused")
@@ -636,8 +645,83 @@ describe("compound commands", () => {
     expect(await refusal(forged)).toContain(`a runner command holds \`${heldOther}\``)
   })
 
+  test("a name or path that merely contains bd is not refused", async () => {
+    // Observed false refusals: a binary path with a `bd` segment passed to `sh`, `cp` and the like.
+    for (const command of [
+      "sh /path/with/bd-tools/x.sh",
+      "sh /opt/bd/install.sh",
+      "bash ./scripts/bd/install.sh",
+      "bash ./bd",
+      "source /opt/bd/env.sh",
+      "sh < /opt/bd/install.sh",
+      "cp ./bdx ./y",
+      "cp /usr/local/bin/bd /tmp/bd-copy",
+      "git log -- bd",
+      "git add bd && git commit -m 'move bd'",
+      "cd bd && ls",
+      "ls bd",
+      "tar czf out.tgz bd",
+      "find . -name bd",
+      "grep -rn bd src",
+      "bash -c 'echo hi'",
+      "echo 'bd close bd-1' | sh",
+      "$B close bd-1",
+      "B=bdx; $B close bd-1",
+      "B=ls; $B close bd-1",
+    ]) {
+      expect(await decide(command)).toBeUndefined()
+      expect(planEmbeddedWrites(command, root, { BEADS_DIR: store })).toEqual({ kind: "writes", writes: [] })
+    }
+  })
+
+  test("refuses inline shell source, a wrapped bd, an assigned command word and a substitution, with the safe form", async () => {
+    for (const [command, part, fix] of [
+      ["sh -c 'bd close x'", "shell source to `sh`", "directly in this command line"],
+      ["bash -lc 'git status; bd close x'", "shell source to `bash`", "directly in this command line"],
+      ['eval "bd close x"', "shell source to `eval`", "directly in this command line"],
+      ["env bash -c 'bd close x'", "shell source to `bash`", "directly in this command line"],
+      ["bash <<'EOF'\nbd close x\nEOF", "here-document fed to `bash`", "directly in this command line"],
+      ["sh <<< 'bd close x'", "shell source to `sh`", "directly in this command line"],
+      ["env bd close x", "launched through `env`", "Call `bd` directly"],
+      ['timeout "-s" KILL 60 bd close x', "launched through `timeout`", "Call `bd` directly"],
+      ["taskset -- 0x1 bd close x", "launched through `taskset`", "Call `bd` directly"],
+      ["find . -exec bd close {} \\;", "launched through `find`", "Call `bd` directly"],
+      ["parallel bd close ::: a b", "launched through `parallel`", "Call `bd` directly"],
+      ["sudo -u x ls bd", "launched through `sudo`", "Call `bd` directly"],
+      ["B=bd; $B close x", "this command line assigns `bd` to a variable", "Spell `bd` literally"],
+      ["export B=bd; $B close x", "this command line assigns `bd` to a variable", "Spell `bd` literally"],
+      ["B='bd'; \"$B\" close x", "this command line assigns `bd` to a variable", "Spell `bd` literally"],
+      ["ID=$(bd create --silent)", "command substitution", '> "$f" && ID=$(cat "$f")'],
+    ] as const) {
+      const reason = await refusal(command)
+      expect(reason).toContain(part)
+      expect(reason).toContain(fix)
+    }
+  })
+
+  test("a plain unlocked embedded bd write is still serialised, whatever else the command names", async () => {
+    const lock = runnerForm(held)
+    expect(await rewritten("bd close bd-1")).toBe(`${lock}bd close bd-1`)
+    expect(await rewritten("sh /opt/bd/install.sh && bd close bd-1")).toBe(`sh /opt/bd/install.sh && ${lock}bd close bd-1`)
+    expect(await rewritten("cp ./bdx ./y; git log -- bd; bd update bd-1 --claim")).toBe(
+      `cp ./bdx ./y; git log -- bd; ${lock}bd update bd-1 --claim`,
+    )
+  })
+
   test("refuses, with the part it could not place, every shape it cannot locate or resolve", async () => {
     for (const [command, part] of [
+      ['echo "$(bd close bd-1)"', "command substitution"],
+      ["ID=$(bd create 'Task' --silent) && echo $ID", "command substitution"],
+      ["jq . <<< `bd show bd-1 --json`", "command substitution"],
+      ["echo ${X:- #$(bd close bd-1)}", "command substitution"],
+      ["echo ${X:-'<('$(bd close bd-1)')'}", "command substitution"],
+      ["eval 'bd close bd-1'", "shell source to `eval`"],
+      ["bash -c 'bd close bd-1'", "shell source to `bash`"],
+      ['git status && sh -c "bd update bd-1 --claim"', "shell source to `sh`"],
+      ["echo bd-1 | xargs bd close", "launched through `xargs`"],
+      ["timeout 60 bd close bd-1", "launched through `timeout`"],
+      ["B=bd; $B close bd-1", "`$B` is expanded at run time"],
+      ["bash <<'EOF'\nbd close bd-1\nEOF", "here-document fed to `bash`"],
       ["BEADS_DIR=$X bd close bd-1", "set by `BEADS_DIR=$X`"],
       ['export BEADS_DIR="$HOME/.beads"; bd close bd-1', 'set by `BEADS_DIR="$HOME/.beads"`'],
       ["bd -C $DIR close bd-1", "`-C $DIR`"],
@@ -651,165 +735,6 @@ describe("compound commands", () => {
     expect(await refusal("cd $WORKTREE; git pull && bd close bd-1")).toContain(
       "pass the shell tool's `workdir` parameter",
     )
-  })
-
-  test("puts the runner inside a command substitution, backticks or process substitution that writes", async () => {
-    const lock = runnerForm(held)
-    expect(await rewritten("ID=$(bd create 'Task' --silent) && echo $ID")).toBe(
-      `ID=$(${lock}bd create 'Task' --silent) && echo $ID`,
-    )
-    expect(await rewritten('echo "$(bd close bd-1)"')).toBe(`echo "$(${lock}bd close bd-1)"`)
-    expect(await rewritten("ID=`bd create 'Task' --silent`")).toBe(`ID=\`${lock}bd create 'Task' --silent\``)
-    expect(await rewritten("cat <(bd update bd-1 --claim)")).toBe(`cat <(${lock}bd update bd-1 --claim)`)
-    expect(await rewritten("echo $(echo $(bd close bd-1))")).toBe(`echo $(echo $(${lock}bd close bd-1))`)
-    expect(await rewritten("echo ${X:- #$(bd close bd-1)}")).toBe(`echo \${X:- #$(${lock}bd close bd-1)}`)
-    expect(await rewritten("cat <<EOF\nid: $(bd close bd-1)\nEOF")).toBe(`cat <<EOF\nid: $(${lock}bd close bd-1)\nEOF`)
-    // The write is judged with what the command did before it: the store it chose, a subshell's own.
-    expect(await rewritten(`export BEADS_DIR=${other}; ID=$(bd create 'Task' --silent)`)).toBe(
-      `export BEADS_DIR=${other}; ID=$(${runnerForm(heldOther)}bd create 'Task' --silent)`,
-    )
-    expect(await rewritten(`bd close bd-1 && ID=$(bd close bd-2)`)).toBe(`${lock}bd close bd-1 && ID=$(${lock}bd close bd-2)`)
-  })
-
-  test("refuses a substitution write whose store the shell settles at run time, or backticks around a quoted path", async () => {
-    expect(await refusal("ID=$(BEADS_DIR=$X bd create 'Task' --silent)")).toContain("set by `BEADS_DIR=$X`")
-    expect(await refusal("cd $WORKTREE; ID=$(bd create 'Task' --silent)")).toContain("workdir")
-    const quoted = join(root, "it's", ".beads")
-    mkdirSync(quoted, { recursive: true })
-    writeFileSync(join(quoted, "metadata.json"), "{}")
-    const reason = await refusal(`ID=\`BEADS_DIR='${quoted.replaceAll("'", "'\\''")}' bd create 'Task' --silent\``)
-    expect(reason).toContain("Use `$(...)` instead of backticks")
-  })
-
-  test("a substitution that only reads passes unchanged", async () => {
-    for (const command of [
-      "jq . <<< `bd show bd-1 --json`",
-      "diff <(bd show bd-1) <(bd show bd-2)",
-      'echo "$(bd list --json | jq length)"',
-      "echo $(git rev-parse HEAD) && bd list",
-      "X=$(bd ready --json)",
-    ]) {
-      expect(await decide(command)).toBeUndefined()
-    }
-  })
-
-  test("refuses a write behind a launcher, names the safe form, and leaves reads alone", async () => {
-    for (const [command, via] of [
-      ["echo bd-1 | xargs bd close", "xargs"],
-      ["echo bd-1 | xargs -n1 -I{} bd close {}", "xargs"],
-      ["timeout 60 bd close bd-1", "timeout"],
-      ["timeout -s KILL 60 bd close bd-1", "timeout"],
-      ["env -u BEADS_DIR bd update bd-1 --claim", "env"],
-      ["env -i A=1 bd update bd-1 --claim", "env"],
-      ["sudo -u build bd close bd-1", "sudo"],
-      ["nice -n 5 bd close bd-1", "nice"],
-      ["flock LOCKFILE bd close bd-1", "flock"],
-      ["flock -n LOCKFILE bd close bd-1", "flock"],
-      ["taskset 0x1 bd close bd-1", "taskset"],
-      ["taskset -c 0,1 bd close bd-1", "taskset"],
-      ["nohup exec bd close bd-1", "nohup"],
-      ["exec 'bd' close bd-1", "exec"],
-      ["command bd close bd-1", "command"],
-      ["env timeout 5 bd close bd-1", "env"],
-      ["find . -exec bd close {} \\;", "find -exec"],
-    ] as const) {
-      const reason = await refusal(command)
-      expect(reason).toContain(`runs behind \`${via}\``)
-      expect(reason).toContain("Run the write as its own simple command")
-      expect(reason).toContain("while read -r id")
-    }
-    for (const command of [
-      "echo bd-1 | xargs -n1 bd show",
-      "timeout 5 bd ready --json",
-      "env A=1 bd list",
-      "sudo -u build bd show bd-1",
-      "find . -exec bd show {} \\;",
-      "xargs grep bd",
-      "sudo -u build ls bd",
-      "flock LOCKFILE ls bd",
-      "taskset 0x1 grep bd",
-      "command -v bd",
-      "env bd",
-    ]) {
-      expect(await decide(command)).toBeUndefined()
-    }
-  })
-
-  test("refuses a write in the string of sh -c or eval, or a shell here-document, and passes opaque source", async () => {
-    for (const command of [
-      "bash -c 'bd close bd-1'",
-      "sh -c \"bd update bd-1 --claim\"",
-      "bash -lc 'bd close bd-1'",
-      'git status && sh -c "bd update bd-1 --claim"',
-      "eval 'bd close bd-1'",
-      "eval bd close bd-1",
-      "bash <<'EOF'\nbd close bd-1\nEOF",
-      "sh <<< 'bd close bd-1'",
-      "env bash -c 'bd close bd-1'",
-    ]) {
-      const reason = await refusal(command)
-      expect(reason).toContain("shell source that")
-      expect(reason).toContain("Move the write onto the outer command line")
-    }
-    for (const command of [
-      "bash -c 'bd list'",
-      "bash <<'EOF'\nbd list\nEOF",
-      "bash scripts/install.sh",
-      "bash -c 'echo \"bd'",
-      'eval "$SETUP"',
-      'bash -c "$CMD"',
-      "echo 'bd close bd-1' | sh",
-      "eval echo bd",
-    ]) {
-      expect(await decide(command)).toBeUndefined()
-    }
-  })
-
-  test("refuses a write through a command word this call assigned bd, and passes everything else", async () => {
-    for (const command of [
-      "B=bd; $B close bd-1",
-      "export B=bd; \"$B\" update bd-1 --claim",
-      "B='/usr/local/bin/bd'\n${B} close bd-1",
-    ]) {
-      const reason = await refusal(command)
-      expect(reason).toContain("assigned `bd`")
-      expect(reason).toContain("Spell `bd` literally")
-    }
-    for (const command of ["B=bd; $B list", "B=bd; B=ls; $B close bd-1", "$B close bd-1", "B=bdx; $B close bd-1", "echo $B bd"]) {
-      expect(await decide(command)).toBeUndefined()
-    }
-  })
-
-  test("an unclosed quote is still a refusal, even in a command that only names bd", async () => {
-    expect(await refusal("git log -- bd && echo '")).toContain("leaves a quote")
-  })
-
-  test("a path or name that merely contains bd is not a bd write", async () => {
-    // Observed false refusals: a path with a `bd` segment passed to `sh`, and the like.
-    for (const command of [
-      "sh /path/with/bd-tools/x.sh",
-      "sh /opt/bd/install.sh",
-      "bash ./scripts/bd/install.sh",
-      "sh ./bd",
-      "cp ./bdx ./y",
-      "cp /usr/local/bin/bd /tmp/bd-copy",
-      "git log -- bd",
-      "git add bd && git commit -m 'move bd'",
-      "cd bd && ls",
-      "tar czf out.tgz bd",
-      "grep -rn bd src",
-      "bun test bd",
-    ]) {
-      expect(await decide(command)).toBeUndefined()
-      expect(planEmbeddedWrites(command, root, { BEADS_DIR: store })).toEqual({ kind: "writes", writes: [] })
-    }
-  })
-
-  test("a plain unlocked embedded bd write is still serialised, whatever else the command mentions", async () => {
-    const lock = runnerForm(held)
-    expect(await rewritten("bd close bd-1")).toBe(`${lock}bd close bd-1`)
-    expect(await rewritten("sh /opt/bd/install.sh && bd close bd-1")).toBe(`sh /opt/bd/install.sh && ${lock}bd close bd-1`)
-    expect(await rewritten("cp ./bdx ./y; bd update bd-1 --claim")).toBe(`cp ./bdx ./y; ${lock}bd update bd-1 --claim`)
   })
 
   test("classifies only verified bd 1.3.1 read forms as reads", () => {
@@ -1266,6 +1191,21 @@ describe("who chose the ledger a write lands in", () => {
     expect(target).not.toHaveProperty("unresolved")
   })
 
+  test.each([
+    ["exec 'bd' create --title t", true],
+    ["exec bd create --title t", true],
+    ["env 'bd' create --title t", true],
+    ["echo x | xargs 'bd' close", true],
+    ["id=$(bd create --title t --silent)", true],
+    ["bd create --title t", false],
+    ["'bd' create --title t", false],
+    ["echo 'bd'", false],
+  ])("%s -> the planner reports an unplaced bd: %p", (command, unplaced) => {
+    const reasons: string[] = []
+    planEmbeddedWrites(command, "/work", { BEADS_DIR: "/x/.beads" }, { classify: false, unplaced: (reason) => reasons.push(reason) })
+    expect(reasons.length > 0).toBe(unplaced)
+  })
+
   test("each occurrence keeps its own provenance for the refusal", () => {
     const seen: boolean[] = []
     const command = "bd update proj-1 --status open; BEADS_DIR=/x/.beads bd update proj-1 --status open"
@@ -1273,14 +1213,16 @@ describe("who chose the ledger a write lands in", () => {
     expect(seen).toEqual([false, true])
   })
 
-  /** The writes the planner observes in `command`. */
+  /** Reasons the planner reports as unplaced for `command`, and the writes it observes. */
   const plan = (command: string, env: NodeJS.ProcessEnv = { BEADS_DIR: "/x/.beads" }) => {
+    const reasons: string[] = []
     const writes: Array<{ verb: string; assigned: boolean }> = []
     planEmbeddedWrites(command, "/work", env, {
       classify: false,
+      unplaced: (reason) => reasons.push(reason),
       observe: (target) => writes.push({ verb: target.invocation.verb, assigned: target.beadsDirAssigned }),
     })
-    return { writes }
+    return { reasons, writes }
   }
 
   test.each([['"b"d create --title t'], ["b''d create --title t"], ["\\bd create --title t"]])(
@@ -1290,12 +1232,32 @@ describe("who chose the ledger a write lands in", () => {
     },
   )
 
+  test('exec "b"d create is reported as a wrapper followed by bd even though the text holds no bare bd word', () => {
+    expect(plan('exec "b"d create --title t').reasons.join("\n")).toContain("follows the wrapper")
+  })
+
+  test.each([['"b"d list'], ["b''d list"], ["\\bd list"]])("%s is reported as an obfuscated command name", (command) => {
+    expect(plan(command).reasons.join("\n")).toContain("quote-split or escaped")
+  })
+
   test.each([["bd create --title t"], ["'bd' create --title t"], ['"bd" create --title t']])(
     "%s, a bd whose quotes wrap the whole name, is placed normally",
     (command) => {
-      expect(plan(command).writes.map((w) => w.verb)).toEqual(["create"])
+      const { reasons, writes } = plan(command)
+      expect(reasons).toEqual([])
+      expect(writes.map((w) => w.verb)).toEqual(["create"])
     },
   )
+
+  test.each([
+    ["alias b=bd\nb create --title t", "alias"],
+    ["alias b=bd; b create --title t", "alias"],
+    ["f() { bd create --title t; }; f", "shell function"],
+    ["f ()\n{\n bd create --title t\n}\nf", "shell function"],
+    ["function f { bd create --title t; }; f", "shell function"],
+  ])("%j is reported as unplaced (%s)", (command, what) => {
+    expect(plan(command).reasons.join("\n")).toContain(what)
+  })
 
   test.each([
     ["f() { export BEADS_DIR=/y/.beads; }; f; bd create --title t"],
@@ -1305,6 +1267,84 @@ describe("who chose the ledger a write lands in", () => {
     expect(plan(command).writes.map((w) => w.assigned)).toEqual([false])
   })
 
+  test.each([
+    ["git diff -- 'bd'"],
+    ["grep -r 'bd' ."],
+    ["gh label create 'bd'"],
+  ])("%s names bd as an operand, not as a command", (command) => {
+    expect(plan(command).reasons).toEqual([])
+  })
+
+  test.each([
+    ["cp /usr/local/bin/bd /tmp/bd-copy"],
+    ["mv ./dist/bd ~/.local/bin/bd"],
+    ["sha256sum /usr/local/bin/bd"],
+    ["chmod +x ./bd"],
+    ["ln -sf /opt/beads/bd /usr/local/bin/bd"],
+  ])("%s handles the bd binary as a file and does not run it", (command) => {
+    expect(plan(command).reasons).toEqual([])
+  })
+
+  test.each([
+    ["git log -- bd"],
+    ["cd bd && ls"],
+    ["ls bd"],
+    ["tar czf out.tgz bd"],
+    ["find . -name bd"],
+    ["install -s --strip-program bd ./x /tmp/x"],
+  ])("%s: a bd operand of a command that is not a recognised wrapper only names it", (command) => {
+    expect(plan(command).reasons).toEqual([])
+  })
+
+  test.each([
+    ["flock LOCKFILE bd create --title t"],
+    ["taskset 0x1 bd create --title t"],
+    ["xargs grep bd"],
+    ["sudo -u build ls bd"],
+    ["find . -exec bd close {} \\;"],
+    ["parallel bd close ::: a b"],
+    ["watch bd list"],
+    ["caffeinate bd list"],
+  ])("%s: an unquoted bd operand after a recognised wrapper is a launch the lock fails closed on", (command) => {
+    expect(plan(command).reasons.join("\n")).toContain("launched through")
+  })
+
+  test.each([
+    ["flock LOCKFILE 'bd' create --title t"],
+    ["taskset 0x1 \"bd\" create --title t"],
+    ["xargs grep 'bd'"],
+    ["sudo -u build ls 'bd'"],
+  ])("%s: a wrapper followed anywhere by a quoted bd is reported to the foreign-ledger gate, without parsing arity", (command) => {
+    expect(plan(command).reasons.join("\n")).toContain("follows the wrapper")
+  })
+
+  test.each([
+    ["BEADS_DIR=/x/.beads flock LOCKFILE bd create --title t"],
+    ["env BEADS_DIR=/x/.beads taskset 0x1 bd create --title t"],
+  ])("%s: a literal BEADS_DIR= on the command line is not reported", (command) => {
+    expect(plan(command).reasons.join("\n")).not.toContain("follows the wrapper")
+  })
+
+  test.each([
+    ["sudo -u build bd close x"],
+    ["env A=1 bd close x"],
+    ["timeout 60 bd close x"],
+    ["nice -n 5 bd close x"],
+    ["xargs -n1 bd close"],
+    ["nohup exec bd close x"],
+    ["find . -exec bd close {} \\;"],
+  ])("%s runs bd behind a recognised wrapper", (command) => {
+    expect(plan(command).reasons.join("\n")).toContain("launched through")
+  })
+
+  test.each([["exec 'bd' close x"], ["sudo -u build 'bd' close x"], ["env 'bd' close x"]])(
+    "%s: a quoted bd behind a wrapper is not a lock launch, but the foreign-ledger gate is told",
+    (command) => {
+      const reasons = plan(command).reasons.join("\n")
+      expect(reasons).not.toContain("launched through")
+      expect(reasons).toContain("follows the wrapper")
+    },
+  )
 })
 
 describe("bd 1.3.1's store order for a write, with BEADS_DB inherited", () => {
