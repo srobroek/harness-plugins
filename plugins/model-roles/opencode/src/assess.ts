@@ -51,7 +51,16 @@ export type GroupStats = {
   agent: string
   /** The current control: the first eligible arm of the group's newest explored run. */
   control: string
+  /**
+   * Each arm's scored runs. A non-control arm counts only runs on which the control was also offered.
+   * The control's entry counts all its runs.
+   */
   arms: ArmSample[]
+  /**
+   * By arm, the control's scored runs on which that arm was also offered: the control side of the
+   * comparison with that arm. An arm without an entry is compared with the control's entry in `arms`.
+   */
+  paired?: Readonly<Record<string, ArmSample>>
   /** Explored runs without a reward signal: left out of every rate. */
   unscored: number
   /** The tier's latest adoption, when there is one. */
@@ -143,14 +152,19 @@ const best = (list: readonly Evidence[]) => [...list].sort((a, b) => b.lower - a
 export function assess(stats: GroupStats, policy: AssessPolicy): Assessment {
   const { control, unscored } = stats
   const controlSample = stats.arms.find((s) => s.arm === control)
-  const others = stats.arms.filter((s) => s.arm !== control && s.n > 0)
-  const controlN = controlSample === undefined ? 0 : counted(controlSample)
-  const ready = others.filter((s) => counted(s) >= policy.minN)
-  if (controlSample === undefined || controlN < policy.minN || ready.length === 0) {
-    const most = Math.max(0, ...others.map(counted))
-    return { decision: "keep", reason: "runs", control, n: Math.min(controlN, most), minN: policy.minN, margin: policy.margin, unscored }
+  const pairs = stats.arms
+    .filter((s) => s.arm !== control && s.n > 0)
+    .flatMap((arm) => {
+      const own = stats.paired?.[arm.arm] ?? controlSample
+      return own === undefined ? [] : [{ arm, control: own }]
+    })
+  const pairN = (pair: { arm: ArmSample; control: ArmSample }) => Math.min(counted(pair.arm), counted(pair.control))
+  const ready = pairs.filter((pair) => pairN(pair) >= policy.minN)
+  if (ready.length === 0) {
+    const most = Math.max(0, ...pairs.map(pairN))
+    return { decision: "keep", reason: "runs", control, n: most, minN: policy.minN, margin: policy.margin, unscored }
   }
-  const evidence = ready.map((s) => evidenceOf(s, controlSample))
+  const evidence = ready.map((pair) => evidenceOf(pair.arm, pair.control))
   const clears = evidence.filter((e) => e.lower > policy.margin)
   const qualifying = clears.filter((e) => costOk(e, policy.costTolerance))
   const previous = stats.adoption?.to === control && stats.adoption.from !== control ? stats.adoption.from : undefined
@@ -159,9 +173,9 @@ export function assess(stats: GroupStats, policy: AssessPolicy): Assessment {
   const pick = best(qualifying)
   if (pick !== undefined) return { decision: "recommend", control, arm: pick.arm, evidence: pick, unscored }
   const costly = best(clears)
-  if (costly !== undefined) return { decision: "keep", reason: "cost", control, n: Math.min(controlN, costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored }
+  if (costly !== undefined) return { decision: "keep", reason: "cost", control, n: Math.min(costly.controlN, costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored }
   const closest = best(evidence) as Evidence
-  return { decision: "keep", reason: "interval", control, n: Math.min(controlN, closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored }
+  return { decision: "keep", reason: "interval", control, n: Math.min(closest.controlN, closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored }
 }
 
 const vendorOfLabel = (label: string): string | undefined => {
@@ -202,6 +216,45 @@ const knownCost = (r: OutcomeRecord): number | undefined => {
   return typeof c !== "number" || !Number.isFinite(c) || (r.v === undefined && c === 0) ? undefined : c
 }
 
+const addRun = (sample: ArmSample, run: { w: number; value: 0 | 1; cost: number | undefined }): void => {
+  sample.n++
+  sample.sumW += run.w
+  sample.sumW2 += run.w * run.w
+  sample.sumWR += run.w * run.value
+  if (run.cost !== undefined) {
+    sample.costRuns++
+    sample.sumWCost += run.w * run.cost
+    sample.sumWRCost += run.w * run.value
+  }
+}
+const emptySample = (arm: string): ArmSample => ({ arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 })
+
+/**
+ * The samples of one group's scored runs against `control`. A non-control arm counts only the runs on
+ * which the control was also offered; `paired` holds the control's runs on which each arm was offered.
+ */
+function armSamples(runs: readonly { arm: string; eligible: readonly string[]; w: number; value: 0 | 1; cost: number | undefined }[], control: string) {
+  const arms = new Map<string, ArmSample>()
+  const paired: Record<string, ArmSample> = {}
+  const sampleOf = (arm: string): ArmSample => {
+    const found = arms.get(arm) ?? emptySample(arm)
+    arms.set(arm, found)
+    return found
+  }
+  for (const run of runs) {
+    if (run.arm === control) {
+      addRun(sampleOf(run.arm), run)
+      for (const offered of run.eligible) {
+        if (offered === control) continue
+        const sample = paired[offered] ?? emptySample(control)
+        paired[offered] = sample
+        addRun(sample, run)
+      }
+    } else if (run.eligible.includes(control)) addRun(sampleOf(run.arm), run)
+  }
+  return { arms: [...arms.values()], paired }
+}
+
 /**
  * Per tier and agent, the weighted sums of each arm's explored runs that ended inside the window
  * and stayed on their arm (a failover, a reroute or a hold-timeout end leaves a run out). A
@@ -222,7 +275,8 @@ export function assessmentStats(records: Iterable<OutcomeRecord>, options: Stats
     for (const r of work) if (r.parentID === review.parentID && endOf(r) <= review.at && (target === undefined || endOf(r) > endOf(target))) target = r
     if (target !== undefined) reviewsOf.set(target, [...(reviewsOf.get(target) ?? []), review])
   }
-  type Group = { tier: string; agent: string; newest: OutcomeRecord; arms: Map<string, ArmSample>; unscored: number }
+  type ScoredRun = { arm: string; eligible: readonly string[]; w: number; value: 0 | 1; cost: number | undefined }
+  type Group = { tier: string; agent: string; newest: OutcomeRecord; runs: ScoredRun[]; unscored: number }
   const groups = new Map<string, Group>()
   for (const r of work) {
     const p = r.p
@@ -230,7 +284,7 @@ export function assessmentStats(records: Iterable<OutcomeRecord>, options: Stats
     if (r.failedOver === true || r.leftArm === true || r.heldExpired === true) continue
     const tier = r.tier ?? NO_TIER
     const key = JSON.stringify([tier, r.agent])
-    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, arms: new Map(), unscored: 0 }
+    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, runs: [], unscored: 0 }
     groups.set(key, group)
     if (r.at > group.newest.at) group.newest = r
     const vendor = vendorOfLabel(r.arm)
@@ -243,30 +297,21 @@ export function assessmentStats(records: Iterable<OutcomeRecord>, options: Stats
       group.unscored++
       continue
     }
-    const w = 1 / p
-    const s = group.arms.get(r.arm) ?? { arm: r.arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 }
-    s.n++
-    s.sumW += w
-    s.sumW2 += w * w
-    s.sumWR += w * value
-    const cost = knownCost(r)
-    if (cost !== undefined) {
-      s.costRuns++
-      s.sumWCost += w * cost
-      s.sumWRCost += w * value
-    }
-    group.arms.set(r.arm, s)
+    group.runs.push({ arm: r.arm, eligible: r.eligible as string[], w: 1 / p, value, cost: knownCost(r) })
   }
   const latest = new Map<string, Adoption>()
   for (const a of options.adoptions ?? []) if ((latest.get(a.tier)?.at ?? Number.NEGATIVE_INFINITY) < a.at) latest.set(a.tier, a)
   return [...groups.values()]
     .map((g) => {
       const adoption = latest.get(g.tier)
+      const control = (g.newest.eligible as string[])[0] as string
+      const { arms, paired } = armSamples(g.runs, control)
       return {
         tier: g.tier,
         agent: g.agent,
-        control: (g.newest.eligible as string[])[0] as string,
-        arms: [...g.arms.values()],
+        control,
+        arms,
+        paired,
         unscored: g.unscored,
         ...(adoption === undefined ? {} : { adoption }),
       }

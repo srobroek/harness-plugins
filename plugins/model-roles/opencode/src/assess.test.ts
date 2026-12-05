@@ -188,6 +188,25 @@ describe("assessmentStats", () => {
     expect(e?.lower).toBeCloseTo(0.0803858962, 8)
   })
 
+  test("an arm is compared with the control only on runs where both were offered", () => {
+    // Where both were offered, both always pass. The control also ran 40 harder runs the arm was never offered for, and failed them all.
+    const both = { eligible: [CONTROL, ARM] }
+    const controlOnly = { eligible: [CONTROL] }
+    const records = [
+      ...times(40, { ...both, arm: ARM, p: 0.5 }),
+      ...times(40, { ...both, p: 0.5 }),
+      ...times(40, { ...controlOnly, p: 1, tests: "fail" }),
+      // The newest run names the control.
+      run({ ...both, p: 0.5, at: NOW - 1 }),
+    ]
+    const [stats] = assessmentStats(records, { now: NOW })
+    const a = assess(stats as GroupStats, POLICY)
+    expect(a).toMatchObject({ decision: "keep", reason: "interval" })
+    const e = a.decision === "keep" ? a.evidence : undefined
+    expect(e?.controlN).toBe(41)
+    expect(e?.diff).toBeCloseTo(0, 12)
+  })
+
   test("a different-vendor reviewer after the run scores it; a same-vendor one does not", () => {
     const records = [
       run({ parentID: "a", tests: "none", arm: "openai/gpt-5", at: NOW - 500 }),
