@@ -1,3 +1,9 @@
+## delivery [1.1.1](https://github.com/srobroek/harness-plugins/compare/delivery--v1.1.0...delivery--v1.1.1) (2026-12-05)
+
+### Bug Fixes
+
+* **modes:** agent dependency audit fixes (dead refs, skills check, dgit prompt) ([#308](https://github.com/srobroek/harness-plugins/issues/308)) ([faa9b3b](https://github.com/srobroek/harness-plugins/commit/faa9b3b1dbc0a2c3f5a09312b0032c6e350a9a65))
+
 ## delivery [1.1.0](https://github.com/srobroek/harness-plugins/compare/delivery--v1.0.1...delivery--v1.1.0) (2026-12-05)
 
 ### Features
