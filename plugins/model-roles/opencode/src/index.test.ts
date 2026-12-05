@@ -1723,6 +1723,54 @@ describe("runtime fallback", () => {
     await cleanup()
   })
 
+  describe("a terminal model switch that never finishes", () => {
+    // The first session's switch never settles; every other session's switch lands.
+    const stallSwitchOf = (host: ReturnType<typeof createHost>, stalled: string) => {
+      host.context.session.switchModel = (payload: unknown) => {
+        host.calls.push({ method: "switchModel", input: payload })
+        return (payload as { sessionID: string }).sessionID === stalled ? new Promise<undefined>(() => {}) : Promise.resolve(undefined)
+      }
+    }
+    const switchedSessions = (host: ReturnType<typeof createHost>) => methods(host, "switchModel").map((c) => (c.input as { sessionID: string }).sessionID)
+    const until = async (condition: () => boolean) => {
+      for (let i = 0; i < 100 && !condition(); i++) await new Promise((r) => setTimeout(r, 10))
+    }
+
+    test("an overflow switch does not hold up the next session's event", async () => {
+      const wide = { roles: { task: ["amazon-bedrock/claude-sonnet#high", "anthropic/claude-haiku"] }, agents: { general: "task" }, switchTimeoutMs: 20 }
+      const limits = [{ ...models[0], limit: { context: 200_000 } }, { ...models[1], limit: { context: 1_000_000 } }, models[2]] as Model[]
+      const host = createHost({ agents: [{ id: "general" }], models: limits, options: wide })
+      host.sessions.set("r", { id: "r" })
+      for (const id of ["c1", "c2"]) host.sessions.set(id, { id, parentID: "r", agent: "general", model: sonnet })
+      stallSwitchOf(host, "c1")
+      const cleanup = await setup(host)
+      const tooLong = { type: "provider.invalid-request", message: "prompt is too long: 213462 tokens > 200000 maximum", status: 400 }
+      host.emit(failed("c1", tooLong))
+      host.emit(failed("c2", tooLong))
+      await until(() => switchedSessions(host).includes("c2"))
+      expect(switchedSessions(host)).toEqual(["c1", "c2"])
+      host.close()
+      await cleanup()
+    })
+
+    test("a spawn-role failover switch does not hold up the next session's event", async () => {
+      const host = createHost({ agents: [{ id: "general" }], models, options: { ...fallbackOptions, switchTimeoutMs: 20, flapCount: 1 } })
+      host.sessions.set("r", { id: "r" })
+      for (const id of ["c1", "c2"]) host.sessions.set(id, { id, parentID: "r", agent: "general", model: sonnet })
+      host.storage.set("spawn-role:c1", "task")
+      host.storage.set("spawn-role:c2", "task")
+      stallSwitchOf(host, "c1")
+      const cleanup = await setup(host)
+      const unavailable = { type: "api", message: "ThrottlingException", status: 429 }
+      host.emit(failed("c1", unavailable))
+      host.emit(failed("c2", unavailable))
+      await until(() => switchedSessions(host).includes("c2"))
+      expect(switchedSessions(host)).toEqual(["c1", "c2"])
+      host.close()
+      await cleanup()
+    })
+  })
+
   test("repeated credential failures across sessions are one outage notice, then one recovery on the first success", async () => {
     const host = createHost({ agents: [{ id: "general" }], models, options: fallbackOptions })
     host.sessions.set("r", { id: "r" })

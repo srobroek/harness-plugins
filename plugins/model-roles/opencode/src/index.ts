@@ -763,12 +763,11 @@ export default Plugin.define({
       if (target === undefined) return say(contextNote(failed, limit, tier))
       let resumable: string | undefined
       if (overflow.isChild && sessionID !== undefined) {
-        try {
-          await ctx.session.switchModel({ sessionID, model: target })
+        // Bounded: a switch that never answers must not hold the shared queue. A late one still records itself when it lands.
+        const outcome = await switchWithin(sessionID, target, role, () => {
           noteFailover(sessionID, target, role, failed)
-          await outcomes.failover(sessionID)
-          resumable = sessionID
-          await recordReceipt({
+          void outcomes.failover(sessionID).catch(() => {})
+          void recordReceipt({
             at: Date.now(),
             agent: overflow.agent ?? "",
             source: "agent",
@@ -777,10 +776,11 @@ export default Plugin.define({
             rule: "model-default",
             fallbacks: [`${modelLabel(failed)}: ${CONTEXT_FALLBACK_REASON}`],
             warnings: [],
-          })
-        } catch {
-          // The note names the larger candidate instead.
-        }
+          }).catch(() => {})
+        })
+        if (outcome === "switched") resumable = sessionID
+        // Otherwise the note names the larger candidate instead.
+        else if (outcome === "late") warn(`session ${sessionID}: switching to ${modelLabel(target)} after a context overflow is still pending.`)
       }
       await say(contextSwitchNote({ failed, limit, target, targetLimit: limits.get(healthKey(target)), tier, resumable }))
     }
@@ -1152,14 +1152,10 @@ export default Plugin.define({
         // A child spawned with a role follows that role: move it on, so resuming it continues on the next model.
         let resumable: string | undefined = cooldownMs > 0 ? undefined : sessionID
         if (spawnRole !== undefined && target !== undefined) {
-          try {
-            await ctx.session.switchModel({ sessionID, model: target.model })
-            noteFailover(sessionID, target.model, spawnRole)
-            await outcomes.failover(sessionID)
-            resumable = sessionID
-          } catch {
-            // Spawning again with the role still works.
-          }
+          // Bounded like the retry path; a late switch still records itself when it lands. Spawning again with the role still works.
+          const outcome = await switchWithin(sessionID, target.model, spawnRole)
+          if (outcome === "switched") resumable = sessionID
+          else if (outcome === "late") warn(`session ${sessionID}: switching to ${modelLabel(target.model)} is still pending.`)
         }
         const note = subagentNote({ ...facts, agent: session.agent, spawnRole, resumable })
         await announce({
