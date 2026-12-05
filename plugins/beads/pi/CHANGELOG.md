@@ -1,3 +1,9 @@
+## beads [2.5.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.4.1...beads--v2.5.0) (2026-12-05)
+
+### Features
+
+* **beads:** name the host in every actor ([4cfa995](https://github.com/srobroek/harness-plugins/commit/4cfa9956763b0eaebbaa6ba6e0c9d8c0a895b5e6))
+
 ## beads [2.4.1](https://github.com/srobroek/harness-plugins/compare/beads--v2.4.0...beads--v2.4.1) (2026-12-05)
 
 ### Bug Fixes
