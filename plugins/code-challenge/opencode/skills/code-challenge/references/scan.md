@@ -2,19 +2,24 @@
 
 Phase SCAN uses analyzers the repository can already run, with an isolated lens profile that does not edit repo config and respects its suppressions. No custom rules and no sandbox. A hit from a rule the repository does not enable is tagged "rule not enabled in repo".
 
-Run analyzers through `challenge_scan`. It plans per language, lens and depth, runs each recipe and returns normalised candidates plus a coverage list. Write the result to `scan.json`.
+Run analyzers through `challenge_scan`. It plans per language, lens and depth, runs each recipe and returns normalised candidates plus a coverage list. Write the candidates you walked to `scan.json`.
 
 Input (all optional):
 - `root`: target root; default the session directory.
 - `files`: files, directories or globs inside the root to scope the scan.
-- `languages`: `ts`, `python`, `go`, `rust`; auto-detected by default.
+- `languages`: `ts`, `python`, `go`, `rust`; by default detected from the root markers and from the extensions of the repository's files, so Python under a TypeScript root is found.
 - `lenses`: lenses to keep; all by default.
 - `depth`: `quick`, `standard` (default) or `deep`.
 - `timeoutSeconds`: per analyzer, default 120, at most 900.
-- `runId`: raw tool output goes to `<git-dir>/code-challenge/<runId>/scan/`.
+- `runId`: raw tool output and the full report (`scan-report.json`) go to `<git-dir>/code-challenge/<runId>/scan/`.
+- `lens`, `rule`, `path` (a root-relative file or directory): narrow which candidates the result pages.
+- `page` (from 1) and `pageSize` (default 100, at most 500): walk the selection.
+- `reuse`: with `runId`, page the saved report and run no analyzer.
 - `allowCode`: also run recipes that execute repository or downloaded code. Off by default.
 
-Output (JSON text): `root`, `languages`, `depth`, `candidates`, `candidateCount`, `truncated` (inline list capped at 500), `coverage`, `timings` and `rawDir`. A candidate is `{lens, tool, rule, file, line, message, ruleEnabledInRepo}`. `file` and `line` are `null` when the tool gave none (for example an import-linter module with no file). `ruleEnabledInRepo` is `true` or `false` where the scan could tell (ruff, golangci-lint) and `null` otherwise. A coverage entry is `{recipe, tool, language, status, reason?}` with status `ran`, `skipped` or `gap`.
+Output (JSON text), summary first: `root`, `languages`, `depth`, `selection` (`total`, `matched`, `page`, `pageSize`, `pages`, `returned`, `nextPage`), `totals` (`byTarget`, `byLens`, `byRule`: counts over the selected candidates, largest first; a target is the first two directory segments of the file), `candidates` (one page), `coverage`, `timings` and `rawDir`. A page takes candidates from each target directory in turn, so one directory cannot crowd out the rest.
+
+Read `languages` and `totals` before the candidates. When `selection.pages` is above 1, walk every page, or narrow by `lens`, `rule` or `path`, and call again with `reuse: true` and the same `runId` instead of re-running the analyzers. A candidate is `{lens, tool, rule, file, line, message, ruleEnabledInRepo}`. `file` and `line` are `null` when the tool gave none (for example an import-linter module with no file); the target is then `(no file)`. `ruleEnabledInRepo` is `true` or `false` where the scan could tell (ruff, golangci-lint) and `null` otherwise. A coverage entry is `{recipe, tool, language, status, reason?}` with status `ran`, `skipped` or `gap`.
 
 Code-running recipes: clippy, golangci-lint, deadcode, knip, import-linter and every one-off `bunx`, `uvx` or `go run` execute repository or downloaded code. Without `allowCode` the scan skips them and lists each as a gap, "not run without allowCode: <what it runs and writes>; pass allowCode: true to run it". The tool never asks. Pass `allowCode: true` only for a repository the user trusts: one they said they wrote or trust, or after asking them. In autonomous mode, without that word from the user, scan without it and report the gaps.
 

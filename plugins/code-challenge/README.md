@@ -77,7 +77,7 @@ sniff release. Bun is used for maintainer builds, not required at plugin runtime
 | `challenge_setup` | tool | Copy the formulas into a beads workspace's `.beads/formulas/` |
 | `challenge_lib_facts` | tool | Registry, OSV and GitHub facts for 1 to 6 packages (npm, pypi, crates, go); facts only |
 | `challenge_validate` | tool | Check a run's `report.json` and `decisions.jsonl` against the shipped JSON Schemas |
-| `challenge_scan` | tool | Run the SCAN analyzers and return normalised candidates. Recipes that run repository or downloaded code run only with `allowCode: true` |
+| `challenge_scan` | tool | Run the SCAN analyzers; return totals, then a page of normalised candidates. Recipes that run repository or downloaded code run only with `allowCode: true` |
 
 ## OMP
 
@@ -96,6 +96,21 @@ Some recipes execute repository or downloaded code: clippy, golangci-lint, deadc
 - The tool shows no dialog, so it behaves the same with and without an interactive UI, in OpenCode and in OMP.
 - The skill passes `allowCode` only for a repository the user trusts, or after asking them.
 - In OMP the tool declares the `exec` approval tier, so OMP's approval mode governs each call, and a `tools.approval.challenge_scan: deny` entry blocks it.
+
+## Paging a scan
+
+`challenge_scan` returns the summary first, then one page of candidates:
+
+- `languages` and `depth`, then `selection` (`total`, `matched`, `page`, `pageSize`, `pages`, `returned`, `nextPage`).
+- `totals`: counts per target directory (the first two directory segments of the file), per lens and per rule, over the selected candidates, largest first.
+- `candidates`: one page, 100 by default and at most 500. Each page takes candidates from every target directory in turn, so no directory crowds out the rest. A directory keeps its file and line order.
+- `coverage`, `timings` and `rawDir`.
+
+`lens`, `rule` and `path` (a root-relative file or directory) narrow the selection, and `page` and `pageSize` walk it. With a `runId` the scan saves `<git-dir>/code-challenge/<run-id>/scan/scan-report.json`. A later call with `reuse: true` and the same `runId` pages that report and runs no analyzer.
+
+Languages come from the root markers (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml` and the like) and from the extensions of the repository's files, so Python under a TypeScript root is found. In a git repository the files are the ones git lists and does not ignore.
+
+The list of candidates is now one page. `truncated` and `candidateCount` are gone: the first 500 by path are no longer returned, and `selection.total` and `selection.matched` carry the counts.
 
 `allowCode` replaced `staticOnly` in 2.0.0. The default now runs static recipes only, and no call asks for consent.
 

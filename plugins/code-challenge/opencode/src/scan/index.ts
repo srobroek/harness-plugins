@@ -3,10 +3,12 @@ import { isAbsolute, resolve } from "node:path"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import { sessionDirectory } from "../session-directory.ts"
 import type { ToolCall, ToolOutcome } from "../tool-call.ts"
-import { runScan, type ScanDeps, validRunId } from "./run.ts"
-import { DEPTHS, LANGUAGES, LENSES, type ScanInput, type ScanReport } from "./types.ts"
+import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type PageRequest, pageCandidates } from "./page.ts"
+import { loadScan, runScan, type ScanDeps, validRunId } from "./run.ts"
+import { DEPTHS, LANGUAGES, LENSES, type Lens, type ScanInput, type ScanReport } from "./types.ts"
 
 export { spawnTool } from "./exec.ts"
+export * from "./page.ts"
 export { parseOutput } from "./parsers.ts"
 export { RECIPES } from "./recipes.ts"
 export type { Exec, ScanDeps } from "./run.ts"
@@ -15,9 +17,6 @@ export * from "./types.ts"
 
 export const SCAN_TOOL = "challenge_scan"
 
-/** Longest candidate list returned inline; the full list is in the raw output directory when a runId is given. */
-export const MAX_INLINE_CANDIDATES = 500
-
 export const SCAN_DESCRIPTION =
   "Run existing static analyzers in a lens profile and return normalised code-challenge candidates.\n" +
   "By default only recipes that execute no repository or downloaded code run; the others are coverage gaps that " +
@@ -25,7 +24,9 @@ export const SCAN_DESCRIPTION =
   "writes target/), golangci-lint and deadcode compile Go, knip and import-linter load repo config code, and one-off " +
   "bunx/uvx/go runs download and run pinned packages. Pass allowCode only for a repository the user trusts. " +
   "Hits carry lens, tool, rule, file, line, message, ruleEnabledInRepo. Quick depth skips build-backed analyzers. " +
-  "With runId, raw output goes to <git-dir>/code-challenge/<runId>/scan/."
+  "The result opens with languages, totals per target directory, lens and rule, and selection counts, then one page " +
+  "of candidates (lens, rule, path narrow it; page, pageSize walk it). " +
+  "With runId, raw output and scan-report.json go to <git-dir>/code-challenge/<runId>/scan/; reuse=true pages that report without re-running."
 
 export const SCAN_INPUT = {
   type: "object",
@@ -38,6 +39,12 @@ export const SCAN_INPUT = {
     timeoutSeconds: { type: "number", maximum: 900, description: "Per-analyzer timeout in seconds; default 120, at most 900" },
     runId: { type: "string", description: "Run id; raw outputs go to <git-dir>/code-challenge/<runId>/scan/" },
     allowCode: { type: "boolean", description: "Also run analyzers that execute repo or downloaded code; only for a trusted repo" },
+    lens: { enum: [...LENSES], description: "Page only candidates of this lens" },
+    rule: { type: "string", description: "Page only candidates of this rule" },
+    path: { type: "string", description: "Page only candidates at or below this root-relative file or directory" },
+    page: { type: "integer", minimum: 1, description: "Page number, from 1" },
+    pageSize: { type: "integer", minimum: 1, maximum: MAX_PAGE_SIZE, description: `Candidates per page; default ${DEFAULT_PAGE_SIZE}` },
+    reuse: { type: "boolean", description: "Page the report saved under runId; run no analyzers" },
   },
   additionalProperties: false,
 } as const
@@ -78,11 +85,37 @@ export function readScanInput(raw: unknown, base: string): ScanInput | string {
   }
 }
 
-/** The tool result text: the report as JSON, with the candidate list capped. */
-export function formatScan(report: ScanReport): string {
-  const truncated = report.candidates.length > MAX_INLINE_CANDIDATES
-  const shown = truncated ? report.candidates.slice(0, MAX_INLINE_CANDIDATES) : report.candidates
-  return JSON.stringify({ ...report, candidates: shown, candidateCount: report.candidates.length, truncated }, null, 1)
+/** How a result is paged; `reuse` pages the saved report of `runId` instead of running the analyzers. */
+export type ScanView = PageRequest & { reuse: boolean }
+
+function positiveInteger(name: string, value: unknown, fallback: number, max = Number.MAX_SAFE_INTEGER): number | string {
+  if (value === undefined) return fallback
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) return `${name} must be an integer from 1 to ${max}`
+  return value
+}
+
+/** Validate the paging fields of the tool input; a string is the reason they are unusable. */
+export function readScanView(raw: unknown): ScanView | string {
+  const input = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
+  const page = positiveInteger("page", input.page, 1)
+  if (typeof page === "string") return page
+  const pageSize = positiveInteger("pageSize", input.pageSize, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE)
+  if (typeof pageSize === "string") return pageSize
+  if (input.lens !== undefined && !(LENSES as readonly unknown[]).includes(input.lens)) return `lens must be one of: ${LENSES.join(", ")}`
+  if (input.rule !== undefined && typeof input.rule !== "string") return "rule must be a string"
+  if (input.path !== undefined && typeof input.path !== "string") return "path must be a string"
+  if (input.reuse !== undefined && typeof input.reuse !== "boolean") return "reuse must be a boolean"
+  return { page, pageSize, lens: input.lens as Lens | undefined, rule: input.rule as string | undefined, path: input.path as string | undefined, reuse: input.reuse === true }
+}
+
+/**
+ * The tool result text, as JSON: languages and depth, the selection counts and totals per target
+ * directory, lens and rule, then one page of candidates, then coverage and timings.
+ */
+export function formatScan(report: ScanReport, view: PageRequest = { page: 1, pageSize: DEFAULT_PAGE_SIZE }): string {
+  const { selection, totals, candidates } = pageCandidates(report.candidates, view)
+  const { root, languages, depth, coverage, timings, rawDir } = report
+  return JSON.stringify({ root, languages, depth, selection, totals, candidates, coverage, timings, rawDir }, null, 1)
 }
 
 /**
@@ -95,9 +128,13 @@ export async function runScanTool(raw: unknown, call: ToolCall, deps: ScanDeps =
   const base = await call.directory()
   const parsed = readScanInput(raw, base)
   if (typeof parsed === "string") return { content: `${SCAN_TOOL}: ${parsed}`, metadata: { ok: false } }
+  const view = readScanView(raw)
+  if (typeof view === "string") return { content: `${SCAN_TOOL}: ${view}`, metadata: { ok: false } }
+  if (view.reuse && parsed.runId === undefined) return { content: `${SCAN_TOOL}: reuse needs a runId`, metadata: { ok: false } }
   try {
-    const report = await runScan({ ...parsed, root: realpathSync(parsed.root ?? base) }, deps, call.signal)
-    return { content: formatScan(report), metadata: { ok: true, candidates: report.candidates.length, coverage: report.coverage } }
+    const input = { ...parsed, root: realpathSync(parsed.root ?? base) }
+    const report = view.reuse ? await loadScan(input, deps, call.signal) : await runScan(input, deps, call.signal)
+    return { content: formatScan(report, view), metadata: { ok: true, candidates: report.candidates.length, coverage: report.coverage } }
   } catch (error) {
     return { content: `${SCAN_TOOL}: ${(error as Error).message}`, metadata: { ok: false } }
   }

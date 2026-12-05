@@ -2109,6 +2109,77 @@ async function runLibFacts(input, call, overrides = {}) {
 import { realpathSync as realpathSync3 } from "fs";
 import { isAbsolute as isAbsolute4, resolve as resolve6 } from "path";
 
+// plugins/code-challenge/opencode/src/scan/page.ts
+var NO_FILE_TARGET = "(no file)";
+var DEFAULT_PAGE_SIZE = 100;
+var MAX_PAGE_SIZE = 500;
+function targetOf(file) {
+  if (file === null)
+    return NO_FILE_TARGET;
+  const directory = file.split("/").slice(0, -1).slice(0, 2);
+  return directory.length === 0 ? "." : directory.join("/");
+}
+function insidePath(file, path) {
+  const wanted = path.replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+  if (wanted === "" || wanted === ".")
+    return true;
+  return file !== null && (file === wanted || file.startsWith(`${wanted}/`));
+}
+function select(candidates, by) {
+  return candidates.filter((c) => (by.lens === undefined || c.lens === by.lens) && (by.rule === undefined || c.rule === by.rule) && (by.path === undefined || insidePath(c.file, by.path)));
+}
+function tally(keys) {
+  const counts = new Map;
+  for (const key of keys)
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  return Object.fromEntries([...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
+}
+function interleave(candidates) {
+  const groups = new Map;
+  for (const candidate of candidates) {
+    const target = targetOf(candidate.file);
+    const group = groups.get(target);
+    if (group)
+      group.push(candidate);
+    else
+      groups.set(target, [candidate]);
+  }
+  const lists = [...groups.keys()].sort().map((key) => groups.get(key) ?? []);
+  const ordered = [];
+  for (let round = 0;ordered.length < candidates.length; round++) {
+    for (const list of lists) {
+      const candidate = list[round];
+      if (candidate)
+        ordered.push(candidate);
+    }
+  }
+  return ordered;
+}
+function pageCandidates(all, request) {
+  const { page, pageSize, ...by } = request;
+  const matched = select(all, by);
+  const pages = Math.ceil(matched.length / pageSize);
+  const candidates = interleave(matched).slice((page - 1) * pageSize, page * pageSize);
+  return {
+    selection: {
+      ...by,
+      total: all.length,
+      matched: matched.length,
+      page,
+      pageSize,
+      pages,
+      returned: candidates.length,
+      nextPage: page < pages ? page + 1 : null
+    },
+    totals: {
+      byTarget: tally(matched.map((c) => targetOf(c.file))),
+      byLens: tally(matched.map((c) => c.lens)),
+      byRule: tally(matched.map((c) => c.rule))
+    },
+    candidates
+  };
+}
+
 // plugins/code-challenge/opencode/src/scan/run.ts
 import { existsSync, mkdtempSync, realpathSync as realpathSync2, rmSync, statSync as statSync4 } from "fs";
 import { tmpdir } from "os";
@@ -2470,18 +2541,22 @@ var MARKER_LANGUAGE = [
   ["go.mod", "go"],
   ["Cargo.toml", "rust"]
 ];
-function detectLanguages(root, files) {
+function detectLanguages(root, files, present = []) {
   const found = new Set;
-  if (files.length > 0) {
-    for (const file of files) {
+  const addExtensions = (list) => {
+    for (const file of list) {
       const language = EXTENSION_LANGUAGE[extname(file)];
       if (language)
         found.add(language);
     }
-  } else {
+  };
+  if (files.length > 0)
+    addExtensions(files);
+  else {
     for (const [marker, language] of MARKER_LANGUAGE)
       if (lstatOrNull(join4(root, marker)) !== null)
         found.add(language);
+    addExtensions(present);
   }
   return LANGUAGES.filter((l) => found.has(l));
 }
@@ -3450,6 +3525,20 @@ function lensOf(recipe, rule) {
 var firstLine = (text) => text.trim().split(`
 `)[0]?.slice(0, 200) ?? "";
 var slug = (id) => id.replace(/[^\w.-]/g, "_");
+async function presentFiles(root, named, listing) {
+  if (named.length > 0)
+    return [];
+  const known = await listing();
+  if (known.kind === "files")
+    return known.files;
+  if (known.kind === "error")
+    return [];
+  try {
+    return expandFiles(root, ["."]);
+  } catch {
+    return [];
+  }
+}
 async function prepare(input, deps, signal) {
   const root = realpathSync2(resolve5(input.root ?? process.cwd()));
   if (!statSync4(root).isDirectory())
@@ -3485,7 +3574,7 @@ async function prepare(input, deps, signal) {
     lenses: input.lenses && input.lenses.length > 0 ? input.lenses : LENSES,
     timeoutMs: Math.min(input.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS) * 1000,
     files,
-    languages: input.languages && input.languages.length > 0 ? input.languages : detectLanguages(root, files),
+    languages: input.languages && input.languages.length > 0 ? input.languages : detectLanguages(root, files, nothing ? [] : await presentFiles(root, files, listing)),
     git,
     toolsDir: deps.toolsDir ?? (git.kind === "repo" ? join9(git.dir, "code-challenge", "tools") : ""),
     hasGitignore: lstatOrNull(join9(root, ".gitignore"))?.isFile() === true,
@@ -3700,14 +3789,53 @@ async function runScan(input, deps = {}, signal) {
   }
   const byFile = (a, b) => (a.file ?? "").localeCompare(b.file ?? "") || (a.line ?? 0) - (b.line ?? 0) || a.rule.localeCompare(b.rule);
   candidates.sort(byFile);
-  return { root, languages: p.languages, depth, candidates, coverage, timings, rawDir };
+  const report = { root, languages: p.languages, depth, candidates, coverage, timings, rawDir };
+  if (rawDir !== null)
+    saveReport(rawDir, report);
+  return report;
+}
+var REPORT_FILE = "scan-report.json";
+var MAX_REPORT_BYTES = 64 * MiB;
+function saveReport(rawDir, report) {
+  try {
+    writeFileNoFollow(join9(rawDir, REPORT_FILE), JSON.stringify(report));
+  } catch (error) {
+    report.coverage.push({
+      recipe: "*",
+      tool: "-",
+      language: "-",
+      status: "gap",
+      reason: `the report was not saved, so reuse cannot page it: ${error instanceof Error ? error.message : String(error)}`
+    });
+  }
+}
+async function loadScan(input, deps = {}, signal) {
+  const { runId } = input;
+  if (runId === undefined || !validRunId(runId))
+    throw new Error("challenge_scan: reuse needs a valid runId");
+  const root = realpathSync2(resolve5(input.root ?? process.cwd()));
+  const git = await gitState(root, deps.exec ?? spawnTool, deps.which ?? ((b) => Bun.which(b)), signal);
+  if (git.kind !== "repo")
+    throw new Error("challenge_scan: reuse needs a git repository, where the saved report lives");
+  const read = readText(join9(git.dir, "code-challenge", runId, "scan", REPORT_FILE), MAX_REPORT_BYTES);
+  if (read.kind !== "text")
+    throw new Error(`challenge_scan: no saved report for runId "${runId}"; run the scan with that runId first`);
+  let saved;
+  try {
+    saved = JSON.parse(read.text);
+  } catch {
+    throw new Error(`challenge_scan: the saved report for runId "${runId}" is not valid JSON`);
+  }
+  if (!Array.isArray(saved.candidates) || !Array.isArray(saved.coverage) || !Array.isArray(saved.timings) || !Array.isArray(saved.languages)) {
+    throw new Error(`challenge_scan: the saved report for runId "${runId}" is malformed`);
+  }
+  return saved;
 }
 
 // plugins/code-challenge/opencode/src/scan/index.ts
 var SCAN_TOOL = "challenge_scan";
-var MAX_INLINE_CANDIDATES = 500;
 var SCAN_DESCRIPTION = `Run existing static analyzers in a lens profile and return normalised code-challenge candidates.
-` + "By default only recipes that execute no repository or downloaded code run; the others are coverage gaps that " + "name what they would run. allowCode=true also runs them: clippy builds the crate (build scripts, proc macros; " + "writes target/), golangci-lint and deadcode compile Go, knip and import-linter load repo config code, and one-off " + "bunx/uvx/go runs download and run pinned packages. Pass allowCode only for a repository the user trusts. " + "Hits carry lens, tool, rule, file, line, message, ruleEnabledInRepo. Quick depth skips build-backed analyzers. " + "With runId, raw output goes to <git-dir>/code-challenge/<runId>/scan/.";
+` + "By default only recipes that execute no repository or downloaded code run; the others are coverage gaps that " + "name what they would run. allowCode=true also runs them: clippy builds the crate (build scripts, proc macros; " + "writes target/), golangci-lint and deadcode compile Go, knip and import-linter load repo config code, and one-off " + "bunx/uvx/go runs download and run pinned packages. Pass allowCode only for a repository the user trusts. " + "Hits carry lens, tool, rule, file, line, message, ruleEnabledInRepo. Quick depth skips build-backed analyzers. " + "The result opens with languages, totals per target directory, lens and rule, and selection counts, then one page " + "of candidates (lens, rule, path narrow it; page, pageSize walk it). " + "With runId, raw output and scan-report.json go to <git-dir>/code-challenge/<runId>/scan/; reuse=true pages that report without re-running.";
 var SCAN_INPUT = {
   type: "object",
   properties: {
@@ -3718,7 +3846,13 @@ var SCAN_INPUT = {
     depth: { enum: [...DEPTHS2], description: "quick skips analyzers that need a build; default standard" },
     timeoutSeconds: { type: "number", maximum: 900, description: "Per-analyzer timeout in seconds; default 120, at most 900" },
     runId: { type: "string", description: "Run id; raw outputs go to <git-dir>/code-challenge/<runId>/scan/" },
-    allowCode: { type: "boolean", description: "Also run analyzers that execute repo or downloaded code; only for a trusted repo" }
+    allowCode: { type: "boolean", description: "Also run analyzers that execute repo or downloaded code; only for a trusted repo" },
+    lens: { enum: [...LENSES], description: "Page only candidates of this lens" },
+    rule: { type: "string", description: "Page only candidates of this rule" },
+    path: { type: "string", description: "Page only candidates at or below this root-relative file or directory" },
+    page: { type: "integer", minimum: 1, description: "Page number, from 1" },
+    pageSize: { type: "integer", minimum: 1, maximum: MAX_PAGE_SIZE, description: `Candidates per page; default ${DEFAULT_PAGE_SIZE}` },
+    reuse: { type: "boolean", description: "Page the report saved under runId; run no analyzers" }
   },
   additionalProperties: false
 };
@@ -3761,19 +3895,50 @@ function readScanInput(raw, base) {
     allowCode: input.allowCode === true ? true : undefined
   };
 }
-function formatScan(report) {
-  const truncated = report.candidates.length > MAX_INLINE_CANDIDATES;
-  const shown = truncated ? report.candidates.slice(0, MAX_INLINE_CANDIDATES) : report.candidates;
-  return JSON.stringify({ ...report, candidates: shown, candidateCount: report.candidates.length, truncated }, null, 1);
+function positiveInteger(name, value, fallback, max = Number.MAX_SAFE_INTEGER) {
+  if (value === undefined)
+    return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max)
+    return `${name} must be an integer from 1 to ${max}`;
+  return value;
+}
+function readScanView(raw) {
+  const input = typeof raw === "object" && raw !== null ? raw : {};
+  const page2 = positiveInteger("page", input.page, 1);
+  if (typeof page2 === "string")
+    return page2;
+  const pageSize = positiveInteger("pageSize", input.pageSize, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
+  if (typeof pageSize === "string")
+    return pageSize;
+  if (input.lens !== undefined && !LENSES.includes(input.lens))
+    return `lens must be one of: ${LENSES.join(", ")}`;
+  if (input.rule !== undefined && typeof input.rule !== "string")
+    return "rule must be a string";
+  if (input.path !== undefined && typeof input.path !== "string")
+    return "path must be a string";
+  if (input.reuse !== undefined && typeof input.reuse !== "boolean")
+    return "reuse must be a boolean";
+  return { page: page2, pageSize, lens: input.lens, rule: input.rule, path: input.path, reuse: input.reuse === true };
+}
+function formatScan(report, view = { page: 1, pageSize: DEFAULT_PAGE_SIZE }) {
+  const { selection, totals, candidates } = pageCandidates(report.candidates, view);
+  const { root, languages, depth, coverage, timings, rawDir } = report;
+  return JSON.stringify({ root, languages, depth, selection, totals, candidates, coverage, timings, rawDir }, null, 1);
 }
 async function runScanTool(raw, call, deps = {}) {
   const base = await call.directory();
   const parsed = readScanInput(raw, base);
   if (typeof parsed === "string")
     return { content: `${SCAN_TOOL}: ${parsed}`, metadata: { ok: false } };
+  const view = readScanView(raw);
+  if (typeof view === "string")
+    return { content: `${SCAN_TOOL}: ${view}`, metadata: { ok: false } };
+  if (view.reuse && parsed.runId === undefined)
+    return { content: `${SCAN_TOOL}: reuse needs a runId`, metadata: { ok: false } };
   try {
-    const report = await runScan({ ...parsed, root: realpathSync3(parsed.root ?? base) }, deps, call.signal);
-    return { content: formatScan(report), metadata: { ok: true, candidates: report.candidates.length, coverage: report.coverage } };
+    const input = { ...parsed, root: realpathSync3(parsed.root ?? base) };
+    const report = view.reuse ? await loadScan(input, deps, call.signal) : await runScan(input, deps, call.signal);
+    return { content: formatScan(report, view), metadata: { ok: true, candidates: report.candidates.length, coverage: report.coverage } };
   } catch (error) {
     return { content: `${SCAN_TOOL}: ${error.message}`, metadata: { ok: false } };
   }

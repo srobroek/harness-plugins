@@ -29,16 +29,22 @@ const MARKER_LANGUAGE: ReadonlyArray<readonly [string, Language]> = [
   ["Cargo.toml", "rust"],
 ]
 
-/** Languages of a file list, or of the marker files at the root when no files are given. */
-export function detectLanguages(root: string, files: readonly string[]): Language[] {
+/**
+ * Languages of a file list; with no list, of the marker files at the root plus the source files in
+ * `present` (the repository's files), so a TypeScript root with Python under a subdirectory finds both.
+ */
+export function detectLanguages(root: string, files: readonly string[], present: readonly string[] = []): Language[] {
   const found = new Set<Language>()
-  if (files.length > 0) {
-    for (const file of files) {
+  const addExtensions = (list: readonly string[]): void => {
+    for (const file of list) {
       const language = EXTENSION_LANGUAGE[extname(file)]
       if (language) found.add(language)
     }
-  } else {
+  }
+  if (files.length > 0) addExtensions(files)
+  else {
     for (const [marker, language] of MARKER_LANGUAGE) if (lstatOrNull(join(root, marker)) !== null) found.add(language)
+    addExtensions(present)
   }
   return LANGUAGES.filter((l) => found.has(l))
 }
