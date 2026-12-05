@@ -120,10 +120,13 @@ The release needs all of these:
     `releaseIdleMinutes`, as for an idle session.
   - By hand only: the release interrupted it, and the host reports it idle.
   - No `subagent` call that resumes it is pending. A resume stays pending from its admission until
-    the host answers the `subagent` call, or the parent's run that made the call ends.
-  - No tool call of the writer is in flight. A call stays in flight until the host reports it
-    ended (`execute.after`), or reports idle a run that started before the call. A hung call that
-    a release by hand interrupts no longer counts once the host reports the writer idle.
+    the host answers that exact `subagent` call.
+  - No tool call of the writer is in flight. A call stays in flight until the host reports that
+    exact call ended (`execute.after`), or until its OpenCode process exits. When OpenCode
+    interrupts a tool, it settles the session idle at once. It does not wait for the tool, and it
+    skips `execute.after`, so a tool that ignores the stop may still write. The plugin therefore
+    keeps such a call in flight, and the writer keeps its lane, until that OpenCode process exits.
+    This is fail-closed.
 
   A running writer is never released on spawn. By hand, it is released only through the interrupt.
   A shell or background job that the writer started may outlive its run. The plugin refuses every
@@ -141,9 +144,11 @@ resuming its session. No part of the fence expires with time:
 
 - Before it reads the writer's session state, the release writes a marker under
   `releasing/<sessionID>` and reads it back. The marker holds a token and its holder: the machine,
-  the process ID and the plugin instance.
+  the process ID, the process's start time and the plugin instance.
 - Each tool call of the writer, and each `subagent` call that resumes it, first registers itself
-  under `inflight/<sessionID>/<callID>`. Then it reads the marker, and then the record.
+  under `inflight/<sessionID>/`. Its key holds the calling session, its message, the provider's
+  call ID and a token of its own. A provider reuses call IDs across sessions, so only the end of
+  that exact call removes its registration. The call then reads the marker and the record.
 - The release writes its record only when it still owns the marker and finds no pending
   registered call. It removes the marker afterwards, even when it is refused. When the record
   write fails, the plugin keeps the marker until a read shows whether the record exists.
@@ -160,13 +165,19 @@ So each side sees the other:
 - When plugin storage does not keep the marker, the release cannot fence the writer and is
   refused.
 
-A release or a call whose process died leaves its marker or registration behind, and the writer
-stays fenced. To recover, the writer's parent (or one of its ancestors) calls
-`subagent_worktree_merge` with `method: "release"`, the writer's `sessionID` and
-`forceClearMarker: true`. The call clears the marker and the registrations only when no holder may
-still act. It refuses when a holder process on this machine is alive, or when a holder runs on
-another machine. It always clears a registration that the host shows has drained. It releases
-nothing, so call `method: "release"` again afterwards.
+A release or a call whose process died leaves its marker or registration behind. On this machine,
+the plugin stops counting a registration once its holder's process is gone. It compares the
+process ID and the process's start time, so a reused process ID does not keep the registration.
+A marker stays, and the writer stays fenced.
+
+To recover, the writer's parent (or one of its ancestors) calls `subagent_worktree_merge` with
+`method: "release"`, the writer's `sessionID` and `forceClearMarker: true`. The call clears the
+marker and the registrations only when no holder may still act:
+
+- It refuses while a holder process on this machine is alive, whatever the host's session state.
+  Stop that process first.
+- It refuses while a holder runs on another machine.
+- It releases nothing, so call `method: "release"` again afterwards.
 
 The release runs under the worktree's lock and writes a record under `release/<sessionID>` in
 plugin storage. The record names the worktree, the caller and `HEAD`, with the reason and the time.

@@ -3444,14 +3444,19 @@ function releasingKey(child) {
 function inFlightPrefix(child) {
   return `${IN_FLIGHT_PREFIX}${child}/`;
 }
-function inFlightKey(child, call) {
-  return `${inFlightPrefix(child)}${call}`;
+function inFlightKey(child, ref, token) {
+  return `${inFlightPrefix(child)}${[ref.session, ref.message, ref.call, token].map(encodeURIComponent).join("/")}`;
+}
+function callIdentity(ref) {
+  return JSON.stringify([ref.session, ref.message, ref.call]);
 }
 function parseHolder(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     return;
   const record = value;
   if (typeof record.host !== "string" || typeof record.pid !== "number" || typeof record.instance !== "string")
+    return;
+  if (record.started !== undefined && typeof record.started !== "string")
     return;
   return value;
 }
@@ -3469,23 +3474,14 @@ function parseInFlight(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     return;
   const record = value;
-  for (const key of ["child", "call", "session"])
+  for (const key of ["child", "call", "session", "message", "token"])
     if (typeof record[key] !== "string")
       return;
   if (record.kind !== "tool" && record.kind !== "resume")
     return;
-  if (record.busy !== undefined && typeof record.busy !== "number")
-    return;
   if (parseHolder(record.holder) === undefined)
     return;
   return value;
-}
-function drained(entry, session) {
-  if (entry.busy === undefined || session?.idle === undefined)
-    return false;
-  if (session.busy !== undefined && session.busy > session.idle)
-    return false;
-  return session.idle > entry.busy;
 }
 function holderLiveness(holder, self, probe) {
   const parsed = parseHolder(holder);
@@ -3493,9 +3489,15 @@ function holderLiveness(holder, self, probe) {
     return "dead";
   if (parsed.host !== self.host)
     return "unknown";
-  if (parsed.pid === self.pid)
+  const reused = (now) => parsed.started !== undefined && now !== undefined && now !== parsed.started;
+  if (parsed.pid === self.pid) {
+    if (reused(self.started))
+      return "dead";
     return parsed.instance === self.instance ? probe.local() ? "alive" : "dead" : "alive";
-  return probe.pidAlive(parsed.pid) ? "alive" : "dead";
+  }
+  if (!probe.pidAlive(parsed.pid))
+    return "dead";
+  return reused(probe.started(parsed.pid)) ? "dead" : "alive";
 }
 function decideForceClear(entries) {
   const held = entries.filter((entry) => entry.liveness !== "dead");
@@ -3583,7 +3585,7 @@ function inFlightRefusal(inFlight) {
   }
   const call = inFlight?.find((entry) => entry.kind === "tool");
   if (call !== undefined) {
-    return `a tool call of the writer (${call.call}) was admitted and has not ended, as far as the host shows. Wait for it to end, then release again`;
+    return `a tool call of the writer (${call.call}) was admitted and has not ended. Wait for it to end; a call the host interrupted holds the writer until its OpenCode process exits. Then release again`;
   }
   return;
 }
@@ -3637,6 +3639,11 @@ var processAlive2 = (pid) => {
     return error.code !== "ESRCH";
   }
 };
+var processStartedAt = async (pid) => {
+  const run = await spawnRunner(["ps", "-o", "lstart=", "-p", String(pid)]);
+  const started = run.stdout.trim();
+  return run.code === 0 && started !== "" ? started : undefined;
+};
 var randomSuffix = () => crypto.randomUUID().slice(0, 6);
 var normalize = (path) => realpath(path).catch(() => resolve4(path));
 function appendContent(content, note) {
@@ -3651,7 +3658,7 @@ ${note}`;
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
-function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, exists = directoryExists, now = Date.now, reserveMs = RESERVATION_MS, debounceMs, commonDirOverride, lock, admitWaitMs = ADMIT_WAIT_MS, pidAlive = processAlive2) {
+function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, exists = directoryExists, now = Date.now, reserveMs = RESERVATION_MS, debounceMs, commonDirOverride, lock, admitWaitMs = ADMIT_WAIT_MS, pidAlive = processAlive2, processStarted = processStartedAt) {
   const load = async (child) => {
     const own = parseLane(await ctx.storage.get(laneKey(child)));
     if (own !== undefined)
@@ -3851,6 +3858,24 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
   const notes = new Map;
   const resumeGenerations = new Map;
   const self = { host: hostname3(), pid: process.pid, instance: crypto.randomUUID() };
+  let selfStarted;
+  const holder = async () => {
+    selfStarted ??= processStarted(self.pid).then((started) => {
+      if (started !== undefined)
+        self.started = started;
+    }, () => {});
+    await selfStarted;
+    return { ...self };
+  };
+  const livenessOf = async (value, local) => {
+    await holder();
+    const recorded = value?.holder;
+    const pid = recorded?.host === self.host && typeof recorded.pid === "number" && recorded.pid !== self.pid ? recorded.pid : undefined;
+    const started = pid === undefined || !pidAlive(pid) ? undefined : await processStarted(pid).catch(() => {
+      return;
+    });
+    return holderLiveness(recorded, self, { local, pidAlive, started: () => started });
+  };
   const releasing = new Map;
   const admitted = new Map;
   const heldKeys = new Set;
@@ -3860,22 +3885,24 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       console.error(`subagent-worktree: could not remove the in-flight entry ${key}:`, errorMessage(error));
     });
   };
-  const forget = async (call) => {
-    const keys = admitted.get(call);
+  const forget = async (ref) => {
+    const identity = callIdentity(ref);
+    const keys = admitted.get(identity);
     if (keys === undefined)
       return;
-    admitted.delete(call);
+    admitted.delete(identity);
     for (const key of keys) {
       heldKeys.delete(key);
       await removeEntry(key);
     }
   };
-  const unregister = async (call, key) => {
-    const rest = (admitted.get(call) ?? []).filter((held) => held !== key);
+  const unregister = async (ref, key) => {
+    const identity = callIdentity(ref);
+    const rest = (admitted.get(identity) ?? []).filter((held) => held !== key);
     if (rest.length > 0)
-      admitted.set(call, rest);
+      admitted.set(identity, rest);
     else
-      admitted.delete(call);
+      admitted.delete(identity);
     heldKeys.delete(key);
     await removeEntry(key);
   };
@@ -3887,7 +3914,6 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       found.push(...page.entries);
       after = page.next;
     } while (after !== undefined);
-    const sessions = new Map;
     const left = [];
     for (const { key, value } of found) {
       const entry = parseInFlight(value);
@@ -3895,15 +3921,13 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
         left.push({ kind: "tool", call: key });
         continue;
       }
-      const session = sessions.get(entry.session) ?? await writerFacts(entry.session);
-      sessions.set(entry.session, session);
-      if (!drained(entry, session))
+      if (await livenessOf(value, () => heldKeys.has(key)) !== "dead")
         left.push({ kind: entry.kind, call: entry.call });
     }
     return left;
   };
   const fencedRelease = async (child, refuse, work) => {
-    const marker = { child, token: `${self.instance}-${++fenceSequence}`, at: now(), holder: self };
+    const marker = { child, token: `${self.instance}-${++fenceSequence}`, at: now(), holder: await holder() };
     const ours = async () => parseReleasing(await ctx.storage.get(releasingKey(child)))?.token === marker.token;
     let done = () => {};
     const finished = new Promise((resolve) => {
@@ -3950,27 +3974,28 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
   };
   const admissionState = async (session) => {
     const facts = await writerFacts(session);
-    const root = facts.state !== "unknown" && facts.state !== "deleted" && facts.parentID === undefined;
-    return { root, ...facts.state === "running" && facts.busy !== undefined ? { busy: facts.busy } : {} };
+    return { root: facts.state !== "unknown" && facts.state !== "deleted" && facts.parentID === undefined };
   };
   const admitExecution = async (entry) => {
-    const { child, call } = entry;
-    const key = inFlightKey(child, call);
+    const { child } = entry;
+    const ref = { session: entry.session, message: entry.message, call: entry.call };
+    const identity = callIdentity(ref);
     const deadline = Date.now() + admitWaitMs;
     for (;; ) {
-      const { busy } = await admissionState(entry.session);
-      admitted.set(call, [...(admitted.get(call) ?? []).filter((held) => held !== key), key]);
+      const token = `${self.instance}-${++fenceSequence}`;
+      const key = inFlightKey(child, ref, token);
+      admitted.set(identity, [...admitted.get(identity) ?? [], key]);
       heldKeys.add(key);
-      await ctx.storage.set(key, { ...entry, holder: self, ...busy === undefined ? {} : { busy } });
+      await ctx.storage.set(key, { ...entry, token, holder: await holder() });
       const marker = await ctx.storage.get(releasingKey(child));
       const released = parseRelease(await ctx.storage.get(releaseKey(child)));
       if (released) {
-        await unregister(call, key);
+        await unregister(ref, key);
         return released;
       }
       if (marker === undefined || marker === null)
         return;
-      await unregister(call, key);
+      await unregister(ref, key);
       const left = deadline - Date.now();
       if (left <= 0) {
         throw new Error(`subagent-worktree: a release of ${child} is in progress, so it may not run now; try again once the release ends. A release whose process died leaves its marker: its parent clears it with method "release" and forceClearMarker.`);
@@ -4103,7 +4128,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     event.input = withoutWorktree(event.input);
     if (input.sessionID !== undefined) {
       const child = input.sessionID;
-      const released = await admitExecution({ child, call: event.id, session: event.sessionID, kind: "resume" });
+      const released = await admitExecution({ child, call: event.id, session: event.sessionID, message: event.messageID, kind: "resume" });
       if (released) {
         throw new Error(`subagent-worktree: not resuming ${child}: ${child} was released from ${released.directory}${released.to ? ` and the worktree handed to ${released.to}` : ""}, so it may not write again. Start a new subagent instead.`);
       }
@@ -4250,7 +4275,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
   const before = async (event) => {
     try {
       const root = (await admissionState(event.sessionID)).root;
-      const released = root ? undefined : await admitExecution({ child: event.sessionID, call: event.id, session: event.sessionID, kind: "tool" });
+      const released = root ? undefined : await admitExecution({ child: event.sessionID, call: event.id, session: event.sessionID, message: event.messageID, kind: "tool" });
       if (released) {
         throw new Error(`subagent-worktree: ${event.sessionID} was released from ${released.directory}${released.to ? ` and the worktree handed to ${released.to}` : ""}, so it may not run tools. Stop here; the parent session starts a new subagent instead.`);
       }
@@ -4258,7 +4283,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     } catch (error) {
       release2(event.id);
       resumeGenerations.delete(event.id);
-      await forget(event.id);
+      await forget({ session: event.sessionID, message: event.messageID, call: event.id });
       throw error;
     }
   };
@@ -4451,8 +4476,9 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     return { lane: retired ?? await load(lane2.child) ?? lane2 };
   };
   const after = async (event) => {
-    if (event.id !== undefined)
-      await forget(event.id);
+    if (event.id !== undefined && event.sessionID !== undefined && event.messageID !== undefined) {
+      await forget({ session: event.sessionID, message: event.messageID, call: event.id });
+    }
     if (event.tool !== SUBAGENT_TOOL)
       return;
     const reported = event.status === "completed" ? event.result.metadata : event.error.metadata;
@@ -4674,7 +4700,7 @@ Not repaired (nothing was moved): ${failed.join("; ")}.` : ""),
       const marker = await ctx.storage.get(releasingKey(child));
       if (marker !== undefined && marker !== null) {
         const token = parseReleasing(marker)?.token;
-        const liveness = holderLiveness(marker.holder, self, { local: () => token !== undefined && releasing.get(child)?.token === token, pidAlive });
+        const liveness = await livenessOf(marker, () => token !== undefined && releasing.get(child)?.token === token);
         entries.push({ key: releasingKey(child), what: `the release marker of ${child}`, liveness, value: marker });
       }
       let after;
@@ -4683,8 +4709,7 @@ Not repaired (nothing was moved): ${failed.join("; ")}.` : ""),
         for (const { key, value } of page.entries) {
           const entry = parseInFlight(value);
           const what = entry === undefined ? `the unreadable in-flight entry ${key}` : `the in-flight ${entry.kind} call ${entry.call}`;
-          const ended = entry !== undefined && drained(entry, await writerFacts(entry.session));
-          const liveness = ended ? "dead" : holderLiveness(value?.holder, self, { local: () => heldKeys.has(key), pidAlive });
+          const liveness = await livenessOf(value, () => heldKeys.has(key));
           entries.push({ key, what, liveness, value });
         }
         after = page.next;
@@ -4928,7 +4953,7 @@ function createPlugin(overrides = {}) {
     async setup(ctx) {
       const options = readOptions(ctx.options);
       const git2 = createGit(overrides.run ?? spawnRunner);
-      const lanes = createLanes(ctx, options, git2, overrides.suffix ?? randomSuffix, overrides.lookupMs, overrides.directoryExists, overrides.now, overrides.reserveMs, overrides.debounceMs, overrides.commonDir, overrides.lock, overrides.admitWaitMs, overrides.pidAlive);
+      const lanes = createLanes(ctx, options, git2, overrides.suffix ?? randomSuffix, overrides.lookupMs, overrides.directoryExists, overrides.now, overrides.reserveMs, overrides.debounceMs, overrides.commonDir, overrides.lock, overrides.admitWaitMs, overrides.pidAlive, overrides.processStarted);
       overrides.lifecycle?.(lanes.lifecycle);
       const registrations = [];
       const cleanup = async () => {
@@ -5010,6 +5035,7 @@ export {
   annotation,
   blockingReservation,
   branchRef,
+  callIdentity,
   childReleasesLane,
   childState,
   containingWorktree,
@@ -5023,7 +5049,6 @@ export {
   decideWriterGuard,
   src_default as default,
   diffCommand,
-  drained,
   findWorktree,
   formatLaneList,
   holderLiveness,

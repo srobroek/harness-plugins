@@ -143,6 +143,7 @@ async function start(
     seed?: (fake: FakeContext, common: string) => void
     admitWaitMs?: number
     pidAlive?: (pid: number) => boolean
+    processStarted?: (pid: number) => Promise<string | undefined>
   } = {},
 ): Promise<Setup> {
   const fake = createFakeContext({
@@ -238,7 +239,7 @@ async function start(
     // `wt merge --no-remove` keeps the checkout, so the child stays in it; only the verified removal moves it home.
     if (argv[0] === "wt") expect(fake.sessions.get("ses_fake1")?.location).not.toEqual({ directory: REPO })
     return fakeRun(repo, log)(argv)
-  }, suffix: () => "abc123", lookupMs: 20, directoryExists: options.exists ?? (async () => true), ...(options.now ? { now: options.now } : {}), ...(options.lock ? { lock: options.lock } : {}), ...(options.onLifecycle ? { lifecycle: options.onLifecycle } : {}), ...(options.debounceMs === undefined ? {} : { debounceMs: options.debounceMs }), ...(options.admitWaitMs === undefined ? {} : { admitWaitMs: options.admitWaitMs }), ...(options.pidAlive ? { pidAlive: options.pidAlive } : {}), reserveMs: 60_000 })
+  }, suffix: () => "abc123", lookupMs: 20, directoryExists: options.exists ?? (async () => true), ...(options.now ? { now: options.now } : {}), ...(options.lock ? { lock: options.lock } : {}), ...(options.onLifecycle ? { lifecycle: options.onLifecycle } : {}), ...(options.debounceMs === undefined ? {} : { debounceMs: options.debounceMs }), ...(options.admitWaitMs === undefined ? {} : { admitWaitMs: options.admitWaitMs }), ...(options.pidAlive ? { pidAlive: options.pidAlive } : {}), processStarted: options.processStarted ?? (async () => undefined), reserveMs: 60_000 })
   options.seed?.(fake, common)
   const cleanup = (await plugin.setup(fake.context)) as () => Promise<void>
   return { common, fake, repo, log, worktree, cleanup }
@@ -970,6 +971,10 @@ describe("worktree argument", () => {
       const bashEnded = (setup: Setup) =>
         setup.fake.fire.tool("execute.after", { tool: "bash", sessionID: "ses_dead", agent: "coder", messageID: "m", id: "t", input: { command: "git commit" }, status: "completed", result: { content: "ok" } })
       const crashed = { child: "ses_dead", token: "crashed", at: NOW - 24 * 60 * MINUTE, holder: { host: hostname(), pid: 4242, instance: "gone" } }
+      /** The in-flight entries of ses_dead, whatever their keys. */
+      const inflight = (setup: Setup) => [...setup.fake.storage.entries()].filter(([key]) => key.startsWith("inflight/ses_dead/")).map(([, value]) => value)
+      /** An entry an earlier OpenCode process (pid 4242, started at `started`) left for a tool call of ses_dead. */
+      const leftBy = (started: string) => ({ child: "ses_dead", session: "ses_dead", message: "m0", call: "t9", token: "old-1", kind: "tool", holder: { ...crashed.holder, started } })
 
       test("a marker never expires: a record write that stalls past a minute, on a clock running ahead, still refuses the tool call", async () => {
         let clock = NOW
@@ -1009,14 +1014,14 @@ describe("worktree argument", () => {
         // The host state lags: it still shows the writer idle while its tool call runs.
         exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
         await bash(setup)
-        expect(setup.fake.storage.get("inflight/ses_dead/t")).toMatchObject({ child: "ses_dead", call: "t", kind: "tool" })
+        expect(inflight(setup)).toEqual([expect.objectContaining({ child: "ses_dead", session: "ses_dead", message: "m", call: "t", kind: "tool" })])
         const held = await release(setup, "ses_dead")
         expect(held.metadata.ok).toBe(false)
         expect(held.content).toMatch(/a tool call of the writer \(t\) was admitted and has not ended/)
         expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
         expect(setup.fake.storage.get("releasing/ses_dead")).toBeUndefined()
         await bashEnded(setup)
-        expect(setup.fake.storage.get("inflight/ses_dead/t")).toBeUndefined()
+        expect(inflight(setup)).toEqual([])
         expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
       })
 
@@ -1029,7 +1034,7 @@ describe("worktree argument", () => {
           set: async (key: string, value: unknown) => {
             await storageSet(key, value as never)
             // The whole release runs between the call's registration and its read of the marker.
-            if (key === "inflight/ses_dead/t" && raced === undefined) raced = await release(setup, "ses_dead")
+            if (key.startsWith("inflight/ses_dead/") && raced === undefined) raced = await release(setup, "ses_dead")
           },
         })
         await bash(setup)
@@ -1038,12 +1043,11 @@ describe("worktree argument", () => {
         expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
       })
 
-      test("an interrupted tool call, which gets no execute.after, drains once the host reports the interrupted run idle", async () => {
+      test("an interrupted tool call, which gets no execute.after, holds the writer while its process lives, although the host reports it idle", async () => {
         const setup = await dead()
         exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 50 * MINUTE, updated: NOW - 31 * MINUTE })
-        // The hung call was admitted during the run that started 40 min ago.
+        // The hung call ignores cancellation: the host interrupts its fiber and settles idle, and never runs execute.after.
         await bash(setup)
-        expect(setup.fake.storage.get("inflight/ses_dead/t")).toMatchObject({ busy: NOW - 40 * MINUTE })
         Object.assign(setup.fake.context.session, {
           interrupt: async (input: { sessionID: string }) => {
             setup.fake.calls.push({ method: "session.interrupt", input })
@@ -1051,15 +1055,66 @@ describe("worktree argument", () => {
             return { interrupted: true }
           },
         })
-        expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
+        const held = await release(setup, "ses_dead")
         expect(interrupts(setup)).toEqual([{ sessionID: "ses_dead" }])
+        expect(held.metadata.ok).toBe(false)
+        expect(held.content).toMatch(/a tool call of the writer \(t\) was admitted and has not ended.*until its OpenCode process exits/)
+        // Idle for longer than any wait changes nothing, and the parent may not force-clear it while this process lives.
+        exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 60 * MINUTE }, { outcome: "interrupted" })
+        expect((await release(setup, "ses_dead")).metadata.ok).toBe(false)
+        expect((await forceClear(setup)).content).toMatch(/the in-flight tool call t \(its holder is alive\)/)
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+        expect(inflight(setup)).toHaveLength(1)
+      })
+
+      test("an entry left by another process holds the writer while that process runs, and not once it exited or its pid was reused", async () => {
+        let alive = true
+        let started = "Mon Dec  1 10:00:00 2026"
+        const setup = await dead({ pidAlive: (pid) => pid === 4242 && alive, processStarted: async (pid) => (pid === 4242 ? started : undefined) })
+        exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 31 * MINUTE })
+        setup.fake.storage.set("inflight/ses_dead/old", leftBy("Mon Dec  1 10:00:00 2026"))
+        expect((await release(setup, "ses_dead")).content).toMatch(/a tool call of the writer \(t9\)/)
+        expect((await forceClear(setup)).content).toMatch(/the in-flight tool call t9 \(its holder is alive\)/)
+        // The pid now names a process that started later: the holder is gone.
+        started = "Tue Dec  2 09:00:00 2026"
+        expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
+      })
+
+      test("an entry whose process exited no longer holds the writer", async () => {
+        const setup = await dead({ pidAlive: () => false, processStarted: async () => "Mon Dec  1 10:00:00 2026" })
+        exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 31 * MINUTE })
+        setup.fake.storage.set("inflight/ses_dead/old", leftBy("Mon Dec  1 10:00:00 2026"))
+        expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
+      })
+
+      test("a holder whose start time cannot be read counts as alive", async () => {
+        const setup = await dead({ pidAlive: (pid) => pid === 4242, processStarted: async () => undefined })
+        exists(setup, { busy: NOW - 40 * MINUTE, idle: NOW - 31 * MINUTE })
+        setup.fake.storage.set("inflight/ses_dead/old", leftBy("Mon Dec  1 10:00:00 2026"))
+        expect((await release(setup, "ses_dead")).content).toMatch(/a tool call of the writer \(t9\)/)
+      })
+
+      test("another call's end with the same provider call id leaves a pending resume in place", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        // The parent's resume (PARENT, msg_1, call_1) is admitted and stalls before the host dispatches it.
+        await spawn(setup, { sessionID: "ses_dead", agent: "coder" })
+        // Two other calls with the provider id call_1 end: one in another session, one in another message of the parent.
+        for (const [sessionID, messageID] of [["ses_other", "msg_1"], [PARENT, "msg_9"]] as const) {
+          await setup.fake.fire.tool("execute.after", { tool: "bash", sessionID, agent: "build", messageID, id: "call_1", input: {}, status: "completed", result: { content: "ok" } })
+        }
+        expect(inflight(setup)).toEqual([expect.objectContaining({ kind: "resume", session: PARENT, message: "msg_1", call: "call_1" })])
+        expect((await release(setup, "ses_dead")).content).toMatch(/a resume of the writer \(call call_1\) was admitted/)
+        // The resume's own call ends: its entry goes.
+        await setup.fake.fire.tool("execute.after", completed("ses_dead"))
+        expect(inflight(setup)).toEqual([])
       })
 
       test("a marker a crashed release left refuses the writer's tool calls at any age, until the parent clears it", async () => {
         const setup = await dead({ admitWaitMs: 0, pidAlive: () => false })
         setup.fake.storage.set("releasing/ses_dead", crashed)
         await expect(bash(setup)).rejects.toThrow(/a release of ses_dead is in progress.*forceClearMarker/)
-        expect(setup.fake.storage.get("inflight/ses_dead/t")).toBeUndefined()
+        expect(inflight(setup)).toEqual([])
         const cleared = await forceClear(setup)
         expect(cleared.metadata.ok).toBe(true)
         expect(cleared.content).toMatch(/cleared the release marker of ses_dead\. ses_dead is not released/)
@@ -1084,7 +1139,7 @@ describe("worktree argument", () => {
         await bash(setup)
         expect((await forceClear(setup)).content).toMatch(/the in-flight tool call t \(its holder is alive\)/)
         await bashEnded(setup)
-        setup.fake.storage.set("inflight/ses_dead/t9", { child: "ses_dead", call: "t9", session: "ses_dead", kind: "tool", holder: crashed.holder, busy: NOW - 5 * MINUTE })
+        setup.fake.storage.set("inflight/ses_dead/t9", leftBy("Mon Dec  1 10:00:00 2026"))
         const cleared = await forceClear(setup)
         expect(cleared.metadata.ok).toBe(true)
         expect(cleared.content).toMatch(/the in-flight tool call t9/)

@@ -61,12 +61,16 @@ export type WriterState = {
  * The fence between a release and the writer's execution. Nothing in it expires by age.
  *
  * A release writes `releasing/<child>` (its marker, with a token and its holder), reads it back, reads the writer's
- * state, and writes `release/<child>` only after it found no undrained call of the writer in flight. It removes its
+ * state, and writes `release/<child>` only after it found no call of the writer in flight. It removes its
  * marker in a `finally`, after the record. Every admission of the writer (its own tool call, or a `subagent` call that
  * resumes it) first registers itself under `inflight/<child>/<call>`, then reads the marker, then the record. Like
  * Dekker's protocol, at least one side sees the other: an admission that misses the marker was registered before the
  * release scanned, so the release refuses; one that finds a marker refuses or waits until it is gone, and then finds
- * the record or an aborted release. A marker or entry left by a holder that died stays until an operator clears it
+ * the record or an aborted release. Idle host state never clears an entry: OpenCode settles a session idle when it
+ * interrupts a tool fiber, without waiting for the tool's Promise or running `execute.after`, so a non-cooperative write
+ * may outlive it. An entry clears only when its own call completes (`execute.after` for that exact call, or the refusal
+ * of its admission), or when its holder is proven dead: its process on this machine is gone, or its pid now names a
+ * process that started at another time. A marker left by a holder that died stays until an operator clears it
  * (`method: "release"` with `forceClearMarker`), which is refused while its holder lives.
  */
 const RELEASING_PREFIX = "releasing/"
@@ -80,17 +84,30 @@ export function inFlightPrefix(child: string): string {
   return `${IN_FLIGHT_PREFIX}${child}/`
 }
 
-export function inFlightKey(child: string, call: string): string {
-  return `${inFlightPrefix(child)}${call}`
+/** One tool call, as the host names it: provider call ids repeat across sessions and messages, so all three count. */
+export type CallRef = { session: string; message: string; call: string }
+
+/** The key of one admission of `child` by `ref`; `token` tells this admission from any other with the same ids. */
+export function inFlightKey(child: string, ref: CallRef, token: string): string {
+  return `${inFlightPrefix(child)}${[ref.session, ref.message, ref.call, token].map(encodeURIComponent).join("/")}`
 }
 
-/** The plugin instance that wrote a fence entry: its machine, process and instance. */
-export type Holder = { host: string; pid: number; instance: string }
+/** The identity of one tool call within this process: its caller session, its message and its provider call id. */
+export function callIdentity(ref: CallRef): string {
+  return JSON.stringify([ref.session, ref.message, ref.call])
+}
+
+/**
+ * The plugin instance that wrote a fence entry: its machine, process and instance. `started` is the process's start
+ * time as the OS reports it, so a reused pid is not taken for the holder.
+ */
+export type Holder = { host: string; pid: number; instance: string; started?: string }
 
 function parseHolder(value: unknown): Holder | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
   if (typeof record.host !== "string" || typeof record.pid !== "number" || typeof record.instance !== "string") return undefined
+  if (record.started !== undefined && typeof record.started !== "string") return undefined
   return value as Holder
 }
 
@@ -106,48 +123,45 @@ export function parseReleasing(value: unknown): Releasing | undefined {
 }
 
 /**
- * An admitted execution of `child` that has not ended, stored under `inflight/<child>/<call>`: the writer's own tool
- * call (`tool`), or a `subagent` call that resumes it and has not yet reached the host (`resume`). `session` runs the
- * call: the writer for a tool call, its parent for a resume. `busy` is that session's `time.busy` when the call was
- * admitted, recorded only while the host reported the session running.
+ * An admitted execution of `child` that has not ended, stored under `inFlightKey`: the writer's own tool call (`tool`),
+ * or a `subagent` call that resumes it and has not been answered by the host yet (`resume`). `session`, `message` and
+ * `call` name the call that registered it (the writer for a tool call, its parent for a resume); `token` is this
+ * admission's own.
  */
-export type InFlight = { child: string; call: string; session: string; kind: "tool" | "resume"; holder: Holder; busy?: number }
+export type InFlight = CallRef & { child: string; token: string; kind: "tool" | "resume"; holder: Holder }
 
 export function parseInFlight(value: unknown): InFlight | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
-  for (const key of ["child", "call", "session"]) if (typeof record[key] !== "string") return undefined
+  for (const key of ["child", "call", "session", "message", "token"]) if (typeof record[key] !== "string") return undefined
   if (record.kind !== "tool" && record.kind !== "resume") return undefined
-  if (record.busy !== undefined && typeof record.busy !== "number") return undefined
   if (parseHolder(record.holder) === undefined) return undefined
   return value as InFlight
-}
-
-/**
- * Whether the host shows that the execution holding `entry`'s call ended, so the call drained although no
- * `execute.after` removed its entry (the host skips it for an interrupted call). Both times are the host's: the
- * session reports idle at a `time.idle` later than the `time.busy` of the run that admitted the call. The host
- * records `time.idle` only when the run settles, after its tool calls end. Without a recorded `busy` this is never true.
- */
-export function drained(entry: InFlight, session: { busy?: number; idle?: number } | undefined): boolean {
-  if (entry.busy === undefined || session?.idle === undefined) return false
-  if (session.busy !== undefined && session.busy > session.idle) return false
-  return session.idle > entry.busy
 }
 
 /** Whether a fence entry's holder may still act: `unknown` when it runs on another machine. */
 export type HolderLiveness = "alive" | "dead" | "unknown"
 
+/** What `holderLiveness` asks about this machine. `started` is the start time the OS reports for `pid` now, if any. */
+export type LivenessProbe = { local: () => boolean; pidAlive: (pid: number) => boolean; started: (pid: number) => string | undefined }
+
 /**
  * The liveness of `holder` as seen by `self`. This instance answers for itself with `local` (whether it still holds
- * the entry); another instance in this process counts as alive; another process on this machine is probed by pid.
+ * the entry); another instance in this process counts as alive; another process on this machine is alive while its
+ * pid runs. A pid whose process started at another time than the holder recorded is a reused pid: the holder is dead.
+ * A start time either side cannot read proves nothing, so the holder counts as alive. Host idle state is never asked.
  */
-export function holderLiveness(holder: unknown, self: Holder, probe: { local: () => boolean; pidAlive: (pid: number) => boolean }): HolderLiveness {
+export function holderLiveness(holder: unknown, self: Holder, probe: LivenessProbe): HolderLiveness {
   const parsed = parseHolder(holder)
   if (parsed === undefined) return "dead"
   if (parsed.host !== self.host) return "unknown"
-  if (parsed.pid === self.pid) return parsed.instance === self.instance ? (probe.local() ? "alive" : "dead") : "alive"
-  return probe.pidAlive(parsed.pid) ? "alive" : "dead"
+  const reused = (now: string | undefined) => parsed.started !== undefined && now !== undefined && now !== parsed.started
+  if (parsed.pid === self.pid) {
+    if (reused(self.started)) return "dead"
+    return parsed.instance === self.instance ? (probe.local() ? "alive" : "dead") : "alive"
+  }
+  if (!probe.pidAlive(parsed.pid)) return "dead"
+  return reused(probe.started(parsed.pid)) ? "dead" : "alive"
 }
 
 /** A fence entry an operator asked to clear: its storage key, what it is, and its holder's liveness. */
@@ -179,7 +193,7 @@ export type ReleaseFacts = {
   holds: string | undefined
   /** The tree rules: no uncommitted or untracked changes, and an upstream that has every commit. */
   tree: { dirty: boolean; unpushed: number | undefined } | undefined
-  /** Admitted executions of the writer that have not drained (see `InFlight` and `drained`). */
+  /** Admitted executions of the writer that have not ended and whose holder is not proven dead (see `InFlight`). */
   inFlight?: readonly Pick<InFlight, "kind" | "call">[]
 }
 
@@ -263,7 +277,7 @@ export function decideRelease(facts: ReleaseFacts): ReleaseDecision {
   return { release: true, why: state.why }
 }
 
-/** Why admitted, undrained executions of the writer refuse its release, or undefined when there are none. */
+/** Why admitted executions that have not ended of the writer refuse its release, or undefined when there are none. */
 export function inFlightRefusal(inFlight: ReleaseFacts["inFlight"]): string | undefined {
   const resume = inFlight?.find((entry) => entry.kind === "resume")
   if (resume !== undefined) {
@@ -271,7 +285,7 @@ export function inFlightRefusal(inFlight: ReleaseFacts["inFlight"]): string | un
   }
   const call = inFlight?.find((entry) => entry.kind === "tool")
   if (call !== undefined) {
-    return `a tool call of the writer (${call.call}) was admitted and has not ended, as far as the host shows. Wait for it to end, then release again`
+    return `a tool call of the writer (${call.call}) was admitted and has not ended. Wait for it to end; a call the host interrupted holds the writer until its OpenCode process exits. Then release again`
   }
   return undefined
 }
