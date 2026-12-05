@@ -3,6 +3,7 @@ import pkg from "../../package.json" with { type: "json" }
 import {
   inlineCleanupDecision,
   nextAfterCleanup,
+  PARTLY_REMOVED_NOTE,
   reportFromCleanup,
   runInlineCleanup,
   textAfterCleanup,
@@ -65,8 +66,20 @@ test("a removal that stopped part-way is reported as partly removed and unverifi
   const report = reportFromCleanup(partWay)
   expect(report).toEqual({ ok: true, partlyRemoved: "/w/a", localRefDeleted: false, alreadyCleaned: false, kept: ["worktree /w/a: removal attempted and stopped part-way"] })
   expect(textAfterCleanup("landed\nnext: run delivery_cleanup to remove the worktree and the local branch.", report)).toBe(
-    "landed\ncleanup: removal attempted, partly removed, unverified: /w/a; kept: worktree /w/a: removal attempted and stopped part-way.",
+    "landed\ncleanup: removal attempted, partly removed, unverified: /w/a; kept: worktree /w/a: removal attempted and stopped part-way. Inspect /w/a and save any changes in it. Delivery does not retry it; the landing receipt stays the receipt of record.",
   )
+})
+
+test("the inline partial-removal report tells the operator to inspect the path, save changes and expect no retry", () => {
+  const partWay: CleanupResult = { ...success, partlyRemoved: true, localRefDeleted: false, report: { removed: [], skipped: [] } }
+  const report = reportFromCleanup(partWay)
+  const text = textAfterCleanup("landed", report)
+  expect(text).toContain("Inspect /w/a and save any changes in it.")
+  expect(text).toContain(PARTLY_REMOVED_NOTE)
+  expect(text).not.toMatch(/--force|-D\b/)
+  // The structured result carries no advice, and the automatic cleanup step stays dropped.
+  expect(JSON.stringify(report)).not.toContain("Inspect")
+  expect(nextAfterCleanup(["delivery_cleanup", "other"], report)).toEqual(["other"])
 })
 
 test.each(["worktree.status", "worktree.operation", "worktree.stash"])("a %s refusal is reported as dirty", (gate) => {

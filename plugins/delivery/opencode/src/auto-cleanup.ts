@@ -82,6 +82,9 @@ export function reportFromCleanup(result: CleanupResult): CleanupReport {
   }
 }
 
+/** What delivery says after a removal stopped part-way, inline and in the background notice alike: it does not retry. */
+export const PARTLY_REMOVED_NOTE = "Delivery does not retry it; the landing receipt stays the receipt of record."
+
 /** Run cleanup, turning any throw (a denied prompt, a host fault) into a failed report. */
 export async function runInlineCleanup(run: () => Promise<CleanupResult>): Promise<CleanupReport> {
   try {
@@ -119,7 +122,7 @@ export function textAfterCleanup(text: string, report: CleanupReport): string {
     }
     const left = report.kept !== undefined && report.kept.length > 0 ? `; kept: ${report.kept.join("; ")}` : ""
     if (report.partlyRemoved !== undefined) {
-      return [...kept, `cleanup: removal attempted, partly removed, unverified: ${report.partlyRemoved}${left}.`].join("\n")
+      return [...kept, `cleanup: removal attempted, partly removed, unverified: ${report.partlyRemoved}${left}. Inspect ${report.partlyRemoved} and save any changes in it. ${PARTLY_REMOVED_NOTE}`].join("\n")
     }
     const branch = report.localRefDeleted === false ? "" : " and its local branch"
     const tail = left === "" ? "; nothing left to run" : ""
