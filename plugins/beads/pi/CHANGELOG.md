@@ -1,3 +1,9 @@
+## beads [2.4.1](https://github.com/srobroek/harness-plugins/compare/beads--v2.4.0...beads--v2.4.1) (2026-12-05)
+
+### Bug Fixes
+
+* **beads:** let the write lock pass commands that only handle the bd binary as a file ([6af28a9](https://github.com/srobroek/harness-plugins/commit/6af28a9f9e01d8245611fcd09296053cf9dc43bb))
+
 ## beads [2.4.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.3.2...beads--v2.4.0) (2026-12-05)
 
 ### Features
