@@ -1,3 +1,9 @@
+## subagent-worktree [0.9.11](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.10...subagent-worktree--v0.9.11) (2026-12-05)
+
+### Bug Fixes
+
+* **subagent-worktree:** log an event stream fault instead of treating it as end of stream ([#340](https://github.com/srobroek/harness-plugins/issues/340)) ([2f6390d](https://github.com/srobroek/harness-plugins/commit/2f6390dcd1aa8a73da68ef541968203b81c03e8f))
+
 ## subagent-worktree [0.9.10](https://github.com/srobroek/harness-plugins/compare/subagent-worktree--v0.9.9...subagent-worktree--v0.9.10) (2026-12-05)
 
 ### Bug Fixes
