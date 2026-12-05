@@ -1408,10 +1408,15 @@ export class Run {
 
   // ------------------------------------------------------------------ frontier
 
-  /** The publication was stopped by a shutdown: clear the marker so a rerun starts clean. */
+  /** The publication was stopped by a cancellation or a shutdown: clear the marker so a rerun starts clean, and say what the remote holds. */
   private interruptedPublication(): Outcome {
     this.abandonPublication()
-    return fail(PUBLICATION_INTERRUPTED)
+    const pushed = this.state().pushedSha
+    // An abort cannot stop a push that is already running: the remote state is what `pushedSha` records, or unknown.
+    const where = pushed
+      ? ` ${pushed.slice(0, 12)} was pushed before the interruption; open the pull request by hand, or finish again to open it.`
+      : " No push was recorded; a push that was already running may still have reached the remote, so check the branch there before you push by hand."
+    return fail(`${PUBLICATION_INTERRUPTED}.${where}`)
   }
 
   /** The one cleanup of a publication that did not push: clear the request marker and withdraw the pick. A published run keeps both as written. */
@@ -1716,6 +1721,7 @@ export class Run {
         forgeRepo: this.deps.forgeRepo,
         approvedDestination: approved.destination ?? null,
         sha: this.state().best.sha,
+        alreadyPushed: this.state().pushedSha,
         onPushed: () => {
           // Record the push before any report rewrite or later failure: from here the pick is never revoked.
           const pushedState = this.state()

@@ -985,6 +985,45 @@ describe("frontier run on a temporary repository", () => {
     expect(s.publishRequested).toBe(false)
   })
 
+  test("726b.2#13: a forge failure after the push, then a retry, opens the pull request without a second push or a new pick", async () => {
+    let ghFails = true
+    const { h, all } = await deferredFinish("fd-w6", { pr: "ready" })
+    const base = h.deps.runCmd as NonNullable<Deps["runCmd"]>
+    h.deps.runCmd = (cmd, args, cwd, env) => {
+      if (cmd !== "gh" || !ghFails) return base(cmd, args, cwd, env)
+      all.push([cmd, ...args])
+      return { code: 1, stdout: "", stderr: "gh: boom" }
+    }
+    const first = await h.run.publishIfRequested(undefined, pickCtx("m1"))
+    expect(first?.ok).toBe(false)
+    expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
+    const s1 = h.run.state()
+    expect(s1.pushedSha).toBe(s1.best.sha)
+    expect(s1.published?.pr.status).toBe("failed")
+    // The retry: a fresh finish request, with no pick answer available (a dialog that is asked fails).
+    ghFails = false
+    const s = h.run.state()
+    s.published = undefined
+    s.publishRequested = true
+    h.run.save(s)
+    const noDialog = { mode: "rpc", hasUI: true, ui: { select: async () => { throw new Error("the pick must not be asked again") }, input: async () => "", custom: async () => undefined as never } }
+    const second = await h.run.publishIfRequested(undefined, noDialog as never)
+    expect(second?.ok).toBe(true)
+    expect(all.filter((c) => c[1] === "push")).toHaveLength(1)
+    expect(all.filter((c) => c[0] === "gh")).toHaveLength(2)
+    expect(h.run.state().published?.pr.status).toBe("opened")
+  })
+
+  test("726b.2#11: an interruption says what the remote holds", async () => {
+    const { h } = await deferredFinish("fd-w7", { pr: "ready" })
+    const run = h.run as unknown as { interruptedPublication(): { text: string } }
+    expect(run.interruptedPublication().text).toContain("No push was recorded; a push that was already running may still have reached the remote")
+    const s = h.run.state()
+    s.pushedSha = s.best.sha
+    h.run.save(s)
+    expect(run.interruptedPublication().text).toContain(`${s.best.sha.slice(0, 12)} was pushed before the interruption`)
+  })
+
   test("abandoning a publication is one state save that clears the marker and the pick together", async () => {
     const { h } = await deferredFinish("fd-w5", { pr: "ready" })
     const s = h.run.state()

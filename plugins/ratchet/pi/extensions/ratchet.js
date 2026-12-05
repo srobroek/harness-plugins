@@ -3074,10 +3074,12 @@ function openPullRequest(o) {
   const moved = o.sha ? tipMismatch(o.runner, o.repo, o.branch, o.sha) : undefined;
   if (moved)
     return { status: "skipped", detail: `${moved}; nothing was pushed` };
-  const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo);
-  if (pushed.code !== 0)
-    return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` };
-  o.onPushed?.();
+  if (!(o.sha && o.alreadyPushed === o.sha)) {
+    const pushed = o.runner("git", ["push", "origin", `${o.sha ?? o.branch}:refs/heads/${o.branch}`], o.repo);
+    if (pushed.code !== 0)
+      return { status: "failed", detail: `git push failed: ${pushed.stderr.trim() || pushed.stdout.trim()}` };
+    o.onPushed?.();
+  }
   const body = prBody(o.report);
   const draft = o.mode === "draft" ? ["--draft"] : [];
   const args = d.forge === "gh" ? ["pr", "create", "--repo", d.repo, "--base", o.base, "--head", o.branch, "--title", o.title, "--body", body, ...draft] : ["mr", "create", "-R", d.repo, "--target-branch", o.base, "--source-branch", o.branch, "--title", o.title, "--description", body, "--yes", ...draft];
@@ -6182,7 +6184,9 @@ ${p.text}`, details: { ...out.details, ...p.details } };
   }
   interruptedPublication() {
     this.abandonPublication();
-    return fail(PUBLICATION_INTERRUPTED);
+    const pushed = this.state().pushedSha;
+    const where = pushed ? ` ${pushed.slice(0, 12)} was pushed before the interruption; open the pull request by hand, or finish again to open it.` : " No push was recorded; a push that was already running may still have reached the remote, so check the branch there before you push by hand.";
+    return fail(`${PUBLICATION_INTERRUPTED}.${where}`);
   }
   abandonPublication() {
     const cur = this.state();
@@ -6469,6 +6473,7 @@ Pull request: ${p.pr.status}${p.pr.url ? ` ${p.pr.url}` : ""} (${p.pr.detail})`;
         forgeRepo: this.deps.forgeRepo,
         approvedDestination: approved.destination ?? null,
         sha: this.state().best.sha,
+        alreadyPushed: this.state().pushedSha,
         onPushed: () => {
           const pushedState = this.state();
           pushedState.pushedSha = this.state().best.sha;
