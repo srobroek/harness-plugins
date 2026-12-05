@@ -2521,7 +2521,8 @@ async function effectiveHookCommands(ctx, root) {
   }
   return commands;
 }
-var COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&"]);
+var COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&", `
+`]);
 function simpleCommands(tokens) {
   const commands = [[]];
   for (const token of tokens) {
@@ -2606,6 +2607,34 @@ function unusedKeys(lines, existing) {
     return `${key}${match[2]}`;
   });
 }
+var SECTION_HEADER = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$/;
+function nextSectionOffset(text) {
+  let offset = 0;
+  let quote = "";
+  for (const line of text.split(/(?<=\n)/)) {
+    if (!quote && SECTION_HEADER.test(line.replace(/\r?\n$/, "")))
+      return offset;
+    let rest = line;
+    while (rest) {
+      if (quote) {
+        const end = rest.indexOf(quote);
+        if (end < 0)
+          break;
+        rest = rest.slice(end + 3);
+        quote = "";
+        continue;
+      }
+      const starts = ['"""', "'''"].map((d) => [rest.indexOf(d), d]).filter(([at]) => at >= 0);
+      if (starts.length === 0)
+        break;
+      const [at, found] = starts.reduce((a, b) => b[0] < a[0] ? b : a);
+      quote = found;
+      rest = rest.slice(at + 3);
+    }
+    offset += line.length;
+  }
+  return;
+}
 function appendProvisioningHook(existing, block) {
   const table = /^[ \t]*\[post-start\][ \t]*(?:#.*)?$/m.exec(existing);
   const array = /^[ \t]*\[\[post-start\]\][ \t]*(?:#.*)?$/m.test(existing);
@@ -2614,10 +2643,10 @@ function appendProvisioningHook(existing, block) {
   if (table && !array) {
     const tableEnd = table.index + table[0].length;
     const rest = existing.slice(tableEnd);
-    const next = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$/m.exec(rest);
+    const next = nextSectionOffset(rest);
     let insertion = unusedKeys(lines, existing).map((line) => `${line}
 `).join("");
-    const position = tableEnd + (next ? next.index : rest.length);
+    const position = tableEnd + (next ?? rest.length);
     if (position && existing[position - 1] !== `
 `)
       insertion = `

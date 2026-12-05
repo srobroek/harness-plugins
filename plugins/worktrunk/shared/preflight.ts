@@ -637,7 +637,7 @@ async function effectiveHookCommands(ctx: PreflightContext, root: string): Promi
   return commands
 }
 
-const COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&"])
+const COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&", "\n"])
 
 /** The simple commands of `tokens`, split at the separators that stand alone as words. */
 function simpleCommands(tokens: readonly string[]): string[][] {
@@ -725,6 +725,34 @@ function unusedKeys(lines: string[], existing: string): string[] {
   })
 }
 
+const SECTION_HEADER = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$/
+
+/** Offset of the first table header line in `text` outside any multiline string, or `undefined`. */
+export function nextSectionOffset(text: string): number | undefined {
+  let offset = 0
+  let quote = ""
+  for (const line of text.split(/(?<=\n)/)) {
+    if (!quote && SECTION_HEADER.test(line.replace(/\r?\n$/, ""))) return offset
+    let rest = line
+    while (rest) {
+      if (quote) {
+        const end = rest.indexOf(quote)
+        if (end < 0) break
+        rest = rest.slice(end + 3)
+        quote = ""
+        continue
+      }
+      const starts = ['"""', "'''"].map((d) => [rest.indexOf(d), d] as const).filter(([at]) => at >= 0)
+      if (starts.length === 0) break
+      const [at, found] = starts.reduce((a, b) => (b[0] < a[0] ? b : a))
+      quote = found
+      rest = rest.slice(at + 3)
+    }
+    offset += line.length
+  }
+  return undefined
+}
+
 /** `existing` with `block` merged into its `[post-start]` table, or appended; existing text is kept. */
 export function appendProvisioningHook(existing: string, block: string): string {
   const table = /^[ \t]*\[post-start\][ \t]*(?:#.*)?$/m.exec(existing)
@@ -733,9 +761,9 @@ export function appendProvisioningHook(existing: string, block: string): string 
   if (table && !array) {
     const tableEnd = table.index + table[0].length
     const rest = existing.slice(tableEnd)
-    const next = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$/m.exec(rest)
+    const next = nextSectionOffset(rest)
     let insertion = unusedKeys(lines, existing).map((line) => `${line}\n`).join("")
-    const position = tableEnd + (next ? next.index : rest.length)
+    const position = tableEnd + (next ?? rest.length)
     if (position && existing[position - 1] !== "\n") insertion = `\n${insertion}`
     return existing.slice(0, position) + insertion + existing.slice(position)
   }

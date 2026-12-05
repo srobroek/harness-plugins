@@ -438,6 +438,11 @@ class PreflightRegressionTests(unittest.TestCase):
         self.assertTrue(preflight.hook_runs("make deps && uv sync", "uv", ("sync",)))
         self.assertTrue(preflight.hook_runs(preflight.PROVISIONING_COPY_COMMAND, "wt", ("step", "copy-ignored")))
 
+    def test_hook_runs_multiline_and_set_e(self) -> None:
+        self.assertTrue(preflight.hook_runs("set -e\nuv sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("set -e; uv sync", "uv", ("sync",)))
+        self.assertFalse(preflight.hook_runs('echo "a\nuv sync"', "uv", ("sync",)))
+
     def _apply(self, original: str, pyproject: bool = False) -> tuple[str, str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -455,6 +460,14 @@ class PreflightRegressionTests(unittest.TestCase):
         self.assertEqual(status, "pass")
         self.assertEqual(text.count("[post-start]"), 1)
         tomllib.loads(text)
+
+    def test_apply_ignores_section_line_in_multiline_string(self) -> None:
+        original = '[post-start]\nlint = """\n[example] # sample output\nmake lint\n"""\n\n[other]\nx = 1\n'
+        status, text = self._apply(original, pyproject=True)
+        self.assertEqual(status, "pass")
+        table = tomllib.loads(text)["post-start"]
+        self.assertEqual(table["lint"], "[example] # sample output\nmake lint\n")
+        self.assertIn("uv sync", table.values())
 
     def test_audit_apply_picks_unused_key(self) -> None:
         status, text = self._apply('[post-start]\ndeps = "make deps"\n', pyproject=True)

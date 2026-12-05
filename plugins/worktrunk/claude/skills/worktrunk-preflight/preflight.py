@@ -587,9 +587,32 @@ COMMAND_SEPARATORS = {"&&", "||", ";", "|", "&"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
+def _newlines_to_semicolons(command: str) -> str:
+    """`command` with each newline outside quotes turned into `;`, so multiline hooks split into commands."""
+    out: list[str] = []
+    quote = ""
+    escaped = False
+    for char in command:
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == "\n":
+            char = ";"
+        out.append(char)
+    return "".join(out)
+
+
 def hook_runs(command: str, executable: str, words: tuple[str, ...]) -> bool:
     try:
-        tokens = shlex.split(command)
+        lexer = shlex.shlex(_newlines_to_semicolons(command), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
     except ValueError:
         return False
     simple: list[list[str]] = [[]]
@@ -685,6 +708,35 @@ def _unused_keys(lines: list[str], existing: str) -> list[str]:
     return out
 
 
+SECTION_HEADER = re.compile(r"^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$")
+
+
+def _next_section_offset(text: str) -> int | None:
+    """Offset of the first table header line in `text` outside any multiline string."""
+    offset = 0
+    delimiter = ""
+    for line in text.splitlines(keepends=True):
+        if not delimiter and SECTION_HEADER.match(line.rstrip("\r\n")):
+            return offset
+        rest = line
+        while rest:
+            if delimiter:
+                end = rest.find(delimiter)
+                if end < 0:
+                    break
+                rest = rest[end + 3 :]
+                delimiter = ""
+                continue
+            starts = [(rest.find(d), d) for d in ('"""', "'''") if d in rest]
+            if not starts:
+                break
+            at, found = min(starts)
+            delimiter = found
+            rest = rest[at + 3 :]
+        offset += len(line)
+    return None
+
+
 def append_provisioning_hook_block(path: Path, block: str) -> None:
     try:
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -694,9 +746,9 @@ def append_provisioning_hook_block(path: Path, block: str) -> None:
     array = re.search(r"(?m)^[ \t]*\[\[post-start\]\][ \t]*(?:#.*)?$", existing)
     lines = [line for line in block.splitlines() if line and not line.startswith("[post-start]")]
     if table and not array:
-        next_section = re.search(r"(?m)^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$", existing[table.end() :])
+        next_section = _next_section_offset(existing[table.end() :])
         insertion = "".join(f"{line}\n" for line in _unused_keys(lines, existing))
-        position = table.end() + (next_section.start() if next_section else len(existing[table.end() :]))
+        position = table.end() + (next_section if next_section is not None else len(existing[table.end() :]))
         if position and existing[position - 1] != "\n":
             insertion = "\n" + insertion
         updated = existing[:position] + insertion + existing[position:]

@@ -370,6 +370,12 @@ describe("worktrunk preflight", () => {
       expect(hookRuns(PROVISIONING_COPY_COMMAND, "wt", ["step", "copy-ignored"])).toBe(true)
     })
 
+    test("multiline and set -e hooks still count as provisioning", () => {
+      expect(hookRuns("set -e\nuv sync", "uv", ["sync"])).toBe(true)
+      expect(hookRuns("set -e; uv sync", "uv", ["sync"])).toBe(true)
+      expect(hookRuns('echo "a\nuv sync"', "uv", ["sync"])).toBe(false)
+    })
+
     test("an echoed uv sync does not satisfy the provisioning check", async () => {
       const root = scratch()
       writeFileSync(join(root, "pyproject.toml"), "[tool.uv]\n")
@@ -395,6 +401,15 @@ describe("worktrunk preflight", () => {
       expect(report.checks[0]?.status).toBe("pass")
       expect(text.match(/\[post-start\]/g)).toHaveLength(1)
       expect(Bun.TOML.parse(text)).toBeDefined()
+    })
+
+    test("apply ignores a [section]-looking line inside a multiline string", async () => {
+      const original = '[post-start]\nlint = """\n[example] # sample output\nmake lint\n"""\n\n[other]\nx = 1\n'
+      const { report, text } = await applyTo(original, { "pyproject.toml": "[tool.uv]\n" })
+      expect(report.checks[0]?.status).toBe("pass")
+      const table = (Bun.TOML.parse(text) as Record<string, Record<string, string>>)["post-start"] as Record<string, string>
+      expect(table.lint).toBe("[example] # sample output\nmake lint\n")
+      expect(Object.values(table)).toContain("uv sync")
     })
 
     test("apply picks an unused key when the table already has an unrelated deps hook", async () => {
