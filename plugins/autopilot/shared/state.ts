@@ -75,7 +75,6 @@ export type Snapshot = {
   /** Whether `children` is every direct child; a capped or failed listing is not. */
   childrenComplete: boolean
   journal: JournalEntry[]
-  leadBusy: boolean
 }
 
 export type Action =

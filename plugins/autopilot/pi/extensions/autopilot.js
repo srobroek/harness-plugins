@@ -3765,11 +3765,10 @@ class Autopilot {
   async snapshot(state, dir) {
     const now = this.#now();
     const armedAt = state.armedAt ?? now;
-    const [beads, commits, kids, leadBusy] = await Promise.all([
+    const [beads, commits, kids] = await Promise.all([
       this.#readBeads(state),
       commitCount(state.directory, this.#run),
-      this.host.children(state.sessionID),
-      this.leadBusy(state.sessionID)
+      this.host.children(state.sessionID)
     ]);
     if (beads.problem !== undefined && state.scope.kind === "bead")
       this.#journalScopeUnknown(dir, state.scope.id, beads.problem);
@@ -3784,8 +3783,7 @@ class Autopilot {
       commits,
       children,
       childrenComplete: kids.complete,
-      journal: dir.journal(),
-      leadBusy
+      journal: dir.journal()
     };
   }
   #journalScopeUnknown(dir, scopeId, problem) {

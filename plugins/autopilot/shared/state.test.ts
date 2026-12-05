@@ -11,7 +11,7 @@ function running(scope: Scope, patch: Partial<RunState> = {}): RunState {
 }
 
 function snapshot(patch: Partial<Snapshot> = {}): Snapshot {
-  return { now: T0, beads: [], ready: [], blocked: [], beadsRead: true, commits: 10, children: [], childrenComplete: true, journal: [], leadBusy: false, ...patch }
+  return { now: T0, beads: [], ready: [], blocked: [], beadsRead: true, commits: 10, children: [], childrenComplete: true, journal: [], ...patch }
 }
 
 const bead = (id: string, status: string, extra: Partial<Bead> = {}): Bead => ({ id, status, ...extra })

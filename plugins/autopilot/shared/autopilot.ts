@@ -603,11 +603,10 @@ export class Autopilot {
   async snapshot(state: RunState, dir: RunDir): Promise<Snapshot> {
     const now = this.#now()
     const armedAt = state.armedAt ?? now
-    const [beads, commits, kids, leadBusy] = await Promise.all([
+    const [beads, commits, kids] = await Promise.all([
       this.#readBeads(state),
       commitCount(state.directory, this.#run),
       this.host.children(state.sessionID),
-      this.leadBusy(state.sessionID),
     ])
     if (beads.problem !== undefined && state.scope.kind === "bead") this.#journalScopeUnknown(dir, state.scope.id, beads.problem)
     const places = await this.host.worktrees()
@@ -624,7 +623,6 @@ export class Autopilot {
       children,
       childrenComplete: kids.complete,
       journal: dir.journal(),
-      leadBusy,
     }
   }
 

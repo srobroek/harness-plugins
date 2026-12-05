@@ -304,6 +304,15 @@ describe("/autopilot", () => {
 })
 
 describe("tick", () => {
+  test("reads the lead's busy status once per tick, for the busy guard only", async () => {
+    await armed()
+    const input = tickInput()
+    const before = fake.calls.length
+    await status(input)
+    const leadReads = fake.calls.slice(before).filter((call) => call.method === "session.get" && (call.input as { sessionID?: string }).sessionID === "ses_lead")
+    expect(leadReads).toHaveLength(1)
+  })
+
   test("skips while the lead session executes", async () => {
     await armed()
     fake.sessions.set("ses_lead", lead({ busy: NOW - 1_000, idle: NOW - 60_000 }))
