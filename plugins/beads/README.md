@@ -123,7 +123,7 @@ corrupt an embedded store. Each rule catches an honest mistake:
 A command that only handles `bd` as a name or a file is not refused. Examples:
 
 - `which bd` and `grep bd`
-- `cp`, `mv`, `ln`, `install`, `chmod` or `sha256sum` on the `bd` binary
+- `cp`, `mv`, `ln`, `chmod` or `sha256sum` on the `bd` binary
 
 `tool.hook("execute.after")` records successful claims per session in plugin
 storage, confirming each claim from the claim command's own `--json` output (a claim

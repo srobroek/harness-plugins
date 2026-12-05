@@ -2476,7 +2476,6 @@ var NAME_ONLY = {
   hash: true,
   head: true,
   help: true,
-  install: true,
   ln: true,
   ls: true,
   man: true,

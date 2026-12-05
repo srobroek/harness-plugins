@@ -1214,12 +1214,16 @@ describe("who chose the ledger a write lands in", () => {
 
   test.each([
     ["cp /usr/local/bin/bd /tmp/bd-copy"],
-    ["install -m 755 ./dist/bd ~/.local/bin/bd"],
+    ["mv ./dist/bd ~/.local/bin/bd"],
     ["sha256sum /usr/local/bin/bd"],
     ["chmod +x ./bd"],
     ["ln -sf /opt/beads/bd /usr/local/bin/bd"],
   ])("%s handles the bd binary as a file and does not run it", (command) => {
     expect(plan(command).reasons).toEqual([])
+  })
+
+  test("install can run a bd strip program, so it still counts as a launch", () => {
+    expect(plan("install -s --strip-program bd ./x /tmp/x").reasons.join("\n")).toContain("launched through `install`")
   })
 
   test.each([

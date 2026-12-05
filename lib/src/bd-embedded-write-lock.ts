@@ -638,7 +638,8 @@ const CONDITION_PREFIXES: Record<string, true> = {
 
 /**
  * Commands that only print, test, search, look up or handle their arguments as files, so a `bd` word there is a
- * name. Copying, moving, linking or hashing the `bd` binary never runs it.
+ * name. Copying, moving, linking or hashing the `bd` binary never runs it. `install` is not one: GNU `install -s`
+ * runs its `--strip-program`.
  */
 const NAME_ONLY: Record<string, true> = {
   ":": true,
@@ -661,7 +662,6 @@ const NAME_ONLY: Record<string, true> = {
   hash: true,
   head: true,
   help: true,
-  install: true,
   ln: true,
   ls: true,
   man: true,
