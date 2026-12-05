@@ -8,7 +8,8 @@
  * relative markdown link must name a file that exists; an OpenCode variant may name a file that
  * exists only as an OpenCode variant too, since both ship under their plain names. An OMP or pi variant (`<name>.omp.md`,
  * `<name>.pi.md`, which harness-kit ships to that harness alone) may name that harness's tools,
- * so only its frontmatter and links are checked.
+ * so only its frontmatter and links are checked. The per-file rules live in
+ * `lib/src/authoring-lint/steering.ts`; this script picks the files and prints the findings.
  *
  *   bun scripts/check-steering.ts           check plugins/*
  *   bun scripts/check-steering.ts <files>   check the named files
@@ -16,88 +17,34 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
+import {
+  HARNESS_VARIANT,
+  type Finding as LintFinding,
+  lintOmpSyntax,
+  lintRelativeLinks,
+  lintSkillFrontmatter,
+  OPENCODE_VARIANT,
+} from "../lib/src/authoring-lint.ts"
 import { openCodeForms } from "./agent-files.ts"
 
 export type Finding = { file: string; line: number; match: string; reason: string }
 
-type Check = { pattern: RegExp; reason: (match: string) => string }
-
-const SCHEMES = ["skill", "rule", "agent", "proc", "history", "artifact", "local", "xd", "omp", "memory", "pr"]
-
-/** omp tools with no V2 tool of that name; written as a lone backticked word in prose. */
-const BACKTICKED_TOOLS = ["bash", "task", "eval", "lsp", "yield", "find", "todo"]
-/** omp tool identifiers that are unambiguous anywhere. */
-const IDENTIFIER_TOOLS = ["ast_grep", "ast_edit", "web_search", "todo_write", "inspect_image"]
-
-const CHECKS: Check[] = [
-  {
-    pattern: new RegExp(`\\b(?:${SCHEMES.join("|")})://`, "g"),
-    reason: (match) => `omp URI ${match}: name the skill or use a relative path`,
-  },
-  {
-    pattern: new RegExp(`(?<!\`)\`(?:${BACKTICKED_TOOLS.join("|")})\`(?!\`)`, "g"),
-    reason: (match) => `omp tool name ${match}: use the V2 tool (shell, subagent, ...) or plain words`,
-  },
-  {
-    pattern: new RegExp(`\\b(?:${IDENTIFIER_TOOLS.join("|")})\\b`, "g"),
-    reason: (match) => `omp tool name ${match}: no V2 tool of that name`,
-  },
-  { pattern: /\bTTSR\b/g, reason: () => "TTSR is omp-only: describe when to load the skill instead" },
-  { pattern: /\bomp (?:plugin|config|agent)\b|~\/\.omp\b|\.omp-plugin\b/g, reason: (match) => `omp CLI or config ${match}` },
-]
+const unlinted = (findings: LintFinding[]): Finding[] =>
+  findings.map((finding) => ({ file: finding.file, line: finding.line, match: finding.match ?? "", reason: finding.message }))
 
 /** Every steering finding in one markdown text. */
 export function checkText(file: string, text: string): Finding[] {
-  const findings: Finding[] = []
-  const lines = text.split(/\r?\n/)
-  lines.forEach((content, index) => {
-    for (const check of CHECKS) {
-      for (const match of content.matchAll(check.pattern))
-        findings.push({ file, line: index + 1, match: match[0], reason: check.reason(match[0]) })
-    }
-  })
-  return findings
+  return unlinted(lintOmpSyntax(file, text))
 }
 
 /** Findings for a `SKILL.md` whose frontmatter is not strict YAML with a name and description. */
 export function checkSkillFrontmatter(file: string, text: string): Finding[] {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text)
-  const finding = (reason: string): Finding[] => [{ file, line: 1, match: "---", reason }]
-  if (!match) return finding("SKILL.md has no frontmatter")
-  let data: unknown
-  try {
-    data = Bun.YAML.parse(match[1] ?? "")
-  } catch (error) {
-    return finding(`frontmatter is not valid YAML (quote values that contain ": "): ${String(error)}`)
-  }
-  const fields = (data && typeof data === "object" ? data : {}) as Record<string, unknown>
-  const missing = ["name", "description"].filter((key) => typeof fields[key] !== "string" || !fields[key])
-  return missing.length > 0 ? finding(`frontmatter has no ${missing.join(" or ")}`) : []
+  return unlinted(lintSkillFrontmatter(file, text))
 }
-
-const FENCE = /^\s*(?:```|~~~)/
-const INLINE_LINK = /\]\(<?([^)\s#<>]+)>?(?:#[^)\s]*)?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\)/g
-const DEFINITION_LINK = /^\s{0,3}\[[^\]]+\]:\s*<?([^\s#<>]+)>?/g
 
 /** Findings for relative markdown links in `file` whose target `exists` reports missing. */
 export function checkLocalLinks(file: string, text: string, exists: (target: string) => boolean): Finding[] {
-  const findings: Finding[] = []
-  let fenced = false
-  text.split(/\r?\n/).forEach((line, index) => {
-    if (FENCE.test(line)) {
-      fenced = !fenced
-      return
-    }
-    if (fenced) return
-    const content = line.replace(/(`+)[^`]*?\1/g, "")
-    for (const match of [...content.matchAll(INLINE_LINK), ...content.matchAll(DEFINITION_LINK)]) {
-      const target = match[1] ?? ""
-      if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("/")) continue
-      if (!exists(path.join(path.dirname(file), target)))
-        findings.push({ file, line: index + 1, match: target, reason: `link target ${target} does not exist` })
-    }
-  })
-  return findings
+  return unlinted(lintRelativeLinks(file, text, exists))
 }
 
 function walk(dir: string): string[] {
@@ -121,12 +68,6 @@ export function shippedMarkdown(pluginsDir: string): string[] {
   }
   return files
 }
-
-/** A harness-kit variant that only the OMP or the pi tree receives. */
-const HARNESS_VARIANT = /\.(omp|pi)\.md$/
-
-/** A harness-kit variant that only the OpenCode tree receives. */
-const OPENCODE_VARIANT = /\.opencode\.md$/
 
 function main(argv: string[]): number {
   const root = path.resolve(import.meta.dir, "..")

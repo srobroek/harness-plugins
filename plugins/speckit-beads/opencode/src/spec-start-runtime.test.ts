@@ -24,6 +24,7 @@ const saved = {
   path: process.env.PATH,
   state: process.env.SPECKIT_FAKE_BD_STATE,
   delay: process.env.SPECKIT_FAKE_BD_DELAY,
+  split: process.env.SPECKIT_FAKE_BD_SPLIT,
 }
 
 /** Lock modules: an in-process queue, one that refuses every hold, and one that records its wait arguments. */
@@ -54,7 +55,7 @@ const recording: LockModule = {
 
 /** A `bd` with one JSON ledger; selected steps wait for an explicit release marker. */
 const FAKE_BD = `#!/usr/bin/env bun
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 const path = process.env.SPECKIT_FAKE_BD_STATE;
 const args = process.argv.slice(2).filter(arg => arg !== "--json");
 appendFileSync(path + ".log", args.join(" ") + "\\n");
@@ -63,11 +64,18 @@ if (step in JSON.parse(process.env.SPECKIT_FAKE_BD_DELAY ?? "{}")) {
   while (!existsSync(path + ".release")) await Bun.sleep(10);
 }
 const ledger = JSON.parse(readFileSync(path, "utf8"));
-const out = value => console.log(JSON.stringify(value));
+const out = value => {
+	const bytes = Buffer.from(JSON.stringify(value) + "\\n");
+	const cut = process.env.SPECKIT_FAKE_BD_SPLIT ? bytes.indexOf(0xc3) + 1 : 0;
+	if (!cut) return writeSync(1, bytes);
+	writeSync(1, bytes.subarray(0, cut));
+	Bun.sleepSync(150);
+	writeSync(1, bytes.subarray(cut));
+};
 if (args[0] === "query") out(ledger.filter(row => row.spec_id === "${spec}"));
 else if (args[0] === "show") out(ledger.filter(row => row.id === args[1]));
 else if (args[0] === "mol" && args[1] === "pour") {
-	const id = "run-" + (ledger.length + 1);
+	const id = (process.env.SPECKIT_FAKE_BD_SPLIT ? "run-é" : "run-") + (ledger.length + 1);
 	const titled = args.find(arg => arg.startsWith("title="));
 	ledger.push({ id, title: titled ? titled.slice(6) : args[2], issue_type: "molecule", status: "open", metadata: {} });
 	writeFileSync(path, JSON.stringify(ledger));
@@ -147,6 +155,7 @@ beforeEach(() => {
   rmSync(`${state}.log`, { force: true })
   rmSync(`${state}.release`, { force: true })
   delete process.env.SPECKIT_FAKE_BD_DELAY
+  delete process.env.SPECKIT_FAKE_BD_SPLIT
 })
 
 afterAll(() => {
@@ -155,6 +164,8 @@ afterAll(() => {
   else process.env.SPECKIT_FAKE_BD_STATE = saved.state
   if (saved.delay === undefined) delete process.env.SPECKIT_FAKE_BD_DELAY
   else process.env.SPECKIT_FAKE_BD_DELAY = saved.delay
+  if (saved.split === undefined) delete process.env.SPECKIT_FAKE_BD_SPLIT
+  else process.env.SPECKIT_FAKE_BD_SPLIT = saved.split
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -249,3 +260,9 @@ test("a pour longer than the per-command bound is not cut off", async () => {
     await pending.catch(() => {})
   }
 }, 60_000)
+
+test("a multibyte character split across bd output chunks is decoded intact", async () => {
+  process.env.SPECKIT_FAKE_BD_SPLIT = "1"
+  const result = await start(serialising)
+  expect(result).toMatchObject({ status: "READY", root: "run-é1" })
+})

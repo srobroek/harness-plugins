@@ -1,3 +1,9 @@
+## plugin-audit [0.2.2](https://github.com/srobroek/harness-plugins/compare/plugin-audit--v0.2.1...plugin-audit--v0.2.2) (2026-12-05)
+
+### Bug Fixes
+
+* **plugin-audit, herdr-core:** code-challenge sweep group 5 ([#365](https://github.com/srobroek/harness-plugins/issues/365)) ([621c0b7](https://github.com/srobroek/harness-plugins/commit/621c0b7407098d32fc81b1108287d0eeac243b33))
+
 ## plugin-audit [0.2.1](https://github.com/srobroek/harness-plugins/compare/plugin-audit--v0.2.0...plugin-audit--v0.2.1) (2026-12-05)
 
 ### Bug Fixes

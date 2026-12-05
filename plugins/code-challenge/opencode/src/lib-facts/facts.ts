@@ -77,8 +77,11 @@ export async function collectPackage(
   const publishedAt = newest?.publishedAt ?? registry?.publishedAt ?? null
 
   if (version === null) {
+    // The requested version's advisories need only the name and that version, so ask even without a latest.
+    const asked = requested ? await attempt("osv", () => osvVulnerabilities(http, ecosystem, name, [requested])) : undefined
     return {
       ...blank(request.name, requested),
+      ...(asked ? { vulnerabilities: { latest: null, requested: asked[0] ?? [] } } : {}),
       missing: [...missing, "latest version unknown: nothing else could be looked up"],
       gates: { unpatchedCve: null, licenceNotAllowed: null, failed: [] },
     }
@@ -97,7 +100,7 @@ export async function collectPackage(
 
   const licence = detail && detail.licences.length > 0 ? detail.licences : registry?.licence ? [registry.licence] : null
   const vulnerabilities = osv ? { latest: osv[0] ?? [], requested: requested ? (osv[1] ?? []) : null } : null
-  const unpatchedCve = vulnerabilities ? vulnerabilities.latest.length > 0 : null
+  const unpatchedCve = vulnerabilities ? (vulnerabilities.latest?.length ?? 0) > 0 : null
   const licenceNotAllowed = licenceBlocked(licence)
 
   return {

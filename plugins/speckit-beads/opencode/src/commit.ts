@@ -74,6 +74,20 @@ export function outsideArtifacts(paths: readonly string[], prefix: string, reque
 }
 
 /** `index`: the tool's private index, the only git selector a call may set. */
+/** The marker file or directory under the git directory each unfinished operation leaves behind. */
+const OPERATION_MARKERS = [
+  ["MERGE_HEAD", "merge"],
+  ["CHERRY_PICK_HEAD", "cherry-pick"],
+  ["REVERT_HEAD", "revert"],
+  ["rebase-merge", "rebase"],
+  ["rebase-apply", "rebase"],
+] as const
+
+/** The operation a repository is in the middle of, from which of its markers exist, or undefined. */
+export function operationInProgress(exists: (marker: string) => boolean): string | undefined {
+  return OPERATION_MARKERS.find(([marker]) => exists(marker))?.[1]
+}
+
 export type GitOptions = { index?: string; stdin?: string | Uint8Array }
 export type Git = (
   args: string[],
@@ -307,6 +321,29 @@ export async function executeCommit(
   }
 }
 
+/**
+ * Why a commit cannot be built now: a merge, rebase, cherry-pick or revert is unfinished, or
+ * the index holds unmerged entries. The commit has one parent and reads the working tree, so
+ * during either it would drop the merge or record conflict markers.
+ */
+async function unfinishedWork(git: Git, workspace: string): Promise<string | undefined> {
+  const where = await git(["rev-parse", ...OPERATION_MARKERS.flatMap(([marker]) => ["--git-path", marker])])
+  if (!where.ok) return where.reason
+  const found = where.stdout.split("\n").filter(Boolean)
+  const operation = operationInProgress((marker) => {
+    const at = OPERATION_MARKERS.findIndex(([name]) => name === marker)
+    const path = found[at]
+    return path !== undefined && existsSync(resolve(workspace, path))
+  })
+  if (operation !== undefined)
+    return `refused: a ${operation} is in progress. Finish or abort it before committing the artifacts.`
+  const unmerged = await git(["ls-files", "-u", "-z", "--no-recurse-submodules"])
+  if (!unmerged.ok) return unmerged.reason
+  if (unmerged.stdout !== "")
+    return `refused: the index has unmerged paths: ${[...new Set(names(unmerged.stdout).map((record) => record.slice(record.indexOf("\t") + 1)))].join(", ")}. Resolve them first.`
+  return undefined
+}
+
 async function commitIn(
   request: { message: string; paths?: string[] },
   workspace: string,
@@ -320,6 +357,8 @@ async function commitIn(
   // The repository git found must be the one holding this workspace (core.worktree and the like can point elsewhere).
   if (resolve(toplevel, base) !== realpathOrSelf(workspace))
     return refuse(`refused: git resolved the workspace to ${resolve(toplevel, base)}, not ${workspace}`)
+  const unfinished = await unfinishedWork(git, workspace)
+  if (unfinished !== undefined) return refuse(unfinished)
   // An unborn HEAD (a repository without commits) builds the first commit on the empty tree.
   const parent = await git(["rev-parse", "-q", "--verify", "HEAD^{commit}"])
   const head = parent.ok ? parent.stdout.trim() : undefined
@@ -413,6 +452,9 @@ async function commitIn(
   })
   if (!created.ok) return refuse(created.reason)
   const commit = created.stdout.trim()
+  // A merge can begin while the snapshot is built; HEAD must not move under it.
+  const unfinishedNow = await unfinishedWork(git, workspace)
+  if (unfinishedNow !== undefined) return refuse(unfinishedNow)
   // The old value (empty: HEAD must still be unborn) makes a concurrent HEAD move fail instead of being overwritten.
   const moved = await git(["update-ref", "-m", `speckit_commit: ${message.split("\n", 1)[0]}`, "HEAD", commit, head ?? ""])
   if (!moved.ok) return refuse(`HEAD moved while committing; nothing was committed. ${moved.reason}`)

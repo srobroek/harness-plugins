@@ -1287,6 +1287,16 @@ function outsideArtifacts(paths, prefix, requested) {
     return requested !== undefined && !requested.some((root) => local === root || local.startsWith(`${root}/`));
   });
 }
+var OPERATION_MARKERS = [
+  ["MERGE_HEAD", "merge"],
+  ["CHERRY_PICK_HEAD", "cherry-pick"],
+  ["REVERT_HEAD", "revert"],
+  ["rebase-merge", "rebase"],
+  ["rebase-apply", "rebase"]
+];
+function operationInProgress(exists) {
+  return OPERATION_MARKERS.find(([marker]) => exists(marker))?.[1];
+}
 var GIT_SELECTORS = new Set([
   "GIT_DIR",
   "GIT_WORK_TREE",
@@ -1453,6 +1463,26 @@ async function executeCommit(input, workspace, makeGit = (hooks) => gitIn(worksp
     rmSync(scratch, { recursive: true, force: true });
   }
 }
+async function unfinishedWork(git, workspace) {
+  const where = await git(["rev-parse", ...OPERATION_MARKERS.flatMap(([marker]) => ["--git-path", marker])]);
+  if (!where.ok)
+    return where.reason;
+  const found = where.stdout.split(`
+`).filter(Boolean);
+  const operation = operationInProgress((marker) => {
+    const at = OPERATION_MARKERS.findIndex(([name]) => name === marker);
+    const path = found[at];
+    return path !== undefined && existsSync3(resolve2(workspace, path));
+  });
+  if (operation !== undefined)
+    return `refused: a ${operation} is in progress. Finish or abort it before committing the artifacts.`;
+  const unmerged = await git(["ls-files", "-u", "-z", "--no-recurse-submodules"]);
+  if (!unmerged.ok)
+    return unmerged.reason;
+  if (unmerged.stdout !== "")
+    return `refused: the index has unmerged paths: ${[...new Set(names(unmerged.stdout).map((record) => record.slice(record.indexOf("\t") + 1)))].join(", ")}. Resolve them first.`;
+  return;
+}
 async function commitIn(request, workspace, git, index) {
   const located = await git(["rev-parse", "--show-toplevel", "--show-prefix"]);
   if (!located.ok)
@@ -1461,6 +1491,9 @@ async function commitIn(request, workspace, git, index) {
 `);
   if (resolve2(toplevel, base) !== realpathOrSelf(workspace))
     return refuse(`refused: git resolved the workspace to ${resolve2(toplevel, base)}, not ${workspace}`);
+  const unfinished = await unfinishedWork(git, workspace);
+  if (unfinished !== undefined)
+    return refuse(unfinished);
   const parent = await git(["rev-parse", "-q", "--verify", "HEAD^{commit}"]);
   const head = parent.ok ? parent.stdout.trim() : undefined;
   const paths = request.paths ?? [];
@@ -1571,6 +1604,9 @@ async function commitIn(request, workspace, git, index) {
   if (!created.ok)
     return refuse(created.reason);
   const commit = created.stdout.trim();
+  const unfinishedNow = await unfinishedWork(git, workspace);
+  if (unfinishedNow !== undefined)
+    return refuse(unfinishedNow);
   const moved = await git(["update-ref", "-m", `speckit_commit: ${message.split(`
 `, 1)[0]}`, "HEAD", commit, head ?? ""]);
   if (!moved.ok)
@@ -1860,11 +1896,12 @@ function parseSpecifyMajorMinor(versionOut) {
     return null;
   return { major: Number(m[1]), minor: Number(m[2]) };
 }
+var SPECIFY_MINIMUM = { major: 1, minor: 4 };
 function specifyVersionOk(versionOut) {
   const v = parseSpecifyMajorMinor(versionOut);
   if (!v)
     return false;
-  return v.major > 0 || v.major === 0 && v.minor >= 12;
+  return v.major > SPECIFY_MINIMUM.major || v.major === SPECIFY_MINIMUM.major && v.minor >= SPECIFY_MINIMUM.minor;
 }
 function ensureGitignore(repo) {
   safePath(join6(repo, ".gitignore"), repo);
@@ -2005,7 +2042,7 @@ async function runSetup(params, cwd, signal) {
       const ver = await run(["specify", "--version"], repo, deadline, signal);
       if (ver.exitCode !== 0 || !specifyVersionOk(`${ver.stdout}
 ${ver.stderr}`))
-        return fail(`specify-cli >= 0.12.0 required. Got: ${ver.stdout || ver.stderr}`);
+        return fail(`specify-cli >= ${SPECIFY_MINIMUM.major}.${SPECIFY_MINIMUM.minor}.0 required. Got: ${ver.stdout || ver.stderr}`);
       record(current, "done", ver.stdout.trim());
       current = "specify init";
       if (existsSync4(join6(repo, ".specify")) && !params.force)
@@ -2544,8 +2581,15 @@ async function migrateRoutine(root, options, command) {
   if (resolutions.some((row) => after.find((issue) => issue.id === row.gate)?.status !== "closed" || after.find((issue) => issue.id === row.step)?.status !== "closed"))
     throw new Error("Routine migration readback failed; do not record approvals as declined");
 }
-async function specEpic(spec, named, rows, command) {
-  const id = named ?? (() => {
+async function recordedEpic(root, command) {
+  if (root?.parent === undefined)
+    return;
+  const parent = issueList(await command(["show", root.parent]))[0];
+  return parent?.issue_type === "epic" && !isRunRoot(parent) && parent.status !== "closed" ? parent : undefined;
+}
+async function specEpic(spec, named, rows, root, command) {
+  const recorded = named === undefined ? await recordedEpic(root, command) : undefined;
+  const id = named ?? recorded?.id ?? (() => {
     const open = rows.filter((row) => row.issue_type === "epic" && !isRunRoot(row) && row.status !== "closed");
     if (open.length > 1)
       throw new Error(`Several open epics carry spec_id ${spec} (${open.map((row) => row.id).join(", ")}); pass epic to choose one`);
@@ -2553,7 +2597,7 @@ async function specEpic(spec, named, rows, command) {
   })();
   if (id === undefined)
     return;
-  const epic = issueList(await command(["show", id]))[0];
+  const epic = recorded ?? issueList(await command(["show", id]))[0];
   if (epic?.issue_type !== "epic" || isRunRoot(epic))
     throw new Error(`${id} is not a feature epic`);
   if (epic.status === "closed")
@@ -2659,7 +2703,7 @@ async function startSpec(input, command) {
     const question = `Explicitly migrate existing run ${root.id} to omit routine approvals, resolving only its routine formula approval gates while preserving history? Yes or no.`;
     return { status: "MIGRATION_REQUIRED", root: root.id, question, text: question };
   }
-  const epic = await specEpic(options.spec, options.epic, rows, command);
+  const epic = await specEpic(options.spec, options.epic, rows, root, command);
   const warnings = [epic && blockedEpicWarning(epic)].filter((warning) => !!warning);
   const placed = root && epic ? await placeExisting(root, epic, { ...options, profile }, command) : undefined;
   if (placed?.kind === "ask")
@@ -3490,11 +3534,13 @@ async function runSpecStart(options, signal, commandMs = COMMAND_MS, module = BE
     };
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (bytes) => {
-      stdout += bytes.toString();
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (text) => {
+      stdout += text;
     });
-    child.stderr.on("data", (bytes) => {
-      stderr += bytes.toString();
+    child.stderr.on("data", (text) => {
+      stderr += text;
     });
     child.on("error", (error) => {
       settle();

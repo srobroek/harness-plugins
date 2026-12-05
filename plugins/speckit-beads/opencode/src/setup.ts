@@ -118,10 +118,13 @@ export function parseSpecifyMajorMinor(versionOut: string): { major: number; min
   return { major: Number(m[1]), minor: Number(m[2]) }
 }
 
+/** The oldest `specify` CLI setup accepts; the manifest and README state the same minimum. */
+const SPECIFY_MINIMUM = { major: 1, minor: 4 }
+
 export function specifyVersionOk(versionOut: string): boolean {
   const v = parseSpecifyMajorMinor(versionOut)
   if (!v) return false
-  return v.major > 0 || (v.major === 0 && v.minor >= 12)
+  return v.major > SPECIFY_MINIMUM.major || (v.major === SPECIFY_MINIMUM.major && v.minor >= SPECIFY_MINIMUM.minor)
 }
 
 export function ensureGitignore(repo: string): string {
@@ -293,7 +296,7 @@ export async function runSetup(params: SetupParams, cwd: string, signal?: AbortS
       if (specifyMissing) return fail(specifyMissing)
       const ver = await run(["specify", "--version"], repo, deadline, signal)
       if (ver.exitCode !== 0 || !specifyVersionOk(`${ver.stdout}\n${ver.stderr}`))
-        return fail(`specify-cli >= 0.12.0 required. Got: ${ver.stdout || ver.stderr}`)
+        return fail(`specify-cli >= ${SPECIFY_MINIMUM.major}.${SPECIFY_MINIMUM.minor}.0 required. Got: ${ver.stdout || ver.stderr}`)
       record(current, "done", ver.stdout.trim())
       current = "specify init"
       if (existsSync(join(repo, ".specify")) && !params.force)

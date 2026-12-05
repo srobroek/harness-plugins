@@ -1,6 +1,6 @@
 /** The bumps check: release-please bookkeeping and commits that wait for the next release. */
 
-import type { Finding, RepoSnapshot } from "./model.ts"
+import type { Finding, PluginSnapshot, RepoSnapshot } from "./model.ts"
 
 /** The lib package has no release of its own; release-please does not track it. */
 const UNTRACKED = new Set(["lib"])
@@ -8,6 +8,17 @@ const UNTRACKED = new Set(["lib"])
 /** The release-please tag for a plugin version, e.g. `worktrunk--v0.4.1`. */
 export function releaseTag(name: string, version: string): string {
   return `${name}--v${version}`
+}
+
+/**
+ * The version a plugin was last released at: the release-please manifest entry, or, when the repository
+ * releases from package.json versions (semantic-release), the plugin's own version.
+ */
+export function releasedVersion(repo: RepoSnapshot, plugin: PluginSnapshot): string | undefined {
+  if (repo.releaseTool === "semantic-release") {
+    return typeof plugin.manifest.version === "string" ? plugin.manifest.version : undefined
+  }
+  return repo.releaseManifest?.[`plugins/${plugin.name}`]
 }
 
 /**
@@ -20,13 +31,19 @@ export function checkBumps(repo: RepoSnapshot, unreleased: ReadonlyMap<string, n
     if (UNTRACKED.has(plugin.name)) continue
     const key = `plugins/${plugin.name}`
     const base = { category: "bumps", plugin: plugin.name } as const
-    const manifestVersion = repo.releaseManifest?.[key]
+    const manifestVersion = releasedVersion(repo, plugin)
     const packageVersion = plugin.manifest.version
-    if (manifestVersion === undefined) {
+    // semantic-release keeps no manifest or config to disagree with the package version.
+    if (repo.releaseTool === "semantic-release") {
+      if (manifestVersion === undefined) {
+        findings.push({ ...base, severity: "error", code: "version-missing", message: "package.json has no version", file: `plugins/${plugin.name}/package.json` })
+        continue
+      }
+    } else if (manifestVersion === undefined) {
       findings.push({ ...base, severity: "error", code: "release-manifest", message: `no ${key} entry in .release-please-manifest.json`, file: ".release-please-manifest.json" })
       continue
     }
-    if (packageVersion !== manifestVersion) {
+    if (repo.releaseTool !== "semantic-release" && packageVersion !== manifestVersion) {
       findings.push({
         ...base,
         severity: "error",
@@ -36,7 +53,7 @@ export function checkBumps(repo: RepoSnapshot, unreleased: ReadonlyMap<string, n
       })
     }
     const packages = (repo.releaseConfig?.packages ?? {}) as Record<string, unknown>
-    if (!(key in packages)) {
+    if (repo.releaseTool !== "semantic-release" && !(key in packages)) {
       findings.push({ ...base, severity: "error", code: "release-config", message: `no ${key} package in release-please-config.json`, file: "release-please-config.json" })
     }
     const count = unreleased.get(plugin.name)

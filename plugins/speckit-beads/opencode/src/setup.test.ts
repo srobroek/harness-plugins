@@ -58,10 +58,13 @@ test("a failed phase reports both streams, since specify puts its error on stdou
 })
 
 describe("specifyVersionOk", () => {
-  test("accepts 0.12+", () => {
-    expect(specifyVersionOk("specify-cli 0.12.0")).toBe(true)
-    expect(specifyVersionOk("1.0.0")).toBe(true)
-    expect(specifyVersionOk("0.11.9")).toBe(false)
+  test("accepts 1.4.0 and later, as the manifest and README require", () => {
+    expect(specifyVersionOk("specify-cli 1.4.0")).toBe(true)
+    expect(specifyVersionOk("1.4.2")).toBe(true)
+    expect(specifyVersionOk("2.0.0")).toBe(true)
+    expect(specifyVersionOk("specify-cli 1.3.0")).toBe(false)
+    expect(specifyVersionOk("1.3.9")).toBe(false)
+    expect(specifyVersionOk("0.12.0")).toBe(false)
     expect(parseSpecifyMajorMinor("nope")).toBeNull()
   })
 })
@@ -356,7 +359,7 @@ describe("runSetup specify phases", () => {
     setSpawnForTests((argv, opts) => {
       calls.push({ argv, timeout: opts.timeout })
       onCall(argv)
-      return { exitCode: 0, stdout: argv[1] === "--version" ? "specify 1.0.6" : "", stderr: "" }
+      return { exitCode: 0, stdout: argv[1] === "--version" ? "specify 1.4.0" : "", stderr: "" }
     })
   })
   afterEach(() => {
@@ -417,7 +420,7 @@ describe("runSetup specify phases", () => {
       calls.push({ argv, timeout: opts.timeout })
       if (argv[2] === "add" && argv[3] === "qa")
         return { exitCode: 1, stdout: "", stderr: "Error: Extension 'qa' not found in catalog" }
-      return { exitCode: 0, stdout: argv[1] === "--version" ? "specify 1.0.6" : "", stderr: "" }
+      return { exitCode: 0, stdout: argv[1] === "--version" ? "specify 1.4.0" : "", stderr: "" }
     })
     const out = await runSetup({ workspace: dir, installAllowed: true }, "/unused")
     expect(specifyCalls().some((call) => call.startsWith("extension catalog"))).toBe(false)
@@ -441,7 +444,7 @@ describe("runSetup specify phases", () => {
       if (argv[0] === "bd" && argv.at(-1) === "where") return { exitCode: 1, stdout: "", stderr: "no workspace" }
       if (argv[0] === "specify" && argv[2] === "add" && argv[3] !== "agent-context")
         return { exitCode: 1, stdout: `${argv[3]} is discovery-only`, stderr: "catalog warning" }
-      return { exitCode: 0, stdout: argv[1] === "--version" ? "specify 1.2.3" : "", stderr: "" }
+      return { exitCode: 0, stdout: argv[1] === "--version" ? "specify 1.4.0" : "", stderr: "" }
     })
     const out = await runSetup({}, dir)
     expect(out.ok).toBe(true)

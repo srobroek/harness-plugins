@@ -1,3 +1,9 @@
+## agent-efficiency [1.0.1](https://github.com/srobroek/harness-plugins/compare/agent-efficiency--v1.0.0...agent-efficiency--v1.0.1) (2026-12-05)
+
+### Bug Fixes
+
+* **agent-efficiency:** a failed session lookup is retried, not cached as a negative ([#362](https://github.com/srobroek/harness-plugins/issues/362)) ([d296e5b](https://github.com/srobroek/harness-plugins/commit/d296e5b38611d5224256b6a957ebe34e6411aa43))
+
 ## agent-efficiency [1.0.0](https://github.com/srobroek/harness-plugins/compare/agent-efficiency--v0.16.0...agent-efficiency--v1.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES

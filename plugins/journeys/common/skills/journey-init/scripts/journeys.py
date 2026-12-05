@@ -230,7 +230,11 @@ def lint_journey(jdir: Path, errors: list[str], seen_ids: dict) -> None:
     for key in REQUIRED_KEYS:
         if key not in fm:
             errors.append(f"{rel}: frontmatter missing `{key}`")
+        elif not isinstance(fm[key], str) or not fm[key].strip():
+            errors.append(f"{rel}: frontmatter `{key}` is blank or not a single value")
     jid = fm.get("id", "")
+    if not isinstance(jid, str):
+        jid = ""
     if jid and not JOURNEY_ID.match(jid):
         errors.append(f"{rel}: id `{jid}` does not match J<n>")
     if jid and jid in seen_ids:
@@ -280,7 +284,11 @@ def lint_journey(jdir: Path, errors: list[str], seen_ids: dict) -> None:
             errors.append(f"{rrel}: journey `{rfm.get('journey')}` != `{jid}`")
         if rfm.get("result") not in {"pass", "fail", "blocked"}:
             errors.append(f"{rrel}: result `{rfm.get('result')}` not pass|fail|blocked")
-        for sid, res in (rfm.get("steps") or {}).items():
+        steps = rfm.get("steps") or {}
+        if not isinstance(steps, dict):
+            errors.append(f"{rrel}: steps must be a mapping of step id to result")
+            steps = {}
+        for sid, res in steps.items():
             if res not in RESULTS:
                 errors.append(f"{rrel}: step {sid} result `{res}` not in {sorted(RESULTS)}")
             if sid not in step_ids:

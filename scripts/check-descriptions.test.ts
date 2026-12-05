@@ -1,4 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import {
   AGENT_DESCRIPTION,
@@ -63,4 +65,19 @@ describe("unexempted", () => {
 
 test("the shipped plugins pass", async () => {
   expect(unexempted(await checkPlugins(path.join(import.meta.dir, "..", "plugins")))).toEqual([])
+})
+
+test("the CLI fails on agent frontmatter that does not parse", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "check-descriptions-cli-"))
+  try {
+    mkdirSync(path.join(dir, "p", "common", "agents"), { recursive: true })
+    writeFileSync(path.join(dir, "p", "package.json"), "{}")
+    writeFileSync(path.join(dir, "p", "common", "agents", "a.md"), "---\ndescription: bad: YAML\n---\nbody\n")
+    const proc = Bun.spawn(["bun", path.join(import.meta.dir, "check-descriptions.ts"), dir], { stdout: "pipe", stderr: "pipe" })
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
+    expect(code).toBe(1)
+    expect(stderr).toContain(`${path.join(dir, "p", "common", "agents", "a.md")}: frontmatter does not parse:`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -183,6 +183,7 @@ var IMPECCABLE_INSTALL = "mise use -g npm:impeccable";
 var DEFAULT_TIMEOUT_SECONDS = 180;
 var MAX_TIMEOUT_SECONDS = 900;
 var MAX_OUTPUT_CHARS = 60000;
+var MAX_STDERR_CHARS = 4000;
 var SCAN_SUMMARY = "Run impeccable's deterministic design detector over files, directories or a URL; returns JSON findings.";
 var SCAN_CAVEAT = "Findings are a coarse corroborating signal: HTML-engine findings can carry line 0, so confirm each one " + "on the rendered surface before citing it.";
 var SCAN_INPUT = {
@@ -226,10 +227,14 @@ function readScanParams(input) {
     if (target.startsWith("-"))
       return `target ${JSON.stringify(target)} starts with "-"; pass a path such as ./${target}`;
   }
+  if (targets.some((target) => URL_TARGET.test(target)) && targets.length > 1)
+    return "a URL scan takes exactly one target: pass one http(s) URL, or only files and directories";
   if (value.noConfig !== undefined && typeof value.noConfig !== "boolean")
     return "noConfig must be a boolean";
   if (value.viewport !== undefined && (typeof value.viewport !== "string" || !VIEWPORT.test(value.viewport)))
     return "viewport must be WIDTHxHEIGHT, for example 375x812";
+  if (value.viewport !== undefined && !URL_TARGET.test(targets[0]))
+    return "viewport applies to URL scans only; pass one http(s) URL as the target";
   const timeout = value.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
   if (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout < 1 || timeout > MAX_TIMEOUT_SECONDS)
     return `timeoutSeconds must be an integer from 1 to ${MAX_TIMEOUT_SECONDS}`;
@@ -272,15 +277,15 @@ function countFindings(json) {
   }
   return null;
 }
-function clip(text) {
-  return text.length > MAX_OUTPUT_CHARS ? `${text.slice(0, MAX_OUTPUT_CHARS)}
-[output cut at ${MAX_OUTPUT_CHARS} characters; scan fewer targets]` : text;
+function clip(text, limit = MAX_OUTPUT_CHARS, advice = "; scan fewer targets") {
+  return text.length > limit ? `${text.slice(0, limit)}
+[output cut at ${limit} characters${advice}]` : text;
 }
 function interpretScan(run, timeoutSeconds) {
   const stderr = run.stderr.trim();
   if (run.kind !== "exited") {
     const why = run.kind === "timeout" ? `impeccable detect did not finish within ${timeoutSeconds}s and was killed` : run.kind === "aborted" ? "impeccable detect was cancelled" : run.kind === "incomplete" ? `impeccable detect exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete` : "impeccable detect ended without an exit status";
-    return { ok: false, status: run.kind, findings: null, text: [why, stderr].filter(Boolean).join(`
+    return { ok: false, status: run.kind, findings: null, text: [why, clip(stderr, MAX_OUTPUT_CHARS, "")].filter(Boolean).join(`
 `) };
   }
   const stdout = run.stdout.trim();
@@ -296,15 +301,19 @@ function interpretScan(run, timeoutSeconds) {
   const code = run.exitCode;
   const status = code === 0 ? "clean" : code === 2 ? "findings" : code === 1 ? "unscanned" : "failed";
   const head = status === "clean" ? "impeccable detect: no primary findings. A clean run is evidence, not proof; still drive the surface." : status === "findings" ? `impeccable detect: ${findings ?? "some"} finding(s). Corroborate each on the rendered surface before citing it.` : status === "unscanned" ? "impeccable detect: at least one target could not be scanned (exit 1)." : `impeccable detect failed (exit ${code}).`;
-  const body = json ? stdout : [stdout, stderr].filter(Boolean).join(`
-`);
+  const failed = status === "unscanned" || status === "failed";
+  const reason = failed && json && stderr ? clip(stderr, MAX_STDERR_CHARS, "") : "";
+  const body = json ? [clip(stdout, MAX_OUTPUT_CHARS - MAX_STDERR_CHARS * (reason ? 1 : 0)), reason && `stderr:
+${reason}`].filter(Boolean).join(`
+`) : clip([stdout, stderr].filter(Boolean).join(`
+`));
   return {
     ok: status === "clean" || status === "findings",
     status,
     exitCode: code,
     findings,
     text: body ? `${head}
-${clip(body)}` : head
+${body}` : head
   };
 }
 var spawnScan = async (argv, { cwd, timeoutMs, signal, unsetEnv }) => {
