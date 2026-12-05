@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { FORMULAS, FORMULAS_DIR, FORMULAS_TOOL, formulaWorkspace, runFormulas } from "./formulas.ts"
+import { FORMULAS, FORMULAS_DIR, FORMULAS_TOOL, formulaWorkspace, installFormulas, runFormulas } from "./formulas.ts"
 
 const dir = mkdtempSync(join(tmpdir(), "beads-formulas-"))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -146,5 +146,17 @@ describe("runFormulas", () => {
     [{ force: "yes" }, "force must be a boolean"],
   ])("rejects %j", async (input, message) => {
     expect((await runFormulas(input, dir, undefined)).content).toBe(`${FORMULAS_TOOL}: ${message}`)
+  })
+})
+
+describe("installFormulas", () => {
+  test("refuses a .beads that is a regular file without throwing", () => {
+    const repo = mkdtempSync(join(tmpdir(), "beads-formulas-file-"))
+    try {
+      writeFileSync(join(repo, ".beads"), "x\n")
+      expect(installFormulas(repo, repo)).toMatchObject({ ok: false, copied: [], unchanged: [] })
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
   })
 })

@@ -3335,54 +3335,187 @@ import { dirname as dirname4, join as join5, resolve as resolve6 } from "path";
 import { fileURLToPath } from "url";
 
 // lib/src/formulas.ts
-import { copyFileSync, lstatSync as lstatSync4, mkdirSync, readFileSync as readFileSync2 } from "fs";
+import { accessSync, constants as constants3, copyFileSync, lstatSync as lstatSync4, mkdirSync, readFileSync as readFileSync2, statSync as statSync5 } from "fs";
 import { isAbsolute as isAbsolute4, join as join4, resolve as resolve5 } from "path";
-function symlinkBelow(repo) {
-  for (const path of [join4(repo, ".beads"), join4(repo, ".beads", "formulas")])
-    if (lstatSync4(path, { throwIfNoEntry: false })?.isSymbolicLink())
-      return path;
-  return null;
+function describeFormulaFailure(failure) {
+  const paths = failure.paths.join(", ");
+  switch (failure.kind) {
+    case "symlinked-directory":
+      return `refusing symlinked path: ${paths}`;
+    case "no-workspace":
+      return `not a beads workspace: ${paths} has no .beads/ (run bd init there first)`;
+    case "destination-not-directory":
+      return `formula destination is not a directory: ${paths}`;
+    case "source-symlink":
+    case "source-missing":
+      return `shipped formula missing or unsafe: ${paths}`;
+    case "source-unreadable":
+      return `shipped formula unreadable (${failure.code}): ${paths}`;
+    case "destination-symlink":
+    case "destination-not-file":
+    case "destinations-unsafe":
+      return `refusing non-file formula destination: ${paths}`;
+    case "divergent":
+      return `refusing to overwrite divergent formulas (pass force=true to replace them): ${paths}`;
+    case "destination-unreadable":
+      return `cannot read formula destination (${failure.code}): ${paths}`;
+    case "destination-unwritable":
+      return `cannot write formula destination (${failure.code}): ${paths}${failure.copied.length > 0 ? `; already copied: ${failure.copied.join(", ")}` : ""}`;
+  }
+}
+function errorCode(error) {
+  return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "UNKNOWN";
+}
+function probe(path) {
+  try {
+    return { stat: lstatSync4(path, { throwIfNoEntry: false }) };
+  } catch (error) {
+    return { code: errorCode(error) };
+  }
+}
+function isNonDirectory(path) {
+  try {
+    return !statSync5(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 function installFormulas(options) {
-  const { workspace, cwd, names, sourceDir, force = false } = options;
+  const { workspace, cwd, sourceDir, force = false, requireWorkspace = true, sourcePreflight = [], refusals = "unsafe-first" } = options;
   const repo = isAbsolute4(workspace) ? workspace : resolve5(cwd, workspace);
   const beads = join4(repo, ".beads");
   const destination = join4(beads, "formulas");
-  const fail = (text) => ({ ok: false, text, copied: [], unchanged: [], destination });
-  const link = symlinkBelow(repo);
-  if (link)
-    return fail(`refusing symlinked path: ${link}`);
-  if (!lstatSync4(beads, { throwIfNoEntry: false })?.isDirectory())
-    return fail(`not a beads workspace: ${repo} has no .beads/ (run bd init there first)`);
-  const destStat = lstatSync4(destination, { throwIfNoEntry: false });
-  if (destStat && !destStat.isDirectory())
-    return fail(`formula destination is not a directory: ${destination}`);
+  const fail = (failure) => ({
+    ok: false,
+    text: describeFormulaFailure(failure),
+    copied: failure.kind === "destination-unwritable" ? failure.copied : [],
+    unchanged: [],
+    destination,
+    failure
+  });
+  const beadsProbe = probe(beads);
+  const rootIsFile = "code" in beadsProbe && beadsProbe.code === "ENOTDIR" && isNonDirectory(repo);
+  if ("code" in beadsProbe && !rootIsFile)
+    return fail({ kind: "destination-unreadable", paths: [beads], code: beadsProbe.code });
+  const beadsStat = "stat" in beadsProbe ? beadsProbe.stat : undefined;
+  if (beadsStat?.isSymbolicLink())
+    return fail({ kind: "symlinked-directory", paths: [beads] });
+  const formulasProbe = beadsStat?.isDirectory() ? probe(destination) : { stat: undefined };
+  if ("code" in formulasProbe)
+    return fail({ kind: "destination-unreadable", paths: [destination], code: formulasProbe.code });
+  const destStat = formulasProbe.stat;
+  if (destStat?.isSymbolicLink())
+    return fail({ kind: "symlinked-directory", paths: [destination] });
+  if (requireWorkspace && !beadsStat?.isDirectory())
+    return fail({ kind: "no-workspace", paths: [repo] });
+  if (rootIsFile)
+    return fail({ kind: "destination-not-directory", paths: [destination] });
+  if (beadsStat && !beadsStat.isDirectory())
+    return fail({ kind: "destination-not-directory", paths: [destination] });
+  if (destStat && !destStat.isDirectory() && refusals !== "first")
+    return fail({ kind: "destination-not-directory", paths: [destination] });
+  const sourceOf = (name) => join4(sourceDir, `${name}.formula.toml`);
+  const sourceRefusal = (name) => {
+    const src = sourceOf(name);
+    const found = probe(src);
+    if ("code" in found)
+      return { kind: "source-unreadable", paths: [src], code: found.code };
+    if (!found.stat)
+      return { kind: "source-missing", paths: [src] };
+    if (found.stat.isSymbolicLink())
+      return { kind: "source-symlink", paths: [src] };
+    return found.stat.isFile() ? undefined : { kind: "source-missing", paths: [src] };
+  };
+  for (const name of sourcePreflight) {
+    const refusal = sourceRefusal(name);
+    if (refusal)
+      return fail(refusal);
+  }
+  let names;
+  try {
+    names = typeof options.names === "function" ? options.names() : options.names;
+  } catch (error) {
+    return fail({ kind: "source-unreadable", paths: [sourceDir], code: errorCode(error) });
+  }
   const copies = [];
   const unchanged = [];
   const divergent = [];
+  const unsafe = [];
   for (const name of names) {
-    const src = join4(sourceDir, `${name}.formula.toml`);
+    const src = sourceOf(name);
     const dest = join4(destination, `${name}.formula.toml`);
-    const srcStat = lstatSync4(src, { throwIfNoEntry: false });
-    if (!srcStat?.isFile() || srcStat.isSymbolicLink())
-      return fail(`shipped formula missing or unsafe: ${src}`);
-    const st = lstatSync4(dest, { throwIfNoEntry: false });
-    if (st && (st.isSymbolicLink() || !st.isFile()))
-      return fail(`refusing non-file formula destination: ${dest}`);
-    if (st && readFileSync2(src).equals(readFileSync2(dest))) {
-      unchanged.push(name);
+    if (refusals === "first") {
+      const sourceProbe = probe(src);
+      if ("code" in sourceProbe)
+        return fail({ kind: "source-unreadable", paths: [src], code: sourceProbe.code });
+      if (sourceProbe.stat?.isSymbolicLink())
+        return fail({ kind: "source-symlink", paths: [src] });
+      const destProbe = probe(dest);
+      if ("code" in destProbe)
+        return fail({ kind: "destination-unreadable", paths: [dest], code: destProbe.code });
+      if (destProbe.stat?.isSymbolicLink())
+        return fail({ kind: "destination-symlink", paths: [dest] });
+    }
+    const refusal = sourceRefusal(name);
+    if (refusal)
+      return fail(refusal);
+    const found = probe(dest);
+    if ("code" in found)
+      return fail({ kind: "destination-unreadable", paths: [dest], code: found.code });
+    const st = found.stat;
+    const reason = st?.isSymbolicLink() ? "destination-symlink" : st && !st.isFile() ? "destination-not-file" : undefined;
+    if (reason !== undefined) {
+      if (refusals !== "collect")
+        return fail({ kind: reason, paths: [dest] });
+      unsafe.push({ reason, path: dest });
       continue;
     }
-    if (st)
+    if (st) {
+      let shipped;
+      try {
+        shipped = readFileSync2(src);
+      } catch (error) {
+        return fail({ kind: "source-unreadable", paths: [src], code: errorCode(error) });
+      }
+      let installed;
+      try {
+        installed = readFileSync2(dest);
+      } catch (error) {
+        return fail({ kind: "destination-unreadable", paths: [dest], code: errorCode(error) });
+      }
+      if (shipped.equals(installed)) {
+        unchanged.push(name);
+        continue;
+      }
+      if (refusals === "first" && !force)
+        return fail({ kind: "divergent", paths: [dest] });
       divergent.push(dest);
+    }
     copies.push({ src, dest, name });
   }
+  if (unsafe.length > 0)
+    return fail({ kind: "destinations-unsafe", paths: unsafe.map(({ path }) => path), reasons: unsafe.map(({ reason }) => reason) });
   if (divergent.length > 0 && !force)
-    return fail(`refusing to overwrite divergent formulas (pass force=true to replace them): ${divergent.join(", ")}`);
-  mkdirSync(destination, { recursive: true });
-  for (const { src, dest } of copies)
-    copyFileSync(src, dest);
-  const copied = copies.map(({ name }) => name);
+    return fail({ kind: "divergent", paths: divergent });
+  for (const { src } of copies) {
+    try {
+      accessSync(src, constants3.R_OK);
+    } catch (error) {
+      return fail({ kind: "source-unreadable", paths: [src], code: errorCode(error) });
+    }
+  }
+  const copied = [];
+  let writing = destination;
+  try {
+    mkdirSync(destination, { recursive: true });
+    for (const { src, dest, name } of copies) {
+      writing = dest;
+      copyFileSync(src, dest);
+      copied.push(name);
+    }
+  } catch (error) {
+    return fail({ kind: "destination-unwritable", paths: [writing], code: errorCode(error), copied });
+  }
   const text = copied.length > 0 ? `copied ${copied.join(", ")} into ${destination}` : `every formula already in ${destination}`;
   return { ok: true, text, copied, unchanged, destination };
 }
@@ -3928,7 +4061,7 @@ async function bdCreateSliceAdvisory(command, env, options) {
 
 // plugins/beads/opencode/src/binary-hooks.ts
 import { spawnSync as spawnSync3 } from "child_process";
-import { closeSync as closeSync4, existsSync as existsSync3, openSync as openSync4, readdirSync, readFileSync as readFileSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync5 } from "fs";
+import { closeSync as closeSync4, existsSync as existsSync3, openSync as openSync4, readdirSync, readFileSync as readFileSync3, readSync as readSync3, realpathSync as realpathSync4, statSync as statSync6 } from "fs";
 import { isAbsolute as isAbsolute5, join as join7, resolve as resolve7, sep } from "path";
 var BINARY_MAGICS = [
   [254, 237, 250, 206],
@@ -3989,7 +4122,7 @@ function hasBinaryHooks(cwd, git = runGit) {
       return false;
     for (const entry of readdirSync(directory)) {
       const path = join7(directory, entry);
-      if (statSync5(path).isFile() && fileHasMarker(path))
+      if (statSync6(path).isFile() && fileHasMarker(path))
         return true;
     }
     return false;
