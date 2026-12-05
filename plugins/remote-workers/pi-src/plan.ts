@@ -33,7 +33,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined)
 
 /**
- * STUB adapter: reads the assumed `child-gates-plan --json` shape
+ * The v2 plan `child-gates-plan --json` emits: `{ version: 2, childGates, packages: [{ name, version | commit,
+ * extensions: [{ id, sha256 }] }], ... }`. A package is its `name`, an extension file its `id`.
+ */
+function parseV2(data: Record<string, unknown>): GatePlan | undefined {
+  if (!Array.isArray(data.packages) || typeof data.childGates !== "boolean") return undefined
+  const packages: PlanPackage[] = []
+  const extensions: PlanExtension[] = []
+  for (const entry of data.packages) {
+    if (!isRecord(entry) || !Array.isArray(entry.extensions)) return undefined
+    const source = text(entry.name)
+    const version = text(entry.version) ?? text(entry.commit)
+    if (source === undefined || version === undefined) return undefined
+    packages.push({ source, version })
+    for (const file of entry.extensions) {
+      if (!isRecord(file)) return undefined
+      const path = text(file.id)
+      const sha256 = text(file.sha256)
+      if (path === undefined || sha256 === undefined) return undefined
+      extensions.push({ source, path, sha256 })
+    }
+  }
+  return { origin: "child-gates-plan", packages, extensions, settingsKey: data.childGates }
+}
+
+/**
+ * Adapter for the older stub shape: reads the assumed `child-gates-plan --json` shape
  * `{ packages: [{ source, version | commit }], extensions: [{ source, path, sha256 }], settingsKey }`
  * (`settings: { childGates }` is accepted for `settingsKey`). Undefined for anything else, so a plan
  * that does not parse is never read as an empty one.
@@ -45,6 +70,7 @@ export function parseGatePlan(json: string): GatePlan | undefined {
   } catch {
     return undefined
   }
+  if (isRecord(data) && data.version === 2) return parseV2(data)
   if (!isRecord(data) || !Array.isArray(data.packages) || !Array.isArray(data.extensions)) return undefined
   const packages: PlanPackage[] = []
   for (const entry of data.packages) {
