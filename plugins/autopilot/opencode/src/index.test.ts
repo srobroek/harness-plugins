@@ -1398,6 +1398,16 @@ describe("the tick automation after a resume", () => {
     expect(fake.calls.filter((call) => call.method === "session.interrupt").map((call) => (call.input as { sessionID: string }).sessionID)).not.toContain("ses_rev3")
   })
 
+  test("a tick for a run the same lead replaced is stale and leaves the new run alone", async () => {
+    const first = ((await armed()) as unknown as Armed).automation.action.args
+    expect(await status({ action: "stop", reason: "done" })).toMatchObject({ stopped: "done" })
+    await armed()
+    const second = latestState()
+    expect(second.runId).not.toBe(first.run)
+    expect(await status({ action: "tick", ...first }, "ses_lead")).toMatchObject({ done: true, stale: expect.stringContaining(first.run) })
+    expect(latestState()).toEqual(second)
+  })
+
   test("a tick for the current automation still runs", async () => {
     const armedResult = (await armed()) as unknown as Armed
     expect(await status({ action: "tick", ...armedResult.automation.action.args })).toHaveProperty("prompt")

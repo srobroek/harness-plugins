@@ -819,6 +819,9 @@ export class Autopilot {
     const dir = this.#dirFor(sessionID, input.run)
     // A tick for a run this instance no longer arms (stopped, or resumed elsewhere) ends its automation.
     if (!dir && input.action === "tick") return { done: true, stale: `run ${input.run ?? "?"} is not armed; this automation ends here` }
+    // `#dirFor` falls back to the session's current run: a tick for a run that run replaced must not act on it.
+    if (dir && input.action === "tick" && input.run !== undefined && dir.runId !== input.run)
+      return { done: true, stale: `run ${input.run} is not armed; this automation ends here` }
     if (!dir) return { error: "no autopilot run for this session; start one with /autopilot" }
     const owned = input.action === "arm" && input.setup !== undefined ? await this.#owns(sessionID, dir) : true
     const tick = input.action === "tick"

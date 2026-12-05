@@ -4110,6 +4110,8 @@ class Autopilot {
     const dir = this.#dirFor(sessionID, input.run);
     if (!dir && input.action === "tick")
       return { done: true, stale: `run ${input.run ?? "?"} is not armed; this automation ends here` };
+    if (dir && input.action === "tick" && input.run !== undefined && dir.runId !== input.run)
+      return { done: true, stale: `run ${input.run} is not armed; this automation ends here` };
     if (!dir)
       return { error: "no autopilot run for this session; start one with /autopilot" };
     const owned = input.action === "arm" && input.setup !== undefined ? await this.#owns(sessionID, dir) : true;
