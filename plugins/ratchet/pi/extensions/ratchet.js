@@ -4294,6 +4294,7 @@ async function runMeasurement(cfg) {
     issues: [],
     traceViolations: [],
     launched: 0,
+    launchSeconds: [],
     stopped: false
   };
   const measured = new Set(schedule.map((u) => u.variant));
@@ -4423,6 +4424,7 @@ async function runMeasurement(cfg) {
         ownedRecords.delete(recPath);
       }
       const wallS = (performance.now() - started) / 1000;
+      out.launchSeconds.push(wallS);
       writeFileSync4(join5(outDir, "stdout.log"), exit.stdout);
       writeFileSync4(join5(outDir, "stderr.log"), exit.stderr);
       outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS);
@@ -4515,14 +4517,27 @@ import { join as join6 } from "path";
 
 // plugins/ratchet/pi-src/engine/spend.ts
 function compensatedSum(values) {
-  let sum = 0;
-  let c = 0;
-  for (const v of values) {
-    const t = sum + v;
-    c += Math.abs(sum) >= Math.abs(v) ? sum - t + v : v - t + sum;
-    sum = t;
+  const running = new RunningSum;
+  for (const v of values)
+    running.add(v);
+  return running.total();
+}
+
+class RunningSum {
+  sum = 0;
+  compensation = 0;
+  add(v) {
+    const t = this.sum + v;
+    this.compensation += Math.abs(this.sum) >= Math.abs(v) ? this.sum - t + v : v - t + this.sum;
+    this.sum = t;
   }
-  return sum + c;
+  total() {
+    return this.sum + this.compensation;
+  }
+  totalWith(extra) {
+    const t = this.sum + extra;
+    return t + (this.compensation + (Math.abs(this.sum) >= Math.abs(extra) ? this.sum - t + extra : extra - t + this.sum));
+  }
 }
 var isPrice = (p) => p !== undefined && Number.isFinite(p.input) && Number.isFinite(p.output) && p.input >= 0 && p.output >= 0;
 function priceRow(row, book) {
@@ -4614,14 +4629,27 @@ function appendSpend(runDir, rows) {
   appendFileSync(join6(runDir, LEDGER), rows.map((r) => `${JSON.stringify(r)}
 `).join(""));
 }
+var roundUsd = (usd) => Math.round(usd * 1e9) / 1e9;
 function createSpendMeter(runDir, book) {
   const ledgerPath = join6(runDir, LEDGER);
   let ino = -1;
   let offset = 0;
-  let costs = [];
-  let unpriced = new Set;
-  let carryUsd = 0;
+  let ledger = new RunningSum;
+  let ledgerUnpriced = new Set;
+  let tail;
+  let filesUsd = 0;
+  let filesUnpriced = [];
+  const priceLine = (line) => {
+    if (line.trim() === "")
+      return;
+    try {
+      return priceRow(JSON.parse(line), book);
+    } catch {
+      return;
+    }
+  };
   const consume = () => {
+    tail = undefined;
     if (!existsSync7(ledgerPath))
       return;
     const fd = openSync(ledgerPath, "r");
@@ -4633,52 +4661,50 @@ function createSpendMeter(runDir, book) {
       const complete = buffer.subarray(0, read).lastIndexOf(10) + 1;
       for (const line of buffer.subarray(0, complete).toString("utf8").split(`
 `)) {
-        if (line.trim() === "")
+        const price = priceLine(line);
+        if (price === undefined)
           continue;
-        let row;
-        try {
-          row = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        const price = priceRow(row, book);
         if (price.kind === "unpriced")
-          unpriced.add(price.model);
+          ledgerUnpriced.add(price.model);
         else
-          costs.push(price.usd);
+          ledger.add(price.usd);
       }
       offset += complete;
+      tail = priceLine(buffer.subarray(complete, read).toString("utf8"));
     } finally {
       closeSync(fd);
     }
   };
-  const ledgerUsd = () => Math.round(compensatedSum(costs) * 1e9) / 1e9;
   const scanAll = () => {
     ino = -1;
     offset = 0;
-    costs = [];
-    unpriced = new Set;
+    ledger = new RunningSum;
+    ledgerUnpriced = new Set;
     consume();
     const files = totalSpend(allRunRows(runDir), book);
-    carryUsd = Math.max(0, files.usd - ledgerUsd());
-    for (const model of files.unpricedModels)
-      unpriced.add(model);
+    filesUsd = files.usd;
+    filesUnpriced = files.unpricedModels;
   };
   let started = false;
   return () => {
     const stat = existsSync7(ledgerPath) ? statSync4(ledgerPath) : undefined;
-    const replaced = stat !== undefined && (stat.ino !== ino || stat.size < offset);
+    const replaced = stat === undefined ? ino !== -1 : stat.ino !== ino || stat.size < offset;
     if (!started || replaced) {
       scanAll();
       started = true;
     } else
       consume();
-    const usd = carryUsd === 0 ? ledgerUsd() : Math.round((ledgerUsd() + carryUsd) * 1e9) / 1e9;
-    return { usd, unpriced: [...unpriced].sort() };
+    const ledgerUsd = roundUsd(ledger.totalWith(tail === undefined || tail.kind === "unpriced" ? 0 : tail.usd));
+    const unpriced = new Set([...ledgerUnpriced, ...filesUnpriced]);
+    if (tail?.kind === "unpriced")
+      unpriced.add(tail.model);
+    return { usd: Math.max(ledgerUsd, filesUsd), unpriced: [...unpriced].sort() };
   };
 }
 function runSpend(runDir, book) {
-  return createSpendMeter(runDir, book)();
+  const ledger = totalSpend(readRows(join6(runDir, LEDGER), false), book);
+  const files = totalSpend(allRunRows(runDir), book);
+  return { usd: Math.max(ledger.usd, files.usd), unpriced: [...new Set([...ledger.unpricedModels, ...files.unpricedModels])].sort() };
 }
 
 // plugins/ratchet/pi-src/measure.ts
@@ -4913,7 +4939,23 @@ var finite = (x) => Number.isFinite(x) ? x : null;
 function pilotTable(input) {
   const noise = noiseSummary(input.runs);
   const targets = input.metrics.filter((m) => m.role === "target");
-  return input.presets.map(({ name, knobs }) => {
+  return input.presets.map((preset) => {
+    if ("invalid" in preset)
+      return {
+        preset: preset.name,
+        ok: false,
+        refusal: preset.invalid,
+        reps: 0,
+        interleave: false,
+        executionsPerRound: 0,
+        kind: "mde",
+        threshold: Object.fromEntries(targets.map((t) => [t.name, null])),
+        roundSeconds: 0,
+        roundUsd: 0,
+        runSeconds: 0,
+        runUsd: 0
+      };
+    const { name, knobs } = preset;
     const arms = armsPerRound({ interleave: knobs.interleave, remeasureBaseline: knobs.baselineRemeasureEvery !== null, parentIsBaseline: false });
     const rows = executionsPerRound(knobs.reps, input.caseCount, arms);
     const executions = input.batch ? executionsPerRound(knobs.reps, 1, arms) : rows;
@@ -4972,6 +5014,7 @@ async function runPilot(opts) {
   const { config } = opts;
   const metricNames = config.metrics.map((m) => m.name);
   const knobs = {};
+  const invalidPreviews = {};
   const errors = [];
   for (const name of PRESET_NAMES) {
     const r = resolveRigor(name, config.overrides, {
@@ -4982,8 +5025,10 @@ async function runPilot(opts) {
     });
     if (r.ok)
       knobs[name] = r.knobs;
-    else
+    else if (name === config.preset)
       errors.push(...r.errors.map((e) => `${name}: ${e}`));
+    else
+      invalidPreviews[name] = r.errors.join("; ");
   }
   if (errors.length > 0)
     return { ok: false, errors };
@@ -5034,14 +5079,16 @@ async function runPilot(opts) {
     errors.push(`max_usd is set but no price covers: ${spendCheck.unpricedModels.join(", ")}. Add prices to the config or remove max_usd`);
   if (errors.length > 0)
     return { ok: false, errors };
-  const wallRows = rows.flatMap((r) => r.metrics.wall_s === undefined ? [] : [r.metrics.wall_s]);
-  const wallPerExecutionS = wallRows.length > 0 ? wallRows.reduce((a, b) => a + b, 0) / wallRows.length : 0;
+  const wallPerExecutionS = measured.launchSeconds.length > 0 ? measured.launchSeconds.reduce((a, b) => a + b, 0) / measured.launchSeconds.length : 0;
   const usdPerExecution = rows.length > 0 ? totalSpend(rows, book).usd / rows.length : 0;
   const table = pilotTable({
     runs,
     metrics: config.metrics,
     caseCount: config.cases.length,
-    presets: PRESET_NAMES.map((name) => ({ name, knobs: knobs[name] })),
+    presets: PRESET_NAMES.map((name) => {
+      const known = knobs[name];
+      return known ? { name, knobs: known } : { name, invalid: invalidPreviews[name] ?? "invalid knobs" };
+    }),
     maxRounds: config.stop.maxRounds,
     concurrency: config.concurrency,
     batch: config.batch,
