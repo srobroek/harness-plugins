@@ -229,7 +229,7 @@ describe("beads_slice", () => {
     })
 
     test.each(["rc v", "rc~v", "rc:v", "a..b", "a//b", "a/.b", "x.lock/v", "/v", "-v", "v*", "v^", "v@{", "a\\b", "rc\tv", "\u00a0v", "\u0085v", "rc\u0085v"])(
-      "refuses the prefix %j that git refuses in a tag, before git or any write",
+      "refuses the prefix %j that the cut does not accept in a tag, before git or any write",
       async (prefix) => {
         const trimmed = prefix !== prefix.trim()
         const deps = fake({ list: closedList, prefix })
