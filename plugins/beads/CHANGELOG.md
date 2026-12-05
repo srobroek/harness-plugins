@@ -1,3 +1,9 @@
+## beads [2.3.2](https://github.com/srobroek/harness-plugins/compare/beads--v2.3.1...beads--v2.3.2) (2026-12-05)
+
+### Bug Fixes
+
+* **beads:** tidy preflight and say what a retired store does ([#313](https://github.com/srobroek/harness-plugins/issues/313)) ([41ed8a1](https://github.com/srobroek/harness-plugins/commit/41ed8a19e4ef2457a64f0408c0622881b3f836d0))
+
 ## beads [2.3.1](https://github.com/srobroek/harness-plugins/compare/beads--v2.3.0...beads--v2.3.1) (2026-12-05)
 
 ## beads [2.3.0](https://github.com/srobroek/harness-plugins/compare/beads--v2.2.0...beads--v2.3.0) (2026-12-05)
