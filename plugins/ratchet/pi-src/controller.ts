@@ -29,7 +29,7 @@ import { createBranches, groupByFiles, keptCommitInfo, proposalText } from "./fi
 import { type CmdRunner, describeDestination, execRunner, type Forge, openPullRequest, resolveDestination } from "./finish.ts"
 import { addContender, applyRemeasure, chooseParent, type FrontierMember, type FrontierState, memberBranch, memberById, noteFailedChild, pickPacket, pointEstimate, seedFrontier, suggestedMember, syncMemberBranches } from "./frontier.ts"
 import { failedDone, isAlive, type JobSpec, type Launcher, readDone } from "./jobs.ts"
-import { type Caps, capReason } from "./measure.ts"
+import { type Caps, capReason, spendMeterFor } from "./measure.ts"
 import { runPilot } from "./pilot.ts"
 import { caseSegment, loadTraceFindings, runMeasurement } from "./runner.ts"
 import { allRunRows, appendSpend, readRows, runSpend as scanRunSpend } from "./spend-scan.ts"
@@ -1770,7 +1770,8 @@ export class Run {
     const now = (): number => this.deps.now()
     const elapsed = activeElapsedMs({ startedAtMs: s.startedAtMs, nowMs: now(), pausedMs: s.pausedMs, pausedSinceMs: s.pausedSinceMs })
     const caps: Caps = { stopFile: join(this.dir, "final.stop"), runDir: this.dir, limits: { deadlineAtMs: now() + Math.max(0, c.stop.maxWallMs - elapsed), maxUsd: c.stop.maxUsd, prices: this.priceTable(c) }, registry: this.deps.registry }
-    const already = capReason(caps, now())
+    const meter = spendMeterFor(caps)
+    const already = capReason(caps, now(), meter)
     if (already) return { result: null, status: { state: "skipped", note: `final_cases were not measured: the ${already} limit was already reached, so no budget remains.` } }
     const inputs: ApprovedInputs = { frozen: { patterns: this.frozenPatterns(c), hashes: treeFrozen(approved.frozen) }, baseline: approved.baselineSha }
     const abort = new AbortController()
@@ -1779,7 +1780,7 @@ export class Run {
     let reason: string | undefined
     const check = (): boolean => {
       if (!reason) {
-        reason = capReason(caps, now())
+        reason = capReason(caps, now(), meter)
         if (reason) abort.abort()
       }
       return reason !== undefined

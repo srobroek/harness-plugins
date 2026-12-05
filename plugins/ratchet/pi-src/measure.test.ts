@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type JobSpec, readDone, spawnLauncher } from "./jobs.ts"
-import { capReason, runJob, stopReason } from "./measure.ts"
+import { capReason, runJob, spendMeterFor, stopReason } from "./measure.ts"
 
 setDefaultTimeout(30_000)
 
@@ -42,6 +42,28 @@ describe("live registry pricing for the in-process holdout cap", () => {
     expect(capReason(caps, 0)).toBe("unpriced_model")
     expect(capReason({ ...caps, registry: () => ({ input: 1_000_000, output: 0 }) }, 0)).toBe("max_usd")
     expect(capReason({ ...caps, registry: () => ({ input: 1, output: 0 }) }, 0)).toBeUndefined()
+  })
+})
+
+describe("repeated cap checks", () => {
+  test("a meter held across checks prices each ledger row once", () => {
+    const spec = job("true", { maxUsd: 1_000 })
+    mkdirSync(spec.runDir, { recursive: true })
+    const line = JSON.stringify({ case: "a", rep: 0, metrics: {}, gates: {}, status: "ok", model: "p/m", usage: { input: 1, output: 0 } })
+    writeFileSync(join(spec.runDir, "spend.jsonl"), `${Array.from({ length: 20 }, () => line).join("\n")}\n`)
+    let lookups = 0
+    const caps = {
+      stopFile: spec.stopFile,
+      runDir: spec.runDir,
+      limits: spec.limits,
+      registry: () => {
+        lookups++
+        return { input: 1, output: 0 }
+      },
+    }
+    const meter = spendMeterFor(caps)
+    for (let i = 0; i < 5; i++) expect(capReason(caps, 0, meter)).toBeUndefined()
+    expect(lookups).toBe(20)
   })
 })
 

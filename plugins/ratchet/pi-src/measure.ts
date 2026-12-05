@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from "node:fs"
 import type { ModelPrice } from "./engine/spend.ts"
 import type { JobDone, JobSpec, StopReason } from "./jobs.ts"
 import { runMeasurement } from "./runner.ts"
-import { appendSpend, runSpend } from "./spend-scan.ts"
+import { appendSpend, createSpendMeter, type SpendMeter } from "./spend-scan.ts"
 import { writeJsonAtomic } from "./state.ts"
 import { checkoutApproved, restoreBranch } from "./workspace.ts"
 
@@ -18,13 +18,16 @@ const CHECK_MS = 200
 /** The caps of a job or of a measurement that runs in the plugin process. */
 export type Caps = { stopFile: string; runDir: string; limits: JobSpec["limits"]; /** Live registry lookup for a model that no configured price covers. */ registry?: (model: string) => ModelPrice | undefined }
 
-/** Why a measurement must stop now, or undefined. Pure over the clock and the files. */
-export function capReason(caps: Caps, nowMs: number): StopReason | undefined {
+/** The spend meter of a job's caps. Hold one for the life of a measurement so each check reads only the rows appended since the last. */
+export const spendMeterFor = (caps: Caps): SpendMeter => createSpendMeter(caps.runDir, { overrides: caps.limits.prices, registry: caps.registry })
+
+/** Why a measurement must stop now, or undefined. Pure over the clock and the files. Pass a `meter` to check repeatedly without rescanning. */
+export function capReason(caps: Caps, nowMs: number, meter?: SpendMeter): StopReason | undefined {
   if (existsSync(caps.stopFile)) return "stop_file"
-  const { deadlineAtMs, maxUsd, prices } = caps.limits
+  const { deadlineAtMs, maxUsd } = caps.limits
   if (deadlineAtMs !== null && nowMs >= deadlineAtMs) return "max_wall"
   if (maxUsd !== null) {
-    const spend = runSpend(caps.runDir, { overrides: prices, registry: caps.registry })
+    const spend = (meter ?? spendMeterFor(caps))()
     if (spend.usd >= maxUsd) return "max_usd"
     if (spend.unpriced.length > 0) return "unpriced_model"
   }
@@ -32,15 +35,16 @@ export function capReason(caps: Caps, nowMs: number): StopReason | undefined {
 }
 
 /** Why the job must stop now, or undefined. */
-export const stopReason = (spec: JobSpec, nowMs: number): StopReason | undefined => capReason(spec, nowMs)
+export const stopReason = (spec: JobSpec, nowMs: number, meter?: SpendMeter): StopReason | undefined => capReason(spec, nowMs, meter)
 
 export async function runJob(spec: JobSpec, now: () => number = Date.now): Promise<JobDone> {
   const base = { id: spec.id, finishedAtMs: 0 }
   const abort = new AbortController()
   let reason: StopReason | undefined
+  const meter = spendMeterFor(spec)
   const check = (): boolean => {
     if (!reason) {
-      reason = stopReason(spec, now())
+      reason = stopReason(spec, now(), meter)
       if (reason) abort.abort()
     }
     return reason !== undefined
