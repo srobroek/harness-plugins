@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { isDeprecatedSliceLabel, isReleaseLabel, readSlice, releaseVersion, sliceLabels, sliceNumber } from "./release-labels.ts"
+import {
+  compareVersions,
+  isDeprecatedSliceLabel,
+  isReleaseLabel,
+  labelProblem,
+  readSlice,
+  releaseVersion,
+  sliceLabels,
+  sliceNumber,
+} from "./release-labels.ts"
 
 describe("release label grammar", () => {
   test("reads slice numbers and versions", () => {
@@ -62,5 +71,28 @@ describe("release label grammar", () => {
 
   test("builds the label pair", () => {
     expect(sliceLabels(4, "3.0.0")).toEqual(["rc.4", "release:3.0.0"])
+  })
+
+  test("names a label's own grammar problem", () => {
+    expect(labelProblem("rc1")).toBe("deprecated label rc1")
+    expect(labelProblem("release:3.0")).toBe("malformed release label release:3.0")
+    expect(labelProblem("rc.01")).toBe("malformed slice label rc.01")
+    expect(labelProblem("release:1234567.0.0")).toBe("malformed release label release:1234567.0.0")
+    expect(releaseVersion("release:999999.0.0")).toBe("999999.0.0")
+    expect(labelProblem("rc.0")).toBe("malformed slice label rc.0")
+    expect(labelProblem("rc.foo")).toBe("malformed slice label rc.foo")
+    expect(labelProblem("rc.10000")).toBe("malformed slice label rc.10000")
+    expect(labelProblem("rc.9007199254740993")).toBe("malformed slice label rc.9007199254740993")
+    expect(sliceNumber("rc.9999")).toBe(9999)
+    expect(labelProblem("rc.1-candidate")).toBe("deprecated label rc.1-candidate")
+    expect(isReleaseLabel("rc.01")).toBe(true)
+    expect(isReleaseLabel("rc.foo")).toBe(true)
+    for (const label of ["rc.1", "release:3.0.0", "release:backlog", "area:cli"]) expect(labelProblem(label)).toBeUndefined()
+  })
+
+  test("orders versions numerically", () => {
+    expect(compareVersions("1.10.0", "1.9.0")).toBeGreaterThan(0)
+    expect(compareVersions("1.0.0", "2.0.0")).toBeLessThan(0)
+    expect(compareVersions("3.1.4", "3.1.4")).toBe(0)
   })
 })

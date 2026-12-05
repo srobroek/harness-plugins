@@ -33,6 +33,16 @@ import { pinnedEnvironment, selectionExports, selectStore, withoutInheritedPin }
 import { beadsSurfaceFor } from "../opencode/src/surface.ts"
 import { isSubagentChild, piActor, sessionLineage } from "../shared/pi-session.ts"
 import { APPLY_NOTE, optionsError, type PreflightDeps, runPreflight, systemDeps } from "../shared/preflight.ts"
+import {
+  approvalPrompt,
+  runSlice,
+  SLICE_DESCRIPTION,
+  SLICE_INPUT,
+  SLICE_TOOL,
+  type SliceDeps,
+  systemSliceDeps,
+  WriteRefused,
+} from "../shared/slice.ts"
 import { type Assignment, bindHandoff, handoffVerified, type VerifyProgress, verifyWithHelper } from "./handoff.ts"
 
 /** How long a store pin lookup (a `git rev-parse`) is reused. */
@@ -108,10 +118,12 @@ export type BeadsPiDeps = {
   overviewExec?: OverviewExec
   /** The package's `skills/` directory, whose skills leave the prompt without a store. */
   skillsDirectory?: string
+  /** Replaces the real bd and git runners of `beads_slice`; `authorize` is the Pi confirmation. */
+  slice?: (cwd: string, env: NodeJS.ProcessEnv, authorize: SliceDeps["authorize"]) => SliceDeps
 }
 
 /** The tools this extension registers, all left out of the model's requests without a Beads store. */
-export const BEADS_PI_TOOLS: readonly string[] = ["beads_preflight", OVERVIEW_TOOL, FORMULAS_TOOL]
+export const BEADS_PI_TOOLS: readonly string[] = ["beads_preflight", OVERVIEW_TOOL, FORMULAS_TOOL, SLICE_TOOL]
 
 /** Whether `file` sits inside `directory`, both compared as real paths. */
 function isInside(file: string, directory: string): boolean {
@@ -355,6 +367,40 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
       return { content: [{ type: "text" as const, text: outcome.content }], details: outcome.metadata }
     },
   })
+
+  pi.registerTool({
+    name: SLICE_TOOL,
+    label: "Beads: release slices",
+    description: SLICE_DESCRIPTION,
+    promptSnippet: "Check, move or cut release slices (release.model rc)",
+    // SAFETY: SLICE_INPUT is a plain JSON Schema object literal, the shape TSchema describes;
+    // pi reads it as JSON Schema and never calls TypeBox methods on it.
+    parameters: SLICE_INPUT as unknown as TSchema,
+    prepareLoadout: hideWithoutStore,
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      // The tool reads and writes as this session's bash calls would: its store pin and its actor.
+      const env = actorEnvironment(pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor), identityOf(ctx).actor)
+      const outcome = await runSlice(params, (deps.slice ?? systemSliceDeps)(ctx.cwd, env, sliceAuthorizer(ctx)))
+      // A readiness-only cut answers with its blockers, and a write the user did not approve answers
+      // with its planned commands; every other refusal or failed write is an error.
+      const readinessOnly = outcome.metadata.readiness !== undefined && (params as { tag?: unknown }).tag === undefined
+      const unapproved = outcome.metadata.planned !== undefined
+      if (!outcome.metadata.ok && !readinessOnly && !unapproved) throw new Error(outcome.content)
+      return { content: [{ type: "text" as const, text: outcome.content }], details: outcome.metadata }
+    },
+  })
+}
+
+/**
+ * The Pi confirmation for a `beads_slice` write: with a UI, ask the user, listing every bead and
+ * command; without one, refuse, so the tool returns the planned commands and writes nothing.
+ */
+export function sliceAuthorizer(ctx: Pick<ExtensionContext, "hasUI" | "ui">): NonNullable<SliceDeps["authorize"]> {
+  return async (action, beads, commands) => {
+    if (!ctx.hasUI) throw new WriteRefused(`${SLICE_TOOL} ${action} needs confirmation, and this session has no UI to ask`)
+    const { title, message } = approvalPrompt(action, beads, commands)
+    if (!(await ctx.ui.confirm(title, message))) throw new WriteRefused(`the user declined the ${SLICE_TOOL} ${action}`)
+  }
 }
 
 export default function (pi: ExtensionAPI): void {

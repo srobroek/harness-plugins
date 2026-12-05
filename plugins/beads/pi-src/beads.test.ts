@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { commandResult, type PreflightDeps } from "../shared/preflight.ts"
+import type { SliceDeps } from "../shared/slice.ts"
 import { BEADS_PI_TOOLS, type BeadsPiDeps, keptAlive, setupBeadsPi } from "./beads.ts"
 
 // The real path: the write gate asks the store of the file a write really lands in, and macOS puts tmpdir behind /var -> /private/var.
@@ -324,7 +325,7 @@ describe("Beads surface without a store", () => {
   writeFileSync(join(skillsDirectory, "beads-guide", "SKILL.md"), "---\nname: beads-guide\n---\n")
   const ownSkill = { name: "beads-guide", filePath: join(skillsDirectory, "beads-guide", "SKILL.md") }
   const otherSkill = { name: "rust", filePath: join(root, "other-skills", "rust", "SKILL.md") }
-  const beadsTools = ["beads_preflight", "beads_overview", "beads_formulas"]
+  const beadsTools = ["beads_preflight", "beads_overview", "beads_formulas", "beads_slice"]
   const startRun = async (f: ReturnType<typeof setup>) => {
     const event = { type: "before_agent_start", systemPromptOptions: { skills: [ownSkill, otherSkill] } }
     await f.emit("before_agent_start", event, ctxFor(ROOT))
@@ -440,6 +441,103 @@ describe("Beads surface without a store", () => {
     expect(await startRun(f)).toEqual(["beads-guide", "rust"])
     expect(declared(f)).toEqual(["read", "bash", ...beadsTools])
     expect((await f.bash("ls")).command).toContain(`export BEADS_DIR='${named}'`)
+  })
+})
+
+describe("beads_slice tool", () => {
+  /** Deps answering a ledger that does not use release slices, recording the actor bd sees. */
+  const sliceDeps = (seen: Array<string | undefined>, model: string) => (_cwd: string, env: NodeJS.ProcessEnv) => ({
+    bd: async (args: string[]) => {
+      seen.push(env.BD_ACTOR)
+      return { output: JSON.stringify({ key: args[2], value: model }) }
+    },
+    git: async () => ({ output: "" }),
+  })
+
+  test("a ledger without release.model rc is a tool error, read with the session's actor", async () => {
+    const seen: Array<string | undefined> = []
+    const { tools } = setup({ slice: sliceDeps(seen, "semver") })
+    const tool = tools.find((candidate) => candidate.name === "beads_slice")
+    await expect(tool?.execute("t-s1", { action: "check" }, undefined, undefined, ctxFor(CHILD) as never)).rejects.toThrow(
+      "does not use release slices",
+    )
+    expect(seen[0]).toBe("pi/root/child")
+  })
+
+  test("a readiness-only cut answers with its blockers instead of failing", async () => {
+    const { tools } = setup({ slice: (_cwd: string, _env: NodeJS.ProcessEnv) => ({
+      bd: async (args: string[]) =>
+        args[0] === "list" ? { output: "[]" } : { output: JSON.stringify({ key: args[2], value: args[2] === "release.model" ? "rc" : "1.0.0" }) },
+      git: async () => ({ output: "" }),
+    }) })
+    const tool = tools.find((candidate) => candidate.name === "beads_slice")
+    const result = await tool?.execute("t-s2", { action: "cut", slice: "rc.1" }, undefined, undefined, ctxFor(ROOT) as never)
+    expect(result?.details).toMatchObject({ ok: false, readiness: { blockers: ["no cut bead for rc.1 of 1.0.0"] } })
+  })
+
+  /** A ledger with bead b in rc.2 and its cut c2; `writes` records every bd write. */
+  const movable = (writes: string[][]) => (_cwd: string, _env: NodeJS.ProcessEnv, authorize: SliceDeps["authorize"]): SliceDeps => ({
+    bd: async (args: string[]) => {
+      if (args[0] === "config")
+        return { output: JSON.stringify({ key: args[2], value: args[2] === "release.model" ? "rc" : "1.0.0" }) }
+      if (args[0] === "list")
+        return {
+          output: JSON.stringify([
+            { id: "b", issue_type: "task", status: "open", labels: ["rc.2", "release:1.0.0"] },
+            {
+              id: "c2",
+              issue_type: "task",
+              status: "open",
+              labels: ["release:1.0.0"],
+              metadata: { release_cut: "rc.2" },
+              dependencies: [{ issue_id: "c2", depends_on_id: "b", type: "blocks" }],
+            },
+          ]),
+        }
+      writes.push(args)
+      return { output: "" }
+    },
+    git: async () => ({ output: "" }),
+    ...(authorize === undefined ? {} : { authorize }),
+  })
+  const move = { action: "move", id: "b", to: "backlog" }
+
+  test("without a UI a move is refused with its planned commands and the ledger is unchanged", async () => {
+    const writes: string[][] = []
+    const { tools } = setup({ slice: movable(writes) })
+    const tool = tools.find((candidate) => candidate.name === "beads_slice")
+    const result = await tool?.execute("t-s3", move, undefined, undefined, { ...ctxFor(ROOT), hasUI: false } as never)
+    expect(result?.details).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("no UI to ask"),
+      planned: ["bd label remove b rc.2,release:1.0.0", "bd label add b release:backlog", "bd dep remove c2 b"],
+    })
+    expect(writes).toEqual([])
+  })
+
+  test("a declined confirmation leaves the ledger unchanged; an approved one lists every bead and command, then writes", async () => {
+    for (const answer of [false, true]) {
+      const writes: string[][] = []
+      const asked: string[][] = []
+      const ui = {
+        notify: () => {},
+        confirm: async (title: string, message: string) => {
+          asked.push([title, message])
+          return answer
+        },
+      }
+      const { tools } = setup({ slice: movable(writes) })
+      const tool = tools.find((candidate) => candidate.name === "beads_slice")
+      const result = await tool?.execute("t-s4", move, undefined, undefined, { ...ctxFor(ROOT), hasUI: true, ui } as never)
+      expect(asked).toEqual([
+        [
+          "beads_slice: move changes 2 bead(s)",
+          "Beads: b, c2\nCommands:\n  bd label remove b rc.2,release:1.0.0\n  bd label add b release:backlog\n  bd dep remove c2 b",
+        ],
+      ])
+      expect(result?.details).toMatchObject({ ok: answer })
+      expect(writes).toHaveLength(answer ? 3 : 0)
+    }
   })
 })
 

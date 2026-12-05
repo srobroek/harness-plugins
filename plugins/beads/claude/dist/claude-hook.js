@@ -3347,17 +3347,18 @@ function boundedFailure(reason) {
 function internalWriteOwner() {
   return `beads-plugin-run-v2-${randomUUID()}`;
 }
-var runBdResult = async (cwd, args, deadline, env) => {
+var runBdResult = (cwd, args, deadline, env) => runBdAs(internalWriteOwner(), cwd, args, deadline, env);
+async function runBdAs(owner, cwd, args, deadline, env) {
   const execute = () => spawnBd(cwd, args, deadline, env);
   let result;
   if (writesStore(invocationFromArgv(args))) {
-    const locked = await withEmbeddedWriteLock(cwd, internalWriteOwner(), execute, env, deadline);
+    const locked = await withEmbeddedWriteLock(cwd, owner, execute, env, deadline);
     result = locked.kind === "failed" ? { failure: boundedFailure(locked.reason) } : locked.value;
   } else {
     result = await execute();
   }
   return Date.now() >= deadline ? { failure: "bd command timed out" } : result;
-};
+}
 async function spawnBd(cwd, args, deadline, env) {
   const remaining = deadline - Date.now();
   if (remaining <= 0)
@@ -3684,8 +3685,8 @@ var RELEASE_MODEL_KEY = "release.model";
 var RC_MODEL = "rc";
 var BACKLOG_LABEL = "release:backlog";
 var CUT_METADATA_KEY = "release_cut";
-var SLICE = /^rc\.([1-9][0-9]*)$/;
-var RELEASE = /^release:([0-9]+\.[0-9]+\.[0-9]+)$/;
+var SLICE = /^rc\.([1-9][0-9]{0,3})$/;
+var RELEASE = /^release:([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})$/;
 var DEPRECATED = [
   /^rc[0-9]+$/,
   /^rc\.?[0-9]+-candidate$/,
@@ -3708,18 +3709,24 @@ function isDeprecatedSliceLabel(label) {
 function isReleaseLabel(label) {
   return sliceNumber(label) !== undefined || releaseVersion(label) !== undefined || label === BACKLOG_LABEL || label.startsWith("release:") || label.startsWith("rc.") || isDeprecatedSliceLabel(label);
 }
+function labelProblem(label) {
+  if (isDeprecatedSliceLabel(label))
+    return `deprecated label ${label}`;
+  if (label.startsWith("release:") && label !== BACKLOG_LABEL && releaseVersion(label) === undefined)
+    return `malformed release label ${label}`;
+  if (label.startsWith("rc.") && sliceNumber(label) === undefined)
+    return `malformed slice label ${label}`;
+  return;
+}
 function readSlice(labels, isCut = false) {
   const problems = [];
   const slices = labels.filter((label) => sliceNumber(label) !== undefined);
   const releases = labels.filter((label) => releaseVersion(label) !== undefined);
   const backlog = labels.includes(BACKLOG_LABEL);
   for (const label of labels) {
-    if (isDeprecatedSliceLabel(label))
-      problems.push(`deprecated label ${label}`);
-    else if (label.startsWith("release:") && label !== BACKLOG_LABEL && releaseVersion(label) === undefined)
-      problems.push(`malformed release label ${label}`);
-    else if (label.startsWith("rc.") && sliceNumber(label) === undefined)
-      problems.push(`malformed slice label ${label}`);
+    const problem = labelProblem(label);
+    if (problem !== undefined)
+      problems.push(problem);
   }
   if (slices.length > 1)
     problems.push(`more than one slice label: ${slices.join(", ")}`);

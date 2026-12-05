@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
+import { SLICE_TOOL } from "../../shared/slice.ts"
 import { FORMULAS_TOOL } from "./formulas.ts"
 import plugin, { type AdapterDeps, pinnedEnvironment, SKILL_NAMES, setupBeads, shellPin } from "./index.ts"
 import { OVERVIEW_TOOL } from "./overview.ts"
@@ -192,7 +193,7 @@ describe("Beads surface", () => {
     mkdirSync(join(root, "ledger"))
     writeFileSync(join(root, "ledger", "metadata.json"), "{}")
     const { fake, cleanup } = await start(root, {}, { store: "ledger" })
-    expect([...fake.tools.keys()].sort()).toEqual([FORMULAS_TOOL, OVERVIEW_TOOL].sort())
+    expect([...fake.tools.keys()].sort()).toEqual([FORMULAS_TOOL, OVERVIEW_TOOL, SLICE_TOOL].sort())
     expect([...fake.skills.keys()].sort()).toEqual([...SKILL_NAMES].sort())
     await cleanup()
   })
@@ -206,7 +207,7 @@ describe("Beads surface", () => {
 
   test("BEADS_DB alone turns the tools and skills on, as it pins the shell", async () => {
     const { fake, cleanup } = await start(scratch(), { env: { ...quietEnv, BEADS_DB: "/elsewhere/.beads/dolt" } })
-    expect([...fake.tools.keys()].sort()).toEqual([FORMULAS_TOOL, OVERVIEW_TOOL].sort())
+    expect([...fake.tools.keys()].sort()).toEqual([FORMULAS_TOOL, OVERVIEW_TOOL, SLICE_TOOL].sort())
     expect(fake.skills.size).toBe(SKILL_NAMES.length)
     await cleanup()
   })

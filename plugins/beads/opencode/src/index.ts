@@ -45,6 +45,7 @@ import { PRIME_WAIT_MS, readPrime, storedPrime } from "./prime.ts"
 import { plannedStores } from "./reconcile.ts"
 import { type StartDeps, sessionStartAdvisories } from "./session-start.ts"
 import { actorEnvironment, decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "./shell-gates.ts"
+import { registerSliceTool } from "./slice-tool.ts"
 import { dropInheritedPin, pinnedEnvironment, pinShell, pinVariables, withoutInheritedPin } from "./store-pin.ts"
 import { registerAgentRouting } from "./subagent-routing.ts"
 import { beadsSurfaceFor } from "./surface.ts"
@@ -479,6 +480,12 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
         actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent))),
       )
     : undefined
+  // beads_slice reads and writes as the calling session's shell would: its store pin and actor.
+  const slice = surface.tools
+    ? await registerSliceTool(ctx, async (cwd, context) =>
+        actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent))),
+      )
+    : undefined
 
   const abort = new AbortController()
   const iterator = ctx.event.subscribe({ signal: abort.signal } as never)[Symbol.asyncIterator]()
@@ -504,6 +511,7 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     await skills?.dispose()
     await formulas?.dispose()
     await overview?.dispose()
+    await slice?.dispose()
     await idleHook.dispose()
     await forkHook?.dispose()
     await promptHook.dispose()

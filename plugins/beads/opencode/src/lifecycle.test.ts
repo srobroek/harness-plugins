@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { BACKGROUND_HOLD_MS, type HoldTimer } from "@srobroek/opencode-lib/idle-background"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
+import { SLICE_TOOL } from "../../shared/slice.ts"
 import { FORMULAS_TOOL } from "./formulas.ts"
 import type { BdRun } from "./gate-admission.ts"
 import { GOAL_SOURCE, isGoalActive } from "./goal.ts"
@@ -788,7 +789,7 @@ describe("skills", () => {
   test("registers every shipped skill and removes them on cleanup", async () => {
     const t = await start([], { run: ledger({}, "me/main").run, pinFor: () => "/ledger/.beads" })
     expect([...t.fake.skills.keys()].sort()).toEqual([...SKILL_NAMES].sort())
-    expect([...t.fake.tools.keys()].sort()).toEqual([FORMULAS_TOOL, OVERVIEW_TOOL].sort())
+    expect([...t.fake.tools.keys()].sort()).toEqual([FORMULAS_TOOL, OVERVIEW_TOOL, SLICE_TOOL].sort())
     expect(t.fake.commands.has(OVERVIEW_COMMAND)).toBe(true)
     for (const skill of t.fake.skills.values()) {
       expect(String(skill.content)).not.toMatch(/rule:\/\/|skill:\/\//)
