@@ -559,6 +559,27 @@ describe("finalize", () => {
     expect(out.text).toContain("not checked: config.json changed")
   })
 
+  test("a branch that moves while its gates run is reported as untested", async () => {
+    // The harness stands in for another writer: it commits onto the branch it is being tested for.
+    const move =
+      "c=$(GIT_AUTHOR_NAME=w GIT_AUTHOR_EMAIL=w@x GIT_COMMITTER_NAME=w GIT_COMMITTER_EMAIL=w@x git commit-tree HEAD^{tree} -p HEAD -m other); git update-ref refs/heads/ratchet/fz6-f1 $c; echo METRIC score=10"
+    const h = await finished("fz6", { command: `sh -c '${move}'` })
+    h.run.finish()
+    const out = await h.run.finalize(answer("Create branches"))
+    expect(out.ok).toBe(false)
+    expect(out.text).toContain("moved to")
+    expect(out.text).toContain("the new tip was not tested")
+  })
+
+  test("a branch that passes reports the commit its gates ran on", async () => {
+    const h = await finished("fz7")
+    h.run.finish()
+    const out = await h.run.finalize(answer("Create branches"))
+    expect(out.ok).toBe(true)
+    const tip = git(h.run.state().repo, "rev-parse", "ratchet/fz7-f1").slice(0, 12)
+    expect(out.text).toContain(`on ${tip}, every gate held`)
+  })
+
   test("a declined split creates no branch", async () => {
     const h = await finished("fz2")
     h.run.finish()

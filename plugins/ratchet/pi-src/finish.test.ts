@@ -190,6 +190,13 @@ describe("openPullRequest with an injected runner", () => {
     expect(at("ssh://git@github.com:22/o/r.git").ok).toBe(true)
   })
 
+  test("726b.2#3: the github.com ssh exemption covers its own ports only", () => {
+    const at = (url: string) => resolveDestination("/r", () => ({ code: 0, stdout: `${url}\n`, stderr: "" }))
+    expect(at("ssh://git@github.com:2222/o/r.git").ok).toBe(false)
+    const gl22 = at("ssh://git@gitlab.example.org:22/g/r.git")
+    expect(gl22.ok && gl22.destination.host).toBe("gitlab.example.org")
+  })
+
   test("the measured commit is pushed by explicit refspec, and a moved branch or worktree is refused", () => {
     const SHA = "a".repeat(40)
     const pushes: string[][] = []

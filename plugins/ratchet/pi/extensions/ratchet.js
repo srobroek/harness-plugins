@@ -2964,12 +2964,12 @@ function parseRemote(remoteUrl) {
     return;
   return { host: host.toLowerCase(), path, scheme: m ? m[1].toLowerCase() : "ssh", port: m?.[3] };
 }
-function forgeHost(p, forge) {
+function forgeHost(p, _forge) {
   if (p.scheme === "http")
     return { ok: false, reason: `the remote uses plain http on ${p.host}; the forge CLI host cannot be named unambiguously` };
   if (p.scheme === "https")
     return { ok: true, host: p.port ? `${p.host}:${p.port}` : p.host };
-  if (p.port && !(forge === "gh" && p.host === "github.com"))
+  if (p.port && p.port !== "22")
     return { ok: false, reason: `the remote ${p.host} uses ssh port ${p.port}, so the web host of the forge cannot be told; use an https remote` };
   return { ok: true, host: p.host };
 }
@@ -5964,8 +5964,7 @@ ${md}`, { phase: s.phase, best: s.best, rounds: s.rounds.length, stopped: s.stop
       const cmp = comparisonFor(m.direction, m.name, cand, base, cases, { singleCase, interleaved: false });
       const ci = k.intervals && hasInterval(cmp) ? confidenceInterval(cmp, k.level) : null;
       const minEffect = k.minEffectFraction * Math.abs(this.mean(base, m.name));
-      const scale = Math.max(0, ...[...cand, ...base].filter((r) => cases.includes(r.case)).map((r) => Math.abs(r.metrics[m.name] ?? 0)).filter(Number.isFinite));
-      const verdict = targetVerdict(ci, cmp.mean, minEffect, scale);
+      const verdict = targetVerdict(ci, cmp.mean, minEffect, cmp.scale);
       return { name: m.name, verdict, delta: cmp.mean, lower: ci?.lower ?? null, upper: ci?.upper ?? null };
     });
   }
@@ -6653,7 +6652,15 @@ ${failed.length} branch(es) failed their gates; do not merge them as they are.` 
       return { ok: false, detail: `gate ${bad.join(", ")} false` };
     if (missing > 0 || rows.length === 0)
       return { ok: false, detail: `${missing || c.cases.length} case(s) produced no scored row` };
-    return { ok: true, detail: `${rows.length} execution(s), every gate held` };
+    let tip = "";
+    try {
+      tip = git4(s.repo, ["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`]);
+    } catch {
+      tip = "";
+    }
+    if (tip !== pin)
+      return { ok: false, detail: `${branch} moved to ${tip === "" ? "nothing" : tip.slice(0, 12)} while its gates ran on ${pin.slice(0, 12)}; the new tip was not tested` };
+    return { ok: true, detail: `${rows.length} execution(s) on ${pin.slice(0, 12)}, every gate held` };
   }
 }
 

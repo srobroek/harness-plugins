@@ -1182,8 +1182,7 @@ export class Run {
         const ci = k.intervals && hasInterval(cmp) ? confidenceInterval(cmp, k.level) : null
         const minEffect = k.minEffectFraction * Math.abs(this.mean(base, m.name))
         // The values differ by rounding only when they sit within the scale-aware tolerance of the measurements that produced them.
-        const scale = Math.max(0, ...[...cand, ...base].filter((r) => cases.includes(r.case)).map((r) => Math.abs(r.metrics[m.name] ?? 0)).filter(Number.isFinite))
-        const verdict = targetVerdict(ci, cmp.mean, minEffect, scale)
+        const verdict = targetVerdict(ci, cmp.mean, minEffect, cmp.scale)
         return { name: m.name, verdict, delta: cmp.mean, lower: ci?.lower ?? null, upper: ci?.upper ?? null }
       })
   }
@@ -1900,12 +1899,21 @@ export class Run {
       rows.push(...(m.results.branch ?? []))
       const dirty = git(cwd, ["status", "--porcelain", "--untracked-files=no"])
       if (dirty !== "" || git(cwd, ["rev-parse", "HEAD"]) !== pin) return { ok: false, detail: `case ${group.join(", ")} changed tracked files or moved HEAD in the checkout of ${branch}, so later cases would not run on the branch as it is` }
-    }    // The round gate's own validation: a gate that is false, emitted as false or missing fails.
+    }
+    // The round gate's own validation: a gate that is false, emitted as false or missing fails.
     const settings: GateSettings = { ...this.settings(s, c, this.knobs(c), false), split: null }
     const bad = [...new Set(gateFailures(rows, settings).map((f) => f.gate))]
     const missing = missingForRows(expected(c.cases, 1), rows).length
     if (bad.length > 0) return { ok: false, detail: `gate ${bad.join(", ")} false` }
     if (missing > 0 || rows.length === 0) return { ok: false, detail: `${missing || c.cases.length} case(s) produced no scored row` }
-    return { ok: true, detail: `${rows.length} execution(s), every gate held` }
+    // The branch is visible while its gates run: a commit made on it meanwhile was never tested.
+    let tip = ""
+    try {
+      tip = git(s.repo, ["rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`])
+    } catch {
+      tip = ""
+    }
+    if (tip !== pin) return { ok: false, detail: `${branch} moved to ${tip === "" ? "nothing" : tip.slice(0, 12)} while its gates ran on ${pin.slice(0, 12)}; the new tip was not tested` }
+    return { ok: true, detail: `${rows.length} execution(s) on ${pin.slice(0, 12)}, every gate held` }
   }
 }
