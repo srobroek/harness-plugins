@@ -443,6 +443,28 @@ class PreflightRegressionTests(unittest.TestCase):
         self.assertTrue(preflight.hook_runs("set -e; uv sync", "uv", ("sync",)))
         self.assertFalse(preflight.hook_runs('echo "a\nuv sync"', "uv", ("sync",)))
 
+    def test_hook_runs_comment_before_newline(self) -> None:
+        self.assertTrue(preflight.hook_runs("set -e # stop on failure\nuv sync", "uv", ("sync",)))
+        self.assertFalse(preflight.hook_runs("echo hi # uv sync", "uv", ("sync",)))
+
+    def test_apply_ignores_triple_quote_in_toml_comment(self) -> None:
+        original = '[post-start]\nlint = "make lint" # was """\n\n[other]\nx = 1\n'
+        status, text = self._apply(original, pyproject=True)
+        self.assertEqual(status, "pass")
+        parsed = tomllib.loads(text)
+        self.assertIn("deps", parsed["post-start"])
+        self.assertNotIn("deps", parsed["other"])
+
+    def test_apply_refuses_when_keys_land_outside_post_start(self) -> None:
+        original = '[post-start]\nlint = "make lint"\n\n[other]\nx = 1\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "wt.toml"
+            path.write_text(original, encoding="utf-8")
+            with patch.object(preflight, "_next_section_offset", return_value=None):
+                with self.assertRaises(OSError):
+                    preflight.append_provisioning_hook_block(path, '[post-start]\ndeps = "x"\n')
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+
     def _apply(self, original: str, pyproject: bool = False) -> tuple[str, str]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

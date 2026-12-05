@@ -17,6 +17,7 @@ import {
   commandResult,
   hookRuns,
   includeCoversDependency,
+  misplacedKeys,
   PROVISIONING_COPY_COMMAND,
   type PreflightContext,
   provisioningCopyCommand,
@@ -376,6 +377,11 @@ describe("worktrunk preflight", () => {
       expect(hookRuns('echo "a\nuv sync"', "uv", ["sync"])).toBe(false)
     })
 
+    test("a trailing comment on a set -e line does not hide the next command", () => {
+      expect(hookRuns("set -e # stop on failure\nuv sync", "uv", ["sync"])).toBe(true)
+      expect(hookRuns("echo hi # uv sync", "uv", ["sync"])).toBe(false)
+    })
+
     test("an echoed uv sync does not satisfy the provisioning check", async () => {
       const root = scratch()
       writeFileSync(join(root, "pyproject.toml"), "[tool.uv]\n")
@@ -401,6 +407,22 @@ describe("worktrunk preflight", () => {
       expect(report.checks[0]?.status).toBe("pass")
       expect(text.match(/\[post-start\]/g)).toHaveLength(1)
       expect(Bun.TOML.parse(text)).toBeDefined()
+    })
+
+    test("apply ignores a triple quote inside a TOML comment", async () => {
+      const original = '[post-start]\nlint = "make lint" # was """\n\n[other]\nx = 1\n'
+      const { report, text } = await applyTo(original, { "pyproject.toml": "[tool.uv]\n" })
+      expect(report.checks[0]?.status).toBe("pass")
+      const parsed = Bun.TOML.parse(text) as Record<string, Record<string, unknown>>
+      expect(parsed["post-start"]?.deps).toBeDefined()
+      expect(parsed.other?.deps).toBeUndefined()
+    })
+
+    test("misplacedKeys reports keys that parse outside [post-start]", () => {
+      const existing = "[post-start]\nlint = 1\n"
+      const block = '[post-start]\ndeps = "x"\n'
+      expect(misplacedKeys(existing, `${existing}deps = "x"\n`, block)).toEqual([])
+      expect(misplacedKeys(existing, `${existing}[other]\ndeps = "x"\n`, block)).toEqual(["deps"])
     })
 
     test("apply ignores a [section]-looking line inside a multiline string", async () => {

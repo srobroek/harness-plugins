@@ -727,27 +727,39 @@ function unusedKeys(lines: string[], existing: string): string[] {
 
 const SECTION_HEADER = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$/
 
+/** The multiline-string delimiter still open after `line`; `#` comments and one-line strings are skipped. */
+function scanLine(line: string, open: string): string {
+  let quote = open
+  let i = 0
+  while (i < line.length) {
+    if (quote) {
+      const end = line.indexOf(quote, i)
+      if (end < 0) return quote
+      i = end + 3
+      quote = ""
+      continue
+    }
+    const ch = line[i] as string
+    if (ch === "#") return ""
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+      quote = line.slice(i, i + 3)
+      i += 3
+    } else if (ch === '"' || ch === "'") {
+      i++
+      while (i < line.length && line[i] !== ch) i += ch === '"' && line[i] === "\\" ? 2 : 1
+      i++
+    } else i++
+  }
+  return quote
+}
+
 /** Offset of the first table header line in `text` outside any multiline string, or `undefined`. */
 export function nextSectionOffset(text: string): number | undefined {
   let offset = 0
   let quote = ""
   for (const line of text.split(/(?<=\n)/)) {
     if (!quote && SECTION_HEADER.test(line.replace(/\r?\n$/, ""))) return offset
-    let rest = line
-    while (rest) {
-      if (quote) {
-        const end = rest.indexOf(quote)
-        if (end < 0) break
-        rest = rest.slice(end + 3)
-        quote = ""
-        continue
-      }
-      const starts = ['"""', "'''"].map((d) => [rest.indexOf(d), d] as const).filter(([at]) => at >= 0)
-      if (starts.length === 0) break
-      const [at, found] = starts.reduce((a, b) => (b[0] < a[0] ? b : a))
-      quote = found
-      rest = rest.slice(at + 3)
-    }
+    quote = scanLine(line, quote)
     offset += line.length
   }
   return undefined
@@ -770,6 +782,17 @@ export function appendProvisioningHook(existing: string, block: string): string 
   const appended = array ? block.replace("[post-start]", "[[post-start]]") : block
   const separator = !existing || existing.endsWith("\n") ? "" : "\n"
   return existing + separator + (!existing || existing.endsWith("\n\n") ? "" : "\n") + appended
+}
+
+/** The `key = value` keys of `block` that do not parse under `post-start` in `updated` (empty when all sit there). */
+export function misplacedKeys(existing: string, updated: string, block: string): string[] {
+  if (!/^[ \t]*\[post-start\][ \t]*(?:#.*)?$/m.test(existing) || /^[ \t]*\[\[post-start\]\]/m.test(existing)) return []
+  const keys = unusedKeys(block.split("\n").filter((line) => line && !line.startsWith("[post-start]")), existing)
+    .map((line) => /^([A-Za-z0-9_-]+) = /.exec(line)?.[1])
+    .filter((key): key is string => key !== undefined)
+  const section = (parseToml(updated) as Record<string, unknown>)["post-start"]
+  const present = section && typeof section === "object" ? (section as Record<string, unknown>) : {}
+  return keys.filter((key) => !(key in present))
 }
 
 export async function checkProvisioningHook(ctx: PreflightContext): Promise<Result> {
@@ -823,6 +846,9 @@ export async function fixProvisioningHook(ctx: PreflightContext): Promise<Result
       } catch (error) {
         throw new Error(`${path} would not be valid TOML after the change, so it was left as it was: ${errorMessage(error)}`)
       }
+      const misplaced = misplacedKeys(existing, updated, block)
+      if (misplaced.length > 0)
+        throw new Error(`${path}: the new keys ${misplaced.join(", ")} would not sit under [post-start], so it was left as it was`)
       mkdirSync(dirname(path), { recursive: true })
       writeFileSync(path, updated, "utf8")
     })

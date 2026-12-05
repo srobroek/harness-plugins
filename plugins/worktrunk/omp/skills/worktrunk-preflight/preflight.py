@@ -587,12 +587,24 @@ COMMAND_SEPARATORS = {"&&", "||", ";", "|", "&"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
-def _newlines_to_semicolons(command: str) -> str:
-    """`command` with each newline outside quotes turned into `;`, so multiline hooks split into commands."""
-    out: list[str] = []
+def _command_lines(command: str) -> list[str]:
+    """`command` split at each newline outside quotes and comments, so each line is parsed on its own."""
+    lines: list[str] = []
+    current: list[str] = []
     quote = ""
     escaped = False
+    comment = False
+    previous = "\n"
     for char in command:
+        if comment:
+            if char == "\n":
+                comment = False
+                lines.append("".join(current))
+                current = []
+            else:
+                current.append(char)
+            previous = char
+            continue
         if escaped:
             escaped = False
         elif char == "\\" and quote != "'":
@@ -602,17 +614,28 @@ def _newlines_to_semicolons(command: str) -> str:
                 quote = ""
         elif char in "'\"":
             quote = char
+        elif char == "#" and previous in " \t\n;&|(":
+            comment = True
         elif char == "\n":
-            char = ";"
-        out.append(char)
-    return "".join(out)
+            lines.append("".join(current))
+            current = []
+            previous = char
+            continue
+        current.append(char)
+        previous = char
+    lines.append("".join(current))
+    return lines
 
 
 def hook_runs(command: str, executable: str, words: tuple[str, ...]) -> bool:
     try:
-        lexer = shlex.shlex(_newlines_to_semicolons(command), posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        tokens = list(lexer)
+        tokens: list[str] = []
+        for line in _command_lines(command):
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            lexer.commenters = "#"
+            tokens.extend(lexer)
+            tokens.append(";")
     except ValueError:
         return False
     simple: list[list[str]] = [[]]
@@ -711,6 +734,33 @@ def _unused_keys(lines: list[str], existing: str) -> list[str]:
 SECTION_HEADER = re.compile(r"^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$")
 
 
+def _scan_line(line: str, delimiter: str) -> str:
+    """The multiline-string delimiter still open after `line`; `#` comments and one-line strings are skipped."""
+    index = 0
+    while index < len(line):
+        if delimiter:
+            end = line.find(delimiter, index)
+            if end < 0:
+                return delimiter
+            index = end + 3
+            delimiter = ""
+            continue
+        char = line[index]
+        if char == "#":
+            return ""
+        if line.startswith(('"""', "'''"), index):
+            delimiter = line[index : index + 3]
+            index += 3
+        elif char in "\"'":
+            index += 1
+            while index < len(line) and line[index] != char:
+                index += 2 if char == '"' and line[index] == "\\" else 1
+            index += 1
+        else:
+            index += 1
+    return delimiter
+
+
 def _next_section_offset(text: str) -> int | None:
     """Offset of the first table header line in `text` outside any multiline string."""
     offset = 0
@@ -718,21 +768,7 @@ def _next_section_offset(text: str) -> int | None:
     for line in text.splitlines(keepends=True):
         if not delimiter and SECTION_HEADER.match(line.rstrip("\r\n")):
             return offset
-        rest = line
-        while rest:
-            if delimiter:
-                end = rest.find(delimiter)
-                if end < 0:
-                    break
-                rest = rest[end + 3 :]
-                delimiter = ""
-                continue
-            starts = [(rest.find(d), d) for d in ('"""', "'''") if d in rest]
-            if not starts:
-                break
-            at, found = min(starts)
-            delimiter = found
-            rest = rest[at + 3 :]
+        delimiter = _scan_line(line, delimiter)
         offset += len(line)
     return None
 
@@ -757,9 +793,14 @@ def append_provisioning_hook_block(path: Path, block: str) -> None:
         separator = "" if not existing else ("" if existing.endswith("\n") else "\n")
         updated = existing + separator + ("" if not existing or existing.endswith("\n\n") else "\n") + append_block
     try:
-        tomllib.loads(updated)
+        parsed = tomllib.loads(updated)
     except tomllib.TOMLDecodeError as error:
         raise OSError(f"{path} would not be valid TOML after the change, so it was left as it was: {error}") from error
+    if table and not array:
+        keys = {m.group(1) for line in _unused_keys(lines, existing) if (m := re.match(r"^([A-Za-z0-9_-]+) = ", line))}
+        section = parsed.get("post-start")
+        if not isinstance(section, dict) or not keys <= set(section):
+            raise OSError(f"{path}: the new keys {sorted(keys)} would not sit under [post-start], so it was left as it was")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(updated, encoding="utf-8")
 
