@@ -1,27 +1,42 @@
 import { describe, expect, test } from "bun:test"
 import { actorHost, agentActor, legacyActor } from "@srobroek/opencode-lib/beads-host"
 import { piActor } from "../../shared/pi-session.ts"
-import { claudeActor } from "./claude-hook.ts"
+import { claudeActor, claudeDecision } from "./claude-hook.ts"
 import type { BdRun } from "./gate-admission.ts"
 import { type ReconcileScope, reconcileHeld, withStores } from "./reconcile.ts"
 
 describe("host-qualified actors", () => {
-  test("the host is BEADS_NODE_ID, else the short hostname, else unknown", () => {
-    expect(actorHost({ BEADS_NODE_ID: "pace" }, () => "dev.example.com")).toBe("pace")
-    expect(actorHost({}, () => "dev-dsk.us-east-1.amazon.com")).toBe("dev-dsk")
-    expect(actorHost({ BEADS_NODE_ID: " " }, () => "")).toBe("unknown")
-    expect(actorHost({ BEADS_NODE_ID: "my host/1" }, () => "x")).toBe("my_host_1")
-    expect(
-      actorHost({}, () => {
-        throw new Error("no hostname")
-      }),
-    ).toBe("unknown")
+  test("the host is BEADS_NODE_ID, else the process's own, else the short hostname, else unknown", () => {
+    const own = process.env.BEADS_NODE_ID
+    try {
+      expect(actorHost({ BEADS_NODE_ID: "pace" }, () => "dev.example.com")).toBe("pace")
+      expect(actorHost({}, () => "x")).toBe(own as string)
+      delete process.env.BEADS_NODE_ID
+      expect(actorHost({}, () => "dev-dsk.us-east-1.amazon.com")).toBe("dev-dsk")
+      expect(actorHost({ BEADS_NODE_ID: " " }, () => "")).toBe("unknown")
+      expect(actorHost({ BEADS_NODE_ID: "my host/1" }, () => "x")).toBe("my_host_1")
+      expect(
+        actorHost({}, () => {
+          throw new Error("no hostname")
+        }),
+      ).toBe("unknown")
+    } finally {
+      process.env.BEADS_NODE_ID = own
+    }
   })
 
   test("every harness puts the host right after its own name", () => {
     expect(piActor(["root", "child"], "pace")).toBe("pi/pace/root/child")
     expect(agentActor({ sessionID: "s2", parentID: "s1", rootID: "s1", agent: "coder" }, "pace")).toBe("opencode/pace/s1/coder/s2")
     expect(claudeActor({ session_id: "s", agent_type: "explore", agent_id: "a" } as never, "pace")).toBe("claude/pace/s/explore/a")
+  })
+
+  test("the Claude hook names the host of the environment it was given", async () => {
+    const out = await claudeDecision(
+      { tool_name: "Bash", tool_input: { command: "bd show p-1" }, session_id: "s", agent_type: "explore", agent_id: "a" } as never,
+      { env: { PATH: process.env.PATH, BEADS_NODE_ID: "pace" }, budgetMs: 2_000 },
+    )
+    expect(JSON.stringify(out)).toContain("BD_ACTOR='claude/pace/s/explore/a'")
   })
 
   test("only this machine's host segment is removed for the legacy actor", () => {

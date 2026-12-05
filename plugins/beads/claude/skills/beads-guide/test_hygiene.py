@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 MODULE_PATH = Path(__file__).with_name("hygiene.py")
 SPEC = importlib.util.spec_from_file_location("beads_hygiene", MODULE_PATH)
@@ -105,6 +106,14 @@ class FilterTests(unittest.TestCase):
         self.assertEqual([c[-2:] for c in calls], [["--type", "task"], ["--type", "bug"]])
         self.assertEqual(calls[0][:-2], calls[1][:-2])
         self.assertIn("open,in_progress,blocked", first)
+
+    def test_mine_also_lists_the_sessions_pre_upgrade_actor_on_this_host_only(self) -> None:
+        calls = hygiene.list_args({"assignee": "pi/pace/root/me", "legacy_assignee": "pi/root/me", "type": "task"})
+        self.assertEqual([c[c.index("--assignee") + 1] for c in calls], ["pi/pace/root/me", "pi/root/me"])
+        self.assertEqual(hygiene.legacy_actor("pi/pace/root/me", "pace"), "pi/root/me")
+        self.assertIsNone(hygiene.legacy_actor("pi/other/root/me", "pace"))
+        with mock.patch.dict(os.environ, {"BEADS_NODE_ID": "pace"}):
+            self.assertEqual(hygiene.actor_host(), "pace")
 
     def test_closed_within_replaces_the_status_filter(self) -> None:
         call = hygiene.list_args({"closed_within": 7, "closed_after": "2026-11-24"})[0]

@@ -1103,7 +1103,7 @@ function actorHost(env = process.env, hostname = osHostname) {
   } catch {
     short = undefined;
   }
-  return clean(env.BEADS_NODE_ID) ?? short ?? "unknown";
+  return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
 }
 function legacyActor(actor, host = actorHost()) {
   const [harness, segment, ...rest] = actor.split("/");

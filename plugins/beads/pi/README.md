@@ -71,7 +71,9 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    `<host>` is `BEADS_NODE_ID`, else the short hostname, so a lease shows which machine
    holds it. A claim made before actors named the host keeps its old actor. When the
    session ends, reconciliation also lists claims under that old actor, on the same
-   machine only. Release checks each claim against the actor that made it.
+   machine only. Release checks each claim against the actor that made it. On the same
+   machine, `beads_overview`'s current scope and `hygiene.py --mine` also match that old
+   actor; an explicit `--actor` or `--assignee` matches exactly.
    A main session gets no prefix. The prefix is fixed text, not a parse of the command:
    anything the command sets later wins through shell order and bd's precedence
    (`--actor`, then `BEADS_ACTOR`, then `BD_ACTOR`). The actor gate only warns when a

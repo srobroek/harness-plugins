@@ -29,7 +29,7 @@ function actorHost(env = process.env, hostname = osHostname) {
   } catch {
     short = undefined;
   }
-  return clean(env.BEADS_NODE_ID) ?? short ?? "unknown";
+  return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
 }
 
 // plugins/beads/opencode/src/gate-admission.ts
@@ -4147,7 +4147,7 @@ async function claudeDecision(input, deps) {
   const command = toolInput.command;
   if (typeof command !== "string" || command.trim() === "")
     return;
-  const actor = claudeActor(input);
+  const actor = claudeActor(input, actorHost(deps.env));
   if (!GATED_WORD.test(command) && !GATED_WORD.test(command.replace(/['"\\]/g, "")) && !EXPANSION.test(command))
     return actor === undefined ? undefined : {
       hookSpecificOutput: {

@@ -4,6 +4,7 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Result } from "@opencode/plugin/promise/tool"
 import { bdInvocations, isMutatingBdCommand } from "@srobroek/opencode-lib/bd-actor-gate"
 import {
+  actorHost,
   agentActor,
   GateRefusal,
   gateEnabled,
@@ -247,7 +248,7 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     if (call === undefined || call.command.trim() === "") return
     const chain = await chainFor(event.sessionID, event.agent)
     const env = pinnedEnvironment(call.cwd, baseEnv(), cachedPinFor)
-    const actor = agentActor(chain)
+    const actor = agentActor(chain, actorHost(baseEnv()))
     // Any shell call of a subagent may write under its actor (a function, a script, a status update),
     // so none runs while an older release of this session is mid-mutation.
     if (actor !== undefined) await lifecycle.awaitRelease(event.sessionID)
@@ -477,13 +478,13 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
   // The overview reads what the calling session's shell sees: its store pin, and a subagent's actor.
   const overview = surface.tools
     ? await registerOverview(ctx, async (cwd, context) =>
-        actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent))),
+        actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent), actorHost(baseEnv()))),
       )
     : undefined
   // beads_slice reads and writes as the calling session's shell would: its store pin and actor.
   const slice = surface.tools
     ? await registerSliceTool(ctx, async (cwd, context) =>
-        actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent))),
+        actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent), actorHost(baseEnv()))),
       )
     : undefined
 

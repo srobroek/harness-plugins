@@ -1015,7 +1015,7 @@ function actorHost(env = process.env, hostname = osHostname) {
   } catch {
     short = undefined;
   }
-  return clean(env.BEADS_NODE_ID) ?? short ?? "unknown";
+  return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
 }
 
 // lib/src/bd-actor-gate.ts
@@ -5872,7 +5872,7 @@ function setupBeadsPi(pi, deps = {}) {
     const parentSession = manager.getHeader()?.parentSession;
     const header = parentSession === undefined || parentSession === "" ? { id } : { id, parentSession };
     const identity = {
-      actor: piActor(sessionLineage(header, readHeader)),
+      actor: piActor(sessionLineage(header, readHeader), actorHost(deps.env ?? process.env)),
       child: isSubagentChild({ env: deps.env ?? process.env, parentSession, sessionFile: manager.getSessionFile() })
     };
     identities.set(id, identity);

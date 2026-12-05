@@ -82,7 +82,7 @@ export async function claudeDecision(input: HookInput, deps: ClaudeDeps): Promis
   const toolInput = input.tool_input ?? {}
   const command = toolInput.command
   if (typeof command !== "string" || command.trim() === "") return undefined
-  const actor = claudeActor(input)
+  const actor = claudeActor(input, actorHost(deps.env))
   // No gate looks at a command without bd, git or gh, but a script or tool it runs may call `bd`,
   // so a subagent's command still starts with its actor.
   // Quotes and backslashes are dropped first, so `g''h` is the word `gh` the shell will run. A `$` or a

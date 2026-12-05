@@ -1015,7 +1015,7 @@ function actorHost(env = process.env, hostname = osHostname) {
   } catch {
     short = undefined;
   }
-  return clean(env.BEADS_NODE_ID) ?? short ?? "unknown";
+  return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
 }
 
 // lib/src/bd-actor-gate.ts

@@ -1080,7 +1080,7 @@ function actorHost(env = process.env, hostname = osHostname) {
   } catch {
     short = undefined;
   }
-  return clean(env.BEADS_NODE_ID) ?? short ?? "unknown";
+  return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
 }
 function legacyActor(actor, host = actorHost()) {
   const [harness, segment, ...rest] = actor.split("/");
@@ -5313,7 +5313,7 @@ class Lifecycle {
     const key = `reconcile/${sessionID}`;
     await this.#deps.queue(key, async () => {
       const stored = readReconcileScope(await this.#deps.ctx.storage.get(key));
-      const next = withStores(stored, actor, stores);
+      const next = withStores(stored, actor, stores, actorHost(this.#deps.env()));
       if (next !== stored)
         await this.#deps.ctx.storage.set(key, next);
     });
@@ -7446,7 +7446,7 @@ async function setupBeads(ctx, deps = {}) {
       return;
     const chain = await chainFor(event.sessionID, event.agent);
     const env = pinnedEnvironment(call.cwd, baseEnv(), cachedPinFor);
-    const actor = agentActor(chain);
+    const actor = agentActor(chain, actorHost(baseEnv()));
     if (actor !== undefined)
       await lifecycle.awaitRelease(event.sessionID);
     const injected = actor;
@@ -7651,8 +7651,8 @@ async function setupBeads(ctx, deps = {}) {
   }) : undefined;
   const skills = on("beads-skills") && surface.skill ? await registerSkills(ctx.skill, SKILL_NAMES.map((name) => join10(deps.skillsDirectory ?? SKILLS_DIRECTORY, name, "SKILL.md"))) : undefined;
   const formulas = surface.tools ? await registerFormulasTool(ctx, (cwd) => pinnedEnvironment(cwd, baseEnv(), cachedPinFor).BEADS_DIR) : undefined;
-  const overview = surface.tools ? await registerOverview(ctx, async (cwd, context) => actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent)))) : undefined;
-  const slice = surface.tools ? await registerSliceTool(ctx, async (cwd, context) => actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent)))) : undefined;
+  const overview = surface.tools ? await registerOverview(ctx, async (cwd, context) => actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent), actorHost(baseEnv())))) : undefined;
+  const slice = surface.tools ? await registerSliceTool(ctx, async (cwd, context) => actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent), actorHost(baseEnv())))) : undefined;
   const abort = new AbortController;
   const iterator = ctx.event.subscribe({ signal: abort.signal })[Symbol.asyncIterator]();
   (async () => {

@@ -19,6 +19,7 @@
 
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Result } from "@opencode/plugin/promise/tool"
+import { actorHost } from "@srobroek/opencode-lib/beads-host"
 import {
   BACKGROUND_HOLD_MS,
   type HoldTimer,
@@ -487,7 +488,7 @@ export class Lifecycle {
     const key = `reconcile/${sessionID}`
     await this.#deps.queue(key, async () => {
       const stored = readReconcileScope(await this.#deps.ctx.storage.get(key))
-      const next = withStores(stored, actor, stores)
+      const next = withStores(stored, actor, stores, actorHost(this.#deps.env()))
       if (next !== stored) await this.#deps.ctx.storage.set(key, next)
     })
     // Records of children that never complete a cleanup (failed, never deleted) are capped, oldest first.
