@@ -227,6 +227,26 @@ describe("runMeasurement", () => {
     expect(res.errors.v1?.[0]?.case).toBe("a")
   })
 
+  test("a results file with a duplicate slot scores no row and charges both", async () => {
+    const t = fresh()
+    const row = (score: number) => `{"case":"a","rep":0,"metrics":{"score":${score}},"model":"m","usage":{"input":1,"output":1}}`
+    const command = `printf '%s\\n%s\\n' '${row(2)}' '${row(0)}' > "$RATCHET_OUT/results.jsonl"`
+    const spent: ResultRow[] = []
+    const res = await runMeasurement(config({ ...t, command, batch: true, cases: ["a"], reps: 1, onSpend: (rows) => spent.push(...rows) }))
+    expect(res.results.v1).toEqual([])
+    expect(res.issues.map((i) => i.code)).toEqual(["duplicate_slot"])
+    expect(res.errors.v1?.map((e) => [e.case, e.class])).toEqual([["a", "invalid_rows"]])
+    expect(spent).toHaveLength(1)
+  })
+
+  test("a malformed line beside a good row scores none of the rows", async () => {
+    const t = fresh()
+    const command = `printf '%s\\n%s\\n' '{"case":"a","rep":0,"metrics":{"m":1}}' 'not json' > "$RATCHET_OUT/results.jsonl"`
+    const res = await runMeasurement(config({ ...t, command, batch: true, cases: ["a"], reps: 1 }))
+    expect(res.results.v1).toEqual([])
+    expect(res.errors.v1?.[0]?.class).toBe("invalid_rows")
+  })
+
   test("a stop request launches nothing new", async () => {
     const t = fresh()
     let stop = false

@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test"
 import {
   dict,
   failedGates,
+  invalidatesResults,
   missingSlots,
   parseErrorRows,
   parseResultRows,
   perCaseMeans,
   type ResultRow,
+  type RowIssue,
   rowFromMetricLines,
   withWallSeconds,
 } from "./rows.ts"
@@ -260,5 +262,16 @@ describe("reserved-looking names are plain keys", () => {
     expect(Object.getOwnPropertyDescriptor(timed.metrics, "constructor")?.value).toBe(3)
     expect(Object.getPrototypeOf(timed.metrics)).toBeNull()
     expect(Object.getPrototypeOf(dict<number>())).toBeNull()
+  })
+})
+
+describe("invalidatesResults", () => {
+  const issue = (code: RowIssue["code"]): RowIssue => ({ line: 1, code, detail: "" })
+  test("a duplicate slot or a malformed line makes the file untrustworthy", () => {
+    for (const code of ["duplicate_slot", "invalid_json", "not_object", "bad_metrics", "bad_case"] as const) expect(invalidatesResults([issue(code)])).toBe(true)
+  })
+  test("a row for an unscheduled slot does not", () => {
+    expect(invalidatesResults([issue("unscheduled_slot")])).toBe(false)
+    expect(invalidatesResults([])).toBe(false)
   })
 })

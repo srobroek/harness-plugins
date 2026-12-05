@@ -18,6 +18,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { StringDecoder } from "node:string_decoder"
 import {
   type ErrorRow,
+  invalidatesResults,
   parseErrorRows,
   parseResultRows,
   type ResultRow,
@@ -405,10 +406,16 @@ function collectOutcome(slots: Slot[], batch: boolean, outDir: string, exit: Exi
     return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues }
   }
   // Canonical files win over METRIC lines: an explicit error is never scored from partial output.
+  let chargeOnly: ResultRow[] | undefined
   if (hasResultsFile) {
     const parsed = parseResultRows(readFileSync(resultsPath, "utf8"), slots)
     rows = parsed.rows
     issues.push(...parsed.issues)
+    // A results file with a duplicate or malformed line cannot say which row is the real one: score none of it, but charge what it reports.
+    if (invalidatesResults(parsed.issues)) {
+      chargeOnly = rows
+      rows = []
+    }
   }
   if (hasErrorsFile) {
     const parsed = parseErrorRows(readFileSync(errorsPath, "utf8"), slots)
@@ -416,8 +423,11 @@ function collectOutcome(slots: Slot[], batch: boolean, outDir: string, exit: Exi
     issues.push(...parsed.issues)
   }
   const covered = new Set([...rows, ...errors].map(slotKey))
-  for (const s of slots) if (!covered.has(slotKey(s))) errors.push({ ...s, class: "missing_row" })
-  return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues }
+  const uncovered = chargeOnly
+    ? { class: "invalid_rows", message: `results.jsonl had invalid lines (${[...new Set(issues.map((i) => i.code))].join(", ")}); none of its rows were scored` }
+    : { class: "missing_row" }
+  for (const s of slots) if (!covered.has(slotKey(s))) errors.push({ ...s, ...uncovered })
+  return { rows: rows.map((r) => withWallSeconds(r, wallS)), errors, issues, ...(chargeOnly ? { chargeOnly } : {}) }
 }
 
 /** Replace the rows of `slots` in a JSONL file with `fresh`, keeping every other line. Atomic. */
