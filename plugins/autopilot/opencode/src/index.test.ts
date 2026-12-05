@@ -1461,13 +1461,18 @@ describe("a stop whose artifacts fail to write", () => {
   })
 
   test("run files that stay unusable end the scheduler after three ticks with a stop-failed prompt", async () => {
-    const { automation } = (await armed()) as unknown as { automation: Parameters<typeof runScheduler>[0] }
+    const { automation } = (await armed({ allow: ["self-review"] })) as unknown as { automation: Parameters<typeof runScheduler>[0] }
     failCreates = 1
     expect(await status({ action: "stop", reason: "done" })).toMatchObject({ phase: "stopping" })
+    // A reviewer still running: the broken run files stop every poll, so giving up must interrupt it first.
+    const sha = "2".padStart(40, "0")
+    fake.sessions.set("ses_rev2", { id: "ses_rev2", parentID: "ses_lead", agent: "code-reviewer", metadata: { source: "autopilot", pr: "6", sha, nonce: "n" } })
+    fake.storage.set(`review-session/ses_lead/6@${sha}`, { pr: "6", sha, session: "ses_rev2", nonce: "n", promptHash: "a".repeat(64), manifestHash: "b".repeat(64), at: NOW })
     const latestFile = `state.${latestState().generation}.json`
     writeFileSync(join(latest(), latestFile), "{ not json")
     const result = await runScheduler(automation, NOW + TICK_MS)
     expect(result).toMatchObject({ ended: "done", ticks: 3 })
+    expect(fake.calls.filter((call) => call.method === "session.interrupt").map((call) => (call.input as { sessionID: string }).sessionID)).toContain("ses_rev2")
     expect(result.sent).toHaveLength(3)
     expect(result.sent[1]).toContain("cannot use its run files")
     expect(result.sent[2]).toContain("Autopilot stop failed")

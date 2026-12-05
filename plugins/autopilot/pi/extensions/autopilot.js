@@ -3986,14 +3986,16 @@ class Autopilot {
         this.#journalIssue(dir, `a state write lost to another writer and was not applied: ${error.message}`);
         return { error: `state moved on under this call (${error.message}); call again to act on the latest state`, stale: true };
       }
-      return this.#runFileFailure(dir, error, tick);
+      return await this.#runFileFailure(dir, error, tick, sessionID);
     }
   }
-  #runFileFailure(dir, error, tick) {
+  async#runFileFailure(dir, error, tick, lead) {
     const message = this.#report(dir, error);
     const failure = tick ? this.#countStopFailure(dir, message, true) : undefined;
-    if (failure?.gaveUp === true)
+    if (failure?.gaveUp === true) {
+      await this.#interruptReviews(dir, lead);
       return { error: message, done: true, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, message) };
+    }
     return {
       error: message,
       prompt: `Autopilot cannot use its run files: ${message}. It logged this as a blocker. Do not treat the run as finished; fix or report the file, then continue.`

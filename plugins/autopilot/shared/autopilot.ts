@@ -835,19 +835,23 @@ export class Autopilot {
         this.#journalIssue(dir, `a state write lost to another writer and was not applied: ${error.message}`)
         return { error: `state moved on under this call (${error.message}); call again to act on the latest state`, stale: true }
       }
-      return this.#runFileFailure(dir, error, tick)
+      return await this.#runFileFailure(dir, error, tick, sessionID)
     }
   }
 
   /**
    * The answer to a run file that could not be used. A tick counts the error with the stop failures
    * ({@link #countStopFailure}), so run files that stay unusable end the ticks after {@link MAX_STOP_FAILURES} with
-   * {@link stopFailedPrompt} instead of prompting the lead on every tick.
+   * {@link stopFailedPrompt} instead of prompting the lead on every tick. Before giving up it interrupts the lead's
+   * reviewers: their pointers live in plugin storage, not in the broken run files, and no later tick will poll them.
    */
-  #runFileFailure(dir: RunDir, error: RunFileError, tick: boolean): Record<string, unknown> {
+  async #runFileFailure(dir: RunDir, error: RunFileError, tick: boolean, lead: string): Promise<Record<string, unknown>> {
     const message = this.#report(dir, error)
     const failure = tick ? this.#countStopFailure(dir, message, true) : undefined
-    if (failure?.gaveUp === true) return { error: message, done: true, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, message) }
+    if (failure?.gaveUp === true) {
+      await this.#interruptReviews(dir, lead)
+      return { error: message, done: true, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, message) }
+    }
     return {
       error: message,
       prompt: `Autopilot cannot use its run files: ${message}. It logged this as a blocker. Do not treat the run as finished; fix or report the file, then continue.`,
