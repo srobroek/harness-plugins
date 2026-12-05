@@ -5,22 +5,26 @@
 
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { writeFileSync } from "node:fs"
-import { type GridCase, gridCases, normalize, type Observed, rawError, runGrid } from "@srobroek/opencode-lib/formulas-grid"
+import { type GridCase, gridCases, LISTED_SOURCE_DIRS, normalize, type Observed, rawError, runGrid } from "@srobroek/opencode-lib/formulas-grid"
 import { installFormulasBefore } from "./journeys-tool.prerefactor.ts"
 import { installFormulas, REQUIRED_FORMULAS } from "./journeys-tool.ts"
 
-// 2520 cases, each building two small directory trees: measured at 269 s at load average 30, where
-// the 810-case lib grid took 106 s against about 4 s idle, so about 10 s idle. The cap is for a loaded machine.
+// 3570 cases, each building two small directory trees. Measured at load average 19 to 21: two runs
+// took 26 s and 137 s. The time follows the machine's load more than the case count (the 2520-case
+// grid before it took 100 s at load 24). The cap is for a loaded machine.
 setDefaultTimeout(600_000)
 
-/** The old preflight reported some raw filesystem errors as `ERROR <code>: ...` text. */
-const RAW_TEXT = /^ERROR (E[A-Z]+): .*'([^']+)'$/
+/**
+ * The old preflight reported some raw filesystem errors as `ERROR <code>: <message>, <syscall> '<path>'`
+ * text, with `-> '<dest>'` after a copy; the path is the first one quoted, as in the Error.
+ */
+const RAW_TEXT = /^ERROR (E[A-Z]+): [^,]*, (\w+) '([^']+)'(?: -> '([^']+)')?$/
 
 function observe(run: () => { ok: boolean; text: string; copied?: number; unchanged?: number }): Observed {
   try {
     const result = run()
     const raw = RAW_TEXT.exec(result.text)
-    if (raw) return { raw: true, code: raw[1] as string, path: raw[2], text: result.text }
+    if (raw) return { raw: true, code: raw[1] as string, path: raw[3], text: result.text, syscall: raw[2], dest: raw[4] }
     return { raw: false, ok: result.ok, text: result.text, extra: `${result.copied}|${result.unchanged}` }
   } catch (error) {
     return rawError(error) ?? { raw: false, ok: false, text: String(error), extra: "threw" }
@@ -45,13 +49,18 @@ function sourceReadFirst(c: GridCase, before: Observed, now: Observed, roots: { 
 
 describe.skipIf(process.getuid?.() === 0)("journeys installFormulas against the pre-refactor installer", () => {
   test("agrees on every case of the filesystem grid", () => {
-    const cases = gridCases()
+    // Journeys lists the shipped directory, so it alone tells an unlistable one from a listable one.
+    const cases = gridCases({ sourceDirs: LISTED_SOURCE_DIRS })
     const mismatches = runGrid(
       cases,
       REQUIRED_FORMULAS,
       {
         before: (fixture, c) => observe(() => installFormulasBefore(fixture.repo, c.force, "/", fixture.sourceDir)),
         now: (fixture, c) => observe(() => installFormulas(fixture.repo, c.force, "/", fixture.sourceDir)),
+      },
+      {
+        beadsFile: "ERROR not a Beads workspace: <root>/repo",
+        unwritable: (path, code, copied) => `ERROR cannot write formula destination: ${path} (${code})${copied.length > 0 ? `; already copied: ${copied.join(", ")}` : ""}`,
       },
       sourceReadFirst,
     )

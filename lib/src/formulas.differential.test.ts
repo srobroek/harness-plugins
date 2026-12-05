@@ -10,8 +10,9 @@ import { installFormulasBefore } from "./formulas.prerefactor.ts"
 import { installFormulas } from "./formulas.ts"
 import { type Fixture, type GridCase, gridCases, type Observed, rawError, runGrid } from "./formulas-grid.ts"
 
-// 2520 cases, each building two small directory trees: measured at 249 s at load average 30, where
-// the 810-case grid it replaced took 106 s against about 4 s idle, so about 10 s idle. The cap is for a loaded machine.
+// 2040 cases, each building two small directory trees. Measured at load average 19 to 21: three runs
+// took 82 s to 191 s. The time follows the machine's load more than the case count (the 2520-case grid
+// before it took 104 s at load 24). The cap is for a loaded machine.
 setDefaultTimeout(600_000)
 
 const NAMES = ["alpha", "beta"]
@@ -30,10 +31,18 @@ const options = (fixture: Fixture, c: GridCase) => ({ workspace: fixture.repo, c
 describe.skipIf(process.getuid?.() === 0)("installFormulas against the pre-refactor installer", () => {
   test("agrees on every case of the filesystem grid", () => {
     const cases = gridCases()
-    const mismatches = runGrid(cases, NAMES, {
-      before: (fixture, c) => observe(() => installFormulasBefore(options(fixture, c))),
-      now: (fixture, c) => observe(() => installFormulas(options(fixture, c))),
-    })
+    const mismatches = runGrid(
+      cases,
+      NAMES,
+      {
+        before: (fixture, c) => observe(() => installFormulasBefore(options(fixture, c))),
+        now: (fixture, c) => observe(() => installFormulas(options(fixture, c))),
+      },
+      {
+        beadsFile: "not a beads workspace: <root>/repo has no .beads/ (run bd init there first)",
+        unwritable: (path, code, copied) => `cannot write formula destination (${code}): ${path}${copied.length > 0 ? `; already copied: ${copied.join(", ")}` : ""}`,
+      },
+    )
     if (process.env.GRID_DUMP) writeFileSync(process.env.GRID_DUMP, mismatches.join("\n"))
     console.log(`formulas grid: ${cases.length} cases, ${mismatches.length} mismatches`)
     expect(mismatches.slice(0, 15)).toEqual([])

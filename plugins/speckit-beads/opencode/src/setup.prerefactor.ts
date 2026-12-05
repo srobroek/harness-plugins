@@ -49,4 +49,3 @@ export function installFormulasBefore(repo: string, srcDir: string): string[] {
   for (const { src, dest } of copies) copyFileSync(src, dest)
   return copies.map(({ name }) => `copied ${name}`)
 }
-
