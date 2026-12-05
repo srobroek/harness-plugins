@@ -12,4 +12,4 @@ When `AGENTS.md` is available, follow its general worktree lifecycle guidance. T
 - An actor interferes only when it repeatedly overwrites edits, deletes in-progress files, or otherwise prevents progress.
 
 - On interference, move to a linked git worktree instead of fighting over a shared checkout.
-- Before `wt prune`, run `wt prune-preview`, record each candidate tip with `git rev-parse`, then run the real prune.
+- Before `wt step prune`, run `wt step prune --dry-run`, record each candidate tip with `git rev-parse`, then run the real prune.
