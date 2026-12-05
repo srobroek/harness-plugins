@@ -1,3 +1,9 @@
+## speckit-beads [3.2.5](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.4...speckit-beads--v3.2.5) (2026-12-05)
+
+### Bug Fixes
+
+* **speckit-beads, design:** code-challenge sweep group 4 ([#364](https://github.com/srobroek/harness-plugins/issues/364)) ([0442d95](https://github.com/srobroek/harness-plugins/commit/0442d952dd4f74c8ea5190ff22c5bcacc89b62ff))
+
 ## speckit-beads [3.2.4](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.3...speckit-beads--v3.2.4) (2026-12-05)
 
 ### Bug Fixes
