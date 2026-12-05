@@ -1,3 +1,9 @@
+## autopilot [2.1.0](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.0.0...autopilot--v2.1.0) (2026-12-05)
+
+### Features
+
+* **beads:** hide the Beads tools and skill without a store ([#309](https://github.com/srobroek/harness-plugins/issues/309)) ([8375f31](https://github.com/srobroek/harness-plugins/commit/8375f314cea217da32c0a3c236d76d661bf83efc))
+
 ## autopilot [2.0.0](https://github.com/srobroek/harness-plugins/compare/autopilot--v1.4.6...autopilot--v2.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES
