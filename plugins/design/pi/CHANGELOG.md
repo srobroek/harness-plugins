@@ -1,3 +1,5 @@
+## design [0.14.3](https://github.com/srobroek/harness-plugins/compare/design--v0.14.2...design--v0.14.3) (2026-12-05)
+
 ## design [0.14.2](https://github.com/srobroek/harness-plugins/compare/design--v0.14.1...design--v0.14.2) (2026-12-05)
 
 ### Bug Fixes
