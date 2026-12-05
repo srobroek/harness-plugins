@@ -24,7 +24,7 @@
 | delivery | 1.2.5 | development | global | opencode, pi |
 | dep-update | 1.0.1 | development | global | opencode, pi |
 | design | 0.14.5 | development | project | opencode, claude, pi |
-| docs | 0.5.1 | development | global | opencode, omp, pi |
+| docs | 0.5.2 | development | global | opencode, omp, pi |
 | eli5 | 0.9.0 | productivity | global | opencode, claude, omp, pi |
 | find-tools | 1.0.1 | development | global | opencode, omp, pi |
 | herdr-core | 1.1.1 | development | global | pi |
