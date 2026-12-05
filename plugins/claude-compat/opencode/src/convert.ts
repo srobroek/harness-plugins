@@ -376,10 +376,37 @@ export function convertCommand(text: string, name: string, root: string): { comm
   }
 }
 
-/** Split arguments like a shell would for `$1`: whitespace, with single or double quotes grouping. */
+/** Split arguments like a shell would for `$1`: whitespace, quotes grouping and backslash escaping. No expansion. */
 export function splitArguments(text: string): string[] {
   const words: string[] = []
-  for (const match of text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) words.push(match[1] ?? match[2] ?? match[3] ?? "")
+  let word = ""
+  let open = false
+  let quote: '"' | "'" | undefined
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i] as string
+    if (quote === "'") {
+      if (char === "'") quote = undefined
+      else word += char
+    } else if (quote === '"') {
+      if (char === '"') quote = undefined
+      else if (char === "\\" && (text[i + 1] === '"' || text[i + 1] === "\\")) word += text[++i]
+      else word += char
+    } else if (char === '"' || char === "'") {
+      quote = char
+      open = true
+    } else if (char === "\\" && i + 1 < text.length) {
+      word += text[++i]
+      open = true
+    } else if (/\s/.test(char)) {
+      if (open) words.push(word)
+      word = ""
+      open = false
+    } else {
+      word += char
+      open = true
+    }
+  }
+  if (open) words.push(word)
   return words
 }
 
