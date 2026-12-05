@@ -275,6 +275,15 @@ So does a `repo` of another repository: once a remote of the clone you name with
 lane claims, holds and bead ledger can't be read from this session. Run
 `delivery_cleanup` from a session in that repository instead.
 
+Before it removes the worktree, cleanup asks the operating system which processes still use it (a
+detached descendant such as `setsid` or `nohup` outlives its job). A process with its working
+directory in the worktree, or a file open there, refuses the removal (`worktree.busy`). Linux reads
+`/proc` for every thread, within 200,000 entries and 20 seconds; macOS runs `lsof`. A probe that
+cannot answer, or runs past its budget, also defers the removal. Limits: a process of your user that
+is non-dumpable (`ssh-agent` and `gpg-agent` are) cannot be inspected. It is skipped, and the
+result notes its pid, so such a process that uses the worktree is not seen. Processes of another
+user, and processes that only hold a path in memory, are not seen either.
+
 A `repo` also narrows the receipt in the session's own repository: it must equal the
 receipt's `repo.nameWithOwner`, whether the receipt is named by `receipt`, `pr`, `branch`
 or `worktree`, or found by `repo` alone. A clone with two remotes (an `upstream` for A and

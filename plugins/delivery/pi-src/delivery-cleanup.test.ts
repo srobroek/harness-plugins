@@ -128,7 +128,7 @@ function forge(f: Landed, others: Record<string, string> = {}): CliRunner {
 }
 
 function deps(f: Landed, others: Record<string, string> = {}): PiCleanupDeps {
-  return { cleanup: { run: forge(f, others), env: f.env }, lock: { waitMs: 5_000 } }
+  return { cleanup: { run: forge(f, others), env: f.env, processProbe: async () => ({ state: "clear" as const }) }, lock: { waitMs: 5_000 } }
 }
 
 /** A tool context whose UI fails the test if anything asks. */
@@ -385,7 +385,10 @@ describe("an explicit cleanup in the session's repository", () => {
   test("two concurrent calls on one receipt: one removes, the other finds it already cleaned, neither refuses", async () => {
     const f = await landed("concurrent")
     const ctx = context(f.main, false)
-    const results = await Promise.all([1, 2].map(() => call(cleanupTool(deps(f)), { receipt: f.receiptPath }, ctx)))
+    // A stub probe: the real one (lsof on macOS) would make the 5 s fixture wait depend on probe latency.
+    const clear = async () => ({ state: "clear" as const })
+    const stubbed = () => ({ ...deps(f), cleanup: { ...deps(f).cleanup, processProbe: clear } })
+    const results = await Promise.all([1, 2].map(() => call(cleanupTool(stubbed()), { receipt: f.receiptPath }, ctx)))
     const outputs = results.map((result) => result.output)
     expect(outputs.every((output) => output.ok === true)).toBe(true)
     expect(outputs.map((output) => output.alreadyCleaned).sort()).toEqual([false, true])

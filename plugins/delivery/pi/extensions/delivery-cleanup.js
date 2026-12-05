@@ -841,8 +841,8 @@ function ownershipDeferral(ownership) {
 }
 
 // plugins/delivery/opencode/src/cleanup.ts
-import { existsSync, lstatSync as lstatSync4, realpathSync as realpathSync5 } from "fs";
-import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep3 } from "path";
+import { existsSync, lstatSync as lstatSync4, realpathSync as realpathSync6 } from "fs";
+import { basename as basename4, dirname as dirname4, isAbsolute as isAbsolute2, join as join7, resolve as resolve6, sep as sep4 } from "path";
 import { isDeepStrictEqual } from "util";
 
 // lib/src/checkout-marker.ts
@@ -2329,6 +2329,302 @@ async function retargetRepository(input, sessionCwd, read, gitlabHosts) {
   return { cwd: context.ledger.root, retargeted: true, commonDir: context.commonDir };
 }
 
+// plugins/delivery/opencode/src/worktree-processes.ts
+import { execFile } from "child_process";
+import { opendirSync as opendirSync2, readdirSync as readdirSync4, readFileSync as readFileSync4, readlinkSync as readlinkSync2, realpathSync as realpathSync5 } from "fs";
+import { sep as sep3 } from "path";
+import { performance } from "perf_hooks";
+function insideAny(path, roots) {
+  return roots.some((root) => path === root || path.startsWith(root.endsWith(sep3) ? root : root + sep3));
+}
+function parseLsof(output, roots, self) {
+  const users = [];
+  let pid = 0;
+  let fd = "";
+  for (const line of output.split(`
+`)) {
+    const tag = line[0];
+    const value = line.slice(1);
+    if (tag === "p")
+      pid = Number(value);
+    else if (tag === "f")
+      fd = value;
+    else if (tag === "n" && pid !== self && pid > 0 && insideAny(value, roots))
+      users.push({ pid, how: fd === "cwd" ? "cwd" : `fd ${fd}`, path: value });
+  }
+  return users;
+}
+var DELETED = / \(deleted\)$/;
+var realFs = {
+  readdir: (path) => readdirSync4(path),
+  entries: function* (path) {
+    const dir = opendirSync2(path);
+    try {
+      for (let entry = dir.readSync();entry !== null; entry = dir.readSync())
+        yield entry.name;
+    } finally {
+      dir.closeSync();
+    }
+  },
+  readlink: (path) => readlinkSync2(path),
+  readFile: (path) => readFileSync4(path, "utf8")
+};
+function statusUids(status) {
+  const match = /^Uid:\s+(\d+)\s+(\d+)/m.exec(status);
+  return match ? { real: Number(match[1]), effective: Number(match[2]) } : undefined;
+}
+var errorCode = (error) => error.code;
+var vanished = (error) => errorCode(error) === "ENOENT" || errorCode(error) === "ESRCH";
+function ownerOf(base, pid, myUid, fs) {
+  if (myUid === undefined)
+    return { unknown: `pid ${pid} cannot be identified (no uid for this process)` };
+  let text;
+  try {
+    text = fs.readFile(`${base}/status`);
+  } catch (error) {
+    if (vanished(error))
+      return "gone";
+    return { unknown: `${base}/status of pid ${pid} cannot be read (${errorCode(error) ?? "error"})` };
+  }
+  const uids = statusUids(text);
+  if (uids === undefined)
+    return { unknown: `${base}/status of pid ${pid} names no uid` };
+  return uids.real !== myUid && uids.effective !== myUid ? "other" : "mine";
+}
+
+class BudgetError extends Error {
+}
+
+class Meter {
+  limits;
+  entries = 0;
+  sinceYield = 0;
+  started;
+  constructor(limits) {
+    this.limits = limits;
+    this.started = limits.now();
+  }
+  check() {
+    if (this.limits.now() - this.started > this.limits.maxMs)
+      throw new BudgetError(`more than ${this.limits.maxMs} ms spent`);
+  }
+  async pace() {
+    if (this.sinceYield < this.limits.yieldEvery)
+      return;
+    this.sinceYield = 0;
+    await this.limits.yieldNow();
+    this.check();
+  }
+  count(n) {
+    const used = Math.max(1, n);
+    this.entries += used;
+    this.sinceYield += used;
+    if (this.entries > this.limits.maxEntries)
+      throw new BudgetError(`more than ${this.limits.maxEntries} /proc entries read`);
+    this.check();
+  }
+}
+async function lookAt(base, pid, roots, myUid, fs, meter) {
+  const unreadable = (what, error) => {
+    if (vanished(error))
+      return { kind: "skip" };
+    meter.count(1);
+    const owner = ownerOf(base, pid, myUid, fs);
+    if (owner === "other" || owner === "gone")
+      return { kind: "skip" };
+    if (owner === "mine" && errorCode(error) === "EACCES")
+      return { kind: "uninspectable" };
+    if (owner === "mine")
+      return { kind: "unknown", reason: `${what} of pid ${pid} is unreadable (${errorCode(error) ?? "error"})` };
+    return { kind: "unknown", reason: owner.unknown };
+  };
+  let cwd;
+  meter.count(1);
+  try {
+    cwd = fs.readlink(`${base}/cwd`).replace(DELETED, "");
+  } catch (error) {
+    return unreadable(`${base}/cwd`, error);
+  }
+  meter.check();
+  if (insideAny(cwd, roots))
+    return { kind: "found", how: "cwd", path: cwd };
+  let fds;
+  try {
+    fds = fs.entries ? fs.entries(`${base}/fd`) : fs.readdir(`${base}/fd`)[Symbol.iterator]();
+  } catch (error) {
+    return unreadable(`${base}/fd`, error);
+  }
+  meter.check();
+  try {
+    for (;; ) {
+      let next;
+      try {
+        next = fds.next();
+      } catch (error) {
+        return unreadable(`${base}/fd`, error);
+      }
+      if (next.done)
+        break;
+      const fd = next.value;
+      meter.count(1);
+      await meter.pace();
+      let target;
+      try {
+        target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "");
+      } catch (error) {
+        if (vanished(error))
+          continue;
+        return unreadable(`${base}/fd/${fd}`, error);
+      }
+      meter.check();
+      if (insideAny(target, roots))
+        return { kind: "found", how: `fd ${fd}`, path: target };
+    }
+  } finally {
+    fds.return?.();
+  }
+  return { kind: "clear" };
+}
+var SCAN_MAX_ENTRIES = 200000;
+var SCAN_MAX_MS = 20000;
+var YIELD_EVERY = 500;
+var yieldToHost = () => new Promise((resolve) => setImmediate(resolve));
+async function scanProc(roots, self, myUid, fs = realFs, procRoot = "/proc", budget = {}) {
+  const meter = new Meter({
+    maxEntries: budget.maxEntries ?? SCAN_MAX_ENTRIES,
+    maxMs: budget.maxMs ?? SCAN_MAX_MS,
+    now: budget.now ?? (() => performance.now()),
+    yieldNow: budget.yieldNow ?? yieldToHost,
+    yieldEvery: budget.yieldEvery ?? YIELD_EVERY
+  });
+  const users = [];
+  const uninspected = [];
+  try {
+    let pids;
+    try {
+      pids = fs.readdir(procRoot).filter((name) => /^\d+$/.test(name));
+    } catch (error) {
+      return { state: "unknown", reason: `${procRoot} is unreadable (${error.message})` };
+    }
+    meter.count(pids.length);
+    for (const name of pids) {
+      const pid = Number(name);
+      if (pid === self)
+        continue;
+      const base = `${procRoot}/${name}`;
+      let tasks;
+      try {
+        tasks = fs.readdir(`${base}/task`);
+      } catch (error) {
+        if (vanished(error))
+          continue;
+        meter.count(1);
+        const owner = ownerOf(base, pid, myUid, fs);
+        if (owner === "other" || owner === "gone")
+          continue;
+        return { state: "unknown", reason: owner === "mine" ? `${base}/task of pid ${pid} is unreadable (${errorCode(error) ?? "error"})` : owner.unknown };
+      }
+      meter.count(tasks.length);
+      let hidden = false;
+      let found = false;
+      for (const task of tasks) {
+        await meter.pace();
+        const looked = await lookAt(`${base}/task/${task}`, pid, roots, myUid, fs, meter);
+        if (looked.kind === "unknown")
+          return { state: "unknown", reason: looked.reason };
+        if (looked.kind === "uninspectable") {
+          hidden = true;
+          continue;
+        }
+        if (looked.kind === "found") {
+          users.push({ pid, how: looked.how, path: looked.path });
+          found = true;
+          break;
+        }
+      }
+      if (hidden && !found)
+        uninspected.push(pid);
+    }
+  } catch (error) {
+    if (error instanceof BudgetError)
+      return { state: "unknown", reason: `the ${procRoot} scan exceeded its budget (${error.message}) and may be incomplete` };
+    throw error;
+  }
+  try {
+    meter.check();
+  } catch (error) {
+    if (error instanceof BudgetError)
+      return { state: "unknown", reason: `the ${procRoot} scan exceeded its budget (${error.message}) and may be incomplete` };
+    throw error;
+  }
+  const hiddenPids = uninspected.length === 0 ? {} : { uninspected };
+  return users.length === 0 ? { state: "clear", ...hiddenPids } : { state: "busy", users, ...hiddenPids };
+}
+var LSOF_MS = 20000;
+function runLsof(args, exec = execFile) {
+  return new Promise((resolve) => {
+    exec("lsof", args, { timeout: LSOF_MS, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" }, (error, stdout, stderr) => {
+      const diagnostics = String(stderr ?? "").trim();
+      if (diagnostics !== "")
+        return resolve({ ok: false, reason: `lsof ${args.join(" ")} gave diagnostics, so its scan may be incomplete (${diagnostics.split(`
+`)[0]?.slice(0, 200)})` });
+      if (error === null)
+        return resolve({ ok: true, out: stdout });
+      if (error.code === 1)
+        return resolve({ ok: true, out: stdout });
+      resolve({ ok: false, reason: `lsof ${args.join(" ")} failed (${error.message.split(`
+`)[0]})` });
+    });
+  });
+}
+function physical2(path) {
+  try {
+    return realpathSync5(path);
+  } catch {
+    return path;
+  }
+}
+async function scanLsof(roots, self, lsof = runLsof) {
+  const users = [];
+  const cwds = await lsof(["-n", "-a", "-d", "cwd", "-F", "pfn"]);
+  if (!cwds.ok)
+    return { state: "unknown", reason: cwds.reason };
+  users.push(...parseLsof(cwds.out, roots, self));
+  const walked = [...new Set(roots.map(physical2))];
+  const files = await lsof(["-n", "-F", "pfn", "-x", "f", ...walked.flatMap((root) => ["+D", root])]);
+  if (!files.ok)
+    return { state: "unknown", reason: files.reason };
+  users.push(...parseLsof(files.out, roots, self));
+  return users.length === 0 ? { state: "clear" } : { state: "busy", users };
+}
+var probeWorktreeProcesses = async (roots) => {
+  const self = process.pid;
+  if (process.platform === "linux")
+    return scanProc(roots, self, process.getuid?.());
+  if (process.platform === "darwin")
+    return scanLsof(roots, self);
+  return { state: "unknown", reason: `no process probe for ${process.platform}` };
+};
+function uninspectedNoteOf(result) {
+  if (result.state === "unknown" || result.uninspected === undefined || result.uninspected.length === 0)
+    return;
+  const shown = result.uninspected.slice(0, 10).join(", ");
+  const more = result.uninspected.length > 10 ? `, and ${result.uninspected.length - 10} more` : "";
+  return `${result.uninspected.length} process(es) of this user could not be inspected (non-dumpable, such as ssh-agent or gpg-agent; pid ${shown}${more}), so one of them may still use the worktree`;
+}
+function probeRefusal(result) {
+  if (result.state === "clear")
+    return;
+  if (result.state === "unknown")
+    return { observed: `process probe unavailable: ${result.reason}`, expected: "no process using the worktree, which could not be checked; deferred, nothing was removed" };
+  const shown = result.users.slice(0, 5).map((user) => `pid ${user.pid} (${user.how}: ${user.path})`);
+  const more = result.users.length > 5 ? `, and ${result.users.length - 5} more` : "";
+  return {
+    observed: `a process still uses the worktree: ${shown.join(", ")}${more}`,
+    expected: "no process with its cwd in, or a file open in, the worktree (a detached descendant may have outlived its job); nothing was removed"
+  };
+}
+
 // plugins/delivery/opencode/src/cleanup.ts
 var CLEANUP_BOUNDS = {
   refReadMs: 5000,
@@ -2645,7 +2941,7 @@ function canonicalReceiptPath(raw, cwd, directory) {
   const supplied = resolve6(cwd, raw);
   let parent;
   try {
-    parent = realpathSync5(dirname4(supplied));
+    parent = realpathSync6(dirname4(supplied));
   } catch {
     parent = null;
   }
@@ -2756,7 +3052,7 @@ function worktreePathState(path) {
   if (stat.isSymbolicLink() || !stat.isDirectory())
     return "unsafe";
   try {
-    realpathSync5(path);
+    realpathSync6(path);
     return "directory";
   } catch {
     return "unsafe";
@@ -2975,7 +3271,7 @@ function invocationInsideTarget(cwd, target) {
   const resolved = physicalPath(target);
   if (invocation === null || resolved === null)
     return false;
-  return invocation === resolved || invocation.startsWith(`${resolved}${sep3}`);
+  return invocation === resolved || invocation.startsWith(`${resolved}${sep4}`);
 }
 function recordForTarget(records, expected) {
   for (const item of records) {
@@ -3324,6 +3620,20 @@ async function cleanupInRepository(params, cwd, deps) {
     if (held !== undefined) {
       return refuse2("worktree.held", held, "no owner, hold, denial or competing remover at the moment of removal; nothing was removed");
     }
+    let uninspectedNote;
+    {
+      const roots = [...new Set([targetPath, boundary.cwd, receiptPath, physicalPath(receiptPath) ?? receiptPath])];
+      let probed;
+      try {
+        probed = await (deps.processProbe ?? probeWorktreeProcesses)(roots);
+      } catch (error) {
+        probed = { state: "unknown", reason: error instanceof Error ? error.message : String(error) };
+      }
+      const blocked = probeRefusal(probed);
+      if (blocked !== undefined)
+        return refuse2("worktree.busy", blocked.observed, blocked.expected);
+      uninspectedNote = uninspectedNoteOf(probed);
+    }
     if (deps.finalCheck !== undefined) {
       if (signal?.aborted === true)
         return refuse2("signal", "an abort", "no interrupt before the worktree removal; nothing was removed");
@@ -3377,7 +3687,7 @@ async function cleanupInRepository(params, cwd, deps) {
       const why = left.every((line) => line.startsWith(" D ")) ? removalElsewhere(path) : changedAfterProof(left);
       return { ok: false, reason: `${failure.reason}; ${why}` };
     }
-    const unfinished = [];
+    const unfinished = uninspectedNote === undefined ? [] : [uninspectedNote];
     const branch = receipt.branch.name;
     if (registration !== "absent" || pathGone !== "absent") {
       unfinished.push(failure === null ? `worktree ${path} is there again after its removal (registration ${registration}, directory ${pathGone}) and was left alone; absence unverified; no continuation receipt; ${inspectAdvice(path, left)}` : `worktree ${path}: removal attempted and stopped part-way (${failure.reason}); registration ${registration}, directory ${pathGone}; absence unverified; no continuation receipt; ${inspectAdvice(path, left)}`, `local branch ${branch} kept: the worktree's absence is not proven`);
@@ -3607,7 +3917,7 @@ import { join as join8 } from "path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 // lib/src/pi-settings.ts
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 var PI_SETTINGS_FILE = "settings.json";
 var isObject4 = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 function loadPiPluginSettings(path, plugin, fallback) {
@@ -3615,7 +3925,7 @@ function loadPiPluginSettings(path, plugin, fallback) {
   const unread = `so its "${plugin}" key was not read`;
   let text;
   try {
-    text = readFileSync4(path, "utf8");
+    text = readFileSync5(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { options: {} };
