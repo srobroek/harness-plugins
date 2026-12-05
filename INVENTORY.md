@@ -18,7 +18,7 @@
 | business-rules | 1.1.0 | development | global | opencode, claude, omp, pi |
 | chezmoi | 1.0.1 | development | global | opencode, claude, pi |
 | child-gates | 1.0.2 | development | global | pi |
-| claude-compat | 0.6.1 | development | project | opencode |
+| claude-compat | 0.6.2 | development | project | opencode |
 | code-challenge | 2.5.3 | development | global | opencode, omp, pi |
 | debate | 1.3.2 | productivity | global | opencode, claude, omp, pi |
 | delivery | 1.2.5 | development | global | opencode, pi |
