@@ -2695,6 +2695,7 @@ function ctxSource(session, pageSize = 50) {
     kind: "opencode",
     complete: false,
     async* roots(query, signal) {
+      const seen = new Set;
       let page = await session.list(listQuery(query, pageSize));
       for (;; ) {
         signal?.throwIfAborted();
@@ -2706,6 +2707,9 @@ function ctxSource(session, pageSize = 50) {
         const next = page.cursor?.next;
         if (!next)
           return;
+        if (seen.has(next))
+          throw new Error(`the host returned a repeated cursor (${next}); listing stopped`);
+        seen.add(next);
         page = await session.list({ cursor: next });
       }
     },
