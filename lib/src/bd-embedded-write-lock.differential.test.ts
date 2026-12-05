@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { planEmbeddedWrites as planBefore } from "./bd-embedded-write-lock.prerefactor.ts"
 import { planEmbeddedWrites } from "./bd-embedded-write-lock.ts"
@@ -13,20 +14,39 @@ setDefaultTimeout(30_000)
  * `bd` word that is only a path or a directory and the lock now passes. Everything main refuses stays refused.
  */
 
+/**
+ * The scratch directory every plan runs in, with the files the commands name: scripts with `bd` in their path, a
+ * FIFO and a link to `/dev/stdin` under a `bd` directory. The exemption needs a script to exist as a regular file.
+ */
+const ROOT = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-diff-")))
+const STORE = join(ROOT, ".beads")
+for (const dir of [".beads", "opt/bd", "scripts/bd", "fifos/bd", "bd-dir/bd"]) mkdirSync(join(ROOT, dir), { recursive: true })
+writeFileSync(join(STORE, "metadata.json"), "{}")
+for (const file of ["bd", "opt/bd/install.sh", "scripts/bd/x.sh", "scripts/bd/install.sh"]) writeFileSync(join(ROOT, file), "echo hi\n")
+spawnSync("mkfifo", [join(ROOT, "fifos/bd/pipe")])
+symlinkSync("/dev/stdin", join(ROOT, "fifos/bd/stdin"))
+
 /** Commands main refuses because of a name or path, which the exact shapes of `exemptNameOnly` now pass. */
 const EXEMPT: string[] = [
-  "sh /opt/bd/install.sh",
+  `sh ${ROOT}/opt/bd/install.sh`,
+  "sh ./opt/bd/install.sh",
   "sh ./bd",
   "bash ./bd",
-  "bash /usr/local/bin/bd",
-  "bash -e /opt/bd/install.sh",
+  `bash ${ROOT}/bd`,
+  "bash -e ./opt/bd/install.sh",
   "bash -eu ./bd",
-  "zsh /opt/bd/x.sh",
+  "zsh ./opt/bd/install.sh",
   "dash ./scripts/bd/x.sh",
   "bash ./scripts/bd/install.sh",
   "cd bd",
   "cd bd && ls",
+  "cd bd && ls && pwd",
   "pushd bd",
+  "cd ./bd && ls",
+  "cd ../bd && ls",
+  `cd ${ROOT}/bd-dir/bd && ls`,
+  "git log -- bd | head",
+  "git log -- bd | grep fix",
   "git log -- bd",
   "git status -- bd",
   "git add -- bd",
@@ -35,7 +55,6 @@ const EXEMPT: string[] = [
   "git restore -- bd",
   "git rm -- bd",
   "git mv -- bd x",
-  "git grep foo -- bd",
   "git blame x -- bd",
   "git show HEAD -- bd",
   "git diff HEAD~1 -- bd",
@@ -45,11 +64,10 @@ const EXEMPT: string[] = [
   "echo $(git log -- bd)",
   "X=$(cd bd && pwd)",
   "sh ./bd > bd.log",
-  "git log -- bd | sh",
 ]
 
 /** The exempt shapes, written beside a real `bd` write: main refuses only for the name, so the write is now placed. */
-const BESIDE_SHAPES = ["git log -- bd", "sh /opt/bd/x.sh", "cd bd", "bash ./bd"]
+const BESIDE_SHAPES = ["git log -- bd", "sh ./opt/bd/install.sh", "bash ./bd"]
 const BESIDE_SEPARATORS = ["&&", ";"]
 const BESIDE_BODIES = ["bd close x", "bd create y --silent", "bd update z --claim", "bd show x", "BEADS_DIR=/elsewhere/.beads bd close x"]
 const BESIDE: Array<{ command: string; body: string }> = BESIDE_SHAPES.flatMap((shape) =>
@@ -109,6 +127,30 @@ const FIXED: string[] = [
   "git commit -m 'move bd'",
   "git diff HEAD -- bd/x",
   "git log -- bd/x",
+  "git grep foo -- bd",
+  "git grep -O sh foo -- bd",
+  "git grep -Osh foo -- bd",
+  "git log -- bd | sh",
+  "git log -- bd | bash -s",
+  "git log -- bd | xargs sh",
+  "git log -- bd | xargs -0 sh -c 'cat'",
+  "git log -- bd | $SH",
+  "git log -- bd | cat | sh",
+  "git log -- bd | parallel sh",
+  "git diff -- bd | source /dev/stdin",
+  "cd bd | sh",
+  "cd bd && bd close x",
+  "cd bd; bd close x",
+  "pushd bd && bd update x --claim",
+  "cd bd && echo hi && bd create y --silent",
+  "sh ./fifos/bd/pipe",
+  "sh ./fifos/bd/stdin",
+  "bash -e ./fifos/bd/stdin",
+  `sh ${ROOT}/fifos/bd/pipe`,
+  "sh ./missing/bd/x.sh",
+  "sh ./bd-dir/bd",
+  "sh /opt/bd/install.sh",
+  "bash /usr/local/bin/bd",
   "ls bd",
   "tar czf out.tgz bd",
   "tar czf out.tgz bd/x",
@@ -238,15 +280,9 @@ const GENERATED = BODIES.flatMap((body) => TEMPLATES.map((wrap) => wrap(body)))
 const CORPUS = [...new Set([...EXEMPT, ...FIXED, ...GENERATED, ...BESIDE.map((entry) => entry.command)])]
 
 describe("write lock against main's, over a corpus of commands", () => {
-  let root = ""
-  let store = ""
-  beforeAll(() => {
-    root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-diff-")))
-    store = join(root, ".beads")
-    mkdirSync(store, { recursive: true })
-    writeFileSync(join(store, "metadata.json"), "{}")
-  })
-  afterAll(() => rmSync(root, { recursive: true, force: true }))
+  const root = ROOT
+  const store = STORE
+  afterAll(() => rmSync(ROOT, { recursive: true, force: true }))
 
   test("the corpus holds at least 150 distinct commands, refused and passed", () => {
     expect(CORPUS.length).toBeGreaterThanOrEqual(150)
@@ -286,9 +322,16 @@ describe("write lock against main's, over a corpus of commands", () => {
     }
   })
 
+  test("a command both refuse names the part the lock still cannot place, not the exempted one", () => {
+    // `cd bd` is exempt, but the script resolves against the new directory, where it does not exist.
+    const command = "cd bd && sh ./opt/bd/install.sh"
+    expect(planBefore(command, root, { BEADS_DIR: store }).kind).toBe("refused")
+    expect(planEmbeddedWrites(command, root, { BEADS_DIR: store }).kind).toBe("refused")
+  })
+
   test("a refusal main gives for a write stays a refusal when an exempt shape sits beside it", () => {
     for (const body of BODIES) {
-      for (const shape of ["git log -- bd", "cd bd", "sh /opt/bd/x.sh"]) {
+      for (const shape of ["git log -- bd", "cd bd", "sh ./opt/bd/install.sh"]) {
         for (const command of [`${shape} && X=$(${body})`, `${shape}; sh -c '${body}'`, `${shape} | xargs ${body}`]) {
           const before = planBefore(command, root, { BEADS_DIR: store })
           const after = planEmbeddedWrites(command, root, { BEADS_DIR: store })

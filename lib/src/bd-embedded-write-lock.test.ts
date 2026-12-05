@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { spawnSync } from "node:child_process"
 import {
   existsSync,
   mkdirSync,
@@ -532,6 +533,12 @@ describe("compound commands", () => {
     }
     held = realpathSync(store)
     heldOther = realpathSync(other)
+    // Files the exempt script shape names: it needs a regular file, and a FIFO or a link to stdin must not count.
+    for (const dir of ["opt/bd", "scripts/bd", "path/with/bd-tools", "fifos/bd"]) mkdirSync(join(root, dir), { recursive: true })
+    for (const file of ["bd", "opt/bd/install.sh", "scripts/bd/x.sh", "path/with/bd-tools/x.sh"])
+      writeFileSync(join(root, file), "echo hi\n")
+    spawnSync("mkfifo", [join(root, "fifos/bd/pipe")])
+    symlinkSync("/dev/stdin", join(root, "fifos/bd/stdin"))
   })
   afterAll(() => rmSync(root, { recursive: true, force: true }))
 
@@ -647,20 +654,24 @@ describe("compound commands", () => {
 
   test("a name or path that merely holds bd passes in four exact shapes", async () => {
     for (const command of [
-      "sh /path/with/bd-tools/x.sh",
-      "sh /opt/bd/install.sh",
+      `sh ${root}/path/with/bd-tools/x.sh`,
+      `sh ${root}/opt/bd/install.sh`,
+      "sh ./opt/bd/install.sh",
       "bash ./bd",
       "bash -e ./scripts/bd/x.sh",
       "bash -eu ./bd",
-      "zsh /opt/bd/x.sh",
+      "zsh ./opt/bd/install.sh",
       "dash ./bd",
       "cp ./bdx ./y",
       "git log -- bd",
       "git diff HEAD -- bd/x",
       "git -C /tmp status -- bd",
       "cd bd && ls",
+      "cd ./bd && ls",
+      "cd /tmp/bd && ls",
       "pushd bd",
       "tar czf out.tgz ./bdx",
+      "git log -- bd | head",
     ]) {
       expect(await decide(command), command).toBeUndefined()
     }
@@ -669,7 +680,7 @@ describe("compound commands", () => {
   test("a plain unlocked embedded write is still serialised beside an exempt shape", async () => {
     const lock = runnerForm(held)
     expect(await rewritten("bd close bd-1")).toBe(`${lock}bd close bd-1`)
-    expect(await rewritten("sh /opt/bd/install.sh && bd close bd-1")).toBe(`sh /opt/bd/install.sh && ${lock}bd close bd-1`)
+    expect(await rewritten("sh ./opt/bd/install.sh && bd close bd-1")).toBe(`sh ./opt/bd/install.sh && ${lock}bd close bd-1`)
     expect(await rewritten("git log -- bd; bd update bd-1 --claim")).toBe(`git log -- bd; ${lock}bd update bd-1 --claim`)
   })
 
@@ -685,6 +696,22 @@ describe("compound commands", () => {
     ["sh ./bd <<< 'bd close x'"],
     ["sh bd"],
     ["sh -x ./bd"],
+    ["sh ./fifos/bd/pipe"],
+    ["sh ./fifos/bd/stdin"],
+    ["bash -e ./fifos/bd/stdin"],
+    ["sh ./missing/bd/x.sh"],
+    ["sh ./opt/bd"],
+    ["sh /opt/bd/install.sh"],
+    ["git grep foo -- bd"],
+    ["git grep -O sh foo -- bd"],
+    ["git log -- bd | sh"],
+    ["git log -- bd | bash -s"],
+    ["git log -- bd | xargs sh"],
+    ["git log -- bd | xargs -0 sh -c 'cat'"],
+    ["git log -- bd | cat | sh"],
+    ["cd bd && bd close x"],
+    ["cd bd; bd update x --claim"],
+    ["pushd bd && bd create y --silent"],
     ["git -c alias.bd='!bd' bd close x"],
     ["git bd close x"],
     ["git log bd"],

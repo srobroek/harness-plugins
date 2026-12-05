@@ -43,6 +43,7 @@ import {
   existsSync,
   openSync,
   readFileSync,
+  realpathSync,
   statSync,
   unlinkSync,
   writeSync,
@@ -943,7 +944,11 @@ export function planEmbeddedWrites(
         refuse({ part: `a here-document fed to \`${runner}\` mentions \`bd\``, fix: SOURCE_FIX })
     }
     if (shape.kind === "other") {
-      const launch = launchOf(shape, item, command)
+      const launch = launchOf(shape, item, command, {
+        items,
+        index,
+        cwd: state.cwd.kind === "known" && state.cwd.certain ? state.cwd.cwd : undefined,
+      })
       // The lock still refuses a launch; a literal `BEADS_DIR=` on its line is the foreign-ledger override.
       if (launch !== undefined) refuse(launch, undefined, !namesLiteralBeadsDir(shape))
       else {
@@ -1160,7 +1165,8 @@ function runsBd(source: string): boolean {
   return scan.items.some((item, index) => {
     if (item.kind !== "command") return false
     const shape = shapeOf(item, source)
-    if (shape.kind !== "other" || launchOf(shape, item, source) !== undefined) return true
+    if (shape.kind !== "other" || launchOf(shape, item, source, { items: scan.items, index, cwd: undefined }) !== undefined)
+      return true
     return (
       item.hereDocuments.some((document) => mentionsBd(document.body)) &&
       pipelineSourceRunner(scan.items, index, source) !== undefined
@@ -1254,7 +1260,6 @@ const GIT_PATH_SUBCOMMANDS = new Set([
   "blame",
   "checkout",
   "diff",
-  "grep",
   "log",
   "ls-files",
   "mv",
@@ -1279,39 +1284,97 @@ function bare(word: ShellWord | undefined): word is ShellWord {
   return plain(word) && !word.quoted
 }
 
+/** Where an exempt command sits: its command line's items and its place in them, and the directory it runs in, if known. */
+type ExemptContext = { items: ShellScan["items"]; index: number; cwd: string | undefined }
+
+/** Commands that run a shell or shell source: an exempt command whose output feeds one keeps main's refusal. */
+const SHELL_RUNNING: Record<string, true> = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true }
+
+/** Whether another element of this command's pipeline is, or hands its input to, a shell. */
+function pipesIntoShell(context: ExemptContext, source: string): boolean {
+  const { items, index } = context
+  const pipe = (at: number): boolean => {
+    const operator = operatorAt(items, at)
+    return operator === "|" || operator === "|&"
+  }
+  if (!pipe(index - 1) && !pipe(index + 1)) return false
+  let first = index
+  while (pipe(first - 1) && items[first - 2]?.kind === "command") first -= 2
+  let last = index
+  while (pipe(last + 1) && items[last + 2]?.kind === "command") last += 2
+  for (let at = first; at <= last; at += 2) {
+    const item = items[at]
+    if (at === index || item?.kind !== "command") continue
+    const shape = shapeOf(item, source)
+    if (shape.kind !== "other") continue
+    const words = shape.head === undefined ? shape.args : [shape.head, ...shape.args]
+    if (shape.head?.expands === true || words.some((word) => SHELL_RUNNING[commandName(word)] === true)) return true
+  }
+  return false
+}
+
+/** Whether a `bd` write comes after the item at `index` in the same command line, so a directory change before it matters. */
+function laterBdWrite(items: ShellScan["items"], index: number, source: string): boolean {
+  return items.slice(index + 1).some((item) => {
+    if (item.kind !== "command") return false
+    const shape = shapeOf(item, source)
+    const argv = shape.kind === "bd" ? shape.args : shape.kind === "runner" ? shape.child.slice(1) : undefined
+    if (argv === undefined) return false
+    const invocation = invocationFromArgv(argv.map((word) => word.value))
+    return invocation !== undefined && isWrite(invocation, argv)
+  })
+}
+
+/** Whether a script operand resolves, through links, to an existing regular file outside `/dev` and `/proc`. */
+function isScriptFile(script: string, cwd: string | undefined): boolean {
+  if (!isAbsolute(script) && cwd === undefined) return false
+  try {
+    const resolved = realpathSync(resolve(cwd ?? "/", script))
+    return !/^\/(?:dev|proc)(?:\/|$)/u.test(resolved) && statSync(resolved).isFile()
+  } catch {
+    return false
+  }
+}
+
 /**
  * The one place the lock lets a `bd` word in a simple command's operands or shell source pass: three exact
  * shapes in which the word is a path or a directory and nothing runs it. Everything else keeps the refusal
- * it has always had, so a shape not written here is refused.
+ * it has always had, so a shape not written here is refused. A command in a pipeline with a shell, or with a
+ * shell runner such as `xargs`, is never exempt, because its output may become shell source.
  *
  * 1. `sh|bash|zsh|dash <script>`: exactly one operand, no options, no assignments, no here-document, and no
- *    redirection that mentions `bd`. `<script>` is a plain word with a `/`, not `-`, and not under `/dev/` or
- *    `/proc/` (which can be stdin). `bash -e <script>` and `bash -eu <script>` are also allowed.
- * 2. `git [-C <dir>] <subcommand> [options] -- <paths...>`, with a built-in path subcommand, no `-c` or
- *    `--config-env` option, and every `bd` word after the `--`.
- * 3. `cd <dir>` or `pushd <dir>`: one plain operand, no options.
+ *    redirection that mentions `bd`. `<script>` is a plain word with a `/` that resolves, through links, to an
+ *    existing regular file outside `/dev` and `/proc`, relative to the directory the planner is in at that
+ *    point. A missing file, a FIFO or a device keeps the refusal. `bash -e <script>` and `bash -eu <script>`
+ *    are also allowed.
+ * 2. `git [-C <dir>] <subcommand> [options] -- <paths...>`, with a built-in subcommand that only reads or
+ *    stages paths (not `grep`, whose `-O` runs a pager on them), no `-c` or `--config-env` option, and every
+ *    `bd` word after the `--`.
+ * 3. `cd <dir>` or `pushd <dir>` with one plain operand and no options. A bare relative operand (`cd bd`,
+ *    with no `./`, `../` or leading `/`) can be found through `CDPATH`, so it is exempt only when no `bd`
+ *    write follows it in the same command line.
  *
  * `cp`, `mv`, `ls`, `stat`, `wc`, `head`, `tail` and `realpath` already never refuse a `bd` operand, and `tar`
  * refuses only an operand that is exactly `bd`, so there is no refusal there to exempt.
  */
-function exemptNameOnly(shape: OtherShape, command: SimpleCommand): boolean {
+function exemptNameOnly(shape: OtherShape, command: SimpleCommand, source: string, context: ExemptContext): boolean {
   const { head, args, assignments } = shape
   if (!bare(head) || assignments.length > 0) return false
   if (command.redirects.some(bdWord) || command.hereDocuments.length > 0) return false
+  if (pipesIntoShell(context, source)) return false
   const name = head.value
   if (SCRIPT_SHELLS[name] === true) {
     const flagged = name === "bash" && args.length === 2 && bare(args[0]) && (args[0].value === "-e" || args[0].value === "-eu")
     const operands = flagged ? args.slice(1) : args
     const script = operands.length === 1 ? operands[0] : undefined
-    return (
-      plain(script) &&
-      script.value.includes("/") &&
-      script.value !== "-" &&
-      !script.value.startsWith("/dev/") &&
-      !script.value.startsWith("/proc/")
-    )
+    return plain(script) && script.value.includes("/") && isScriptFile(script.value, context.cwd)
   }
-  if (name === "cd" || name === "pushd") return args.length === 1 && plain(args[0]) && !args[0].value.startsWith("-")
+  if (name === "cd" || name === "pushd") {
+    const dir = args[0]
+    if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-")) return false
+    const explicit = dir.value.startsWith("/") || dir.value.startsWith("./") || dir.value.startsWith("../")
+    return explicit || !laterBdWrite(context.items, context.index, source)
+  }
   if (name !== "git") return false
   let at = 0
   while (bare(args[at]) && args[at]?.value === "-C" && plain(args[at + 1])) at += 2
@@ -1324,10 +1387,10 @@ function exemptNameOnly(shape: OtherShape, command: SimpleCommand): boolean {
 }
 
 /** Why a non-`bd` command may still run `bd` where the lock cannot see it, if it may. */
-function launchOf(shape: OtherShape, command: SimpleCommand, source: string): Problem | undefined {
+function launchOf(shape: OtherShape, command: SimpleCommand, source: string, context: ExemptContext): Problem | undefined {
   const { head, args } = shape
   if (head === undefined) return undefined
-  if (exemptNameOnly(shape, command)) return undefined
+  if (exemptNameOnly(shape, command, source, context)) return undefined
   if (head.expands) {
     if (!mentionsBd(source)) return undefined
     return {

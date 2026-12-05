@@ -196,7 +196,7 @@ async function registerSkills(skill, paths) {
 
 // plugins/autopilot/shared/autopilot.ts
 import { randomUUID as randomUUID5 } from "crypto";
-import { lstatSync as lstatSync4, realpathSync as realpathSync3 } from "fs";
+import { lstatSync as lstatSync4, realpathSync as realpathSync4 } from "fs";
 import { join as join7 } from "path";
 
 // lib/src/bd-embedded-write-lock.ts
@@ -206,6 +206,7 @@ import {
   existsSync as existsSync2,
   openSync as openSync2,
   readFileSync as readFileSync2,
+  realpathSync as realpathSync3,
   statSync as statSync3,
   unlinkSync,
   writeSync
@@ -838,12 +839,20 @@ var MIGRATE_SKIPS_STORE_INIT = new Set([
   "legacy-sqlite"
 ]);
 var LIST_PREFIXES = new Set(["then", "else", "do"]);
+var SHELL_INTERPRETERS = {
+  bash: true,
+  dash: true,
+  fish: true,
+  ksh: true,
+  mksh: true,
+  sh: true,
+  zsh: true
+};
 var GIT_PATH_SUBCOMMANDS = new Set([
   "add",
   "blame",
   "checkout",
   "diff",
-  "grep",
   "log",
   "ls-files",
   "mv",
@@ -852,6 +861,7 @@ var GIT_PATH_SUBCOMMANDS = new Set([
   "show",
   "status"
 ]);
+var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
 function ageOf(path) {
   try {
     return Date.now() - statSync3(path).mtimeMs;
@@ -3570,7 +3580,7 @@ class RunLockBusy extends Error {
 }
 var realPath = (path) => {
   try {
-    return realpathSync3(path);
+    return realpathSync4(path);
   } catch {
     return;
   }

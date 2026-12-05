@@ -129,18 +129,24 @@ corrupt an embedded store. Each rule catches an honest mistake:
 | A write in a condition, behind `!` or under `time` | A write whose result the condition would misread. |
 
 Four exact shapes pass although a `bd` word appears in them, because the word is a path or a
-directory and nothing runs it. Anything else keeps the refusal above, including a near miss:
+directory and nothing runs it. Anything else keeps the refusal above, including a near miss. None of
+them passes when the command's output feeds a shell or a shell runner in a pipeline
+(`git log -- bd | sh`, `| xargs sh`).
 
-- `sh`, `bash`, `zsh` or `dash` with exactly one operand and no option, a plain word with a `/`
-  that is not `-` and not under `/dev/` or `/proc/`: `sh /opt/bd/install.sh`,
+- `sh`, `bash`, `zsh` or `dash` with exactly one operand and no option: a plain word with a `/`
+  that resolves, through links, to an existing regular file, relative to the directory the lock is
+  in at that point of the command, and not under `/dev` or `/proc`: `sh /opt/bd/install.sh`,
   `sh /path/with/bd-tools/x.sh`, `bash ./bd`. `bash -e <script>` and `bash -eu <script>` also pass.
-  `sh ./x.sh bd close x`, `sh -s bd close x` and `bash -c ...` are still refused.
+  A file that does not exist, a directory, a FIFO or a link to `/dev/stdin` is still refused, and so
+  are `sh ./x.sh bd close x`, `sh -s bd close x` and `bash -c ...`.
 - `git [-C dir] <subcommand> [options] -- <paths>` for the built-in subcommands `log`, `diff`,
-  `show`, `blame`, `status`, `ls-files`, `checkout`, `restore`, `add`, `rm`, `mv` and `grep`, with no
-  `-c` or `--config-env` and every `bd` word after the `--`: `git log -- bd`. Git does not let an
-  alias shadow a built-in, so a configured alias cannot reach this shape. `git bd close x` and
-  `git log bd` are still refused.
-- `cd <dir>` or `pushd <dir>` with one operand: `cd bd && ls`.
+  `show`, `blame`, `status`, `ls-files`, `checkout`, `restore`, `add`, `rm` and `mv`, with no `-c` or
+  `--config-env` and every `bd` word after the `--`: `git log -- bd`. Git does not let an alias
+  shadow a built-in, so a configured alias cannot reach this shape. `git grep` is not one of them,
+  because its `-O` runs a pager on the paths. `git bd close x` and `git log bd` are still refused.
+- `cd <dir>` or `pushd <dir>` with one operand: `cd /opt/bd`, `cd ./bd`, `cd ../bd`. A bare relative
+  operand (`cd bd`) can be found through `CDPATH`, so it passes only when no `bd` write follows it in
+  the same command line: `cd bd && ls` passes and `cd bd && bd close x` is still refused.
 - `cp`, `mv`, `ls`, `stat`, `wc`, `head`, `tail`, `realpath` (and `ln`, `chmod`, `sha256sum` and
   the like) on a `bd` path: `cp ./bdx ./y`. These commands never run an operand, and the lock has
   never refused them. `tar czf out.tgz bd` is still refused, because a bare `bd` operand of a command

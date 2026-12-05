@@ -2428,7 +2428,7 @@ async function startSpec(input, command) {
 // plugins/speckit-beads/opencode/src/spec-start-runtime.ts
 import { spawn } from "child_process";
 import { randomUUID } from "crypto";
-import { realpathSync as realpathSync4 } from "fs";
+import { realpathSync as realpathSync5 } from "fs";
 import { join as join9 } from "path";
 
 // lib/src/bd-embedded-write-lock.ts
@@ -2438,6 +2438,7 @@ import {
   existsSync as existsSync5,
   openSync as openSync3,
   readFileSync as readFileSync5,
+  realpathSync as realpathSync4,
   statSync as statSync5,
   unlinkSync,
   writeSync
@@ -2799,12 +2800,20 @@ var MIGRATE_SKIPS_STORE_INIT = new Set([
   "legacy-sqlite"
 ]);
 var LIST_PREFIXES = new Set(["then", "else", "do"]);
+var SHELL_INTERPRETERS = {
+  bash: true,
+  dash: true,
+  fish: true,
+  ksh: true,
+  mksh: true,
+  sh: true,
+  zsh: true
+};
 var GIT_PATH_SUBCOMMANDS = new Set([
   "add",
   "blame",
   "checkout",
   "diff",
-  "grep",
   "log",
   "ls-files",
   "mv",
@@ -2813,6 +2822,7 @@ var GIT_PATH_SUBCOMMANDS = new Set([
   "show",
   "status"
 ]);
+var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
 function ageOf(path) {
   try {
     return Date.now() - statSync5(path).mtimeMs;
@@ -3138,10 +3148,10 @@ function createdRootOf(created, formula) {
 }
 async function runSpecStart(options, signal, commandMs = COMMAND_MS, module = BEADS_LOCK, timers = globalThis) {
   const started = Date.now();
-  const cwd = realpathSync4(options.workspace);
+  const cwd = realpathSync5(options.workspace);
   const env = {
     ...process.env,
-    BEADS_DIR: realpathSync4(join9(cwd, ".beads")),
+    BEADS_DIR: realpathSync5(join9(cwd, ".beads")),
     GIT_TERMINAL_PROMPT: "0",
     SSH_ASKPASS: "/usr/bin/false",
     SSH_ASKPASS_REQUIRE: "force",

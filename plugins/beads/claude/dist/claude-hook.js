@@ -34,7 +34,7 @@ function actorHost(env = process.env, hostname = osHostname) {
 
 // plugins/beads/opencode/src/gate-admission.ts
 import { randomUUID } from "crypto";
-import { existsSync as existsSync2, realpathSync as realpathSync3, statSync as statSync4 } from "fs";
+import { existsSync as existsSync2, realpathSync as realpathSync4, statSync as statSync4 } from "fs";
 import { dirname as dirname3, join as join3, resolve as resolve4 } from "path";
 
 // lib/src/shell-tokenizer.ts
@@ -1622,6 +1622,7 @@ import {
   existsSync,
   openSync as openSync2,
   readFileSync,
+  realpathSync as realpathSync3,
   statSync as statSync3,
   unlinkSync,
   writeSync
@@ -2236,7 +2237,11 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
         refuse({ part: `a here-document fed to \`${runner}\` mentions \`bd\``, fix: SOURCE_FIX });
     }
     if (shape.kind === "other") {
-      const launch = launchOf(shape, item, command);
+      const launch = launchOf(shape, item, command, {
+        items,
+        index,
+        cwd: state.cwd.kind === "known" && state.cwd.certain ? state.cwd.cwd : undefined
+      });
       if (launch !== undefined)
         refuse(launch, undefined, !namesLiteralBeadsDir(shape));
       else {
@@ -2407,7 +2412,7 @@ function runsBd(source) {
     if (item.kind !== "command")
       return false;
     const shape = shapeOf(item, source);
-    if (shape.kind !== "other" || launchOf(shape, item, source) !== undefined)
+    if (shape.kind !== "other" || launchOf(shape, item, source, { items: scan.items, index, cwd: undefined }) !== undefined)
       return true;
     return item.hereDocuments.some((document) => mentionsBd(document.body)) && pipelineSourceRunner(scan.items, index, source) !== undefined;
   });
@@ -2485,7 +2490,6 @@ var GIT_PATH_SUBCOMMANDS = new Set([
   "blame",
   "checkout",
   "diff",
-  "grep",
   "log",
   "ls-files",
   "mv",
@@ -2503,21 +2507,78 @@ function plain(word) {
 function bare(word) {
   return plain(word) && !word.quoted;
 }
-function exemptNameOnly(shape, command) {
+var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
+function pipesIntoShell(context, source) {
+  const { items, index } = context;
+  const pipe = (at) => {
+    const operator = operatorAt(items, at);
+    return operator === "|" || operator === "|&";
+  };
+  if (!pipe(index - 1) && !pipe(index + 1))
+    return false;
+  let first = index;
+  while (pipe(first - 1) && items[first - 2]?.kind === "command")
+    first -= 2;
+  let last = index;
+  while (pipe(last + 1) && items[last + 2]?.kind === "command")
+    last += 2;
+  for (let at = first;at <= last; at += 2) {
+    const item = items[at];
+    if (at === index || item?.kind !== "command")
+      continue;
+    const shape = shapeOf(item, source);
+    if (shape.kind !== "other")
+      continue;
+    const words = shape.head === undefined ? shape.args : [shape.head, ...shape.args];
+    if (shape.head?.expands === true || words.some((word) => SHELL_RUNNING[commandName(word)] === true))
+      return true;
+  }
+  return false;
+}
+function laterBdWrite(items, index, source) {
+  return items.slice(index + 1).some((item) => {
+    if (item.kind !== "command")
+      return false;
+    const shape = shapeOf(item, source);
+    const argv = shape.kind === "bd" ? shape.args : shape.kind === "runner" ? shape.child.slice(1) : undefined;
+    if (argv === undefined)
+      return false;
+    const invocation = invocationFromArgv(argv.map((word) => word.value));
+    return invocation !== undefined && isWrite(invocation, argv);
+  });
+}
+function isScriptFile(script, cwd) {
+  if (!isAbsolute3(script) && cwd === undefined)
+    return false;
+  try {
+    const resolved = realpathSync3(resolve3(cwd ?? "/", script));
+    return !/^\/(?:dev|proc)(?:\/|$)/u.test(resolved) && statSync3(resolved).isFile();
+  } catch {
+    return false;
+  }
+}
+function exemptNameOnly(shape, command, source, context) {
   const { head, args, assignments } = shape;
   if (!bare(head) || assignments.length > 0)
     return false;
   if (command.redirects.some(bdWord) || command.hereDocuments.length > 0)
+    return false;
+  if (pipesIntoShell(context, source))
     return false;
   const name = head.value;
   if (SCRIPT_SHELLS[name] === true) {
     const flagged = name === "bash" && args.length === 2 && bare(args[0]) && (args[0].value === "-e" || args[0].value === "-eu");
     const operands = flagged ? args.slice(1) : args;
     const script = operands.length === 1 ? operands[0] : undefined;
-    return plain(script) && script.value.includes("/") && script.value !== "-" && !script.value.startsWith("/dev/") && !script.value.startsWith("/proc/");
+    return plain(script) && script.value.includes("/") && isScriptFile(script.value, context.cwd);
   }
-  if (name === "cd" || name === "pushd")
-    return args.length === 1 && plain(args[0]) && !args[0].value.startsWith("-");
+  if (name === "cd" || name === "pushd") {
+    const dir = args[0];
+    if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-"))
+      return false;
+    const explicit = dir.value.startsWith("/") || dir.value.startsWith("./") || dir.value.startsWith("../");
+    return explicit || !laterBdWrite(context.items, context.index, source);
+  }
   if (name !== "git")
     return false;
   let at = 0;
@@ -2532,11 +2593,11 @@ function exemptNameOnly(shape, command) {
   const before = args.slice(0, dashes);
   return !before.some((word) => bdWord(word) || word.value === "-c" || word.value.startsWith("--config-env"));
 }
-function launchOf(shape, command, source) {
+function launchOf(shape, command, source, context) {
   const { head, args } = shape;
   if (head === undefined)
     return;
-  if (exemptNameOnly(shape, command))
+  if (exemptNameOnly(shape, command, source, context))
     return;
   if (head.expands) {
     if (!mentionsBd(source))
@@ -3495,12 +3556,12 @@ async function readPrime(cwd, env, run = runBdResult) {
 }
 
 // plugins/beads/opencode/src/session-start.ts
-import { existsSync as existsSync4, readFileSync as readFileSync3, realpathSync as realpathSync5, rmSync } from "fs";
+import { existsSync as existsSync4, readFileSync as readFileSync3, realpathSync as realpathSync6, rmSync } from "fs";
 import { dirname as dirname4, join as join5, resolve as resolve6 } from "path";
 
 // plugins/beads/opencode/src/binary-hooks.ts
 import { spawnSync as spawnSync3 } from "child_process";
-import { closeSync as closeSync3, existsSync as existsSync3, openSync as openSync3, readdirSync, readFileSync as readFileSync2, readSync as readSync2, realpathSync as realpathSync4, statSync as statSync5 } from "fs";
+import { closeSync as closeSync3, existsSync as existsSync3, openSync as openSync3, readdirSync, readFileSync as readFileSync2, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync5 } from "fs";
 import { isAbsolute as isAbsolute4, join as join4, resolve as resolve5, sep } from "path";
 var BINARY_MAGICS = [
   [254, 237, 250, 206],
@@ -3664,7 +3725,7 @@ function localHookDirectory(cwd, git) {
 }
 function realPath(path) {
   try {
-    return realpathSync4(path);
+    return realpathSync5(path);
   } catch {
     return resolve5(path);
   }
@@ -3732,7 +3793,7 @@ function consumeLastPush(store) {
 }
 function canonical(path) {
   try {
-    return realpathSync5(path);
+    return realpathSync6(path);
   } catch {
     return resolve6(path);
   }
