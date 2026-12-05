@@ -1,3 +1,9 @@
+## session [1.0.3](https://github.com/srobroek/harness-plugins/compare/session--v1.0.2...session--v1.0.3) (2026-12-05)
+
+### Bug Fixes
+
+* **session:** redact ASIA temporary AWS keys and github_pat_ tokens ([#383](https://github.com/srobroek/harness-plugins/issues/383)) ([749e2a1](https://github.com/srobroek/harness-plugins/commit/749e2a1edc7fba1ae0abf2a81fca40877f7a1796))
+
 ## session [1.0.2](https://github.com/srobroek/harness-plugins/compare/session--v1.0.1...session--v1.0.2) (2026-12-05)
 
 ### Bug Fixes
