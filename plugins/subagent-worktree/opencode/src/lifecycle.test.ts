@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
@@ -137,6 +137,12 @@ async function start(
     lock?: Record<string, unknown>
     /** Run git through this instead of the fake world (a real repository, say). */
     run?: Runner
+    /** Replace the host's event stream with this one (a stream that faults, say). */
+    stream?: (signal: AbortSignal) => AsyncIterable<unknown>
+    /** Hand the plugin `stream` as it is, without the wrapper that counts handled events: its promises are the ones the plugin awaits. */
+    bareStream?: boolean
+    /** The host reports no project for this location. */
+    noProject?: boolean
   } = {},
 ) {
   const state: World = options.world ?? {
@@ -169,7 +175,7 @@ async function start(
   }
   const worktree: Array<{ method: string; input: Record<string, unknown> }> = []
   Object.assign(fake.context, {
-    location: { ...(fake.context.location as object), directory: REPO, project: { id: "prj" } },
+    location: { ...(fake.context.location as object), directory: REPO, ...(options.noProject ? { project: undefined } : { project: { id: "prj" } }) },
     worktree: {
       list: async () => [{ directory: WT }],
       remove: async (input: Record<string, unknown>) => {
@@ -184,9 +190,12 @@ async function start(
   // Counts the events the plugin has handled: its loop handles each event synchronously, then asks for the next one.
   const events = { handled: 0 }
   const event = fake.context.event as unknown as { subscribe: (input: unknown) => AsyncIterable<unknown> }
-  const subscribe = event.subscribe.bind(event)
+  const subscribe = options.stream
+    ? (input: unknown) => options.stream?.((input as { signal: AbortSignal }).signal) as AsyncIterable<unknown>
+    : event.subscribe.bind(event)
   event.subscribe = (input) => {
     const iterable = subscribe(input)
+    if (options.bareStream) return iterable
     return {
       [Symbol.asyncIterator]: () => {
         const iterator = iterable[Symbol.asyncIterator]()
@@ -3389,5 +3398,124 @@ describe("running reports keep a landed lane's worktree", () => {
     expect(stored(fake).state).toBe("removed")
     expect(worktree.filter((entry) => entry.method === "remove")).toEqual([])
     await cleanup()
+  })
+})
+
+describe("the event stream ending", () => {
+  /** A stream whose first `next()` rejects with `error`. */
+  const faulting = (error: unknown) => (): AsyncIterable<unknown> => ({
+    [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(error), return: async () => ({ done: true as const, value: undefined }) }),
+  })
+  /** A stream that waits until the plugin aborts it, then rejects as a cancelled `next()` does. */
+  const abortable = (signal: AbortSignal): AsyncIterable<unknown> => ({
+    [Symbol.asyncIterator]: () => ({
+      next: () =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("aborted")))
+        }),
+      return: async () => ({ done: true as const, value: undefined }),
+    }),
+  })
+  const logged = (errors: { mock: { calls: unknown[][] } }) => errors.mock.calls.map((call) => call.join(" ")).join("\n")
+
+  test("a rejected next() is logged and the instance reports a failed event stream", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const { lifecycle, cleanup } = await start({}, { stream: faulting(new Error("socket reset")) })
+      await until(() => lifecycle().eventStreamFailure() !== undefined)
+      expect(logged(errors)).toContain("the event stream failed")
+      expect(logged(errors)).toContain("socket reset")
+      expect(lifecycle().eventStreamFailure()).toBe("socket reset")
+      const { text } = await lifecycle().sweep("report")
+      expect(text).toContain("The event stream failed (socket reset)")
+      await cleanup()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  test("a rejection that is not an Error is reported by its text", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const { lifecycle, cleanup } = await start({}, { stream: faulting("gone") })
+      await until(() => lifecycle().eventStreamFailure() !== undefined)
+      expect(lifecycle().eventStreamFailure()).toBe("gone")
+      await cleanup()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  test("a fault observed before dispose runs is kept even when dispose runs in the next promise turn", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      let fault: (error: Error) => void = () => {}
+      const stream = (): AsyncIterable<unknown> => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () =>
+            new Promise((_resolve, reject) => {
+              fault = reject
+            }),
+          return: async () => ({ done: true as const, value: undefined }),
+        }),
+      })
+      const { lifecycle, cleanup } = await start({}, { stream, bareStream: true })
+      await settle()
+      // This rejection queues the plugin's rejection handler; the disposal is queued behind it and ahead of whatever the plugin does after the handler.
+      fault(new Error("socket reset"))
+      await Promise.resolve().then(() => lifecycle().dispose())
+      expect(lifecycle().eventStreamFailure()).toBe("socket reset")
+      expect(logged(errors)).toContain("socket reset")
+      await cleanup()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  test("a sweep without a project still reports the failed event stream", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const { lifecycle, cleanup } = await start({}, { stream: faulting(new Error("socket reset")), noProject: true })
+      await until(() => lifecycle().eventStreamFailure() !== undefined)
+      const { text } = await lifecycle().sweep("report")
+      expect(text).toContain("The event stream failed (socket reset)")
+      expect(text).toContain("the host reports no project")
+      await cleanup()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  test("a sweep whose storage fails still reports the failed event stream", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const { fake, lifecycle, cleanup } = await start({}, { stream: faulting(new Error("socket reset")) })
+      await until(() => lifecycle().eventStreamFailure() !== undefined)
+      const storage = fake.context.storage as unknown as { set: (key: string, value: unknown) => Promise<void> }
+      const original = storage.set.bind(storage)
+      storage.set = (key, value) => (key === "sweep/last" ? Promise.reject(new Error("disk full")) : original(key, value))
+      const { plan, text } = await lifecycle().sweep("report")
+      expect(plan).toEqual([])
+      expect(text).toContain("The event stream failed (socket reset)")
+      expect(text).toContain("failed (disk full); nothing was removed")
+      await cleanup()
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  test("an abort during shutdown ends event processing quietly", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const { lifecycle, cleanup } = await start({}, { stream: abortable })
+      await settle()
+      expect(lifecycle().eventStreamFailure()).toBeUndefined()
+      await cleanup()
+      await settle()
+      expect(lifecycle().eventStreamFailure()).toBeUndefined()
+      expect(logged(errors)).not.toContain("event stream")
+    } finally {
+      errors.mockRestore()
+    }
   })
 })

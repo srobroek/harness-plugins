@@ -3294,6 +3294,12 @@ function createLifecycle(deps) {
     return { ...entry, verdict: "keep", reason: done.reason, ...needsPerson(done) ? { needsPerson: true } : {} };
   };
   const sweep = async (mode) => {
+    const result = await sweepResult(mode);
+    const degraded = eventStreamFault === undefined ? "" : `The event stream failed (${eventStreamFault}); lane events are not processed until the host restarts the plugin.
+`;
+    return { plan: result.plan, text: degraded + result.text };
+  };
+  const sweepResult = async (mode) => {
     try {
       return await sweepUnsafe(mode);
     } catch (error) {
@@ -3367,12 +3373,23 @@ function createLifecycle(deps) {
   const registrations = [];
   const abort = new AbortController;
   let iterator;
+  let eventStreamFault;
   const start = async () => {
     iterator = ctx.event.subscribe({ types: [...EVENT_TYPES], signal: abort.signal })[Symbol.asyncIterator]();
     const events = iterator;
     (async () => {
       for (;; ) {
-        const next = await events.next().catch(() => ({ done: true, value: undefined }));
+        let failed = false;
+        const next = await events.next().catch((error) => {
+          failed = true;
+          if (!disposed && !abort.signal.aborted) {
+            eventStreamFault = error instanceof Error ? error.message : String(error);
+            console.error("subagent-worktree: the event stream failed; lane events are no longer processed:", eventStreamFault);
+          }
+          return { done: true, value: undefined };
+        });
+        if (failed)
+          return;
         if (next.done)
           return;
         try {
@@ -3423,7 +3440,8 @@ function createLifecycle(deps) {
         return;
     }
   };
-  return { start, dispose, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle };
+  const eventStreamFailure = () => eventStreamFault;
+  return { start, dispose, eventStreamFailure, handleEvent, onIdle, onLanding, keep, unfence, updateLane, removeForeground, removeAfterMerge, resumeRemovals, noteResume, spawnInto, sweep: runSweep, settle };
 }
 
 // plugins/subagent-worktree/opencode/src/release.ts
