@@ -332,4 +332,12 @@ describe("lintAgenticFile", () => {
     expect(rules(lintAgenticFile("p/rules/r.md", "NEVER use opus.", none))).toEqual(["emphasis", "model-name"])
     expect(rules(lintAgenticFile("CLAUDE.md", "You might [b](gone.md).", none))).toEqual(["relative-link", "hedge"])
   })
+  test("skips the model-roles contract and omp syntax under the generic profile, and keeps the generic checks", () => {
+    expect(lintAgenticFile("p/agents/a.md", agent("description: d\nmodel: x/y"), none, "generic")).toEqual([])
+    expect(rules(lintAgenticFile("p/agents/a.md", agent(`description: ${long(AGENT_DESCRIPTION + 1)}`), none, "generic"))).toEqual(["agent-description"])
+    expect(rules(lintAgenticFile("p/agents/a.md", "Review.\n", none, "generic"))).toEqual(["agent-frontmatter"])
+    expect(rules(lintAgenticFile("p/agents/a.md", agent("description: bad: YAML"), none, "generic"))).toEqual(["agent-frontmatter"])
+    const text = `${skill("d")}Load skill://x. You should [b](gone.md).\n`
+    expect(rules(lintAgenticFile("s/SKILL.md", text, none, "generic"))).toEqual(["relative-link", "hedge"])
+  })
 })
