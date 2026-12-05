@@ -296,8 +296,37 @@ export type AgentDefinition = { scope: Scope; name: string; machine?: string; ru
 
 const MAX_DEPTH = 8
 
+/** How placement reads a text file; a seam so a test can count the reads. */
+export const io = { readText: (file: string): string => readFileSync(file, "utf8") }
+
+/** What one launch has already read: listings, package manifests and agent files, by path. Never kept past the launch. */
+let snapshot: Map<string, unknown> | undefined
+
+/** Runs `run` with one read snapshot: the trusted and untrusted views and every child cwd share each read of a file. */
+export function withSnapshot<T>(run: () => T): T {
+	if (snapshot) return run()
+	snapshot = new Map()
+	try {
+		return run()
+	} finally {
+		snapshot = undefined
+	}
+}
+
+function memo<T>(key: string, compute: () => T): T {
+	if (!snapshot) return compute()
+	if (snapshot.has(key)) return snapshot.get(key) as T
+	const value = compute()
+	snapshot.set(key, value)
+	return value
+}
+
 /** Every `*.md` agent file under `dir`, `.chain.md` excluded, without following into `node_modules`. */
 function agentFiles(dir: string, depth = 0): string[] {
+	return memo(`files:${depth}:${dir}`, () => scanAgentFiles(dir, depth))
+}
+
+function scanAgentFiles(dir: string, depth: number): string[] {
 	if (depth > MAX_DEPTH) return []
 	let entries: import("node:fs").Dirent[]
 	try {
@@ -326,16 +355,33 @@ function runtimeName(file: string, frontmatter: Frontmatter): string {
 }
 
 function readJson(file: string): Record<string, unknown> | undefined {
-	try {
-		const parsed: unknown = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""))
-		return isObject(parsed) ? parsed : undefined
-	} catch {
-		return undefined
-	}
+	return memo(`json:${file}`, () => {
+		try {
+			const parsed: unknown = JSON.parse(io.readText(file).replace(/^\uFEFF/, ""))
+			return isObject(parsed) ? parsed : undefined
+		} catch {
+			return undefined
+		}
+	})
+}
+
+/** The frontmatter of an agent file; undefined when it is not a readable file or has none. */
+function frontmatterOf(file: string): Frontmatter | undefined {
+	return memo(`frontmatter:${file}`, () => {
+		try {
+			return statSync(file).isFile() ? readFrontmatter(io.readText(file)) : undefined
+		} catch {
+			return undefined
+		}
+	})
 }
 
 /** The installed package roots under `nodeModules`, scoped packages included. */
 function npmPackageRoots(nodeModules: string): string[] {
+	return memo(`npm:${nodeModules}`, () => scanNpmPackageRoots(nodeModules))
+}
+
+function scanNpmPackageRoots(nodeModules: string): string[] {
 	let names: string[]
 	try {
 		names = readdirSync(nodeModules)
@@ -356,6 +402,10 @@ function npmPackageRoots(nodeModules: string): string[] {
 
 /** Package roots of git sources under `<agentDir>/git/<host>/<path…>`: the directories that hold a package.json. */
 function gitPackageRoots(dir: string, depth = 0): string[] {
+	return memo(`git:${depth}:${dir}`, () => scanGitPackageRoots(dir, depth))
+}
+
+function scanGitPackageRoots(dir: string, depth: number): string[] {
 	if (depth > 5) return []
 	if (depth >= 3 && existsSync(path.join(dir, "package.json"))) return [dir]
 	let entries: import("node:fs").Dirent[]
@@ -434,13 +484,7 @@ export function findAgentDefinitions(agent: string, context: PlacementContext, i
 		for (const file of agentFiles(dir)) {
 			if (seen.has(file)) continue
 			seen.add(file)
-			let frontmatter: Frontmatter | undefined
-			try {
-				if (!statSync(file).isFile()) continue
-				frontmatter = readFrontmatter(readFileSync(file, "utf8"))
-			} catch {
-				continue
-			}
+			const frontmatter = frontmatterOf(file)
 			if (!frontmatter || !definesAgent(file, frontmatter, agent)) continue
 			found.push({
 				scope,
@@ -553,6 +597,10 @@ function placementFrom(spec: LaunchSpec, agent: string, context: PlacementContex
  * (`resolveRequestedCwd`), so a launch with a cwd is resolved from there and from the session cwd, and must agree.
  */
 export function resolvePlacement(spec: LaunchSpec, context: PlacementContext): Placement {
+	return withSnapshot(() => resolveUnshared(spec, context))
+}
+
+function resolveUnshared(spec: LaunchSpec, context: PlacementContext): Placement {
 	if (!spec.agent) {
 		if (spec.machine) return { kind: "ambiguous", reason: "the launch names a machine but no agent, so child-gates cannot tell which agent runs there" }
 		return { kind: "ambiguous", reason: "the launch names no agent, so child-gates cannot tell where the child runs" }

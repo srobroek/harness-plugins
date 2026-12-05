@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -6,6 +6,7 @@ import {
 	CHAIN_STEP_FIELDS,
 	LAUNCH_TOOL_FIELDS,
 	PI_SUBAGENTS_VERSION,
+	io,
 	type PlacementContext,
 	parseLaunch,
 	parseNameList,
@@ -13,6 +14,7 @@ import {
 	readFrontmatter,
 	resolvePlacement,
 	runnerType,
+	withSnapshot,
 	SCHEDULED_WORKFLOW,
 	SUBAGENT_ACTIONS,
 	SUBAGENT_FIELDS,
@@ -206,6 +208,36 @@ describe("the children a launch tool call starts", () => {
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t", cwd: "/p" })).toEqual([{ agent: "coder", cwd: "/p", local: true }])
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", agent: "coder", task: "t" })).toEqual([])
 		expect(specsOf("subagent_launch", { workflowRunId: "r", key: "k", resume: "run-1" })).toEqual([])
+	})
+})
+
+describe("one read per file in a launch (snapshot)", () => {
+	const reads = (run: () => void) => {
+		const seen: string[] = []
+		const original = io.readText
+		const spy = spyOn(io, "readText").mockImplementation((file: string) => (seen.push(file), original(file)))
+		try {
+			run()
+		} finally {
+			spy.mockRestore()
+		}
+		return seen
+	}
+
+	test("a single placement reads each agent file once, though it builds a trusted and an untrusted view", () => {
+		const context = layout({ "builtin/coder.md": agent("coder"), "agent/settings.json": settingsWith({}) })
+		const seen = reads(() => resolvePlacement({ agent: "coder" }, context))
+		expect(seen.length).toBeGreaterThan(0)
+		expect(new Set(seen).size).toBe(seen.length)
+	})
+
+	test("a batch of specs in one snapshot reads each file once, and a later launch reads afresh", () => {
+		const context = layout({ "builtin/coder.md": agent("coder"), "agent/settings.json": settingsWith({}) })
+		const specs = [{ agent: "coder" }, { agent: "coder" }, { agent: "coder", cwd: ".." }]
+		const seen = reads(() => withSnapshot(() => specs.map((spec) => resolvePlacement(spec, context))))
+		expect(new Set(seen).size).toBe(seen.length)
+		const again = reads(() => resolvePlacement({ agent: "coder" }, context))
+		expect(again.length).toBeGreaterThan(0)
 	})
 })
 
