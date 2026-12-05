@@ -1,3 +1,5 @@
+## build [0.13.3](https://github.com/srobroek/harness-plugins/compare/build--v0.13.2...build--v0.13.3) (2026-12-05)
+
 ## build [0.13.2](https://github.com/srobroek/harness-plugins/compare/build--v0.13.1...build--v0.13.2) (2026-12-05)
 
 ### Bug Fixes
