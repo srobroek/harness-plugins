@@ -183,26 +183,31 @@ async function lookAt(base: string, pid: number, roots: readonly string[], myUid
   }
   meter.check()
   // Charged and paced per entry: the listing is read lazily, so a huge table stops at the cap and yields mid-way.
-  for (;;) {
-    let next: IteratorResult<string>
-    try {
-      next = fds.next()
-    } catch (error) {
-      return unreadable(`${base}/fd`, error)
+  // Every exit (a match, an error, a budget stop) closes the listing: `return()` runs the generator's `finally`.
+  try {
+    for (;;) {
+      let next: IteratorResult<string>
+      try {
+        next = fds.next()
+      } catch (error) {
+        return unreadable(`${base}/fd`, error)
+      }
+      if (next.done) break
+      const fd = next.value
+      meter.count(1)
+      await meter.pace()
+      let target: string
+      try {
+        target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "")
+      } catch (error) {
+        if (vanished(error)) continue // that descriptor closed meanwhile
+        return unreadable(`${base}/fd/${fd}`, error)
+      }
+      meter.check()
+      if (insideAny(target, roots)) return { kind: "found", how: `fd ${fd}`, path: target }
     }
-    if (next.done) break
-    const fd = next.value
-    meter.count(1)
-    await meter.pace()
-    let target: string
-    try {
-      target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "")
-    } catch (error) {
-      if (vanished(error)) continue // that descriptor closed meanwhile
-      return unreadable(`${base}/fd/${fd}`, error)
-    }
-    meter.check()
-    if (insideAny(target, roots)) return { kind: "found", how: `fd ${fd}`, path: target }
+  } finally {
+    fds.return?.()
   }
   return { kind: "clear" }
 }

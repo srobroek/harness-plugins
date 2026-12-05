@@ -3533,29 +3533,33 @@ async function lookAt(base, pid, roots, myUid, fs, meter) {
     return unreadable(`${base}/fd`, error);
   }
   meter.check();
-  for (;; ) {
-    let next;
-    try {
-      next = fds.next();
-    } catch (error) {
-      return unreadable(`${base}/fd`, error);
+  try {
+    for (;; ) {
+      let next;
+      try {
+        next = fds.next();
+      } catch (error) {
+        return unreadable(`${base}/fd`, error);
+      }
+      if (next.done)
+        break;
+      const fd = next.value;
+      meter.count(1);
+      await meter.pace();
+      let target;
+      try {
+        target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "");
+      } catch (error) {
+        if (vanished(error))
+          continue;
+        return unreadable(`${base}/fd/${fd}`, error);
+      }
+      meter.check();
+      if (insideAny(target, roots))
+        return { kind: "found", how: `fd ${fd}`, path: target };
     }
-    if (next.done)
-      break;
-    const fd = next.value;
-    meter.count(1);
-    await meter.pace();
-    let target;
-    try {
-      target = fs.readlink(`${base}/fd/${fd}`).replace(DELETED, "");
-    } catch (error) {
-      if (vanished(error))
-        continue;
-      return unreadable(`${base}/fd/${fd}`, error);
-    }
-    meter.check();
-    if (insideAny(target, roots))
-      return { kind: "found", how: `fd ${fd}`, path: target };
+  } finally {
+    fds.return?.();
   }
   return { kind: "clear" };
 }

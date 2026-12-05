@@ -256,6 +256,29 @@ describe("worktree process probe", () => {
     expect(read).toBeLessThanOrEqual(302) // the listing was not read beyond the cap
   })
 
+  test("scanProc closes the fd listing on every exit: a match, a budget stop and the end", async () => {
+    const fds = Array.from({ length: 10 }, (_, i) => String(i))
+    const base = fakeFs({ "1": { cwd: "/e", uid: 1000 } })
+    let closed = 0
+    const withTargets = (target: (fd: string) => string) => ({
+      ...base,
+      entries: (path: string) => {
+        if (!path.endsWith("/fd")) throw enoent()
+        const it = fds[Symbol.iterator]()
+        return { next: () => it.next(), return: () => (closed++, { done: true as const, value: undefined }) }
+      },
+      readlink: (path: string) => (path.includes("/fd/") ? target(path.split("/").pop() as string) : base.readlink(path)),
+    })
+    const match = await scanProc(["/w/a"], 99, 1000, withTargets((fd) => (fd === "2" ? "/w/a/f" : "/x")), "/proc")
+    expect(match.state).toBe("busy")
+    expect(closed).toBe(1)
+    const capped = await scanProc(["/w/a"], 99, 1000, withTargets(() => "/x"), "/proc", { maxEntries: 5 })
+    expect(capped.state).toBe("unknown")
+    expect(closed).toBe(2)
+    expect(await scanProc(["/w/a"], 99, 1000, withTargets(() => "/x"), "/proc")).toEqual({ state: "clear" })
+    expect(closed).toBe(3)
+  })
+
   test("scanProc is unknown without a procfs", async () => {
     const fs = { ...fakeFs({}), readdir: () => { throw enoent() } }
     expect((await scanProc(["/w/a"], 99, 1000, fs)).state).toBe("unknown")
