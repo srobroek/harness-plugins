@@ -117,7 +117,7 @@ corrupt an embedded store. Each rule catches an honest mistake:
 | `bd` inside `$(...)`, backticks or `<(...)` | A write the lock cannot see, often an id captured with `bd create --silent`. |
 | `bd` in `sh -c`, `eval` or a here-document fed to a shell | A write in shell source that runs outside the lock. |
 | `bd` after a launcher | A write that `env`, `xargs`, `timeout` or `flock` starts where the lock cannot wrap it. |
-| A command word that expands at run time, such as `$B` | A `bd` call the planner cannot identify. |
+| A command word that expands at run time, such as `$B`, in a command that mentions `bd` | A `bd` call the planner cannot identify. The lock cannot see a call with no `bd` in its text. |
 | A write in a condition, behind `!` or under `time` | A write whose result the condition would misread. |
 
 A command that only handles `bd` as a name or a file is not refused. Examples:
