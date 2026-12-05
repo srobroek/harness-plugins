@@ -1,3 +1,5 @@
+## autopilot [2.1.1](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.1.0...autopilot--v2.1.1) (2026-12-05)
+
 ## autopilot [2.1.0](https://github.com/srobroek/harness-plugins/compare/autopilot--v2.0.0...autopilot--v2.1.0) (2026-12-05)
 
 ### Features
