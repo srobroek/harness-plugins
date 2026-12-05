@@ -8,7 +8,7 @@
  * read, refuses: an unknown approval is not an approval.
  */
 
-import { githubChecks, own, type Precondition, githubApproval as sharedApproval, str } from "@srobroek/opencode-lib/pr-approval"
+import { commitChecks, githubChecks, own, type Precondition, githubApproval as sharedApproval, str } from "@srobroek/opencode-lib/pr-approval"
 import type { CliResult, CliRunner } from "./forge-adapter.ts"
 
 export { githubChecks, type Precondition }
@@ -54,7 +54,8 @@ export const githubApproval = (payload: unknown, head: string): Precondition => 
 /**
  * GitLab approval: the approvals endpoint reports `approved: true` and the merge
  * request's `sha` is the head. GitLab does not bind an approval to a commit; a project
- * that keeps approvals across pushes can therefore pass this with an older review.
+ * that keeps approvals across pushes can therefore pass this with an older review, so the
+ * evidence says `exactHead: false` and an unattended merge does not count it as verified.
  */
 export function gitlabApproval(approvals: unknown, head: string): Precondition {
   const sha = str(approvals, "sha")?.trim().toLowerCase()
@@ -64,7 +65,7 @@ export function gitlabApproval(approvals: unknown, head: string): Precondition {
     return { ok: false, reason: `approval: observed sha ${sha}, expected head ${head}` }
   const by = own(approvals, "approved_by")
   const names = Array.isArray(by) ? by.map((entry) => str(own(entry, "user"), "username")).filter(Boolean) : []
-  return { ok: true, evidence: { kind: "gitlab-approvals", approvedBy: names } }
+  return { ok: true, evidence: { kind: "gitlab-approvals", approvedBy: names, exactHead: false } }
 }
 
 /** GitLab checks: the head pipeline succeeded and ran on the head. Pure: takes the merge request payload. */
@@ -101,10 +102,16 @@ export async function readApproval(run: CliRunner, bound: Bound): Promise<Precon
 /** Read and judge the checks for the bound head. */
 export async function readChecks(run: CliRunner, bound: Bound): Promise<Precondition> {
   if (bound.forge === "github") {
-    const argv = ["gh", "pr", "checks", bound.number, "--repo", bound.cliRepo, "--json", "name,state,bucket"]
-    // `gh pr checks` exits non-zero for failing or pending checks and still prints the list.
-    const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }), true)
-    return payload.ok ? githubChecks(payload.value) : payload
+    // Read by commit, not by PR number: `gh pr checks` reports whatever head the PR has when it runs, which a push
+    // after the head was bound can change.
+    const read = async (endpoint: "check-runs" | "status"): Promise<Parsed> => {
+      const argv = ["gh", "api", `repos/${bound.nameWithOwner}/commits/${bound.head}/${endpoint}`, "--hostname", bound.forgeHost, "--paginate", "--slurp"]
+      return parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }))
+    }
+    const [runs, status] = await Promise.all([read("check-runs"), read("status")])
+    if (!runs.ok) return runs
+    if (!status.ok) return status
+    return commitChecks({ runs: runs.value, status: status.value, required: undefined })
   }
   const project = encodeURIComponent(bound.nameWithOwner)
   const argv = ["glab", "api", `projects/${project}/merge_requests/${bound.number}`, "--hostname", bound.forgeHost]

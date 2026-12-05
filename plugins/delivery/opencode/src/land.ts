@@ -240,6 +240,13 @@ export type LandAuthorization = {
   /** The merge method, or null when the request is already MERGED and nothing is merged. */
   merge: MergeMethod | null
   setupAutoDelete: boolean
+  /**
+   * Whether an approval bound to `head` itself was read from the forge (`requireApproval`); a failed read refuses
+   * before authorization. A GitLab approval names no commit, so it is never verified here.
+   */
+  approvalVerified: boolean
+  /** Whether every check run and status on the commit `head` was read as passing (`requireGreenChecks`); a failed read refuses before authorization. */
+  checksVerified: boolean
 }
 
 /**
@@ -1572,6 +1579,9 @@ export async function landPullRequest(params: LandParams, deps: LandDeps = {}): 
     head,
     merge: alreadyMerged ? null : landMethod,
     setupAutoDelete: params.setupAutoDelete === true,
+    // Only exact-head evidence counts for an unattended merge: a GitLab approval can predate the head.
+    approvalVerified: preconditions.approval !== undefined && preconditions.approval.exactHead !== false,
+    checksVerified: preconditions.checks !== undefined,
   })
 
   const notes: string[] = []
