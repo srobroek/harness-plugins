@@ -4532,9 +4532,14 @@ function readConfig(value) {
   const text = data.value.trim();
   return text === "" ? { kind: "unset" } : { kind: "value", value: text };
 }
-function readRawConfig(value) {
+function readConfigEntry(value, key) {
   const data = envelopeData(value);
-  return isDict(data) && typeof data.value === "string" ? { kind: "value", value: data.value } : { kind: "invalid" };
+  if (!isDict(data))
+    return { kind: "invalid" };
+  if (!Object.hasOwn(data, key))
+    return { kind: "absent" };
+  const entry = data[key];
+  return typeof entry === "string" ? { kind: "present", value: entry } : { kind: "invalid" };
 }
 function snapshotFrom(value, current) {
   const rows = envelopeData(value);
@@ -5640,16 +5645,16 @@ function validTagRef(tag) {
   return tag.split("/").every((part) => !part.startsWith(".") && !part.endsWith(".lock"));
 }
 async function readTagPrefix(deps) {
-  const result = await deps.bd(["config", "get", RELEASE_TAG_PREFIX_KEY, "--json"]);
+  const result = await deps.bd(["config", "list", "--json"]);
   if ("failure" in result)
-    return { failure: `bd config get ${RELEASE_TAG_PREFIX_KEY}: ${result.failure}` };
-  const read = readRawConfig(parseTrailingJson(result.output));
+    return { failure: `bd config list: ${result.failure}` };
+  const read = readConfigEntry(parseTrailingJson(result.output), RELEASE_TAG_PREFIX_KEY);
   if (read.kind === "invalid")
-    return { failure: `bd config get ${RELEASE_TAG_PREFIX_KEY} --json returned an unrecognized JSON shape` };
-  if (read.value === "")
+    return { failure: `bd config list --json returned an unrecognized JSON shape or a non-text ${RELEASE_TAG_PREFIX_KEY}` };
+  if (read.kind === "absent")
     return DEFAULT_TAG_PREFIX;
   if (!TAG.test(read.value) || !validTagRef(`${read.value}0.0.0-rc.1`))
-    return { failure: `${RELEASE_TAG_PREFIX_KEY} is ${JSON.stringify(read.value)}, which cannot start a git tag name (for example v or rc/v); fix it with bd config set` };
+    return { failure: `${RELEASE_TAG_PREFIX_KEY} is ${JSON.stringify(read.value)}, which cannot start a git tag name (for example v or rc/v); fix it with bd config set or bd config unset` };
   return read.value;
 }
 async function readSnapshot(deps) {

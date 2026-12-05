@@ -24,7 +24,7 @@ import {
   moveTarget,
   planMove,
   readConfig,
-  readRawConfig,
+  readConfigEntry,
   snapshotFrom,
 } from "./release-slices.ts"
 
@@ -157,17 +157,17 @@ export function validTagRef(tag: string): boolean {
 }
 
 /**
- * `release.tag_prefix` as stored: `v` when the key is unset (bd prints an empty value), otherwise the raw value,
- * which must be a tag-name fragment that leaves a valid ref once a version is appended.
+ * `release.tag_prefix` as stored: `v` only when the key is absent from `bd config list --json` (which keeps empty values),
+ * otherwise the raw value, which must be a tag-name fragment that leaves a valid ref once a version is appended.
  */
 async function readTagPrefix(deps: SliceDeps): Promise<string | { failure: string }> {
-  const result = await deps.bd(["config", "get", RELEASE_TAG_PREFIX_KEY, "--json"])
-  if ("failure" in result) return { failure: `bd config get ${RELEASE_TAG_PREFIX_KEY}: ${result.failure}` }
-  const read = readRawConfig(parseTrailingJson(result.output))
-  if (read.kind === "invalid") return { failure: `bd config get ${RELEASE_TAG_PREFIX_KEY} --json returned an unrecognized JSON shape` }
-  if (read.value === "") return DEFAULT_TAG_PREFIX
+  const result = await deps.bd(["config", "list", "--json"])
+  if ("failure" in result) return { failure: `bd config list: ${result.failure}` }
+  const read = readConfigEntry(parseTrailingJson(result.output), RELEASE_TAG_PREFIX_KEY)
+  if (read.kind === "invalid") return { failure: `bd config list --json returned an unrecognized JSON shape or a non-text ${RELEASE_TAG_PREFIX_KEY}` }
+  if (read.kind === "absent") return DEFAULT_TAG_PREFIX
   if (!TAG.test(read.value) || !validTagRef(`${read.value}0.0.0-rc.1`))
-    return { failure: `${RELEASE_TAG_PREFIX_KEY} is ${JSON.stringify(read.value)}, which cannot start a git tag name (for example v or rc/v); fix it with bd config set` }
+    return { failure: `${RELEASE_TAG_PREFIX_KEY} is ${JSON.stringify(read.value)}, which cannot start a git tag name (for example v or rc/v); fix it with bd config set or bd config unset` }
   return read.value
 }
 

@@ -36,24 +36,32 @@ const CLEAN = [
   },
 ]
 
-type Fake = SliceDeps & { calls: string[][]; authorized: string[][] }
+type Fake = SliceDeps & { calls: string[][]; authorized: string[][]; locked: number[] }
 
 /**
  * A ledger answering from `list`, enveloped as the plugin's bd runner asks; writes succeed unless `fail` names one.
  * `afterApproval` is the list bd answers once the host has approved, as if the ledger changed meanwhile.
  */
-function fake(options: { model?: string; list?: unknown[]; afterApproval?: unknown[]; fail?: string; tags?: string; tagPrefix?: string; afterApprovalPrefix?: string } = {}): Fake {
+function fake(options: { model?: string; list?: unknown[]; afterApproval?: unknown[]; fail?: string; tags?: string; tagPrefix?: string; afterApprovalPrefix?: string; exclusive?: boolean } = {}): Fake {
   const calls: string[][] = []
   const authorized: string[][] = []
+  const locked: number[] = []
   const envelope = (data: unknown): BdRunResult => ({ output: JSON.stringify({ schema_version: 1, data }) })
   return {
     calls,
     authorized,
+    locked,
     bd: async (args) => {
       calls.push(args)
+      if (args[0] === "config" && args[1] === "list") {
+        const map: Record<string, string> = { "release.model": options.model ?? "rc", "release.current": "1.0.0" }
+        const prefix = authorized.length > 0 && options.afterApprovalPrefix !== undefined ? options.afterApprovalPrefix : options.tagPrefix
+        if (prefix !== undefined) map["release.tag_prefix"] = prefix
+        return envelope(map)
+      }
       if (args[0] === "config") {
         const key = args[2]
-        return envelope({ key, value: key === "release.model" ? (options.model ?? "rc") : key === "release.tag_prefix" ? (authorized.length > 0 && options.afterApprovalPrefix !== undefined ? options.afterApprovalPrefix : (options.tagPrefix ?? "")) : "1.0.0" })
+        return envelope({ key, value: key === "release.model" ? (options.model ?? "rc") : "1.0.0" })
       }
       if (args[0] === "list")
         return envelope(authorized.length > 0 && options.afterApproval !== undefined ? options.afterApproval : (options.list ?? CLEAN))
@@ -67,6 +75,16 @@ function fake(options: { model?: string; list?: unknown[]; afterApproval?: unkno
     authorize: async (_action, beads, commands) => {
       authorized.push([...beads, ...commands])
     },
+    ...(options.exclusive === true
+      ? {
+          exclusive: async (work) => {
+            locked.push(calls.length)
+            const value = await work()
+            locked.push(calls.length)
+            return { kind: "done", value }
+          },
+        }
+      : {}),
   }
 }
 
@@ -223,12 +241,34 @@ describe("beads_slice", () => {
   })
 
   test("cut refuses when release.tag_prefix changes during approval", async () => {
-    const deps = fake({ list: closedList, tagPrefix: "rc/v", afterApprovalPrefix: "v", tags: "abc123\trefs/tags/rc/v1.0.0-rc.2\n" })
+    const deps = fake({ list: closedList, tagPrefix: "rc/v", afterApprovalPrefix: "v", exclusive: true, tags: "abc123\trefs/tags/rc/v1.0.0-rc.2\n" })
     const result = await runSlice({ action: "cut", slice: "rc.2", tag: "rc/v1.0.0-rc.2", url: "https://example.test/r" }, deps)
     expect(result.metadata.ok).toBe(false)
     expect(result.metadata.error).toContain("release.tag_prefix changed after approval")
+    const [start, end] = deps.locked
+    const prefixReads = deps.calls.map((call, index) => (call[0] === "config" && call[1] === "list" ? index : -1)).filter((index) => index >= 0)
+    expect(prefixReads).toHaveLength(2)
+    expect(prefixReads[1]).toBeGreaterThanOrEqual(start ?? Infinity)
+    expect(prefixReads[1]).toBeLessThan(end ?? -1)
+    expect(prefixReads[0]).toBeLessThan(start ?? -1)
     expect(deps.authorized).toHaveLength(1)
     expect(writes(deps)).toEqual([])
+  })
+
+  test("cut uses the default v prefix only when release.tag_prefix is absent, and rejects a present empty value", async () => {
+    const absent = fake({ list: closedList, tags: "abc123\trefs/tags/v1.0.0-rc.2\n" })
+    expect((await runSlice({ action: "cut", slice: "rc.2", tag: "v1.0.0-rc.2", url: "https://example.test/r" }, absent)).metadata.ok).toBe(true)
+    const empty = fake({ list: closedList, tagPrefix: "", tags: "abc123\trefs/tags/v1.0.0-rc.2\n" })
+    const result = await runSlice({ action: "cut", slice: "rc.2", tag: "v1.0.0-rc.2", url: "https://example.test/r" }, empty)
+    expect(result.metadata.ok).toBe(false)
+    expect(result.metadata.error).toContain("release.tag_prefix")
+    expect(empty.calls.some((call) => call[0] === "git")).toBe(false)
+    expect(writes(empty)).toEqual([])
+    const emptyAfter = fake({ list: closedList, tagPrefix: "v", afterApprovalPrefix: "", exclusive: true, tags: "abc123\trefs/tags/v1.0.0-rc.2\n" })
+    const raced = await runSlice({ action: "cut", slice: "rc.2", tag: "v1.0.0-rc.2", url: "https://example.test/r" }, emptyAfter)
+    expect(raced.metadata.ok).toBe(false)
+    expect(raced.metadata.error).toContain("release.tag_prefix")
+    expect(writes(emptyAfter)).toEqual([])
   })
 
   test("cut rejects a blank, whitespace or malformed release.tag_prefix by naming the key, and accepts rc/v", async () => {

@@ -86,10 +86,16 @@ export function readConfig(value: unknown): ConfigRead {
   return text === "" ? { kind: "unset" } : { kind: "value", value: text }
 }
 
-/** Read `bd config get KEY --json` keeping the value as stored (no trim); `value: ""` is what bd prints for an unset key. */
-export function readRawConfig(value: unknown): { kind: "value"; value: string } | { kind: "invalid" } {
+/**
+ * Read `bd config list --json` (bare or enveloped) for one key, keeping the value as stored (no trim).
+ * The list keeps empty values, so a key that is set to "" is `present` and an unset key is `absent`.
+ */
+export function readConfigEntry(value: unknown, key: string): { kind: "present"; value: string } | { kind: "absent" } | { kind: "invalid" } {
   const data = envelopeData(value)
-  return isDict(data) && typeof data.value === "string" ? { kind: "value", value: data.value } : { kind: "invalid" }
+  if (!isDict(data)) return { kind: "invalid" }
+  if (!Object.hasOwn(data, key)) return { kind: "absent" }
+  const entry = data[key]
+  return typeof entry === "string" ? { kind: "present", value: entry } : { kind: "invalid" }
 }
 
 /** The value of `bd config get KEY --json`, `undefined` when unset or unreadable. */

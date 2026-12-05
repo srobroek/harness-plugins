@@ -15,7 +15,7 @@ skill). Slices are cumulative: candidate N ships every slice from `rc.1` to `rc.
 | --- | --- | --- |
 | `release.model` | `rc` | The ledger uses release slices. |
 | `release.current` | `X.Y.Z` | The release that new beads target by default. |
-| `release.tag_prefix` | text, default `v` | Optional. The text before the version in a cut tag: `beads_slice` cut requires `<prefix>X.Y.Z-rc.N`, or `<prefix>X.Y.Z` for the final cut. Set `rc/v` for tags like `rc/v3.0.0-rc.2`. The prefix is used as stored, with no trimming. It must start with a letter or digit, use only letters, digits, `.`, `_`, `+`, `-` and `/`, and leave a valid git ref (`git check-ref-format`): no `//`, `..` or `@{`. An invalid prefix refuses the cut and names this key. An unset key reads as `v`; bd prints no difference between unset and empty. |
+| `release.tag_prefix` | text, default `v` | Optional. The text before the version in a cut tag: `beads_slice` cut requires `<prefix>X.Y.Z-rc.N`, or `<prefix>X.Y.Z` for the final cut. Set `rc/v` for tags like `rc/v3.0.0-rc.2`. The prefix is used as stored, with no trimming. It must start with a letter or digit, use only letters, digits, `.`, `_`, `+`, `-` and `/`, and leave a valid git ref (`git check-ref-format`): no `//`, `..` or `@{`. An invalid prefix, including a key set to an empty value, refuses the cut and names this key. Only an unset key reads as `v`; clear a key with `bd config unset release.tag_prefix`. |
 | `release.gate` | `ci` or `tool` | `ci`: the release CI job checks scope before a cut. `tool`: the person or agent who cuts checks it. The setting installs neither check. |
 
 Read them with `bd config get <key>`. Only the maintainer changes them.
