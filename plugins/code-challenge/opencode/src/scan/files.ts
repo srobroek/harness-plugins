@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, realpathSync, type Stats, statSync } from "node:fs"
+import { type Dirent, lstatSync, readdirSync, realpathSync, type Stats, statSync } from "node:fs"
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { readText } from "./read.ts"
 import { LANGUAGES, type Language } from "./types.ts"
@@ -73,6 +73,42 @@ function walk(dir: string, root: string, out: Set<string>): void {
       if (!SKIP_DIRS.has(entry.name)) walk(join(dir, entry.name), root, out)
     } else out.add(relative(root, join(dir, entry.name)))
   }
+}
+
+/** Language detection outside git reads at most this many files, and descends at most this many directory levels. */
+export const MAX_SAMPLE_FILES = 5000
+export const MAX_SAMPLE_DEPTH = 6
+
+/**
+ * Root-relative files for language detection where git cannot list them: a breadth-first walk that
+ * skips `SKIP_DIRS` and symlinks, reads directories in name order, and stops after `maxFiles` files
+ * or below `maxDepth` directory levels. A directory that cannot be read is skipped.
+ */
+export function sampleFiles(root: string, maxFiles = MAX_SAMPLE_FILES, maxDepth = MAX_SAMPLE_DEPTH): string[] {
+  const files: string[] = []
+  let level = [root]
+  for (let depth = 0; level.length > 0 && depth <= maxDepth; depth++) {
+    const next: string[] = []
+    for (const dir of level) {
+      let entries: Dirent[]
+      try {
+        entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      } catch {
+        continue
+      }
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue
+        if (entry.isDirectory()) {
+          if (!SKIP_DIRS.has(entry.name)) next.push(join(dir, entry.name))
+        } else {
+          files.push(relative(root, join(dir, entry.name)))
+          if (files.length >= maxFiles) return files
+        }
+      }
+    }
+    level = next
+  }
+  return files
 }
 
 /**

@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os"
 import { extname, join, resolve } from "node:path"
 import { type Exec, MAX_STDERR_BYTES, MAX_STDOUT_BYTES, spawnTool } from "./exec.ts"
-import { detectLanguages, expandFiles, lstatOrNull, missingMarker } from "./files.ts"
+import { detectLanguages, expandFiles, lstatOrNull, missingMarker, sampleFiles } from "./files.ts"
 import { type GitState, gitListing, gitState, type Listing } from "./git.ts"
 import { OutputError, parseOutput } from "./parsers.ts"
 import { pinOf } from "./pins.ts"
@@ -128,17 +128,16 @@ type Prepared = {
   signal?: AbortSignal
 }
 
-/** The repository's source files for language detection: none when files were named or the listing failed. */
+/**
+ * The repository's files for language detection: none when files were named or the listing failed.
+ * Outside git, a bounded sample (see `sampleFiles`), not the whole tree.
+ */
 async function presentFiles(root: string, named: readonly string[], listing: () => Promise<Listing>): Promise<string[]> {
   if (named.length > 0) return []
   const known = await listing()
   if (known.kind === "files") return known.files
   if (known.kind === "error") return []
-  try {
-    return expandFiles(root, ["."])
-  } catch {
-    return []
-  }
+  return sampleFiles(root)
 }
 
 async function prepare(input: ScanInput, deps: ScanDeps, signal?: AbortSignal): Promise<Prepared> {
@@ -420,46 +419,5 @@ export async function runScan(input: ScanInput, deps: ScanDeps = {}, signal?: Ab
   const byFile = (a: Candidate, b: Candidate): number =>
     (a.file ?? "").localeCompare(b.file ?? "") || (a.line ?? 0) - (b.line ?? 0) || a.rule.localeCompare(b.rule)
   candidates.sort(byFile)
-  const report: ScanReport = { root, languages: p.languages, depth, candidates, coverage, timings, rawDir }
-  if (rawDir !== null) saveReport(rawDir, report)
-  return report
-}
-
-/** The scan's report, saved beside the raw output so a later call can page it without running the analyzers. */
-const REPORT_FILE = "scan-report.json"
-const MAX_REPORT_BYTES = 64 * MiB
-
-function saveReport(rawDir: string, report: ScanReport): void {
-  try {
-    writeFileNoFollow(join(rawDir, REPORT_FILE), JSON.stringify(report))
-  } catch (error) {
-    report.coverage.push({
-      recipe: "*",
-      tool: "-",
-      language: "-",
-      status: "gap",
-      reason: `the report was not saved, so reuse cannot page it: ${error instanceof Error ? error.message : String(error)}`,
-    })
-  }
-}
-
-/** The report an earlier `runScan` saved under `runId`; throws when there is none or it is unusable. */
-export async function loadScan(input: ScanInput, deps: ScanDeps = {}, signal?: AbortSignal): Promise<ScanReport> {
-  const { runId } = input
-  if (runId === undefined || !validRunId(runId)) throw new Error("challenge_scan: reuse needs a valid runId")
-  const root = realpathSync(resolve(input.root ?? process.cwd()))
-  const git = await gitState(root, deps.exec ?? spawnTool, deps.which ?? ((b: string) => Bun.which(b)), signal)
-  if (git.kind !== "repo") throw new Error("challenge_scan: reuse needs a git repository, where the saved report lives")
-  const read = readText(join(git.dir, "code-challenge", runId, "scan", REPORT_FILE), MAX_REPORT_BYTES)
-  if (read.kind !== "text") throw new Error(`challenge_scan: no saved report for runId "${runId}"; run the scan with that runId first`)
-  let saved: Partial<ScanReport>
-  try {
-    saved = JSON.parse(read.text) as Partial<ScanReport>
-  } catch {
-    throw new Error(`challenge_scan: the saved report for runId "${runId}" is not valid JSON`)
-  }
-  if (!Array.isArray(saved.candidates) || !Array.isArray(saved.coverage) || !Array.isArray(saved.timings) || !Array.isArray(saved.languages)) {
-    throw new Error(`challenge_scan: the saved report for runId "${runId}" is malformed`)
-  }
-  return saved as ScanReport
+  return { root, languages: p.languages, depth, candidates, coverage, timings, rawDir }
 }

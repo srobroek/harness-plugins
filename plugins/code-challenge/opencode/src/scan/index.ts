@@ -4,7 +4,7 @@ import type { Context } from "@opencode/plugin/promise/plugin"
 import { sessionDirectory } from "../session-directory.ts"
 import type { ToolCall, ToolOutcome } from "../tool-call.ts"
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, type PageRequest, pageCandidates } from "./page.ts"
-import { loadScan, runScan, type ScanDeps, validRunId } from "./run.ts"
+import { runScan, type ScanDeps, validRunId } from "./run.ts"
 import { DEPTHS, LANGUAGES, LENSES, type Lens, type ScanInput, type ScanReport } from "./types.ts"
 
 export { spawnTool } from "./exec.ts"
@@ -25,8 +25,8 @@ export const SCAN_DESCRIPTION =
   "bunx/uvx/go runs download and run pinned packages. Pass allowCode only for a repository the user trusts. " +
   "Hits carry lens, tool, rule, file, line, message, ruleEnabledInRepo. Quick depth skips build-backed analyzers. " +
   "The result opens with languages, totals per target directory, lens and rule, and selection counts, then one page " +
-  "of candidates (lens, rule, path narrow it; page, pageSize walk it). " +
-  "With runId, raw output and scan-report.json go to <git-dir>/code-challenge/<runId>/scan/; reuse=true pages that report without re-running."
+  "of candidates (lens, rule, path narrow it; page, pageSize walk it; every call re-runs the analyzers). " +
+  "With runId, raw output goes to <git-dir>/code-challenge/<runId>/scan/."
 
 export const SCAN_INPUT = {
   type: "object",
@@ -42,9 +42,8 @@ export const SCAN_INPUT = {
     lens: { enum: [...LENSES], description: "Page only candidates of this lens" },
     rule: { type: "string", description: "Page only candidates of this rule" },
     path: { type: "string", description: "Page only candidates at or below this root-relative file or directory" },
-    page: { type: "integer", minimum: 1, description: "Page number, from 1" },
+    page: { type: "integer", minimum: 1, description: "Page number, from 1; each call re-runs the scan" },
     pageSize: { type: "integer", minimum: 1, maximum: MAX_PAGE_SIZE, description: `Candidates per page; default ${DEFAULT_PAGE_SIZE}` },
-    reuse: { type: "boolean", description: "Page the report saved under runId; run no analyzers" },
   },
   additionalProperties: false,
 } as const
@@ -85,9 +84,6 @@ export function readScanInput(raw: unknown, base: string): ScanInput | string {
   }
 }
 
-/** How a result is paged; `reuse` pages the saved report of `runId` instead of running the analyzers. */
-export type ScanView = PageRequest & { reuse: boolean }
-
 function positiveInteger(name: string, value: unknown, fallback: number, max = Number.MAX_SAFE_INTEGER): number | string {
   if (value === undefined) return fallback
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) return `${name} must be an integer from 1 to ${max}`
@@ -95,7 +91,7 @@ function positiveInteger(name: string, value: unknown, fallback: number, max = N
 }
 
 /** Validate the paging fields of the tool input; a string is the reason they are unusable. */
-export function readScanView(raw: unknown): ScanView | string {
+export function readScanView(raw: unknown): PageRequest | string {
   const input = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
   const page = positiveInteger("page", input.page, 1)
   if (typeof page === "string") return page
@@ -104,18 +100,21 @@ export function readScanView(raw: unknown): ScanView | string {
   if (input.lens !== undefined && !(LENSES as readonly unknown[]).includes(input.lens)) return `lens must be one of: ${LENSES.join(", ")}`
   if (input.rule !== undefined && typeof input.rule !== "string") return "rule must be a string"
   if (input.path !== undefined && typeof input.path !== "string") return "path must be a string"
-  if (input.reuse !== undefined && typeof input.reuse !== "boolean") return "reuse must be a boolean"
-  return { page, pageSize, lens: input.lens as Lens | undefined, rule: input.rule as string | undefined, path: input.path as string | undefined, reuse: input.reuse === true }
+  return { page, pageSize, lens: input.lens as Lens | undefined, rule: input.rule as string | undefined, path: input.path as string | undefined }
 }
 
 /**
  * The tool result text, as JSON: languages and depth, the selection counts and totals per target
  * directory, lens and rule, then one page of candidates, then coverage and timings.
+ * `candidateCount` (the scan's total) and `truncated` (the page holds fewer than every matched
+ * candidate) are kept for callers written against the earlier shape.
  */
 export function formatScan(report: ScanReport, view: PageRequest = { page: 1, pageSize: DEFAULT_PAGE_SIZE }): string {
   const { selection, totals, candidates } = pageCandidates(report.candidates, view)
   const { root, languages, depth, coverage, timings, rawDir } = report
-  return JSON.stringify({ root, languages, depth, selection, totals, candidates, coverage, timings, rawDir }, null, 1)
+  const candidateCount = selection.total
+  const truncated = candidates.length < selection.matched
+  return JSON.stringify({ root, languages, depth, selection, totals, candidates, candidateCount, truncated, coverage, timings, rawDir }, null, 1)
 }
 
 /**
@@ -130,10 +129,8 @@ export async function runScanTool(raw: unknown, call: ToolCall, deps: ScanDeps =
   if (typeof parsed === "string") return { content: `${SCAN_TOOL}: ${parsed}`, metadata: { ok: false } }
   const view = readScanView(raw)
   if (typeof view === "string") return { content: `${SCAN_TOOL}: ${view}`, metadata: { ok: false } }
-  if (view.reuse && parsed.runId === undefined) return { content: `${SCAN_TOOL}: reuse needs a runId`, metadata: { ok: false } }
   try {
-    const input = { ...parsed, root: realpathSync(parsed.root ?? base) }
-    const report = view.reuse ? await loadScan(input, deps, call.signal) : await runScan(input, deps, call.signal)
+    const report = await runScan({ ...parsed, root: realpathSync(parsed.root ?? base) }, deps, call.signal)
     return { content: formatScan(report, view), metadata: { ok: true, candidates: report.candidates.length, coverage: report.coverage } }
   } catch (error) {
     return { content: `${SCAN_TOOL}: ${(error as Error).message}`, metadata: { ok: false } }

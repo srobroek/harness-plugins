@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
+import { sampleFiles } from "./files.ts"
 import { cleanup, exited, fakeExec, RUFF_HIT, temp, withTools } from "./fixtures.ts"
 import { type Candidate, detectLanguages, formatScan, interleave, pageCandidates, readScanView, registerScanTool, SCAN_TOOL, type ScanReport, targetOf } from "./index.ts"
 import { runScan } from "./run.ts"
@@ -119,23 +120,49 @@ describe("paging", () => {
     expect(ordered.map((c) => c.file)).toEqual(crowded().filter((c) => targetOf(c.file) === "aaa").map((c) => c.file))
   })
 
+  test("a directory that is used up leaves the rotation, so one large directory among many small ones pages in full", () => {
+    const small = Array.from({ length: 50 }, (_, i) => hit(`s${String(i).padStart(2, "0")}/pkg/a.ts`))
+    const large = Array.from({ length: 400 }, (_, i) => hit(`zlarge/pkg/f${String(i).padStart(3, "0")}.ts`))
+    const all = [...small, ...large]
+    const ordered = interleave(all)
+    expect(ordered).toHaveLength(450)
+    // Round one takes each directory once; every later place belongs to the large one, in input order.
+    expect(ordered.slice(0, 51).map((c) => targetOf(c.file)).at(-1)).toBe("zlarge/pkg")
+    expect(new Set(ordered.slice(0, 51).map((c) => targetOf(c.file))).size).toBe(51)
+    expect(ordered.slice(51)).toEqual(large.slice(1))
+    const seen: Candidate[] = []
+    for (let page = 1; page <= 9; page++) seen.push(...pageCandidates(all, { page, pageSize: 50 }).candidates)
+    expect(seen).toEqual(ordered)
+  })
+
   test("formatScan pages with the view it is given", () => {
     const parsed = JSON.parse(formatScan(report(crowded()), { page: 4, pageSize: 100 }))
     expect(parsed.selection).toMatchObject({ page: 4, returned: 11, nextPage: null })
     expect(parsed.candidates).toHaveLength(11)
   })
+
+  test("keeps candidateCount and truncated for callers of the earlier shape", () => {
+    const first = JSON.parse(formatScan(report(crowded())))
+    expect([first.candidateCount, first.truncated]).toEqual([311, true])
+    const last = JSON.parse(formatScan(report(crowded()), { page: 4, pageSize: 100 }))
+    expect([last.candidateCount, last.truncated]).toEqual([311, true])
+    const whole = JSON.parse(formatScan(report(crowded()), { page: 1, pageSize: 500 }))
+    expect([whole.candidateCount, whole.truncated]).toEqual([311, false])
+    // The count is the whole scan; a narrowing that fits one page is not truncated.
+    const narrowed = JSON.parse(formatScan(report(crowded()), { page: 1, pageSize: 100, lens: "performance" }))
+    expect([narrowed.candidateCount, narrowed.truncated]).toEqual([311, false])
+  })
 })
 
 describe("paging input", () => {
   test("defaults, validates and refuses unknown values", () => {
-    expect(readScanView({})).toEqual({ page: 1, pageSize: 100, lens: undefined, rule: undefined, path: undefined, reuse: false })
-    expect(readScanView({ page: 3, pageSize: 50, lens: "performance", rule: "r", path: "lib", reuse: true })).toEqual({
+    expect(readScanView({})).toEqual({ page: 1, pageSize: 100, lens: undefined, rule: undefined, path: undefined })
+    expect(readScanView({ page: 3, pageSize: 50, lens: "performance", rule: "r", path: "lib" })).toEqual({
       page: 3,
       pageSize: 50,
       lens: "performance",
       rule: "r",
       path: "lib",
-      reuse: true,
     })
     expect(readScanView({ page: 0 })).toMatch(/^page must be an integer/)
     expect(readScanView({ page: 1.5 })).toMatch(/^page must be an integer/)
@@ -143,7 +170,6 @@ describe("paging input", () => {
     expect(readScanView({ lens: "nope" })).toMatch(/^lens must be one of: .*dead-code/)
     expect(readScanView({ rule: 4 })).toBe("rule must be a string")
     expect(readScanView({ path: 4 })).toBe("path must be a string")
-    expect(readScanView({ reuse: "yes" })).toBe("reuse must be a boolean")
   })
 })
 
@@ -171,6 +197,28 @@ describe("language detection", () => {
     expect(result.languages).toEqual(["go", "rust"])
   })
 
+  test("outside git the sample stops at a file count and a directory depth", () => {
+    const root = temp()
+    mkdirSync(join(root, "a", "b", "c"), { recursive: true })
+    mkdirSync(join(root, "node_modules", "dep"), { recursive: true })
+    for (const f of ["top1.ts", "top2.ts", "a/mid.ts", "a/b/c/deep.py", "node_modules/dep/x.go"]) writeFileSync(join(root, f), "x\n")
+    expect(sampleFiles(root).sort()).toEqual(["a/b/c/deep.py", "a/mid.ts", "top1.ts", "top2.ts"])
+    expect(sampleFiles(root, 100, 1).sort()).toEqual(["a/mid.ts", "top1.ts", "top2.ts"])
+    expect(sampleFiles(root, 100, 0).sort()).toEqual(["top1.ts", "top2.ts"])
+    // Breadth first, in name order: the root's files come before any subdirectory's.
+    expect(sampleFiles(root, 3)).toEqual(["top1.ts", "top2.ts", "a/mid.ts"])
+  })
+
+  test("a Python file below the depth bound is not detected outside git", async () => {
+    const root = temp()
+    writeFileSync(join(root, "package.json"), "{}")
+    const deep = join(root, "a", "b", "c", "d", "e", "f", "g")
+    mkdirSync(deep, { recursive: true })
+    writeFileSync(join(deep, "tool.py"), "print(1)\n")
+    const result = await runScan({ root }, { exec: fakeExec({}), which: () => null })
+    expect(result.languages).toEqual(["ts"])
+  })
+
   test("detectLanguages adds the present sources to the root markers, and named files stand alone", () => {
     const root = temp()
     writeFileSync(join(root, "package.json"), "{}")
@@ -180,8 +228,8 @@ describe("language detection", () => {
   })
 })
 
-describe("reusing a saved report", () => {
-  async function savedRun(): Promise<{ root: string; deps: Parameters<typeof runScan>[1]; execute: (input: unknown) => Promise<{ content: string; metadata: { ok: boolean } }> }> {
+describe("paging runs the scan again", () => {
+  async function pagedRun(): Promise<{ root: string; gitDir: string; calls: Parameters<typeof fakeExec>[1]; execute: (input: unknown) => Promise<{ content: string; metadata: { ok: boolean } }> }> {
     const root = temp()
     writeFileSync(join(root, "pyproject.toml"), "[project]\nname='x'\n")
     writeFileSync(join(root, "a.py"), "print(1)\n")
@@ -196,26 +244,30 @@ describe("reusing a saved report", () => {
     await registerScanTool(fake.context as never, deps)
     type Execute = (i: unknown, c: unknown) => Promise<{ content: string; metadata: { ok: boolean } }>
     const run = fake.tools.get(SCAN_TOOL)?.execute as Execute
-    return { root, deps, execute: (input) => run(input, { sessionID: "s", agent: "a", messageID: "m", id: "t" }) }
+    return { root, gitDir, calls, execute: (input) => run(input, { sessionID: "s", agent: "a", messageID: "m", id: "t" }) }
   }
 
-  test("a later call pages the saved report without running the analyzers again", async () => {
-    const { root, execute } = await savedRun()
-    const first = await execute({ root, languages: ["python"], runId: "walk", pageSize: 1 })
-    expect(JSON.parse(first.content).selection).toMatchObject({ total: 2, pages: 2, returned: 1, nextPage: 2 })
-    const second = JSON.parse((await execute({ root, runId: "walk", reuse: true, page: 2, pageSize: 1 })).content)
+  test("each page runs the analyzers and the pages together hold every candidate once", async () => {
+    const { root, calls, execute } = await pagedRun()
+    const ranRuff = (): number => (calls ?? []).filter((call) => call.argv.includes("--isolated") && call.argv.includes("check")).length
+    const first = JSON.parse((await execute({ root, languages: ["python"], pageSize: 1 })).content)
+    expect(first.selection).toMatchObject({ total: 2, pages: 2, returned: 1, nextPage: 2 })
+    expect([first.candidateCount, first.truncated]).toEqual([2, true])
+    const afterFirst = ranRuff()
+    const second = JSON.parse((await execute({ root, languages: ["python"], page: 2, pageSize: 1 })).content)
+    expect(ranRuff()).toBe(afterFirst * 2)
     expect(second.selection).toMatchObject({ page: 2, returned: 1, nextPage: null })
-    expect(second.candidates[0].rule).toBe("T201")
-    const filtered = JSON.parse((await execute({ root, runId: "walk", reuse: true, rule: "PERF401" })).content)
+    expect(new Set([first.candidates[0].rule, second.candidates[0].rule])).toEqual(new Set(["PERF401", "T201"]))
+    const filtered = JSON.parse((await execute({ root, languages: ["python"], rule: "PERF401" })).content)
     expect(filtered.candidates.map((c: Candidate) => c.rule)).toEqual(["PERF401"])
     expect(filtered.selection).toMatchObject({ total: 2, matched: 1 })
   })
 
-  test("refuses a reuse with no runId or no saved report", async () => {
-    const { root, execute } = await savedRun()
-    expect((await execute({ root, reuse: true })).content).toBe("challenge_scan: reuse needs a runId")
-    const missing = await execute({ root, runId: "never-ran", reuse: true })
-    expect(missing.metadata.ok).toBe(false)
-    expect(missing.content).toMatch(/no saved report for runId "never-ran"/)
+  test("a runId keeps only the raw tool output, with no saved report", async () => {
+    const { root, gitDir, execute } = await pagedRun()
+    const result = JSON.parse((await execute({ root, languages: ["python"], runId: "walk" })).content)
+    expect(result.rawDir).toBe(join(gitDir, "code-challenge", "walk", "scan"))
+    expect(existsSync(join(result.rawDir, "scan-report.json"))).toBe(false)
+    expect(readdirSync(result.rawDir)).not.toContain("scan-report.json")
   })
 })

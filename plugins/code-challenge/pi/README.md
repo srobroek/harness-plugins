@@ -103,14 +103,13 @@ Some recipes execute repository or downloaded code: clippy, golangci-lint, deadc
 
 - `languages` and `depth`, then `selection` (`total`, `matched`, `page`, `pageSize`, `pages`, `returned`, `nextPage`).
 - `totals`: counts per target directory (the first two directory segments of the file), per lens and per rule, over the selected candidates, largest first.
-- `candidates`: one page, 100 by default and at most 500. Each page takes candidates from every target directory in turn, so no directory crowds out the rest. A directory keeps its file and line order.
+- `candidates`: one page, 100 by default and at most 500. A page takes one candidate at a time, round-robin across the target directories that still have candidates, so no directory crowds out the rest. A directory keeps its file and line order.
+- `candidateCount` and `truncated`, kept for callers written against the earlier shape: `candidateCount` is `selection.total`, and `truncated` is true when the page holds fewer candidates than `selection.matched`.
 - `coverage`, `timings` and `rawDir`.
 
-`lens`, `rule` and `path` (a root-relative file or directory) narrow the selection, and `page` and `pageSize` walk it. With a `runId` the scan saves `<git-dir>/code-challenge/<run-id>/scan/scan-report.json`. A later call with `reuse: true` and the same `runId` pages that report and runs no analyzer.
+`lens`, `rule` and `path` (a root-relative file or directory) narrow the selection, and `page` and `pageSize` walk it. Every call runs the analyzers again; nothing is saved between calls. Prefer a larger `pageSize` or a narrower selection to many pages, and expect a page to differ if the repository changed between calls. With a `runId`, the raw tool output goes to `<git-dir>/code-challenge/<run-id>/scan/`, as before.
 
-Languages come from the root markers (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml` and the like) and from the extensions of the repository's files, so Python under a TypeScript root is found. In a git repository the files are the ones git lists and does not ignore.
-
-The list of candidates is now one page. `truncated` and `candidateCount` are gone: the first 500 by path are no longer returned, and `selection.total` and `selection.matched` carry the counts.
+Languages come from the root markers (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml` and the like) and from the extensions of the repository's files, so Python under a TypeScript root is found. In a git repository the files are the ones git lists and does not ignore. Outside git, detection reads a sample: a breadth-first walk that reads at most 5,000 files and descends at most 6 directory levels, skipping `node_modules`, `dist`, `target`, virtualenvs and symlinks.
 
 `allowCode` replaced `staticOnly` in 2.0.0. The default now runs static recipes only, and no call asks for consent.
 

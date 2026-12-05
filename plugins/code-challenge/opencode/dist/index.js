@@ -2580,14 +2580,12 @@ function interleave(candidates) {
     else
       groups.set(target, [candidate]);
   }
-  const lists = [...groups.keys()].sort().map((key) => groups.get(key) ?? []);
+  let active = [...groups.keys()].sort().map((key) => groups.get(key) ?? []);
   const ordered = [];
-  for (let round = 0;ordered.length < candidates.length; round++) {
-    for (const list of lists) {
-      const candidate = list[round];
-      if (candidate)
-        ordered.push(candidate);
-    }
+  for (let round = 0;active.length > 0; round++) {
+    for (const list of active)
+      ordered.push(list[round]);
+    active = active.filter((list) => list.length > round + 1);
   }
   return ordered;
 }
@@ -3018,6 +3016,37 @@ function walk(dir, root, out) {
     } else
       out.add(relative(root, join7(dir, entry.name)));
   }
+}
+var MAX_SAMPLE_FILES = 5000;
+var MAX_SAMPLE_DEPTH = 6;
+function sampleFiles(root, maxFiles = MAX_SAMPLE_FILES, maxDepth = MAX_SAMPLE_DEPTH) {
+  const files = [];
+  let level = [root];
+  for (let depth = 0;level.length > 0 && depth <= maxDepth; depth++) {
+    const next = [];
+    for (const dir of level) {
+      let entries;
+      try {
+        entries = readdirSync4(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (entry.isSymbolicLink())
+          continue;
+        if (entry.isDirectory()) {
+          if (!SKIP_DIRS.has(entry.name))
+            next.push(join7(dir, entry.name));
+        } else {
+          files.push(relative(root, join7(dir, entry.name)));
+          if (files.length >= maxFiles)
+            return files;
+        }
+      }
+    }
+    level = next;
+  }
+  return files;
 }
 function expandFiles(root, patterns) {
   const found = new Set;
@@ -3969,11 +3998,7 @@ async function presentFiles(root, named, listing) {
     return known.files;
   if (known.kind === "error")
     return [];
-  try {
-    return expandFiles(root, ["."]);
-  } catch {
-    return [];
-  }
+  return sampleFiles(root);
 }
 async function prepare(input, deps, signal) {
   const root = realpathSync4(resolve5(input.root ?? process.cwd()));
@@ -4225,53 +4250,13 @@ async function runScan(input, deps = {}, signal) {
   }
   const byFile = (a, b) => (a.file ?? "").localeCompare(b.file ?? "") || (a.line ?? 0) - (b.line ?? 0) || a.rule.localeCompare(b.rule);
   candidates.sort(byFile);
-  const report = { root, languages: p.languages, depth, candidates, coverage, timings, rawDir };
-  if (rawDir !== null)
-    saveReport(rawDir, report);
-  return report;
-}
-var REPORT_FILE = "scan-report.json";
-var MAX_REPORT_BYTES = 64 * MiB;
-function saveReport(rawDir, report) {
-  try {
-    writeFileNoFollow(join12(rawDir, REPORT_FILE), JSON.stringify(report));
-  } catch (error) {
-    report.coverage.push({
-      recipe: "*",
-      tool: "-",
-      language: "-",
-      status: "gap",
-      reason: `the report was not saved, so reuse cannot page it: ${error instanceof Error ? error.message : String(error)}`
-    });
-  }
-}
-async function loadScan(input, deps = {}, signal) {
-  const { runId } = input;
-  if (runId === undefined || !validRunId(runId))
-    throw new Error("challenge_scan: reuse needs a valid runId");
-  const root = realpathSync4(resolve5(input.root ?? process.cwd()));
-  const git = await gitState(root, deps.exec ?? spawnTool, deps.which ?? ((b) => Bun.which(b)), signal);
-  if (git.kind !== "repo")
-    throw new Error("challenge_scan: reuse needs a git repository, where the saved report lives");
-  const read = readText(join12(git.dir, "code-challenge", runId, "scan", REPORT_FILE), MAX_REPORT_BYTES);
-  if (read.kind !== "text")
-    throw new Error(`challenge_scan: no saved report for runId "${runId}"; run the scan with that runId first`);
-  let saved;
-  try {
-    saved = JSON.parse(read.text);
-  } catch {
-    throw new Error(`challenge_scan: the saved report for runId "${runId}" is not valid JSON`);
-  }
-  if (!Array.isArray(saved.candidates) || !Array.isArray(saved.coverage) || !Array.isArray(saved.timings) || !Array.isArray(saved.languages)) {
-    throw new Error(`challenge_scan: the saved report for runId "${runId}" is malformed`);
-  }
-  return saved;
+  return { root, languages: p.languages, depth, candidates, coverage, timings, rawDir };
 }
 
 // plugins/code-challenge/opencode/src/scan/index.ts
 var SCAN_TOOL = "challenge_scan";
 var SCAN_DESCRIPTION = `Run existing static analyzers in a lens profile and return normalised code-challenge candidates.
-` + "By default only recipes that execute no repository or downloaded code run; the others are coverage gaps that " + "name what they would run. allowCode=true also runs them: clippy builds the crate (build scripts, proc macros; " + "writes target/), golangci-lint and deadcode compile Go, knip and import-linter load repo config code, and one-off " + "bunx/uvx/go runs download and run pinned packages. Pass allowCode only for a repository the user trusts. " + "Hits carry lens, tool, rule, file, line, message, ruleEnabledInRepo. Quick depth skips build-backed analyzers. " + "The result opens with languages, totals per target directory, lens and rule, and selection counts, then one page " + "of candidates (lens, rule, path narrow it; page, pageSize walk it). " + "With runId, raw output and scan-report.json go to <git-dir>/code-challenge/<runId>/scan/; reuse=true pages that report without re-running.";
+` + "By default only recipes that execute no repository or downloaded code run; the others are coverage gaps that " + "name what they would run. allowCode=true also runs them: clippy builds the crate (build scripts, proc macros; " + "writes target/), golangci-lint and deadcode compile Go, knip and import-linter load repo config code, and one-off " + "bunx/uvx/go runs download and run pinned packages. Pass allowCode only for a repository the user trusts. " + "Hits carry lens, tool, rule, file, line, message, ruleEnabledInRepo. Quick depth skips build-backed analyzers. " + "The result opens with languages, totals per target directory, lens and rule, and selection counts, then one page " + "of candidates (lens, rule, path narrow it; page, pageSize walk it; every call re-runs the analyzers). " + "With runId, raw output goes to <git-dir>/code-challenge/<runId>/scan/.";
 var SCAN_INPUT = {
   type: "object",
   properties: {
@@ -4286,9 +4271,8 @@ var SCAN_INPUT = {
     lens: { enum: [...LENSES], description: "Page only candidates of this lens" },
     rule: { type: "string", description: "Page only candidates of this rule" },
     path: { type: "string", description: "Page only candidates at or below this root-relative file or directory" },
-    page: { type: "integer", minimum: 1, description: "Page number, from 1" },
-    pageSize: { type: "integer", minimum: 1, maximum: MAX_PAGE_SIZE, description: `Candidates per page; default ${DEFAULT_PAGE_SIZE}` },
-    reuse: { type: "boolean", description: "Page the report saved under runId; run no analyzers" }
+    page: { type: "integer", minimum: 1, description: "Page number, from 1; each call re-runs the scan" },
+    pageSize: { type: "integer", minimum: 1, maximum: MAX_PAGE_SIZE, description: `Candidates per page; default ${DEFAULT_PAGE_SIZE}` }
   },
   additionalProperties: false
 };
@@ -4352,14 +4336,14 @@ function readScanView(raw) {
     return "rule must be a string";
   if (input.path !== undefined && typeof input.path !== "string")
     return "path must be a string";
-  if (input.reuse !== undefined && typeof input.reuse !== "boolean")
-    return "reuse must be a boolean";
-  return { page: page2, pageSize, lens: input.lens, rule: input.rule, path: input.path, reuse: input.reuse === true };
+  return { page: page2, pageSize, lens: input.lens, rule: input.rule, path: input.path };
 }
 function formatScan(report, view = { page: 1, pageSize: DEFAULT_PAGE_SIZE }) {
   const { selection, totals, candidates } = pageCandidates(report.candidates, view);
   const { root, languages, depth, coverage, timings, rawDir } = report;
-  return JSON.stringify({ root, languages, depth, selection, totals, candidates, coverage, timings, rawDir }, null, 1);
+  const candidateCount = selection.total;
+  const truncated = candidates.length < selection.matched;
+  return JSON.stringify({ root, languages, depth, selection, totals, candidates, candidateCount, truncated, coverage, timings, rawDir }, null, 1);
 }
 async function runScanTool(raw, call, deps = {}) {
   const base = await call.directory();
@@ -4369,11 +4353,8 @@ async function runScanTool(raw, call, deps = {}) {
   const view = readScanView(raw);
   if (typeof view === "string")
     return { content: `${SCAN_TOOL}: ${view}`, metadata: { ok: false } };
-  if (view.reuse && parsed.runId === undefined)
-    return { content: `${SCAN_TOOL}: reuse needs a runId`, metadata: { ok: false } };
   try {
-    const input = { ...parsed, root: realpathSync5(parsed.root ?? base) };
-    const report = view.reuse ? await loadScan(input, deps, call.signal) : await runScan(input, deps, call.signal);
+    const report = await runScan({ ...parsed, root: realpathSync5(parsed.root ?? base) }, deps, call.signal);
     return { content: formatScan(report, view), metadata: { ok: true, candidates: report.candidates.length, coverage: report.coverage } };
   } catch (error) {
     return { content: `${SCAN_TOOL}: ${error.message}`, metadata: { ok: false } };

@@ -44,7 +44,9 @@ function tally(keys: Iterable<string>): Record<string, number> {
 
 /**
  * Take one candidate from each target directory in turn (directories by name, each keeping its
- * input order), so any page holds a share of every directory and none crowds out the rest.
+ * input order), so any page holds a share of every directory and none crowds out the rest. A
+ * directory leaves the rotation once it is used up, so a long list in one directory costs the
+ * others nothing.
  */
 export function interleave(candidates: readonly Candidate[]): Candidate[] {
   const groups = new Map<string, Candidate[]>()
@@ -54,13 +56,11 @@ export function interleave(candidates: readonly Candidate[]): Candidate[] {
     if (group) group.push(candidate)
     else groups.set(target, [candidate])
   }
-  const lists = [...groups.keys()].sort().map((key) => groups.get(key) ?? [])
+  let active = [...groups.keys()].sort().map((key) => groups.get(key) ?? [])
   const ordered: Candidate[] = []
-  for (let round = 0; ordered.length < candidates.length; round++) {
-    for (const list of lists) {
-      const candidate = list[round]
-      if (candidate) ordered.push(candidate)
-    }
+  for (let round = 0; active.length > 0; round++) {
+    for (const list of active) ordered.push(list[round] as Candidate)
+    active = active.filter((list) => list.length > round + 1)
   }
   return ordered
 }
