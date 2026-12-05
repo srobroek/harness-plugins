@@ -108,7 +108,7 @@ Pi `coder` carries no `tools` list, so its tool selection is unset: the child ge
 - Test reports (`@srobroek/pi-code-quality`): `quality_test_summarize` and `quality_test_compare`.
 - Dependency work (`@srobroek/pi-dep-update` and `@srobroek/pi-whats-new`): `dep_scan`, `dep_apply` and `version_gap_scan`.
 - Web research (`pi-web-access`): `web_search`, `fetch_content`, `get_search_content` and `source_check`.
-- MCP (`context7`): no longer selected by the agent (a selection lives only in the `tools` list). A foreground child does not get it unless a default or an explicitly loaded extension provides it; harness-plugins-pous.6 tracks this.
+- MCP (`context7`): no longer selected by the agent (a selection lives only in the `tools` list). With `tools` omitted a foreground child still gets it from `mcp.json`; an explicit `tools` override must name `mcp:context7` (verified in harness-plugins-pous.6).
 
 Required companion packages: `pi-subagents`, `pi-lens`, `pi-web-access`, `@srobroek/pi-code-quality`, `@srobroek/pi-dep-update`, and `@srobroek/pi-whats-new`.
 

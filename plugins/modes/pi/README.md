@@ -28,11 +28,11 @@ The OMP package also receives the pi extension, because OMP loads pi extensions.
 
 ### Agents
 
-Each agent carries no `tools` list, so its tool selection is unset: a child gets Pi's configured defaults plus the extensions it loads explicitly, and tools only a parent extension provides, MCP included, are absent in a foreground child (harness-plugins-pous.6). It loads the `modes` extension, pi-lens, pi-web-access and context-mode through `subagentOnlyExtensions`. It uses `systemPromptMode: append` and inherits the project's context files and skills. The `modes` extension guards each tool call in the child, and it is the boundary for the mode's writes and commands.
+Each agent carries no `tools` list, so its tool selection is unset: a child gets Pi's configured defaults plus the extensions it loads explicitly, and tools only an ambient parent extension provides are absent in a foreground child. Verified 2026-12 (pi-subagents 0.90.0, harness-plugins-pous.6): a foreground local child with omitted `tools` gets the `mcp__context7__*` tools from `~/.pi/agent/mcp.json`. Only servers registered by an ambient parent extension (`pi.registerMcpServer()`) are absent in a foreground child; an explicit `tools` list must name `mcp:context7`. It loads the `modes` extension, pi-lens, pi-web-access and context-mode through `subagentOnlyExtensions`. It uses `systemPromptMode: append` and inherits the project's context files and skills. The `modes` extension guards each tool call in the child, and it is the boundary for the mode's writes and commands.
 
 The helper lists name agents from other packages. `bloodhound` arrives with the sniff migration. A mode can launch each one once its package is installed. pi has no `seance` helper; pi's own session tools cover it.
 
-The agents no longer select `mcp:context7`, because a selection lives only in the `tools` list. A foreground child sees context7 or Playwright tools only when a default or an explicitly loaded extension provides them; harness-plugins-pous.6 tracks this. Helpers that selected context7 are covered by the same note. The guard lets a mode call context7's docs tools only. Playwright's tools are refused in every mode.
+The agents no longer select `mcp:context7`, because a selection lives only in the `tools` list; a child with omitted `tools` gets the `mcp.json` servers anyway (harness-plugins-pous.6). Helpers that selected context7 are covered by the same note. The guard lets a mode call context7's docs tools only. Playwright's tools are refused in every mode.
 
 ### `/mode`
 
@@ -70,6 +70,13 @@ The guard runs in a main session after `/mode`, and in a child launched as one o
 | `concept` scratch | `~/.opencode/concept/` | `~/.pi/concept/` |
 
 `modes_status` reports the active mode, its tools and these paths resolved for the session.
+
+### `/mode` narrowing versus agent tools
+
+- `/mode` is a user choice that narrows one session. It calls `setActiveTools` with the mode's tool list (`MODE_TOOLS`) and turns that session's guard on. The state lives in that session's extension instance and branch.
+- A child is a separate session. It does not inherit the parent's narrowed list or guard. A child of a `/mode` session whose agent is not a mode agent keeps its normal tools and runs unguarded.
+- A `debug`, `refactor` or `concept` child is guarded as its own agent, not as the parent's mode. Its tools stay what it was launched with, plus `modes_status`. The guard refuses any tool outside `MODE_TOOLS`, the pi-subagents runtime tools and context7's docs tools.
+- The mode agents carry no `tools` list, so `MODE_TOOLS` is not an agent allowlist. `modes.test.ts` pins this.
 
 ### Limits on pi
 
