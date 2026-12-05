@@ -1,3 +1,9 @@
+## modes [2.0.3](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.2...modes--v2.0.3) (2026-12-05)
+
+### Bug Fixes
+
+* **modes:** count SKILL.pi.md-only skills as resolved in pi-agents check ([#314](https://github.com/srobroek/harness-plugins/issues/314)) ([90d4f51](https://github.com/srobroek/harness-plugins/commit/90d4f51105cac9c5ea4d3eca5be536961e492311))
+
 ## modes [2.0.2](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.1...modes--v2.0.2) (2026-12-05)
 
 ### Bug Fixes
