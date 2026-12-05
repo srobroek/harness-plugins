@@ -472,7 +472,10 @@ function applyToolPart(turn, part) {
     result = isRecord(state.error) ? str(state.error.message) : contentText(state.content);
   } else if (status)
     result = `(${status})`;
-  const trace = { name, brief: briefArgs(input), result: clip(oneLine(result), 240), error };
+  const oneLineResult = oneLine(result);
+  const trace = { name, brief: briefArgs(input), result: clip(oneLineResult, 240), error };
+  if (trace.result !== oneLineResult)
+    trace.fullResult = oneLineResult;
   const metadata = state.metadata;
   if (name === "subagent" && isRecord(metadata) && typeof metadata.sessionID === "string")
     trace.child = metadata.sessionID;
@@ -813,33 +816,41 @@ function turnText(turn) {
     if (part.type === "text" || part.type === "reasoning")
       fields.push(part.text);
     else
-      fields.push(part.trace.name, part.trace.brief ?? "", part.trace.result ?? "", part.trace.child ?? "");
+      fields.push(part.trace.name, part.trace.brief ?? "", part.trace.fullResult ?? part.trace.result ?? "", part.trace.child ?? "");
   }
   return fields.join(`
 `);
 }
 var EXCERPT_CHARS = 160;
-function excerptAround(turn, needle) {
+var escapedLength = (text) => neutralize(text).length;
+function excerptAround(turn, needle, maxEscaped) {
   const full = redactSecrets(turnText(turn));
   const at = full.toLowerCase().indexOf(needle);
   if (at < 0)
     return;
-  const start = Math.max(0, at - EXCERPT_CHARS / 2);
-  const slice = full.slice(start, at + needle.length + EXCERPT_CHARS / 2);
-  return `${start > 0 ? "\u2026" : ""}${oneLine(slice)}${start + slice.length < full.length ? "\u2026" : ""}`;
+  for (let window = EXCERPT_CHARS;; window = Math.floor(window / 2)) {
+    const start = Math.max(0, at - window / 2);
+    const slice = full.slice(start, at + needle.length + window / 2);
+    const text = `${start > 0 ? "\u2026" : ""}${oneLine(slice)}${start + slice.length < full.length ? "\u2026" : ""}`;
+    if (escapedLength(text) <= maxEscaped || window < 8)
+      return window < 8 ? clip(text, Math.max(1, maxEscaped)) : text;
+  }
 }
 function needleOf(match) {
   const needle = match?.trim().toLowerCase();
   return needle === "" ? undefined : needle;
 }
+function turnMatches(turn, index, needle) {
+  return redactSecrets(turnText(turn)).toLowerCase().includes(needle) || redactSecrets(renderTurn(turn, index)).toLowerCase().includes(needle);
+}
 function selectTurns(transcript, from, match) {
-  const needle = match?.trim().toLowerCase();
+  const needle = needleOf(match);
   const out = [];
   for (let index = from;index < transcript.turns.length; index += 1) {
     const turn = transcript.turns[index];
     if (!turn)
       continue;
-    if (needle && !turnText(turn).toLowerCase().includes(needle) && !renderTurn(turn, index).toLowerCase().includes(needle))
+    if (needle && !turnMatches(turn, index, needle))
       continue;
     out.push(index);
   }
@@ -898,8 +909,8 @@ async function readSession(env, input) {
   lines.push("", `## Turns${input.match ? ` containing "${oneLine(input.match)}"` : ""} (${selected.length} from [${from}])`);
   if (selected.length === 0)
     lines.push(input.match ? "No turn matches." : "No turns from this index.");
-  let used = lines.join(`
-`).length;
+  let used = escapedLength(lines.join(`
+`));
   let shown = 0;
   let next;
   for (const index of selected) {
@@ -909,22 +920,31 @@ async function readSession(env, input) {
     let block = renderTurn(turn, index);
     const hit = needleOf(input.match);
     let tail = "";
-    if (hit && !block.toLowerCase().includes(hit)) {
-      const excerpt = excerptAround(turn, hit);
-      if (excerpt)
-        tail = `
-  match: ${excerpt}`;
-    }
-    if (used + block.length + tail.length > budget) {
+    const excerptFor = () => {
+      const excerpt = hit ? excerptAround(turn, hit, Math.max(40, Math.floor(budget / 3))) : undefined;
+      return excerpt ? `
+  match: ${excerpt}` : "";
+    };
+    if (hit && !redactSecrets(block).toLowerCase().includes(hit))
+      tail = excerptFor();
+    if (used + escapedLength(block) + escapedLength(tail) + 1 > budget) {
       if (shown > 0) {
         next = index;
         break;
       }
-      block = clip(block, Math.max(100, budget - used - tail.length));
+      if (!tail)
+        tail = excerptFor();
+      const space = Math.max(100, budget - used - escapedLength(tail) - 1);
+      let room = space;
+      block = clip(block, room);
+      while (room > 100 && escapedLength(block) > space) {
+        room = Math.max(100, Math.floor(room * 0.8));
+        block = clip(block, room);
+      }
     }
     block += tail;
     lines.push(block);
-    used += block.length + 1;
+    used += escapedLength(block) + 1;
     shown += 1;
   }
   const remaining = next === undefined ? 0 : selected.filter((index) => index >= next).length;

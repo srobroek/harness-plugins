@@ -179,11 +179,63 @@ describe("seance_read", () => {
       sessions: [...(base.sessions ?? []), session("ses_fit", { title: "Fit" })],
       messages: {
         ...base.messages,
-        ses_fit: [user("go"), assistant(text(`${"filler ".repeat(900)} UNIQUENEEDLE tail`)), idle(), user("go again UNIQUENEEDLE"), assistant(text("x")), idle()],
+        ses_fit: [user("go"), assistant(text(`${"filler ".repeat(900)} UNIQUENEEDLE tail`)), idle(), user(`go again UNIQUENEEDLE ${"z".repeat(900)}`), assistant(text("x")), idle()],
       },
     })
     const result = await execute({ session: "ses_fit", match: "uniqueneedle", max_chars: 1000 }, context)
     expect(result.content.length).toBeLessThanOrEqual(1000)
+    expect(result.content).toContain("UNIQUENEEDLE")
+    expect(result.content).toContain("next: from=1")
+    await cleanup()
+  })
+
+  test("match finds a marker past char 240 of tool output, without changing the displayed result", async () => {
+    const base = fixture()
+    const { execute, cleanup } = await setup({
+      ...base,
+      sessions: [...(base.sessions ?? []), session("ses_sh", { title: "Shell" })],
+      messages: {
+        ...base.messages,
+        ses_sh: [user("run"), assistant(call("shell", { command: "make" }, `${"line ".repeat(100)} DEEPMARKER end`)), idle()],
+      },
+    })
+    const result = await execute({ session: "ses_sh", match: "deepmarker" }, context)
+    expect(result.metadata.shown).toBe(1)
+    expect(result.content).toContain("DEEPMARKER")
+    await cleanup()
+  })
+
+  test("a secret does not change the match count: matching uses redacted text", async () => {
+    const base = fixture()
+    const { execute, cleanup } = await setup({
+      ...base,
+      sessions: [...(base.sessions ?? []), session("ses_sec", { title: "Secret" })],
+      messages: {
+        ...base.messages,
+        ses_sec: [user("go"), assistant(text("token ghp_abcdefghijklmnopqrstuvwxyz0123 here")), idle()],
+      },
+    })
+    const result = await execute({ session: "ses_sec", match: "abcdefghijklmnop" }, context)
+    expect(result.metadata.shown).toBe(0)
+    expect(result.content).toContain("No turn matches.")
+    expect(result.content).not.toContain("ghp_")
+    await cleanup()
+  })
+
+  test("max_chars 1000 keeps an escaped excerpt whole with markup-heavy content", async () => {
+    const base = fixture()
+    const heavy = "<a><b><c><d><e><f><g><h>".repeat(30)
+    const { execute, cleanup } = await setup({
+      ...base,
+      sessions: [...(base.sessions ?? []), session("ses_mk", { title: "Markup" })],
+      messages: {
+        ...base.messages,
+        ses_mk: [user("go"), assistant(text(`${heavy} UNIQUENEEDLE ${heavy}`.repeat(6))), idle(), user(`again UNIQUENEEDLE ${"z".repeat(900)}`), assistant(text("x")), idle()],
+      },
+    })
+    const result = await execute({ session: "ses_mk", match: "uniqueneedle", max_chars: 1000 }, context)
+    expect(result.content.length).toBeLessThanOrEqual(1000)
+    expect(result.content).toContain("match: ")
     expect(result.content).toContain("UNIQUENEEDLE")
     expect(result.content).toContain("next: from=1")
     await cleanup()

@@ -205,37 +205,51 @@ function turnText(turn: Turn): string {
   const fields = [turn.user, ...turn.attachments, ...turn.notes]
   for (const part of turn.parts) {
     if (part.type === "text" || part.type === "reasoning") fields.push(part.text)
-    else fields.push(part.trace.name, part.trace.brief ?? "", part.trace.result ?? "", part.trace.child ?? "")
+    else fields.push(part.trace.name, part.trace.brief ?? "", part.trace.fullResult ?? part.trace.result ?? "", part.trace.child ?? "")
   }
   return fields.join("\n")
 }
 
 const EXCERPT_CHARS = 160
+const escapedLength = (text: string): number => neutralize(text).length
 
-/** A bounded excerpt around the first hit of `needle` (lower case) in the unclipped turn, or undefined without a hit. */
-function excerptAround(turn: Turn, needle: string): string | undefined {
+/**
+ * A bounded excerpt around the first hit of `needle` (lower case) in the unclipped turn, or undefined without a hit.
+ * The window shrinks until the ESCAPED excerpt fits `maxEscaped`, so markup escaping never pushes it past a later cap.
+ */
+function excerptAround(turn: Turn, needle: string, maxEscaped: number): string | undefined {
   // Redact the whole field first: a slice can drop a `Bearer` label and keep the credential.
   const full = redactSecrets(turnText(turn))
   const at = full.toLowerCase().indexOf(needle)
   if (at < 0) return undefined
-  const start = Math.max(0, at - EXCERPT_CHARS / 2)
-  const slice = full.slice(start, at + needle.length + EXCERPT_CHARS / 2)
-  return `${start > 0 ? "…" : ""}${oneLine(slice)}${start + slice.length < full.length ? "…" : ""}`
+  for (let window = EXCERPT_CHARS; ; window = Math.floor(window / 2)) {
+    const start = Math.max(0, at - window / 2)
+    const slice = full.slice(start, at + needle.length + window / 2)
+    const text = `${start > 0 ? "…" : ""}${oneLine(slice)}${start + slice.length < full.length ? "…" : ""}`
+    if (escapedLength(text) <= maxEscaped || window < 8) return window < 8 ? clip(text, Math.max(1, maxEscaped)) : text
+  }
 }
 
-/** Turn indexes to show: from `from` on, only those whose full content contains `match` when given. */
 function needleOf(match: string | undefined): string | undefined {
   const needle = match?.trim().toLowerCase()
   return needle === "" ? undefined : needle
 }
 
+/** Whether the redacted full content or the redacted rendering of `turn` contains `needle` (lower case). */
+function turnMatches(turn: Turn, index: number, needle: string): boolean {
+  return (
+    redactSecrets(turnText(turn)).toLowerCase().includes(needle) || redactSecrets(renderTurn(turn, index)).toLowerCase().includes(needle)
+  )
+}
+
+/** Turn indexes to show: from `from` on, only those whose full content contains `match` when given. */
 export function selectTurns(transcript: Transcript, from: number, match: string | undefined): number[] {
-  const needle = match?.trim().toLowerCase()
+  const needle = needleOf(match)
   const out: number[] = []
   for (let index = from; index < transcript.turns.length; index += 1) {
     const turn = transcript.turns[index]
     if (!turn) continue
-    if (needle && !turnText(turn).toLowerCase().includes(needle) && !renderTurn(turn, index).toLowerCase().includes(needle)) continue
+    if (needle && !turnMatches(turn, index, needle)) continue
     out.push(index)
   }
   return out
@@ -306,7 +320,8 @@ export async function readSession(env: SeanceEnv, input: ReadInput & { session: 
     `## Turns${input.match ? ` containing "${oneLine(input.match)}"` : ""} (${selected.length} from [${from}])`,
   )
   if (selected.length === 0) lines.push(input.match ? "No turn matches." : "No turns from this index.")
-  let used = lines.join("\n").length
+  // Budgets count ESCAPED text, so the final cap never cuts an excerpt or the continuation marker.
+  let used = escapedLength(lines.join("\n"))
   let shown = 0
   let next: number | undefined
   for (const index of selected) {
@@ -315,21 +330,29 @@ export async function readSession(env: SeanceEnv, input: ReadInput & { session: 
     let block = renderTurn(turn, index)
     const hit = needleOf(input.match)
     let tail = ""
-    if (hit && !block.toLowerCase().includes(hit)) {
-      const excerpt = excerptAround(turn, hit)
-      if (excerpt) tail = `\n  match: ${excerpt}`
+    const excerptFor = () => {
+      const excerpt = hit ? excerptAround(turn, hit, Math.max(40, Math.floor(budget / 3))) : undefined
+      return excerpt ? `\n  match: ${excerpt}` : ""
     }
-    if (used + block.length + tail.length > budget) {
+    if (hit && !redactSecrets(block).toLowerCase().includes(hit)) tail = excerptFor()
+    if (used + escapedLength(block) + escapedLength(tail) + 1 > budget) {
       if (shown > 0) {
         next = index
         break
       }
-      // Reserve the excerpt so the hit survives the clip.
-      block = clip(block, Math.max(100, budget - used - tail.length))
+      // A clip may drop the hit from the block: reserve the excerpt so it survives, then shrink until the escaped block fits.
+      if (!tail) tail = excerptFor()
+      const space = Math.max(100, budget - used - escapedLength(tail) - 1)
+      let room = space
+      block = clip(block, room)
+      while (room > 100 && escapedLength(block) > space) {
+        room = Math.max(100, Math.floor(room * 0.8))
+        block = clip(block, room)
+      }
     }
     block += tail
     lines.push(block)
-    used += block.length + 1
+    used += escapedLength(block) + 1
     shown += 1
   }
   const remaining = next === undefined ? 0 : selected.filter((index) => index >= next).length
