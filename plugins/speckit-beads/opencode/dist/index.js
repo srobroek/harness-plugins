@@ -3471,6 +3471,14 @@ function createdRootOf(created, formula) {
   const id = mapping[formula];
   return typeof id === "string" ? id : undefined;
 }
+function captureUtf8(stream) {
+  let text = "";
+  stream.setEncoding("utf8");
+  stream.on("data", (chunk) => {
+    text += chunk;
+  });
+  return () => text;
+}
 async function runSpecStart(options, signal, commandMs = COMMAND_MS, module = BEADS_LOCK, timers = globalThis) {
   const started = Date.now();
   const cwd = realpathSync5(options.workspace);
@@ -3532,16 +3540,8 @@ async function runSpecStart(options, signal, commandMs = COMMAND_MS, module = BE
       timers.clearTimeout(grace);
       signal?.removeEventListener("abort", cancel);
     };
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (text) => {
-      stdout += text;
-    });
-    child.stderr.on("data", (text) => {
-      stderr += text;
-    });
+    const stdout = captureUtf8(child.stdout);
+    const stderr = captureUtf8(child.stderr);
     child.on("error", (error) => {
       settle();
       reject(error);
@@ -3553,7 +3553,7 @@ async function runSpecStart(options, signal, commandMs = COMMAND_MS, module = BE
         return;
       }
       if (code !== 0) {
-        reject(new Error(stderr.trim() || `Beads command exited ${code}; inspect the run before retrying`));
+        reject(new Error(stderr().trim() || `Beads command exited ${code}; inspect the run before retrying`));
         return;
       }
       completedSteps.push(step);
@@ -3563,7 +3563,7 @@ async function runSpecStart(options, signal, commandMs = COMMAND_MS, module = BE
       }
       let value;
       try {
-        value = JSON.parse(stdout);
+        value = JSON.parse(stdout());
       } catch {
         reject(new Error("Beads returned invalid JSON; inspect the run before retrying"));
         return;
