@@ -1,3 +1,9 @@
+## remote-workers [1.2.2](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.2.1...remote-workers--v1.2.2) (2026-12-05)
+
+### Bug Fixes
+
+* **remote-workers:** audit fixes for doctor probe, v2 plan and pick ([#347](https://github.com/srobroek/harness-plugins/issues/347)) ([76e18d0](https://github.com/srobroek/harness-plugins/commit/76e18d0e99377b8b483c02d4f5e780c3b6e1891a))
+
 ## remote-workers [1.2.1](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.2.0...remote-workers--v1.2.1) (2026-12-05)
 
 ### Bug Fixes
