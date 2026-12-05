@@ -973,6 +973,7 @@ function mcpCounts(servers) {
   }
   return counts;
 }
+var MCP_NOT_READ = "not read on this host (no MCP inventory)";
 async function scanLocal(local) {
   if (!local)
     return { source: "local", ok: true, skipped: true, reason: "host inventory unavailable", hits: [] };
@@ -1019,7 +1020,9 @@ async function scanLocal(local) {
     }
   } else
     failures.push(`skill list failed: ${message(skills.reason).slice(0, 200)}`);
-  if (mcp.status === "fulfilled")
+  if (local.mcp === undefined)
+    hits.push({ name: "mcp", detail: MCP_NOT_READ });
+  else if (mcp.status === "fulfilled")
     hits.push({ name: "mcp", detail: JSON.stringify(mcpCounts(listOf(mcp.value))) });
   else
     failures.push("mcp list failed");
