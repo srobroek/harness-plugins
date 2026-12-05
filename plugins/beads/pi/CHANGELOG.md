@@ -1,3 +1,9 @@
+## beads [2.6.6](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.5...beads--v2.6.6) (2026-12-05)
+
+### Bug Fixes
+
+* **beads:** the write lock refuses a cd to a missing directory and cd -P through .. ([#377](https://github.com/srobroek/harness-plugins/issues/377)) ([ec5626b](https://github.com/srobroek/harness-plugins/commit/ec5626b1775337752b25940e5e71a0adc618b4cf))
+
 ## beads [2.6.5](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.4...beads--v2.6.5) (2026-12-05)
 
 ### Bug Fixes
