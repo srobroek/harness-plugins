@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { devNull, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent"
+import { createEventBus } from "@earendil-works/pi-coding-agent"
+import { type AutopilotDecision, answerAutopilotAuthorize } from "@srobroek/opencode-lib/autopilot-authorize"
 import { TOOL_FIRST_LINE } from "../../../scripts/check-descriptions.ts"
 import { type CliResult, type CliRunner, runCli, SAFE_GIT_ARGS } from "../opencode/src/forge-adapter.ts"
 import { LAND_INPUT, LAND_OUTPUT, landDescription } from "../opencode/src/land-tool.ts"
@@ -323,6 +325,39 @@ describe("settings", () => {
     await expect(authorizer({ hasUI: true, ui }, undefined)(request)).rejects.toThrow(/declined/)
     await expect(authorizer({ hasUI: false, ui }, undefined)(request)).rejects.toThrow(/no UI/)
     expect(asked).toBe(1)
+  })
+  test("under autopilot a granted merge needs no dialog, also without a UI, and a refused one opens none", async () => {
+    let asked = 0
+    const ui = {
+      confirm: async () => {
+        asked++
+        return true
+      },
+    } as unknown as ExtensionToolContext["ui"]
+    const head = "c".repeat(40)
+    const request = { resource: "o/r#1", head, merge: "squash", setupAutoDelete: false, approvalVerified: true, checksVerified: true, forge: "github" } as Parameters<ReturnType<typeof authorizer>>[0]
+    const seen: unknown[] = []
+    const answering = (decision: AutopilotDecision) => {
+      const events = createEventBus()
+      answerAutopilotAuthorize(events, async (asked) => {
+        seen.push(asked)
+        return decision
+      })
+      return { events, sessionID: "lead" }
+    }
+    await expect(authorizer({ hasUI: false, ui }, undefined, true, answering({ effect: "allow" }))(request)).resolves.toBeUndefined()
+    expect(seen).toEqual([
+      { sessionID: "lead", action: "delivery_land", resources: [`o/r#1@${head}`], facts: { merge: "squash", setupAutoDelete: false, approvalVerified: true, checksVerified: true } },
+    ])
+    await expect(authorizer({ hasUI: true, ui }, undefined, true, answering({ effect: "deny", message: "not granted" }))(request)).rejects.toThrow(/autopilot: not granted/)
+    expect(asked).toBe(0)
+    // No run armed: the user is asked as before.
+    await expect(authorizer({ hasUI: true, ui }, undefined, true, answering({ effect: "none" }))(request)).resolves.toBeUndefined()
+    expect(asked).toBe(1)
+    // confirm off is the user's own allow: autopilot is not asked.
+    const before = seen.length
+    await expect(authorizer({ hasUI: true, ui }, undefined, false, answering({ effect: "deny", message: "x" }))(request)).resolves.toBeUndefined()
+    expect(seen).toHaveLength(before)
   })
   test("the delivery key's gitlabHosts reach the landing: a remote on that host is read with glab", async () => {
     const f = squashMerged("gitlab-host")

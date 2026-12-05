@@ -11,8 +11,14 @@
 // settings' `"delivery": {"confirm": false}` turns both off: every write goes ahead unasked. Proving
 // an already MERGED request writes only the local receipt and asks nothing. No cleanup runs after a
 // land: the result's `next` names `delivery_cleanup`. OMP's approval mode may ask before the call too.
+//
+// Before that dialog it asks autopilot on pi's event bus. A running autopilot run whose `--allow merge`
+// covers the merge (a reviewed head, approval and green checks read from the forge) lets it go ahead
+// unasked, with or without a UI; a run that does not cover it refuses it, so an unattended run never
+// waits on a dialog. With no run armed the user is asked as above; with `confirm` off autopilot is not asked.
 
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent"
+import { autopilotDecision } from "@srobroek/opencode-lib/autopilot-authorize"
 import { metadataOf } from "../opencode/src/cleanup-tool.ts"
 import { type LandAuthorization, type LandDeps, type LandOutcome, type LandParams, landPullRequest } from "../opencode/src/land.ts"
 import { LAND_ACTION, LAND_INPUT, LAND_OUTPUT, landDescription, landOutput } from "../opencode/src/land-tool.ts"
@@ -29,7 +35,12 @@ export type PiLandDeps = {
   land?: Omit<LandDeps, "cwd" | "signal" | "authorize" | "gitlabHosts">
   /** The user settings file whose `delivery` key may name GitLab hosts; a host passes none, so the default path is read. */
   settingsPath?: string
+  /** pi's event bus, where a running autopilot answers before the confirmation dialog. */
+  events?: ExtensionAPI["events"]
 }
+
+/** The session and bus the autopilot is asked through. */
+export type AutopilotAsk = { events: ExtensionAPI["events"] | undefined; sessionID: string | undefined }
 
 /** A forge write the user did not confirm; the call refuses with `reason` and nothing written. */
 export class LandUnconfirmed extends Error {
@@ -60,10 +71,20 @@ export function confirmation(request: LandAuthorization, writes: string): { titl
  * UI to ask, or when the user declines or the call is stopped while asking, it is refused. With
  * `confirm` off (`"delivery": {"confirm": false}` in the user settings) every write goes ahead unasked.
  */
-export function authorizer(ctx: Pick<ExtensionContext, "hasUI" | "ui">, signal: AbortSignal | undefined, confirm = true) {
+export function authorizer(ctx: Pick<ExtensionContext, "hasUI" | "ui">, signal: AbortSignal | undefined, confirm = true, autopilot?: AutopilotAsk) {
   return async (request: LandAuthorization): Promise<void> => {
     const writes = forgeWrites(request)
     if (writes === null || !confirm) return
+    if (autopilot?.sessionID !== undefined) {
+      const decision = await autopilotDecision(autopilot.events, {
+        sessionID: autopilot.sessionID,
+        action: LAND_ACTION,
+        resources: [`${request.resource}@${request.head}`],
+        facts: { merge: request.merge, setupAutoDelete: request.setupAutoDelete, approvalVerified: request.approvalVerified, checksVerified: request.checksVerified },
+      })
+      if (decision.effect === "allow") return
+      if (decision.effect === "deny") throw new LandUnconfirmed(`autopilot: ${decision.message}; nothing was merged or written`)
+    }
     if (!ctx.hasUI) {
       throw new LandUnconfirmed(
         `confirmation: observed no UI to ask whether to ${writes}, expected a session that can ask the user; pi's delivery_land writes to the forge only after the user confirms, so land it from an interactive session; nothing was merged or written`,
@@ -83,15 +104,16 @@ export function authorizer(ctx: Pick<ExtensionContext, "hasUI" | "ui">, signal: 
 /** One land in the session at `ctx.cwd`, in the host-neutral result form. */
 export async function runLand(
   params: LandParams,
-  ctx: Pick<ExtensionContext, "cwd" | "hasUI" | "ui">,
+  ctx: Pick<ExtensionContext, "cwd" | "hasUI" | "ui"> & { sessionManager?: Pick<ExtensionContext["sessionManager"], "getSessionId"> },
   signal: AbortSignal | undefined,
   deps: PiLandDeps = {},
   gitlabHosts: readonly string[] = [],
   confirm = true,
 ): Promise<NeutralToolResult> {
+  const autopilot: AutopilotAsk = { events: deps.events, sessionID: ctx.sessionManager?.getSessionId() }
   let outcome: LandOutcome
   try {
-    outcome = await landPullRequest(params, { ...deps.land, cwd: ctx.cwd, gitlabHosts, signal, authorize: authorizer(ctx, signal, confirm) })
+    outcome = await landPullRequest(params, { ...deps.land, cwd: ctx.cwd, gitlabHosts, signal, authorize: authorizer(ctx, signal, confirm, autopilot) })
   } catch (error) {
     if (!(error instanceof LandUnconfirmed)) throw error
     outcome = { ok: false, reason: error.reason, text: `delivery_land refused: ${error.reason}` }
@@ -120,5 +142,5 @@ export function landTool(deps: PiLandDeps = {}): LandTool {
 }
 
 export default function deliveryLand(pi: ExtensionAPI): void {
-  pi.registerTool(landTool())
+  pi.registerTool(landTool({ events: pi.events }))
 }

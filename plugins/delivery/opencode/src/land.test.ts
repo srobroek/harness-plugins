@@ -3088,10 +3088,34 @@ describe("delivery_land approval and checks preconditions", () => {
         head: HEAD_OID,
         merge: "squash",
         setupAutoDelete: false,
+        approvalVerified: false,
+        checksVerified: false,
       },
     ])
     expect(calls.some((call) => merged(call.argv))).toBe(false)
     expect(readdirSync(receipts)).toEqual([])
+  })
+
+  test("authorize is told which preconditions were read for the head", async () => {
+    const { canonical, receipts } = repository()
+    mkdirSync(join(canonical, ".beads"))
+    const { run } = runner({ ...open, approval: approvedReview(HEAD_OID), checks: greenChecks }, canonical)
+    const seen: unknown[] = []
+    await landPullRequest(
+      { pr: 470, ...REVIEWED, requireApproval: true, requireGreenChecks: true },
+      {
+        run,
+        cwd: canonical,
+        now: () => NOW,
+        receiptsDirectory: receipts,
+        env: {},
+        authorize: async (request) => {
+          seen.push(request)
+          throw new Error("rejected")
+        },
+      },
+    ).catch(() => undefined)
+    expect(seen).toEqual([expect.objectContaining({ approvalVerified: true, checksVerified: true })])
   })
 })
 

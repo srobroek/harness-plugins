@@ -18,7 +18,7 @@
  * pending receipts is never dropped to stay under {@link MAX_CLONES}. An update refuses, and leaves
  * the file as it is, when the file exists but cannot be read or parsed.
  */
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { withLease } from "@srobroek/opencode-lib/lease-lock"
 import { listLandings } from "@srobroek/opencode-lib/worktree-claims"
