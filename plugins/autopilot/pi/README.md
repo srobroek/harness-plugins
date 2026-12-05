@@ -99,11 +99,16 @@ Each tick carries a token and the session that the run is bound to. After
 end that automation, and the resume prompt names the old automation for
 deletion.
 
-A stop first moves the run to `stopping`, and the plugin then writes
+A tick that decides to stop does the stop itself, so a failed delivery of the
+stop prompt cannot leave the run `running` with no ticks. A stop first moves the
+run to `stopping`, and the plugin then writes
 `summary.md` and the handoff bead. If either write fails, the run stays
 `stopping`. The next tick or status call retries the missing one. The plugin
 looks up the handoff bead by title before it creates one, so it never creates
 two. When that lookup fails, the plugin creates nothing and retries later.
+A stop can fail three times in a row with the same error. The plugin then logs
+a blocker and ends the ticks with a "stop failed" prompt to the lead. The run
+stays `stopping` with its hooks armed until a manual `stop` call finishes it.
 
 ## Tools
 
@@ -285,7 +290,9 @@ when its diff is empty or its changed-file count differs from the `changed_files
 that GitHub reports (a rename counts once, as `git diff --name-status -M`
 lists it). Each status call resolves the newest 20 reviews and the next 25
 pointers after a cursor kept in plugin storage, so every deadline is enforced
-over successive calls. Before any reviewer
+over successive calls. A stop, or a resume under another session, interrupts
+the reviewers that are still running, since nothing polls their deadline after
+that. Before any reviewer
 exists the call creates claim files (`pr-<pr>@<sha>` and `head-<sha>`) in
 `<git common dir>/opencode-scratch/autopilot/review-claims/`, with the same
 create-exclusive link the run state uses. They are released only when the start
