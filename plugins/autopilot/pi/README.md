@@ -137,6 +137,19 @@ fixed fields are:
 - allow
 - ledger
 
+A budget change needs the run to belong to the caller's lineage: its lead, or a
+session under it. A change through `autopilot_status` drops the in-memory
+`delivery_land` merge grant, which the pi table in this file describes. Autopilot
+journals the drop. To keep the grant, the user types the change in the lead
+session's terminal UI. The command takes one budget flag and nothing else:
+
+- `/autopilot --for <duration>`
+- `/autopilot --until-time HH:MM`
+- `/autopilot --until <text>`
+
+That moves the grant to the new deadline. Neither path revives a grant whose
+deadline is over.
+
 `autopilot_log` appends one validated journal entry. Each entry has one of
 these types:
 

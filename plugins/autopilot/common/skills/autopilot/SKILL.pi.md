@@ -143,6 +143,9 @@ the `/autopilot` command line in this terminal. A grant given only in the setup
 answers, or a resumed run, does not cover it. Any other land is refused and
 logged; park that item.
 
+A budget change through `autopilot_status` drops that merge grant. Only the
+user's own `/autopilot --for <duration>` in the terminal keeps it.
+
 When the tool says merged, report the merge. The
 tool re-reads the PR to confirm the merge. A deployment (stack create, update or delete) needs
 `--allow deploy`.

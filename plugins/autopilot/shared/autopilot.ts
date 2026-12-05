@@ -301,6 +301,12 @@ export function applySetup(options: RunOptions, setup: StatusInput["setup"]): Ru
 }
 
 /** The setup fields of `setup` that differ from a running run's armed `options`; those may not change mid-run. */
+/** Whether a `/autopilot` command line names only a budget change: `--for`, `--until-time` or `--until`, and nothing else. */
+export function budgetOnly(options: RunOptions): boolean {
+  const budget = options.forMs !== undefined || options.untilTime !== undefined || options.until !== undefined
+  return budget && options.scope === undefined && options.full === undefined && options.allow === undefined && options.lanes === undefined
+}
+
 export function fixedSetupChanges(options: RunOptions, setup: NonNullable<StatusInput["setup"]>): string[] {
   const sameSet = (a: readonly string[], b: readonly string[]) => [...new Set(a)].sort().join() === [...new Set(b)].sort().join()
   const changed: Array<[string, boolean]> = [
@@ -647,7 +653,10 @@ export class Autopilot {
     if (root === undefined) return "autopilot: not a git repository; the run directory lives under the git common dir."
     switch (invocation.kind) {
       case "start": {
-        if (this.armed.has(sessionID)) return "autopilot: this session already has a run; use /autopilot stop first."
+        if (this.armed.has(sessionID)) {
+          if (budgetOnly(invocation.options)) return this.#extendFromCommand(sessionID, invocation.options, attended)
+          return "autopilot: this session already has a run; use /autopilot stop first, or change its budget with only --for, --until-time or --until."
+        }
         if (invocation.options.allow?.includes("self-review") && this.host.reviews === undefined) return `autopilot: ${NO_SELF_REVIEW}`
         const now = this.#now()
         const runId = runIdFor(now)
@@ -773,8 +782,9 @@ export class Autopilot {
     // A tick for a run this instance no longer arms (stopped, or resumed elsewhere) ends its automation.
     if (!dir && input.action === "tick") return { done: true, stale: `run ${input.run ?? "?"} is not armed; this automation ends here` }
     if (!dir) return { error: "no autopilot run for this session; start one with /autopilot" }
+    const owned = input.action === "arm" && input.setup !== undefined ? await this.#owns(sessionID, dir) : true
     try {
-      return await this.#exclusive(dir, () => this.#statusLocked(dir, input))
+      return await this.#exclusive(dir, () => this.#statusLocked(dir, input, owned))
     } catch (error) {
       if (error instanceof RunLockBusy) return { error: `run lock busy: ${error.message}; try again on the next tick` }
       if (!(error instanceof RunFileError)) throw error
@@ -800,7 +810,13 @@ export class Autopilot {
     }
   }
 
-  async #statusLocked(dir: RunDir, input: StatusInput): Promise<Record<string, unknown>> {
+  /** Whether the run in `dir` belongs to the lineage of `sessionID`: its lead is the session or an ancestor. */
+  async #owns(sessionID: string, dir: RunDir): Promise<boolean> {
+    const lead = [...this.armed].find(([, armed]) => armed.runId === dir.runId && armed.root === dir.root)?.[0]
+    return lead !== undefined && (await this.#lineage(sessionID)) === lead
+  }
+
+  async #statusLocked(dir: RunDir, input: StatusInput, owned: boolean): Promise<Record<string, unknown>> {
     const state = dir.readState()
     if (!state) return { error: "no autopilot run for this session; start one with /autopilot" }
     const action = input.action ?? "status"
@@ -808,7 +824,7 @@ export class Autopilot {
       const stale = staleTick(state, input)
       if (stale !== undefined) return { done: true, stale }
     }
-    if (action === "arm") return this.#armRun(dir, state, input)
+    if (action === "arm") return this.#armRun(dir, state, input, owned)
     if (state.phase === "stopped") return { done: true, stopped: state.stopReason, summary: dir.summaryPath }
     if (state.phase === "stopping") return this.#finishStop(dir, state)
     if (action === "stop") return this.#beginStop(dir, state, input.reason ?? "stop requested")
@@ -846,35 +862,9 @@ export class Autopilot {
     return { ...out, prompt: tickPrompt(result) }
   }
 
-  async #armRun(dir: RunDir, state: RunState, input: StatusInput): Promise<Record<string, unknown>> {
+  async #armRun(dir: RunDir, state: RunState, input: StatusInput, owned: boolean): Promise<Record<string, unknown>> {
     const timer = this.host.profile.ticks === "timer"
-    if (state.phase === "running") {
-      const extended = await this.#extendRun(dir, state, input.setup)
-      if ("error" in extended) return extended
-      let current = extended.state
-      if (extended.changed) this.#armLandGrant(current)
-      const budget = extended.changed ? { deadline: current.deadline === undefined ? null : new Date(current.deadline).toISOString(), until: current.options.until ?? null } : {}
-      if (timer) {
-        if (current.tick.kind !== "fallback" || current.tick.token === undefined)
-          current = await dir.writeState(current, { ...current, tick: { kind: "fallback", token: current.tick.token ?? randomUUID() } })
-        this.#startFallback(current.sessionID, current.tick.token)
-        return { ok: true, phase: "running", tick: "timer", every: TICK_MS, ...budget }
-      }
-      if (input.automation_id || current.tick.token === undefined)
-        current = await dir.writeState(current, {
-          ...current,
-          tick: { ...current.tick, token: current.tick.token ?? randomUUID(), ...(input.automation_id ? { kind: "automation" as const, automationId: input.automation_id } : {}) },
-        })
-      return {
-        ok: true,
-        phase: "running",
-        ...budget,
-        automation: automationRequest(current.runId, current.deadline, bindingOf(current)),
-        ...(extended.changed && current.tick.automationId
-          ? { next: `The budget changed: delete the tick automation ${current.tick.automationId}, create this one, then call autopilot_status with action "arm" and its automation_id.` }
-          : {}),
-      }
-    }
+    if (state.phase === "running") return this.#rearmRunning(dir, state, input, owned)
     if (state.phase !== "setup") return { error: `run is ${state.phase}` }
     const options = applySetup(state.options, input.setup)
     if ("error" in options) return options
@@ -908,6 +898,47 @@ export class Autopilot {
       ping: first.ping,
       automation: automationRequest(armed.runId, deadline, bindingOf(armed)),
       next: 'Create the automation with tools.opencode.automation_create(automation), then call autopilot_status with action "arm" and automation_id. If creation fails, call action "fallback". No questions from now on.',
+    }
+  }
+
+  /**
+   * `arm` through the tool on a running run: rebinds its ticks and may change the budget, which needs the run to
+   * belong to the caller's lineage. The model tool may extend the budget but never the merge grant the user typed
+   * in the terminal, so a change drops the delivery_land grant.
+   */
+  async #rearmRunning(dir: RunDir, state: RunState, input: StatusInput, owned: boolean): Promise<Record<string, unknown>> {
+    if (input.setup !== undefined && !owned)
+      return { error: `run ${state.runId} does not belong to this session's lineage; only its lead or a session under it can change its budget` }
+    const extended = await this.#extendRun(dir, state, input.setup)
+    if ("error" in extended) return extended
+    let current = extended.state
+    const dropped = extended.changed && this.#dropLandGrant(dir, current, "the budget changed through autopilot_status, not the /autopilot command")
+    const budget = extended.changed
+      ? {
+          deadline: current.deadline === undefined ? null : new Date(current.deadline).toISOString(),
+          until: current.options.until ?? null,
+          ...(dropped ? { merge: "the delivery_land merge grant was dropped; only /autopilot in this session's terminal can extend it" } : {}),
+        }
+      : {}
+    if (this.host.profile.ticks === "timer") {
+      if (current.tick.kind !== "fallback" || current.tick.token === undefined)
+        current = await dir.writeState(current, { ...current, tick: { kind: "fallback", token: current.tick.token ?? randomUUID() } })
+      this.#startFallback(current.sessionID, current.tick.token)
+      return { ok: true, phase: "running", tick: "timer", every: TICK_MS, ...budget }
+    }
+    if (input.automation_id || current.tick.token === undefined)
+      current = await dir.writeState(current, {
+        ...current,
+        tick: { ...current.tick, token: current.tick.token ?? randomUUID(), ...(input.automation_id ? { kind: "automation" as const, automationId: input.automation_id } : {}) },
+      })
+    return {
+      ok: true,
+      phase: "running",
+      ...budget,
+      automation: automationRequest(current.runId, current.deadline, bindingOf(current)),
+      ...(extended.changed && current.tick.automationId
+        ? { next: `The budget changed: delete the tick automation ${current.tick.automationId}, create this one, then call autopilot_status with action "arm" and its automation_id.` }
+        : {}),
     }
   }
 
@@ -970,6 +1001,67 @@ export class Autopilot {
   }
 
   /**
+   * `/autopilot --for|--until-time|--until` on a session whose run is running: the user changes its budget without
+   * stopping it. Only this path keeps the delivery_land merge grant, and only when the command came from this
+   * session's terminal (`attended`) and the grant had not yet ended.
+   */
+  async #extendFromCommand(sessionID: string, options: RunOptions, attended: boolean): Promise<string> {
+    const dir = this.#dirFor(sessionID, undefined)
+    if (!dir) return "autopilot: no run in this session."
+    const setup: NonNullable<StatusInput["setup"]> = {
+      ...(options.forMs !== undefined ? { for: `${Math.round(options.forMs / 1000)}s` } : {}),
+      ...(options.untilTime !== undefined ? { until_time: options.untilTime } : {}),
+      ...(options.until !== undefined ? { until: options.until } : {}),
+    }
+    const before = this.#now()
+    const extended = await this.#exclusive(dir, async () => {
+      const state = dir.readState()
+      if (state?.phase !== "running") return { error: `run ${dir.runId} is ${state?.phase ?? "missing"}, not running; its budget can change only while it runs` }
+      const result = await this.#extendRun(dir, state, setup)
+      if (!("error" in result) && result.changed) this.#extendLandGrant(dir, result.state, attended, before)
+      return result
+    })
+    if ("error" in extended) return `autopilot: ${extended.error}`
+    const state = extended.state
+    if (!extended.changed) return `autopilot: run ${state.runId} already has that budget; nothing changed.`
+    const deadline = state.deadline === undefined ? "none" : new Date(state.deadline).toISOString()
+    const merge = this.#landGrants.get(sessionID)?.runId === state.runId ? " The delivery_land merge grant now runs to the new deadline." : ""
+    const next =
+      this.host.profile.ticks === "timer"
+        ? "The timer ticks go on."
+        : `Delete the tick automation${state.tick.automationId ? ` ${state.tick.automationId}` : ""}, create tools.opencode.automation_create(${JSON.stringify(automationRequest(state.runId, state.deadline, bindingOf(state)))}), then call autopilot_status with action "arm" and its automation_id.`
+    return `Autopilot run ${state.runId} budget changed: deadline ${deadline}, until ${JSON.stringify(state.options.until ?? "")}.${merge} ${next}`
+  }
+
+  /** Drop the session's delivery_land grant for this run, journaling why; whether there was one to drop. */
+  #dropLandGrant(dir: RunDir, state: RunState, why: string): boolean {
+    const grant = this.#landGrants.get(state.sessionID)
+    if (grant === undefined || grant.runId !== state.runId) return false
+    this.#landGrants.delete(state.sessionID)
+    dir.append({ ts: new Date(this.#now()).toISOString(), type: "action", summary: `delivery_land merge grant dropped: ${why}` })
+    return true
+  }
+
+  /**
+   * Carry a budget change the user typed as `/autopilot` in this session's terminal into the delivery_land grant:
+   * a live grant takes the new deadline. A grant whose deadline has passed stays dead, and a change that did not
+   * come from the terminal (`attended` false) drops it.
+   */
+  #extendLandGrant(dir: RunDir, state: RunState, attended: boolean, before: number): void {
+    const grant = this.#landGrants.get(state.sessionID)
+    if (grant === undefined || grant.runId !== state.runId) return
+    if (!attended) {
+      this.#dropLandGrant(dir, state, "the budget change did not come from this session's terminal")
+      return
+    }
+    if (!grant.armed || (grant.deadline !== undefined && before >= grant.deadline)) {
+      this.#dropLandGrant(dir, state, "its budget had already ended, and an ended grant is not revived")
+      return
+    }
+    this.#armLandGrant(state)
+  }
+
+  /**
    * delivery_land's question before its merge dialog on pi. Outside a run the answer is `none` and the tool asks
    * the user. In a run it is `allow` only for the run this process started in the same session from its own
    * terminal with `--allow merge` (the in-memory grant), while that run is running and within its budget, and only
@@ -988,7 +1080,8 @@ export class Autopilot {
           this.#warn("could not journal a denied delivery_land", { run: dir.runId, error: errorText(error) })
         }
       }
-      return { effect: "deny", message: `autopilot refused delivery_land of ${asked} while the run is unattended: ${why}; logged as a blocker for the user` }
+      const runId = dirs.length === 1 ? dirs[0]?.runId : undefined
+      return { effect: "deny", message: `autopilot refused delivery_land of ${asked} while the run is unattended: ${why}; logged as a blocker for the user`, ...(runId ? { runId } : {}) }
     }
     if ("unknown" in outcome) return deny(outcome.unknown, "the session lineage could not be read")
     const { running } = outcome
@@ -999,9 +1092,9 @@ export class Autopilot {
       running.dir.append({ ts: new Date(this.#now()).toISOString(), type: "action", summary: "delivery_land merge allowed under --allow merge", evidence: asked })
     } catch (error) {
       // An allow that cannot be journaled is not given: the record is what the user reviews.
-      return { effect: "deny", message: `autopilot could not journal the delivery_land merge of ${asked} (${errorText(error)})` }
+      return { effect: "deny", message: `autopilot could not journal the delivery_land merge of ${asked} (${errorText(error)})`, runId: running.dir.runId }
     }
-    return { effect: "allow" }
+    return { effect: "allow", runId: running.dir.runId }
   }
 
   /** Why the run does not cover `request`, or undefined when its in-memory grant does. */

@@ -410,7 +410,7 @@ describe("delivery_land merges asked on the event bus", () => {
   test("allow: --allow merge typed in this session's terminal covers a verified merge of one exact head, journaled", async () => {
     const setup = await start()
     await run(setup, "--for 2h --allow merge", TERMINAL)
-    expect(await ask(setup)).toEqual({ effect: "allow" })
+    expect(await ask(setup)).toEqual({ effect: "allow", runId: expect.any(String) })
     expect(journal().some((entry) => entry.summary === "delivery_land merge allowed under --allow merge" && entry.evidence === `github.com/owner/repo#17@${HEAD}`)).toBe(true)
   })
 
@@ -449,7 +449,7 @@ describe("delivery_land merges asked on the event bus", () => {
     expect(await ask(setup, { setupAutoDelete: true })).toMatchObject({ effect: "deny", message: expect.stringContaining("deletion-on-merge") })
     expect(await ask(setup, { checksVerified: false })).toMatchObject({ effect: "deny", message: expect.stringContaining("requireGreenChecks") })
     expect(await ask(setup, { approvalVerified: false })).toMatchObject({ effect: "deny", message: expect.stringContaining("requireApproval") })
-    expect(await ask(setup)).toEqual({ effect: "allow" })
+    expect(await ask(setup)).toEqual({ effect: "allow", runId: expect.any(String) })
   })
 
   test("wrong head: a head that is not one full commit id is refused", async () => {
@@ -469,12 +469,68 @@ describe("delivery_land merges asked on the event bus", () => {
     now += 61 * 60 * 1000
     expect(await ask(setup)).toMatchObject({ effect: "deny", message: expect.stringContaining("budget ended at 2026-12-05T12:00:00.000Z") })
 
-    // A re-arm that extends the budget extends the grant with it.
-    expect(await tool(setup, "autopilot_status", { action: "arm", setup: { for: "1h" } }).then((out) => out.details)).toMatchObject({ ok: true, deadline: "2026-12-05T13:01:00.000Z" })
-    expect((await ask(setup)).effect).toBe("allow")
-
     await command(setup, "stop", TERMINAL)
     expect(await ask(setup)).toMatchObject({ effect: "deny", message: expect.stringContaining("not started with --allow merge") })
+  })
+
+  test("a budget change the user types as /autopilot in this terminal carries the merge grant to the new deadline", async () => {
+    let now = Date.parse("2026-12-05T10:00:00Z")
+    const setup = await start(LEAD, fileStorage(agentStore), () => now)
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    now += 90 * 60 * 1000
+    const said = await command(setup, "--for 2h", TERMINAL)
+    expect(said).toContain("deadline 2026-12-05T13:30:00.000Z")
+    expect(said).toContain("merge grant now runs to the new deadline")
+    now += 60 * 60 * 1000
+    expect((await ask(setup)).effect).toBe("allow")
+    // Any other field on the command line is not a budget change.
+    expect(await command(setup, "--for 2h --allow merge", TERMINAL)).toContain("already has a run")
+  })
+
+  test("a budget change through the model tool extends the run but drops the merge grant", async () => {
+    let now = Date.parse("2026-12-05T10:00:00Z")
+    const setup = await start(LEAD, fileStorage(agentStore), () => now)
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    now += 30 * 60 * 1000
+    const rearmed = (await tool(setup, "autopilot_status", { action: "arm", setup: { for: "4h" } })).details
+    expect(rearmed).toMatchObject({ ok: true, deadline: "2026-12-05T14:30:00.000Z", merge: expect.stringContaining("dropped") })
+    expect(await ask(setup)).toMatchObject({ effect: "deny", message: expect.stringContaining("not started with --allow merge") })
+    expect(journal().some((entry) => entry.summary.startsWith("delivery_land merge grant dropped"))).toBe(true)
+    // A later terminal extension does not bring it back either.
+    await command(setup, "--for 4h", TERMINAL)
+    expect((await ask(setup)).effect).toBe("deny")
+  })
+
+  test("a budget change over RPC, or after the grant ended, extends the run and leaves the grant dead", async () => {
+    let now = Date.parse("2026-12-05T10:00:00Z")
+    const rpc = await start(LEAD, fileStorage(agentStore), () => now)
+    await run(rpc, "--for 2h --allow merge", TERMINAL)
+    expect(await command(rpc, "--for 4h", { ...LEAD, hasUI: true, mode: "rpc" })).not.toContain("merge grant now runs")
+    expect((await ask(rpc)).effect).toBe("deny")
+    await command(rpc, "stop", TERMINAL)
+    await tool(rpc, "autopilot_status", { action: "stop" })
+
+    await run(rpc, "--for 2h --allow merge", TERMINAL)
+    now += 121 * 60 * 1000
+    expect((await ask(rpc)).effect).toBe("deny")
+    const said = await command(rpc, "--for 2h", TERMINAL)
+    expect(said).toContain("budget changed")
+    expect(said).not.toContain("merge grant now runs")
+    expect(await ask(rpc)).toMatchObject({ effect: "deny", message: expect.stringContaining("not started with --allow merge") })
+  })
+
+  test("a budget change needs the run to belong to the caller's lineage", async () => {
+    const setup = await start(LEAD, fileStorage(agentStore))
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    const runId = (JSON.parse(readFileSync(join(latest(), "state.json"), "utf8")) as { runId: string }).runId
+    const before = (JSON.parse(readFileSync(join(latest(), "state.json"), "utf8")) as { deadline?: number }).deadline
+    const foreign = (await tool(setup, "autopilot_status", { action: "arm", run: runId, setup: { for: "8h" } }, OTHER)).details
+    expect(foreign.error as string).toContain("does not belong to this session's lineage")
+    expect((JSON.parse(readFileSync(join(latest(), "state.json"), "utf8")) as { deadline?: number }).deadline).toBe(before)
+    expect((await ask(setup)).effect).toBe("allow")
+    // A child of the lead is in its lineage, and as the model tool its change drops the grant.
+    expect((await tool(setup, "autopilot_status", { action: "arm", run: runId, setup: { for: "8h" } }, CHILD)).details).toMatchObject({ ok: true })
+    expect((await ask(setup)).effect).toBe("deny")
   })
 
   test("a resumed run's grants come from its state file, so they never cover delivery_land", async () => {
