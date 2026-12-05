@@ -2571,6 +2571,7 @@ function panelHints(question, single, editing) {
   return own === "" ? shared : `${own} \xB7 ${shared}`;
 }
 var plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+var EDIT_KEYS = new Set(["escape", "ctrl+s", "ctrl+enter", "enter", "shift+enter", "tab", "up", "down"]);
 var codeLines = (code) => code.split(`
 `).map((line) => `  ${line}`);
 
@@ -2611,6 +2612,9 @@ class ParleyPanel {
         this.refresh();
     }, 1000);
     this.#timer.unref?.();
+  }
+  get editing() {
+    return this.#editing !== undefined;
   }
   get focused() {
     return this.#focused;
@@ -2774,6 +2778,19 @@ class ParleyPanel {
     const candidates = question.kind === "tags" ? [...question.config?.suggestions ?? []] : this.host.findPaths(text);
     this.#suggestions = rankPaths(completionQuery(text).query, candidates.filter((candidate) => question.kind === "tags" || acceptsPath(question, candidate)));
     this.#selected = 0;
+  }
+  editorUses(data, keybindings) {
+    if (!this.#editing)
+      return false;
+    const key = keyName(this.kit.parseKey, data);
+    if (key !== undefined && EDIT_KEYS.has(key))
+      return true;
+    if (![...data].some((char) => (char.codePointAt(0) ?? 0) < 32 || char === "\x7F"))
+      return true;
+    const manager = keybindings;
+    if (typeof manager?.matches !== "function" || typeof manager.getResolvedBindings !== "function")
+      return true;
+    return Object.keys(manager.getResolvedBindings()).some((id) => id.startsWith("tui.editor.") && manager.matches?.(data, id) === true);
   }
   handleInput(data) {
     const key = keyName(this.kit.parseKey, data);
@@ -3325,10 +3342,15 @@ class PanelPlaceholder {
     return [];
   }
   handleInput(data) {
-    if (this.panel.handleInput(data))
+    const action = viewportAction(this.keybindings, data);
+    const editing = this.panel.editorUses(data, this.keybindings) || this.panel.editing && action === undefined;
+    if (editing || !this.panel.editing && this.panel.handleInput(data)) {
+      if (editing)
+        this.panel.handleInput(data);
       return;
+    }
     const viewport = this.viewport;
-    switch (viewportAction(this.keybindings, data)) {
+    switch (action) {
       case "top":
         return viewport.scrollToTop?.();
       case "bottom":

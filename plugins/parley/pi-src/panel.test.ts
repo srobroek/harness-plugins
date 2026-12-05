@@ -691,6 +691,38 @@ describe("panel surface", () => {
     expect(scrolls).toEqual(["top"])
   })
 
+  test("with an answer editor open, ctrl+home scrolls the transcript and typed text stays in the editor", async () => {
+    const terminal = new Proxy({ columns: 80, rows: 24, kittyProtocolActive: false } as Record<string, unknown>, {
+      get: (target, key: string) => (key in target ? target[key] : () => {}),
+    })
+    const tui = new piTui.TuiAltScreen(terminal as never)
+    const scrolls: string[] = []
+    tui.scrollToTop = () => scrolls.push("top")
+    const { parley, round: asked } = await open([name])
+    let placeholder: piTui.Component | undefined
+    const ui = {
+      custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: undefined) => void) => piTui.Component) =>
+        new Promise(() => {
+          placeholder = factory(tui, plain, piTui.getKeybindings(), () => {})
+          tui.setFocus(placeholder)
+        }),
+    }
+    const round = () => {
+      const live = parley.rounds.get(asked.id)
+      return live ? view(live) : undefined
+    }
+    surfaceFrom(piTui)?.open(ui, { ...request([]), host: { ...request([]).host, round } })
+    await tick()
+    const panel = (placeholder as unknown as { panel: { editing: boolean; render(width: number): string[] } }).panel
+    placeholder?.handleInput?.("e")
+    expect(panel.editing).toBe(true)
+    for (const char of "svc") placeholder?.handleInput?.(char)
+    placeholder?.handleInput?.("\x1b[1;5H")
+    expect(scrolls).toEqual(["top"])
+    expect(panel.editing).toBe(true)
+    expect(panel.render(80).join("\n")).toContain("svc")
+  })
+
   test("viewportAction reads only the transcript keys the panel leaves alone", () => {
     const keybindings = piTui.getKeybindings()
     expect(viewportAction(keybindings, "\x1b[1;5H")).toBe("top")

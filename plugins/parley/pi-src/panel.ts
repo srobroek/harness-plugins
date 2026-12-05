@@ -196,6 +196,9 @@ export function panelHints(question: Question | undefined, single: boolean, edit
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`
 
+/** The keys the panel reads itself while an answer or note editor is open. */
+const EDIT_KEYS = new Set(["escape", "ctrl+s", "ctrl+enter", "enter", "shift+enter", "tab", "up", "down"])
+
 const codeLines = (code: string) => code.split("\n").map((line) => `  ${line}`)
 
 export class ParleyPanel implements Component, Focusable {
@@ -246,6 +249,10 @@ export class ParleyPanel implements Component, Focusable {
     this.#timer.unref?.()
   }
 
+  /** Whether an answer or note editor is open. */
+  get editing() {
+    return this.#editing !== undefined
+  }
   get focused() {
     return this.#focused
   }
@@ -420,6 +427,21 @@ export class ParleyPanel implements Component, Focusable {
   }
 
   // Input
+
+  /**
+   * Whether an open answer or note editor uses `data`: typed text, the editor's own bindings (`tui.editor.*` in
+   * `keybindings`) and the panel's editing keys. False when no editor is open.
+   */
+  editorUses(data: string, keybindings: unknown): boolean {
+    if (!this.#editing) return false
+    const key = keyName(this.kit.parseKey, data)
+    if (key !== undefined && EDIT_KEYS.has(key)) return true
+    // Typed or pasted text, which holds no control characters.
+    if (![...data].some((char) => (char.codePointAt(0) ?? 0) < 32 || char === "\u007f")) return true
+    const manager = keybindings as Partial<Keybindings & { getResolvedBindings(): Record<string, unknown> }> | undefined
+    if (typeof manager?.matches !== "function" || typeof manager.getResolvedBindings !== "function") return true
+    return Object.keys(manager.getResolvedBindings()).some((id) => id.startsWith("tui.editor.") && manager.matches?.(data, id) === true)
+  }
 
   /** Handles a key; false when the panel has no use for it, so the surface may pass it on. */
   handleInput(data: string): boolean {
@@ -1025,10 +1047,15 @@ export class PanelPlaceholder implements Component, Focusable {
     return []
   }
   handleInput(data: string) {
-    // The panel's own keys come first; only a key it has no use for reaches the transcript.
-    if (this.panel.handleInput(data)) return
+    const action = viewportAction(this.keybindings, data)
+    // An open editor keeps every key it uses; a transcript key it ignores scrolls the transcript.
+    const editing = this.panel.editorUses(data, this.keybindings) || (this.panel.editing && action === undefined)
+    if (editing || (!this.panel.editing && this.panel.handleInput(data))) {
+      if (editing) this.panel.handleInput(data)
+      return
+    }
     const viewport = this.viewport
-    switch (viewportAction(this.keybindings, data)) {
+    switch (action) {
       case "top":
         return viewport.scrollToTop?.()
       case "bottom":
