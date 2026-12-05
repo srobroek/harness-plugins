@@ -240,6 +240,10 @@ export type LandAuthorization = {
   /** The merge method, or null when the request is already MERGED and nothing is merged. */
   merge: MergeMethod | null
   setupAutoDelete: boolean
+  /** Whether an approval artifact for `head` was read from the forge (`requireApproval`); a failed read refuses before authorization. */
+  approvalVerified: boolean
+  /** Whether every check on `head` was read as passing (`requireGreenChecks`); a failed read refuses before authorization. */
+  checksVerified: boolean
 }
 
 /**
@@ -1572,6 +1576,8 @@ export async function landPullRequest(params: LandParams, deps: LandDeps = {}): 
     head,
     merge: alreadyMerged ? null : landMethod,
     setupAutoDelete: params.setupAutoDelete === true,
+    approvalVerified: preconditions.approval !== undefined,
+    checksVerified: preconditions.checks !== undefined,
   })
 
   const notes: string[] = []

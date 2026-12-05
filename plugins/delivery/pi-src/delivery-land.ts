@@ -65,18 +65,20 @@ export function confirmation(request: LandAuthorization, writes: string): { titl
 
 /**
  * The autopilot question of one call. The bus is the pi process's own: a subagent runs in its own process and
- * cannot answer here, and no file or environment variable takes part.
+ * cannot answer here, and no file or environment variable takes part. Whether the landing verified an approval
+ * and green checks comes from the landing's own forge reads (`LandAuthorization`), never from the call's flags.
  */
-export type AutopilotAsk = { events: AuthorizeEvents | undefined; sessionID: string; approvalVerified: boolean; checksVerified: boolean }
+export type AutopilotAsk = { events: AuthorizeEvents | undefined; sessionID: string }
 
 /**
- * The authorization of one call. A grant from `delivery_approve` that covers the write lets it go ahead
- * unasked, and is used up. Then a running autopilot answers on the event bus: it allows a merge the run
- * started from this session's terminal with `--allow merge` covers, and denies anything else in a run, with
- * no dialog either way. Otherwise the user must confirm in pi's terminal UI: a dialog answered over
- * RPC (how a subagent runs) cannot be proven to be a person, so it is refused like a session without a
- * UI, as is a decline or a stop while asking. With `confirm` off (`"delivery": {"confirm": false}` in
- * the user settings) every write goes ahead unasked.
+ * The authorization of one call. A running autopilot answers first, on the event bus: it allows a merge the run
+ * started from this session's terminal with `--allow merge` covers, and denies anything else in a run, with no
+ * dialog either way. Inside a run that comes before both exemptions below, so neither `confirm: false` nor a
+ * `delivery_approve` grant gets a write past the run's policy. With no run, a grant from `delivery_approve` that
+ * covers the write lets it go ahead unasked, and is used up. Otherwise the user must confirm in pi's terminal UI:
+ * a dialog answered over RPC (how a subagent runs) cannot be proven to be a person, so it is refused like a
+ * session without a UI, as is a decline or a stop while asking. With `confirm` off (`"delivery": {"confirm": false}`
+ * in the user settings) every write outside a run goes ahead unasked.
  */
 export function authorizer(
   ctx: Pick<ExtensionContext, "hasUI" | "ui" | "mode">,
@@ -90,12 +92,7 @@ export function authorizer(
 ) {
   return async (request: LandAuthorization): Promise<void> => {
     const writes = forgeWrites(request)
-    if (writes === null || !confirm) return
-    const grant = approvals.redeem(request)
-    if (grant !== undefined) {
-      redeemed?.(grant)
-      return
-    }
+    if (writes === null) return
     if (autopilot !== undefined) {
       const decision = await autopilotDecision(autopilot.events, {
         sessionID: autopilot.sessionID,
@@ -104,11 +101,17 @@ export function authorizer(
         head: request.head,
         merge: request.merge,
         setupAutoDelete: request.setupAutoDelete,
-        approvalVerified: autopilot.approvalVerified,
-        checksVerified: autopilot.checksVerified,
+        approvalVerified: request.approvalVerified,
+        checksVerified: request.checksVerified,
       })
       if (decision.effect === "allow") return
       if (decision.effect === "deny") throw new LandUnconfirmed(`autopilot: ${decision.message}; nothing was merged or written`)
+    }
+    if (!confirm) return
+    const grant = approvals.redeem(request)
+    if (grant !== undefined) {
+      redeemed?.(grant)
+      return
     }
     if (!ctx.hasUI || ctx.mode !== "tui") {
       const observed = ctx.hasUI ? `pi's ${ctx.mode} mode, whose dialogs a program may answer` : "no UI"
@@ -156,10 +159,7 @@ export async function runLand(
   const approvals = deps.approvals ?? processApprovals
   let grant: Grant | undefined
   const sessionID = ctx.sessionManager?.getSessionId()
-  const autopilot: AutopilotAsk | undefined =
-    sessionID === undefined
-      ? undefined
-      : { events: deps.events, sessionID, approvalVerified: params.requireApproval === true, checksVerified: params.requireGreenChecks === true }
+  const autopilot: AutopilotAsk | undefined = sessionID === undefined ? undefined : { events: deps.events, sessionID }
   const authorize = authorizer(
     ctx,
     signal,

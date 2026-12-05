@@ -103,7 +103,7 @@ type Forge = { run: CliRunner; calls: string[][]; merges: () => string[][] }
  * `https://<host>/owner/repo.git`, and a fetch from that URL fetches from the fixture's bare remote
  * instead. Any other forge command fails the test, so an unexpected write cannot pass unseen.
  */
-function forge(f: Fixture, options: { open?: boolean; host?: string } = {}): Forge {
+function forge(f: Fixture, options: { open?: boolean; host?: string; approval?: "approved" | "unreadable"; checks?: "green" | "unreadable" } = {}): Forge {
   const calls: string[][] = []
   const url = `https://${options.host ?? "github.com"}/owner/repo.git`
   let merged = options.open !== true
@@ -131,6 +131,8 @@ function forge(f: Fixture, options: { open?: boolean; host?: string } = {}): For
         cli,
       )
     }
+    const read = preconditionRead(f, argv, options)
+    if (read !== undefined) return read
     if (argv[0] === "gh" && argv[1] === "pr" && argv[2] === "view") return ok(pr())
     if (argv[0] === "gh" && argv[1] === "pr" && argv[2] === "merge") {
       merged = true
@@ -151,6 +153,20 @@ function forge(f: Fixture, options: { open?: boolean; host?: string } = {}): For
     throw new Error(`the fixture forge has no answer for ${argv.join(" ")}`)
   }
   return { run, calls, merges: () => calls.filter((argv) => argv.includes("merge") && argv[0] !== "git") }
+}
+
+/** The approval and check reads `requireApproval` and `requireGreenChecks` make, or undefined for any other argv; "unreadable" fails the read. */
+function preconditionRead(f: Fixture, argv: readonly string[], options: { approval?: "approved" | "unreadable"; checks?: "green" | "unreadable" }): CliResult | undefined {
+  if (argv[0] !== "gh" || argv[1] !== "pr") return undefined
+  if (argv[2] === "view" && argv.includes("author,reviews,comments") && options.approval !== undefined) {
+    if (options.approval === "unreadable") return { ok: true, exitCode: 1, stdout: "", stderr: "HTTP 502" }
+    return ok(JSON.stringify({ author: { login: "dev" }, reviews: [{ state: "APPROVED", author: { login: "rev" }, commit: { oid: f.head } }], comments: [] }))
+  }
+  if (argv[2] === "checks" && options.checks !== undefined) {
+    if (options.checks === "unreadable") return { ok: true, exitCode: 1, stdout: "not json", stderr: "" }
+    return ok(JSON.stringify([{ name: "ci", state: "SUCCESS", bucket: "pass" }]))
+  }
+  return undefined
 }
 
 /** The commit `ref` names on the fixture's bare remote, or null when the remote has no such ref. */
@@ -324,7 +340,7 @@ describe("approval store", () => {
     const store = new ApprovalStore(() => now)
     const head = "a".repeat(40)
     const issued = store.issue({ host: "github.com", resource: "o/r#1", head, merge: "squash", setupAutoDelete: false }, 1_000)
-    store.redeem({ host: "github.com", resource: "o/r#1", forge: "github", head, merge: "squash", setupAutoDelete: false })
+    store.redeem({ host: "github.com", resource: "o/r#1", head, merge: "squash", setupAutoDelete: false })
     store.restore(issued)
     expect(store.active()).toHaveLength(1)
     now = 2_000
@@ -467,11 +483,13 @@ describe("a running autopilot on the event bus", () => {
     })
     return { events, seen }
   }
+  const ALLOW: AutopilotDecision = { effect: "allow", runId: "run-1" }
+  const write = { host: "github.com", resource: "o/r#1", forge: "github" as const, head: "a".repeat(40), merge: "squash" as const, setupAutoDelete: false, approvalVerified: true, checksVerified: true }
 
   test("an allow merges that exact PR and head with no dialog", async () => {
     const f = squashMerged("autopilot-allow")
     const fake = forge(f, { open: true })
-    const bus = answering({ effect: "allow" })
+    const bus = answering(ALLOW)
     const asked: Asked = []
     const result = await call(landTool({ ...deps(f, fake.run), events: bus.events, approvals: new ApprovalStore() }), { pr: 17, expectHeadSha: f.head }, inSession(context(f.main, { answer: false }, asked)))
     expect(result.output).toMatchObject({ ok: true, mergeSha: f.merge })
@@ -480,6 +498,41 @@ describe("a running autopilot on the event bus", () => {
       { sessionID: SESSION, host: "github.com", resource: "owner/repo#17", head: f.head, merge: "squash", setupAutoDelete: false, approvalVerified: false, checksVerified: false },
     ])
     expect(fake.merges()[0]).toEqual(expect.arrayContaining(["--match-head-commit", f.head]))
+  })
+
+  test("the verified facts come from the landing's forge reads of approval and checks, not from the flags", async () => {
+    const f = squashMerged("autopilot-reads")
+    const fake = forge(f, { open: true, approval: "approved", checks: "green" })
+    const bus = answering(ALLOW)
+    const result = await call(
+      landTool({ ...deps(f, fake.run), events: bus.events, approvals: new ApprovalStore() }),
+      { pr: 17, expectHeadSha: f.head, requireApproval: true, requireGreenChecks: true },
+      inSession(context(f.main, null)),
+    )
+    expect(result.output).toMatchObject({ ok: true })
+    expect(bus.seen).toHaveLength(1)
+    expect(bus.seen[0]).toMatchObject({ approvalVerified: true, checksVerified: true })
+    expect(fake.calls.some((argv) => argv.includes("author,reviews,comments"))).toBe(true)
+    expect(fake.calls.some((argv) => argv[1] === "pr" && argv[2] === "checks")).toBe(true)
+  })
+
+  test("a failed approval or checks read refuses before authorization, so it never reaches autopilot as verified", async () => {
+    for (const [name, reads] of [
+      ["approval", { approval: "unreadable", checks: "green" }],
+      ["checks", { approval: "approved", checks: "unreadable" }],
+    ] as const) {
+      const f = squashMerged(`autopilot-unreadable-${name}`)
+      const fake = forge(f, { open: true, ...reads })
+      const bus = answering(ALLOW)
+      const result = await call(
+        landTool({ ...deps(f, fake.run), events: bus.events, approvals: new ApprovalStore() }),
+        { pr: 17, expectHeadSha: f.head, requireApproval: true, requireGreenChecks: true },
+        inSession(context(f.main, { answer: true })),
+      )
+      expect({ name, ok: result.output.ok }).toEqual({ name, ok: false })
+      expect(bus.seen).toEqual([])
+      expect(fake.merges()).toEqual([])
+    }
   })
 
   test("a deny refuses with autopilot's message, opens no dialog and issues no merge", async () => {
@@ -495,6 +548,29 @@ describe("a running autopilot on the event bus", () => {
     expect(receiptFiles(f)).toEqual([])
   })
 
+  test("inside a run, confirm false and a delivery_approve grant do not get past a deny, and the grant stays unspent", async () => {
+    const bus = answering({ effect: "deny", message: "not granted" })
+    const ask = { events: bus.events, sessionID: SESSION }
+    const headless = context("/", null)
+    await expect(authorizer(headless, undefined, false, new ApprovalStore(), undefined, ask)(write)).rejects.toThrow(/autopilot: not granted/)
+    const approvals = new ApprovalStore()
+    approvals.issue({ host: write.host, resource: write.resource, head: write.head, merge: write.merge, setupAutoDelete: false }, 60_000)
+    await expect(authorizer(headless, undefined, true, approvals, undefined, ask)(write)).rejects.toThrow(/autopilot: not granted/)
+    expect(approvals.active()).toHaveLength(1)
+    expect(bus.seen).toHaveLength(2)
+  })
+
+  test("outside a run (none), confirm false and a delivery_approve grant let the write through as before", async () => {
+    const bus = answering({ effect: "none" })
+    const ask = { events: bus.events, sessionID: SESSION }
+    const headless = context("/", null)
+    await expect(authorizer(headless, undefined, false, new ApprovalStore(), undefined, ask)(write)).resolves.toBeUndefined()
+    const approvals = new ApprovalStore()
+    approvals.issue({ host: write.host, resource: write.resource, head: write.head, merge: write.merge, setupAutoDelete: false }, 60_000)
+    await expect(authorizer(headless, undefined, true, approvals, undefined, ask)(write)).resolves.toBeUndefined()
+    expect(approvals.active()).toHaveLength(0)
+  })
+
   test("with no run armed (none), or no bus, the user is asked as before", async () => {
     const f = squashMerged("autopilot-none")
     const fake = forge(f, { open: true })
@@ -504,16 +580,15 @@ describe("a running autopilot on the event bus", () => {
     expect(bus.seen).toHaveLength(1)
     expect(asked).toHaveLength(1)
     expect(result.output.reason as string).toContain("declined")
-    const request = { host: "github.com", resource: "o/r#1", forge: "github" as const, head: "a".repeat(40), merge: "squash" as const, setupAutoDelete: false }
-    const quiet = { events: undefined, sessionID: SESSION, approvalVerified: true, checksVerified: true }
+    const quiet = { events: undefined, sessionID: SESSION }
     const headless = context(f.main, null)
-    await expect(authorizer(headless, undefined, true, new ApprovalStore(), undefined, quiet)(request)).rejects.toThrow(/no UI/)
+    await expect(authorizer(headless, undefined, true, new ApprovalStore(), undefined, quiet)(write)).rejects.toThrow(/no UI/)
   })
 
   test("a PR whose head is not expectHeadSha is refused before autopilot is asked", async () => {
     const f = squashMerged("autopilot-wrong-head")
     const fake = forge(f, { open: true })
-    const bus = answering({ effect: "allow" })
+    const bus = answering(ALLOW)
     const result = await call(landTool({ ...deps(f, fake.run), events: bus.events, approvals: new ApprovalStore() }), { pr: 17, expectHeadSha: "b".repeat(40) }, inSession(context(f.main, null)))
     expect(result.output.ok).toBe(false)
     expect(bus.seen).toEqual([])

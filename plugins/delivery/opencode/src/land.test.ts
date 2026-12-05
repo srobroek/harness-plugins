@@ -3117,6 +3117,8 @@ describe("delivery_land approval and checks preconditions", () => {
         head: HEAD_OID,
         merge: "squash",
         setupAutoDelete: false,
+        approvalVerified: false,
+        checksVerified: false,
       },
     ])
     expect(calls.some((call) => merged(call.argv))).toBe(false)

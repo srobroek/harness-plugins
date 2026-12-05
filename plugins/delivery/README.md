@@ -501,11 +501,27 @@ The pi tools differ from the OpenCode tools in these ways:
 - A running autopilot run answers before the dialog, on the pi process's event bus.
   It skips the dialog only under `--allow merge`, typed by the user on the
   `/autopilot` command line in this session's terminal UI. It also needs the land
-  to check an approval and green checks for the head. Any other land in a run is refused without
-  a dialog, and autopilot journals it as a blocker. With no run armed, the user is
-  asked as before. A subagent runs in its own process and cannot answer on that bus.
+  to have read an approval and green checks for the head from the forge. A failed read
+  refuses the land before delivery asks autopilot. Autopilot refuses any other land in a
+  run without a dialog, and journals it as a blocker. Inside a run that answer comes
+  first: `"delivery": {"confirm": false}` and a `delivery_approve` grant do not get a
+  write past it. With no run armed, delivery asks the user as before, and both
+  exemptions work as before.
+- The bus threat model: the threat is out of process, a subagent's shell or an RPC
+  client. Neither can emit or listen on the in-process bus. Every other listener on it
+  is an extension the user installed. Such an extension could already run
+  `gh pr merge` itself, so a spoofed reply from one escalates nothing. Delivery
+  therefore builds no authority beyond the bus. It still binds each reply to its
+  request with a fresh nonce. The reply echoes these values:
+  - the nonce
+  - the session id
+  - the run id
+  - `owner/repo#n@sha`
+
+  A reply that does not match exactly refuses the land, and so does a second reply.
 - `"delivery": {"confirm": false}` in the user `settings.json` skips the dialog, the
-  grant and the refusal. With it, every land writes unasked, also from a subagent.
+  grant and the refusal outside an autopilot run. With it, every such land writes
+  unasked, also from a subagent.
 - The OMP approval mode gates both tools as `exec`, so OMP can also ask before a call.
 - No cleanup runs after a land, and nothing retries one. Call `delivery_cleanup` while
   `next` lists it.

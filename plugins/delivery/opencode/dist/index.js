@@ -6035,7 +6035,9 @@ async function landPullRequest(params, deps = {}) {
     forge,
     head,
     merge: alreadyMerged ? null : landMethod,
-    setupAutoDelete: params.setupAutoDelete === true
+    setupAutoDelete: params.setupAutoDelete === true,
+    approvalVerified: preconditions.approval !== undefined,
+    checksVerified: preconditions.checks !== undefined
   });
   const notes = [];
   if (planGated) {
