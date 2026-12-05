@@ -11,6 +11,7 @@ import { createGit, type Git, type Runner, spawnRunner } from "./git.ts"
 import {
   annotation,
   blockingReservation,
+  branchRef,
   childState,
   containingWorktree,
   decideIsolation,
@@ -1248,9 +1249,38 @@ export function createLanes(
     // `wt merge --no-remove` keeps the checkout: the child stays where it is, and the removal below decides.
     const result = await git.run(argv)
     const output = tail(`${result.stdout}\n${result.stderr}`)
-    if (result.code !== 0) {
+    // A process `wt merge` started kept its output open: its exit code stands, but an exit 0 counts as
+    // merged only once the checkout is still on the lane branch and the target contains that branch's
+    // tip, read after the merge (wt may have rebased it).
+    const exitCode = result.incomplete?.exitCode ?? result.code
+    if (exitCode === 0 && result.incomplete) {
+      const checkedOut = await git.headRef(lane.directory)
+      const source = branchRef(lane.branch)
+      const tip = source === undefined ? undefined : await git.branchTip(lane.directory, source)
+      const ref = branchRef(decision.target)
+      const problem =
+        source === undefined || checkedOut !== source
+          ? `source mismatch: the checkout is on ${checkedOut?.replace(/^refs\/heads\//, "") ?? "a detached HEAD"}, not ${lane.branch}`
+          : tip === undefined || ref === undefined || !(await git.branchContains(lane.directory, tip, ref))
+            ? `${decision.target} was not seen to contain the tip of ${lane.branch}${tip ? ` (${tip})` : ""}`
+            : undefined
+      if (problem !== undefined) {
+        return {
+          content: [
+            `${MERGE_TOOL}: merge unverified: wt merge exited 0, but a process it started kept its output open, and ${problem}. The worktree is kept at ${lane.directory}.`,
+            `Check ${decision.target} (git -C ${lane.directory} log ${decision.target}) before you call ${MERGE_TOOL} again.`,
+            `$ ${argv.join(" ")}`,
+            output,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          metadata: { ok: false, unverified: true, code: exitCode, reason: problem },
+        }
+      }
+    }
+    if (exitCode !== 0) {
       const conflict = isConflict(output)
-      const what = result.code === 127 ? "wt is not installed" : conflict ? "merge conflict" : `wt merge exited ${result.code}`
+      const what = result.code === 127 ? "wt is not installed" : conflict ? "merge conflict" : `wt merge exited ${exitCode}`
       return {
         content: [
           `${MERGE_TOOL}: not merged (${what}). The worktree is kept at ${lane.directory} on branch ${lane.branch}.`,
@@ -1260,7 +1290,7 @@ export function createLanes(
         ]
           .filter(Boolean)
           .join("\n"),
-        metadata: { ok: false, conflict, code: result.code },
+        metadata: { ok: false, conflict, code: exitCode },
       }
     }
     const summary = `${MERGE_TOOL}: merged ${lane.branch} into ${decision.target} (${status?.ahead ?? 0} commits, --no-squash --no-ff).\n$ ${argv.join(" ")}\n${output}`

@@ -238,6 +238,8 @@ function backoffDelayMs(attempt, random = Math.random) {
 import { constants as constants2 } from "os";
 var EXIT_GRACE_MS = 2000;
 var EXIT_POLL_MS = 100;
+var PIPE_DRAIN_MS = 2000;
+var DRAIN_EXTRA_TURNS = 2;
 function goneWatch(graceMs, pollMs) {
   const polls = Math.max(1, Math.ceil(graceMs / Math.max(1, pollMs)));
   let since = null;
@@ -304,6 +306,7 @@ function capture(stream) {
 }
 function supervise(child, options = {}) {
   const grace = Math.max(0, options.graceMs ?? EXIT_GRACE_MS);
+  const drainMs = Math.max(0, options.drainMs ?? PIPE_DRAIN_MS);
   const pollMs = Math.max(1, options.pollMs ?? EXIT_POLL_MS);
   const alive = options.alive ?? processAlive;
   const group = options.group ?? false;
@@ -317,6 +320,7 @@ function supervise(child, options = {}) {
     const gone = goneWatch(grace, pollMs);
     let deadline;
     let graceTimer;
+    let drainTimer;
     const settle = (run) => {
       if (settled)
         return;
@@ -324,6 +328,7 @@ function supervise(child, options = {}) {
       clearTimeout(deadline);
       clearTimeout(graceTimer);
       clearInterval(poller);
+      clearTimeout(drainTimer);
       signal?.removeEventListener("abort", onAbort);
       resolve(run);
     };
@@ -347,7 +352,8 @@ function supervise(child, options = {}) {
         end("lost");
     }, pollMs);
     unref(poller);
-    if (timeoutMs !== undefined && timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+    const bounded = timeoutMs !== undefined && timeoutMs > 0 && Number.isFinite(timeoutMs);
+    if (bounded) {
       deadline = setTimeout(() => end("timeout"), timeoutMs);
       if (options.unref)
         unref(deadline);
@@ -355,8 +361,28 @@ function supervise(child, options = {}) {
     signal?.addEventListener("abort", onAbort, { once: true });
     if (signal?.aborted)
       onAbort();
-    child.exited.then(() => {
+    child.exited.then((exitCode) => {
       exitSeen = true;
+      if (bounded || ended !== null || settled)
+        return;
+      let turns = 0;
+      const drain = () => {
+        if (ended !== null || settled)
+          return;
+        if (turns++ < DRAIN_EXTRA_TURNS) {
+          drainTimer = setTimeout(drain, 0);
+          if (options.unref)
+            unref(drainTimer);
+          return;
+        }
+        out.cancel();
+        err.cancel();
+        const signalCode = signalName(child.signalCode);
+        settle({ kind: "incomplete", exitCode, signalCode, stdout: out.snapshot(), stderr: err.snapshot() });
+      };
+      drainTimer = setTimeout(drain, drainMs);
+      if (options.unref)
+        unref(drainTimer);
     }, () => {
       return;
     });
@@ -2013,6 +2039,8 @@ var runCli = async (argv, options) => {
     return failed(`${argv[0]} was killed by an abort`);
   if (result.kind === "lost")
     return failed(`${argv[0]} ended without reporting an exit status`);
+  if (result.kind === "incomplete")
+    return failed(`${argv[0]} exited ${result.exitCode}, but a process it started kept its output open; the output is incomplete`);
   if (result.signalCode !== null)
     return failed(`${argv[0]} was terminated by ${result.signalCode}`);
   return { ok: true, exitCode: result.exitCode, stdout: out, stderr: err };

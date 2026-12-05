@@ -33,7 +33,12 @@ type Repo = {
   unpushed?: number
   upstream?: boolean
   merge: RunResult
-  /** Files the lane changes against its target. */
+  /** Whether `merge-base --is-ancestor` finds the lane tip in the target; defaults to true. */
+  contained?: boolean
+  /** A tag shares the lane branch's name, so `symbolic-ref --short` answers `heads/<name>`. */
+  tagShadow?: boolean
+  /** The commit `refs/heads/main` points at; the lane tip is `c…c`. */
+  mainTip?: string
   laneFiles: string[]
   /** Uncommitted and untracked files in the target checkout, by directory. */
   local: Record<string, { changed: string[]; untracked: string[] }>
@@ -71,14 +76,20 @@ function fakeRun(repo: Repo, log: string[][]) {
     if (cmd.startsWith("rev-parse --verify")) return ok(`${repo.heads[dir] ?? BASE}\n`)
     if (cmd === "symbolic-ref --quiet --short HEAD") {
       const branch = repo.branch[dir]
-      return branch ? ok(`${branch}\n`) : fail
+      // A tag of the same name makes git shorten the branch to `heads/<name>`.
+      return branch ? ok(`${repo.tagShadow ? "heads/" : ""}${branch}\n`) : fail
+    }
+    if (cmd === "symbolic-ref --quiet HEAD") {
+      const branch = repo.branch[dir]
+      return branch ? ok(`refs/heads/${branch}\n`) : fail
     }
     if (cmd === "show-ref --verify --hash refs/remotes/origin/main") return ok(`${BASE}\n`)
+    if (cmd === "show-ref --verify --hash refs/heads/main") return ok(`${repo.mainTip ?? "c".repeat(40)}\n`)
     if (cmd.startsWith("show-ref --verify --hash refs/heads/")) return ok(`${"c".repeat(40)}\n`)
     if (cmd.startsWith("show-ref")) return fail
     if (cmd.startsWith("check-ref-format --branch ")) return args[2]?.startsWith("-") ? fail : ok(args[2] ?? "")
     // After the merge the lane tip is an ancestor of the target.
-    if (cmd.startsWith("merge-base --is-ancestor")) return ok()
+    if (cmd.startsWith("merge-base --is-ancestor")) return repo.contained === false ? fail : ok()
     if (cmd.startsWith("switch --quiet -c ")) {
       repo.branch[dir] = args[3]
       return ok()
@@ -2270,6 +2281,96 @@ describe(MERGE_TOOL, () => {
     expect(result.content).toContain("kept at /wt/subagent-write-hello-abc123")
     expect(lane(setup.fake)?.state).toBe("active")
     expect(setup.worktree.calls.map((entry) => entry.method)).toEqual(["create"])
+  })
+
+  describe("wt merge whose output a process it started kept open", () => {
+    const cutOff = (exitCode: number): RunResult => ({
+      code: 124,
+      stdout: "Merged",
+      stderr: `wt exited ${exitCode}, but a process it started kept its output open; the output is incomplete`,
+      incomplete: { exitCode },
+    })
+
+    const directory = "/wt/subagent-write-hello-abc123"
+    const laneRef = "refs/heads/subagent-write-hello-abc123"
+
+    test("an exit 0 whose target contains the lane branch tip read after the merge is merged, and the lane retires", async () => {
+      const mainTip = "d".repeat(40)
+      const setup = await start({ repo: { merge: cutOff(0), mainTip } })
+      await spawn(setup)
+      setup.repo.ahead = 2
+      const result = await run(setup, { sessionID: "ses_fake1", method: "wt-merge" })
+      expect(result.metadata.ok).toBe(true)
+      expect(result.content).toContain("merged subagent-write-hello-abc123 into main")
+      const after = setup.log.slice(setup.log.findIndex((argv) => argv[0] === "wt")).map((argv) => argv.join(" "))
+      // The exact lane ref, read after `wt merge` (which may rebase it), against the exact target ref.
+      expect(after).toContain(`git -C ${directory} symbolic-ref --quiet HEAD`)
+      expect(after).toContain(`git -C ${directory} show-ref --verify --hash ${laneRef}`)
+      expect(after).toContain(`git -C ${directory} show-ref --verify --hash refs/heads/main`)
+      // The lane tip is the ancestor, the target tip the descendant.
+      expect(after).toContain(`git -C ${directory} merge-base --is-ancestor ${"c".repeat(40)} ${mainTip}`)
+      expect(lane(setup.fake)?.state).toBe("merged")
+    })
+
+    test("a tag that shares the lane branch's name does not make a cut-off merge a source mismatch", async () => {
+      const setup = await start({ repo: { merge: cutOff(0) } })
+      await spawn(setup)
+      setup.repo.ahead = 2
+      // The tag appears after the lane was made, so only the post-merge check sees `heads/<name>`.
+      setup.repo.tagShadow = true
+      const result = await run(setup, { sessionID: "ses_fake1", method: "wt-merge" })
+      expect(result.metadata.ok).toBe(true)
+      expect(result.content).toContain("merged subagent-write-hello-abc123 into main")
+      expect(lane(setup.fake)?.state).toBe("merged")
+    })
+
+    test("an exit 0 whose target does not contain the lane branch tip is unverified, and the lane stays", async () => {
+      const setup = await start({ repo: { merge: cutOff(0), contained: false } })
+      await spawn(setup)
+      setup.repo.ahead = 2
+      const result = await run(setup, { sessionID: "ses_fake1", method: "wt-merge" })
+      expect(result.metadata).toEqual({
+        ok: false,
+        unverified: true,
+        code: 0,
+        reason: `main was not seen to contain the tip of subagent-write-hello-abc123 (${"c".repeat(40)})`,
+      })
+      expect(result.content).toContain("merge unverified: wt merge exited 0")
+      expect(result.content).not.toContain("not merged")
+      expect(result.content).toContain(`kept at ${directory}`)
+      expect(lane(setup.fake)?.state).toBe("active")
+      expect(setup.worktree.calls.map((entry) => entry.method)).toEqual(["create"])
+    })
+
+    test("an exit 0 after the checkout switched to another branch is a source mismatch, and the lane stays", async () => {
+      const setup = await start({ repo: { merge: cutOff(0) } })
+      await spawn(setup)
+      setup.repo.ahead = 2
+      // The checkout moves to another branch after preflight, before `wt merge` picks its source.
+      setup.repo.onWt = () => {
+        setup.repo.branch[directory] = "other"
+      }
+      const result = await run(setup, { sessionID: "ses_fake1", method: "wt-merge" })
+      expect(result.metadata).toEqual({
+        ok: false,
+        unverified: true,
+        code: 0,
+        reason: "source mismatch: the checkout is on other, not subagent-write-hello-abc123",
+      })
+      expect(result.content).toContain("merge unverified: wt merge exited 0")
+      expect(lane(setup.fake)?.state).toBe("active")
+      expect(setup.worktree.calls.map((entry) => entry.method)).toEqual(["create"])
+    })
+
+    test("a nonzero exit is not merged and reports the exit code wt gave", async () => {
+      const setup = await start({ repo: { merge: cutOff(1) } })
+      await spawn(setup)
+      setup.repo.ahead = 1
+      const result = await run(setup, { sessionID: "ses_fake1", method: "wt-merge" })
+      expect(result.metadata).toEqual({ ok: false, conflict: false, code: 1 })
+      expect(result.content).toContain("not merged (wt merge exited 1)")
+      expect(lane(setup.fake)?.state).toBe("active")
+    })
   })
 
   test("refuses when the target checkout has local changes to files the lane changes", async () => {

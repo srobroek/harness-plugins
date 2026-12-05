@@ -4,7 +4,12 @@ import { FILTER_DRIVER_LISTING, filterDriverOverrides, gitVersionProblem, harden
 import { supervise } from "@srobroek/opencode-lib/subprocess"
 import { type HeadFacts, isSafeBranchName, isUnbornHead } from "./lane.ts"
 
-export type RunResult = { code: number; stdout: string; stderr: string }
+/**
+ * `code` is the exit code of a command that finished; 124 when it timed out, ended without an exit status, or exited
+ * with its output cut off, and 127 when it could not start. `incomplete` carries the exit code of the last case: a
+ * process the command started kept its output open, so `code` stays 124 and no reader trusts the cut-off output.
+ */
+export type RunResult = { code: number; stdout: string; stderr: string; incomplete?: { exitCode: number } }
 export type Runner = (argv: string[], options?: { cwd?: string }) => Promise<RunResult>
 
 /**
@@ -54,8 +59,18 @@ export const spawnRunner: Runner = async (argv, options) => {
     })
     const run = await supervise(child, argv[0] === "git" ? { timeoutMs: GIT_TIMEOUT_MS } : {})
     if (run.kind === "exited") return { code: run.exitCode, stdout: run.stdout, stderr: run.stderr }
-    const why = run.kind === "timeout" ? `timed out after ${GIT_TIMEOUT_MS / 1_000}s` : "ended without an exit status"
-    return { code: 124, stdout: run.stdout, stderr: `${run.stderr}\n${argv[0]} ${why}`.trim() }
+    const why =
+      run.kind === "timeout"
+        ? `timed out after ${GIT_TIMEOUT_MS / 1_000}s`
+        : run.kind === "incomplete"
+          ? `exited ${run.exitCode}, but a process it started kept its output open; the output is incomplete`
+          : "ended without an exit status"
+    return {
+      code: 124,
+      stdout: run.stdout,
+      stderr: `${run.stderr}\n${argv[0]} ${why}`.trim(),
+      ...(run.kind === "incomplete" ? { incomplete: { exitCode: run.exitCode } } : {}),
+    }
   } catch (error) {
     return { code: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) }
   }
@@ -118,6 +133,8 @@ export function createGit(run: Runner) {
     isUnborn: async (directory: string) => isUnbornHead(await readHeadFacts(run, directory)),
     /** The checked-out branch, or undefined on a detached HEAD. */
     branch: (directory: string) => git(directory, "symbolic-ref", "--quiet", "--short", "HEAD"),
+    /** The full ref HEAD points at (`refs/heads/<name>`), or undefined on a detached HEAD; unlike `branch`, a tag of the same name cannot shorten it to `heads/<name>`. */
+    headRef: (directory: string) => git(directory, "symbolic-ref", "--quiet", "HEAD"),
     isLocalBranch: async (directory: string, name: string) =>
       (await git(directory, "show-ref", "--verify", "--quiet", `refs/heads/${name}`)) !== undefined,
     createBranch: async (directory: string, name: string) =>
