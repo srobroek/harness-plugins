@@ -1,3 +1,9 @@
+## delivery [1.2.5](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.4...delivery--v1.2.5) (2026-12-05)
+
+### Bug Fixes
+
+* **delivery:** defer cleanup while a process still uses the worktree ([#335](https://github.com/srobroek/harness-plugins/issues/335)) ([934ad44](https://github.com/srobroek/harness-plugins/commit/934ad4436bc4f44192802680f1bf2afc8dc4f8fb))
+
 ## delivery [1.2.4](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.3...delivery--v1.2.4) (2026-12-05)
 
 ### Bug Fixes
