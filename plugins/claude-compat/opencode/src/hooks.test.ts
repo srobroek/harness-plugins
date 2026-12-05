@@ -64,9 +64,14 @@ describe("matching", () => {
     ])
   })
 
-  test("overlapping server names resolve to the longest prefix", () => {
+  test("overlapping server names keep every plausible match, longest prefix first", () => {
     const overlapping = new Map([["demo", "a"], ["demo_extra", "b"]])
-    expect(claudeToolNames("demo_extra_lookup", overlapping)[0]).toBe("mcp__demo_extra__lookup")
+    expect(claudeToolNames("demo_extra_lookup", overlapping)).toEqual([
+      "mcp__demo_extra__lookup",
+      "mcp__plugin_b_demo_extra__lookup",
+      "mcp__demo__extra_lookup",
+      "mcp__plugin_a_demo__extra_lookup",
+    ])
     expect(claudeToolNames("demo_lookup", overlapping)[0]).toBe("mcp__demo__lookup")
   })
 

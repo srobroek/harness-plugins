@@ -100,16 +100,17 @@ export const CLAUDE_TOOL_NAMES: Readonly<Record<string, readonly string[]>> = {
 export function claudeToolNames(tool: string, servers: ReadonlyMap<string, string>): string[] {
   const builtin = CLAUDE_TOOL_NAMES[tool]
   if (builtin) return [...builtin]
-  // Overlapping server names (`demo`, `demo_extra`): the longest normalized prefix owns the tool.
-  let best: { server: string; plugin: string; length: number } | undefined
-  for (const [server, plugin] of servers) {
-    const prefix = `${mcpName(server)}_`
-    if (tool.startsWith(prefix) && (best === undefined || prefix.length > best.length)) best = { server, plugin, length: prefix.length }
-  }
-  if (best) {
-    const name = tool.slice(best.length)
-    return [`mcp__${best.server}__${name}`, `mcp__plugin_${best.plugin}_${best.server}__${name}`]
-  }
+  // Overlapping server names (`demo`, `demo_extra`) make the owner ambiguous (`demo_extra_lookup` may be
+  // `demo` + `extra_lookup`), so every plausible server contributes its names; the longest prefix comes first.
+  const owners = [...servers]
+    .map(([server, plugin]) => ({ server, plugin, prefix: `${mcpName(server)}_` }))
+    .filter(({ prefix }) => tool.startsWith(prefix))
+    .sort((left, right) => right.prefix.length - left.prefix.length)
+  if (owners.length > 0)
+    return owners.flatMap(({ server, plugin, prefix }) => {
+      const name = tool.slice(prefix.length)
+      return [`mcp__${server}__${name}`, `mcp__plugin_${plugin}_${server}__${name}`]
+    })
   return [tool]
 }
 

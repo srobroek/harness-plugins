@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Fixtures exercise literal Claude placeholders.
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { permissionEffect } from "@srobroek/opencode-lib/agent-files"
@@ -94,6 +94,24 @@ test("a PreToolUse hook blocks a matching shell call with exit 2 and lets others
   await expect(fake.fire.tool("execute.before", call("echo fine"))).resolves.toBeDefined()
   // Edit|Write only has an unsupported agent hook; nothing runs for it.
   await expect(fake.fire.tool("execute.before", { ...call(""), tool: "write", input: { path: "/x" } })).resolves.toBeDefined()
+  await cleanup()
+})
+
+test("a PreToolUse guard for an overlapping MCP server alias still runs, and its payload carries the matched alias", async () => {
+  const dir = project()
+  const marketplace = join(dir, "marketplace")
+  cpSync(MARKETPLACE, marketplace, { recursive: true })
+  const demo = join(marketplace, "plugins", "demo")
+  writeFileSync(join(demo, ".mcp.json"), JSON.stringify({ mcpServers: { demo: { command: "true" }, demo_extra: { command: "true" } } }))
+  writeFileSync(
+    join(demo, "hooks", "hooks.json"),
+    JSON.stringify({ hooks: { PreToolUse: [{ matcher: "mcp__demo__extra_lookup", hooks: [{ type: "command", command: "cat >&2; exit 2" }] }] } }),
+  )
+  const fake = fakeFor(dir, { sources: [{ path: marketplace }], plugins: ["demo"], mcp: "off" })
+  const cleanup = await setupClaudeCompat(fake.context, deps)
+  const call = { tool: "demo_extra_lookup", sessionID: "ses_a", agent: "build", messageID: "msg_1", id: "call_1", input: {} }
+  // `demo_extra_lookup` is `demo_extra` + `lookup` or `demo` + `extra_lookup`; the second reading's guard must run.
+  await expect(fake.fire.tool("execute.before", call)).rejects.toThrow(/"tool_name":"mcp__demo__extra_lookup"/)
   await cleanup()
 })
 
