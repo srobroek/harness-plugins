@@ -719,7 +719,7 @@ async function cleanUp(call, address, options = {}) {
     for (let attempt = 0;attempt < 5 && stop === "unconfirmed"; attempt++) {
       const info = reply(await call(["get", "--json", address]));
       if (info?.state === "finished")
-        stop = acknowledged && info.reason === "killed" ? "killed" : "exited";
+        stop = info.reason === "killed" ? acknowledged ? "killed" : "stopped" : "exited";
       else if (attempt < 4)
         await sleep(200);
     }
@@ -740,7 +740,12 @@ async function cleanUp(call, address, options = {}) {
   return { stop, removed: removedOk, notes };
 }
 function describeCleanup(address, cleanup) {
-  const state = { killed: "was killed", exited: "had exited on its own", unconfirmed: "could not be confirmed killed" }[cleanup.stop];
+  const state = {
+    killed: "was killed",
+    exited: "had exited on its own",
+    stopped: "was confirmed stopped",
+    unconfirmed: "could not be confirmed killed"
+  }[cleanup.stop];
   const parts = [`the terminal ${address} ${state}`];
   if (cleanup.stop !== "unconfirmed")
     parts.push(cleanup.removed ? "and removed" : "but could not be confirmed removed");

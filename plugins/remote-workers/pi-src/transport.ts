@@ -256,7 +256,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /** What cleaning up a terminal could confirm. */
-type Cleanup = { stop: "killed" | "exited" | "unconfirmed"; removed: boolean; notes: string[] }
+type Cleanup = { stop: "killed" | "exited" | "stopped" | "unconfirmed"; removed: boolean; notes: string[] }
 
 /**
  * Runs a long step on a machine with `hc run --bg`, which has no 600 s cap: starts it, polls `hc get --json`
@@ -409,7 +409,8 @@ async function cleanUp(
     if (!acknowledged) notes.push(`kill failed: ${killReply !== undefined ? "hc did not acknowledge it" : hcError(killed)}`)
     for (let attempt = 0; attempt < 5 && stop === "unconfirmed"; attempt++) {
       const info = reply(await call(["get", "--json", address]))
-      if (info?.state === "finished") stop = acknowledged && info.reason === "killed" ? "killed" : "exited"
+      // hc's reason says killed, but without an acknowledged kill it is only known to have stopped.
+      if (info?.state === "finished") stop = info.reason === "killed" ? (acknowledged ? "killed" : "stopped") : "exited"
       else if (attempt < 4) await sleep(200)
     }
     if (stop === "unconfirmed") notes.push("it was not confirmed stopped")
@@ -428,7 +429,12 @@ async function cleanUp(
 }
 
 function describeCleanup(address: string, cleanup: Cleanup): string {
-  const state = { killed: "was killed", exited: "had exited on its own", unconfirmed: "could not be confirmed killed" }[cleanup.stop]
+  const state = {
+    killed: "was killed",
+    exited: "had exited on its own",
+    stopped: "was confirmed stopped",
+    unconfirmed: "could not be confirmed killed",
+  }[cleanup.stop]
   const parts = [`the terminal ${address} ${state}`]
   if (cleanup.stop !== "unconfirmed") parts.push(cleanup.removed ? "and removed" : "but could not be confirmed removed")
   const text = parts.join(" ")

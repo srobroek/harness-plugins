@@ -403,8 +403,8 @@ esac
       async (transport) => {
         const result = await transport.run("sleep 5", [], { timeoutMs: 300, long: true })
         expect(result.error).toContain("kill failed: hc did not acknowledge it")
-        expect(result.error).toMatch(/had exited on its own/)
-        expect(result.error).not.toMatch(/was killed/)
+        expect(result.error).toMatch(/was confirmed stopped/)
+        expect(result.error).not.toMatch(/was killed|had exited on its own/)
       },
       { killempty: "1" },
     )
