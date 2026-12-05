@@ -93,20 +93,44 @@ async function registerMcp(ctx, servers, options, settings = {}) {
   const registration = await ctx.mcp.transform((editor) => applyMcp(editor, plan.add));
   return { registration, plan };
 }
-
-// plugins/docs/opencode/src/index.ts
-var CONTEXT7_URL = "https://mcp.context7.com/mcp";
-var OPENAI_DOCS_URL = "https://developers.openai.com/mcp";
-var OFF_BY_DEFAULT = ["openaiDeveloperDocs"];
-function docsServers(env = process.env) {
-  return {
+// plugins/docs/common/.mcp.json
+var __mcp_default = {
+  $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  mcpServers: {
     context7: {
       type: "http",
-      url: CONTEXT7_URL,
-      ...env.CONTEXT7_API_KEY ? { headers: { CONTEXT7_API_KEY: env.CONTEXT7_API_KEY } } : {}
+      url: "https://mcp.context7.com/mcp",
+      headers: {
+        CONTEXT7_API_KEY: "${CONTEXT7_API_KEY}"
+      },
+      optionalHeaders: {
+        CONTEXT7_API_KEY: "CONTEXT7_API_KEY"
+      }
     },
-    openaiDeveloperDocs: { type: "http", url: OPENAI_DOCS_URL }
-  };
+    openaiDeveloperDocs: {
+      type: "http",
+      url: "https://developers.openai.com/mcp",
+      enabled: false
+    }
+  }
+};
+
+// plugins/docs/opencode/src/index.ts
+function offByDefault(source) {
+  return Object.entries(source.mcpServers).filter(([, server]) => server.enabled === false).map(([name]) => name);
+}
+function serversFrom(source, env) {
+  const servers = {};
+  for (const [name, server] of Object.entries(source.mcpServers)) {
+    const headers = Object.fromEntries(Object.entries(server.optionalHeaders ?? {}).flatMap(([header, variable]) => env[variable] ? [[header, env[variable]]] : []));
+    servers[name] = { type: "http", url: server.url, ...Object.keys(headers).length > 0 ? { headers } : {} };
+  }
+  return servers;
+}
+var docsManifest = __mcp_default;
+var OFF_BY_DEFAULT = offByDefault(docsManifest);
+function docsServers(env = process.env) {
+  return serversFrom(docsManifest, env);
 }
 var EXTRA = { context7: { oauth: false, pool: true }, openaiDeveloperDocs: { oauth: false, pool: true } };
 async function setupDocs(ctx, env = process.env) {
@@ -119,10 +143,10 @@ var src_default = Plugin.define({
   setup: (ctx) => setupDocs(ctx)
 });
 export {
-  CONTEXT7_URL,
   OFF_BY_DEFAULT,
-  OPENAI_DOCS_URL,
   src_default as default,
   docsServers,
+  offByDefault,
+  serversFrom,
   setupDocs
 };
