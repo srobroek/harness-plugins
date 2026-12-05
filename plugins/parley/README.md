@@ -367,6 +367,11 @@ unchanged. It leaves pi's own question tools alone. Load it with
   `f`, `y`, `ctrl+v` and `alt+p`. Every question kind works. In a path field,
   `tab` completes from the session directory. A one-question round submits on
   `enter`, like the OpenCode inline card.
+- **Long cards.** `pgup` and `pgdn` page a long card. A MacBook keyboard has
+  no page keys, so `[` and `]` page too, and so do `fn+↑` and `fn+↓`.
+- **Fullscreen mode.** In pi's fullscreen mode, the transcript keys still
+  scroll the transcript while the panel is open. When a newer dialog has the
+  focus, the panel hides.
 - **Minimised rounds.** `esc` hides the panel and the round stays open. The
   footer then shows `parley: round N waiting · /parley`. `/parley` shows the
   round again with your edits.

@@ -13,7 +13,7 @@
 | ast-grep | 1.4.0 | development | global | opencode, claude |
 | autopilot | 2.1.1 | development | global | opencode, pi |
 | aws | 0.11.0 | development | global | opencode, claude, omp, pi |
-| beads | 2.3.2 | development | project | opencode, claude, pi |
+| beads | 2.4.1 | development | project | opencode, claude, pi |
 | build | 0.13.3 | development | project | opencode, omp, pi |
 | business-rules | 1.1.0 | development | global | opencode, claude, omp, pi |
 | chezmoi | 1.0.1 | development | global | opencode, claude, pi |
@@ -21,7 +21,7 @@
 | claude-compat | 0.6.0 | development | project | opencode |
 | code-challenge | 2.4.2 | development | global | opencode, omp, pi |
 | debate | 1.3.2 | productivity | global | opencode, claude, omp, pi |
-| delivery | 1.1.1 | development | global | opencode, pi |
+| delivery | 1.2.0 | development | global | opencode, pi |
 | dep-update | 1.0.0 | development | global | opencode, pi |
 | design | 0.14.2 | development | project | opencode, claude, pi |
 | docs | 0.5.1 | development | global | opencode, omp, pi |
@@ -36,7 +36,7 @@
 | lsp | 1.0.0 | development | project | opencode |
 | model-roles | 1.0.0 | development | global | opencode |
 | modes | 2.0.4 | development | global | opencode, omp, pi |
-| parley | 0.5.3 | development | global | opencode, pi |
+| parley | 0.5.4 | development | global | opencode, pi |
 | plugin-audit | 0.2.0 | development | project | opencode |
 | project | 2.1.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
@@ -58,4 +58,4 @@ Each plugin's own `INVENTORY.md` lists what it ships per harness.
 
 ## Harness discrepancies
 
-- delivery: pi (and OMP, which loads the pi bundles) gets delivery_land, an explicit delivery_cleanup for the session's repository, the delivery-git-workflow skill, and the orchestrator and shepherd agents: a merge asks the user first and is refused without a UI. The agents have neither tool: the shepherd checks read-only that a PR is ready to land, and the interactive lead runs delivery_land and then delivery_cleanup in the target clone. No cleanup runs after a land, and there is no retry or clone registry. The other five agents and delivery-fan-out are OpenCode only.
+- delivery: pi (and OMP, which loads the pi bundles) gets delivery_land, delivery_approve (a one-merge grant held in the pi process, for a run with no person at the terminal), an explicit delivery_cleanup for the session's repository, the delivery-git-workflow skill, and the orchestrator and shepherd agents: a merge asks the user first and is refused without a UI or in RPC mode unless a delivery_approve grant covers it. The agents have neither tool: the shepherd checks read-only that a PR is ready to land, and the interactive lead runs delivery_land and then delivery_cleanup in the target clone. No cleanup runs after a land, and there is no retry or clone registry. The other five agents and delivery-fan-out are OpenCode only.

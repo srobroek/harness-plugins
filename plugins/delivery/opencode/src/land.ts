@@ -231,6 +231,8 @@ export type LandParams = {
 
 /** What a landing is about to do, handed to {@link LandDeps.authorize} before any write. */
 export type LandAuthorization = {
+  /** The canonical forge API host the remote resolved to, such as `github.com` or a configured GitLab host. */
+  host: string
   /** `owner/name#number`. */
   resource: string
   forge: "github" | "gitlab"
@@ -1311,6 +1313,23 @@ export async function resolveLandingTarget(
 }
 
 /**
+ * The canonical forge host and `owner/name` a landing from `cwd` addresses, resolved exactly as
+ * {@link landPullRequest} resolves them, so an approval names the same repository the land checks.
+ */
+export async function approvalTarget(
+  params: Pick<LandParams, "repo" | "remote">,
+  deps: Pick<LandDeps, "run" | "env" | "gitlabHosts"> & { cwd: string },
+): Promise<{ host: string; nameWithOwner: string; forge: "github" | "gitlab" } | { reason: string }> {
+  const run = deps.run ?? runCli
+  const env = deps.env ?? process.env
+  const gitEnv = gitObservationEnvironment(env)
+  const git: GitRead = (argv, input) => gitOutput(run, deps.cwd, argv, gitEnv, input)
+  const resolved = await resolveLandingTarget(params, git, deps.cwd, forgeEnvironment(env), deps.gitlabHosts ?? [])
+  if ("reason" in resolved) return resolved
+  return { host: resolved.forgeHost, nameWithOwner: resolved.nameWithOwner, forge: resolved.forge }
+}
+
+/**
  * Land one pull request and emit its receipt.
  *
  * The whole tool, as a function, so every refusal and every issued argv is
@@ -1547,6 +1566,7 @@ export async function landPullRequest(params: LandParams, deps: LandDeps = {}): 
   const unasked = interrupted("before authorization; nothing was merged or written")
   if (unasked !== null) return unasked
   await deps.authorize?.({
+    host: forgeHost,
     resource: `${nameWithOwner}#${number}`,
     forge,
     head,

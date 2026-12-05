@@ -1,3 +1,9 @@
+## delivery [1.2.0](https://github.com/srobroek/harness-plugins/compare/delivery--v1.1.1...delivery--v1.2.0) (2026-12-05)
+
+### Features
+
+* **delivery:** approve a headless delivery_land merge in the pi process ([1d5302a](https://github.com/srobroek/harness-plugins/commit/1d5302a90e229c252e040688d71c13ee11c54c43))
+
 ## delivery [1.1.1](https://github.com/srobroek/harness-plugins/compare/delivery--v1.1.0...delivery--v1.1.1) (2026-12-05)
 
 ### Bug Fixes

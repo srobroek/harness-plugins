@@ -43,7 +43,9 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    - an epic, feature, bug or task with no parent and no `rc.N,release:X.Y.Z` or
      `release:backlog` labels
    - a cut bead (metadata `release_cut`) with an `rc.N` label or no `release:X.Y.Z`
-   - a malformed or deprecated release label
+   - a malformed or deprecated release label. The advisory and the `release-slices`
+     preflight check share one grammar, so a slice above `rc.9999` or a version part
+     longer than six digits is malformed in both
 
    The advisory covers only plain literal `bd create` forms. The full check is the
    `release-slices` preflight check, which runs on beads after creation. The advisory skips
@@ -108,6 +110,22 @@ The lock refuses these writes, because the store they land in is not settled:
 
 Reads pass in these cases. The runner checks every write's store path again just before
 `bd` starts.
+
+The lock refuses only what it cannot wrap in its runner, because two unserialised writers
+corrupt an embedded store. Each rule catches an honest mistake:
+
+| Refused | The mistake it catches |
+| --- | --- |
+| `bd` inside `$(...)`, backticks or `<(...)` | A write the lock cannot see, often an id captured with `bd create --silent`. |
+| `bd` in `sh -c`, `eval` or a here-document fed to a shell | A write in shell source that runs outside the lock. |
+| `bd` after a launcher | A write that `env`, `xargs`, `timeout` or `flock` starts where the lock cannot wrap it. |
+| A command word that expands at run time, such as `$B`, in a command that mentions `bd` | A `bd` call the planner cannot identify. The lock cannot see a call with no `bd` in its text. |
+| A write in a condition, behind `!` or under `time` | A write whose result the condition would misread. |
+
+A command that only handles `bd` as a name or a file is not refused. Examples:
+
+- `which bd` and `grep bd`
+- `cp`, `mv`, `ln`, `chmod` or `sha256sum` on the `bd` binary
 
 `tool.hook("execute.after")` records successful claims per session in plugin
 storage, confirming each claim from the claim command's own `--json` output (a claim
@@ -273,6 +291,33 @@ It installs into the session's pinned store unless `workspace` names another roo
 It keeps an identical copy and refuses a divergent one unless `force` is true. It also
 refuses symlinked paths. OpenCode asks its `beads_formulas` permission for the workspace
 first. In Claude Code, copy `formulas/beads-feature.formula.toml` from the plugin directory.
+
+## Release slices
+
+A ledger that runs `bd config set release.model rc` plans each release in slices, `rc.N`
+(the `beads-guide` skill's `references/release-slices.md`). The `beads_slice` tool, on
+OpenCode and pi, works on such a ledger and refuses any other:
+
+- `check` lists every rule finding as `{ beadId, rule, message, fix }`. It writes nothing.
+- `move` with `id`, `to` (`rc.N` or `backlog`) and an optional `raiseEpic` relabels the bead
+  and moves its edge between cut beads, one write at a time.
+- `move` refuses a slice later than the bead's epic. With `raiseEpic`, it moves the epic first.
+- `move` refuses a slice whose cut is closed: that slice is released.
+- `move` asks once for every bead it changes, the epic and the cut beads included. It reads
+  the ledger again after approval, under the embedded write lock that it holds until the last
+  write, and writes nothing when the plan changed.
+- When a write fails, `move` stops. It names the bead whose write failed and returns the
+  writes that ran and the commands that repair the rest.
+- `cut` with `slice` (`rc.N` or `final`) reports the slice's blockers. With `tag` and `url`
+  as well, it confirms the tag on `origin`, records both on the cut bead and closes it. The
+  tag must be `v<release.current>-rc.N`, or `v<release.current>` for the final cut. It checks
+  the blockers again after the approval, right before it writes. The release tool creates the
+  tag and the release.
+
+The tool runs `bd` with the session's store pin and actor, under the embedded write lock.
+OpenCode asks its `beads_slice` permission before a write. Pi asks the user to confirm and
+lists every bead and command; a Pi session with no UI gets the planned commands and no write. The `release-slices` check of the
+`beads-guide` skill's `preflight.py` runs the same rules on every host, Claude Code included.
 
 ## Ledger overview
 
@@ -464,8 +509,8 @@ exits 0, so Claude Code carries on without it.
 
 `pi/extensions/beads.js` (source `pi-src/beads.ts`) is a pi extension. It runs the shell decision
 above on every `bash` call, and it adds the subagent handoff check and the
-`beads_preflight`, `beads_formulas` and `beads_overview` tools and the `/beads-overview`
-command. In a directory without a Beads store, the model's runs see none of the three tools (see
+`beads_preflight`, `beads_formulas`, `beads_overview` and `beads_slice` tools and the `/beads-overview`
+command. In a directory without a Beads store, the model's runs see none of the four tools (see
 Without a Beads store). It injects no context: install
 [`npm:pi-beads-companion`](https://www.npmjs.com/package/pi-beads-companion) beside it for
 `bd prime` and the selected issue.

@@ -12,8 +12,10 @@ function metadataOf(output) {
   return rest;
 }
 
-// plugins/delivery/opencode/src/land.ts
-import { resolve as resolve5 } from "path";
+// plugins/delivery/opencode/src/forge-adapter.ts
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { devNull as devNull2, tmpdir } from "os";
+import { basename, dirname as dirname2, join as join2, resolve, sep } from "path";
 
 // lib/src/checkout-marker.ts
 import { lstatSync as lstatSync2, readlinkSync } from "fs";
@@ -153,213 +155,6 @@ function verifyCheckout(checkout, commonDir) {
   const worktrees = physical(join(commonDir, "worktrees"));
   return worktrees !== null && dirname(gitDir) === worktrees ? { state: "same", pin: pin(gitDir) } : { state: "unsafe" };
 }
-// plugins/delivery/package.json
-var package_default = {
-  name: "delivery",
-  version: "1.1.1",
-  description: "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
-  private: true,
-  type: "module",
-  "agent-plugins": {
-    description: "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
-    category: "development",
-    harnesses: [
-      "opencode",
-      "pi"
-    ],
-    scope: "global",
-    piAgents: false,
-    discrepancies: "pi (and OMP, which loads the pi bundles) gets delivery_land, an explicit delivery_cleanup for the session's repository, the delivery-git-workflow skill, and the orchestrator and shepherd agents: a merge asks the user first and is refused without a UI. The agents have neither tool: the shepherd checks read-only that a PR is ready to land, and the interactive lead runs delivery_land and then delivery_cleanup in the target clone. No cleanup runs after a land, and there is no retry or clone registry. The other five agents and delivery-fan-out are OpenCode only.",
-    companions: [
-      {
-        package: "pi-subagents",
-        for: "the orchestrator and shepherd agents and the orchestrator's subagent tool"
-      },
-      {
-        package: "pi-web-access",
-        for: "the orchestrator's web tools",
-        required: true
-      }
-    ],
-    prerequisites: [
-      {
-        bin: "git",
-        for: "delivery_land's landing proofs (git merge-tree --write-tree, Git 2.38 or newer) and delivery_cleanup's worktree, ref and remote proofs, git worktree remove and git branch -d",
-        required: true,
-        install: {
-          url: "https://git-scm.com/downloads"
-        }
-      },
-      {
-        bin: "gh",
-        for: "delivery_land's pull-request reads and merge (gh pr view, gh pr merge, gh api) and delivery_cleanup's pull-request read for a GitHub repository",
-        install: {
-          mise: "aqua:cli/cli",
-          url: "https://cli.github.com"
-        }
-      },
-      {
-        bin: "glab",
-        for: "delivery_land's merge-request reads and merge (glab mr view, glab mr merge, glab api) and delivery_cleanup's merge-request read for a GitLab repository",
-        install: {
-          url: "https://gitlab.com/gitlab-org/cli#installation"
-        }
-      },
-      {
-        bin: "bd",
-        for: "delivery_cleanup's read-only bd show of a receipt's beads when the repository's Beads ledger is active",
-        install: {
-          mise: "aqua:gastownhall/beads",
-          url: "https://github.com/gastownhall/beads/blob/main/docs/getting-started/installation.md"
-        }
-      }
-    ],
-    entries: {
-      index: "index"
-    },
-    piEntries: {
-      "delivery-cleanup": "delivery-cleanup",
-      "delivery-land": "delivery-land"
-    }
-  }
-};
-
-// lib/src/pr-approval.ts
-function own(holder, key) {
-  if (typeof holder !== "object" || holder === null || Array.isArray(holder))
-    return;
-  const descriptor = Object.getOwnPropertyDescriptor(holder, key);
-  if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor))
-    return;
-  return descriptor.value;
-}
-function str(holder, key) {
-  const value = own(holder, key);
-  return typeof value === "string" ? value : null;
-}
-function login(holder) {
-  return str(own(holder, "author"), "login") ?? str(own(holder, "author"), "username");
-}
-function githubApproval(payload, head, options) {
-  const author = login(payload);
-  const reviews = own(payload, "reviews");
-  const comments = own(payload, "comments");
-  if (!Array.isArray(reviews) || !Array.isArray(comments)) {
-    return {
-      ok: false,
-      reason: "approval: observed no reviews/comments arrays, expected the gh pr view --json reviews,comments payload"
-    };
-  }
-  for (const review of reviews) {
-    if (str(review, "state") !== "APPROVED")
-      continue;
-    const oid = str(own(review, "commit"), "oid")?.trim().toLowerCase();
-    if (oid === head)
-      return { ok: true, evidence: { kind: "review", reviewer: login(review), commit: oid } };
-  }
-  if (options.commentVerdict && author !== null) {
-    for (const comment of comments) {
-      if (login(comment) !== author)
-        continue;
-      const body = str(comment, "body") ?? "";
-      const first = body.split(/\r?\n/, 1)[0]?.trim() ?? "";
-      if (/^VERDICT:\s*APPROVE\b/.test(first) && body.toLowerCase().includes(head)) {
-        return { ok: true, evidence: { kind: "verdict-comment", reviewer: author, commit: head } };
-      }
-    }
-  }
-  const stale = reviews.filter((review) => str(review, "state") === "APPROVED").length;
-  return {
-    ok: false,
-    reason: `approval: observed ${stale} APPROVED review(s), none for head ${head}${options.commentVerdict ? ', and no author "VERDICT: APPROVE" comment naming it' : ""}; expected an approval artifact on the PR for the exact head`
-  };
-}
-function githubChecks(payload) {
-  if (!Array.isArray(payload))
-    return { ok: false, reason: "checks: observed no check list, expected gh pr checks --json output" };
-  if (payload.length === 0)
-    return { ok: false, reason: "checks: observed no checks, expected at least one passing check for the head" };
-  const bad = payload.filter((check) => !["pass", "skipping"].includes(str(check, "bucket") ?? ""));
-  if (bad.length > 0) {
-    const listed = bad.slice(0, 8).map((check) => `${str(check, "name") ?? "?"}=${str(check, "bucket") ?? str(check, "state") ?? "?"}`);
-    return { ok: false, reason: `checks: observed ${listed.join(", ")}, expected every check to pass` };
-  }
-  return { ok: true, evidence: { checks: payload.length } };
-}
-var PASSING_RUN = new Set(["success", "neutral", "skipped"]);
-
-// plugins/delivery/opencode/src/approval.ts
-function parse(argv, result, allowExit = false) {
-  const label = argv.join(" ");
-  if (!result.ok || result.error !== undefined)
-    return { ok: false, reason: `${label}: observed ${result.error ?? "no completion"}, expected exit 0` };
-  if (!allowExit && result.exitCode !== 0) {
-    const stderr = result.stderr.trim();
-    return {
-      ok: false,
-      reason: `${label}: observed exit ${result.exitCode}, expected exit 0${stderr === "" ? "" : `; stderr: ${stderr.slice(0, 400)}`}`
-    };
-  }
-  try {
-    return { ok: true, value: JSON.parse(result.stdout) };
-  } catch {
-    return { ok: false, reason: `${label}: observed unparseable output (exit ${result.exitCode}), expected JSON` };
-  }
-}
-var githubApproval2 = (payload, head) => githubApproval(payload, head, { commentVerdict: true });
-function gitlabApproval(approvals, head) {
-  const sha = str(approvals, "sha")?.trim().toLowerCase();
-  if (own(approvals, "approved") !== true)
-    return { ok: false, reason: "approval: observed approved false, expected an approved merge request" };
-  if (sha !== undefined && sha !== head)
-    return { ok: false, reason: `approval: observed sha ${sha}, expected head ${head}` };
-  const by = own(approvals, "approved_by");
-  const names = Array.isArray(by) ? by.map((entry) => str(own(entry, "user"), "username")).filter(Boolean) : [];
-  return { ok: true, evidence: { kind: "gitlab-approvals", approvedBy: names } };
-}
-function gitlabChecks(mr, head) {
-  const pipeline = own(mr, "head_pipeline");
-  const status = str(pipeline, "status");
-  const sha = str(pipeline, "sha")?.trim().toLowerCase();
-  if (status !== "success")
-    return { ok: false, reason: `checks: observed head pipeline status ${JSON.stringify(status)}, expected "success"` };
-  if (sha !== head)
-    return { ok: false, reason: `checks: observed head pipeline sha ${JSON.stringify(sha ?? null)}, expected ${head}` };
-  return { ok: true, evidence: { pipeline: own(pipeline, "id") ?? null } };
-}
-async function readApproval(run, bound) {
-  if (bound.forge === "github") {
-    const argv = ["gh", "pr", "view", bound.number, "--repo", bound.cliRepo, "--json", "author,reviews,comments"];
-    const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }));
-    return payload.ok ? githubApproval2(payload.value, bound.head) : payload;
-  }
-  const project = encodeURIComponent(bound.nameWithOwner);
-  const argv = [
-    "glab",
-    "api",
-    `projects/${project}/merge_requests/${bound.number}/approvals`,
-    "--hostname",
-    bound.forgeHost
-  ];
-  const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }));
-  return payload.ok ? gitlabApproval(payload.value, bound.head) : payload;
-}
-async function readChecks(run, bound) {
-  if (bound.forge === "github") {
-    const argv = ["gh", "pr", "checks", bound.number, "--repo", bound.cliRepo, "--json", "name,state,bucket"];
-    const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }), true);
-    return payload.ok ? githubChecks(payload.value) : payload;
-  }
-  const project = encodeURIComponent(bound.nameWithOwner);
-  const argv = ["glab", "api", `projects/${project}/merge_requests/${bound.number}`, "--hostname", bound.forgeHost];
-  const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }));
-  return payload.ok ? gitlabChecks(payload.value, bound.head) : payload;
-}
-
-// plugins/delivery/opencode/src/forge-adapter.ts
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
-import { devNull as devNull2, tmpdir } from "os";
-import { basename, dirname as dirname2, join as join2, resolve, sep } from "path";
 
 // lib/src/safe-git.ts
 import { devNull } from "os";
@@ -1357,6 +1152,211 @@ async function remoteBranchAbsent(remoteOrUrl, branch, cwd, run = runCli, enviro
   } finally {
     probe.dispose();
   }
+}
+
+// plugins/delivery/opencode/src/land.ts
+import { resolve as resolve5 } from "path";
+// plugins/delivery/package.json
+var package_default = {
+  name: "delivery",
+  version: "1.2.0",
+  description: "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
+  private: true,
+  type: "module",
+  "agent-plugins": {
+    description: "Pull-request landing with merge proof and receipts, receipt-driven worktree cleanup, delivery agents and fan-out instructions for OpenCode V2.",
+    category: "development",
+    harnesses: [
+      "opencode",
+      "pi"
+    ],
+    scope: "global",
+    piAgents: false,
+    discrepancies: "pi (and OMP, which loads the pi bundles) gets delivery_land, delivery_approve (a one-merge grant held in the pi process, for a run with no person at the terminal), an explicit delivery_cleanup for the session's repository, the delivery-git-workflow skill, and the orchestrator and shepherd agents: a merge asks the user first and is refused without a UI or in RPC mode unless a delivery_approve grant covers it. The agents have neither tool: the shepherd checks read-only that a PR is ready to land, and the interactive lead runs delivery_land and then delivery_cleanup in the target clone. No cleanup runs after a land, and there is no retry or clone registry. The other five agents and delivery-fan-out are OpenCode only.",
+    companions: [
+      {
+        package: "pi-subagents",
+        for: "the orchestrator and shepherd agents and the orchestrator's subagent tool"
+      },
+      {
+        package: "pi-web-access",
+        for: "the orchestrator's web tools",
+        required: true
+      }
+    ],
+    prerequisites: [
+      {
+        bin: "git",
+        for: "delivery_land's landing proofs (git merge-tree --write-tree, Git 2.38 or newer) and delivery_cleanup's worktree, ref and remote proofs, git worktree remove and git branch -d",
+        required: true,
+        install: {
+          url: "https://git-scm.com/downloads"
+        }
+      },
+      {
+        bin: "gh",
+        for: "delivery_land's pull-request reads and merge (gh pr view, gh pr merge, gh api) and delivery_cleanup's pull-request read for a GitHub repository",
+        install: {
+          mise: "aqua:cli/cli",
+          url: "https://cli.github.com"
+        }
+      },
+      {
+        bin: "glab",
+        for: "delivery_land's merge-request reads and merge (glab mr view, glab mr merge, glab api) and delivery_cleanup's merge-request read for a GitLab repository",
+        install: {
+          url: "https://gitlab.com/gitlab-org/cli#installation"
+        }
+      },
+      {
+        bin: "bd",
+        for: "delivery_cleanup's read-only bd show of a receipt's beads when the repository's Beads ledger is active",
+        install: {
+          mise: "aqua:gastownhall/beads",
+          url: "https://github.com/gastownhall/beads/blob/main/docs/getting-started/installation.md"
+        }
+      }
+    ],
+    entries: {
+      index: "index"
+    },
+    piEntries: {
+      "delivery-cleanup": "delivery-cleanup",
+      "delivery-land": "delivery-land"
+    }
+  }
+};
+
+// lib/src/pr-approval.ts
+function own(holder, key) {
+  if (typeof holder !== "object" || holder === null || Array.isArray(holder))
+    return;
+  const descriptor = Object.getOwnPropertyDescriptor(holder, key);
+  if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor))
+    return;
+  return descriptor.value;
+}
+function str(holder, key) {
+  const value = own(holder, key);
+  return typeof value === "string" ? value : null;
+}
+function login(holder) {
+  return str(own(holder, "author"), "login") ?? str(own(holder, "author"), "username");
+}
+function githubApproval(payload, head, options) {
+  const author = login(payload);
+  const reviews = own(payload, "reviews");
+  const comments = own(payload, "comments");
+  if (!Array.isArray(reviews) || !Array.isArray(comments)) {
+    return {
+      ok: false,
+      reason: "approval: observed no reviews/comments arrays, expected the gh pr view --json reviews,comments payload"
+    };
+  }
+  for (const review of reviews) {
+    if (str(review, "state") !== "APPROVED")
+      continue;
+    const oid = str(own(review, "commit"), "oid")?.trim().toLowerCase();
+    if (oid === head)
+      return { ok: true, evidence: { kind: "review", reviewer: login(review), commit: oid } };
+  }
+  if (options.commentVerdict && author !== null) {
+    for (const comment of comments) {
+      if (login(comment) !== author)
+        continue;
+      const body = str(comment, "body") ?? "";
+      const first = body.split(/\r?\n/, 1)[0]?.trim() ?? "";
+      if (/^VERDICT:\s*APPROVE\b/.test(first) && body.toLowerCase().includes(head)) {
+        return { ok: true, evidence: { kind: "verdict-comment", reviewer: author, commit: head } };
+      }
+    }
+  }
+  const stale = reviews.filter((review) => str(review, "state") === "APPROVED").length;
+  return {
+    ok: false,
+    reason: `approval: observed ${stale} APPROVED review(s), none for head ${head}${options.commentVerdict ? ', and no author "VERDICT: APPROVE" comment naming it' : ""}; expected an approval artifact on the PR for the exact head`
+  };
+}
+function githubChecks(payload) {
+  if (!Array.isArray(payload))
+    return { ok: false, reason: "checks: observed no check list, expected gh pr checks --json output" };
+  if (payload.length === 0)
+    return { ok: false, reason: "checks: observed no checks, expected at least one passing check for the head" };
+  const bad = payload.filter((check) => !["pass", "skipping"].includes(str(check, "bucket") ?? ""));
+  if (bad.length > 0) {
+    const listed = bad.slice(0, 8).map((check) => `${str(check, "name") ?? "?"}=${str(check, "bucket") ?? str(check, "state") ?? "?"}`);
+    return { ok: false, reason: `checks: observed ${listed.join(", ")}, expected every check to pass` };
+  }
+  return { ok: true, evidence: { checks: payload.length } };
+}
+var PASSING_RUN = new Set(["success", "neutral", "skipped"]);
+
+// plugins/delivery/opencode/src/approval.ts
+function parse(argv, result, allowExit = false) {
+  const label = argv.join(" ");
+  if (!result.ok || result.error !== undefined)
+    return { ok: false, reason: `${label}: observed ${result.error ?? "no completion"}, expected exit 0` };
+  if (!allowExit && result.exitCode !== 0) {
+    const stderr = result.stderr.trim();
+    return {
+      ok: false,
+      reason: `${label}: observed exit ${result.exitCode}, expected exit 0${stderr === "" ? "" : `; stderr: ${stderr.slice(0, 400)}`}`
+    };
+  }
+  try {
+    return { ok: true, value: JSON.parse(result.stdout) };
+  } catch {
+    return { ok: false, reason: `${label}: observed unparseable output (exit ${result.exitCode}), expected JSON` };
+  }
+}
+var githubApproval2 = (payload, head) => githubApproval(payload, head, { commentVerdict: true });
+function gitlabApproval(approvals, head) {
+  const sha = str(approvals, "sha")?.trim().toLowerCase();
+  if (own(approvals, "approved") !== true)
+    return { ok: false, reason: "approval: observed approved false, expected an approved merge request" };
+  if (sha !== undefined && sha !== head)
+    return { ok: false, reason: `approval: observed sha ${sha}, expected head ${head}` };
+  const by = own(approvals, "approved_by");
+  const names = Array.isArray(by) ? by.map((entry) => str(own(entry, "user"), "username")).filter(Boolean) : [];
+  return { ok: true, evidence: { kind: "gitlab-approvals", approvedBy: names } };
+}
+function gitlabChecks(mr, head) {
+  const pipeline = own(mr, "head_pipeline");
+  const status = str(pipeline, "status");
+  const sha = str(pipeline, "sha")?.trim().toLowerCase();
+  if (status !== "success")
+    return { ok: false, reason: `checks: observed head pipeline status ${JSON.stringify(status)}, expected "success"` };
+  if (sha !== head)
+    return { ok: false, reason: `checks: observed head pipeline sha ${JSON.stringify(sha ?? null)}, expected ${head}` };
+  return { ok: true, evidence: { pipeline: own(pipeline, "id") ?? null } };
+}
+async function readApproval(run, bound) {
+  if (bound.forge === "github") {
+    const argv = ["gh", "pr", "view", bound.number, "--repo", bound.cliRepo, "--json", "author,reviews,comments"];
+    const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }));
+    return payload.ok ? githubApproval2(payload.value, bound.head) : payload;
+  }
+  const project = encodeURIComponent(bound.nameWithOwner);
+  const argv = [
+    "glab",
+    "api",
+    `projects/${project}/merge_requests/${bound.number}/approvals`,
+    "--hostname",
+    bound.forgeHost
+  ];
+  const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }));
+  return payload.ok ? gitlabApproval(payload.value, bound.head) : payload;
+}
+async function readChecks(run, bound) {
+  if (bound.forge === "github") {
+    const argv = ["gh", "pr", "checks", bound.number, "--repo", bound.cliRepo, "--json", "name,state,bucket"];
+    const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }), true);
+    return payload.ok ? githubChecks(payload.value) : payload;
+  }
+  const project = encodeURIComponent(bound.nameWithOwner);
+  const argv = ["glab", "api", `projects/${project}/merge_requests/${bound.number}`, "--hostname", bound.forgeHost];
+  const payload = parse(argv, await run(argv, { timeoutMs: bound.timeoutMs, env: bound.env }));
+  return payload.ok ? gitlabChecks(payload.value, bound.head) : payload;
 }
 
 // plugins/delivery/opencode/src/landing-receipt.ts
@@ -3194,6 +3194,16 @@ async function resolveLandingTarget(params, git, cwd, forgeEnv, gitlabHosts) {
     forgeCommandEnv
   };
 }
+async function approvalTarget(params, deps) {
+  const run = deps.run ?? runCli;
+  const env = deps.env ?? process.env;
+  const gitEnv = gitObservationEnvironment(env);
+  const git = (argv, input) => gitOutput(run, deps.cwd, argv, gitEnv, input);
+  const resolved = await resolveLandingTarget(params, git, deps.cwd, forgeEnvironment(env), deps.gitlabHosts ?? []);
+  if ("reason" in resolved)
+    return resolved;
+  return { host: resolved.forgeHost, nameWithOwner: resolved.nameWithOwner, forge: resolved.forge };
+}
 async function landPullRequest(params, deps = {}) {
   const { signal } = deps;
   const baseRun = deps.run ?? runCli;
@@ -3363,6 +3373,7 @@ async function landPullRequest(params, deps = {}) {
   if (unasked !== null)
     return unasked;
   await deps.authorize?.({
+    host: forgeHost,
     resource: `${nameWithOwner}#${number}`,
     forge,
     head,
@@ -3901,6 +3912,53 @@ function landOutput(outcome, cleanup) {
   };
 }
 
+// plugins/delivery/pi-src/approvals.ts
+var MAX_TTL_MS = 24 * 60 * 60 * 1000;
+var DEFAULT_TTL_MS = 60 * 60 * 1000;
+
+class ApprovalStore {
+  now;
+  #grants = [];
+  constructor(now = () => performance.now()) {
+    this.now = now;
+  }
+  issue(grant, ttlMs = DEFAULT_TTL_MS) {
+    const life = Math.min(Math.max(1, ttlMs), MAX_TTL_MS);
+    const issued = { ...grant, host: grant.host.toLowerCase(), expiresAt: this.now() + life };
+    this.#drop((held) => held.host === issued.host && held.resource === issued.resource);
+    this.#grants.push(issued);
+    return issued;
+  }
+  redeem(request) {
+    const now = this.now();
+    this.#drop((held) => held.expiresAt <= now);
+    const index = this.#grants.findIndex((held) => held.host === request.host.toLowerCase() && held.resource === request.resource && held.head === request.head && held.merge === request.merge && (held.setupAutoDelete || !request.setupAutoDelete));
+    if (index === -1)
+      return;
+    const [grant] = this.#grants.splice(index, 1);
+    return grant;
+  }
+  restore(grant) {
+    if (grant.expiresAt <= this.now())
+      return;
+    if (this.#grants.some((held) => held.host === grant.host && held.resource === grant.resource))
+      return;
+    this.#grants.push(grant);
+  }
+  active() {
+    const now = this.now();
+    return this.#grants.filter((held) => held.expiresAt > now);
+  }
+  #drop(matches) {
+    for (let index = this.#grants.length - 1;index >= 0; index--) {
+      const held = this.#grants[index];
+      if (held !== undefined && matches(held))
+        this.#grants.splice(index, 1);
+    }
+  }
+}
+var processApprovals = new ApprovalStore;
+
 // plugins/delivery/pi-src/host.ts
 import { join as join6 } from "path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -3947,6 +4005,9 @@ function callSettings(ctx, path) {
     ctx.ui.notify(settings.warning, "warning");
   return { gitlabHosts: settings.gitlabHosts, confirm: settings.confirm };
 }
+function callGitlabHosts(ctx, path) {
+  return callSettings(ctx, path).gitlabHosts;
+}
 function toToolResult(result) {
   return {
     content: [{ type: "text", text: result.content }],
@@ -3956,8 +4017,72 @@ function toToolResult(result) {
 }
 var schema = (value) => value;
 
+// plugins/delivery/pi-src/delivery-approve.ts
+var APPROVE_ACTION = "delivery_approve";
+var APPROVE_INPUT = {
+  type: "object",
+  properties: {
+    pr: { type: ["integer", "string"], description: "PR or MR number" },
+    expectHeadSha: { type: "string", description: "The full 40-character head commit the approval covers" },
+    merge_method: { type: "string", enum: [...MERGE_METHODS], description: "default squash" },
+    setupAutoDelete: { type: "boolean", description: "Also approve enabling deletion-on-merge" },
+    repo: { type: "string", description: '"<owner>/<name>"; defaults to the remote URL path' },
+    remote: { type: "string", description: 'Forge remote; default "origin"' },
+    ttlMinutes: { type: "integer", minimum: 1, maximum: MAX_TTL_MS / 60000, description: "How long the approval lasts; default 60" }
+  },
+  required: ["pr", "expectHeadSha"],
+  additionalProperties: false
+};
+var FULL_SHA = /^[0-9a-f]{40}$/;
+var DESCRIPTION = `Approve one later delivery_land merge ahead of time, for a run without a person at the terminal.
+` + "Asks the user in pi's terminal UI; refused in RPC, print or JSON mode. The approval binds the forge host, the PR, the exact head and the merge method, is used by one delivery_land in this pi process, lives only in this process's memory and expires after ttlMinutes (default 60, at most 1440).";
+var refused = (reason) => ({
+  output: { ok: false, reason },
+  content: `delivery_approve refused: ${reason}`,
+  metadata: { ok: false }
+});
+async function runApprove(params, ctx, signal, gitlabHosts, deps = {}) {
+  if (!ctx.hasUI || ctx.mode !== "tui") {
+    return refused(`mode: observed ${ctx.hasUI ? `pi's ${ctx.mode} mode, whose dialogs a program may answer` : "no UI"}, expected pi's terminal UI, where the user confirms; nothing was approved`);
+  }
+  const number = typeof params.pr === "number" ? String(params.pr) : String(params.pr ?? "").trim();
+  if (!/^[1-9][0-9]*$/.test(number))
+    return refused(`pr: observed ${JSON.stringify(params.pr)}, expected a positive integer`);
+  const head = String(params.expectHeadSha ?? "").trim().toLowerCase();
+  if (!FULL_SHA.test(head))
+    return refused(`expectHeadSha: observed ${JSON.stringify(params.expectHeadSha)}, expected a full 40-character commit`);
+  const merge = params.merge_method ?? "squash";
+  if (!MERGE_METHODS.includes(merge)) {
+    return refused(`merge_method: observed ${JSON.stringify(params.merge_method)}, expected one of ${MERGE_METHODS.join(", ")}`);
+  }
+  const target = await approvalTarget({ repo: params.repo, remote: params.remote }, { ...deps.land, cwd: ctx.cwd, gitlabHosts });
+  if ("reason" in target)
+    return refused(`${target.reason}; nothing was approved`);
+  const resource = `${target.nameWithOwner}#${number}`;
+  const minutes = params.ttlMinutes ?? DEFAULT_TTL_MS / 60000;
+  const autoDelete = params.setupAutoDelete === true;
+  const what = `${merge}-merge ${resource} on ${target.host} at ${head.slice(0, 12)}${autoDelete ? " and enable deletion-on-merge" : ""}`;
+  const confirmed = await ctx.ui.confirm("Approve a later merge?", `Let delivery_land in this pi session ${what} without asking again, once, within ${minutes} minutes.`, { signal });
+  if (signal?.aborted === true)
+    return refused("signal: observed an abort while asking the user; nothing was approved");
+  if (!confirmed)
+    return refused("confirmation: observed the user declined; nothing was approved");
+  const grant = (deps.approvals ?? processApprovals).issue({ host: target.host, resource, head, merge, setupAutoDelete: autoDelete }, minutes * 60000);
+  const output = { ok: true, host: grant.host, resource, head, merge_method: merge, setupAutoDelete: autoDelete, ttlMinutes: minutes };
+  return { output, content: `delivery_approve: approved one delivery_land to ${what}, for ${minutes} minutes in this pi process.`, metadata: { ok: true } };
+}
+function approveTool(deps = {}) {
+  return {
+    name: APPROVE_ACTION,
+    label: "Delivery: approve a later merge",
+    description: DESCRIPTION,
+    parameters: schema(APPROVE_INPUT),
+    execute: async (_id, params, signal, _onUpdate, ctx) => toToolResult(await runApprove(params, ctx, signal, callGitlabHosts(ctx, deps.settingsPath), deps))
+  };
+}
+
 // plugins/delivery/pi-src/delivery-land.ts
-var DESCRIPTION = landDescription("On pi a merge or setupAutoDelete asks the user first (unless the delivery setting confirm is false) and is refused in a session without a UI; proving an already MERGED request asks nothing. " + "No cleanup runs after the land: call delivery_cleanup once next lists it; a landing of another repository is cleaned up from a session in that clone.");
+var DESCRIPTION2 = landDescription("On pi a merge or setupAutoDelete asks the user first (unless the delivery setting confirm is false) and is refused in a session without a UI; proving an already MERGED request asks nothing. " + "No cleanup runs after the land: call delivery_cleanup once next lists it; a landing of another repository is cleaned up from a session in that clone.");
 
 class LandUnconfirmed extends Error {
   reason;
@@ -3979,13 +4104,19 @@ function confirmation(request, writes) {
     message: `delivery_land will ${writes} on ${request.forge}, then prove the landing and write a landing receipt.`
   };
 }
-function authorizer(ctx, signal, confirm = true) {
+function authorizer(ctx, signal, confirm = true, approvals = processApprovals, redeemed) {
   return async (request) => {
     const writes = forgeWrites(request);
     if (writes === null || !confirm)
       return;
-    if (!ctx.hasUI) {
-      throw new LandUnconfirmed(`confirmation: observed no UI to ask whether to ${writes}, expected a session that can ask the user; pi's delivery_land writes to the forge only after the user confirms, so land it from an interactive session; nothing was merged or written`);
+    const grant = approvals.redeem(request);
+    if (grant !== undefined) {
+      redeemed?.(grant);
+      return;
+    }
+    if (!ctx.hasUI || ctx.mode !== "tui") {
+      const observed = ctx.hasUI ? `pi's ${ctx.mode} mode, whose dialogs a program may answer` : "no UI";
+      throw new LandUnconfirmed(`confirmation: observed ${observed} to ask whether to ${writes}, and no delivery_approve grant for ${request.resource} at ${request.head} on ${request.host}; expected an interactive pi session, or a grant from delivery_approve issued in one; nothing was merged or written`);
     }
     const { title, message } = confirmation(request, writes);
     const confirmed = await ctx.ui.confirm(title, message, { signal });
@@ -3997,15 +4128,43 @@ function authorizer(ctx, signal, confirm = true) {
     }
   };
 }
+function isForgeWrite(argv) {
+  const [cli, noun, verb] = argv;
+  if (cli !== "gh" && cli !== "glab")
+    return false;
+  if ((noun === "pr" || noun === "mr") && verb === "merge")
+    return true;
+  if (noun !== "api")
+    return false;
+  const graphql = argv[2] === "graphql";
+  return argv.some((word, index) => {
+    const method = word === "-X" || word === "--method" ? argv[index + 1] : /^--method=/.test(word) ? word.slice(9) : undefined;
+    return method !== undefined && method.toUpperCase() !== "GET" || graphql && /^query=\s*mutation\b/.test(word);
+  });
+}
 async function runLand(params, ctx, signal, deps = {}, gitlabHosts = [], confirm = true) {
   let outcome;
+  const approvals = deps.approvals ?? processApprovals;
+  let grant;
+  const authorize = authorizer(ctx, signal, confirm, approvals, (redeemed) => {
+    grant = redeemed;
+  });
+  let wrote = false;
+  const baseRun = deps.land?.run ?? runCli;
+  const run = (argv, options) => {
+    if (isForgeWrite(argv))
+      wrote = true;
+    return baseRun(argv, options);
+  };
   try {
-    outcome = await landPullRequest(params, { ...deps.land, cwd: ctx.cwd, gitlabHosts, signal, authorize: authorizer(ctx, signal, confirm) });
+    outcome = await landPullRequest(params, { ...deps.land, run, cwd: ctx.cwd, gitlabHosts, signal, authorize });
   } catch (error) {
     if (!(error instanceof LandUnconfirmed))
       throw error;
     outcome = { ok: false, reason: error.reason, text: `delivery_land refused: ${error.reason}` };
   }
+  if (grant !== undefined && !outcome.ok && !wrote)
+    approvals.restore(grant);
   const output = landOutput(outcome);
   return { output, content: outcome.text, metadata: metadataOf(output) };
 }
@@ -4013,7 +4172,7 @@ function landTool(deps = {}) {
   return {
     name: LAND_ACTION,
     label: "Delivery: land a reviewed PR",
-    description: DESCRIPTION,
+    description: DESCRIPTION2,
     parameters: schema(LAND_INPUT),
     outputSchema: schema(LAND_OUTPUT),
     approval: "exec",
@@ -4025,14 +4184,16 @@ function landTool(deps = {}) {
 }
 function deliveryLand(pi) {
   pi.registerTool(landTool());
+  pi.registerTool(approveTool());
 }
 export {
-  DESCRIPTION,
+  DESCRIPTION2 as DESCRIPTION,
   LandUnconfirmed,
   authorizer,
   confirmation,
   deliveryLand as default,
   forgeWrites,
+  isForgeWrite,
   landTool,
   runLand
 };

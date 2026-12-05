@@ -2,7 +2,7 @@
 // tests), then covers the report the pi tool returns.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
@@ -13,6 +13,7 @@ import {
   checkActorIdentity,
   checkBdAvailable,
   checkReadyWork,
+  checkReleaseSlices,
   checkRemoteSync,
   checkStaleLeases,
   checkStoreReachable,
@@ -237,15 +238,16 @@ describe("beads preflight report", () => {
           return commandResult(0, JSON.stringify({ mode: "embedded", database_path: "/r/.beads/x", config: { issue_prefix: "r" } }), "")
         if (line === "bd ready --json") return commandResult(0, "[]", "")
         if (line === "bd dolt remote list") return commandResult(0, "No remotes configured.\n", "")
+        if (line === "bd config get release.model --json") return commandResult(0, '{"key":"release.model","value":""}', "")
         return commandResult(1, "", "unexpected")
       },
       { env: { BD_ACTOR: "pi/root" } },
     )
     const report = await runPreflight({}, deps)
     expect(report.checks.map((check) => check.id)).toEqual([...CHECK_IDS])
-    expect(report.checks.map((check) => check.status)).toEqual(["pass", "pass", "pass", "pass", "pass", "pass", "skip", "warn"])
+    expect(report.checks.map((check) => check.status)).toEqual(["pass", "pass", "pass", "pass", "pass", "pass", "skip", "warn", "skip"])
     expect(report.ok).toBe(true)
-    expect(report.summary).toMatch(/^6 pass, 1 warn, 0 fail, 1 skip, elapsed \d+\.\d{2}s$/)
+    expect(report.summary).toMatch(/^6 pass, 1 warn, 0 fail, 2 skip, elapsed \d+\.\d{2}s$/)
   })
 
   test("selecting the lease scan by id runs it", async () => {
@@ -287,5 +289,85 @@ describe("beads preflight report", () => {
     expect(optionsError({ timeoutSeconds: 0 })).toBe("--timeout must be a finite number greater than zero")
     expect(optionsError({ only: ["bd-available"], timeoutSeconds: 5 })).toBeUndefined()
     await expect(runPreflight({ only: ["nope"] }, always(commandResult(0, "", "")))).rejects.toThrow("unknown check id(s): nope")
+  })
+})
+
+describe("release-slices check", () => {
+  const cases = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "release-slices.json"), "utf8")).cases as Array<{
+    name: string
+    config: Record<string, string>
+    list: unknown[]
+    expected: Array<[string, string]>
+  }>
+  const fixture = cases[0] as (typeof cases)[number]
+  /** Deps answering the config keys from `config` and the list from `list`. */
+  const ledger = (config: Record<string, string>, list: unknown[]) =>
+    fake((command) => {
+      const line = command.join(" ")
+      const key = /^bd config get (\S+) --json$/.exec(line)?.[1]
+      if (key !== undefined) return commandResult(0, JSON.stringify({ key, value: config[key] ?? "" }), "")
+      if (line === "bd list --all --json --limit 0") return commandResult(0, JSON.stringify(list), "")
+      return commandResult(1, "", "unexpected")
+    })
+
+  test("skips a ledger that does not use release slices", async () => {
+    expect(await checkReleaseSlices({}, ledger({}, []))).toEqual({
+      status: "skip",
+      detail: "release.model is unset; this ledger does not use release slices",
+      fix: null,
+    })
+  })
+
+  test("fails with the count and the first findings of the shared fixture", async () => {
+    const outcome = await checkReleaseSlices({}, ledger(fixture.config, fixture.list))
+    expect(outcome.status).toBe("fail")
+    expect(outcome.detail).toStartWith(`${fixture.expected.length} release-slice finding(s); first: t-e1.2 [epic-order] `)
+    expect(outcome.detail.split("; ").filter((part) => / \[[a-z-]+\] /.test(part))).toHaveLength(3)
+    expect(outcome.fix).toContain("beads_slice move t-e1.2")
+  })
+
+  test("passes a clean ledger and fails an unreadable list", async () => {
+    const config = { "release.model": "rc", "release.current": "1.0.0" }
+    const finalCut = { id: "t-cf", issue_type: "task", status: "open", labels: ["release:1.0.0"], metadata: { release_cut: "final" } }
+    expect(await checkReleaseSlices({}, ledger(config, [finalCut]))).toEqual({
+      status: "pass",
+      detail: "no release-slice findings among 1 beads",
+      fix: null,
+    })
+    expect((await checkReleaseSlices({}, ledger(config, []))).detail).toStartWith("1 release-slice finding(s); first: cut:final [cut] ")
+    const broken = fake((command) =>
+      command[1] === "config" ? commandResult(0, '{"value":"rc"}', "") : commandResult(0, "not json", ""),
+    )
+    expect((await checkReleaseSlices({}, broken)).status).toBe("fail")
+  })
+
+  test("a config read that fails is a warn, or a fail once the store answered; never a skip", async () => {
+    const failing = fake(() => commandResult(1, "", "config table is locked"))
+    expect(await checkReleaseSlices({}, failing)).toEqual({
+      status: "warn",
+      detail: "bd config get release.model --json failed: config table is locked",
+      fix: "bd config get release.model --json",
+    })
+    const answered = { infoCommand: commandResult(0, "{}", "") }
+    expect((await checkReleaseSlices(answered, failing)).status).toBe("fail")
+    const garbled = fake(() => commandResult(0, "not json", ""))
+    expect((await checkReleaseSlices(answered, garbled)).detail).toBe("bd config get release.model --json returned unparseable JSON")
+    // `{}` is not bd's unset answer (`"value": ""`); an unrecognized shape fails once the store answered, never skips.
+    const empty = fake(() => commandResult(0, "{}", ""))
+    expect(await checkReleaseSlices(answered, empty)).toEqual({
+      status: "fail",
+      detail: "bd config get release.model --json returned an unrecognized JSON shape, without a string value",
+      fix: "bd config get release.model --json",
+    })
+    expect((await checkReleaseSlices({}, empty)).status).toBe("warn")
+    // The same holds for release.current after release.model reads rc.
+    const currentEmpty = fake((command) =>
+      command.join(" ") === "bd config get release.model --json" ? commandResult(0, '{"value":"rc"}', "") : commandResult(0, "{}", ""),
+    )
+    expect(await checkReleaseSlices(answered, currentEmpty)).toEqual({
+      status: "fail",
+      detail: "bd config get release.current --json returned an unrecognized JSON shape, without a string value",
+      fix: "bd config get release.current --json",
+    })
   })
 })

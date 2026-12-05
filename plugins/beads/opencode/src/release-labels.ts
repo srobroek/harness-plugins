@@ -14,8 +14,10 @@ export const BACKLOG_LABEL = "release:backlog"
 export const CUT_METADATA_KEY = "release_cut"
 export const FINAL_CUT = "final"
 
-const SLICE = /^rc\.([1-9][0-9]*)$/
-const RELEASE = /^release:([0-9]+\.[0-9]+\.[0-9]+)$/
+// A slice number has no leading zero and at most four digits, so it stays exact in a JS number.
+const SLICE = /^rc\.([1-9][0-9]{0,3})$/
+// Each version component has at most six digits, so compareVersions stays exact.
+const RELEASE = /^release:([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})$/
 const DEPRECATED: readonly RegExp[] = [
   /^rc[0-9]+$/, // rc1
   /^rc\.?[0-9]+-candidate$/, // rc1-candidate
@@ -54,6 +56,26 @@ export function isReleaseLabel(label: string): boolean {
   )
 }
 
+/** The grammar problem of one label on its own (deprecated or malformed), or undefined. */
+export function labelProblem(label: string): string | undefined {
+  if (isDeprecatedSliceLabel(label)) return `deprecated label ${label}`
+  if (label.startsWith("release:") && label !== BACKLOG_LABEL && releaseVersion(label) === undefined)
+    return `malformed release label ${label}`
+  if (label.startsWith("rc.") && sliceNumber(label) === undefined) return `malformed slice label ${label}`
+  return undefined
+}
+
+/** Order two `X.Y.Z` versions numerically: negative when `a` is earlier, 0 when equal. */
+export function compareVersions(a: string, b: string): number {
+  const left = a.split(".").map(Number)
+  const right = b.split(".").map(Number)
+  for (let i = 0; i < 3; i++) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
 export type SliceState =
   | { kind: "sliced"; slice: number; release: string }
   | { kind: "backlog" }
@@ -72,10 +94,8 @@ export function readSlice(labels: readonly string[], isCut = false): SliceReadin
   const releases = labels.filter((label) => releaseVersion(label) !== undefined)
   const backlog = labels.includes(BACKLOG_LABEL)
   for (const label of labels) {
-    if (isDeprecatedSliceLabel(label)) problems.push(`deprecated label ${label}`)
-    else if (label.startsWith("release:") && label !== BACKLOG_LABEL && releaseVersion(label) === undefined)
-      problems.push(`malformed release label ${label}`)
-    else if (label.startsWith("rc.") && sliceNumber(label) === undefined) problems.push(`malformed slice label ${label}`)
+    const problem = labelProblem(label)
+    if (problem !== undefined) problems.push(problem)
   }
   if (slices.length > 1) problems.push(`more than one slice label: ${slices.join(", ")}`)
   if (releases.length > 1) problems.push(`more than one release label: ${releases.join(", ")}`)

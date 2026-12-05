@@ -1,3 +1,9 @@
+## parley [0.5.4](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.3...parley--v0.5.4) (2026-12-05)
+
+### Bug Fixes
+
+* **parley:** pi panel fullscreen keys, newer dialogs and MacBook paging ([6d2a960](https://github.com/srobroek/harness-plugins/commit/6d2a96008e7705e63db8db53b6e7572d7eb5ad7e))
+
 ## parley [0.5.3](https://github.com/srobroek/harness-plugins/compare/parley--v0.5.2...parley--v0.5.3) (2026-12-05)
 
 ### Bug Fixes
