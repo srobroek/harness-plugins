@@ -271,7 +271,10 @@ describe("createPassListing", () => {
   const listed = [receipt({ receiptId: "r1" })]
   test("lists a directory once for the pass and serves later scans from that read", () => {
     const calls: string[] = []
-    const pass = createPassListing((directory) => (calls.push(directory), listed))
+    const pass = createPassListing((directory) => {
+      calls.push(directory)
+      return listed
+    })
     expect(pass.read("/d")).toBe(listed)
     expect(pass.read("/d")).toBe(listed)
     pass.read("/e")

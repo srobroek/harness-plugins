@@ -2089,11 +2089,16 @@ describe("fetchGithubCommits reads no checkout config", () => {
     try {
       const seed = join(dir, "seed")
       expect(fixtureGit(dir, "init", "-q", "-b", "main", `--object-format=${format}`, seed).exitCode).toBe(0)
-      for (let index = 0; index < 30; index++) {
-        writeFileSync(join(seed, `f${index % 5}`), `${index}\n`)
-        expect(fixtureGit(seed, "add", "-A").exitCode).toBe(0)
-        expect(fixtureGit(seed, "commit", "-q", "-m", `c${index}`).exitCode).toBe(0)
-      }
+      // Thirty commits of history in one fast-import process: two git calls per commit ran past the
+      // 30 s timeout under a full parallel run.
+      const history = Array.from({ length: 30 }, (_, index) => {
+        const content = `${index}\n`
+        const message = `c${index}`
+        return `commit refs/heads/main\ncommitter t <t@example.invalid> ${1_700_000_000 + index} +0000\ndata ${message.length}\n${message}\nM 644 inline f${index % 5}\ndata ${content.length}\n${content}\n`
+      }).join("")
+      const imported = Bun.spawnSync(["git", "fast-import", "--quiet"], { cwd: seed, stdin: Buffer.from(history), stdout: "pipe", stderr: "pipe" })
+      expect(imported.exitCode).toBe(0)
+      expect(fixtureGit(seed, "reset", "-q", "--hard", "main").exitCode).toBe(0)
       expect(fixtureGit(dir, "clone", "-q", "--bare", seed, "up.git").exitCode).toBe(0)
       expect(fixtureGit(dir, "clone", "-q", join(dir, "up.git"), "checkout").exitCode).toBe(0)
       let checkout = join(dir, "checkout")

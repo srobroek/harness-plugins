@@ -675,17 +675,6 @@ const lastCoordination = async () => {
   return deps.coordinate(await targetIdentity())
 }
 
-/** Make the target's receipt directory unreadable while `work` runs. */
-const withUnreadableReceipts = async (work: () => Promise<unknown>) => {
-  const directory = receiptDirectory(env(), (await repositoryContext(repoB))?.key as string)
-  chmodSync(directory, 0o000) // check-test-executables: directory permission, not a script
-  try {
-    await work()
-  } finally {
-    chmodSync(directory, 0o700) // check-test-executables: directory permission, not a script
-  }
-}
-
 const SHELL = () => [{ kind: "shell", shellID: "sh1", command: `tail -f ${worktree}/log` }]
 
 test("an unreadable clone registry does not stop an explicit cleanup in the target: the final check allows it", async () => {

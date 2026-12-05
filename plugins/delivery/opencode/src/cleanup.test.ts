@@ -76,7 +76,6 @@ import {
   type GitRunner,
   type LandingReceipt,
   listReceipts,
-  REPOSITORY_OBSERVATION_ARGS,
   readReceipt,
   receiptDirectory,
   receiptId,
@@ -4140,14 +4139,20 @@ describe("pending cleanup: one remover per worktree", () => {
       }
     }
 
+    /** The harness inside a hook that runs while `harness()` is still starting it. */
+    const started = (h: Harness | undefined): Harness => {
+      if (h === undefined) throw new Error("the hook ran before the harness started")
+      return h
+    }
+
     test("a denial that appears during the second tree scan stops the removal", async () => {
       let h: Harness | undefined
       h = await harness("final-denial", {
         before: onSecondStatus(() =>
-          writeLanding(h!.common, {
-            receiptId: h!.f.receipt.receiptId,
-            worktree: h!.f.linked,
-            headRefOid: h!.f.head,
+          writeLanding(started(h).common, {
+            receiptId: started(h).f.receipt.receiptId,
+            worktree: started(h).f.linked,
+            headRefOid: started(h).f.head,
             sessionID: "ses_lead",
             landedAt: 1,
             denied: { at: 2, sessionID: "ses_lead" },
@@ -4165,7 +4170,7 @@ describe("pending cleanup: one remover per worktree", () => {
     test("a hold that appears during the second tree scan stops the removal", async () => {
       let h: Harness | undefined
       h = await harness("final-hold", {
-        before: onSecondStatus(() => setHold(h!.common, h!.f.linked, "ses_x", [{ kind: "shell", id: "x" }], NOW + 10)),
+        before: onSecondStatus(() => setHold(started(h).common, started(h).f.linked, "ses_x", [{ kind: "shell", id: "x" }], NOW + 10)),
       })
       const result = await explicitCleanup(h)
       expect(refusal(result)).toContain("worktree.held")
@@ -4176,7 +4181,7 @@ describe("pending cleanup: one remover per worktree", () => {
 
     test("a claim that appears during the second tree scan stops the removal too", async () => {
       let h: Harness | undefined
-      h = await harness("final-claim", { before: onSecondStatus(() => h!.claim()) })
+      h = await harness("final-claim", { before: onSecondStatus(() => started(h).claim()) })
       const result = await explicitCleanup(h)
       expect(refusal(result)).toContain("worktree.held")
       expect(removed(h)).toBe(false)
@@ -4189,9 +4194,10 @@ describe("pending cleanup: one remover per worktree", () => {
       h = await harness("writers-serialised", {
         before: (argv) => {
           if (argv.includes("remove") && h && writer === undefined) {
+            const live = h
             // A competing writer starts while the removal holds the lock.
-            writer = lockedWrite(h.common, h.f.linked, { sessionID: "writer", waitMs: 5000 }, () =>
-              setHold(h!.common, h!.f.linked, "ses_late", [{ kind: "shell", id: "late" }], NOW + 10),
+            writer = lockedWrite(live.common, live.f.linked, { sessionID: "writer", waitMs: 5000 }, () =>
+              setHold(live.common, live.f.linked, "ses_late", [{ kind: "shell", id: "late" }], NOW + 10),
             )
           }
         },
@@ -5056,7 +5062,10 @@ describe("pending cleanup: one remover per worktree", () => {
     // I5: a store that cannot be read or written proves nothing.
     test.each([
       ["written", (directory: string) => writeFileSync(directory, "a file where the directory goes"), "not writable"],
-      ["read", (directory: string) => (mkdirSync(directory, { recursive: true }), writeFileSync(join(directory, "damaged.json"), "{not json")), "cannot be read"],
+      ["read", (directory: string) => {
+        mkdirSync(directory, { recursive: true })
+        writeFileSync(join(directory, "damaged.json"), "{not json")
+      }, "cannot be read"],
     ] as const)("a running-work store that cannot be %s refuses removal", async (_name, damage, why) => {
       const h = await harness(`running-store-${why.split(" ")[0]}`)
       await h.pending.start()
@@ -5332,7 +5341,7 @@ describe("pending cleanup: one remover per worktree", () => {
       const real = await inner(argv, options)
       return arm() && argv.slice(-3).join(" ").includes(verb) ? answer(real) : real
     }
-    const finalReadStages = (h: Harness, verb: string, answer: (real: CliResult) => CliResult) => {
+    const finalReadStages = (_h: Harness, verb: string, answer: (real: CliResult) => CliResult) => {
       let armed = false
       return {
         afterFinalCheck: () => {
@@ -7311,37 +7320,6 @@ describe("cleanup of another repository's landing runs against that repository",
     await h.finish()
   })
 
-  /** The target's receipt directory made unreadable while `work` runs. */
-  const unreadableTarget = async (h: { f: Fixture }, work: () => Promise<unknown>) => {
-    const directory = receiptDirectory(h.f.env, h.f.receipt.repo.key)
-    chmodSync(directory, 0o000) // check-test-executables: directory permission, not a script
-    try {
-      await work()
-    } finally {
-      chmodSync(directory, 0o755) // check-test-executables: directory permission, not a script
-    }
-  }
-  /** A report of `sessionID` with a shell in the target worktree. */
-  const shellReport = (h: { f: Fixture; fake: ReturnType<typeof createFakeContext> }, sessionID: string) =>
-    h.fake.fire.session("experimental.idle", {
-      sessionID,
-      background: [{ kind: "shell", sessionID, shellID: "sh_1", command: `cd '${h.f.linked}' && make` }],
-    } as never)
-  /** Take the target worktree's disk lock as another writer; it stays held until `release`. */
-  const holdTargetLock = async (h: { f: Fixture; targetCommon: string }) => {
-    let release: () => void = () => {}
-    let acquired: () => void = () => {}
-    const taken = new Promise<void>((done) => {
-      acquired = done
-    })
-    const held = withDiskLock(h.targetCommon, h.f.linked, { sessionID: "other writer", now: () => NOW + 10 }, () =>
-      new Promise<void>((done) => {
-        release = done
-        acquired()
-      }))
-    await taken
-    return { release: () => release(), held }
-  }
   test("a shell reported while the target's receipts cannot be listed still keeps its worktree until the session reports none", async () => {
     const h = await foreignHarness("foreign-holds-unknown")
     await h.pending.record(h.f.receipt, "ses_lead")
