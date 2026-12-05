@@ -2134,11 +2134,12 @@ function forgeText(argv, gitWrappers) {
     return { words: optionValues(argv.slice(2), ["-t", "--title"]), marker: GITLAB_MARKER, advisory: SKIP_CI_GITLAB_MR_ADVISORY, hereDocuments: false };
   }
   if (head === "gh" && second === "pr" && argv[2] === "merge") {
+    const rest = argv.slice(3);
     return {
-      words: optionValues(argv.slice(3), ["-t", "--subject", "-b", "--body"]),
+      words: optionValues(rest, ["-t", "--subject", "-b", "--body"]),
       marker: GITHUB_MARKER,
       advisory: SKIP_CI_GITHUB_MERGE_ADVISORY,
-      hereDocuments: false
+      hereDocuments: optionValues(rest, ["-F", "--body-file"]).includes("-")
     };
   }
   if (!isGitCommand(head, gitWrappers))
@@ -2376,6 +2377,7 @@ export {
   SKILL_NAMES,
   SKILL_PATHS,
   SKIP_CI_ADVISORY,
+  SKIP_CI_GITHUB_MERGE_ADVISORY,
   createCleanup,
   createPlugin,
   decideFlagCleanup,

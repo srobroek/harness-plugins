@@ -141,6 +141,8 @@ describe("skipCiAdvisory", () => {
   test("qualifies the advisory by forge and field", () => {
     expect(skipCiAdvisory('gh pr merge 12 --body "quoted marker [No CI]"')).toBe(SKIP_CI_GITHUB_MERGE_ADVISORY)
     expect(skipCiAdvisory("gh pr merge 12 --subject='x [skip ci]'")).toBe(SKIP_CI_GITHUB_MERGE_ADVISORY)
+    expect(skipCiAdvisory("gh pr merge 12 --squash --body-file - <<'EOF'\nfix: x [skip ci]\nEOF")).toBe(SKIP_CI_GITHUB_MERGE_ADVISORY)
+    expect(skipCiAdvisory("gh pr merge 12 --squash --body-file - <<'EOF'\nfix: x\nEOF")).toBeUndefined()
     expect(skipCiAdvisory('glab mr create --title "feat: x [ci skip]"')).toBe(SKIP_CI_GITLAB_MR_ADVISORY)
   })
 
