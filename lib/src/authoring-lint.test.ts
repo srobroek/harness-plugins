@@ -218,6 +218,9 @@ describe("lintHedge", () => {
   test("skips a single-quoted span that holds a contraction", () => {
     expect(lintHedge("x.md", "Print 'Don't try to reconnect' verbatim.")).toEqual([])
   })
+  test("a decade abbreviation opens no quote", () => {
+    expect(lintHedge("x.md", "For '90s data, consider using John's copy of the customers' records.").map((f) => f.match)).toEqual(["consider"])
+  })
   test("skips a code span that holds a shorter backtick run", () => {
     expect(lintHedge("x.md", "Run ``echo `should` now`` first.")).toEqual([])
   })
