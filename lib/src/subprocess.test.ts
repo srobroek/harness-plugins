@@ -26,10 +26,11 @@ function fake(overrides: Partial<SupervisedChild> = {}): SupervisedChild & { kil
 
 /**
  * Shell for a descendant that holds the pipes it inherited until `<dir>/stop` exists (or about
- * 60 s pass), runs `last`, then writes `<dir>/done` and exits by itself: the test ends it without a pid.
+ * 60 s pass), runs `last`, closes its stdout and stderr, then writes `<dir>/done` and exits by
+ * itself: the test ends it without a pid, and `done` proves the pipes are already closed.
  */
 function holdUntilStop(dir: string, last = ""): string {
-  return `{ i=0; while [ ! -e "${join(dir, "stop")}" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; ${last}: > "${join(dir, "done")}"; } &`
+  return `{ i=0; while [ ! -e "${join(dir, "stop")}" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; ${last}exec >&- 2>&-; : > "${join(dir, "done")}"; } &`
 }
 
 /** Let a {@link holdUntilStop} descendant go and wait up to 10 s for it to finish; whether it did. Never throws. */
@@ -177,10 +178,11 @@ describe("supervise", () => {
       for (let i = 0; i < 5; i++) await Promise.resolve()
       const armed = Date.now()
       busyWait(() => Date.now() - armed > 100, 1_000)
-      // Still stalled: the descendant lets the pipes go, and their EOF queues behind the expired drain timer.
+      // Still stalled: the descendant closes the pipes, then writes `done`, so their EOF is queued
+      // behind the expired drain timer once `done` exists.
       writeFileSync(join(dir, "stop"), "")
       busyWait(() => existsSync(join(dir, "done")), 20_000)
-      busyWait(() => false, 300)
+      expect(existsSync(join(dir, "done"))).toBe(true)
       expect(await running).toEqual({ kind: "exited", exitCode: 0, signalCode: null, stdout: "x\n", stderr: "" })
     } finally {
       await letGo(dir)

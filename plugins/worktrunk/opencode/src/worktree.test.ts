@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { EMPTY_TREE, hardenedGitEnv } from "@srobroek/opencode-lib/safe-git"
 import {
   branchName,
+  confirmedAbsent,
   createArgs,
   createStrategy,
   failureMessage,
@@ -198,24 +199,65 @@ describe("strategy with wt output a process it started kept open", () => {
     await expect(strategy.create(input, { signal })).rejects.toThrow("wt switch failed (exit 1)")
   })
 
-  test("remove: an exit 0 whose worktree is gone succeeds", async () => {
-    let checks = 0
-    const exists = async () => ++checks === 1
-    const strategy = createStrategy({ run: fakeRunner({ "wt remove": cutOff(0) }).run, error, exists })
+  test("remove: an exit 0 whose worktree is confirmed gone succeeds", async () => {
+    const seen: string[] = []
+    const absent = async (path: string) => {
+      seen.push(path)
+      return true
+    }
+    const strategy = createStrategy({ run: fakeRunner({ "wt remove": cutOff(0) }).run, error, exists: async () => true, absent })
     await strategy.remove({ directory: "/wt/x", force: false }, { signal })
-    expect(checks).toBe(2)
+    expect(seen).toEqual(["/wt/x"])
   })
 
-  test("remove: an exit 0 whose worktree still exists is unverified and names the path", async () => {
-    const strategy = createStrategy({ run: fakeRunner({ "wt remove": cutOff(0) }).run, error, exists: async () => true })
+  test("remove: an exit 0 whose worktree is not confirmed gone is unverified and names the path", async () => {
+    const strategy = createStrategy({
+      run: fakeRunner({ "wt remove": cutOff(0) }).run,
+      error,
+      exists: async () => true,
+      absent: async () => false,
+    })
     const failure = strategy.remove({ directory: "/wt/x", force: false }, { signal })
-    await expect(failure).rejects.toThrow("wt remove unverified: it exited 0, but a process it started kept its output open, and /wt/x still exists")
+    await expect(failure).rejects.toThrow(
+      "wt remove unverified: it exited 0, but a process it started kept its output open, and /wt/x is not confirmed gone",
+    )
     await expect(failure).rejects.toMatchObject({ forceRequired: undefined })
   })
 
   test("remove: a nonzero exit fails as usual", async () => {
     const strategy = createStrategy({ run: fakeRunner({ "wt remove": cutOff(1) }).run, error, exists: async () => true })
     await expect(strategy.remove({ directory: "/wt/x", force: false }, { signal })).rejects.toThrow("wt remove failed (exit 1)")
+  })
+})
+
+describe("confirmedAbsent", () => {
+  test("ENOENT and ENOTDIR confirm absence; a present path or a stat that fails otherwise does not", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "worktrunk-absent-"))
+    const locked = join(dir, "locked")
+    try {
+      await writeFile(join(dir, "file"), "")
+      await mkdir(join(locked, "inner"), { recursive: true })
+      expect(await confirmedAbsent(join(dir, "missing"))).toBe(true)
+      expect(await confirmedAbsent(join(dir, "file", "child"))).toBe(true)
+      expect(await confirmedAbsent(dir)).toBe(false)
+      // A directory that cannot be searched: stat of its entry fails with EACCES, so the entry's state is unknown.
+      await chmod(locked, 0o000)
+      let denied: string | undefined
+      try {
+        await stat(join(locked, "inner"))
+      } catch (error) {
+        denied = (error as NodeJS.ErrnoException).code
+      }
+      // Root ignores the mode; the EACCES case only holds where the kernel enforces it.
+      if (denied === "EACCES") expect(await confirmedAbsent(join(locked, "inner"))).toBe(false)
+    } finally {
+      try {
+        await chmod(locked, 0o700)
+      } catch {
+        // Never created; nothing to unlock.
+      }
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 

@@ -146,6 +146,8 @@ export type StrategyOptions = {
   error: StrategyError
   /** Whether a directory exists; `remove` of a missing directory is a no-op. */
   exists?: (directory: string) => Promise<boolean>
+  /** Whether a path is confirmed gone; what proves a removal whose output was cut off. */
+  absent?: (path: string) => Promise<boolean>
 }
 
 async function directoryExists(directory: string): Promise<boolean> {
@@ -156,10 +158,25 @@ async function directoryExists(directory: string): Promise<boolean> {
   }
 }
 
+/**
+ * Whether `path` is confirmed gone: `stat` fails with ENOENT, or ENOTDIR for a parent that is not a directory.
+ * Any other failure (EACCES, EIO) leaves the path's state unknown, so it is not absent.
+ */
+export async function confirmedAbsent(path: string): Promise<boolean> {
+  try {
+    await stat(path)
+    return false
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return code === "ENOENT" || code === "ENOTDIR"
+  }
+}
+
 /** The `wt`-backed worktree strategy. */
 export function createStrategy(options: StrategyOptions): WorktreeDefinition {
   const run = options.run ?? spawnRunner
   const exists = options.exists ?? directoryExists
+  const absent = options.absent ?? confirmedAbsent
   const check = (argv: string[], result: RunResult, forceRequired?: (output: string) => boolean) => {
     if (result.code !== 0) {
       throw options.error(failureMessage(argv, result), forceRequired?.(`${result.stderr}\n${result.stdout}`))
@@ -200,8 +217,8 @@ export function createStrategy(options: StrategyOptions): WorktreeDefinition {
       const argv = ["wt", ...removeArgs(input)]
       const result = await run(argv, signal)
       if (result.incomplete?.exitCode === 0) {
-        if (!(await exists(input.directory))) return
-        throw options.error(`wt remove unverified: ${cutOff}, and ${input.directory} still exists`)
+        if (await absent(input.directory)) return
+        throw options.error(`wt remove unverified: ${cutOff}, and ${input.directory} is not confirmed gone`)
       }
       check(argv, result, removeNeedsForce)
     },

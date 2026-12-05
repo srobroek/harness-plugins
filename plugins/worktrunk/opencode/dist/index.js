@@ -1546,9 +1546,19 @@ async function directoryExists(directory) {
     return false;
   }
 }
+async function confirmedAbsent(path) {
+  try {
+    await stat(path);
+    return false;
+  } catch (error) {
+    const code = error.code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
 function createStrategy(options) {
   const run = options.run ?? spawnRunner;
   const exists = options.exists ?? directoryExists;
+  const absent = options.absent ?? confirmedAbsent;
   const check = (argv, result, forceRequired) => {
     if (result.code !== 0) {
       throw options.error(failureMessage(argv, result), forceRequired?.(`${result.stderr}
@@ -1589,9 +1599,9 @@ ${result.stdout}`));
       const argv = ["wt", ...removeArgs(input)];
       const result = await run(argv, signal);
       if (result.incomplete?.exitCode === 0) {
-        if (!await exists(input.directory))
+        if (await absent(input.directory))
           return;
-        throw options.error(`wt remove unverified: ${cutOff}, and ${input.directory} still exists`);
+        throw options.error(`wt remove unverified: ${cutOff}, and ${input.directory} is not confirmed gone`);
       }
       check(argv, result, removeNeedsForce);
     },

@@ -1250,23 +1250,31 @@ export function createLanes(
     const result = await git.run(argv)
     const output = tail(`${result.stdout}\n${result.stderr}`)
     // A process `wt merge` started kept its output open: its exit code stands, but an exit 0 counts as
-    // merged only once the target is seen to contain the lane's head.
+    // merged only once the checkout is still on the lane branch and the target contains that branch's
+    // tip, read after the merge (wt may have rebased it).
     const exitCode = result.incomplete?.exitCode ?? result.code
     if (exitCode === 0 && result.incomplete) {
-      const head = await git.head(lane.directory)
+      const checkedOut = await git.branch(lane.directory)
+      const source = branchRef(lane.branch)
+      const tip = source === undefined ? undefined : await git.branchTip(lane.directory, source)
       const ref = branchRef(decision.target)
-      const contained = head !== undefined && ref !== undefined && (await git.branchContains(lane.directory, head, ref))
-      if (!contained) {
+      const problem =
+        checkedOut !== lane.branch
+          ? `source mismatch: the checkout is on ${checkedOut ?? "a detached HEAD"}, not ${lane.branch}`
+          : tip === undefined || ref === undefined || !(await git.branchContains(lane.directory, tip, ref))
+            ? `${decision.target} was not seen to contain the tip of ${lane.branch}${tip ? ` (${tip})` : ""}`
+            : undefined
+      if (problem !== undefined) {
         return {
           content: [
-            `${MERGE_TOOL}: merge unverified: wt merge exited 0, but a process it started kept its output open, and ${decision.target} was not seen to contain the head of ${lane.branch}${head ? ` (${head})` : ""}. The worktree is kept at ${lane.directory} on branch ${lane.branch}.`,
+            `${MERGE_TOOL}: merge unverified: wt merge exited 0, but a process it started kept its output open, and ${problem}. The worktree is kept at ${lane.directory}.`,
             `Check ${decision.target} (git -C ${lane.directory} log ${decision.target}) before you call ${MERGE_TOOL} again.`,
             `$ ${argv.join(" ")}`,
             output,
           ]
             .filter(Boolean)
             .join("\n"),
-          metadata: { ok: false, unverified: true, code: exitCode },
+          metadata: { ok: false, unverified: true, code: exitCode, reason: problem },
         }
       }
     }

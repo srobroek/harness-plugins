@@ -4486,19 +4486,21 @@ Not repaired (nothing was moved): ${failed.join("; ")}.` : ""),
 ${result.stderr}`);
     const exitCode = result.incomplete?.exitCode ?? result.code;
     if (exitCode === 0 && result.incomplete) {
-      const head = await git2.head(lane2.directory);
+      const checkedOut = await git2.branch(lane2.directory);
+      const source = branchRef(lane2.branch);
+      const tip = source === undefined ? undefined : await git2.branchTip(lane2.directory, source);
       const ref = branchRef(decision.target);
-      const contained = head !== undefined && ref !== undefined && await git2.branchContains(lane2.directory, head, ref);
-      if (!contained) {
+      const problem = checkedOut !== lane2.branch ? `source mismatch: the checkout is on ${checkedOut ?? "a detached HEAD"}, not ${lane2.branch}` : tip === undefined || ref === undefined || !await git2.branchContains(lane2.directory, tip, ref) ? `${decision.target} was not seen to contain the tip of ${lane2.branch}${tip ? ` (${tip})` : ""}` : undefined;
+      if (problem !== undefined) {
         return {
           content: [
-            `${MERGE_TOOL}: merge unverified: wt merge exited 0, but a process it started kept its output open, and ${decision.target} was not seen to contain the head of ${lane2.branch}${head ? ` (${head})` : ""}. The worktree is kept at ${lane2.directory} on branch ${lane2.branch}.`,
+            `${MERGE_TOOL}: merge unverified: wt merge exited 0, but a process it started kept its output open, and ${problem}. The worktree is kept at ${lane2.directory}.`,
             `Check ${decision.target} (git -C ${lane2.directory} log ${decision.target}) before you call ${MERGE_TOOL} again.`,
             `$ ${argv.join(" ")}`,
             output
           ].filter(Boolean).join(`
 `),
-          metadata: { ok: false, unverified: true, code: exitCode }
+          metadata: { ok: false, unverified: true, code: exitCode, reason: problem }
         };
       }
     }
