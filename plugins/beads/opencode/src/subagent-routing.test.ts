@@ -137,9 +137,14 @@ describe("registerAgentRouting", () => {
     input: { agent, prompt, description: "d" },
   })
 
-  const start = async (directory: string, run: BdRun, options: Record<string, unknown> = {}) => {
+  const start = async (
+    directory: string,
+    run: BdRun,
+    options: Record<string, unknown> = {},
+    decide?: typeof decideRouting,
+  ) => {
     const fake = createFakeContext({ directory, options })
-    const cleanup = await registerAgentRouting(fake.context, { run, env })
+    const cleanup = await registerAgentRouting(fake.context, { run, env, decide })
     return { fake, cleanup }
   }
 
@@ -238,6 +243,22 @@ describe("registerAgentRouting", () => {
     await fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b"))
     await fake.fire.tool("execute.before", spawn("mechanic", "no bead here"))
     expect(calls).toHaveLength(1)
+    await cleanup()
+  })
+
+  test("refuses the spawn when the routing decision throws", async () => {
+    const boom = () => {
+      throw new Error("decision bug")
+    }
+    const { fake, cleanup } = await start(project(), shown([{ id: "proj-a1b" }]), {}, boom)
+    await expect(fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b"))).rejects.toThrow(/routing decision failed.*decision bug/s)
+    await cleanup()
+  })
+
+  test("refuses the spawn when reading the bd output throws", async () => {
+    const hostile: BdRun = async () => ({ output: { toString: () => "x" } as unknown as string })
+    const { fake, cleanup } = await start(project(), hostile)
+    await expect(fake.fire.tool("execute.before", spawn("mechanic", "Implement proj-a1b"))).rejects.toThrow(/routing decision failed/)
     await cleanup()
   })
 

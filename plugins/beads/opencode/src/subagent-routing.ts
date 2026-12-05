@@ -2,13 +2,13 @@
  * Delivery FO-5 routing for `subagent` spawns: a bead whose metadata names an
  * `execution_agent_type` goes to that agent, and `implementer-high` only when a
  * bead says so; `coder` also serves a bead typed `implementer` or `implementer-high`. Orchestrator spawns (agent `general`, tier or legacy role `orchestrate`)
- * and read-only review spawns (`REVIEW_AGENTS`) are exempt. Reads `bd show --json` on a short budget and fails open.
+ * and read-only review spawns (`REVIEW_AGENTS`) are exempt. Reads `bd show --json` on a short budget and fails open when the bd lookup fails; a throw in reading or deciding refuses the spawn.
  */
 
 import { basename, dirname } from "node:path"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { Result } from "@opencode/plugin/promise/tool"
-import { gateEnabled, type Options } from "@srobroek/opencode-lib/beads-host"
+import { GateRefusal, gateEnabled, type Options } from "@srobroek/opencode-lib/beads-host"
 import { appendResultText } from "@srobroek/opencode-lib/shell-result"
 import { type BdRun, bdStoreDir, envelopeData, lifecycleBdEnvironment, parseTrailingJson, runBdResult } from "./gate-admission.ts"
 
@@ -149,7 +149,7 @@ export function spawnInput(input: unknown): Spawn | undefined {
   return tier === undefined ? { agent: record.agent, prompt: record.prompt } : { agent: record.agent, prompt: record.prompt, tier }
 }
 
-export type RoutingDeps = { run?: BdRun; env?: () => NodeJS.ProcessEnv }
+export type RoutingDeps = { run?: BdRun; env?: () => NodeJS.ProcessEnv; decide?: typeof decideRouting }
 
 /**
  * Register the FO-5 hooks: refuse a misrouted spawn in `execute.before`, append the
@@ -161,6 +161,7 @@ export async function registerAgentRouting(ctx: Context, deps: RoutingDeps = {})
   const directory = ctx.location.directory
   const run = deps.run ?? runBdResult
   const baseEnv = deps.env ?? (() => process.env)
+  const decide = deps.decide ?? decideRouting
   if (!gateEnabled(options, ROUTING_GATE) || bdStoreDir(directory, lifecycleBdEnvironment(directory, baseEnv())) === undefined)
     return async () => {}
   const advisories = new Map<string, string>()
@@ -169,18 +170,26 @@ export async function registerAgentRouting(ctx: Context, deps: RoutingDeps = {})
     if (event.tool !== "subagent") return
     const spawn = spawnInput(event.input)
     if (spawn === undefined || isOrchestratorSpawn(spawn) || isReviewSpawn(spawn)) return
-    let decision: RoutingDecision = { kind: "allow" }
+    let ids: string[]
+    let output: string | undefined
+    // Only the bd lookups fail open: an unavailable bd must not stop a spawn.
     try {
       const env = lifecycleBdEnvironment(directory, baseEnv())
-      const ids = beadIdsIn(spawn.prompt, ledgerPrefix(bdStoreDir(directory, env)))
-      let beads: BeadRouting[] = []
+      ids = beadIdsIn(spawn.prompt, ledgerPrefix(bdStoreDir(directory, env)))
       if (ids.length > 0) {
         const result = await run(directory, ["show", ...ids, "--json"], Date.now() + ROUTING_BUDGET_MS, env)
-        if ("output" in result) beads = readRouting(result.output)
+        if ("output" in result) output = result.output
       }
-      decision = decideRouting(spawn.agent, beads)
     } catch {
       return
+    }
+    let decision: RoutingDecision
+    // A throw while reading or deciding is a bug, not an outage: refuse rather than switch the gate off.
+    try {
+      decision = decide(spawn.agent, output === undefined ? [] : readRouting(output))
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new GateRefusal(ROUTING_GATE, `the routing decision failed (${detail})`, "report this as a bug in the beads routing gate; the spawn was not allowed")
     }
     if (decision.kind === "advise") advisories.set(event.id, decision.text)
   })

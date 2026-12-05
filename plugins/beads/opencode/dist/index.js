@@ -7366,6 +7366,7 @@ async function registerAgentRouting(ctx, deps = {}) {
   const directory = ctx.location.directory;
   const run = deps.run ?? runBdResult;
   const baseEnv = deps.env ?? (() => process.env);
+  const decide = deps.decide ?? decideRouting;
   if (!gateEnabled(options, ROUTING_GATE) || bdStoreDir(directory, lifecycleBdEnvironment(directory, baseEnv())) === undefined)
     return async () => {};
   const advisories = new Map;
@@ -7375,19 +7376,25 @@ async function registerAgentRouting(ctx, deps = {}) {
     const spawn = spawnInput(event.input);
     if (spawn === undefined || isOrchestratorSpawn(spawn) || isReviewSpawn(spawn))
       return;
-    let decision = { kind: "allow" };
+    let ids;
+    let output;
     try {
       const env = lifecycleBdEnvironment(directory, baseEnv());
-      const ids = beadIdsIn(spawn.prompt, ledgerPrefix(bdStoreDir(directory, env)));
-      let beads = [];
+      ids = beadIdsIn(spawn.prompt, ledgerPrefix(bdStoreDir(directory, env)));
       if (ids.length > 0) {
         const result = await run(directory, ["show", ...ids, "--json"], Date.now() + ROUTING_BUDGET_MS, env);
         if ("output" in result)
-          beads = readRouting(result.output);
+          output = result.output;
       }
-      decision = decideRouting(spawn.agent, beads);
     } catch {
       return;
+    }
+    let decision;
+    try {
+      decision = decide(spawn.agent, output === undefined ? [] : readRouting(output));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new GateRefusal(ROUTING_GATE, `the routing decision failed (${detail})`, "report this as a bug in the beads routing gate; the spawn was not allowed");
     }
     if (decision.kind === "advise")
       advisories.set(event.id, decision.text);
