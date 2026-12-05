@@ -7022,6 +7022,8 @@ ${refs.size}`;
     };
     const switching = new Map;
     const switchWithin = async (sessionID, model, role, onSwitched) => {
+      if (switching.has(sessionID))
+        return "late";
       const tracked = Promise.resolve().then(() => ctx.session.switchModel({ sessionID, model })).then(() => true, () => false).then((ok) => {
         if (ok && onSwitched !== undefined)
           onSwitched();
