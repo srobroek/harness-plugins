@@ -6225,12 +6225,12 @@ ${p.text}`, details: { ...out.details, ...p.details } };
         round.reasons = [j.note, ...round.reasons];
         round.redacted = ["not kept"];
       }
-    } else
+    } else if (round.decision !== "refused")
       noteFailedChild(f);
     if (joined) {
       f.roundsWithoutNewMember = 0;
       s.revertsInRow = 0;
-    } else {
+    } else if (round.decision !== "refused") {
       f.roundsWithoutNewMember++;
       s.revertsInRow++;
     }

@@ -1146,6 +1146,8 @@ describe("frontier run on a temporary repository", () => {
     mid.best = { variant: m1.variant, sha: m1.sha }
     git(mid.worktree, "reset", "--hard", m1.sha)
     h.run.save(mid)
+    const attemptsBefore = mid.frontier?.members.find((x) => x.id === "m1")?.attempts
+    const plateauBefore = mid.frontier?.roundsWithoutNewMember
     writeFileSync(join(mid.worktree, "src", "a.txt"), `${++edit}\n`)
     expect(h.run.attempt({ summary: "change", reason: "r" }).ok).toBe(true)
     const pending = h.run.state().pending
@@ -1157,7 +1159,13 @@ describe("frontier run on a temporary repository", () => {
       if (w) h.run.ackWake(w.id)
     }
     const s = h.run.state()
-    expect(s.rounds[s.rounds.length - 1]?.decision).not.toBe("keep")
+    // 726b.2#7: the round's own gate has settled (a re-measurement may be due next), and the round is refused, not a pending round's provisional revert.
+    expect(["remeasure", undefined]).toContain(s.pending?.kind)
+    expect(s.rounds[s.rounds.length - 1]?.finishedAtMs).toBeGreaterThan(0)
+    expect(s.rounds[s.rounds.length - 1]?.decision).toBe("refused")
+    // 726b.2#6: an inconclusive round is no failed attempt of the parent and no plateau step.
+    expect(s.frontier?.members.find((x) => x.id === "m1")?.attempts).toBe(attemptsBefore)
+    expect(s.frontier?.roundsWithoutNewMember).toBe(plateauBefore)
     expect(s.frontier?.members.map((x) => x.id)).toEqual(["m0", "m1"])
     expect(s.frontier?.members.find((x) => x.id === "m1")?.stale).toBe(true)
   })

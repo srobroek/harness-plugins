@@ -1464,11 +1464,12 @@ export class Run {
         round.reasons = [j.note, ...round.reasons]
         round.redacted = ["not kept"]
       }
-    } else noteFailedChild(f)
+    } else if (round.decision !== "refused") noteFailedChild(f)
     if (joined) {
       f.roundsWithoutNewMember = 0
       s.revertsInRow = 0
-    } else {
+    } else if (round.decision !== "refused") {
+      // A refused round (an incomplete measurement) gave no verdict on the child: it is no failed attempt of the parent and no plateau step.
       f.roundsWithoutNewMember++
       s.revertsInRow++
     }
