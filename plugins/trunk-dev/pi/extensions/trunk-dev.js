@@ -1260,12 +1260,14 @@ function isCleanupBeadFor(value, name) {
   if (typeof bead.status !== "string" || bead.status.toLowerCase() === "closed")
     return false;
   const metadata = bead.metadata;
-  if (metadata && typeof metadata === "object" && metadata.trunk_dev_flag === name)
-    return true;
+  const tagged = metadata && typeof metadata === "object" ? metadata.trunk_dev_flag : undefined;
+  if (typeof tagged === "string")
+    return tagged === name;
   if (typeof bead.title !== "string")
     return false;
   const flag = escapeRegExp(name);
-  return new RegExp(`\\bremove\\b.*(?:\\bflag\\s+${flag}\\b|(?:^|[\\s\`'"])${flag}[\`'"]?\\s+(?:feature\\s+)?flag\\b)`, "i").test(bead.title);
+  const edge = "(?![A-Za-z0-9_.-])";
+  return new RegExp(`\\bremove\\b.*(?:\\bflag\\s+${flag}${edge}|(?:^|[\\s\`'"])${flag}[\`'"]?\\s+(?:feature\\s+)?flag\\b)`, "i").test(bead.title);
 }
 function decideFlagCleanup(title, body, existingBeads, links) {
   if (!/^feat(?:\([^\r\n)]+\))?!?:\s+\S/.test(title))
@@ -1331,6 +1333,14 @@ function mergedForgeData(stdout, forge) {
 function record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 }
+function explicitRepo(args) {
+  const index = args.findIndex((arg) => arg === "-R" || arg === "--repo" || arg.startsWith("--repo=") || arg.startsWith("-R"));
+  if (index < 0)
+    return;
+  const word = args[index];
+  const value = word === "-R" || word === "--repo" ? args[index + 1] : word.replace(/^(--repo=|-R=?)/, "");
+  return value || "(unreadable)";
+}
 function shellMerges(command, cwd) {
   return invocations(command, cwd).flatMap((invocation) => {
     const { argv } = invocation;
@@ -1338,7 +1348,10 @@ function shellMerges(command, cwd) {
     if (forge === undefined)
       return [];
     const number = argv.slice(3).find((arg, i) => /^\d+$/.test(arg) && !invocation.expands[i + 3]);
-    return number === undefined ? [] : [{ forge, number, cwd: invocation.cwd }];
+    if (number === undefined)
+      return [];
+    const repo = explicitRepo(argv.slice(3));
+    return [{ forge, number, cwd: invocation.cwd, ...repo === undefined ? {} : { repo } }];
   });
 }
 var runCommand = async (cmd, cwd, env, timeoutMs, killOnTimeout = true) => {
@@ -1519,6 +1532,10 @@ async function createCleanup(decision, store, cwd, env, runtime = productionRunt
 async function flagCleanupFollowUp(merges, env, runtime = productionRuntime, defaultActor = DEFAULT_ACTOR) {
   const notes = [];
   for (const merge of merges) {
+    if (merge.repo !== undefined) {
+      notes.push(`trunk-dev: flag cleanup skipped for ${merge.forge} merge ${merge.number}: it targets ${merge.repo} explicitly, so its ledger cannot be chosen safely.`);
+      continue;
+    }
     const repo = await repository(merge.cwd, env, runtime.run);
     if (repo === undefined)
       continue;
@@ -1771,14 +1788,40 @@ function decideMrAdvisory(command, cwd, options = {}) {
 }
 
 // plugins/trunk-dev/shared/skip-ci.ts
-var MARKER = /\[(?:skip\s+ci|ci\s+skip|no\s+ci|skip\s+actions)\]/i;
-var SKIP_CI_ADVISORY = "trunk-dev: this command's commit/MR/PR text contains a skip-CI marker ([skip ci], [ci skip], [no ci] or [skip actions]). GitLab and GitHub skip the pipeline for it even when the marker is quoted as prose; remove the marker when CI must run.";
+var GITHUB_MARKER = /\[(?:skip\s+ci|ci\s+skip|no\s+ci|skip\s+actions|actions\s+skip)\]/i;
+var GITLAB_MARKER = /\[(?:skip\s+ci|ci\s+skip)\]/i;
+var TAIL = " even when the marker is quoted as prose; remove it when CI must run.";
+var SKIP_CI_ADVISORY = "trunk-dev: this commit message contains a skip-CI marker. GitHub Actions skips workflow runs for [skip ci], [ci skip], [no ci], [skip actions] or [actions skip], and GitLab skips the pipeline for [ci skip] or [skip ci]," + TAIL;
+var SKIP_CI_GITHUB_MERGE_ADVISORY = "trunk-dev: this merge commit text contains a skip-CI marker. GitHub Actions skips workflow runs for [skip ci], [ci skip], [no ci], [skip actions] or [actions skip] in a commit message," + TAIL;
+var SKIP_CI_GITLAB_MR_ADVISORY = "trunk-dev: this MR title contains a skip-CI marker. GitLab skips the pipeline for [ci skip] or [skip ci]," + TAIL;
+function optionValues(words, names) {
+  const values = [];
+  for (let i = 0;i < words.length; i++) {
+    const word = words[i];
+    if (names.includes(word)) {
+      if (i + 1 < words.length)
+        values.push(words[++i]);
+      continue;
+    }
+    const equals = names.find((name) => name.startsWith("--") && word.startsWith(`${name}=`));
+    if (equals !== undefined)
+      values.push(word.slice(equals.length + 1));
+  }
+  return values;
+}
 function forgeText(argv, gitWrappers) {
   const [head, second] = argv;
-  if (head === "glab" && second === "mr")
-    return argv.slice(2);
-  if (head === "gh" && second === "pr")
-    return argv.slice(2);
+  if (head === "glab" && second === "mr") {
+    return { words: optionValues(argv.slice(2), ["-t", "--title"]), marker: GITLAB_MARKER, advisory: SKIP_CI_GITLAB_MR_ADVISORY, hereDocuments: false };
+  }
+  if (head === "gh" && second === "pr" && argv[2] === "merge") {
+    return {
+      words: optionValues(argv.slice(3), ["-t", "--subject", "-b", "--body"]),
+      marker: GITHUB_MARKER,
+      advisory: SKIP_CI_GITHUB_MERGE_ADVISORY,
+      hereDocuments: false
+    };
+  }
   if (!isGitCommand(head, gitWrappers))
     return;
   for (let i = 1;i < argv.length; i++) {
@@ -1789,20 +1832,20 @@ function forgeText(argv, gitWrappers) {
     }
     if (word.startsWith("-"))
       continue;
-    return word === "commit" ? argv.slice(i + 1) : undefined;
+    return word === "commit" ? { words: argv.slice(i + 1), marker: GITHUB_MARKER, advisory: SKIP_CI_ADVISORY, hereDocuments: true } : undefined;
   }
   return;
 }
 function skipCiAdvisory(command, cwd = "/", gitWrappers = DEFAULT_GIT_WRAPPERS) {
   try {
     for (const invocation of invocations(command, cwd)) {
-      const words = forgeText(invocation.argv, gitWrappers);
-      if (words === undefined)
+      const source = forgeText(invocation.argv, gitWrappers);
+      if (source === undefined)
         continue;
-      if (words.some((word) => MARKER.test(word)))
-        return SKIP_CI_ADVISORY;
-      if (invocation.hereDocuments.some((document) => MARKER.test(document.body)))
-        return SKIP_CI_ADVISORY;
+      if (source.words.some((word) => source.marker.test(word)))
+        return source.advisory;
+      if (source.hereDocuments && invocation.hereDocuments.some((document) => source.marker.test(document.body)))
+        return source.advisory;
     }
     return;
   } catch {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ADVICE, decideMrAdvisory } from "./mr-advisory.ts";
-import { SKIP_CI_ADVISORY, skipCiAdvisory } from "./skip-ci.ts";
+import { SKIP_CI_ADVISORY, SKIP_CI_GITHUB_MERGE_ADVISORY, SKIP_CI_GITLAB_MR_ADVISORY, skipCiAdvisory } from "./skip-ci.ts";
 
 const cwd = "/repo"
 const releaseGit = (args: readonly string[]) => {
@@ -109,13 +109,10 @@ describe("skipCiAdvisory", () => {
   const MATCHES = [
     'git commit -m "feat: add release [skip ci]"',
     'git commit --message="fix: quote [CI SKIP] in prose"',
-    'glab mr create --title "feat: ship it" --description "The docs mention [no ci] as a warning"',
-    'glab mr update 12 --description "Example token: [skip actions]"',
-    'gh pr create --title "fix: repair build" --body "Example token: [skip actions]"',
-    'gh pr merge 12 --body "quoted marker [No CI]"',
     'echo ready && git commit -m "chore: explain [skip ci]"',
     "git -C /repo commit -m 'fix: x [skip  ci]'",
     "git commit -m 'fix: x [ci skip]'",
+    "git commit -m 'fix: x [actions skip]'",
     `git commit -m "$(cat <<'EOF'\nfix: x\n\n[skip ci]\nEOF\n)"`,
     "git commit -F - <<'EOF'\nfix: x [skip ci]\nEOF",
   ]
@@ -124,6 +121,11 @@ describe("skipCiAdvisory", () => {
     'git commit -m "feat: ship normally"',
     'glab issue create --title "[skip ci]"',
     'gh issue create --title "[skip ci]"',
+    'gh pr create --title "fix: x" --body "Example token: [skip actions]"',
+    'gh pr edit 12 --body "[skip ci]"',
+    'glab mr create --title "feat: ship it" --description "mentions [skip ci] as a warning"',
+    'glab mr update 12 --description "Example token: [ci skip]"',
+    'glab mr create --title "x [no ci]"',
     'echo "[skip ci]"',
     "git commit --file message.txt",
     "git log --grep '[skip ci]'",
@@ -135,6 +137,12 @@ describe("skipCiAdvisory", () => {
   for (const command of NON_MATCHES) {
     test(`stays quiet: ${JSON.stringify(command)}`, () => expect(skipCiAdvisory(command)).toBeUndefined())
   }
+
+  test("qualifies the advisory by forge and field", () => {
+    expect(skipCiAdvisory('gh pr merge 12 --body "quoted marker [No CI]"')).toBe(SKIP_CI_GITHUB_MERGE_ADVISORY)
+    expect(skipCiAdvisory("gh pr merge 12 --subject='x [skip ci]'")).toBe(SKIP_CI_GITHUB_MERGE_ADVISORY)
+    expect(skipCiAdvisory('glab mr create --title "feat: x [ci skip]"')).toBe(SKIP_CI_GITLAB_MR_ADVISORY)
+  })
 
   test("reads a wrapper listed in gitWrappers as git", () => {
     expect(skipCiAdvisory("dgit commit -m 'fix: x [ci skip]'")).toBeUndefined()
