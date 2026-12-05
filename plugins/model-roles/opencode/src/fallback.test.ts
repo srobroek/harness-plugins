@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { contextFallback, contextNote, contextPendingSwitchNote, contextSwitchNote } from "./fallback.ts"
+import { contextFallback, contextNote, contextPendingSwitchNote, contextSwitchNote, subagentNote } from "./fallback.ts"
 
 const a = { providerID: "p", id: "a" }
 const b = { providerID: "p", id: "b" }
@@ -62,5 +62,19 @@ describe("contextPendingSwitchNote", () => {
     expect(contextPendingSwitchNote({ failed: a, limit: 200_000, target: c, targetLimit: 1_000_000 })).toBe(
       "context too long for p/a (200000 tokens); model-roles moves it to q/c (1000000 tokens) when its failure is reported.",
     )
+  })
+})
+
+describe("a switch that has not landed", () => {
+  test("the overflow note says the switch is pending, not that the session now runs the target", () => {
+    const note = contextSwitchNote({ failed: a, limit: 200_000, target: c, targetLimit: 1_000_000, tier: "strong", switchPending: "ses_c" })
+    expect(note).toContain("is still pending")
+    expect(note).not.toContain("now runs")
+  })
+
+  test("a subagent note does not claim the child was switched", () => {
+    const note = subagentNote({ failed: a, kind: "quota", cooldownMs: 60_000, target: { model: c, tier: "strong" } as never, agent: "x", spawnRole: "strong", switchPending: "ses_c" })
+    expect(note).toContain("still switching")
+    expect(note).not.toContain("it was switched to that model")
   })
 })

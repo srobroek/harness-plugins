@@ -1315,6 +1315,48 @@ describe("runtime fallback", () => {
     return host
   }
 
+  test("a model switch that never lands does not block the queue: the overflow note says it is pending", async () => {
+    const host = childHost(windows(200_000, 1_000_000, 2_000_000), { ...wide, switchTimeoutMs: 20 } as typeof wide, ["c", "d"])
+    host.context.session.switchModel = (payload: unknown) => {
+      host.calls.push({ method: "switchModel", input: payload })
+      return new Promise<undefined>(() => {})
+    }
+    const cleanup = await setup(host)
+    host.emit(failed("c", tooLong))
+    host.emit(failed("d", tooLong))
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await settle()
+    expect(notes(host).map((n) => n.text)).toEqual([
+      expect.stringContaining("switching the session to anthropic/claude-haiku (1000000 tokens) is still pending"),
+      expect.stringContaining("switching the session to anthropic/claude-haiku (1000000 tokens) is still pending"),
+    ])
+    host.close()
+    await cleanup()
+  })
+
+  test("a role-spawned child whose terminal switch never lands does not block the queue", async () => {
+    const host = createHost({ agents: [{ id: "plain" }], models, options: { ...fallbackOptions, switchTimeoutMs: 20 } })
+    host.sessions.set("r", { id: "r" })
+    for (const id of ["c", "d"]) host.sessions.set(id, { id, parentID: "r", agent: "plain", model: sonnet })
+    host.context.session.switchModel = (payload: unknown) => {
+      host.calls.push({ method: "switchModel", input: payload })
+      return new Promise<undefined>(() => {})
+    }
+    host.storage.set("spawn-role:c", "task")
+    const cleanup = await setup(host)
+    const quota = { type: "provider.quota", message: "You exceeded your current quota", status: 429 }
+    host.emit(failed("c", quota))
+    host.emit(failed("d", quota))
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await settle()
+    const texts = methods(host, "synthetic").map((c) => (c.input as { text: string }).text)
+    // The second child's note arrives: the first child's stalled switch did not hold the shared queue.
+    expect(texts).toHaveLength(2)
+    expect(texts[1]).toContain("sessionID d")
+    host.close()
+    await cleanup()
+  })
+
   test("a child that overflows is switched to the tier's larger-context candidate for its next request, with one note and a receipt", async () => {
     const host = childHost(windows(200_000, 1_000_000, 2_000_000), wide)
     const cleanup = await setup(host)
@@ -1843,6 +1885,22 @@ describe("runtime fallback", () => {
     await settle()
     expect(texts()).toHaveLength(2)
     expect(texts()[1]).toContain("Provider amazon-bedrock recovered (credentials)")
+    host.close()
+    await cleanup()
+  })
+
+  test("a failure cools down the provider of its own execution, not the model the session moved to since", async () => {
+    const host = createHost({ agents: [{ id: "general" }], models, options: fallbackOptions })
+    host.sessions.set("r", { id: "r", agent: "general", model: sonnet })
+    const cleanup = await setup(host)
+    host.fireModelRequest({}, { sessionID: "r", model: sonnet, kind: "primary" })
+    // The session moved to another provider before the failure event is handled.
+    host.sessions.set("r", { id: "r", agent: "general", model: haiku })
+    host.emit(failed("r", { type: "provider.quota", message: "You exceeded your current quota", status: 429 }))
+    await settle()
+    const cooled = Object.keys((host.storage.get("health") as object | undefined) ?? {})
+    expect(cooled.join(",")).toContain("amazon-bedrock")
+    expect(cooled.join(",")).not.toContain("anthropic")
     host.close()
     await cleanup()
   })

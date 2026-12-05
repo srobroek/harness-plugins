@@ -109,6 +109,9 @@ const startsWithCommand = (words: readonly string[], command: string): boolean =
   return tokens.every((token, i) => words[i] === token || (i === tokens.length - 1 && words[i]?.startsWith(`${token}:`) === true))
 }
 
+/** Flags that print usage or a version and run no tests. */
+const INFO_FLAGS = new Set(["--help", "-h", "--version"])
+
 /**
  * Whether the exit status of the whole `command` is unambiguously that of a test command: the
  * test command is the last one, only setup (`cd <path>`, assignments, `export`) joined by `&&`
@@ -141,6 +144,7 @@ export function parseTestCommand(command: string, testCommands: readonly string[
   if (!segments.every(isSetup)) return undefined
   let rest = last
   while (rest[0] !== undefined && ASSIGNMENT.test(rest[0])) rest = rest.slice(1)
+  if (rest.some((word) => INFO_FLAGS.has(word))) return undefined
   if (!forms(rest).some((form) => testCommands.some((tc) => startsWithCommand(form, tc)))) return undefined
   return { setupFirst: joins[joins.length - 1] === "&&" }
 }

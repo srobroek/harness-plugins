@@ -30,6 +30,10 @@ describe("testRun", () => {
   // Not a test run, or the exit could belong to something else: no result.
   test.each([
     "bun testing",
+    "bun test --help",
+    "bun test -h",
+    "pytest --version",
+    "cd /repo && npm test --help",
     "git status",
     "echo bun test",
     'echo "bun test; ok"',

@@ -41,6 +41,11 @@ export type ArmSample = {
   costRuns: number
   sumWCost: number
   sumWRCost: number
+  /**
+   * The control's sample over the runs where this arm was offered too, so the comparison covers
+   * the same tasks. Absent on a hand-built sample: `assess` then uses the control's own sample.
+   */
+  vs?: ArmSample
 }
 
 /** A `/tiers` adoption: `tier` was changed so that `to` became the control in place of `from`. */
@@ -99,7 +104,7 @@ export function newcombe(p1: number, n1: number, p2: number, n2: number, z = Z95
 const rateOf = (s: ArmSample) => s.sumWR / s.sumW
 const effective = (s: ArmSample) => (s.sumW * s.sumW) / s.sumW2
 /** The runs that count toward `minN`: the scored runs, capped by Kish's effective size (rounded down, with float slack). */
-const counted = (s: ArmSample) => Math.min(s.n, Math.floor(effective(s) + 1e-9))
+const counted = (s: ArmSample) => (s.n === 0 ? 0 : Math.min(s.n, Math.floor(effective(s) + 1e-9)))
 const costPerSuccess = (s: ArmSample): number | undefined => (s.costRuns === 0 ? undefined : s.sumWRCost === 0 ? Number.POSITIVE_INFINITY : s.sumWCost / s.sumWRCost)
 
 /** The comparison of an arm with the control: Hájek rates, the Newcombe 95% interval of the difference over Kish sizes, cost per success. */
@@ -144,13 +149,18 @@ export function assess(stats: GroupStats, policy: AssessPolicy): Assessment {
   const { control, unscored } = stats
   const controlSample = stats.arms.find((s) => s.arm === control)
   const others = stats.arms.filter((s) => s.arm !== control && s.n > 0)
-  const controlN = controlSample === undefined ? 0 : counted(controlSample)
-  const ready = others.filter((s) => counted(s) >= policy.minN)
-  if (controlSample === undefined || controlN < policy.minN || ready.length === 0) {
-    const most = Math.max(0, ...others.map(counted))
-    return { decision: "keep", reason: "runs", control, n: Math.min(controlN, most), minN: policy.minN, margin: policy.margin, unscored }
+  const against = (s: ArmSample) => s.vs ?? controlSample
+  const controlN = (s: ArmSample) => {
+    const c = against(s)
+    return c === undefined ? 0 : counted(c)
   }
-  const evidence = ready.map((s) => evidenceOf(s, controlSample))
+  const ready = others.filter((s) => counted(s) >= policy.minN && controlN(s) >= policy.minN)
+  if (ready.length === 0) {
+    const most = Math.max(0, ...others.map((s) => Math.min(controlN(s), counted(s))))
+    return { decision: "keep", reason: "runs", control, n: most, minN: policy.minN, margin: policy.margin, unscored }
+  }
+  const controlNOf = (arm: string) => controlN(ready.find((s) => s.arm === arm) as ArmSample)
+  const evidence = ready.map((s) => evidenceOf(s, against(s) as ArmSample))
   const clears = evidence.filter((e) => e.lower > policy.margin)
   const qualifying = clears.filter((e) => costOk(e, policy.costTolerance))
   const previous = stats.adoption?.to === control && stats.adoption.from !== control ? stats.adoption.from : undefined
@@ -159,9 +169,9 @@ export function assess(stats: GroupStats, policy: AssessPolicy): Assessment {
   const pick = best(qualifying)
   if (pick !== undefined) return { decision: "recommend", control, arm: pick.arm, evidence: pick, unscored }
   const costly = best(clears)
-  if (costly !== undefined) return { decision: "keep", reason: "cost", control, n: Math.min(controlN, costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored }
+  if (costly !== undefined) return { decision: "keep", reason: "cost", control, n: Math.min(controlNOf(costly.arm), costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored }
   const closest = best(evidence) as Evidence
-  return { decision: "keep", reason: "interval", control, n: Math.min(controlN, closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored }
+  return { decision: "keep", reason: "interval", control, n: Math.min(controlNOf(closest.arm), closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored }
 }
 
 const vendorOfLabel = (label: string): string | undefined => {
@@ -202,6 +212,38 @@ const knownCost = (r: OutcomeRecord): number | undefined => {
   return typeof c !== "number" || !Number.isFinite(c) || (r.v === undefined && c === 0) ? undefined : c
 }
 
+type ScoredRun = { arm: string; eligible: readonly string[]; w: number; value: 0 | 1; cost?: number }
+
+const sampleOf = (arm: string, runs: readonly ScoredRun[]): ArmSample => {
+  const s: ArmSample = { arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 }
+  for (const r of runs) {
+    s.n++
+    s.sumW += r.w
+    s.sumW2 += r.w * r.w
+    s.sumWR += r.w * r.value
+    if (r.cost !== undefined) {
+      s.costRuns++
+      s.sumWCost += r.w * r.cost
+      s.sumWRCost += r.w * r.value
+    }
+  }
+  return s
+}
+
+/**
+ * One sample per arm, in order of first appearance. An alternative counts only the runs where the
+ * control was offered too, and carries the control's sample over the runs where it was offered
+ * (`vs`): the two arms are then compared on the same tasks.
+ */
+function armSamples(runs: readonly ScoredRun[], control: string): ArmSample[] {
+  const arms = [...new Set(runs.map((r) => r.arm))]
+  return arms.map((arm) => {
+    if (arm === control) return sampleOf(arm, runs.filter((r) => r.arm === arm))
+    const shared = runs.filter((r) => r.eligible.includes(control) && (r.arm === arm || r.eligible.includes(arm)))
+    return { ...sampleOf(arm, shared.filter((r) => r.arm === arm)), vs: sampleOf(control, shared.filter((r) => r.arm === control)) }
+  })
+}
+
 /**
  * Per tier and agent, the weighted sums of each arm's explored runs that ended inside the window
  * and stayed on their arm (a failover, a reroute or a hold-timeout end leaves a run out). A
@@ -222,7 +264,7 @@ export function assessmentStats(records: Iterable<OutcomeRecord>, options: Stats
     for (const r of work) if (r.parentID === review.parentID && endOf(r) <= review.at && (target === undefined || endOf(r) > endOf(target))) target = r
     if (target !== undefined) reviewsOf.set(target, [...(reviewsOf.get(target) ?? []), review])
   }
-  type Group = { tier: string; agent: string; newest: OutcomeRecord; arms: Map<string, ArmSample>; unscored: number }
+  type Group = { tier: string; agent: string; newest: OutcomeRecord; scored: ScoredRun[]; unscored: number }
   const groups = new Map<string, Group>()
   for (const r of work) {
     const p = r.p
@@ -230,7 +272,7 @@ export function assessmentStats(records: Iterable<OutcomeRecord>, options: Stats
     if (r.failedOver === true || r.leftArm === true || r.heldExpired === true) continue
     const tier = r.tier ?? NO_TIER
     const key = JSON.stringify([tier, r.agent])
-    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, arms: new Map(), unscored: 0 }
+    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, scored: [], unscored: 0 }
     groups.set(key, group)
     if (r.at > group.newest.at) group.newest = r
     const vendor = vendorOfLabel(r.arm)
@@ -244,29 +286,20 @@ export function assessmentStats(records: Iterable<OutcomeRecord>, options: Stats
       continue
     }
     const w = 1 / p
-    const s = group.arms.get(r.arm) ?? { arm: r.arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 }
-    s.n++
-    s.sumW += w
-    s.sumW2 += w * w
-    s.sumWR += w * value
     const cost = knownCost(r)
-    if (cost !== undefined) {
-      s.costRuns++
-      s.sumWCost += w * cost
-      s.sumWRCost += w * value
-    }
-    group.arms.set(r.arm, s)
+    group.scored.push({ arm: r.arm, eligible: r.eligible, w, value, ...(cost === undefined ? {} : { cost }) })
   }
   const latest = new Map<string, Adoption>()
   for (const a of options.adoptions ?? []) if ((latest.get(a.tier)?.at ?? Number.NEGATIVE_INFINITY) < a.at) latest.set(a.tier, a)
   return [...groups.values()]
     .map((g) => {
       const adoption = latest.get(g.tier)
+      const control = (g.newest.eligible as string[])[0] as string
       return {
         tier: g.tier,
         agent: g.agent,
-        control: (g.newest.eligible as string[])[0] as string,
-        arms: [...g.arms.values()],
+        control,
+        arms: armSamples(g.scored, control),
         unscored: g.unscored,
         ...(adoption === undefined ? {} : { adoption }),
       }

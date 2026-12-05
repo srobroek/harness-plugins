@@ -925,6 +925,8 @@ function subagentNote(facts) {
     retry = `Spawn it again with tier: "${facts.spawnRole}"; that tier now runs ${label(facts.target.model)}.`;
     if (facts.resumable !== undefined)
       retry += ` Or resume it with sessionID ${facts.resumable}; it was switched to that model.`;
+    else if (facts.switchPending !== undefined)
+      retry += ` Its own switch to that model is still switching; resume sessionID ${facts.switchPending} only once it has landed.`;
   } else
     retry = "The spawn may be retried: it now resolves to the next model.";
   return `${who} failed. ${failureNote(facts)} ${retry}`;
@@ -945,6 +947,8 @@ function contextSwitchNote(facts) {
   const target = `${label(facts.target)} (${tokens(facts.targetLimit)})`;
   if (facts.resumable !== undefined)
     return `${head}; the session now runs ${target}. Resume it with sessionID ${facts.resumable} to continue on the larger context.`;
+  if (facts.switchPending !== undefined)
+    return `${head}; switching the session to ${target} is still pending. Resume it with sessionID ${facts.switchPending} once the switch has landed, or spawn it again.`;
   const where = facts.tier === undefined ? "its tier" : `tier ${facts.tier}`;
   return `${head}; ${where} has a larger-context candidate, ${target}. Switch to it or compact the session.`;
 }
@@ -2529,7 +2533,7 @@ function newcombe(p1, n1, p2, n2, z = Z95) {
 }
 var rateOf = (s) => s.sumWR / s.sumW;
 var effective = (s) => s.sumW * s.sumW / s.sumW2;
-var counted = (s) => Math.min(s.n, Math.floor(effective(s) + 0.000000001));
+var counted = (s) => s.n === 0 ? 0 : Math.min(s.n, Math.floor(effective(s) + 0.000000001));
 var costPerSuccess = (s) => s.costRuns === 0 ? undefined : s.sumWRCost === 0 ? Number.POSITIVE_INFINITY : s.sumWCost / s.sumWRCost;
 function evidenceOf(arm, control) {
   const armRate = rateOf(arm);
@@ -2556,13 +2560,18 @@ function assess(stats, policy) {
   const { control, unscored } = stats;
   const controlSample = stats.arms.find((s) => s.arm === control);
   const others = stats.arms.filter((s) => s.arm !== control && s.n > 0);
-  const controlN = controlSample === undefined ? 0 : counted(controlSample);
-  const ready = others.filter((s) => counted(s) >= policy.minN);
-  if (controlSample === undefined || controlN < policy.minN || ready.length === 0) {
-    const most = Math.max(0, ...others.map(counted));
-    return { decision: "keep", reason: "runs", control, n: Math.min(controlN, most), minN: policy.minN, margin: policy.margin, unscored };
+  const against = (s) => s.vs ?? controlSample;
+  const controlN = (s) => {
+    const c = against(s);
+    return c === undefined ? 0 : counted(c);
+  };
+  const ready = others.filter((s) => counted(s) >= policy.minN && controlN(s) >= policy.minN);
+  if (ready.length === 0) {
+    const most = Math.max(0, ...others.map((s) => Math.min(controlN(s), counted(s))));
+    return { decision: "keep", reason: "runs", control, n: most, minN: policy.minN, margin: policy.margin, unscored };
   }
-  const evidence = ready.map((s) => evidenceOf(s, controlSample));
+  const controlNOf = (arm) => controlN(ready.find((s) => s.arm === arm));
+  const evidence = ready.map((s) => evidenceOf(s, against(s)));
   const clears = evidence.filter((e) => e.lower > policy.margin);
   const qualifying = clears.filter((e) => costOk(e, policy.costTolerance));
   const previous = stats.adoption?.to === control && stats.adoption.from !== control ? stats.adoption.from : undefined;
@@ -2574,9 +2583,9 @@ function assess(stats, policy) {
     return { decision: "recommend", control, arm: pick.arm, evidence: pick, unscored };
   const costly = best(clears);
   if (costly !== undefined)
-    return { decision: "keep", reason: "cost", control, n: Math.min(controlN, costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored };
+    return { decision: "keep", reason: "cost", control, n: Math.min(controlNOf(costly.arm), costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored };
   const closest = best(evidence);
-  return { decision: "keep", reason: "interval", control, n: Math.min(controlN, closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored };
+  return { decision: "keep", reason: "interval", control, n: Math.min(controlNOf(closest.arm), closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored };
 }
 var vendorOfLabel = (label) => {
   const parsed = parseCandidate(label);
@@ -2602,6 +2611,30 @@ var knownCost = (r) => {
   const c = r.cost;
   return typeof c !== "number" || !Number.isFinite(c) || r.v === undefined && c === 0 ? undefined : c;
 };
+var sampleOf = (arm, runs) => {
+  const s = { arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 };
+  for (const r of runs) {
+    s.n++;
+    s.sumW += r.w;
+    s.sumW2 += r.w * r.w;
+    s.sumWR += r.w * r.value;
+    if (r.cost !== undefined) {
+      s.costRuns++;
+      s.sumWCost += r.w * r.cost;
+      s.sumWRCost += r.w * r.value;
+    }
+  }
+  return s;
+};
+function armSamples(runs, control) {
+  const arms = [...new Set(runs.map((r) => r.arm))];
+  return arms.map((arm) => {
+    if (arm === control)
+      return sampleOf(arm, runs.filter((r) => r.arm === arm));
+    const shared = runs.filter((r) => r.eligible.includes(control) && (r.arm === arm || r.eligible.includes(arm)));
+    return { ...sampleOf(arm, shared.filter((r) => r.arm === arm)), vs: sampleOf(control, shared.filter((r) => r.arm === control)) };
+  });
+}
 function assessmentStats(records, options) {
   const window = options.days !== undefined && Number.isFinite(options.days) && options.days > 0 ? options.days : REPORT_DEFAULT_DAYS;
   const since = options.now - window * DAY_MS2;
@@ -2627,7 +2660,7 @@ function assessmentStats(records, options) {
       continue;
     const tier = r.tier ?? NO_TIER;
     const key = JSON.stringify([tier, r.agent]);
-    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, arms: new Map, unscored: 0 };
+    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, scored: [], unscored: 0 };
     groups.set(key, group);
     if (r.at > group.newest.at)
       group.newest = r;
@@ -2642,18 +2675,8 @@ function assessmentStats(records, options) {
       continue;
     }
     const w = 1 / p;
-    const s = group.arms.get(r.arm) ?? { arm: r.arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 };
-    s.n++;
-    s.sumW += w;
-    s.sumW2 += w * w;
-    s.sumWR += w * value;
     const cost = knownCost(r);
-    if (cost !== undefined) {
-      s.costRuns++;
-      s.sumWCost += w * cost;
-      s.sumWRCost += w * value;
-    }
-    group.arms.set(r.arm, s);
+    group.scored.push({ arm: r.arm, eligible: r.eligible, w, value, ...cost === undefined ? {} : { cost } });
   }
   const latest = new Map;
   for (const a of options.adoptions ?? [])
@@ -2661,11 +2684,12 @@ function assessmentStats(records, options) {
       latest.set(a.tier, a);
   return [...groups.values()].map((g) => {
     const adoption = latest.get(g.tier);
+    const control = g.newest.eligible[0];
     return {
       tier: g.tier,
       agent: g.agent,
-      control: g.newest.eligible[0],
-      arms: [...g.arms.values()],
+      control,
+      arms: armSamples(g.scored, control),
       unscored: g.unscored,
       ...adoption === undefined ? {} : { adoption }
     };
@@ -4530,6 +4554,43 @@ var ParseErrorCode;
   ParseErrorCode[ParseErrorCode["InvalidEscapeCharacter"] = 15] = "InvalidEscapeCharacter";
   ParseErrorCode[ParseErrorCode["InvalidCharacter"] = 16] = "InvalidCharacter";
 })(ParseErrorCode || (ParseErrorCode = {}));
+function printParseErrorCode(code) {
+  switch (code) {
+    case 1:
+      return "InvalidSymbol";
+    case 2:
+      return "InvalidNumberFormat";
+    case 3:
+      return "PropertyNameExpected";
+    case 4:
+      return "ValueExpected";
+    case 5:
+      return "ColonExpected";
+    case 6:
+      return "CommaExpected";
+    case 7:
+      return "CloseBraceExpected";
+    case 8:
+      return "CloseBracketExpected";
+    case 9:
+      return "EndOfFileExpected";
+    case 10:
+      return "InvalidCommentToken";
+    case 11:
+      return "UnexpectedEndOfComment";
+    case 12:
+      return "UnexpectedEndOfString";
+    case 13:
+      return "UnexpectedEndOfNumber";
+    case 14:
+      return "InvalidUnicode";
+    case 15:
+      return "InvalidEscapeCharacter";
+    case 16:
+      return "InvalidCharacter";
+  }
+  return "<unknown ParseErrorCode>";
+}
 function modify(text, path, value, options) {
   return setProperty(text, path, value, options);
 }
@@ -4685,13 +4746,29 @@ function writeFileAtomic(file, text, io = REAL_IO) {
   }
   return;
 }
+function syntaxError(text) {
+  const errors = [];
+  parseTree2(text, errors, { allowTrailingComma: true, disallowComments: false });
+  const first = errors[0];
+  if (first === undefined)
+    return;
+  const before = text.slice(0, first.offset).split(`
+`);
+  return `${printParseErrorCode(first.error)} at line ${before.length}, column ${(before.at(-1) ?? "").length + 1}`;
+}
 function writeEntry(dir, edit, spec) {
   const file = pickConfigFile(readConfigFiles(dir), spec);
   if (file === undefined)
     throw new Error(`No model-roles plugin entry in ${CONFIG_NAMES.map((n) => path.join(dir, n)).join(" or ")}; add the plugin to the global config first.`);
+  const broken = syntaxError(file.text);
+  if (broken !== undefined)
+    throw new Error(`${file.path} has a syntax error (${broken}); model-roles will not save into it. Fix the file by hand.`);
   const next = edit(file.text);
   if (next === undefined)
     throw new Error(`No model-roles plugin entry in ${file.path}.`);
+  const damaged = syntaxError(next);
+  if (damaged !== undefined)
+    throw new Error(`The edited ${file.path} would have a syntax error (${damaged}); nothing was written.`);
   const warning = next === file.text ? undefined : writeFileAtomic(file.path, next.endsWith(`
 `) ? next : `${next}
 `);
@@ -5814,6 +5891,7 @@ var startsWithCommand = (words, command) => {
     return false;
   return tokens.every((token, i) => words[i] === token || i === tokens.length - 1 && words[i]?.startsWith(`${token}:`) === true);
 };
+var INFO_FLAGS = new Set(["--help", "-h", "--version"]);
 function parseTestCommand(command, testCommands) {
   const parts = items(command.trim());
   if (parts === undefined || parts.length === 0)
@@ -5843,6 +5921,8 @@ function parseTestCommand(command, testCommands) {
   let rest = last;
   while (rest[0] !== undefined && ASSIGNMENT.test(rest[0]))
     rest = rest.slice(1);
+  if (rest.some((word) => INFO_FLAGS.has(word)))
+    return;
   if (!forms(rest).some((form) => testCommands.some((tc) => startsWithCommand(form, tc))))
     return;
   return { setupFirst: joins[joins.length - 1] === "&&" };
@@ -6600,13 +6680,12 @@ ${refs.size}`;
       if (target === undefined)
         return say(contextNote(failed, limit, tier));
       let resumable;
+      let switchPending;
       if (overflow.isChild && sessionID !== undefined) {
-        try {
-          await ctx.session.switchModel({ sessionID, model: target });
+        const landed = () => {
           noteFailover(sessionID, target, role, failed);
-          await outcomes.failover(sessionID);
-          resumable = sessionID;
-          await recordReceipt({
+          outcomes.failover(sessionID).catch(() => {});
+          recordReceipt({
             at: Date.now(),
             agent: overflow.agent ?? "",
             source: "agent",
@@ -6615,10 +6694,15 @@ ${refs.size}`;
             rule: "model-default",
             fallbacks: [`${modelLabel(failed)}: ${CONTEXT_FALLBACK_REASON}`],
             warnings: []
-          });
-        } catch {}
+          }).catch(() => {});
+        };
+        const result = await switchWithin(sessionID, target, role, landed);
+        if (result === "switched")
+          resumable = sessionID;
+        else if (result === "late")
+          switchPending = sessionID;
       }
-      await say(contextSwitchNote({ failed, limit, target, targetLimit: limits.get(healthKey(target)), tier, resumable }));
+      await say(contextSwitchNote({ failed, limit, target, targetLimit: limits.get(healthKey(target)), tier, resumable, switchPending }));
     };
     const onContextOverflowToolError = async (overflow) => {
       const { sessionID, notifyTo, failed } = overflow;
@@ -6886,7 +6970,7 @@ ${refs.size}`;
         return;
       }
     };
-    const onSessionFailed = async (sessionID, error) => {
+    const onSessionFailed = async (sessionID, error, executed) => {
       if (!runtime.runtimeFallback)
         return;
       const kind = classifyFailure(error);
@@ -6895,7 +6979,7 @@ ${refs.size}`;
       const session = await ctx.session.get({ sessionID });
       const agents = await listAgents();
       const agent = agents.find((a) => a.id === session.agent);
-      const failed = modelFromError(error.message ?? "") ?? await runningModel(session, agents);
+      const failed = modelFromError(error.message ?? "") ?? executed ?? await runningModel(session, agents);
       if (failed === undefined) {
         warn(`session ${sessionID} failed (${kind}) on an unknown model; nothing marked unhealthy`);
         return;
@@ -6913,15 +6997,15 @@ ${refs.size}`;
       if (isChild) {
         childFailures.set(session.parentID, Date.now());
         let resumable = cooldownMs > 0 ? undefined : sessionID;
+        let switchPending;
         if (spawnRole !== undefined && target !== undefined) {
-          try {
-            await ctx.session.switchModel({ sessionID, model: target.model });
-            noteFailover(sessionID, target.model, spawnRole);
-            await outcomes.failover(sessionID);
+          const result = await switchWithin(sessionID, target.model, spawnRole);
+          if (result === "switched")
             resumable = sessionID;
-          } catch {}
+          else if (result === "late")
+            switchPending = sessionID;
         }
-        const note = subagentNote({ ...facts, agent: session.agent, spawnRole, resumable });
+        const note = subagentNote({ ...facts, agent: session.agent, spawnRole, resumable, switchPending });
         await announce({
           ...facts,
           now: Date.now(),
@@ -8062,12 +8146,12 @@ ${refs.size}`;
           const sessionID = data.sessionID;
           idleReports.take(sessionID, endedAt(event));
           unhold(sessionID);
-          settleRequest(requestLog, sessionID, endedAt(event));
+          const executed = settleRequest(requestLog, sessionID, endedAt(event));
           const error = data.error;
           await outcomes.signals(sessionID, NO_SIGNALS);
           await outcomes.end(sessionID, `failed:${classifyFailure(error) ?? "other"}`, finishedAt(event));
           pruneChildModels();
-          await queue(() => claimEvent(noticeState, eventID(event), Date.now()) ? onSessionFailed(sessionID, error) : Promise.resolve()).catch((error) => warn(`fallback after a failed execution did not complete`, { error: String(error) }));
+          await queue(() => claimEvent(noticeState, eventID(event), Date.now()) ? onSessionFailed(sessionID, error, executed) : Promise.resolve()).catch((error) => warn(`fallback after a failed execution did not complete`, { error: String(error) }));
           return;
         }
         if (type === SUCCEEDED_EVENT) {

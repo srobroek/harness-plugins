@@ -105,6 +105,20 @@ describe("setAgentTier", () => {
 })
 
 describe("pickConfigFile and writeTier", () => {
+  test("refuses a config with a syntax error and leaves the file and backup untouched", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "model-roles-config-"))
+    try {
+      const file = path.join(dir, "opencode.jsonc")
+      const broken = `{\n  "plugins": ["${SPEC}"],\n  "other":\n}\n`
+      writeFileSync(file, broken)
+      expect(() => writeTier(dir, "cheap", { effort: "none" })).toThrow(/syntax error.*line 4/i)
+      expect(readFileSync(file, "utf8")).toBe(broken)
+      expect(existsSync(file + BACKUP_SUFFIX)).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("opencode.jsonc wins over opencode.json when both have the entry; else the one that has it", () => {
     const json = { path: "/d/opencode.json", text: `{ "plugins": ["${SPEC}"] }` }
     const jsonc = { path: "/d/opencode.jsonc", text: `{ "plugins": ["${SPEC}"] }` }

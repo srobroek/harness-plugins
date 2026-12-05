@@ -762,13 +762,13 @@ export default Plugin.define({
       if (chosen) return say(pinnedContextNote(failed, limit))
       if (target === undefined) return say(contextNote(failed, limit, tier))
       let resumable: string | undefined
+      let switchPending: string | undefined
       if (overflow.isChild && sessionID !== undefined) {
-        try {
-          await ctx.session.switchModel({ sessionID, model: target })
+        // Bounded: a switch that never settles must not hold the shared queue. A late one still records itself once, when it lands.
+        const landed = () => {
           noteFailover(sessionID, target, role, failed)
-          await outcomes.failover(sessionID)
-          resumable = sessionID
-          await recordReceipt({
+          void outcomes.failover(sessionID).catch(() => {})
+          void recordReceipt({
             at: Date.now(),
             agent: overflow.agent ?? "",
             source: "agent",
@@ -777,12 +777,14 @@ export default Plugin.define({
             rule: "model-default",
             fallbacks: [`${modelLabel(failed)}: ${CONTEXT_FALLBACK_REASON}`],
             warnings: [],
-          })
-        } catch {
-          // The note names the larger candidate instead.
+          }).catch(() => {})
         }
+        const result = await switchWithin(sessionID, target, role, landed)
+        if (result === "switched") resumable = sessionID
+        else if (result === "late") switchPending = sessionID
+        // A failed switch: the note names the larger candidate instead.
       }
-      await say(contextSwitchNote({ failed, limit, target, targetLimit: limits.get(healthKey(target)), tier, resumable }))
+      await say(contextSwitchNote({ failed, limit, target, targetLimit: limits.get(healthKey(target)), tier, resumable, switchPending }))
     }
 
     /**
@@ -1124,14 +1126,14 @@ export default Plugin.define({
       }
     }
 
-    const onSessionFailed = async (sessionID: string, error: { type?: string; message?: string; status?: number }) => {
+    const onSessionFailed = async (sessionID: string, error: { type?: string; message?: string; status?: number }, executed?: ModelRef) => {
       if (!runtime.runtimeFallback) return
       const kind = classifyFailure(error)
       if (kind === undefined) return
       const session = (await ctx.session.get({ sessionID })) as SessionLike & {}
       const agents = await listAgents()
       const agent = agents.find((a) => a.id === session.agent)
-      const failed = modelFromError(error.message ?? "") ?? (await runningModel(session, agents))
+      const failed = modelFromError(error.message ?? "") ?? executed ?? (await runningModel(session, agents))
       if (failed === undefined) {
         warn(`session ${sessionID} failed (${kind}) on an unknown model; nothing marked unhealthy`)
         return
@@ -1151,17 +1153,15 @@ export default Plugin.define({
         childFailures.set(session.parentID as string, Date.now())
         // A child spawned with a role follows that role: move it on, so resuming it continues on the next model.
         let resumable: string | undefined = cooldownMs > 0 ? undefined : sessionID
+        let switchPending: string | undefined
         if (spawnRole !== undefined && target !== undefined) {
-          try {
-            await ctx.session.switchModel({ sessionID, model: target.model })
-            noteFailover(sessionID, target.model, spawnRole)
-            await outcomes.failover(sessionID)
-            resumable = sessionID
-          } catch {
-            // Spawning again with the role still works.
-          }
+          // Bounded like the retry path's switch: one that never settles must not hold the shared queue.
+          const result = await switchWithin(sessionID, target.model, spawnRole)
+          if (result === "switched") resumable = sessionID
+          else if (result === "late") switchPending = sessionID
+          // A failed switch: spawning again with the role still works.
         }
-        const note = subagentNote({ ...facts, agent: session.agent, spawnRole, resumable })
+        const note = subagentNote({ ...facts, agent: session.agent, spawnRole, resumable, switchPending })
         await announce({
           ...facts,
           now: Date.now(),
@@ -2430,12 +2430,12 @@ export default Plugin.define({
           const sessionID = data.sessionID
           idleReports.take(sessionID, endedAt(event))
           unhold(sessionID)
-          settleRequest(requestLog, sessionID, endedAt(event))
+          const executed = settleRequest(requestLog, sessionID, endedAt(event))
           const error = data.error as { type?: string; message?: string; status?: number }
           await outcomes.signals(sessionID, NO_SIGNALS)
           await outcomes.end(sessionID, `failed:${classifyFailure(error) ?? "other"}`, finishedAt(event))
           pruneChildModels()
-          await queue(() => (claimEvent(noticeState, eventID(event), Date.now()) ? onSessionFailed(sessionID, error) : Promise.resolve())).catch((error) =>
+          await queue(() => (claimEvent(noticeState, eventID(event), Date.now()) ? onSessionFailed(sessionID, error, executed) : Promise.resolve())).catch((error) =>
             warn(`fallback after a failed execution did not complete`, { error: String(error) }),
           )
           return

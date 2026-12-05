@@ -8,7 +8,7 @@
 import { closeSync, copyFileSync, fchmodSync, fchownSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs"
 import path from "node:path"
 import { writeAll as sharedWriteAll, WriteStalledError } from "@srobroek/opencode-lib/write-all"
-import { applyEdits, findNodeAtLocation, getNodeValue, modify, type Node, parseTree } from "jsonc-parser"
+import { applyEdits, findNodeAtLocation, getNodeValue, modify, type Node, type ParseError, parseTree, printParseErrorCode } from "jsonc-parser"
 
 /** Config file names, lowest precedence first (OpenCode 2.1.4 `config/discovery.ts`). */
 export const CONFIG_NAMES = ["opencode.json", "opencode.jsonc"] as const
@@ -220,13 +220,27 @@ export function writeFileAtomic(file: string, text: string, io: AtomicIo = REAL_
   return undefined
 }
 
+/** The first syntax error of a JSONC text as `code at line N, column M`, or undefined when it parses cleanly. */
+function syntaxError(text: string): string | undefined {
+  const errors: ParseError[] = []
+  parseTree(text, errors, { allowTrailingComma: true, disallowComments: false })
+  const first = errors[0]
+  if (first === undefined) return undefined
+  const before = text.slice(0, first.offset).split("\n")
+  return `${printParseErrorCode(first.error)} at line ${before.length}, column ${(before.at(-1) ?? "").length + 1}`
+}
+
 /** Apply `edit` to the global config file that holds the model-roles entry, and write it. */
 function writeEntry(dir: string, edit: (text: string) => string | undefined, spec?: string): { path: string; text: string; warnings: string[] } {
   const file = pickConfigFile(readConfigFiles(dir), spec)
   if (file === undefined)
     throw new Error(`No model-roles plugin entry in ${CONFIG_NAMES.map((n) => path.join(dir, n)).join(" or ")}; add the plugin to the global config first.`)
+  const broken = syntaxError(file.text)
+  if (broken !== undefined) throw new Error(`${file.path} has a syntax error (${broken}); model-roles will not save into it. Fix the file by hand.`)
   const next = edit(file.text)
   if (next === undefined) throw new Error(`No model-roles plugin entry in ${file.path}.`)
+  const damaged = syntaxError(next)
+  if (damaged !== undefined) throw new Error(`The edited ${file.path} would have a syntax error (${damaged}); nothing was written.`)
   const warning = next === file.text ? undefined : writeFileAtomic(file.path, next.endsWith("\n") ? next : `${next}\n`)
   return { path: file.path, text: next, warnings: warning === undefined ? [] : [warning] }
 }

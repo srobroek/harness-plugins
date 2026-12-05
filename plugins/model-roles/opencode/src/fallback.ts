@@ -153,6 +153,8 @@ export type SubagentNoteFacts = NoteFacts & {
   spawnRole?: string
   /** The child session, when it can be resumed: on its own model, or on the next one it was switched to. */
   resumable?: string
+  /** The child session whose switch to the next model has not landed yet (it may still). */
+  switchPending?: string
 }
 
 export function subagentNote(facts: SubagentNoteFacts): string {
@@ -164,6 +166,7 @@ export function subagentNote(facts: SubagentNoteFacts): string {
   else if (facts.spawnRole !== undefined) {
     retry = `Spawn it again with tier: "${facts.spawnRole}"; that tier now runs ${label(facts.target.model)}.`
     if (facts.resumable !== undefined) retry += ` Or resume it with sessionID ${facts.resumable}; it was switched to that model.`
+    else if (facts.switchPending !== undefined) retry += ` Its own switch to that model is still switching; resume sessionID ${facts.switchPending} only once it has landed.`
   } else retry = "The spawn may be retried: it now resolves to the next model."
   return `${who} failed. ${failureNote(facts)} ${retry}`
 }
@@ -198,6 +201,8 @@ export type ContextSwitchFacts = {
   tier: string | undefined
   /** Set when the session was switched to `target`: resuming it continues there. */
   resumable?: string
+  /** Set when the switch to `target` has not landed yet: it may still. */
+  switchPending?: string
 }
 
 /** The note when a larger-context candidate exists: where the session now runs, or which model to switch to. */
@@ -206,6 +211,8 @@ export function contextSwitchNote(facts: ContextSwitchFacts): string {
   const target = `${label(facts.target)} (${tokens(facts.targetLimit)})`
   if (facts.resumable !== undefined)
     return `${head}; the session now runs ${target}. Resume it with sessionID ${facts.resumable} to continue on the larger context.`
+  if (facts.switchPending !== undefined)
+    return `${head}; switching the session to ${target} is still pending. Resume it with sessionID ${facts.switchPending} once the switch has landed, or spawn it again.`
   const where = facts.tier === undefined ? "its tier" : `tier ${facts.tier}`
   return `${head}; ${where} has a larger-context candidate, ${target}. Switch to it or compact the session.`
 }

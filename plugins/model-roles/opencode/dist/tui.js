@@ -710,6 +710,8 @@ function subagentNote(facts) {
     retry = `Spawn it again with tier: "${facts.spawnRole}"; that tier now runs ${label(facts.target.model)}.`;
     if (facts.resumable !== undefined)
       retry += ` Or resume it with sessionID ${facts.resumable}; it was switched to that model.`;
+    else if (facts.switchPending !== undefined)
+      retry += ` Its own switch to that model is still switching; resume sessionID ${facts.switchPending} only once it has landed.`;
   } else
     retry = "The spawn may be retried: it now resolves to the next model.";
   return `${who} failed. ${failureNote(facts)} ${retry}`;
@@ -730,6 +732,8 @@ function contextSwitchNote(facts) {
   const target = `${label(facts.target)} (${tokens(facts.targetLimit)})`;
   if (facts.resumable !== undefined)
     return `${head}; the session now runs ${target}. Resume it with sessionID ${facts.resumable} to continue on the larger context.`;
+  if (facts.switchPending !== undefined)
+    return `${head}; switching the session to ${target} is still pending. Resume it with sessionID ${facts.switchPending} once the switch has landed, or spawn it again.`;
   const where = facts.tier === undefined ? "its tier" : `tier ${facts.tier}`;
   return `${head}; ${where} has a larger-context candidate, ${target}. Switch to it or compact the session.`;
 }
@@ -2376,7 +2380,7 @@ function newcombe(p1, n1, p2, n2, z = Z95) {
 }
 var rateOf = (s) => s.sumWR / s.sumW;
 var effective = (s) => s.sumW * s.sumW / s.sumW2;
-var counted = (s) => Math.min(s.n, Math.floor(effective(s) + 0.000000001));
+var counted = (s) => s.n === 0 ? 0 : Math.min(s.n, Math.floor(effective(s) + 0.000000001));
 var costPerSuccess = (s) => s.costRuns === 0 ? undefined : s.sumWRCost === 0 ? Number.POSITIVE_INFINITY : s.sumWCost / s.sumWRCost;
 function evidenceOf(arm, control) {
   const armRate = rateOf(arm);
@@ -2403,13 +2407,18 @@ function assess(stats, policy) {
   const { control, unscored } = stats;
   const controlSample = stats.arms.find((s) => s.arm === control);
   const others = stats.arms.filter((s) => s.arm !== control && s.n > 0);
-  const controlN = controlSample === undefined ? 0 : counted(controlSample);
-  const ready = others.filter((s) => counted(s) >= policy.minN);
-  if (controlSample === undefined || controlN < policy.minN || ready.length === 0) {
-    const most = Math.max(0, ...others.map(counted));
-    return { decision: "keep", reason: "runs", control, n: Math.min(controlN, most), minN: policy.minN, margin: policy.margin, unscored };
+  const against = (s) => s.vs ?? controlSample;
+  const controlN = (s) => {
+    const c = against(s);
+    return c === undefined ? 0 : counted(c);
+  };
+  const ready = others.filter((s) => counted(s) >= policy.minN && controlN(s) >= policy.minN);
+  if (ready.length === 0) {
+    const most = Math.max(0, ...others.map((s) => Math.min(controlN(s), counted(s))));
+    return { decision: "keep", reason: "runs", control, n: most, minN: policy.minN, margin: policy.margin, unscored };
   }
-  const evidence = ready.map((s) => evidenceOf(s, controlSample));
+  const controlNOf = (arm) => controlN(ready.find((s) => s.arm === arm));
+  const evidence = ready.map((s) => evidenceOf(s, against(s)));
   const clears = evidence.filter((e) => e.lower > policy.margin);
   const qualifying = clears.filter((e) => costOk(e, policy.costTolerance));
   const previous = stats.adoption?.to === control && stats.adoption.from !== control ? stats.adoption.from : undefined;
@@ -2421,9 +2430,9 @@ function assess(stats, policy) {
     return { decision: "recommend", control, arm: pick.arm, evidence: pick, unscored };
   const costly = best(clears);
   if (costly !== undefined)
-    return { decision: "keep", reason: "cost", control, n: Math.min(controlN, costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored };
+    return { decision: "keep", reason: "cost", control, n: Math.min(controlNOf(costly.arm), costly.n), minN: policy.minN, margin: policy.margin, evidence: costly, unscored };
   const closest = best(evidence);
-  return { decision: "keep", reason: "interval", control, n: Math.min(controlN, closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored };
+  return { decision: "keep", reason: "interval", control, n: Math.min(controlNOf(closest.arm), closest.n), minN: policy.minN, margin: policy.margin, evidence: closest, unscored };
 }
 var vendorOfLabel = (label) => {
   const parsed = parseCandidate(label);
@@ -2449,6 +2458,30 @@ var knownCost = (r) => {
   const c = r.cost;
   return typeof c !== "number" || !Number.isFinite(c) || r.v === undefined && c === 0 ? undefined : c;
 };
+var sampleOf = (arm, runs) => {
+  const s = { arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 };
+  for (const r of runs) {
+    s.n++;
+    s.sumW += r.w;
+    s.sumW2 += r.w * r.w;
+    s.sumWR += r.w * r.value;
+    if (r.cost !== undefined) {
+      s.costRuns++;
+      s.sumWCost += r.w * r.cost;
+      s.sumWRCost += r.w * r.value;
+    }
+  }
+  return s;
+};
+function armSamples(runs, control) {
+  const arms = [...new Set(runs.map((r) => r.arm))];
+  return arms.map((arm) => {
+    if (arm === control)
+      return sampleOf(arm, runs.filter((r) => r.arm === arm));
+    const shared = runs.filter((r) => r.eligible.includes(control) && (r.arm === arm || r.eligible.includes(arm)));
+    return { ...sampleOf(arm, shared.filter((r) => r.arm === arm)), vs: sampleOf(control, shared.filter((r) => r.arm === control)) };
+  });
+}
 function assessmentStats(records, options) {
   const window = options.days !== undefined && Number.isFinite(options.days) && options.days > 0 ? options.days : REPORT_DEFAULT_DAYS;
   const since = options.now - window * DAY_MS2;
@@ -2474,7 +2507,7 @@ function assessmentStats(records, options) {
       continue;
     const tier = r.tier ?? NO_TIER;
     const key = JSON.stringify([tier, r.agent]);
-    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, arms: new Map, unscored: 0 };
+    const group = groups.get(key) ?? { tier, agent: r.agent, newest: r, scored: [], unscored: 0 };
     groups.set(key, group);
     if (r.at > group.newest.at)
       group.newest = r;
@@ -2489,18 +2522,8 @@ function assessmentStats(records, options) {
       continue;
     }
     const w = 1 / p;
-    const s = group.arms.get(r.arm) ?? { arm: r.arm, n: 0, sumW: 0, sumW2: 0, sumWR: 0, costRuns: 0, sumWCost: 0, sumWRCost: 0 };
-    s.n++;
-    s.sumW += w;
-    s.sumW2 += w * w;
-    s.sumWR += w * value;
     const cost = knownCost(r);
-    if (cost !== undefined) {
-      s.costRuns++;
-      s.sumWCost += w * cost;
-      s.sumWRCost += w * value;
-    }
-    group.arms.set(r.arm, s);
+    group.scored.push({ arm: r.arm, eligible: r.eligible, w, value, ...cost === undefined ? {} : { cost } });
   }
   const latest = new Map;
   for (const a of options.adoptions ?? [])
@@ -2508,11 +2531,12 @@ function assessmentStats(records, options) {
       latest.set(a.tier, a);
   return [...groups.values()].map((g) => {
     const adoption = latest.get(g.tier);
+    const control = g.newest.eligible[0];
     return {
       tier: g.tier,
       agent: g.agent,
-      control: g.newest.eligible[0],
-      arms: [...g.arms.values()],
+      control,
+      arms: armSamples(g.scored, control),
       unscored: g.unscored,
       ...adoption === undefined ? {} : { adoption }
     };

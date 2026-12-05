@@ -188,6 +188,17 @@ describe("assessmentStats", () => {
     expect(e?.lower).toBeCloseTo(0.0803858962, 8)
   })
 
+  test("an arm is compared with the control only on runs where both were offered", () => {
+    const records = [
+      ...times(40, { arm: ARM, p: 0.5, cost: 1 }),
+      ...times(40, { arm: CONTROL, p: 0.5, cost: 1 }),
+      // Harder tasks the arm was never offered for.
+      ...times(60, { eligible: [CONTROL], arm: CONTROL, p: 1, cost: 1, tests: "fail" }),
+    ]
+    const [stats] = assessmentStats(records, { now: NOW })
+    expect(assess(stats as GroupStats, POLICY)).toMatchObject({ decision: "keep", reason: "interval" })
+  })
+
   test("a different-vendor reviewer after the run scores it; a same-vendor one does not", () => {
     const records = [
       run({ parentID: "a", tests: "none", arm: "openai/gpt-5", at: NOW - 500 }),
