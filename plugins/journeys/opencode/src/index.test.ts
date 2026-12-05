@@ -1,6 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFile } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -144,6 +144,119 @@ describe("installFormulas", () => {
       expect(result).toMatchObject({ ok: true, copied: 2 })
       expect(installFormulas(".", false, repo, source)).toMatchObject({ ok: true, unchanged: 2 })
       expect(installFormulas("../x", false, repo, source).ok).toBe(false)
+    } finally {
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test("names every unsafe destination, a symlink and a directory together, ahead of a divergent copy", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-unsafe-")
+    try {
+      const formulas = join(realpathSync(repo), ".beads", "formulas")
+      mkdirSync(formulas, { recursive: true })
+      const agentic = join(formulas, "journey-step-agentic-verification.formula.toml")
+      const human = join(formulas, "journey-step-human-verification.formula.toml")
+      writeFileSync(join(repo, "real.toml"), "x\n")
+      symlinkSync(join(repo, "real.toml"), agentic)
+      mkdirSync(human)
+      expect(installFormulas(repo, true, "/", source)).toEqual({
+        ok: false,
+        text: `ERROR unsafe formula destinations: ${agentic}, ${human}`,
+      })
+      rmSync(agentic)
+      writeFileSync(agentic, "edited\n")
+      expect(installFormulas(repo, false, "/", source).text).toBe(`ERROR unsafe formula destinations: ${human}`)
+    } finally {
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test("a shipped file named exactly .formula.toml installs under that name", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-bare-")
+    try {
+      writeFileSync(join(source, ".formula.toml"), "formula = 'bare'\n")
+      mkdirSync(join(repo, ".beads"))
+      expect(installFormulas(repo, false, "/", source)).toMatchObject({ ok: true, copied: 3, unchanged: 0 })
+      expect(readFileSync(join(repo, ".beads", "formulas", ".formula.toml"), "utf8")).toBe("formula = 'bare'\n")
+      expect(installFormulas(repo, false, "/", source)).toMatchObject({ ok: true, copied: 0, unchanged: 3 })
+    } finally {
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test("a .beads that is a regular file is refused with an ERROR text, not thrown", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-beads-file-")
+    try {
+      writeFileSync(join(repo, ".beads"), "x\n")
+      expect(installFormulas(repo, false, "/", source)).toEqual({ ok: false, text: `ERROR not a Beads workspace: ${realpathSync(repo)}` })
+    } finally {
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test("a repository root that is a regular file is refused with an ERROR text, not thrown", () => {
+    const source = formulaSource()
+    const root = tempRoot("journeys-formulas-root-file-")
+    try {
+      const file = join(root, "repo")
+      writeFileSync(file, "x\n")
+      expect(installFormulas(file, false, "/", source)).toEqual({ ok: false, text: `ERROR not a Beads workspace: ${realpathSync(file)}` })
+    } finally {
+      rmSync(source, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(process.getuid?.() === 0)("a missing second required formula is an ERROR text even when the formulas directory cannot be searched", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-eacces-")
+    const formulas = join(repo, ".beads", "formulas")
+    try {
+      mkdirSync(formulas, { recursive: true })
+      const missing = join(realpathSync(source), "journey-step-human-verification.formula.toml")
+      rmSync(missing)
+      chmodSync(formulas, 0)
+      expect(installFormulas(repo, false, "/", source)).toEqual({ ok: false, text: `ERROR required formula missing or unsafe: ${missing}` })
+    } finally {
+      chmodSync(formulas, 0o755) // check-test-executables: directory permission, not a script
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(process.getuid?.() === 0)("an unsearchable formulas directory is an ERROR text, not thrown", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-unreadable-")
+    const formulas = join(repo, ".beads", "formulas")
+    try {
+      mkdirSync(formulas, { recursive: true })
+      chmodSync(formulas, 0)
+      const first = join(realpathSync(repo), ".beads", "formulas", "journey-step-agentic-verification.formula.toml")
+      expect(installFormulas(repo, false, "/", source)).toEqual({ ok: false, text: `ERROR unsafe formula destinations: ${first} (EACCES)` })
+    } finally {
+      chmodSync(formulas, 0o755) // check-test-executables: directory permission, not a script
+      rmSync(source, { recursive: true, force: true })
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test("lists unsafe destinations in sorted order, with extra shipped formulas around the required ones", () => {
+    const source = formulaSource()
+    const repo = tempRoot("journeys-formulas-order-")
+    try {
+      for (const name of ["aaa-extra", "zzz-extra"]) writeFileSync(join(source, `${name}.formula.toml`), `formula = '${name}'\n`)
+      const formulas = join(realpathSync(repo), ".beads", "formulas")
+      mkdirSync(formulas, { recursive: true })
+      const unsafe = ["zzz-extra", "journey-step-human-verification", "aaa-extra"].map((name) => join(formulas, `${name}.formula.toml`))
+      for (const path of unsafe) mkdirSync(path)
+      expect(installFormulas(repo, false, "/", source).text).toBe(`ERROR unsafe formula destinations: ${[unsafe[2], unsafe[1], unsafe[0]].join(", ")}`)
     } finally {
       rmSync(source, { recursive: true, force: true })
       rmSync(repo, { recursive: true, force: true })
