@@ -1,3 +1,13 @@
+## speckit-beads [3.1.0](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.0.1...speckit-beads--v3.1.0) (2026-12-05)
+
+### Features
+
+* **beads:** fold the beads skills into one beads-guide skill ([#306](https://github.com/srobroek/harness-plugins/issues/306)) ([dac13cb](https://github.com/srobroek/harness-plugins/commit/dac13cb58841044c37e63d22aa40a1b7cdc70f54))
+
+### Bug Fixes
+
+* **agents:** stop pinning tool allowlists on shipped children ([#290](https://github.com/srobroek/harness-plugins/issues/290)) ([750e46a](https://github.com/srobroek/harness-plugins/commit/750e46af91b6e3a5588d602de119711231c5e0c9))
+
 ## speckit-beads [3.0.1](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.0.0...speckit-beads--v3.0.1) (2026-12-04)
 
 ## speckit-beads [3.0.0](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v2.3.1...speckit-beads--v3.0.0) (2026-12-04)

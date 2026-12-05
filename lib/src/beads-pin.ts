@@ -35,16 +35,33 @@ export function withoutInheritedPin<T extends Record<string, string | undefined>
   return rest as T
 }
 
+/** The store a session in `cwd` opens, and who chose it: the user through `BEADS_DIR`, or the shell pin. */
+export type SessionStore = { store: string; chosenBy: "user" | "pin" }
+
 /**
- * The store a shell child in `cwd` should open, by bd 1.3.1's store-command order: the
- * checkout's own `.beads` (or the primary checkout's from a linked worktree), else the store
- * an inherited `BEADS_DB` names. Pinning it as `BEADS_DIR` means no later shell change to
- * `BEADS_DB` can move a store command. `undefined` when `env` already chooses one or there is none.
+ * The store a session in `cwd` opens, by bd 1.3.1's store-command order: a `BEADS_DIR` the user
+ * set (an inherited pin does not count), else the checkout's own `.beads` (or the primary
+ * checkout's from a linked worktree), else the store an inherited `BEADS_DB` names.
+ */
+export function sessionStore(
+  cwd: string,
+  env: Record<string, string | undefined>,
+  pinFor: (cwd: string) => string | undefined = sessionPinFor,
+): SessionStore | undefined {
+  const own = withoutInheritedPin(env)
+  if (own.BEADS_DIR !== undefined && own.BEADS_DIR !== "") return { store: own.BEADS_DIR, chosenBy: "user" }
+  const pin = ambientStore(cwd, { ...own, BEADS_DIR: undefined }, pinFor)
+  return pin === undefined ? undefined : { store: pin, chosenBy: "pin" }
+}
+
+/**
+ * The store a shell child in `cwd` should be pinned to: the {@link sessionStore} unless the user
+ * chose it. Pinning it as `BEADS_DIR` means no later shell change to `BEADS_DB` can move a store
+ * command. `undefined` when `env` already chooses one or there is none.
  */
 export function shellPin(cwd: string, env: Record<string, string | undefined>, pinFor = sessionPinFor): string | undefined {
-  const own = withoutInheritedPin(env)
-  if (own.BEADS_DIR !== undefined && own.BEADS_DIR !== "") return undefined
-  return ambientStore(cwd, { ...own, BEADS_DIR: undefined }, pinFor)
+  const chosen = sessionStore(cwd, env, pinFor)
+  return chosen?.chosenBy === "pin" ? chosen.store : undefined
 }
 
 /**

@@ -35,23 +35,23 @@
 | lang-typescript | 0.14.0 | development | global | opencode, claude, omp, pi |
 | lsp | 1.0.0 | development | project | opencode |
 | model-roles | 1.0.0 | development | global | opencode |
-| modes | 2.0.0 | development | global | opencode, omp, pi |
+| modes | 2.0.1 | development | global | opencode, omp, pi |
 | parley | 0.5.2 | development | global | opencode, pi |
 | plugin-audit | 0.2.0 | development | project | opencode |
-| project | 2.0.2 | productivity | global | opencode, claude, omp, pi |
-| project-secrets | 1.2.1 | productivity | global | opencode, claude, omp, pi |
-| quality | 0.23.0 | development | global | opencode, claude, omp, pi |
+| project | 2.1.0 | productivity | global | opencode, claude, omp, pi |
+| project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
+| quality | 0.24.0 | development | global | opencode, claude, omp, pi |
 | ratchet | 1.3.0 | development | global | pi |
-| remote-workers | 1.0.2 | development | global | pi |
+| remote-workers | 1.1.0 | development | global | pi |
 | repomix | 0.8.0 | development | global | opencode, claude, pi |
-| secret-store | 2.0.1 | development | global | opencode, pi |
+| secret-store | 2.0.2 | development | global | opencode, pi |
 | session | 1.0.0 | development | global | opencode |
-| speckit-beads | 3.0.1 | development | project | opencode, claude, pi |
+| speckit-beads | 3.1.0 | development | project | opencode, claude, pi |
 | statusline | 0.4.0 | development | global | opencode |
 | subagent-worktree | 0.9.9 | development | global | opencode |
 | toolchain | 0.13.0 | development | global | opencode, claude, omp, pi |
-| trunk-dev | 2.0.2 | development | global | opencode, claude, omp, pi |
-| whats-new | 1.0.0 | development | global | opencode, pi |
+| trunk-dev | 2.1.0 | development | global | opencode, claude, omp, pi |
+| whats-new | 1.0.1 | development | global | opencode, pi |
 | worktrunk | 1.0.1 | development | project | opencode, claude, omp, pi |
 
 Each plugin's own `INVENTORY.md` lists what it ships per harness.

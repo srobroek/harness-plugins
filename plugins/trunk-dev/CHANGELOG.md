@@ -1,3 +1,9 @@
+## trunk-dev [2.1.0](https://github.com/srobroek/harness-plugins/compare/trunk-dev--v2.0.2...trunk-dev--v2.1.0) (2026-12-05)
+
+### Features
+
+* **beads:** fold the beads skills into one beads-guide skill ([#306](https://github.com/srobroek/harness-plugins/issues/306)) ([dac13cb](https://github.com/srobroek/harness-plugins/commit/dac13cb58841044c37e63d22aa40a1b7cdc70f54))
+
 ## trunk-dev [2.0.2](https://github.com/srobroek/harness-plugins/compare/trunk-dev--v2.0.1...trunk-dev--v2.0.2) (2026-12-04)
 
 ### Bug Fixes

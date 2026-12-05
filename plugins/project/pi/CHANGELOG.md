@@ -1,3 +1,13 @@
+## project [2.1.0](https://github.com/srobroek/harness-plugins/compare/project--v2.0.2...project--v2.1.0) (2026-12-05)
+
+### Features
+
+* **beads:** fold the beads skills into one beads-guide skill ([#306](https://github.com/srobroek/harness-plugins/issues/306)) ([dac13cb](https://github.com/srobroek/harness-plugins/commit/dac13cb58841044c37e63d22aa40a1b7cdc70f54))
+
+### Bug Fixes
+
+* **safety:** retire the safety gates and make child-gate drift advisory ([#293](https://github.com/srobroek/harness-plugins/issues/293)) ([40cc654](https://github.com/srobroek/harness-plugins/commit/40cc65407c87adade0a3687de2fb4a7ff177cb00))
+
 ## project [2.0.2](https://github.com/srobroek/harness-plugins/compare/project--v2.0.1...project--v2.0.2) (2026-12-04)
 
 ### Bug Fixes

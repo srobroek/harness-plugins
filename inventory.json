@@ -2055,7 +2055,7 @@
     },
     {
       "name": "modes",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "description": "Debug, refactor and concept agents with plan-style mode reminders: root-cause diagnosis in a scratch worktree, behaviour-preserving refactoring, and design iteration.",
       "category": "development",
       "harnesses": {
@@ -2198,7 +2198,7 @@
     },
     {
       "name": "project",
-      "version": "2.0.2",
+      "version": "2.1.0",
       "description": "Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license.",
       "category": "productivity",
       "harnesses": {
@@ -2270,7 +2270,7 @@
     },
     {
       "name": "project-secrets",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "description": "Per-project secrets with fnox and 1Password: store, use, inspect and rotate them with no value in the transcript.",
       "category": "productivity",
       "harnesses": {
@@ -2336,7 +2336,7 @@
     },
     {
       "name": "quality",
-      "version": "0.23.0",
+      "version": "0.24.0",
       "description": "Code design and review guidance, a code-quality policy, testing standards and a test audit, performance profiling, and throwaway logic prototypes.",
       "category": "development",
       "harnesses": {
@@ -2497,7 +2497,7 @@
     },
     {
       "name": "remote-workers",
-      "version": "1.0.2",
+      "version": "1.1.0",
       "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
       "category": "development",
       "harnesses": {
@@ -2595,7 +2595,7 @@
     },
     {
       "name": "secret-store",
-      "version": "2.0.1",
+      "version": "2.0.2",
       "description": "A tool that stores a new secret in 1Password or a fnox store without a shell, so the value stays out of commands, logs and the transcript.",
       "category": "development",
       "harnesses": {
@@ -2651,7 +2651,7 @@
     },
     {
       "name": "speckit-beads",
-      "version": "3.0.1",
+      "version": "3.1.0",
       "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",
       "category": "development",
       "harnesses": {
@@ -2902,7 +2902,7 @@
     },
     {
       "name": "trunk-dev",
-      "version": "2.0.2",
+      "version": "2.1.0",
       "description": "Trunk-based delivery for OpenCode, Claude Code, and pi: skip-CI and MR/PR advisories, feature-flag cleanup beads, and release-setup skills.",
       "category": "development",
       "harnesses": {
@@ -2978,7 +2978,7 @@
     },
     {
       "name": "whats-new",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Research breaking changes, deprecations and new features between two versions, report-only.",
       "category": "development",
       "harnesses": {

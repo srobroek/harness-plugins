@@ -8,11 +8,12 @@
  * process environment, so the prefix is the only per-session place for them.
  */
 
-import { dirname, join } from "node:path"
+import { realpathSync } from "node:fs"
+import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import type { ExtensionAPI, ExtensionContext, ToolCallEventResult } from "@earendil-works/pi-coding-agent"
+import type { ExtensionAPI, ExtensionContext, ToolCallEventResult, ToolLoadoutChanges } from "@earendil-works/pi-coding-agent"
 import { embeddedWriteRunner } from "@srobroek/opencode-lib/bd-embedded-write-lock"
-import { sessionPinFor } from "@srobroek/opencode-lib/beads-store"
+import { existingStore, sessionPinCandidates } from "@srobroek/opencode-lib/beads-store"
 import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import { type TSchema, Type } from "typebox"
 import { contentionAdvisory } from "../opencode/src/claims.ts"
@@ -29,6 +30,7 @@ import {
 } from "../opencode/src/overview.ts"
 import { actorEnvironment, decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "../opencode/src/shell-gates.ts"
 import { pinnedEnvironment, selectionExports, selectStore, withoutInheritedPin } from "../opencode/src/store-pin.ts"
+import { beadsSurfaceFor } from "../opencode/src/surface.ts"
 import { isSubagentChild, piActor, sessionLineage } from "../shared/pi-session.ts"
 import { APPLY_NOTE, optionsError, type PreflightDeps, runPreflight, systemDeps } from "../shared/preflight.ts"
 import { type Assignment, bindHandoff, handoffVerified, type VerifyProgress, verifyWithHelper } from "./handoff.ts"
@@ -91,7 +93,10 @@ export type SessionIdentity = { actor: string; child: boolean }
 /** Seams for tests; production passes none. */
 export type BeadsPiDeps = {
   env?: NodeJS.ProcessEnv
+  /** Replaces the whole store lookup; without it the lookup is `pinCandidates`, then a `stat` of each. */
   pinFor?: (cwd: string) => string | undefined
+  /** Replaces `sessionPinCandidates`, the Git lookup of the `.beads` paths to check. */
+  pinCandidates?: (cwd: string) => readonly string[]
   readHeader?: (file: string) => SessionHeaderView | undefined
   runnerLookup?: ShellGateDeps["runnerLookup"]
   preflight?: (env: NodeJS.ProcessEnv, cwd: string, signal?: AbortSignal) => PreflightDeps
@@ -101,18 +106,35 @@ export type BeadsPiDeps = {
   verifyProgress?: VerifyProgress
   /** Replaces the `beads_overview` script run. */
   overviewExec?: OverviewExec
+  /** The package's `skills/` directory, whose skills leave the prompt without a store. */
+  skillsDirectory?: string
+}
+
+/** The tools this extension registers, all left out of the model's requests without a Beads store. */
+export const BEADS_PI_TOOLS: readonly string[] = ["beads_preflight", OVERVIEW_TOOL, FORMULAS_TOOL]
+
+/** Whether `file` sits inside `directory`, both compared as real paths. */
+function isInside(file: string, directory: string): boolean {
+  const real = (path: string): string => {
+    try {
+      return realpathSync(path)
+    } catch {
+      return resolve(path)
+    }
+  }
+  const relation = relative(real(directory), real(file))
+  return relation !== "" && !relation.startsWith("..") && !isAbsolute(relation)
 }
 
 type Pending = { advisories: string[] }
 
 export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const now = deps.now ?? Date.now
-  const pinFor = deps.pinFor ?? sessionPinFor
   const readHeader = deps.readHeader ?? readSessionHeader
   // A pi started from a shell this plugin pinned inherits that pin; each session resolves its own.
   const baseEnv = (): NodeJS.ProcessEnv => withoutInheritedPin(deps.env ?? process.env)
   const calls = claimedCalls()
-  const pins = new Map<string, { at: number; pin: string | undefined }>()
+  const pins = new Map<string, { at: number; pin: string | undefined; candidates?: readonly string[] }>()
   const identities = new Map<string, SessionIdentity>()
   const pending = new Map<string, Pending>()
   const handoffKey = Symbol.for("com.srobroek.beads.pi.handoffs.v1")
@@ -122,13 +144,63 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const helper = join(EXTENSION_DIR, "../skills/beads-guide/work_check.py")
   const verify = deps.verifyProgress ?? verifyWithHelper(helper)
 
+  const freshPinFor = (cwd: string): string | undefined => {
+    if (deps.pinFor !== undefined) {
+      const pin = deps.pinFor(cwd)
+      pins.set(cwd, { at: now(), pin })
+      return pin
+    }
+    const candidates = (deps.pinCandidates ?? sessionPinCandidates)(cwd)
+    const pin = existingStore(candidates)
+    pins.set(cwd, { at: now(), pin, candidates })
+    return pin
+  }
   const cachedPinFor = (cwd: string): string | undefined => {
     const hit = pins.get(cwd)
     if (hit !== undefined && now() - hit.at < PIN_CACHE_MS) return hit.pin
-    const pin = pinFor(cwd)
-    pins.set(cwd, { at: now(), pin })
+    return freshPinFor(cwd)
+  }
+  /**
+   * The pin lookup of the loadout hook, which pi runs on every turn. A cached miss is not trusted,
+   * since `bd init` may just have made the store: the paths the last Git lookup found are checked
+   * again, a `stat` each, so a warm turn runs no Git.
+   */
+  const loadoutPinFor = (cwd: string): string | undefined => {
+    const hit = pins.get(cwd)
+    if (hit === undefined || now() - hit.at >= PIN_CACHE_MS || hit.candidates === undefined) return freshPinFor(cwd)
+    if (hit.pin !== undefined) return hit.pin
+    const pin = existingStore(hit.candidates)
+    if (pin !== undefined) pins.set(cwd, { ...hit, at: now(), pin })
     return pin
   }
+
+  // The session directory the surface is judged in, from the latest session event.
+  let surfaceCwd: string | undefined
+  /**
+   * The `prepareLoadout` hook of every Beads tool. pi runs it whenever it prepares the tool
+   * declarations (each run, each turn, each loadout change); without a store the Beads tools stay
+   * in the user's active list but their declarations leave the request.
+   */
+  const hideWithoutStore = (): ToolLoadoutChanges | undefined => {
+    if (surfaceCwd === undefined || beadsSurfaceFor(surfaceCwd, baseEnv(), loadoutPinFor).tools) return undefined
+    return { hiddenDeclarations: BEADS_PI_TOOLS }
+  }
+  const skillsDirectory = deps.skillsDirectory ?? join(EXTENSION_DIR, "../skills")
+
+  pi.on("session_start", (_event, ctx) => {
+    surfaceCwd = ctx.cwd
+  })
+  // Each run looks the store up afresh, so a store `bd init` just created shows on the next prompt.
+  pi.on("before_agent_start", (event, ctx) => {
+    surfaceCwd = ctx.cwd
+    if (beadsSurfaceFor(ctx.cwd, baseEnv(), freshPinFor).skill) return undefined
+    const skills = event.systemPromptOptions.skills
+    for (let index = skills.length - 1; index >= 0; index--) {
+      const skill = skills[index]
+      if (skill !== undefined && isInside(skill.filePath, skillsDirectory)) skills.splice(index, 1)
+    }
+    return undefined
+  })
 
   const identityOf = (ctx: ExtensionContext): SessionIdentity => {
     const manager = ctx.sessionManager
@@ -227,6 +299,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     description:
       "Run the read-only Beads readiness checks (beads-guide references/preflight.md) and return its JSON report ({ok, summary, checks}).",
     promptSnippet: "Run the read-only Beads readiness checks (beads-guide preflight)",
+    prepareLoadout: hideWithoutStore,
     parameters: Type.Object({
       only: Type.Optional(Type.Array(Type.String(), { description: "Check ids to run, in order (preflight.py --only)" })),
       include_slow: Type.Optional(Type.Boolean({ description: "Also run the open-bead lease scan (--include-slow)" })),
@@ -251,6 +324,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     label: "Beads overview",
     description: OVERVIEW_DESCRIPTION,
     promptSnippet: "Overview of the Beads ledger: agents at work, blocked beads, a map of epics and features",
+    prepareLoadout: hideWithoutStore,
     // SAFETY: OVERVIEW_INPUT is a plain JSON Schema object literal, the shape TSchema describes;
     // pi reads it as JSON Schema and never calls TypeBox methods on it.
     parameters: OVERVIEW_INPUT as unknown as TSchema,
@@ -270,6 +344,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     label: "Beads: install formulas",
     description: FORMULAS_DESCRIPTION,
     promptSnippet: "Install the beads-feature formula into a Beads workspace",
+    prepareLoadout: hideWithoutStore,
     // SAFETY: FORMULAS_INPUT is a plain JSON Schema object literal, the shape TSchema describes;
     // pi reads it as JSON Schema and never calls TypeBox methods on it.
     parameters: FORMULAS_INPUT as unknown as TSchema,

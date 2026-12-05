@@ -2701,26 +2701,28 @@ function repositoryState(cwd) {
     current = parent;
   }
 }
-function sessionPinFor(cwd) {
+function sessionPinCandidates(cwd) {
   const local = resolve6(cwd, ".beads");
   const common = repoIdentity(cwd);
   if (common === undefined)
-    return;
+    return [];
   if (common !== cwd && common.endsWith("/.git")) {
     const primaryRoot = resolve6(common, "..");
     try {
-      if (realpathSync4(cwd) === primaryRoot && isDirectory2(local))
-        return local;
+      if (realpathSync4(cwd) === primaryRoot)
+        return [local];
     } catch {
-      return;
+      return [];
     }
-    const primary = resolve6(primaryRoot, ".beads");
-    if (isDirectory2(primary))
-      return primary;
+    return [resolve6(primaryRoot, ".beads"), local];
   }
-  if (isDirectory2(local))
-    return local;
-  return;
+  return [local];
+}
+function existingStore(candidates) {
+  return candidates.find(isDirectory2);
+}
+function sessionPinFor(cwd) {
+  return existingStore(sessionPinCandidates(cwd));
 }
 function storeFromBeadsDb(value, cwd) {
   const path = resolve6(cwd, value);
