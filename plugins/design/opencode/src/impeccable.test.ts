@@ -42,7 +42,17 @@ describe("readScanParams", () => {
     expect(readScanParams({ targets: ["src"], timeoutSeconds: 1.5 })).toBeString()
     expect(readScanParams({ targets: ["src"], noConfig: "yes" })).toBeString()
     expect(readScanParams({ targets: ["src"], viewport: "375" })).toBeString()
-    expect(readScanParams({ targets: ["src"], viewport: "375x812" })).toMatchObject({ viewport: "375x812" })
+    expect(readScanParams({ targets: ["http://localhost:3000"], viewport: "375x812" })).toMatchObject({
+      viewport: "375x812",
+    })
+  })
+
+  test("a URL is the only target, and a viewport needs one", () => {
+    expect(readScanParams({ targets: ["http://a.test", "http://b.test"] })).toContain("exactly one target")
+    expect(readScanParams({ targets: ["http://a.test", "src"] })).toContain("exactly one target")
+    expect(readScanParams({ targets: ["src"], viewport: "375x812" })).toContain("URL scans only")
+    expect(readScanParams({ targets: ["src", "docs"] })).toMatchObject({ targets: ["src", "docs"] })
+    expect(readScanParams({ targets: ["HTTPS://e.test"] })).toMatchObject({ targets: ["HTTPS://e.test"] })
   })
 })
 

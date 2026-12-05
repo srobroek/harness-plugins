@@ -66,9 +66,14 @@ export function readScanParams(input: unknown): ScanParams | string {
     // A target the CLI would read as a flag changes what runs, not what is scanned.
     if (target.startsWith("-")) return `target ${JSON.stringify(target)} starts with "-"; pass a path such as ./${target}`
   }
+  // One URL is a whole scan of its own; mixing it with other targets, or with a second URL, is unsupported.
+  if (targets.some((target) => URL_TARGET.test(target as string)) && targets.length > 1)
+    return "a URL scan takes exactly one target: pass one http(s) URL, or only files and directories"
   if (value.noConfig !== undefined && typeof value.noConfig !== "boolean") return "noConfig must be a boolean"
   if (value.viewport !== undefined && (typeof value.viewport !== "string" || !VIEWPORT.test(value.viewport)))
     return "viewport must be WIDTHxHEIGHT, for example 375x812"
+  if (value.viewport !== undefined && !URL_TARGET.test(targets[0] as string))
+    return "viewport applies to URL scans only; pass one http(s) URL as the target"
   const timeout = value.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS
   if (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout < 1 || timeout > MAX_TIMEOUT_SECONDS)
     return `timeoutSeconds must be an integer from 1 to ${MAX_TIMEOUT_SECONDS}`
