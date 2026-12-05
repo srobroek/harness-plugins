@@ -574,7 +574,7 @@ async function releaseConfig(key: string, state: PreflightState, deps: Preflight
   return read.kind === "value" ? read.value : undefined
 }
 
-/** Rules (a)-(e) of the beads-ledger release-slices reference, for a ledger with `release.model rc`. */
+/** Rules (a)-(e) of the beads-guide release-slices reference, for a ledger with `release.model rc`. */
 export async function checkReleaseSlices(state: PreflightState, deps: PreflightDeps): Promise<CheckOutcome> {
   const model = await releaseConfig(RELEASE_MODEL_KEY, state, deps)
   if (typeof model === "object") return model

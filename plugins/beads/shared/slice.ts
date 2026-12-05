@@ -1,6 +1,6 @@
 /**
  * `beads_slice`: check, move and cut release slices in a Beads ledger that opted in with
- * `bd config set release.model rc` (beads-ledger skill, `references/release-slices.md`).
+ * `bd config set release.model rc` (beads-guide skill, `references/release-slices.md`).
  * OpenCode and pi register the same handler; the analysis lives in `release-slices.ts`.
  * Writes run one by one through the host's `bd` runner, which takes the embedded write lock.
  */

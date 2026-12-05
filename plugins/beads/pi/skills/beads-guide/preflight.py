@@ -545,7 +545,7 @@ def check_remote_sync(state: dict[str, Any]) -> dict[str, Any]:
 
 
 # Release slices: the Python twin of shared/release-slices.ts and opencode/src/release-labels.ts.
-# Both run rules (a)-(e) of the beads-ledger release-slices reference over the same bd JSON and are
+# Both run rules (a)-(e) of the beads-guide release-slices reference over the same bd JSON and are
 # tested on one fixture (plugins/beads/shared/fixtures/release-slices.json); keep them in parity.
 
 RC_MODEL = "rc"

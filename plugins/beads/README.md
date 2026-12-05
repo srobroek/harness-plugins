@@ -277,7 +277,7 @@ first. In Claude Code, copy `formulas/beads-feature.formula.toml` from the plugi
 ## Release slices
 
 A ledger that runs `bd config set release.model rc` plans each release in slices, `rc.N`
-(the `beads-ledger` skill's `references/release-slices.md`). The `beads_slice` tool, on
+(the `beads-guide` skill's `references/release-slices.md`). The `beads_slice` tool, on
 OpenCode and pi, works on such a ledger and refuses any other:
 
 - `check` lists every rule finding as `{ beadId, rule, message, fix }`. It writes nothing.
@@ -299,7 +299,7 @@ OpenCode and pi, works on such a ledger and refuses any other:
 The tool runs `bd` with the session's store pin and actor, under the embedded write lock.
 OpenCode asks its `beads_slice` permission before a write. Pi asks the user to confirm and
 lists every bead and command; a Pi session with no UI gets the planned commands and no write. The `release-slices` check of the
-`beads-preflight` skill runs the same rules on every host, Claude Code included.
+`beads-guide` skill's `preflight.py` runs the same rules on every host, Claude Code included.
 
 ## Ledger overview
 

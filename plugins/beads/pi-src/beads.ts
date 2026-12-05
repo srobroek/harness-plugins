@@ -376,6 +376,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     // SAFETY: SLICE_INPUT is a plain JSON Schema object literal, the shape TSchema describes;
     // pi reads it as JSON Schema and never calls TypeBox methods on it.
     parameters: SLICE_INPUT as unknown as TSchema,
+    prepareLoadout: hideWithoutStore,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       // The tool reads and writes as this session's bash calls would: its store pin and its actor.
       const env = actorEnvironment(pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor), identityOf(ctx).actor)

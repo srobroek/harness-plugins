@@ -1,7 +1,7 @@
 /**
- * Release-slice analysis of a Beads ledger (beads-ledger skill, `references/release-slices.md`).
+ * Release-slice analysis of a Beads ledger (beads-guide skill, `references/release-slices.md`).
  * Pure: it reads a snapshot of the ledger and returns findings. The `beads_slice` tool and the
- * `release-slices` preflight check share it; `common/skills/beads-preflight/preflight.py`
+ * `release-slices` preflight check share it; `common/skills/beads-guide/preflight.py`
  * reimplements the same rules over the same bd JSON, and both are tested on one fixture.
  */
 

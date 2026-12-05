@@ -3805,17 +3805,18 @@ function staleSkipNotice(output) {
 function internalWriteOwner() {
   return `beads-plugin-run-v2-${randomUUID()}`;
 }
-var runBdResult = async (cwd, args, deadline, env) => {
+var runBdResult = (cwd, args, deadline, env) => runBdAs(internalWriteOwner(), cwd, args, deadline, env);
+async function runBdAs(owner, cwd, args, deadline, env) {
   const execute = () => spawnBd(cwd, args, deadline, env);
   let result;
   if (writesStore(invocationFromArgv(args))) {
-    const locked = await withEmbeddedWriteLock(cwd, internalWriteOwner(), execute, env, deadline);
+    const locked = await withEmbeddedWriteLock(cwd, owner, execute, env, deadline);
     result = locked.kind === "failed" ? { failure: boundedFailure(locked.reason) } : locked.value;
   } else {
     result = await execute();
   }
   return Date.now() >= deadline ? { failure: "bd command timed out" } : result;
-};
+}
 async function spawnBd(cwd, args, deadline, env) {
   const remaining = deadline - Date.now();
   if (remaining <= 0)
@@ -5841,11 +5842,13 @@ function sessionStartAdvisories(directory, deps) {
 
 // plugins/beads/opencode/src/release-labels.ts
 var RELEASE_MODEL_KEY = "release.model";
+var RELEASE_CURRENT_KEY = "release.current";
 var RC_MODEL = "rc";
 var BACKLOG_LABEL = "release:backlog";
 var CUT_METADATA_KEY = "release_cut";
-var SLICE = /^rc\.([1-9][0-9]*)$/;
-var RELEASE = /^release:([0-9]+\.[0-9]+\.[0-9]+)$/;
+var FINAL_CUT = "final";
+var SLICE = /^rc\.([1-9][0-9]{0,3})$/;
+var RELEASE = /^release:([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})$/;
 var DEPRECATED = [
   /^rc[0-9]+$/,
   /^rc\.?[0-9]+-candidate$/,
@@ -5868,18 +5871,34 @@ function isDeprecatedSliceLabel(label) {
 function isReleaseLabel(label) {
   return sliceNumber(label) !== undefined || releaseVersion(label) !== undefined || label === BACKLOG_LABEL || label.startsWith("release:") || label.startsWith("rc.") || isDeprecatedSliceLabel(label);
 }
+function labelProblem(label) {
+  if (isDeprecatedSliceLabel(label))
+    return `deprecated label ${label}`;
+  if (label.startsWith("release:") && label !== BACKLOG_LABEL && releaseVersion(label) === undefined)
+    return `malformed release label ${label}`;
+  if (label.startsWith("rc.") && sliceNumber(label) === undefined)
+    return `malformed slice label ${label}`;
+  return;
+}
+function compareVersions(a, b) {
+  const left = a.split(".").map(Number);
+  const right = b.split(".").map(Number);
+  for (let i = 0;i < 3; i++) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0);
+    if (diff !== 0)
+      return diff;
+  }
+  return 0;
+}
 function readSlice(labels, isCut = false) {
   const problems = [];
   const slices = labels.filter((label) => sliceNumber(label) !== undefined);
   const releases = labels.filter((label) => releaseVersion(label) !== undefined);
   const backlog = labels.includes(BACKLOG_LABEL);
   for (const label of labels) {
-    if (isDeprecatedSliceLabel(label))
-      problems.push(`deprecated label ${label}`);
-    else if (label.startsWith("release:") && label !== BACKLOG_LABEL && releaseVersion(label) === undefined)
-      problems.push(`malformed release label ${label}`);
-    else if (label.startsWith("rc.") && sliceNumber(label) === undefined)
-      problems.push(`malformed slice label ${label}`);
+    const problem = labelProblem(label);
+    if (problem !== undefined)
+      problems.push(problem);
   }
   if (slices.length > 1)
     problems.push(`more than one slice label: ${slices.join(", ")}`);
@@ -6243,6 +6262,816 @@ ${command}`;
     advisories.push("Hooks were skipped to keep the existing (binary) Git hooks intact.");
   }
   return { kind: "allow", command, advisories };
+}
+
+// plugins/beads/shared/release-slices.ts
+var FEATURE_ROOT_TYPES = new Set(["feature", "molecule"]);
+var SLICED_TYPES2 = new Set(["epic", "bug", "task", ...FEATURE_ROOT_TYPES]);
+var isDict = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+var strings2 = (value) => Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+function metadataOf(value) {
+  if (isDict(value))
+    return value;
+  if (typeof value !== "string" || value.trim() === "")
+    return {};
+  try {
+    const parsed = JSON.parse(value);
+    return isDict(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+function readConfig(value) {
+  const data = envelopeData(value);
+  if (!isDict(data) || typeof data.value !== "string")
+    return { kind: "invalid" };
+  const text = data.value.trim();
+  return text === "" ? { kind: "unset" } : { kind: "value", value: text };
+}
+function snapshotFrom(value, current) {
+  const rows = envelopeData(value);
+  if (!Array.isArray(rows))
+    return "bd list --all --json --limit 0 did not return an array of issues";
+  const issues = [];
+  const edges = [];
+  for (const row of rows) {
+    if (!isDict(row) || typeof row.id !== "string")
+      continue;
+    let parent = typeof row.parent === "string" && row.parent !== "" ? row.parent : undefined;
+    for (const dep of Array.isArray(row.dependencies) ? row.dependencies : []) {
+      if (!isDict(dep) || typeof dep.depends_on_id !== "string")
+        continue;
+      const from = typeof dep.issue_id === "string" ? dep.issue_id : row.id;
+      const type = typeof dep.type === "string" ? dep.type : "blocks";
+      edges.push({ from, to: dep.depends_on_id, type });
+      if (type === "parent-child" && from === row.id)
+        parent ??= dep.depends_on_id;
+    }
+    issues.push({
+      id: row.id,
+      type: typeof row.issue_type === "string" ? row.issue_type : typeof row.type === "string" ? row.type : "",
+      status: typeof row.status === "string" ? row.status : "",
+      labels: strings2(row.labels),
+      metadata: metadataOf(row.metadata),
+      ...parent === undefined ? {} : { parent }
+    });
+  }
+  return { issues, edges, ...current === undefined ? {} : { current } };
+}
+var closed = (issue) => issue.status === "closed";
+function cutValue(issue) {
+  if (!Object.hasOwn(issue.metadata, CUT_METADATA_KEY))
+    return;
+  const raw = issue.metadata[CUT_METADATA_KEY];
+  if (raw === FINAL_CUT)
+    return "final";
+  const slice = typeof raw === "string" ? sliceNumber(raw) : undefined;
+  return slice ?? "invalid";
+}
+function cutProblems(issue) {
+  const value = cutValue(issue);
+  if (value === undefined)
+    return [];
+  const problems = [];
+  if (issue.type !== "task")
+    problems.push(`a cut bead is a task, not ${issue.type || "an untyped bead"}`);
+  if (value === "invalid")
+    problems.push(`${CUT_METADATA_KEY} must be rc.N or ${FINAL_CUT}`);
+  return [...problems, ...readSlice(issue.labels, true).problems];
+}
+function validCut(issue) {
+  const value = cutValue(issue);
+  if (value === undefined || value === "invalid" || cutProblems(issue).length > 0)
+    return;
+  return value;
+}
+
+class Ledger {
+  snapshot;
+  byId = new Map;
+  constructor(snapshot) {
+    this.snapshot = snapshot;
+    for (const issue of snapshot.issues)
+      this.byId.set(issue.id, issue);
+  }
+  ancestors(id) {
+    const seen = new Set([id]);
+    const found = [];
+    let next = this.byId.get(id)?.parent;
+    while (next !== undefined && !seen.has(next)) {
+      seen.add(next);
+      const issue = this.byId.get(next);
+      if (issue === undefined)
+        break;
+      found.push(issue);
+      next = issue.parent;
+    }
+    return found;
+  }
+  featureRootAbove(id) {
+    return this.ancestors(id).find((issue) => FEATURE_ROOT_TYPES.has(issue.type));
+  }
+  nearestEpic(id) {
+    return this.ancestors(id).find((issue) => issue.type === "epic");
+  }
+  cutOf(issue) {
+    return this.featureRootAbove(issue.id) === undefined ? validCut(issue) : undefined;
+  }
+  cuts(slice, release) {
+    return this.snapshot.issues.filter((issue) => this.cutOf(issue) === slice && issue.labels.includes(`release:${release}`));
+  }
+  blocks(from) {
+    return this.snapshot.edges.filter((edge) => edge.from === from && edge.type === "blocks").map((edge) => edge.to);
+  }
+  labelled(slice, release) {
+    return this.snapshot.issues.filter((issue) => issue.labels.includes(`rc.${slice}`) && issue.labels.includes(`release:${release}`)).map((issue) => issue.id);
+  }
+  releaseOnly(release) {
+    return this.snapshot.issues.filter((issue) => this.cutOf(issue) === undefined && issue.labels.includes(`release:${release}`)).filter((issue) => !issue.labels.some((label) => sliceNumber(label) !== undefined)).map((issue) => issue.id);
+  }
+  slicesInUse(release) {
+    const used = new Set;
+    for (const issue of this.snapshot.issues) {
+      const cut = this.cutOf(issue);
+      if (typeof cut === "number" && issue.labels.includes(`release:${release}`))
+        used.add(cut);
+      if (!issue.labels.includes(`release:${release}`))
+        continue;
+      for (const label of issue.labels) {
+        const slice = sliceNumber(label);
+        if (slice !== undefined)
+          used.add(slice);
+      }
+    }
+    return [...used].sort((a, b) => a - b);
+  }
+  previous(slice, release) {
+    if (slice === "final")
+      return this.slicesInUse(release).at(-1);
+    return slice > 1 ? slice - 1 : undefined;
+  }
+}
+function scopeOf(ledger, slice) {
+  const release = ledger.snapshot.current;
+  if (release === undefined)
+    return { slice, cuts: [], scope: [], labelled: [], open: [] };
+  const cuts = ledger.cuts(slice, release).map((issue) => issue.id);
+  const cut = cuts.length === 1 ? cuts[0] : undefined;
+  const previous = ledger.previous(slice, release);
+  const before = previous === undefined ? [] : ledger.cuts(previous, release);
+  const predecessor = before.length === 1 ? before[0]?.id : undefined;
+  const scope = cut === undefined ? [] : ledger.blocks(cut).filter((id) => id !== predecessor);
+  const labelled = slice === "final" ? ledger.releaseOnly(release) : ledger.labelled(slice, release);
+  const open = scope.filter((id) => {
+    const issue = ledger.byId.get(id);
+    return issue === undefined || !closed(issue);
+  });
+  return {
+    slice,
+    cuts,
+    ...cut === undefined ? {} : { cut },
+    ...predecessor === undefined ? {} : { predecessor },
+    ...previous === undefined ? {} : { previous },
+    scope,
+    labelled,
+    open
+  };
+}
+function scopeMismatch(found) {
+  const edges = new Set(found.scope);
+  const labels = new Set(found.labelled);
+  return { missing: found.labelled.filter((id) => !edges.has(id)), extra: found.scope.filter((id) => !labels.has(id)) };
+}
+var sliceName = (slice) => slice === "final" ? FINAL_CUT : `rc.${slice}`;
+function cutCreate(slice, release) {
+  const title = slice === "final" ? `Cut ${release}` : `Cut ${release}-rc.${slice}`;
+  return `bd create '${title}' -t task -l release:${release} --metadata '{"${CUT_METADATA_KEY}":"${sliceName(slice)}"}'`;
+}
+function laterThan(child, epic) {
+  if (child.kind !== "sliced")
+    return false;
+  if (epic.kind === "backlog")
+    return true;
+  if (epic.kind !== "sliced")
+    return false;
+  const order = compareVersions(child.release, epic.release);
+  return order > 0 || order === 0 && child.slice > epic.slice;
+}
+function beadFindings(ledger, issue, current, out) {
+  const grammar = new Set;
+  for (const label of issue.labels) {
+    const problem = labelProblem(label);
+    if (problem === undefined)
+      continue;
+    grammar.add(problem);
+    out.push({ beadId: issue.id, rule: "label-grammar", message: problem, fix: `bd label remove ${issue.id} ${label}` });
+  }
+  const open = !closed(issue);
+  const versions = issue.labels.map(releaseVersion).filter((version) => version !== undefined);
+  const stale = current === undefined ? undefined : versions.find((version) => version !== current);
+  if (open && current !== undefined && stale !== undefined) {
+    const slice = issue.labels.find((label) => sliceNumber(label) !== undefined);
+    out.push({
+      beadId: issue.id,
+      rule: "release-current",
+      message: `open bead in release ${stale}, not release.current ${current}`,
+      fix: cutValue(issue) !== undefined ? `close the stale cut bead ${issue.id}, or relabel it release:${current} (bd label remove ${issue.id} release:${stale}; bd label add ${issue.id} release:${current})` : `move it to a slice of ${current} (bd label remove ${issue.id} ${slice === undefined ? "" : `${slice},`}release:${stale}; bd label add ${issue.id} rc.N,release:${current}; fix its cut edges) or close it`
+    });
+  }
+  const cut = cutValue(issue);
+  const root = ledger.featureRootAbove(issue.id);
+  if (root !== undefined) {
+    const labels = issue.labels.filter((label) => isReleaseLabel(label) && labelProblem(label) === undefined);
+    if (labels.length > 0)
+      out.push({
+        beadId: issue.id,
+        rule: "feature-step",
+        message: `inside feature ${root.id}, so it carries no release label: ${labels.join(", ")}`,
+        fix: `bd label remove ${issue.id} ${labels.join(",")}`
+      });
+    if (cut !== undefined)
+      out.push({
+        beadId: issue.id,
+        rule: "cut",
+        message: `invalid cut bead: inside feature ${root.id}, a bead is never a cut bead`,
+        fix: `bd update ${issue.id} --unset-metadata ${CUT_METADATA_KEY}; a cut bead is a task outside every feature`
+      });
+    return;
+  }
+  if (cut !== undefined) {
+    for (const problem of cutProblems(issue).filter((text) => !grammar.has(text)))
+      out.push({
+        beadId: issue.id,
+        rule: "cut",
+        message: `invalid cut bead: ${problem}`,
+        fix: `a cut bead is a task with ${CUT_METADATA_KEY}=rc.N or ${FINAL_CUT} and the release:X.Y.Z label alone; repair it or bd update ${issue.id} --unset-metadata ${CUT_METADATA_KEY}`
+      });
+    return;
+  }
+  const reading = readSlice(issue.labels);
+  const structural = reading.problems.filter((text) => !grammar.has(text));
+  if (open && structural.length > 0)
+    out.push({
+      beadId: issue.id,
+      rule: "slice",
+      message: structural.join("; "),
+      fix: `leave one rc.N label plus release:X.Y.Z, or ${BACKLOG_LABEL} alone (bd label remove / bd label add)`
+    });
+  else if (open && reading.state.kind === "none" && SLICED_TYPES2.has(issue.type))
+    out.push({
+      beadId: issue.id,
+      rule: "slice",
+      message: `an open ${issue.type} needs one rc.N label plus release:X.Y.Z, or ${BACKLOG_LABEL}`,
+      fix: `bd label add ${issue.id} rc.N,release:${current ?? "X.Y.Z"} (then bd dep add CUT ${issue.id}), or bd label add ${issue.id} ${BACKLOG_LABEL}`
+    });
+  const state = reading.state;
+  if (state.kind !== "sliced")
+    return;
+  const released = open ? releasedCut(ledger, state.slice, state.release) : undefined;
+  if (released !== undefined)
+    out.push({
+      beadId: issue.id,
+      rule: "released-slice",
+      message: `open bead in rc.${state.slice} of ${state.release}, which is released: its cut ${released} is closed`,
+      fix: `beads_slice move ${issue.id} to a later slice (or backlog), or close it`
+    });
+  const epic = ledger.nearestEpic(issue.id);
+  if (epic === undefined)
+    return;
+  const epicState = readSlice(epic.labels).state;
+  if (laterThan(state, epicState))
+    out.push({
+      beadId: issue.id,
+      rule: "epic-order",
+      message: `slice rc.${state.slice} (${state.release}) is later than its epic ${epic.id} (${epicState.kind === "sliced" ? `rc.${epicState.slice}, ${epicState.release}` : BACKLOG_LABEL})`,
+      fix: epicState.kind === "sliced" ? `beads_slice move ${issue.id} to rc.${epicState.slice}, or move the epic first (raiseEpic)` : `beads_slice move ${issue.id} to backlog, or slice the epic ${epic.id} first (raiseEpic)`
+    });
+}
+function cutFindings(ledger, current, out) {
+  const slices = [...ledger.slicesInUse(current), "final"];
+  for (const slice of slices) {
+    const found = scopeOf(ledger, slice);
+    const name = sliceName(slice);
+    if (found.cuts.length === 0) {
+      out.push({ beadId: `cut:${name}`, rule: "cut", message: `no cut bead for ${name} of ${current}`, fix: cutCreate(slice, current) });
+      continue;
+    }
+    if (found.cut === undefined) {
+      out.push({
+        beadId: found.cuts[0] ?? `cut:${name}`,
+        rule: "cut",
+        message: `more than one cut bead for ${name} of ${current}: ${found.cuts.join(", ")}`,
+        fix: "keep one cut bead per slice; tell the maintainer"
+      });
+      continue;
+    }
+    const cut = found.cut;
+    const { missing, extra } = scopeMismatch(found);
+    for (const id of missing)
+      out.push({ beadId: id, rule: "cut-scope", message: `labelled ${name} but cut ${cut} has no edge to it`, fix: `bd dep add ${cut} ${id}` });
+    for (const id of extra)
+      out.push({
+        beadId: id,
+        rule: "cut-scope",
+        message: slice === "final" ? `final cut ${cut} blocks on it but it belongs to an rc slice or to no part of ${current}` : `cut ${cut} of ${name} blocks on it but it is not labelled ${name},release:${current}`,
+        fix: slice === "final" ? `bd dep remove ${cut} ${id}` : `bd dep remove ${cut} ${id}, or label it ${name},release:${current}`
+      });
+    const previous = found.previous;
+    if (previous === undefined)
+      continue;
+    if (found.predecessor === undefined) {
+      out.push({
+        beadId: cut,
+        rule: "cut-order",
+        message: `cut ${cut} of ${name} has no single cut bead for rc.${previous} to depend on`,
+        fix: `create or deduplicate the rc.${previous} cut bead, then bd dep add ${cut} CUT_rc.${previous}`
+      });
+      continue;
+    }
+    if (!ledger.blocks(cut).includes(found.predecessor))
+      out.push({
+        beadId: cut,
+        rule: "cut-order",
+        message: `cut ${cut} of ${name} does not depend on the rc.${previous} cut ${found.predecessor}`,
+        fix: `bd dep add ${cut} ${found.predecessor}`
+      });
+  }
+}
+function analyze(snapshot) {
+  const ledger = new Ledger(snapshot);
+  const out = [];
+  if (snapshot.current === undefined)
+    out.push({
+      beadId: "release.current",
+      rule: "release-current",
+      message: "release.current is not set, so no cut can be checked",
+      fix: "bd config set release.current X.Y.Z (the maintainer sets it)"
+    });
+  for (const issue of snapshot.issues)
+    beadFindings(ledger, issue, snapshot.current, out);
+  if (snapshot.current !== undefined)
+    cutFindings(ledger, snapshot.current, out);
+  return out;
+}
+function cutReadiness(snapshot, slice) {
+  const ledger = new Ledger(snapshot);
+  const name = sliceName(slice);
+  const blockers = [];
+  if (snapshot.current === undefined)
+    return { ok: false, slice, blockers: ["release.current is not set"] };
+  const found = scopeOf(ledger, slice);
+  const base = { slice, ...found.cut === undefined ? {} : { cut: found.cut }, ...found.predecessor === undefined ? {} : { predecessor: found.predecessor } };
+  if (found.cut === undefined) {
+    blockers.push(found.cuts.length === 0 ? `no cut bead for ${name} of ${snapshot.current}` : `more than one cut bead for ${name}: ${found.cuts.join(", ")}`);
+    return { ...base, ok: false, blockers };
+  }
+  const cut = ledger.byId.get(found.cut);
+  if (cut !== undefined && closed(cut))
+    blockers.push(`cut ${found.cut} is already closed`);
+  const previous = found.previous;
+  if (previous !== undefined) {
+    if (found.predecessor === undefined)
+      blockers.push(`no single cut bead for rc.${previous}`);
+    else {
+      if (!ledger.blocks(found.cut).includes(found.predecessor))
+        blockers.push(`cut ${found.cut} does not depend on the rc.${previous} cut ${found.predecessor}`);
+      const before = ledger.byId.get(found.predecessor);
+      if (before === undefined || !closed(before))
+        blockers.push(`the rc.${previous} cut ${found.predecessor} is not closed`);
+    }
+  }
+  const { missing, extra } = scopeMismatch(found);
+  if (missing.length > 0)
+    blockers.push(`${slice === "final" ? "beads of the release in no rc slice" : `labelled ${name}`} without a cut edge: ${missing.join(", ")}`);
+  if (extra.length > 0)
+    blockers.push(`cut edges to beads outside the ${name} scope: ${extra.join(", ")}`);
+  if (found.open.length > 0)
+    blockers.push(`open scope beads: ${found.open.join(", ")}`);
+  for (const earlier of ledger.slicesInUse(snapshot.current).filter((number) => slice === "final" || number < slice))
+    for (const id of ledger.labelled(earlier, snapshot.current)) {
+      const bead = ledger.byId.get(id);
+      if (bead !== undefined && !closed(bead) && ledger.cutOf(bead) === undefined)
+        blockers.push(`open bead ${id} is still in the earlier slice rc.${earlier}`);
+    }
+  return { ...base, ok: blockers.length === 0, blockers };
+}
+function releasedCut(ledger, slice, release) {
+  const cuts = ledger.cuts(slice, release);
+  return cuts.length === 1 && cuts[0] !== undefined && closed(cuts[0]) ? cuts[0].id : undefined;
+}
+function cutFor(ledger, slice) {
+  const found = scopeOf(ledger, slice);
+  if (found.cut !== undefined)
+    return { id: found.cut };
+  return {
+    reason: found.cuts.length === 0 ? `no cut bead for rc.${slice}; tell the maintainer` : `more than one cut bead for rc.${slice} (${found.cuts.join(", ")}); tell the maintainer`
+  };
+}
+function moveTarget(to) {
+  if (to === "backlog" || to === BACKLOG_LABEL)
+    return "backlog";
+  return typeof to === "string" ? sliceNumber(to) : undefined;
+}
+function planOne(ledger, id, to, raiseEpic, depth) {
+  const current = ledger.snapshot.current;
+  if (current === undefined)
+    return { ok: false, reason: "release.current is not set" };
+  const issue = ledger.byId.get(id);
+  if (issue === undefined)
+    return { ok: false, reason: `no bead ${id}` };
+  if (cutValue(issue) !== undefined)
+    return { ok: false, reason: `${id} is a cut bead; it has no slice` };
+  const root = ledger.featureRootAbove(id);
+  if (root !== undefined)
+    return { ok: false, reason: `${id} is inside feature ${root.id}, so it follows that feature's slice; move ${root.id}` };
+  const reading = readSlice(issue.labels);
+  if (reading.problems.length > 0)
+    return { ok: false, reason: `repair ${id}'s labels first: ${reading.problems.join("; ")}` };
+  const from = reading.state;
+  if (from.kind === "sliced" && from.release !== current)
+    return { ok: false, reason: `${id} is in release ${from.release}, not release.current ${current}` };
+  if (from.kind !== "sliced" && from.kind !== "backlog")
+    return { ok: false, reason: `${id} has no slice or ${BACKLOG_LABEL} label to move from` };
+  if (from.kind === "backlog" && to === "backlog" || from.kind === "sliced" && from.slice === to)
+    return { ok: true, writes: [], note: `${id} is already in ${to === "backlog" ? BACKLOG_LABEL : `rc.${to}`}` };
+  const released = to === "backlog" ? undefined : releasedCut(ledger, to, current);
+  if (released !== undefined)
+    return { ok: false, reason: `rc.${to} of ${current} is released: its cut ${released} is closed, so no bead moves into it; pick a later slice` };
+  const writes = [];
+  const notes = [];
+  if (to !== "backlog") {
+    const epic = ledger.nearestEpic(id);
+    const target = { kind: "sliced", slice: to, release: current };
+    if (epic !== undefined && laterThan(target, readSlice(epic.labels).state)) {
+      if (!raiseEpic)
+        return { ok: false, reason: `rc.${to} is later than the slice of epic ${epic.id}; moving the epic is a decision of its own (raiseEpic)` };
+      if (depth > 16)
+        return { ok: false, reason: "the epic chain is too deep" };
+      const raised = planOne(ledger, epic.id, to, raiseEpic, depth + 1);
+      if (!raised.ok)
+        return { ok: false, reason: `cannot raise epic ${epic.id}: ${raised.reason}` };
+      writes.push(...raised.writes);
+      notes.push(raised.note);
+    }
+  }
+  const targetState = to === "backlog" ? { kind: "backlog" } : { kind: "sliced", slice: to, release: current };
+  const later = issue.type !== "epic" ? [] : ledger.snapshot.issues.filter((child) => cutValue(child) === undefined && ledger.nearestEpic(child.id)?.id === id && ledger.featureRootAbove(child.id) === undefined && laterThan(readSlice(child.labels).state, targetState));
+  if (later.length > 0)
+    return { ok: false, reason: `children would be later than epic ${id}: ${later.map((child) => child.id).join(", ")}; move them first` };
+  const cutA = from.kind === "sliced" ? cutFor(ledger, from.slice) : undefined;
+  if (cutA !== undefined && "reason" in cutA)
+    return { ok: false, reason: cutA.reason };
+  const cutB = to === "backlog" ? undefined : cutFor(ledger, to);
+  if (cutB !== undefined && "reason" in cutB)
+    return { ok: false, reason: cutB.reason };
+  if (from.kind === "sliced") {
+    if (to === "backlog") {
+      writes.push(["label", "remove", id, `rc.${from.slice},release:${current}`], ["label", "add", id, BACKLOG_LABEL]);
+    } else
+      writes.push(["label", "remove", id, `rc.${from.slice}`], ["label", "add", id, `rc.${to}`]);
+    if (cutA !== undefined)
+      writes.push(["dep", "remove", cutA.id, id]);
+  } else {
+    writes.push(["label", "remove", id, BACKLOG_LABEL], ["label", "add", id, `rc.${to},release:${current}`]);
+  }
+  if (cutB !== undefined)
+    writes.push(["dep", "add", cutB.id, id]);
+  notes.push(`${id}: ${from.kind === "sliced" ? `rc.${from.slice}` : BACKLOG_LABEL} -> ${to === "backlog" ? BACKLOG_LABEL : `rc.${to}`}`);
+  return { ok: true, writes, note: notes.join("; ") };
+}
+function planMove(snapshot, id, to, raiseEpic = false) {
+  return planOne(new Ledger(snapshot), id, to, raiseEpic, 0);
+}
+
+// plugins/beads/shared/preflight.ts
+function commandResult(returncode, stdout, stderr, extra = {}) {
+  return {
+    returncode,
+    stdout,
+    stderr,
+    command: extra.command ?? [],
+    ...extra.timeoutSeconds === undefined ? {} : { timeoutSeconds: extra.timeoutSeconds },
+    timedOut: extra.timedOut ?? false
+  };
+}
+var EXPIRY_NAMES = new Set([
+  "leaseexpiresat",
+  "leaseexpiry",
+  "leaseexpires",
+  "leaseexpiration",
+  "leaseexpirationat",
+  "leaseuntil",
+  "leaseuntilat"
+]);
+function shellQuote2(value) {
+  if (value === "")
+    return "''";
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value))
+    return value;
+  return `'${value.replaceAll("'", `'"'"'`)}'`;
+}
+var SERVER_MODES = new Set(["server", "shared", "proxied", "proxy", "sql-server", "global"]);
+var EMBEDDED_MODES = new Set(["", "direct", "embedded", "local"]);
+var REMOTE_HOST = String.raw`(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])`;
+var REMOTE_PATH = String.raw`[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*`;
+var SSH_SCHEME = new RegExp(String.raw`^(?:git\+ssh|ssh)://(?:[A-Za-z0-9._~-]+@)?(${REMOTE_HOST})/(${REMOTE_PATH})$`, "i");
+var SSH_SCP = new RegExp(String.raw`^[A-Za-z0-9._~-]+@(${REMOTE_HOST}):(${REMOTE_PATH})$`);
+async function runCommand(command, timeoutSeconds, env, options = {}) {
+  const [name = "", ...args] = command;
+  const extra = { command, timeoutSeconds };
+  const executable = name === "" ? null : Bun.which(name, { PATH: env.PATH ?? "" });
+  if (executable === null)
+    return commandResult(127, "", `${name} was not found on PATH`, extra);
+  let child;
+  try {
+    child = Bun.spawn([executable, ...args], {
+      ...options.cwd === undefined ? {} : { cwd: options.cwd },
+      env: { ...env },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe"
+    });
+  } catch {
+    return commandResult(127, "", `${name} was not found on PATH`, extra);
+  }
+  const run = await supervise(child, { timeoutMs: timeoutSeconds * 1000, signal: options.signal });
+  if (run.kind === "timeout")
+    return commandResult(124, "", "", { ...extra, timedOut: true });
+  if (run.kind === "exited")
+    return commandResult(run.exitCode, run.stdout, run.stderr, extra);
+  const why = run.kind === "aborted" ? "the check was cancelled" : "the command ended without reporting an exit status";
+  return commandResult(1, run.stdout, run.stderr === "" ? why : run.stderr, extra);
+}
+
+// plugins/beads/shared/slice.ts
+var SLICE_TOOL = "beads_slice";
+var SLICE_DESCRIPTION = `Check, move or cut release slices of a Beads ledger that sets release.model rc.
+` + "check: list rule findings (read-only). move {id, to: rc.N|backlog, raiseEpic?}: relabel a bead and its cut edges. " + "cut {slice: rc.N|final}: readiness; with {tag, url} it verifies the tag on origin, records them on the cut bead and closes it. " + "It never creates tags or releases.";
+var SLICE_INPUT = {
+  type: "object",
+  properties: {
+    action: { type: "string", enum: ["check", "move", "cut"] },
+    id: { type: "string", description: "move: the bead to move" },
+    to: { type: "string", description: "move: target slice, rc.N or backlog" },
+    raiseEpic: { type: "boolean", description: "move: first move an epic whose slice is earlier than the target" },
+    slice: { type: "string", description: "cut: rc.N or final" },
+    tag: { type: "string", description: "cut: the pushed tag, e.g. v1.2.0-rc.1; with url, closes the cut bead" },
+    url: { type: "string", description: "cut: the public release URL" }
+  },
+  required: ["action"],
+  additionalProperties: false
+};
+
+class WriteRefused extends Error {
+}
+var bdCommand = (args) => ["bd", ...args.map(shellQuote2)].join(" ");
+var SLICE_COMMAND_MS = 120000;
+function systemSliceDeps(cwd, env, authorize) {
+  const bdEnv = lifecycleBdEnvironment(cwd, env);
+  const owner = internalWriteOwner();
+  return {
+    bd: (args) => runBdAs(owner, cwd, args, Date.now() + SLICE_COMMAND_MS, bdEnv),
+    git: async (args) => {
+      const result = await runCommand(["git", ...args], SLICE_COMMAND_MS / 1000, env, { cwd });
+      if (result.returncode === 0)
+        return { output: result.stdout };
+      const detail = result.timedOut ? "timed out" : result.stderr.trim() || `exited ${result.returncode}`;
+      return { failure: detail };
+    },
+    exclusive: (work) => withEmbeddedWriteLock(cwd, owner, work, bdEnv, Date.now() + SLICE_COMMAND_MS),
+    ...authorize === undefined ? {} : { authorize }
+  };
+}
+var TAG = /^[A-Za-z0-9][A-Za-z0-9._/+-]*$/;
+var HTTP_URL = /^https?:\/\/\S+$/;
+function outcome(details) {
+  const head = details.ok ? `${SLICE_TOOL}: ok` : `${SLICE_TOOL}: ${details.error ?? "not ok"}`;
+  return { content: `${head}
+${JSON.stringify(details)}`, metadata: details };
+}
+var refuse = (action, error) => outcome({ ok: false, ...action === undefined ? {} : { action }, error });
+async function readLedgerConfig(deps, key) {
+  const result = await deps.bd(["config", "get", key, "--json"]);
+  if ("failure" in result)
+    return { failure: `bd config get ${key}: ${result.failure}` };
+  const read = readConfig(parseTrailingJson(result.output));
+  if (read.kind === "invalid")
+    return { failure: `bd config get ${key} --json returned an unrecognized JSON shape` };
+  return read.kind === "value" ? read.value : undefined;
+}
+async function readSnapshot(deps) {
+  const model = await readLedgerConfig(deps, RELEASE_MODEL_KEY);
+  if (typeof model === "object")
+    return model.failure;
+  if (model !== RC_MODEL)
+    return `this ledger does not use release slices (${RELEASE_MODEL_KEY} is ${model ?? "unset"}, not ${RC_MODEL})`;
+  const current = await readLedgerConfig(deps, RELEASE_CURRENT_KEY);
+  if (typeof current === "object")
+    return current.failure;
+  const list = await deps.bd(["list", "--all", "--json", "--limit", "0"]);
+  if ("failure" in list)
+    return `bd list --all --json --limit 0: ${list.failure}`;
+  return snapshotFrom(parseTrailingJson(list.output), current);
+}
+function writeBead(write) {
+  return (write[0] === "dep" ? write[3] : write[0] === "label" ? write[2] : write[1]) ?? "";
+}
+function changedBeads(writes) {
+  const beads = new Set;
+  for (const write of writes) {
+    beads.add(writeBead(write));
+    if (write[0] === "dep" && write[2] !== undefined)
+      beads.add(write[2]);
+  }
+  return [...beads];
+}
+async function runWrites(deps, writes) {
+  const ran = [];
+  for (const [index, write] of writes.entries()) {
+    const result = await deps.bd([...write]);
+    if ("failure" in result) {
+      const bead = writeBead(write);
+      const remaining = writes.slice(index).map(bdCommand);
+      return {
+        ran,
+        failed: bdCommand(write),
+        failedBead: bead,
+        error: result.failure,
+        remaining,
+        repair: [bdCommand(["show", bead, "--json"]), bdCommand(["dep", "list", bead, "--direction", "up", "--json"]), ...remaining]
+      };
+    }
+    ran.push(bdCommand(write));
+  }
+  return { ran };
+}
+function expectedTag(release, slice) {
+  return slice === "final" ? `v${release}` : `v${release}-rc.${slice}`;
+}
+var sameWrites = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+async function approve(deps, action, beads, writes) {
+  const planned = writes.map(bdCommand);
+  try {
+    await deps.authorize?.(action, beads, planned);
+    return;
+  } catch (error) {
+    if (!(error instanceof WriteRefused))
+      throw error;
+    return { error: `${error.message}; nothing was written`, planned };
+  }
+}
+async function underStoreLock(deps, action, work) {
+  if (deps.exclusive === undefined)
+    return work();
+  const held = await deps.exclusive(work);
+  return held.kind === "done" ? held.value : refuse(action, `${held.reason}; nothing was written`);
+}
+async function move(input, deps) {
+  if (typeof input.id !== "string" || input.id === "")
+    return refuse("move", "move needs id");
+  const to = moveTarget(input.to);
+  if (to === undefined)
+    return refuse("move", "move needs to: rc.N or backlog");
+  if (input.raiseEpic !== undefined && typeof input.raiseEpic !== "boolean")
+    return refuse("move", "raiseEpic must be a boolean");
+  const id = input.id;
+  const raise = input.raiseEpic === true;
+  const snapshot = await readSnapshot(deps);
+  if (typeof snapshot === "string")
+    return refuse("move", snapshot);
+  const plan = planMove(snapshot, id, to, raise);
+  if (!plan.ok)
+    return refuse("move", plan.reason);
+  if (plan.writes.length === 0)
+    return outcome({ ok: true, action: "move", note: plan.note, ran: [] });
+  const approval = await approve(deps, "move", changedBeads(plan.writes), plan.writes);
+  if (approval !== undefined)
+    return outcome({ ok: false, action: "move", note: plan.note, ...approval });
+  return underStoreLock(deps, "move", async () => {
+    const fresh = await readSnapshot(deps);
+    if (typeof fresh === "string")
+      return refuse("move", fresh);
+    const replanned = planMove(fresh, id, to, raise);
+    if (!replanned.ok || !sameWrites(replanned.writes, plan.writes))
+      return refuse("move", `the ledger changed after approval; nothing was written${replanned.ok ? "" : `: ${replanned.reason}`}`);
+    const report = await runWrites(deps, plan.writes);
+    const failed = report.failed !== undefined;
+    return outcome({
+      ok: !failed,
+      action: "move",
+      note: plan.note,
+      ...report,
+      ...failed ? { error: `write to ${report.failedBead} failed: ${report.failed}: ${report.error}` } : {}
+    });
+  });
+}
+async function cut(input, deps) {
+  const slice = input.slice === "final" ? "final" : typeof input.slice === "string" ? sliceNumber(input.slice) : undefined;
+  if (slice === undefined)
+    return refuse("cut", "cut needs slice: rc.N or final");
+  const { tag, url } = input;
+  if (tag === undefined !== (url === undefined))
+    return refuse("cut", "cut takes tag and url together");
+  if (tag !== undefined && (typeof tag !== "string" || !TAG.test(tag)))
+    return refuse("cut", "tag must be a git tag name");
+  if (url !== undefined && (typeof url !== "string" || !HTTP_URL.test(url)))
+    return refuse("cut", "url must be an http(s) URL");
+  const snapshot = await readSnapshot(deps);
+  if (typeof snapshot === "string")
+    return refuse("cut", snapshot);
+  const readiness = cutReadiness(snapshot, slice);
+  if (typeof tag !== "string" || typeof url !== "string")
+    return outcome({ ok: readiness.ok, action: "cut", readiness, ...readiness.ok ? {} : { error: "the slice is not ready to cut" } });
+  if (!readiness.ok || readiness.cut === undefined || snapshot.current === undefined)
+    return outcome({ ok: false, action: "cut", readiness, error: "the slice is not ready to cut; nothing was written" });
+  const wanted = expectedTag(snapshot.current, slice);
+  if (tag !== wanted)
+    return outcome({ ok: false, action: "cut", readiness, error: `tag must be ${wanted} for this cut, not ${tag}` });
+  const ref = `refs/tags/${tag}`;
+  const remote = await deps.git(["ls-remote", "--tags", "origin", ref]);
+  if ("failure" in remote)
+    return outcome({ ok: false, action: "cut", readiness, error: `git ls-remote --tags origin ${ref}: ${remote.failure}` });
+  if (!remote.output.split(`
+`).some((line) => line.trim().endsWith(`	${ref}`) || line.trim().endsWith(` ${ref}`)))
+    return outcome({ ok: false, action: "cut", readiness, error: `tag ${tag} is not on origin; the release tool pushes it` });
+  const id = readiness.cut;
+  const writes = [
+    ["update", id, "--set-metadata", `tag=${tag}`, "--set-metadata", `url=${url}`],
+    ["close", id, "--reason", `Cut ${tag}, released at ${url}`]
+  ];
+  const approval = await approve(deps, "cut", [id], writes);
+  if (approval !== undefined)
+    return outcome({ ok: false, action: "cut", readiness, ...approval });
+  return underStoreLock(deps, "cut", async () => {
+    const fresh = await readSnapshot(deps);
+    if (typeof fresh === "string")
+      return refuse("cut", fresh);
+    const recheck = cutReadiness(fresh, slice);
+    if (!recheck.ok || recheck.cut !== id || fresh.current !== snapshot.current)
+      return outcome({ ok: false, action: "cut", readiness: recheck, error: "the slice is no longer ready to cut; nothing was written" });
+    const report = await runWrites(deps, writes);
+    const failed = report.failed !== undefined;
+    return outcome({
+      ok: !failed,
+      action: "cut",
+      readiness: recheck,
+      ...report,
+      ...failed ? { error: `write to ${report.failedBead} failed: ${report.failed}: ${report.error}` } : {}
+    });
+  });
+}
+async function runSlice(input, deps) {
+  const params = input ?? {};
+  switch (params.action) {
+    case "check": {
+      const snapshot = await readSnapshot(deps);
+      if (typeof snapshot === "string")
+        return refuse("check", snapshot);
+      const findings = analyze(snapshot);
+      return outcome({ ok: true, action: "check", findings, note: `${findings.length} finding(s)` });
+    }
+    case "move":
+      return move(params, deps);
+    case "cut":
+      return cut(params, deps);
+    default:
+      return refuse(undefined, "action must be check, move or cut");
+  }
+}
+
+// plugins/beads/opencode/src/slice-tool.ts
+async function sessionDirectory3(ctx, sessionID) {
+  const session = await ctx.session.get({ sessionID }).catch((cause) => {
+    throw new Error(`${SLICE_TOOL}: cannot read session ${sessionID} to find its directory`, { cause });
+  });
+  const found = session.location?.directory;
+  if (typeof found !== "string" || found === "")
+    throw new Error(`${SLICE_TOOL}: session ${sessionID} has no directory`);
+  return found;
+}
+async function registerSliceTool(ctx, envFor, depsFor = systemSliceDeps) {
+  return ctx.tool.transform((editor) => {
+    editor.add({
+      name: SLICE_TOOL,
+      description: SLICE_DESCRIPTION,
+      input: SLICE_INPUT,
+      execute: async (input, context) => {
+        const cwd = await sessionDirectory3(ctx, context.sessionID);
+        const authorize = async (action, beads, commands) => {
+          await ctx.permission.assert({
+            sessionID: context.sessionID,
+            agent: context.agent,
+            source: { type: "tool", messageID: context.messageID, id: context.id },
+            action: SLICE_TOOL,
+            resources: beads,
+            save: beads,
+            metadata: { action, commands }
+          });
+        };
+        return runSlice(input, depsFor(cwd, await envFor(cwd, context), authorize));
+      }
+    });
+  });
 }
 // plugins/beads/opencode/src/subagent-routing.ts
 import { basename as basename4, dirname as dirname10 } from "path";
@@ -6766,6 +7595,7 @@ async function setupBeads(ctx, deps = {}) {
   const skills = on("beads-skills") && surface.skill ? await registerSkills(ctx.skill, SKILL_NAMES.map((name) => join10(deps.skillsDirectory ?? SKILLS_DIRECTORY, name, "SKILL.md"))) : undefined;
   const formulas = surface.tools ? await registerFormulasTool(ctx, (cwd) => pinnedEnvironment(cwd, baseEnv(), cachedPinFor).BEADS_DIR) : undefined;
   const overview = surface.tools ? await registerOverview(ctx, async (cwd, context) => actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent)))) : undefined;
+  const slice = surface.tools ? await registerSliceTool(ctx, async (cwd, context) => actorEnvironment(pinnedEnvironment(cwd, baseEnv(), cachedPinFor), agentActor(await chainFor(context.sessionID, context.agent)))) : undefined;
   const abort = new AbortController;
   const iterator = ctx.event.subscribe({ signal: abort.signal })[Symbol.asyncIterator]();
   (async () => {
@@ -6790,6 +7620,7 @@ async function setupBeads(ctx, deps = {}) {
     await skills?.dispose();
     await formulas?.dispose();
     await overview?.dispose();
+    await slice?.dispose();
     await idleHook.dispose();
     await forkHook?.dispose();
     await promptHook.dispose();

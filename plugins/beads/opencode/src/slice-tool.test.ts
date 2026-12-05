@@ -49,7 +49,7 @@ test("beads_slice asks the host's permission for a move, then writes in the sess
 
 test("beads_slice is registered by the plugin and goes on cleanup", async () => {
   const fake = createFakeContext({ directory: "/repo", sessions: [] })
-  const cleanup = await setupBeads(fake.context, { env: quietEnv, pinFor: () => undefined })
+  const cleanup = await setupBeads(fake.context, { env: quietEnv, pinFor: () => "/ledger/.beads" })
   const execute = fake.tools.get(SLICE_TOOL)?.execute as Execute
   await expect(execute({ action: "check" }, context)).rejects.toThrow(`${SLICE_TOOL}: cannot read session ses_1`)
   await cleanup()
