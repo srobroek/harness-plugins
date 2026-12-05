@@ -209,6 +209,7 @@ var MIGRATE_SKIPS_STORE_INIT = new Set([
   "legacy-sqlite"
 ]);
 var LIST_PREFIXES = new Set(["then", "else", "do"]);
+var SCRIPT_SHELL_FLAGS = new Set(["-e", "-u", "-x", "--norc", "--noprofile"]);
 function ageOf(path) {
   try {
     return Date.now() - statSync(path).mtimeMs;

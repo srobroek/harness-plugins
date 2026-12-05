@@ -2089,7 +2089,6 @@ var NAME_ONLY = {
   false: true,
   fgrep: true,
   file: true,
-  git: true,
   grep: true,
   hash: true,
   head: true,
@@ -2444,30 +2443,20 @@ function inlineSource(shape, command) {
   const stdin = stdinSource(command);
   return stdin === undefined ? undefined : { runner: interpreter.word, source: stdin };
 }
-function pipedLiteralBd(items, index, source) {
-  const item = items[index];
-  if (item?.kind !== "command")
+function executedShell(shape) {
+  const { head, args } = shape;
+  if (head === undefined || head.expands)
     return;
-  const shape = shapeOf(item, source);
-  const interpreter = shape.kind === "other" ? interpreterOf(shape) : undefined;
-  if (interpreter === undefined || !readsScriptFromStdin(interpreter.values))
+  const isShell = (word) => !word.quoted && !word.expands && SHELL_INTERPRETERS[commandName(word)] === true;
+  if (isShell(head))
+    return { word: head, values: ["bash", ...args.map((arg) => arg.value)] };
+  if (LAUNCHERS[commandName(head)] !== true)
     return;
-  const pipe = (at) => {
-    const operator = operatorAt(items, at);
-    return operator === "|" || operator === "|&";
-  };
-  for (let at = index;pipe(at - 1) && items[at - 2]?.kind === "command"; at -= 2) {
-    const producer = items[at - 2];
-    if (producer?.kind !== "command")
-      break;
-    const made = shapeOf(producer, source);
-    const name = made.kind === "other" && made.head !== undefined ? commandName(made.head) : "";
-    if ((name === "echo" || name === "printf") && made.kind === "other" && made.args.some((word) => mentionsBd(word.value)))
-      return interpreter.word.value;
-  }
-  return;
+  const at = args.findIndex(isShell);
+  const word = args[at];
+  return word === undefined ? undefined : { word, values: ["bash", ...args.slice(at + 1).map((arg) => arg.value)] };
 }
-function pipelineSourceRunner(items, index, source) {
+function pipelineOf(items, index) {
   const pipe = (at) => {
     const operator = operatorAt(items, at);
     return operator === "|" || operator === "|&";
@@ -2478,7 +2467,38 @@ function pipelineSourceRunner(items, index, source) {
   let last = index;
   while (pipe(last + 1) && items[last + 2]?.kind === "command")
     last += 2;
-  for (let at = first;at <= last; at += 2) {
+  const members = [];
+  for (let at = first;at <= last; at += 2)
+    members.push(at);
+  return members;
+}
+function pipedLiteralBd(items, index, source) {
+  const item = items[index];
+  if (item?.kind !== "command")
+    return;
+  const shape = shapeOf(item, source);
+  const shell = shape.kind === "other" ? executedShell(shape) : undefined;
+  if (shape.kind !== "other" || shell === undefined)
+    return;
+  const viaWrapper = shell.word !== shape.head;
+  const takesString = viaWrapper && shell.values.some((value) => /^-[A-Za-z]*c[A-Za-z]*$/u.test(value));
+  if (!readsScriptFromStdin(shell.values) && !takesString)
+    return;
+  for (const at of pipelineOf(items, index)) {
+    if (at >= index)
+      break;
+    const producer = items[at];
+    if (producer?.kind !== "command")
+      continue;
+    const made = shapeOf(producer, source);
+    const name = made.kind === "other" && made.head !== undefined ? commandName(made.head) : "";
+    if ((name === "echo" || name === "printf") && made.kind === "other" && made.args.some((word) => mentionsBd(word.value)))
+      return shell.word.value;
+  }
+  return;
+}
+function pipelineSourceRunner(items, index, source) {
+  for (const at of pipelineOf(items, index)) {
     const item = items[at];
     if (item?.kind !== "command")
       continue;
@@ -2488,9 +2508,9 @@ function pipelineSourceRunner(items, index, source) {
     const head = shape.head;
     if (head !== undefined && !head.quoted && !head.expands && SOURCE_RUNNERS[commandName(head)] === true)
       return head.value;
-    const interpreter = interpreterOf(shape);
-    if (interpreter !== undefined && readsScriptFromStdin(interpreter.values))
-      return interpreter.word.value;
+    const shell = executedShell(shape);
+    if (shell !== undefined)
+      return shell.word.value;
   }
   return;
 }
@@ -2535,6 +2555,34 @@ function namesLiteralBeadsDir({ assignments, args }) {
     return match !== null && match[1] === "" && !word.expands && !DEFERRED_VALUE.test(word.value.slice(match[0].length));
   });
 }
+var SCRIPT_SHELLS = { bash: true, dash: true, sh: true, zsh: true };
+var SCRIPT_SHELL_FLAGS = new Set(["-e", "-u", "-x", "--norc", "--noprofile"]);
+function scriptOperandIndex(args) {
+  for (let i = 0;i < args.length; i++) {
+    const value = args[i]?.value ?? "";
+    if (SCRIPT_SHELL_FLAGS.has(value))
+      continue;
+    if (value === "-o" && args[i + 1]?.value === "pipefail") {
+      i++;
+      continue;
+    }
+    return value.startsWith("-") || value.startsWith("+") ? undefined : i;
+  }
+  return;
+}
+function programOperands(name, args) {
+  if (name === "git" && !args.some((word) => word.value === "-c" || word.value.startsWith("--config-env"))) {
+    const end = args.findIndex((word) => word.value === "--" && !word.quoted);
+    return end < 0 ? args : args.slice(0, end);
+  }
+  if (SCRIPT_SHELLS[name] === true) {
+    const script = scriptOperandIndex(args);
+    return script === undefined ? args : args.filter((_, at) => at !== script);
+  }
+  if (name === "source" || name === ".")
+    return args.slice(1);
+  return args;
+}
 function wrapperLaunchesBd(shape) {
   const { head, args } = shape;
   if (head === undefined || head.expands)
@@ -2542,11 +2590,9 @@ function wrapperLaunchesBd(shape) {
   const name = commandName(head);
   if (NAME_ONLY[name] === true || name === "command" && commandLooksUp(args))
     return false;
-  if (SHELL_INTERPRETERS[name] === true || name === "source" || name === ".")
-    return false;
   if (name === "find" && !args.some((word) => FIND_EXEC[word.value] === true))
     return false;
-  return args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd");
+  return programOperands(name, args).some((word) => !word.quoted && !word.expands && commandName(word) === "bd");
 }
 function launchOf(shape, command, source) {
   const { head } = shape;
