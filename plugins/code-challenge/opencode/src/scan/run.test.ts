@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
 import { cleanup, exited, fakeExec, pythonRepo, RUFF_HIT, temp, withTools } from "./fixtures.ts"
-import { formatScan, readScanInput, registerScanTool, SCAN_DESCRIPTION, SCAN_TOOL } from "./index.ts"
+import { readScanInput, registerScanTool, SCAN_DESCRIPTION, SCAN_TOOL } from "./index.ts"
 import { RECIPES } from "./recipes.ts"
 import { type Exec, runScan } from "./run.ts"
 
@@ -222,13 +222,6 @@ describe("tool registration", () => {
     expect(readScanInput({ root: "sub" }, "/base")).toMatchObject({ root: "/base/sub" })
     expect(readScanInput({ runId: "../x" }, "/base")).toMatch(/^runId must be 1-64 characters/)
     expect(readScanInput({ timeoutSeconds: 0 }, "/base")).toBe("timeoutSeconds must be a positive number")
-  })
-
-  test("formatScan caps the inline candidate list and says so", () => {
-    const candidate = { lens: "dead-code", tool: "t", rule: "r", file: "f", line: 1, message: "m", ruleEnabledInRepo: null }
-    const report = { root: "/r", languages: [], depth: "standard", candidates: Array.from({ length: 501 }, () => candidate), coverage: [], timings: [], rawDir: null }
-    const parsed = JSON.parse(formatScan(report as never))
-    expect([parsed.candidates.length, parsed.candidateCount, parsed.truncated]).toEqual([500, 501, true])
   })
 
   test("registers challenge_scan with a short first description line and disposes it", async () => {

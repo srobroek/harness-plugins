@@ -77,7 +77,7 @@ sniff release. Bun is used for maintainer builds, not required at plugin runtime
 | `challenge_setup` | tool | Copy the formulas into a beads workspace's `.beads/formulas/` |
 | `challenge_lib_facts` | tool | Registry, OSV and GitHub facts for 1 to 6 packages (npm, pypi, crates, go); facts only |
 | `challenge_validate` | tool | Check a run's `report.json` and `decisions.jsonl` against the shipped JSON Schemas |
-| `challenge_scan` | tool | Run the SCAN analyzers and return normalised candidates. Recipes that run repository or downloaded code run only with `allowCode: true` |
+| `challenge_scan` | tool | Run the SCAN analyzers; return totals, then a page of normalised candidates. Recipes that run repository or downloaded code run only with `allowCode: true` |
 
 ## OMP
 
@@ -96,6 +96,20 @@ Some recipes execute repository or downloaded code: clippy, golangci-lint, deadc
 - The tool shows no dialog, so it behaves the same with and without an interactive UI, in OpenCode and in OMP.
 - The skill passes `allowCode` only for a repository the user trusts, or after asking them.
 - In OMP the tool declares the `exec` approval tier, so OMP's approval mode governs each call, and a `tools.approval.challenge_scan: deny` entry blocks it.
+
+## Paging a scan
+
+`challenge_scan` returns the summary first, then one page of candidates:
+
+- `languages` and `depth`, then `selection` (`total`, `matched`, `page`, `pageSize`, `pages`, `returned`, `nextPage`).
+- `totals`: counts per target directory (the first two directory segments of the file), per lens and per rule, over the selected candidates, largest first.
+- `candidates`: one page of up to 500 candidates (the default and the most a call returns); a smaller `pageSize` gives smaller pages. A page takes one candidate at a time, round-robin across the target directories that still have candidates, so no directory crowds out the rest. A directory keeps its file and line order.
+- `candidateCount` and `truncated`, kept for callers written against the earlier shape: `candidateCount` is `selection.total`, and `truncated` is true when the page holds fewer candidates than `selection.matched`.
+- `coverage`, `timings` and `rawDir`.
+
+`lens`, `rule` and `path` (a root-relative file or directory) narrow the selection, and `page` and `pageSize` walk it. Every call runs the analyzers again; nothing is saved between calls. A scan with more than 500 matched candidates needs `nextPage` followed to the end with the inputs unchanged, or disjoint selections that together cover it; expect a page to differ if the repository changed between calls. With a `runId`, the raw tool output goes to `<git-dir>/code-challenge/<run-id>/scan/`, as before.
+
+Languages come from the root markers (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml` and the like) and from the extensions of the repository's files, so Python under a TypeScript root is found, and more recipes can run than when only root markers counted. A default call returns as many candidates as before, up to 500 per page. In a git repository the files are the ones git lists and does not ignore; when that listing fails, detection falls back to the root markers and `coverage` holds a `gap` entry with recipe `*`. Outside git, detection reads a sample: a breadth-first walk that reads at most 5,000 files and 20,000 directory entries and descends at most 6 directory levels, skipping `node_modules`, `dist`, `target`, virtualenvs and symlinks. When the sample stops short, `coverage` holds a `gap` entry with recipe `*`; pass `languages` explicitly then.
 
 `allowCode` replaced `staticOnly` in 2.0.0. The default now runs static recipes only, and no call asks for consent.
 
