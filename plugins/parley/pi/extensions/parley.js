@@ -3276,29 +3276,62 @@ class ParleyPanel {
     }
   }
 }
+function viewportAction(keybindings, data) {
+  const matches = keybindings?.matches;
+  if (typeof matches !== "function")
+    return;
+  const is = (id) => matches.call(keybindings, data, id) === true;
+  if (is("tui.altScreen.top"))
+    return "top";
+  if (is("tui.altScreen.bottom"))
+    return "bottom";
+  if (is("tui.altScreen.lineUp"))
+    return "lineUp";
+  if (is("tui.altScreen.lineDown"))
+    return "lineDown";
+  return;
+}
 var OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" };
 
 class PanelPlaceholder {
   panel;
   overlay;
+  viewport;
+  keybindings;
   capturesViewportInput = true;
   #disposed = false;
-  constructor(panel, overlay) {
+  constructor(panel, overlay, viewport = {}, keybindings = undefined) {
     this.panel = panel;
     this.overlay = overlay;
+    this.viewport = viewport;
+    this.keybindings = keybindings;
   }
   get focused() {
     return this.panel.focused;
   }
   set focused(value) {
     this.panel.focused = value;
+    if (!this.#disposed)
+      this.overlay.setHidden?.(!value);
     this.panel.refresh();
   }
   render() {
     return [];
   }
   handleInput(data) {
-    this.panel.handleInput(data);
+    const viewport = this.viewport;
+    switch (viewportAction(this.keybindings, data)) {
+      case "top":
+        return viewport.scrollToTop?.();
+      case "bottom":
+        return viewport.scrollToBottom?.();
+      case "lineUp":
+        return viewport.scrollBy?.(-1);
+      case "lineDown":
+        return viewport.scrollBy?.(1);
+      default:
+        this.panel.handleInput(data);
+    }
   }
   invalidate() {}
   dispose() {
@@ -3328,7 +3361,7 @@ function piSurface(kit) {
       };
       let shown;
       try {
-        shown = custom.call(ui, (tui, theme, _keybindings, done) => {
+        shown = custom.call(ui, (tui, theme, keybindings, done) => {
           let placeholder;
           const end = () => {
             placeholder?.dispose();
@@ -3336,7 +3369,7 @@ function piSurface(kit) {
           };
           finish = end;
           panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: end }, request.state);
-          placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }));
+          placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }), tui, keybindings);
           if (closing)
             queueMicrotask(end);
           return placeholder;

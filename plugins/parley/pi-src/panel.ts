@@ -948,12 +948,34 @@ export interface PanelSurface {
 }
 
 type Custom = (
-  factory: (tui: PanelTui & OverlayHost, theme: PanelTheme, keybindings: unknown, done: (result: undefined) => void) => Component,
+  factory: (tui: PanelTui & OverlayHost & Viewport, theme: PanelTheme, keybindings: unknown, done: (result: undefined) => void) => Component,
   options: { blocked: { kind: "question"; message: string } },
 ) => unknown
 
 /** The part of pi-tui's overlay API the surface uses. */
-type OverlayHost = { showOverlay(component: Component, options: typeof OVERLAY & { nonCapturing: true }): { hide(): void } }
+type OverlayHandle = { hide(): void; setHidden?(hidden: boolean): void }
+type OverlayHost = { showOverlay(component: Component, options: typeof OVERLAY & { nonCapturing: true }): OverlayHandle }
+
+/** The fullscreen renderer's transcript scrolling, which a component that captures viewport input must do itself. */
+export type Viewport = { scrollBy?(lines: number): void; scrollToTop?(): void; scrollToBottom?(): void }
+
+/** pi's keybindings, as far as the placeholder reads them. */
+export type Keybindings = { matches(data: string, id: string): boolean }
+
+/**
+ * The transcript scroll a key asks for in pi's fullscreen renderer, for the viewport keys the panel does not use
+ * itself (pgup/pgdn page the card), or undefined.
+ */
+export function viewportAction(keybindings: unknown, data: string): "top" | "bottom" | "lineUp" | "lineDown" | undefined {
+  const matches = (keybindings as Partial<Keybindings> | undefined)?.matches
+  if (typeof matches !== "function") return undefined
+  const is = (id: string) => matches.call(keybindings, data, id) === true
+  if (is("tui.altScreen.top")) return "top"
+  if (is("tui.altScreen.bottom")) return "bottom"
+  if (is("tui.altScreen.lineUp")) return "lineUp"
+  if (is("tui.altScreen.lineDown")) return "lineDown"
+  return undefined
+}
 
 /**
  * The panel shows as a full-width overlay at the bottom of the screen. Inline, it would share pi's input dock with
@@ -969,25 +991,44 @@ export const OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100
  * newer dialog draws nothing, so that dialog shows.
  */
 export class PanelPlaceholder implements Component, Focusable {
-  /** The placeholder holds the focus, so it claims pgup/pgdn for the panel in pi's fullscreen renderer. */
+  /**
+   * The placeholder holds the focus, so it claims the viewport keys in pi's fullscreen renderer: pgup/pgdn page the
+   * panel's card, and the transcript keys the panel does not use are passed on to the transcript.
+   */
   readonly capturesViewportInput = true
   #disposed = false
   constructor(
     readonly panel: ParleyPanel,
-    readonly overlay: { hide(): void },
+    readonly overlay: OverlayHandle,
+    readonly viewport: Viewport = {},
+    readonly keybindings: unknown = undefined,
   ) {}
   get focused() {
     return this.panel.focused
   }
+  /** A newer dialog takes the focus: the overlay hides, so pi no longer counts it as covering the screen. */
   set focused(value: boolean) {
     this.panel.focused = value
+    if (!this.#disposed) this.overlay.setHidden?.(!value)
     this.panel.refresh()
   }
   render(): string[] {
     return []
   }
   handleInput(data: string) {
-    this.panel.handleInput(data)
+    const viewport = this.viewport
+    switch (viewportAction(this.keybindings, data)) {
+      case "top":
+        return viewport.scrollToTop?.()
+      case "bottom":
+        return viewport.scrollToBottom?.()
+      case "lineUp":
+        return viewport.scrollBy?.(-1)
+      case "lineDown":
+        return viewport.scrollBy?.(1)
+      default:
+        this.panel.handleInput(data)
+    }
   }
   invalidate() {}
   /** Takes the overlay down and stops the panel; safe to call again. */
@@ -1020,7 +1061,7 @@ export function piSurface(kit: TuiKit): PanelSurface {
       try {
         shown = (custom as Custom).call(
           ui,
-          (tui, theme, _keybindings, done) => {
+          (tui, theme, keybindings, done) => {
             let placeholder: PanelPlaceholder | undefined
             // Every close takes the overlay down itself: pi disposes only a placeholder it already mounted.
             const end = () => {
@@ -1029,7 +1070,7 @@ export function piSurface(kit: TuiKit): PanelSurface {
             }
             finish = end
             panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: end }, request.state)
-            placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }))
+            placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }), tui, keybindings)
             // Closed before the host built the panel: finish as soon as it shows.
             if (closing) queueMicrotask(end)
             return placeholder

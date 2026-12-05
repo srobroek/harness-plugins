@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import * as piTui from "@earendil-works/pi-tui"
 import type { Question } from "../shared/questions.ts"
 import { type Round, view } from "../shared/rounds.ts"
-import { fitChrome, keyName, newPanelState, type PanelState, ParleyPanel, panelHints, surfaceFrom, type TuiKit, windowRows, windowTop } from "./panel.ts"
+import { fitChrome, keyName, newPanelState, type PanelState, ParleyPanel, panelHints, surfaceFrom, type TuiKit, viewportAction, windowRows, windowTop } from "./panel.ts"
 import { PiParley } from "./session.ts"
 
 /** Raw terminal input, as pi hands it to `handleInput`. */
@@ -550,12 +550,18 @@ describe("panel surface", () => {
     panelFocused = () => shown.panel.focused
     expect(panelFocused()).toBe(true)
     const dialog = { focused: false, render: () => ["dialog"], invalidate() {} }
+    const overlay = (placeholder() as unknown as { overlay: piTui.OverlayHandle }).overlay
+    expect(overlay.isHidden()).toBe(false)
     tui.setFocus(dialog)
     expect(panelFocused()).toBe(false)
     expect(shown.panel.render(80)).toEqual([])
+    // Hidden, so pi's fullscreen renderer no longer counts it as covering the transcript.
+    expect(overlay.isHidden()).toBe(true)
+    expect(dialog.focused).toBe(true)
     // pi shows the next dialog down its stack: the placeholder.
     tui.setFocus(placeholder() as piTui.Component)
     expect(panelFocused()).toBe(true)
+    expect(overlay.isHidden()).toBe(false)
     open?.close()
     await tick()
     expect(tui.hasOverlayEntries).toBe(false)
@@ -610,6 +616,39 @@ describe("panel surface", () => {
     surfaceFrom(piTui)?.open(ui, request([]))
     await tick()
     expect((tui as unknown as { shouldDeferViewportInput(): boolean }).shouldDeferViewportInput()).toBe(true)
+  })
+
+  test("in pi's fullscreen renderer ctrl+home and ctrl+end still scroll the transcript", async () => {
+    const terminal = new Proxy({ columns: 80, rows: 24, kittyProtocolActive: false } as Record<string, unknown>, {
+      get: (target, key: string) => (key in target ? target[key] : () => {}),
+    })
+    const tui = new piTui.TuiAltScreen(terminal as never)
+    const scrolls: string[] = []
+    tui.scrollToTop = () => scrolls.push("top")
+    tui.scrollToBottom = () => scrolls.push("bottom")
+    let placeholder: piTui.Component | undefined
+    const ui = {
+      custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: undefined) => void) => piTui.Component) =>
+        new Promise(() => {
+          placeholder = factory(tui, plain, piTui.getKeybindings(), () => {})
+          tui.setFocus(placeholder)
+        }),
+    }
+    surfaceFrom(piTui)?.open(ui, request([]))
+    await tick()
+    placeholder?.handleInput?.("\x1b[1;5H")
+    placeholder?.handleInput?.("\x1b[1;5F")
+    placeholder?.handleInput?.("\x1b[6~")
+    expect(scrolls).toEqual(["top", "bottom"])
+  })
+
+  test("viewportAction reads only the transcript keys the panel leaves alone", () => {
+    const keybindings = piTui.getKeybindings()
+    expect(viewportAction(keybindings, "\x1b[1;5H")).toBe("top")
+    expect(viewportAction(keybindings, "\x1b[1;5F")).toBe("bottom")
+    expect(viewportAction(keybindings, "\x1b[6~")).toBeUndefined()
+    expect(viewportAction(keybindings, "j")).toBeUndefined()
+    expect(viewportAction(undefined, "\x1b[1;5H")).toBeUndefined()
   })
 
   test("reports a built panel gone once it closes", async () => {
