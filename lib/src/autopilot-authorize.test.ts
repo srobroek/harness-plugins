@@ -67,7 +67,7 @@ describe("autopilot authorization on pi's event bus", () => {
     expect(seen).toEqual([])
   })
 
-  test("a reply that does not echo this request's nonce, session, target and run exactly denies", async () => {
+  test("a reply that does not echo this request's nonce, session and target exactly denies, and an allow must report its run", async () => {
     const echo = (envelope: Record<string, unknown>) => ({ nonce: envelope.nonce, sessionID: envelope.sessionID, target: targetOf(request) })
     const cases: Array<[string, (envelope: Record<string, unknown>) => unknown]> = [
       ["nonce", (envelope) => ({ ...echo(envelope), nonce: "replayed", effect: "allow", runId: "run-1" })],

@@ -3643,10 +3643,10 @@ class Autopilot {
     const found = await this.#lineage(sessionID);
     return typeof found === "string" ? found : undefined;
   }
-  async#lineage(sessionID) {
+  async#lineage(sessionID, stopsAt = () => true) {
     let id = sessionID;
     for (let depth = 0;id && depth < 12; depth++) {
-      if (this.armed.has(id))
+      if (this.armed.has(id) && stopsAt(id))
         return id;
       let parent = this.activity.cachedParent(id);
       if (parent === undefined) {
@@ -3687,9 +3687,10 @@ class Autopilot {
     }
   }
   async runningFor(sessionID) {
-    const lead = await this.leadFor(sessionID);
-    return lead === undefined ? undefined : this.#runOf(lead);
+    const lead = await this.#lineage(sessionID, this.#enforces);
+    return typeof lead === "string" ? this.#runOf(lead) : undefined;
   }
+  #enforces = (lead) => this.#runOf(lead) !== undefined;
   #runOf(lead) {
     const armed = this.armed.get(lead);
     const dir = new RunDir(armed.root, armed.runId);
@@ -3702,7 +3703,7 @@ class Autopilot {
     return state?.phase === "running" || state?.phase === "stopping" ? { lead, dir, state } : undefined;
   }
   async#hookOutcome(sessionID) {
-    const lineage = await this.#lineage(sessionID);
+    const lineage = await this.#lineage(sessionID, this.#enforces);
     if (typeof lineage === "string") {
       const running = this.#runOf(lineage);
       return running ? { running } : undefined;
@@ -4123,14 +4124,13 @@ class Autopilot {
       ...options.untilTime !== undefined ? { until_time: options.untilTime } : {},
       ...options.until !== undefined ? { until: options.until } : {}
     };
-    const before = this.#now();
     const extended = await this.#exclusive(dir, async () => {
       const state = dir.readState();
       if (state?.phase !== "running")
         return { error: `run ${dir.runId} is ${state?.phase ?? "missing"}, not running; its budget can change only while it runs` };
       const result = await this.#extendRun(dir, state, setup);
       if (!("error" in result) && result.changed)
-        this.#extendLandGrant(dir, result.state, attended, before);
+        this.#extendLandGrant(dir, result.state, attended);
       return result;
     });
     if ("error" in extended)
@@ -4151,7 +4151,7 @@ class Autopilot {
     dir.append({ ts: new Date(this.#now()).toISOString(), type: "action", summary: `delivery_land merge grant dropped: ${why}` });
     return true;
   }
-  #extendLandGrant(dir, state, attended, before) {
+  #extendLandGrant(dir, state, attended) {
     const grant = this.#landGrants.get(state.sessionID);
     if (grant === undefined || grant.runId !== state.runId)
       return;
@@ -4159,7 +4159,7 @@ class Autopilot {
       this.#dropLandGrant(dir, state, "the budget change did not come from this session's terminal");
       return;
     }
-    if (!grant.armed || grant.deadline !== undefined && before >= grant.deadline) {
+    if (!grant.armed || grant.deadline !== undefined && this.#now() >= grant.deadline) {
       this.#dropLandGrant(dir, state, "its budget had already ended, and an ended grant is not revived");
       return;
     }
@@ -4745,7 +4745,7 @@ class Autopilot {
   async idle(sessionID) {
     if (!this.armed.has(sessionID))
       return;
-    const running = await this.runningFor(sessionID);
+    const running = this.#runOf(sessionID);
     if (!running?.state)
       return;
     const messages = await this.host.messages(sessionID).catch(() => []);
@@ -4765,7 +4765,7 @@ class Autopilot {
   async compacted(sessionID) {
     if (!this.armed.has(sessionID))
       return;
-    const running = await this.runningFor(sessionID);
+    const running = this.#runOf(sessionID);
     if (!running)
       return;
     const status = await this.status(sessionID, { action: "status" });

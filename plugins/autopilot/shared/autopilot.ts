@@ -494,11 +494,12 @@ export class Autopilot {
   /**
    * The lead of `sessionID`; `undefined` when its lineage is confirmed to reach no armed session;
    * `UNKNOWN_LINEAGE` when a lookup failed. Only successful lookups are remembered, so a failed one is retried.
+   * With `stopsAt`, the walk passes an armed session that `stopsAt` rejects and goes on to its ancestors.
    */
-  async #lineage(sessionID: string): Promise<string | undefined | typeof UNKNOWN_LINEAGE> {
+  async #lineage(sessionID: string, stopsAt: (lead: string) => boolean = () => true): Promise<string | undefined | typeof UNKNOWN_LINEAGE> {
     let id: string | undefined = sessionID
     for (let depth = 0; id && depth < 12; depth++) {
-      if (this.armed.has(id)) return id
+      if (this.armed.has(id) && stopsAt(id)) return id
       let parent = this.activity.cachedParent(id)
       if (parent === undefined) {
         const found = await this.host.parentOf(id)
@@ -548,9 +549,15 @@ export class Autopilot {
    * read counts as running with `unreadable` set, so the hooks fail closed.
    */
   async runningFor(sessionID: string): Promise<Running | undefined> {
-    const lead = await this.leadFor(sessionID)
-    return lead === undefined ? undefined : this.#runOf(lead)
+    const lead = await this.#lineage(sessionID, this.#enforces)
+    return typeof lead === "string" ? this.#runOf(lead) : undefined
   }
+
+  /**
+   * Whether the run armed by `lead` enforces its rules. The lineage walks past an armed session whose run does not
+   * (a child's own run still in setup, or a finished one), so a running ancestor's rules still apply to it.
+   */
+  #enforces = (lead: string): boolean => this.#runOf(lead) !== undefined
 
   /** The run led by `lead`, when it is running (or its state is unreadable). */
   #runOf(lead: string): Running | undefined {
@@ -568,7 +575,7 @@ export class Autopilot {
 
   /** Resolves the lineage of `sessionID` once, for a hook: the run it belongs to, unknown while a run enforces, or neither. */
   async #hookOutcome(sessionID: string): Promise<{ running: Running } | { unknown: RunDir[] } | undefined> {
-    const lineage = await this.#lineage(sessionID)
+    const lineage = await this.#lineage(sessionID, this.#enforces)
     if (typeof lineage === "string") {
       const running = this.#runOf(lineage)
       return running ? { running } : undefined
@@ -1013,12 +1020,11 @@ export class Autopilot {
       ...(options.untilTime !== undefined ? { until_time: options.untilTime } : {}),
       ...(options.until !== undefined ? { until: options.until } : {}),
     }
-    const before = this.#now()
     const extended = await this.#exclusive(dir, async () => {
       const state = dir.readState()
       if (state?.phase !== "running") return { error: `run ${dir.runId} is ${state?.phase ?? "missing"}, not running; its budget can change only while it runs` }
       const result = await this.#extendRun(dir, state, setup)
-      if (!("error" in result) && result.changed) this.#extendLandGrant(dir, result.state, attended, before)
+      if (!("error" in result) && result.changed) this.#extendLandGrant(dir, result.state, attended)
       return result
     })
     if ("error" in extended) return `autopilot: ${extended.error}`
@@ -1045,16 +1051,17 @@ export class Autopilot {
   /**
    * Carry a budget change the user typed as `/autopilot` in this session's terminal into the delivery_land grant:
    * a live grant takes the new deadline. A grant whose deadline has passed stays dead, and a change that did not
-   * come from the terminal (`attended` false) drops it.
+   * come from the terminal (`attended` false) drops it. The caller holds the run lock, and the deadline is checked
+   * against the clock now, so a command that waited for the lock past the deadline does not revive the grant.
    */
-  #extendLandGrant(dir: RunDir, state: RunState, attended: boolean, before: number): void {
+  #extendLandGrant(dir: RunDir, state: RunState, attended: boolean): void {
     const grant = this.#landGrants.get(state.sessionID)
     if (grant === undefined || grant.runId !== state.runId) return
     if (!attended) {
       this.#dropLandGrant(dir, state, "the budget change did not come from this session's terminal")
       return
     }
-    if (!grant.armed || (grant.deadline !== undefined && before >= grant.deadline)) {
+    if (!grant.armed || (grant.deadline !== undefined && this.#now() >= grant.deadline)) {
       this.#dropLandGrant(dir, state, "its budget had already ended, and an ended grant is not revived")
       return
     }
@@ -1698,7 +1705,7 @@ export class Autopilot {
   /** Re-prompts a lead whose turn ended in a question, at most {@link MAX_REPROMPTS} times in a row. */
   async idle(sessionID: string): Promise<void> {
     if (!this.armed.has(sessionID)) return
-    const running = await this.runningFor(sessionID)
+    const running = this.#runOf(sessionID)
     if (!running?.state) return
     const messages = await this.host.messages(sessionID).catch(() => [])
     if (!endsWithQuestion(lastAssistantText(messages))) {
@@ -1717,7 +1724,7 @@ export class Autopilot {
 
   async compacted(sessionID: string): Promise<void> {
     if (!this.armed.has(sessionID)) return
-    const running = await this.runningFor(sessionID)
+    const running = this.#runOf(sessionID)
     if (!running) return
     const status = await this.status(sessionID, { action: "status" })
     await this.host.notify({

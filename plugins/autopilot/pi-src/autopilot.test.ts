@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createEventBus, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent"
 import { type AutopilotDecision, type AutopilotLandRequest, autopilotDecision } from "@srobroek/opencode-lib/autopilot-authorize"
+import { withLease } from "@srobroek/opencode-lib/lease-lock"
 import type { SessionHeaderView } from "@srobroek/opencode-lib/pi-session-header"
 import type { HostStorage, Json, WriteLock } from "../shared/autopilot.ts"
 import { LOG_INPUT_SCHEMA } from "../shared/journal.ts"
@@ -470,6 +471,37 @@ describe("delivery_land merges asked on the event bus", () => {
     expect(await ask(setup)).toMatchObject({ effect: "deny", message: expect.stringContaining("budget ended at 2026-12-05T12:00:00.000Z") })
 
     await command(setup, "stop", TERMINAL)
+    expect(await ask(setup)).toMatchObject({ effect: "deny", message: expect.stringContaining("not started with --allow merge") })
+  })
+
+  test("lineage: a child's own run in setup does not hide the running lead's rules from it", async () => {
+    const lead = await start()
+    await run(lead, "--for 2h --allow merge", TERMINAL)
+    const child = await start(CHILD)
+    const said = await command(child, "--for 2h --allow merge", { ...CHILD, hasUI: true, mode: "tui" })
+    expect(child.pilot.armed.has(CHILD.id)).toBe(true)
+    expect(said).not.toContain("already has a run")
+    // The child's entry is still in setup and enforces nothing, so the lead's running run decides.
+    expect(await ask(child, { sessionID: CHILD.id })).toMatchObject({ effect: "deny", message: expect.stringContaining("armed by another session") })
+    expect(await child.emit("tool_call", askCall(), ctxFor(CHILD))).toEqual({ block: true, reason: DENY_QUESTION })
+  })
+
+  test("a budget change queued behind the run lock past the grant's deadline does not revive the grant", async () => {
+    let now = Date.parse("2026-12-05T10:00:00Z")
+    const setup = await start(LEAD, fileStorage(agentStore), () => now)
+    await run(setup, "--for 2h --allow merge", TERMINAL)
+    now = Date.parse("2026-12-05T11:59:00Z")
+    let pending: Promise<string> | undefined
+    const lease = await withLease(join(latest(), "run.lock"), { owner: "test/holder", waitMs: 5_000 }, async () => {
+      pending = command(setup, "--for 2h", TERMINAL)
+      // The command waits for this lease while the grant's deadline passes.
+      await Bun.sleep(300)
+      now = Date.parse("2026-12-05T12:01:00Z")
+    })
+    expect(lease.kind).toBe("done")
+    const said = await (pending as Promise<string>)
+    expect(said).toContain("budget changed")
+    expect(said).not.toContain("merge grant now runs")
     expect(await ask(setup)).toMatchObject({ effect: "deny", message: expect.stringContaining("not started with --allow merge") })
   })
 

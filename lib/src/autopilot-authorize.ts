@@ -15,10 +15,16 @@
  * nothing, so this module builds no authority beyond the bus. It does bind each reply to its request, so a reply
  * meant for another call is never taken as this one's:
  *
- * - each request carries a fresh nonce, and the reply echoes it with the session id, the run id and
- *   `owner/repo#n@sha`; a reply that does not match all of them exactly denies;
+ * - each request carries a fresh nonce, and the reply echoes it with the session id and `owner/repo#n@sha`; a reply
+ *   that does not match all three exactly denies;
+ * - an `allow` reports the id of the run that granted it, and an `allow` without one denies. The caller has no run
+ *   id of its own to compare it with, so the id is reported for the record, not matched;
  * - a second reply to one request denies the call, since the caller cannot tell which answerer is autopilot;
  * - a reply after `emit` returned is ignored.
+ *
+ * Same-user processes are out of scope. An agent shell that drives pi's TUI through Herdr pane controls, or a shell
+ * that writes autopilot's run store, runs as the user. Such a process can already run `gh pr merge` with the user's
+ * credentials, so neither the TUI check nor the run store is meant to stop it.
  */
 
 import { randomUUID } from "node:crypto"
