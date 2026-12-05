@@ -1,3 +1,5 @@
+## code-challenge [2.4.3](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.4.2...code-challenge--v2.4.3) (2026-12-05)
+
 ## code-challenge [2.4.2](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.4.1...code-challenge--v2.4.2) (2026-12-05)
 
 ### Bug Fixes

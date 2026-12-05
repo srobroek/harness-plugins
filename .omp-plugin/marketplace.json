@@ -61,7 +61,7 @@
       "name": "code-challenge",
       "description": "Challenge code for simplification, performance, stability, hand-rolled code and structure, with evidence for every finding.",
       "source": "./plugins/code-challenge/omp",
-      "version": "2.4.2",
+      "version": "2.4.3",
       "category": "development"
     },
     {
