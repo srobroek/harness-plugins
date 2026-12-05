@@ -17,7 +17,8 @@
 import { randomUUID } from "node:crypto"
 import { appendFileSync } from "node:fs"
 import { actorHost } from "@srobroek/opencode-lib/beads-host"
-import { type BdRun, lifecycleBdEnvironment, runBdResult } from "./gate-admission.ts"
+import { type BdRun, bdStoreDir, lifecycleBdEnvironment, runBdResult } from "./gate-admission.ts"
+import { legacyMigrationNotice, migrateLegacyClaims } from "./legacy-claims.ts"
 import { readPrime } from "./prime.ts"
 import { type StartDeps, sessionStartAdvisories } from "./session-start.ts"
 import { decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS, withActorPrefix } from "./shell-gates.ts"
@@ -26,6 +27,8 @@ import { pinnedEnvironment, selectionExports, selectStore } from "./store-pin.ts
 /** The fields of Claude Code's hook input this hook reads. */
 export type HookInput = {
   session_id?: string
+  /** SessionStart only: `startup`, `resume`, `clear` or `compact`. */
+  source?: string
   cwd?: string
   tool_name?: string
   tool_input?: Record<string, unknown>
@@ -141,6 +144,30 @@ export type StartHookDeps = {
   start?: Pick<StartDeps, "hooksAdvisory" | "identity">
 }
 
+/** The SessionStart sources that continue a session that may predate actors naming the host. */
+const RESUMED_SOURCES: ReadonlySet<string> = new Set(["resume", "compact"])
+
+/**
+ * A resumed session's subagents may have claimed before actors named the host. Their live
+ * claims, under `claude/<session>/`, move to `claude/<host>/<session>/`, so bd lets the
+ * subagents close them. Returns the notice for the session context, if any.
+ */
+export async function migrateResumedSubagentClaims(
+  input: HookInput,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  deps: Pick<StartHookDeps, "run">,
+): Promise<string | undefined> {
+  if (input.source === undefined || !RESUMED_SOURCES.has(input.source) || input.session_id === undefined || input.session_id === "") return undefined
+  const base = lifecycleBdEnvironment(cwd, env)
+  const store = bdStoreDir(cwd, base)
+  if (store === undefined) return undefined
+  const host = actorHost(env)
+  const actor = `claude/${host}/${input.session_id}`
+  const migration = await migrateLegacyClaims({ actor, host, store, run: deps.run ?? runBdResult, deadline: Date.now() + TOOL_CALL_BUDGET_MS, base })
+  return legacyMigrationNotice(migration, actor)
+}
+
 /** The SessionStart answer and the environment lines for `CLAUDE_ENV_FILE`. */
 export async function sessionStart(
   input: HookInput,
@@ -151,12 +178,16 @@ export async function sessionStart(
   const selection = selectStore(cwd, deps.env, deps.pinFor)
   const exports = selectionExports(selection)
   const prime = await readPrime(cwd, lifecycleBdEnvironment(cwd, selection.env), deps.run ?? runBdResult).catch(() => "")
-  const advisories = sessionStartAdvisories(cwd, {
-    env: selection.env,
-    binaryHooks: true,
-    pinFor: deps.pinFor,
-    ...deps.start,
-  })
+  const migrated = await migrateResumedSubagentClaims(input, cwd, selection.env, deps).catch(() => undefined)
+  const advisories = [
+    ...(migrated === undefined ? [] : [migrated]),
+    ...sessionStartAdvisories(cwd, {
+      env: selection.env,
+      binaryHooks: true,
+      pinFor: deps.pinFor,
+      ...deps.start,
+    }),
+  ]
   const context = sessionContext(prime, advisories)
   return {
     ...(context === "" ? {} : { output: { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } } }),

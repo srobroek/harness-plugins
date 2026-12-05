@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { actorHost, agentActor, legacyActor } from "@srobroek/opencode-lib/beads-host"
 import { piActor } from "../../shared/pi-session.ts"
-import { claudeActor, claudeDecision } from "./claude-hook.ts"
+import { claudeActor, claudeDecision, migrateResumedSubagentClaims } from "./claude-hook.ts"
 import type { BdRun } from "./gate-admission.ts"
 import { type ReconcileScope, reconcileHeld, withStores } from "./reconcile.ts"
 
@@ -73,5 +76,33 @@ describe("a session resumed across the upgrade", () => {
       { id: "p-2", actor, store: "/a/.beads" },
       { id: "p-1", actor: legacy, store: "/a/.beads" },
     ])
+  })
+
+  test("a resumed Claude session moves its subagents' pre-upgrade claims at session start", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "beads-claude-resume-"))
+    mkdirSync(join(cwd, ".beads"))
+    const calls: string[][] = []
+    const run: BdRun = async (_cwd, args) => {
+      calls.push(args)
+      const rows = [
+        { id: "p-1", status: "in_progress", assignee: "claude/s/explore/a" },
+        { id: "p-2", status: "in_progress", assignee: "claude/other/explore/a" },
+      ]
+      return { output: args[0] === "list" ? JSON.stringify(rows) : "" }
+    }
+    try {
+      const env = { PATH: process.env.PATH, BEADS_NODE_ID: "pace" }
+      const notice = await migrateResumedSubagentClaims({ source: "resume", session_id: "s" }, cwd, env, { run })
+      expect(calls.slice(1)).toEqual([
+        ["update", "p-1", "--assignee", "claude/pace/s/explore/a", "--if-assignee", "claude/s/explore/a"],
+        ["heartbeat", "p-1"],
+      ])
+      expect(notice).toContain("moved p-1")
+      calls.length = 0
+      expect(await migrateResumedSubagentClaims({ source: "startup", session_id: "s" }, cwd, env, { run })).toBeUndefined()
+      expect(calls).toEqual([])
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
   })
 })

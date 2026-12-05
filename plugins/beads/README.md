@@ -69,11 +69,23 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
 5. Every shell call of a subagent session starts with
    `unset BEADS_ACTOR; export BD_ACTOR='opencode/<host>/<root-session>/<agent>/<session>'`.
    `<host>` is `BEADS_NODE_ID`, else the short hostname, so a lease shows which machine
-   holds it. A claim made before actors named the host keeps its old actor. When the
-   session ends, reconciliation also lists claims under that old actor, on the same
+   holds it. A claim made before actors named the host moves to the new actor the next
+   time its session runs. After the move, bd lets the session close it. The plugin reassigns the claim
+   with `bd update ID --assignee NEW --if-assignee OLD`. The reassign drops the lease,
+   which a `bd heartbeat ID` as NEW takes back.
+
+   Only claims of the session's own old actor and of its descendants move. The old actor
+   is the session's actor without this machine's host segment. A lease whose
+   `lease_granted_node` names another node stays. The trigger depends on the harness:
+   - OpenCode: a subagent's first shell call, if its reconcile record names the old actor.
+   - pi: a root session's start, reload or resume. Its children's claims move with it.
+   - Claude Code: `SessionStart` of a resumed session, for the claims of its subagents.
+
+   Until a claim moves, the session's end also lists it under the old actor, on the same
    machine only. Release checks each claim against the actor that made it. On the same
    machine, `beads_overview`'s current scope and `hygiene.py --mine` also match that old
    actor; an explicit `--actor` or `--assignee` matches exactly.
+
    A main session gets no prefix. The prefix is fixed text, not a parse of the command:
    anything the command sets later wins through shell order and bd's precedence
    (`--actor`, then `BEADS_ACTOR`, then `BD_ACTOR`). The actor gate only warns when a

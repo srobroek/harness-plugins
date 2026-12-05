@@ -1017,6 +1017,12 @@ function actorHost(env = process.env, hostname = osHostname) {
   }
   return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
 }
+function legacyActor(actor, host = actorHost()) {
+  const [harness, segment, ...rest] = actor.split("/");
+  if (harness === undefined || segment !== host || rest.length === 0)
+    return;
+  return [harness, ...rest].join("/");
+}
 
 // lib/src/bd-actor-gate.ts
 var ACTOR_VARS = ["BEADS_ACTOR", "BD_ACTOR"];

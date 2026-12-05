@@ -19,7 +19,8 @@ import { readSessionHeader, type SessionHeaderView } from "@srobroek/opencode-li
 import { type TSchema, Type } from "typebox"
 import { contentionAdvisory } from "../opencode/src/claims.ts"
 import { FORMULAS_DESCRIPTION, FORMULAS_INPUT, FORMULAS_TOOL, runFormulas } from "../opencode/src/formulas.ts"
-import { bdStoreDir } from "../opencode/src/gate-admission.ts"
+import { type BdRun, bdStoreDir, runBdResult } from "../opencode/src/gate-admission.ts"
+import { legacyMigrationNotice, migrateLegacyClaims } from "../opencode/src/legacy-claims.ts"
 import {
   NO_CURRENT_EPIC,
   OVERVIEW_DESCRIPTION,
@@ -29,6 +30,7 @@ import {
   readOverviewParams,
   runOverview,
 } from "../opencode/src/overview.ts"
+import { RELEASE_CEILING_MS } from "../opencode/src/release.ts"
 import { actorEnvironment, decideShell, type ShellGateDeps, TOOL_CALL_BUDGET_MS } from "../opencode/src/shell-gates.ts"
 import { pinnedEnvironment, selectionExports, selectStore, withoutInheritedPin } from "../opencode/src/store-pin.ts"
 import { beadsSurfaceFor } from "../opencode/src/surface.ts"
@@ -101,6 +103,9 @@ export async function keptAlive<T>(task: () => Promise<T>): Promise<T> {
 /** Who a session is: the actor its `bd` calls write under, and whether pi-subagents started it. */
 export type SessionIdentity = { actor: string; child: boolean }
 
+/** The `session_start` reasons whose session may predate this extension: `new` and `fork` make a fresh session id. */
+const RESUMABLE_STARTS: ReadonlySet<string> = new Set(["startup", "reload", "resume"])
+
 /** Seams for tests; production passes none. */
 export type BeadsPiDeps = {
   env?: NodeJS.ProcessEnv
@@ -121,6 +126,10 @@ export type BeadsPiDeps = {
   skillsDirectory?: string
   /** Replaces the real bd and git runners of `beads_slice`; `authorize` is the Pi confirmation. */
   slice?: (cwd: string, env: NodeJS.ProcessEnv, authorize: SliceDeps["authorize"]) => SliceDeps
+  /** Replaces the bd runner of the resumed-session claim migration. */
+  run?: BdRun
+  /** Receives the detached claim migration of each session start; tests join it. */
+  detach?: (task: Promise<unknown>) => void
 }
 
 /** The tools this extension registers, all left out of the model's requests without a Beads store. */
@@ -200,8 +209,9 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   }
   const skillsDirectory = deps.skillsDirectory ?? join(EXTENSION_DIR, "../skills")
 
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     surfaceCwd = ctx.cwd
+    if (RESUMABLE_STARTS.has(event.reason)) detach(migrateResumed(ctx))
   })
   // Each run looks the store up afresh, so a store `bd init` just created shows on the next prompt.
   pi.on("before_agent_start", (event, ctx) => {
@@ -228,6 +238,28 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     }
     identities.set(id, identity)
     return identity
+  }
+
+  const detach =
+    deps.detach ??
+    ((task: Promise<unknown>) => {
+      void task.catch((error) => console.error("srobroek.beads: claim migration failed", error))
+    })
+  /**
+   * A started, reloaded or resumed session may have claimed before actors named the host. Its
+   * live claims and its descendants' move to its actor, so bd lets it close them. A subagent
+   * child is covered by its root's move.
+   */
+  const migrateResumed = async (ctx: ExtensionContext): Promise<void> => {
+    const { actor, child } = identityOf(ctx)
+    if (child) return
+    const env = actorEnvironment(pinnedEnvironment(ctx.cwd, baseEnv(), cachedPinFor), actor)
+    const store = bdStoreDir(ctx.cwd, env)
+    if (store === undefined) return
+    const host = actorHost(deps.env ?? process.env)
+    const migration = await migrateLegacyClaims({ actor, host, store, run: deps.run ?? runBdResult, deadline: now() + RELEASE_CEILING_MS, base: env })
+    const notice = legacyMigrationNotice(migration, actor)
+    if (notice !== undefined) ctx.ui.notify(notice, migration.failures.length > 0 ? "warning" : "info")
   }
 
   const gateBash = async (input: { command?: unknown }, callID: string, ctx: ExtensionContext): Promise<ToolCallEventResult | undefined> => {

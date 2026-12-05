@@ -541,6 +541,49 @@ describe("beads_slice tool", () => {
   })
 })
 
+describe("a session resumed across the upgrade", () => {
+  const store = join(root, "resumed-store")
+  mkdirSync(store)
+  const rows = [
+    { id: "p-1", status: "in_progress", assignee: "pi/root" },
+    { id: "p-2", status: "in_progress", assignee: "pi/root/child" },
+    { id: "p-3", status: "in_progress", assignee: "pi/other-session" },
+  ]
+  async function started(reason: string, session: Session = ROOT) {
+    const calls: Array<{ args: string[]; actor: string | undefined }> = []
+    const tasks: Array<Promise<unknown>> = []
+    const notes: string[] = []
+    const f = setup({
+      pinFor: () => store,
+      run: async (_cwd, args, _deadline, env) => {
+        calls.push({ args, actor: env.BD_ACTOR })
+        return args[0] === "list" ? { output: JSON.stringify(rows) } : { output: "" }
+      },
+      detach: (task) => void tasks.push(task),
+    })
+    await f.emit("session_start", { type: "session_start", reason }, ctxFor(session, notes))
+    await Promise.all(tasks)
+    return { calls, notes }
+  }
+
+  test("a resumed root moves its own and its children's live claims to its host-qualified actor", async () => {
+    const { calls, notes } = await started("resume")
+    expect(calls).toEqual([
+      { args: ["list", "--status", "in_progress", "--limit", "0", "--json"], actor: "pi/testhost/root" },
+      { args: ["update", "p-1", "--assignee", "pi/testhost/root", "--if-assignee", "pi/root"], actor: "pi/testhost/root" },
+      { args: ["heartbeat", "p-1"], actor: "pi/testhost/root" },
+      { args: ["update", "p-2", "--assignee", "pi/testhost/root/child", "--if-assignee", "pi/root/child"], actor: "pi/testhost/root/child" },
+      { args: ["heartbeat", "p-2"], actor: "pi/testhost/root/child" },
+    ])
+    expect(notes).toEqual([expect.stringContaining("moved p-1, p-2 from the actor without a host to pi/testhost/root")])
+  })
+
+  test("a new or forked session and a subagent child run no bd", async () => {
+    for (const reason of ["new", "fork"]) expect((await started(reason)).calls).toEqual([])
+    expect((await started("startup", CHILD)).calls).toEqual([])
+  })
+})
+
 describe("helpers", () => {
   test("a gate held open keeps its result or its error", async () => {
     expect(await keptAlive(async () => "value")).toBe("value")

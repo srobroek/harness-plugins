@@ -5032,9 +5032,65 @@ class IdleReports {
   }
 }
 
+// plugins/beads/opencode/src/legacy-claims.ts
+import { dirname as dirname7 } from "path";
+var listInProgressArgs = () => ["list", "--status", "in_progress", "--limit", "0", "--json"];
+function legacyClaimMoves(rows, actor, host) {
+  const legacy = legacyActor(actor, host);
+  if (legacy === undefined || !Array.isArray(rows))
+    return [];
+  const moves = [];
+  for (const row of rows) {
+    if (row === null || typeof row !== "object" || typeof row.id !== "string" || row.status !== "in_progress")
+      continue;
+    const assignee = row.assignee;
+    if (typeof assignee !== "string" || assignee !== legacy && !assignee.startsWith(`${legacy}/`))
+      continue;
+    const granted = row.lease_granted_node;
+    if (typeof granted === "string" && granted !== "" && granted !== host)
+      continue;
+    moves.push({ id: row.id, from: assignee, to: `${actor}${assignee.slice(legacy.length)}` });
+  }
+  return moves;
+}
+function withMovedClaims(entries, store, moves) {
+  const next = {};
+  for (const [key, entry] of Object.entries(entries)) {
+    const move = entry.store === store ? moves.find((candidate) => candidate.id === entry.id && candidate.from === entry.actor) : undefined;
+    next[key] = move === undefined ? entry : { ...entry, actor: move.to };
+  }
+  return next;
+}
+async function migrateLegacyClaims(input) {
+  const { actor, host, store, run, deadline, base } = input;
+  const result = { moved: [], failures: [] };
+  if (legacyActor(actor, host) === undefined)
+    return result;
+  const cwd = dirname7(store);
+  const listed = await run(cwd, listInProgressArgs(), deadline, claimEnvironment({ actor, store }, base));
+  if (!("output" in listed))
+    return { ...result, failure: listed.failure };
+  const rows = envelopeData(parseTrailingJson(listed.output));
+  if (!Array.isArray(rows))
+    return { ...result, failure: "bd list returned malformed data" };
+  for (const move of legacyClaimMoves(rows, actor, host)) {
+    const env = claimEnvironment({ actor: move.to, store }, base);
+    const reassigned = await run(cwd, ["update", move.id, "--assignee", move.to, "--if-assignee", move.from], deadline, env);
+    if (!("output" in reassigned)) {
+      result.failures.push({ move, failure: reassigned.failure });
+      continue;
+    }
+    result.moved.push(move);
+    const renewed = await run(cwd, ["heartbeat", move.id], deadline, env);
+    if (!("output" in renewed))
+      result.failures.push({ move, failure: `reassigned, but the lease was not renewed: ${renewed.failure}` });
+  }
+  return result;
+}
+
 // plugins/beads/opencode/src/reconcile.ts
 import { existsSync as existsSync5 } from "fs";
-import { dirname as dirname7 } from "path";
+import { dirname as dirname8 } from "path";
 var MAX_RETAINED_SCOPES = 64;
 function plannedStores(command, cwd, env) {
   const stores = new Set;
@@ -5082,7 +5138,7 @@ async function reconcileHeld(scope, run, deadline, base) {
     for (const actor of actors) {
       try {
         const env = claimEnvironment({ actor, store }, base);
-        const listed = await run(dirname7(store), listHeldArgs(actor), deadline, env);
+        const listed = await run(dirname8(store), listHeldArgs(actor), deadline, env);
         if (!("output" in listed)) {
           result.failures.push({ store, failure: listed.failure });
           continue;
@@ -5440,16 +5496,20 @@ class Lifecycle {
         await ctx.storage.set(SCOPE_INDEX, index.filter((id) => id !== sessionID));
     });
   }
-  async recordScope(sessionID, actor, stores) {
+  async recordScope(sessionID, actor, stores, deadline = Date.now() + RELEASE_CEILING_MS) {
     if (!this.#deps.release)
       return;
     const key = `reconcile/${sessionID}`;
-    await this.#deps.queue(key, async () => {
+    const host = actorHost(this.#deps.env());
+    const resumed = await this.#deps.queue(key, async () => {
       const stored = readReconcileScope(await this.#deps.ctx.storage.get(key));
-      const next = withStores(stored, actor, stores, actorHost(this.#deps.env()));
+      const next = withStores(stored, actor, stores, host);
       if (next !== stored)
         await this.#deps.ctx.storage.set(key, next);
+      return next.legacy === undefined ? undefined : next;
     });
+    if (resumed !== undefined)
+      await this.#migrateLegacyClaims(sessionID, resumed, host, deadline);
     const evicted = await this.#deps.queue(SCOPE_INDEX, async () => {
       const index = readIndex(await this.#deps.ctx.storage.get(SCOPE_INDEX));
       if (index.includes(sessionID))
@@ -5461,6 +5521,46 @@ class Lifecycle {
     });
     for (const id of evicted)
       await this.#deps.ctx.storage.remove(`reconcile/${id}`);
+  }
+  async#migrateLegacyClaims(sessionID, scope, host, deadline) {
+    const { ctx, queue, run, env, heartbeats } = this.#deps;
+    heartbeats.pause(sessionID);
+    let complete = true;
+    const moved = [];
+    for (const store of scope.stores) {
+      const migration = await migrateLegacyClaims({ actor: scope.actor, host, store, run, deadline, base: env() });
+      if (migration.failure !== undefined || migration.failures.length > 0)
+        complete = false;
+      if (migration.moved.length > 0)
+        moved.push({ store, moves: migration.moved });
+    }
+    const claimsKey = `claims/${sessionID}`;
+    const leaseKey = `leases/${sessionID}`;
+    if (moved.length > 0) {
+      await queue(claimsKey, async () => {
+        const state = readClaimState(await ctx.storage.get(claimsKey));
+        let claims = state.claims;
+        for (const { store, moves } of moved)
+          claims = withMovedClaims(claims, store, moves);
+        const actors = state.actors.includes(scope.actor) ? state.actors : [...state.actors, scope.actor];
+        await ctx.storage.set(claimsKey, { claims, actors });
+      });
+      await queue(leaseKey, async () => {
+        let leases = readLeases(await ctx.storage.get(leaseKey));
+        for (const { store, moves } of moved)
+          leases = withMovedClaims(leases, store, moves);
+        await ctx.storage.set(leaseKey, leases);
+      });
+    }
+    heartbeats.run(sessionID, readLeases(await ctx.storage.get(leaseKey)));
+    if (!complete)
+      return;
+    const key = `reconcile/${sessionID}`;
+    await queue(key, async () => {
+      const stored = readReconcileScope(await ctx.storage.get(key));
+      if (stored?.actor === scope.actor && stored.legacy !== undefined)
+        await ctx.storage.set(key, { actor: stored.actor, stores: stored.stores });
+    });
   }
   async#release(sessionID, deadline, ended) {
     const child = ended !== undefined;
@@ -5522,7 +5622,7 @@ class Lifecycle {
 
 // plugins/beads/opencode/src/overview.ts
 import { execFile } from "child_process";
-import { dirname as dirname8, join as join6 } from "path";
+import { dirname as dirname9, join as join6 } from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 var OVERVIEW_TOOL = "beads_overview";
 var OVERVIEW_DESCRIPTION = `Read-only overview of the Beads ledger: needs-you gates, agents at work, blocked beads and feature cards.
@@ -5547,7 +5647,7 @@ var OVERVIEW_INPUT = {
   },
   additionalProperties: false
 };
-var OVERVIEW_SCRIPT = join6(dirname8(fileURLToPath2(import.meta.url)), "..", "skills", "beads-guide", "overview.py");
+var OVERVIEW_SCRIPT = join6(dirname9(fileURLToPath2(import.meta.url)), "..", "skills", "beads-guide", "overview.py");
 var OVERVIEW_TIMEOUT_MS = 150000;
 var MAX_BUFFER = 8 * 1024 * 1024;
 var NO_CURRENT_EPIC = 3;
@@ -5754,7 +5854,7 @@ function storedPrime(value) {
 
 // plugins/beads/opencode/src/session-start.ts
 import { existsSync as existsSync7, readFileSync as readFileSync5, realpathSync as realpathSync6, rmSync } from "fs";
-import { dirname as dirname9, join as join8, resolve as resolve10 } from "path";
+import { dirname as dirname10, join as join8, resolve as resolve10 } from "path";
 
 // plugins/beads/opencode/src/binary-hooks.ts
 import { spawnSync as spawnSync3 } from "child_process";
@@ -6005,7 +6105,7 @@ function storeConflictAdvisory(directory, env, pinFor = sessionPinFor, identity 
   const foreign = resolve10(directory, pinned);
   if (canonical(foreign) === canonical(own))
     return;
-  const theirs = identity(dirname9(foreign));
+  const theirs = identity(dirname10(foreign));
   if (theirs !== undefined && theirs === identity(directory))
     return;
   return `This OpenCode process has BEADS_DIR=${pinned}, which is another repository's beads store. Shell calls here inherit it, so bd would read and write that store instead of this checkout's ${own}. Prefix each bd call with BEADS_DIR=${own}, or restart OpenCode without BEADS_DIR, before writing.`;
@@ -7264,7 +7364,7 @@ async function registerSliceTool(ctx, envFor, depsFor = systemSliceDeps) {
   });
 }
 // plugins/beads/opencode/src/subagent-routing.ts
-import { basename as basename4, dirname as dirname10 } from "path";
+import { basename as basename4, dirname as dirname11 } from "path";
 var ROUTING_GATE = "bead-agent-routing";
 var ROUTING_BUDGET_MS = 3000;
 var HIGH_TIER_AGENT = "implementer-high";
@@ -7289,7 +7389,7 @@ function beadIdsIn(prompt, prefix) {
 function ledgerPrefix(store) {
   if (store === undefined)
     return;
-  const name = basename4(dirname10(store)).toLowerCase();
+  const name = basename4(dirname11(store)).toLowerCase();
   return /^[a-z][a-z0-9-]*$/.test(name) ? name : undefined;
 }
 var text = (value) => typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
@@ -7502,10 +7602,14 @@ async function setupBeads(ctx, deps = {}) {
     const leaseKey = `leases/${sessionID}`;
     const leases = await queue(leaseKey, async () => {
       const current = readLeases(await ctx.storage.get(leaseKey));
+      if (current[key] !== undefined && current[key].actor !== lease.actor)
+        return;
       delete current[key];
       await ctx.storage.set(leaseKey, current);
       return current;
     });
+    if (leases === undefined)
+      return;
     heartbeats.run(sessionID, leases);
     const notice = `${sessionID}\x00${lease.id}`;
     if (heartbeatNoticed.has(notice))
@@ -7610,7 +7714,7 @@ async function setupBeads(ctx, deps = {}) {
     if (actor !== undefined) {
       const stores = plannedStores(call.command, call.cwd, env);
       if (stores.length > 0)
-        await lifecycle.recordScope(event.sessionID, actor, stores);
+        await lifecycle.recordScope(event.sessionID, actor, stores, deadline);
     }
     pending.set(event.id, {
       command,

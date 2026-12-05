@@ -31,6 +31,12 @@ function actorHost(env = process.env, hostname = osHostname) {
   }
   return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
 }
+function legacyActor(actor, host = actorHost()) {
+  const [harness, segment, ...rest] = actor.split("/");
+  if (harness === undefined || segment !== host || rest.length === 0)
+    return;
+  return [harness, ...rest].join("/");
+}
 
 // plugins/beads/opencode/src/gate-admission.ts
 import { randomUUID } from "crypto";
@@ -3381,6 +3387,35 @@ function boundedFailure(reason) {
   const oneLine = reason.replace(/\s+/g, " ").trim();
   return oneLine.length > 160 ? `${oneLine.slice(0, 157)}...` : oneLine;
 }
+function parseTrailingJson(stdout) {
+  const text = stdout.trim();
+  if (!text)
+    return;
+  if (text === "null")
+    return null;
+  const starts = [];
+  if (text[0] === "{" || text[0] === "[")
+    starts.push(0);
+  for (let i = 0;i < text.length - 1; i++) {
+    if (text[i] === `
+` && (text[i + 1] === "{" || text[i + 1] === "["))
+      starts.push(i + 1);
+  }
+  for (let i = starts.length - 1;i >= 0; i--) {
+    try {
+      return JSON.parse(text.slice(starts[i]));
+    } catch {}
+  }
+  return;
+}
+function envelopeData(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    return value;
+  const record = value;
+  if ("schema_version" in record && "data" in record)
+    return record.data;
+  return value;
+}
 function internalWriteOwner() {
   return `beads-plugin-run-v2-${randomUUID()}`;
 }
@@ -3430,6 +3465,72 @@ async function spawnBd(cwd, args, deadline, env) {
   }
 }
 
+// plugins/beads/opencode/src/legacy-claims.ts
+import { dirname as dirname5 } from "path";
+
+// plugins/beads/opencode/src/release.ts
+import { dirname as dirname4 } from "path";
+function claimEnvironment(claim, base) {
+  const env = lifecycleBdEnvironment(dirname4(claim.store), { ...base, BD_ACTOR: claim.actor, BEADS_ACTOR: claim.actor });
+  env.BEADS_DIR = claim.store;
+  return env;
+}
+
+// plugins/beads/opencode/src/legacy-claims.ts
+var listInProgressArgs = () => ["list", "--status", "in_progress", "--limit", "0", "--json"];
+function legacyClaimMoves(rows, actor, host) {
+  const legacy = legacyActor(actor, host);
+  if (legacy === undefined || !Array.isArray(rows))
+    return [];
+  const moves = [];
+  for (const row of rows) {
+    if (row === null || typeof row !== "object" || typeof row.id !== "string" || row.status !== "in_progress")
+      continue;
+    const assignee = row.assignee;
+    if (typeof assignee !== "string" || assignee !== legacy && !assignee.startsWith(`${legacy}/`))
+      continue;
+    const granted = row.lease_granted_node;
+    if (typeof granted === "string" && granted !== "" && granted !== host)
+      continue;
+    moves.push({ id: row.id, from: assignee, to: `${actor}${assignee.slice(legacy.length)}` });
+  }
+  return moves;
+}
+async function migrateLegacyClaims(input) {
+  const { actor, host, store, run, deadline, base } = input;
+  const result = { moved: [], failures: [] };
+  if (legacyActor(actor, host) === undefined)
+    return result;
+  const cwd = dirname5(store);
+  const listed = await run(cwd, listInProgressArgs(), deadline, claimEnvironment({ actor, store }, base));
+  if (!("output" in listed))
+    return { ...result, failure: listed.failure };
+  const rows = envelopeData(parseTrailingJson(listed.output));
+  if (!Array.isArray(rows))
+    return { ...result, failure: "bd list returned malformed data" };
+  for (const move of legacyClaimMoves(rows, actor, host)) {
+    const env = claimEnvironment({ actor: move.to, store }, base);
+    const reassigned = await run(cwd, ["update", move.id, "--assignee", move.to, "--if-assignee", move.from], deadline, env);
+    if (!("output" in reassigned)) {
+      result.failures.push({ move, failure: reassigned.failure });
+      continue;
+    }
+    result.moved.push(move);
+    const renewed = await run(cwd, ["heartbeat", move.id], deadline, env);
+    if (!("output" in renewed))
+      result.failures.push({ move, failure: `reassigned, but the lease was not renewed: ${renewed.failure}` });
+  }
+  return result;
+}
+function legacyMigrationNotice(migration, actor) {
+  const parts = [];
+  if (migration.moved.length > 0)
+    parts.push(`moved ${migration.moved.map((move) => move.id).join(", ")} from the actor without a host to ${actor}`);
+  for (const { move, failure } of migration.failures)
+    parts.push(`${move.id} (held by ${move.from}): ${failure}`);
+  return parts.length === 0 ? undefined : `Beads claims from before actors named the host: ${parts.join("; ")}`;
+}
+
 // plugins/beads/opencode/src/prime.ts
 var PRIME_CEILING_MS = 60000;
 async function readPrime(cwd, env, run = runBdResult) {
@@ -3441,7 +3542,7 @@ async function readPrime(cwd, env, run = runBdResult) {
 
 // plugins/beads/opencode/src/session-start.ts
 import { existsSync as existsSync4, readFileSync as readFileSync3, realpathSync as realpathSync5, rmSync } from "fs";
-import { dirname as dirname4, join as join5, resolve as resolve6 } from "path";
+import { dirname as dirname6, join as join5, resolve as resolve6 } from "path";
 
 // plugins/beads/opencode/src/binary-hooks.ts
 import { spawnSync as spawnSync3 } from "child_process";
@@ -3692,7 +3793,7 @@ function storeConflictAdvisory(directory, env, pinFor = sessionPinFor, identity 
   const foreign = resolve6(directory, pinned);
   if (canonical(foreign) === canonical(own))
     return;
-  const theirs = identity(dirname4(foreign));
+  const theirs = identity(dirname6(foreign));
   if (theirs !== undefined && theirs === identity(directory))
     return;
   return `This OpenCode process has BEADS_DIR=${pinned}, which is another repository's beads store. Shell calls here inherit it, so bd would read and write that store instead of this checkout's ${own}. Prefix each bd call with BEADS_DIR=${own}, or restart OpenCode without BEADS_DIR, before writing.`;
@@ -4196,17 +4297,36 @@ function sessionContext(prime, advisories, cap = CONTEXT_CAP) {
   const joined = text(kept);
   return joined.length <= cap ? joined : `${joined.slice(0, cap - TRUNCATED.length)}${TRUNCATED}`;
 }
+var RESUMED_SOURCES = new Set(["resume", "compact"]);
+async function migrateResumedSubagentClaims(input, cwd, env, deps) {
+  if (input.source === undefined || !RESUMED_SOURCES.has(input.source) || input.session_id === undefined || input.session_id === "")
+    return;
+  const base = lifecycleBdEnvironment(cwd, env);
+  const store = bdStoreDir(cwd, base);
+  if (store === undefined)
+    return;
+  const host = actorHost(env);
+  const actor = `claude/${host}/${input.session_id}`;
+  const migration = await migrateLegacyClaims({ actor, host, store, run: deps.run ?? runBdResult, deadline: Date.now() + TOOL_CALL_BUDGET_MS, base });
+  return legacyMigrationNotice(migration, actor);
+}
 async function sessionStart(input, deps) {
   const cwd = input.cwd ?? process.cwd();
   const selection = selectStore(cwd, deps.env, deps.pinFor);
   const exports = selectionExports(selection);
   const prime = await readPrime(cwd, lifecycleBdEnvironment(cwd, selection.env), deps.run ?? runBdResult).catch(() => "");
-  const advisories = sessionStartAdvisories(cwd, {
-    env: selection.env,
-    binaryHooks: true,
-    pinFor: deps.pinFor,
-    ...deps.start
+  const migrated = await migrateResumedSubagentClaims(input, cwd, selection.env, deps).catch(() => {
+    return;
   });
+  const advisories = [
+    ...migrated === undefined ? [] : [migrated],
+    ...sessionStartAdvisories(cwd, {
+      env: selection.env,
+      binaryHooks: true,
+      pinFor: deps.pinFor,
+      ...deps.start
+    })
+  ];
   const context = sessionContext(prime, advisories);
   return {
     ...context === "" ? {} : { output: { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } } },
@@ -4250,6 +4370,7 @@ export {
   claudeDecision,
   claude_hook_default as default,
   hookBudgetMs,
+  migrateResumedSubagentClaims,
   sessionContext,
   sessionStart
 };

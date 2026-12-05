@@ -168,10 +168,13 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     const leaseKey = `leases/${sessionID}`
     const leases = await queue(leaseKey, async () => {
       const current = readLeases(await ctx.storage.get(leaseKey))
+      // A lease moved to the host-qualified actor since this renewal started is still held.
+      if (current[key] !== undefined && current[key].actor !== lease.actor) return undefined
       delete current[key]
       await ctx.storage.set(leaseKey, current)
       return current
     })
+    if (leases === undefined) return
     heartbeats.run(sessionID, leases)
     const notice = `${sessionID}\0${lease.id}`
     if (heartbeatNoticed.has(notice)) return
@@ -282,7 +285,7 @@ export async function setupBeads(ctx: Context, deps: AdapterDeps = {}): Promise<
     if (actor !== undefined) {
       // Remember where this subagent works, so its end can ask bd what it holds under its actor.
       const stores = plannedStores(call.command, call.cwd, env)
-      if (stores.length > 0) await lifecycle.recordScope(event.sessionID, actor, stores)
+      if (stores.length > 0) await lifecycle.recordScope(event.sessionID, actor, stores, deadline)
     }
     pending.set(event.id, {
       command,

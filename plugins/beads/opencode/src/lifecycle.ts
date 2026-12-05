@@ -31,6 +31,7 @@ import { type ClaimState, readClaimState, type TrackedClaim } from "./claims.ts"
 import type { BdRun } from "./gate-admission.ts"
 import { GOAL_SOURCE, isGoalActive } from "./goal.ts"
 import { type Heartbeats, readLeases } from "./heartbeat.ts"
+import { type LegacyClaimMove, migrateLegacyClaims, withMovedClaims } from "./legacy-claims.ts"
 import {
   MAX_RETAINED_SCOPES,
   mergeClaims,
@@ -482,15 +483,22 @@ export class Lifecycle {
     })
   }
 
-  /** Note the actor and stores a subagent's shell calls ran under, so its end can ask bd what it still holds. */
-  async recordScope(sessionID: string, actor: string, stores: readonly string[]): Promise<void> {
+  /**
+   * Note the actor and stores a subagent's shell calls ran under, so its end can ask bd what it still holds.
+   * A scope that still names a pre-upgrade actor marks a session resumed across the upgrade on this host:
+   * its live claims move to the host-qualified actor first, so bd lets it close them.
+   */
+  async recordScope(sessionID: string, actor: string, stores: readonly string[], deadline = Date.now() + RELEASE_CEILING_MS): Promise<void> {
     if (!this.#deps.release) return
     const key = `reconcile/${sessionID}`
-    await this.#deps.queue(key, async () => {
+    const host = actorHost(this.#deps.env())
+    const resumed = await this.#deps.queue(key, async () => {
       const stored = readReconcileScope(await this.#deps.ctx.storage.get(key))
-      const next = withStores(stored, actor, stores, actorHost(this.#deps.env()))
+      const next = withStores(stored, actor, stores, host)
       if (next !== stored) await this.#deps.ctx.storage.set(key, next)
+      return next.legacy === undefined ? undefined : next
     })
+    if (resumed !== undefined) await this.#migrateLegacyClaims(sessionID, resumed, host, deadline)
     // Records of children that never complete a cleanup (failed, never deleted) are capped, oldest first.
     const evicted = await this.#deps.queue(SCOPE_INDEX, async () => {
       const index = readIndex(await this.#deps.ctx.storage.get(SCOPE_INDEX))
@@ -501,6 +509,47 @@ export class Lifecycle {
       return dropped
     })
     for (const id of evicted) await this.#deps.ctx.storage.remove(`reconcile/${id}`)
+  }
+
+  /**
+   * Move `scope.legacy`'s live claims in each of the scope's stores to `scope.actor`, and the tracked
+   * claims and leases with them. Once every store is done the scope forgets the legacy actor;
+   * until then the next shell call tries again, and the session's end still lists both actors.
+   */
+  async #migrateLegacyClaims(sessionID: string, scope: ReconcileScope, host: string, deadline: number): Promise<void> {
+    const { ctx, queue, run, env, heartbeats } = this.#deps
+    // A renewal still running under the old actor would fail once the claim moves.
+    heartbeats.pause(sessionID)
+    let complete = true
+    const moved: Array<{ store: string; moves: LegacyClaimMove[] }> = []
+    for (const store of scope.stores) {
+      const migration = await migrateLegacyClaims({ actor: scope.actor, host, store, run, deadline, base: env() })
+      if (migration.failure !== undefined || migration.failures.length > 0) complete = false
+      if (migration.moved.length > 0) moved.push({ store, moves: migration.moved })
+    }
+    const claimsKey = `claims/${sessionID}`
+    const leaseKey = `leases/${sessionID}`
+    if (moved.length > 0) {
+      await queue(claimsKey, async () => {
+        const state = readClaimState(await ctx.storage.get(claimsKey))
+        let claims = state.claims
+        for (const { store, moves } of moved) claims = withMovedClaims(claims, store, moves)
+        const actors = state.actors.includes(scope.actor) ? state.actors : [...state.actors, scope.actor]
+        await ctx.storage.set(claimsKey, { claims, actors })
+      })
+      await queue(leaseKey, async () => {
+        let leases = readLeases(await ctx.storage.get(leaseKey))
+        for (const { store, moves } of moved) leases = withMovedClaims(leases, store, moves)
+        await ctx.storage.set(leaseKey, leases)
+      })
+    }
+    heartbeats.run(sessionID, readLeases(await ctx.storage.get(leaseKey)))
+    if (!complete) return
+    const key = `reconcile/${sessionID}`
+    await queue(key, async () => {
+      const stored = readReconcileScope(await ctx.storage.get(key))
+      if (stored?.actor === scope.actor && stored.legacy !== undefined) await ctx.storage.set(key, { actor: stored.actor, stores: stored.stores })
+    })
   }
 
   /**
