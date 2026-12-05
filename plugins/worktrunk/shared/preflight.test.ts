@@ -15,6 +15,8 @@ import {
   checkProvisioningInclude,
   checkWtAvailable,
   commandResult,
+  hookRuns,
+  includeCoversDependency,
   PROVISIONING_COPY_COMMAND,
   type PreflightContext,
   provisioningCopyCommand,
@@ -350,5 +352,64 @@ describe("worktrunk preflight", () => {
     writeFileSync(config, '[projects."github.com/other/repo"]\nmerge.squash = false\nmerge.ff = false\n')
     const found = await checkMergeEvidence(new FakeContext(home, { home, remote: "git@github.com:user/repo.git" }))
     expect(found.status).toBe("warn")
+  })
+
+  describe("audit fixes", () => {
+    test("a malformed bracket range in .worktreeinclude is a non-match, not a crash", () => {
+      expect(includeCoversDependency("[z-a]*", "node_modules")).toBe(false)
+      expect(includeCoversDependency("node_[a-z]odules/", "node_modules")).toBe(true)
+    })
+
+    test("a hook that only prints the provisioning command does not count", () => {
+      expect(hookRuns("echo uv sync", "uv", ["sync"])).toBe(false)
+      expect(hookRuns("echo wt step copy-ignored", "wt", ["step", "copy-ignored"])).toBe(false)
+      expect(hookRuns("uv sync", "uv", ["sync"])).toBe(true)
+      expect(hookRuns("FOO=1 uv sync --frozen", "uv", ["sync"])).toBe(true)
+      expect(hookRuns("make deps && uv sync", "uv", ["sync"])).toBe(true)
+      expect(hookRuns("echo hi ; uv sync", "uv", ["sync"])).toBe(true)
+      expect(hookRuns(PROVISIONING_COPY_COMMAND, "wt", ["step", "copy-ignored"])).toBe(true)
+    })
+
+    test("an echoed uv sync does not satisfy the provisioning check", async () => {
+      const root = scratch()
+      writeFileSync(join(root, "pyproject.toml"), "[tool.uv]\n")
+      mkdirSync(join(root, ".config"))
+      writeFileSync(join(root, ".config", "wt.toml"), `[post-start]\ncopy = ${JSON.stringify(PROVISIONING_COPY_COMMAND)}\ndeps = "echo uv sync"\n`)
+      const found = await checkProvisioningHook(new FakeContext(root))
+      expect(found.status).toBe("fail")
+      expect(found.detail).toContain("uv sync")
+    })
+
+    const applyTo = async (original: string, files: Record<string, string> = {}) => {
+      const root = scratch()
+      mkdirSync(join(root, ".config"))
+      const config = join(root, ".config", "wt.toml")
+      writeFileSync(config, original)
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text)
+      const report = await runPreflight({ only: ["provisioning-hook"], apply: true }, new FakeContext(root))
+      return { report, text: readFileSync(config, "utf8") }
+    }
+
+    test("apply merges into a [post-start] header that carries a trailing comment", async () => {
+      const { report, text } = await applyTo('[post-start] # my hooks\nlint = "make lint"\n')
+      expect(report.checks[0]?.status).toBe("pass")
+      expect(text.match(/\[post-start\]/g)).toHaveLength(1)
+      expect(Bun.TOML.parse(text)).toBeDefined()
+    })
+
+    test("apply picks an unused key when the table already has an unrelated deps hook", async () => {
+      const { report, text } = await applyTo('[post-start]\ndeps = "make deps"\n', { "pyproject.toml": "[tool.uv]\n" })
+      expect(report.checks[0]?.status).toBe("pass")
+      const table = (Bun.TOML.parse(text) as Record<string, Record<string, string>>)["post-start"] as Record<string, string>
+      expect(table.deps).toBe("make deps")
+      expect(Object.values(table)).toContain("uv sync")
+    })
+
+    test("apply leaves the file unchanged and fails when the result would not parse", async () => {
+      const original = "[post-start\nbroken = \n"
+      const { report, text } = await applyTo(original)
+      expect(report.checks[0]?.status).toBe("fail")
+      expect(text).toBe(original)
+    })
   })
 })

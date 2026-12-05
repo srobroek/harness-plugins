@@ -22,7 +22,7 @@ export const PROVISIONING_COPY_TIMEOUT_SECONDS = 600
  * group, kills the whole group on timeout (so `git` children die too), says so on stderr and exits 124. A command it
  * cannot exec prints an error and exits 127. It holds no double quote or backslash: the hook sits in a TOML string.
  */
-const PROVISIONING_COPY_WRAPPER =
+export const PROVISIONING_COPY_WRAPPER =
   "use POSIX (); $t=shift; $p=fork; defined $p or do{print STDERR q{copy-ignored: fork failed: },$!,$/; exit 125}; if(!$p){setpgrp(0,0); exec @ARGV; print STDERR q{copy-ignored: cannot run }.$ARGV[0].q{: }.$!.$/; POSIX::_exit(127)} $SIG{ALRM}=sub{kill q{TERM},-$p; select undef,undef,undef,2; kill q{KILL},-$p; print STDERR q{copy-ignored: timed out after }.$t.q{s; killed its process group}.$/; exit 124}; alarm $t; waitpid $p,0; exit($?&127 ? 128+($?&127) : $?>>8)"
 export const provisioningCopyCommand = (seconds: number): string =>
   `perl -e '${PROVISIONING_COPY_WRAPPER}' ${seconds} wt step copy-ignored --require-include`
@@ -490,7 +490,12 @@ export function fnmatchCase(name: string, pattern: string): boolean {
       }
     } else source += char.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
   }
-  return new RegExp(`^${source}$`, "s").test(name)
+  try {
+    return new RegExp(`^${source}$`, "s").test(name)
+  } catch {
+    // A malformed range such as `[z-a]` matches nothing, as in Python.
+    return false
+  }
 }
 
 export function includeCoversDependency(pattern: string, dependency: string): boolean {
@@ -632,18 +637,34 @@ async function effectiveHookCommands(ctx: PreflightContext, root: string): Promi
   return commands
 }
 
-/** Whether `command` runs `executable` followed, anywhere later, by `words`. */
+const COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&"])
+
+/** The simple commands of `tokens`, split at the separators that stand alone as words. */
+function simpleCommands(tokens: readonly string[]): string[][] {
+  const commands: string[][] = [[]]
+  for (const token of tokens) {
+    if (COMMAND_SEPARATORS.has(token)) commands.push([])
+    else commands[commands.length - 1]?.push(token)
+  }
+  return commands
+}
+
+/**
+ * Whether a simple command of `command` runs `executable` at command position (after any `NAME=value`
+ * assignments, or inside the emitted copy wrapper) followed, later in that command, by `words`. `echo uv sync`
+ * does not run uv.
+ */
 export function hookRuns(command: string, executable: string, words: readonly string[]): boolean {
   const tokens = shellWords(command)
   if (tokens === undefined) return false
-  return tokens.some(
-    (token, index) =>
-      token === executable &&
-      tokens.some(
-        (_word, offset) =>
-          offset > index && offset + words.length <= tokens.length && words.every((word, k) => tokens[offset + k] === word),
-      ),
-  )
+  return simpleCommands(tokens).some((simple) => {
+    let index = 0
+    while (index < simple.length && ASSIGNMENT.test(simple[index] as string)) index++
+    let words_ = simple.slice(index)
+    if (words_[0] === "perl" && words_[1] === "-e" && words_[2] === PROVISIONING_COPY_WRAPPER && /^\d+$/.test(words_[3] ?? "")) words_ = words_.slice(4)
+    if (words_[0] !== executable) return false
+    return words_.some((_word, offset) => offset > 0 && offset + words.length <= words_.length && words.every((word, k) => words_[offset + k] === word))
+  })
 }
 
 function uvSyncNeeded(root: string): boolean {
@@ -686,16 +707,34 @@ export function provisioningHookBlock(needsCopy: boolean, needsUv: boolean): str
   return `${lines.join("\n")}\n`
 }
 
+/** `lines` (`key = value`) renamed where the existing `[post-start]` table already has the key. */
+function unusedKeys(lines: string[], existing: string): string[] {
+  let used: Set<string>
+  try {
+    used = new Set(Object.keys(record((parseToml(existing) as Record<string, unknown>)["post-start"]) ?? {}))
+  } catch {
+    return lines
+  }
+  return lines.map((line) => {
+    const match = /^([A-Za-z0-9_-]+)( = .*)$/.exec(line)
+    if (!match) return line
+    let key = match[1] as string
+    for (let n = 2; used.has(key); n++) key = `${match[1]}-${n}`
+    used.add(key)
+    return `${key}${match[2]}`
+  })
+}
+
 /** `existing` with `block` merged into its `[post-start]` table, or appended; existing text is kept. */
 export function appendProvisioningHook(existing: string, block: string): string {
-  const table = /^[ \t]*\[post-start\][ \t]*$/m.exec(existing)
-  const array = /^[ \t]*\[\[post-start\]\][ \t]*$/m.test(existing)
+  const table = /^[ \t]*\[post-start\][ \t]*(?:#.*)?$/m.exec(existing)
+  const array = /^[ \t]*\[\[post-start\]\][ \t]*(?:#.*)?$/m.test(existing)
   const lines = block.split("\n").filter((line) => line && !line.startsWith("[post-start]"))
   if (table && !array) {
     const tableEnd = table.index + table[0].length
     const rest = existing.slice(tableEnd)
-    const next = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*$/m.exec(rest)
-    let insertion = lines.map((line) => `${line}\n`).join("")
+    const next = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$/m.exec(rest)
+    let insertion = unusedKeys(lines, existing).map((line) => `${line}\n`).join("")
     const position = tableEnd + (next ? next.index : rest.length)
     if (position && existing[position - 1] !== "\n") insertion = `\n${insertion}`
     return existing.slice(0, position) + insertion + existing.slice(position)
@@ -750,8 +789,14 @@ export async function fixProvisioningHook(ctx: PreflightContext): Promise<Result
           throw new Error(`cannot read ${path}: ${errorMessage(error)}`)
         }
       }
+      const updated = appendProvisioningHook(existing, block)
+      try {
+        parseToml(updated)
+      } catch (error) {
+        throw new Error(`${path} would not be valid TOML after the change, so it was left as it was: ${errorMessage(error)}`)
+      }
       mkdirSync(dirname(path), { recursive: true })
-      writeFileSync(path, appendProvisioningHook(existing, block), "utf8")
+      writeFileSync(path, updated, "utf8")
     })
   } catch (error) {
     return result("fail", errorMessage(error), PROVISIONING_FIX)

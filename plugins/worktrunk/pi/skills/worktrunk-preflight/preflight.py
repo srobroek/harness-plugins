@@ -583,16 +583,32 @@ def effective_hook_commands(ctx: Context, root: Path) -> dict[str, list[str]]:
     return commands
 
 
+COMMAND_SEPARATORS = {"&&", "||", ";", "|", "&"}
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
 def hook_runs(command: str, executable: str, words: tuple[str, ...]) -> bool:
     try:
         tokens = shlex.split(command)
     except ValueError:
         return False
-    for index, token in enumerate(tokens):
-        if token != executable:
+    simple: list[list[str]] = [[]]
+    for token in tokens:
+        if token in COMMAND_SEPARATORS:
+            simple.append([])
+        else:
+            simple[-1].append(token)
+    for command_words in simple:
+        index = 0
+        while index < len(command_words) and ASSIGNMENT.match(command_words[index]):
+            index += 1
+        rest = command_words[index:]
+        if rest[:3] == ["perl", "-e", PROVISIONING_COPY_WRAPPER] and len(rest) > 3 and rest[3].isdigit():
+            rest = rest[4:]
+        if not rest or rest[0] != executable:
             continue
-        for offset in range(index + 1, len(tokens) - len(words) + 1):
-            if tuple(tokens[offset : offset + len(words)]) == words:
+        for offset in range(1, len(rest) - len(words) + 1):
+            if tuple(rest[offset : offset + len(words)]) == words:
                 return True
     return False
 
@@ -647,17 +663,39 @@ def provisioning_hook_block(needs_copy: bool, needs_uv: bool) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _unused_keys(lines: list[str], existing: str) -> list[str]:
+    """`lines` (`key = value`) renamed where the existing [post-start] table already has the key."""
+    try:
+        table = tomllib.loads(existing).get("post-start")
+    except tomllib.TOMLDecodeError:
+        return lines
+    used = set(table) if isinstance(table, dict) else set()
+    out: list[str] = []
+    for line in lines:
+        match = re.match(r"^([A-Za-z0-9_-]+)( = .*)$", line)
+        if not match:
+            out.append(line)
+            continue
+        key, number = match.group(1), 2
+        while key in used:
+            key = f"{match.group(1)}-{number}"
+            number += 1
+        used.add(key)
+        out.append(f"{key}{match.group(2)}")
+    return out
+
+
 def append_provisioning_hook_block(path: Path, block: str) -> None:
     try:
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
     except (OSError, UnicodeError) as error:
         raise OSError(f"cannot read {path}: {error}") from error
-    table = re.search(r"(?m)^[ \t]*\[post-start\][ \t]*$", existing)
-    array = re.search(r"(?m)^[ \t]*\[\[post-start\]\][ \t]*$", existing)
+    table = re.search(r"(?m)^[ \t]*\[post-start\][ \t]*(?:#.*)?$", existing)
+    array = re.search(r"(?m)^[ \t]*\[\[post-start\]\][ \t]*(?:#.*)?$", existing)
     lines = [line for line in block.splitlines() if line and not line.startswith("[post-start]")]
     if table and not array:
-        next_section = re.search(r"(?m)^[ \t]*\[\[?[^\]]+\]\]?[ \t]*$", existing[table.end() :])
-        insertion = "".join(f"{line}\n" for line in lines)
+        next_section = re.search(r"(?m)^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$", existing[table.end() :])
+        insertion = "".join(f"{line}\n" for line in _unused_keys(lines, existing))
         position = table.end() + (next_section.start() if next_section else len(existing[table.end() :]))
         if position and existing[position - 1] != "\n":
             insertion = "\n" + insertion
@@ -666,6 +704,10 @@ def append_provisioning_hook_block(path: Path, block: str) -> None:
         append_block = block.replace("[post-start]", "[[post-start]]", 1) if array else block
         separator = "" if not existing else ("" if existing.endswith("\n") else "\n")
         updated = existing + separator + ("" if not existing or existing.endswith("\n\n") else "\n") + append_block
+    try:
+        tomllib.loads(updated)
+    except tomllib.TOMLDecodeError as error:
+        raise OSError(f"{path} would not be valid TOML after the change, so it was left as it was: {error}") from error
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(updated, encoding="utf-8")
 

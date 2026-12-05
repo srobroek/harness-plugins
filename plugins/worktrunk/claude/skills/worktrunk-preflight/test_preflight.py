@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -430,6 +431,43 @@ class PreflightRegressionTests(unittest.TestCase):
             with patch.object(Path, "home", return_value=home):
                 result = preflight.check_merge_evidence(context)
             self.assertEqual(result.status, "warn")
+
+    def test_audit_hook_runs_requires_command_position(self) -> None:
+        self.assertFalse(preflight.hook_runs("echo uv sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("FOO=1 uv sync --frozen", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("make deps && uv sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs(preflight.PROVISIONING_COPY_COMMAND, "wt", ("step", "copy-ignored")))
+
+    def _apply(self, original: str, pyproject: bool = False) -> tuple[str, str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / ".config" / "wt.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text(original, encoding="utf-8")
+            if pyproject:
+                (root / "pyproject.toml").write_text("[tool.uv]\n", encoding="utf-8")
+            with patch.object(Path, "home", return_value=root / "home"):
+                result = preflight.fix_provisioning_hook(FakeContext(root))
+            return result.status, config.read_text(encoding="utf-8")
+
+    def test_audit_apply_merges_into_header_with_comment(self) -> None:
+        status, text = self._apply('[post-start] # my hooks\nlint = "make lint"\n')
+        self.assertEqual(status, "pass")
+        self.assertEqual(text.count("[post-start]"), 1)
+        tomllib.loads(text)
+
+    def test_audit_apply_picks_unused_key(self) -> None:
+        status, text = self._apply('[post-start]\ndeps = "make deps"\n', pyproject=True)
+        self.assertEqual(status, "pass")
+        table = tomllib.loads(text)["post-start"]
+        self.assertEqual(table["deps"], "make deps")
+        self.assertIn("uv sync", table.values())
+
+    def test_audit_apply_leaves_invalid_result_unchanged(self) -> None:
+        original = "[post-start\nbroken = \n"
+        status, text = self._apply(original)
+        self.assertEqual(status, "fail")
+        self.assertEqual(text, original)
 
 
 if __name__ == "__main__":

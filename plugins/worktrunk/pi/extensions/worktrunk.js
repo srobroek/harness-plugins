@@ -2389,7 +2389,11 @@ function fnmatchCase(name, pattern) {
     } else
       source += char.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   }
-  return new RegExp(`^${source}$`, "s").test(name);
+  try {
+    return new RegExp(`^${source}$`, "s").test(name);
+  } catch {
+    return false;
+  }
 }
 function includeCoversDependency(pattern, dependency) {
   let normalized = pattern.trim();
@@ -2517,11 +2521,32 @@ async function effectiveHookCommands(ctx, root) {
   }
   return commands;
 }
+var COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&"]);
+function simpleCommands(tokens) {
+  const commands = [[]];
+  for (const token of tokens) {
+    if (COMMAND_SEPARATORS.has(token))
+      commands.push([]);
+    else
+      commands[commands.length - 1]?.push(token);
+  }
+  return commands;
+}
 function hookRuns(command, executable, words) {
   const tokens = shellWords(command);
   if (tokens === undefined)
     return false;
-  return tokens.some((token, index) => token === executable && tokens.some((_word, offset) => offset > index && offset + words.length <= tokens.length && words.every((word, k) => tokens[offset + k] === word)));
+  return simpleCommands(tokens).some((simple) => {
+    let index = 0;
+    while (index < simple.length && ASSIGNMENT2.test(simple[index]))
+      index++;
+    let words_ = simple.slice(index);
+    if (words_[0] === "perl" && words_[1] === "-e" && words_[2] === PROVISIONING_COPY_WRAPPER && /^\d+$/.test(words_[3] ?? ""))
+      words_ = words_.slice(4);
+    if (words_[0] !== executable)
+      return false;
+    return words_.some((_word, offset) => offset > 0 && offset + words.length <= words_.length && words.every((word, k) => words_[offset + k] === word));
+  });
 }
 function uvSyncNeeded(root) {
   if (!isFile(join(root, "pyproject.toml")))
@@ -2563,16 +2588,34 @@ function provisioningHookBlock(needsCopy, needsUv) {
 `)}
 `;
 }
+function unusedKeys(lines, existing) {
+  let used;
+  try {
+    used = new Set(Object.keys(record(parse(existing)["post-start"]) ?? {}));
+  } catch {
+    return lines;
+  }
+  return lines.map((line) => {
+    const match = /^([A-Za-z0-9_-]+)( = .*)$/.exec(line);
+    if (!match)
+      return line;
+    let key = match[1];
+    for (let n = 2;used.has(key); n++)
+      key = `${match[1]}-${n}`;
+    used.add(key);
+    return `${key}${match[2]}`;
+  });
+}
 function appendProvisioningHook(existing, block) {
-  const table = /^[ \t]*\[post-start\][ \t]*$/m.exec(existing);
-  const array = /^[ \t]*\[\[post-start\]\][ \t]*$/m.test(existing);
+  const table = /^[ \t]*\[post-start\][ \t]*(?:#.*)?$/m.exec(existing);
+  const array = /^[ \t]*\[\[post-start\]\][ \t]*(?:#.*)?$/m.test(existing);
   const lines = block.split(`
 `).filter((line) => line && !line.startsWith("[post-start]"));
   if (table && !array) {
     const tableEnd = table.index + table[0].length;
     const rest = existing.slice(tableEnd);
-    const next = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*$/m.exec(rest);
-    let insertion = lines.map((line) => `${line}
+    const next = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$/m.exec(rest);
+    let insertion = unusedKeys(lines, existing).map((line) => `${line}
 `).join("");
     const position = tableEnd + (next ? next.index : rest.length);
     if (position && existing[position - 1] !== `
@@ -2632,8 +2675,14 @@ async function fixProvisioningHook(ctx) {
           throw new Error(`cannot read ${path}: ${errorMessage(error)}`);
         }
       }
+      const updated = appendProvisioningHook(existing, block);
+      try {
+        parse(updated);
+      } catch (error) {
+        throw new Error(`${path} would not be valid TOML after the change, so it was left as it was: ${errorMessage(error)}`);
+      }
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, appendProvisioningHook(existing, block), "utf8");
+      writeFileSync(path, updated, "utf8");
     });
   } catch (error) {
     return result("fail", errorMessage(error), PROVISIONING_FIX);
