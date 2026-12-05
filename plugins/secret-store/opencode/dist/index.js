@@ -1833,6 +1833,9 @@ function opFailureReason(stderr) {
 function unsure(failure) {
   return failure.endsWith("was cancelled") ? "; the write may have completed, so check the store before retrying" : "";
 }
+function recoveryCommand(cwd, argv) {
+  return `cd ${quoted(cwd)} && fnox ${argv.slice(1).map(quoted).join(" ")}`;
+}
 function quoted(word) {
   return `'${word.replaceAll("'", "'\\''")}'`;
 }
@@ -1956,7 +1959,7 @@ async function storeSecret(input, deps) {
     const reference = after.setting(provider, "vault") === target.vault ? short : `op://${target.vault}/${short}`;
     const recorded = outcome(await deps.run(fnoxSet([name, reference]), { cwd: common.cwd, env: common.env, timeoutMs: FNOX_TIMEOUT_MS }), "fnox set");
     if (recorded !== undefined) {
-      fail(`${recorded} after the 1Password item was created; record it with \`fnox set ${name} ${quoted(reference)} --provider ${provider}\``);
+      fail(`${recorded} after the 1Password item was created; record it with \`${recoveryCommand(common.cwd, fnoxSet([name, reference]))}\``);
     }
     return { name, reference, stored: true };
   } finally {
