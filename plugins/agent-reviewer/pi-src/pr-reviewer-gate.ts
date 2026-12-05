@@ -1,8 +1,9 @@
-// The Pi pr-reviewer reads untrusted pull request content, so this gate holds it to the same
-// surface as its OpenCode allowlist: the two `gh` reads its prompt names, one command per call,
-// and `read` of the skill files pi-subagents gives the child. Every other bash command and every
-// other read is refused. The gate acts only in a pr-reviewer child session; the agent's `tools`
-// list already keeps every other tool away from it.
+// The Pi pr-reviewer reads untrusted pull request content, so this gate holds its `bash` and `read`
+// calls to the two `gh` reads its prompt names, one command per call, and to the skill files
+// pi-subagents gives the child. Every other bash command and every other read is refused. The agent
+// carries no `tools` allowlist, so the child's tool selection is unset (Pi defaults plus explicitly loaded extensions); this gate
+// is therefore the evidence boundary and refuses every tool except `bash`, `read` (both gated) and
+// `contact_supervisor`. The gate acts only in a pr-reviewer child session.
 
 import { realpathSync } from "node:fs"
 import { homedir } from "node:os"
@@ -25,6 +26,19 @@ const FORGE_READS: readonly RegExp[] = [
 export const COMMAND_REASON =
   "blocked by agent-reviewer: pr-reviewer runs only `gh pr view <number> --repo <owner>/<name> --json <fields>` " +
   "and `gh pr diff <number> --repo <owner>/<name>`, one command per call. Report anything else as an evidence gap."
+
+export const TOOL_REASON =
+  "blocked by agent-reviewer: pr-reviewer may use only its two gh reads (bash) and skill-file reads. " +
+  "Edit, write, search, MCP and every other inherited tool are refused. Report the gap as missing evidence."
+
+/**
+ * The one tool besides `bash` and `read` the child may call. `contact_supervisor` messages the
+ * parent session: it runs no command, reads no file and reaches no network service. Its native
+ * implementation writes one bounded request to pi-subagents' own supervisor channel, never to the
+ * project, and the child needs it to report a blocker. Anything else, including inherited MCP
+ * tools, is denied by name.
+ */
+const ALLOWED_OTHER_TOOLS: ReadonlySet<string> = new Set(["contact_supervisor"])
 
 export const READ_REASON =
   "blocked by agent-reviewer: pr-reviewer reads only the skill files listed in its prompt, never repository " +
@@ -87,7 +101,7 @@ export function prReviewerBlockReason(
     }
     return skillDirectories(systemPrompt).some((dir) => within(target, dir, realpath)) ? undefined : READ_REASON
   }
-  return undefined
+  return ALLOWED_OTHER_TOOLS.has(event.toolName) ? undefined : TOOL_REASON
 }
 
 /**
@@ -97,9 +111,8 @@ export function prReviewerBlockReason(
  */
 export default function registerPrReviewerGate(pi: Pick<ExtensionAPI, "on">): void {
   pi.on("tool_call", (event, ctx) => {
-    const header = ctx.sessionManager?.getHeader?.() as { parentSession?: unknown } | undefined
     const prompt = ctx.getSystemPrompt?.() ?? ""
-    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, typeof header?.parentSession === "string")) return
+    if (!isPiChildAgent(PR_REVIEWER, prompt, undefined, true)) return
     const reason = prReviewerBlockReason(event, prompt, ctx.cwd)
     return reason ? { block: true, reason } : undefined
   })

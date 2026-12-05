@@ -1,7 +1,6 @@
 ---
 name: mechanic
 description: "Mechanical edits: renames, bulk edits, formatting, moving code. Does exactly the described change, runs the check, reports."
-tools: read, ls, grep, find, edit, write, bash, symbol_search, module_report, project_report, read_symbol, read_enclosing, ast_grep_search, ast_grep_outline, lens_diagnostics, pi_lens_activate_tools, ast_grep_replace, lsp_navigation
 subagentOnlyExtensions: npm:pi-lens
 skills: lang-go, lang-python, lang-rust, lang-typescript, quality-code-design, quality-code-policy, quality-testing, quality-test-audit, quality-profiling, toolchain-languages, toolchain-guide
 inheritSkills: false

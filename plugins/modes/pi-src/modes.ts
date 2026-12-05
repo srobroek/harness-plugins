@@ -123,7 +123,14 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
     if (state.mode !== undefined) pending = [entering(state.mode)]
   })
 
-  pi.on("before_agent_start", () => {
+  pi.on("before_agent_start", (_event, ctx) => {
+    // A mode agent carries no tools allowlist, which used to activate the inactive status tool its prompt names.
+    try {
+      const active = pi.getActiveTools()
+      if (activeMode(ctx).child && !active.includes(STATUS_TOOL)) pi.setActiveTools([...active, STATUS_TOOL])
+    } catch {
+      // The guard in `tool_call` refuses a session it cannot read; here the tool just stays inactive.
+    }
     if (pending.length === 0) return
     const content = pending.join("\n\n")
     pending = []
