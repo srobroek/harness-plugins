@@ -9,7 +9,7 @@
 
 import { stableMean, stableSd } from "./numeric.ts"
 import type { CaseMeans } from "./rows.ts"
-import { atMostWithin, exceeds } from "./tolerance.ts"
+import { atMostWithin, exceeds, toleranceFor } from "./tolerance.ts"
 
 export type Direction = "higher" | "lower"
 
@@ -142,6 +142,17 @@ export const hasInterval = (c: Comparison): boolean => Number.isFinite(c.se) && 
 export type PairedDifference = { diff: number; magnitude: number }
 
 /**
+ * Standard deviation of samples whose values come from measurements of magnitude up to `scale`.
+ * A spread within the rounding tolerance of those measurements is rounding, not noise, so it is 0:
+ * differences that are all 0.7 in decimal (70 to 70.7, 30 to 30.7, 110 to 110.7) differ by a few
+ * ULP in binary, and a nonzero spread there would turn a decimal tie into a significant effect.
+ */
+function spreadOf(xs: readonly number[], scale: number): number {
+  const sd = stableSd(xs)
+  return Number.isFinite(sd) && sd <= toleranceFor(scale) ? 0 : sd
+}
+
+/**
  * Mean oriented difference of paired samples, with a Student-t standard error. The comparison's
  * `scale` is derived from the original measurements of the pairs, so it cannot be left out.
  */
@@ -150,7 +161,7 @@ export function pairedComparison(pairs: readonly PairedDifference[]): Comparison
   const scale = maxMagnitude(pairs.map((p) => p.magnitude))
   const n = orientedDiffs.length
   const m = mean(orientedDiffs)
-  const sd = stableSd(orientedDiffs)
+  const sd = spreadOf(orientedDiffs, scale)
   if (n < 2) return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale }
   return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale }
 }
@@ -174,8 +185,8 @@ export function welchComparison(
   if (nA < 2 || nB < 2)
     return { n: Math.min(nA, nB), mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale: scaleOf }
   // Standard errors of the arms, then everything relative to the larger one: no squaring underflows.
-  const seA = stableSd(candidate) / Math.sqrt(nA)
-  const seB = stableSd(reference) / Math.sqrt(nB)
+  const seA = spreadOf(candidate, maxMagnitude(candidate)) / Math.sqrt(nA)
+  const seB = spreadOf(reference, maxMagnitude(reference)) / Math.sqrt(nB)
   const scale = Math.max(seA, seB)
   const n = Math.min(nA, nB)
   if (scale === 0) {

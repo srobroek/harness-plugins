@@ -318,6 +318,31 @@ describe("rounding tolerance at a budget or a minimum effect", () => {
     expect(flat(70.71)).toBe("up")
   })
 
+  test("726b.1: paired gains that are all 0.7 in decimal are flat at a 1% minimum effect with intervals on", () => {
+    const reference: Record<string, { score: number }> = {}
+    const candidate: Record<string, { score: number }> = {}
+    const base = [70, 70, 70, 70, 70, 70, 70, 70, 30, 110]
+    base.forEach((b, i) => {
+      reference[`c${i}`] = { score: b }
+      candidate[`c${i}`] = { score: b + 0.7 }
+    })
+    const verdict = (gain: number) => {
+      for (const [i, b] of base.entries()) candidate[`c${i}`] = { score: b + gain }
+      const cmp = pairedComparison(pairedCaseDifferences("higher", "score", candidate, reference))
+      const r = evaluateTargets([{ name: "t", splits: { all: cmp }, minEffect: 0.01 * 70 }], { alpha: 0.05, intervals: true })
+      return r.ok ? r.targets[0]?.verdict : "refused"
+    }
+    expect(verdict(0.7)).toBe("flat")
+    expect(verdict(0.71)).toBe("up")
+  })
+
+  test("726b.1: a real spread above the rounding of the measurements is kept", () => {
+    const cmp = pairedOf([0.7, 0.7000001, 0.7], 110)
+    expect(cmp.sd).toBeGreaterThan(0)
+    expect(welchComparison("higher", [70.7, 70.7, 70.7], [70, 70, 70]).se).toBe(0)
+    expect(welchComparison("higher", [70.7, 70.70001, 70.7], [70, 70, 70]).se).toBeGreaterThan(0)
+  })
+
   test("paired comparisons carry the largest measurement magnitude", () => {
     const diffs = pairedCaseDifferences("lower", "m", { a: { m: 2.41 }, b: { m: 9 } }, { a: { m: 2.4 }, b: { m: 9 } })
     expect(maxMagnitude(diffs.map((d) => d.magnitude))).toBe(9)

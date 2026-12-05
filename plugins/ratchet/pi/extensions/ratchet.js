@@ -709,12 +709,16 @@ function orient(direction, rawDifference) {
   return direction === "higher" ? rawDifference : 0 - rawDifference;
 }
 var hasInterval = (c) => Number.isFinite(c.se) && Number.isFinite(c.df);
+function spreadOf(xs, scale) {
+  const sd = stableSd(xs);
+  return Number.isFinite(sd) && sd <= toleranceFor(scale) ? 0 : sd;
+}
 function pairedComparison(pairs) {
   const orientedDiffs = pairs.map((p) => p.diff);
   const scale = maxMagnitude(pairs.map((p) => p.magnitude));
   const n = orientedDiffs.length;
   const m = mean(orientedDiffs);
-  const sd = stableSd(orientedDiffs);
+  const sd = spreadOf(orientedDiffs, scale);
   if (n < 2)
     return { n, mean: m, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale };
   return { n, mean: m, sd, se: sd / Math.sqrt(n), df: n - 1, scale };
@@ -728,8 +732,8 @@ function welchComparison(direction, candidate, reference) {
   const scaleOf = maxMagnitude([meanA, meanB]);
   if (nA < 2 || nB < 2)
     return { n: Math.min(nA, nB), mean: diff, sd: Number.NaN, se: Number.NaN, df: Number.NaN, scale: scaleOf };
-  const seA = stableSd(candidate) / Math.sqrt(nA);
-  const seB = stableSd(reference) / Math.sqrt(nB);
+  const seA = spreadOf(candidate, maxMagnitude(candidate)) / Math.sqrt(nA);
+  const seB = spreadOf(reference, maxMagnitude(reference)) / Math.sqrt(nB);
   const scale = Math.max(seA, seB);
   const n = Math.min(nA, nB);
   if (scale === 0) {
