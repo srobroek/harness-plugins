@@ -31,12 +31,12 @@ export class HttpError extends Error {
 
 const AGENT = { "user-agent": "opencode-code-challenge" }
 
-/** Two GETs with the same key send the same request. Header names are case-insensitive, so they are lowercased. */
+/**
+ * Two GETs with the same key send the same request. The key is the headers as `fetch` sends
+ * them: a name is case-insensitive, and two spellings of one name combine into one header.
+ */
 export function requestKey(url: string, headers: Record<string, string>): string {
-  const sorted = Object.entries(headers)
-    .map(([name, value]) => [name.toLowerCase(), value] as const)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  return JSON.stringify([url, sorted])
+  return JSON.stringify([url, [...new Headers(headers)]])
 }
 
 /** JSON over `fetch` with a shared concurrency limit, a per-request timeout, a body cap and the disk cache. */
@@ -132,10 +132,11 @@ export class Http {
   }
 
   private fetchOnce(url: string, headers: Record<string, string>): Promise<Reply> {
-    const key = requestKey(url, headers)
+    const effective = { accept: "application/json", ...AGENT, ...headers }
+    const key = requestKey(url, effective)
     const pending = this.inFlight.get(key)
     if (pending) return pending
-    const started = this.send(url, { headers: { accept: "application/json", ...AGENT, ...headers } }).finally(() => {
+    const started = this.send(url, { headers: effective }).finally(() => {
       this.inFlight.delete(key)
     })
     this.inFlight.set(key, started)

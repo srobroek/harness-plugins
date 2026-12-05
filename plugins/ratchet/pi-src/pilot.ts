@@ -130,7 +130,6 @@ export async function runPilot(opts: PilotOptions): Promise<PilotResult> {
       return known ? { name, knobs: known } : { name, invalid: invalidPreviews[name] ?? "invalid knobs" }
     }),
     maxRounds: config.stop.maxRounds,
-    concurrency: config.concurrency,
     batch: config.batch,
     wallPerExecutionS,
     usdPerExecution,

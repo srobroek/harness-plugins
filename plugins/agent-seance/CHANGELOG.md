@@ -1,3 +1,9 @@
+## agent-seance [1.0.1](https://github.com/srobroek/harness-plugins/compare/agent-seance--v1.0.0...agent-seance--v1.0.1) (2026-12-05)
+
+### Bug Fixes
+
+* **session:** redact ASIA temporary AWS keys and github_pat_ tokens ([#383](https://github.com/srobroek/harness-plugins/issues/383)) ([749e2a1](https://github.com/srobroek/harness-plugins/commit/749e2a1edc7fba1ae0abf2a81fca40877f7a1796))
+
 ## agent-seance [1.0.0](https://github.com/srobroek/harness-plugins/compare/agent-seance--v0.9.0...agent-seance--v1.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES

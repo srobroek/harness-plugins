@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { join } from "node:path"
+import type { Readable } from "node:stream"
 import { embeddedStoreFor, withEmbeddedWriteLock } from "@srobroek/opencode-lib/bd-embedded-write-lock"
 import type { Command, StartOptions, StartResult } from "./spec-start.ts"
 import { payload, startSpec } from "./spec-start.ts"
@@ -69,6 +70,19 @@ export function createdRootOf(created: unknown, formula: string | undefined): st
   if (formula === undefined || mapping === null || typeof mapping !== "object") return undefined
   const id = (mapping as Record<string, unknown>)[formula]
   return typeof id === "string" ? id : undefined
+}
+
+/**
+ * Collects a stream as UTF-8 text. The stream's own decoder carries an incomplete character
+ * from one chunk to the next, so a character split across chunks stays whole.
+ */
+export function captureUtf8(stream: Readable): () => string {
+  let text = ""
+  stream.setEncoding("utf8")
+  stream.on("data", (chunk: string) => {
+    text += chunk
+  })
+  return () => text
 }
 
 export async function runSpecStart(
@@ -150,17 +164,8 @@ export async function runSpecStart(
       timers.clearTimeout(grace)
       signal?.removeEventListener("abort", cancel)
     }
-    let stdout = ""
-    let stderr = ""
-    // One decoder per stream, so a character split across two chunks stays whole.
-    child.stdout.setEncoding("utf8")
-    child.stderr.setEncoding("utf8")
-    child.stdout.on("data", (text: string) => {
-      stdout += text
-    })
-    child.stderr.on("data", (text: string) => {
-      stderr += text
-    })
+    const stdout = captureUtf8(child.stdout)
+    const stderr = captureUtf8(child.stderr)
     child.on("error", (error) => {
       settle()
       reject(error)
@@ -173,7 +178,7 @@ export async function runSpecStart(
         return
       }
       if (code !== 0) {
-        reject(new Error(stderr.trim() || `Beads command exited ${code}; inspect the run before retrying`))
+        reject(new Error(stderr().trim() || `Beads command exited ${code}; inspect the run before retrying`))
         return
       }
       completedSteps.push(step)
@@ -183,7 +188,7 @@ export async function runSpecStart(
       }
       let value: unknown
       try {
-        value = JSON.parse(stdout)
+        value = JSON.parse(stdout())
       } catch {
         reject(new Error("Beads returned invalid JSON; inspect the run before retrying"))
         return

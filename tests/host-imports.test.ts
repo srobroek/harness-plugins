@@ -1,25 +1,22 @@
 import { expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { parse } from "acorn"
 import { readBuild } from "../scripts/build.ts"
 
 // OpenCode 2.2 serves `@opencode/plugin/effect` without `Tool`; a value import of it makes the whole bundle fail to load.
 const plugins = join(import.meta.dir, "..", "plugins")
 const HOST_EFFECT_MODULE = "@opencode/plugin/effect"
 
-/**
- * The names `source` imports from `module` in static import declarations (the imported name, not an alias).
- * Bun's parser prints every declaration the same way, so the quote style and line breaks of the input do not matter.
- */
+/** The names `source` imports from `module` in its import declarations (the imported name, not an alias). */
 export function namesImportedFrom(source: string, module: string): string[] {
-  const printed = new Bun.Transpiler({ loader: "js" }).transformSync(source)
+  const program = parse(source, { ecmaVersion: "latest", sourceType: "module", allowHashBang: true })
   const names: string[] = []
-  for (const declaration of printed.matchAll(/^import\s+([^;]*?)\s+from\s+"([^"]+)";?$/gms)) {
-    if (declaration[2] !== module) continue
-    const braces = /\{([^}]*)\}/.exec(declaration[1] ?? "")?.[1] ?? ""
-    for (const item of braces.split(",")) {
-      const name = item.trim().split(/\s+as\s+/)[0]
-      if (name) names.push(name)
+  for (const statement of program.body) {
+    if (statement.type !== "ImportDeclaration" || statement.source.value !== module) continue
+    for (const specifier of statement.specifiers) {
+      if (specifier.type !== "ImportSpecifier") continue
+      names.push(specifier.imported.type === "Identifier" ? specifier.imported.name : String(specifier.imported.value))
     }
   }
   return names
@@ -40,6 +37,9 @@ test("names are read from either quote style, aliases, several lines and a defau
   expect(from(`import {\n  Effect,\n  Tool as T,\n} from '${HOST_EFFECT_MODULE}'`)).toEqual(["Effect", "Tool"])
   expect(from(`import Plugin, { Tool } from '${HOST_EFFECT_MODULE}'`)).toEqual(["Tool"])
   expect(from(`import * as effect from '${HOST_EFFECT_MODULE}'`)).toEqual([])
+  const help = `const help = \`Usage:\nimport Plugin, { Tool } from '${HOST_EFFECT_MODULE}'\nimport { Tool } from "${HOST_EFFECT_MODULE}"\n\``
+  expect(from(help)).toEqual([])
+  expect(from(`${help}\nimport { Effect } from "${HOST_EFFECT_MODULE}"`)).toEqual(["Effect"])
   expect(from(`import { Tool } from "elsewhere"\nconst note = 'import { Tool } from "${HOST_EFFECT_MODULE}"'`)).toEqual([])
 })
 
