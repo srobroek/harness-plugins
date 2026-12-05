@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, sep } from "node:path"
 import type { ResultRow } from "./engine/rows.ts"
@@ -13,11 +13,23 @@ setDefaultTimeout(30_000)
 
 let root: string
 beforeAll(() => {
-  root = mkdtempSync(join(tmpdir(), "ratchet-runner-"))
+  // realpath: macOS tmpdir() is under /var, a symlink to /private/var, and git reports real paths.
+  root = realpathSync(mkdtempSync(join(tmpdir(), "ratchet-runner-")))
 })
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 let counter = 0
+/** Independent of the code under test: a regression of `procAvailable()` on Linux must fail, not skip. */
+const hostHasProc = existsSync("/proc/self/stat") && existsSync("/proc/self/cwd")
+const hostHasSetsid = Bun.which("setsid") !== null
+/** Signal a group this test started; it may already be gone, which is the only error to ignore. */
+const killGroup = (pgid: number): void => {
+  try {
+    process.kill(-pgid, "SIGKILL")
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e
+  }
+}
 function fresh(): { dir: string; runDir: string; cwd: string } {
   const dir = join(root, `t${counter++}`)
   const runDir = join(dir, "run")
@@ -298,7 +310,7 @@ describe("fresh output per execution", () => {
 
   test("every execution gets its own empty output directory", async () => {
     const t = fresh()
-    const command = `echo "$RATCHET_OUT" >> "$LAUNCH_LOG"; ls "$RATCHET_OUT" | wc -l >> "$LAUNCH_LOG"; echo old > "$RATCHET_OUT/leftover"; echo METRIC m=1`
+    const command = `echo "$RATCHET_OUT" >> "$LAUNCH_LOG"; ls "$RATCHET_OUT" | wc -l | tr -d ' ' >> "$LAUNCH_LOG"; echo old > "$RATCHET_OUT/leftover"; echo METRIC m=1`
     await runMeasurement(config({ ...t, command, reps: 1 }))
     await runMeasurement(config({ ...t, command, reps: 1 }))
     const lines = launches(t.dir)
@@ -1215,17 +1227,30 @@ await runMeasurement({ run: "r1", command: ${JSON.stringify(command)}, runDir: $
     expect(alive(harness)).toBe(true)
 
     const sawAlive: boolean[] = []
-    const result = await runMeasurement(
-      config({
-        ...t,
-        command: "echo METRIC m=1",
-        reps: 1,
-        arms: [{ variant: "v1", cwd: t.cwd, commit: "abc" }],
-        checkout: () => {
-          sawAlive.push(alive(harness))
-        },
-      }),
-    )
+    const next = () =>
+      runMeasurement(
+        config({
+          ...t,
+          command: "echo METRIC m=1",
+          reps: 1,
+          arms: [{ variant: "v1", cwd: t.cwd, commit: "abc" }],
+          checkout: () => {
+            sawAlive.push(alive(harness))
+          },
+        }),
+      )
+    if (!hostHasProc) {
+      // Without /proc the group id cannot be proven to be the recorded harness (README.md, Runner): fail closed.
+      try {
+        await expect(next()).rejects.toThrow("no /proc to prove it is the recorded harness")
+        expect(sawAlive).toEqual([])
+        expect(records(t.runDir)).toHaveLength(1)
+      } finally {
+        killGroup(harness) // the group this test's child started
+      }
+      return
+    }
+    const result = await next()
     expect(sawAlive).toEqual([false])
     expect(records(t.runDir)).toEqual([])
     // The orphan's held-out trace was found although nothing had indexed it, and it still counts after a clean run.
@@ -1245,6 +1270,21 @@ await runMeasurement({ run: "r1", command: ${JSON.stringify(command)}, runDir: $
     mkdirSync(join(t.runDir, ".inflight"), { recursive: true })
     const rec = { owner: { pid: 2_000_000_000 }, pid: leader.pid, startedAt: new Date().toISOString(), attemptDir, variant: "v1", cases: ["x"], rep: 0 }
     writeFileSync(join(t.runDir, ".inflight", "0.json"), JSON.stringify(rec))
+    if (!hostHasProc) {
+      // Without /proc the group id cannot be proven to be the recorded harness (README.md, Runner): fail closed.
+      try {
+        await expect(settleInflight(t.runDir, 200)).rejects.toThrow("no /proc to prove it is the recorded harness")
+        expect(alive(leader.pid)).toBe(true)
+        expect(records(t.runDir)).toEqual(["0.json"])
+      } finally {
+        try {
+          killGroup(leader.pid) // the group this test started
+        } finally {
+          await leader.exited
+        }
+      }
+      return
+    }
     await settleInflight(t.runDir, 200)
     await leader.exited
     expect(alive(leader.pid)).toBe(false)
@@ -1357,7 +1397,8 @@ describe("review round 10: path components, detached helpers", () => {
     ["working directory only", (far) => `(cd "$RATCHET_OUT" && env -i setsid /bin/sh -c 'echo $$ > ${far}; sleep 30' >/dev/null 2>&1 &)`],
   ]
   for (const [name, spawnHelper] of helperCases) {
-    test(`a daemonized helper with its cwd in RATCHET_OUT is stopped before the record goes (${name})`, async () => {
+    // Linux only: finding a helper outside the group needs /proc, and macOS has no setsid (README.md, Runner).
+    test.skipIf(!hostHasProc || !hostHasSetsid)(`a daemonized helper with its cwd in RATCHET_OUT is stopped before the record goes (${name})`, async () => {
       const t = fresh()
       const far = join(t.dir, "far")
       const command = `${spawnHelper(far)}; sleep 0.3; echo METRIC m=1`
@@ -1380,7 +1421,8 @@ describe("review round 10: path components, detached helpers", () => {
     })
   }
 
-  test("recovery stops a marked helper although the recorded group is long gone", async () => {
+  // Linux only: finding a marked helper outside the recorded group needs /proc (README.md, Runner).
+  test.skipIf(!hostHasProc)("recovery stops a marked helper although the recorded group is long gone", async () => {
     const t = fresh()
     const attemptDir = join(t.runDir, "v1", "out", "seg", "0", "0")
     mkdirSync(attemptDir, { recursive: true })
