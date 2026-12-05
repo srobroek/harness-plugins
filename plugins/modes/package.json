@@ -1,6 +1,6 @@
 {
   "name": "modes",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Debug, refactor and concept agents with plan-style mode reminders: root-cause diagnosis in a scratch worktree, behaviour-preserving refactoring, and design iteration.",
   "private": true,
   "type": "module",
