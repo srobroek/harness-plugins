@@ -333,6 +333,8 @@ export async function runPack(
   signal: AbortSignal | undefined,
   deps: PackDeps = {},
 ): Promise<PackResult> {
+  // A call cancelled before it starts prepares nothing and launches nothing.
+  if (signal?.aborted === true) return { ok: false, status: "aborted", text: "repomix was cancelled" }
   const root = deps.root ?? join(tmpdir(), "srobroek", "repomix")
   const now = deps.now?.() ?? Date.now()
   mkdirSync(root, { recursive: true })
@@ -353,6 +355,7 @@ export async function runPack(
     })
   try {
     const argv = packArgv(runner, params, target, config, output)
+    if (signal?.aborted === true) return { ok: false, status: "aborted", text: "repomix was cancelled" }
     const result = await (deps.exec ?? spawnRepomix)(argv, { cwd: run, timeoutMs: params.timeoutSeconds * 1000, signal })
     return interpretPack(result, output, params.style, params.timeoutSeconds, exists)
   } finally {
