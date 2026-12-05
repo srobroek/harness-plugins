@@ -1502,7 +1502,7 @@ var isCleanupStep = (step) => step === "delivery_cleanup" || step.startsWith("de
 function nextAfterCleanup(next, report) {
   return report?.ok === true ? next.filter((step) => !isCleanupStep(step)) : [...next];
 }
-var INSPECT_AND_SAVE = /\binspect\b.*\bsave any changes\b/i;
+var INSPECT_AND_SAVE = /\binspect\b.*\bsave any changes\b/is;
 var NEXT_CLEANUP_LINE = /^next: run delivery_cleanup( .*)? to remove the worktree and the local branch\.$/;
 function textAfterCleanup(text, report) {
   if (report.skipped)

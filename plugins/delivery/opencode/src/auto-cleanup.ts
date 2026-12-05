@@ -106,7 +106,7 @@ export function nextAfterCleanup(next: readonly string[], report: CleanupReport 
 }
 
 /** A note that already tells the operator to inspect the path and save changes in it. */
-const INSPECT_AND_SAVE = /\binspect\b.*\bsave any changes\b/i
+const INSPECT_AND_SAVE = /\binspect\b.*\bsave any changes\b/is
 
 const NEXT_CLEANUP_LINE = /^next: run delivery_cleanup( .*)? to remove the worktree and the local branch\.$/
 

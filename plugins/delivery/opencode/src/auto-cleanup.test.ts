@@ -95,6 +95,14 @@ test("an inline partial-removal report whose notes already carry the inspect-and
   expect(text).not.toContain("does not retry")
 })
 
+test("the inspect-and-save advice is recognised in a note whose path holds a line separator", () => {
+  const path = "/w/a\u2028b"
+  const note = `worktree ${path}: removal attempted and stopped part-way (boom); ${inspectAdvice(path, [" M file.ts"])}`
+  const partWay: CleanupResult = { ...success, partlyRemoved: true, localRefDeleted: false, report: { removed: [], skipped: [note] } }
+  const text = textAfterCleanup("landed", reportFromCleanup(partWay))
+  expect(text.match(/save any changes/gi)).toHaveLength(1)
+})
+
 test.each(["worktree.status", "worktree.operation", "worktree.stash"])("a %s refusal is reported as dirty", (gate) => {
   expect(reportFromCleanup({ ok: false, reason: `${gate}: observed x, expected y` })).toEqual({
     ok: false,
