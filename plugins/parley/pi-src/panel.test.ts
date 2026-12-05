@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import * as piTui from "@earendil-works/pi-tui"
 import type { Question } from "../shared/questions.ts"
 import { type Round, view } from "../shared/rounds.ts"
-import { keyName, newPanelState, type PanelState, ParleyPanel, panelHints, surfaceFrom, type TuiKit, windowRows, windowTop } from "./panel.ts"
+import { fitChrome, keyName, newPanelState, type PanelState, ParleyPanel, panelHints, surfaceFrom, type TuiKit, windowRows, windowTop } from "./panel.ts"
 import { PiParley } from "./session.ts"
 
 /** Raw terminal input, as pi hands it to `handleInput`. */
@@ -428,6 +428,25 @@ describe("windowTop", () => {
     const top = windowTop(40, 6, 0, 10, 30, 20, 2)
     expect(top).toBeLessThanOrEqual(20)
     expect(top + windowRows(40, 6, top, true)).toBeGreaterThanOrEqual(22)
+  })
+})
+
+describe("fitChrome", () => {
+  const chrome = {
+    border: "──",
+    title: ["Parley round 1"],
+    errors: ["! No such file: /a/very/long/", "path/that/wraps/over/", "three/rows.txt"],
+    shortErrors: ["! No such file: /a/very/long/path/that/wraps/over/three/rows.txt"],
+    hints: ["hint one", "hint two"],
+    shortHints: ["hints"],
+  }
+  test("keeps every error row while they fit", () => {
+    expect(fitChrome(12, chrome, 3).tail.slice(0, 3)).toEqual(chrome.errors)
+  })
+  test("a short terminal keeps the error's start, where its reason is", () => {
+    const { tail } = fitChrome(10, chrome, 5)
+    expect(tail[0]).toStartWith("! No such file")
+    expect(tail).not.toContain("three/rows.txt")
   })
 })
 

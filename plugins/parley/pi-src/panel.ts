@@ -146,6 +146,8 @@ export interface Chrome {
   readonly border: string
   readonly title: readonly string[]
   readonly errors: readonly string[]
+  /** The last error on one line from its start, where its reason is, for a terminal too short for `errors`. */
+  readonly shortErrors?: readonly string[]
   readonly hints: readonly string[]
   /** The hints in one short form, for a terminal too short for `hints`. */
   readonly shortHints: readonly string[]
@@ -159,10 +161,11 @@ export interface Chrome {
 export function fitChrome(rows: number, chrome: Chrome, minBody = 3): { head: string[]; tail: string[] } {
   const { border, title, errors, hints, shortHints } = chrome
   const firstTitle = title.slice(0, 1)
-  const lastError = errors.slice(-1)
+  const lastError = chrome.shortErrors ?? errors.slice(-1)
   const levels = [
     { head: [border, ...title, ""], tail: [...errors, "", ...hints, border] },
     { head: [border, ...title], tail: [...errors, ...hints, border] },
+    { head: [border, ...firstTitle], tail: [...errors, ...shortHints, border] },
     { head: [border, ...firstTitle], tail: [...lastError, ...shortHints, border] },
     { head: [...firstTitle], tail: [...lastError, ...shortHints] },
   ]
@@ -672,12 +675,14 @@ export class ParleyPanel implements Component, Focusable {
     const t = this.theme
     const errors: string[] = []
     for (const error of this.#errors) wrapInto(errors)(t.fg("error", `! ${error}`))
+    const last = this.#errors.at(-1)
+    const shortErrors = last === undefined ? [] : [t.fg("error", `! ${last.replace(/\s+/g, " ")}`)]
     const hints: string[] = []
     const shortHints: string[] = []
     if (this.#confirming) {
       wrapInto(hints)(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss · any other key keeps it"))
       wrapInto(shortHints)(t.fg("warning", "Dismiss? y dismiss · other key keeps"))
-      return { errors, hints, shortHints }
+      return { errors, shortErrors, hints, shortHints }
     }
     const editing = this.#editing
     const question = this.#current()
@@ -693,7 +698,7 @@ export class ParleyPanel implements Component, Focusable {
     const parts = text.split(" · ")
     const submit = parts.filter((part) => part.includes("submit"))
     const short = [...submit, ...parts.filter((part) => !part.includes("submit"))].join(" · ")
-    return { errors, hints, shortHints: [t.fg("dim", short)] }
+    return { errors, shortErrors, hints, shortHints: [t.fg("dim", short)] }
   }
 
   #store(width: number, lines: string[]) {

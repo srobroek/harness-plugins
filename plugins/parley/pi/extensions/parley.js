@@ -2544,10 +2544,11 @@ function windowTop(total, room, current, start, end, anchor = -1, span = 1, mark
 function fitChrome(rows, chrome, minBody = 3) {
   const { border, title, errors, hints, shortHints } = chrome;
   const firstTitle = title.slice(0, 1);
-  const lastError = errors.slice(-1);
+  const lastError = chrome.shortErrors ?? errors.slice(-1);
   const levels = [
     { head: [border, ...title, ""], tail: [...errors, "", ...hints, border] },
     { head: [border, ...title], tail: [...errors, ...hints, border] },
+    { head: [border, ...firstTitle], tail: [...errors, ...shortHints, border] },
     { head: [border, ...firstTitle], tail: [...lastError, ...shortHints, border] },
     { head: [...firstTitle], tail: [...lastError, ...shortHints] }
   ];
@@ -3015,12 +3016,14 @@ class ParleyPanel {
     const errors = [];
     for (const error of this.#errors)
       wrapInto(errors)(t.fg("error", `! ${error}`));
+    const last = this.#errors.at(-1);
+    const shortErrors = last === undefined ? [] : [t.fg("error", `! ${last.replace(/\s+/g, " ")}`)];
     const hints = [];
     const shortHints = [];
     if (this.#confirming) {
       wrapInto(hints)(t.fg("warning", "Dismiss this round? The agent gets a cancelled result for every question. y dismiss \xB7 any other key keeps it"));
       wrapInto(shortHints)(t.fg("warning", "Dismiss? y dismiss \xB7 other key keeps"));
-      return { errors, hints, shortHints };
+      return { errors, shortErrors, hints, shortHints };
     }
     const editing = this.#editing;
     const question = this.#current();
@@ -3029,7 +3032,7 @@ class ParleyPanel {
     const parts = text.split(" \xB7 ");
     const submit = parts.filter((part) => part.includes("submit"));
     const short = [...submit, ...parts.filter((part) => !part.includes("submit"))].join(" \xB7 ");
-    return { errors, hints, shortHints: [t.fg("dim", short)] };
+    return { errors, shortErrors, hints, shortHints: [t.fg("dim", short)] };
   }
   #store(width, lines) {
     const fitted = lines.map((line) => this.kit.truncateToWidth(line, width));
