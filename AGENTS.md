@@ -40,6 +40,14 @@
 - A skill records recurring failures in `references/pitfalls.md`; `bun run pitfalls` checks the link and the entry format. A language skill fills every concern of the toolchain spec; `bun run concerns` checks it.
 - Do not inject changing state into the system prompt on every request; it breaks provider prompt caching.
 
+## Guards
+
+This section covers gates, locks, refusals and checks in skills and plugins.
+
+- **Threat model.** Build a guard against honest mistakes and agents that take the wrong action, not against deliberate abuse. Do not try to close every theoretical bypass. A gap that someone must set out to exploit is a nit, not a blocker. Record it in the README as an accepted gap.
+- **Refusal messages.** A refusal names the safe form or the next step. It also tells the agent not to work around the refusal with a wrapper, `eval`, a substitution, another tool or a subagent, and to ask the user when no safe form fits.
+- **Reviews.** When you send a guard to review, give the reviewer this standard.
+
 ## Commits
 
 Conventional Commits. A release is derived from `feat` and `fix` commits under `plugins/<name>/`. Scope is the plugin name, for example `feat(beads): ...`.
