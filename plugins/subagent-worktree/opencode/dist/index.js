@@ -4266,7 +4266,9 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
         return;
       if (status === "replaced")
         throw new Error(`subagent-worktree: ${hold.directory}: ${FENCED_REASON}`);
+      displace(hold.directory);
       reservations.set(hold.directory, { token: hold.token, until: now() + reserveMs });
+      reservedBy.set(key, { directory: hold.directory, token: hold.token });
       const fresh = decideWriterGuard({
         writer: hold.writer,
         directory: hold.directory,

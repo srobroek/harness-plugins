@@ -910,7 +910,10 @@ export function createLanes(
       const status = reservationStatus(reservations.get(hold.directory), now(), hold.token)
       if (status === "held") return
       if (status === "replaced") throw new Error(`subagent-worktree: ${hold.directory}: ${FENCED_REASON}`)
+      // Drop an expired holder's reverse entry, then re-take the slot and restore this call's own, with no await between.
+      displace(hold.directory)
       reservations.set(hold.directory, { token: hold.token, until: now() + reserveMs })
+      reservedBy.set(key, { directory: hold.directory, token: hold.token })
       const fresh = decideWriterGuard({
         writer: hold.writer,
         directory: hold.directory,

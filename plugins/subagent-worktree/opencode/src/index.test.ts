@@ -1744,6 +1744,20 @@ describe("worktree argument", () => {
       await expect(second(setup)).rejects.toThrow(/live writer session ses_fake1/)
     })
 
+    test("a spawn that re-takes its expired slot after another writer came and went still releases it on completion", async () => {
+      let clock = 1_000_000
+      const setup = await start({ now: () => clock })
+      const stuck = await stuckSpawn(setup)
+      clock += 61_000
+      const other = (id: string) => ({ ...call({ agent: "pinned", worktree: "feat" }), id })
+      await setup.fake.fire.tool("execute.before", other("call_2"))
+      await setup.fake.fire.tool("execute.after", { ...completed("ses_fake1"), id: "call_2" })
+      stuck.open()
+      expect(await stuck.outcome).toMatch(/^ses_fake/)
+      await setup.fake.fire.tool("execute.after", completed("ses_fake2"))
+      await expect(setup.fake.fire.tool("execute.before", other("call_3"))).resolves.toBeDefined()
+    })
+
     test("a spawn whose reservation expired is refused when a live writer appeared meanwhile", async () => {
       let clock = 1_000_000
       const setup = await start({ now: () => clock })
