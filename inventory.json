@@ -1521,7 +1521,7 @@
     },
     {
       "name": "find-tools",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "Discover and vet plugins, skills and MCP servers across local inventory, catalogs and public registries, without installing anything.",
       "category": "development",
       "harnesses": {

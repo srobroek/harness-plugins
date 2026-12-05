@@ -1,3 +1,9 @@
+## find-tools [1.0.2](https://github.com/srobroek/harness-plugins/compare/find-tools--v1.0.1...find-tools--v1.0.2) (2026-12-05)
+
+### Bug Fixes
+
+* code-challenge sweep leftovers (agent-reviewer, find-tools, code-challenge, docs, dep-update, tests) ([#379](https://github.com/srobroek/harness-plugins/issues/379)) ([dd3aac7](https://github.com/srobroek/harness-plugins/commit/dd3aac713b3b414588beda2824224a714ed3d83a))
+
 ## find-tools [1.0.1](https://github.com/srobroek/harness-plugins/compare/find-tools--v1.0.0...find-tools--v1.0.1) (2026-12-05)
 
 ### Bug Fixes
