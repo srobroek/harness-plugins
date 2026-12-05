@@ -1,3 +1,9 @@
+## child-gates [1.0.2](https://github.com/srobroek/harness-plugins/compare/child-gates--v1.0.1...child-gates--v1.0.2) (2026-12-05)
+
+### Bug Fixes
+
+* **safety:** retire the safety gates and make child-gate drift advisory ([#293](https://github.com/srobroek/harness-plugins/issues/293)) ([40cc654](https://github.com/srobroek/harness-plugins/commit/40cc65407c87adade0a3687de2fb4a7ff177cb00))
+
 ## child-gates [1.0.1](https://github.com/srobroek/harness-plugins/compare/child-gates--v1.0.0...child-gates--v1.0.1) (2026-12-04)
 
 ### Bug Fixes
