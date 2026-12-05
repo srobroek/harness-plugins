@@ -80,6 +80,16 @@ describe("source isolation", () => {
     expect(report.gaps).toContainEqual({ source: "npm", kind: "unavailable", reason: "not requested" })
   })
 
+  test("an explicit empty sources list searches nothing", async () => {
+    const fetched: string[] = []
+    const report = await scanSources({ query: "x", sources: [] }, { ...deps(), fetchFn: (async (url: unknown) => {
+      fetched.push(String(url))
+      throw new Error("network")
+    }) as unknown as typeof fetch })
+    expect(fetched).toEqual([])
+    expect(report.results.every((r) => r.status === "skipped")).toBe(true)
+  })
+
   test("rejects unknown sources with the valid names", async () => {
     await expect(scanSources({ query: "x", sources: ["discover"] }, deps())).rejects.toThrow(
       `Unknown source: discover. Valid sources: ${SOURCES.join(", ")}`,
