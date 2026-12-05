@@ -188,6 +188,9 @@ describe("createSliceProblems", () => {
     ["a zero slice", "bd create t -l rc.0,release:1.0.0", "malformed slice label rc.0"],
     ["a leading-zero slice on a chore", "bd create t -t chore -l rc.01", "malformed slice label rc.01"],
     ["a named slice on a child", "bd create t --parent p --no-inherit-labels -l rc.x", "malformed slice label rc.x"],
+    // The advisory shares preflight's grammar on purpose: one label set is valid everywhere.
+    ["a slice above the 9999 cap", "bd create t -l rc.10000,release:1.0.0", "malformed slice label rc.10000"],
+    ["a version component over six digits", "bd create t -l rc.1,release:1000000.0.0", "malformed release label release:1000000.0.0"],
     ["a task whose description looks like a selector", "bd create t --description --global", "needs its slice"],
     ["an unpaired slice through --label", "bd create t --label rc.1", "rc.1 needs a release:X.Y.Z label"],
     ["two distinct slices across repeated flags", "bd create t -l rc.1 -l rc.2 -l release:3.0.0", "more than one slice label"],

@@ -43,7 +43,9 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    - an epic, feature, bug or task with no parent and no `rc.N,release:X.Y.Z` or
      `release:backlog` labels
    - a cut bead (metadata `release_cut`) with an `rc.N` label or no `release:X.Y.Z`
-   - a malformed or deprecated release label
+   - a malformed or deprecated release label. The advisory and the `release-slices`
+     preflight check share one grammar, so a slice above `rc.9999` or a version part
+     longer than six digits is malformed in both
 
    The advisory covers only plain literal `bd create` forms. The full check is the
    `release-slices` preflight check, which runs on beads after creation. The advisory skips
