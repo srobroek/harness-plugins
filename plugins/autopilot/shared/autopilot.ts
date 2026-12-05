@@ -56,6 +56,7 @@ import {
   type ReviewResolution,
   readPointer,
   resolveReview,
+  reviewerToInterrupt,
   reviewMetadata,
   reviewPointerKey,
   reviewPointerPrefix,
@@ -177,6 +178,14 @@ export function stoppedPrompt(reason: string, stopped: Record<string, unknown>):
 function withClosingPrompt(stopped: Record<string, unknown>): Record<string, unknown> {
   if (stopped.done !== true) return stopped
   return { ...stopped, prompt: stoppedPrompt(typeof stopped.stopped === "string" ? stopped.stopped : "stop requested", stopped) }
+}
+
+/** How many stop attempts in a row may fail with the same error before the run's ticks stop retrying it. */
+export const MAX_STOP_FAILURES = 3
+
+/** What the lead gets once the ticks give up on a stop: it did not finish, and only a manual `stop` retries it now. */
+export function stopFailedPrompt(runId: string, attempts: number, error: string): string {
+  return `Autopilot stop failed for run ${runId}: ${attempts} attempts in a row failed with: ${error}. The run is still stopping and its hooks stay armed; the plugin logged a blocker and its ticks no longer retry the stop. Fix the ledger or the run files, then call autopilot_status with action "stop" to finish the stop.`
 }
 
 /** The `id` of the JSON object in `bd ... --json` output, or `undefined`. */
@@ -363,6 +372,8 @@ export class Autopilot {
   readonly #storageIssues = new Map<string, Map<string, string>>()
   /** The in-memory `--allow merge` grants for delivery_land, by the session that started the run. */
   readonly #landGrants = new Map<string, LandGrant>()
+  /** Consecutive failed stop attempts by run, with the error they share; `gaveUp` once the ticks stopped retrying. */
+  readonly #stopFailures = new Map<string, { error: string; count: number; gaveUp: boolean }>()
 
   constructor(
     readonly host: AutopilotHost,
@@ -855,7 +866,7 @@ export class Autopilot {
     if (state.phase === "stopped") return { done: true, stopped: state.stopReason, summary: dir.summaryPath }
     if (state.phase === "stopping") {
       const finished = await this.#finishStop(dir, state)
-      return action === "tick" ? withClosingPrompt(finished) : finished
+      return action === "tick" ? this.#tickStop(finished) : finished
     }
     if (action === "stop") return this.#beginStop(dir, state, input.reason ?? "stop requested")
     if (action === "fallback") {
@@ -897,10 +908,20 @@ export class Autopilot {
   /**
    * The tick that decides a stop carries it out: the journal cursor it just saved has consumed the signal, so a stop
    * left to the model's next call could be lost. A stop that does not finish stays `stopping` and the result has no
-   * `done`, so the scheduler keeps ticking and the next tick retries.
+   * `done` (until {@link #tickStop} gives up), so the scheduler keeps ticking and the next tick retries.
    */
   async #stopFromTick(dir: RunDir, state: RunState, reason: string): Promise<Record<string, unknown>> {
-    return withClosingPrompt(await this.#beginStop(dir, state, reason))
+    return this.#tickStop(await this.#beginStop(dir, state, reason))
+  }
+
+  /**
+   * A tick's answer to a stop attempt: the closing prompt when it finished, and `done` once the stop has failed
+   * {@link MAX_STOP_FAILURES} times in a row with the same error, so a ledger that stays unwritable does not wake the
+   * lead every tick forever. That `done` ends the ticks, not the stop: the run stays `stopping`.
+   */
+  #tickStop(finished: Record<string, unknown>): Record<string, unknown> {
+    if (finished.done === true) return withClosingPrompt(finished)
+    return finished.stopFailed === true ? { ...finished, done: true } : finished
   }
 
   async #armRun(dir: RunDir, state: RunState, input: StatusInput, owned: boolean): Promise<Record<string, unknown>> {
@@ -1172,12 +1193,39 @@ export class Autopilot {
   }
 
   /**
+   * One stop attempt ({@link #writeStopArtifacts}), counted: a finished stop clears the count, and a failure adds to it
+   * while the error stays the same. At {@link MAX_STOP_FAILURES} the plugin journals a blocker once and gives up on
+   * retrying from ticks; from then on a failed attempt carries `stopFailed` and {@link stopFailedPrompt}, never a claim
+   * that the stop finished, and a manual `stop` still retries.
+   */
+  async #finishStop(dir: RunDir, stopping: RunState): Promise<Record<string, unknown>> {
+    const result = await this.#writeStopArtifacts(dir, stopping)
+    if (result.done === true) {
+      this.#stopFailures.delete(dir.runId)
+      return result
+    }
+    const error = String(result.error ?? "the stop did not finish")
+    const previous = this.#stopFailures.get(dir.runId)
+    const failure = { error, count: previous?.error === error ? previous.count + 1 : 1, gaveUp: previous?.gaveUp === true }
+    if (!failure.gaveUp && failure.count >= MAX_STOP_FAILURES) {
+      failure.gaveUp = true
+      try {
+        dir.append({ ts: new Date(this.#now()).toISOString(), type: "blocker", summary: `the stop failed ${failure.count} times in a row and its ticks no longer retry it: ${error}`.slice(0, 300), parked: true })
+      } catch (appendError) {
+        this.#warn("could not journal a stop that failed", { run: dir.runId, error: errorText(appendError) })
+      }
+    }
+    this.#stopFailures.set(dir.runId, failure)
+    return failure.gaveUp ? { ...result, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, error) } : result
+  }
+
+  /**
    * Write whichever stop artifacts are missing, recording each in the state as it lands, and move
    * to `stopped` only when `summary.md` and the handoff bead both exist. A failure leaves the run
    * `stopping`; the next tick, status or stop call resumes here. The handoff bead is looked up by
    * its title before it is created, so a create whose state write failed is never repeated.
    */
-  async #finishStop(dir: RunDir, stopping: RunState): Promise<Record<string, unknown>> {
+  async #writeStopArtifacts(dir: RunDir, stopping: RunState): Promise<Record<string, unknown>> {
     let state = stopping
     const progress = state.stop ?? { journalLength: dir.journal().length, summary: false }
     const journal = dir.journal().slice(0, progress.journalLength)
@@ -1622,22 +1670,38 @@ export class Autopilot {
     const nonce = randomUUID()
     const prompt = buildReviewPrompt({ pr, sha, dir: exported.dir, manifestHash, nonce, delimiter, diff })
 
-    // Create, record and prompt the reviewer inside the run's critical section, where a stop or a resume also runs: either
-    // the pointer exists when that stop interrupts the lead's reviewers, or the launch sees the stop and starts nothing.
+    return this.#launchReviewer({ reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir: exported.dir })
+  }
+
+  /**
+   * Why a review launch for `lead` may not go on, or `undefined` when the run is still running, not stop-requested,
+   * bound to `lead` and armed. It takes the run lock only for this check, never across a host call, so a stalled create
+   * or prompt cannot hold up a stop or a tick. A lock that cannot be taken or a state that cannot be read blocks.
+   */
+  async #launchBlocked(dir: RunDir, lead: string): Promise<string | undefined> {
     try {
-      return await this.#exclusive(dir, () => this.#launchReviewer({ reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir: exported.dir }))
+      return await this.#exclusive(dir, async () => {
+        const current = dir.readState()
+        const running = current?.phase === "running" && current.stopRequested !== true && current.sessionID === lead && this.armed.get(lead)?.runId === dir.runId
+        return running ? undefined : "the run stopped or moved to another session"
+      })
     } catch (error) {
-      if (error instanceof RunLockBusy) return `refused: run lock busy (${error.message}); start the review again`
+      if (error instanceof RunLockBusy) return `the run lock is busy (${error.message})`
+      if (error instanceof RunFileError) return `the run state could not be read (${error.message})`
       throw error
     }
   }
 
-  /** The last step of a review start, run under the run lock: re-checks the run is still this lead's, then creates the reviewer, stores its pointer and prompts it. */
+  /**
+   * The last step of a review start: create the reviewer, store its pointer and prompt it, checking the run under the
+   * lock ({@link #launchBlocked}) before the create, after it, and after the prompt. A stop that lands while the create
+   * runs gets the new reviewer interrupted and never prompted. The pointer is stored before the prompt, so a stop whose
+   * sweep runs after the second check finds the reviewer; one that lands during the prompt is caught by the third check.
+   */
   async #launchReviewer(input: { reviews: ReviewHost; lead: string; dir: RunDir; hold: { keep: boolean }; pr: string; sha: string; cwd: string; nonce: string; prompt: string; manifestHash: string; exportDir: string }): Promise<string> {
     const { reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir } = input
-    const current = dir.readState()
-    if (current?.phase !== "running" || current.stopRequested === true || current.sessionID !== lead || this.armed.get(lead)?.runId !== dir.runId)
-      return "refused: the run stopped or moved to another session while the review was prepared; no reviewer was started"
+    const before = await this.#launchBlocked(dir, lead)
+    if (before !== undefined) return `refused: ${before} while the review was prepared; no reviewer was started`
     const key = reviewPointerKey(lead, pr, sha)
     const child = await reviews
       .create({
@@ -1668,6 +1732,20 @@ export class Autopilot {
       }
       return `refused: ${reason}`
     }
+    const interrupt = (why: string) =>
+      reviews.interrupt(child.id).then(
+        () => true,
+        (error: unknown) => {
+          this.#journalIssue(dir, `could not interrupt the reviewer ${child.id} of #${pr} at ${sha} (${why}): ${errorText(error)}`)
+          return false
+        },
+      )
+    const created = await this.#launchBlocked(dir, lead)
+    if (created !== undefined) {
+      // Nothing was stored for it, so no stop sweep can see it: interrupt it here and never prompt it.
+      if (!(await interrupt(created))) hold.keep = true
+      return abandon(`${created} while the reviewer was created; it was interrupted and not prompted`)
+    }
     try {
       await this.host.storage.set(key, pointer)
     } catch (error) {
@@ -1680,6 +1758,13 @@ export class Autopilot {
       await reviews.prompt({ sessionID: child.id, text: prompt, metadata: reviewMetadata(pointer) })
     } catch (error) {
       return abandon(`could not prompt the reviewer (${errorText(error)})`)
+    }
+    const prompted = await this.#launchBlocked(dir, lead)
+    if (prompted !== undefined) {
+      // The reviewer was prompted, so its pointer and the claim stay: this head was reviewed, and its review is void.
+      hold.keep = true
+      await interrupt(prompted)
+      return `refused: ${prompted} while the reviewer was prompted; it was interrupted`
     }
     return JSON.stringify({ started: true, session: child.id, pr, sha, manifestHash, note: "returns at once; autopilot_status reports the verdict under reviews" })
   }
@@ -1708,9 +1793,10 @@ export class Autopilot {
   }
 
   /**
-   * Interrupt every reviewer `lead` started that is still running. The run stops polling a lead's pointers when it
-   * stops or moves to another session, and nothing else would enforce their deadline. Past-deadline reviewers are
-   * settled by {@link #resolvePointer}; a failed interrupt is journaled, since the reviewer then keeps running.
+   * Interrupt every reviewer `lead` started that may still run. The run stops polling a lead's pointers when it stops or
+   * moves to another session, and nothing else would enforce their deadline. Which ones is decided by
+   * {@link reviewerToInterrupt} from the pointer and the host's record, not the transcript, so a reviewer whose
+   * transcript cannot be read is interrupted too. A failed interrupt is journaled, since the reviewer then keeps running.
    */
   async #interruptReviews(dir: RunDir, lead: string): Promise<void> {
     const reviews = this.host.reviews
@@ -1721,7 +1807,9 @@ export class Autopilot {
     for (const entry of scanned) {
       const [pr, sha] = entry.key.slice(prefix.length).split("@")
       const pointer = pr === undefined || sha === undefined ? undefined : readPointer(entry.value, pr, sha)
-      if (pointer === undefined || (await this.#resolvePointer(lead, pointer)).state !== "pending") continue
+      if (pointer === undefined) continue
+      const session = await reviews.info(pointer.session).catch(() => undefined)
+      if (!reviewerToInterrupt({ pointer, lead, session })) continue
       await reviews.interrupt(pointer.session).catch((error: unknown) => this.#journalIssue(dir, `could not interrupt the reviewer ${pointer.session} of #${pr} at ${sha}: ${errorText(error)}`))
     }
   }

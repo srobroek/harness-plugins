@@ -106,6 +106,9 @@ run to `stopping`, and the plugin then writes
 `stopping`. The next tick or status call retries the missing one. The plugin
 looks up the handoff bead by title before it creates one, so it never creates
 two. When that lookup fails, the plugin creates nothing and retries later.
+A stop can fail three times in a row with the same error. The plugin then logs
+a blocker and ends the ticks with a "stop failed" prompt to the lead. The run
+stays `stopping` with its hooks armed until a manual `stop` call finishes it.
 
 ## Tools
 

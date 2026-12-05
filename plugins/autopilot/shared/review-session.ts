@@ -113,6 +113,22 @@ const sameMetadata = (metadata: Record<string, unknown> | undefined, expected: R
 const voided = (reason: string): ReviewResolution => ({ state: "void", reason })
 
 /**
+ * Whether a stop or a move to another session must interrupt the reviewer `pointer` names. It rests on the pointer and
+ * the host's record of the session, never on the transcript or the verdict, so a reviewer whose transcript cannot be
+ * read is still interrupted. Only a record that shows another session (id, parent, agent or metadata differ) or a
+ * reviewer the host already ended (`failed`, `interrupted`) is left alone; an unreadable record is interrupted, since
+ * the pointer names a session the plugin created.
+ */
+export function reviewerToInterrupt(input: { pointer: ReviewPointer; lead: string; session: unknown }): boolean {
+  const { pointer, lead } = input
+  const session = record(input.session)
+  if (session === undefined) return true
+  if (session.id !== pointer.session || session.parentID !== lead || session.agent !== REVIEW_AGENT) return false
+  if (!sameMetadata(record(session.metadata), reviewMetadata(pointer))) return false
+  return session.outcome !== "failed" && session.outcome !== "interrupted"
+}
+
+/**
  * What the host's record of the reviewer says. `session` is `session.get` of the child and
  * `messages` is `session.context` of it. The review resolves to a verdict only when the child is the
  * one the plugin created for this lead (parent, agent, metadata, id), the transcript holds exactly

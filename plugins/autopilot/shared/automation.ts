@@ -34,9 +34,9 @@ export type AutomationRequest = {
 
 /**
  * The `tools.opencode.automation_create` input for a run bound to `binding`. It has no expiry: only a tick that
- * returns `done` ends it, and a tick returns `done` only once the run stopped or the tick went stale. A fixed expiry
- * past the deadline would cut off the retries of a stop that has not finished, leaving the run `stopping` with its
- * hooks armed.
+ * returns `done` ends it. A tick returns `done` once the run stopped, the tick went stale, or the stop failed
+ * `MAX_STOP_FAILURES` times in a row with the same error. A fixed expiry past the deadline would cut off the retries
+ * of a stop that has not finished, leaving the run `stopping` with its hooks armed.
  */
 export function automationRequest(runId: string, binding: TickBinding): AutomationRequest {
   return {

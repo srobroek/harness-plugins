@@ -2990,6 +2990,17 @@ function replyText(message) {
 }
 var sameMetadata = (metadata, expected) => metadata !== undefined && Object.entries(expected).every(([key, value]) => metadata[key] === value);
 var voided = (reason) => ({ state: "void", reason });
+function reviewerToInterrupt(input) {
+  const { pointer, lead } = input;
+  const session = record(input.session);
+  if (session === undefined)
+    return true;
+  if (session.id !== pointer.session || session.parentID !== lead || session.agent !== REVIEW_AGENT)
+    return false;
+  if (!sameMetadata(record(session.metadata), reviewMetadata(pointer)))
+    return false;
+  return session.outcome !== "failed" && session.outcome !== "interrupted";
+}
 function resolveReview(input) {
   const { pointer, lead, now } = input;
   const session = record(input.session);
@@ -3567,6 +3578,10 @@ function withClosingPrompt(stopped) {
     return stopped;
   return { ...stopped, prompt: stoppedPrompt(typeof stopped.stopped === "string" ? stopped.stopped : "stop requested", stopped) };
 }
+var MAX_STOP_FAILURES = 3;
+function stopFailedPrompt(runId, attempts, error) {
+  return `Autopilot stop failed for run ${runId}: ${attempts} attempts in a row failed with: ${error}. The run is still stopping and its hooks stay armed; the plugin logged a blocker and its ticks no longer retry the stop. Fix the ledger or the run files, then call autopilot_status with action "stop" to finish the stop.`;
+}
 function parseId(stdout) {
   try {
     const value = JSON.parse(stdout.slice(Math.max(0, stdout.indexOf("{"))));
@@ -3712,6 +3727,7 @@ class Autopilot {
   #reported = new Set;
   #storageIssues = new Map;
   #landGrants = new Map;
+  #stopFailures = new Map;
   constructor(host, deps = {}) {
     this.host = host;
     this.#run = deps.run ?? runCommand;
@@ -4142,7 +4158,7 @@ class Autopilot {
       return { done: true, stopped: state.stopReason, summary: dir.summaryPath };
     if (state.phase === "stopping") {
       const finished = await this.#finishStop(dir, state);
-      return action === "tick" ? withClosingPrompt(finished) : finished;
+      return action === "tick" ? this.#tickStop(finished) : finished;
     }
     if (action === "stop")
       return this.#beginStop(dir, state, input.reason ?? "stop requested");
@@ -4184,7 +4200,12 @@ class Autopilot {
     return { ...out, prompt: tickPrompt(result) };
   }
   async#stopFromTick(dir, state, reason) {
-    return withClosingPrompt(await this.#beginStop(dir, state, reason));
+    return this.#tickStop(await this.#beginStop(dir, state, reason));
+  }
+  #tickStop(finished) {
+    if (finished.done === true)
+      return withClosingPrompt(finished);
+    return finished.stopFailed === true ? { ...finished, done: true } : finished;
   }
   async#armRun(dir, state, input, owned) {
     const timer = this.host.profile.ticks === "timer";
@@ -4427,6 +4448,26 @@ class Autopilot {
     return this.#finishStop(dir, stopping);
   }
   async#finishStop(dir, stopping) {
+    const result = await this.#writeStopArtifacts(dir, stopping);
+    if (result.done === true) {
+      this.#stopFailures.delete(dir.runId);
+      return result;
+    }
+    const error = String(result.error ?? "the stop did not finish");
+    const previous = this.#stopFailures.get(dir.runId);
+    const failure = { error, count: previous?.error === error ? previous.count + 1 : 1, gaveUp: previous?.gaveUp === true };
+    if (!failure.gaveUp && failure.count >= MAX_STOP_FAILURES) {
+      failure.gaveUp = true;
+      try {
+        dir.append({ ts: new Date(this.#now()).toISOString(), type: "blocker", summary: `the stop failed ${failure.count} times in a row and its ticks no longer retry it: ${error}`.slice(0, 300), parked: true });
+      } catch (appendError) {
+        this.#warn("could not journal a stop that failed", { run: dir.runId, error: errorText(appendError) });
+      }
+    }
+    this.#stopFailures.set(dir.runId, failure);
+    return failure.gaveUp ? { ...result, stopFailed: true, attempts: failure.count, prompt: stopFailedPrompt(dir.runId, failure.count, error) } : result;
+  }
+  async#writeStopArtifacts(dir, stopping) {
     let state = stopping;
     const progress = state.stop ?? { journalLength: dir.journal().length, summary: false };
     const journal = dir.journal().slice(0, progress.journalLength);
@@ -4842,19 +4883,28 @@ class Autopilot {
       return "refused: the diff contains the prompt delimiter; start again";
     const nonce = randomUUID5();
     const prompt = buildReviewPrompt({ pr, sha, dir: exported.dir, manifestHash, nonce, delimiter, diff });
+    return this.#launchReviewer({ reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir: exported.dir });
+  }
+  async#launchBlocked(dir, lead) {
     try {
-      return await this.#exclusive(dir, () => this.#launchReviewer({ reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir: exported.dir }));
+      return await this.#exclusive(dir, async () => {
+        const current = dir.readState();
+        const running = current?.phase === "running" && current.stopRequested !== true && current.sessionID === lead && this.armed.get(lead)?.runId === dir.runId;
+        return running ? undefined : "the run stopped or moved to another session";
+      });
     } catch (error) {
       if (error instanceof RunLockBusy)
-        return `refused: run lock busy (${error.message}); start the review again`;
+        return `the run lock is busy (${error.message})`;
+      if (error instanceof RunFileError)
+        return `the run state could not be read (${error.message})`;
       throw error;
     }
   }
   async#launchReviewer(input) {
     const { reviews, lead, dir, hold, pr, sha, cwd, nonce, prompt, manifestHash, exportDir } = input;
-    const current = dir.readState();
-    if (current?.phase !== "running" || current.stopRequested === true || current.sessionID !== lead || this.armed.get(lead)?.runId !== dir.runId)
-      return "refused: the run stopped or moved to another session while the review was prepared; no reviewer was started";
+    const before = await this.#launchBlocked(dir, lead);
+    if (before !== undefined)
+      return `refused: ${before} while the review was prepared; no reviewer was started`;
     const key = reviewPointerKey(lead, pr, sha);
     const child = await reviews.create({
       parentID: lead,
@@ -4877,6 +4927,16 @@ class Autopilot {
       }
       return `refused: ${reason}`;
     };
+    const interrupt = (why) => reviews.interrupt(child.id).then(() => true, (error) => {
+      this.#journalIssue(dir, `could not interrupt the reviewer ${child.id} of #${pr} at ${sha} (${why}): ${errorText(error)}`);
+      return false;
+    });
+    const created = await this.#launchBlocked(dir, lead);
+    if (created !== undefined) {
+      if (!await interrupt(created))
+        hold.keep = true;
+      return abandon(`${created} while the reviewer was created; it was interrupted and not prompted`);
+    }
     try {
       await this.host.storage.set(key, pointer);
     } catch (error) {
@@ -4889,6 +4949,12 @@ class Autopilot {
       await reviews.prompt({ sessionID: child.id, text: prompt, metadata: reviewMetadata(pointer) });
     } catch (error) {
       return abandon(`could not prompt the reviewer (${errorText(error)})`);
+    }
+    const prompted = await this.#launchBlocked(dir, lead);
+    if (prompted !== undefined) {
+      hold.keep = true;
+      await interrupt(prompted);
+      return `refused: ${prompted} while the reviewer was prompted; it was interrupted`;
     }
     return JSON.stringify({ started: true, session: child.id, pr, sha, manifestHash, note: "returns at once; autopilot_status reports the verdict under reviews" });
   }
@@ -4929,7 +4995,12 @@ class Autopilot {
     for (const entry of scanned) {
       const [pr, sha] = entry.key.slice(prefix.length).split("@");
       const pointer = pr === undefined || sha === undefined ? undefined : readPointer(entry.value, pr, sha);
-      if (pointer === undefined || (await this.#resolvePointer(lead, pointer)).state !== "pending")
+      if (pointer === undefined)
+        continue;
+      const session = await reviews.info(pointer.session).catch(() => {
+        return;
+      });
+      if (!reviewerToInterrupt({ pointer, lead, session }))
         continue;
       await reviews.interrupt(pointer.session).catch((error) => this.#journalIssue(dir, `could not interrupt the reviewer ${pointer.session} of #${pr} at ${sha}: ${errorText(error)}`));
     }
