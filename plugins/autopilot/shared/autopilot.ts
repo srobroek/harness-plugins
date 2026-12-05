@@ -718,6 +718,8 @@ export class Autopilot {
           // A resumed run's grants come from its state file, so they never cover delivery_land.
           this.#landGrants.delete(sessionID)
           await this.#arm(sessionID, { runId: state.runId, root })
+          // The run no longer polls the reviewers of the session it leaves, so none may be left running unchecked.
+          if (state.sessionID !== sessionID) await this.#interruptReviews(dir, state.sessionID)
           return { ok: true, state: resumed, ...(state.tick.automationId ? { previous: state.tick.automationId } : {}) }
         })
         if (!bound.ok) return bound.message
@@ -1199,6 +1201,7 @@ export class Autopilot {
       }
       state = await dir.writeState(state, { ...state, stop: { ...(state.stop ?? progress), summary: true, handoff } })
     }
+    await this.#interruptReviews(dir, state.sessionID)
     const stopped = await dir.writeState(state, { ...state, phase: "stopped" })
     await this.#disarm(stopped.sessionID)
     return {
@@ -1672,8 +1675,31 @@ export class Autopilot {
     const [session, messages] = await Promise.all([reviews.info(pointer.session).catch(() => undefined), this.host.messages(pointer.session).catch(() => undefined)])
     const resolution = resolveReview({ pointer, lead, session, messages, now: this.#now() })
     if (resolution.state !== "expired") return resolution
-    await reviews.interrupt(pointer.session).catch((error: unknown) => this.#warn("could not interrupt a reviewer past its deadline", { error: errorText(error) }))
-    return { state: "void", reason: "the reviewer passed its deadline and was interrupted" }
+    const failure = await reviews.interrupt(pointer.session).then(
+      () => undefined,
+      (error: unknown) => errorText(error),
+    )
+    if (failure !== undefined) this.#warn("could not interrupt a reviewer past its deadline", { error: failure })
+    return { state: "void", reason: failure === undefined ? "the reviewer passed its deadline and was interrupted" : `the reviewer passed its deadline; interrupting it failed (${failure})` }
+  }
+
+  /**
+   * Interrupt every reviewer `lead` started that is still running. The run stops polling a lead's pointers when it
+   * stops or moves to another session, and nothing else would enforce their deadline. Past-deadline reviewers are
+   * settled by {@link #resolvePointer}; a failed interrupt is journaled, since the reviewer then keeps running.
+   */
+  async #interruptReviews(dir: RunDir, lead: string): Promise<void> {
+    const reviews = this.host.reviews
+    if (reviews === undefined) return
+    const prefix = reviewPointerPrefix(lead)
+    const scanned = await this.#scanAll(dir, prefix)
+    if (scanned === undefined) return
+    for (const entry of scanned) {
+      const [pr, sha] = entry.key.slice(prefix.length).split("@")
+      const pointer = pr === undefined || sha === undefined ? undefined : readPointer(entry.value, pr, sha)
+      if (pointer === undefined || (await this.#resolvePointer(lead, pointer)).state !== "pending") continue
+      await reviews.interrupt(pointer.session).catch((error: unknown) => this.#journalIssue(dir, `could not interrupt the reviewer ${pointer.session} of #${pr} at ${sha}: ${errorText(error)}`))
+    }
   }
 
   /**

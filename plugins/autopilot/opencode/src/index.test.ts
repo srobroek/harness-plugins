@@ -1041,6 +1041,50 @@ describe("/autopilot resume preconditions", () => {
   })
 })
 
+describe("reviewers whose run stops polling them", () => {
+  /** A reviewer the plugin started for `lead` that has not answered; `at` is when its review began. */
+  function seedReviewer(lead: string, n: string, at = NOW): string {
+    const sha = n.padStart(40, "0")
+    const session = `ses_rev${n}`
+    fake.sessions.set(session, { id: session, parentID: lead, agent: "code-reviewer", metadata: { source: "autopilot", pr: "5", sha, nonce: "n" } })
+    fake.storage.set(`review-session/${lead}/5@${sha}`, { pr: "5", sha, session, nonce: "n", promptHash: "a".repeat(64), manifestHash: "b".repeat(64), at })
+    return session
+  }
+  const interrupted = () => fake.calls.filter((call) => call.method === "session.interrupt").map((call) => (call.input as { sessionID: string }).sessionID)
+
+  test("a stop interrupts the reviewers still running, since nothing polls their deadline afterwards", async () => {
+    await armed({ allow: ["self-review"] })
+    const session = seedReviewer("ses_lead", "1")
+    expect(await status({ action: "stop", reason: "done" })).toMatchObject({ done: true })
+    expect(interrupted()).toEqual([session])
+  })
+
+  test("a resume under another session interrupts the reviewers of the session it leaves", async () => {
+    await armed({ allow: ["self-review"] })
+    const session = seedReviewer("ses_lead", "1")
+    expect(await command("resume", "ses_other")).toContain("resumed in this session")
+    expect(interrupted()).toEqual([session])
+  })
+
+  test("a resume in the run's own session leaves its reviewers running", async () => {
+    await armed({ allow: ["self-review"] })
+    seedReviewer("ses_lead", "1")
+    await command("resume", "ses_lead")
+    expect(interrupted()).toEqual([])
+  })
+
+  test("a reviewer past its deadline that cannot be interrupted is not reported as interrupted", async () => {
+    await armed({ allow: ["self-review"] })
+    seedReviewer("ses_lead", "1", NOW - 31 * 60_000)
+    const session = fake.context.session as unknown as { interrupt: (input: unknown) => Promise<unknown> }
+    session.interrupt = async () => {
+      throw new Error("host refused")
+    }
+    const { reviews } = await status({ action: "status" })
+    expect(reviews).toEqual([expect.objectContaining({ state: "void", reason: expect.stringContaining("interrupting it failed") })])
+  })
+})
+
 describe("fallback tick", () => {
   type Timer = { callback: () => void; cleared: boolean }
   const timers: Timer[] = []

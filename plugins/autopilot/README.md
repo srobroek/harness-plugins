@@ -287,7 +287,9 @@ when its diff is empty or its changed-file count differs from the `changed_files
 that GitHub reports (a rename counts once, as `git diff --name-status -M`
 lists it). Each status call resolves the newest 20 reviews and the next 25
 pointers after a cursor kept in plugin storage, so every deadline is enforced
-over successive calls. Before any reviewer
+over successive calls. A stop, or a resume under another session, interrupts
+the reviewers that are still running, since nothing polls their deadline after
+that. Before any reviewer
 exists the call creates claim files (`pr-<pr>@<sha>` and `head-<sha>`) in
 `<git common dir>/opencode-scratch/autopilot/review-claims/`, with the same
 create-exclusive link the run state uses. They are released only when the start

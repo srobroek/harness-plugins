@@ -3872,6 +3872,8 @@ class Autopilot {
           const resumed = await dir.writeState(state, { ...state, sessionID, phase: "running", tick: { kind: timer ? "fallback" : "none", token: randomUUID5() } });
           this.#landGrants.delete(sessionID);
           await this.#arm(sessionID, { runId: state.runId, root });
+          if (state.sessionID !== sessionID)
+            await this.#interruptReviews(dir, state.sessionID);
           return { ok: true, state: resumed, ...state.tick.automationId ? { previous: state.tick.automationId } : {} };
         });
         if (!bound.ok)
@@ -4311,6 +4313,7 @@ class Autopilot {
       }
       state = await dir.writeState(state, { ...state, stop: { ...state.stop ?? progress, summary: true, handoff } });
     }
+    await this.#interruptReviews(dir, state.sessionID);
     const stopped = await dir.writeState(state, { ...state, phase: "stopped" });
     await this.#disarm(stopped.sessionID);
     return {
@@ -4749,8 +4752,28 @@ class Autopilot {
     const resolution = resolveReview({ pointer, lead, session, messages, now: this.#now() });
     if (resolution.state !== "expired")
       return resolution;
-    await reviews.interrupt(pointer.session).catch((error) => this.#warn("could not interrupt a reviewer past its deadline", { error: errorText(error) }));
-    return { state: "void", reason: "the reviewer passed its deadline and was interrupted" };
+    const failure = await reviews.interrupt(pointer.session).then(() => {
+      return;
+    }, (error) => errorText(error));
+    if (failure !== undefined)
+      this.#warn("could not interrupt a reviewer past its deadline", { error: failure });
+    return { state: "void", reason: failure === undefined ? "the reviewer passed its deadline and was interrupted" : `the reviewer passed its deadline; interrupting it failed (${failure})` };
+  }
+  async#interruptReviews(dir, lead) {
+    const reviews = this.host.reviews;
+    if (reviews === undefined)
+      return;
+    const prefix = reviewPointerPrefix(lead);
+    const scanned = await this.#scanAll(dir, prefix);
+    if (scanned === undefined)
+      return;
+    for (const entry of scanned) {
+      const [pr, sha] = entry.key.slice(prefix.length).split("@");
+      const pointer = pr === undefined || sha === undefined ? undefined : readPointer(entry.value, pr, sha);
+      if (pointer === undefined || (await this.#resolvePointer(lead, pointer)).state !== "pending")
+        continue;
+      await reviews.interrupt(pointer.session).catch((error) => this.#journalIssue(dir, `could not interrupt the reviewer ${pointer.session} of #${pr} at ${sha}: ${errorText(error)}`));
+    }
   }
   async#reviews(lead) {
     const dir = this.#dirOfLead(lead);
