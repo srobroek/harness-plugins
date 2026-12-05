@@ -31,7 +31,7 @@ describe("canonicalPath", () => {
     symlinkSync(join(root, "real"), join(root, "link"))
     expect(canonicalPath(join(root, "link"))).toBe(join(root, "real"))
     expect(canonicalPath(join(root, "real", "..", "real"))).toBe(join(root, "real"))
-    expect(canonicalPath(join(root, "missing", "..", "gone"))).toBe(join(root, "gone"))
+    expect(canonicalPath(`${root}/missing/../gone`)).toBe(join(root, "gone"))
   })
 })
 

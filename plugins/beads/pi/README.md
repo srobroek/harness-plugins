@@ -215,10 +215,13 @@ order:
 2. The environment sets `BEADS_DIR`. A pin that this plugin set and the process inherited
    from a pinned shell does not count.
 3. The checkout resolves a `.beads`: its own, or the primary checkout's from a subdirectory
-   or a linked worktree. A `.beads` that holds a regular-file `RETIRED` marker counts as no
-   store.
+   or a linked worktree.
 4. The environment sets `BEADS_DB`, and no `.beads` is found. The store is the `.beads`
    that `BEADS_DB` names or sits in.
+
+A store chosen in step 3 or 4 that holds a regular-file `RETIRED` marker hides the tools
+and the skill. It still pins the shell, and a retired checkout store still wins over
+`BEADS_DB`. A store you name in `BEADS_DIR` or `options.store` is not checked for the marker.
 
 The shell gates, the store pin and the session hooks run either way. `beadsSurfaceFor` in
 `opencode/src/surface.ts` decides.

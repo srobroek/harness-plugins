@@ -233,7 +233,7 @@ def parse_timestamp(value: Any) -> dt.datetime | None:
         if seconds > 10_000_000_000:
             seconds /= 1000
         try:
-            return dt.datetime.fromtimestamp(seconds, tz=dt.timezone.utc)
+            return dt.datetime.fromtimestamp(seconds, tz=dt.UTC)
         except (OverflowError, OSError, ValueError):
             return None
     if not isinstance(value, str) or not value.strip():
@@ -244,8 +244,8 @@ def parse_timestamp(value: Any) -> dt.datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    return parsed.astimezone(dt.timezone.utc)
+        parsed = parsed.replace(tzinfo=dt.UTC)
+    return parsed.astimezone(dt.UTC)
 
 
 
@@ -452,7 +452,7 @@ def check_stale_leases(state: dict[str, Any]) -> dict[str, Any]:
     rows = rows_from(value)
     if rows is None:
         return result("fail", f"{command_name} returned an unrecognized JSON shape; {limit_note}", command_name)
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     stale: list[tuple[str, Any]] = []
     for row in rows:
         if not assigned_to(row):
@@ -556,7 +556,7 @@ CHECKS = {
 
 
 def summary(check_results: list[dict[str, Any]], elapsed_seconds: float | None = None) -> str:
-    counts = {status: 0 for status in ("pass", "warn", "fail", "skip")}
+    counts = dict.fromkeys(("pass", "warn", "fail", "skip"), 0)
     for check in check_results:
         counts[check["status"]] += 1
     parts = [f"{counts['pass']} pass", f"{counts['warn']} warn", f"{counts['fail']} fail"]
