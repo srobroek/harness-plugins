@@ -133,6 +133,21 @@ class LedgerTests(unittest.TestCase):
         ledger = ov.Ledger([row("x", "task", parent="y"), row("y", "task", parent="x")])
         self.assertEqual((ledger.kind("x"), ledger.kind("y")), ("task", "task"))
 
+    def test_a_deep_chain_of_steps_classifies_without_recursion(self) -> None:
+        # Deeper than the default recursion limit of 1000.
+        depth = 1500
+        rows = [row("top", "feature")]
+        rows += [row(f"s{i}", "task", parent="top" if i == 0 else f"s{i - 1}", labels=["feature:design"]) for i in range(depth)]
+        ledger = ov.Ledger(rows)
+        self.assertEqual(ledger.kind("s0"), "step")
+        self.assertEqual(ledger.kind(f"s{depth - 1}"), "task")
+
+    def test_a_deep_cycle_of_steps_is_a_malformed_hierarchy(self) -> None:
+        depth = 1500
+        rows = [row(f"s{i}", "task", parent=f"s{(i + 1) % depth}", labels=["feature:design"]) for i in range(depth)]
+        with self.assertRaises(ov.MalformedHierarchy):
+            ov.Ledger(rows).kind("s0")
+
     def test_steps_are_in_formula_order(self) -> None:
         ledger = ov.Ledger(fixture())
         self.assertEqual([ledger.step_name(s) for s in ledger.steps("hp-42.render")], ["design", "implement", "docs", "review", "signoff", "deliver"])

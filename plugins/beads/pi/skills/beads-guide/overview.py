@@ -324,7 +324,6 @@ class Ledger:
         for kids in self.children.values():
             kids.sort(key=natural_key)
         self._kind: dict[str, str] = {}
-        self._classifying: list[str] = []  # beads whose kind is being decided, outermost first
 
     def status(self, bead: str) -> str:
         return str(self.rows.get(bead, {}).get("status", "open"))
@@ -347,16 +346,32 @@ class Ledger:
         """epic, feature, step, gate or task."""
         if bead in self._kind:
             return self._kind[bead]
-        if bead in self._classifying:
-            loop = [*self._classifying[self._classifying.index(bead) :], bead]
-            raise MalformedHierarchy(f"malformed hierarchy: parent links form a cycle: {' -> '.join(loop)}")
-        self._classifying.append(bead)
-        try:
-            found = self._classify(bead)
-        finally:
-            self._classifying.pop()
-        self._kind[bead] = found
-        return found
+        # A step's kind depends on its parent's, so walk up first, without recursion: a deep
+        # chain of step-labelled beads must not hit the recursion limit. Classify top down.
+        chain, seen, node = [bead], {bead}, bead
+        while self._needs_parent_kind(node):
+            parent = self.parent[node]
+            if parent in self._kind:
+                break
+            if parent in seen:
+                loop = [*chain[chain.index(parent) :], parent]
+                raise MalformedHierarchy(f"malformed hierarchy: parent links form a cycle: {' -> '.join(loop)}")
+            chain.append(parent)
+            seen.add(parent)
+            node = parent
+        for each in reversed(chain):
+            self._kind[each] = self._classify(each)
+        return self._kind[bead]
+
+    def _needs_parent_kind(self, bead: str) -> bool:
+        """Whether _classify reads the parent's kind for this bead: the step test."""
+        issue_type = self.rows.get(bead, {}).get("issue_type")
+        if issue_type in ("gate", "epic", "feature"):
+            return False
+        if issue_type == "molecule" and any(self.is_step_of(child, bead) for child in self.children.get(bead, [])):
+            return False
+        parent = self.parent.get(bead)
+        return parent is not None and parent in self.rows and self.step_name(bead) is not None
 
     def _classify(self, bead: str) -> str:
         row = self.rows.get(bead, {})
