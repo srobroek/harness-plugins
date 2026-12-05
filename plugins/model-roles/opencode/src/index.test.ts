@@ -1460,6 +1460,38 @@ describe("runtime fallback", () => {
     await cleanup()
   })
 
+  test("a hung receipt write does not delay a later spawn, and the writes still land in order", async () => {
+    const host = createHost({ agents: [{ id: "plain" }], models, options: fallbackOptions })
+    const cleanup = await setup(host)
+    const writes: Array<{ value: unknown; done: () => void }> = []
+    host.context.storage.set = (key: string, value: unknown) => {
+      if (key !== "receipts") return Promise.resolve(void host.storage.set(key, value))
+      return new Promise<undefined>((resolve) =>
+        writes.push({
+          value,
+          done: () => {
+            host.storage.set(key, value)
+            resolve(undefined)
+          },
+        }),
+      )
+    }
+    const stalled = Symbol("stalled")
+    const within = <T,>(work: Promise<T>) => Promise.race([work, new Promise<typeof stalled>((resolve) => setTimeout(() => resolve(stalled), 2_000))])
+    // The first receipt write never completes; both spawns still go through.
+    expect(await within(host.spawn("subagent", { agent: "plain", prompt: "x", role: "task" }, "build", "r", "call-1"))).not.toBe(stalled)
+    expect(await within(host.spawn("subagent", { agent: "plain", prompt: "y", role: "task" }, "build", "r", "call-2"))).not.toBe(stalled)
+    // Writes stay serialized: only the first is in flight, and the second persists both receipts once it ends.
+    expect(writes).toHaveLength(1)
+    for (let i = 0; i < 10 && writes.length > 0; i++) {
+      writes.shift()?.done()
+      await settle()
+    }
+    expect(host.storage.get("receipts") as unknown[]).toHaveLength(2)
+    host.close()
+    await cleanup()
+  })
+
   test("the retry hook leaves an overflow to the host", async () => {
     const host = createHost({ agents: [{ id: "build" }], models: windows(200_000, 1_000_000), options: fallbackOptions })
     const cleanup = await setup(host)

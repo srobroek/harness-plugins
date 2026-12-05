@@ -918,7 +918,8 @@ export default Plugin.define({
       receipts = pushReceipt(receipts, receipt)
       const asked = receipt.tier === undefined ? "" : ` (tier ${receipt.tier})`
       for (const warning of receipt.warnings) warn(`spawn of '${receipt.agent}'${asked}: ${warning}`)
-      await persistReceipts()
+      // Best-effort: routing never waits on storage. The chain keeps the writes in order.
+      void persistReceipts()
     }
 
     /** Record the receipt, and keep its routing facts on the spawn it belongs to. */

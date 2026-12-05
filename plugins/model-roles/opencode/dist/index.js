@@ -6795,7 +6795,7 @@ ${refs.size}`;
       const asked = receipt2.tier === undefined ? "" : ` (tier ${receipt2.tier})`;
       for (const warning of receipt2.warnings)
         warn(`spawn of '${receipt2.agent}'${asked}: ${warning}`);
-      await persistReceipts();
+      persistReceipts();
     };
     const recordSpawnReceipt = async (callID, receipt2) => {
       const spawn = pending.get(callID);
