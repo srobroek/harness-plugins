@@ -77,25 +77,34 @@ function repositoryState(cwd: string): "present" | "absent" | "unknown" {
 }
 
 /**
- * The database a checkout provides. Linked worktrees always use the primary
- * checkout's store, even when ignored state copied a local `.beads`.
+ * The `.beads` paths `sessionPinFor` checks for `cwd`, in order. Linked worktrees always use the
+ * primary checkout's store, even when ignored state copied a local `.beads`. Empty when Git
+ * cannot place `cwd`. Computing them runs Git; checking them again is a `stat` each.
  */
-export function sessionPinFor(cwd: string): string | undefined {
+export function sessionPinCandidates(cwd: string): string[] {
   const local = resolve(cwd, ".beads")
   const common = repoIdentity(cwd)
-  if (common === undefined) return undefined
+  if (common === undefined) return []
   if (common !== cwd && common.endsWith("/.git")) {
     const primaryRoot = resolve(common, "..")
     try {
-      if (realpathSync(cwd) === primaryRoot && isDir(local)) return local
+      if (realpathSync(cwd) === primaryRoot) return [local]
     } catch {
-      return undefined
+      return []
     }
-    const primary = resolve(primaryRoot, ".beads")
-    if (isDir(primary)) return primary
+    return [resolve(primaryRoot, ".beads"), local]
   }
-  if (isDir(local)) return local
-  return undefined
+  return [local]
+}
+
+/** The first of `candidates` that is a directory now. */
+export function existingStore(candidates: readonly string[]): string | undefined {
+  return candidates.find(isDir)
+}
+
+/** The database a checkout provides: the first of its {@link sessionPinCandidates} that exists. */
+export function sessionPinFor(cwd: string): string | undefined {
+  return existingStore(sessionPinCandidates(cwd))
 }
 
 /**

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { BACKGROUND_HOLD_MS, type HoldTimer } from "@srobroek/opencode-lib/idle-background"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
+import { FORMULAS_TOOL } from "./formulas.ts"
 import type { BdRun } from "./gate-admission.ts"
 import { GOAL_SOURCE, isGoalActive } from "./goal.ts"
 import { HEARTBEAT_INTERVAL_MS, type HeartbeatClock } from "./heartbeat.ts"
@@ -17,6 +18,7 @@ import {
   rootStopAction,
   subagentChild,
 } from "./lifecycle.ts"
+import { OVERVIEW_COMMAND, OVERVIEW_TOOL } from "./overview.ts"
 import { MAX_RETAINED_SCOPES } from "./reconcile.ts"
 import { claimJson } from "./test-support.ts"
 
@@ -784,14 +786,27 @@ describe("session start", () => {
 
 describe("skills", () => {
   test("registers every shipped skill and removes them on cleanup", async () => {
-    const t = await start([], { run: ledger({}, "me/main").run })
+    const t = await start([], { run: ledger({}, "me/main").run, pinFor: () => "/ledger/.beads" })
     expect([...t.fake.skills.keys()].sort()).toEqual([...SKILL_NAMES].sort())
+    expect([...t.fake.tools.keys()].sort()).toEqual([FORMULAS_TOOL, OVERVIEW_TOOL].sort())
+    expect(t.fake.commands.has(OVERVIEW_COMMAND)).toBe(true)
     for (const skill of t.fake.skills.values()) {
       expect(String(skill.content)).not.toMatch(/rule:\/\/|skill:\/\//)
       expect(String(skill.description).length).toBeGreaterThan(20)
     }
     await t.cleanup()
     expect(t.fake.skills.size).toBe(0)
+    expect(t.fake.active()).toBe(0)
+  })
+
+  test("a directory without a Beads store gets no skills, tools or overview command, but keeps its shell gates", async () => {
+    const t = await start([], { run: ledger({}, "me/main").run, pinFor: () => undefined })
+    expect(t.fake.skills.size).toBe(0)
+    expect(t.fake.tools.size).toBe(0)
+    expect(t.fake.commands.has(OVERVIEW_COMMAND)).toBe(false)
+    const shell = await t.fake.fire.shell("create.before", { cwd: "/", env: { BEADS_DIR: "/x/.beads", HARNESS_BEADS_PIN: "/x/.beads" } })
+    expect(shell.env.BEADS_DIR).toBeUndefined()
+    await t.cleanup()
     expect(t.fake.active()).toBe(0)
   })
 })

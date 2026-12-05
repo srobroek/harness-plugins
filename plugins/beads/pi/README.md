@@ -204,6 +204,47 @@ to one reference beside it, so the per-request skills listing carries one entry:
 | `references/contention-retry.md` | `lock busy`, `workspace gate busy` and failed `bd dolt pull`/`push` |
 | `references/pitfalls.md` | Recurring failures and their fixes |
 
+## Without a Beads store
+
+In a directory without a Beads store, OpenCode and pi leave out the Beads tools and skills.
+There they would only add text to every request. A directory has a store when the session
+resolves one the way its shell pin does (`sessionStore` in `lib/src/beads-pin.ts`), in this
+order:
+
+1. On OpenCode, the plugin options name a store (`options.store`, see Project ledger store).
+2. The environment sets `BEADS_DIR`. A pin that this plugin set and the process inherited
+   from a pinned shell does not count.
+3. The checkout resolves a `.beads`: its own, or the primary checkout's from a subdirectory
+   or a linked worktree. A `.beads` that holds a regular-file `RETIRED` marker counts as no
+   store.
+4. The environment sets `BEADS_DB`, and no `.beads` is found. The store is the `.beads`
+   that `BEADS_DB` names or sits in.
+
+The shell gates, the store pin and the session hooks run either way. `beadsSurfaceFor` in
+`opencode/src/surface.ts` decides.
+
+- **OpenCode** registers tools and skills per plugin instance, not per session. The plugin
+  therefore decides once, at setup, for its directory (`ctx.location.directory`). Without a
+  store it registers no skills, no `beads_overview` or `beads_formulas` tool, and no
+  `/beads-overview` command, which exists only to call `beads_overview`. A store created
+  later shows after OpenCode restarts.
+- **pi** never changes the active tool list. Each Beads tool has a `prepareLoadout` hook.
+  pi runs it every time it prepares the tool declarations, which it does on every turn.
+  Without a store, the hook hides the three Beads tools' declarations. They stay in the
+  user's loadout and in the transcript, but requests leave them out. Before each run the
+  plugin looks the store up afresh, so a store made with `bd init` shows on the next
+  prompt. Inside a run, the hook does not trust a cached miss. It checks the `.beads`
+  paths of the last lookup again, with one `stat` each, so a store made mid-run shows on the
+  next turn. It also drops the package's own skills from that run's skill list.
+- **Claude Code** has no runtime API to hide a tool or a skill, so nothing changes there.
+
+The plugin hides `beads_preflight` as well, so a directory without Beads gets no Beads tool
+at all. Setup stays one step away. On pi the skills still load by hand (`/skill:<name>`),
+and the setup guidance is among them. On OpenCode, a restart after `bd init` brings them
+back. No session-start advisory points to setup, because each existing advisory needs a
+store. A new one in every directory without Beads would be the same noise that hiding
+removes.
+
 ## Formulas
 
 The plugin ships one Beads formula, `beads-feature`. It models one feature of an epic as
@@ -421,7 +462,8 @@ exits 0, so Claude Code carries on without it.
 `pi/extensions/beads.js` (source `pi-src/beads.ts`) is a pi extension. It runs the shell decision
 above on every `bash` call, and it adds the subagent handoff check and the
 `beads_preflight`, `beads_formulas` and `beads_overview` tools and the `/beads-overview`
-command. It injects no context: install
+command. In a directory without a Beads store, the model's runs see none of the three tools (see
+Without a Beads store). It injects no context: install
 [`npm:pi-beads-companion`](https://www.npmjs.com/package/pi-beads-companion) beside it for
 `bd prime` and the selected issue.
 

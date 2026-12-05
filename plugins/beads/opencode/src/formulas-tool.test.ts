@@ -31,7 +31,7 @@ test("beads_formulas installs into the pinned store's workspace after the host's
 
 test("beads_formulas refuses a session it cannot place", async () => {
   const fake = createFakeContext({ directory: dir, sessions: [] })
-  const cleanup = await setupBeads(fake.context, { env: quietEnv, pinFor: () => undefined })
+  const cleanup = await setupBeads(fake.context, { env: quietEnv, pinFor: () => join(dir, ".beads") })
   const install = fake.tools.get(FORMULAS_TOOL)?.execute as Execute
   await expect(install({}, context)).rejects.toThrow(`${FORMULAS_TOOL}: cannot read session ses_1`)
   await cleanup()
