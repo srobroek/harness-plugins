@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { loadRepo } from "./repo.ts"
+import { discoverPlugins, loadRepo } from "./repo.ts"
 
 function tmp(): string {
   return mkdtempSync(join(tmpdir(), "plugin-audit-repo-"))
@@ -39,6 +39,20 @@ describe("loadRepo", () => {
       expect(demo?.skills.map((f) => f.path)).toEqual(["plugins/demo/skills/s/SKILL.md"])
       expect(demo?.agents.map((f) => f.path)).toEqual(["plugins/demo/agents/a.md"])
       expect(demo).toMatchObject({ hasSkillsDir: true, hasAgentsDir: true, hasReadme: true, hasChangelog: false })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("loads only the named plugins, so a malformed manifest elsewhere does not abort the audit", () => {
+    const root = tmp()
+    try {
+      write(root, "package.json", "{}")
+      write(root, "plugins/good/package.json", JSON.stringify({ version: "0.1.0" }))
+      write(root, "plugins/broken/package.json", "{ not json")
+
+      expect(discoverPlugins(root)).toEqual(["broken", "good"])
+      expect(loadRepo(root, ["good"]).plugins.map((p) => p.name)).toEqual(["good"])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

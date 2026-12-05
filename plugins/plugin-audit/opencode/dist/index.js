@@ -1064,9 +1064,14 @@ function loadPlugin(root, name) {
     tests
   };
 }
-function loadRepo(root) {
+function discoverPlugins(root) {
   const pluginsDir = join2(root, "plugins");
-  const names = existsSync2(pluginsDir) ? readdirSync2(pluginsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && existsSync2(join2(pluginsDir, entry.name, "package.json"))).map((entry) => entry.name).sort() : [];
+  if (!existsSync2(pluginsDir))
+    return [];
+  return readdirSync2(pluginsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && existsSync2(join2(pluginsDir, entry.name, "package.json"))).map((entry) => entry.name).sort();
+}
+function loadRepo(root, only) {
+  const names = discoverPlugins(root).filter((name) => only === undefined || only.includes(name));
   const biome = readText2(join2(root, "biome.json"));
   const releaseConfig = readText2(join2(root, "release-please-config.json"));
   const releaseManifest = readText2(join2(root, ".release-please-manifest.json"));
@@ -1225,16 +1230,12 @@ var src_default = Plugin.define({
         execute: async (input, context) => {
           const args = input;
           const root = resolve(ctx.location.directory, args.path ?? ".");
-          const repo = loadRepo(root);
-          const names = new Set(repo.plugins.map((plugin) => plugin.name));
+          const names = new Set(discoverPlugins(root));
           const unknown = (args.plugins ?? []).filter((name) => !names.has(name));
           if (unknown.length > 0) {
             return { content: `plugin_audit_scan: no plugin directory ${unknown.join(", ")} under ${root}/plugins`, metadata: { exit: 2 } };
           }
-          const scoped = {
-            ...repo,
-            plugins: args.plugins === undefined ? repo.plugins : repo.plugins.filter((plugin) => args.plugins?.includes(plugin.name))
-          };
+          const scoped = loadRepo(root, args.plugins);
           const memo = new Map;
           const lookup = args.offline === true ? undefined : (name, installed) => {
             const key = `${name}@${installed}`;
@@ -1273,6 +1274,7 @@ export {
   checkPractices,
   checkVersions,
   src_default as default,
+  discoverPlugins,
   formatReport,
   isHostModule,
   loadRepo,

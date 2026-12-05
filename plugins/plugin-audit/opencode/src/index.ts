@@ -9,7 +9,7 @@ import { checkDocs } from "./docs.ts"
 import { unreleasedCommits } from "./git.ts"
 import { CATEGORIES, type Category, type Finding, objectAt, plainVersion, type RepoSnapshot } from "./model.ts"
 import { checkPractices } from "./practices.ts"
-import { loadRepo } from "./repo.ts"
+import { discoverPlugins, loadRepo } from "./repo.ts"
 import { formatReport } from "./report.ts"
 import { checkVersions, type Lookup } from "./versions.ts"
 
@@ -19,7 +19,7 @@ export { checkDocs } from "./docs.ts"
 export { unreleasedCommits } from "./git.ts"
 export { CATEGORIES, type Category, type Finding, isHostModule, plainVersion, type RepoSnapshot } from "./model.ts"
 export { checkPractices } from "./practices.ts"
-export { loadRepo } from "./repo.ts"
+export { discoverPlugins, loadRepo } from "./repo.ts"
 export { formatReport } from "./report.ts"
 export { checkVersions, type Lookup } from "./versions.ts"
 
@@ -93,16 +93,12 @@ export default Plugin.define({
         execute: async (input, context) => {
           const args = input as ScanInput
           const root = resolve(ctx.location.directory, args.path ?? ".")
-          const repo = loadRepo(root)
-          const names = new Set(repo.plugins.map((plugin) => plugin.name))
+          const names = new Set(discoverPlugins(root))
           const unknown = (args.plugins ?? []).filter((name) => !names.has(name))
           if (unknown.length > 0) {
             return { content: `plugin_audit_scan: no plugin directory ${unknown.join(", ")} under ${root}/plugins`, metadata: { exit: 2 } }
           }
-          const scoped = {
-            ...repo,
-            plugins: args.plugins === undefined ? repo.plugins : repo.plugins.filter((plugin) => args.plugins?.includes(plugin.name)),
-          }
+          const scoped = loadRepo(root, args.plugins)
           const memo = new Map<string, ReturnType<typeof queryRegistry>>()
           const lookup: Lookup | undefined =
             args.offline === true

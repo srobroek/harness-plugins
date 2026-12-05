@@ -53,15 +53,22 @@ function loadPlugin(root: string, name: string): PluginSnapshot {
   }
 }
 
-/** Loads the root package.json and every plugins/<name>/ directory that has a package.json. */
-export function loadRepo(root: string): RepoSnapshot {
+/** The directory names under plugins/ that have a package.json. Reads no manifest. */
+export function discoverPlugins(root: string): string[] {
   const pluginsDir = join(root, "plugins")
-  const names = existsSync(pluginsDir)
-    ? readdirSync(pluginsDir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && existsSync(join(pluginsDir, entry.name, "package.json")))
-        .map((entry) => entry.name)
-        .sort()
-    : []
+  if (!existsSync(pluginsDir)) return []
+  return readdirSync(pluginsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && existsSync(join(pluginsDir, entry.name, "package.json")))
+    .map((entry) => entry.name)
+    .sort()
+}
+
+/**
+ * Loads the root package.json and the plugins/<name>/ directories that have a package.json.
+ * `only` limits which plugin manifests are read, so a malformed manifest elsewhere cannot abort a narrowed audit.
+ */
+export function loadRepo(root: string, only?: readonly string[]): RepoSnapshot {
+  const names = discoverPlugins(root).filter((name) => only === undefined || only.includes(name))
   const biome = readText(join(root, "biome.json"))
   const releaseConfig = readText(join(root, "release-please-config.json"))
   const releaseManifest = readText(join(root, ".release-please-manifest.json"))
