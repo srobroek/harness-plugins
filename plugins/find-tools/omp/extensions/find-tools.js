@@ -1379,7 +1379,7 @@ async function scanSources(params, deps = {}) {
   if (invalid.length > 0) {
     throw new Error(`Unknown source${invalid.length === 1 ? "" : "s"}: ${invalid.join(", ")}. Valid sources: ${SOURCES.join(", ")}`);
   }
-  const selected = requested.length > 0 ? new Set(requested) : null;
+  const selected = params.sources === undefined ? null : new Set(requested);
   const jobs = {
     local: () => scanLocal(deps.local),
     catalog: (signal) => scanCatalog(fetchFn, signal, query, deps.catalogUrl ?? catalogUrlFor(deps.harness ?? "opencode"), deps.skillCatalogs ?? [], deps.harness ?? "opencode"),

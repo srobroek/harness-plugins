@@ -1,6 +1,7 @@
 # remote-workers doctor probe. Read-only: prints one tab-separated "key value..." line per fact and ends with
 # "probe_done 1"; output without that line is incomplete and is not read.
-# Arguments: $1 = clone path on this machine (may be empty; "~/" is expanded). pi list and df
+# Arguments: $2 = "capacity" limits the probe to host, disk, load and CPUs (the pick path), skipping pi, the
+# gate plan and the clone. $1 = clone path on this machine (may be empty; "~/" is expanded). pi list and df
 # run there when it exists, else in the current directory (the session directory at home, $HOME over ssh).
 set -u
 export GIT_TERMINAL_PROMPT=0
@@ -33,6 +34,7 @@ hash_file() {
 }
 
 dir=$(expand "${1:-}")
+mode=${2:-full}
 emit probe 1
 
 # Host identity, so a saved machine that resolves to the home machine is never updated as a remote.
@@ -46,11 +48,16 @@ if [ -z "$machine_id" ] && command -v ioreg >/dev/null 2>&1; then
 fi
 emit machine_id "$machine_id"
 
-if command -v pi >/dev/null 2>&1; then
+if [ "$mode" = capacity ]; then
+  :
+elif command -v pi >/dev/null 2>&1; then
   emit pi "$(pi --version 2>/dev/null | head -n 1)"
   listdir=$PWD
   if [ -n "$dir" ] && [ -d "$dir" ]; then listdir=$dir; fi
-  (cd "$listdir" && pi list 2>/dev/null) | {
+  # The listing's own exit status is kept (pi_list ok|failed): a failed list is not an empty inventory.
+  # A failed listing's partial stdout is dropped: it is not an inventory.
+  if pi_list_out=$(cd "$listdir" && pi list 2>/dev/null); then emit pi_list ok; else pi_list_out=""; emit pi_list failed; fi
+  printf '%s\n' "$pi_list_out" | {
     scope=""
     src=""
     while IFS= read -r line; do
@@ -81,6 +88,10 @@ else
   emit pi ""
 fi
 
+if [ "$mode" = capacity ]; then
+  emit child_gates_settings no
+  emit gate_plan_state unavailable
+else
 settings="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json"
 if [ -f "$settings" ] && grep -q '"child-gates"' "$settings"; then
   emit child_gates_settings yes
@@ -106,6 +117,7 @@ if command -v child-gates-plan >/dev/null 2>&1; then
 else
   emit gate_plan_state unavailable
 fi
+fi
 
 diskdir=$PWD
 if [ -n "$dir" ] && [ -d "$dir" ]; then diskdir=$dir; fi
@@ -118,15 +130,20 @@ fi
 emit load "$load"
 emit cpus "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null)"
 
-if [ -n "$dir" ]; then
+if [ -n "$dir" ] && [ "$mode" != capacity ]; then
   if [ -e "$dir/.git" ]; then
     emit clone present
     emit clone_head "$(git -C "$dir" rev-parse HEAD 2>/dev/null)"
     emit clone_branch "$(git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null)"
-    default=$(git -C "$dir" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)
-    emit clone_default "${default#origin/}"
-    emit clone_upstream "$(git -C "$dir" ls-remote origin HEAD 2>/dev/null | cut -f 1)"
-    emit clone_dirty "$(git -C "$dir" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+    # The default branch and head come from origin itself (its symbolic HEAD), not from a local origin/HEAD.
+    remote_head=$(git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null)
+    default=$(printf '%s\n' "$remote_head" | sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|\1|p' | head -n 1)
+    emit clone_default "$default"
+    emit clone_upstream "$(printf '%s\n' "$remote_head" | awk '$2 == "HEAD" && $1 !~ /^ref:/ { print $1; exit }')"
+    # A failed git status leaves clone_dirty out: unknown is not clean.
+    if status_out=$(git -C "$dir" status --porcelain 2>/dev/null); then
+      if [ -z "$status_out" ]; then emit clone_dirty 0; else emit clone_dirty "$(printf '%s\n' "$status_out" | wc -l | tr -d ' ')"; fi
+    fi
   else
     emit clone absent
   fi

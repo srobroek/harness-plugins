@@ -185,4 +185,15 @@ describe("extension", () => {
     expect((pick.json.ranked as { machine: string }[]).map((entry) => entry.machine)).toEqual(["spare"])
     expect((pick.json.rejected as { machine: string }[]).map((entry) => entry.machine)).toEqual(["builder"])
   })
+
+  test("pick runs the probe in capacity mode", async () => {
+    const seen: (readonly string[])[] = []
+    const tools = remoteAgentsTools({
+      machines: async () => MACHINES,
+      transport: (entry) => fake(entry.label, (_script, given) => (seen.push(given), ok(PROBE()))),
+    })
+    await call(tools, "remote_workers_pick", {})
+    expect(seen.length).toBeGreaterThan(0)
+    for (const given of seen) expect(given).toEqual(["", "capacity"])
+  })
 })

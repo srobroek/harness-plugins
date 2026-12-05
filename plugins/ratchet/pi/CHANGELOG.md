@@ -1,3 +1,9 @@
+## ratchet [1.4.2](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.4.1...ratchet--v1.4.2) (2026-12-05)
+
+### Bug Fixes
+
+* **ratchet:** code-challenge sweep group 1 ([#355](https://github.com/srobroek/harness-plugins/issues/355)) ([8b2f79f](https://github.com/srobroek/harness-plugins/commit/8b2f79f9316535e1c465d16ab4f5c89b7f25f595))
+
 ## ratchet [1.4.1](https://github.com/srobroek/harness-plugins/compare/ratchet--v1.4.0...ratchet--v1.4.1) (2026-12-05)
 
 ### Bug Fixes

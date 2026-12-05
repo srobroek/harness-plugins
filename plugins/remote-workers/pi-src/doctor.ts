@@ -28,7 +28,7 @@ export const DEFAULT_CPUS_PER_LANE = 2
 /** The default limits, in the words the doctor tool's description uses. */
 export const PROBE_DEFAULTS_DOC = "Defaults: 5 GiB free disk, 0.8 load per CPU, 2 CPUs per placed lane."
 
-export type Clone = { head: string; branch: string; defaultBranch: string; upstream: string; dirty: number }
+export type Clone = { head: string; branch: string; defaultBranch: string; upstream: string; dirty?: number }
 
 /** What the probe script reports about one machine. */
 export type Probe = {
@@ -38,6 +38,8 @@ export type Probe = {
   pi: string
   /** `<scope> <source>` to version or commit. */
   packages: Map<string, string>
+  /** Whether `pi list` failed on the machine, so `packages` says nothing. */
+  piListFailed: boolean
   /** `<source>\t<relative path>` of each child-gates extension file to its sha256. */
   extensions: Map<string, string>
   childGatesSettings: boolean
@@ -100,7 +102,7 @@ export function parseProbe(stdout: string): Probe | undefined {
             branch: value(lines, "clone_branch") ?? "",
             defaultBranch: value(lines, "clone_default") ?? "",
             upstream: value(lines, "clone_upstream") ?? "",
-            dirty: number(value(lines, "clone_dirty")) ?? 0,
+            dirty: number(value(lines, "clone_dirty")),
           }
         : undefined
   const childGatesSettings = value(lines, "child_gates_settings") === "yes"
@@ -109,6 +111,7 @@ export function parseProbe(stdout: string): Probe | undefined {
     machineId: value(lines, "machine_id") ?? "",
     pi: value(lines, "pi") ?? "",
     packages,
+    piListFailed: value(lines, "pi_list") === "failed",
     extensions,
     childGatesSettings,
     gatePlan: readGatePlanState(value(lines, "gate_plan_state"), value(lines, "gate_plan_hex")),
@@ -180,6 +183,8 @@ export function packageDrift(home: Probe, remote: Probe): { name: string; projec
 }
 
 export function packagesCheck(home: Probe, remote: Probe): Check {
+  if (home.piListFailed) return check("packages", "fail", "pi list failed at home; package parity was not checked")
+  if (remote.piListFailed) return check("packages", "fail", "pi list failed on the machine; package parity was not checked")
   if (home.packages.size === 0) return check("packages", "skip", "home lists no pi packages")
   const retired = [...home.packages.keys()].filter(isRetired)
   const advisory = retired.length === 0 ? "" : `; advisory: ${retired.join(", ")} is retired and not compared (remove it from home's pi settings)`
@@ -259,9 +264,10 @@ export function cloneCheck(remote: Probe, path: string | undefined): Check {
   const clone = remote.clone
   if (clone.upstream === "") return check("clone", "fail", "cannot read origin HEAD from the machine")
   const problems: string[] = []
-  if (clone.dirty > 0) problems.push(`${clone.dirty} changed paths`)
-  if (clone.defaultBranch !== "" && clone.branch !== clone.defaultBranch)
-    problems.push(`on ${clone.branch || "a detached HEAD"}, not ${clone.defaultBranch}`)
+  if (clone.dirty === undefined) problems.push("git status failed, so the clone may be dirty")
+  else if (clone.dirty > 0) problems.push(`${clone.dirty} changed paths`)
+  if (clone.defaultBranch === "") problems.push("cannot read origin's default branch")
+  else if (clone.branch !== clone.defaultBranch) problems.push(`on ${clone.branch || "a detached HEAD"}, not ${clone.defaultBranch}`)
   if (clone.head !== clone.upstream) problems.push(`HEAD ${short(clone.head)}, origin HEAD ${short(clone.upstream)}`)
   return problems.length === 0
     ? check("clone", "pass", `at origin HEAD ${short(clone.head)}`)
@@ -403,6 +409,12 @@ export function sameHostProblem(home: Probe, remote: Probe): string | undefined 
   return undefined
 }
 
+/** Whether both machines have valid gate plans and the plans differ: independent evidence of gate drift. */
+function validPlansDiffer(home: Probe, remote: Probe): boolean {
+  const plans = validPlans(home, remote)
+  return plans !== undefined && diffPlans(plans.home, plans.remote).length > 0
+}
+
 /**
  * Why the update does not run, as the fix report: the gates match, only home is behind, only project
  * packages differ, or the machine is the home host or of unknown identity. Undefined when it runs.
@@ -413,6 +425,11 @@ export function skipUpdate(home: Probe, before: Probe, beforeChecks: readonly Ch
   if (homeHint !== undefined && onlyHomeBehind(home, before) && compareVersions(before.pi, home.pi) !== -1)
     return { updated: [], changed: [], homeBehind: homeHint }
   const drift = packageDrift(home, before)
+  const listFailed = home.piListFailed || before.piListFailed
+  // A failed `pi list` makes the inventory unknown, not empty: the packages check stays failed and visible, and
+  // the updater runs only on independent evidence (differing valid plans, or a remote pi older than home's).
+  if (listFailed && !validPlansDiffer(home, before) && !(before.pi !== "" && compareVersions(before.pi, home.pi) === -1))
+    return { updated: [], changed: [] }
   const otherFailures = beforeChecks.some((entry) => entry.name !== "packages" && entry.status === "fail")
   if (drift.length > 0 && drift.every((entry) => entry.project) && !otherFailures)
     return { updated: [], changed: [], projectDrift: drift.map((entry) => entry.name), stillBehind: true }

@@ -32,7 +32,7 @@ import {
 } from "./child-gates/attestation.ts"
 import { type Discovery, discoverRegistries, type GateProblem, LAUNCH_TOOLS, type ToolInfo } from "./child-gates/discovery.ts"
 import { buildLocalPlan, gitIsAncestor } from "./child-gates/local-plan.ts"
-import { DELEGATION_TOOLS, type Placement, parseLaunch, RESUME_FOREIGN, resolvePlacement } from "./child-gates/placement.ts"
+import { DELEGATION_TOOLS, type Placement, parseLaunch, RESUME_FOREIGN, resolvePlacement, withSnapshot } from "./child-gates/placement.ts"
 import { createPackageReader, getAgentDir, type PackageReader, readExtraPackages, retiredNotice, SETTINGS_KEY, withFailureSentinel } from "./child-gates/registration.ts"
 import { SENTINEL_SOURCE } from "./child-gates/sentinel-source.ts"
 import { createHerdrTransport } from "./child-gates/transport.ts"
@@ -180,6 +180,8 @@ export function createChildGatesExtension({
 } = {}) {
 	let current: Registration | undefined
 	let starting: { sessionId: string; done: Promise<Registration> } | undefined
+	/** Bumped by every start and shutdown; a registration made for an older one is never registered. */
+	let generation = 0
 	let tools: () => readonly ToolInfo[] = () => []
 	const reader = () => readPackage ?? createPackageReader(agentDir)
 	const own = async () => ownExtension ?? (await realpath(OWN_EXTENSION))
@@ -214,7 +216,7 @@ export function createChildGatesExtension({
 	 * returned, and the sentinel is registered for it. A failed registry does not stop the others, and every
 	 * registration that succeeded keeps its disposer.
 	 */
-	const register = async (sessionId: string): Promise<BaseRegistration> => {
+	const register = async (sessionId: string, live: () => boolean): Promise<BaseRegistration> => {
 		const problems: GateProblem[] = []
 		const details: string[] = []
 		const disposers: Array<() => void> = []
@@ -250,6 +252,8 @@ export function createChildGatesExtension({
 			// A child loads child-gates too, so the launches it makes are gated the same way.
 			const self = await own()
 			const withSelf = extensions.some((entry) => entry.path === self) ? extensions : [...extensions, { id: SELF_ID, path: self }]
+			// A shutdown or a newer start during the awaits above retired this start: register nothing, so nothing leaks.
+			if (!live()) return { sessionId, problems: [{ package: "child-gates", reason: "its registration was superseded by a newer start or a shutdown" }], registered: false, admitsPlacements: false }
 			for (const api of discovery.apis) {
 				try {
 					disposers.push(
@@ -279,7 +283,8 @@ export function createChildGatesExtension({
 		current?.dispose?.()
 		current = undefined
 		cache.clear()
-		const done = register(sessionId).then((base): Registration => {
+		const mine = ++generation
+		const done = register(sessionId, () => generation === mine).then((base): Registration => {
 			// Runs admitted under this registration, by run id; a new registration starts empty.
 			const registration: Registration = { ...base, admitted: new Set(), pending: new Set() }
 			if (starting?.done === done) {
@@ -310,7 +315,7 @@ export function createChildGatesExtension({
 		if (parsed.resumeOf !== undefined && !registration.admitted.has(parsed.resumeOf)) return { reason: `${REFUSED} ${RESUME_FOREIGN}.`, records: false }
 		if (registration.inherited) return { records: parsed.starts === true }
 		const context = { agentDir, cwd, ...(home ? { home } : {}), ...(builtinAgentDirs ? { builtinDirs: builtinAgentDirs } : {}) }
-		const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context)) ?? []))
+		const refusals = withSnapshot(() => new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context)) ?? [])))
 		return refusals.size > 0 ? { reason: [...refusals].join("\n"), records: false } : { records: parsed.starts === true }
 	}
 
@@ -354,6 +359,7 @@ export function createChildGatesExtension({
 			current?.dispose?.()
 			current = undefined
 			starting = undefined
+			generation++
 			cache.clear()
 		})
 	}
