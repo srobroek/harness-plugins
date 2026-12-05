@@ -1,6 +1,35 @@
 import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
-import plugin, { CONTEXT7_URL, OPENAI_DOCS_URL, setupDocs } from "./index.ts"
+import plugin, { type DocsManifest, OFF_BY_DEFAULT, offByDefault, serversFrom, setupDocs } from "./index.ts"
+
+// The manifest the other harnesses read, parsed from disk here and not through the adapter's own import.
+const common: DocsManifest = JSON.parse(readFileSync(new URL("../../common/.mcp.json", import.meta.url), "utf8"))
+const CONTEXT7_URL = common.mcpServers.context7?.url
+const OPENAI_DOCS_URL = common.mcpServers.openaiDeveloperDocs?.url
+
+test("the endpoints and the off-by-default servers are those of common/.mcp.json", () => {
+  expect(CONTEXT7_URL).toStartWith("https://")
+  expect(OPENAI_DOCS_URL).toStartWith("https://")
+  expect(OFF_BY_DEFAULT).toEqual(["openaiDeveloperDocs"])
+})
+
+test("a changed manifest changes the servers: nothing is written a second time", () => {
+  const changed: DocsManifest = {
+    mcpServers: {
+      context7: { url: "https://moved.example/mcp", optionalHeaders: { "X-KEY": "MOVED_KEY" } },
+      openaiDeveloperDocs: { url: "https://docs.example/mcp", enabled: false },
+      added: { url: "https://added.example/mcp" },
+    },
+  }
+  expect(serversFrom(changed, { MOVED_KEY: "k", CONTEXT7_API_KEY: "ignored" })).toEqual({
+    context7: { type: "http", url: "https://moved.example/mcp", headers: { "X-KEY": "k" } },
+    openaiDeveloperDocs: { type: "http", url: "https://docs.example/mcp" },
+    added: { type: "http", url: "https://added.example/mcp" },
+  })
+  expect(serversFrom(changed, {}).context7).toEqual({ type: "http", url: "https://moved.example/mcp" })
+  expect(offByDefault(changed)).toEqual(["openaiDeveloperDocs"])
+})
 
 test("adds context7 in every project and disposes it", async () => {
   const fake = createFakeContext()
