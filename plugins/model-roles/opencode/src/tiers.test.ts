@@ -5,6 +5,7 @@ import work from "./fixtures/work-models.json"
 import { resolveRole } from "./resolve.ts"
 import {
   buildTiers,
+  expandRole,
   isExpensiveClass,
   parseTierConfig,
   parseTierSettings,
@@ -200,6 +201,13 @@ describe("buildTiers", () => {
     expect(rankOf(at("anthropic.claude-haiku-5-5"), classes)).toBe(0)
     expect(rankOf(at("anthropic.claude-sonnet-5-5"), classes)).toBe(1)
     expect(rankOf({ providerID: "opencode", id: "flint-40b-free" }, classes)).toBeUndefined()
+  })
+})
+
+describe("expandRole", () => {
+  test("a tier that several links converge on is expanded once, at its first link", () => {
+    const roles = { top: ["@left", "@right", "a/last"], left: ["a/one", "@base"], right: ["@base", "a/two"], base: ["a/shared", "@top"] }
+    expect(expandRole(roles, "top")).toEqual(["a/one", "a/shared", "a/two", "a/last"])
   })
 })
 

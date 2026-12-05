@@ -1,3 +1,6 @@
+import { spawn } from "node:child_process"
+import { constants } from "node:os"
+import { Readable } from "node:stream"
 import { killChild, type SupervisedRun, supervise } from "@srobroek/opencode-lib/subprocess"
 import { childEnv } from "./env.ts"
 
@@ -49,6 +52,38 @@ export function bounded<T>(source: T, max: number, onOverflow: () => void, onRea
   })
 }
 
+type PipedChild = {
+  pid: number
+  exited: Promise<number>
+  readonly signalCode: NodeJS.Signals | null
+  kill(signal?: number | NodeJS.Signals): void
+  stdout: ReadableStream<Uint8Array>
+  stderr: ReadableStream<Uint8Array>
+}
+
+/** Start `argv` in its own process group with piped output; rejects when it cannot start (a missing executable). */
+async function spawnPiped(argv: string[], cwd: string): Promise<PipedChild> {
+  const [file = "", ...args] = argv
+  const child = spawn(file, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: childEnv(), detached: true })
+  const exited = new Promise<number>((resolve) => {
+    child.once("exit", (code, signal) => resolve(code ?? 128 + (signal ? (constants.signals[signal] ?? 0) : 0)))
+  })
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", () => resolve())
+    child.once("error", reject)
+  })
+  return {
+    pid: child.pid as number,
+    exited,
+    get signalCode() {
+      return child.signalCode
+    },
+    kill: (signal) => child.kill(signal),
+    stdout: Readable.toWeb(child.stdout as Readable) as unknown as ReadableStream<Uint8Array>,
+    stderr: Readable.toWeb(child.stderr as Readable) as unknown as ReadableStream<Uint8Array>,
+  }
+}
+
 /**
  * Run one analyzer in its own process group with an allowlisted environment, so a timeout
  * ends the tool and its children only, and bound what it can make us hold in memory.
@@ -56,7 +91,7 @@ export function bounded<T>(source: T, max: number, onOverflow: () => void, onRea
 export const spawnTool: Exec = async (argv, options) => {
   const { cwd, timeoutMs, signal } = options
   try {
-    const child = Bun.spawn(argv, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: childEnv(), detached: true })
+    const child = await spawnPiped(argv, cwd)
     const state: { overflow: "stdout" | "stderr" | null; readError: { stream: "stdout" | "stderr"; reason: string } | null } = {
       overflow: null,
       readError: null,

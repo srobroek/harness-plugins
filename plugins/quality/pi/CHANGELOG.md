@@ -1,3 +1,9 @@
+## quality [0.24.1](https://github.com/srobroek/harness-plugins/compare/quality--v0.24.0...quality--v0.24.1) (2026-12-05)
+
+### Bug Fixes
+
+* **quality:** report format and file type guards, LCOV branch identity, JUnit suites ([#361](https://github.com/srobroek/harness-plugins/issues/361)) ([d1328b9](https://github.com/srobroek/harness-plugins/commit/d1328b9b9b328f07e8bc4045c9f86f61186ea756))
+
 ## quality [0.24.0](https://github.com/srobroek/harness-plugins/compare/quality--v0.23.0...quality--v0.24.0) (2026-12-05)
 
 ### Features

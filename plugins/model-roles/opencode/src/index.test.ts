@@ -1430,6 +1430,68 @@ describe("runtime fallback", () => {
     await cleanup()
   })
 
+  test("receipts written out of order keep the newest in persisted history", async () => {
+    const host = childHost(windows(200_000, 1_000_000), fallbackOptions, ["c1", "c2"])
+    const cleanup = await setup(host)
+    // A store whose write lands when the test completes it, so the last write to complete is the one that persists.
+    const writes: Array<{ value: unknown; done: () => void }> = []
+    host.context.storage.set = (key: string, value: unknown) => {
+      if (key !== "receipts") return Promise.resolve(void host.storage.set(key, value))
+      return new Promise<undefined>((resolve) =>
+        writes.push({
+          value,
+          done: () => {
+            host.storage.set(key, value)
+            resolve(undefined)
+          },
+        }),
+      )
+    }
+    host.emit(failed("c1", tooLong))
+    host.emit(failed("c2", tooLong))
+    await settle()
+    // Complete the newest pending write first, then the older ones.
+    for (let i = 0; i < 10 && writes.length > 0; i++) {
+      writes.pop()?.done()
+      await settle()
+    }
+    expect(host.storage.get("receipts") as unknown[]).toHaveLength(2)
+    host.close()
+    await cleanup()
+  })
+
+  test("a hung receipt write does not delay a later spawn, and the writes still land in order", async () => {
+    const host = createHost({ agents: [{ id: "plain" }], models, options: fallbackOptions })
+    const cleanup = await setup(host)
+    const writes: Array<{ value: unknown; done: () => void }> = []
+    host.context.storage.set = (key: string, value: unknown) => {
+      if (key !== "receipts") return Promise.resolve(void host.storage.set(key, value))
+      return new Promise<undefined>((resolve) =>
+        writes.push({
+          value,
+          done: () => {
+            host.storage.set(key, value)
+            resolve(undefined)
+          },
+        }),
+      )
+    }
+    const stalled = Symbol("stalled")
+    const within = <T,>(work: Promise<T>) => Promise.race([work, new Promise<typeof stalled>((resolve) => setTimeout(() => resolve(stalled), 2_000))])
+    // The first receipt write never completes; both spawns still go through.
+    expect(await within(host.spawn("subagent", { agent: "plain", prompt: "x", role: "task" }, "build", "r", "call-1"))).not.toBe(stalled)
+    expect(await within(host.spawn("subagent", { agent: "plain", prompt: "y", role: "task" }, "build", "r", "call-2"))).not.toBe(stalled)
+    // Writes stay serialized: only the first is in flight, and the second persists both receipts once it ends.
+    expect(writes).toHaveLength(1)
+    for (let i = 0; i < 10 && writes.length > 0; i++) {
+      writes.shift()?.done()
+      await settle()
+    }
+    expect(host.storage.get("receipts") as unknown[]).toHaveLength(2)
+    host.close()
+    await cleanup()
+  })
+
   test("the retry hook leaves an overflow to the host", async () => {
     const host = createHost({ agents: [{ id: "build" }], models: windows(200_000, 1_000_000), options: fallbackOptions })
     const cleanup = await setup(host)
@@ -1649,6 +1711,29 @@ describe("runtime fallback", () => {
     await cleanup()
   })
 
+  test("a deleted session's retry history is dropped", async () => {
+    const host = createHost({ agents: [{ id: "build" }], models, options: fallbackOptions })
+    const cleanup = await setup(host)
+    const error = { type: "provider.internal", message: "Service Unavailable", status: 503 }
+    const start = Date.now()
+    const fire = (offset: number, model: ModelRef, attempt: number) => {
+      setSystemTime(new Date(start + offset))
+      return host.fireRetry({ sessionID: "r", agent: "build", model, error, attempt }, declined)
+    }
+    try {
+      expect(await fire(0, sonnet, 4)).toEqual({ retry: true, delay: 0 })
+      host.emit({ type: "session.deleted", created: start + 1, data: { sessionID: "r" } })
+      await settle()
+      // Were sonnet still remembered as tried, this retry could only stay on haiku.
+      expect(await fire(200_000, haiku, 5)).toEqual({ retry: true, delay: 0 })
+      expect(methods(host, "switchModel").map((c) => (c.input as { model: ModelRef }).model)).toEqual([haiku, sonnet])
+    } finally {
+      setSystemTime()
+    }
+    host.close()
+    await cleanup()
+  })
+
   test("a spent quota sits out until the reported reset, else quotaCooldownMs", async () => {
     const host = createHost({ agents: [{ id: "build" }], models, options: { ...fallbackOptions, quotaCooldownMs: 3_600_000 } })
     const cleanup = await setup(host)
@@ -1721,6 +1806,54 @@ describe("runtime fallback", () => {
     expect(host.agents().get("general")?.model).toEqual(sonnet)
     host.close()
     await cleanup()
+  })
+
+  describe("a terminal model switch that never finishes", () => {
+    // The first session's switch never settles; every other session's switch lands.
+    const stallSwitchOf = (host: ReturnType<typeof createHost>, stalled: string) => {
+      host.context.session.switchModel = (payload: unknown) => {
+        host.calls.push({ method: "switchModel", input: payload })
+        return (payload as { sessionID: string }).sessionID === stalled ? new Promise<undefined>(() => {}) : Promise.resolve(undefined)
+      }
+    }
+    const switchedSessions = (host: ReturnType<typeof createHost>) => methods(host, "switchModel").map((c) => (c.input as { sessionID: string }).sessionID)
+    const until = async (condition: () => boolean) => {
+      for (let i = 0; i < 100 && !condition(); i++) await new Promise((r) => setTimeout(r, 10))
+    }
+
+    test("an overflow switch does not hold up the next session's event", async () => {
+      const wide = { roles: { task: ["amazon-bedrock/claude-sonnet#high", "anthropic/claude-haiku"] }, agents: { general: "task" }, switchTimeoutMs: 20 }
+      const limits = [{ ...models[0], limit: { context: 200_000 } }, { ...models[1], limit: { context: 1_000_000 } }, models[2]] as Model[]
+      const host = createHost({ agents: [{ id: "general" }], models: limits, options: wide })
+      host.sessions.set("r", { id: "r" })
+      for (const id of ["c1", "c2"]) host.sessions.set(id, { id, parentID: "r", agent: "general", model: sonnet })
+      stallSwitchOf(host, "c1")
+      const cleanup = await setup(host)
+      const tooLong = { type: "provider.invalid-request", message: "prompt is too long: 213462 tokens > 200000 maximum", status: 400 }
+      host.emit(failed("c1", tooLong))
+      host.emit(failed("c2", tooLong))
+      await until(() => switchedSessions(host).includes("c2"))
+      expect(switchedSessions(host)).toEqual(["c1", "c2"])
+      host.close()
+      await cleanup()
+    })
+
+    test("a spawn-role failover switch does not hold up the next session's event", async () => {
+      const host = createHost({ agents: [{ id: "general" }], models, options: { ...fallbackOptions, switchTimeoutMs: 20, flapCount: 1 } })
+      host.sessions.set("r", { id: "r" })
+      for (const id of ["c1", "c2"]) host.sessions.set(id, { id, parentID: "r", agent: "general", model: sonnet })
+      host.storage.set("spawn-role:c1", "task")
+      host.storage.set("spawn-role:c2", "task")
+      stallSwitchOf(host, "c1")
+      const cleanup = await setup(host)
+      const unavailable = { type: "api", message: "ThrottlingException", status: 429 }
+      host.emit(failed("c1", unavailable))
+      host.emit(failed("c2", unavailable))
+      await until(() => switchedSessions(host).includes("c2"))
+      expect(switchedSessions(host)).toEqual(["c1", "c2"])
+      host.close()
+      await cleanup()
+    })
   })
 
   test("repeated credential failures across sessions are one outage notice, then one recovery on the first success", async () => {
@@ -1877,6 +2010,48 @@ describe("runtime fallback", () => {
     host.emit({ type: "session.execution.succeeded", created: Date.now(), data: { sessionID: "r" } })
     await settle()
     expect(texts()).toHaveLength(2)
+    host.close()
+    await cleanup()
+  })
+
+  test("a delayed failure of a model the role-spawned child already left does not switch it back to the tier's fallback", async () => {
+    const host = createHost({ agents: [{ id: "general" }], models, options: { ...fallbackOptions, flapCount: 1 } })
+    host.sessions.set("r", { id: "r" })
+    // c1 has moved on to haiku; c2 still runs on the sonnet that fails.
+    host.sessions.set("c1", { id: "c1", parentID: "r", agent: "general", model: haiku })
+    host.sessions.set("c2", { id: "c2", parentID: "r", agent: "general", model: sonnet })
+    host.storage.set("spawn-role:c1", "task")
+    host.storage.set("spawn-role:c2", "task")
+    const cleanup = await setup(host)
+    host.fireModelRequest({}, { sessionID: "c1", model: sonnet, kind: "primary" })
+    host.fireModelRequest({}, { sessionID: "c2", model: sonnet, kind: "primary" })
+    const unavailable = { type: "api", message: "ThrottlingException", status: 429 }
+    host.emit(failed("c1", unavailable))
+    await settle()
+    // The failure is still blamed on sonnet, but c1's newer model is left alone.
+    expect(Object.keys(host.storage.get("health") as object)).toEqual(["amazon-bedrock/claude-sonnet"])
+    expect(methods(host, "switchModel")).toHaveLength(0)
+    // A child still on the failed model is switched.
+    host.emit(failed("c2", unavailable))
+    await settle()
+    expect(methods(host, "switchModel").map((c) => c.input)).toEqual([{ sessionID: "c2", model: haiku }])
+    host.close()
+    await cleanup()
+  })
+
+  test("a failure that names no model is blamed on the model its own execution requested, not the session's current one", async () => {
+    const host = createHost({ agents: [{ id: "general" }], models, options: fallbackOptions })
+    // The session has already moved on to haiku when the failure of its sonnet execution is handled.
+    host.sessions.set("r", { id: "r", agent: "general", model: haiku })
+    const cleanup = await setup(host)
+    host.fireModelRequest({}, { sessionID: "r", model: sonnet, kind: "primary" })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const ended = Date.now()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    host.fireModelRequest({}, { sessionID: "r", model: haiku, kind: "primary" })
+    host.emit({ type: "session.execution.failed", created: ended, data: { sessionID: "r", error: { type: "api", message: "ThrottlingException", status: 429 } } })
+    await settle()
+    expect(Object.keys(host.storage.get("health") as object)).toEqual(["amazon-bedrock/claude-sonnet"])
     host.close()
     await cleanup()
   })

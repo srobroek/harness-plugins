@@ -10,6 +10,7 @@ import {
   type GitFactory,
   gitEnvironment,
   gitIn,
+  operationInProgress,
   outsideArtifacts,
   readArtifact,
 } from "./commit.ts"
@@ -72,6 +73,13 @@ test("outsideArtifacts lists staged repository paths outside the workspace's spe
     "specs/b/y.md",
     ".specify/z",
   ])
+})
+
+test("operationInProgress names the unfinished operation from its marker", () => {
+  expect(operationInProgress(() => false)).toBeUndefined()
+  expect(operationInProgress((marker) => marker === "MERGE_HEAD")).toBe("merge")
+  expect(operationInProgress((marker) => marker === "rebase-merge")).toBe("rebase")
+  expect(operationInProgress((marker) => marker === "REVERT_HEAD")).toBe("revert")
 })
 
 // Each case below runs several real git processes, which a loaded machine slows past the 5 s default.
@@ -173,6 +181,58 @@ describe("executeCommit", () => {
     const result = await executeCommit({ message: "--amend" }, repo)
     expect(result.metadata.ok).toBe(true)
     expect(git("log", "--format=%s")).toBe("--amend\ninit")
+  })
+
+  describe("while a merge is unfinished", () => {
+    const startMerge = (flags: string[], theirs: string) => {
+      write("specs/001-a/spec.md", "base\n")
+      git("add", "specs")
+      git("commit", "-q", "-m", "base spec")
+      git("checkout", "-q", "-b", "other")
+      write("specs/001-a/spec.md", theirs)
+      git("commit", "-q", "-am", "theirs")
+      git("checkout", "-q", "main")
+      write("specs/001-a/spec.md", "ours\n")
+      git("commit", "-q", "-am", "ours")
+      Bun.spawnSync(["git", "merge", ...flags, "other"], { cwd: repo, stdout: "pipe", stderr: "pipe" })
+    }
+
+    test("refuses a conflicted spec, commits no markers and leaves HEAD where it was", async () => {
+      startMerge([], "theirs\n")
+      const before = git("rev-parse", "HEAD")
+      const result = await executeCommit({ message: "docs(spec): 001-a" }, repo)
+      expect(result.metadata.ok).toBe(false)
+      expect(result.content).toMatch(/merge is in progress|unmerged/)
+      expect(git("rev-parse", "HEAD")).toBe(before)
+    })
+
+    test("refuses a clean merge that is not yet committed", async () => {
+      write("specs/001-b/spec.md")
+      git("add", "specs")
+      git("commit", "-q", "-m", "other spec")
+      git("checkout", "-q", "-b", "side", "HEAD~1")
+      write("specs/001-c/spec.md")
+      git("add", "specs")
+      git("commit", "-q", "-m", "side spec")
+      git("checkout", "-q", "main")
+      git("merge", "--no-commit", "--no-ff", "side")
+      write("specs/001-b/spec.md", "edited\n")
+      const before = git("rev-parse", "HEAD")
+      const result = await executeCommit({ message: "docs(spec): edit" }, repo)
+      expect(result.metadata.ok).toBe(false)
+      expect(result.content).toContain("a merge is in progress")
+      expect(git("rev-parse", "HEAD")).toBe(before)
+    })
+
+    test("refuses a merge that begins while the snapshot is built, before HEAD moves", async () => {
+      write("specs/001-a/spec.md")
+      const head = git("rev-parse", "HEAD")
+      const seam = late(["write-tree"], () => writeFileSync(join(repo, ".git", "MERGE_HEAD"), `${head}\n`))
+      const result = await executeCommit({ message: "x" }, repo, seam)
+      expect(result.metadata.ok).toBe(false)
+      expect(result.content).toContain("a merge is in progress")
+      expect(git("rev-parse", "HEAD")).toBe(head)
+    })
   })
 
   /** The real runner, with `before` run ahead of the git step that writes the commit or moves HEAD. */

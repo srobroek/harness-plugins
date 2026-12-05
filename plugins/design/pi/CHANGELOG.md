@@ -1,3 +1,9 @@
+## design [0.14.5](https://github.com/srobroek/harness-plugins/compare/design--v0.14.4...design--v0.14.5) (2026-12-05)
+
+### Bug Fixes
+
+* **speckit-beads, design:** code-challenge sweep group 4 ([#364](https://github.com/srobroek/harness-plugins/issues/364)) ([0442d95](https://github.com/srobroek/harness-plugins/commit/0442d952dd4f74c8ea5190ff22c5bcacc89b62ff))
+
 ## design [0.14.4](https://github.com/srobroek/harness-plugins/compare/design--v0.14.3...design--v0.14.4) (2026-12-05)
 
 ### Bug Fixes

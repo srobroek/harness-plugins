@@ -1,3 +1,9 @@
+## journeys [0.6.7](https://github.com/srobroek/harness-plugins/compare/journeys--v0.6.6...journeys--v0.6.7) (2026-12-05)
+
+### Bug Fixes
+
+* **journeys:** prune confirmation names scope and retention; lint reports scalar steps and blank required fields ([#360](https://github.com/srobroek/harness-plugins/issues/360)) ([5e94347](https://github.com/srobroek/harness-plugins/commit/5e943472ef23523ae809dfa2e40b807c646676b6))
+
 ## journeys [0.6.6](https://github.com/srobroek/harness-plugins/compare/journeys--v0.6.5...journeys--v0.6.6) (2026-12-05)
 
 ## journeys [0.6.5](https://github.com/srobroek/harness-plugins/compare/journeys--v0.6.4...journeys--v0.6.5) (2026-12-05)

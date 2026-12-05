@@ -69,7 +69,7 @@
     },
     {
       "name": "agent-efficiency",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Cut agent tokens: run bash calls as the built-in shell tool, narrow explore to search and web tools, and trim read-only subagent prompts.",
       "category": "development",
       "harnesses": {
@@ -945,7 +945,7 @@
     },
     {
       "name": "code-challenge",
-      "version": "2.5.1",
+      "version": "2.5.3",
       "description": "Challenge code for simplification, performance, stability, hand-rolled code and structure, with evidence for every finding.",
       "category": "development",
       "harnesses": {
@@ -1252,7 +1252,7 @@
     },
     {
       "name": "design",
-      "version": "0.14.4",
+      "version": "0.14.5",
       "description": "UI and UX design skills: design-system audit, DESIGN.md, rendered-surface review, accessibility audit, motion, microcopy, prototypes, and wireframes.",
       "category": "development",
       "harnesses": {
@@ -1572,7 +1572,7 @@
     },
     {
       "name": "herdr-core",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "description": "Opens pi-subagents inspectors in an hc side terminal under Herdr desktop, on this machine or a remote hc machine.",
       "category": "development",
       "harnesses": {
@@ -1593,7 +1593,7 @@
     },
     {
       "name": "journeys",
-      "version": "0.6.6",
+      "version": "0.6.7",
       "description": "Author, validate and maintain user journeys: seven skills, the journeys.py helper, and the journey-scribe and journey-validator subagents.",
       "category": "development",
       "harnesses": {
@@ -2033,7 +2033,7 @@
     },
     {
       "name": "model-roles",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Give agents a model tier (cheap, standard, strong, reviewer) derived from the model catalog, and resolve each tier to the first available candidate.",
       "category": "development",
       "harnesses": {
@@ -2175,7 +2175,7 @@
     },
     {
       "name": "plugin-audit",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "description": "Audit this repository's OpenCode plugins for stale versions, docs drift, convention breaks, pending bumps and inconsistency.",
       "category": "development",
       "harnesses": {
@@ -2336,7 +2336,7 @@
     },
     {
       "name": "quality",
-      "version": "0.24.0",
+      "version": "0.24.1",
       "description": "Code design and review guidance, a code-quality policy, testing standards and a test audit, performance profiling, and throwaway logic prototypes.",
       "category": "development",
       "harnesses": {
@@ -2651,7 +2651,7 @@
     },
     {
       "name": "speckit-beads",
-      "version": "3.2.4",
+      "version": "3.2.5",
       "description": "SpecKit on Beads: a tasks.md guard, setup, ledger and bugfix skills, formulas, and the speckit-sync and speckit-verify subagents.",
       "category": "development",
       "harnesses": {

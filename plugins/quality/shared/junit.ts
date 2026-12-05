@@ -96,11 +96,12 @@ function nestedStderrLines(node: unknown): number {
   return lines
 }
 
-type Collected = { cases: TestCase[]; stderrLines: number }
+/** `paths[i]` is the enclosing suite ancestry of `cases[i]`, used only to tell apart ids that collide across suites. */
+type Collected = { cases: TestCase[]; paths: string[]; stderrLines: number }
 
-function collect(node: unknown, out: Collected): void {
+function collect(node: unknown, out: Collected, suites: readonly string[] = []): void {
   if (Array.isArray(node)) {
-    for (const item of node) collect(item, out)
+    for (const item of node) collect(item, out, suites)
     return
   }
   if (!isNode(node)) return
@@ -110,8 +111,12 @@ function collect(node: unknown, out: Collected): void {
       out.stderrLines += stderrLines(value)
       continue
     }
+    if (key === "testsuite") {
+      for (const item of Array.isArray(value) ? value : [value]) collect(item, out, [...suites, isNode(item) ? String(item["@_name"] ?? "") : ""])
+      continue
+    }
     if (key !== "testcase") {
-      collect(value, out)
+      collect(value, out, suites)
       continue
     }
     for (const raw of value as unknown[]) {
@@ -123,6 +128,7 @@ function collect(node: unknown, out: Collected): void {
       const time = Number.parseFloat(String(tc["@_time"] ?? "0"))
       const status = caseStatus(tc)
       out.stderrLines += nestedStderrLines(tc)
+      out.paths.push(suites.filter(Boolean).join(" > "))
       out.cases.push({
         id: file ? `${file} :: ${label}` : label,
         status,
@@ -143,13 +149,24 @@ export function parseJunit(xml: string): TestCase[] {
   return parseJunitReport(xml).cases
 }
 
-/** Like `parseJunit`, and also counts the stderr lines the report carries. */
-export function parseJunitReport(xml: string): JunitReport {
+/**
+ * Like `parseJunit`, and also counts the stderr lines the report carries. With `stable`, every id carries its suite
+ * when it has one, so ids compare across reports whatever suites each contains (what repeated runs need).
+ */
+export function parseJunitReport(xml: string, stable = false): JunitReport {
   const valid = XMLValidator.validate(xml)
   if (valid !== true) throw new Error(`invalid XML: ${valid.err.msg} (line ${valid.err.line})`)
   const doc = parser.parse(xml) as Node
   if (!("testsuites" in doc) && !("testsuite" in doc)) throw new Error("not a JUnit report: no testsuite element")
-  const out: Collected = { cases: [], stderrLines: 0 }
+  const out: Collected = { cases: [], paths: [], stderrLines: 0 }
   collect(doc, out)
-  return out
+  if (stable) {
+    // Across runs the key must not depend on which other suites a run contains: the suite is part of the id whenever present.
+    return { cases: out.cases.map((c, i) => (out.paths[i] ? { ...c, id: `${out.paths[i]} :: ${c.id}` } : c)), stderrLines: out.stderrLines }
+  }
+  // The same class and name in different suites are different tests; duplicates within one suite still fold.
+  const suitesOf = new Map<string, Set<string>>()
+  for (const [i, c] of out.cases.entries()) suitesOf.set(c.id, (suitesOf.get(c.id) ?? new Set()).add(out.paths[i] as string))
+  const cases = out.cases.map((c, i) => ((suitesOf.get(c.id)?.size ?? 0) > 1 ? { ...c, id: `${out.paths[i]} :: ${c.id}` } : c))
+  return { cases, stderrLines: out.stderrLines }
 }

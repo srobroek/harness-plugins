@@ -98,6 +98,19 @@ describe("plugin_audit_scan", () => {
     expect(result.content).toContain("warn  host-behind: @opencode/plugin 2.3.0 -> 2.4.1")
   })
 
+  test("a narrowed scan does not read the manifests of other plugins", async () => {
+    mkdirSync(join(root, "plugins/broken"), { recursive: true })
+    writeFileSync(join(root, "plugins/broken/package.json"), "{ not json")
+    try {
+      const { tool } = await load()
+      const result = await tool({ plugins: ["demo"], offline: true, git: false }, { ...call, signal: new AbortController().signal })
+      expect(result.metadata).not.toMatchObject({ exit: 2 })
+      expect(result.metadata.findings).toBeDefined()
+    } finally {
+      rmSync(join(root, "plugins/broken"), { recursive: true, force: true })
+    }
+  })
+
   test("a plugin name that is not a directory is refused without scanning", async () => {
     const { tool } = await load()
     const result = await tool({ plugins: ["nope"], offline: true }, call)

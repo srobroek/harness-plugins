@@ -752,7 +752,7 @@ export default Plugin.define({
      * larger-context candidate for its next request and records the model that overflowed; its parent
      * hears once per execution. A root session is only told.
      */
-    const onContextOverflow = async (overflow: OverflowFacts & { isChild: boolean }) => {
+    const onContextOverflow = async (overflow: OverflowFacts & { isChild: boolean; movedOn?: boolean }) => {
       const { sessionID, notifyTo, failed } = overflow
       const key = sessionID ?? `${notifyTo}\0${overflow.agent ?? ""}`
       if (!claimContextNotice(noticeState, key, sessionID === undefined ? undefined : executionOf.get(sessionID), Date.now())) return
@@ -762,13 +762,13 @@ export default Plugin.define({
       if (chosen) return say(pinnedContextNote(failed, limit))
       if (target === undefined) return say(contextNote(failed, limit, tier))
       let resumable: string | undefined
-      if (overflow.isChild && sessionID !== undefined) {
-        try {
-          await ctx.session.switchModel({ sessionID, model: target })
+      // A child that already runs on another model than the one that overflowed is not switched: the note only names the candidate.
+      if (overflow.isChild && overflow.movedOn !== true && sessionID !== undefined) {
+        // Bounded: a switch that never answers must not hold the shared queue. A late one still records itself when it lands.
+        const outcome = await switchWithin(sessionID, target, role, () => {
           noteFailover(sessionID, target, role, failed)
-          await outcomes.failover(sessionID)
-          resumable = sessionID
-          await recordReceipt({
+          void outcomes.failover(sessionID).catch(() => {})
+          void recordReceipt({
             at: Date.now(),
             agent: overflow.agent ?? "",
             source: "agent",
@@ -777,10 +777,11 @@ export default Plugin.define({
             rule: "model-default",
             fallbacks: [`${modelLabel(failed)}: ${CONTEXT_FALLBACK_REASON}`],
             warnings: [],
-          })
-        } catch {
-          // The note names the larger candidate instead.
-        }
+          }).catch(() => {})
+        })
+        if (outcome === "switched") resumable = sessionID
+        // Otherwise the note names the larger candidate instead.
+        else if (outcome === "late") warn(`session ${sessionID}: switching to ${modelLabel(target)} after a context overflow is still pending.`)
       }
       await say(contextSwitchNote({ failed, limit, target, targetLimit: limits.get(healthKey(target)), tier, resumable }))
     }
@@ -901,15 +902,24 @@ export default Plugin.define({
 
     /** The last spawns this plugin routed, newest first. */
     let receipts: Receipt[] = readReceipts(await ctx.storage.get(RECEIPTS_KEY).catch(() => undefined))
+    /** Receipt writes run one after another, each persisting the newest history, so a slow older write cannot land last and drop a newer receipt. */
+    let receiptWrites: Promise<void> = Promise.resolve()
+    const persistReceipts = (): Promise<void> => {
+      receiptWrites = receiptWrites.then(async () => {
+        try {
+          await ctx.storage.set(RECEIPTS_KEY, receipts as never)
+        } catch {
+          // The in-memory receipts still show in the check.
+        }
+      })
+      return receiptWrites
+    }
     const recordReceipt = async (receipt: Receipt) => {
       receipts = pushReceipt(receipts, receipt)
       const asked = receipt.tier === undefined ? "" : ` (tier ${receipt.tier})`
       for (const warning of receipt.warnings) warn(`spawn of '${receipt.agent}'${asked}: ${warning}`)
-      try {
-        await ctx.storage.set(RECEIPTS_KEY, receipts as never)
-      } catch {
-        // The in-memory receipts still show in the check.
-      }
+      // Best-effort: routing never waits on storage. The chain keeps the writes in order.
+      void persistReceipts()
     }
 
     /** Record the receipt, and keep its routing facts on the spawn it belongs to. */
@@ -1124,14 +1134,24 @@ export default Plugin.define({
       }
     }
 
-    const onSessionFailed = async (sessionID: string, error: { type?: string; message?: string; status?: number }) => {
+    /** Whether the child's current model differs from the one that failed, so a delayed failure must not switch it. */
+    const movedOffModel = async (session: SessionLike & {}, agents: Agents, failed: ModelRef): Promise<boolean> => {
+      const current = await runningModel(session, agents)
+      return current !== undefined && healthKey(current) !== healthKey(failed)
+    }
+
+    /**
+     * The model that failed: the one the error names, else the one this execution requested (the
+     * session may have moved on since), else the session's current model.
+     */
+    const onSessionFailed = async (sessionID: string, error: { type?: string; message?: string; status?: number }, requested?: ModelRef) => {
       if (!runtime.runtimeFallback) return
       const kind = classifyFailure(error)
       if (kind === undefined) return
       const session = (await ctx.session.get({ sessionID })) as SessionLike & {}
       const agents = await listAgents()
       const agent = agents.find((a) => a.id === session.agent)
-      const failed = modelFromError(error.message ?? "") ?? (await runningModel(session, agents))
+      const failed = modelFromError(error.message ?? "") ?? requested ?? (await runningModel(session, agents))
       if (failed === undefined) {
         warn(`session ${sessionID} failed (${kind}) on an unknown model; nothing marked unhealthy`)
         return
@@ -1142,7 +1162,9 @@ export default Plugin.define({
       const role = spawnRole ?? (agent === undefined ? undefined : roleOf(agent, options.agents, options.implicit))
       if (kind === "context-length") {
         const notifyTo = isChild ? (session.parentID as string) : sessionID
-        return onContextOverflow({ sessionID, notifyTo, failed, role, spawnRole, agent: session.agent, isChild })
+        // The failure stays on the model that overflowed; the child moves only while it still runs on it.
+        const movedOn = isChild && (await movedOffModel(session, agents, failed))
+        return onContextOverflow({ sessionID, notifyTo, failed, role, spawnRole, agent: session.agent, isChild, movedOn })
       }
       // A model that stays in use keeps its tier where it was: nothing moves.
       const target = cooldownMs > 0 ? fallbackTarget(options, available, view(), role, failed) : undefined
@@ -1151,15 +1173,12 @@ export default Plugin.define({
         childFailures.set(session.parentID as string, Date.now())
         // A child spawned with a role follows that role: move it on, so resuming it continues on the next model.
         let resumable: string | undefined = cooldownMs > 0 ? undefined : sessionID
-        if (spawnRole !== undefined && target !== undefined) {
-          try {
-            await ctx.session.switchModel({ sessionID, model: target.model })
-            noteFailover(sessionID, target.model, spawnRole)
-            await outcomes.failover(sessionID)
-            resumable = sessionID
-          } catch {
-            // Spawning again with the role still works.
-          }
+        // A child that already runs on another model than the one that failed is not switched: that model is newer than this failure.
+        if (spawnRole !== undefined && target !== undefined && !(await movedOffModel(session, agents, failed))) {
+          // Bounded like the retry path; a late switch still records itself when it lands. Spawning again with the role still works.
+          const outcome = await switchWithin(sessionID, target.model, spawnRole)
+          if (outcome === "switched") resumable = sessionID
+          else if (outcome === "late") warn(`session ${sessionID}: switching to ${modelLabel(target.model)} is still pending.`)
         }
         const note = subagentNote({ ...facts, agent: session.agent, spawnRole, resumable })
         await announce({
@@ -2430,12 +2449,12 @@ export default Plugin.define({
           const sessionID = data.sessionID
           idleReports.take(sessionID, endedAt(event))
           unhold(sessionID)
-          settleRequest(requestLog, sessionID, endedAt(event))
+          const requested = settleRequest(requestLog, sessionID, endedAt(event))
           const error = data.error as { type?: string; message?: string; status?: number }
           await outcomes.signals(sessionID, NO_SIGNALS)
           await outcomes.end(sessionID, `failed:${classifyFailure(error) ?? "other"}`, finishedAt(event))
           pruneChildModels()
-          await queue(() => (claimEvent(noticeState, eventID(event), Date.now()) ? onSessionFailed(sessionID, error) : Promise.resolve())).catch((error) =>
+          await queue(() => (claimEvent(noticeState, eventID(event), Date.now()) ? onSessionFailed(sessionID, error, requested) : Promise.resolve())).catch((error) =>
             warn(`fallback after a failed execution did not complete`, { error: String(error) }),
           )
           return
@@ -2499,6 +2518,7 @@ export default Plugin.define({
             requestLog.delete(sessionID)
             firstTokens.forget(sessionID)
             executionOf.delete(sessionID)
+            triedModels.delete(sessionID)
             forgetSession(noticeState, sessionID)
             idleReports.forget(sessionID)
             if (unhold(sessionID) !== undefined) {

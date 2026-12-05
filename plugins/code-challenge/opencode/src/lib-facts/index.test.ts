@@ -310,6 +310,15 @@ describe("hard gates", () => {
     expect(facts?.gates).toEqual({ unpatchedCve: true, licenceNotAllowed: false, failed: ["unpatched-cve"] })
   })
 
+  test("still asks OSV about the requested version when the latest version cannot be found", async () => {
+    const { fetch, calls } = fakeFetch({}, { latest: ["GHSA-requested"], requested: [] })
+    const { facts } = await run({ ecosystem: "npm", packages: [{ name: "demo", version: "1.2.3" }] }, { fetch })
+    expect(calls.bodies).toHaveLength(1)
+    expect(facts?.latest).toBeNull()
+    expect(facts?.vulnerabilities).toEqual({ latest: null, requested: ["GHSA-requested"] })
+    expect(facts?.gates).toEqual({ unpatchedCve: null, licenceNotAllowed: null, failed: [] })
+  })
+
   test("leaves the CVE gate unknown when OSV is down", async () => {
     const { fetch } = fakeFetch({ ...npmDemo(), [OSV_URL]: status(503) })
     const down = ((url: string | URL | Request, init?: RequestInit) =>

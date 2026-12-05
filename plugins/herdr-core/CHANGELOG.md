@@ -1,3 +1,9 @@
+## herdr-core [1.1.1](https://github.com/srobroek/harness-plugins/compare/herdr-core--v1.1.0...herdr-core--v1.1.1) (2026-12-05)
+
+### Bug Fixes
+
+* **plugin-audit, herdr-core:** code-challenge sweep group 5 ([#365](https://github.com/srobroek/harness-plugins/issues/365)) ([621c0b7](https://github.com/srobroek/harness-plugins/commit/621c0b7407098d32fc81b1108287d0eeac243b33))
+
 ## herdr-core [1.1.0](https://github.com/srobroek/harness-plugins/compare/herdr-core--v1.0.1...herdr-core--v1.1.0) (2026-12-02)
 
 ### Features

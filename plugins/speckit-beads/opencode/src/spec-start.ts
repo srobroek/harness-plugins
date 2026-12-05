@@ -282,13 +282,26 @@ async function migrateRoutine(root: Issue, options: ResolvedOptions, command: Co
 }
 
 /**
- * The feature epic a run nests under: the named `epic`, or else the one open epic that carries
- * this spec_id among `rows`. Several candidates need an explicit choice; none leaves the run
- * without a parent, as before.
+ * The open feature epic a run is already nested under, so a resume that names no epic keeps
+ * the run's own parent even when that epic carries no spec_id. Another kind of parent, or a
+ * closed epic, leaves the choice to the spec lookup.
  */
-async function specEpic(spec: string, named: string | undefined, rows: Issue[], command: Command) {
+async function recordedEpic(root: Issue | undefined, command: Command): Promise<Issue | undefined> {
+  if (root?.parent === undefined) return undefined
+  const parent = issueList(await command(["show", root.parent]))[0]
+  return parent?.issue_type === "epic" && !isRunRoot(parent) && parent.status !== "closed" ? parent : undefined
+}
+
+/**
+ * The feature epic a run nests under: the named `epic`, or the epic an existing run already
+ * sits under, or else the one open epic that carries this spec_id among `rows`. Several
+ * candidates need an explicit choice; none leaves the run without a parent, as before.
+ */
+async function specEpic(spec: string, named: string | undefined, rows: Issue[], root: Issue | undefined, command: Command) {
+  const recorded = named === undefined ? await recordedEpic(root, command) : undefined
   const id =
     named ??
+    recorded?.id ??
     (() => {
       const open = rows.filter((row) => row.issue_type === "epic" && !isRunRoot(row) && row.status !== "closed")
       if (open.length > 1)
@@ -298,7 +311,7 @@ async function specEpic(spec: string, named: string | undefined, rows: Issue[], 
       return open[0]?.id
     })()
   if (id === undefined) return undefined
-  const epic = issueList(await command(["show", id]))[0]
+  const epic = recorded ?? issueList(await command(["show", id]))[0]
   if (epic?.issue_type !== "epic" || isRunRoot(epic)) throw new Error(`${id} is not a feature epic`)
   if (epic.status === "closed") throw new Error(`Epic ${id} is closed; reopen it or pass another epic`)
   if (epic.spec_id !== undefined && epic.spec_id !== spec)
@@ -440,7 +453,7 @@ export async function startSpec(input: StartOptions, command: Command): Promise<
     const question = `Explicitly migrate existing run ${root.id} to omit routine approvals, resolving only its routine formula approval gates while preserving history? Yes or no.`
     return { status: "MIGRATION_REQUIRED", root: root.id, question, text: question }
   }
-  const epic = await specEpic(options.spec, options.epic, rows, command)
+  const epic = await specEpic(options.spec, options.epic, rows, root, command)
   const warnings = [epic && blockedEpicWarning(epic)].filter((warning): warning is string => !!warning)
   const placed = root && epic ? await placeExisting(root, epic, { ...options, profile }, command) : undefined
   if (placed?.kind === "ask") return placed.result

@@ -9,6 +9,7 @@ import { setupLead } from "./lead.ts"
 import { globalConfigDirs, leanSystem, parseLeanOptions } from "./lean.ts"
 import { parseRestartNudgeOptions, setupRestartNudge } from "./restart-nudge.ts"
 import { setupScratch } from "./scratch.ts"
+import { onSessionDeleted } from "./session-cache.ts"
 import { waitRefusal } from "./wait.ts"
 
 export * from "./explore.ts"
@@ -86,14 +87,15 @@ export default Plugin.define({
 
     const lean = parseLeanOptions(options)
     if (lean !== undefined) {
-      const child = new Map<string, Promise<boolean>>()
+      const child = new Map<string, Promise<boolean | undefined>>()
+      const stopEvicting = onSessionDeleted(ctx, (sessionID) => child.delete(sessionID))
       const globalDirs = withRealPaths(globalConfigDirs(process.env, homedir()))
-      const isChild = async (sessionID: string) => {
+      const isChild = async (sessionID: string): Promise<boolean | undefined> => {
         try {
           const session = (await ctx.session.get({ sessionID } as never)) as { parentID?: string | null } | undefined
           return typeof session?.parentID === "string"
         } catch {
-          return false
+          return undefined
         }
       }
       // Also on compaction and generate, so those requests keep the turns' system prompt and prompt cache.
@@ -101,10 +103,15 @@ export default Plugin.define({
         if (!lean.agents.has(event.agent)) return
         let known = child.get(event.sessionID)
         if (known === undefined) {
-          known = isChild(event.sessionID)
+          const attempt: Promise<boolean | undefined> = isChild(event.sessionID).then((answer) => {
+            // A failed lookup is not an answer: forget it so the next request asks again.
+            if (answer === undefined && child.get(event.sessionID) === attempt) child.delete(event.sessionID)
+            return answer
+          })
+          known = attempt
           child.set(event.sessionID, known)
         }
-        if (await known) event.system.splice(0, event.system.length, ...leanSystem(event.system, lean.drop, globalDirs))
+        if ((await known) === true) event.system.splice(0, event.system.length, ...leanSystem(event.system, lean.drop, globalDirs))
       }
       const hooks = [
         await ctx.session.hook("context", trim),
@@ -113,6 +120,7 @@ export default Plugin.define({
       ]
       disposers.push(async () => {
         for (const hook of hooks) await hook.dispose()
+        await stopEvicting()
         child.clear()
       })
     }

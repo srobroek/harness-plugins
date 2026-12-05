@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
 
@@ -87,8 +87,16 @@ export function readReportFile(sessionDirectory: string, path: string, roots = r
     throw new Error(`${path} does not exist`)
   }
   if (!roots.some((root) => inside(root, real))) throw new PathError(`${path} is outside the session and allowed report directories`)
-  if (statSync(real).size > MAX_REPORT_BYTES) throw new Error(`${path} is larger than ${MAX_REPORT_BYTES / 1024 / 1024} MB`)
-  return readFileSync(real, "utf8")
+  // Nonblocking, then judged on the descriptor: a named pipe must not block the host, and the size is the opened file's.
+  const fd = openSync(real, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile()) throw new Error(`${path} is not a regular file`)
+    if (info.size > MAX_REPORT_BYTES) throw new Error(`${path} is larger than ${MAX_REPORT_BYTES / 1024 / 1024} MB`)
+    return readFileSync(fd, "utf8")
+  } finally {
+    closeSync(fd)
+  }
 }
 
 

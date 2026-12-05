@@ -174,6 +174,23 @@ describe("resolveRole", () => {
       id: "flint",
     })
   })
+  test("converging links check each tier's candidates once", () => {
+    // Ten diamonds in a row: walking every path would check the leaf 1024 times.
+    const roles: Record<string, string[]> = { t10: ["opencode/flint"] }
+    for (let i = 0; i < 10; i++) {
+      roles[`t${i}`] = [`@l${i}`, `@r${i}`]
+      roles[`l${i}`] = [`@t${i + 1}`]
+      roles[`r${i}`] = [`@t${i + 1}`]
+    }
+    const checked: string[] = []
+    const result = resolveRole(roles, available, "t0", (ref) => {
+      checked.push(`${ref.providerID}/${ref.id}`)
+      return 5
+    })
+    expect(checked).toEqual(["opencode/flint"])
+    expect(result).toMatchObject({ model: { providerID: "opencode", id: "flint" }, unhealthy: true })
+    expect((result as { via: string[] }).via.slice(0, 4)).toEqual(["t0", "l0", "t1", "l1"])
+  })
   test("diamond chains are allowed", () => {
     const roles = { top: ["@left", "@right"], left: ["@base"], right: ["@base"], base: ["opencode/flint"] }
     expect(resolveRole(roles, available, "top")).toMatchObject({ via: ["top", "left", "base"] })
