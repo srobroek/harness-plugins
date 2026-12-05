@@ -3054,7 +3054,7 @@ describe("sweep reporting of lanes that keep forever", () => {
     const { fake, worktree, cleanup } = await start({ ancestor: 0, time: idleFor(8), now: LATE })
     const plan = await sweep(fake, "prune")
     expect(plan[0]).toMatchObject({ verdict: "keep", needsPerson: true, idleSince: LATE - 8 * DAY })
-    expect(plan[0]?.reason).toContain("archive or delete the child to release")
+    expect(plan[0]?.reason).toContain("release it (subagent_worktree_merge method \"release\")")
     expect(worktree).toEqual([])
     expect(stored(fake).state).toBe("active")
     await cleanup()
@@ -3156,7 +3156,7 @@ describe("longIdleReport", () => {
   const base = { child: "idle" as const, idle: 100 * DAY, now: 108 * DAY, removable: true }
 
   test("reports a removable lane whose idle child is older than the limit, with the advice", () => {
-    expect(longIdleReport(base)).toContain("archive or delete the child to release")
+    expect(longIdleReport(base)).toContain("release it (subagent_worktree_merge method \"release\")")
   })
 
   test.each([

@@ -21,6 +21,7 @@ the `wt` strategy when the [worktrunk](../worktrunk) plugin is loaded, OpenCode'
 
 | `gates` | `true` | Register the `experimental.idle` gates (see Cleanup layers). The hook is experimental; if the host lacks it the plugin runs without gates. |
 | `emptyGraceMinutes` | `30` | The idle pass and the gate remove an empty lane only after its child and parent stayed idle this long. An end of the child's execution removes it at once. |
+| `releaseIdleMinutes` | `30` | A release frees an idle writer's lane only after its last run ended this long ago. A release by hand interrupts a running writer only after it showed no activity this long. |
 
 ```jsonc
 { "plugins": [{ "package": "...", "options": { "agents": ["implementer"], "base": "HEAD" } }] }
@@ -93,33 +94,97 @@ has three limits:
    worktree.
 
 A writer whose server died during a run still looks running until it runs again. It blocks its
-worktree and keeps its lane. To free the worktree:
+worktree and keeps its lane. A writer that went idle, or whose session you archived or deleted,
+does not block a new writer, but it keeps its lane. A release frees the lane and the worktree's
+claim for the next writer. It never removes the worktree: only a landed lane is removed.
 
-1. Close any terminal the old writer opened, and stop the writer in OpenCode.
-2. Delete its session. Deleting a session stops its run, its shell commands (SIGTERM, then SIGKILL),
-   its background jobs and its subagents in the OpenCode server that runs them. It does not close a
-   terminal, a process that detached, or a run in another OpenCode server, so step 1 comes first.
-   The guard then lets a new writer into the worktree.
-3. To hand the old writer's lane to the new writer, call `subagent_worktree_merge` with
-   `method: "release"`, the old writer's `sessionID` and a `reason`.
+A release happens in two ways:
+
+- On spawn. When a call moves a new writer into the worktree, or starts one in the worktree the
+  caller already sits in, the plugin releases the old writer's
+  lane on its own when the rules below allow it for a spawn. Otherwise the old lane stays, and the
+  spawn result says why.
+- By hand. Call `subagent_worktree_merge` with `method: "release"`, the old writer's `sessionID`
+  and a `reason`. A writer that still runs and shows no activity (`time.updated`) for
+  `releaseIdleMinutes` is interrupted through the host first. The release goes ahead only when the
+  host then reports it idle.
 
 The release needs all of these:
 
-- The host reports the writer's session as deleted. An idle or archived session can still have a
-  run, shell or background job that writes to the worktree. The plugin cannot see all of that work.
-  So while the session exists, the release refuses and asks you to stop and delete the session.
-- The writer's lane names the caller as its parent.
+- The host's session state shows that the writer stopped. Elapsed time alone never proves it.
+  - Its session is deleted, or not found after a restart.
+  - Its session is idle, and its last run ended at least `releaseIdleMinutes` ago. This holds for a
+    run that was interrupted (`outcome: "interrupted"`) too. A session that
+    never finished a run is not released: its spawn may not have started yet.
+  - Its session is archived and not running. A release by hand needs no wait; a spawn waits
+    `releaseIdleMinutes`, as for an idle session.
+  - By hand only: the release interrupted it, and the host reports it idle.
+  - No `subagent` call that resumes it is pending. A resume stays pending from its admission until
+    the host answers that exact `subagent` call.
+  - No tool call of the writer is in flight. A call stays in flight until the host reports that
+    exact call ended (`execute.after`), or until its OpenCode process exits. When OpenCode
+    interrupts a tool, it settles the session idle at once. It does not wait for the tool, and it
+    skips `execute.after`, so a tool that ignores the stop may still write. The plugin therefore
+    keeps such a call in flight, and the writer keeps its lane, until that OpenCode process exits.
+    This is fail-closed.
+
+  A running writer is never released on spawn. By hand, it is released only through the interrupt.
+  A shell or background job that the writer started may outlive its run. The plugin refuses every
+  later tool call of a released writer. It cannot stop a process that detached, or a run in another
+  OpenCode server, so close any terminal the writer opened.
+- The caller spawned the writer, or is an ancestor of the session that spawned it.
 - No hold is recorded on the worktree for running work.
 - The worktree has no uncommitted or untracked changes.
 - The branch has an upstream that has every commit (`git rev-list --count @{upstream}..HEAD` is 0).
 - No other release of the writer has written its record. The plugin reads the record again under
   the lock.
 
+A release is fenced against the writer running again, from a `subagent` call or from a person
+resuming its session. No part of the fence expires with time:
+
+- Before it reads the writer's session state, the release writes a marker under
+  `releasing/<sessionID>` and reads it back. The marker holds a token and its holder: the machine,
+  the process ID, the process's start time and the plugin instance.
+- Each tool call of the writer, and each `subagent` call that resumes it, first registers itself
+  under `inflight/<sessionID>/`. Its key holds the calling session, its message, the provider's
+  call ID and a token of its own. A provider reuses call IDs across sessions, so only the end of
+  that exact call removes its registration. The call then reads the marker and the record.
+- The release writes its record only when it still owns the marker and finds no pending
+  registered call. It removes the marker afterwards, even when it is refused. When the record
+  write fails, the plugin keeps the marker until a read shows whether the record exists.
+
+So each side sees the other:
+
+- A call that registered before the marker was written shows up when the release looks for calls
+  in flight, and the release is refused.
+- A call that finds the marker waits up to 5 seconds for the release to end. When the release
+  lands, the plugin refuses the call. When the release is refused, the call goes ahead. A marker
+  that stays longer refuses the call, however old it is.
+- A `subagent` resume reads the record again under the worktree's lock, so a release that took the
+  lock first wins.
+- When plugin storage does not keep the marker, the release cannot fence the writer and is
+  refused.
+
+A release or a call whose process died leaves its marker or registration behind. On this machine,
+the plugin stops counting a registration once its holder's process is gone. It compares the
+process ID and the process's start time, so a reused process ID does not keep the registration.
+A marker stays, and the writer stays fenced.
+
+To recover, the writer's parent (or one of its ancestors) calls `subagent_worktree_merge` with
+`method: "release"`, the writer's `sessionID` and `forceClearMarker: true`. The call clears the
+marker and the registrations only when no holder may still act:
+
+- It refuses while a holder process on this machine is alive, whatever the host's session state.
+  Stop that process first.
+- It refuses while a holder runs on another machine.
+- It releases nothing, so call `method: "release"` again afterwards.
+
 The release runs under the worktree's lock and writes a record under `release/<sessionID>` in
 plugin storage. The record names the worktree, the caller and `HEAD`, with the reason and the time.
 After a release:
 
-- The plugin refuses every `subagent` call that resumes the released writer.
+- The plugin refuses every `subagent` call that resumes the released writer, and every tool call
+  of the released writer's session.
 - When the released writer owned a lane for that worktree, the next writer that a call moves into
   the worktree takes over the lane. The plugin rewrites the same lane record in one storage write:
   the new child, its parent and `handedOver`. The lane's claim names the new child. The plugin
@@ -133,8 +198,8 @@ After a release:
 - A restart during a handover needs no repair. Before the write the released lane is unchanged and
   the next spawn takes it over. After the write the worktree has one lane, the new writer's. When the
   write fails, the spawn fails, the released lane gets its claim back, and the next spawn tries again.
-- A new writer whose call failed after the takeover holds the lane like any writer. Delete its
-  session and release it to hand the worktree on.
+- A new writer whose call failed after the takeover holds the lane like any writer. Release it to
+  hand the worktree on.
 
 ### Writers
 
@@ -176,7 +241,7 @@ plugin instance.
 | `method: "wt-merge"` | Runs `wt -C <worktree> merge <target> --no-squash --no-ff --no-remove --no-hooks`, then removes the checkout through the removal path (see below). |
 | `method: "none"` | Reports the lane status only. |
 | `method: "list"` | Reports every active lane in the caller's project. |
-| `method: "release"` | Frees the worktree of a dead writer, so the parent can spawn a new writer into it (see One writer per worktree). |
+| `method: "release"` | Frees the lane of a stopped writer, so the parent can spawn a new writer into its worktree (see One writer per worktree). With `forceClearMarker: true` it only clears the fence that a dead process left for the writer. |
 | `method: "unfence"` | Clears the fence of your lane (moving its child back failed) after you checked it. Refused while the child runs, or when the lane now names another writer. |
 | `target` | Branch to merge into. Defaults to the branch the caller was on. |
 
@@ -307,7 +372,7 @@ Two kinds of lane are never removed by the sweep and are reported as needing a p
 - A fenced lane. The entry gives the fence reason. After you check the lane, clear the fence with
   `subagent_worktree_merge` `method: "unfence"`; the lane then follows the normal rules.
 - A clean lane that is landed or empty whose child session has been idle for more than 7 days.
-  The entry carries `idleSince` and the advice to archive or delete the child to release it.
+  The entry carries `idleSince` and the advice to release the child, or to archive or delete it.
 
 ### Coordination on disk
 

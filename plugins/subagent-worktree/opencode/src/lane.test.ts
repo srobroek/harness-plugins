@@ -198,7 +198,7 @@ describe("planStart", () => {
     const lookup = { ok: true, worktree: feat } as const
     expect(planStart({ ...base, input: named, lookup, isolation: isolate })).toEqual({ kind: "isolate", from: "/wt/feat" })
     expect(planStart({ ...base, input: named, lookup, isolation: shared })).toEqual({ kind: "move", worktree: feat })
-    expect(planStart({ ...base, current: "/wt/feat", input: named, lookup, isolation: shared })).toEqual({ kind: "default" })
+    expect(planStart({ ...base, current: "/wt/feat", input: named, lookup, isolation: shared })).toEqual({ kind: "join", worktree: feat })
     expect(planStart({ ...base, runnable: false, input: named, lookup, isolation: shared })).toEqual({ kind: "default" })
   })
 
@@ -636,7 +636,7 @@ describe("decideWriterGuard", () => {
 })
 
 describe("blockingReservation and holdsReservation", () => {
-  const held = { token: "t1", callId: "call_1", child: "ses_a", until: 1000 }
+  const held = { token: "t1", child: "ses_a", until: 1000 }
   test("blocks another token before expiry", () => {
     expect(blockingReservation(held, 999, "t2")).toBe(held)
   })
