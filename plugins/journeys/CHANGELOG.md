@@ -1,3 +1,5 @@
+## journeys [0.6.6](https://github.com/srobroek/harness-plugins/compare/journeys--v0.6.5...journeys--v0.6.6) (2026-12-05)
+
 ## journeys [0.6.5](https://github.com/srobroek/harness-plugins/compare/journeys--v0.6.4...journeys--v0.6.5) (2026-12-05)
 
 ### Bug Fixes
