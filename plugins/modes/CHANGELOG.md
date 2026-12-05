@@ -1,3 +1,5 @@
+## modes [2.0.5](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.4...modes--v2.0.5) (2026-12-05)
+
 ## modes [2.0.4](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.3...modes--v2.0.4) (2026-12-05)
 
 ## modes [2.0.3](https://github.com/srobroek/harness-plugins/compare/modes--v2.0.2...modes--v2.0.3) (2026-12-05)
