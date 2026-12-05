@@ -1,3 +1,9 @@
+## code-challenge [2.5.0](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.4.3...code-challenge--v2.5.0) (2026-12-05)
+
+### Features
+
+* **code-challenge:** summarise and page scan candidates instead of the first 500 by path ([#338](https://github.com/srobroek/harness-plugins/issues/338)) ([0a3ab6d](https://github.com/srobroek/harness-plugins/commit/0a3ab6dd4e773ea3d1477226becb4f4ef7de76b4))
+
 ## code-challenge [2.4.3](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.4.2...code-challenge--v2.4.3) (2026-12-05)
 
 ## code-challenge [2.4.2](https://github.com/srobroek/harness-plugins/compare/code-challenge--v2.4.1...code-challenge--v2.4.2) (2026-12-05)
