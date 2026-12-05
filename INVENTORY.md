@@ -40,7 +40,7 @@
 | plugin-audit | 0.2.2 | development | project | opencode |
 | project | 2.1.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
-| quality | 0.24.0 | development | global | opencode, claude, omp, pi |
+| quality | 0.24.1 | development | global | opencode, claude, omp, pi |
 | ratchet | 1.4.1 | development | global | pi |
 | remote-workers | 1.2.1 | development | global | pi |
 | repomix | 0.8.1 | development | global | opencode, claude, pi |
