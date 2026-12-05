@@ -1,3 +1,9 @@
+## speckit-beads [3.2.4](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.3...speckit-beads--v3.2.4) (2026-12-05)
+
+### Bug Fixes
+
+* **beads:** exempt exact name-only shapes from the embedded write lock, and tell a refused agent not to work around it ([#345](https://github.com/srobroek/harness-plugins/issues/345)) ([7e270bd](https://github.com/srobroek/harness-plugins/commit/7e270bd9b93a5ed54f28efe53fda5c4103d9bea8))
+
 ## speckit-beads [3.2.3](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.2...speckit-beads--v3.2.3) (2026-12-05)
 
 ### Bug Fixes
