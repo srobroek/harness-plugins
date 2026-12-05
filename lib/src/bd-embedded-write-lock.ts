@@ -735,9 +735,6 @@ const RUNNER_SCRIPT = /^bd-embedded-write-runner\.(?:js|ts)$/
 export const DYNAMIC_CWD =
   "This command changes directory to a path only the shell can resolve (a variable, `~`, a glob, `cd -`). Use a literal `cd DIR && bd ...` prefix instead, or pass the shell tool's `workdir` parameter where the harness has one."
 
-const SOURCE_FIX =
-  "Write each `bd` command directly in this command line instead of inside a string, script or here-document."
-
 /** The shapes the lock does accept, appended to every refusal it explains. */
 const ACCEPTED_SHAPES =
   "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops and redirections; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in such a command, which the lock runs under its serialising runner with a hold of its own."
@@ -856,11 +853,14 @@ type CommandShape =
  * -- an expanded value, a `source`, a dynamic `cd` -- leaves the store unknown, and the
  * write is refused rather than locked on a guess.
  *
- * What the scan cannot place is refused too, whenever an embedded store is in reach:
- * `bd` inside a command substitution, a here-document or a shell string, `bd` behind a
- * launcher such as `xargs`, `env` or `timeout`, and an expanded command word in a
- * command that mentions `bd`. Those are where reading shell semantics out of a string
- * gives confident wrong answers, so they fail closed instead of being modelled.
+ * A write the scan cannot place is not refused: `bd` inside a command substitution, a
+ * here-document or a shell string, behind a launcher such as `xargs`, `env` or `timeout`, or
+ * as an expanded command word runs as written, outside the lock, and is reported through
+ * `unplaced`. Reading shell semantics out of a string gives confident wrong answers, and a
+ * gate that guessed them would refuse honest commands that merely mention `bd` (`sh /opt/bd/x.sh`,
+ * `git log -- bd`). What is refused is a mistake in the command the lock can see: an unclosed
+ * quote or here-document, a write whose store only the shell settles at run time, a write in a
+ * condition or behind `!` or `time`, and a hand-written runner holding another store.
  */
 export type PlanOptions = {
   /** Called for each resolved `bd` write, before any store classification. */
@@ -893,8 +893,8 @@ export function planEmbeddedWrites(
   const writes: EmbeddedWrite[] = []
   let problem: Problem | undefined
   let problemStore: string | undefined
-  const refuse = (found: Problem, store?: string, report = true): void => {
-    if (report) unplaced?.("exact" in found ? found.exact : found.part)
+  const refuse = (found: Problem, store?: string): void => {
+    unplaced?.("exact" in found ? found.exact : found.part)
     problem ??= found
     problemStore ??= store
   }
@@ -903,12 +903,10 @@ export function planEmbeddedWrites(
       part: "it leaves a quote, command substitution or here-document open, so its `bd` invocations cannot be located",
       fix: "Close it and retry.",
     })
-  if (scan.substitutions.some(runsBd)) {
-    refuse({
-      part: "`bd` runs inside a command substitution (`$(...)`, backticks or `<(...)`), which the lock cannot rewrite",
-      fix: "Run that `bd` at the top level of the command instead: pipe its output on (`bd show X --json | jq ...`), or redirect it to a file and read the file.",
-    })
-  }
+  // A `bd` the scan cannot place (in a substitution, behind a launcher, in a shell string) runs as
+  // written, outside the lock. That is reported, not refused: an honest `ID=$(bd create ...)` is not a mistake.
+  if (scan.substitutions.some(runsBd))
+    unplaced?.("`bd` runs inside a command substitution (`$(...)`, backticks or `<(...)`), which the lock cannot rewrite")
   const scopes: ShellState[] = [
     { cwd: { kind: "known", cwd, certain: true, changed: false }, beadsDir: { kind: "known", value: env.BEADS_DIR, assigned: false } },
   ]
@@ -939,14 +937,13 @@ export function planEmbeddedWrites(
       unplaced?.("its command name is quote-split or escaped (for example `\"b\"d` or `\\bd`)")
     if (shape.kind !== "bd" && item.hereDocuments.some((document) => mentionsBd(document.body))) {
       const runner = pipelineSourceRunner(items, index, command)
-      if (runner !== undefined)
-        refuse({ part: `a here-document fed to \`${runner}\` mentions \`bd\``, fix: SOURCE_FIX })
+      if (runner !== undefined) unplaced?.(`a here-document fed to \`${runner}\` mentions \`bd\``)
     }
     if (shape.kind === "other") {
       const launch = launchOf(shape, item, command)
-      // The lock still refuses a launch; a literal `BEADS_DIR=` on its line is the foreign-ledger override.
-      if (launch !== undefined) refuse(launch, undefined, !namesLiteralBeadsDir(shape))
-      else {
+      if (launch !== undefined) {
+        if (!namesLiteralBeadsDir(shape)) unplaced?.(launch)
+      } else {
         const wrapper = wrapperNamesBd(shape)
         if (wrapper !== undefined) unplaced?.(`\`bd\` follows the wrapper \`${wrapper}\``)
       }
@@ -1245,34 +1242,26 @@ function namesLiteralBeadsDir({ assignments, args }: OtherShape): boolean {
   })
 }
 
-/** Why a non-`bd` command may still run `bd` where the lock cannot see it, if it may. */
-function launchOf(shape: OtherShape, command: SimpleCommand, source: string): Problem | undefined {
+/**
+ * Why a non-`bd` command may still run `bd` where the lock cannot see it, if it may. A report for
+ * the planner's `unplaced` callback; it never refuses the command.
+ */
+function launchOf(shape: OtherShape, command: SimpleCommand, source: string): string | undefined {
   const { head, args } = shape
   if (head === undefined) return undefined
   if (head.expands) {
     if (!mentionsBd(source)) return undefined
-    return {
-      part: `its command word \`${source.slice(head.start, head.end)}\` is expanded at run time, so whether it runs \`bd\` is unknown`,
-      fix: "Spell `bd` literally as the command word.",
-    }
+    return `its command word \`${source.slice(head.start, head.end)}\` is expanded at run time, so whether it runs \`bd\` is unknown`
   }
   const runner = sourceRunner(shape)
-  if (runner !== undefined && [head, ...args, ...command.redirects].some((word) => BD_WORD.test(word.value))) {
-    return {
-      part: `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`,
-      fix: SOURCE_FIX,
-    }
-  }
+  if (runner !== undefined && [head, ...args, ...command.redirects].some((word) => BD_WORD.test(word.value)))
+    return `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`
   const name = commandName(head)
   if (NAME_ONLY[name] === true || (name === "command" && commandLooksUp(args))) return undefined
-  // Any unquoted `bd` operand counts, so `flock X bd create` and `taskset 0x1 bd create` fail closed
-  // without modelling a wrapper's arity. A quoted word (`git diff -- 'bd'`) merely names it; the
-  // foreign-ledger gate reads those through {@link wrapperNamesBd}.
+  // Any unquoted `bd` operand counts, so `flock X bd create` and `taskset 0x1 bd create` are reported
+  // without modelling a wrapper's arity. A quoted word (`git diff -- 'bd'`) merely names it.
   if (!args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd")) return undefined
-  return {
-    part: `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`,
-    fix: 'Call `bd` directly as its own simple command instead of through a launcher such as `env`, `xargs`, `timeout` or `find -exec`; to act on a list of ids, pass them to one `bd` call or loop with `while read -r id; do bd ... "$id"; done`.',
-  }
+  return `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`
 }
 
 /**

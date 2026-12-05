@@ -2556,7 +2556,6 @@ var ASSIGNING = {
 var UNCERTAIN_AFTER = { "\n": true, "&": true, ";": true, ";;": true, "||": true };
 var RUNNER_SCRIPT2 = /^bd-embedded-write-runner\.(?:js|ts)$/;
 var DYNAMIC_CWD = "This command changes directory to a path only the shell can resolve (a variable, `~`, a glob, `cd -`). Use a literal `cd DIR && bd ...` prefix instead, or pass the shell tool's `workdir` parameter where the harness has one.";
-var SOURCE_FIX = "Write each `bd` command directly in this command line instead of inside a string, script or here-document.";
 var ACCEPTED_SHAPES = "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops and redirections; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in such a command, which the lock runs under its serialising runner with a hold of its own.";
 var targetKey = (invocation) => [invocation.verb, ...invocation.args, "\x00", ...invocation.globals].join("\x00");
 function resolveBdTargets(command, cwd, env) {
@@ -2584,9 +2583,8 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
   const writes = [];
   let problem;
   let problemStore;
-  const refuse = (found, store, report = true) => {
-    if (report)
-      unplaced?.("exact" in found ? found.exact : found.part);
+  const refuse = (found, store) => {
+    unplaced?.("exact" in found ? found.exact : found.part);
     problem ??= found;
     problemStore ??= store;
   };
@@ -2595,12 +2593,8 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
       part: "it leaves a quote, command substitution or here-document open, so its `bd` invocations cannot be located",
       fix: "Close it and retry."
     });
-  if (scan.substitutions.some(runsBd)) {
-    refuse({
-      part: "`bd` runs inside a command substitution (`$(...)`, backticks or `<(...)`), which the lock cannot rewrite",
-      fix: "Run that `bd` at the top level of the command instead: pipe its output on (`bd show X --json | jq ...`), or redirect it to a file and read the file."
-    });
-  }
+  if (scan.substitutions.some(runsBd))
+    unplaced?.("`bd` runs inside a command substitution (`$(...)`, backticks or `<(...)`), which the lock cannot rewrite");
   const scopes = [
     { cwd: { kind: "known", cwd, certain: true, changed: false }, beadsDir: { kind: "known", value: env.BEADS_DIR, assigned: false } }
   ];
@@ -2634,13 +2628,14 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
     if (shape.kind !== "bd" && item.hereDocuments.some((document) => mentionsBd(document.body))) {
       const runner = pipelineSourceRunner(items, index, command);
       if (runner !== undefined)
-        refuse({ part: `a here-document fed to \`${runner}\` mentions \`bd\``, fix: SOURCE_FIX });
+        unplaced?.(`a here-document fed to \`${runner}\` mentions \`bd\``);
     }
     if (shape.kind === "other") {
       const launch = launchOf(shape, item, command);
-      if (launch !== undefined)
-        refuse(launch, undefined, !namesLiteralBeadsDir(shape));
-      else {
+      if (launch !== undefined) {
+        if (!namesLiteralBeadsDir(shape))
+          unplaced?.(launch);
+      } else {
         const wrapper = wrapperNamesBd(shape);
         if (wrapper !== undefined)
           unplaced?.(`\`bd\` follows the wrapper \`${wrapper}\``);
@@ -2887,27 +2882,17 @@ function launchOf(shape, command, source) {
   if (head.expands) {
     if (!mentionsBd(source))
       return;
-    return {
-      part: `its command word \`${source.slice(head.start, head.end)}\` is expanded at run time, so whether it runs \`bd\` is unknown`,
-      fix: "Spell `bd` literally as the command word."
-    };
+    return `its command word \`${source.slice(head.start, head.end)}\` is expanded at run time, so whether it runs \`bd\` is unknown`;
   }
   const runner = sourceRunner(shape);
-  if (runner !== undefined && [head, ...args, ...command.redirects].some((word) => BD_WORD.test(word.value))) {
-    return {
-      part: `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`,
-      fix: SOURCE_FIX
-    };
-  }
+  if (runner !== undefined && [head, ...args, ...command.redirects].some((word) => BD_WORD.test(word.value)))
+    return `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`;
   const name = commandName(head);
   if (NAME_ONLY[name] === true || name === "command" && commandLooksUp(args))
     return;
   if (!args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd"))
     return;
-  return {
-    part: `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`,
-    fix: 'Call `bd` directly as its own simple command instead of through a launcher such as `env`, `xargs`, `timeout` or `find -exec`; to act on a list of ids, pass them to one `bd` call or loop with `while read -r id; do bd ... "$id"; done`.'
-  };
+  return `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`;
 }
 function applyEffects(shape, state, source, context) {
   const uncertain = context.scoped || context.conditional;

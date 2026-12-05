@@ -128,7 +128,7 @@ test.skipIf(!BD_ON_PATH)(
   { timeout: 30_000 },
 )
 
-test("refuses control and timing wrappers instead of bypassing the embedded lock", () => {
+test("refuses a write in a condition or behind `!` or `time`, whose runner status would steer control flow", () => {
   const root = mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-wrapper-"))
   const store = join(root, ".beads")
   const env = { BEADS_DIR: store }
@@ -141,15 +141,6 @@ test("refuses control and timing wrappers instead of bypassing the embedded lock
       "if bd update bead-1 --claim; then :; fi",
       "while bd update bead-1 --claim; do :; done",
       "until bd update bead-1 --claim; do :; done",
-      "env -u BEADS_DIR bd update bead-1 --claim",
-      "env -u BEADS_DOLT_SHARED_SERVER bd update bead-1 --claim",
-      "env --unset BEADS_DIR bd update bead-1 --claim",
-      "env --unset BEADS_DOLT_SHARED_SERVER bd update bead-1 --claim",
-      "env -uBEADS_DIR bd update bead-1 --claim",
-      "env -uBEADS_DOLT_SHARED_SERVER bd update bead-1 --claim",
-      "env --unset=BEADS_DIR bd update bead-1 --claim",
-      "env --unset=BEADS_DOLT_SHARED_SERVER bd update bead-1 --claim",
-      "env -i bd update bead-1 --claim",
     ]) {
       const result = embeddedWriteTargets(command, root, env)
       expect(result.kind).toBe("refused")
@@ -647,18 +638,6 @@ describe("compound commands", () => {
 
   test("refuses, with the part it could not place, every shape it cannot locate or resolve", async () => {
     for (const [command, part] of [
-      ['echo "$(bd close bd-1)"', "command substitution"],
-      ["ID=$(bd create 'Task' --silent) && echo $ID", "command substitution"],
-      ["jq . <<< `bd show bd-1 --json`", "command substitution"],
-      ["echo ${X:- #$(bd close bd-1)}", "command substitution"],
-      ["echo ${X:-'<('$(bd close bd-1)')'}", "command substitution"],
-      ["eval 'bd close bd-1'", "shell source to `eval`"],
-      ["bash -c 'bd close bd-1'", "shell source to `bash`"],
-      ['git status && sh -c "bd update bd-1 --claim"', "shell source to `sh`"],
-      ["echo bd-1 | xargs bd close", "launched through `xargs`"],
-      ["timeout 60 bd close bd-1", "launched through `timeout`"],
-      ["B=bd; $B close bd-1", "`$B` is expanded at run time"],
-      ["bash <<'EOF'\nbd close bd-1\nEOF", "here-document fed to `bash`"],
       ["BEADS_DIR=$X bd close bd-1", "set by `BEADS_DIR=$X`"],
       ['export BEADS_DIR="$HOME/.beads"; bd close bd-1', 'set by `BEADS_DIR="$HOME/.beads"`'],
       ["bd -C $DIR close bd-1", "`-C $DIR`"],
@@ -672,6 +651,56 @@ describe("compound commands", () => {
     expect(await refusal("cd $WORKTREE; git pull && bd close bd-1")).toContain(
       "pass the shell tool's `workdir` parameter",
     )
+  })
+
+  test("a bd the lock cannot place runs as written instead of being refused", async () => {
+    // An honest agent writes these; none is an attempt to get around the lock. The write runs
+    // unserialised, so the command is passed through untouched.
+    for (const command of [
+      'echo "$(bd close bd-1)"',
+      "ID=$(bd create 'Task' --silent) && echo $ID",
+      "jq . <<< `bd show bd-1 --json`",
+      "echo ${X:- #$(bd close bd-1)}",
+      "eval 'bd close bd-1'",
+      "bash -c 'bd close bd-1'",
+      'git status && sh -c "bd update bd-1 --claim"',
+      "echo bd-1 | xargs bd close",
+      "timeout 60 bd close bd-1",
+      "env -u BEADS_DIR bd update bd-1 --claim",
+      "env -i bd update bd-1 --claim",
+      "B=bd; $B close bd-1",
+      "bash <<'EOF'\nbd close bd-1\nEOF",
+    ]) {
+      expect(await decide(command)).toBeUndefined()
+    }
+  })
+
+  test("a path or name that merely contains bd is not a bd write", async () => {
+    // Observed false refusals: a path with a `bd` segment passed to `sh`, and the like.
+    for (const command of [
+      "sh /path/with/bd-tools/x.sh",
+      "sh /opt/bd/install.sh",
+      "bash ./scripts/bd/install.sh",
+      "sh ./bd",
+      "cp ./bdx ./y",
+      "cp /usr/local/bin/bd /tmp/bd-copy",
+      "git log -- bd",
+      "git add bd && git commit -m 'move bd'",
+      "cd bd && ls",
+      "tar czf out.tgz bd",
+      "grep -rn bd src",
+      "bun test bd",
+    ]) {
+      expect(await decide(command)).toBeUndefined()
+      expect(planEmbeddedWrites(command, root, { BEADS_DIR: store })).toEqual({ kind: "writes", writes: [] })
+    }
+  })
+
+  test("a plain unlocked embedded bd write is still serialised, whatever else the command mentions", async () => {
+    const lock = runnerForm(held)
+    expect(await rewritten("bd close bd-1")).toBe(`${lock}bd close bd-1`)
+    expect(await rewritten("sh /opt/bd/install.sh && bd close bd-1")).toBe(`sh /opt/bd/install.sh && ${lock}bd close bd-1`)
+    expect(await rewritten("cp ./bdx ./y; bd update bd-1 --claim")).toBe(`cp ./bdx ./y; ${lock}bd update bd-1 --claim`)
   })
 
   test("classifies only verified bd 1.3.1 read forms as reads", () => {
