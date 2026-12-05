@@ -3,8 +3,8 @@
  *
  * A release frees the writer's lane and claim; it never removes the worktree (only a landed lane is removed, by
  * `finalize`). It rests on the host's own session state, never on elapsed time alone: the writer's session is
- * deleted (or not found after a restart), archived and not running, idle for a configured time, or, for a manual
- * release, interrupted by the release itself once it showed no activity for that time. A running writer is never
+ * deleted (or not found after a restart), archived and not running, idle (an interrupted run too) for a configured
+ * time, or, for a manual release, interrupted by the release itself once it showed no activity for that time. A running writer is never
  * released, and neither is a dirty or unpushed worktree. Only the writer's parent, or one of that parent's
  * ancestors, may release it. A released child's lane and claim go to the next writer spawned into the worktree,
  * and the plugin refuses every later tool call and resume of the released child.
@@ -55,6 +55,40 @@ export type WriterState = {
   updated?: number
   /** The session's `outcome`: how its latest execution ended. */
   outcome?: string
+  /** When a `subagent` call last admitted a resume of it (its lane's `resumedAt`). */
+  resumed?: number
+}
+
+/**
+ * The fence between a release and the writer's execution. A release first writes `releasing/<child>`, then reads the
+ * writer's session state, and writes `release/<child>` only after that, while its marker is still fresh. Every
+ * admission of the writer (a tool call, or a `subagent` call that resumes it) reads the marker first and the record
+ * second. An admission that finds neither read before the marker was written, so the host already ran the writer
+ * (it reports it busy) and the release refuses; one that finds the marker waits for the release to end.
+ */
+const RELEASING_PREFIX = "releasing/"
+/** A marker older than this is a leftover of a release that crashed: admissions ignore it. */
+export const RELEASING_STALE_MS = 60_000
+/** A release writes its record only while its marker is younger than this, well inside `RELEASING_STALE_MS`. */
+export const RELEASING_FRESH_MS = RELEASING_STALE_MS / 2
+
+export function releasingKey(child: string): string {
+  return `${RELEASING_PREFIX}${child}`
+}
+
+/** A release in progress, stored under `releasing/<child>`. `token` tells one release from another. */
+export type Releasing = { child: string; token: string; at: number }
+
+export function parseReleasing(value: unknown): Releasing | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.child !== "string" || typeof record.token !== "string" || typeof record.at !== "number") return undefined
+  return value as Releasing
+}
+
+/** Whether a release marker still fences the writer at `now`. */
+export function fences(marker: Releasing | undefined, now: number): marker is Releasing {
+  return marker !== undefined && now - marker.at < RELEASING_STALE_MS
 }
 
 export type ReleaseFacts = {
@@ -78,7 +112,7 @@ export type ReleaseFacts = {
 /** `interrupt`: everything else holds, but the writer still runs; interrupt it and decide again with `interrupted`. */
 export type ReleaseDecision = { release: true; why: string } | { release: false; reason: string; interrupt?: true }
 
-const minutes = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`
+const minutes = (ms: number) => `${Math.max(1, Math.floor(ms / 60_000))} min`
 
 /** The tree rules: no uncommitted or untracked changes, and an upstream that has every commit. */
 function treeRefusal(tree: ReleaseFacts["tree"]): string | undefined {
@@ -110,17 +144,22 @@ function stopped(facts: ReleaseFacts): { why: string } | { reason: string; inter
   const { child, now, idleMs } = facts
   if (child.state === "deleted") return { why: "its session is deleted" }
   if (child.state === "unknown") return { reason: "cannot read session state; try again" }
+  // A `subagent` call admitted a resume after the last run ended: the run it starts has not reached the host yet.
+  if (child.resumed !== undefined && (child.idle === undefined || child.resumed > child.idle) && now - child.resumed < idleMs) {
+    return { reason: `a resume of the writer was admitted ${minutes(now - child.resumed)} ago, so it is about to run. Wait for it to finish, then release again` }
+  }
   // `session.get` reports an archived session as archived even while a run of it has not ended.
   const running = child.state === "running" || (child.busy !== undefined && (child.idle === undefined || child.busy > child.idle))
   if (running) return runningRefusal(facts)
   // A person archived it: a manual release needs no wait.
   if (child.state === "archived" && facts.mode === "manual") return { why: "its session is archived and not running" }
-  // The host recorded the end of its latest execution.
-  if (facts.mode === "manual" && (facts.interrupted || child.outcome === "interrupted")) return { why: "its run was interrupted and the host reports it idle" }
+  // This release interrupted it after it showed no activity for `idleMs`, and the host now reports it idle.
+  if (facts.mode === "manual" && facts.interrupted) return { why: "its run was interrupted and the host reports it idle" }
   // A session that never finished a run may be a spawn that has not started yet.
   if (child.idle === undefined) return { reason: "the writer has not finished a run yet" }
+  // An interrupted run (`outcome: "interrupted"`) waits the same age as any other: a person may resume it.
   const idle = now - child.idle
-  const word = child.state === "archived" ? "archived and idle" : "idle"
+  const word = child.state === "archived" ? "archived and idle" : child.outcome === "interrupted" ? "interrupted and idle" : "idle"
   if (idle >= idleMs) return { why: `its session has been ${word} for ${minutes(idle)}` }
   return { reason: `the writer has been ${word} for only ${minutes(idle)} of ${minutes(idleMs)}, so it may still be resumed. Wait, or archive its session, then release again` }
 }
@@ -129,7 +168,7 @@ function stopped(facts: ReleaseFacts): { why: string } | { reason: string; inter
  * Whether a writer child may be released from its worktree. The release frees the writer's hold (its lane and
  * claim go to the next writer); it never removes the worktree. All of these must hold:
  * - the host's session state shows the writer stopped (`stopped`): deleted, archived and not running, idle for
- *   `idleMs`, or (manual release only) interrupted;
+ *   `idleMs` (an interrupted run too), or (manual release only) interrupted by the release itself;
  * - the caller spawned it, or is one of its parent's ancestors;
  * - no work is recorded as holding the worktree;
  * - the worktree has no uncommitted or untracked changes, and an upstream that has every commit.

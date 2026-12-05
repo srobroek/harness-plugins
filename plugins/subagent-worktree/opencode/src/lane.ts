@@ -240,6 +240,8 @@ export type StartPlan =
   | { kind: "default"; note?: string }
   | { kind: "isolate"; from: string }
   | { kind: "move"; worktree: WorktreeEntry }
+  /** The named worktree is the caller's own: the child starts where the caller is. */
+  | { kind: "join"; worktree: WorktreeEntry }
   | { kind: "refuse"; reason: string }
 
 /**
@@ -272,7 +274,7 @@ export function planStart(facts: {
   if (!lookup.ok) return { kind: "refuse", reason: lookup.reason }
   if (!facts.runnable) return { kind: "default" }
   if (isolation.isolate) return { kind: "isolate", from: lookup.worktree.directory }
-  if (lookup.worktree.directory === facts.current) return { kind: "default" }
+  if (lookup.worktree.directory === facts.current) return { kind: "join", worktree: lookup.worktree }
   return { kind: "move", worktree: lookup.worktree }
 }
 

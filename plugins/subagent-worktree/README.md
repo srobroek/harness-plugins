@@ -100,7 +100,8 @@ claim for the next writer. It never removes the worktree: only a landed lane is 
 
 A release happens in two ways:
 
-- On spawn. When a call moves a new writer into the worktree, the plugin releases the old writer's
+- On spawn. When a call moves a new writer into the worktree, or starts one in the worktree the
+  caller already sits in, the plugin releases the old writer's
   lane on its own when the rules below allow it for a spawn. Otherwise the old lane stays, and the
   spawn result says why.
 - By hand. Call `subagent_worktree_merge` with `method: "release"`, the old writer's `sessionID`
@@ -112,12 +113,13 @@ The release needs all of these:
 
 - The host's session state shows that the writer stopped. Elapsed time alone never proves it.
   - Its session is deleted, or not found after a restart.
-  - Its session is idle, and its last run ended at least `releaseIdleMinutes` ago. A session that
+  - Its session is idle, and its last run ended at least `releaseIdleMinutes` ago. This holds for a
+    run that was interrupted (`outcome: "interrupted"`) too. A session that
     never finished a run is not released: its spawn may not have started yet.
   - Its session is archived and not running. A release by hand needs no wait; a spawn waits
     `releaseIdleMinutes`, as for an idle session.
-  - By hand only: its last run was interrupted (`outcome: "interrupted"`), or the release
-    interrupted it, and the host reports it idle.
+  - By hand only: the release interrupted it, and the host reports it idle.
+  - No `subagent` call admitted a resume of it after its last run ended.
 
   A running writer is never released on spawn. By hand, it is released only through the interrupt.
   A shell or background job that the writer started may outlive its run. The plugin refuses every
@@ -129,6 +131,22 @@ The release needs all of these:
 - The branch has an upstream that has every commit (`git rev-list --count @{upstream}..HEAD` is 0).
 - No other release of the writer has written its record. The plugin reads the record again under
   the lock.
+
+A release is fenced against the writer running again, from a `subagent` call or from a person
+resuming its session. Before it reads the writer's session state, the release writes a marker
+under `releasing/<sessionID>` and reads it back. It writes its record only while the marker is
+less than 30 seconds old. Every tool call of the writer, and every `subagent` call that resumes
+it, reads the marker and then the record:
+
+- An admission that finds the marker waits up to 5 seconds for the release to end. When the
+  release lands, the plugin refuses the call; when the release is refused, the call goes ahead. A
+  marker older than 60 seconds is left over from a crash and does not block.
+- An admission that finds neither ran before the marker was written. The host then reports the
+  writer running, so the release is refused.
+- A `subagent` resume reads the record again under the worktree's lock, so a release that took the
+  lock first wins.
+- When plugin storage does not keep the marker, the release cannot fence the writer and is
+  refused.
 
 The release runs under the worktree's lock and writes a record under `release/<sessionID>` in
 plugin storage. The record names the worktree, the caller and `HEAD`, with the reason and the time.

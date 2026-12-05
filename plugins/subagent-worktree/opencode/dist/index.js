@@ -1189,7 +1189,7 @@ function planStart(facts) {
   if (isolation.isolate)
     return { kind: "isolate", from: lookup.worktree.directory };
   if (lookup.worktree.directory === facts.current)
-    return { kind: "default" };
+    return { kind: "join", worktree: lookup.worktree };
   return { kind: "move", worktree: lookup.worktree };
 }
 function isUnbornHead(facts) {
@@ -3436,7 +3436,24 @@ function parseRelease(value) {
     return;
   return value;
 }
-var minutes = (ms) => `${Math.max(1, Math.round(ms / 60000))} min`;
+var RELEASING_PREFIX = "releasing/";
+var RELEASING_STALE_MS = 60000;
+var RELEASING_FRESH_MS = RELEASING_STALE_MS / 2;
+function releasingKey(child) {
+  return `${RELEASING_PREFIX}${child}`;
+}
+function parseReleasing(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    return;
+  const record = value;
+  if (typeof record.child !== "string" || typeof record.token !== "string" || typeof record.at !== "number")
+    return;
+  return value;
+}
+function fences(marker, now) {
+  return marker !== undefined && now - marker.at < RELEASING_STALE_MS;
+}
+var minutes = (ms) => `${Math.max(1, Math.floor(ms / 60000))} min`;
 function treeRefusal(tree) {
   if (tree === undefined)
     return "cannot read the worktree";
@@ -3467,17 +3484,20 @@ function stopped(facts) {
     return { why: "its session is deleted" };
   if (child.state === "unknown")
     return { reason: "cannot read session state; try again" };
+  if (child.resumed !== undefined && (child.idle === undefined || child.resumed > child.idle) && now - child.resumed < idleMs) {
+    return { reason: `a resume of the writer was admitted ${minutes(now - child.resumed)} ago, so it is about to run. Wait for it to finish, then release again` };
+  }
   const running = child.state === "running" || child.busy !== undefined && (child.idle === undefined || child.busy > child.idle);
   if (running)
     return runningRefusal(facts);
   if (child.state === "archived" && facts.mode === "manual")
     return { why: "its session is archived and not running" };
-  if (facts.mode === "manual" && (facts.interrupted || child.outcome === "interrupted"))
+  if (facts.mode === "manual" && facts.interrupted)
     return { why: "its run was interrupted and the host reports it idle" };
   if (child.idle === undefined)
     return { reason: "the writer has not finished a run yet" };
   const idle = now - child.idle;
-  const word = child.state === "archived" ? "archived and idle" : "idle";
+  const word = child.state === "archived" ? "archived and idle" : child.outcome === "interrupted" ? "interrupted and idle" : "idle";
   if (idle >= idleMs)
     return { why: `its session has been ${word} for ${minutes(idle)}` };
   return { reason: `the writer has been ${word} for only ${minutes(idle)} of ${minutes(idleMs)}, so it may still be resumed. Wait, or archive its session, then release again` };
@@ -3537,6 +3557,8 @@ var directoryExists = async (path) => {
   }
 };
 var TIMED_OUT = Symbol("timed out");
+var ADMIT_WAIT_MS = 5000;
+var ADMIT_POLL_MS = 50;
 var randomSuffix = () => crypto.randomUUID().slice(0, 6);
 var normalize = (path) => realpath(path).catch(() => resolve4(path));
 function appendContent(content, note) {
@@ -3750,6 +3772,66 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
   };
   const notes = new Map;
   const resumeGenerations = new Map;
+  const releasing = new Map;
+  let fenceSequence = 0;
+  const fencedRelease = async (child, refuse, work) => {
+    const marker = { child, token: `${process.pid}-${now()}-${++fenceSequence}`, at: now() };
+    const ours = async () => parseReleasing(await ctx.storage.get(releasingKey(child)))?.token === marker.token;
+    let done = () => {};
+    const finished = new Promise((resolve) => {
+      done = resolve;
+    });
+    releasing.set(child, finished);
+    try {
+      try {
+        await ctx.storage.set(releasingKey(child), marker);
+        if (!await ours())
+          return refuse(`the host did not keep the release marker of ${child}, so the release cannot fence its execution`);
+      } catch (error) {
+        return refuse(`cannot store the release marker of ${child}, so the release cannot fence its execution: ${errorMessage(error)}`);
+      }
+      return await work(async (record) => {
+        if (!await ours())
+          return `another release of ${child} replaced this release's fence; release again`;
+        if (now() - marker.at >= RELEASING_FRESH_MS)
+          return `the release took ${Math.round((now() - marker.at) / 1000)} s, so it no longer fences ${child}; release again`;
+        await ctx.storage.set(releaseKey(child), record);
+        return;
+      });
+    } finally {
+      if (await ours().catch(() => false)) {
+        await Promise.resolve(ctx.storage.remove(releasingKey(child))).catch((error) => {
+          console.error(`subagent-worktree: could not remove the release marker of ${child}:`, errorMessage(error));
+        });
+      }
+      if (releasing.get(child) === finished)
+        releasing.delete(child);
+      done();
+    }
+  };
+  const admitExecution = async (child) => {
+    const deadline = Date.now() + ADMIT_WAIT_MS;
+    for (;; ) {
+      const marker = parseReleasing(await ctx.storage.get(releasingKey(child)));
+      const released = parseRelease(await ctx.storage.get(releaseKey(child)));
+      if (released)
+        return released;
+      if (!fences(marker, now()))
+        return;
+      const left = deadline - Date.now();
+      if (left <= 0)
+        throw new Error(`subagent-worktree: a release of ${child} is in progress, so it may not run now; try again once the release ends`);
+      const local = releasing.get(child);
+      let timer;
+      await Promise.race([
+        ...local ? [local] : [],
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, local ? left : Math.min(ADMIT_POLL_MS, left));
+        })
+      ]);
+      clearTimeout(timer);
+    }
+  };
   const treeSince = async (directory, head) => {
     const porcelain = await git2.porcelain(directory);
     if (porcelain === undefined)
@@ -3813,7 +3895,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     });
     return;
   };
-  const releaseOnSpawn = async (owned, directory, parent) => {
+  const releaseOnSpawn = async (owned, directory, parent) => fencedRelease(owned.child, (reason) => ({ reason }), async (commit) => {
     const decision = decideRelease(await releaseFacts(owned.child, owned, parent, directory, owned.parentDir, "spawn"));
     if (!decision.release)
       return { reason: decision.reason };
@@ -3821,9 +3903,9 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     if (head === undefined)
       return { reason: `cannot read HEAD in ${directory}` };
     const record = { child: owned.child, directory, by: parent, at: now(), head, reason: `released on spawn: ${decision.why}` };
-    await ctx.storage.set(releaseKey(owned.child), record);
-    return { release: record };
-  };
+    const declined = await commit(record);
+    return declined === undefined ? { release: record } : { reason: declined };
+  });
   const reservations = new Map;
   let sequence = 0;
   const hasStarted = async (child) => {
@@ -3867,7 +3949,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     event.input = withoutWorktree(event.input);
     if (input.sessionID !== undefined) {
       const child = input.sessionID;
-      const released = parseRelease(await ctx.storage.get(releaseKey(child)));
+      const released = await admitExecution(child);
       if (released) {
         throw new Error(`subagent-worktree: not resuming ${child}: ${child} was released from ${released.directory}${released.to ? ` and the worktree handed to ${released.to}` : ""}, so it may not write again. Start a new subagent instead.`);
       }
@@ -3948,25 +4030,26 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
       if (after === "replaced")
         throw new Error(`subagent-worktree: ${hold.directory}: ${FENCED_REASON}`);
     };
-    if (plan.kind === "default") {
+    if (plan.kind === "default" || plan.kind === "join" && !hold?.writer) {
       await fence();
-      if (plan.note)
+      if (plan.kind === "default" && plan.note)
         notes.set(event.id, plan.note);
       return;
     }
     if (!agent)
       return;
     await assertSubagent(event, agent.id);
-    if (plan.kind === "move") {
+    if (plan.kind === "move" || plan.kind === "join") {
       await fence();
       let child;
+      const into = plan.kind === "join" ? parent.location.directory : plan.worktree.directory;
       try {
         await lifecycle.spawnInto(plan.worktree.directory, parent.location.directory, async () => {
           child = await createChild(event, input, agent, parent);
           const reserved = hold && reservations.get(hold.directory);
           if (reserved && hold && reserved.token === hold.token)
             reserved.child = child;
-          await ctx.session.move({ sessionID: child, directory: plan.worktree.directory });
+          await ctx.session.move({ sessionID: child, directory: into });
           if (hold?.writer) {
             const kept = await handOver(hold.directory, child, event.sessionID);
             if (kept)
@@ -3974,7 +4057,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
 `));
           }
         });
-        event.input = { ...event.input, sessionID: child, prompt: startPrompt(input.prompt, plan.worktree) };
+        event.input = { ...event.input, sessionID: child, prompt: plan.kind === "join" ? input.prompt : startPrompt(input.prompt, plan.worktree) };
       } catch (error) {
         if (child)
           await ctx.session.remove({ sessionID: child }).catch(() => {});
@@ -4011,7 +4094,7 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     }
   };
   const before = async (event) => {
-    const released = parseRelease(await ctx.storage.get(releaseKey(event.sessionID)));
+    const released = await admitExecution(event.sessionID);
     if (released) {
       throw new Error(`subagent-worktree: ${event.sessionID} was released from ${released.directory}${released.to ? ` and the worktree handed to ${released.to}` : ""}, so it may not run tools. Stop here; the parent session starts a new subagent instead.`);
     }
@@ -4127,6 +4210,10 @@ function createLanes(ctx, options, git2, suffix, lookupMs = SESSION_LOOKUP_MS, e
     }
     const active = lane2;
     return lifecycle.noteResume(active.directory, active.parentDir, async (held) => {
+      const released = parseRelease(await ctx.storage.get(releaseKey(child)));
+      if (released) {
+        throw new Error(`subagent-worktree: not resuming ${child}: ${child} was released from ${released.directory} while this call waited, so it may not write again. Start a new subagent instead.`);
+      }
       const fresh = await load(child);
       if (fresh?.state !== "active" || !await confirmLocation(fresh, held))
         return false;
@@ -4389,6 +4476,8 @@ Not repaired (nothing was moved): ${failed.join("; ")}.` : ""),
   };
   const releaseFacts = async (child, lane2, caller, directory, checkout, mode, interrupted = false) => {
     const facts = await writerFacts(child);
+    const stored = lane2 === undefined ? undefined : await load(child) ?? lane2;
+    const resumed = stored?.resumedAt;
     const owner = facts.parentID ?? lane2?.parent;
     const common = await commonDirOf(checkout);
     const holds = common === undefined ? "the git common directory cannot be found, so running work cannot be ruled out" : holdsState(common, directory, now());
@@ -4397,7 +4486,7 @@ Not repaired (nothing was moved): ${failed.join("; ")}.` : ""),
     const { state, busy, idle, updated, outcome } = facts;
     return {
       caller,
-      child: { state, ...owner === undefined ? {} : { owner }, ...busy === undefined ? {} : { busy }, ...idle === undefined ? {} : { idle }, ...updated === undefined ? {} : { updated }, ...outcome === undefined ? {} : { outcome } },
+      child: { state, ...owner === undefined ? {} : { owner }, ...busy === undefined ? {} : { busy }, ...idle === undefined ? {} : { idle }, ...updated === undefined ? {} : { updated }, ...outcome === undefined ? {} : { outcome }, ...resumed === undefined ? {} : { resumed } },
       ancestors: await ancestorsOf(owner),
       now: now(),
       idleMs: options.releaseIdleMs,
@@ -4433,25 +4522,29 @@ Not repaired (nothing was moved): ${failed.join("; ")}.` : ""),
     return lifecycle.spawnInto(directory, checkout, async () => {
       if (parseRelease(await ctx.storage.get(releaseKey(child))))
         return refuse(`${child} is already released`);
-      const facts = await releaseFacts(child, lane2, tool.sessionID, directory, checkout, "manual");
-      let decision = decideRelease(facts);
-      if (!decision.release && decision.interrupt) {
-        await Promise.resolve(ctx.session.interrupt({ sessionID: child })).catch(() => {
-          return;
-        });
-        decision = decideRelease(await releaseFacts(child, lane2, tool.sessionID, directory, checkout, "manual", true));
-      }
-      if (!decision.release)
-        return refuse(decision.reason);
-      const head = await git2.head(directory);
-      if (head === undefined)
-        return refuse(`cannot read HEAD in ${directory}`);
-      const record = { child, directory, by: tool.sessionID, at: now(), head, reason };
-      await ctx.storage.set(releaseKey(child), record);
-      return {
-        content: `${MERGE_TOOL}: released ${child} from ${directory} at ${head.slice(0, 12)} (${decision.why}). Spawn the next writer with worktree "${directory}"${lane2?.state === "active" ? `; it takes over the lane on ${lane2.branch}` : ""}.`,
-        metadata: { ok: true, release: record }
-      };
+      return fencedRelease(child, refuse, async (commit) => {
+        const facts = await releaseFacts(child, lane2, tool.sessionID, directory, checkout, "manual");
+        let decision = decideRelease(facts);
+        if (!decision.release && decision.interrupt) {
+          await Promise.resolve(ctx.session.interrupt({ sessionID: child })).catch(() => {
+            return;
+          });
+          decision = decideRelease(await releaseFacts(child, lane2, tool.sessionID, directory, checkout, "manual", true));
+        }
+        if (!decision.release)
+          return refuse(decision.reason);
+        const head = await git2.head(directory);
+        if (head === undefined)
+          return refuse(`cannot read HEAD in ${directory}`);
+        const record = { child, directory, by: tool.sessionID, at: now(), head, reason };
+        const declined = await commit(record);
+        if (declined !== undefined)
+          return refuse(declined);
+        return {
+          content: `${MERGE_TOOL}: released ${child} from ${directory} at ${head.slice(0, 12)} (${decision.why}). Spawn the next writer with worktree "${directory}"${lane2?.state === "active" ? `; it takes over the lane on ${lane2.branch}` : ""}.`,
+          metadata: { ok: true, release: record }
+        };
+      });
     });
   };
   const merge = async (input, tool) => {
@@ -4681,6 +4774,8 @@ export {
   MERGE_DESCRIPTION,
   MERGE_INPUT,
   MERGE_TOOL,
+  RELEASING_FRESH_MS,
+  RELEASING_STALE_MS,
   RESERVATION_MS,
   RESUME_WORKTREE_NOTE,
   SESSION_LOOKUP_MS,
@@ -4709,6 +4804,7 @@ export {
   decideWriterGuard,
   src_default as default,
   diffCommand,
+  fences,
   findWorktree,
   formatLaneList,
   isConflict,
@@ -4727,11 +4823,13 @@ export {
   parseLane,
   parseModel,
   parseRelease,
+  parseReleasing,
   parseWorktrees,
   planStart,
   readOptions,
   readSubagentInput,
   releaseKey,
+  releasingKey,
   reservationStatus,
   resumeWorktreeNote,
   rewritePrompt,

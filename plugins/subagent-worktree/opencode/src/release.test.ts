@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { decideRelease, parseRelease, type ReleaseFacts } from "./release.ts"
+import { decideRelease, fences, parseRelease, parseReleasing, RELEASING_FRESH_MS, RELEASING_STALE_MS, type ReleaseFacts } from "./release.ts"
 
 const NOW = 100 * 60_000
 const MIN = 60_000
@@ -35,7 +35,9 @@ describe("decideRelease", () => {
     ["an idle child past the age, by hand", { ...base, child: idle(IDLE_MS + MIN) }],
     ["an archived, idle child past the age, on spawn", { ...base, mode: "spawn" as const, child: { ...idle(IDLE_MS), state: "archived" as const } }],
     ["an archived child, by hand, at once", { ...base, child: { ...idle(MIN), state: "archived" as const } }],
-    ["a child whose last run was interrupted, by hand", { ...base, child: idle(MIN, { outcome: "interrupted" }) }],
+    ["a child whose last run was interrupted at the age, by hand", { ...base, child: idle(IDLE_MS, { outcome: "interrupted" }) }],
+    ["a child whose last run was interrupted at the age, on spawn", { ...base, mode: "spawn" as const, child: idle(IDLE_MS, { outcome: "interrupted" }) }],
+    ["a child whose resume ended before its last run did", { ...base, child: idle(IDLE_MS, { resumed: NOW - IDLE_MS - 2 * MIN }) }],
     ["a child the release interrupted, now idle", { ...base, interrupted: true, child: idle(0) }],
   ] as const)("releases %s", (_name, facts) => {
     expect(decideRelease(facts as ReleaseFacts)).toEqual({ release: true, why: expect.any(String) })
@@ -52,6 +54,9 @@ describe("decideRelease", () => {
     ["a writer still running after the interrupt", { interrupted: true, child: running(IDLE_MS * 2) }, /still reports the writer running after it was interrupted/],
     ["a writer idle for less than the age", { child: idle(5 * MIN) }, /idle for only 5 min of 30 min/],
     ["an interrupted writer on spawn, before the age", { mode: "spawn" as const, child: idle(MIN, { outcome: "interrupted" }) }, /idle for only/],
+    ["an interrupted writer by hand, just below the age", { child: idle(IDLE_MS - 1, { outcome: "interrupted" }) }, /interrupted and idle for only 29 min of 30 min/],
+    ["an interrupted writer by hand, a minute ago", { child: idle(MIN, { outcome: "interrupted" }) }, /interrupted and idle for only 1 min/],
+    ["a writer whose resume was admitted after its last run", { child: idle(IDLE_MS, { resumed: NOW - MIN }) }, /a resume of the writer was admitted 1 min ago/],
     ["a writer that never finished a run (a spawn not started yet)", { mode: "spawn" as const, child: { state: "idle" as const, owner: "ses_parent" } }, /has not finished a run yet/],
     ["an unreadable session", { child: { state: "unknown" as const } }, /cannot read session/],
     ["another session's child", { child: { state: "deleted" as const, owner: "ses_other" } }, /only the session that spawned the writer, or one of its parent sessions/],
@@ -72,6 +77,23 @@ describe("decideRelease", () => {
     expect(decideRelease({ ...base, child: running(IDLE_MS) })).toEqual({ release: false, reason: expect.stringMatching(/no activity for 30 min; interrupting/), interrupt: true })
     expect(reasonOf({ ...base, child: running(IDLE_MS), tree: { dirty: true, unpushed: 0 } })).toMatch(/uncommitted changes/)
     expect(decideRelease({ ...base, child: running(IDLE_MS), caller: "ses_other" })).not.toHaveProperty("interrupt")
+  })
+})
+
+describe("parseReleasing and fences", () => {
+  const marker = { child: "ses_a", token: "t1", at: NOW }
+
+  test("reads a release marker and rejects a malformed one", () => {
+    expect(parseReleasing(marker)).toEqual(marker)
+    expect(parseReleasing({ ...marker, token: 1 })).toBeUndefined()
+    expect(parseReleasing(null)).toBeUndefined()
+  })
+
+  test("a marker fences until it is stale, and a release commits only well before that", () => {
+    expect(fences(undefined, NOW)).toBe(false)
+    expect(fences(marker, NOW + RELEASING_STALE_MS - 1)).toBe(true)
+    expect(fences(marker, NOW + RELEASING_STALE_MS)).toBe(false)
+    expect(RELEASING_FRESH_MS).toBeLessThan(RELEASING_STALE_MS)
   })
 })
 

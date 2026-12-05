@@ -198,7 +198,7 @@ describe("planStart", () => {
     const lookup = { ok: true, worktree: feat } as const
     expect(planStart({ ...base, input: named, lookup, isolation: isolate })).toEqual({ kind: "isolate", from: "/wt/feat" })
     expect(planStart({ ...base, input: named, lookup, isolation: shared })).toEqual({ kind: "move", worktree: feat })
-    expect(planStart({ ...base, current: "/wt/feat", input: named, lookup, isolation: shared })).toEqual({ kind: "default" })
+    expect(planStart({ ...base, current: "/wt/feat", input: named, lookup, isolation: shared })).toEqual({ kind: "join", worktree: feat })
     expect(planStart({ ...base, runnable: false, input: named, lookup, isolation: shared })).toEqual({ kind: "default" })
   })
 

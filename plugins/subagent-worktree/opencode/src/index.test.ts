@@ -764,7 +764,7 @@ describe("worktree argument", () => {
       test.each([
         ["idle for 31 min", { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE }, {}, /idle for 31 min/],
         ["archived", { busy: NOW - 3 * MINUTE, idle: NOW - 2 * MINUTE, archived: NOW - MINUTE }, {}, /archived and not running/],
-        ["interrupted a minute ago", { busy: NOW - 3 * MINUTE, idle: NOW - MINUTE }, { outcome: "interrupted" }, /interrupted/],
+        ["interrupted 30 min ago", { busy: NOW - 31 * MINUTE, idle: NOW - 30 * MINUTE }, { outcome: "interrupted" }, /interrupted and idle for 30 min/],
       ])("is released without deleting its session when %s, and its worktree stays", async (_name, time, extra, why) => {
         const setup = await dead()
         exists(setup, time, extra)
@@ -838,11 +838,141 @@ describe("worktree argument", () => {
           setup.fake.fire.tool("execute.before", { tool: "bash", sessionID: "ses_dead", agent: "coder", messageID: "m", id: "t", input: { command: "git commit" } }),
         ).rejects.toThrow(/ses_dead was released .* so it may not run tools/)
       })
+
+      test("a writer interrupted 29 min ago is not released yet", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 30 * MINUTE, idle: NOW - 29 * MINUTE }, { outcome: "interrupted" })
+        const result = await release(setup, "ses_dead")
+        expect(result.content).toMatch(/interrupted and idle for only 29 min of 30 min/)
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+      })
+
+      /** Runs `during` once, when the release first reads the writer's session (after its fence is up), then answers. */
+      const duringRead = (setup: Setup, during: () => void) => {
+        const get = setup.fake.context.session.get.bind(setup.fake.context.session)
+        let fired = false
+        Object.assign(setup.fake.context.session, {
+          get: async (input: { sessionID: string }) => {
+            if (input.sessionID === "ses_dead" && !fired) {
+              fired = true
+              during()
+            }
+            return get(input as never)
+          },
+        })
+      }
+      const bash = (setup: Setup) =>
+        setup.fake.fire.tool("execute.before", { tool: "bash", sessionID: "ses_dead", agent: "coder", messageID: "m", id: "t", input: { command: "git commit" } })
+
+      test("a host resume whose tool call arrives while the release is fenced waits, and is refused once the release lands", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        let admitted: Promise<unknown> | undefined
+        duringRead(setup, () => {
+          expect(setup.fake.storage.get("releasing/ses_dead")).toMatchObject({ child: "ses_dead" })
+          admitted = bash(setup)
+        })
+        expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
+        await expect(admitted).rejects.toThrow(/ses_dead was released .* so it may not run tools/)
+        expect(setup.fake.storage.get("releasing/ses_dead")).toBeUndefined()
+      })
+
+      test("a host resume admitted before the release shows the writer running, so the release is refused and later tools run", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        // The host resumed the writer: its run started, then its first tool call was admitted.
+        exists(setup, { busy: NOW, idle: NOW - 31 * MINUTE, updated: NOW })
+        await bash(setup)
+        const result = await release(setup, "ses_dead")
+        expect(result.metadata.ok).toBe(false)
+        expect(result.content).toMatch(/the writer is running/)
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+        expect(setup.fake.storage.get("releasing/ses_dead")).toBeUndefined()
+        await bash(setup)
+      })
+
+      test("a subagent resume that reaches the lock after the release is refused under the lock", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        // The resume passes its admission just before the fence goes up, then waits for the worktree's lock the release holds.
+        const storageSet = setup.fake.context.storage.set.bind(setup.fake.context.storage)
+        const storageGet = setup.fake.context.storage.get.bind(setup.fake.context.storage)
+        let resume: Promise<unknown> | undefined
+        let admitted = () => {}
+        const passed = new Promise<void>((resolve) => {
+          admitted = resolve
+        })
+        Object.assign(setup.fake.context.storage, {
+          // The resume's admission reads the record last: once it has, the resume heads for the lock.
+          get: async (key: string) => {
+            const value = await storageGet(key)
+            if (key === "release/ses_dead" && resume !== undefined) admitted()
+            return value
+          },
+          set: async (key: string, value: unknown) => {
+            if (key === "releasing/ses_dead" && resume === undefined) {
+              resume = spawn(setup, { sessionID: "ses_dead", agent: "coder" })
+              await passed
+            }
+            return storageSet(key, value as never)
+          },
+        })
+        expect((await release(setup, "ses_dead")).metadata.ok).toBe(true)
+        await expect(resume).rejects.toThrow(/not resuming ses_dead: ses_dead was released .* while this call waited/)
+      })
+
+      test("a subagent resume admitted under the lock before the release keeps the writer", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        await spawn(setup, { sessionID: "ses_dead", agent: "coder" })
+        const result = await release(setup, "ses_dead")
+        expect(result.content).toMatch(/a resume of the writer was admitted/)
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+      })
+
+      test("a fence another server left up is waited for, and its release refuses the tool call", async () => {
+        const setup = await dead()
+        setup.fake.storage.set("releasing/ses_dead", { child: "ses_dead", token: "elsewhere", at: NOW })
+        setTimeout(() => {
+          setup.fake.storage.set("release/ses_dead", { child: "ses_dead", directory: OTHER, by: PARENT, at: NOW, head: OTHER_HEAD, reason: "elsewhere" })
+          setup.fake.storage.delete("releasing/ses_dead")
+        }, 30)
+        await expect(bash(setup)).rejects.toThrow(/ses_dead was released/)
+      })
+
+      test("a stale fence does not block the writer", async () => {
+        const setup = await dead()
+        setup.fake.storage.set("releasing/ses_dead", { child: "ses_dead", token: "crashed", at: NOW - 61_000 })
+        await bash(setup)
+      })
+
+      test("a host that does not keep the fence refuses the release", async () => {
+        const setup = await dead()
+        exists(setup, { busy: NOW - 32 * MINUTE, idle: NOW - 31 * MINUTE })
+        const set = setup.fake.context.storage.set.bind(setup.fake.context.storage)
+        Object.assign(setup.fake.context.storage, {
+          set: async (key: string, value: unknown) => (key.startsWith("releasing/") ? undefined : set(key, value as never)),
+        })
+        const result = await release(setup, "ses_dead")
+        expect(result.content).toMatch(/cannot fence its execution/)
+        expect(setup.fake.storage.get("release/ses_dead")).toBeUndefined()
+      })
     })
 
     describe("release on spawn, without a release call", () => {
       const exists = (setup: Setup, time: Record<string, number>) =>
         setup.fake.sessions.set("ses_dead", { id: "ses_dead", parentID: PARENT, projectID: "prj", location: { directory: OTHER }, time })
+
+      test("a writer spawned into the caller's own worktree takes over the stopped writer's lane through the locked handover", async () => {
+        const setup = await dead()
+        setup.fake.sessions.set(PARENT, { ...(setup.fake.sessions.get(PARENT) as object), location: { directory: OTHER } } as never)
+        const event = await spawn(setup, { agent: "pinned", worktree: "feat" })
+        expect(sessionID(event)).toBe("ses_fake1")
+        expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual({ directory: OTHER })
+        expect(lanes(setup.fake)).toEqual([{ ...owned, id: "ses_dead", child: "ses_fake1", handedOver: { from: "ses_dead", at: NOW } }])
+        expect(claimant(setup)).toBe("ses_fake1")
+        expect(setup.fake.storage.get("release/ses_dead")).toMatchObject({ reason: "released on spawn: its session is deleted", to: "ses_fake1" })
+      })
 
       test("a deleted writer's lane goes to the next writer spawned into the worktree", async () => {
         const setup = await dead()
@@ -1428,11 +1558,19 @@ describe("worktree argument", () => {
     expect(lane(setup.fake)).toEqual(expect.objectContaining({ parentDir: OTHER, target: "feat" }))
   })
 
-  test("naming the caller's own worktree only drops the argument", async () => {
+  test("naming the caller's own worktree only drops the argument for a reader", async () => {
+    const setup = await start()
+    const event = await spawn(setup, { agent: "reviewer", worktree: "main" })
+    expect(event.input).toEqual(call({ agent: "reviewer" }).input)
+    expect(setup.fake.calls.some((entry) => entry.method === "session.create")).toBe(false)
+  })
+
+  test("a writer that joins the caller's own worktree is created by the plugin and stays in the caller's directory", async () => {
     const setup = await start()
     const event = await spawn(setup, { agent: "explore", worktree: "main" })
-    expect(event.input).toEqual(call({ agent: "explore" }).input)
-    expect(setup.fake.calls.some((entry) => entry.method === "session.create")).toBe(false)
+    expect(event.input).toEqual({ ...call({ agent: "explore" }).input, sessionID: "ses_fake1" } as never)
+    expect(setup.fake.sessions.get("ses_fake1")?.location).toEqual({ directory: REPO })
+    expect(setup.worktree.calls).toEqual([])
   })
 
   test.each([
