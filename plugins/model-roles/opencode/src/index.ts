@@ -2499,6 +2499,7 @@ export default Plugin.define({
             requestLog.delete(sessionID)
             firstTokens.forget(sessionID)
             executionOf.delete(sessionID)
+            triedModels.delete(sessionID)
             forgetSession(noticeState, sessionID)
             idleReports.forget(sessionID)
             if (unhold(sessionID) !== undefined) {

@@ -1649,6 +1649,29 @@ describe("runtime fallback", () => {
     await cleanup()
   })
 
+  test("a deleted session's retry history is dropped", async () => {
+    const host = createHost({ agents: [{ id: "build" }], models, options: fallbackOptions })
+    const cleanup = await setup(host)
+    const error = { type: "provider.internal", message: "Service Unavailable", status: 503 }
+    const start = Date.now()
+    const fire = (offset: number, model: ModelRef, attempt: number) => {
+      setSystemTime(new Date(start + offset))
+      return host.fireRetry({ sessionID: "r", agent: "build", model, error, attempt }, declined)
+    }
+    try {
+      expect(await fire(0, sonnet, 4)).toEqual({ retry: true, delay: 0 })
+      host.emit({ type: "session.deleted", created: start + 1, data: { sessionID: "r" } })
+      await settle()
+      // Were sonnet still remembered as tried, this retry could only stay on haiku.
+      expect(await fire(200_000, haiku, 5)).toEqual({ retry: true, delay: 0 })
+      expect(methods(host, "switchModel").map((c) => (c.input as { model: ModelRef }).model)).toEqual([haiku, sonnet])
+    } finally {
+      setSystemTime()
+    }
+    host.close()
+    await cleanup()
+  })
+
   test("a spent quota sits out until the reported reset, else quotaCooldownMs", async () => {
     const host = createHost({ agents: [{ id: "build" }], models, options: { ...fallbackOptions, quotaCooldownMs: 3_600_000 } })
     const cleanup = await setup(host)
