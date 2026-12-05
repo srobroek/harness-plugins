@@ -187,4 +187,19 @@ describe("runPilot", () => {
     expect(result.wallPerExecutionS).toBeGreaterThanOrEqual(1)
     expect(result.table.find((r) => r.preset === "light")?.roundSeconds).toBeGreaterThanOrEqual(1)
   })
+
+  test("a batch estimate scales the sampled launch to every case", async () => {
+    const dir = mkdtempSync(join(root, "s-"))
+    mkdirSync(join(dir, "wt"))
+    const cases = Array.from({ length: 20 }, (_, i) => `c${i}`)
+    const result = await runPilot({
+      config: config(dir, false, { rigor: "light", batch: true, cases, overrides: { reps: 1 }, command: batchHarness(dir, "0.2") }),
+      cwd: join(dir, "wt"),
+      runDir: join(dir, "run"),
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    // The pilot runs 5 of the 20 cases at 0.2 s each (at least 1 s); a full batch takes at least 4 s.
+    expect(result.wallPerExecutionS).toBeGreaterThanOrEqual(4)
+  })
 })

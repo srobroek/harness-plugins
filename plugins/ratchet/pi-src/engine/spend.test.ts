@@ -17,4 +17,10 @@ describe("RunningSum", () => {
     expect(running.totalWith(0.7)).toBe(compensatedSum([...values.slice(0, 100), 0.7]))
     expect(running.total()).toBe(compensatedSum(values.slice(0, 100)))
   })
+  test("keeps the small terms a plain sum loses", () => {
+    const running = new RunningSum()
+    for (const v of [1e16, 1, 1]) running.add(v)
+    expect(running.total()).toBe(1e16 + 2)
+    expect(1e16 + 1 + 1).toBe(1e16)
+  })
 })

@@ -117,7 +117,9 @@ export async function runPilot(opts: PilotOptions): Promise<PilotResult> {
   if (errors.length > 0) return { ok: false, errors }
 
   // A launch's own elapsed time: in batch mode one launch covers every case, and a row's `wall_s` is only what its command reported.
-  const wallPerExecutionS = measured.launchSeconds.length > 0 ? measured.launchSeconds.reduce((a, b) => a + b, 0) / measured.launchSeconds.length : 0
+  const meanLaunchS = measured.launchSeconds.length > 0 ? measured.launchSeconds.reduce((a, b) => a + b, 0) / measured.launchSeconds.length : 0
+  // A batch launch in the pilot runs only the sampled cases; a round's batch runs them all, so scale per case.
+  const wallPerExecutionS = config.batch && cases.length > 0 ? (meanLaunchS * config.cases.length) / cases.length : meanLaunchS
   const usdPerExecution = rows.length > 0 ? totalSpend(rows, book).usd / rows.length : 0
   const table = pilotTable({
     runs,

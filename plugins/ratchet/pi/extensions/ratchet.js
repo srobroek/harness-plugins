@@ -4626,8 +4626,26 @@ function appendSpend(runDir, rows) {
   if (rows.length === 0)
     return;
   mkdirSync5(runDir, { recursive: true });
-  appendFileSync(join6(runDir, LEDGER), rows.map((r) => `${JSON.stringify(r)}
+  const ledger = join6(runDir, LEDGER);
+  const prefix = endsWithoutNewline(ledger) ? `
+` : "";
+  appendFileSync(ledger, prefix + rows.map((r) => `${JSON.stringify(r)}
 `).join(""));
+}
+function endsWithoutNewline(file) {
+  if (!existsSync7(file))
+    return false;
+  const fd = openSync(file, "r");
+  try {
+    const size = fstatSync(fd).size;
+    if (size === 0)
+      return false;
+    const last = Buffer.alloc(1);
+    readSync(fd, last, 0, 1, size - 1);
+    return last[0] !== 10;
+  } finally {
+    closeSync(fd);
+  }
 }
 var roundUsd = (usd) => Math.round(usd * 1e9) / 1e9;
 function createSpendMeter(runDir, book) {
@@ -5079,7 +5097,8 @@ async function runPilot(opts) {
     errors.push(`max_usd is set but no price covers: ${spendCheck.unpricedModels.join(", ")}. Add prices to the config or remove max_usd`);
   if (errors.length > 0)
     return { ok: false, errors };
-  const wallPerExecutionS = measured.launchSeconds.length > 0 ? measured.launchSeconds.reduce((a, b) => a + b, 0) / measured.launchSeconds.length : 0;
+  const meanLaunchS = measured.launchSeconds.length > 0 ? measured.launchSeconds.reduce((a, b) => a + b, 0) / measured.launchSeconds.length : 0;
+  const wallPerExecutionS = config.batch && cases.length > 0 ? meanLaunchS * config.cases.length / cases.length : meanLaunchS;
   const usdPerExecution = rows.length > 0 ? totalSpend(rows, book).usd / rows.length : 0;
   const table = pilotTable({
     runs,

@@ -51,7 +51,24 @@ const LEDGER = "spend.jsonl"
 export function appendSpend(runDir: string, rows: readonly ResultRow[]): void {
   if (rows.length === 0) return
   mkdirSync(runDir, { recursive: true })
-  appendFileSync(join(runDir, LEDGER), rows.map((r) => `${JSON.stringify(r)}\n`).join(""))
+  const ledger = join(runDir, LEDGER)
+  // An interrupted write can leave a complete last row without its newline; the meter already counted it, so keep it its own line.
+  const prefix = endsWithoutNewline(ledger) ? "\n" : ""
+  appendFileSync(ledger, prefix + rows.map((r) => `${JSON.stringify(r)}\n`).join(""))
+}
+
+function endsWithoutNewline(file: string): boolean {
+  if (!existsSync(file)) return false
+  const fd = openSync(file, "r")
+  try {
+    const size = fstatSync(fd).size
+    if (size === 0) return false
+    const last = Buffer.alloc(1)
+    readSync(fd, last, 0, 1, size - 1)
+    return last[0] !== 0x0a
+  } finally {
+    closeSync(fd)
+  }
 }
 
 /** Reads the run's spend; each call returns the total as of now. */

@@ -116,6 +116,16 @@ describe("createSpendMeter", () => {
     expect(meter().usd).toBe(7)
   })
 
+  test("appendSpend after an unterminated last row keeps both charges", () => {
+    const dir = freshRunDir()
+    const meter = createSpendMeter(dir, {})
+    appendFileSync(join(dir, "spend.jsonl"), JSON.stringify(costed(0, 5)))
+    expect(meter().usd).toBe(5)
+    appendSpend(dir, [costed(1, 1)])
+    expect(meter().usd).toBe(6)
+    expect(runSpend(dir, {}).usd).toBe(6)
+  })
+
   test("a complete last row without a newline is counted by a first read too", () => {
     const dir = freshRunDir()
     appendFileSync(join(dir, "spend.jsonl"), JSON.stringify(costed(0, 2)))

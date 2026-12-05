@@ -1866,8 +1866,26 @@ function appendSpend(runDir, rows) {
   if (rows.length === 0)
     return;
   mkdirSync3(runDir, { recursive: true });
-  appendFileSync(join4(runDir, LEDGER), rows.map((r) => `${JSON.stringify(r)}
+  const ledger = join4(runDir, LEDGER);
+  const prefix = endsWithoutNewline(ledger) ? `
+` : "";
+  appendFileSync(ledger, prefix + rows.map((r) => `${JSON.stringify(r)}
 `).join(""));
+}
+function endsWithoutNewline(file) {
+  if (!existsSync5(file))
+    return false;
+  const fd = openSync(file, "r");
+  try {
+    const size = fstatSync(fd).size;
+    if (size === 0)
+      return false;
+    const last = Buffer.alloc(1);
+    readSync(fd, last, 0, 1, size - 1);
+    return last[0] !== 10;
+  } finally {
+    closeSync(fd);
+  }
 }
 var roundUsd = (usd) => Math.round(usd * 1e9) / 1e9;
 function createSpendMeter(runDir, book) {
