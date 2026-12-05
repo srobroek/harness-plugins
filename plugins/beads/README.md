@@ -35,7 +35,36 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
    `exec`, `env`, `xargs`, a shell string or a substitution), because an unserialised
    write risks the database. The lock files are shared with the omp plugin. An
    unparseable command that holds no `bd` write passes untouched.
-4. Every shell call of a subagent session starts with
+4. The slice advisory runs after the write lock. It warns about a `bd create` that breaks a
+   release-slice rule in a ledger whose `bd config get release.model` prints `rc`. It never
+   changes the lock's decision, and any error in it only drops the warning. The command
+   still runs, and the tool result names what to fix:
+   - a `--parent` without `--no-inherit-labels`
+   - an epic, feature, bug or task with no parent and no `rc.N,release:X.Y.Z` or
+     `release:backlog` labels
+   - a cut bead (metadata `release_cut`) with an `rc.N` label or no `release:X.Y.Z`
+   - a malformed or deprecated release label
+
+   The advisory covers only plain literal `bd create` forms. The full check is the
+   `release-slices` preflight check, which runs on beads after creation. The advisory skips
+   every other form and gives no warning for it:
+   - a word that the shell could change: `$`, a backtick, a glob (`*`, `?`, `[`), `~` or
+     braces, unless the word is single-quoted
+   - a short-flag bundle or attached value, such as `-qlrelease:backlog` or `-lrc.1`
+   - a store selector after the verb, such as `bd create t -C dir`
+   - a create that the write planner did not place on a verified store: a nested or wrapped
+     `bd`, `--global`, `--database`, or no ledger in reach
+   - a file that the command names: `--graph`, `--metadata @file`, or a markdown batch (`-f`)
+   - a label value with a double quote or a backslash, which bd's CSV reader may unquote
+
+   Labels come from `-l`, `--labels` and bd's hidden `--label` alias. Like bd, the advisory
+   splits each value on commas, trims the entries, drops empty ones and removes duplicates.
+
+   The advisory never looks for a store itself. It reads `release.model` from the store
+   that the write planner verified, once per store, and only for a create with a problem.
+   All its reads in one command share a single 2-second deadline, and a failed read means
+   no warning.
+5. Every shell call of a subagent session starts with
    `unset BEADS_ACTOR; export BD_ACTOR='opencode/<root-session>/<agent>/<session>'`.
    A main session gets no prefix. The prefix is fixed text, not a parse of the command:
    anything the command sets later wins through shell order and bd's precedence
@@ -259,7 +288,7 @@ Every remaining switch is on by default. Turn one off in the plugin options:
 { "gates": { "binary-git-hooks": { "enabled": false } } }
 ```
 
-Switches: `binary-git-hooks`, `bd-actor-gate`,
+Switches: `binary-git-hooks`, `bd-actor-gate`, `bd-create-slice-advisory`,
 `bd-embedded-write-lock`, `beads-dir-pin`, `beads-prime`,
 `beads-claim-tracking`, `beads-stop-nudge` (also the root-session release that
 follows it), `beads-claim-release`, `bd-lease-heartbeat`, `beads-session-advisories`,
