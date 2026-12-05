@@ -326,7 +326,7 @@ export class PiParley {
           round: round.number,
           round_id: round.id,
           answers: [],
-          pending: round.questions.map((question) => question.id).filter((id) => !round.answers.has(id)),
+          pending: collect(round, { ...(ids === undefined ? {} : { ids }), keep: true }).pending,
           channel: "tui",
         }
       // An interrupted call cancels its round; a timeout closes it only for the call holding the latest deadline.

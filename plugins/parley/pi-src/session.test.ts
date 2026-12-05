@@ -181,6 +181,26 @@ describe("persistence", () => {
     expect(second.parley.current()?.id).toBe(roundID)
   })
 
+  test("a reloaded call lists only the visible questions it waits on, and consumes no answers", async () => {
+    const gated: Question[] = [
+      { id: "gate", title: "Need details?", kind: "confirm", recommended: "yes" },
+      { id: "detail", title: "Details", kind: "ask_text", show_if: { id: "gate", equals: { choice: "yes" } } },
+      { id: "aside", title: "Aside", kind: "ask_text" },
+    ]
+    const first = harness()
+    const opened = first.parley.ask({ questions: gated, wait: "none" }, ui)
+    await opened
+    const round = first.presented[0] as Round
+    expect(first.parley.rounds.submit(round.id, [{ id: "aside", status: "answered", value: { text: "x" } }], false, Date.now()).errors).toEqual([])
+    const waiting = first.parley.wait({ ids: ["gate", "detail"] }, ui)
+    await tick()
+    first.parley.suspend()
+    const { result } = await waiting
+    expect(result).toMatchObject({ status: "unavailable", reason: RELOADED_REASON, pending: ["gate"] })
+    expect(round.delivered.size).toBe(0)
+    expect((await first.parley.wait({ wait: "any", timeout_s: 0 }, ui)).result.answers.map((answer) => answer.id)).toEqual(["aside"])
+  })
+
   test("a restored round no call waits on sends its answers to the agent as a message", async () => {
     const first = harness()
     const pending = first.parley.ask({ questions }, ui)
