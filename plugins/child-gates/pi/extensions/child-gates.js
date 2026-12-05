@@ -1315,31 +1315,7 @@ function runnerType(raw) {
   return scalar(types[0].slice("type:".length));
 }
 var MAX_DEPTH2 = 8;
-var io = { readText: (file) => readFileSync5(file, "utf8") };
-var snapshot;
-function withSnapshot(run) {
-  if (snapshot)
-    return run();
-  snapshot = new Map;
-  try {
-    return run();
-  } finally {
-    snapshot = undefined;
-  }
-}
-function memo(key, compute) {
-  if (!snapshot)
-    return compute();
-  if (snapshot.has(key))
-    return snapshot.get(key);
-  const value = compute();
-  snapshot.set(key, value);
-  return value;
-}
 function agentFiles(dir, depth = 0) {
-  return memo(`files:${depth}:${dir}`, () => scanAgentFiles(dir, depth));
-}
-function scanAgentFiles(dir, depth) {
   if (depth > MAX_DEPTH2)
     return [];
   let entries;
@@ -1365,28 +1341,14 @@ function runtimeName(file, frontmatter) {
   return frontmatter.package ? `${frontmatter.package.trim()}.${name}` : name;
 }
 function readJson(file) {
-  return memo(`json:${file}`, () => {
-    try {
-      const parsed = JSON.parse(io.readText(file).replace(/^\uFEFF/, ""));
-      return isObject4(parsed) ? parsed : undefined;
-    } catch {
-      return;
-    }
-  });
-}
-function frontmatterOf(file) {
-  return memo(`frontmatter:${file}`, () => {
-    try {
-      return statSync2(file).isFile() ? readFrontmatter(io.readText(file)) : undefined;
-    } catch {
-      return;
-    }
-  });
+  try {
+    const parsed = JSON.parse(readFileSync5(file, "utf8").replace(/^\uFEFF/, ""));
+    return isObject4(parsed) ? parsed : undefined;
+  } catch {
+    return;
+  }
 }
 function npmPackageRoots(nodeModules) {
-  return memo(`npm:${nodeModules}`, () => scanNpmPackageRoots(nodeModules));
-}
-function scanNpmPackageRoots(nodeModules) {
   let names;
   try {
     names = readdirSync(nodeModules);
@@ -1407,9 +1369,6 @@ function scanNpmPackageRoots(nodeModules) {
   });
 }
 function gitPackageRoots(dir, depth = 0) {
-  return memo(`git:${depth}:${dir}`, () => scanGitPackageRoots(dir, depth));
-}
-function scanGitPackageRoots(dir, depth) {
   if (depth > 5)
     return [];
   if (depth >= 3 && existsSync2(path4.join(dir, "package.json")))
@@ -1478,7 +1437,14 @@ function findAgentDefinitions(agent, context, includeProject) {
       if (seen.has(file))
         continue;
       seen.add(file);
-      const frontmatter = frontmatterOf(file);
+      let frontmatter;
+      try {
+        if (!statSync2(file).isFile())
+          continue;
+        frontmatter = readFrontmatter(readFileSync5(file, "utf8"));
+      } catch {
+        continue;
+      }
       if (!frontmatter || !definesAgent(file, frontmatter, agent))
         continue;
       found.push({
@@ -1574,9 +1540,6 @@ function placementFrom(spec, agent, context) {
   return trusted;
 }
 function resolvePlacement(spec, context) {
-  return withSnapshot(() => resolveUnshared(spec, context));
-}
-function resolveUnshared(spec, context) {
   if (!spec.agent) {
     if (spec.machine)
       return { kind: "ambiguous", reason: "the launch names a machine but no agent, so child-gates cannot tell which agent runs there" };
@@ -1838,7 +1801,6 @@ function createChildGatesExtension({
 } = {}) {
   let current;
   let starting;
-  let generation = 0;
   let tools = () => [];
   const reader = () => readPackage ?? createPackageReader(agentDir);
   const own = async () => ownExtension ?? await realpath2(OWN_EXTENSION);
@@ -1871,7 +1833,7 @@ function createChildGatesExtension({
     });
     return attestation.attested ? { admitted: true } : refuse(attestation.reason);
   };
-  const register = async (sessionId, live) => {
+  const register = async (sessionId) => {
     const problems = [];
     const details = [];
     const disposers = [];
@@ -1908,8 +1870,6 @@ function createChildGatesExtension({
       const { extensions } = withFailureSentinel(plan, sentinelPath, problems);
       const self = await own();
       const withSelf = extensions.some((entry) => entry.path === self) ? extensions : [...extensions, { id: SELF_ID, path: self }];
-      if (!live())
-        return { sessionId, problems: [{ package: "child-gates", reason: "its registration was superseded by a newer start or a shutdown" }], registered: false, admitsPlacements: false };
       for (const api of discovery.apis) {
         try {
           disposers.push(api.register({ sessionId, extensions: withSelf, requireForAllRunners: false, ...api.admitsPlacements ? { admitPlacement } : {} }).dispose);
@@ -1934,8 +1894,7 @@ function createChildGatesExtension({
     current?.dispose?.();
     current = undefined;
     cache.clear();
-    const mine = ++generation;
-    const done = register(sessionId, () => generation === mine).then((base) => {
+    const done = register(sessionId).then((base) => {
       const registration = { ...base, admitted: new Set, pending: new Set };
       if (starting?.done === done) {
         current = registration;
@@ -1962,7 +1921,7 @@ function createChildGatesExtension({
     if (registration.inherited)
       return { records: parsed.starts === true };
     const context = { agentDir, cwd, ...home ? { home } : {}, ...builtinAgentDirs ? { builtinDirs: builtinAgentDirs } : {} };
-    const refusals = withSnapshot(() => new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context)) ?? [])));
+    const refusals = new Set(parsed.specs.flatMap((spec) => placementRefusal(resolvePlacement(spec, context)) ?? []));
     return refusals.size > 0 ? { reason: [...refusals].join(`
 `), records: false } : { records: parsed.starts === true };
   };
@@ -2007,7 +1966,6 @@ function createChildGatesExtension({
       current?.dispose?.();
       current = undefined;
       starting = undefined;
-      generation++;
       cache.clear();
     });
   };

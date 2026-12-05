@@ -431,66 +431,6 @@ describe("the child-gates key", () => {
   })
 })
 
-describe("child-gates start invalidated during discovery", () => {
-  /** An extension whose discovery waits on `release`; `live` holds the registrations the registry still has. */
-  function pending() {
-    let release: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const live = new Set<number>()
-    let registered = 0
-    const discover = async (): Promise<Discovery> => {
-      await gate
-      return {
-        apis: [
-          {
-            id: "fake",
-            admitsPlacements: false,
-            register: () => {
-              const n = ++registered
-              live.add(n)
-              return { dispose: () => void live.delete(n) }
-            },
-          },
-        ],
-        problems: [],
-        launchToolsFound: true,
-      }
-    }
-    const pi = fakePi()
-    createChildGatesExtension({
-      agentDir: "/agent",
-      readPackage: readerFor({}),
-      readExtras: () => [],
-      discover,
-      ownExtension: CHILD_GATES_EXTENSION,
-      log: () => {},
-    })(pi.api as never)
-    return { pi, release, live }
-  }
-
-  test("a shutdown while discovery is pending leaves no registration behind", async () => {
-    const { pi, release, live } = pending()
-    const started = pi.handler("session_start")({}, { sessionManager: { getSessionId: () => "s1" } })
-    await pi.handler("session_shutdown")()
-    release()
-    await started
-    expect(live.size).toBe(0)
-  })
-
-  test("a superseded start keeps only the newest registration", async () => {
-    const { pi, release, live } = pending()
-    const first = pi.handler("session_start")({}, { sessionManager: { getSessionId: () => "s1" } })
-    const second = pi.handler("session_start")({}, { sessionManager: { getSessionId: () => "s2" } })
-    release()
-    await Promise.all([first, second])
-    expect(live.size).toBe(1)
-    await pi.handler("session_shutdown")()
-    expect(live.size).toBe(0)
-  })
-})
-
 describe("child-gates extension", () => {
   test("registers one snapshot, logs missing packages, and disposes on shutdown", async () => {
     const pi = fakePi()
