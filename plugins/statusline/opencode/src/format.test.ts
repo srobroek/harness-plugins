@@ -19,7 +19,6 @@ import {
   rowWidth,
   SEGMENT_IDS,
   type Segment,
-  usesGit,
   type SegmentInput,
   segmentText,
   separators,
@@ -27,6 +26,7 @@ import {
   tokenRate,
   truncateEnd,
   truncatePath,
+  usesGit,
 } from "./format.ts"
 
 const tokens = (input: number, output = 0, read = 0, write = 0) => ({
