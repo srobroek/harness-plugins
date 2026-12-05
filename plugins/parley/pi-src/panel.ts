@@ -195,6 +195,8 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 const codeLines = (code: string) => code.split("\n").map((line) => `  ${line}`)
 
 export class ParleyPanel implements Component, Focusable {
+  /** pi's fullscreen renderer gives pgup/pgdn to the transcript unless the focused component captures them. */
+  readonly capturesViewportInput = true
   #focused = false
   /**
    * Whether pi has focused the panel since it opened. A panel that had focus and lost it to a newer dialog draws
@@ -957,6 +959,8 @@ export const OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100
  * newer dialog draws nothing, so that dialog shows.
  */
 export class PanelPlaceholder implements Component, Focusable {
+  /** The placeholder holds the focus, so it claims pgup/pgdn for the panel in pi's fullscreen renderer. */
+  readonly capturesViewportInput = true
   #disposed = false
   constructor(
     readonly panel: ParleyPanel,

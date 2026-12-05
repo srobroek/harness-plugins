@@ -2578,6 +2578,7 @@ class ParleyPanel {
   theme;
   host;
   state;
+  capturesViewportInput = true;
   #focused = false;
   #everFocused = false;
   #compact = false;
@@ -3273,6 +3274,7 @@ var OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" };
 class PanelPlaceholder {
   panel;
   overlay;
+  capturesViewportInput = true;
   #disposed = false;
   constructor(panel, overlay) {
     this.panel = panel;

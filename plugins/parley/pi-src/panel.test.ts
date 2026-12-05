@@ -550,6 +550,24 @@ describe("panel surface", () => {
     expect(hidden).toEqual(["overlay"])
   })
 
+  test("in pi's fullscreen renderer pgup and pgdn go to the panel, not the transcript", async () => {
+    const terminal = new Proxy({ columns: 80, rows: 24, kittyProtocolActive: false } as Record<string, unknown>, {
+      get: (target, key: string) => (key in target ? target[key] : () => {}),
+    })
+    const tui = new piTui.TuiAltScreen(terminal as never)
+    let placeholder: piTui.Component | undefined
+    const ui = {
+      custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: undefined) => void) => piTui.Component) =>
+        new Promise(() => {
+          placeholder = factory(tui, plain, {}, () => {})
+          tui.setFocus(placeholder)
+        }),
+    }
+    surfaceFrom(piTui)?.open(ui, request([]))
+    await tick()
+    expect((tui as unknown as { shouldDeferViewportInput(): boolean }).shouldDeferViewportInput()).toBe(true)
+  })
+
   test("reports a built panel gone once it closes", async () => {
     const gone: boolean[] = []
     const ui = {
