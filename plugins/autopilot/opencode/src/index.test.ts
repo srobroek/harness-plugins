@@ -298,7 +298,7 @@ describe("/autopilot", () => {
 
   test("arming returns the 4-minute tick automation for this run", async () => {
     const result = await armed()
-    expect(result.automation).toMatchObject({ trigger: { type: "every", every: "4 minutes" }, action: { type: "code" }, expires: new Date(NOW + 2 * 3_600_000 + 60_000).toISOString() })
+    expect(result.automation).toMatchObject({ trigger: { type: "every", every: "4 minutes" }, action: { type: "code" }, expires: new Date(NOW + 2 * 3_600_000 + 5 * 60_000).toISOString() })
     expect(journal().map((entry) => entry.type)).toEqual(["action"])
   })
 })
@@ -1300,6 +1300,13 @@ describe("a stop whose artifacts fail to write", () => {
     failCreates = 1
     expect(await status(tickInput())).toMatchObject({ phase: "stopping" })
     expect(await status(tickInput())).toMatchObject({ done: true, stopped: "logged: PR open" })
+  })
+
+  test("a tick past the deadline stops the run even while the lead is busy", async () => {
+    await armed()
+    skewMs = 2 * 3_600_000 + 1_000
+    fake.sessions.set("ses_lead", lead({ busy: NOW + skewMs - 1_000, idle: NOW + skewMs - 60_000 }))
+    expect(await status(tickInput())).toMatchObject({ done: true, stopped: "budget or deadline reached" })
   })
 
   test("stays stopping, retries the handoff on the next tick and creates it once", async () => {

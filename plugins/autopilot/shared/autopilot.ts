@@ -849,7 +849,9 @@ export class Autopilot {
       return { ok: true, tick: "fallback", every: TICK_MS }
     }
     if (state.phase !== "running") return { phase: state.phase, note: 'run is in setup: finish the setup round and call action "arm"' }
-    if (action === "tick" && (await this.leadBusy(state.sessionID))) return { skip: "lead session busy" }
+    // A run past its deadline must stop on this tick; a busy lead does not defer it, since the scheduler may not tick again.
+    const pastDeadline = state.deadline !== undefined && this.#now() >= state.deadline
+    if (action === "tick" && !pastDeadline && (await this.leadBusy(state.sessionID))) return { skip: "lead session busy" }
     const result = tick(state, await this.snapshot(state, dir))
     // Only a tick advances the run; a status read reports and leaves every signal for the next tick.
     let advanced = state

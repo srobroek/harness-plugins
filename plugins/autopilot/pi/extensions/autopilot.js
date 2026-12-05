@@ -2041,12 +2041,13 @@ var TICK_CODE = [
   "return { state: { ticks, skipped }, send: { prompt: out.prompt } };"
 ].join(`
 `);
+var EXPIRY_GRACE_MS = TICK_MS + 60000;
 function automationRequest(runId, deadline, binding) {
   return {
     name: `autopilot ${runId}`,
     trigger: { type: "every", every: TICK_EVERY },
     action: { type: "code", code: TICK_CODE, args: { run: runId, token: binding.token, session: binding.session } },
-    ...deadline !== undefined ? { expires: new Date(deadline + 60000).toISOString() } : {}
+    ...deadline !== undefined ? { expires: new Date(deadline + EXPIRY_GRACE_MS).toISOString() } : {}
   };
 }
 
@@ -4001,7 +4002,8 @@ class Autopilot {
     }
     if (state.phase !== "running")
       return { phase: state.phase, note: 'run is in setup: finish the setup round and call action "arm"' };
-    if (action === "tick" && await this.leadBusy(state.sessionID))
+    const pastDeadline = state.deadline !== undefined && this.#now() >= state.deadline;
+    if (action === "tick" && !pastDeadline && await this.leadBusy(state.sessionID))
       return { skip: "lead session busy" };
     const result = tick(state, await this.snapshot(state, dir));
     let advanced = state;
