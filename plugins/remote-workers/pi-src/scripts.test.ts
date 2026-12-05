@@ -463,4 +463,58 @@ describe("probe script", () => {
       rmSync(join(bin, "pi.body"))
     }
   })
+
+  test("a failing pi list is reported as a failed inventory", async () => {
+    writeExecutable(join(bin, "pi"), `case "$1" in --version) echo 1.7.0 ;; list) exit 72 ;; esac\n`)
+    try {
+      const probe = parseProbe((await transport.run(PROBE_SCRIPT, [""], { timeoutMs: 20_000 })).stdout)
+      expect(probe?.piListFailed).toBe(true)
+      writeExecutable(join(bin, "pi"), `case "$1" in --version) echo 1.7.0 ;; list) echo 'No packages installed.' ;; esac\n`)
+      const okProbe = parseProbe((await transport.run(PROBE_SCRIPT, [""], { timeoutMs: 20_000 })).stdout)
+      expect(okProbe?.piListFailed).toBe(false)
+    } finally {
+      rmSync(join(bin, "pi"))
+      rmSync(join(bin, "pi.body"), { force: true })
+    }
+  })
+
+  test("the default branch comes from origin when the clone has no local origin/HEAD", async () => {
+    const clone = join(root, "probe-clone-nohead")
+    git(root, "clone", "--quiet", origin("nohead"), clone)
+    git(clone, "remote", "set-head", "origin", "--delete")
+    const probe = parseProbe((await transport.run(PROBE_SCRIPT, [clone], { timeoutMs: 20_000 })).stdout)
+    expect(probe?.clone).toMatchObject({ branch: "main", defaultBranch: "main" })
+  })
+
+  test("a failing git status leaves the dirty count unknown", async () => {
+    const clone = join(root, "probe-clone-status")
+    git(root, "clone", "--quiet", origin("status"), clone)
+    const real = Bun.spawnSync(["sh", "-c", "command -v git"], { env }).stdout.toString().trim()
+    writeExecutable(join(bin, "git"), `for a in "$@"; do [ "$a" = status ] && exit 128; done\nexec '${real}' "$@"\n`)
+    try {
+      const probe = parseProbe((await transport.run(PROBE_SCRIPT, [clone], { timeoutMs: 20_000 })).stdout)
+      expect(probe?.clone).toMatchObject({ head: expect.any(String) })
+      expect(probe?.clone !== "absent" && probe?.clone?.dirty).toBeUndefined()
+    } finally {
+      rmSync(join(bin, "git"))
+      rmSync(join(bin, "git.body"), { force: true })
+    }
+  })
+
+  test("capacity mode skips pi and the plan command", async () => {
+    const log = join(root, "capacity.log")
+    writeExecutable(join(bin, "pi"), `printf '%s\\n' "pi $*" >> '${log}'\n`)
+    writeExecutable(join(bin, "child-gates-plan"), `printf '%s\\n' plan >> '${log}'\n`)
+    try {
+      const probe = parseProbe((await transport.run(PROBE_SCRIPT, ["", "capacity"], { timeoutMs: 20_000 })).stdout)
+      expect(probe?.diskKb).toBeGreaterThan(0)
+      expect(probe?.cpus).toBeGreaterThan(0)
+      expect(existsSync(log)).toBe(false)
+    } finally {
+      rmSync(join(bin, "pi"))
+      rmSync(join(bin, "pi.body"), { force: true })
+      rmSync(join(bin, "child-gates-plan"))
+      rmSync(join(bin, "child-gates-plan.body"), { force: true })
+    }
+  })
 })

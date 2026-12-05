@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { UpdateRequest, UpdateResult } from "./commands.ts"
-import { decodePlanHex, doctor, gateStep, machineSettingsCheck, type Probe, parseProbe, readProbe } from "./doctor.ts"
+import { cloneCheck, decodePlanHex, doctor, gateStep, machineSettingsCheck, type Probe, packagesCheck, parseProbe, readProbe } from "./doctor.ts"
 import { pickMachine } from "./pick.ts"
 import { compareVersions, diffPlans, type GatePlan, parseGatePlan } from "./plan.ts"
 import { remoteLeafPreamble } from "./preamble.ts"
@@ -482,5 +482,68 @@ describe("remoteLeafPreamble", () => {
   test("the skill's reference carries the same preamble", () => {
     const reference = readFileSync(join(import.meta.dir, "../common/skills/remote-workers/references/remote-leaf-preamble.md"), "utf8")
     expect(reference).toContain(remoteLeafPreamble({ machine: "<label>" }).trimEnd())
+  })
+})
+
+describe("probe evidence (audit)", () => {
+  const withLines = (...rows: string[]) => probeText().replace("probe_done\t1\n", `${rows.join("\n")}\nprobe_done\t1\n`)
+  const clone = (...rows: string[]) => {
+    const probe = parseProbe(withLines("clone\tpresent", ...rows))
+    if (probe === undefined) throw new Error("fixture does not parse")
+    return cloneCheck(probe, "/work/clone")
+  }
+  const good = ["clone_head\taaa", "clone_branch\tmain", "clone_default\tmain", "clone_upstream\taaa", "clone_dirty\t0"]
+  const without = (key: string) => good.filter((row) => !row.startsWith(key))
+
+  test("a clone with every readiness fact passes", () => {
+    expect(clone(...good).status).toBe("pass")
+  })
+
+  test("a missing default branch is not a pass", () => {
+    expect(clone(...without("clone_default")).status).toBe("fail")
+  })
+
+  test("a missing dirty count is not a clean clone", () => {
+    const check = clone(...without("clone_dirty"))
+    expect(check.status).toBe("fail")
+    expect(check.detail).toContain("git status")
+  })
+
+  test("a failed pi list is a failed package check, not a skipped one", () => {
+    const failed = parseProbe(withLines("pi_list\tfailed").replace(/pkg\t.*\n/, ""))
+    const home = parsed()
+    if (failed === undefined) throw new Error("fixture does not parse")
+    const check = packagesCheck(home, failed)
+    expect(check.status).toBe("fail")
+    expect(check.detail).toContain("pi list")
+    const homeFailed = packagesCheck({ ...failed, packages: new Map() }, parsed())
+    expect(homeFailed.status).toBe("fail")
+  })
+
+  test("a successful empty home list stays a skip", () => {
+    const empty = parseProbe(withLines("pi_list\tok").replace(/pkg\t.*\n/, ""))
+    if (empty === undefined) throw new Error("fixture does not parse")
+    expect(packagesCheck(empty, parsed()).status).toBe("skip")
+  })
+
+  test("parseGatePlan reads the v2 plan child-gates-plan emits", () => {
+    const v2 = JSON.stringify({
+      version: 2,
+      childGates: true,
+      packages: [{ name: "npm:@srobroek/pi-x", version: "1.0.0", extensions: [{ id: "npm:@srobroek/pi-x-0", sha256: "ab" }], filteredOff: false }],
+      missingPackages: [],
+      brokenPackages: [],
+      problemCount: 0,
+    })
+    const plan = parseGatePlan(v2)
+    expect(plan?.settingsKey).toBe(true)
+    expect(plan?.packages).toEqual([{ source: "npm:@srobroek/pi-x", version: "1.0.0" }])
+    expect(plan?.extensions).toEqual([{ source: "npm:@srobroek/pi-x", path: "npm:@srobroek/pi-x-0", sha256: "ab" }])
+    expect(parseGatePlan(v2.replace('"childGates":true', '"childGates":"yes"'))).toBeUndefined()
+  })
+
+  test("a v2 plan piped through the probe is valid", () => {
+    const plan = JSON.stringify({ version: 2, childGates: true, packages: [], missingPackages: [], brokenPackages: [], problemCount: 0 })
+    expect(parsed({ plan }).gatePlan.state).toBe("valid")
   })
 })

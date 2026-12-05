@@ -28,7 +28,7 @@ export const DEFAULT_CPUS_PER_LANE = 2
 /** The default limits, in the words the doctor tool's description uses. */
 export const PROBE_DEFAULTS_DOC = "Defaults: 5 GiB free disk, 0.8 load per CPU, 2 CPUs per placed lane."
 
-export type Clone = { head: string; branch: string; defaultBranch: string; upstream: string; dirty: number }
+export type Clone = { head: string; branch: string; defaultBranch: string; upstream: string; dirty?: number }
 
 /** What the probe script reports about one machine. */
 export type Probe = {
@@ -38,6 +38,8 @@ export type Probe = {
   pi: string
   /** `<scope> <source>` to version or commit. */
   packages: Map<string, string>
+  /** Whether `pi list` failed on the machine, so `packages` says nothing. */
+  piListFailed: boolean
   /** `<source>\t<relative path>` of each child-gates extension file to its sha256. */
   extensions: Map<string, string>
   childGatesSettings: boolean
@@ -100,7 +102,7 @@ export function parseProbe(stdout: string): Probe | undefined {
             branch: value(lines, "clone_branch") ?? "",
             defaultBranch: value(lines, "clone_default") ?? "",
             upstream: value(lines, "clone_upstream") ?? "",
-            dirty: number(value(lines, "clone_dirty")) ?? 0,
+            dirty: number(value(lines, "clone_dirty")),
           }
         : undefined
   const childGatesSettings = value(lines, "child_gates_settings") === "yes"
@@ -109,6 +111,7 @@ export function parseProbe(stdout: string): Probe | undefined {
     machineId: value(lines, "machine_id") ?? "",
     pi: value(lines, "pi") ?? "",
     packages,
+    piListFailed: value(lines, "pi_list") === "failed",
     extensions,
     childGatesSettings,
     gatePlan: readGatePlanState(value(lines, "gate_plan_state"), value(lines, "gate_plan_hex")),
@@ -180,6 +183,8 @@ export function packageDrift(home: Probe, remote: Probe): { name: string; projec
 }
 
 export function packagesCheck(home: Probe, remote: Probe): Check {
+  if (home.piListFailed) return check("packages", "fail", "pi list failed at home; package parity was not checked")
+  if (remote.piListFailed) return check("packages", "fail", "pi list failed on the machine; package parity was not checked")
   if (home.packages.size === 0) return check("packages", "skip", "home lists no pi packages")
   const retired = [...home.packages.keys()].filter(isRetired)
   const advisory = retired.length === 0 ? "" : `; advisory: ${retired.join(", ")} is retired and not compared (remove it from home's pi settings)`
@@ -259,9 +264,10 @@ export function cloneCheck(remote: Probe, path: string | undefined): Check {
   const clone = remote.clone
   if (clone.upstream === "") return check("clone", "fail", "cannot read origin HEAD from the machine")
   const problems: string[] = []
-  if (clone.dirty > 0) problems.push(`${clone.dirty} changed paths`)
-  if (clone.defaultBranch !== "" && clone.branch !== clone.defaultBranch)
-    problems.push(`on ${clone.branch || "a detached HEAD"}, not ${clone.defaultBranch}`)
+  if (clone.dirty === undefined) problems.push("git status failed, so the clone may be dirty")
+  else if (clone.dirty > 0) problems.push(`${clone.dirty} changed paths`)
+  if (clone.defaultBranch === "") problems.push("cannot read origin's default branch")
+  else if (clone.branch !== clone.defaultBranch) problems.push(`on ${clone.branch || "a detached HEAD"}, not ${clone.defaultBranch}`)
   if (clone.head !== clone.upstream) problems.push(`HEAD ${short(clone.head)}, origin HEAD ${short(clone.upstream)}`)
   return problems.length === 0
     ? check("clone", "pass", `at origin HEAD ${short(clone.head)}`)
