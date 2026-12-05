@@ -2602,6 +2602,7 @@ var sortByName = (entries) => entries.sort((a, b) => a.name < b.name ? -1 : a.na
 function sampleFiles(root, maxFiles = MAX_SAMPLE_FILES, maxDepth = MAX_SAMPLE_DEPTH, maxEntries = MAX_SAMPLE_ENTRIES) {
   const files = [];
   let budget = maxEntries;
+  let unreadable = 0;
   let level = [root];
   for (let depth = 0;level.length > 0 && depth <= maxDepth; depth++) {
     const next = [];
@@ -2612,6 +2613,7 @@ function sampleFiles(root, maxFiles = MAX_SAMPLE_FILES, maxDepth = MAX_SAMPLE_DE
       try {
         read = readDirectory(dir, budget);
       } catch {
+        unreadable += 1;
         continue;
       }
       budget -= read.entries.length;
@@ -2632,7 +2634,11 @@ function sampleFiles(root, maxFiles = MAX_SAMPLE_FILES, maxDepth = MAX_SAMPLE_DE
     }
     level = next;
   }
-  return { files, partial: level.length > 0 ? `it did not descend below ${maxDepth} directory levels` : null };
+  const reasons = [
+    ...level.length > 0 ? [`it did not descend below ${maxDepth} directory levels`] : [],
+    ...unreadable > 0 ? [`${unreadable} ${unreadable === 1 ? "directory" : "directories"} could not be read`] : []
+  ];
+  return { files, partial: reasons.length > 0 ? reasons.join(" and ") : null };
 }
 function expandFiles(root, patterns) {
   const found = new Set;
@@ -3583,7 +3589,7 @@ async function presentFiles(root, named, listing) {
   if (known.kind === "files")
     return { files: known.files, partial: null };
   if (known.kind === "error")
-    return { files: [], partial: null };
+    return { files: [], partial: `the git file listing failed (${known.reason}), so only the root markers were read` };
   return sampleFiles(root);
 }
 async function prepare(input, deps, signal) {

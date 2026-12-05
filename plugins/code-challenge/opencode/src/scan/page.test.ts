@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createFakeContext } from "@srobroek/opencode-lib/testing"
@@ -257,6 +257,37 @@ describe("language detection", () => {
     expect(gap?.reason).toMatch(/language detection is partial: it did not descend below 6 directory levels.*pass explicit `languages`/)
     const named = await runScan({ root, languages: ["ts", "python"] }, { exec: fakeExec({}), which: () => null })
     expect(named.coverage.some((c) => c.recipe === "*")).toBe(false)
+  })
+
+  // Root reads any directory, so the fixture cannot fail there.
+  test.skipIf(process.getuid?.() === 0)("a directory that cannot be read makes the sample partial", () => {
+    const root = temp()
+    writeFileSync(join(root, "top.ts"), "x\n")
+    const locked = join(root, "locked")
+    mkdirSync(locked)
+    chmodSync(locked, 0o000)
+    try {
+      const sample = sampleFiles(root)
+      expect(sample.files).toEqual(["top.ts"])
+      expect(sample.partial).toBe("1 directory could not be read")
+    } finally {
+      chmodSync(locked, 0o755)
+    }
+  })
+
+  test.each([
+    ["times out", { kind: "timeout", stdout: "", stderr: "" } as const, "git ls-files timed out"],
+    ["overflows", { kind: "overflow", stream: "stdout", stdout: "", stderr: "" } as const, "git ls-files output was too large"],
+  ])("a git listing that %s is a detection gap, not a silent fall back to the markers", async (_name, failure, reason) => {
+    const root = temp()
+    writeFileSync(join(root, "tool.py"), "print(1)\n")
+    const exec = fakeExec({ "rev-parse": exited(`${join(temp(), ".git")}\n`), "ls-files": failure })
+    const result = await runScan({ root }, { exec, which: withTools("git") })
+    expect(result.languages).toEqual([])
+    const gap = result.coverage.find((c) => c.recipe === "*")
+    expect(gap).toMatchObject({ status: "gap", tool: "-", language: "-" })
+    expect(gap?.reason).toContain(`the git file listing failed (${reason})`)
+    expect(gap?.reason).toContain("pass explicit `languages`")
   })
 
   test("a complete sample reports no detection gap", async () => {

@@ -7,7 +7,7 @@ Run analyzers through `challenge_scan`. It plans per language, lens and depth, r
 Input (all optional):
 - `root`: target root; default the session directory.
 - `files`: files, directories or globs inside the root to scope the scan.
-- `languages`: `ts`, `python`, `go`, `rust`; by default detected from the root markers and from the extensions of the repository's files, so Python under a TypeScript root is found. Outside git, detection reads at most 5,000 files, 20,000 directory entries and 6 directory levels; when it stops short, `coverage` holds a `gap` entry with recipe `*` saying so, and you pass `languages` explicitly.
+- `languages`: `ts`, `python`, `go`, `rust`; by default detected from the root markers and from the extensions of the repository's files, so Python under a TypeScript root is found and more recipes can run than when only root markers counted. A default call returns as many candidates as before, up to 500 per page. When the git file listing fails or the sample outside git stops short (the file or directory-entry cap, the depth bound, or an unreadable directory), `coverage` holds a `gap` entry with recipe `*` saying so, and you pass `languages` explicitly. Outside git, detection reads at most 5,000 files, 20,000 directory entries and 6 directory levels.
 - `lenses`: lenses to keep; all by default.
 - `depth`: `quick`, `standard` (default) or `deep`.
 - `timeoutSeconds`: per analyzer, default 120, at most 900.

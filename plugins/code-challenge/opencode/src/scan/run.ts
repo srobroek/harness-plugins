@@ -131,14 +131,14 @@ type Prepared = {
 }
 
 /**
- * The repository's files for language detection: none when files were named or the listing failed.
+ * The repository's files for language detection: none when files were named or the listing failed (`partial` then says why).
  * Outside git, a bounded sample (see `sampleFiles`), not the whole tree; `partial` says why it is short.
  */
 async function presentFiles(root: string, named: readonly string[], listing: () => Promise<Listing>): Promise<Sample> {
   if (named.length > 0) return { files: [], partial: null }
   const known = await listing()
   if (known.kind === "files") return { files: known.files, partial: null }
-  if (known.kind === "error") return { files: [], partial: null }
+  if (known.kind === "error") return { files: [], partial: `the git file listing failed (${known.reason}), so only the root markers were read` }
   return sampleFiles(root)
 }
 

@@ -105,11 +105,12 @@ const sortByName = (entries: Dirent[]): Dirent[] => entries.sort((a, b) => (a.na
  * skips `SKIP_DIRS` and symlinks and reads directories in name order. It stops after `maxFiles`
  * files, after `maxEntries` directory entries (files, directories and skipped ones alike, so empty
  * or huge directories cost work too), or below `maxDepth` directory levels, and says which in
- * `partial`. A directory that cannot be read is skipped.
+ * `partial`. A directory that cannot be read is skipped, and counted in `partial`.
  */
 export function sampleFiles(root: string, maxFiles = MAX_SAMPLE_FILES, maxDepth = MAX_SAMPLE_DEPTH, maxEntries = MAX_SAMPLE_ENTRIES): Sample {
   const files: string[] = []
   let budget = maxEntries
+  let unreadable = 0
   let level = [root]
   for (let depth = 0; level.length > 0 && depth <= maxDepth; depth++) {
     const next: string[] = []
@@ -119,6 +120,7 @@ export function sampleFiles(root: string, maxFiles = MAX_SAMPLE_FILES, maxDepth 
       try {
         read = readDirectory(dir, budget)
       } catch {
+        unreadable += 1
         continue
       }
       budget -= read.entries.length
@@ -135,7 +137,11 @@ export function sampleFiles(root: string, maxFiles = MAX_SAMPLE_FILES, maxDepth 
     }
     level = next
   }
-  return { files, partial: level.length > 0 ? `it did not descend below ${maxDepth} directory levels` : null }
+  const reasons = [
+    ...(level.length > 0 ? [`it did not descend below ${maxDepth} directory levels`] : []),
+    ...(unreadable > 0 ? [`${unreadable} ${unreadable === 1 ? "directory" : "directories"} could not be read`] : []),
+  ]
+  return { files, partial: reasons.length > 0 ? reasons.join(" and ") : null }
 }
 
 /**
