@@ -8,7 +8,7 @@
 import { closeSync, copyFileSync, fchmodSync, fchownSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs"
 import path from "node:path"
 import { writeAll as sharedWriteAll, WriteStalledError } from "@srobroek/opencode-lib/write-all"
-import { applyEdits, findNodeAtLocation, getNodeValue, type ParseError, modify, type Node, parseTree, printParseErrorCode } from "jsonc-parser"
+import { applyEdits, findNodeAtLocation, getNodeValue, modify, type Node, type ParseError, parseTree, printParseErrorCode } from "jsonc-parser"
 
 /** Config file names, lowest precedence first (OpenCode 2.1.4 `config/discovery.ts`). */
 export const CONFIG_NAMES = ["opencode.json", "opencode.jsonc"] as const
