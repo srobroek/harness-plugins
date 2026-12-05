@@ -509,6 +509,7 @@ describe("environment checks", () => {
     expect((await statuses([["dolt_server", "unconfigured"]])).by.dolt).toBe("skip")
     expect((await statuses([["dolt_server", "unchecked", "h:1"]])).by.dolt).toBe("skip")
     expect((await statuses([["gitlab_push", "unavailable"]])).by.gitlab).toBe("skip")
+    expect((await statuses([["gitlab_push", "unbounded"]])).by.gitlab).toBe("skip")
   })
 
   test("an unreached machine skips them", async () => {

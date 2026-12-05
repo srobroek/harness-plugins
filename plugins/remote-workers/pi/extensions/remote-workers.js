@@ -280,9 +280,12 @@ if [ "$mode" != capacity ]; then
     fi
   fi
 
-  # Push access to gitlab.aws.dev: an ssh login that answers (GitLab greets with "Welcome to GitLab").
+  # Push access to gitlab.aws.dev: an ssh login that answers (GitLab greets with "Welcome to GitLab"). Without
+  # \`timeout\` nothing bounds the session after the handshake, so the check is skipped rather than run unbounded.
   if ! command -v ssh >/dev/null 2>&1; then
     emit gitlab_push unavailable
+  elif ! command -v timeout >/dev/null 2>&1; then
+    emit gitlab_push unbounded
   elif greeting=$(bounded ssh -T -o BatchMode=yes -o ConnectTimeout=5 git@gitlab.aws.dev 2>&1) || case $greeting in *"Welcome to GitLab"*) true ;; *) false ;; esac; then
     emit gitlab_push ok
   else
@@ -1536,6 +1539,8 @@ function gitlabCheck(remote) {
     return check("gitlab", "warn", "ssh -T git@gitlab.aws.dev failed: pushes to gitlab.aws.dev will not work from the machine");
   if (state === "unavailable")
     return check("gitlab", "skip", "ssh is not on the machine's PATH");
+  if (state === "unbounded")
+    return check("gitlab", "skip", "timeout is not on the machine's PATH, so the ssh check was not run");
   return check("gitlab", "skip", SKIP_NOT_REPORTED);
 }
 function sccacheCheck(remote) {

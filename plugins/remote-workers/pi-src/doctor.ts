@@ -63,7 +63,7 @@ export type EnvFacts = {
   /** `BEADS_DOLT_SERVER_MODE` as set on the machine; empty when unset. */
   serverMode?: string
   dolt?: { state: string; target: string }
-  /** `ok`, `failed` or `unavailable`. */
+  /** `ok`, `failed`, `unavailable` (no ssh) or `unbounded` (no `timeout`, so not run). */
   gitlab?: string
   sccache?: boolean
 }
@@ -377,6 +377,7 @@ export function gitlabCheck(remote: Probe): Check {
   if (state === "ok") return check("gitlab", "pass", "ssh to gitlab.aws.dev answers")
   if (state === "failed") return check("gitlab", "warn", "ssh -T git@gitlab.aws.dev failed: pushes to gitlab.aws.dev will not work from the machine")
   if (state === "unavailable") return check("gitlab", "skip", "ssh is not on the machine's PATH")
+  if (state === "unbounded") return check("gitlab", "skip", "timeout is not on the machine's PATH, so the ssh check was not run")
   return check("gitlab", "skip", SKIP_NOT_REPORTED)
 }
 
