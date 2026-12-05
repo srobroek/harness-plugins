@@ -121,7 +121,7 @@ The lock refuses only what it cannot wrap in its runner, because two unserialise
 corrupt an embedded store. Its standard is to protect against honest mistakes and agents taking the
 wrong action, not against deliberate evasion. Every refusal ends with the same sentence: do not work
 around the refusal with a wrapper, `eval`, a substitution, another tool or a subagent; use the safe
-form, or ask the user. Each rule catches an honest mistake:
+form, or ask the user for permission. Each rule catches an honest mistake:
 
 | Refused | The mistake it catches |
 | --- | --- |

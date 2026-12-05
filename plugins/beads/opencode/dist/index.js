@@ -2558,7 +2558,7 @@ var UNCERTAIN_AFTER = { "\n": true, "&": true, ";": true, ";;": true, "||": true
 var RUNNER_SCRIPT2 = /^bd-embedded-write-runner\.(?:js|ts)$/;
 var DYNAMIC_CWD = "This command changes directory to a path only the shell can resolve (a variable, `~`, a glob, `cd -`). Use a literal `cd DIR && bd ...` prefix instead, or pass the shell tool's `workdir` parameter where the harness has one.";
 var SOURCE_FIX = "Write each `bd` command directly in this command line instead of inside a string, script or here-document.";
-var NO_WORKAROUND = "Do not work around this refusal with a wrapper, `eval`, a substitution, another tool or a subagent; use the safe form above, or ask the user.";
+var NO_WORKAROUND = "Do not work around this refusal with a wrapper, `eval`, a substitution, another tool or a subagent; use the safe form above, or ask the user for permission.";
 var ACCEPTED_SHAPES = "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops and redirections; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in such a command, which the lock runs under its serialising runner with a hold of its own.";
 var targetKey = (invocation) => [invocation.verb, ...invocation.args, "\x00", ...invocation.globals].join("\x00");
 function resolveBdTargets(command, cwd, env) {

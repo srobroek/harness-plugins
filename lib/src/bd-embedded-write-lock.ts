@@ -742,7 +742,7 @@ const SOURCE_FIX =
 /** The shapes the lock does accept, appended to every refusal it explains. */
 /** The last sentence of every refusal the lock emits: the agent is told the safe form, not a way round the lock. */
 export const NO_WORKAROUND =
-  "Do not work around this refusal with a wrapper, `eval`, a substitution, another tool or a subagent; use the safe form above, or ask the user."
+  "Do not work around this refusal with a wrapper, `eval`, a substitution, another tool or a subagent; use the safe form above, or ask the user for permission."
 
 const ACCEPTED_SHAPES =
   "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops and redirections; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in such a command, which the lock runs under its serialising runner with a hold of its own."
