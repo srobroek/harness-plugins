@@ -2422,7 +2422,8 @@ ${role(mode)}`;
       }
       if (next.tools !== undefined)
         pi.setActiveTools([...next.tools]);
-      pending = [...next.left === undefined ? [] : [leaveReminder(next.left)], ...next.entered === undefined ? [] : [entering(next.entered)]];
+      if (next.left !== undefined || next.entered !== undefined)
+        pending = [...next.left === undefined ? [] : [leaveReminder(next.left)], ...next.entered === undefined ? [] : [entering(next.entered)]];
       if (next.state !== state)
         pi.appendEntry(STATE_ENTRY, next.state);
       state = next.state;

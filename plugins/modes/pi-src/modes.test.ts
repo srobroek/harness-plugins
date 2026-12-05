@@ -124,6 +124,14 @@ describe("/mode in the main session", () => {
     expect(await pi.call("ast_grep_replace", {})).toBeUndefined()
   })
 
+  test("repeating the current mode keeps the pending reminder", async () => {
+    const pi = fakePi()
+    await pi.mode("concept")
+    await pi.mode("concept")
+    const msg = (await pi.emit("before_agent_start")) as { message: { content: string } } | undefined
+    expect(msg?.message.content).toContain("You are in Concept mode")
+  })
+
   test("re-delivers the reminder after compaction", async () => {
     const pi = fakePi()
     await pi.mode("concept")
