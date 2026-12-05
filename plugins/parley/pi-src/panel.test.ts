@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import * as piTui from "@earendil-works/pi-tui"
 import type { Question } from "../shared/questions.ts"
 import { type Round, view } from "../shared/rounds.ts"
-import { fitChrome, keyName, newPanelState, type PanelState, ParleyPanel, panelHints, surfaceFrom, type TuiKit, windowRows, windowTop } from "./panel.ts"
+import { fitChrome, keyName, newPanelState, type PanelState, ParleyPanel, panelHints, surfaceFrom, type TuiKit, viewportAction, windowRows, windowTop } from "./panel.ts"
 import { PiParley } from "./session.ts"
 
 /** Raw terminal input, as pi hands it to `handleInput`. */
@@ -341,6 +341,21 @@ describe("ParleyPanel keyboard", () => {
     }
   })
 
+  test("[ and ] page a card like pgup and pgdn, for keyboards without page keys", async () => {
+    const body = Array.from({ length: 24 }, (_, i) => `Plan line ${i + 1}.`).join("\n")
+    const review: Question = { id: "plan", title: "Plan", kind: "review", body }
+    const { press, screen } = await open([review, name], newPanelState(), 12)
+    expect(screen()).toContain("pgdn or ]")
+    const seen = new Set<string>()
+    for (let page = 0; page < 30; page++) {
+      for (const match of screen().matchAll(/Plan line (\d+)\./g)) seen.add(match[1] as string)
+      press("]")
+    }
+    expect(seen.size).toBe(24)
+    press("[")
+    expect(screen()).toContain("pgup or [")
+  })
+
   test("pgup at the material's start scrolls the card up to its clipped heading", async () => {
     const del: Question = {
       id: "del",
@@ -550,12 +565,18 @@ describe("panel surface", () => {
     panelFocused = () => shown.panel.focused
     expect(panelFocused()).toBe(true)
     const dialog = { focused: false, render: () => ["dialog"], invalidate() {} }
+    const overlay = (placeholder() as unknown as { overlay: piTui.OverlayHandle }).overlay
+    expect(overlay.isHidden()).toBe(false)
     tui.setFocus(dialog)
     expect(panelFocused()).toBe(false)
     expect(shown.panel.render(80)).toEqual([])
+    // Hidden, so pi's fullscreen renderer no longer counts it as covering the transcript.
+    expect(overlay.isHidden()).toBe(true)
+    expect(dialog.focused).toBe(true)
     // pi shows the next dialog down its stack: the placeholder.
     tui.setFocus(placeholder() as piTui.Component)
     expect(panelFocused()).toBe(true)
+    expect(overlay.isHidden()).toBe(false)
     open?.close()
     await tick()
     expect(tui.hasOverlayEntries).toBe(false)
@@ -610,6 +631,114 @@ describe("panel surface", () => {
     surfaceFrom(piTui)?.open(ui, request([]))
     await tick()
     expect((tui as unknown as { shouldDeferViewportInput(): boolean }).shouldDeferViewportInput()).toBe(true)
+  })
+
+  test("in pi's fullscreen renderer ctrl+home and ctrl+end still scroll the transcript", async () => {
+    const terminal = new Proxy({ columns: 80, rows: 24, kittyProtocolActive: false } as Record<string, unknown>, {
+      get: (target, key: string) => (key in target ? target[key] : () => {}),
+    })
+    const tui = new piTui.TuiAltScreen(terminal as never)
+    const scrolls: string[] = []
+    tui.scrollToTop = () => scrolls.push("top")
+    tui.scrollToBottom = () => scrolls.push("bottom")
+    let placeholder: piTui.Component | undefined
+    const ui = {
+      custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: undefined) => void) => piTui.Component) =>
+        new Promise(() => {
+          placeholder = factory(tui, plain, piTui.getKeybindings(), () => {})
+          tui.setFocus(placeholder)
+        }),
+    }
+    surfaceFrom(piTui)?.open(ui, request([]))
+    await tick()
+    placeholder?.handleInput?.("\x1b[1;5H")
+    placeholder?.handleInput?.("\x1b[1;5F")
+    placeholder?.handleInput?.("\x1b[6~")
+    expect(scrolls).toEqual(["top", "bottom"])
+  })
+
+  test("the panel's own keys win over a transcript binding on the same key", async () => {
+    const scrolls: string[] = []
+    const tui = {
+      requestRender: () => {},
+      terminal: { rows: 40 },
+      showOverlay: () => ({ hide() {}, setHidden() {} }),
+      scrollBy: (lines: number) => scrolls.push(`by ${lines}`),
+      scrollToTop: () => scrolls.push("top"),
+    }
+    // Down and ] are panel keys; ctrl+home is not.
+    const bound: Record<string, string[]> = { "tui.altScreen.lineDown": ["\x1b[B"], "tui.altScreen.top": ["]", "\x1b[1;5H"] }
+    const keybindings = { matches: (data: string, id: string) => bound[id]?.includes(data) ?? false }
+    const { parley, round: asked } = await open([db, name])
+    let placeholder: piTui.Component | undefined
+    const ui = {
+      custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: undefined) => void) => piTui.Component) =>
+        new Promise(() => {
+          placeholder = factory(tui, plain, keybindings, () => {})
+        }),
+    }
+    const round = () => {
+      const live = parley.rounds.get(asked.id)
+      return live ? view(live) : undefined
+    }
+    surfaceFrom(piTui)?.open(ui, { ...request([]), host: { ...request([]).host, round } })
+    await tick()
+    placeholder?.handleInput?.("\x1b[B")
+    placeholder?.handleInput?.("]")
+    expect(scrolls).toEqual([])
+    expect((placeholder as unknown as { panel: { render(width: number): string[] } }).panel.render(80).join("\n")).toContain("› ( ) 2. Postgres")
+    placeholder?.handleInput?.("\x1b[1;5H")
+    expect(scrolls).toEqual(["top"])
+  })
+
+  test("with an answer editor open, ctrl+home scrolls the transcript and typed text stays in the editor", async () => {
+    const terminal = new Proxy({ columns: 80, rows: 24, kittyProtocolActive: false } as Record<string, unknown>, {
+      get: (target, key: string) => (key in target ? target[key] : () => {}),
+    })
+    const tui = new piTui.TuiAltScreen(terminal as never)
+    const scrolls: string[] = []
+    tui.scrollToTop = () => scrolls.push("top")
+    const { parley, round: asked } = await open([name])
+    let placeholder: piTui.Component | undefined
+    const ui = {
+      custom: (factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (value: undefined) => void) => piTui.Component) =>
+        new Promise(() => {
+          placeholder = factory(tui, plain, piTui.getKeybindings(), () => {})
+          tui.setFocus(placeholder)
+        }),
+    }
+    const round = () => {
+      const live = parley.rounds.get(asked.id)
+      return live ? view(live) : undefined
+    }
+    surfaceFrom(piTui)?.open(ui, { ...request([]), host: { ...request([]).host, round } })
+    await tick()
+    const panel = (placeholder as unknown as { panel: { editing: boolean; render(width: number): string[] } }).panel
+    placeholder?.handleInput?.("e")
+    expect(panel.editing).toBe(true)
+    for (const char of "svc") placeholder?.handleInput?.(char)
+    placeholder?.handleInput?.("\x1b[1;5H")
+    expect(scrolls).toEqual(["top"])
+    expect(panel.editing).toBe(true)
+    expect(panel.render(80).join("\n")).toContain("svc")
+  })
+
+  test("editorUses keeps the editor's input bindings over a transcript binding on the same key", async () => {
+    const { panel, press } = await open([name])
+    press("e")
+    const bound: Record<string, string[]> = { "tui.input.newLine": ["\n"], "tui.altScreen.lineDown": ["\n"] }
+    const keybindings = { matches: (data: string, id: string) => bound[id]?.includes(data) ?? false, getResolvedBindings: () => bound }
+    expect(panel.editorUses("\n", keybindings)).toBe(true)
+    expect(panel.editorUses("\x1b[1;5H", keybindings)).toBe(false)
+  })
+
+  test("viewportAction reads only the transcript keys the panel leaves alone", () => {
+    const keybindings = piTui.getKeybindings()
+    expect(viewportAction(keybindings, "\x1b[1;5H")).toBe("top")
+    expect(viewportAction(keybindings, "\x1b[1;5F")).toBe("bottom")
+    expect(viewportAction(keybindings, "\x1b[6~")).toBeUndefined()
+    expect(viewportAction(keybindings, "j")).toBeUndefined()
+    expect(viewportAction(undefined, "\x1b[1;5H")).toBeUndefined()
   })
 
   test("reports a built panel gone once it closes", async () => {

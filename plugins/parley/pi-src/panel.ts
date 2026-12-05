@@ -196,6 +196,9 @@ export function panelHints(question: Question | undefined, single: boolean, edit
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`
 
+/** The keys the panel reads itself while an answer or note editor is open. */
+const EDIT_KEYS = new Set(["escape", "ctrl+s", "ctrl+enter", "enter", "shift+enter", "tab", "up", "down"])
+
 const codeLines = (code: string) => code.split("\n").map((line) => `  ${line}`)
 
 export class ParleyPanel implements Component, Focusable {
@@ -246,6 +249,10 @@ export class ParleyPanel implements Component, Focusable {
     this.#timer.unref?.()
   }
 
+  /** Whether an answer or note editor is open. */
+  get editing() {
+    return this.#editing !== undefined
+  }
   get focused() {
     return this.#focused
   }
@@ -421,20 +428,43 @@ export class ParleyPanel implements Component, Focusable {
 
   // Input
 
-  handleInput(data: string): void {
+  /**
+   * Whether an open answer or note editor uses `data`: typed text, the editor's own bindings (`tui.editor.*` and
+   * `tui.input.*` in `keybindings`) and the panel's editing keys. False when no editor is open.
+   */
+  editorUses(data: string, keybindings: unknown): boolean {
+    if (!this.#editing) return false
     const key = keyName(this.kit.parseKey, data)
-    // pgup/pgdn read the card's material; any other key goes back to following the answer row.
-    this.#paging = key === "pageUp" || key === "pageDown"
+    if (key !== undefined && EDIT_KEYS.has(key)) return true
+    // Typed or pasted text, which holds no control characters.
+    if (![...data].some((char) => (char.codePointAt(0) ?? 0) < 32 || char === "\u007f")) return true
+    const manager = keybindings as Partial<Keybindings & { getResolvedBindings(): Record<string, unknown> }> | undefined
+    if (typeof manager?.matches !== "function" || typeof manager.getResolvedBindings !== "function") return true
+    return Object.keys(manager.getResolvedBindings()).some(
+      (id) => (id.startsWith("tui.editor.") || id.startsWith("tui.input.")) && manager.matches?.(data, id) === true,
+    )
+  }
+
+  /** Handles a key; false when the panel has no use for it, so the surface may pass it on. */
+  handleInput(data: string): boolean {
+    const key = keyName(this.kit.parseKey, data)
+    // pgup/pgdn (or [ and ], for keyboards without page keys) read the card's material; any other key goes back to
+    // following the answer row.
+    this.#paging = key === "pageUp" || key === "pageDown" || key === "[" || key === "]"
     this.#headTop = false
     if (this.#confirming) {
       this.#confirming = false
       if (key === "y" || key === "enter") {
         this.host.dismiss()
-        return
+        return true
       }
     } else if (this.#editing) this.#editInput(data, key)
-    else if (!this.#cardInput(key)) return
+    else {
+      const used = this.#cardInput(key)
+      if (used !== true) return used === "closed"
+    }
     this.refresh()
+    return true
   }
 
   #editInput(data: string, key: string | undefined) {
@@ -463,8 +493,8 @@ export class ParleyPanel implements Component, Focusable {
     if (this.#editing) this.#lookup()
   }
 
-  /** Handles a key on the focused card; false when the panel does not use it. */
-  #cardInput(key: string | undefined): boolean {
+  /** Handles a key on the focused card; false when the panel does not use it, "closed" when it minimised the panel. */
+  #cardInput(key: string | undefined): boolean | "closed" {
     const single = (this.host.round()?.questions.length ?? 0) === 1
     switch (key) {
       case "tab":
@@ -522,16 +552,19 @@ export class ParleyPanel implements Component, Focusable {
         return true
       case "escape":
         this.host.minimise()
-        return false
+        return "closed"
       case "shift+d":
         this.#confirming = true
         return true
+      // [ and ] page too: a MacBook keyboard has no page keys, only fn+↑ and fn+↓.
       case "pageUp":
+      case "[":
         // Already at the material's start: pgup scrolls the card window up to the card's heading.
         if (this.#scroll === 0) this.#headTop = true
         this.#scroll = Math.max(0, this.#scroll - this.#bodyRows())
         return true
       case "pageDown":
+      case "]":
         this.#scroll += this.#bodyRows()
         return true
       default:
@@ -747,11 +780,11 @@ export class ParleyPanel implements Component, Focusable {
     if (material.length > room) {
       const scroll = focused ? Math.min(this.#scroll, material.length - room) : 0
       if (focused) this.#scroll = scroll
-      if (scroll > 0) push(t.fg("dim", `↑ ${plural(scroll, "more line")} (pgup)`))
+      if (scroll > 0) push(t.fg("dim", `↑ ${plural(scroll, "more line")} (pgup or [)`))
       if (focused) this.#materialRow = this.#bodyLength()
       out.push(...material.slice(scroll, scroll + room))
       const below = material.length - scroll - room
-      if (below > 0) push(t.fg("dim", focused ? `↓ ${plural(below, "more line")} (pgdn)` : `… ${plural(below, "more line")} (tab to read)`))
+      if (below > 0) push(t.fg("dim", focused ? `↓ ${plural(below, "more line")} (pgdn or ])` : `… ${plural(below, "more line")} (tab to read)`))
     } else {
       if (focused) this.#scroll = 0
       out.push(...material)
@@ -948,12 +981,34 @@ export interface PanelSurface {
 }
 
 type Custom = (
-  factory: (tui: PanelTui & OverlayHost, theme: PanelTheme, keybindings: unknown, done: (result: undefined) => void) => Component,
+  factory: (tui: PanelTui & OverlayHost & Viewport, theme: PanelTheme, keybindings: unknown, done: (result: undefined) => void) => Component,
   options: { blocked: { kind: "question"; message: string } },
 ) => unknown
 
 /** The part of pi-tui's overlay API the surface uses. */
-type OverlayHost = { showOverlay(component: Component, options: typeof OVERLAY & { nonCapturing: true }): { hide(): void } }
+type OverlayHandle = { hide(): void; setHidden?(hidden: boolean): void }
+type OverlayHost = { showOverlay(component: Component, options: typeof OVERLAY & { nonCapturing: true }): OverlayHandle }
+
+/** The fullscreen renderer's transcript scrolling, which a component that captures viewport input must do itself. */
+export type Viewport = { scrollBy?(lines: number): void; scrollToTop?(): void; scrollToBottom?(): void }
+
+/** pi's keybindings, as far as the placeholder reads them. */
+export type Keybindings = { matches(data: string, id: string): boolean }
+
+/**
+ * The transcript scroll a key asks for in pi's fullscreen renderer, for the viewport keys the panel does not use
+ * itself (pgup/pgdn page the card), or undefined.
+ */
+export function viewportAction(keybindings: unknown, data: string): "top" | "bottom" | "lineUp" | "lineDown" | undefined {
+  const matches = (keybindings as Partial<Keybindings> | undefined)?.matches
+  if (typeof matches !== "function") return undefined
+  const is = (id: string) => matches.call(keybindings, data, id) === true
+  if (is("tui.altScreen.top")) return "top"
+  if (is("tui.altScreen.bottom")) return "bottom"
+  if (is("tui.altScreen.lineUp")) return "lineUp"
+  if (is("tui.altScreen.lineDown")) return "lineDown"
+  return undefined
+}
 
 /**
  * The panel shows as a full-width overlay at the bottom of the screen. Inline, it would share pi's input dock with
@@ -969,25 +1024,49 @@ export const OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100
  * newer dialog draws nothing, so that dialog shows.
  */
 export class PanelPlaceholder implements Component, Focusable {
-  /** The placeholder holds the focus, so it claims pgup/pgdn for the panel in pi's fullscreen renderer. */
+  /**
+   * The placeholder holds the focus, so it claims the viewport keys in pi's fullscreen renderer: pgup/pgdn page the
+   * panel's card, and the transcript keys the panel does not use are passed on to the transcript.
+   */
   readonly capturesViewportInput = true
   #disposed = false
   constructor(
     readonly panel: ParleyPanel,
-    readonly overlay: { hide(): void },
+    readonly overlay: OverlayHandle,
+    readonly viewport: Viewport = {},
+    readonly keybindings: unknown = undefined,
   ) {}
   get focused() {
     return this.panel.focused
   }
+  /** A newer dialog takes the focus: the overlay hides, so pi no longer counts it as covering the screen. */
   set focused(value: boolean) {
     this.panel.focused = value
+    if (!this.#disposed) this.overlay.setHidden?.(!value)
     this.panel.refresh()
   }
   render(): string[] {
     return []
   }
   handleInput(data: string) {
-    this.panel.handleInput(data)
+    const action = viewportAction(this.keybindings, data)
+    // An open editor keeps every key it uses; a transcript key it ignores scrolls the transcript.
+    const editing = this.panel.editorUses(data, this.keybindings) || (this.panel.editing && action === undefined)
+    if (editing || (!this.panel.editing && this.panel.handleInput(data))) {
+      if (editing) this.panel.handleInput(data)
+      return
+    }
+    const viewport = this.viewport
+    switch (action) {
+      case "top":
+        return viewport.scrollToTop?.()
+      case "bottom":
+        return viewport.scrollToBottom?.()
+      case "lineUp":
+        return viewport.scrollBy?.(-1)
+      case "lineDown":
+        return viewport.scrollBy?.(1)
+    }
   }
   invalidate() {}
   /** Takes the overlay down and stops the panel; safe to call again. */
@@ -1020,7 +1099,7 @@ export function piSurface(kit: TuiKit): PanelSurface {
       try {
         shown = (custom as Custom).call(
           ui,
-          (tui, theme, _keybindings, done) => {
+          (tui, theme, keybindings, done) => {
             let placeholder: PanelPlaceholder | undefined
             // Every close takes the overlay down itself: pi disposes only a placeholder it already mounted.
             const end = () => {
@@ -1029,7 +1108,7 @@ export function piSurface(kit: TuiKit): PanelSurface {
             }
             finish = end
             panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: end }, request.state)
-            placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }))
+            placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }), tui, keybindings)
             // Closed before the host built the panel: finish as soon as it shows.
             if (closing) queueMicrotask(end)
             return placeholder

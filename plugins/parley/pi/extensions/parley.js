@@ -2571,6 +2571,7 @@ function panelHints(question, single, editing) {
   return own === "" ? shared : `${own} \xB7 ${shared}`;
 }
 var plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+var EDIT_KEYS = new Set(["escape", "ctrl+s", "ctrl+enter", "enter", "shift+enter", "tab", "up", "down"]);
 var codeLines = (code) => code.split(`
 `).map((line) => `  ${line}`);
 
@@ -2611,6 +2612,9 @@ class ParleyPanel {
         this.refresh();
     }, 1000);
     this.#timer.unref?.();
+  }
+  get editing() {
+    return this.#editing !== undefined;
   }
   get focused() {
     return this.#focused;
@@ -2775,21 +2779,38 @@ class ParleyPanel {
     this.#suggestions = rankPaths(completionQuery(text).query, candidates.filter((candidate) => question.kind === "tags" || acceptsPath(question, candidate)));
     this.#selected = 0;
   }
+  editorUses(data, keybindings) {
+    if (!this.#editing)
+      return false;
+    const key = keyName(this.kit.parseKey, data);
+    if (key !== undefined && EDIT_KEYS.has(key))
+      return true;
+    if (![...data].some((char) => (char.codePointAt(0) ?? 0) < 32 || char === "\x7F"))
+      return true;
+    const manager = keybindings;
+    if (typeof manager?.matches !== "function" || typeof manager.getResolvedBindings !== "function")
+      return true;
+    return Object.keys(manager.getResolvedBindings()).some((id) => (id.startsWith("tui.editor.") || id.startsWith("tui.input.")) && manager.matches?.(data, id) === true);
+  }
   handleInput(data) {
     const key = keyName(this.kit.parseKey, data);
-    this.#paging = key === "pageUp" || key === "pageDown";
+    this.#paging = key === "pageUp" || key === "pageDown" || key === "[" || key === "]";
     this.#headTop = false;
     if (this.#confirming) {
       this.#confirming = false;
       if (key === "y" || key === "enter") {
         this.host.dismiss();
-        return;
+        return true;
       }
     } else if (this.#editing)
       this.#editInput(data, key);
-    else if (!this.#cardInput(key))
-      return;
+    else {
+      const used = this.#cardInput(key);
+      if (used !== true)
+        return used === "closed";
+    }
     this.refresh();
+    return true;
   }
   #editInput(data, key) {
     const editor = this.#editor;
@@ -2886,16 +2907,18 @@ class ParleyPanel {
         return true;
       case "escape":
         this.host.minimise();
-        return false;
+        return "closed";
       case "shift+d":
         this.#confirming = true;
         return true;
       case "pageUp":
+      case "[":
         if (this.#scroll === 0)
           this.#headTop = true;
         this.#scroll = Math.max(0, this.#scroll - this.#bodyRows());
         return true;
       case "pageDown":
+      case "]":
         this.#scroll += this.#bodyRows();
         return true;
       default:
@@ -3083,13 +3106,13 @@ class ParleyPanel {
       if (focused)
         this.#scroll = scroll;
       if (scroll > 0)
-        push(t.fg("dim", `\u2191 ${plural(scroll, "more line")} (pgup)`));
+        push(t.fg("dim", `\u2191 ${plural(scroll, "more line")} (pgup or [)`));
       if (focused)
         this.#materialRow = this.#bodyLength();
       out.push(...material.slice(scroll, scroll + room));
       const below = material.length - scroll - room;
       if (below > 0)
-        push(t.fg("dim", focused ? `\u2193 ${plural(below, "more line")} (pgdn)` : `\u2026 ${plural(below, "more line")} (tab to read)`));
+        push(t.fg("dim", focused ? `\u2193 ${plural(below, "more line")} (pgdn or ])` : `\u2026 ${plural(below, "more line")} (tab to read)`));
     } else {
       if (focused)
         this.#scroll = 0;
@@ -3276,29 +3299,67 @@ class ParleyPanel {
     }
   }
 }
+function viewportAction(keybindings, data) {
+  const matches = keybindings?.matches;
+  if (typeof matches !== "function")
+    return;
+  const is = (id) => matches.call(keybindings, data, id) === true;
+  if (is("tui.altScreen.top"))
+    return "top";
+  if (is("tui.altScreen.bottom"))
+    return "bottom";
+  if (is("tui.altScreen.lineUp"))
+    return "lineUp";
+  if (is("tui.altScreen.lineDown"))
+    return "lineDown";
+  return;
+}
 var OVERLAY = { anchor: "bottom-center", width: "100%", maxHeight: "100%" };
 
 class PanelPlaceholder {
   panel;
   overlay;
+  viewport;
+  keybindings;
   capturesViewportInput = true;
   #disposed = false;
-  constructor(panel, overlay) {
+  constructor(panel, overlay, viewport = {}, keybindings = undefined) {
     this.panel = panel;
     this.overlay = overlay;
+    this.viewport = viewport;
+    this.keybindings = keybindings;
   }
   get focused() {
     return this.panel.focused;
   }
   set focused(value) {
     this.panel.focused = value;
+    if (!this.#disposed)
+      this.overlay.setHidden?.(!value);
     this.panel.refresh();
   }
   render() {
     return [];
   }
   handleInput(data) {
-    this.panel.handleInput(data);
+    const action = viewportAction(this.keybindings, data);
+    const editing = this.panel.editorUses(data, this.keybindings) || this.panel.editing && action === undefined;
+    if (editing || !this.panel.editing && this.panel.handleInput(data)) {
+      if (editing)
+        this.panel.handleInput(data);
+      return;
+    }
+    const viewport = this.viewport;
+    switch (action) {
+      case "top":
+        return viewport.scrollToTop?.();
+      case "bottom":
+        return viewport.scrollToBottom?.();
+      case "lineUp":
+        return viewport.scrollBy?.(-1);
+      case "lineDown":
+        return viewport.scrollBy?.(1);
+    }
   }
   invalidate() {}
   dispose() {
@@ -3328,7 +3389,7 @@ function piSurface(kit) {
       };
       let shown;
       try {
-        shown = custom.call(ui, (tui, theme, _keybindings, done) => {
+        shown = custom.call(ui, (tui, theme, keybindings, done) => {
           let placeholder;
           const end = () => {
             placeholder?.dispose();
@@ -3336,7 +3397,7 @@ function piSurface(kit) {
           };
           finish = end;
           panel = new ParleyPanel(kit, tui, theme, { ...request.host, minimise: end }, request.state);
-          placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }));
+          placeholder = new PanelPlaceholder(panel, tui.showOverlay(panel, { ...OVERLAY, nonCapturing: true }), tui, keybindings);
           if (closing)
             queueMicrotask(end);
           return placeholder;
