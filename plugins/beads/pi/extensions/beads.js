@@ -2152,6 +2152,7 @@ var UNCERTAIN_AFTER = { "\n": true, "&": true, ";": true, ";;": true, "||": true
 var RUNNER_SCRIPT2 = /^bd-embedded-write-runner\.(?:js|ts)$/;
 var DYNAMIC_CWD = "This command changes directory to a path only the shell can resolve (a variable, `~`, a glob, `cd -`). Use a literal `cd DIR && bd ...` prefix instead, or pass the shell tool's `workdir` parameter where the harness has one.";
 var SOURCE_FIX = "Write each `bd` command directly in this command line instead of inside a string, script or here-document.";
+var NO_WORKAROUND = "Do not work around this refusal with a wrapper, `eval`, a substitution, another tool or a subagent; use the safe form above, or ask the user.";
 var ACCEPTED_SHAPES = "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops and redirections; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in such a command, which the lock runs under its serialising runner with a hold of its own.";
 var targetKey = (invocation) => [invocation.verb, ...invocation.args, "\x00", ...invocation.globals].join("\x00");
 function resolveBdTargets(command, cwd, env) {
@@ -2305,13 +2306,13 @@ function planEmbeddedWrites(command, cwd, env, options = {}) {
 }
 function unsettledRefusal(problem) {
   if ("exact" in problem)
-    return problem.exact;
-  return `The Beads write lock cannot run this command: ${problem.part}. The lock cannot tell which ledger the write lands in, so it was refused rather than run outside the lock. ${problem.fix} ${ACCEPTED_SHAPES}`;
+    return `${problem.exact} ${NO_WORKAROUND}`;
+  return `The Beads write lock cannot run this command: ${problem.part}. The lock cannot tell which ledger the write lands in, so it was refused rather than run outside the lock. ${problem.fix} ${ACCEPTED_SHAPES} ${NO_WORKAROUND}`;
 }
 function refusal(problem, store) {
   if ("exact" in problem)
-    return problem.exact;
-  return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES}`;
+    return `${problem.exact} ${NO_WORKAROUND}`;
+  return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES} ${NO_WORKAROUND}`;
 }
 function commandLooksUp(args) {
   for (const word of args) {
@@ -2485,6 +2486,20 @@ function plain(word) {
 function bare(word) {
   return plain(word) && !word.quoted;
 }
+var LOOP_OPENERS = { for: true, until: true, while: true };
+function inLoop(items, index) {
+  let depth = 0;
+  for (const item of items.slice(0, index)) {
+    if (item.kind !== "command")
+      continue;
+    const first = item.words[0]?.value ?? "";
+    if (LOOP_OPENERS[first] === true)
+      depth++;
+    else if (first === "done")
+      depth = Math.max(0, depth - 1);
+  }
+  return depth > 0;
+}
 var SHELL_RUNNING = { ...SHELL_INTERPRETERS, ".": true, eval: true, parallel: true, source: true, watch: true, xargs: true };
 function groupingWord(word) {
   return word === "{" || word === "}" || COMPOUND_OPENERS[word] === true || COMPOUND_CLOSERS[word] === true;
@@ -2555,6 +2570,8 @@ function exemptNameOnly(shape, command, source, context) {
   const name = head.value;
   if (name === "cd" || name === "pushd") {
     const dir = args[0];
+    if (inLoop(context.items, context.index))
+      return false;
     if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-"))
       return false;
     const ends = [...command.words, ...command.redirects].map((word) => word.end);
@@ -3215,7 +3232,7 @@ async function decideEmbeddedWrite(parsed, cwd, env, callID, deadline = Date.now
     if ("unavailable" in runner) {
       return {
         kind: "block",
-        reason: `${stores.join(", ")} ${stores.length > 1 ? "are embedded stores" : "is an embedded store"}, where two concurrent writers corrupt the Dolt journal, and the Beads write-lock runner that serialises writers could not be located: ${runner.unavailable} The write was refused rather than run unserialised.`
+        reason: `${stores.join(", ")} ${stores.length > 1 ? "are embedded stores" : "is an embedded store"}, where two concurrent writers corrupt the Dolt journal, and the Beads write-lock runner that serialises writers could not be located: ${runner.unavailable} The write was refused rather than run unserialised. ${NO_WORKAROUND}`
       };
     }
     const preflightOwner = `tool-call-preflight:${callID}`;
@@ -3223,16 +3240,16 @@ async function decideEmbeddedWrite(parsed, cwd, env, callID, deadline = Date.now
     for (const store of stores) {
       const preflight = await hold(store, preflightOwner, Math.max(0, preflightDeadline - Date.now()));
       if (preflight.kind === "failed" && preflight.busy !== true)
-        return { kind: "block", reason: preflight.reason };
+        return { kind: "block", reason: `${preflight.reason} ${NO_WORKAROUND}` };
       if (preflight.kind === "failed")
         continue;
       const released = await releasePreflight(store, preflightOwner, preflightDeadline);
       if (released.kind === "failed")
-        return { kind: "block", reason: released.reason };
+        return { kind: "block", reason: `${released.reason} ${NO_WORKAROUND}` };
     }
     return { kind: "rewrite", command: withRunner(parsed.command, plan.writes, runner, writeWaitMs) };
   } catch {
-    return { kind: "block", reason: "embedded write target could not be resolved" };
+    return { kind: "block", reason: `embedded write target could not be resolved. ${NO_WORKAROUND}` };
   }
 }
 

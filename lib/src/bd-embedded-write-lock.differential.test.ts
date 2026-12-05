@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { planEmbeddedWrites as planBefore } from "./bd-embedded-write-lock.prerefactor.ts"
-import { planEmbeddedWrites } from "./bd-embedded-write-lock.ts"
+import { NO_WORKAROUND, planEmbeddedWrites } from "./bd-embedded-write-lock.ts"
 
 // Plans over a scratch store only read two small files each; a loaded machine still needs headroom.
 setDefaultTimeout(30_000)
@@ -149,6 +149,10 @@ const FIXED: string[] = [
   "git log -- bd | $PAGER",
   "git log -- bd | xargs -I{} sh -c '{}'",
   "cd /missing/bd; bd close x",
+  "for d in a b; do cd bd; ls; done",
+  "for d in a b; do cd bd; bd close x; done",
+  "while true; do pushd /x/bd; done",
+  "until false; do cd bd; done",
   "cd /x/bd && bd update y --claim",
   "cd bd && bd close x",
   "cd bd; ls bd",
@@ -346,7 +350,9 @@ describe("write lock against main's, over a corpus of commands", () => {
       if (exempt.has(command)) continue
       const before = planBefore(command, root, { BEADS_DIR: store })
       const after = planEmbeddedWrites(command, root, { BEADS_DIR: store })
-      if (JSON.stringify(before) !== JSON.stringify(after)) mismatches.push(command)
+      // Main's reason text plus the closing sentence the lock now adds to every refusal.
+      const comparable = after.kind === "refused" ? { ...after, reason: after.reason.replace(` ${NO_WORKAROUND}`, "") } : after
+      if (JSON.stringify(before) !== JSON.stringify(comparable)) mismatches.push(command)
     }
     expect(mismatches).toEqual([])
   })

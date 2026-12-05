@@ -118,7 +118,10 @@ Reads pass in these cases. The runner checks every write's store path again just
 `bd` starts.
 
 The lock refuses only what it cannot wrap in its runner, because two unserialised writers
-corrupt an embedded store. Each rule catches an honest mistake:
+corrupt an embedded store. Its standard is to protect against honest mistakes and agents taking the
+wrong action, not against deliberate evasion. Every refusal ends with the same sentence: do not work
+around the refusal with a wrapper, `eval`, a substitution, another tool or a subagent; use the safe
+form, or ask the user. Each rule catches an honest mistake:
 
 | Refused | The mistake it catches |
 | --- | --- |
@@ -149,9 +152,17 @@ word. So `git log -- bd | head` passes, and `git log -- bd | sh`, `(git log -- b
   `blame`, `checkout`, `restore`, `add`, `rm`, `mv` and `grep` can run a filter or pager on the
   paths, `git diff` without `--no-ext-diff` can run an external diff on them, and `git bd close x`
   and `git log bd` run or hand over `bd`; all of those are still refused.
-- **`cd` and `pushd`.** One operand, no option, and no word `bd` anywhere later in the same command
-  line: `cd bd && ls` and `cd /x/bd; ls` pass. `cd bd && bd close x` and `cd /missing/bd; bd close x`
+- **`cd` and `pushd`.** One operand, no option, not inside a `for`, `while` or `until` body, and no
+  word `bd` anywhere later in the same command line: `cd bd && ls` and `cd /x/bd; ls` pass. `cd bd && bd close x` and `cd /missing/bd; bd close x`
   are still refused, because a failed or `CDPATH`-resolved `cd` leaves the write in another directory.
+
+Known gaps, accepted because they need deliberate evasion rather than a mistake:
+
+- A script that passes the script-shell check can run `bd` itself. The lock checks the path, not
+  the file's contents.
+- A redirect into a process substitution such as `> >(sh)` can feed a shell where the lock does not
+  look.
+- Git options that expand at run time (`git log $OPT -- bd`) are not judged.
 
 `cp`, `mv`, `ls`, `stat`, `wc`, `head`, `tail`, `realpath` (and `ln`, `chmod`, `sha256sum` and the
 like) on a `bd` path, such as `cp ./bdx ./y`, were never refused: they never run an operand.

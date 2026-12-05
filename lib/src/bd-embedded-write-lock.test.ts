@@ -21,6 +21,7 @@ import {
   embeddedWriteRunner,
   embeddedWriteTargets,
   hold,
+  NO_WORKAROUND,
   parseLinuxStatStartIdentity,
   planEmbeddedWrites,
   release,
@@ -453,6 +454,7 @@ test("refuses the write, naming the missing runner, when none is installed", asy
     if (decision?.kind !== "block") throw new Error(`expected a refusal, got ${JSON.stringify(decision)}`)
     expect(decision.reason).toContain(join(loaded, "bd-embedded-write-runner.ts"))
     expect(decision.reason).toContain("restart OpenCode")
+    expect(decision.reason).toContain(NO_WORKAROUND)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -474,6 +476,7 @@ test("refuses the write when no bun interpreter is reachable", async () => {
     )
     if (decision?.kind !== "block") throw new Error(`expected a refusal, got ${JSON.stringify(decision)}`)
     expect(decision.reason).toContain("no `bun` binary was found")
+    expect(decision.reason).toContain(NO_WORKAROUND)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -654,6 +657,44 @@ describe("compound commands", () => {
     expect(await refusal(forged)).toContain(`a runner command holds \`${heldOther}\``)
   })
 
+  test("every kind of refusal the lock emits ends with the sentence that forbids a workaround", async () => {
+    const reasons: string[] = []
+    // A refusal naming the part the lock could not place, in a store it holds.
+    reasons.push(await refusal("echo $(bd close bd-1)"))
+    reasons.push(await refusal("sh -c 'bd close bd-1'"))
+    reasons.push(await refusal("cd bd && bd close bd-1"))
+    // A refusal with a fixed text of its own: the shell chooses the directory.
+    reasons.push(await refusal("cd $WORKTREE && bd close bd-1"))
+    // A write whose store the shell settles at run time, with no ledger in reach.
+    const bare = mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-no-ledger-"))
+    try {
+      const plan = planEmbeddedWrites("export BEADS_DIR=$X; bd close bd-1", bare, {})
+      if (plan.kind !== "refused") throw new Error(`expected a refusal, got ${JSON.stringify(plan)}`)
+      reasons.push(plan.reason)
+    } finally {
+      rmSync(bare, { recursive: true, force: true })
+    }
+    // A runner that cannot be located, and a command that throws while it is judged.
+    const noRunner = await decide("bd close bd-1", { unavailable: "no runner here" } as unknown as typeof runner)
+    if (noRunner?.kind !== "block") throw new Error(`expected a refusal, got ${JSON.stringify(noRunner)}`)
+    reasons.push(noRunner.reason)
+    const thrown = await decideEmbeddedWrite(
+      parse("bd close bd-1") as unknown as Parameters<typeof decideEmbeddedWrite>[0],
+      root,
+      scrubbedBeadsEnv({ BEADS_DIR: store }),
+      "throws",
+      Date.now() + 2000,
+      () => {
+        throw new Error("lookup failed")
+      },
+    )
+    if (thrown?.kind !== "block") throw new Error(`expected a refusal, got ${JSON.stringify(thrown)}`)
+    reasons.push(thrown.reason)
+    expect(reasons.length).toBe(7)
+    for (const reason of reasons) expect(reason.endsWith(NO_WORKAROUND), reason).toBe(true)
+    expect(NO_WORKAROUND).toContain("Do not work around this refusal")
+  })
+
   test("a name or path that merely holds bd passes in four exact shapes", async () => {
     for (const command of [
       `sh ${root}/path/with/bd-tools/x.sh`,
@@ -717,6 +758,9 @@ describe("compound commands", () => {
     ["git log -- bd | (sh)"],
     ["{ git log -- bd; } | sh"],
     ["cd /missing/bd; bd close x"],
+    ["for d in a b; do cd bd; ls; done"],
+    ["while true; do pushd /x/bd; done"],
+    ["until false; do cd bd; done"],
     ["sh ./bd"],
     ["sh ./opt/bd/install.sh"],
     ["sh ./opt/../bd"],
@@ -1109,6 +1153,7 @@ describe("waiting for a busy ledger", () => {
         )
         if (decision?.kind !== "block") throw new Error(`expected a block, got ${JSON.stringify(decision)}`)
         expect(decision.reason).toContain("not a small regular file")
+        expect(decision.reason).toContain(NO_WORKAROUND)
       })
     })
 

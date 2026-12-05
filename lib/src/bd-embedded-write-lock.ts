@@ -740,6 +740,10 @@ const SOURCE_FIX =
   "Write each `bd` command directly in this command line instead of inside a string, script or here-document."
 
 /** The shapes the lock does accept, appended to every refusal it explains. */
+/** The last sentence of every refusal the lock emits: the agent is told the safe form, not a way round the lock. */
+export const NO_WORKAROUND =
+  "Do not work around this refusal with a wrapper, `eval`, a substitution, another tool or a subagent; use the safe form above, or ask the user."
+
 const ACCEPTED_SHAPES =
   "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops and redirections; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in such a command, which the lock runs under its serialising runner with a hold of its own."
 
@@ -1020,8 +1024,8 @@ export function planEmbeddedWrites(
 }
 
 function unsettledRefusal(problem: Problem): string {
-  if ("exact" in problem) return problem.exact
-  return `The Beads write lock cannot run this command: ${problem.part}. The lock cannot tell which ledger the write lands in, so it was refused rather than run outside the lock. ${problem.fix} ${ACCEPTED_SHAPES}`
+  if ("exact" in problem) return `${problem.exact} ${NO_WORKAROUND}`
+  return `The Beads write lock cannot run this command: ${problem.part}. The lock cannot tell which ledger the write lands in, so it was refused rather than run outside the lock. ${problem.fix} ${ACCEPTED_SHAPES} ${NO_WORKAROUND}`
 }
 
 /** What this bash call may write, or why it cannot run: the stores of {@link planEmbeddedWrites}. */
@@ -1033,8 +1037,8 @@ export function embeddedWriteTargets(command: string, cwd: string, env: NodeJS.P
 }
 
 function refusal(problem: Problem, store: string): string {
-  if ("exact" in problem) return problem.exact
-  return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES}`
+  if ("exact" in problem) return `${problem.exact} ${NO_WORKAROUND}`
+  return `The Beads write lock cannot run this command: ${problem.part}. ${store} is an embedded store, where two concurrent writers corrupt the Dolt journal, so every \`bd\` write to it runs under the lock's serialising runner. ${problem.fix} ${ACCEPTED_SHAPES} ${NO_WORKAROUND}`
 }
 
 /**
@@ -1265,6 +1269,21 @@ function bare(word: ShellWord | undefined): word is ShellWord {
   return plain(word) && !word.quoted
 }
 
+/** Loop keywords whose body is not run once: a `cd` there may run again, or not at all, before a write. */
+const LOOP_OPENERS: Record<string, true> = { for: true, until: true, while: true }
+
+/** Whether the item at `index` sits inside the body of a `for`, `while` or `until` loop. */
+function inLoop(items: ShellScan["items"], index: number): boolean {
+  let depth = 0
+  for (const item of items.slice(0, index)) {
+    if (item.kind !== "command") continue
+    const first = item.words[0]?.value ?? ""
+    if (LOOP_OPENERS[first] === true) depth++
+    else if (first === "done") depth = Math.max(0, depth - 1)
+  }
+  return depth > 0
+}
+
 /** Where an exempt command sits: its command line's items and its place in them. */
 type ExemptContext = { items: ShellScan["items"]; index: number }
 
@@ -1343,7 +1362,8 @@ function extDiffOption(word: string): boolean {
  *    the `--`, and a subcommand that cannot hand a path to a program: `log` or `show` without `--ext-diff`,
  *    `diff` with `--no-ext-diff` and without `--ext-diff`, `status` and `ls-files`. `blame`, `checkout`,
  *    `restore`, `add`, `rm`, `mv` and `grep` can run filters or a pager on the paths and are not exempt.
- * 3. `cd <dir>` or `pushd <dir>` with one operand and no option, when no `bd` word appears later in the line.
+ * 3. `cd <dir>` or `pushd <dir>` with one operand and no option, outside a `for`, `while` or `until` body,
+ *    when no `bd` word appears later in the line.
  *
  * `cp`, `mv`, `ls`, `stat`, `wc`, `head`, `tail` and `realpath` already never refuse a `bd` operand, and `tar`
  * refuses only an operand that is exactly `bd`, so there is no refusal there to exempt.
@@ -1356,6 +1376,7 @@ function exemptNameOnly(shape: OtherShape, command: SimpleCommand, source: strin
   const name = head.value
   if (name === "cd" || name === "pushd") {
     const dir = args[0]
+    if (inLoop(context.items, context.index)) return false
     if (args.length !== 1 || !plain(dir) || dir.value.startsWith("-")) return false
     const ends = [...command.words, ...command.redirects].map((word) => word.end)
     return !mentionsBd(source.slice(Math.max(...ends)))
@@ -2355,7 +2376,7 @@ export async function decideEmbeddedWrite(
     if ("unavailable" in runner) {
       return {
         kind: "block",
-        reason: `${stores.join(", ")} ${stores.length > 1 ? "are embedded stores" : "is an embedded store"}, where two concurrent writers corrupt the Dolt journal, and the Beads write-lock runner that serialises writers could not be located: ${runner.unavailable} The write was refused rather than run unserialised.`,
+        reason: `${stores.join(", ")} ${stores.length > 1 ? "are embedded stores" : "is an embedded store"}, where two concurrent writers corrupt the Dolt journal, and the Beads write-lock runner that serialises writers could not be located: ${runner.unavailable} The write was refused rather than run unserialised. ${NO_WORKAROUND}`,
       }
     }
     // Prove each store is takeable before the call runs, so a stuck holder surfaces
@@ -2366,13 +2387,13 @@ export async function decideEmbeddedWrite(
       const preflight = await hold(store, preflightOwner, Math.max(0, preflightDeadline - Date.now()))
       // A live holder that outlasts the short preflight is ordinary contention: the runner
       // waits for its turn (up to the write wait) instead of refusing the call here.
-      if (preflight.kind === "failed" && preflight.busy !== true) return { kind: "block", reason: preflight.reason }
+      if (preflight.kind === "failed" && preflight.busy !== true) return { kind: "block", reason: `${preflight.reason} ${NO_WORKAROUND}` }
       if (preflight.kind === "failed") continue
       const released = await releasePreflight(store, preflightOwner, preflightDeadline)
-      if (released.kind === "failed") return { kind: "block", reason: released.reason }
+      if (released.kind === "failed") return { kind: "block", reason: `${released.reason} ${NO_WORKAROUND}` }
     }
     return { kind: "rewrite", command: withRunner(parsed.command, plan.writes, runner, writeWaitMs) }
   } catch {
-    return { kind: "block", reason: "embedded write target could not be resolved" }
+    return { kind: "block", reason: `embedded write target could not be resolved. ${NO_WORKAROUND}` }
   }
 }
