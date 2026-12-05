@@ -118,25 +118,29 @@ Reads pass in these cases. The runner checks every write's store path again just
 `bd` starts.
 
 The lock refuses only what it cannot wrap in its runner, because two unserialised writers
-corrupt an embedded store. A `bd` that appears only as a name or a path is not a write and
-is not refused. Each rule catches an honest mistake:
+corrupt an embedded store. It fails closed: a command it cannot place and does not know only
+names `bd` is refused. A `bd` that appears only as a name or a path is not a write and is not
+refused. Each rule catches an honest mistake:
 
 | Refused | The mistake it catches |
 | --- | --- |
 | `bd` inside `$(...)`, backticks or `<(...)`. The message names the safe form: `bd create ... --silent > "$f" && ID=$(cat "$f")`, or one direct `bd` call. | A write the lock cannot rewrite, often an id captured with `bd create --silent`. A read in a substitution is refused too. |
-| `bd` in inline shell source: an `sh -c` or `bash -lc` string, the arguments of `eval`, or a here-document or here-string fed to a shell | A write in shell source that runs outside the lock. |
-| An unquoted `bd` word after a recognised wrapper: `env`, `sudo`, `timeout`, `taskset`, `flock`, `nice`, `nohup`, `xargs`, `parallel`, `watch`, `caffeinate` and the like, or `find -exec`. No arity is modelled, so `sudo -u x ls bd` is refused as well. | A write that the wrapper starts where the lock cannot wrap it. |
-| A command word that expands at run time, such as `$B`, when the same command line assigns `bd` to a variable (`B=bd`, `B='bd'`, `export B=bd`) | A `bd` call the planner cannot identify. |
+| `bd` in inline shell source: an `sh -c` or `bash -lc` string, the arguments of `eval`, `watch`, `parallel`, `su`, `script`, `screen` or `tmux`, a here-document or here-string fed to a shell, or a literal `echo` or `printf` piped into a shell that reads its script from stdin (`echo 'bd close x' \| sh`, `\| bash -s`) | A write in shell source that runs outside the lock. |
+| An unquoted `bd` operand of any command not on the name-only list below, with no arity modelled: `env bd`, `sudo -u x ls bd`, `timeout 60 bd`, `taskset 0x1 bd`, `flock F bd`, `runuser -u u -- bd`, `xargs bd`, `find -exec bd`, `install --strip-program bd`, and any unknown command | A write that the command starts where the lock cannot wrap it. |
+| A command word that expands at run time, such as `$B` or `"$B"`, in a command line that mentions `bd` (`B=bd; $B close x`, `B=$(command -v bd); "$B" close x`) | A `bd` call the planner cannot identify. |
 | A write in a condition, behind `!` or under `time` | A write whose result the condition would misread. |
 
 These pass, because a name is not a write:
 
-- a script path given to a shell or to `source`: `sh /opt/bd/install.sh`,
+- a script path given to a shell, `source` or `.`: `sh /opt/bd/install.sh`,
   `sh /path/with/bd-tools/x.sh`, `bash ./bd`
-- a `bd` operand of any command that is not a recognised wrapper: `git log -- bd`,
-  `cd bd && ls`, `ls bd`, `tar czf out.tgz bd`, `which bd`, `grep bd`
-- the `bd` binary handled as a file: `cp ./bdx ./y`, `mv`, `ln`, `chmod` or `sha256sum` on it
-- an expanded command word in a command line that assigns no `bd` to a variable
+- a `bd` operand of a command that never runs an operand as a program (the name-only list):
+  `git`, `cd`, `pushd`, `ls`, `tar`, `stat`, `realpath`, `readlink`, `wc`, `head`, `tail`,
+  `diff`, `grep`, `rg`, `cat`, `cp`, `mv`, `ln`, `chmod`, `rm`, `sha256sum`, `echo`,
+  `printf`, `which`, `type` and similar, so `git log -- bd`, `cd bd && ls`, `ls bd`,
+  `tar czf out.tgz bd` and `cp ./bdx ./y` pass
+- `find` without `-exec`, `-execdir`, `-ok` or `-okdir`
+- an expanded command word in a command line that does not mention `bd`
 
 `tool.hook("execute.after")` records successful claims per session in plugin
 storage, confirming each claim from the claim command's own `--json` output (a claim

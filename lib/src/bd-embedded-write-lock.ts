@@ -639,6 +639,64 @@ const CONDITION_PREFIXES: Record<string, true> = {
   time: true,
 }
 
+/**
+ * Commands that only print, test, search, look up or handle their arguments as files, so a `bd` word there is a
+ * name. Copying, moving, linking or hashing the `bd` binary never runs it. `install` is not one: GNU `install -s`
+ * runs its `--strip-program`. Any command not listed here and not a wrapper fails closed on an unquoted `bd`
+ * operand, as before. `find` is not listed because `-exec` runs an operand; it counts as a name only without one.
+ */
+const NAME_ONLY: Record<string, true> = {
+  ":": true,
+  "[": true,
+  "[[": true,
+  basename: true,
+  cat: true,
+  cd: true,
+  chmod: true,
+  chown: true,
+  cmp: true,
+  cp: true,
+  diff: true,
+  dirname: true,
+  du: true,
+  echo: true,
+  egrep: true,
+  false: true,
+  fgrep: true,
+  file: true,
+  git: true,
+  grep: true,
+  hash: true,
+  head: true,
+  help: true,
+  ln: true,
+  ls: true,
+  man: true,
+  md5sum: true,
+  mkdir: true,
+  mv: true,
+  printf: true,
+  pushd: true,
+  readlink: true,
+  realpath: true,
+  rg: true,
+  rm: true,
+  sha1sum: true,
+  sha256sum: true,
+  shasum: true,
+  stat: true,
+  strings: true,
+  tail: true,
+  tar: true,
+  test: true,
+  touch: true,
+  true: true,
+  type: true,
+  wc: true,
+  whereis: true,
+  which: true,
+}
+
 /** Shell interpreters, which run a `-c` string or their stdin as source wherever they appear. */
 const SHELL_INTERPRETERS: Record<string, true> = {
   bash: true,
@@ -651,22 +709,19 @@ const SHELL_INTERPRETERS: Record<string, true> = {
 }
 
 /**
- * Commands whose arguments are shell source when they are the command word. `.` and `source` take a
- * script path, which is not inline source, so a `bd` in that path is a name.
+ * Commands whose arguments are shell source when they are the command word; `parallel` and `watch`
+ * run theirs through a shell. `.` and `source` take a script path, which is not inline source, so a
+ * `bd` in that path is a name.
  */
 const SOURCE_RUNNERS: Record<string, true> = {
   eval: true,
+  parallel: true,
   screen: true,
   script: true,
   su: true,
   tmux: true,
+  watch: true,
 }
-
-/** Builtins that assign a variable written in their own argument: `export B=bd`. */
-const ASSIGNING_KEYWORDS = new Set(["declare", "export", "local", "readonly", "typeset"])
-
-/** A literal assignment of `bd` (or a path ending in it) to a variable, matched on the unquoted word. */
-const BD_ASSIGNMENT = /^[A-Za-z_]\w*\+?=(?:.*\/)?bd$/su
 
 /** Builtins that can assign a variable named by one of their arguments. */
 const ASSIGNING: Record<string, true> = {
@@ -859,8 +914,7 @@ export function planEmbeddedWrites(
       part: "it leaves a quote, command substitution or here-document open, so its `bd` invocations cannot be located",
       fix: "Close it and retry.",
     })
-  const bdAssigned = assignsBd(scan.items, command)
-  if (scan.substitutions.some((source) => runsBd(source, bdAssigned))) {
+  if (scan.substitutions.some(runsBd)) {
     refuse({
       part: "`bd` runs inside a command substitution (`$(...)`, backticks or `<(...)`), which the lock cannot rewrite",
       fix: 'Run that `bd` as its own simple command instead, and read what it printed from a file: `bd create ... --silent > "$f" && ID=$(cat "$f")`. Or make it one direct `bd` call, piping its output on (`bd show X --json | jq ...`).',
@@ -899,8 +953,11 @@ export function planEmbeddedWrites(
       if (runner !== undefined)
         refuse({ part: `a here-document fed to \`${runner}\` mentions \`bd\``, fix: SOURCE_FIX })
     }
+    const piped = pipedLiteralBd(items, index, command)
+    if (piped !== undefined)
+      refuse({ part: `a literal \`bd\` is piped into \`${piped}\` as shell source, which runs it where the lock cannot see it`, fix: SOURCE_FIX })
     if (shape.kind === "other") {
-      const launch = launchOf(shape, item, command, bdAssigned)
+      const launch = launchOf(shape, item, command)
       // The lock still refuses a launch; a literal `BEADS_DIR=` on its line is the foreign-ledger override.
       if (launch !== undefined) refuse(launch, undefined, !namesLiteralBeadsDir(shape))
       else {
@@ -1107,29 +1164,16 @@ function isWrite(invocation: BdInvocation, args: ShellWord[]): boolean {
   return writesStore(invocation) || (WRITE_FLAGS[invocation.verb] !== undefined && args.some((word) => word.expands))
 }
 
-/** Whether any command in `items` assigns the literal `bd` to a variable: `X=bd`, `X='bd'`, `export X=bd`. */
-function assignsBd(items: ShellScan["items"], source: string): boolean {
-  return items.some((item) => {
-    if (item.kind !== "command") return false
-    const shape = shapeOf(item, source)
-    const words =
-      shape.kind === "other" && shape.head !== undefined && ASSIGNING_KEYWORDS.has(commandName(shape.head))
-        ? shape.args
-        : shape.assignments
-    return words.some((word) => !word.expands && BD_ASSIGNMENT.test(word.value))
-  })
-}
-
 /** Shell source a substitution runs: does it run `bd` anywhere the scan can see? */
-function runsBd(source: string, bdAssigned: boolean): boolean {
+function runsBd(source: string): boolean {
   if (!mentionsBd(source)) return false
   const scan = scanShell(source)
-  const assigned = bdAssigned || assignsBd(scan.items, source)
-  if (!scan.complete || scan.substitutions.some((inner) => runsBd(inner, assigned))) return true
+  if (!scan.complete || scan.substitutions.some(runsBd)) return true
   return scan.items.some((item, index) => {
     if (item.kind !== "command") return false
     const shape = shapeOf(item, source)
-    if (shape.kind !== "other" || launchOf(shape, item, source, assigned) !== undefined) return true
+    if (shape.kind !== "other" || launchOf(shape, item, source) !== undefined) return true
+    if (pipedLiteralBd(scan.items, index, source) !== undefined) return true
     return (
       item.hereDocuments.some((document) => mentionsBd(document.body)) &&
       pipelineSourceRunner(scan.items, index, source) !== undefined
@@ -1172,6 +1216,32 @@ function inlineSource(shape: OtherShape, command: SimpleCommand): { runner: Shel
   return stdin === undefined ? undefined : { runner: interpreter.word, source: stdin }
 }
 
+/**
+ * The shell this command is, when it reads its script from a pipe and the `echo` or `printf` before it in
+ * the pipeline writes a literal `bd` word: `echo 'bd close x' | sh`. A script path operand (`sh x.sh`)
+ * means stdin is data, and other producers (`cat file | sh`) are opaque.
+ */
+function pipedLiteralBd(items: ShellScan["items"], index: number, source: string): string | undefined {
+  const item = items[index]
+  if (item?.kind !== "command") return undefined
+  const shape = shapeOf(item, source)
+  const interpreter = shape.kind === "other" ? interpreterOf(shape) : undefined
+  if (interpreter === undefined || !readsScriptFromStdin(interpreter.values)) return undefined
+  const pipe = (at: number): boolean => {
+    const operator = operatorAt(items, at)
+    return operator === "|" || operator === "|&"
+  }
+  for (let at = index; pipe(at - 1) && items[at - 2]?.kind === "command"; at -= 2) {
+    const producer = items[at - 2]
+    if (producer?.kind !== "command") break
+    const made = shapeOf(producer, source)
+    const name = made.kind === "other" && made.head !== undefined ? commandName(made.head) : ""
+    if ((name === "echo" || name === "printf") && made.kind === "other" && made.args.some((word) => mentionsBd(word.value)))
+      return interpreter.word.value
+  }
+  return undefined
+}
+
 /** The source runner any command in this command's pipeline is, if one is. */
 function pipelineSourceRunner(items: ShellScan["items"], index: number, source: string): string | undefined {
   const pipe = (at: number): boolean => {
@@ -1209,6 +1279,7 @@ const LAUNCHERS: Record<string, true> = {
   nice: true,
   nohup: true,
   parallel: true,
+  runuser: true,
   setsid: true,
   stdbuf: true,
   sudo: true,
@@ -1248,30 +1319,30 @@ function namesLiteralBeadsDir({ assignments, args }: OtherShape): boolean {
 }
 
 /**
- * Whether this is a recognised wrapper (the `LAUNCHERS` table, or `find` with an `-exec` option)
- * followed by an unquoted `bd` word. No arity modelling: `flock X bd create` and `taskset 0x1 bd create`
- * count, and so does `sudo -u x ls bd`. Any other command with a `bd` operand (`git log -- bd`,
- * `cd bd`, `ls bd`, `tar czf out.tgz bd`) only names it.
+ * Whether this command has an unquoted `bd` operand and is not one that only names its operands. Any
+ * unquoted `bd` operand counts, so `flock X bd create`, `taskset 0x1 bd create` and `sudo -u x ls bd` fail
+ * closed without modelling a wrapper's arity. A command in {@link NAME_ONLY} (`git log -- bd`, `cd bd`,
+ * `ls bd`, `tar czf out.tgz bd`) and `find` without `-exec` only name it; `command -v bd` only looks it up.
  */
 function wrapperLaunchesBd(shape: OtherShape): boolean {
   const { head, args } = shape
   if (head === undefined || head.expands) return false
   const name = commandName(head)
-  const wraps = LAUNCHERS[name] === true || (name === "find" && args.some((word) => FIND_EXEC[word.value] === true))
-  // `command -v bd` and `command -pV bd` only look the name up.
-  if (!wraps || (name === "command" && commandLooksUp(args))) return false
+  if (NAME_ONLY[name] === true || (name === "command" && commandLooksUp(args))) return false
+  // A shell, `source` or `.` given a script path or script arguments: inline source was judged by {@link inlineSource}.
+  if (SHELL_INTERPRETERS[name] === true || name === "source" || name === ".") return false
+  if (name === "find" && !args.some((word) => FIND_EXEC[word.value] === true)) return false
   return args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd")
 }
 
 /** Why a non-`bd` command may still run `bd` where the lock cannot see it, if it may. */
-function launchOf(shape: OtherShape, command: SimpleCommand, source: string, bdAssigned: boolean): Problem | undefined {
+function launchOf(shape: OtherShape, command: SimpleCommand, source: string): Problem | undefined {
   const { head } = shape
   if (head === undefined) return undefined
   if (head.expands) {
-    // A command word is unknown only where the same command line assigns `bd` to a variable.
-    if (!bdAssigned) return undefined
+    if (!mentionsBd(source)) return undefined
     return {
-      part: `its command word \`${source.slice(head.start, head.end)}\` is expanded at run time, and this command line assigns \`bd\` to a variable, so it may run \`bd\``,
+      part: `its command word \`${source.slice(head.start, head.end)}\` is expanded at run time, so whether it runs \`bd\` is unknown`,
       fix: "Spell `bd` literally as the command word.",
     }
   }

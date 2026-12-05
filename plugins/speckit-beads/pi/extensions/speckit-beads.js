@@ -2799,7 +2799,6 @@ var MIGRATE_SKIPS_STORE_INIT = new Set([
   "legacy-sqlite"
 ]);
 var LIST_PREFIXES = new Set(["then", "else", "do"]);
-var ASSIGNING_KEYWORDS = new Set(["declare", "export", "local", "readonly", "typeset"]);
 function ageOf(path) {
   try {
     return Date.now() - statSync5(path).mtimeMs;

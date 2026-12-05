@@ -664,17 +664,21 @@ describe("compound commands", () => {
       "find . -name bd",
       "grep -rn bd src",
       "bash -c 'echo hi'",
-      "echo 'bd close bd-1' | sh",
+      "echo hello | sh",
+      "echo 'bd close bd-1' | sh script.sh",
+      "cat /opt/bd/install.sh | sh",
       "$B close bd-1",
-      "B=bdx; $B close bd-1",
-      "B=ls; $B close bd-1",
+      "find . -name bd -print",
+      "diff bd bd.orig",
+      "stat bd && wc -l bd && head bd && tail bd",
+      "pushd bd",
     ]) {
       expect(await decide(command)).toBeUndefined()
       expect(planEmbeddedWrites(command, root, { BEADS_DIR: store })).toEqual({ kind: "writes", writes: [] })
     }
   })
 
-  test("refuses inline shell source, a wrapped bd, an assigned command word and a substitution, with the safe form", async () => {
+  test("refuses inline shell source, a wrapped bd, an expanded command word, a piped source and a substitution, with the safe form", async () => {
     for (const [command, part, fix] of [
       ["sh -c 'bd close x'", "shell source to `sh`", "directly in this command line"],
       ["bash -lc 'git status; bd close x'", "shell source to `bash`", "directly in this command line"],
@@ -686,11 +690,20 @@ describe("compound commands", () => {
       ['timeout "-s" KILL 60 bd close x', "launched through `timeout`", "Call `bd` directly"],
       ["taskset -- 0x1 bd close x", "launched through `taskset`", "Call `bd` directly"],
       ["find . -exec bd close {} \\;", "launched through `find`", "Call `bd` directly"],
-      ["parallel bd close ::: a b", "launched through `parallel`", "Call `bd` directly"],
+      ["parallel bd close ::: a b", "shell source to `parallel`", "directly in this command line"],
+      ["watch 'bd close x'", "shell source to `watch`", "directly in this command line"],
+      ["parallel 'bd close {}' ::: a b", "shell source to `parallel`", "directly in this command line"],
+      ["runuser -u build -- bd close x", "launched through `runuser`", "Call `bd` directly"],
+      ["install -s --strip-program bd ./x /tmp/x", "launched through `install`", "Call `bd` directly"],
       ["sudo -u x ls bd", "launched through `sudo`", "Call `bd` directly"],
-      ["B=bd; $B close x", "this command line assigns `bd` to a variable", "Spell `bd` literally"],
-      ["export B=bd; $B close x", "this command line assigns `bd` to a variable", "Spell `bd` literally"],
-      ["B='bd'; \"$B\" close x", "this command line assigns `bd` to a variable", "Spell `bd` literally"],
+      ["find . -execdir bd close {} \\;", "launched through `find`", "Call `bd` directly"],
+      ["B=bd; $B close x", "is expanded at run time", "Spell `bd` literally"],
+      ["export B=bd; $B close x", "is expanded at run time", "Spell `bd` literally"],
+      ['B=$(command -v bd); "$B" close x', "is expanded at run time", "Spell `bd` literally"],
+      ["B=`command -v bd`; \"$B\" close x", "is expanded at run time", "Spell `bd` literally"],
+      ["echo 'bd close x' | sh", "piped into `sh`", "directly in this command line"],
+      ["printf 'bd close x\\n' | bash -s", "piped into `bash`", "directly in this command line"],
+      ["echo 'bd close x' | sudo -u build zsh", "piped into `zsh`", "directly in this command line"],
       ["ID=$(bd create --silent)", "command substitution", '> "$f" && ID=$(cat "$f")'],
     ] as const) {
       const reason = await refusal(command)
@@ -1291,10 +1304,21 @@ describe("who chose the ledger a write lands in", () => {
     ["ls bd"],
     ["tar czf out.tgz bd"],
     ["find . -name bd"],
-    ["install -s --strip-program bd ./x /tmp/x"],
-  ])("%s: a bd operand of a command that is not a recognised wrapper only names it", (command) => {
+    ["diff bd bd.orig"],
+  ])("%s: a bd operand of a command that only names its operands is a name", (command) => {
     expect(plan(command).reasons).toEqual([])
   })
+
+  test("install can run a bd strip program, so it still counts as a launch", () => {
+    expect(plan("install -s --strip-program bd ./x /tmp/x").reasons.join("\n")).toContain("launched through `install`")
+  })
+
+  test.each([["somecmd bd"], ["unknown-tool run bd"], ["runuser -u build -- bd close x"]])(
+    "%s: an unquoted bd operand of a command not known to only name it fails closed",
+    (command) => {
+      expect(plan(command).reasons.join("\n")).toContain("launched through")
+    },
+  )
 
   test.each([
     ["flock LOCKFILE bd create --title t"],
@@ -1302,8 +1326,7 @@ describe("who chose the ledger a write lands in", () => {
     ["xargs grep bd"],
     ["sudo -u build ls bd"],
     ["find . -exec bd close {} \\;"],
-    ["parallel bd close ::: a b"],
-    ["watch bd list"],
+    ["find . -execdir bd close {} \\;"],
     ["caffeinate bd list"],
   ])("%s: an unquoted bd operand after a recognised wrapper is a launch the lock fails closed on", (command) => {
     expect(plan(command).reasons.join("\n")).toContain("launched through")
