@@ -249,6 +249,23 @@ describe("withLease", () => {
     expect(out).toEqual({ kind: "done", value: "done" })
   })
 
+  test("a stale lock cleared after the deadline is retried once: the lock is acquired, not reported busy", async () => {
+    const dir = scratch()
+    const lock = join(dir, "a.lock")
+    // Injected clock: the lease expired at t=1000 and it is t=5000 now.
+    plant(lock, record({ host: "other", expires: 1000, token: "stale" }))
+    // waitMs 0 puts the deadline at or before the first check, as on a starved runner.
+    const out = await withLease(lock, {
+      ...base,
+      waitMs: 0,
+      now: () => 5000,
+      sleep: async () => {
+        throw new Error("must not back off: the lock was free after clearance")
+      },
+    }, () => "ran")
+    expect(out).toEqual({ kind: "done", value: "ran" })
+  })
+
   describe("forced interleavings", () => {
     test("a waiter that judged a hold abandoned cannot unlink the fresh hold a faster one created", async () => {
       const dir = scratch()

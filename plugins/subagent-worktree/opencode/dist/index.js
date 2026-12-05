@@ -475,31 +475,35 @@ function stillOurs(lock, token, host) {
 }
 function takeOverIfAbandoned(c) {
   if (!abandoned(c.lock, c))
-    return;
+    return false;
   c.afterJudged?.();
   let fd;
   try {
     fd = openSync2(c.steal, "wx");
   } catch (error) {
     if (error.code !== "EEXIST")
-      return;
+      return false;
     if (abandoned(c.steal, c)) {
       try {
         unlinkSync(c.steal);
       } catch {}
     }
-    return;
+    return false;
   }
+  let cleared = false;
   try {
     writeSync(fd, JSON.stringify(recordFor(c, `steal-${randomUUID()}`)));
-    if (abandoned(c.lock, c))
+    if (abandoned(c.lock, c)) {
       unlinkSync(c.lock);
+      cleared = true;
+    }
   } catch {} finally {
     closeSync2(fd);
     try {
       unlinkSync(c.steal);
     } catch {}
   }
+  return cleared;
 }
 function withOwnership(c, token, change) {
   let fd;
@@ -552,7 +556,10 @@ async function withLease(lockPath, options, work) {
   const token = `${process.pid}-${Date.now()}-${randomUUID()}`;
   let attempt = 0;
   let fd;
+  let retryAfterClear = false;
   while (fd === undefined) {
+    const justCleared = retryAfterClear;
+    retryAfterClear = false;
     try {
       fd = openSync2(lockPath, "wx");
       writeSync(fd, JSON.stringify(recordFor(c, token)));
@@ -567,7 +574,10 @@ async function withLease(lockPath, options, work) {
       if (readBounded(lockPath).kind === "unreadable" || readBounded(c.steal).kind === "unreadable") {
         return { kind: "failed", reason: `the lock path ${lockPath} (or its steal lock) is not a small regular file, so its holder cannot be read safely` };
       }
-      takeOverIfAbandoned(c);
+      if (takeOverIfAbandoned(c) && !justCleared) {
+        retryAfterClear = true;
+        continue;
+      }
       if (Date.now() >= deadline) {
         return { kind: "failed", busy: true, reason: `the lock at ${lockPath} stayed held for ${Math.round((options.waitMs ?? WAIT_MS) / 1000 * 10) / 10}s` };
       }
