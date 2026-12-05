@@ -359,7 +359,10 @@ class PreflightRegressionTests(unittest.TestCase):
         self.assertFalse(preflight.hook_runs("echo uv sync", "uv", ("sync",)))
         self.assertTrue(preflight.hook_runs("env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-custom uv sync --locked", "uv", ("sync",)))
         self.assertTrue(preflight.hook_runs("env -i --unset=X -C /tmp uv sync", "uv", ("sync",)))
-        self.assertFalse(preflight.hook_runs("env -u uv echo sync", "uv", ("sync",)))
+        self.assertFalse(preflight.hook_runs("command -v uv && echo sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("UV_PROJECT_ENVIRONMENT=.venv-custom command uv sync --locked", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("mise exec -- uv sync", "uv", ("sync",)))
+        self.assertFalse(preflight.hook_runs("printf '%s' uv sync", "uv", ("sync",)))
 
     def test_apply_leaves_env_prefixed_uv_sync_hook_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

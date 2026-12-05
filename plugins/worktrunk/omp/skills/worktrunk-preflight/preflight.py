@@ -584,8 +584,8 @@ def effective_hook_commands(ctx: Context, root: Path) -> dict[str, list[str]]:
 
 
 COMMAND_SEPARATORS = {"&&", "||", ";", "|", "&"}
-# The `env` options that take the next word as their value.
-ENV_OPTIONS_WITH_VALUE = {"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"}
+# Commands that print their arguments instead of running them.
+PRINTING_COMMANDS = {"echo", "printf"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
@@ -647,26 +647,19 @@ def hook_runs(command: str, executable: str, words: tuple[str, ...]) -> bool:
         else:
             simple[-1].append(token)
     for command_words in simple:
-        index = 0
-        while index < len(command_words):
-            word = command_words[index]
-            if ASSIGNMENT.match(word):
-                index += 1
-            elif word == "env":
-                index += 1
-                # env's own options: `-u NAME`, `-C DIR`, `--unset=NAME`, `-i`, `-`.
-                while index < len(command_words) and command_words[index].startswith("-"):
-                    index += 2 if command_words[index] in ENV_OPTIONS_WITH_VALUE else 1
-            else:
-                break
-        rest = command_words[index:]
-        if rest[:3] == ["perl", "-e", PROVISIONING_COPY_WRAPPER] and len(rest) > 3 and rest[3].isdigit():
-            rest = rest[4:]
-        if not rest or rest[0] != executable:
+        # Any wrapper counts (`env -u X`, `command`, `mise exec --`, the copy wrapper), as before; a command
+        # that only prints its words (`echo uv sync`, `printf`, `command -v uv`) does not.
+        head = next((i for i, word in enumerate(command_words) if not ASSIGNMENT.match(word)), None)
+        if head is None or command_words[head] in PRINTING_COMMANDS:
             continue
-        for offset in range(1, len(rest) - len(words) + 1):
-            if tuple(rest[offset : offset + len(words)]) == words:
-                return True
+        if command_words[head] == "command" and re.match(r"^-[^-]*[vV]", command_words[head + 1] if head + 1 < len(command_words) else ""):
+            continue
+        for index, token in enumerate(command_words):
+            if token != executable:
+                continue
+            for offset in range(index + 1, len(command_words) - len(words) + 1):
+                if tuple(command_words[offset : offset + len(words)]) == words:
+                    return True
     return False
 
 

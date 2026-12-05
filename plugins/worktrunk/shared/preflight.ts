@@ -638,8 +638,8 @@ async function effectiveHookCommands(ctx: PreflightContext, root: string): Promi
 }
 
 const COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&", "\n"])
-/** The `env` options that take the next word as their value. */
-const ENV_OPTIONS_WITH_VALUE = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"])
+/** Commands that print their arguments instead of running them. */
+const PRINTING_COMMANDS = new Set(["echo", "printf"])
 
 /** The simple commands of `tokens`, split at the separators that stand alone as words. */
 function simpleCommands(tokens: readonly string[]): string[][] {
@@ -652,31 +652,23 @@ function simpleCommands(tokens: readonly string[]): string[][] {
 }
 
 /**
- * Whether a simple command of `command` runs `executable` at command position (after any `NAME=value`
- * assignments, or inside the emitted copy wrapper) followed, later in that command, by `words`. `echo uv sync`
- * does not run uv.
+ * Whether a simple command of `command` runs `executable` followed, later in that command, by `words`. Any
+ * wrapper counts (`env -u X`, `command`, `mise exec --`, the copy wrapper), as before; a command that only
+ * prints its words (`echo uv sync`, `printf`, `command -v uv`) does not.
  */
 export function hookRuns(command: string, executable: string, words: readonly string[]): boolean {
   const tokens = shellWords(command)
   if (tokens === undefined) return false
   return simpleCommands(tokens).some((simple) => {
-    let index = 0
-    while (index < simple.length) {
-      const word = simple[index] as string
-      if (ASSIGNMENT.test(word)) index++
-      else if (word === "env") {
-        index++
-        // env's own options: `-u NAME`, `-C DIR`, `--unset=NAME`, `-i`, `-`.
-        while (index < simple.length && (simple[index] as string).startsWith("-")) {
-          const option = simple[index] as string
-          index += ENV_OPTIONS_WITH_VALUE.has(option) ? 2 : 1
-        }
-      } else break
-    }
-    let words_ = simple.slice(index)
-    if (words_[0] === "perl" && words_[1] === "-e" && words_[2] === PROVISIONING_COPY_WRAPPER && /^\d+$/.test(words_[3] ?? "")) words_ = words_.slice(4)
-    if (words_[0] !== executable) return false
-    return words_.some((_word, offset) => offset > 0 && offset + words.length <= words_.length && words.every((word, k) => words_[offset + k] === word))
+    const head = simple.findIndex((word) => !ASSIGNMENT.test(word))
+    const first = simple[head]
+    if (first === undefined || PRINTING_COMMANDS.has(first)) return false
+    if (first === "command" && /^-[^-]*[vV]/.test(simple[head + 1] ?? "")) return false
+    return simple.some(
+      (token, index) =>
+        token === executable &&
+        simple.some((_word, offset) => offset > index && offset + words.length <= simple.length && words.every((word, k) => simple[offset + k] === word)),
+    )
   })
 }
 

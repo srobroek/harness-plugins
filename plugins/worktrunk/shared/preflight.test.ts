@@ -296,7 +296,10 @@ describe("worktrunk preflight", () => {
     expect(hookRuns("echo uv sync", "uv", ["sync"])).toBe(false)
     expect(hookRuns("env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-custom uv sync --locked", "uv", ["sync"])).toBe(true)
     expect(hookRuns("env -i --unset=X -C /tmp uv sync", "uv", ["sync"])).toBe(true)
-    expect(hookRuns("env -u uv echo sync", "uv", ["sync"])).toBe(false)
+    expect(hookRuns("command -v uv && echo sync", "uv", ["sync"])).toBe(false)
+    expect(hookRuns("UV_PROJECT_ENVIRONMENT=.venv-custom command uv sync --locked", "uv", ["sync"])).toBe(true)
+    expect(hookRuns("mise exec -- uv sync", "uv", ["sync"])).toBe(true)
+    expect(hookRuns("printf '%s' uv sync", "uv", ["sync"])).toBe(false)
   })
 
   test("apply leaves a config with an env-prefixed uv sync hook unchanged", async () => {

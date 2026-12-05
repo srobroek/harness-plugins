@@ -2523,7 +2523,7 @@ async function effectiveHookCommands(ctx, root) {
 }
 var COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&", `
 `]);
-var ENV_OPTIONS_WITH_VALUE = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"]);
+var PRINTING_COMMANDS = new Set(["echo", "printf"]);
 function simpleCommands(tokens) {
   const commands = [[]];
   for (const token of tokens) {
@@ -2539,26 +2539,13 @@ function hookRuns(command, executable, words) {
   if (tokens === undefined)
     return false;
   return simpleCommands(tokens).some((simple) => {
-    let index = 0;
-    while (index < simple.length) {
-      const word = simple[index];
-      if (ASSIGNMENT2.test(word))
-        index++;
-      else if (word === "env") {
-        index++;
-        while (index < simple.length && simple[index].startsWith("-")) {
-          const option = simple[index];
-          index += ENV_OPTIONS_WITH_VALUE.has(option) ? 2 : 1;
-        }
-      } else
-        break;
-    }
-    let words_ = simple.slice(index);
-    if (words_[0] === "perl" && words_[1] === "-e" && words_[2] === PROVISIONING_COPY_WRAPPER && /^\d+$/.test(words_[3] ?? ""))
-      words_ = words_.slice(4);
-    if (words_[0] !== executable)
+    const head = simple.findIndex((word) => !ASSIGNMENT2.test(word));
+    const first = simple[head];
+    if (first === undefined || PRINTING_COMMANDS.has(first))
       return false;
-    return words_.some((_word, offset) => offset > 0 && offset + words.length <= words_.length && words.every((word, k) => words_[offset + k] === word));
+    if (first === "command" && /^-[^-]*[vV]/.test(simple[head + 1] ?? ""))
+      return false;
+    return simple.some((token, index) => token === executable && simple.some((_word, offset) => offset > index && offset + words.length <= simple.length && words.every((word, k) => simple[offset + k] === word)));
   });
 }
 function uvSyncNeeded(root) {
