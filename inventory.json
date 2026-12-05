@@ -636,13 +636,7 @@
       "harnesses": {
         "opencode": {
           "skills": [
-            "beads-contention-retry",
-            "beads-evidence",
-            "beads-guide",
-            "beads-hygiene",
-            "beads-ledger",
-            "beads-preflight",
-            "beads-setup"
+            "beads-guide"
           ],
           "agents": [
             "ledger-auditor",
@@ -660,13 +654,7 @@
         },
         "claude": {
           "skills": [
-            "beads-contention-retry",
-            "beads-evidence",
-            "beads-guide",
-            "beads-hygiene",
-            "beads-ledger",
-            "beads-preflight",
-            "beads-setup"
+            "beads-guide"
           ],
           "agents": [
             "ledger-auditor",
@@ -687,13 +675,7 @@
         },
         "pi": {
           "skills": [
-            "beads-contention-retry",
-            "beads-evidence",
-            "beads-guide",
-            "beads-hygiene",
-            "beads-ledger",
-            "beads-preflight",
-            "beads-setup"
+            "beads-guide"
           ],
           "agents": [
             "ledger-auditor"

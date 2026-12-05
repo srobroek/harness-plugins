@@ -91,7 +91,7 @@ Project-local skills install to `.agents/skills/<name>/SKILL.md` through the `ag
 
 ## 4. Tracking and workflow (if chosen)
 
-- Beads: load `beads-setup` after confirming the repository does not already use another tracker.
+- Beads: load the beads plugin's `beads-guide` skill and follow its setup reference after confirming the repository does not already use another tracker.
 If the repository's git hooks are managed by another tool, use `bd init --skip-hooks`.
 - SpecKit: `speckit-setup` (needs `bd`). Journeys: `journey-init`.
 - CI on the selected forge: use GitHub Actions or GitLab CI and the language's CI notes in its plugin skills.
