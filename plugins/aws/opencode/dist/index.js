@@ -367,7 +367,7 @@ var GO_AWS = /github\.com\/aws\/(?:aws-sdk-go|aws-cdk-go)|pulumi-aws/;
 function templateMarksAws(directory, name) {
   if (/\.tf$/.test(name))
     return TERRAFORM_AWS.test(readSmall(join4(directory, name)) ?? "");
-  if (/^(?:template|.*\.cfn|.*cloudformation.*|.*\.template)\.(?:ya?ml|json)$/i.test(name))
+  if (/\.(?:ya?ml|json)$/i.test(name))
     return CLOUDFORMATION.test(readSmall(join4(directory, name)) ?? "");
   return false;
 }
