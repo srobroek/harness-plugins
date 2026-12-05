@@ -267,6 +267,21 @@ describe("seance_read", () => {
     await cleanup()
   })
 
+  test("an END inside PGP armor headers does not end the mask early", async () => {
+    const base = fixture()
+    const armor = `${"line ".repeat(100)}\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: ends -----END PGP PRIVATE KEY BLOCK----- here\n\nPGPBODYSECRET\n-----END PGP PRIVATE KEY BLOCK-----`
+    const { execute, cleanup } = await setup({
+      ...base,
+      sessions: [...(base.sessions ?? []), session("ses_pgp", { title: "Pgp" })],
+      messages: { ...base.messages, ses_pgp: [user("run"), assistant(call("shell", { command: "cat key" }, armor)), idle()] },
+    })
+    expect((await execute({ session: "ses_pgp", match: "PGPBODYSECRET" }, context)).metadata.shown).toBe(0)
+    const shown = await execute({ session: "ses_pgp", match: "line line" }, context)
+    expect(shown.metadata.shown).toBe(1)
+    expect(shown.content).not.toContain("PGPBODYSECRET")
+    await cleanup()
+  })
+
   test("a PEM BEGIN without END masks to the end of the field", async () => {
     const base = fixture()
     const { execute, cleanup } = await setup({

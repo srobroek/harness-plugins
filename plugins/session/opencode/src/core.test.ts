@@ -55,7 +55,7 @@ describe("text", () => {
       "ghp_abcdefghijklmnopqrstuvwxyz0123",
       "sk-abcdefghijklmnopqrstuv",
       "xoxb-1234567890-abcdef",
-      "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
+      "Authorization: bearer abcdefghijklmnopqrstuvwxyz",
       "-----BEGIN RSA PRIVATE KEY-----",
     ].join("\n")
     const out = redactSecrets(text)
