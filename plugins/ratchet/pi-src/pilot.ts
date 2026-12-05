@@ -116,8 +116,8 @@ export async function runPilot(opts: PilotOptions): Promise<PilotResult> {
     errors.push(`max_usd is set but no price covers: ${spendCheck.unpricedModels.join(", ")}. Add prices to the config or remove max_usd`)
   if (errors.length > 0) return { ok: false, errors }
 
-  const wallRows = rows.flatMap((r) => (r.metrics.wall_s === undefined ? [] : [r.metrics.wall_s]))
-  const wallPerExecutionS = wallRows.length > 0 ? wallRows.reduce((a, b) => a + b, 0) / wallRows.length : 0
+  // A launch's own elapsed time: in batch mode one launch covers every case, and a row's `wall_s` is only what its command reported.
+  const wallPerExecutionS = measured.launchSeconds.length > 0 ? measured.launchSeconds.reduce((a, b) => a + b, 0) / measured.launchSeconds.length : 0
   const usdPerExecution = rows.length > 0 ? totalSpend(rows, book).usd / rows.length : 0
   const table = pilotTable({
     runs,

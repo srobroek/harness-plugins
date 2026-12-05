@@ -30,6 +30,21 @@ printf '{"case":"%s","rep":%s,"metrics":{"score":%s}${model},"status":"ok"}\\n' 
   return `sh "${path}"`
 }
 
+/** Fake batch harness: reads the case ids from RATCHET_CASES_FILE, takes `delay` seconds per case and reports `wall_s` 0.1 per row. */
+function batchHarness(dir: string, delay: string): string {
+  const path = join(dir, "batch.sh")
+  writeFileSync(
+    path,
+    `#!/bin/sh
+while read -r id; do
+  sleep ${delay}
+  printf '{"case":"%s","rep":%s,"metrics":{"score":%s,"wall_s":0.1},"status":"ok"}\\n' "$id" "$RATCHET_REP" "$((10 + RATCHET_REP))" >> "$RATCHET_OUT/results.jsonl"
+done < "$RATCHET_CASES_FILE"
+`,
+  )
+  return `sh "${path}"`
+}
+
 const tenCases = Array.from({ length: 10 }, (_, i) => `c${i}`)
 
 function config(dir: string, withModel: boolean, extra: Record<string, unknown> = {}) {
@@ -156,5 +171,20 @@ describe("runPilot", () => {
     if (result.ok) return
     expect(result.errors.join(" ")).toContain("full: testFraction 0.01")
     expect(existsSync(join(dir, "run"))).toBe(false)
+  })
+  test("the time estimate is the elapsed time of a launch, not the wall_s its rows report", async () => {
+    const dir = mkdtempSync(join(root, "e-"))
+    mkdirSync(join(dir, "wt"))
+    const cases = ["a", "b", "c", "d", "e"]
+    const result = await runPilot({
+      config: config(dir, false, { rigor: "light", batch: true, cases, overrides: { reps: 1 }, command: batchHarness(dir, "0.2") }),
+      cwd: join(dir, "wt"),
+      runDir: join(dir, "run"),
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    // Five cases of 0.2 s in one launch: the rows say 0.1 s each, the launch took at least 1 s.
+    expect(result.wallPerExecutionS).toBeGreaterThanOrEqual(1)
+    expect(result.table.find((r) => r.preset === "light")?.roundSeconds).toBeGreaterThanOrEqual(1)
   })
 })

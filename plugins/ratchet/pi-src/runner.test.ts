@@ -140,6 +140,8 @@ describe("runMeasurement", () => {
     const t = fresh()
     const res = await runMeasurement(config({ ...t, reps: 3 }))
     expect(res.launched).toBe(3)
+    expect(res.launchSeconds).toHaveLength(3)
+    expect(res.launchSeconds.every((x) => x > 0)).toBe(true)
     const rows = res.results.v1 ?? []
     expect(rows.map((r) => r.rep)).toEqual([0, 1, 2])
     expect(rows.map((r) => r.metrics.score)).toEqual([13, 10, 12])
@@ -214,6 +216,7 @@ describe("runMeasurement", () => {
     const command = `while read c; do echo "{\\"case\\":\\"$c\\",\\"rep\\":$RATCHET_REP,\\"metrics\\":{\\"m\\":1}}"; done < "$RATCHET_CASES_FILE" > "$RATCHET_OUT/results.jsonl"; echo x >> "$LAUNCH_LOG"`
     const res = await runMeasurement(config({ ...t, command, batch: true, cases: ["a", "b", "c"], reps: 2 }))
     expect(res.launched).toBe(2)
+    expect(res.launchSeconds).toHaveLength(2)
     expect(res.results.v1).toHaveLength(6)
     expect(launches(t.dir)).toHaveLength(2)
   })

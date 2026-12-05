@@ -173,6 +173,8 @@ export type MeasurementResult = {
   traceViolations: TraceFinding[]
   /** Executions started. */
   launched: number
+  /** Elapsed seconds of each launch, from start to the process group's end. Not the `wall_s` of any row. */
+  launchSeconds: number[]
   /** True when a stop request or an abort kept the runner from finishing the schedule. */
   stopped: boolean
 }
@@ -1193,6 +1195,7 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
     issues: [],
     traceViolations: [],
     launched: 0,
+    launchSeconds: [],
     stopped: false,
   }
   // A staged measurement holds only the variants it measures: an empty staged directory for an arm that
@@ -1343,6 +1346,7 @@ export async function runMeasurement(cfg: RunnerConfig): Promise<MeasurementResu
         ownedRecords.delete(recPath)
       }
       const wallS = (performance.now() - started) / 1000
+      out.launchSeconds.push(wallS)
       writeFileSync(join(outDir, "stdout.log"), exit.stdout)
       writeFileSync(join(outDir, "stderr.log"), exit.stderr)
       outcome = collectOutcome(slots, cfg.batch, outDir, exit, wallS)
