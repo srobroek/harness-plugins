@@ -597,45 +597,147 @@ function sleep(ms, signal) {
 }
 async function runLong(machine, script, args, options, exec, env, pollMs) {
   const bin = hcBin(env);
-  const call = (argv) => exec(bin, argv, { env, timeoutMs: HC_CALL_TIMEOUT_MS, maxBytes: 2 * MAX_OUTPUT_BYTES });
-  const started = await call(hcRunArgs(machine, terminalName(), script, args));
-  if (started.error !== undefined || started.code !== 0)
-    return { code: null, stdout: "", stderr: started.stderr, error: started.error ?? `hc run failed: ${hcError(started)}` };
-  const address = parseAddress(started.stdout);
-  if (address === undefined)
-    return { code: null, stdout: "", stderr: "", error: "hc run returned no terminal address" };
   const deadline = Date.now() + options.timeoutMs;
+  const remaining = () => deadline - Date.now();
+  const call = (argv) => exec(bin, argv, { env, timeoutMs: HC_CALL_TIMEOUT_MS, maxBytes: 2 * MAX_OUTPUT_BYTES });
+  const bounded = (argv) => exec(bin, argv, {
+    env,
+    timeoutMs: Math.max(1, Math.min(HC_CALL_TIMEOUT_MS, remaining())),
+    signal: options.signal,
+    maxBytes: 2 * MAX_OUTPUT_BYTES
+  });
+  const fail = (error, stderr = "") => ({ code: null, stdout: "", stderr, error });
+  const timedOut = () => `timed out after ${options.timeoutMs} ms`;
+  const name = terminalName();
+  const started = await bounded(hcRunArgs(machine, name, script, args));
+  const launched = started.error === undefined && started.code === 0 ? parseAddress(started.stdout) : undefined;
+  if (launched === undefined) {
+    const why = started.error !== undefined ? started.error : started.code !== 0 ? `hc run failed: ${hcError(started)}` : "hc run returned no terminal address";
+    const found = await findTerminal(call, name);
+    if (typeof found === "string") {
+      const note = found === "absent" ? "" : `; whether a terminal named ${name} was left on ${machine} could not be checked`;
+      return fail(`${why}${note}`, started.stderr);
+    }
+    const cleanup = await cleanUp(call, found.address);
+    return fail(`${why}; ${describeCleanup(found.address, cleanup)}`, started.stderr);
+  }
+  const address = launched;
   const finish = async (result, kill) => {
+    const cleanup = { killed: !kill, removed: false, notes: [] };
+    let screen = "";
+    let complete = false;
     if (kill)
-      await call(["kill", "--json", address]);
+      Object.assign(cleanup, await cleanUp(call, address, { remove: false }));
     const read = await call(["read", "--json", "--lines", String(READ_LINES), address]);
-    const screen = read.code === 0 ? parseRead(read.stdout) : "";
-    await call(["rm", "--json", address]);
-    return { ...result, ...decodeScreen(screen) };
+    const data = read.code === 0 && read.error === undefined ? parseJson(read.stdout) : undefined;
+    if (typeof data?.text === "string")
+      screen = data.text.replaceAll("\r", "");
+    complete = data?.complete === true;
+    const removal = await cleanUp(call, address, { kill: false, stopped: kill ? cleanup.killed : true });
+    cleanup.removed = removal.removed;
+    cleanup.notes.push(...removal.notes);
+    let merged = result;
+    if (result.error === undefined) {
+      const decoded = complete ? decodeScreen(screen) : { stdout: "", stderr: screen, error: "hc read did not return the whole screen" };
+      merged = decoded.error === undefined ? { ...result, stdout: decoded.stdout, stderr: decoded.stderr } : { code: null, stdout: "", stderr: decoded.stderr, error: `unreadable output of terminal ${address}: ${decoded.error}` };
+    } else {
+      merged = { ...result, stderr: screen };
+    }
+    if (kill)
+      merged = { ...merged, error: `${merged.error}; ${describeCleanup(address, cleanup)}` };
+    else if (cleanup.notes.length > 0)
+      merged = { ...merged, stderr: `${merged.stderr}remote-workers: ${describeCleanup(address, cleanup)}
+` };
+    return merged;
   };
   let failures = 0;
   for (;; ) {
     if (options.signal?.aborted)
-      return finish({ code: null, stdout: "", stderr: "", error: "aborted" }, true);
-    if (Date.now() >= deadline)
-      return finish({ code: null, stdout: "", stderr: "", error: `timed out after ${options.timeoutMs} ms; the terminal ${address} was killed` }, true);
-    const got = await call(["get", "--json", address]);
+      return finish(fail("aborted"), true);
+    if (remaining() <= 0)
+      return finish(fail(timedOut()), true);
+    const got = await bounded(["get", "--json", address]);
+    if (options.signal?.aborted)
+      return finish(fail("aborted"), true);
+    if (remaining() <= 0)
+      return finish(fail(timedOut()), true);
     const info = got.code === 0 && got.error === undefined ? parseJson(got.stdout) : undefined;
     if (info === undefined) {
       failures += 1;
       if (failures >= POLL_FAILURES)
-        return finish({ code: null, stdout: "", stderr: "", error: `hc get failed ${failures} times: ${hcError(got)}` }, true);
+        return finish(fail(`hc get failed ${failures} times: ${hcError(got)}`), true);
     } else {
       failures = 0;
       if (info.state === "finished") {
         if (typeof info.exit_code === "number")
           return finish({ code: info.exit_code, stdout: "", stderr: "" }, false);
         const why = typeof info.reason === "string" ? ` (${info.reason})` : "";
-        return finish({ code: null, stdout: "", stderr: "", error: `the program did not exit${why}` }, false);
+        return finish(fail(`the program did not exit${why}`), false);
       }
     }
-    await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())), options.signal);
+    await sleep(Math.min(pollMs, Math.max(0, remaining())), options.signal);
   }
+}
+async function findTerminal(call, name) {
+  const got = await call(["get", "--json", name]);
+  const direct = got.code === 0 && got.error === undefined ? parseAddress(got.stdout) : undefined;
+  if (direct !== undefined)
+    return { address: direct };
+  const listed = await call(["ls", "--json"]);
+  if (listed.code !== 0 || listed.error !== undefined)
+    return "unknown";
+  let data;
+  try {
+    data = JSON.parse(listed.stdout);
+  } catch {
+    return "unknown";
+  }
+  const rows = Array.isArray(data) ? data : isRecord(data) ? Object.values(data).find(Array.isArray) : undefined;
+  if (!Array.isArray(rows))
+    return "unknown";
+  for (const row of rows) {
+    if (!isRecord(row) || typeof row.address !== "string")
+      continue;
+    if (row.name === name || row.address === name || row.address.endsWith(`/${name}`))
+      return { address: row.address };
+  }
+  return "absent";
+}
+async function cleanUp(call, address, options = {}) {
+  const notes = [];
+  const ok = (result) => result.code === 0 && result.error === undefined && parseJson(result.stdout) !== undefined;
+  let stopped = options.stopped ?? false;
+  if (options.kill !== false) {
+    const killed = await call(["kill", "--json", address]);
+    if (!ok(killed))
+      notes.push(`kill failed: ${hcError(killed)}`);
+    for (let attempt = 0;attempt < 5 && !stopped; attempt++) {
+      const got = await call(["get", "--json", address]);
+      stopped = got.code === 0 && got.error === undefined && parseJson(got.stdout)?.state === "finished";
+      if (!stopped && attempt < 4)
+        await sleep(200);
+    }
+    if (!stopped)
+      notes.push("it was not confirmed stopped");
+  }
+  if (options.remove === false)
+    return { killed: stopped, removed: false, notes };
+  if (!stopped) {
+    notes.push("it was not removed because it was not confirmed stopped");
+    return { killed: false, removed: false, notes };
+  }
+  const removed = await call(["rm", "--json", address]);
+  const removedOk = ok(removed);
+  if (!removedOk)
+    notes.push(`rm failed: ${hcError(removed)}`);
+  return { killed: stopped, removed: removedOk, notes };
+}
+function describeCleanup(address, cleanup) {
+  const parts = [`the terminal ${address} ${cleanup.killed ? "was killed" : "could not be confirmed killed"}`];
+  if (cleanup.killed)
+    parts.push(cleanup.removed ? "and removed" : "but could not be confirmed removed");
+  const text = parts.join(" ");
+  return cleanup.notes.length === 0 ? text : `${text} (${cleanup.notes.join("; ")})`;
 }
 function parseJson(text) {
   try {
@@ -649,22 +751,35 @@ function parseAddress(text) {
   const address = parseJson(text)?.address;
   return typeof address === "string" && address !== "" ? address : undefined;
 }
-function parseRead(text) {
-  const data = parseJson(text);
-  return typeof data?.text === "string" ? data.text.replaceAll("\r", "") : "";
+var BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+function decodeBase64(lines) {
+  const kept = lines.filter((line) => line !== "");
+  if (kept.some((line) => !/^[A-Za-z0-9+/]+={0,2}$/.test(line)))
+    return;
+  const joined = kept.join("");
+  if (!BASE64.test(joined))
+    return;
+  const bytes = Buffer.from(joined, "base64");
+  return bytes.toString("base64") === joined ? bytes.toString("utf8") : undefined;
 }
 function decodeScreen(screen) {
-  const out = screen.indexOf(`RW-OUT
+  const bad = (error) => ({ stdout: "", stderr: screen, error });
+  const lines = screen.split(`
 `);
-  const err = screen.indexOf(`
-RW-ERR
-`);
-  const end = screen.indexOf(`
-RW-END`);
-  if (out < 0 || err < out || end < err)
-    return { stdout: "", stderr: screen };
-  const decode = (part) => Buffer.from(part.replace(/\s+/g, ""), "base64").toString("utf8");
-  return { stdout: decode(screen.slice(out + 7, err)), stderr: decode(screen.slice(err + 8, end)) };
+  const at = (marker) => lines.flatMap((line, index) => line === marker ? [index] : []);
+  const [out, err, end] = [at("RW-OUT"), at("RW-ERR"), at("RW-END")];
+  if (out.length !== 1 || err.length !== 1 || end.length !== 1)
+    return bad(`expected one RW-OUT, RW-ERR and RW-END line, found ${out.length}, ${err.length} and ${end.length}`);
+  const [o, e, n] = [out[0], err[0], end[0]];
+  if (!(o < e && e < n))
+    return bad("the RW-OUT, RW-ERR and RW-END lines are out of order");
+  if (lines.slice(n + 1).some((line) => line.trim() !== ""))
+    return bad("output after the RW-END line");
+  const stdout = decodeBase64(lines.slice(o + 1, e));
+  const stderr = decodeBase64(lines.slice(e + 1, n));
+  if (stdout === undefined || stderr === undefined)
+    return bad("the output is not valid base64");
+  return { stdout, stderr };
 }
 function hcError(raw) {
   return raw.error ?? lastLine(raw.stderr) ?? lastLine(raw.stdout) ?? `exit ${raw.code}`;

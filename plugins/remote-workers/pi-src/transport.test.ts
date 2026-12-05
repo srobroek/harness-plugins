@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
@@ -214,6 +214,7 @@ describe("a long step through a stub hc run", () => {
   const stub = `#!/bin/sh
 echo "$*" >> "$HOME/calls"
 last() { for a; do :; done; printf '%s' "\${a#*/}"; }
+raw() { for a; do :; done; printf '%s' "$a"; }
 case "$1" in
   run)
     shift
@@ -223,23 +224,32 @@ case "$1" in
     d="$HOME/term-$n"; mkdir -p "$d"
     ( "$@" > "$d/raw" 2>&1 < /dev/null; echo $? > "$d/code" ) >/dev/null 2>&1 &
     echo $! > "$d/pid"
-    printf '{"address":"builder/%s","state":"live"}' "$n" ;;
+    [ -f "$HOME/runsleep" ] && sleep "$(cat "$HOME/runsleep")"
+    if [ -f "$HOME/noaddr" ]; then printf '{}'; else printf '{"address":"builder/%s","state":"live"}' "$n"; fi ;;
   get)
     d="$HOME/term-$(last "$@")"
+    case "$(raw "$@")" in */*) ;; *) printf '{"address":"builder/%s","state":"live"}' "$(last "$@")"; exit 0 ;; esac
+    [ -f "$HOME/getsleep" ] && sleep "$(cat "$HOME/getsleep")"
     if [ -f "$d/killed" ]; then printf '{"state":"finished","exit_code":null,"reason":"killed"}'
     elif [ -f "$d/code" ]; then printf '{"state":"finished","exit_code":%s,"reason":"exited"}' "$(cat "$d/code")"
     else printf '{"state":"live","exit_code":null}'; fi ;;
   read)
     d="$HOME/term-$(last "$@")"
+    [ -f "$HOME/screen.json" ] && { cat "$HOME/screen.json"; exit 0; }
     printf '{"complete":true,"how":"screen","text":"%s"}' "$(tr '\\t' ' ' < "$d/raw" | sed 's/$/\\\\n/' | tr -d '\\n')" ;;
-  kill) d="$HOME/term-$(last "$@")"; touch "$d/killed"; kill "$(cat "$d/pid")" 2>/dev/null; printf '{}' ;;
-  rm) printf '{"removed":"x"}' ;;
+  kill) [ -f "$HOME/killfail" ] && { printf '{"error":"nope"}'; exit 1; }
+    d="$HOME/term-$(last "$@")"; touch "$d/killed"; kill "$(cat "$d/pid")" 2>/dev/null; printf '{}' ;;
+  rm) if [ -f "$HOME/rmfail" ]; then printf '{"error":"busy"}'; exit 1; fi; printf '{"removed":"x"}' ;;
 esac
 `
-  async function withStub<T>(body: (transport: ReturnType<typeof hcTransport>, dir: string) => Promise<T>): Promise<T> {
+  async function withStub<T>(
+    body: (transport: ReturnType<typeof hcTransport>, dir: string) => Promise<T>,
+    flags: Record<string, string> = {},
+  ): Promise<T> {
     const dir = mkdtempSync(join(tmpdir(), "rw-hcrun-"))
     try {
       writeExecutable(join(dir, "hc"), stub)
+      for (const [flag, content] of Object.entries(flags)) writeFileSync(join(dir, flag), content)
       const env = { PATH: process.env.PATH ?? "", HOME: dir, HC_BIN: join(dir, "hc") }
       const machine = { id: "m", label: "builder", target: "builder", enabled: true }
       return await body(hcTransport(machine, execBounded, env, 20), dir)
@@ -272,11 +282,138 @@ esac
     await withStub(async (transport, dir) => {
       const result = await transport.run("sleep 5", [], { timeoutMs: 300, long: true })
       expect(result.code).toBeNull()
-      expect(result.error).toMatch(/^timed out after 300 ms; the terminal builder\/rw-.* was killed$/)
+      expect(result.error).toMatch(/^timed out after 300 ms; the terminal builder\/rw-\S+ was killed and removed$/)
       const log = calls(dir)
       expect(log.findIndex((line) => line.startsWith("kill"))).toBeGreaterThan(0)
       expect(log.at(-1)).toMatch(/^rm /)
     })
+  })
+
+  const e = (text: string) => Buffer.from(text).toString("base64")
+  const screenJson = (text: string, complete = true) => JSON.stringify({ complete, how: "screen", text })
+  const malformed: [string, string, boolean, RegExp][] = [
+    ["a missing RW-END", `RW-OUT\n${e("data")}\nRW-ERR\n`, true, /expected one/],
+    ["a duplicated RW-ERR", `RW-OUT\n${e("data")}\nRW-ERR\nRW-ERR\nRW-END\n`, true, /expected one/],
+    ["an RW-END prefix instead of the line", `RW-OUT\n${e("data")}\nRW-ERR\nRW-END-contamination\n`, true, /expected one/],
+    ["text after RW-END", `RW-OUT\n${e("data")}\nRW-ERR\nRW-END\nRW-END-x\n`, true, /after the RW-END/],
+    ["markers out of order", `RW-ERR\nRW-OUT\nRW-END\n`, true, /out of order/],
+    ["invalid base64", `RW-OUT\n!!!!\nRW-ERR\nRW-END\n`, true, /not valid base64/],
+    ["unpadded base64", `RW-OUT\nYQ\nRW-ERR\nRW-END\n`, true, /not valid base64/],
+    ["a stray line inside a section", `RW-OUT\n${e("data")}\nnoise\nRW-ERR\nRW-END\n`, true, /not valid base64/],
+    ["an incomplete read", `RW-OUT\n${e("data")}\nRW-ERR\nRW-END\n`, false, /whole screen/],
+  ]
+  for (const [label, text, complete, pattern] of malformed) {
+    test(`${label} is a transport error with no stdout`, async () => {
+      await withStub(
+        async (transport) => {
+          const result = await transport.run("echo hi", [], { timeoutMs: 10_000, long: true })
+          expect(result.code).toBeNull()
+          expect(result.stdout).toBe("")
+          expect(result.error).toMatch(pattern)
+        },
+        { "screen.json": screenJson(text, complete) },
+      )
+    })
+  }
+
+  test("a lost launch reply is recovered by name: killed, confirmed and removed", async () => {
+    await withStub(
+      async (transport, dir) => {
+        const result = await transport.run("sleep 2", [], { timeoutMs: 10_000, long: true })
+        expect(result.code).toBeNull()
+        expect(result.error).toMatch(/^hc run returned no terminal address; the terminal builder\/rw-\S+ was killed and removed$/)
+        const log = calls(dir)
+        expect(log.some((line) => /^get --json rw-[a-z0-9-]+$/.test(line))).toBe(true)
+        expect(log.some((line) => line.startsWith("kill --json builder/rw-"))).toBe(true)
+        expect(log.at(-1)).toMatch(/^rm --json builder\/rw-/)
+      },
+      { noaddr: "1" },
+    )
+  })
+
+  test("a launch that outlives the deadline is bounded, and its terminal is cleaned up", async () => {
+    const started = Date.now()
+    await withStub(
+      async (transport, dir) => {
+        const result = await transport.run("sleep 2", [], { timeoutMs: 400, long: true })
+        expect(Date.now() - started).toBeLessThan(4_000)
+        expect(result.code).toBeNull()
+        expect(result.error).toMatch(/^timed out after 400 ms; the terminal builder\/rw-\S+ was killed and removed$/)
+        expect(calls(dir).some((line) => line.startsWith("kill "))).toBe(true)
+      },
+      { runsleep: "1.5" },
+    )
+  })
+
+  test("a kill that is not confirmed is reported, and the terminal is not removed", async () => {
+    await withStub(
+      async (transport, dir) => {
+        const result = await transport.run("sleep 5", [], { timeoutMs: 300, long: true })
+        expect(result.code).toBeNull()
+        expect(result.error).toMatch(/timed out after 300 ms; the terminal builder\/rw-\S+ could not be confirmed killed/)
+        expect(result.error).toContain("kill failed")
+        expect(result.error).toContain("not removed")
+        expect(result.error).not.toMatch(/was killed/)
+        expect(calls(dir).some((line) => line.startsWith("rm --json"))).toBe(false)
+      },
+      { killfail: "1" },
+    )
+  })
+
+  test("a failed rm is reported, never claimed", async () => {
+    await withStub(
+      async (transport) => {
+        const result = await transport.run("sleep 2", [], { timeoutMs: 300, long: true })
+        expect(result.error).toMatch(/was killed but could not be confirmed removed \(rm failed/)
+      },
+      { rmfail: "1" },
+    )
+    await withStub(
+      async (transport) => {
+        const result = await transport.run("echo ok", [], { timeoutMs: 10_000, long: true })
+        expect(result.code).toBe(0)
+        expect(result.stdout).toBe("ok\n")
+        expect(result.stderr).toMatch(/remote-workers: the terminal builder\/rw-\S+ was killed but could not be confirmed removed/)
+      },
+      { rmfail: "1" },
+    )
+  })
+
+  test("a poll is bounded by the deadline", async () => {
+    const started = Date.now()
+    await withStub(
+      async (transport) => {
+        const result = await transport.run("sleep 3", [], { timeoutMs: 500, long: true })
+        expect(Date.now() - started).toBeLessThan(4_000)
+        expect(result.error).toMatch(/^timed out after 500 ms/)
+      },
+      { getsleep: "3" },
+    )
+  })
+
+  test("a finished result that arrives after the deadline is a timeout", async () => {
+    await withStub(
+      async (transport) => {
+        const result = await transport.run("echo ok", [], { timeoutMs: 400, long: true })
+        expect(result.code).toBeNull()
+        expect(result.stdout).toBe("")
+        expect(result.error).toMatch(/^timed out after 400 ms/)
+      },
+      { getsleep: "0.6" },
+    )
+  })
+
+  test("a cancellation during a poll beats a finished result", async () => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), 150)
+    await withStub(
+      async (transport) => {
+        const result = await transport.run("echo ok", [], { timeoutMs: 10_000, long: true, signal: controller.signal })
+        expect(result.code).toBeNull()
+        expect(result.error).toMatch(/^aborted/)
+      },
+      { getsleep: "0.5" },
+    )
   })
 
   test("a short step still uses hc exec", async () => {
@@ -288,8 +425,8 @@ esac
 
   test("decodeScreen reads the markers, and a screen without them is the stderr", () => {
     const enc = (text: string) => Buffer.from(text).toString("base64")
-    expect(decodeScreen(`RW-OUT\n${enc("a\tb\n")}\nRW-ERR\n\nRW-END`)).toEqual({ stdout: "a\tb\n", stderr: "" })
-    expect(decodeScreen("boom")).toEqual({ stdout: "", stderr: "boom" })
+    expect(decodeScreen(`RW-OUT\n${enc("a\tb\n")}\nRW-ERR\nRW-END`)).toEqual({ stdout: "a\tb\n", stderr: "" })
+    expect(decodeScreen("boom")).toMatchObject({ stdout: "", stderr: "boom", error: expect.any(String) })
   })
 })
 
