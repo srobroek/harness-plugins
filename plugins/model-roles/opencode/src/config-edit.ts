@@ -8,7 +8,7 @@
 import { closeSync, copyFileSync, fchmodSync, fchownSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs"
 import path from "node:path"
 import { writeAll as sharedWriteAll, WriteStalledError } from "@srobroek/opencode-lib/write-all"
-import { applyEdits, findNodeAtLocation, getNodeValue, modify, type Node, parseTree } from "jsonc-parser"
+import { applyEdits, findNodeAtLocation, getNodeValue, type ParseError, modify, type Node, parseTree, printParseErrorCode } from "jsonc-parser"
 
 /** Config file names, lowest precedence first (OpenCode 2.1.4 `config/discovery.ts`). */
 export const CONFIG_NAMES = ["opencode.json", "opencode.jsonc"] as const
@@ -32,7 +32,18 @@ export type PluginEntry = {
   bare: boolean
 }
 
-const parse = (text: string): Node | undefined => parseTree(text, [], { allowTrailingComma: true, disallowComments: false })
+const PARSE_OPTIONS = { allowTrailingComma: true, disallowComments: false }
+const parse = (text: string): Node | undefined => parseTree(text, [], PARSE_OPTIONS)
+
+/** The first syntax error of `text` as `<code> at line L, column C`, or `undefined` when it parses cleanly. */
+export function jsoncError(text: string): string | undefined {
+  const errors: ParseError[] = []
+  parseTree(text, errors, PARSE_OPTIONS)
+  const first = errors[0]
+  if (first === undefined) return undefined
+  const before = text.slice(0, first.offset).split("\n")
+  return `${printParseErrorCode(first.error)} at line ${before.length}, column ${(before[before.length - 1]?.length ?? 0) + 1}`
+}
 
 /**
  * The model-roles entry of a config's `plugins` array, if any. With `spec`, only an entry whose package
@@ -225,8 +236,13 @@ function writeEntry(dir: string, edit: (text: string) => string | undefined, spe
   const file = pickConfigFile(readConfigFiles(dir), spec)
   if (file === undefined)
     throw new Error(`No model-roles plugin entry in ${CONFIG_NAMES.map((n) => path.join(dir, n)).join(" or ")}; add the plugin to the global config first.`)
+  const sourceError = jsoncError(file.text)
+  if (sourceError !== undefined)
+    throw new Error(`${file.path} has a syntax error (${sourceError}); nothing was saved. Fix it by hand, then save again.`)
   const next = edit(file.text)
   if (next === undefined) throw new Error(`No model-roles plugin entry in ${file.path}.`)
+  const editedError = jsoncError(next)
+  if (editedError !== undefined) throw new Error(`The edit would leave ${file.path} with a syntax error (${editedError}); nothing was saved.`)
   const warning = next === file.text ? undefined : writeFileAtomic(file.path, next.endsWith("\n") ? next : `${next}\n`)
   return { path: file.path, text: next, warnings: warning === undefined ? [] : [warning] }
 }
