@@ -14,7 +14,9 @@ Then the user can answer each question with "yes".
 3. Metrics.: Name each metric. Give its direction, `higher` or `lower`. Give its role.
 4. Paths.: Which globs may change? Name them in `change_paths`. Which globs does the plugin freeze? Name them
    in `frozen_paths`. Freeze the harness command, the cases and the grader.
-5. Policy.: Use `ratchet`. The plugin does not offer the `frontier` policy yet.
+5. Policy.: Use `ratchet` for one result. Use `frontier` when two or more targets trade off and the user
+   wants to choose among the trade-offs at finish. `frontier` has these optional settings: `cap` (default 5),
+   `parent` (`least-explored` or `bandit`), `remeasure_every` (default 5) and `bandit_min_children` (default 2).
 6. Rigor.: Choose `light`, `medium` or `full`. The default is `full`. The pilot shows the cost of each.
 7. Stop rules.: Ask for these values:
    - the plateau (default 3 reverts in a row)

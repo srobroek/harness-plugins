@@ -19,7 +19,7 @@ import type { FrozenHashes, WorktreeIdentity } from "./workspace.ts"
 export type SetupPacket = Record<string, unknown>
 
 /** The person's answer. `channel` names where it came from; the channel that asked fills it in when it is missing. */
-export type ApprovalAnswer = ({ kind: "approve" } | { kind: "revise"; feedback: string } | { kind: "abort" }) & { channel?: string }
+export type ApprovalAnswer = ({ kind: "approve" } | { kind: "revise"; feedback: string } | { kind: "abort" } | { kind: "choose"; member: string }) & { channel?: string }
 
 export type ApprovalRequest = { key: string; packet: SetupPacket; markdown: string }
 
@@ -30,6 +30,7 @@ export type ApprovalResult =
   | { status: "approved"; key: string; channel: string }
   | { status: "current"; key: string }
   | { status: "revise"; key: string; feedback: string; channel: string }
+  | { status: "chosen"; key: string; member: string; channel: string }
   | { status: "abort"; key: string; channel: string }
   | { status: "no_ui"; key: string }
 
@@ -98,6 +99,7 @@ export function buildPacket(input: PacketInput): SetupPacket {
     frozen_paths: config.frozenPaths,
     frozen_files: input.frozenFiles,
     policy: config.policy,
+    ...(config.policy === "frontier" && config.frontier ? { frontier: config.frontier } : {}),
     rigor: { preset: config.preset, overrides: config.overrides, knobs },
     pilot: input.pilot?.table ?? null,
     stop: config.stop,
@@ -158,6 +160,7 @@ type PacketShape = {
   frozen_paths: string[]
   frozen_files?: Record<string, string>
   policy: string
+  frontier?: { cap: number; parent: string; remeasureEvery: number; banditMinChildren: number }
   rigor: { preset: string; knobs: RigorKnobs }
   pilot: PresetRow[] | null
   stop: { plateau: number; maxRounds: number; maxWallMs: number; maxUsd: number | null }
@@ -166,9 +169,22 @@ type PacketShape = {
   warnings: string[]
 }
 
+type PickShape = { run: string; targets: string[]; members: { id: string; branch: string; sha: string; estimates: number[]; suggested: boolean }[] }
+
+function pickMarkdown(packet: SetupPacket, key: string): string {
+  // SAFETY: `pickPacket` is the only producer of a packet with stage "pick", and it has this shape.
+  const p = packet as unknown as PickShape
+  const lines = [`# Ratchet frontier pick: ${p.run}`, "", `Approval key: \`${key}\``, "", "Choose one member by its id. Abort picks none; the run branch stays at the knee. Only a chosen id picks: free text never does.", ""]
+  lines.push(row(["Member", "Branch", "Commit", ...p.targets, "Note"]), row(["---", "---", "---", ...p.targets.map(() => "---"), "---"]))
+  for (const m of p.members) lines.push(row([m.id, m.branch, m.sha.slice(0, 10), ...m.estimates.map((e) => Number(e.toPrecision(4))), m.suggested ? "knee" : ""]))
+  lines.push("")
+  return lines.join("\n")
+}
+
 /** The packet as markdown, for the dialog and for `setup.md` in the run directory. */
 export function packetMarkdown(packet: SetupPacket, key: string): string {
   if (packet.stage === "pilot") return pilotMarkdown(packet, key)
+  if (packet.stage === "pick") return pickMarkdown(packet, key)
   if (!("process" in packet)) return `# Ratchet setup\n\nApproval key: \`${key}\`\n\n\`\`\`json\n${canonicalJson(packet)}\n\`\`\`\n`
   // SAFETY: `buildPacket` is the only producer of a packet with a `process` field, and it has this shape.
   const p = packet as unknown as PacketShape
@@ -182,7 +198,7 @@ export function packetMarkdown(packet: SetupPacket, key: string): string {
   lines.push("", "## Paths", "", `- Change: ${p.change_paths.join(", ")}`, `- Frozen: ${p.frozen_paths.join(", ") || "none"}`)
   for (const [file, hash] of Object.entries(p.frozen_files ?? {})) lines.push(`  - ${file} sha256 ${hash.slice(0, 16)}`)
   lines.push("")
-  lines.push("## Policy and rigor", "", `- Policy: ${p.policy}`, `- Preset: ${p.rigor.preset}, ${p.rigor.knobs.reps} reps, intervals ${p.rigor.knobs.intervals ? "on" : "off"}, interleave ${p.rigor.knobs.interleave ? "on" : "off"}`, "")
+  lines.push("## Policy and rigor", "", `- Policy: ${p.policy}${p.frontier ? ` (cap ${p.frontier.cap}, parent ${p.frontier.parent}, re-measure every ${p.frontier.remeasureEvery} rounds; the pick at finish goes through this channel)` : ""}`, `- Preset: ${p.rigor.preset}, ${p.rigor.knobs.reps} reps, intervals ${p.rigor.knobs.intervals ? "on" : "off"}, interleave ${p.rigor.knobs.interleave ? "on" : "off"}`, "")
   if (p.pilot) {
     lines.push("## Pilot", "", row(["Preset", "MDE or minimum effect", "Round time (s)", "Round USD", "Run time (s)", "Run USD"]), row(["---", "---", "---", "---", "---", "---"]))
     for (const r of p.pilot) {
@@ -204,6 +220,12 @@ export function dialogKind(ctx: { mode: string; hasUI: boolean }): DialogKind {
   return ctx.mode === "tui" ? "custom" : "select"
 }
 
+/** The member ids of a pick packet, in table order. */
+export function pickMemberIds(packet: SetupPacket): string[] {
+  const members = packet.members
+  return Array.isArray(members) ? members.flatMap((m) => (typeof (m as { id?: unknown }).id === "string" ? [(m as { id: string }).id] : [])) : []
+}
+
 const APPROVE = "Approve"
 const REVISE = "Revise (with feedback)"
 const ABORT = "Abort"
@@ -212,7 +234,7 @@ export type DialogContext = {
   mode: string
   hasUI: boolean
   ui: {
-    select(title: string, options: string[]): Promise<string | undefined>
+    select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>
     input(title: string, placeholder?: string): Promise<string | undefined>
     custom<T>(factory: (tui: unknown, theme: unknown, keys: unknown, done: (r: T) => void) => unknown): Promise<T>
   }
@@ -300,13 +322,21 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
   return {
     name: "pi-dialog",
     async ask(req, signal) {
-      const answer = await raceAbort(dialog(req), signal)
+      const answer = await raceAbort(dialog(req, signal), signal)
       // An answer that arrives after a cancel is not accepted.
       return signal?.aborted ? { kind: "abort" } : answer
     },
   }
-  async function dialog(req: ApprovalRequest): Promise<ApprovalAnswer> {
+  async function dialog(req: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalAnswer> {
     {
+      if (req.packet.stage === "pick") {
+        // A pick is a structured choice: a select of member ids. Nothing typed ever selects a member.
+        const ids = pickMemberIds(req.packet)
+        mkdirSync(dirname(setupFile), { recursive: true })
+        writeFileSync(setupFile, req.markdown)
+        const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [...ids, ABORT], { signal })
+        return choice !== undefined && ids.includes(choice) ? { kind: "choose", member: choice } : { kind: "abort" }
+      }
       const kind = dialogKind(ctx)
       if (kind === "custom") {
         const choice = await ctx.ui.custom<"approve" | "revise" | "abort" | undefined>((_tui, _theme, _keys, done) => packetView(req.markdown, done))
@@ -317,7 +347,7 @@ export function piDialogChannel(ctx: DialogContext, setupFile: string): Approval
       // The confirm text carries everything the user decides on, so what is approved is what is shown. The file is an audit copy only.
       mkdirSync(dirname(setupFile), { recursive: true })
       writeFileSync(setupFile, req.markdown)
-      const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [APPROVE, REVISE, ABORT])
+      const choice = await ctx.ui.select(rpcPrompt(req, setupFile), [APPROVE, REVISE, ABORT], { signal })
       if (choice === APPROVE) return { kind: "approve" }
       if (choice === REVISE) return { kind: "revise", feedback: (await ctx.ui.input("What should change in the setup?")) ?? "" }
       return { kind: "abort" }
@@ -351,5 +381,6 @@ export async function requestApproval(opts: RequestOptions): Promise<ApprovalRes
   const via = answer.channel ?? channel.name
   if (answer.kind === "approve") return { status: "approved", key, channel: via }
   if (answer.kind === "revise") return { status: "revise", key, feedback: answer.feedback, channel: via }
+  if (answer.kind === "choose") return { status: "chosen", key, member: answer.member, channel: via }
   return { status: "abort", key, channel: via }
 }

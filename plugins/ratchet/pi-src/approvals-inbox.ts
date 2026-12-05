@@ -23,7 +23,7 @@
 
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import type { ApprovalAnswer, ApprovalChannel, ApprovalRequest } from "./approvals.ts"
+import { type ApprovalAnswer, type ApprovalChannel, type ApprovalRequest, pickMemberIds } from "./approvals.ts"
 
 export type InboxResult = { code: number; stdout: string; stderr: string }
 /** Runs `plannotator <args>`. Resolves with the exit code; rejects when the process cannot start or is aborted. */
@@ -50,6 +50,11 @@ export type InboxOptions = {
 export const SUPPORTED_VERSIONS: readonly string[] = ["0.29.17"]
 
 export const CHOICES = ["Approve", "Revise", "Abort"] as const
+
+/** The labels of a question: the setup's three, or a pick's member ids and Abort. Exact labels are the only answers that count. */
+export function choicesOf(req: ApprovalRequest): readonly string[] {
+  return req.packet.stage === "pick" ? [...pickMemberIds(req.packet), "Abort"] : CHOICES
+}
 
 /** The channel name recorded on an approval that the Inbox answered. */
 export const INBOX_CHANNEL = "inbox"
@@ -97,6 +102,7 @@ export function versionSupported(text: string): boolean {
 
 /** The one line that becomes the question's prompt: it carries the approval key and the attempt's nonce. */
 export function questionPrompt(req: ApprovalRequest, nonce: string): string {
+  if (req.packet.stage === "pick") return `Pick the ratchet result for run ${String(req.packet.run ?? "")}? Choose a member id, or Abort. Approval key: ${req.key} Attempt: ${nonce}`
   return `Approve the ratchet setup for run ${String(req.packet.run ?? "")}? Approval key: ${req.key} Attempt: ${nonce}`
 }
 
@@ -108,9 +114,11 @@ export function questionBody(req: ApprovalRequest, nonce: string): string {
     ":::question",
     questionPrompt(req, nonce),
     "",
-    "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
+    req.packet.stage === "pick"
+      ? "Choose one member id to pick it. Abort picks none; the run branch stays at the suggested member."
+      : "The run starts after your answer and goes on without asking you until a frozen input changes or a stop rule fires.",
     "",
-    ...CHOICES.map((c) => `- [ ] ${c}`),
+    ...choicesOf(req).map((c) => `- [ ] ${c}`),
     ":::",
   ].join("\n")
 }
@@ -154,13 +162,13 @@ function findOurs(read: Parsed, bound: Bound): Reply | undefined {
 const notApproved = (why: string): ApprovalAnswer => ({ kind: "revise", feedback: `${why} The setup is not approved; ask what to change.`, channel: INBOX_CHANNEL })
 
 /** The single label of an answer `{ selected: [label] }`, with no free text beside it. */
-function chosenLabel(answer: unknown): string | undefined {
+function chosenLabel(answer: unknown, choices: readonly string[]): string | undefined {
   const a = asObject(answer)
   if (!a || !Array.isArray(a.selected) || a.selected.length !== 1) return undefined
   if (typeof a.other === "string" && a.other.trim() !== "") return undefined
   if (typeof a.text === "string" && a.text.trim() !== "") return undefined
   const label = a.selected[0]
-  return typeof label === "string" && (CHOICES as readonly string[]).includes(label) ? label : undefined
+  return typeof label === "string" && choices.includes(label) ? label : undefined
 }
 
 /**
@@ -174,12 +182,17 @@ function sentBeforeArchive(record: Parsed): boolean {
 }
 
 /** Map our question to an answer. Only `sent` counts (or `closed` after a sent answer), and only exactly one allowed label. */
-function decide(reply: Reply): ApprovalAnswer | "wait" {
+function decide(reply: Reply, req: ApprovalRequest): ApprovalAnswer | "wait" {
   const state = reply.state === "closed" && sentBeforeArchive(reply.record) ? "sent" : reply.state
   if (state === "open" || state === "picked") return "wait"
   if (state === "skipped") return notApproved("The person skipped the question in the Inbox.")
   if (state !== "sent") return notApproved(`The Inbox question ended as "${reply.state}" without an answer.`)
-  const label = chosenLabel(reply.answer)
+  const label = chosenLabel(reply.answer, choicesOf(req))
+  if (req.packet.stage === "pick") {
+    if (label === "Abort") return { kind: "abort", channel: INBOX_CHANNEL }
+    if (label !== undefined) return { kind: "choose", member: label, channel: INBOX_CHANNEL }
+    return notApproved("The person's Inbox answer was not exactly one member id or Abort.")
+  }
   if (label === "Approve") return { kind: "approve", channel: INBOX_CHANNEL }
   if (label === "Abort") return { kind: "abort", channel: INBOX_CHANNEL }
   if (label === "Revise") return notApproved("The person chose Revise in the Inbox.")
@@ -229,7 +242,7 @@ export function inboxChannel(opts: InboxOptions): ApprovalChannel {
       const v = await opts.run(["--version"], signal)
       if (v.code !== 0 || !versionSupported(v.stdout)) return viaDialog()
       const send = await call("send_message", {
-        subject: `Ratchet setup: ${String(req.packet.run ?? "")}`,
+        subject: `Ratchet ${req.packet.stage === "pick" ? "pick" : "setup"}: ${String(req.packet.run ?? "")}`,
         ...(opts.thread ? { thread: opts.thread } : {}),
         body: questionBody(req, nonce),
         idempotency_key: `ratchet-approval-${req.key}-${nonce}`,
@@ -266,7 +279,7 @@ export function inboxChannel(opts: InboxOptions): ApprovalChannel {
       if (after >= deadline) return notApproved("No answer arrived in the Inbox in time.")
       if (reply) {
         failures = 0
-        const verdict = decide(reply)
+        const verdict = decide(reply, req)
         if (verdict !== "wait") return verdict
       } else if (++failures >= MAX_READ_FAILURES) {
         // The question is sent but the Inbox cannot be read: it is unavailable, not open. Ask in the dialog.

@@ -5,6 +5,7 @@
  */
 
 import { type Budget, parseBudget } from "./engine/budget.ts"
+import { banditRefusal } from "./engine/policy-frontier.ts"
 import { type Direction, defaultDirection, type MetricRole, PRESET_NAMES, type PresetName, type RigorOverrides } from "./engine/rigor.ts"
 import type { ModelPrice } from "./engine/spend.ts"
 import { DEFAULT_STOP, parseDuration, type StopConfig } from "./engine/stop.ts"
@@ -21,6 +22,23 @@ export type MetricConfig = {
 
 export type PrSetting = "ready" | "draft" | "off"
 
+/** The `frontier` policy settings (spec: Gate > `frontier` policy). They have no effect under `ratchet`. */
+export type FrontierConfig = {
+  /** Most members the frontier holds; the most crowded is evicted beyond it. */
+  cap: number
+  /** How the parent of the next candidate is chosen. */
+  parent: "least-explored" | "bandit"
+  /** Every N gated rounds all members are re-measured and the frontier is rebuilt. */
+  remeasureEvery: number
+  /** Completed children a member needs before the bandit samples. */
+  banditMinChildren: number
+}
+
+export const DEFAULT_FRONTIER: FrontierConfig = { cap: 5, parent: "least-explored", remeasureEvery: 5, banditMinChildren: 2 }
+
+/** The frontier settings of a config, with defaults for a config file written before they existed. */
+export const frontierSettings = (c: { frontier?: Partial<FrontierConfig> }): FrontierConfig => ({ ...DEFAULT_FRONTIER, ...c.frontier })
+
 export type RunConfig = {
   run: string
   goal: string
@@ -36,7 +54,9 @@ export type RunConfig = {
   metrics: MetricConfig[]
   changePaths: string[]
   frozenPaths: string[]
-  policy: "ratchet"
+  policy: "ratchet" | "frontier"
+  /** Set under `frontier`; absent under `ratchet`. */
+  frontier?: FrontierConfig
   preset: PresetName
   overrides: RigorOverrides
   stop: StopConfig
@@ -58,6 +78,7 @@ export type RawConfig = {
   change_paths?: unknown
   frozen_paths?: unknown
   policy?: unknown
+  frontier?: unknown
   rigor?: unknown
   overrides?: unknown
   stop?: unknown
@@ -97,8 +118,28 @@ export function validateConfig(raw: unknown): ConfigResult {
   else if (isStringList(cases) && finalCases.some((c) => cases.includes(c))) errors.push("final_cases must not overlap cases")
 
   const policy = r.policy === undefined ? "ratchet" : r.policy
-  if (policy === "frontier") errors.push("the frontier policy is not part of this release; use policy ratchet")
-  else if (policy !== "ratchet") errors.push('policy must be "ratchet"')
+  if (policy !== "ratchet" && policy !== "frontier") errors.push('policy must be "ratchet" or "frontier"')
+  const frontier: FrontierConfig = { ...DEFAULT_FRONTIER }
+  if (r.frontier !== undefined) {
+    if (policy !== "frontier") errors.push('frontier settings need policy "frontier"')
+    else if (!isRecord(r.frontier)) errors.push("frontier must be an object")
+    else {
+      const f = r.frontier
+      const count = (key: string, min: number): number | undefined => {
+        if (f[key] === undefined) return undefined
+        if (Number.isInteger(f[key]) && (f[key] as number) >= min) return f[key] as number
+        errors.push(`frontier.${key} must be an integer of at least ${min}`)
+        return undefined
+      }
+      frontier.cap = count("cap", 2) ?? frontier.cap
+      frontier.remeasureEvery = count("remeasure_every", 1) ?? frontier.remeasureEvery
+      frontier.banditMinChildren = count("bandit_min_children", 1) ?? frontier.banditMinChildren
+      if (f.parent !== undefined) {
+        if (f.parent === "least-explored" || f.parent === "bandit") frontier.parent = f.parent
+        else errors.push('frontier.parent must be "least-explored" or "bandit"')
+      }
+    }
+  }
 
   const metrics: MetricConfig[] = []
   if (!Array.isArray(r.metrics) || r.metrics.length === 0) errors.push("metrics must be a non-empty list")
@@ -181,6 +222,11 @@ export function validateConfig(raw: unknown): ConfigResult {
     else for (const [k, v] of Object.entries(r.strata)) if (typeof v === "string") strata[k] = v
   }
 
+  if (policy === "frontier" && frontier.parent === "bandit") {
+    const refusal = banditRefusal(stop.maxRounds, frontier.cap, frontier.banditMinChildren)
+    if (refusal) errors.push(refusal)
+  }
+
   if (errors.length > 0) return { ok: false, errors }
   return {
     ok: true,
@@ -197,7 +243,8 @@ export function validateConfig(raw: unknown): ConfigResult {
       metrics,
       changePaths: changePaths as string[],
       frozenPaths: frozenPaths as string[],
-      policy: "ratchet",
+      policy: policy as "ratchet" | "frontier",
+      ...(policy === "frontier" ? { frontier } : {}),
       preset,
       overrides,
       stop,
