@@ -43,7 +43,7 @@
 | quality | 0.24.0 | development | global | opencode, claude, omp, pi |
 | ratchet | 1.4.1 | development | global | pi |
 | remote-workers | 1.2.0 | development | global | pi |
-| repomix | 0.8.0 | development | global | opencode, claude, pi |
+| repomix | 0.8.1 | development | global | opencode, claude, pi |
 | secret-store | 2.0.2 | development | global | opencode, pi |
 | session | 1.0.1 | development | global | opencode |
 | speckit-beads | 3.2.2 | development | project | opencode, claude, pi |
