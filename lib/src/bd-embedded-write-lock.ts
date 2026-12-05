@@ -58,11 +58,14 @@ import {
 } from "./bd-actor-gate.ts"
 import { canonicalPath, isDirectory } from "./beads-ledger.ts"
 import {
+  interpreterCommandString,
   type ParsedCommand,
+  readsScriptFromStdin,
   type ShellScan,
   type ShellWord,
   type SimpleCommand,
   scanShell,
+  stdinSource,
   tokenize,
 } from "./beads-shell.ts"
 import { ambientStore, sessionPinFor } from "./beads-store.ts"
@@ -636,58 +639,6 @@ const CONDITION_PREFIXES: Record<string, true> = {
   time: true,
 }
 
-/**
- * Commands that only print, test, search, look up or handle their arguments as files, so a `bd` word there is a
- * name. Copying, moving, linking or hashing the `bd` binary never runs it. `install` is not one: GNU `install -s`
- * runs its `--strip-program`.
- */
-const NAME_ONLY: Record<string, true> = {
-  ":": true,
-  "[": true,
-  "[[": true,
-  basename: true,
-  cat: true,
-  chmod: true,
-  chown: true,
-  cmp: true,
-  cp: true,
-  dirname: true,
-  du: true,
-  echo: true,
-  egrep: true,
-  false: true,
-  fgrep: true,
-  file: true,
-  grep: true,
-  hash: true,
-  head: true,
-  help: true,
-  ln: true,
-  ls: true,
-  man: true,
-  md5sum: true,
-  mkdir: true,
-  mv: true,
-  readlink: true,
-  realpath: true,
-  rm: true,
-  sha1sum: true,
-  sha256sum: true,
-  shasum: true,
-  stat: true,
-  strings: true,
-  touch: true,
-  printf: true,
-  rg: true,
-  tail: true,
-  test: true,
-  true: true,
-  type: true,
-  wc: true,
-  whereis: true,
-  which: true,
-}
-
 /** Shell interpreters, which run a `-c` string or their stdin as source wherever they appear. */
 const SHELL_INTERPRETERS: Record<string, true> = {
   bash: true,
@@ -697,19 +648,6 @@ const SHELL_INTERPRETERS: Record<string, true> = {
   mksh: true,
   sh: true,
   zsh: true,
-}
-
-/** Commands that run a string or a file as shell source when they are the command word. */
-const SOURCE_RUNNERS: Record<string, true> = {
-  ".": true,
-  eval: true,
-  parallel: true,
-  screen: true,
-  script: true,
-  source: true,
-  su: true,
-  tmux: true,
-  watch: true,
 }
 
 /** Builtins that can assign a variable named by one of their arguments. */
@@ -737,7 +675,7 @@ export const DYNAMIC_CWD =
 
 /** The shapes the lock does accept, appended to every refusal it explains. */
 const ACCEPTED_SHAPES =
-  "Accepted: `bd` reads anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops and redirections; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in such a command, which the lock runs under its serialising runner with a hold of its own."
+  "Accepted: `bd` reads anywhere; and each `bd` write written as its own simple command, `[VAR=literal ...] bd ...`, anywhere in pipes, `;` / `&&` / `||` lists, `( )` / `{ }` groups, loops, redirections and `$(...)` substitutions, which the lock runs under its serialising runner with a hold of its own."
 
 /** One `bd` write the rewrite runs under the runner. */
 export type EmbeddedWrite = {
@@ -853,14 +791,13 @@ type CommandShape =
  * -- an expanded value, a `source`, a dynamic `cd` -- leaves the store unknown, and the
  * write is refused rather than locked on a guess.
  *
- * A write the scan cannot place is not refused: `bd` inside a command substitution, a
- * here-document or a shell string, behind a launcher such as `xargs`, `env` or `timeout`, or
- * as an expanded command word runs as written, outside the lock, and is reported through
- * `unplaced`. Reading shell semantics out of a string gives confident wrong answers, and a
- * gate that guessed them would refuse honest commands that merely mention `bd` (`sh /opt/bd/x.sh`,
- * `git log -- bd`). What is refused is a mistake in the command the lock can see: an unclosed
- * quote or here-document, a write whose store only the shell settles at run time, a write in a
- * condition or behind `!` or `time`, and a hand-written runner holding another store.
+ * Writes the scan finds in a place it can still rewrite are placed there: inside `$(...)`,
+ * backticks and `<(...)` the runner goes inside the substitution. A write it cannot place is
+ * refused, and the refusal names the safe form: a `bd` write behind a launcher (`env`, `xargs`,
+ * `timeout`, `flock`, `find -exec`), in the string of `sh -c` or `eval`, in a here-document fed to a
+ * shell, or as a command word the same call assigned `bd`. Reads pass in all of those, and so does
+ * a command that only names `bd` (`sh /opt/bd/x.sh`, `git log -- bd`, `cp ./bdx ./y`): a name is
+ * not a write. Source the scan cannot read (`sh script.sh`, `eval "$X"`) runs as written.
  */
 export type PlanOptions = {
   /** Called for each resolved `bd` write, before any store classification. */
@@ -872,12 +809,6 @@ export type PlanOptions = {
    * is opened, and the plan is always `writes: []`. For advisories that only need targets.
    */
   classify?: boolean
-  /**
-   * Called with the reason for every part of the command the planner cannot place: a `bd`
-   * behind a launcher or a shell string, in a substitution, or with a store chosen at run
-   * time. Independent of `classify`, so an advisory can fail closed on what it cannot see.
-   */
-  unplaced?: (reason: string) => void
 }
 
 export function planEmbeddedWrites(
@@ -886,7 +817,23 @@ export function planEmbeddedWrites(
   env: NodeJS.ProcessEnv,
   options: PlanOptions = {},
 ): WritePlan {
-  const { observe, unresolved, unplaced, classify = true } = options
+  return planFrom(command, cwd, env, options)
+}
+
+/** The shell state a nested source (a substitution or a shell string) starts from: a copy of its parent's. */
+function cwdOf(state: ShellState, fallback: string): string {
+  return state.cwd.kind === "known" ? state.cwd.cwd : fallback
+}
+
+/** {@link planEmbeddedWrites}, optionally starting from the shell state of the place the source runs in. */
+function planFrom(
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  options: PlanOptions,
+  initial?: ShellState,
+): WritePlan {
+  const { observe, unresolved, classify = true } = options
   const embeddedStore = (store: string): boolean => classify && embedded(store)
   if (!mentionsBd(command)) return { kind: "writes", writes: [] }
   const scan = scanShell(command)
@@ -894,7 +841,6 @@ export function planEmbeddedWrites(
   let problem: Problem | undefined
   let problemStore: string | undefined
   const refuse = (found: Problem, store?: string): void => {
-    unplaced?.("exact" in found ? found.exact : found.part)
     problem ??= found
     problemStore ??= store
   }
@@ -903,20 +849,44 @@ export function planEmbeddedWrites(
       part: "it leaves a quote, command substitution or here-document open, so its `bd` invocations cannot be located",
       fix: "Close it and retry.",
     })
-  // A `bd` the scan cannot place (in a substitution, behind a launcher, in a shell string) runs as
-  // written, outside the lock. That is reported, not refused: an honest `ID=$(bd create ...)` is not a mistake.
-  if (scan.substitutions.some(runsBd))
-    unplaced?.("`bd` runs inside a command substitution (`$(...)`, backticks or `<(...)`), which the lock cannot rewrite")
   const scopes: ShellState[] = [
-    { cwd: { kind: "known", cwd, certain: true, changed: false }, beadsDir: { kind: "known", value: env.BEADS_DIR, assigned: false } },
+    initial ?? {
+      cwd: { kind: "known", cwd, certain: true, changed: false },
+      beadsDir: { kind: "known", value: env.BEADS_DIR, assigned: false },
+    },
   ]
   const { items } = scan
-  // A function body is not run where it is defined, so none of its effects can be followed; the
-  // command is reported as unplaced and no `BEADS_DIR` assignment in it counts as a choice.
+  // A function body is not run where it is defined, so none of its effects can be followed; no
+  // `BEADS_DIR` assignment in it counts as a choice.
   const definesFunction = hasFunctionDefinition(items)
-  if (definesFunction) unplaced?.("the command defines a shell function, whose body the gate does not follow")
+  // Each executable substitution belongs to the last command that starts at or before it, which is
+  // where the shell runs it: a here-document body belongs to the command whose line it follows.
+  const substitutionsOf = new Map<number, typeof scan.executableSubstitutions>()
+  for (const sub of scan.executableSubstitutions) {
+    let owner = -1
+    for (const [at, item] of items.entries()) {
+      const start = item.kind === "command" ? Math.min(...[...item.words, ...item.redirects].map((word) => word.start)) : undefined
+      if (start !== undefined && start <= sub.start) owner = at
+    }
+    if (owner < 0) owner = items.findIndex((item) => item.kind === "command")
+    substitutionsOf.set(owner, [...(substitutionsOf.get(owner) ?? []), sub])
+  }
+  /** The plan of a nested source run in `state`, which refuses on anything the nested plan refuses. */
+  const nested = (source: string, state: ShellState): EmbeddedWrite[] | undefined => {
+    if (!mentionsBd(source) || !scanShell(source).complete) return undefined
+    const inner = planFrom(source, cwdOf(state, cwd), env, { observe, unresolved, classify }, structuredClone(state))
+    if (inner.kind === "refused") {
+      unresolvedWrite = true
+      refuse({ exact: inner.reason })
+      return undefined
+    }
+    return inner.writes
+  }
+  // Names the same call assigned the literal `bd`, so `B=bd; $B close x` is a `bd` write.
+  const bdVariables = new Set<string>()
   // Inside `if`/`case`/a loop, or behind `&&`/`||`, a command may not run at all.
   let compound = 0
+  // Set when a refusal must stand even with no embedded store in reach: the write's store is unknown.
   let unresolvedWrite = false
   for (const [index, item] of items.entries()) {
     const state = scopes[scopes.length - 1] as ShellState
@@ -930,23 +900,23 @@ export function planEmbeddedWrites(
     const first = item.words[0]?.value ?? ""
     if (COMPOUND_OPENERS[first] === true) compound++
     else if (COMPOUND_CLOSERS[first] === true) compound = Math.max(0, compound - 1)
-    const shape = shapeOf(item, command)
-    if (shape.kind === "other" && shape.head !== undefined && !shape.head.quoted && shape.head.value === "alias")
-      unplaced?.("the command defines an `alias`, which can rename `bd`")
-    if (shape.kind === "bd" && obfuscatedName(command.slice(shape.head.start, shape.head.end)))
-      unplaced?.("its command name is quote-split or escaped (for example `\"b\"d` or `\\bd`)")
-    if (shape.kind !== "bd" && item.hereDocuments.some((document) => mentionsBd(document.body))) {
-      const runner = pipelineSourceRunner(items, index, command)
-      if (runner !== undefined) unplaced?.(`a here-document fed to \`${runner}\` mentions \`bd\``)
-    }
-    if (shape.kind === "other") {
-      const launch = launchOf(shape, item, command)
-      if (launch !== undefined) {
-        if (!namesLiteralBeadsDir(shape)) unplaced?.(launch)
-      } else {
-        const wrapper = wrapperNamesBd(shape)
-        if (wrapper !== undefined) unplaced?.(`\`bd\` follows the wrapper \`${wrapper}\``)
+    for (const sub of substitutionsOf.get(index) ?? []) {
+      for (const write of nested(sub.source, state) ?? []) {
+        // Backtick bodies unescape `\`, `$` and the backtick itself, which a quoted path could carry.
+        if (command[sub.start - 1] === "`" && /[\\'$`]/u.test(write.store + write.selected))
+          refuse(
+            {
+              part: `the write \`bd\` inside backticks lands in \`${write.store}\`, whose path the backtick body would rewrite`,
+              fix: "Use `$(...)` instead of backticks.",
+            },
+            write.store,
+          )
+        else writes.push({ ...write, offset: write.offset + sub.start })
       }
+    }
+    const shape = shapeOf(item, command)
+    if (shape.kind === "other") {
+      hiddenWrites(shape, item, state, refuse, nested, bdVariables)
       const before = operatorAt(items, index - 1)
       const after = operatorAt(items, index + 1)
       applyEffects(shape, state, command, {
@@ -955,6 +925,7 @@ export function planEmbeddedWrites(
         scoped: before === "|" || before === "|&" || after === "|" || after === "|&" || after === "&",
         conditional: compound > 0 || before === "&&" || before === "||",
       })
+      trackBdVariables(shape, bdVariables)
       continue
     }
     if (shape.kind === "runner") {
@@ -1076,31 +1047,6 @@ export function scannedBdCalls(command: string): ScannedBdCall[] | undefined {
   return calls
 }
 
-/**
- * Every top-level `bd` call in `command` that runs behind a launcher (`env`, `sudo`, `xargs`,
- * `timeout`, ...), which {@link scannedBdCalls} leaves out and the planner cannot place: the argv
- * after the first unquoted `bd` operand, and the assignments before it (the command's own and a
- * launcher's `NAME=value` words). `undefined` when the scan is incomplete.
- */
-export function scannedBdLaunches(command: string): ScannedBdCall[] | undefined {
-  const scan = scanShell(command)
-  if (!scan.complete) return undefined
-  const calls: ScannedBdCall[] = []
-  for (const item of scan.items) {
-    if (item.kind !== "command") continue
-    const shape = shapeOf(item, command)
-    if (shape.kind !== "other" || shape.head === undefined || shape.head.expands) continue
-    if (NAME_ONLY[commandName(shape.head)] === true) continue
-    // `command -v bd`, `command -pV bd` and the like only look the name up, as the planner's launcher check reads them.
-    if (commandName(shape.head) === "command" && commandLooksUp(shape.args)) continue
-    const at = shape.args.findIndex((word) => !word.quoted && !word.expands && commandName(word) === "bd")
-    if (at < 0) continue
-    const assignments = [...shape.assignments, ...shape.args.slice(0, at).filter((word) => ASSIGNMENT.test(word.value))]
-    calls.push({ argv: shape.args.slice(at + 1), assignments })
-  }
-  return calls
-}
-
 /** What one simple command is: a `bd` call, an already rewritten write, or anything else. */
 function shapeOf(command: SimpleCommand, source: string): CommandShape {
   const { words } = command
@@ -1149,50 +1095,6 @@ function isWrite(invocation: BdInvocation, args: ShellWord[]): boolean {
   return writesStore(invocation) || (WRITE_FLAGS[invocation.verb] !== undefined && args.some((word) => word.expands))
 }
 
-/** Shell source a substitution runs: does it run `bd` anywhere the scan can see? */
-function runsBd(source: string): boolean {
-  if (!mentionsBd(source)) return false
-  const scan = scanShell(source)
-  if (!scan.complete || scan.substitutions.some(runsBd)) return true
-  return scan.items.some((item, index) => {
-    if (item.kind !== "command") return false
-    const shape = shapeOf(item, source)
-    if (shape.kind !== "other" || launchOf(shape, item, source) !== undefined) return true
-    return (
-      item.hereDocuments.some((document) => mentionsBd(document.body)) &&
-      pipelineSourceRunner(scan.items, index, source) !== undefined
-    )
-  })
-}
-
-/** The word that makes this command run shell source: an interpreter anywhere, or a source runner as its command word. */
-function sourceRunner(shape: OtherShape): ShellWord | undefined {
-  const { head, args } = shape
-  if (head === undefined) return undefined
-  if (!head.quoted && !head.expands && SOURCE_RUNNERS[commandName(head)] === true) return head
-  return [head, ...args].find((word) => !word.quoted && !word.expands && SHELL_INTERPRETERS[commandName(word)] === true)
-}
-
-/** The source runner any command in this command's pipeline is, if one is. */
-function pipelineSourceRunner(items: ShellScan["items"], index: number, source: string): string | undefined {
-  const pipe = (at: number): boolean => {
-    const operator = operatorAt(items, at)
-    return operator === "|" || operator === "|&"
-  }
-  let first = index
-  while (pipe(first - 1) && items[first - 2]?.kind === "command") first -= 2
-  let last = index
-  while (pipe(last + 1) && items[last + 2]?.kind === "command") last += 2
-  for (let at = first; at <= last; at += 2) {
-    const item = items[at]
-    if (item?.kind !== "command") continue
-    const shape = shapeOf(item, source)
-    const runner = shape.kind === "other" ? sourceRunner(shape) : undefined
-    if (runner !== undefined) return runner.value
-  }
-  return undefined
-}
-
 /** Wrappers that run the command after their own options: `exec bd`, `env A=1 bd`, `timeout 60 bd`. */
 const LAUNCHERS: Record<string, true> = {
   chronic: true,
@@ -1218,51 +1120,149 @@ const LAUNCHERS: Record<string, true> = {
 /** `find` options that run a command. */
 const FIND_EXEC: Record<string, true> = { "-exec": true, "-execdir": true, "-ok": true, "-okdir": true }
 
+/** Launcher options that take the next word as their value, so it is not the command that follows. */
+const LAUNCHER_VALUE_OPTIONS: Record<string, readonly string[]> = {
+  doas: ["-u", "-C"],
+  env: ["-u", "--unset", "-C", "--chdir"],
+  exec: ["-a"],
+  flock: ["-w", "-E", "--timeout", "--conflict-exit-code"],
+  ionice: ["-c", "-n", "-p", "-P", "-u", "--class", "--classdata"],
+  nice: ["-n", "--adjustment"],
+  stdbuf: ["-i", "-o", "-e", "--input", "--output", "--error"],
+  sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t", "--user", "--group", "--host", "--prompt", "--chdir"],
+  taskset: ["-c", "--cpu-list"],
+  timeout: ["-s", "-k", "--signal", "--kill-after"],
+  xargs: ["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "-l"],
+}
+
+/** Operands a launcher takes before the command it runs: a duration, a lock file, a mask or a priority. */
+const LAUNCHER_LEADING_OPERANDS: Record<string, number> = { chrt: 1, flock: 1, taskset: 1, timeout: 1 }
+
+/** A command a launcher runs: its command word, its arguments and the outermost launcher it sits behind. */
+type Launched = { word: ShellWord; args: ShellWord[]; via: string | undefined }
+
 /**
- * Whether a recognised wrapper is followed anywhere in this simple command by a word that
- * unquotes to `bd`, with no `BEADS_DIR=` assignment on the command line. No arity modelling:
- * `flock LOCKFILE bd create` and `taskset 0x1 bd create` count, so does `sudo -u x ls bd`.
- * Only the foreign-ledger advisory reads this. It also sees a quoted `'bd'`, which the lock's
- * own launch check (any unquoted `bd` operand) does not.
+ * The commands `head args...` runs: itself, or what a launcher (`env`, `sudo`, `timeout`, `xargs`,
+ * `find -exec`, ...) starts after its own options, nested launchers followed. The command word is found by
+ * skipping a launcher's options, `NAME=value` words and its known leading operands, with no model of
+ * any other arity, so a `bd` operand of a command the launcher does not run is never taken for it.
  */
-function wrapperNamesBd(shape: OtherShape): string | undefined {
-  const { head, args } = shape
-  if (head === undefined || head.expands) return undefined
+function launchedCommands(head: ShellWord, args: ShellWord[], via?: string, depth = 0): Launched[] {
+  if (head.expands || depth > 6) return [{ word: head, args, via }]
   const name = commandName(head)
-  const wraps = LAUNCHERS[name] === true || (name === "find" && args.some((word) => FIND_EXEC[word.value] === true))
-  if (!wraps || !args.some((word) => !word.expands && commandName(word) === "bd")) return undefined
-  return namesLiteralBeadsDir(shape) ? undefined : name
-}
-
-/** Whether this simple command carries a literal `BEADS_DIR=<path>`, as a prefix or an `env` argument. */
-function namesLiteralBeadsDir({ assignments, args }: OtherShape): boolean {
-  return [...assignments, ...args].some((word) => {
-    const match = BEADS_DIR_ASSIGNMENT.exec(word.value)
-    return match !== null && match[1] === "" && !word.expands && !DEFERRED_VALUE.test(word.value.slice(match[0].length))
-  })
-}
-
-/**
- * Why a non-`bd` command may still run `bd` where the lock cannot see it, if it may. A report for
- * the planner's `unplaced` callback; it never refuses the command.
- */
-function launchOf(shape: OtherShape, command: SimpleCommand, source: string): string | undefined {
-  const { head, args } = shape
-  if (head === undefined) return undefined
-  if (head.expands) {
-    if (!mentionsBd(source)) return undefined
-    return `its command word \`${source.slice(head.start, head.end)}\` is expanded at run time, so whether it runs \`bd\` is unknown`
+  if (name === "find") {
+    const found: Launched[] = []
+    for (let i = 0; i < args.length; i++) {
+      if (FIND_EXEC[args[i]?.value ?? ""] !== true) continue
+      let end = i + 1
+      while (end < args.length && args[end]?.value !== ";" && args[end]?.value !== "+") end++
+      const [word, ...rest] = args.slice(i + 1, end)
+      if (word !== undefined) found.push(...launchedCommands(word, rest, via ?? "find -exec", depth + 1))
+      i = end
+    }
+    return found
   }
-  const runner = sourceRunner(shape)
-  if (runner !== undefined && [head, ...args, ...command.redirects].some((word) => BD_WORD.test(word.value)))
-    return `\`bd\` is passed as shell source to \`${runner.value}\`, which runs it where the lock cannot see it`
-  const name = commandName(head)
-  if (NAME_ONLY[name] === true || (name === "command" && commandLooksUp(args))) return undefined
-  // Any unquoted `bd` operand counts, so `flock X bd create` and `taskset 0x1 bd create` are reported
-  // without modelling a wrapper's arity. A quoted word (`git diff -- 'bd'`) merely names it.
-  if (!args.some((word) => !word.quoted && !word.expands && commandName(word) === "bd")) return undefined
-  return `\`bd\` is launched through \`${head.value}\`, which hides the invocation from the lock`
+  if (LAUNCHERS[name] !== true) return [{ word: head, args, via }]
+  if (name === "command" && commandLooksUp(args)) return []
+  const valueOptions = LAUNCHER_VALUE_OPTIONS[name] ?? []
+  let operands = LAUNCHER_LEADING_OPERANDS[name] ?? 0
+  let i = 0
+  for (; i < args.length; i++) {
+    const word = args[i] as ShellWord
+    if (word.value === "--") {
+      i++
+      break
+    }
+    if (!word.quoted && word.value.length > 1 && word.value.startsWith("-")) {
+      if (valueOptions.includes(word.value)) i++
+      if (name === "taskset" && (word.value === "-c" || word.value === "--cpu-list")) operands = 0
+      continue
+    }
+    if (ASSIGNMENT.test(word.value)) continue
+    if (operands > 0) {
+      operands--
+      continue
+    }
+    break
+  }
+  const word = args[i]
+  if (word === undefined) return []
+  return launchedCommands(word, args.slice(i + 1), via ?? name, depth + 1)
 }
+
+const LAUNCHER_FIX =
+  'Run the write as its own simple command, with its settings as literal assignments before it (`BEADS_DIR=/path bd ...`). To act on a list of ids, pass them to one `bd` call or loop with `while read -r id; do bd ... "$id"; done`.'
+
+const SOURCE_FIX =
+  "Move the write onto the outer command line as its own simple command, where the lock serialises it."
+
+/**
+ * Judge what a command that is not itself `bd` hides from the lock: a `bd` write behind a
+ * launcher, in the string of `sh -c` or `eval`, in a here-document fed to a shell, or as a command
+ * word the call assigned `bd`. Each is refused, with the safe form. A read, a name, and source the
+ * scan cannot read (`sh script.sh`, `eval "$X"`) pass.
+ */
+function hiddenWrites(
+  shape: OtherShape,
+  item: SimpleCommand,
+  state: ShellState,
+  refuse: (found: Problem, store?: string) => void,
+  nested: (source: string, state: ShellState) => EmbeddedWrite[] | undefined,
+  bdVariables: ReadonlySet<string>,
+): void {
+  const { head, args } = shape
+  if (head === undefined) return
+  const variable = head.expands ? /^\$\{?([A-Za-z_]\w*)\}?$/u.exec(head.value)?.[1] : undefined
+  if (variable !== undefined) {
+    const invocation = bdVariables.has(variable) ? invocationFromArgv(args.map((word) => word.value)) : undefined
+    if (invocation !== undefined && isWrite(invocation, args))
+      refuse({
+        part: `the write \`bd ${invocation.verb}\` is run through \`${head.value}\`, which this command assigned \`bd\`, so the lock cannot put it under its runner`,
+        fix: "Spell `bd` literally as the command word.",
+      })
+    return
+  }
+  for (const launched of launchedCommands(head, args)) {
+    const name = launched.word.expands ? "" : commandName(launched.word)
+    const values = [launched.word.value, ...launched.args.map((word) => word.value)]
+    if (name === "bd") {
+      const invocation = invocationFromArgv(values.slice(1))
+      if (invocation === undefined || !isWrite(invocation, launched.args)) continue
+      refuse({
+        part: `the write \`bd ${invocation.verb}\` runs behind \`${launched.via}\`, where the lock cannot put it under its runner`,
+        fix: LAUNCHER_FIX,
+      })
+      continue
+    }
+    let source: string | undefined
+    if (name === "eval") source = values.slice(1).join(" ")
+    else if (SHELL_INTERPRETERS[name] === true)
+      source = interpreterCommandString(values) ?? (readsScriptFromStdin(values) ? stdinSource(item) : undefined)
+    if (source === undefined) continue
+    const found = nested(source, state)?.[0]
+    if (found !== undefined)
+      refuse(
+        { part: `a \`bd\` write sits in the shell source that \`${name}\` runs, where the lock cannot put it under its runner`, fix: SOURCE_FIX },
+        found.store,
+      )
+  }
+}
+
+/** Remember which variables this command assigned the literal `bd`, and forget those it reassigned. */
+function trackBdVariables(shape: OtherShape, bdVariables: Set<string>): void {
+  const { head, args } = shape
+  const words = head === undefined ? shape.assignments : ASSIGNING_KEYWORDS.has(commandName(head)) ? args : []
+  for (const word of words) {
+    const assignment = /^([A-Za-z_]\w*)=(.*)$/su.exec(word.value)
+    if (assignment === null) continue
+    const name = assignment[1] as string
+    if (!word.expands && (assignment[2] ?? "").split("/").pop() === "bd") bdVariables.add(name)
+    else bdVariables.delete(name)
+  }
+}
+
+/** Builtins that assign a variable written in their own argument: `export B=bd`. */
+const ASSIGNING_KEYWORDS = new Set(["declare", "export", "local", "readonly", "typeset"])
 
 /**
  * Apply what a non-`bd` command does to the working directory and `BEADS_DIR`.
@@ -1368,11 +1368,6 @@ function hasFunctionDefinition(items: ShellScan["items"]): boolean {
     if (head !== undefined && !head.quoted && head.value === "function") return true
     return operatorAt(items, index + 1) === "(" && operatorAt(items, index + 2) === ")"
   })
-}
-
-/** A command name written with quotes or backslashes inside it, not wrapped whole (`'bd'` is plain). */
-function obfuscatedName(source: string): boolean {
-  return /["'\\]/.test(source) && !/^(["'])[^"'\\]*\1$/.test(source)
 }
 
 /** The store a `bd` write in this shell state lands in, or what keeps it unknown. */

@@ -31,10 +31,12 @@ On every `shell` call (`tool.hook("execute.before")`), in this order, with one
 3. Each `bd` write to an embedded store is rewritten to run under
    `bd-embedded-write-runner`, which holds the store's write lock for exactly the
    life of the `bd` process. Two concurrent writers corrupt the Dolt journal, so this
-   serialisation stays. A `bd` the planner cannot place (behind `exec`, `env`, `xargs`, in
-   a shell string or in a substitution) runs as written, outside the lock: the lock refuses
-   no honest command for hiding a write from it. The lock files are shared with the omp
-   plugin. An unparseable command that holds no `bd` write passes untouched.
+   serialisation stays: a write inside `$(...)`, backticks or `<(...)` gets its runner
+   inside the substitution, and a write the lock cannot place (behind `env`, `xargs`,
+   `timeout`, `flock` or `find -exec`, in the string of `sh -c` or `eval`, or in a shell
+   here-document) is refused with the safe form. A command that only names `bd` is not a
+   write and is not refused on that ground. The lock files are shared with the omp plugin.
+   An unparseable command that holds no `bd` write passes untouched.
 4. The slice advisory runs after the write lock. It warns about a `bd create` that breaks a
    release-slice rule in a ledger whose `bd config get release.model` prints `rc`. It never
    changes the lock's decision, and any error in it only drops the warning. The command
@@ -116,27 +118,24 @@ The lock refuses these writes, because the store they land in is not settled:
 Reads pass in these cases. The runner checks every write's store path again just before
 `bd` starts.
 
-The lock serialises each `bd` write it can place and refuses only a command that carries a
-plain mistake. A command that merely mentions `bd`, or hides one from the lock, is never
-refused. Each remaining rule and the mistake it catches:
+The lock serialises every `bd` write to an embedded store, because two unserialised writers
+corrupt the Dolt journal. A name alone is not grounds for refusal: `sh /opt/bd/install.sh`,
+`git log -- bd`, `cd bd` and `cp ./bdx ./y` pass. Only the shapes below are judged, and only
+when an embedded store is in reach; a write whose store the shell settles at run time is refused even when none is.
+Reads pass in every shape.
 
-| Rule | Status | The honest mistake it catches |
+| Shape the planner checks | What it does | The honest mistake it catches |
 | --- | --- | --- |
-| A write whose store the shell chooses at run time (`export BEADS_DIR=$X`, `cd $DIR`, `-C $DIR`, a relative `-C` after a `cd`) | Kept, refuses | The write may land in another store than the one the agent means, with no lock on it. |
-| A write after an `export`, `unset`, `cd` or `BEADS_DIR=` that may not run (behind `&&`, `\|\|`, in `if`, `case` or a loop) | Kept, refuses | The agent's store choice may not have happened. |
-| A write in a condition, behind `!` or under `time` | Kept, refuses | The runner's exit status would steer the condition as if `bd` had answered. |
-| An unclosed quote, `$(`, backtick or here-document | Kept, refuses | A typo. The lock cannot find where each write starts. |
-| A runner command holding one store while its `bd` writes another | Kept, refuses | A rewritten command copied and edited, so the hold guards the wrong store. |
-| No runner, a store busy past the wait, or a store that changed between the check and the run | Kept, refuses | The write would run unserialised, or into a store other than the one that was checked. |
-| `bd` inside `$(...)`, backticks or `<(...)` | Dropped, runs as written | `ID=$(bd create --silent)` is ordinary shell, not an attempt to evade the lock. |
-| `bd` in `sh -c`, `eval` or a here-document fed to a shell | Dropped, runs as written | Same: no honest mistake, only a lock the agent did not know it left. |
-| `bd` after a launcher (`env`, `xargs`, `timeout`, `flock`, `find -exec`) | Dropped, runs as written | Same. |
-| A command word that expands at run time (`$B`) in a command that mentions `bd` | Dropped, runs as written | Same. |
-| A `bd` word among the arguments of any other command (`sh /opt/bd/install.sh`, `git log -- bd`, `cd bd`, `cp ./bdx ./y`) | Dropped, never refused | A path or name that contains `bd` is not a write. |
-
-The planner reports a `bd` it could not place to its `unplaced` callback, which no shipped gate
-reads. To have a write serialised, run it as its own simple command at the top level of the
-command.
+| A plain `bd` write, alone or in a pipe, `;`, `&&`, `\|\|`, group, loop or redirection | Rewritten to run under the runner | A write with no lock on it. |
+| A write inside `$(...)`, backticks or `<(...)`, such as `ID=$(bd create --silent)` | Runner placed inside the substitution, in the shell state of that point. Refused when its store is unsettled, or under backticks around a path that needs quoting (use `$(...)`) | A write that would run outside the lock. |
+| A write behind `env`, `xargs`, `timeout`, `flock`, `sudo`, `nice`, `find -exec` and similar, matched where the launcher runs it, not as any operand | Refused, naming the safe form: literal assignments plus a direct `bd`, one `bd` call with all ids, or a `while read -r id; do bd ...; done` loop | A write the lock cannot wrap in its runner. |
+| A write in the string of `sh -c` or `eval`, or in a here-document or here-string fed to a shell | Refused when the source is readable and holds an embedded write: move the write onto the outer command line. `sh script.sh`, `eval "$X"` and an unclosed string run as written | Same. |
+| A command word that this call assigned `bd` (`B=bd; $B close x`) | Refused for a write; spell `bd` literally | A write through a name the lock cannot see. |
+| A write whose store the shell chooses at run time (`export BEADS_DIR=$X`, `cd $DIR`, `-C $DIR`, a relative `-C` after a `cd`), or after an `export`, `unset`, `cd` or `BEADS_DIR=` that may not run | Refused, even when no ledger is in reach | The write may land in another store than the agent means. |
+| A write in a condition, behind `!` or under `time` | Refused | The runner's exit status would steer the condition as if `bd` had answered. |
+| An unclosed quote, `$(` or here-document in a command that names `bd` | Refused | A typo. The lock cannot find where each write starts. |
+| A runner command holding one store while its `bd` writes another | Refused | A rewritten command copied and edited, so the hold guards the wrong store. |
+| No runner, a store busy past the wait, or a store that changed between the check and the run | Refused | The write would run unserialised, or into another store than the one checked. |
 
 `tool.hook("execute.after")` records successful claims per session in plugin
 storage, confirming each claim from the claim command's own `--json` output (a claim
