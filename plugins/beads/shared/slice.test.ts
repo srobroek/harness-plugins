@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { BdRunResult } from "../opencode/src/gate-admission.ts"
-import { runSlice, type SliceDeps } from "./slice.ts"
+import { runSlice, type SliceDeps, validTagRef } from "./slice.ts"
 
 const CLEAN = [
   { id: "e", issue_type: "epic", status: "open", labels: ["rc.2", "release:1.0.0"] },
@@ -42,7 +42,7 @@ type Fake = SliceDeps & { calls: string[][]; authorized: string[][] }
  * A ledger answering from `list`, enveloped as the plugin's bd runner asks; writes succeed unless `fail` names one.
  * `afterApproval` is the list bd answers once the host has approved, as if the ledger changed meanwhile.
  */
-function fake(options: { model?: string; list?: unknown[]; afterApproval?: unknown[]; fail?: string; tags?: string; tagPrefix?: string } = {}): Fake {
+function fake(options: { model?: string; list?: unknown[]; afterApproval?: unknown[]; fail?: string; tags?: string; tagPrefix?: string; afterApprovalPrefix?: string } = {}): Fake {
   const calls: string[][] = []
   const authorized: string[][] = []
   const envelope = (data: unknown): BdRunResult => ({ output: JSON.stringify({ schema_version: 1, data }) })
@@ -53,7 +53,7 @@ function fake(options: { model?: string; list?: unknown[]; afterApproval?: unkno
       calls.push(args)
       if (args[0] === "config") {
         const key = args[2]
-        return envelope({ key, value: key === "release.model" ? (options.model ?? "rc") : key === "release.tag_prefix" ? (options.tagPrefix ?? "") : "1.0.0" })
+        return envelope({ key, value: key === "release.model" ? (options.model ?? "rc") : key === "release.tag_prefix" ? (authorized.length > 0 && options.afterApprovalPrefix !== undefined ? options.afterApprovalPrefix : (options.tagPrefix ?? "")) : "1.0.0" })
       }
       if (args[0] === "list")
         return envelope(authorized.length > 0 && options.afterApproval !== undefined ? options.afterApproval : (options.list ?? CLEAN))
@@ -220,6 +220,33 @@ describe("beads_slice", () => {
     )
     expect(deps.authorized).toHaveLength(1)
     expect(writes(deps)).toEqual([])
+  })
+
+  test("cut refuses when release.tag_prefix changes during approval", async () => {
+    const deps = fake({ list: closedList, tagPrefix: "rc/v", afterApprovalPrefix: "v", tags: "abc123\trefs/tags/rc/v1.0.0-rc.2\n" })
+    const result = await runSlice({ action: "cut", slice: "rc.2", tag: "rc/v1.0.0-rc.2", url: "https://example.test/r" }, deps)
+    expect(result.metadata.ok).toBe(false)
+    expect(result.metadata.error).toContain("release.tag_prefix changed after approval")
+    expect(deps.authorized).toHaveLength(1)
+    expect(writes(deps)).toEqual([])
+  })
+
+  test("cut rejects a blank, whitespace or malformed release.tag_prefix by naming the key, and accepts rc/v", async () => {
+    for (const tagPrefix of [" ", "  ", "rc//v", "-v", "a..b", "x y"]) {
+      const deps = fake({ list: closedList, tagPrefix, tags: "" })
+      const result = await runSlice({ action: "cut", slice: "rc.2", tag: "v1.0.0-rc.2", url: "https://example.test/r" }, deps)
+      expect(result.metadata.ok).toBe(false)
+      expect(result.metadata.error).toContain("release.tag_prefix")
+      expect(deps.calls.some((call) => call[0] === "git")).toBe(false)
+      expect(writes(deps)).toEqual([])
+    }
+    const ok = fake({ list: closedList, tagPrefix: "rc/v", tags: "abc123\trefs/tags/rc/v1.0.0-rc.2\n" })
+    expect((await runSlice({ action: "cut", slice: "rc.2", tag: "rc/v1.0.0-rc.2", url: "https://example.test/r" }, ok)).metadata.ok).toBe(true)
+  })
+
+  test("validTagRef follows git check-ref-format", () => {
+    for (const good of ["v1.0.0-rc.2", "rc/v1.0.0", "a+b/c"]) expect(validTagRef(good)).toBe(true)
+    for (const bad of ["", "rc//v1", "a..b", "a/.b", "a.lock/b", "a/", "a.", "a b", "a~b", "a@{b", "a:b"]) expect(validTagRef(bad)).toBe(false)
   })
 
   test("cut validates its input", async () => {

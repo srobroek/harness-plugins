@@ -86,6 +86,12 @@ export function readConfig(value: unknown): ConfigRead {
   return text === "" ? { kind: "unset" } : { kind: "value", value: text }
 }
 
+/** Read `bd config get KEY --json` keeping the value as stored (no trim); `value: ""` is what bd prints for an unset key. */
+export function readRawConfig(value: unknown): { kind: "value"; value: string } | { kind: "invalid" } {
+  const data = envelopeData(value)
+  return isDict(data) && typeof data.value === "string" ? { kind: "value", value: data.value } : { kind: "invalid" }
+}
+
 /** The value of `bd config get KEY --json`, `undefined` when unset or unreadable. */
 export function configValue(value: unknown): string | undefined {
   const read = readConfig(value)

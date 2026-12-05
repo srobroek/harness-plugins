@@ -4532,6 +4532,10 @@ function readConfig(value) {
   const text = data.value.trim();
   return text === "" ? { kind: "unset" } : { kind: "value", value: text };
 }
+function readRawConfig(value) {
+  const data = envelopeData(value);
+  return isDict(data) && typeof data.value === "string" ? { kind: "value", value: data.value } : { kind: "invalid" };
+}
 function snapshotFrom(value, current) {
   const rows = envelopeData(value);
   if (!Array.isArray(rows))
@@ -5628,6 +5632,26 @@ async function readLedgerConfig(deps, key) {
     return { failure: `bd config get ${key} --json returned an unrecognized JSON shape` };
   return read.kind === "value" ? read.value : undefined;
 }
+function validTagRef(tag) {
+  if (tag === "" || tag.endsWith("/") || tag.endsWith(".") || tag.includes("..") || tag.includes("//") || tag.includes("@{") || tag === "@")
+    return false;
+  if (/[\x00-\x20\x7f~^:?*[\\]/.test(tag))
+    return false;
+  return tag.split("/").every((part) => !part.startsWith(".") && !part.endsWith(".lock"));
+}
+async function readTagPrefix(deps) {
+  const result = await deps.bd(["config", "get", RELEASE_TAG_PREFIX_KEY, "--json"]);
+  if ("failure" in result)
+    return { failure: `bd config get ${RELEASE_TAG_PREFIX_KEY}: ${result.failure}` };
+  const read = readRawConfig(parseTrailingJson(result.output));
+  if (read.kind === "invalid")
+    return { failure: `bd config get ${RELEASE_TAG_PREFIX_KEY} --json returned an unrecognized JSON shape` };
+  if (read.value === "")
+    return DEFAULT_TAG_PREFIX;
+  if (!TAG.test(read.value) || !validTagRef(`${read.value}0.0.0-rc.1`))
+    return { failure: `${RELEASE_TAG_PREFIX_KEY} is ${JSON.stringify(read.value)}, which cannot start a git tag name (for example v or rc/v); fix it with bd config set` };
+  return read.value;
+}
 async function readSnapshot(deps) {
   const model = await readLedgerConfig(deps, RELEASE_MODEL_KEY);
   if (typeof model === "object")
@@ -5753,10 +5777,12 @@ async function cut(input, deps) {
     return outcome({ ok: readiness.ok, action: "cut", readiness, ...readiness.ok ? {} : { error: "the slice is not ready to cut" } });
   if (!readiness.ok || readiness.cut === undefined || snapshot.current === undefined)
     return outcome({ ok: false, action: "cut", readiness, error: "the slice is not ready to cut; nothing was written" });
-  const prefix = await readLedgerConfig(deps, RELEASE_TAG_PREFIX_KEY);
+  const prefix = await readTagPrefix(deps);
   if (typeof prefix === "object")
     return outcome({ ok: false, action: "cut", readiness, error: prefix.failure });
-  const wanted = expectedTag(snapshot.current, slice, prefix ?? DEFAULT_TAG_PREFIX);
+  const wanted = expectedTag(snapshot.current, slice, prefix);
+  if (!validTagRef(wanted))
+    return outcome({ ok: false, action: "cut", readiness, error: `${RELEASE_TAG_PREFIX_KEY} ${JSON.stringify(prefix)} gives ${wanted}, which is not a valid git tag name` });
   if (tag !== wanted)
     return outcome({ ok: false, action: "cut", readiness, error: `tag must be ${wanted} for this cut, not ${tag}` });
   const ref = `refs/tags/${tag}`;
@@ -5781,6 +5807,12 @@ async function cut(input, deps) {
     const recheck = cutReadiness(fresh, slice);
     if (!recheck.ok || recheck.cut !== id || fresh.current !== snapshot.current)
       return outcome({ ok: false, action: "cut", readiness: recheck, error: "the slice is no longer ready to cut; nothing was written" });
+    const freshPrefix = await readTagPrefix(deps);
+    if (typeof freshPrefix === "object")
+      return outcome({ ok: false, action: "cut", readiness: recheck, error: `${freshPrefix.failure}; nothing was written` });
+    const freshWanted = expectedTag(fresh.current ?? "", slice, freshPrefix);
+    if (freshWanted !== tag)
+      return outcome({ ok: false, action: "cut", readiness: recheck, error: `${RELEASE_TAG_PREFIX_KEY} changed after approval: the tag must now be ${freshWanted}, not ${tag}; nothing was written` });
     const report = await runWrites(deps, writes);
     const failed = report.failed !== undefined;
     return outcome({
