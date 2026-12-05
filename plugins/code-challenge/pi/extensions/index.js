@@ -3581,7 +3581,7 @@ function whichOnPath(name) {
       if (!statSync4(candidate).isFile())
         continue;
       accessSync2(candidate, constants6.X_OK);
-      return candidate;
+      return resolve5(candidate);
     } catch {}
   }
   return null;

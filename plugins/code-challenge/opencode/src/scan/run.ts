@@ -34,7 +34,7 @@ export function whichOnPath(name: string): string | null {
     try {
       if (!statSync(candidate).isFile()) continue
       accessSync(candidate, constants.X_OK)
-      return candidate
+      return resolve(candidate)
     } catch {
       // not here
     }
