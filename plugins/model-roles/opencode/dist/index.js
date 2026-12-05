@@ -6691,7 +6691,7 @@ ${refs.size}`;
       if (target === undefined)
         return say(contextNote(failed, limit, tier));
       let resumable;
-      if (overflow.isChild && sessionID !== undefined) {
+      if (overflow.isChild && overflow.movedOn !== true && sessionID !== undefined) {
         const outcome = await switchWithin(sessionID, target, role, () => {
           noteFailover(sessionID, target, role, failed);
           outcomes.failover(sessionID).catch(() => {});
@@ -7006,7 +7006,9 @@ ${refs.size}`;
       const role = spawnRole ?? (agent === undefined ? undefined : roleOf(agent, options.agents, options.implicit));
       if (kind === "context-length") {
         const notifyTo = isChild ? session.parentID : sessionID;
-        return onContextOverflow({ sessionID, notifyTo, failed, role, spawnRole, agent: session.agent, isChild });
+        const current = isChild ? await runningModel(session, agents) : undefined;
+        const movedOn = current !== undefined && healthKey(current) !== healthKey(failed);
+        return onContextOverflow({ sessionID, notifyTo, failed, role, spawnRole, agent: session.agent, isChild, movedOn });
       }
       const target = cooldownMs > 0 ? fallbackTarget(options, available, view(), role, failed) : undefined;
       const facts = { failed, kind, cooldownMs, target };

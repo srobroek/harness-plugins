@@ -752,7 +752,7 @@ export default Plugin.define({
      * larger-context candidate for its next request and records the model that overflowed; its parent
      * hears once per execution. A root session is only told.
      */
-    const onContextOverflow = async (overflow: OverflowFacts & { isChild: boolean }) => {
+    const onContextOverflow = async (overflow: OverflowFacts & { isChild: boolean; movedOn?: boolean }) => {
       const { sessionID, notifyTo, failed } = overflow
       const key = sessionID ?? `${notifyTo}\0${overflow.agent ?? ""}`
       if (!claimContextNotice(noticeState, key, sessionID === undefined ? undefined : executionOf.get(sessionID), Date.now())) return
@@ -762,7 +762,8 @@ export default Plugin.define({
       if (chosen) return say(pinnedContextNote(failed, limit))
       if (target === undefined) return say(contextNote(failed, limit, tier))
       let resumable: string | undefined
-      if (overflow.isChild && sessionID !== undefined) {
+      // A child that already runs on another model than the one that overflowed is not switched: the note only names the candidate.
+      if (overflow.isChild && overflow.movedOn !== true && sessionID !== undefined) {
         // Bounded: a switch that never answers must not hold the shared queue. A late one still records itself when it lands.
         const outcome = await switchWithin(sessionID, target, role, () => {
           noteFailover(sessionID, target, role, failed)
@@ -1154,7 +1155,10 @@ export default Plugin.define({
       const role = spawnRole ?? (agent === undefined ? undefined : roleOf(agent, options.agents, options.implicit))
       if (kind === "context-length") {
         const notifyTo = isChild ? (session.parentID as string) : sessionID
-        return onContextOverflow({ sessionID, notifyTo, failed, role, spawnRole, agent: session.agent, isChild })
+        // The failure stays on the model that overflowed; the child moves only while it still runs on it.
+        const current = isChild ? await runningModel(session, agents) : undefined
+        const movedOn = current !== undefined && healthKey(current) !== healthKey(failed)
+        return onContextOverflow({ sessionID, notifyTo, failed, role, spawnRole, agent: session.agent, isChild, movedOn })
       }
       // A model that stays in use keeps its tier where it was: nothing moves.
       const target = cooldownMs > 0 ? fallbackTarget(options, available, view(), role, failed) : undefined
