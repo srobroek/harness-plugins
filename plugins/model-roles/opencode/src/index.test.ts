@@ -1929,6 +1929,23 @@ describe("runtime fallback", () => {
     await cleanup()
   })
 
+  test("a failure that names no model is blamed on the model its own execution requested, not the session's current one", async () => {
+    const host = createHost({ agents: [{ id: "general" }], models, options: fallbackOptions })
+    // The session has already moved on to haiku when the failure of its sonnet execution is handled.
+    host.sessions.set("r", { id: "r", agent: "general", model: haiku })
+    const cleanup = await setup(host)
+    host.fireModelRequest({}, { sessionID: "r", model: sonnet, kind: "primary" })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const ended = Date.now()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    host.fireModelRequest({}, { sessionID: "r", model: haiku, kind: "primary" })
+    host.emit({ type: "session.execution.failed", created: ended, data: { sessionID: "r", error: { type: "api", message: "ThrottlingException", status: 429 } } })
+    await settle()
+    expect(Object.keys(host.storage.get("health") as object)).toEqual(["amazon-bedrock/claude-sonnet"])
+    host.close()
+    await cleanup()
+  })
+
   test("the earlier execution is on the other provider: its success must not end the outage", async () => {
     const { host, cleanup, texts } = await outageHost()
     host.fireModelRequest({}, { sessionID: "r", model: haiku, kind: "primary" })

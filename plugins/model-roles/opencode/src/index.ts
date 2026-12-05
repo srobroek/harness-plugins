@@ -1124,14 +1124,18 @@ export default Plugin.define({
       }
     }
 
-    const onSessionFailed = async (sessionID: string, error: { type?: string; message?: string; status?: number }) => {
+    /**
+     * The model that failed: the one the error names, else the one this execution requested (the
+     * session may have moved on since), else the session's current model.
+     */
+    const onSessionFailed = async (sessionID: string, error: { type?: string; message?: string; status?: number }, requested?: ModelRef) => {
       if (!runtime.runtimeFallback) return
       const kind = classifyFailure(error)
       if (kind === undefined) return
       const session = (await ctx.session.get({ sessionID })) as SessionLike & {}
       const agents = await listAgents()
       const agent = agents.find((a) => a.id === session.agent)
-      const failed = modelFromError(error.message ?? "") ?? (await runningModel(session, agents))
+      const failed = modelFromError(error.message ?? "") ?? requested ?? (await runningModel(session, agents))
       if (failed === undefined) {
         warn(`session ${sessionID} failed (${kind}) on an unknown model; nothing marked unhealthy`)
         return
@@ -2426,12 +2430,12 @@ export default Plugin.define({
           const sessionID = data.sessionID
           idleReports.take(sessionID, endedAt(event))
           unhold(sessionID)
-          settleRequest(requestLog, sessionID, endedAt(event))
+          const requested = settleRequest(requestLog, sessionID, endedAt(event))
           const error = data.error as { type?: string; message?: string; status?: number }
           await outcomes.signals(sessionID, NO_SIGNALS)
           await outcomes.end(sessionID, `failed:${classifyFailure(error) ?? "other"}`, finishedAt(event))
           pruneChildModels()
-          await queue(() => (claimEvent(noticeState, eventID(event), Date.now()) ? onSessionFailed(sessionID, error) : Promise.resolve())).catch((error) =>
+          await queue(() => (claimEvent(noticeState, eventID(event), Date.now()) ? onSessionFailed(sessionID, error, requested) : Promise.resolve())).catch((error) =>
             warn(`fallback after a failed execution did not complete`, { error: String(error) }),
           )
           return
