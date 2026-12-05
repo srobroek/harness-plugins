@@ -6,6 +6,7 @@
 
 import { hostname as osHostname } from "node:os"
 import { isAbsolute, resolve } from "node:path"
+import { type ShellWord, scanShell } from "./shell-command.ts"
 
 /** Gates the plugin options can switch off: `{ gates: { "<gate>": { enabled: false } } }` or `{ gates: { "<gate>": false } }`. */
 export const GATES = [
@@ -93,31 +94,125 @@ export function legacyActor(actor: string, host: string = actorHost()): string |
 /** `bd close` refusing a bead another actor holds: `cannot close <id>: assignee is "<holder>", actor is "<actor>"; reclaim or ...`. */
 const CLOSE_REFUSAL = /cannot close (\S+): assignee is "([^"]*)", actor is "([^"]*)"/g
 
-/** `bd heartbeat` refusing a bead another actor holds: `heartbeat <id>: issue already claimed by <holder>`. It does not name the caller. */
-const HEARTBEAT_REFUSAL = /heartbeat (\S+): issue already claimed by (\S+)/g
+/**
+ * `bd heartbeat` refusing a bead another actor holds: `heartbeat <id>: issue already claimed by <holder>`, the
+ * holder running to the end of the line. It does not name the caller. With `--json` the same sentence is the
+ * `error` string of a JSON object.
+ */
+const HEARTBEAT_REFUSAL = /^(?:Error: )?heartbeat (\S+): issue already claimed by (.+?)\s*$/gm
 
-const SAFE_WORD = /^[A-Za-z0-9][A-Za-z0-9._\/:@+=-]*$/
+/** The JSON strings a `"error": "..."` member holds, decoded. */
+function jsonErrors(output: string): string[] {
+  const errors: string[] = []
+  for (const [, literal] of output.matchAll(/"error"\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+    try {
+      const decoded: unknown = JSON.parse(literal as string)
+      if (typeof decoded === "string") errors.push(decoded)
+    } catch {
+      // not a JSON string: nothing to decode
+    }
+  }
+  return errors
+}
+
+const SAFE_WORD = /^[A-Za-z0-9._\/][A-Za-z0-9._\/:@+=-]*$/
 
 const shellWord = (word: string): string => (SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
+
+const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/
+
+/** Global flags of bd that take the next word, which `--flag=value` spells in one. */
+const GLOBAL_VALUE_FLAGS = new Set(["--actor", "--database", "--db", "-C", "--directory", "--dolt-auto-commit", "--mem-profile"])
+
+/** The global flags that choose the ledger, which the move must repeat. */
+const LEDGER_FLAGS = new Set(["--database", "--db", "-C", "--directory"])
+
+/** A refused command read as one plain `bd close` or `bd heartbeat`: what to repeat to reach the same ledger. */
+type RefusedCommand = { verb: string; words: string[]; ledger: { env: string[]; flags: string[] } }
+
+/**
+ * Read `command` as exactly one simple `bd <verb> ...` command with nothing around it: no other command, pipe,
+ * substitution or wrapper. The ledger it chose is the `BEADS_DIR=` prefix and the `--db`, `--database`, `-C`,
+ * `--directory` and `--global` flags. `undefined` when it is anything else, or when it chose its ledger or its
+ * actor in a way that cannot be copied: an expansion, an `--actor` flag or a `BEADS_ACTOR`/`BD_ACTOR`/other
+ * `BEADS_*`/`BD_*` prefix.
+ */
+function refusedCommand(command: string): RefusedCommand | undefined {
+  const scan = scanShell(command)
+  if (!scan.complete || scan.substitutions.length > 0 || scan.items.length !== 1) return undefined
+  const item = scan.items[0]
+  if (item === undefined || item.kind !== "command" || item.hereDocuments.length > 0) return undefined
+  const words = item.words
+  const env: string[] = []
+  let at = 0
+  while (at < words.length && ASSIGNMENT_WORD.test(command.slice(words[at]?.start, words[at]?.end))) {
+    const word = words[at] as ShellWord
+    const name = word.value.slice(0, word.value.indexOf("="))
+    if (name === "BEADS_DIR") {
+      if (word.expands) return undefined
+      env.push(`BEADS_DIR=${shellWord(word.value.slice("BEADS_DIR=".length))}`)
+    } else if (name.startsWith("BEADS_") || name.startsWith("BD_")) return undefined
+    at++
+  }
+  const program = words[at]
+  if (program === undefined || program.quoted || program.value !== "bd") return undefined
+  at++
+  const flags: string[] = []
+  while (at < words.length && words[at]?.value.startsWith("-") === true) {
+    const flag = words[at] as ShellWord
+    const [name = ""] = flag.value.split("=", 1)
+    const joined = flag.value.includes("=")
+    const value = joined ? undefined : words[at + 1]
+    if (name === "--actor" || (name.startsWith("--dolt-") && name !== "--dolt-auto-commit")) return undefined
+    if (LEDGER_FLAGS.has(name)) {
+      if (flag.expands || (joined ? false : value === undefined || value.expands)) return undefined
+      flags.push(joined ? `${name}=${shellWord(flag.value.slice(name.length + 1))}` : `${name} ${shellWord((value as ShellWord).value)}`)
+    } else if (name === "--global") flags.push(name)
+    at += GLOBAL_VALUE_FLAGS.has(name) && !joined ? 2 : 1
+  }
+  const verb = words[at]
+  if (verb === undefined || verb.quoted) return undefined
+  return { verb: verb.value, words: words.slice(at + 1).map((word) => word.value), ledger: { env, flags } }
+}
 
 /**
  * What to show the agent when `bd close` or `bd heartbeat` refused a bead held by this session's own
  * legacy actor (`legacyActor(actor, host)`): the guarded command that moves the claim, and what to do
- * with it. `output` is what the shell printed, `actor` the `BD_ACTOR` the command ran under. Any other
- * holder, any other refusal and a `close` refusal naming another caller give `undefined`: bd's text
- * stands alone. Nothing here runs the command.
+ * with it. It needs all of:
+ * - `failed`: the command exited with an error;
+ * - `command`: exactly one plain `bd close` or `bd heartbeat` that names the refused bead, so a read-only
+ *   command that prints an old refusal gets nothing, and the move repeats its ledger selectors;
+ * - `output`: the refusal that names the whole holder as the legacy actor (and, for a close, this actor as
+ *   the caller). A heartbeat refusal does not name the caller, so a command that chose its own actor gets
+ *   nothing.
+ * Anything else leaves bd's text alone. Nothing here runs the command.
  */
-export function legacyReassignHint(output: string, actor: string | undefined, host: string = actorHost()): string | undefined {
-  if (actor === undefined || actor === "") return undefined
-  const legacy = legacyActor(actor, host)
+export function legacyReassignHint(input: {
+  command: string
+  output: string
+  failed: boolean
+  actor: string | undefined
+  host?: string
+}): string | undefined {
+  const { command, output, failed, actor } = input
+  if (!failed || actor === undefined || actor === "") return undefined
+  const legacy = legacyActor(actor, input.host ?? actorHost())
   if (legacy === undefined) return undefined
+  const refused = refusedCommand(command)
+  if (refused === undefined || (refused.verb !== "close" && refused.verb !== "heartbeat")) return undefined
   const ids = new Set<string>()
-  for (const [, id, holder, caller] of output.matchAll(CLOSE_REFUSAL))
-    if (id !== undefined && holder === legacy && caller === actor) ids.add(id)
-  for (const [, id, holder] of output.matchAll(HEARTBEAT_REFUSAL)) if (id !== undefined && holder === legacy) ids.add(id)
+  const named = (id: string | undefined): id is string => id !== undefined && refused.words.includes(id)
+  if (refused.verb === "close")
+    for (const [, id, holder, caller] of output.matchAll(CLOSE_REFUSAL)) {
+      if (named(id) && holder === legacy && caller === actor) ids.add(id)
+    }
+  else
+    for (const text of [...jsonErrors(output), output])
+      for (const [, id, holder] of text.matchAll(HEARTBEAT_REFUSAL)) if (named(id) && holder === legacy) ids.add(id)
   if (ids.size === 0) return undefined
+  const bd = [...refused.ledger.env, "bd", ...refused.ledger.flags].join(" ")
   const commands = [...ids].map(
-    (id) => `bd update ${shellWord(id)} -a ${shellWord(actor)} --if-assignee ${shellWord(legacy)} --if-status in_progress`,
+    (id) => `${bd} update ${shellWord(id)} -a ${shellWord(actor)} --if-assignee ${shellWord(legacy)} --if-status in_progress`,
   )
   return `${commands.join("\n")}\nThis claim was made by this session before actors named the host. Run the command above to move it, then retry. Do not work around this with a different BD_ACTOR; ask the user for permission if you are unsure.`
 }

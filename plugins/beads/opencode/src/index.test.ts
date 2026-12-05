@@ -935,6 +935,23 @@ fi
     await cleanup()
   })
 
+  test("adds no reassign to a successful command or a read that prints a refusal, and repeats the ledger of the refused one", async () => {
+    const { fake, cleanup } = await start(scratch())
+    const legacy = "opencode/ses_root/general/ses_child"
+    const refusal = `cannot close proj-1: assignee is "${legacy}", actor is "${GENERATED}"; reclaim or use --force to override`
+    const run = async (command: string, exit: number, id: string) => {
+      const before = shellCall(command, "ses_child", id)
+      await fake.fire.tool("execute.before", before)
+      return String((await fake.fire.tool("execute.after", completed(before, refusal, exit))).result.content)
+    }
+    expect(await run("bd close proj-1", 0, "c1")).toBe(refusal)
+    expect(await run("bd show proj-1", 1, "c2")).toBe(refusal)
+    expect(await run("bd --db /a/.beads close proj-1", 1, "c3")).toContain(
+      `bd --db /a/.beads update proj-1 -a ${GENERATED} --if-assignee ${legacy} --if-status in_progress`,
+    )
+    await cleanup()
+  })
+
   test("leaves bd's refusal alone when another actor holds the bead", async () => {
     const { fake, cleanup } = await start(scratch())
     const before = shellCall("bd close proj-1 --reason done", "ses_child")

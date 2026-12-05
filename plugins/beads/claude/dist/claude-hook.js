@@ -6,36 +6,6 @@ import { appendFileSync } from "fs";
 
 // lib/src/beads-host.ts
 import { hostname as osHostname } from "os";
-function gateEnabled(options, gate) {
-  const gates = options?.gates;
-  if (gates === null || typeof gates !== "object")
-    return true;
-  const value = gates[gate];
-  if (value === false)
-    return false;
-  if (value !== null && typeof value === "object")
-    return value.enabled !== false;
-  return true;
-}
-var HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-function actorHost(env = process.env, hostname = osHostname) {
-  const clean = (value) => {
-    const label = value?.trim().replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64);
-    return label !== undefined && HOST_SEGMENT.test(label) ? label : undefined;
-  };
-  let short;
-  try {
-    short = clean(hostname().split(".")[0]);
-  } catch {
-    short = undefined;
-  }
-  return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
-}
-
-// plugins/beads/opencode/src/gate-admission.ts
-import { randomUUID } from "crypto";
-import { existsSync as existsSync2, realpathSync as realpathSync3, statSync as statSync4 } from "fs";
-import { dirname as dirname3, join as join3, resolve as resolve4 } from "path";
 
 // lib/src/shell-tokenizer.ts
 var SEPARATORS = new Set([";", "&", "|", "(", ")", `
@@ -962,6 +932,40 @@ function parsedInvocations(parsed, executable, booleanFlags = []) {
     found.push(...parsedInvocations(child, executable, booleanFlags));
   return found;
 }
+
+// lib/src/beads-host.ts
+function gateEnabled(options, gate) {
+  const gates = options?.gates;
+  if (gates === null || typeof gates !== "object")
+    return true;
+  const value = gates[gate];
+  if (value === false)
+    return false;
+  if (value !== null && typeof value === "object")
+    return value.enabled !== false;
+  return true;
+}
+var HOST_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function actorHost(env = process.env, hostname = osHostname) {
+  const clean = (value) => {
+    const label = value?.trim().replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64);
+    return label !== undefined && HOST_SEGMENT.test(label) ? label : undefined;
+  };
+  let short;
+  try {
+    short = clean(hostname().split(".")[0]);
+  } catch {
+    short = undefined;
+  }
+  return clean(env.BEADS_NODE_ID) ?? clean(process.env.BEADS_NODE_ID) ?? short ?? "unknown";
+}
+var GLOBAL_VALUE_FLAGS = new Set(["--actor", "--database", "--db", "-C", "--directory", "--dolt-auto-commit", "--mem-profile"]);
+var LEDGER_FLAGS = new Set(["--database", "--db", "-C", "--directory"]);
+
+// plugins/beads/opencode/src/gate-admission.ts
+import { randomUUID } from "crypto";
+import { existsSync as existsSync2, realpathSync as realpathSync3, statSync as statSync4 } from "fs";
+import { dirname as dirname3, join as join3, resolve as resolve4 } from "path";
 
 // lib/src/beads-shell.ts
 var BD_NO_VALUE_FLAGS = ["--global", "--claim", "--force", "--json"];
@@ -3487,7 +3491,7 @@ var BINARY_MAGICS = [
   [127, 69, 76, 70]
 ];
 var SAMPLE_BYTES = 4096;
-var GLOBAL_VALUE_FLAGS = new Set([
+var GLOBAL_VALUE_FLAGS2 = new Set([
   "--actor",
   "--database",
   "--db",
@@ -3553,7 +3557,7 @@ function initVerbIndex(words) {
       return flag === "init" ? index : undefined;
     if (flag === "--")
       return;
-    if (GLOBAL_VALUE_FLAGS.has(flag) && !flag.includes("="))
+    if (GLOBAL_VALUE_FLAGS2.has(flag) && !flag.includes("="))
       index++;
     index++;
   }

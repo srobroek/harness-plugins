@@ -1089,25 +1089,95 @@ function legacyActor(actor, host = actorHost()) {
   return [harness, ...rest].join("/");
 }
 var CLOSE_REFUSAL = /cannot close (\S+): assignee is "([^"]*)", actor is "([^"]*)"/g;
-var HEARTBEAT_REFUSAL = /heartbeat (\S+): issue already claimed by (\S+)/g;
-var SAFE_WORD = /^[A-Za-z0-9][A-Za-z0-9._\/:@+=-]*$/;
+var HEARTBEAT_REFUSAL = /^(?:Error: )?heartbeat (\S+): issue already claimed by (.+?)\s*$/gm;
+function jsonErrors(output) {
+  const errors = [];
+  for (const [, literal] of output.matchAll(/"error"\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+    try {
+      const decoded = JSON.parse(literal);
+      if (typeof decoded === "string")
+        errors.push(decoded);
+    } catch {}
+  }
+  return errors;
+}
+var SAFE_WORD = /^[A-Za-z0-9._\/][A-Za-z0-9._\/:@+=-]*$/;
 var shellWord = (word) => SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
-function legacyReassignHint(output, actor, host = actorHost()) {
-  if (actor === undefined || actor === "")
+var ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*=/;
+var GLOBAL_VALUE_FLAGS = new Set(["--actor", "--database", "--db", "-C", "--directory", "--dolt-auto-commit", "--mem-profile"]);
+var LEDGER_FLAGS = new Set(["--database", "--db", "-C", "--directory"]);
+function refusedCommand(command) {
+  const scan = scanShell(command);
+  if (!scan.complete || scan.substitutions.length > 0 || scan.items.length !== 1)
     return;
-  const legacy = legacyActor(actor, host);
+  const item = scan.items[0];
+  if (item === undefined || item.kind !== "command" || item.hereDocuments.length > 0)
+    return;
+  const words = item.words;
+  const env = [];
+  let at = 0;
+  while (at < words.length && ASSIGNMENT_WORD.test(command.slice(words[at]?.start, words[at]?.end))) {
+    const word = words[at];
+    const name = word.value.slice(0, word.value.indexOf("="));
+    if (name === "BEADS_DIR") {
+      if (word.expands)
+        return;
+      env.push(`BEADS_DIR=${shellWord(word.value.slice("BEADS_DIR=".length))}`);
+    } else if (name.startsWith("BEADS_") || name.startsWith("BD_"))
+      return;
+    at++;
+  }
+  const program = words[at];
+  if (program === undefined || program.quoted || program.value !== "bd")
+    return;
+  at++;
+  const flags = [];
+  while (at < words.length && words[at]?.value.startsWith("-") === true) {
+    const flag = words[at];
+    const [name = ""] = flag.value.split("=", 1);
+    const joined = flag.value.includes("=");
+    const value = joined ? undefined : words[at + 1];
+    if (name === "--actor" || name.startsWith("--dolt-") && name !== "--dolt-auto-commit")
+      return;
+    if (LEDGER_FLAGS.has(name)) {
+      if (flag.expands || (joined ? false : value === undefined || value.expands))
+        return;
+      flags.push(joined ? `${name}=${shellWord(flag.value.slice(name.length + 1))}` : `${name} ${shellWord(value.value)}`);
+    } else if (name === "--global")
+      flags.push(name);
+    at += GLOBAL_VALUE_FLAGS.has(name) && !joined ? 2 : 1;
+  }
+  const verb = words[at];
+  if (verb === undefined || verb.quoted)
+    return;
+  return { verb: verb.value, words: words.slice(at + 1).map((word) => word.value), ledger: { env, flags } };
+}
+function legacyReassignHint(input) {
+  const { command, output, failed, actor } = input;
+  if (!failed || actor === undefined || actor === "")
+    return;
+  const legacy = legacyActor(actor, input.host ?? actorHost());
   if (legacy === undefined)
     return;
+  const refused = refusedCommand(command);
+  if (refused === undefined || refused.verb !== "close" && refused.verb !== "heartbeat")
+    return;
   const ids = new Set;
-  for (const [, id, holder, caller] of output.matchAll(CLOSE_REFUSAL))
-    if (id !== undefined && holder === legacy && caller === actor)
-      ids.add(id);
-  for (const [, id, holder] of output.matchAll(HEARTBEAT_REFUSAL))
-    if (id !== undefined && holder === legacy)
-      ids.add(id);
+  const named = (id) => id !== undefined && refused.words.includes(id);
+  if (refused.verb === "close")
+    for (const [, id, holder, caller] of output.matchAll(CLOSE_REFUSAL)) {
+      if (named(id) && holder === legacy && caller === actor)
+        ids.add(id);
+    }
+  else
+    for (const text of [...jsonErrors(output), output])
+      for (const [, id, holder] of text.matchAll(HEARTBEAT_REFUSAL))
+        if (named(id) && holder === legacy)
+          ids.add(id);
   if (ids.size === 0)
     return;
-  const commands = [...ids].map((id) => `bd update ${shellWord(id)} -a ${shellWord(actor)} --if-assignee ${shellWord(legacy)} --if-status in_progress`);
+  const bd = [...refused.ledger.env, "bd", ...refused.ledger.flags].join(" ");
+  const commands = [...ids].map((id) => `${bd} update ${shellWord(id)} -a ${shellWord(actor)} --if-assignee ${shellWord(legacy)} --if-status in_progress`);
   return `${commands.join(`
 `)}
 This claim was made by this session before actors named the host. Run the command above to move it, then retry. Do not work around this with a different BD_ACTOR; ask the user for permission if you are unsure.`;
@@ -5824,7 +5894,7 @@ var BINARY_MAGICS = [
   [127, 69, 76, 70]
 ];
 var SAMPLE_BYTES = 4096;
-var GLOBAL_VALUE_FLAGS = new Set([
+var GLOBAL_VALUE_FLAGS2 = new Set([
   "--actor",
   "--database",
   "--db",
@@ -5890,7 +5960,7 @@ function initVerbIndex(words) {
       return flag === "init" ? index : undefined;
     if (flag === "--")
       return;
-    if (GLOBAL_VALUE_FLAGS.has(flag) && !flag.includes("="))
+    if (GLOBAL_VALUE_FLAGS2.has(flag) && !flag.includes("="))
       index++;
     index++;
   }
@@ -7807,7 +7877,14 @@ async function setupBeads(ctx, deps = {}) {
         }
       }
       const own = actorEnvironment(pinnedEnvironment(call.cwd, baseEnv(), cachedPinFor), call.injected);
-      const reassign = legacyReassignHint(output, own.BEADS_ACTOR ?? own.BD_ACTOR, actorHost(baseEnv()));
+      const exit = shellExit(result);
+      const reassign = legacyReassignHint({
+        command: call.command,
+        output,
+        failed: exit !== undefined && exit !== 0,
+        actor: own.BEADS_ACTOR ?? own.BD_ACTOR,
+        host: actorHost(baseEnv())
+      });
       if (reassign !== undefined)
         advisories.push(reassign);
       if (on("beads-claim-tracking") && isMutatingBdCommand(call.command) && shellExit(result) !== 0) {

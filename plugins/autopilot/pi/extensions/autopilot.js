@@ -342,6 +342,9 @@ function tokenize(segment) {
   }));
 }
 var INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+// lib/src/beads-host.ts
+var GLOBAL_VALUE_FLAGS = new Set(["--actor", "--database", "--db", "-C", "--directory", "--dolt-auto-commit", "--mem-profile"]);
+var LEDGER_FLAGS = new Set(["--database", "--db", "-C", "--directory"]);
 // lib/src/bd-actor-gate.ts
 var VALUE_FLAGS = new Set([
   "--actor",

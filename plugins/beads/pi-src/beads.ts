@@ -139,7 +139,7 @@ function isInside(file: string, directory: string): boolean {
   return relation !== "" && !relation.startsWith("..") && !isAbsolute(relation)
 }
 
-type Pending = { advisories: string[] }
+type Pending = { command: string; advisories: string[] }
 
 export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
   const now = deps.now ?? Date.now
@@ -246,7 +246,7 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     })
     if (decision.kind === "block") return { block: true, reason: `${decision.cause}; ${decision.resolution}. (beads gate ${decision.gate})` }
     input.command = [...selectionExports(selection), decision.command].join("\n")
-    pending.set(callID, { advisories: decision.advisories })
+    pending.set(callID, { command, advisories: decision.advisories })
     return undefined
   }
 
@@ -302,7 +302,13 @@ export function setupBeadsPi(pi: ExtensionAPI, deps: BeadsPiDeps = {}): void {
     const output = event.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
     const contention = contentionAdvisory(output)
     const env = deps.env ?? process.env
-    const reassign = legacyReassignHint(output, identityOf(ctx).actor, actorHost(env))
+    const reassign = legacyReassignHint({
+      command: call.command,
+      output,
+      failed: event.isError === true,
+      actor: identityOf(ctx).actor,
+      host: actorHost(env),
+    })
     const advisories = [...call.advisories, ...(contention === undefined ? [] : [contention]), ...(reassign === undefined ? [] : [reassign])]
     if (advisories.length === 0) return undefined
     return { content: [...event.content, { type: "text" as const, text: advisories.join("\n\n") }] }

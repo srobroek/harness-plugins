@@ -251,31 +251,42 @@ describe("bash decision", () => {
 })
 
 describe("a refused close or heartbeat over this session's pre-host actor", () => {
-  const result = async (text: string) => {
+  const result = async (command: string, text: string, isError = true) => {
     const { bash, emit } = setup()
-    const { id } = await bash("bd close proj-1")
+    const { id } = await bash(command)
     return (await emit(
       "tool_result",
-      { type: "tool_result", toolName: "bash", toolCallId: id, input: {}, content: [{ type: "text", text }] },
+      { type: "tool_result", toolName: "bash", toolCallId: id, input: {}, isError, content: [{ type: "text", text }] },
       ctxFor(ROOT),
     )) as { content: Array<{ text: string }> } | undefined
   }
+  const move = (bd = "bd") => `${bd} update proj-1 -a pi/testhost/root --if-assignee pi/root --if-status in_progress\n`
+  const closeRefusal = (holder: string) =>
+    `cannot close proj-1: assignee is "${holder}", actor is "pi/testhost/root"; reclaim or use --force to override`
 
   test("a close refusal shows the guarded move", async () => {
-    const refusal = 'cannot close proj-1: assignee is "pi/root", actor is "pi/testhost/root"; reclaim or use --force to override'
-    const content = (await result(refusal))?.content
+    const refusal = closeRefusal("pi/root")
+    const content = (await result("bd close proj-1", refusal))?.content
     expect(content?.[0]?.text).toBe(refusal)
-    expect(content?.[1]?.text).toStartWith("bd update proj-1 -a pi/testhost/root --if-assignee pi/root --if-status in_progress\n")
+    expect(content?.[1]?.text).toStartWith(move())
     expect(content?.[1]?.text).toContain("This claim was made by this session before actors named the host.")
   })
 
-  test("a heartbeat refusal shows the guarded move", async () => {
-    const content = (await result("Error: heartbeat proj-1: issue already claimed by pi/root"))?.content
-    expect(content?.[1]?.text).toStartWith("bd update proj-1 -a pi/testhost/root --if-assignee pi/root --if-status in_progress\n")
+  test("a heartbeat refusal shows the guarded move, repeating the ledger of the refused command", async () => {
+    const refusal = "Error: heartbeat proj-1: issue already claimed by pi/root"
+    expect((await result("bd heartbeat proj-1", refusal))?.content?.[1]?.text).toStartWith(move())
+    expect((await result("bd --db /a/.beads heartbeat proj-1", refusal))?.content?.[1]?.text).toStartWith(move("bd --db /a/.beads"))
   })
 
   test("another holder's refusal is left as bd printed it", async () => {
-    expect(await result('cannot close proj-1: assignee is "pi/other", actor is "pi/testhost/root"; reclaim or use --force to override')).toBeUndefined()
+    expect(await result("bd close proj-1", closeRefusal("pi/other"))).toBeUndefined()
+    expect(await result("bd heartbeat proj-1", "Error: heartbeat proj-1: issue already claimed by pi/root backup")).toBeUndefined()
+  })
+
+  test("a command that succeeded or only reads gets no hint, even when it prints a refusal", async () => {
+    expect(await result("bd close proj-1", closeRefusal("pi/root"), false)).toBeUndefined()
+    expect(await result("cat refusal.txt", closeRefusal("pi/root"))).toBeUndefined()
+    expect(await result("bd show proj-1", closeRefusal("pi/root"))).toBeUndefined()
   })
 })
 
