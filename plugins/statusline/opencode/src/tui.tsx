@@ -12,6 +12,7 @@ import {
   type SegmentInput,
   separators,
   type Tone,
+  usesGit,
 } from "./format.ts"
 
 type Context = Plugin.Context
@@ -36,14 +37,18 @@ function Bar(props: { context: Context; options: Options; sessionID: string }) {
       ?.find((m) => m.providerID === ref.providerID && (m.modelID === ref.modelID || m.id === ref.modelID))
   })
   const vcs = createMemo(() => ctx.data.location.vcs.info(session()?.location))
+  // A layout without git never shows the status, so it neither fetches it nor listens for changes to it.
+  const wantsGit = usesGit(props.options)
   const [dirty, { refetch }] = createResource(
-    () => session()?.location.directory,
+    () => (wantsGit ? session()?.location.directory : undefined),
     async (directory) => (await ctx.client.vcs.status({ location: { directory } })).data.length,
   )
-  const stops = [
-    ctx.data.on("session.execution.succeeded", () => void refetch()),
-    ctx.data.on("vcs.branch.updated", () => void refetch()),
-  ]
+  const stops = wantsGit
+    ? [
+        ctx.data.on("session.execution.succeeded", () => void refetch()),
+        ctx.data.on("vcs.branch.updated", () => void refetch()),
+      ]
+    : []
   onCleanup(() => {
     for (const stop of stops) stop()
   })
