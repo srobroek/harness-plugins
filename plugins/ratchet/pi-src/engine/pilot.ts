@@ -44,7 +44,6 @@ export type PilotTableInput = {
   /** Cases the held-out test split would hold for each preset that splits (0 when none). */
   presets: readonly PilotPreset[]
   maxRounds: number
-  concurrency: number
   /** Batch mode runs one command launch per arm and rep for all cases; otherwise one per case, arm and rep. */
   batch: boolean
   /** Wall time of one command launch. In batch mode that is the whole batch. */
@@ -109,7 +108,9 @@ export function pilotTable(input: PilotTableInput): PresetRow[] {
     const arms = armsPerRound({ interleave: knobs.interleave, remeasureBaseline: knobs.baselineRemeasureEvery !== null, parentIsBaseline: false })
     const rows = executionsPerRound(knobs.reps, input.caseCount, arms)
     const executions = input.batch ? executionsPerRound(knobs.reps, 1, arms) : rows
-    const roundSeconds = (executions * input.wallPerExecutionS) / Math.max(1, knobs.concurrency)
+    // The controller pins every arm to a commit, and the runner reads a pinned worktree one execution at a time,
+    // so the launches of a round run one after another whatever `knobs.concurrency` says.
+    const roundSeconds = executions * input.wallPerExecutionS
     const base = {
       preset: name,
       reps: knobs.reps,
