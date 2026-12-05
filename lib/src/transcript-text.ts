@@ -33,7 +33,8 @@ const SECRETS: readonly RegExp[] = [
   /\bsk-[\w-]{20,}/g,
   /\bxox[abp]-[\w-]{10,}/g,
   /\bBearer\s+\S{20,}/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/g,
+  // A whole PEM/PGP private block. No END (text clipped earlier) masks to the end of the field.
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
 ]
 
 /** Replace obvious credentials with `[redacted]`. */

@@ -129,7 +129,7 @@ var SECRETS = [
   /\bsk-[\w-]{20,}/g,
   /\bxox[abp]-[\w-]{10,}/g,
   /\bBearer\s+\S{20,}/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/g
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g
 ];
 function redactSecrets(text) {
   let out = text;

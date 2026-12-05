@@ -249,6 +249,44 @@ describe("seance_read", () => {
     await cleanup()
   })
 
+  test("a PEM body past char 240 of a tool result is never returned and never matchable", async () => {
+    const base = fixture()
+    const pem = `${"line ".repeat(100)}\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAPEMBODYSECRET\n-----END RSA PRIVATE KEY-----\nafter`
+    const { execute, cleanup } = await setup({
+      ...base,
+      sessions: [...(base.sessions ?? []), session("ses_pem", { title: "Pem" })],
+      messages: { ...base.messages, ses_pem: [user("run"), assistant(call("shell", { command: "cat key" }, pem)), idle()] },
+    })
+    const found = await execute({ session: "ses_pem", match: "PEMBODYSECRET" }, context)
+    expect(found.metadata.shown).toBe(0)
+    expect(found.content).toContain("No turn matches.")
+    const shown = await execute({ session: "ses_pem", match: "line line" }, context)
+    expect(shown.metadata.shown).toBe(1)
+    expect(shown.content).not.toContain("PEMBODYSECRET")
+    expect(shown.content).not.toContain("END RSA")
+    await cleanup()
+  })
+
+  test("a PEM BEGIN without END masks to the end of the field", async () => {
+    const base = fixture()
+    const { execute, cleanup } = await setup({
+      ...base,
+      sessions: [...(base.sessions ?? []), session("ses_pem2", { title: "Pem2" })],
+      messages: {
+        ...base.messages,
+        ses_pem2: [user("go"), assistant(text("head -----BEGIN OPENSSH PRIVATE KEY-----\nCLIPPEDBODY tail words")), idle()],
+      },
+    })
+    const body = await execute({ session: "ses_pem2", match: "CLIPPEDBODY" }, context)
+    expect(body.metadata.shown).toBe(0)
+    const tail = await execute({ session: "ses_pem2", match: "tail words" }, context)
+    expect(tail.metadata.shown).toBe(0)
+    const head = await execute({ session: "ses_pem2", match: "head" }, context)
+    expect(head.metadata.shown).toBe(1)
+    expect(head.content).not.toContain("CLIPPEDBODY")
+    await cleanup()
+  })
+
   test("max_chars 1000 keeps an escaped excerpt whole with markup-heavy content", async () => {
     const base = fixture()
     const heavy = "<a><b><c><d><e><f><g><h>".repeat(30)
