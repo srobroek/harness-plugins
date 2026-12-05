@@ -244,6 +244,7 @@ case "$1" in
     d="$HOME/term-$(last "$@")"
     case "$(raw "$@")" in */*) ;; *) [ -f "$HOME/getfail" ] && { printf '{"error":"unreachable"}'; exit 1; }; printf '{"address":"builder/%s","state":"live"}' "$(last "$@")"; exit 0 ;; esac
     [ -f "$HOME/getsleep" ] && sleep "$(cat "$HOME/getsleep")"
+    if [ -f "$HOME/getsleeponce" ] && [ ! -f "$HOME/getslept" ]; then touch "$HOME/getslept"; sleep "$(cat "$HOME/getsleeponce")"; fi
     if [ -f "$d/killed" ]; then printf '{"state":"finished","exit_code":null,"reason":"killed"}'
     elif [ -f "$d/code" ]; then printf '{"state":"finished","exit_code":%s,"reason":"exited"}' "$(cat "$d/code")"
     else printf '{"state":"live","exit_code":null}'; fi ;;
@@ -474,13 +475,12 @@ esac
     await withStub(
       async (transport) => {
         const result = await transport.run("sleep 3", [], { timeoutMs: 500, long: true })
-        // The poll ends at the 500 ms deadline, but cleanup's own `get` (not bound by the deadline) also
-        // sleeps 3 s in this stub, so ~3.5 s is expected. The bound proves the poll did not wait out the
-        // 30 s per-call timeout, with room for a loaded machine.
+        // Only the first `get` (the poll) hangs, for 20 s; cleanup's own gets answer at once. A poll bound
+        // by the 500 ms deadline ends well under 10 s; one bound only by the 30 s per-call timeout takes 20 s.
         expect(Date.now() - started).toBeLessThan(10_000)
         expect(result.error).toMatch(/^timed out after 500 ms/)
       },
-      { getsleep: "3" },
+      { getsleeponce: "20" },
     )
   })
 
