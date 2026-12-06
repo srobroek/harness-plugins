@@ -97,7 +97,7 @@
       "datasourceTemplate": "npm"
     },
     {
-      "description": "The vendored impeccable skill release (scripts/vendor-impeccable.ts). A bump PR changes only the constant; the pack is re-vendored with bun scripts/vendor-impeccable.ts <version> --approve <sha256>.",
+      "description": "The vendored impeccable skill release (scripts/vendor-impeccable.ts). A bump PR changes only the constant; renovate-regenerate re-vendors the pack in the PR.",
       "customType": "regex",
       "managerFilePatterns": [
         "/^scripts\\/vendor-impeccable\\.ts$/"
@@ -119,11 +119,13 @@
       "automerge": false
     },
     {
-      "description": "An impeccable bump re-vendors a third-party skill and engine launcher; a person reviews the vendored diff, so it never automerges.",
+      "description": "An impeccable bump re-vendors a third-party skill and engine launcher. renovate-regenerate re-vendors it in the PR; a person reviews the vendored diff, so it never automerges. fix(design) releases the design plugin.",
       "matchPackageNames": [
         "pbakaus/impeccable"
       ],
-      "automerge": false
+      "automerge": false,
+      "semanticCommitType": "fix",
+      "semanticCommitScope": "design"
     }
   ]
 }

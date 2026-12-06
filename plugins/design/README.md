@@ -77,8 +77,9 @@ in the script, `package.json` and this README, and runs `bun run build`. It fail
 upstream launcher no longer has the line its download guard is anchored to.
 
 Renovate watches the `skill-v*` tags and opens a pull request that moves `IMPECCABLE_VERSION`.
-That pull request fails `scripts/vendor-impeccable.test.ts` until someone runs the two commands
-above for the new version and pushes the result. It never merges on its own.
+The `renovate-regenerate` workflow then downloads that release and approves the sha256 of its
+own download. It re-vendors the pack and pushes the result to the pull request, which never
+merges on its own: read the vendored diff before you merge it.
 
 The vendored text stays as upstream wrote it, apart from the install paths, the listing
 description and the launchers' download guard. Changes to the skill's behavior go in an overrides page instead:

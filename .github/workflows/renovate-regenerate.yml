@@ -51,6 +51,16 @@ jobs:
           cache: false
       - if: steps.head.outputs.regenerate == 'true'
         run: bun install --frozen-lockfile
+      # A Renovate bump of IMPECCABLE_VERSION moves only the constant. Re-vendor that release here,
+      # approving the sha256 of this job's own download; the reviewer reads the vendored diff.
+      - name: Re-vendor an impeccable bump
+        if: steps.head.outputs.regenerate == 'true'
+        run: |
+          version=$(sed -n 's/^export const IMPECCABLE_VERSION = "\([0-9.]*\)"$/\1/p' scripts/vendor-impeccable.ts)
+          if [ -z "$version" ]; then echo 'no IMPECCABLE_VERSION in scripts/vendor-impeccable.ts' >&2; exit 1; fi
+          if jq -e --arg v "$version" 'has($v)' scripts/impeccable-pins.json > /dev/null; then exit 0; fi
+          sha=$(curl -fsSL "https://api.github.com/repos/pbakaus/impeccable/tarball/refs/tags/skill-v$version" | sha256sum | cut -d' ' -f1)
+          bun scripts/vendor-impeccable.ts "$version" --approve "$sha"
       - if: steps.head.outputs.regenerate == 'true'
         run: just build
       - if: steps.head.outputs.regenerate == 'true'
@@ -70,6 +80,7 @@ jobs:
           VALIDATE_MODE: build
         run: &validate-patch |
           python3 -I - << 'PY'
+          import json
           import os
           import pathlib
           import re
@@ -80,10 +91,24 @@ jobs:
           def git(*args):
               return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null", *args], env=git_env)
 
+          def impeccable_bump():
+              # HEAD pins IMPECCABLE_VERSION but has no approved sha256 for it: a Renovate bump
+              # the build job re-vendors. Read from git, so both jobs reach the same answer.
+              source = git("show", "HEAD:scripts/vendor-impeccable.ts").decode()
+              match = re.search(r'^export const IMPECCABLE_VERSION = "(\d+\.\d+\.\d+)"$', source, re.MULTILINE)
+              pins = json.loads(git("show", "HEAD:scripts/impeccable-pins.json"))
+              return match is not None and match.group(1) not in pins
+
+          vendoring = None
           def allowed(name):
+              global vendoring
               parts = name.split("/")
               if any(part in ("", ".", "..", ".git") or not re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in parts):
                   return False
+              if name in ("scripts/impeccable-pins.json", "plugins/design/package.json", "plugins/design/README.md") or name.startswith("plugins/design/common/skills/impeccable/"):
+                  if vendoring is None:
+                      vendoring = impeccable_bump()
+                  return vendoring
               if name == ".omp-plugin/marketplace.json":
                   return True
               if name in ("INVENTORY.md", "inventory.json", ".claude-plugin/marketplace.json"):
@@ -128,7 +153,11 @@ jobs:
               return False
 
           def copied_mode(name):
-              match = re.fullmatch(r"plugins/([^/]+)/(opencode|claude)/(skills|agents|formulas)/(.+)", name)
+              if name.startswith("plugins/design/common/skills/impeccable/"):
+                  # A re-vendored file keeps the mode HEAD gives it; a new executable is refused.
+                  entry = git("ls-tree", "HEAD", "--", name)
+                  return entry.split(b" ", 1)[0].decode() if entry else None
+              match = re.fullmatch(r"plugins/([^/]+)/(opencode|claude|pi|omp)/(skills|agents|formulas)/(.+)", name)
               if not match:
                   return None
               plugin, _, directory, rest = match.groups()
