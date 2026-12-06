@@ -1,0 +1,187 @@
+[
+ {
+  "command": "uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "uv sync --locked",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "env UV_PROJECT_ENVIRONMENT=x uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "env -u VIRTUAL_ENV uv sync --locked",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "FOO=1 command uv sync --locked",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "mise exec -- uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "cd sub && uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "true; uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "uv sync 2>&1",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "uv sync # note",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "perl -e 'use POSIX (); $t=shift; $p=fork; defined $p or do{print STDERR q{copy-ignored: fork failed: },$!,$/; exit 125}; if(!$p){setpgrp(0,0); exec @ARGV; print STDERR q{copy-ignored: cannot run }.$ARGV[0].q{: }.$!.$/; POSIX::_exit(127)} $SIG{ALRM}=sub{kill q{TERM},-$p; select undef,undef,undef,2; kill q{KILL},-$p; print STDERR q{copy-ignored: timed out after }.$t.q{s; killed its process group}.$/; exit 124}; alarm $t; waitpid $p,0; exit($?&127 ? 128+($?&127) : $?>>8)' 600 wt step copy-ignored --require-include",
+  "executable": "wt",
+  "words": [
+   "step",
+   "copy-ignored"
+  ],
+  "expected": true
+ },
+ {
+  "command": "uv \\\nsync --locked",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "X=.venv#dev uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "set -e # stop\nuv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "uv run x ';' sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "echo uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "printf '%s' uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "command -v uv && echo sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "echo uv; true sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "echo 'a;b' uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "# uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "true # uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": true
+ },
+ {
+  "command": "echo 'uv sync",
+  "executable": "uv",
+  "words": [
+   "sync"
+  ],
+  "expected": false
+ }
+]

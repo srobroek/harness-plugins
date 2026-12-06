@@ -2389,7 +2389,11 @@ function fnmatchCase(name, pattern) {
     } else
       source += char.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   }
-  return new RegExp(`^${source}$`, "s").test(name);
+  try {
+    return new RegExp(`^${source}$`, "s").test(name);
+  } catch {
+    return false;
+  }
 }
 function includeCoversDependency(pattern, dependency) {
   let normalized = pattern.trim();
@@ -2517,10 +2521,77 @@ async function effectiveHookCommands(ctx, root) {
   }
   return commands;
 }
+function simpleCommandWords(command) {
+  const commands = [[]];
+  let word = "";
+  let started = false;
+  let quote = "";
+  const flush = () => {
+    if (started)
+      commands[commands.length - 1]?.push(word);
+    word = "";
+    started = false;
+  };
+  for (let i = 0;i < command.length; i++) {
+    const ch = command[i];
+    const next = command[i + 1] ?? "";
+    if (quote === "'") {
+      if (ch === "'")
+        quote = "";
+      else
+        word += ch;
+    } else if (quote === '"') {
+      if (ch === '"')
+        quote = "";
+      else if (ch === "\\" && next !== "" && '$`"\\\n'.includes(next)) {
+        i++;
+        if (next !== `
+`)
+          word += next;
+      } else
+        word += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      started = true;
+    } else if (ch === "\\") {
+      if (next === "") {
+        word += ch;
+        started = true;
+      } else if (next === `
+`)
+        i++;
+      else {
+        word += next;
+        i++;
+        started = true;
+      }
+    } else if (ch === " " || ch === "\t" || ch === "\r")
+      flush();
+    else if (ch === "#" && !started) {
+      while (i + 1 < command.length && command[i + 1] !== `
+`)
+        i++;
+    } else if (ch === `
+` || ch === ";" || ch === "|" || ch === "&" && !"<>".includes(command[i - 1] ?? "x")) {
+      flush();
+      commands.push([]);
+    } else if ("()<>".includes(ch))
+      flush();
+    else {
+      word += ch;
+      started = true;
+    }
+  }
+  if (quote)
+    return;
+  flush();
+  return commands;
+}
 function hookRuns(command, executable, words) {
-  const tokens = shellWords(command);
-  if (tokens === undefined)
-    return false;
+  const accurate = simpleCommandWords(command)?.flat();
+  return [accurate, shellWords(command)].some((tokens) => tokens !== undefined && sequenceAfter(tokens, executable, words));
+}
+function sequenceAfter(tokens, executable, words) {
   return tokens.some((token, index) => token === executable && tokens.some((_word, offset) => offset > index && offset + words.length <= tokens.length && words.every((word, k) => tokens[offset + k] === word)));
 }
 function uvSyncNeeded(root) {
@@ -2563,18 +2634,76 @@ function provisioningHookBlock(needsCopy, needsUv) {
 `)}
 `;
 }
+function unusedKeys(lines, existing) {
+  let used;
+  try {
+    used = new Set(Object.keys(record(parse(existing)["post-start"]) ?? {}));
+  } catch {
+    return lines;
+  }
+  return lines.map((line) => {
+    const match = /^([A-Za-z0-9_-]+)( = .*)$/.exec(line);
+    if (!match)
+      return line;
+    let key = match[1];
+    for (let n = 2;used.has(key); n++)
+      key = `${match[1]}-${n}`;
+    used.add(key);
+    return `${key}${match[2]}`;
+  });
+}
+var SECTION_HEADER = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$/;
+function scanLine(line, open) {
+  let quote = open;
+  let i = 0;
+  while (i < line.length) {
+    if (quote) {
+      const end = line.indexOf(quote, i);
+      if (end < 0)
+        return quote;
+      i = end + 3;
+      quote = "";
+      continue;
+    }
+    const ch = line[i];
+    if (ch === "#")
+      return "";
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+      quote = line.slice(i, i + 3);
+      i += 3;
+    } else if (ch === '"' || ch === "'") {
+      i++;
+      while (i < line.length && line[i] !== ch)
+        i += ch === '"' && line[i] === "\\" ? 2 : 1;
+      i++;
+    } else
+      i++;
+  }
+  return quote;
+}
+function nextSectionOffset(text) {
+  let offset = 0;
+  let quote = "";
+  for (const line of text.split(/(?<=\n)/)) {
+    if (!quote && SECTION_HEADER.test(line.replace(/\r?\n$/, "")))
+      return offset;
+    quote = scanLine(line, quote);
+    offset += line.length;
+  }
+  return;
+}
 function appendProvisioningHook(existing, block) {
-  const table = /^[ \t]*\[post-start\][ \t]*$/m.exec(existing);
-  const array = /^[ \t]*\[\[post-start\]\][ \t]*$/m.test(existing);
+  const table = /^[ \t]*\[post-start\][ \t]*(?:#.*)?$/m.exec(existing);
+  const array = /^[ \t]*\[\[post-start\]\][ \t]*(?:#.*)?$/m.test(existing);
   const lines = block.split(`
 `).filter((line) => line && !line.startsWith("[post-start]"));
   if (table && !array) {
     const tableEnd = table.index + table[0].length;
     const rest = existing.slice(tableEnd);
-    const next = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*$/m.exec(rest);
-    let insertion = lines.map((line) => `${line}
+    const next = nextSectionOffset(rest);
+    let insertion = unusedKeys(lines, existing).map((line) => `${line}
 `).join("");
-    const position = tableEnd + (next ? next.index : rest.length);
+    const position = tableEnd + (next ?? rest.length);
     if (position && existing[position - 1] !== `
 `)
       insertion = `
@@ -2589,6 +2718,15 @@ ${insertion}`;
 
 `) ? "" : `
 `) + appended;
+}
+function misplacedKeys(existing, updated, block) {
+  if (!/^[ \t]*\[post-start\][ \t]*(?:#.*)?$/m.test(existing) || /^[ \t]*\[\[post-start\]\]/m.test(existing))
+    return [];
+  const keys = unusedKeys(block.split(`
+`).filter((line) => line && !line.startsWith("[post-start]")), existing).map((line) => /^([A-Za-z0-9_-]+) = /.exec(line)?.[1]).filter((key) => key !== undefined);
+  const section = parse(updated)["post-start"];
+  const present = section && typeof section === "object" ? section : {};
+  return keys.filter((key) => !(key in present));
 }
 async function checkProvisioningHook(ctx) {
   const root = await ctx.requireGitRoot();
@@ -2632,8 +2770,17 @@ async function fixProvisioningHook(ctx) {
           throw new Error(`cannot read ${path}: ${errorMessage(error)}`);
         }
       }
+      const updated = appendProvisioningHook(existing, block);
+      try {
+        parse(updated);
+      } catch (error) {
+        throw new Error(`${path} would not be valid TOML after the change, so it was left as it was: ${errorMessage(error)}`);
+      }
+      const misplaced = misplacedKeys(existing, updated, block);
+      if (misplaced.length > 0)
+        throw new Error(`${path}: the new keys ${misplaced.join(", ")} would not sit under [post-start], so it was left as it was`);
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, appendProvisioningHook(existing, block), "utf8");
+      writeFileSync(path, updated, "utf8");
     });
   } catch (error) {
     return result("fail", errorMessage(error), PROVISIONING_FIX);

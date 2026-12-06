@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -352,6 +353,42 @@ class PreflightRegressionTests(unittest.TestCase):
             self.assertEqual(result.status, "fail")
             self.assertIn('deps = "uv sync"', result.detail)
 
+    def test_hook_runs_skips_env_prefix(self) -> None:
+        self.assertTrue(preflight.hook_runs("env UV_PROJECT_ENVIRONMENT=.venv-custom uv sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("FOO=1 uv sync", "uv", ("sync",)))
+        # Lenient by design (as on main): a printed uv sync also counts.
+        self.assertTrue(preflight.hook_runs("echo uv sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-custom uv sync --locked", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("env -i --unset=X -C /tmp uv sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("UV_PROJECT_ENVIRONMENT=.venv-custom command uv sync --locked", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("mise exec -- uv sync", "uv", ("sync",)))
+
+    def test_hook_runs_shared_forms(self) -> None:
+        forms = json.loads(Path(__file__).with_name("hook-forms.json").read_text(encoding="utf-8"))
+        self.assertGreater(len(forms), 15)
+        for form in forms:
+            with self.subTest(command=form["command"]):
+                self.assertIs(
+                    preflight.hook_runs(form["command"], form["executable"], tuple(form["words"])), form["expected"]
+                )
+
+    def test_apply_leaves_env_prefixed_uv_sync_hook_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "pyproject.toml").write_text("[project]\nname = \"example\"\n", encoding="utf-8")
+            (root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+            home = root / "home"
+            config = root / ".config" / "wt.toml"
+            config.parent.mkdir(parents=True)
+            original = '[post-start]\ndeps = "env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT=.venv-custom uv sync --locked"\n'
+            config.write_text(original, encoding="utf-8")
+            context = FakeContext(root, ignored=())
+            output = io.StringIO()
+            with patch.object(preflight, "Context", return_value=context), patch.object(Path, "home", return_value=home), contextlib.redirect_stdout(output):
+                preflight.main(["--only", "provisioning-hook", "--apply", "--json"])
+            self.assertEqual(json.loads(output.getvalue())["checks"][0]["status"], "pass")
+            self.assertEqual(config.read_text(encoding="utf-8"), original)
+
     def test_provisioning_hook_accepts_pre_start_with_blocking_note(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -430,6 +467,83 @@ class PreflightRegressionTests(unittest.TestCase):
             with patch.object(Path, "home", return_value=home):
                 result = preflight.check_merge_evidence(context)
             self.assertEqual(result.status, "warn")
+
+    def test_audit_hook_runs_counts_provisioning(self) -> None:
+        self.assertTrue(preflight.hook_runs("cat <<'EOF'\n# Don't edit\nThis file's generated.\nEOF\nuv sync", "uv", ("sync",)))
+        # Lenient by design (as on main): a printed uv sync also counts.
+        self.assertTrue(preflight.hook_runs("echo uv sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("FOO=1 uv sync --frozen", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("make deps && uv sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs(preflight.PROVISIONING_COPY_COMMAND, "wt", ("step", "copy-ignored")))
+
+    def test_hook_runs_multiline_and_set_e(self) -> None:
+        self.assertTrue(preflight.hook_runs("set -e\nuv sync", "uv", ("sync",)))
+        self.assertTrue(preflight.hook_runs("set -e; uv sync", "uv", ("sync",)))
+        self.assertFalse(preflight.hook_runs('echo "a\nuv sync"', "uv", ("sync",)))
+
+    def test_hook_runs_comment_before_newline(self) -> None:
+        self.assertTrue(preflight.hook_runs("set -e # stop on failure\nuv sync", "uv", ("sync",)))
+        # Lenient by design (as on main): a commented uv sync also counts.
+        self.assertTrue(preflight.hook_runs("echo hi # uv sync", "uv", ("sync",)))
+
+    def test_apply_ignores_triple_quote_in_toml_comment(self) -> None:
+        original = '[post-start]\nlint = "make lint" # was """\n\n[other]\nx = 1\n'
+        status, text = self._apply(original, pyproject=True)
+        self.assertEqual(status, "pass")
+        parsed = tomllib.loads(text)
+        self.assertIn("deps", parsed["post-start"])
+        self.assertNotIn("deps", parsed["other"])
+
+    def test_apply_refuses_when_keys_land_outside_post_start(self) -> None:
+        original = '[post-start]\nlint = "make lint"\n\n[other]\nx = 1\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "wt.toml"
+            path.write_text(original, encoding="utf-8")
+            with (
+                patch.object(preflight, "_next_section_offset", return_value=None),
+                self.assertRaises(OSError),
+            ):
+                preflight.append_provisioning_hook_block(path, '[post-start]\ndeps = "x"\n')
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def _apply(self, original: str, pyproject: bool = False) -> tuple[str, str]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / ".config" / "wt.toml"
+            config.parent.mkdir(parents=True)
+            config.write_text(original, encoding="utf-8")
+            if pyproject:
+                (root / "pyproject.toml").write_text("[tool.uv]\n", encoding="utf-8")
+            with patch.object(Path, "home", return_value=root / "home"):
+                result = preflight.fix_provisioning_hook(FakeContext(root))
+            return result.status, config.read_text(encoding="utf-8")
+
+    def test_audit_apply_merges_into_header_with_comment(self) -> None:
+        status, text = self._apply('[post-start] # my hooks\nlint = "make lint"\n')
+        self.assertEqual(status, "pass")
+        self.assertEqual(text.count("[post-start]"), 1)
+        tomllib.loads(text)
+
+    def test_apply_ignores_section_line_in_multiline_string(self) -> None:
+        original = '[post-start]\nlint = """\n[example] # sample output\nmake lint\n"""\n\n[other]\nx = 1\n'
+        status, text = self._apply(original, pyproject=True)
+        self.assertEqual(status, "pass")
+        table = tomllib.loads(text)["post-start"]
+        self.assertEqual(table["lint"], "[example] # sample output\nmake lint\n")
+        self.assertIn("uv sync", table.values())
+
+    def test_audit_apply_picks_unused_key(self) -> None:
+        status, text = self._apply('[post-start]\ndeps = "make deps"\n', pyproject=True)
+        self.assertEqual(status, "pass")
+        table = tomllib.loads(text)["post-start"]
+        self.assertEqual(table["deps"], "make deps")
+        self.assertIn("uv sync", table.values())
+
+    def test_audit_apply_leaves_invalid_result_unchanged(self) -> None:
+        original = "[post-start\nbroken = \n"
+        status, text = self._apply(original)
+        self.assertEqual(status, "fail")
+        self.assertEqual(text, original)
 
 
 if __name__ == "__main__":

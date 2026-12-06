@@ -583,11 +583,97 @@ def effective_hook_commands(ctx: Context, root: Path) -> dict[str, list[str]]:
     return commands
 
 
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def simple_commands(command: str) -> list[list[str]] | None:
+    """The simple commands of `command` as lists of words, split the way a shell does.
+
+    Only an unquoted `&`, `|`, `;` or newline ends a command (a quoted ';' is a word, a backslash-newline is a
+    continuation), and only an unquoted `#` that starts a word begins a comment (`X=a#b` has none). Redirections
+    and parentheses end a word but not a command. None for an unterminated quote. Mirrors `simpleCommandWords`
+    in shared/preflight.ts.
+    """
+    commands: list[list[str]] = [[]]
+    word: list[str] = []
+    started = False
+    quote = ""
+    i = 0
+    n = len(command)
+
+    def flush() -> None:
+        nonlocal word, started
+        if started:
+            commands[-1].append("".join(word))
+        word = []
+        started = False
+
+    while i < n:
+        ch = command[i]
+        nxt = command[i + 1] if i + 1 < n else ""
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            else:
+                word.append(ch)
+        elif quote == '"':
+            if ch == '"':
+                quote = ""
+            elif ch == "\\" and nxt and nxt in '$`"\\\n':
+                i += 1
+                if nxt != "\n":
+                    word.append(nxt)
+            else:
+                word.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            started = True
+        elif ch == "\\":
+            if not nxt:
+                word.append(ch)
+                started = True
+            elif nxt == "\n":
+                i += 1
+            else:
+                i += 1
+                word.append(nxt)
+                started = True
+        elif ch in " \t\r":
+            flush()
+        elif ch == "#" and not started:
+            while i + 1 < n and command[i + 1] != "\n":
+                i += 1
+        elif ch in "\n;|" or (ch == "&" and (i == 0 or command[i - 1] not in "<>")):
+            flush()
+            commands.append([])
+        elif ch in "()<>":
+            flush()
+        else:
+            word.append(ch)
+            started = True
+        i += 1
+    if quote:
+        return None
+    flush()
+    return commands
+
+
 def hook_runs(command: str, executable: str, words: tuple[str, ...]) -> bool:
+    # As on main: the executable followed, anywhere later in the hook, by the words. A wrapper of any kind,
+    # `$(...)` or a later command can sit between them. Both main's shlex tokens and the shell-accurate ones
+    # are tried, so every hook main counted still counts (a heredoc body the new lexer misreads included).
+    candidates: list[list[str]] = []
+    simple = simple_commands(command)
+    if simple is not None:
+        candidates.append([word for command_words in simple for word in command_words])
     try:
-        tokens = shlex.split(command)
+        candidates.append(shlex.split(command))
     except ValueError:
-        return False
+        candidates.append([])  # main's tokens: an unterminated quote yields none
+    return any(_sequence_after(tokens, executable, words) for tokens in candidates)
+
+
+def _sequence_after(tokens: list[str], executable: str, words: tuple[str, ...]) -> bool:
     for index, token in enumerate(tokens):
         if token != executable:
             continue
@@ -647,18 +733,82 @@ def provisioning_hook_block(needs_copy: bool, needs_uv: bool) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _unused_keys(lines: list[str], existing: str) -> list[str]:
+    """`lines` (`key = value`) renamed where the existing [post-start] table already has the key."""
+    try:
+        table = tomllib.loads(existing).get("post-start")
+    except tomllib.TOMLDecodeError:
+        return lines
+    used = set(table) if isinstance(table, dict) else set()
+    out: list[str] = []
+    for line in lines:
+        match = re.match(r"^([A-Za-z0-9_-]+)( = .*)$", line)
+        if not match:
+            out.append(line)
+            continue
+        key, number = match.group(1), 2
+        while key in used:
+            key = f"{match.group(1)}-{number}"
+            number += 1
+        used.add(key)
+        out.append(f"{key}{match.group(2)}")
+    return out
+
+
+SECTION_HEADER = re.compile(r"^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$")
+
+
+def _scan_line(line: str, delimiter: str) -> str:
+    """The multiline-string delimiter still open after `line`; `#` comments and one-line strings are skipped."""
+    index = 0
+    while index < len(line):
+        if delimiter:
+            end = line.find(delimiter, index)
+            if end < 0:
+                return delimiter
+            index = end + 3
+            delimiter = ""
+            continue
+        char = line[index]
+        if char == "#":
+            return ""
+        if line.startswith(('"""', "'''"), index):
+            delimiter = line[index : index + 3]
+            index += 3
+        elif char in "\"'":
+            index += 1
+            while index < len(line) and line[index] != char:
+                index += 2 if char == '"' and line[index] == "\\" else 1
+            index += 1
+        else:
+            index += 1
+    return delimiter
+
+
+def _next_section_offset(text: str) -> int | None:
+    """Offset of the first table header line in `text` outside any multiline string."""
+    offset = 0
+    delimiter = ""
+    for line in text.splitlines(keepends=True):
+        if not delimiter and SECTION_HEADER.match(line.rstrip("\r\n")):
+            return offset
+        delimiter = _scan_line(line, delimiter)
+        offset += len(line)
+    return None
+
+
 def append_provisioning_hook_block(path: Path, block: str) -> None:
     try:
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
     except (OSError, UnicodeError) as error:
         raise OSError(f"cannot read {path}: {error}") from error
-    table = re.search(r"(?m)^[ \t]*\[post-start\][ \t]*$", existing)
-    array = re.search(r"(?m)^[ \t]*\[\[post-start\]\][ \t]*$", existing)
+    table = re.search(r"(?m)^[ \t]*\[post-start\][ \t]*(?:#.*)?$", existing)
+    array = re.search(r"(?m)^[ \t]*\[\[post-start\]\][ \t]*(?:#.*)?$", existing)
     lines = [line for line in block.splitlines() if line and not line.startswith("[post-start]")]
     if table and not array:
-        next_section = re.search(r"(?m)^[ \t]*\[\[?[^\]]+\]\]?[ \t]*$", existing[table.end() :])
-        insertion = "".join(f"{line}\n" for line in lines)
-        position = table.end() + (next_section.start() if next_section else len(existing[table.end() :]))
+        next_section = _next_section_offset(existing[table.end() :])
+        insertion = "".join(f"{line}\n" for line in _unused_keys(lines, existing))
+        position = table.end() + (next_section if next_section is not None else len(existing[table.end() :]))
         if position and existing[position - 1] != "\n":
             insertion = "\n" + insertion
         updated = existing[:position] + insertion + existing[position:]
@@ -666,6 +816,15 @@ def append_provisioning_hook_block(path: Path, block: str) -> None:
         append_block = block.replace("[post-start]", "[[post-start]]", 1) if array else block
         separator = "" if not existing else ("" if existing.endswith("\n") else "\n")
         updated = existing + separator + ("" if not existing or existing.endswith("\n\n") else "\n") + append_block
+    try:
+        parsed = tomllib.loads(updated)
+    except tomllib.TOMLDecodeError as error:
+        raise OSError(f"{path} would not be valid TOML after the change, so it was left as it was: {error}") from error
+    if table and not array:
+        keys = {m.group(1) for line in _unused_keys(lines, existing) if (m := re.match(r"^([A-Za-z0-9_-]+) = ", line))}
+        section = parsed.get("post-start")
+        if not isinstance(section, dict) or not keys <= set(section):
+            raise OSError(f"{path}: the new keys {sorted(keys)} would not sit under [post-start], so it was left as it was")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(updated, encoding="utf-8")
 

@@ -22,7 +22,7 @@ export const PROVISIONING_COPY_TIMEOUT_SECONDS = 600
  * group, kills the whole group on timeout (so `git` children die too), says so on stderr and exits 124. A command it
  * cannot exec prints an error and exits 127. It holds no double quote or backslash: the hook sits in a TOML string.
  */
-const PROVISIONING_COPY_WRAPPER =
+export const PROVISIONING_COPY_WRAPPER =
   "use POSIX (); $t=shift; $p=fork; defined $p or do{print STDERR q{copy-ignored: fork failed: },$!,$/; exit 125}; if(!$p){setpgrp(0,0); exec @ARGV; print STDERR q{copy-ignored: cannot run }.$ARGV[0].q{: }.$!.$/; POSIX::_exit(127)} $SIG{ALRM}=sub{kill q{TERM},-$p; select undef,undef,undef,2; kill q{KILL},-$p; print STDERR q{copy-ignored: timed out after }.$t.q{s; killed its process group}.$/; exit 124}; alarm $t; waitpid $p,0; exit($?&127 ? 128+($?&127) : $?>>8)"
 export const provisioningCopyCommand = (seconds: number): string =>
   `perl -e '${PROVISIONING_COPY_WRAPPER}' ${seconds} wt step copy-ignored --require-include`
@@ -490,7 +490,12 @@ export function fnmatchCase(name: string, pattern: string): boolean {
       }
     } else source += char.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")
   }
-  return new RegExp(`^${source}$`, "s").test(name)
+  try {
+    return new RegExp(`^${source}$`, "s").test(name)
+  } catch {
+    // A malformed range such as `[z-a]` matches nothing, as in Python.
+    return false
+  }
 }
 
 export function includeCoversDependency(pattern: string, dependency: string): boolean {
@@ -632,17 +637,82 @@ async function effectiveHookCommands(ctx: PreflightContext, root: string): Promi
   return commands
 }
 
-/** Whether `command` runs `executable` followed, anywhere later, by `words`. */
+/**
+ * The simple commands of `command` as lists of words, split the way a shell does: only an unquoted `&`, `|`, `;` or
+ * newline ends a command (a quoted `';'` is a word, a backslash-newline is a continuation), and only an unquoted
+ * `#` that starts a word begins a comment (`X=a#b` has none). Redirections and parentheses end a word but not a
+ * command. `undefined` for an unterminated quote. Mirrored by `simple_commands` in `preflight.py`.
+ */
+export function simpleCommandWords(command: string): string[][] | undefined {
+  const commands: string[][] = [[]]
+  let word = ""
+  let started = false
+  let quote = ""
+  const flush = (): void => {
+    if (started) commands[commands.length - 1]?.push(word)
+    word = ""
+    started = false
+  }
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i] as string
+    const next = command[i + 1] ?? ""
+    if (quote === "'") {
+      if (ch === "'") quote = ""
+      else word += ch
+    } else if (quote === '"') {
+      if (ch === '"') quote = ""
+      else if (ch === "\\" && next !== "" && '$`"\\\n'.includes(next)) {
+        i++
+        if (next !== "\n") word += next
+      } else word += ch
+    } else if (ch === "'" || ch === '"') {
+      quote = ch
+      started = true
+    } else if (ch === "\\") {
+      if (next === "") {
+        word += ch
+        started = true
+      } else if (next === "\n") i++
+      else {
+        word += next
+        i++
+        started = true
+      }
+    } else if (ch === " " || ch === "\t" || ch === "\r") flush()
+    else if (ch === "#" && !started) {
+      while (i + 1 < command.length && command[i + 1] !== "\n") i++
+    } else if (ch === "\n" || ch === ";" || ch === "|" || (ch === "&" && !"<>".includes(command[i - 1] ?? "x"))) {
+      flush()
+      commands.push([])
+    } else if ("()<>".includes(ch)) flush()
+    else {
+      word += ch
+      started = true
+    }
+  }
+  if (quote) return undefined
+  flush()
+  return commands
+}
+
+/**
+ * Whether a simple command of `command` runs `executable` followed, later in that command, by `words`. Any
+ * wrapper counts (`env -u X`, `command`, `mise exec --`, the copy wrapper), as before; a command that only
+ * prints its words (`echo uv sync`, `printf`, `command -v uv`) does not.
+ */
 export function hookRuns(command: string, executable: string, words: readonly string[]): boolean {
-  const tokens = shellWords(command)
-  if (tokens === undefined) return false
+  // As on main: the executable followed, anywhere later in the hook, by the words. A wrapper of any kind,
+  // `$(...)` or a later command can sit between them. Both main's tokens and the shell-accurate ones are
+  // tried, so every hook main counted still counts (a heredoc body the new lexer misreads included).
+  const accurate = simpleCommandWords(command)?.flat()
+  return [accurate, shellWords(command)].some((tokens) => tokens !== undefined && sequenceAfter(tokens, executable, words))
+}
+
+function sequenceAfter(tokens: readonly string[], executable: string, words: readonly string[]): boolean {
   return tokens.some(
     (token, index) =>
       token === executable &&
-      tokens.some(
-        (_word, offset) =>
-          offset > index && offset + words.length <= tokens.length && words.every((word, k) => tokens[offset + k] === word),
-      ),
+      tokens.some((_word, offset) => offset > index && offset + words.length <= tokens.length && words.every((word, k) => tokens[offset + k] === word)),
   )
 }
 
@@ -686,23 +756,92 @@ export function provisioningHookBlock(needsCopy: boolean, needsUv: boolean): str
   return `${lines.join("\n")}\n`
 }
 
+/** `lines` (`key = value`) renamed where the existing `[post-start]` table already has the key. */
+function unusedKeys(lines: string[], existing: string): string[] {
+  let used: Set<string>
+  try {
+    used = new Set(Object.keys(record((parseToml(existing) as Record<string, unknown>)["post-start"]) ?? {}))
+  } catch {
+    return lines
+  }
+  return lines.map((line) => {
+    const match = /^([A-Za-z0-9_-]+)( = .*)$/.exec(line)
+    if (!match) return line
+    let key = match[1] as string
+    for (let n = 2; used.has(key); n++) key = `${match[1]}-${n}`
+    used.add(key)
+    return `${key}${match[2]}`
+  })
+}
+
+const SECTION_HEADER = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*(?:#.*)?$/
+
+/** The multiline-string delimiter still open after `line`; `#` comments and one-line strings are skipped. */
+function scanLine(line: string, open: string): string {
+  let quote = open
+  let i = 0
+  while (i < line.length) {
+    if (quote) {
+      const end = line.indexOf(quote, i)
+      if (end < 0) return quote
+      i = end + 3
+      quote = ""
+      continue
+    }
+    const ch = line[i] as string
+    if (ch === "#") return ""
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+      quote = line.slice(i, i + 3)
+      i += 3
+    } else if (ch === '"' || ch === "'") {
+      i++
+      while (i < line.length && line[i] !== ch) i += ch === '"' && line[i] === "\\" ? 2 : 1
+      i++
+    } else i++
+  }
+  return quote
+}
+
+/** Offset of the first table header line in `text` outside any multiline string, or `undefined`. */
+export function nextSectionOffset(text: string): number | undefined {
+  let offset = 0
+  let quote = ""
+  for (const line of text.split(/(?<=\n)/)) {
+    if (!quote && SECTION_HEADER.test(line.replace(/\r?\n$/, ""))) return offset
+    quote = scanLine(line, quote)
+    offset += line.length
+  }
+  return undefined
+}
+
 /** `existing` with `block` merged into its `[post-start]` table, or appended; existing text is kept. */
 export function appendProvisioningHook(existing: string, block: string): string {
-  const table = /^[ \t]*\[post-start\][ \t]*$/m.exec(existing)
-  const array = /^[ \t]*\[\[post-start\]\][ \t]*$/m.test(existing)
+  const table = /^[ \t]*\[post-start\][ \t]*(?:#.*)?$/m.exec(existing)
+  const array = /^[ \t]*\[\[post-start\]\][ \t]*(?:#.*)?$/m.test(existing)
   const lines = block.split("\n").filter((line) => line && !line.startsWith("[post-start]"))
   if (table && !array) {
     const tableEnd = table.index + table[0].length
     const rest = existing.slice(tableEnd)
-    const next = /^[ \t]*\[\[?[^\]]+\]\]?[ \t]*$/m.exec(rest)
-    let insertion = lines.map((line) => `${line}\n`).join("")
-    const position = tableEnd + (next ? next.index : rest.length)
+    const next = nextSectionOffset(rest)
+    let insertion = unusedKeys(lines, existing).map((line) => `${line}\n`).join("")
+    const position = tableEnd + (next ?? rest.length)
     if (position && existing[position - 1] !== "\n") insertion = `\n${insertion}`
     return existing.slice(0, position) + insertion + existing.slice(position)
   }
   const appended = array ? block.replace("[post-start]", "[[post-start]]") : block
   const separator = !existing || existing.endsWith("\n") ? "" : "\n"
   return existing + separator + (!existing || existing.endsWith("\n\n") ? "" : "\n") + appended
+}
+
+/** The `key = value` keys of `block` that do not parse under `post-start` in `updated` (empty when all sit there). */
+export function misplacedKeys(existing: string, updated: string, block: string): string[] {
+  if (!/^[ \t]*\[post-start\][ \t]*(?:#.*)?$/m.test(existing) || /^[ \t]*\[\[post-start\]\]/m.test(existing)) return []
+  const keys = unusedKeys(block.split("\n").filter((line) => line && !line.startsWith("[post-start]")), existing)
+    .map((line) => /^([A-Za-z0-9_-]+) = /.exec(line)?.[1])
+    .filter((key): key is string => key !== undefined)
+  const section = (parseToml(updated) as Record<string, unknown>)["post-start"]
+  const present = section && typeof section === "object" ? (section as Record<string, unknown>) : {}
+  return keys.filter((key) => !(key in present))
 }
 
 export async function checkProvisioningHook(ctx: PreflightContext): Promise<Result> {
@@ -750,8 +889,17 @@ export async function fixProvisioningHook(ctx: PreflightContext): Promise<Result
           throw new Error(`cannot read ${path}: ${errorMessage(error)}`)
         }
       }
+      const updated = appendProvisioningHook(existing, block)
+      try {
+        parseToml(updated)
+      } catch (error) {
+        throw new Error(`${path} would not be valid TOML after the change, so it was left as it was: ${errorMessage(error)}`)
+      }
+      const misplaced = misplacedKeys(existing, updated, block)
+      if (misplaced.length > 0)
+        throw new Error(`${path}: the new keys ${misplaced.join(", ")} would not sit under [post-start], so it was left as it was`)
       mkdirSync(dirname(path), { recursive: true })
-      writeFileSync(path, appendProvisioningHook(existing, block), "utf8")
+      writeFileSync(path, updated, "utf8")
     })
   } catch (error) {
     return result("fail", errorMessage(error), PROVISIONING_FIX)
