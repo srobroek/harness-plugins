@@ -728,14 +728,26 @@ function selectedStoreFor(globals, cwd, env) {
   refuseDotenvDb(store, cwd);
   return store;
 }
-var DOTENV_DB = /^\s*(?:export\s+)?(?:BD_DB|BEADS_DB)\s*=/m;
 function refuseDotenvDb(store, base) {
-  for (const dir of [store, join2(base, ".beads")]) {
-    if (dir === undefined)
+  const files = new Set;
+  if (store !== undefined)
+    files.add(join2(store, ".env"));
+  for (let dir = resolve3(base);; dir = dirname2(dir)) {
+    files.add(join2(dir, ".beads", ".env"));
+    if (dirname2(dir) === dir)
+      break;
+  }
+  for (const file of files) {
+    if (!existsSync(file))
       continue;
-    const read = readBounded(join2(dir, ".env"));
-    if (read.kind === "unreadable" || read.kind === "text" && DOTENV_DB.test(read.text)) {
-      throw new StoreUnresolvedError(`${join2(dir, ".env")} sets BD_DB or BEADS_DB, which bd applies after the environment is checked, so the store of this write is not certain; name the store as \`BEADS_DIR=<store> bd ...\` and remove that setting, and do not work around this refusal with a wrapper, \`eval\` or another tool`);
+    let text;
+    try {
+      text = Buffer.from(readFileSync(file).filter((byte) => byte !== 0)).toString("latin1");
+    } catch {
+      text = "BD_DB";
+    }
+    if (/BD_DB|BEADS_DB/.test(text)) {
+      throw new StoreUnresolvedError(`${file} mentions BD_DB or BEADS_DB (or cannot be read), so the store of this write is not certain; name the store as \`BEADS_DIR=<store> bd ...\`, and do not work around this refusal with a wrapper, \`eval\` or another tool`);
     }
   }
 }

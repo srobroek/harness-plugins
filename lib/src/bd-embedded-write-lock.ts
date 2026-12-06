@@ -513,21 +513,30 @@ function selectedStoreFor(globals: string[], cwd: string, env: NodeJS.ProcessEnv
   return store
 }
 
-/** A `BD_DB=` or `BEADS_DB=` assignment in dotenv text (optionally `export`ed). */
-const DOTENV_DB = /^\s*(?:export\s+)?(?:BD_DB|BEADS_DB)\s*=/m
-
 /**
- * `.beads/.env` can set BD_DB after the incoming environment was checked, so bd where may report one
- * store while the write (and the runner's forced BEADS_DIR) lands in another. Refuse when the `.env` of
- * the reported store or of the directory's local `.beads` sets it.
+ * bd's dotenv loader takes `BD_DB` or `BEADS_DB` in forms no regex here can track (`KEY: value`,
+ * UTF-16) from the reported store, the directory's `.beads` or any ancestor's, after the environment is
+ * checked. So the rule is blunt: any candidate `.env` whose bytes, NULs dropped, mention either name,
+ * or that cannot be read, refuses the write. Over-refusing is accepted.
  */
 function refuseDotenvDb(store: string | undefined, base: string): void {
-  for (const dir of [store, join(base, ".beads")]) {
-    if (dir === undefined) continue
-    const read = readBounded(join(dir, ".env"))
-    if (read.kind === "unreadable" || (read.kind === "text" && DOTENV_DB.test(read.text))) {
+  const files = new Set<string>()
+  if (store !== undefined) files.add(join(store, ".env"))
+  for (let dir = resolve(base); ; dir = dirname(dir)) {
+    files.add(join(dir, ".beads", ".env"))
+    if (dirname(dir) === dir) break
+  }
+  for (const file of files) {
+    if (!existsSync(file)) continue
+    let text: string
+    try {
+      text = Buffer.from(readFileSync(file).filter((byte) => byte !== 0)).toString("latin1")
+    } catch {
+      text = "BD_DB"
+    }
+    if (/BD_DB|BEADS_DB/.test(text)) {
       throw new StoreUnresolvedError(
-        `${join(dir, ".env")} sets BD_DB or BEADS_DB, which bd applies after the environment is checked, so the store of this write is not certain; name the store as \`BEADS_DIR=<store> bd ...\` and remove that setting, and do not work around this refusal with a wrapper, \`eval\` or another tool`,
+        `${file} mentions BD_DB or BEADS_DB (or cannot be read), so the store of this write is not certain; name the store as \`BEADS_DIR=<store> bd ...\`, and do not work around this refusal with a wrapper, \`eval\` or another tool`,
       )
     }
   }

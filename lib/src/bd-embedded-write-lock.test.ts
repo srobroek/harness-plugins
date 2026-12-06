@@ -556,6 +556,40 @@ test.each(["BD_DB", "BEADS_DB", "export BD_DB"])("refuses a write when the store
     rmSync(root, { recursive: true, force: true })
   }
 })
+test.each([
+  ["YAML form", () => Buffer.from("BD_DB: /x\n")],
+  ["UTF-16LE with a BOM", () => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("BD_DB=/x\n", "utf16le")])],
+])("refuses a .env in %s", async (_name, content) => {
+  const root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-dotenv-form-")))
+  try {
+    const a = join(root, "a", ".beads")
+    mkdirSync(a, { recursive: true })
+    writeFileSync(join(a, "metadata.json"), "{}")
+    writeFileSync(join(a, ".env"), content())
+    stubBd(() => a)
+    const decision = await decide("bd create x", join(root, "a"))
+    expect(decision?.kind).toBe("block")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+test("refuses an ancestor's .beads/.env that sets BD_DB, and passes one with unrelated keys", async () => {
+  const root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-dotenv-anc-")))
+  try {
+    const a = join(root, "a", ".beads")
+    mkdirSync(a, { recursive: true })
+    writeFileSync(join(a, "metadata.json"), "{}")
+    mkdirSync(join(root, ".beads"), { recursive: true })
+    writeFileSync(join(root, ".beads", ".env"), "BD_DB=/elsewhere\n")
+    stubBd(() => a)
+    const blocked = await decide("bd create x", join(root, "a", "sub"))
+    expect(blocked).toEqual({ kind: "block", reason: expect.stringContaining(join(root, ".beads", ".env")) })
+    writeFileSync(join(root, ".beads", ".env"), "BEADS_ACTOR=x\n")
+    expect((await decide("bd create x", join(root, "a")))?.kind).toBe("rewrite")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 test("finds the runner beside the module, or in the plugin's src or dist directory", () => {
   const root = mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-discovery-"))
   try {
