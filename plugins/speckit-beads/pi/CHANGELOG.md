@@ -1,3 +1,9 @@
+## speckit-beads [3.3.0](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.7...speckit-beads--v3.3.0) (2026-12-06)
+
+### Features
+
+* **speckit-beads:** offer spec as a pi main-session mode ([ab6deba](https://github.com/srobroek/harness-plugins/commit/ab6debaf8303d40f3aab0a66bb0678407afa0bb2))
+
 ## speckit-beads [3.2.7](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.6...speckit-beads--v3.2.7) (2026-12-06)
 
 ### Bug Fixes
