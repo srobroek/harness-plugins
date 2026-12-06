@@ -2663,7 +2663,7 @@
     },
     {
       "name": "session",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "description": "Read-only handoff from an earlier session: session_resume tool and resume-session skill.",
       "category": "development",
       "harnesses": {

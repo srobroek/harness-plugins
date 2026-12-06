@@ -1,3 +1,9 @@
+## session [1.0.4](https://github.com/srobroek/harness-plugins/compare/session--v1.0.3...session--v1.0.4) (2026-12-06)
+
+### Bug Fixes
+
+* **session:** match the fine-grained github_pat_ token shape, not any identifier ([#388](https://github.com/srobroek/harness-plugins/issues/388)) ([e9decf6](https://github.com/srobroek/harness-plugins/commit/e9decf6abf026bafb18ac749483de2f0249ae4c8))
+
 ## session [1.0.3](https://github.com/srobroek/harness-plugins/compare/session--v1.0.2...session--v1.0.3) (2026-12-05)
 
 ### Bug Fixes
