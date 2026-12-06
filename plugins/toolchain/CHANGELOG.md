@@ -1,3 +1,9 @@
+## toolchain [0.14.0](https://github.com/srobroek/harness-plugins/compare/toolchain--v0.13.2...toolchain--v0.14.0) (2026-12-06)
+
+### Features
+
+* **toolchain:** document the first npm publish, npm trust and publish errors ([007eca2](https://github.com/srobroek/harness-plugins/commit/007eca2b6350ac273883c436e51a26c9ac9ca345))
+
 ## toolchain [0.13.2](https://github.com/srobroek/harness-plugins/compare/toolchain--v0.13.1...toolchain--v0.13.2) (2026-12-06)
 
 ### Bug Fixes
