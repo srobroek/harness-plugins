@@ -12,7 +12,7 @@
 | architecture | 0.15.2 | development | global | opencode, claude, omp, pi |
 | ast-grep | 1.4.1 | development | global | opencode, claude |
 | authoring | 1.0.1 | development | global | claude, pi |
-| autopilot | 2.1.6 | development | global | opencode, pi |
+| autopilot | 2.1.7 | development | global | opencode, pi |
 | aws | 0.11.1 | development | global | opencode, claude, omp, pi |
 | beads | 2.6.7 | development | project | opencode, claude, pi |
 | build | 0.13.4 | development | project | opencode, omp, pi |
