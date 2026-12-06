@@ -3297,7 +3297,10 @@ function applyEffects(shape, state, source, context) {
     const target = operands[0];
     if (state.cwd.kind === "dynamic")
       return;
-    if (target === undefined || target.value === "-" || target.expands || DEFERRED_VALUE.test(target.value) || context.scoped) {
+    const homePath = target !== undefined && !target.quoted && /^~(\/[A-Za-z0-9._/-]*)?$/.test(target.value) && !target.value.split("/").includes("..") && !/(^|[^A-Za-z0-9_])(HOME|CDPATH)\+?=|\bunset\b[^;&|\n]*\bHOME\b/.test(source) && isAbsolute4(process.env.HOME ?? "") && !process.env.CDPATH ? join2(process.env.HOME, target.value.slice(1)) : undefined;
+    const plainAndChain = context.leading && !context.conditional && /^\s*cd[ \t]+~[A-Za-z0-9._/-]*[ \t]*&&/.test(source) && !/[;|\n]|&(?!&)|(?<!&)&/.test(source.replaceAll("&&", "")) && source.split("&&").slice(1).every((segment) => /^\s*bd[ \t]/.test(segment));
+    const home = homePath !== undefined && plainAndChain && isDirectory(homePath) ? homePath : undefined;
+    if (target === undefined || target.value === "-" || home === undefined && (target.expands || DEFERRED_VALUE.test(target.value) || /^~/.test(target.value)) || context.scoped) {
       state.cwd = { kind: "dynamic", problem: { exact: DYNAMIC_CWD } };
       return;
     }
@@ -3326,7 +3329,7 @@ function applyEffects(shape, state, source, context) {
     }
     state.cwd = {
       kind: "known",
-      cwd: absolute(target.value, state.cwd.cwd),
+      cwd: absolute(home ?? target.value, state.cwd.cwd),
       certain: context.leading && state.cwd.certain && !state.cwd.changed,
       changed: true
     };

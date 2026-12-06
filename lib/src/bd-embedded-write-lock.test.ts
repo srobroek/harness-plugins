@@ -12,8 +12,8 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs"
-import { hostname } from "node:os"
-import { join } from "node:path"
+import { homedir, hostname } from "node:os"
+import { join, relative } from "node:path"
 import { writeExecutable } from "@srobroek/opencode-lib/executable-fixture"
 import {
   backoffDelayMs,
@@ -401,6 +401,28 @@ test("accepts a literal cd prefix while refusing dynamic cwd", async () => {
       () => ({ interpreter: process.execPath, script: join(import.meta.dir, "bd-embedded-write-runner.ts") }),
     )
     expect(decision?.kind).toBe("rewrite")
+    const tilde = `cd ~/${relative(homedir(), root)} && bd update bead-1 --claim`
+    const viaHome = await decideEmbeddedWrite(
+      parse(tilde) as unknown as Parameters<typeof decideEmbeddedWrite>[0],
+      root,
+      scrubbedBeadsEnv({ BEADS_DIR: store }),
+      tilde,
+      Date.now() + 2000,
+      () => ({ interpreter: process.execPath, script: join(import.meta.dir, "bd-embedded-write-runner.ts") }),
+    )
+    // root is under TMPDIR, so this path climbs out of HOME with `..`, which stays dynamic (a symlinked
+    // component resolves differently in the shell). The accepted form is covered by the temp-HOME test below.
+    expect(viaHome?.kind).toBe(relative(homedir(), root).split("/").includes("..") ? "block" : "rewrite")
+    const quoted = `cd "~/x" && bd update bead-1 --claim`
+    const quotedDecision = await decideEmbeddedWrite(
+      parse(quoted) as unknown as Parameters<typeof decideEmbeddedWrite>[0],
+      root,
+      scrubbedBeadsEnv({ BEADS_DIR: store }),
+      quoted,
+      Date.now() + 2000,
+      () => ({ interpreter: process.execPath, script: join(import.meta.dir, "bd-embedded-write-runner.ts") }),
+    )
+    expect(quotedDecision?.kind).toBe("block")
     const dynamic = "cd $WORKTREE && bd update bead-1 --claim"
     const refused = await decideEmbeddedWrite(
       parse(dynamic) as unknown as Parameters<typeof decideEmbeddedWrite>[0],
@@ -588,6 +610,62 @@ test("refuses an ancestor's .beads/.env that sets BD_DB, and passes one with unr
     expect((await decide("bd create x", join(root, "a")))?.kind).toBe("rewrite")
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+test("cd ~/dir selects the store from the cwd, and unsafe tilde forms fail closed", async () => {
+  const home = mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-home-"))
+  const elsewhere = mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-elsewhere-"))
+  const savedHome = process.env.HOME
+  const run = (command: string, cwd: string) =>
+    decideEmbeddedWrite(
+      parse(command) as unknown as Parameters<typeof decideEmbeddedWrite>[0],
+      cwd,
+      scrubbedBeadsEnv({}),
+      command,
+      Date.now() + 2000,
+      () => ({ interpreter: process.execPath, script: join(import.meta.dir, "bd-embedded-write-runner.ts") }),
+    )
+  try {
+    process.env.HOME = home
+    mkdirSync(join(home, "proj", ".beads"), { recursive: true })
+    writeFileSync(join(home, "proj", ".beads", "metadata.json"), "{}")
+    const viaCwd = await run("cd ~/proj && bd update bead-1 --claim", elsewhere)
+    expect(viaCwd?.kind).toBe("rewrite")
+    // A relative HOME or a CDPATH keeps the tilde target dynamic.
+    const savedCdpath = process.env.CDPATH
+    process.env.HOME = "relative-home"
+    expect((await run("cd ~/proj && bd update bead-1 --claim", elsewhere))?.kind).toBe("block")
+    process.env.HOME = home
+    process.env.CDPATH = elsewhere
+    expect((await run("cd ~/proj && bd update bead-1 --claim", elsewhere))?.kind).toBe("block")
+    if (savedCdpath === undefined) delete process.env.CDPATH
+    else process.env.CDPATH = savedCdpath
+    expect((await run("CDPATH=/x cd ~/proj && bd update bead-1 --claim", elsewhere))?.kind).toBe("block")
+    for (const command of [
+      "cd ~/{a..a} && bd update bead-1 --claim",
+      "cd ~/* && bd update bead-1 --claim",
+      "HOME=/x cd ~/proj && bd update bead-1 --claim",
+      "export HOME=/x; cd ~/proj && bd update bead-1 --claim",
+      "cd ~/missing; bd update bead-1 --claim",
+      "unset HOME; cd ~/proj && bd update bead-1 --claim",
+      "false && cd ~/proj; bd update bead-1 --claim",
+      "true; cd ~/proj && bd update bead-1 --claim",
+      "cd ~/proj; bd update bead-1 --claim",
+      "cd ~/proj && true || bd update bead-1 --claim",
+      "cd ~/proj && true\nbd update bead-1 --claim",
+      "cd ~/proj && true | bd update bead-1 --claim",
+      "! cd ~/proj 2>/nonexistent/x && bd update bead-1 --claim",
+      "cd ~/proj >/nonexistent/x && bd update bead-1 --claim",
+      "cd ~/proj && command cd /tmp && bd update bead-1 --claim",
+      "cd ~/proj && pushd /tmp && bd update bead-1 --claim",
+      "cd ~/proj/../proj && bd update bead-1 --claim",
+    ])
+      expect((await run(command, elsewhere))?.kind, command).toBe("block")
+  } finally {
+    if (savedHome === undefined) delete process.env.HOME
+    else process.env.HOME = savedHome
+    rmSync(home, { recursive: true, force: true })
+    rmSync(elsewhere, { recursive: true, force: true })
   }
 })
 test("finds the runner beside the module, or in the plugin's src or dist directory", () => {
