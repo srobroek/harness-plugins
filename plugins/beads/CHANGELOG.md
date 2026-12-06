@@ -1,3 +1,9 @@
+## beads [2.6.9](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.8...beads--v2.6.9) (2026-12-06)
+
+### Bug Fixes
+
+* **beads:** accept cd ~/... before bd writes ([5f40c3d](https://github.com/srobroek/harness-plugins/commit/5f40c3d02a324819ae59075bd5e6b7897cdca80c))
+
 ## beads [2.6.8](https://github.com/srobroek/harness-plugins/compare/beads--v2.6.7...beads--v2.6.8) (2026-12-06)
 
 ### Bug Fixes
