@@ -51,7 +51,7 @@ describe("text", () => {
     const text = [
       "AKIAABCDEFGHIJKLMNOP",
       "ASIAABCDEFGHIJKLMNOP",
-      "github_pat_11ABCDEFG0abcdefghijkl_mnop",
+      `github_pat_${"A1b2C3d4E5f6G7h8I9j0K1"}_${"x".repeat(59)}`,
       "ghp_abcdefghijklmnopqrstuvwxyz0123",
       "sk-abcdefghijklmnopqrstuv",
       "xoxb-1234567890-abcdef",
@@ -62,6 +62,13 @@ describe("text", () => {
     expect(out).not.toMatch(/AKIA|ASIA|github_pat_|ghp_|sk-a|xoxb|abcdefghijklmnopqrstuvwxyz|BEGIN RSA/)
     expect(out.match(/\[redacted\]/g)).toHaveLength(8)
     expect(neutralize("<b>sk-abcdefghijklmnopqrstuv")).toBe("&lt;b>[redacted]")
+  })
+
+  test("a github_pat_ identifier is not a secret, a real-shape token is", () => {
+    const identifier = "set github_pat_expiration_policy_days to 90"
+    expect(redactSecrets(identifier)).toBe(identifier)
+    const token = `github_pat_${"A1b2C3d4E5f6G7h8I9j0K1"}_${"Z9".repeat(29)}Q`
+    expect(redactSecrets(`token ${token} end`)).toBe("token [redacted] end")
   })
 
   test("the cost line counts the text it follows", () => {
