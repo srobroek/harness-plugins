@@ -1,3 +1,9 @@
+## remote-workers [1.4.2](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.4.1...remote-workers--v1.4.2) (2026-12-06)
+
+### Bug Fixes
+
+* **remote-workers:** provision skips bd bootstrap when the ledger already answers ([1d3b3d0](https://github.com/srobroek/harness-plugins/commit/1d3b3d090e1618138c66152568b673f6c0793563))
+
 ## remote-workers [1.4.1](https://github.com/srobroek/harness-plugins/compare/remote-workers--v1.4.0...remote-workers--v1.4.1) (2026-12-06)
 
 ### Bug Fixes
