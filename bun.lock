@@ -4,6 +4,9 @@
   "workspaces": {
     "": {
       "name": "harness-plugins",
+      "dependencies": {
+        "yaml": "2.9.1",
+      },
       "devDependencies": {
         "@anolilab/multi-semantic-release": "4.6.3",
         "@anthropic-ai/claude-code": "2.1.334",
@@ -76,6 +79,10 @@
     "plugins/ast-grep": {
       "name": "ast-grep",
       "version": "1.4.0",
+    },
+    "plugins/authoring": {
+      "name": "authoring",
+      "version": "0.0.0",
     },
     "plugins/autopilot": {
       "name": "autopilot",
@@ -817,6 +824,8 @@
     "array-ify": ["array-ify@1.0.0", "", {}, "sha512-c5AMf34bKdvPhQ7tBGhqkgKNUzMr4WUs+WDtC2ZUGOUncbxKMTvqxYctiseW3+L4bA8ec+GcZ6/A/FW4m8ukng=="],
 
     "ast-grep": ["ast-grep@workspace:plugins/ast-grep"],
+
+    "authoring": ["authoring@workspace:plugins/authoring"],
 
     "autopilot": ["autopilot@workspace:plugins/autopilot"],
 

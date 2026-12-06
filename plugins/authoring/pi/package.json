@@ -1,0 +1,37 @@
+{
+  "name": "@srobroek/pi-authoring",
+  "version": "1.0.1",
+  "description": "Write and audit agentic tooling: skills, agents, steering, plugins, tools, gates, commands and formulas, with a lint tool and auto-lint.",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/srobroek/harness-plugins.git",
+    "directory": "plugins/authoring/pi"
+  },
+  "files": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "extensions",
+    "skills"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/authoring.js"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  }
+}

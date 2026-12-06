@@ -36,6 +36,15 @@
       "repository": "https://github.com/srobroek/harness-plugins"
     },
     {
+      "name": "authoring",
+      "description": "Write and audit agentic tooling: skills, agents, steering, plugins, tools, gates, commands and formulas, with a lint tool and auto-lint.",
+      "source": "./plugins/authoring/claude",
+      "version": "1.0.1",
+      "category": "development",
+      "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/authoring",
+      "repository": "https://github.com/srobroek/harness-plugins"
+    },
+    {
       "name": "aws",
       "description": "AWS working guidance: route AWS tasks through the AWS MCP Server's guided skills, verify against AWS documentation, and price with the AWS Pricing MCP server.",
       "source": "./plugins/aws/claude",
@@ -147,7 +156,7 @@
       "name": "project",
       "description": "Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license.",
       "source": "./plugins/project/claude",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "category": "productivity",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/project",
       "repository": "https://github.com/srobroek/harness-plugins"
@@ -192,7 +201,7 @@
       "name": "toolchain",
       "description": "Toolchain defaults as skills: stack, frontend, infrastructure, languages, observability, shell, Terraform, caches, background jobs and worktree coexistence.",
       "source": "./plugins/toolchain/claude",
-      "version": "0.13.1",
+      "version": "0.13.2",
       "category": "development",
       "homepage": "https://github.com/srobroek/harness-plugins/tree/main/plugins/toolchain",
       "repository": "https://github.com/srobroek/harness-plugins"

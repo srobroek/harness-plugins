@@ -69,7 +69,7 @@
     },
     {
       "name": "agent-efficiency",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "Cut agent tokens: run bash calls as the built-in shell tool, narrow explore to search and web tools, and trim read-only subagent prompts.",
       "category": "development",
       "harnesses": {
@@ -334,7 +334,7 @@
     },
     {
       "name": "agent-seance",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "seance subagent and read-only seance_read tool: answer a question from a past session and its subagent transcripts.",
       "category": "development",
       "harnesses": {
@@ -497,6 +497,41 @@
           "hooks": [],
           "tools": [],
           "extensions": [],
+          "mcp": []
+        }
+      },
+      "scope": "global"
+    },
+    {
+      "name": "authoring",
+      "version": "1.0.1",
+      "description": "Write and audit agentic tooling: skills, agents, steering, plugins, tools, gates, commands and formulas, with a lint tool and auto-lint.",
+      "category": "development",
+      "harnesses": {
+        "claude": {
+          "skills": [
+            "agentic-authoring"
+          ],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [],
+          "mcp": []
+        },
+        "pi": {
+          "skills": [
+            "agentic-authoring"
+          ],
+          "agents": [],
+          "commands": [],
+          "rules": [],
+          "hooks": [],
+          "tools": [],
+          "extensions": [
+            "authoring"
+          ],
           "mcp": []
         }
       },
@@ -2198,7 +2233,7 @@
     },
     {
       "name": "project",
-      "version": "2.1.0",
+      "version": "2.2.0",
       "description": "Project lifecycle: scaffold a project with /new-project and pick an OSI-approved license.",
       "category": "productivity",
       "harnesses": {
@@ -2497,7 +2532,7 @@
     },
     {
       "name": "remote-workers",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "description": "Runs leaf agents on Herdr saved machines: machine choice, provisioning, a doctor that compares and updates the machine, and safe worktree cleanup.",
       "category": "development",
       "harnesses": {
@@ -2628,7 +2663,7 @@
     },
     {
       "name": "session",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "description": "Read-only handoff from an earlier session: session_resume tool and resume-session skill.",
       "category": "development",
       "harnesses": {
@@ -2783,7 +2818,7 @@
     },
     {
       "name": "toolchain",
-      "version": "0.13.1",
+      "version": "0.13.2",
       "description": "Toolchain defaults as skills: stack, frontend, infrastructure, languages, observability, shell, Terraform, caches, background jobs and worktree coexistence.",
       "category": "development",
       "harnesses": {

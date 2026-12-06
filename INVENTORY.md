@@ -4,13 +4,14 @@
 | Plugin | Version | Category | Scope | Harnesses |
 | --- | --- | --- | --- | --- |
 | agent-coder | 0.19.2 | development | global | opencode, pi |
-| agent-efficiency | 1.0.1 | development | global | opencode |
+| agent-efficiency | 1.0.2 | development | global | opencode |
 | agent-mechanic | 0.11.4 | development | global | opencode, omp, pi |
 | agent-researcher | 0.15.3 | development | global | opencode, omp, pi |
 | agent-reviewer | 0.19.7 | development | global | opencode, claude, omp, pi |
-| agent-seance | 1.0.1 | development | global | opencode |
+| agent-seance | 1.0.2 | development | global | opencode |
 | architecture | 0.15.2 | development | global | opencode, claude, omp, pi |
 | ast-grep | 1.4.1 | development | global | opencode, claude |
+| authoring | 1.0.1 | development | global | claude, pi |
 | autopilot | 2.1.6 | development | global | opencode, pi |
 | aws | 0.11.1 | development | global | opencode, claude, omp, pi |
 | beads | 2.6.7 | development | project | opencode, claude, pi |
@@ -38,18 +39,18 @@
 | modes | 2.0.6 | development | global | opencode, omp, pi |
 | parley | 0.5.5 | development | global | opencode, pi |
 | plugin-audit | 0.2.2 | development | project | opencode |
-| project | 2.1.0 | productivity | global | opencode, claude, omp, pi |
+| project | 2.2.0 | productivity | global | opencode, claude, omp, pi |
 | project-secrets | 1.2.2 | productivity | global | opencode, claude, omp, pi |
 | quality | 0.24.1 | development | global | opencode, claude, omp, pi |
 | ratchet | 1.4.3 | development | global | pi |
-| remote-workers | 1.4.0 | development | global | pi |
+| remote-workers | 1.4.1 | development | global | pi |
 | repomix | 0.8.2 | development | global | opencode, claude, pi |
 | secret-store | 2.0.4 | development | global | opencode, pi |
-| session | 1.0.3 | development | global | opencode |
+| session | 1.0.4 | development | global | opencode |
 | speckit-beads | 3.2.6 | development | project | opencode, claude, pi |
 | statusline | 0.4.1 | development | global | opencode |
 | subagent-worktree | 0.9.13 | development | global | opencode |
-| toolchain | 0.13.1 | development | global | opencode, claude, omp, pi |
+| toolchain | 0.13.2 | development | global | opencode, claude, omp, pi |
 | trunk-dev | 2.1.2 | development | global | opencode, claude, omp, pi |
 | whats-new | 1.0.1 | development | global | opencode, pi |
 | worktrunk | 1.0.2 | development | project | opencode, claude, omp, pi |

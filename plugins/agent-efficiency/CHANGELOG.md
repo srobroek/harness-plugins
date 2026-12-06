@@ -1,3 +1,9 @@
+## agent-efficiency [1.0.2](https://github.com/srobroek/harness-plugins/compare/agent-efficiency--v1.0.1...agent-efficiency--v1.0.2) (2026-12-06)
+
+### Bug Fixes
+
+* **agent-efficiency:** resolve substitution reads against their command's directory ([#391](https://github.com/srobroek/harness-plugins/issues/391)) ([2103076](https://github.com/srobroek/harness-plugins/commit/21030762e2f6da412c1d0690d0261d219063c376))
+
 ## agent-efficiency [1.0.1](https://github.com/srobroek/harness-plugins/compare/agent-efficiency--v1.0.0...agent-efficiency--v1.0.1) (2026-12-05)
 
 ### Bug Fixes
