@@ -1,3 +1,9 @@
+## speckit-beads [3.2.7](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.6...speckit-beads--v3.2.7) (2026-12-06)
+
+### Bug Fixes
+
+* **beads:** find the store by walking ancestors the way bd does ([35b332f](https://github.com/srobroek/harness-plugins/commit/35b332f8624bd4c056cc1a0a5d6165c85f390188))
+
 ## speckit-beads [3.2.6](https://github.com/srobroek/harness-plugins/compare/speckit-beads--v3.2.5...speckit-beads--v3.2.6) (2026-12-05)
 
 ### Bug Fixes
