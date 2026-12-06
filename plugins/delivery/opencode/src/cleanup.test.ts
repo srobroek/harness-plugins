@@ -16,6 +16,7 @@ import {
 import {
   holdsState,
   LockTimeout,
+  lockedRemoval,
   lockedWorktreeRead,
   lockedWorktreeRemoval,
   lockedWrite,
@@ -7363,6 +7364,101 @@ describe("cleanup of another repository's landing runs against that repository",
     expect(moves()).toEqual([{ sessionID: "ses_lane", directory: realpathSync(h.f.main) }])
     expect(readRemoval(h.targetCommon, h.f.linked).kind).toBe("missing")
     await second.dispose()
+    await h.finish()
+  })
+
+  test("a pass that saw the worktree present and then finds it already cleaned by a remover that has not recorded its removal yet defers: the clone stays registered", async () => {
+    let reachedIt: () => void = () => {}
+    const reached = new Promise<void>((done) => {
+      reachedIt = done
+    })
+    let release: () => void = () => {}
+    const released = new Promise<void>((done) => {
+      release = done
+    })
+    let competitor: Promise<unknown> | undefined
+    const h = await foreignHarness("foreign-already-cleaned-race", {
+      // The pass's ledger read comes after it saw the worktree present. Meanwhile a competing remover takes the removal's
+      // lock, removes the worktree and is held there, before its record is written.
+      pause: (argv) => {
+        if (argv[0] !== "bd" || competitor !== undefined) return undefined
+        competitor = lockedRemoval(h.targetCommon, h.f.linked, { sessionID: "competitor", now: () => NOW + 10 }, async () => {
+          git(h.f.main, ["worktree", "remove", "--force", h.f.linked])
+          reachedIt()
+          await released
+        })
+        return reached
+      },
+    })
+    const registered = () => readClones(h.f.env, h.sessionKey).find((entry) => entry.key === h.f.receipt.repo.key)?.receiptIds ?? []
+    await h.pending.record(h.f.receipt, "ses_lead")
+    await h.pending.start()
+    await h.idle()
+    expect(competitor).toBeDefined()
+    expect(existsSync(h.f.linked)).toBe(false)
+    // Its cleanup found the worktree already cleaned, but the removal's lock was busy: nothing settled.
+    expect(registered()).toContain(h.f.receipt.receiptId)
+    expect(readLanding(h.targetCommon, h.f.receipt.receiptId).kind).toBe("present")
+    release()
+    await competitor
+    // With the remover done and no removal recorded, a later pass settles the receipt.
+    h.advance(60_000)
+    await h.idle()
+    expect(registered()).not.toContain(h.f.receipt.receiptId)
+    await h.finish()
+  })
+
+  test("a common directory lookup that fails once when a pass decides a gone worktree's lane keeps the clone registered until a later pass", async () => {
+    let removedByHand = false
+    let failNext = false
+    let failed = 0
+    const h = await foreignHarness("foreign-gone-unresolved", {
+      // After the pass saw the worktree present, it is removed by hand; the next observation, once the cleanup's listing
+      // finds it gone, is the one the lane decision makes, and it fails.
+      pause: (argv) => {
+        if (argv[0] !== "bd" || removedByHand) return undefined
+        git(h.f.main, ["worktree", "remove", "--force", h.f.linked])
+        removedByHand = true
+        return undefined
+      },
+      after: (argv) => {
+        if (removedByHand && failed === 0 && argv[0] === "git" && argv[1] === "worktree" && argv[2] === "list") failNext = true
+      },
+      observe: async (argv, at, timeoutMs, signal) => {
+        if (failNext) {
+          failNext = false
+          failed += 1
+          return null
+        }
+        return spawnGit(argv, at, timeoutMs, signal)
+      },
+    })
+    const registered = () => readClones(h.f.env, h.sessionKey).find((entry) => entry.key === h.f.receipt.repo.key)?.receiptIds ?? []
+    await h.pending.record(h.f.receipt, "ses_lead")
+    await h.pending.start()
+    await h.idle()
+    expect(removedByHand).toBe(true)
+    expect(failed).toBe(1)
+    expect(registered()).toContain(h.f.receipt.receiptId)
+    h.advance(60_000)
+    await h.idle()
+    expect(registered()).not.toContain(h.f.receipt.receiptId)
+    await h.finish()
+  })
+
+  test("an explicit cleanup whose absence proof fails after the removal reports its recovery as pending", async () => {
+    let pending = true
+    const h = await foreignHarness("foreign-explicit-unproven", {
+      after: (argv, result, calls) => {
+        if (!pending || argv[0] !== "git" || argv[1] !== "worktree" || argv[2] !== "list" || !calls.some((call) => isWorktreeRemove(call))) return
+        pending = false
+        Object.assign(result, { ok: false, exitCode: null, stdout: "", stderr: "", error: "timeout" })
+      },
+    })
+    const result = await h.explicit()
+    expect(result).toMatchObject({ ok: true, alreadyCleaned: false, partlyRemoved: false, recoveryPending: true })
+    expect(existsSync(h.f.linked)).toBe(false)
+    expect(readRemoval(h.targetCommon, h.f.linked).kind).toBe("present")
     await h.finish()
   })
 

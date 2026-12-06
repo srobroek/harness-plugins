@@ -299,8 +299,9 @@ export async function setupDelivery(
                 : { ok: false, deferred: decision.deferred }
               : undefined
         if (denied && cleanup !== undefined) cleanup.denied = true
-        // Cleanup that did not finish stays pending: delivery retries it when a turn ends.
-        if (cleanup?.ok !== true) {
+        // Cleanup that did not finish stays pending: delivery retries it when a turn ends. A removal whose absence went
+        // unproven is recorded too, so a clone stays registered until the pass that proves the worktree gone finishes it.
+        if (cleanup?.ok !== true || cleanup.recoveryPending === true) {
           await pending.record(outcome.receipt, context.sessionID, { denied }).catch((error: unknown) => {
             console.warn("delivery: the unfinished cleanup could not be recorded for a later retry", {
               receiptId: outcome.receipt.receiptId,

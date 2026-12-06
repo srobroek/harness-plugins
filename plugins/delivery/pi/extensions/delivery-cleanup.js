@@ -3536,6 +3536,7 @@ async function cleanupInRepository(params, cwd, deps) {
       remoteBranchAbsence: receipt.branch.deletedRemote ? "absent" : "unknown",
       alreadyCleaned: true,
       partlyRemoved: false,
+      recoveryPending: false,
       localRefDeleted: false,
       report: { removed: [], skipped: [note] }
     };
@@ -3750,6 +3751,7 @@ async function cleanupInRepository(params, cwd, deps) {
     remoteBranchAbsence,
     alreadyCleaned: false,
     partlyRemoved: !section.worktreeRemoved,
+    recoveryPending: section.worktreeRemoved && !absenceProven,
     localRefDeleted: section.localRefDeleted,
     report: withNotes(report, notes)
   });
@@ -3816,6 +3818,7 @@ async function cleanupInRepository(params, cwd, deps) {
     remoteBranchAbsence: remoteAbsence,
     alreadyCleaned: false,
     partlyRemoved: false,
+    recoveryPending: false,
     localRefDeleted: section.localRefDeleted,
     report
   };

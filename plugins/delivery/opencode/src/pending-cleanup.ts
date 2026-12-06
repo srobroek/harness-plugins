@@ -1437,8 +1437,12 @@ export function createPendingCleanup(deps: PendingDeps) {
    */
   const moveGoneLane = async (repo: Repository, worktree: string, receipt: { key: string; receiptId: string }, landed: boolean): Promise<GoneLaneMove["action"]> => {
     const common = await commonOf(repo)
-    if (common === null) return "none"
     const fields = { receiptId: receipt.receiptId, repo: receipt.key, worktree }
+    // A failed lookup is not "no record": the decision waits for a pass that can read the removal's state.
+    if (common === null) {
+      warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:unresolved`, "the lane's sessions of a gone worktree were not moved home yet", { ...fields, reason: "the git common directory could not be resolved" })
+      return "keep"
+    }
     try {
       // Tried once: a remover holds this lock through its whole removal, and the pass must not wait on that.
       const outcome = await lockedRemoval(common, worktree, { sessionID: "delivery", now, ...deps.lock, waitMs: 0 }, async (): Promise<GoneLaneMove["action"]> => {
@@ -1605,6 +1609,13 @@ export function createPendingCleanup(deps: PendingDeps) {
           await ctx.session.synthetic({ sessionID, text: partlyRemovedText(receipt, result.report.skipped) } as never).catch(() => {})
         } else if (result.ok) {
           doneIds.add(idOf(receipt))
+          if (result.alreadyCleaned) {
+            // Another remover took the worktree after this pass saw it: its record is decided under its lock, as a gone worktree's is.
+            const gone = resolve(worktree)
+            const lane = await moveGoneLane(repo, worktree, { key, receiptId: receipt.receiptId }, meta !== undefined && meta.denied === undefined && !movedLanes.has(gone))
+            if (lane === "move") movedLanes.add(gone)
+            if (lane === "keep") continue
+          }
           // A removal that went unproven left its lane for the pass that finds the worktree gone: the receipt is not settled yet.
           const unproven = recorded.common !== null && readRemoval(recorded.common, worktree).kind !== "missing"
           if (!unproven) finished.add(receipt.receiptId)

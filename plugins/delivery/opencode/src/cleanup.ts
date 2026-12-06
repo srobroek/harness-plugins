@@ -104,6 +104,11 @@ export type CleanupSuccess = {
    * unverified, so nothing is listed as removed, no branch was deleted and no receipt was written.
    */
   partlyRemoved: boolean
+  /**
+   * True when this call removed the worktree but could not prove its absence: no receipt was written, the removal is
+   * recorded (by a removal section that records one), and a later pass that proves the worktree gone finishes it.
+   */
+  recoveryPending: boolean
   /** True only when this call deleted the receipt branch's ref; false when it was already gone, left alone, or nothing ran. */
   localRefDeleted: boolean
   report: CleanupReport
@@ -1691,6 +1696,7 @@ async function cleanupInRepository(
       remoteBranchAbsence: receipt.branch.deletedRemote ? "absent" : "unknown",
       alreadyCleaned: true,
       partlyRemoved: false,
+      recoveryPending: false,
       localRefDeleted: false,
       report: { removed: [], skipped: [note] },
     }
@@ -1979,6 +1985,7 @@ async function cleanupInRepository(
     remoteBranchAbsence,
     alreadyCleaned: false,
     partlyRemoved: !section.worktreeRemoved,
+    recoveryPending: section.worktreeRemoved && !absenceProven,
     localRefDeleted: section.localRefDeleted,
     report: withNotes(report, notes),
   })
@@ -2067,6 +2074,7 @@ async function cleanupInRepository(
     remoteBranchAbsence: remoteAbsence,
     alreadyCleaned: false,
     partlyRemoved: false,
+    recoveryPending: false,
     localRefDeleted: section.localRefDeleted,
     report,
   }

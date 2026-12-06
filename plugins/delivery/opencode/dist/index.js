@@ -1558,6 +1558,7 @@ function reportFromCleanup(result) {
     ...result.alreadyCleaned ? {} : result.partlyRemoved ? { partlyRemoved: path } : { removed: path },
     localRefDeleted: result.localRefDeleted,
     alreadyCleaned: result.alreadyCleaned,
+    ...result.recoveryPending ? { recoveryPending: true } : {},
     kept: result.report.skipped
   };
 }
@@ -4700,6 +4701,7 @@ async function cleanupInRepository(params, cwd, deps) {
       remoteBranchAbsence: receipt.branch.deletedRemote ? "absent" : "unknown",
       alreadyCleaned: true,
       partlyRemoved: false,
+      recoveryPending: false,
       localRefDeleted: false,
       report: { removed: [], skipped: [note] }
     };
@@ -4914,6 +4916,7 @@ async function cleanupInRepository(params, cwd, deps) {
     remoteBranchAbsence,
     alreadyCleaned: false,
     partlyRemoved: !section.worktreeRemoved,
+    recoveryPending: section.worktreeRemoved && !absenceProven,
     localRefDeleted: section.localRefDeleted,
     report: withNotes(report, notes)
   });
@@ -4980,6 +4983,7 @@ async function cleanupInRepository(params, cwd, deps) {
     remoteBranchAbsence: remoteAbsence,
     alreadyCleaned: false,
     partlyRemoved: false,
+    recoveryPending: false,
     localRefDeleted: section.localRefDeleted,
     report
   };
@@ -8407,9 +8411,11 @@ function createPendingCleanup(deps) {
   };
   const moveGoneLane = async (repo, worktree, receipt, landed) => {
     const common = await commonOf(repo);
-    if (common === null)
-      return "none";
     const fields = { receiptId: receipt.receiptId, repo: receipt.key, worktree };
+    if (common === null) {
+      warnOnce(`gone-lane:${receipt.key}/${receipt.receiptId}:unresolved`, "the lane's sessions of a gone worktree were not moved home yet", { ...fields, reason: "the git common directory could not be resolved" });
+      return "keep";
+    }
     try {
       const outcome = await lockedRemoval(common, worktree, { sessionID: "delivery", now, ...deps.lock, waitMs: 0 }, async () => {
         const recorded = readRemoval(common, worktree);
@@ -8558,6 +8564,14 @@ function createPendingCleanup(deps) {
           await ctx.session.synthetic({ sessionID, text: partlyRemovedText(receipt, result.report.skipped) }).catch(() => {});
         } else if (result.ok) {
           doneIds.add(idOf(receipt));
+          if (result.alreadyCleaned) {
+            const gone = resolve9(worktree);
+            const lane = await moveGoneLane(repo, worktree, { key, receiptId: receipt.receiptId }, meta !== undefined && meta.denied === undefined && !movedLanes.has(gone));
+            if (lane === "move")
+              movedLanes.add(gone);
+            if (lane === "keep")
+              continue;
+          }
           const unproven = recorded.common !== null && readRemoval(recorded.common, worktree).kind !== "missing";
           if (!unproven)
             finished.add(receipt.receiptId);
@@ -9245,7 +9259,7 @@ async function setupDelivery(ctx, overrides = {}) {
         }) : options.autoCleanup ? decision.deferred === undefined ? { ok: false, skipped: true, reason: decision.reason } : { ok: false, deferred: decision.deferred } : undefined;
         if (denied && cleanup !== undefined)
           cleanup.denied = true;
-        if (cleanup?.ok !== true) {
+        if (cleanup?.ok !== true || cleanup.recoveryPending === true) {
           await pending.record(outcome.receipt, context.sessionID, { denied }).catch((error) => {
             console.warn("delivery: the unfinished cleanup could not be recorded for a later retry", {
               receiptId: outcome.receipt.receiptId,
