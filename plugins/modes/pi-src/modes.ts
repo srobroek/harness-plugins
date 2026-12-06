@@ -20,7 +20,9 @@ import {
   enterReminder,
   leaveReminder,
   MODE_CHOICES,
+  MODE_CYCLE_SHORTCUT,
   type ModeState,
+  nextModeChoice,
   readState,
   STATUS_TOOL,
   statusText,
@@ -137,6 +139,21 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
     return { message: { customType: STATE_ENTRY, content, display: false } }
   })
 
+  /** Switch the main session to `choice` (a mode or `off`), as `/mode <choice>` does. */
+  const apply = (choice: string, ctx: ExtensionContext) => {
+    const next = switchMode(state, choice, pi.getActiveTools())
+    if (next === undefined) {
+      ctx.ui.notify(`Unknown mode "${choice}". Use /mode ${MODE_CHOICES.join("|")}.`, "error")
+      return
+    }
+    if (next.tools !== undefined) pi.setActiveTools([...next.tools])
+    // A no-op transition (the current mode again, or off with no mode) keeps the reminder still waiting for the next turn.
+    if (next.left !== undefined || next.entered !== undefined) pending = [...(next.left === undefined ? [] : [leaveReminder(next.left)]), ...(next.entered === undefined ? [] : [entering(next.entered)])]
+    if (next.state !== state) pi.appendEntry(STATE_ENTRY, next.state)
+    state = next.state
+    ctx.ui.notify(next.notice, "info")
+  }
+
   pi.registerCommand("mode", {
     description: "Work as debug, refactor or concept with its tools and guard; /mode off leaves",
     getArgumentCompletions: (prefix) => {
@@ -149,18 +166,13 @@ export function registerModes(pi: ExtensionAPI, overrides: Overrides = {}): void
         ctx.ui.notify(state.mode === undefined ? "No mode is active. Use /mode debug|refactor|concept." : `Mode: ${state.mode}. Leave with /mode off.`, "info")
         return
       }
-      const next = switchMode(state, choice, pi.getActiveTools())
-      if (next === undefined) {
-        ctx.ui.notify(`Unknown mode "${choice}". Use /mode ${MODE_CHOICES.join("|")}.`, "error")
-        return
-      }
-      if (next.tools !== undefined) pi.setActiveTools([...next.tools])
-      // A no-op transition (the current mode again, or off with no mode) keeps the reminder still waiting for the next turn.
-      if (next.left !== undefined || next.entered !== undefined) pending = [...(next.left === undefined ? [] : [leaveReminder(next.left)]), ...(next.entered === undefined ? [] : [entering(next.entered)])]
-      if (next.state !== state) pi.appendEntry(STATE_ENTRY, next.state)
-      state = next.state
-      ctx.ui.notify(next.notice, "info")
+      apply(choice, ctx)
     },
+  })
+
+  pi.registerShortcut(MODE_CYCLE_SHORTCUT, {
+    description: "Cycle modes: off, debug, refactor, concept, off",
+    handler: (ctx) => apply(nextModeChoice(state.mode), ctx),
   })
 
   pi.on("tool_call", async (event, ctx) => {

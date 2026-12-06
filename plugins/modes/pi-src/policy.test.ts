@@ -17,6 +17,7 @@ import {
   leaveReminder,
   MODE_RULES,
   MODE_TOOLS,
+  nextModeChoice,
   PI_SCRATCH,
   readState,
   shellWorkdir,
@@ -293,6 +294,13 @@ describe("which mode a session runs", () => {
     expect(left).toMatchObject({ state: { saved: USER }, tools: USER, left: "concept" })
     expect(switchMode({}, "off", [])).toEqual({ state: {}, notice: "No mode is active." })
     expect(switchMode({}, "build", [])).toBeUndefined()
+  })
+
+  test("the cycle shortcut steps off, debug, refactor, concept and back to off", () => {
+    expect(nextModeChoice(undefined)).toBe("debug")
+    expect(nextModeChoice("debug")).toBe("refactor")
+    expect(nextModeChoice("refactor")).toBe("concept")
+    expect(nextModeChoice("concept")).toBe("off")
   })
 
   test("entering after /mode off snapshots the tools active now, not the earlier snapshot", () => {
