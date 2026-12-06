@@ -102,13 +102,13 @@ A leaf cannot read the home machine's files, `.git/agent-scratch/` included. Eve
 
 ## Beads across machines
 
-The orchestrator owns the bead. A leaf on another machine claims and closes nothing. It adds only `bd comment` notes.
+The orchestrator owns the bead. A leaf on another machine runs no `bd` writes: it claims, closes and comments on nothing.
 
 - Before you launch the leaf, claim the bead with `bd update <id> --claim`.
 - Workers use the fleet's central Dolt server. The `BEADS_DOLT_SERVER_*` variables in `~/.config/fleet/env` select it.
 - ctrl stays embedded for repos not yet moved to the server.
-- Provision always runs `bd bootstrap --yes`. In server mode it clones a missing database onto the server.
-- The leaf returns its result in its reply and may add `bd comment` notes.
+- When the clone has a `.beads` directory, provision always runs `bd bootstrap --yes`, in server mode too: there it clones a missing database onto the server.
+- The leaf returns its result in its reply. The orchestrator records what matters with `bd comment`.
 - The landing step closes the bead. `delivery_land` runs first. Then run the `bd update` and `bd close` commands from its result. They record `metadata.merge_sha`.
 
 Orchestrators on a second host may share one ledger through its Dolt remote. They follow the federated-ledger rules in the `beads-guide` skill's `references/ledger.md`:
