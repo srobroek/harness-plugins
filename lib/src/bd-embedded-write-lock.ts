@@ -499,10 +499,38 @@ function selectedStoreFor(globals: string[], cwd: string, env: NodeJS.ProcessEnv
       "the environment sets `BD_DB`, and bd where follows it while a write may use the ambient store; name the store as `BEADS_DIR=<store> bd ...` (or `bd --db <store> ...`), and do not work around this refusal with a wrapper, `eval` or another tool",
     )
   }
-  if (directory !== undefined) return strictSessionPinFor(base, env)
+  if (directory !== undefined) {
+    // The write runs `bd -C <dir>`, which binds the directory before `.beads/.env` selectors load, so the
+    // probe must carry the same `-C` or it would follow a BEADS_DIR in that `.env` to another ledger.
+    const store = strictSessionPinFor(base, env, undefined, ["-C", base])
+    refuseDotenvDb(store, base)
+    return store
+  }
   // The sibling lifecycle extension pins BEADS_DIR onto every bash call and onto the process, so it is
   // the usual answer. Without it, bd 1.3.1 takes the `.beads` found from the directory, then BEADS_DB.
-  return ambientStore(cwd, env, (dir) => strictSessionPinFor(dir, env))
+  const store = ambientStore(cwd, env, (dir) => strictSessionPinFor(dir, env))
+  refuseDotenvDb(store, cwd)
+  return store
+}
+
+/** A `BD_DB=` or `BEADS_DB=` assignment in dotenv text (optionally `export`ed). */
+const DOTENV_DB = /^\s*(?:export\s+)?(?:BD_DB|BEADS_DB)\s*=/m
+
+/**
+ * `.beads/.env` can set BD_DB after the incoming environment was checked, so bd where may report one
+ * store while the write (and the runner's forced BEADS_DIR) lands in another. Refuse when the `.env` of
+ * the reported store or of the directory's local `.beads` sets it.
+ */
+function refuseDotenvDb(store: string | undefined, base: string): void {
+  for (const dir of [store, join(base, ".beads")]) {
+    if (dir === undefined) continue
+    const read = readBounded(join(dir, ".env"))
+    if (read.kind === "unreadable" || (read.kind === "text" && DOTENV_DB.test(read.text))) {
+      throw new StoreUnresolvedError(
+        `${join(dir, ".env")} sets BD_DB or BEADS_DB, which bd applies after the environment is checked, so the store of this write is not certain; name the store as \`BEADS_DIR=<store> bd ...\` and remove that setting, and do not work around this refusal with a wrapper, \`eval\` or another tool`,
+      )
+    }
+  }
 }
 
 function absolute(path: string, cwd: string): string {

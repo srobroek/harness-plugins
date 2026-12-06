@@ -1775,7 +1775,7 @@ function isFile(path) {
   }
 }
 var BD_WHERE_TIMEOUT_MS = 5000;
-var bdWhere = (cwd, env) => {
+var bdWhere = (cwd, env, selectors = []) => {
   const clean = {};
   for (const [key, value] of Object.entries(env)) {
     if (value !== undefined && key !== "BEADS_DIR" && key !== "BEADS_DB")
@@ -1783,7 +1783,7 @@ var bdWhere = (cwd, env) => {
   }
   if (clean.PATH === undefined && process.env.PATH !== undefined)
     clean.PATH = process.env.PATH;
-  const result = spawnSync("bd", ["where", "--json"], {
+  const result = spawnSync("bd", [...selectors, "where", "--json"], {
     cwd,
     env: clean,
     encoding: "utf8",
@@ -1822,12 +1822,12 @@ function sessionPinFor(cwd, env = process.env) {
     throw error;
   }
 }
-function strictSessionPinFor(cwd, env = process.env, resolver = storeResolver) {
+function strictSessionPinFor(cwd, env = process.env, resolver = storeResolver, selectors = []) {
   const local = resolve2(cwd, ".beads");
   const common = repoIdentity(cwd);
   if (common === undefined)
     return;
-  const found = resolver(cwd, env);
+  const found = selectors.length === 0 ? resolver(cwd, env) : resolver(cwd, env, selectors);
   if (found !== undefined)
     return found;
   if (common !== cwd && common.endsWith("/.git")) {
@@ -2078,9 +2078,25 @@ function selectedStoreFor(globals, cwd, env) {
   if ((env.BD_DB ?? "") !== "" && (directory !== undefined || (env.BEADS_DIR ?? "") === "")) {
     throw new StoreUnresolvedError("the environment sets `BD_DB`, and bd where follows it while a write may use the ambient store; name the store as `BEADS_DIR=<store> bd ...` (or `bd --db <store> ...`), and do not work around this refusal with a wrapper, `eval` or another tool");
   }
-  if (directory !== undefined)
-    return strictSessionPinFor(base, env);
-  return ambientStore(cwd, env, (dir) => strictSessionPinFor(dir, env));
+  if (directory !== undefined) {
+    const store = strictSessionPinFor(base, env, undefined, ["-C", base]);
+    refuseDotenvDb(store, base);
+    return store;
+  }
+  const store = ambientStore(cwd, env, (dir) => strictSessionPinFor(dir, env));
+  refuseDotenvDb(store, cwd);
+  return store;
+}
+var DOTENV_DB = /^\s*(?:export\s+)?(?:BD_DB|BEADS_DB)\s*=/m;
+function refuseDotenvDb(store, base) {
+  for (const dir of [store, join2(base, ".beads")]) {
+    if (dir === undefined)
+      continue;
+    const read = readBounded(join2(dir, ".env"));
+    if (read.kind === "unreadable" || read.kind === "text" && DOTENV_DB.test(read.text)) {
+      throw new StoreUnresolvedError(`${join2(dir, ".env")} sets BD_DB or BEADS_DB, which bd applies after the environment is checked, so the store of this write is not certain; name the store as \`BEADS_DIR=<store> bd ...\` and remove that setting, and do not work around this refusal with a wrapper, \`eval\` or another tool`);
+    }
+  }
 }
 function absolute(path, cwd) {
   return isAbsolute3(path) ? path : resolve3(cwd, path);

@@ -111,7 +111,7 @@ function isFile(path: string): boolean {
 }
 
 /** Asks which `.beads` applies in `cwd` under `env`: its path, or undefined when there is none. Throws {@link StoreUnresolvedError} when it cannot tell. */
-export type StoreResolver = (cwd: string, env: Readonly<Record<string, string | undefined>>) => string | undefined
+export type StoreResolver = (cwd: string, env: Readonly<Record<string, string | undefined>>, selectors?: readonly string[]) => string | undefined
 
 /** Bound on one `bd where` call (measured about 240 ms). */
 const BD_WHERE_TIMEOUT_MS = 5000
@@ -123,14 +123,14 @@ const BD_WHERE_TIMEOUT_MS = 5000
  * `{"error": "no_beads_directory"}` is no store. A timeout, a non-zero exit, output that is not the
  * expected JSON, or a missing bd binary throws {@link StoreUnresolvedError}: the store is not established.
  */
-export const bdWhere: StoreResolver = (cwd, env) => {
+export const bdWhere: StoreResolver = (cwd, env, selectors = []) => {
   const clean: Record<string, string> = {}
   for (const [key, value] of Object.entries(env)) {
     if (value !== undefined && key !== "BEADS_DIR" && key !== "BEADS_DB") clean[key] = value
   }
   // A caller's env without PATH (a pared-down test or hook env) still finds bd the way the shell would.
   if (clean.PATH === undefined && process.env.PATH !== undefined) clean.PATH = process.env.PATH
-  const result = spawnSync("bd", ["where", "--json"], {
+  const result = spawnSync("bd", [...selectors, "where", "--json"], {
     cwd,
     env: clean,
     encoding: "utf8",
@@ -207,11 +207,12 @@ export function strictSessionPinFor(
   cwd: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
   resolver: StoreResolver = storeResolver,
+  selectors: readonly string[] = [],
 ): string | undefined {
   const local = resolve(cwd, ".beads")
   const common = repoIdentity(cwd)
   if (common === undefined) return undefined
-  const found = resolver(cwd, env)
+  const found = selectors.length === 0 ? resolver(cwd, env) : resolver(cwd, env, selectors)
   // bd's answer is the store a write lands in, so it is returned as given, even inside a linked
   // worktree: bd 1.3.4 picks the worktree's own `.beads` when that holds a real database.
   if (found !== undefined) return found

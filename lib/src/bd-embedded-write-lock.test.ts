@@ -503,6 +503,59 @@ test("a redirect locks its destination, and an unresolvable one refuses the writ
     rmSync(root, { recursive: true, force: true })
   }
 })
+const decide = (command: string, cwd: string) =>
+  decideEmbeddedWrite(
+    parse(command) as unknown as Parameters<typeof decideEmbeddedWrite>[0],
+    cwd,
+    scrubbedBeadsEnv({}),
+    command,
+    Date.now() + 2000,
+    () => ({ interpreter: process.execPath, script: join(import.meta.dir, "bd-embedded-write-runner.ts") }),
+  )
+test("probes with the write's own -C, so a BEADS_DIR in that .beads/.env cannot move the lock to another ledger", () => {
+  const root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-dashc-")))
+  try {
+    const a = join(root, "a", ".beads")
+    const b = join(root, "b", ".beads")
+    for (const store of [a, b]) {
+      mkdirSync(store, { recursive: true })
+      writeFileSync(join(store, "metadata.json"), "{}")
+    }
+    writeFileSync(join(a, ".env"), `BEADS_DIR=${b}\n`)
+    const seen: (readonly string[] | undefined)[] = []
+    // Like bd: with -C the directory binds first, so `.env` selectors are ignored; without it they apply.
+    stubBd((_cwd, _env, selectors) => {
+      seen.push(selectors)
+      return selectors?.includes("-C") ? a : b
+    })
+    expect(embeddedStores(`bd -C ${join(root, "a")} create x`, root, scrubbedBeadsEnv({}))).toEqual([a])
+    expect(seen).toEqual([["-C", join(root, "a")]])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+test.each(["BD_DB", "BEADS_DB", "export BD_DB"])("refuses a write when the store's .beads/.env sets %s", async (name) => {
+  const root = realpathSync(mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-dotenv-")))
+  try {
+    const a = join(root, "a", ".beads")
+    const b = join(root, "b", ".beads")
+    for (const store of [a, b]) {
+      mkdirSync(store, { recursive: true })
+      writeFileSync(join(store, "metadata.json"), "{}")
+    }
+    writeFileSync(join(a, ".env"), `# note\n${name}=${b}\n`)
+    // bd where follows the dotenv BD_DB to b, while the ordinary write selects a.
+    stubBd(() => b)
+    const decision = await decide("bd create x", join(root, "a"))
+    expect(decision).toEqual({ kind: "block", reason: expect.stringContaining("BEADS_DIR=<store> bd") })
+    expect((decision as { reason: string }).reason).toContain("do not work around")
+    // A clean .env is not refused.
+    writeFileSync(join(a, ".env"), "BEADS_ACTOR=x\n")
+    expect((await decide("bd create x", join(root, "a")))?.kind).toBe("rewrite")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 test("finds the runner beside the module, or in the plugin's src or dist directory", () => {
   const root = mkdtempSync(join(Bun.env.TMPDIR ?? "/tmp", "beads-lock-discovery-"))
   try {
