@@ -1,3 +1,9 @@
+## delivery [1.2.6](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.5...delivery--v1.2.6) (2026-12-06)
+
+### Bug Fixes
+
+* **delivery:** move a lane's sessions home when a later pass finds its unproven removal gone ([#389](https://github.com/srobroek/harness-plugins/issues/389)) ([aaa18e4](https://github.com/srobroek/harness-plugins/commit/aaa18e47c3a0f4a98522ef2b77f32967b9fbebb2))
+
 ## delivery [1.2.5](https://github.com/srobroek/harness-plugins/compare/delivery--v1.2.4...delivery--v1.2.5) (2026-12-05)
 
 ### Bug Fixes
