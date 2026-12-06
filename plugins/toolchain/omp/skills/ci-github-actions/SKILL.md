@@ -16,3 +16,6 @@ every other job, and fails unless each job passed or was allowed to skip.
 
 Use GitHub's artifact attestation for published build outputs. Scope workflow permissions to the
 jobs that need them and pin third-party actions to reviewed versions.
+
+To publish an npm package for the first time, or when an npm publish fails, read
+[references/npm-publish.md](references/npm-publish.md).

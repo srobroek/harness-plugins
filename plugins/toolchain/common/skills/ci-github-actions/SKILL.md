@@ -114,6 +114,8 @@ jobs:
 - Prefer OIDC trusted publishing (npm/PyPI where supported) over long-lived tokens;
   publish provenance and SBOM artifacts, and verify publisher/repository identity
   when consuming attestations. Signatures do not prove code harmless.
+- To publish an npm package for the first time, or when an npm publish fails, read
+  [references/npm-publish.md](references/npm-publish.md).
 - Optional `step-security/harden-runner` monitors runner network access. Use
   `Scorecard` or `poutine` for scheduled assessment, not every-commit gates.
 
