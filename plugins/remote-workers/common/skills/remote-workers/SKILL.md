@@ -102,14 +102,21 @@ A leaf cannot read the home machine's files, `.git/agent-scratch/` included. Eve
 
 ## Beads across machines
 
-The ledger stays at home. The orchestrator claims, comments on and closes beads, and a leaf on another machine runs no `bd` writes and reports in its reply.
+The orchestrator owns the bead. A leaf on another machine claims and closes nothing. It adds only `bd comment` notes.
 
-When orchestrators on several hosts share one ledger through its Dolt remote, each follows the federated-ledger rules in the `beads-guide` skill's `references/ledger.md`:
+- Before you launch the leaf, claim the bead with `bd update <id> --claim`.
+- Workers use the fleet's central Dolt server. The `BEADS_DOLT_SERVER_*` variables in `~/.config/fleet/env` select it.
+- ctrl stays embedded for repos not yet moved to the server.
+- Provision always runs `bd bootstrap --yes`. In server mode it clones a missing database onto the server.
+- The leaf returns its result in its reply and may add `bd comment` notes.
+- The landing step closes the bead. `delivery_land` runs first. Then run the `bd update` and `bd close` commands from its result. They record `metadata.merge_sha`.
 
-- claim with a pull, an immediate push and a re-read;
-- pull before a close and push after it;
-- use an actor that names its host;
-- respect the epic's `remote_workers_host` owner;
+Orchestrators on a second host may share one ledger through its Dolt remote. They follow the federated-ledger rules in the `beads-guide` skill's `references/ledger.md`:
+
+- claim with a pull, an immediate push and a re-read
+- pull before a close and push after it
+- use an actor that names its host
+- respect the epic's `remote_workers_host` owner
 - add a `bd comment` on the epic at each milestone and at the end.
 
-Check a host's ledger with the `beads_preflight` tool, or `preflight.py` of the `beads-guide` skill, and fix its remote as its `references/setup.md` says.
+Check a host's ledger with the `beads_preflight` tool or the `beads-guide` skill's `preflight.py`. Fix its remote as `references/setup.md` says.
