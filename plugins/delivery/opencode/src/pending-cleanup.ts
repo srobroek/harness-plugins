@@ -1617,7 +1617,8 @@ export function createPendingCleanup(deps: PendingDeps) {
             if (lane === "keep") continue
           }
           // A removal that went unproven left its lane for the pass that finds the worktree gone: the receipt is not settled yet.
-          const unproven = recorded.common !== null && readRemoval(recorded.common, worktree).kind !== "missing"
+          // The result says so even when this pass's first lookup of the common directory failed and no record could be read.
+          const unproven = result.recoveryPending || (recorded.common !== null && readRemoval(recorded.common, worktree).kind !== "missing")
           if (!unproven) finished.add(receipt.receiptId)
           if (recorded.common !== null && recorded.byReceipt.get(receipt.receiptId)?.denied === undefined) {
             await dropLanding(repo, recorded.common, { receiptId: receipt.receiptId, worktree }, false)

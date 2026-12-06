@@ -227,6 +227,44 @@ test("a landing whose inline cleanup removed the worktree but could not prove it
   expect(registry?.clones[0]?.receiptIds).toHaveLength(1)
 })
 
+test("a retry whose first lookup of the target's common directory failed keeps the clone registered when its removal is left pending recovery", async () => {
+  // Counts the target's repository lookups of the turn-end pass: lookup 0 resolves the clone, lookup 1 reads its landing records.
+  // Only that second one fails, so the pass has no removal record to read, but the removal's own result says it is unproven.
+  let lookups = -1
+  let observing = false
+  const observe: GitRunner = (argv, cwd, timeoutMs) => {
+    if (observing && cwd !== repoA && argv.includes("--show-toplevel") && ++lookups === 1) return null
+    try {
+      return execFileSync("git", [...argv], { cwd, timeout: timeoutMs, encoding: "utf8" })
+    } catch {
+      return null
+    }
+  }
+  const s = await session("s", undefined, observe)
+  await s.land()
+  cleanupCalls = []
+  cleanupResult = { ...(REMOVED as object), partlyRemoved: false, recoveryPending: true } as never
+  observing = true
+  await s.idle()
+  expect(cleanupCalls).toHaveLength(1)
+  const registry = await registryOf()
+  expect(registry).toMatchObject({ clones: [{ commonDir: commonB, repo: "o/b" }] })
+  expect(registry?.clones[0]?.receiptIds).toHaveLength(1)
+})
+
+test("an explicit cleanup of a clone's receipt that leaves recovery pending registers the clone for later passes", async () => {
+  const s = await session()
+  // A landing this session never registered: its receipt is in the target's directory, and no registry names the clone.
+  const landed = await receiptIn(repoB, Date.now())
+  const receiptPath = writeReceipt(landed, receiptDirectory(env(), landed.repo.key))
+  expect(await registryOf()).toBeUndefined()
+  cleanupResult = { ...(REMOVED as object), receipt: landed, partlyRemoved: false, recoveryPending: true } as never
+  await s.cleanup({ receipt: receiptPath, repo: "o/b", repoPath: repoB })
+  const registry = await registryOf()
+  expect(registry).toMatchObject({ clones: [{ commonDir: commonB, repo: "o/b" }] })
+  expect(registry?.clones[0]?.receiptIds).toEqual([landed.receiptId])
+})
+
 test("a fresh setupDelivery after a restart still finds the registered receipts", async () => {
   const first = await session()
   await first.land()
