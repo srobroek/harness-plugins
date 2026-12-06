@@ -8572,7 +8572,7 @@ function createPendingCleanup(deps) {
             if (lane === "keep")
               continue;
           }
-          const unproven = recorded.common !== null && readRemoval(recorded.common, worktree).kind !== "missing";
+          const unproven = result.recoveryPending || recorded.common !== null && readRemoval(recorded.common, worktree).kind !== "missing";
           if (!unproven)
             finished.add(receipt.receiptId);
           if (recorded.common !== null && recorded.byReceipt.get(receipt.receiptId)?.denied === undefined) {
@@ -9294,6 +9294,14 @@ async function setupDelivery(ctx, overrides = {}) {
           return deferredToolResult(error.deferred);
         }
         await pending.gc(result.ok ? result.receipt : undefined);
+        if (result.ok && result.recoveryPending) {
+          await pending.record(result.receipt, context.sessionID).catch((error) => {
+            console.warn("delivery: the unfinished cleanup could not be recorded for a later retry", {
+              receiptId: result.receipt.receiptId,
+              error: error instanceof Error ? error.message : String(error)
+            });
+          });
+        }
         return cleanupToolResult(result);
       }
     });

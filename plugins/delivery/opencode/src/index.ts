@@ -335,6 +335,16 @@ export async function setupDelivery(
           return deferredToolResult(error.deferred)
         }
         await pending.gc(result.ok ? result.receipt : undefined)
+        // A removal whose absence went unproven left a recovery record for a later pass: its clone is registered after the
+        // collection above (which would settle the cleaned receipt), so those passes still find it.
+        if (result.ok && result.recoveryPending) {
+          await pending.record(result.receipt, context.sessionID).catch((error: unknown) => {
+            console.warn("delivery: the unfinished cleanup could not be recorded for a later retry", {
+              receiptId: result.receipt.receiptId,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          })
+        }
         return cleanupToolResult(result)
       },
     })
